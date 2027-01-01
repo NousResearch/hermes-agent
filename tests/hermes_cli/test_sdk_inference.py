@@ -56,6 +56,25 @@ def ask_models(ctx: ToolCall):
 
 
 @plugin.tool
+def suggest_call(ctx: ToolCall, provider: str = "", model: str = ""):
+    reply = ctx.services.llm.complete_with_tools(
+        [{"role": "user", "content": "Look up the order"}],
+        tools=[{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}],
+        expected_provider=provider or None, expected_model=model or None,
+        purpose="suggest",
+    )
+    return {"calls": [asdict(call) for call in reply.tool_calls], "text": reply.text, "model": reply.model,
+            "provider": reply.provider, "tokens": reply.input_tokens}
+
+
+@plugin.tool
+def bad_tools(ctx: ToolCall):
+    ctx.services.llm.complete_with_tools(
+        [{"role": "user", "content": "x"}], tools=[{"type": "computer_use_preview"}],
+    )
+
+
+@plugin.tool
 def model_facts(ctx: ToolCall):
     models = ctx.services.models
     usage = models.account_usage("quotaco")
@@ -101,6 +120,17 @@ class _Endpoint(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.bodies.append(request)
+        if request.get("tools"):
+            self._send({
+                "id": "c2", "object": "chat.completion", "created": 1, "model": request["model"],
+                "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
+                    "role": "assistant", "content": None, "tool_calls": [
+                        {"id": "req1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}},
+                    ],
+                }}],
+                "usage": {"prompt_tokens": 31, "completion_tokens": 5, "total_tokens": 36},
+            })
+            return
         content = '{"verdict": "ok"}' if "response_format" in request else "plain answer"
         self._send({
             "id": "c1", "object": "chat.completion", "created": 1, "model": "local-model",
@@ -134,8 +164,8 @@ def _profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, base_ur
     return home
 
 
-def _run(tool: str) -> dict[str, Any]:
-    result = json.loads(handle_function_call(tool, {}))
+def _run(tool: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
+    result = json.loads(handle_function_call(tool, args or {}))
     assert isinstance(result, dict) and "error" not in result, result
     return result
 
@@ -153,6 +183,29 @@ def loaded(request, tmp_path, monkeypatch, endpoint):
             manager.unload()
             if host := manager._running_plugin_host():
                 host.shutdown()
+
+
+def test_function_calls_use_the_live_route_not_the_profile_default(loaded):
+    from agent.auxiliary_client import scoped_runtime_main
+
+    endpoint, _ = loaded
+    with scoped_runtime_main({"provider": "custom", "model": "turn-model", "base_url": endpoint}):
+        assert _run("suggest_call") == {
+            "model": "turn-model", "provider": "custom", "tokens": 31, "text": "",
+            "calls": [{"id": "req1", "name": "lookup", "arguments": "{}"}],
+        }
+    assert _Endpoint.bodies[0]["tools"][0]["function"]["name"] == "lookup"
+    assert _Endpoint.bodies[0]["model"] == "turn-model"
+    with scoped_runtime_main({"provider": "custom", "model": "other-model", "base_url": endpoint}):
+        assert "error" in json.loads(handle_function_call(
+            "suggest_call", {"provider": "custom", "model": "turn-model"}))
+    assert len(_Endpoint.bodies) == 1
+    with scoped_runtime_main({"provider": "custom", "model": "turn-model", "base_url": endpoint}):
+        assert "error" in json.loads(handle_function_call("bad_tools", {}))
+    assert len(_Endpoint.bodies) == 1
+    with scoped_runtime_main(None):
+        assert "error" in json.loads(handle_function_call("suggest_call", {}))
+    assert len(_Endpoint.bodies) == 1
 
 
 def test_side_task_calls_carry_pictures_json_and_the_hosts_price(loaded):

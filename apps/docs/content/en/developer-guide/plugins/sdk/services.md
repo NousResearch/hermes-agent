@@ -177,10 +177,11 @@ Completion(
     input_tokens: int = 0,
     output_tokens: int = 0,
     cost: UsageCost | None = None,
+    tool_calls: tuple[ToolCallRequest, ...] = (),
 )
 ```
 
-See [`Json`](./hook-types.md#json), [`UsageCost`](./models.md#usage-cost).
+See [`Json`](./hook-types.md#json), [`UsageCost`](./models.md#usage-cost), [`ToolCallRequest`](./services.md#tool-call-request).
 
 ## CronJob [#cron-job]
 
@@ -501,6 +502,21 @@ LlmService.complete(messages: Sequence[Mapping[str, object]], *, images: Sequenc
 ```
 
 See [`Image`](./services.md#image).
+
+### LlmService.complete_with_tools [#llm-service-complete-with-tools]
+
+Offer function tools to the model the active turn is using.
+
+Raises `RuntimeError` outside a turn and never falls back to another provider.
+`expected_provider` and `expected_model` pin work that spans turns: the call is
+refused before sending when the chat has since switched. The returned
+`tool_calls` are proposals; the plugin validates and runs them itself.
+
+```python
+LlmService.complete_with_tools(messages: Sequence[Mapping[str, object]], *, tools: Sequence[Mapping[str, object]], expected_provider: str | None = None, expected_model: str | None = None, max_tokens: int | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> Completion
+```
+
+See [`Completion`](./services.md#completion).
 
 ### LlmService.acomplete [#llm-service-acomplete]
 
@@ -2009,6 +2025,16 @@ backend's order. `description` is the text the model reads for that field.
 
 ```python
 TaskChoice(parameter: str, values: tuple[str, ...], description: str = '')
+```
+
+## ToolCallRequest [#tool-call-request]
+
+A function call proposed by the model. Arguments are untrusted JSON text.
+
+`from hermes_sdk import ToolCallRequest` or `from hermes_sdk.services import ToolCallRequest`
+
+```python
+ToolCallRequest(id: str, name: str, arguments: str)
 ```
 
 ## ToolsService [#tools-service]

@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from agent.plugin_llm import PluginLlmStructuredResult
+    from agent.plugin_llm import PluginLlmStructuredResult, PluginLlmToolResult
     from hermes_sdk.services import Completion, Image
     from .activation import Registrar
 
@@ -113,6 +113,27 @@ class _Llm:
         )
         return result.text
 
+    def complete_with_tools(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        tools: Sequence[Mapping[str, object]],
+        expected_provider: str | None = None,
+        expected_model: str | None = None,
+        max_tokens: int | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+    ) -> "Completion":
+        """Use the active turn's exact provider/model. See LlmService."""
+        self._check()
+        result = self._ctx.llm.complete_with_tools(
+            [dict(message) for message in messages], tools=[dict(tool) for tool in tools],
+            expected_provider=expected_provider, expected_model=expected_model,
+            max_tokens=max_tokens, purpose=purpose, temperature=temperature, timeout=timeout,
+        )
+        return self._completion(result, with_tools=True)
+
     def structured(
         self,
         instructions: str,
@@ -153,8 +174,10 @@ class _Llm:
         ))
         return await asyncio.to_thread(self._completion, result)
 
-    def _completion(self, result: "PluginLlmStructuredResult") -> "Completion":
-        from hermes_sdk.services import Completion
+    def _completion(
+        self, result: "PluginLlmStructuredResult | PluginLlmToolResult", with_tools: bool = False,
+    ) -> "Completion":
+        from hermes_sdk.services import Completion, ToolCallRequest
 
         usage = result.usage
         cached, written = usage.cache_read_tokens, usage.cache_write_tokens
@@ -165,6 +188,9 @@ class _Llm:
             "cache_write_tokens": written,
         }
         return Completion(
-            result.text, result.model, result.parsed, result.provider, usage.input_tokens, usage.output_tokens,
+            result.text, result.model, getattr(result, "parsed", None), result.provider,
+            usage.input_tokens, usage.output_tokens,
             self._ctx.models.usage_cost(result.provider, result.model, buckets),
+            tuple(ToolCallRequest(item["id"], item["name"], item["arguments"])
+                  for item in getattr(result, "tool_calls", ())) if with_tools else (),
         )

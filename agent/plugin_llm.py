@@ -24,6 +24,39 @@ from utils.json_schema import schema_validator_class
 logger = logging.getLogger(__name__)
 
 
+def _checked_tools(tools: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Bounded function-only schemas; reject arbitrary objects and malformed definitions."""
+    if not isinstance(tools, (list, tuple)) or not 1 <= len(tools) <= 128:
+        raise ValueError("Provide 1–128 function definitions")
+    checked: list[dict[str, Any]] = []
+    names: set[str] = set()
+    for tool in tools:
+        if (not isinstance(tool, dict) or set(tool) - {"type", "function"}
+                or tool.get("type") != "function" or not isinstance(tool.get("function"), dict)):
+            raise ValueError("Only function tools are supported")
+        function = tool["function"]
+        if set(function) - {"name", "description", "parameters", "strict"}:
+            raise ValueError("Unsupported function definition field")
+        name = function.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}", name) or name in names:
+            raise ValueError("Function names must be unique, valid identifiers")
+        if "description" in function and not isinstance(function["description"], str):
+            raise ValueError("Function description must be text")
+        if "parameters" in function and not isinstance(function["parameters"], dict):
+            raise ValueError("Function parameters must be a JSON schema object")
+        if "strict" in function and not isinstance(function["strict"], bool):
+            raise ValueError("strict must be a boolean")
+        try:
+            json.dumps(tool, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Tools must be plain JSON") from exc
+        names.add(name)
+        checked.append(tool)
+    if len(json.dumps(checked, allow_nan=False)) > 200_000:
+        raise ValueError("Tool definitions are too large")
+    return checked
+
+
 @dataclass
 class PluginLlmTextInput:
     """Text block in a structured input list."""
@@ -68,6 +101,19 @@ class PluginLlmCompleteResult:
     provider: str
     model: str
     agent_id: str
+    usage: PluginLlmUsage = field(default_factory=PluginLlmUsage)
+    audit: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class PluginLlmToolResult:
+    """Result of :meth:`PluginLlm.complete_with_tools`."""
+
+    text: str
+    provider: str
+    model: str
+    agent_id: str
+    tool_calls: list[dict[str, str]] = field(default_factory=list)
     usage: PluginLlmUsage = field(default_factory=PluginLlmUsage)
     audit: dict[str, Any] = field(default_factory=dict)
 
@@ -549,6 +595,45 @@ class PluginLlm:
         agent, kw = self._gate(provider, model, agent_id, profile, task, None, temperature, max_tokens, timeout, spec)
         return self._finish("acomplete_structured", agent, kw, await self._invoke_async(kw), purpose, spec)
 
+    def complete_with_tools(
+        self, messages: list[dict[str, Any]], *, tools: Sequence[dict[str, Any]],
+        expected_provider: Optional[str] = None, expected_model: Optional[str] = None,
+        temperature: Optional[float] = None, max_tokens: Optional[int] = None,
+        timeout: Optional[float] = None, purpose: Optional[str] = None,
+    ) -> PluginLlmToolResult:
+        """Offer function tools to the model the active turn is using, and return the calls it proposes.
+
+        Takes no provider, model or credential override and never falls back to another provider.
+        Raises outside a turn, or when the turn has moved off the ``expected_*`` route.
+        """
+        from agent.auxiliary_client import _normalize_main_runtime, call_llm
+
+        runtime = _normalize_main_runtime(None)  # the turn's live route, {} outside a turn
+        provider, model = runtime.get("provider", ""), runtime.get("model", "")
+        if not provider or not model or provider in {"auto", "moa"}:
+            raise RuntimeError("Function calls require a chat with a concrete active provider and model")
+        if ((expected_provider is not None and provider != expected_provider.lower())
+                or (expected_model is not None and model != expected_model)):
+            raise RuntimeError("Active provider or model differs from the route bound to this work")
+        endpoint = {}
+        if provider == "custom" or provider.startswith("custom:"):
+            endpoint = {"base_url": runtime.get("base_url") or None, "api_key": runtime.get("api_key") or None}
+        route: dict[str, str] = {}
+        response = call_llm(
+            provider=provider, model=model, main_runtime=runtime, messages=messages, tools=_checked_tools(tools),
+            temperature=temperature, max_tokens=max_tokens, timeout=timeout,
+            api_mode=runtime.get("api_mode") or None, route_info=route, fallback=False, **endpoint,
+        )
+        answered = route.get("model") or model
+        calls = [{"id": call.id or "", "name": call.function.name, "arguments": call.function.arguments or ""}
+                 for call in response.choices[0].message.tool_calls or ()]
+        usage = _extract_usage(response)
+        logger.info("plugin_llm.complete_with_tools plugin=%s provider=%s model=%s purpose=%s tokens=%d",
+                    self._plugin_id, provider, answered, purpose or "", usage.total_tokens)
+        return PluginLlmToolResult(
+            text=_extract_text(response), provider=provider, model=answered, agent_id="default", tool_calls=calls,
+            usage=usage, audit={"plugin_id": self._plugin_id, "purpose": purpose or "", "profile": ""})
+
     def _gate(
         self, provider: Optional[str], model: Optional[str], agent_id: Optional[str], profile: Optional[str],
         task: Optional[str], messages: Optional[list[dict[str, Any]]], temperature: Optional[float],
@@ -649,6 +734,7 @@ __all__ = [
     "PluginLlmInput",
     "PluginLlmStructuredResult",
     "PluginLlmTextInput",
+    "PluginLlmToolResult",
     "PluginLlmTrustError",
     "PluginLlmUsage",
     "make_plugin_llm_for_test",

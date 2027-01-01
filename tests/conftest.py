@@ -299,6 +299,7 @@ from tests._fixtures.pooled_state_reset import (
     register_seeded_version_info,
     reset_test_state_after_teardown,
 )
+from tests._fixtures.quarantine_hooks import apply_quarantine_filter
 
 register_seeded_version_info(_SEEDED_VERSION_INFO)
 install_importorskip_stub_guard()
@@ -518,6 +519,14 @@ def _reset_foreground_exit_fence():
     yield
     if (fg := sys.modules.get("terminal_backends.environment_foreground")) is not None:
         fg._exit_fenced = False
+
+
+@pytest.fixture(autouse=True)
+def _drop_session_cwd_claim():
+    """A test that drives ``-w``/``/resume``/``--in`` claims the process's session folder; drop it after."""
+    yield
+    if (terminal_env := sys.modules.get("hermes_cli.terminal_env")) is not None:
+        terminal_env._SESSION_CWD_CLAIM = None
 
 
 @pytest.fixture(autouse=True)
@@ -1525,6 +1534,13 @@ def pytest_runtest_setup(item):
             )
 
 
+@pytest.hookimpl(specname="pytest_collection_modifyitems", tryfirst=True)
+def pytest_validate_platform_marks(items):
+    """Before -k/-m deselect: a lane that skips the test must report the bad marks too."""
+    _reject_contradictory_platform_marks(items)
+
+
+@pytest.hookimpl(trylast=True)  # Quarantine must see only the items selected by -k/-m.
 def pytest_collection_modifyitems(config, items):
     """Apply host-OS gating, then skip ``requires_wal`` where WAL is unusable.
 
@@ -1536,7 +1552,7 @@ def pytest_collection_modifyitems(config, items):
     version check: the reason string names the actual linked version so the
     skip is diagnosable rather than mysterious.
     """
-    _reject_contradictory_platform_marks(items)
+    apply_quarantine_filter(config, items)
 
     # platforms() gating: skip items whose specs exclude this host. The skip
     # markers (not -m expressions) are the authoritative host filter on

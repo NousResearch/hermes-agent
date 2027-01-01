@@ -198,6 +198,11 @@ export const jaRedesign: RedesignOverlay = {
       webappHostTitle: 'Hermes マシン',
       envOverrideTitle: 'この接続は Hermes の起動方法によって固定されています。'
     },
+    providers: {
+      openDefaultProfile: 'デフォルトのエージェントのアカウントを開く',
+      removeInherited: (provider, command) =>
+        `${provider} はデフォルトのエージェント経由でログインしています。そこで切断してください。\`${command}\` を実行すると、このエージェント専用のログインになります。`
+    },
     profileScope: {
       editsProfile: profile => `このページの変更はエージェント「${profile}」に適用されます。`
     },
@@ -355,6 +360,11 @@ export const jaRedesign: RedesignOverlay = {
     sharedListenerUrl: '利用可能なアドレス:',
     hintGatewayStopped: 'ステータスバーから Hermes を起動して接続してください。',
     gatewayStopped: 'メッセージングが停止中',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `このプラグインには Python パッケージ ${module} が必要ですが、インストールされていません。プラグインを更新または再インストールしてから、Hermes を再起動してください。`,
+      pluginNotLoaded: 'このプラグインを読み込めませんでした。原因は Hermes のログを確認してください。'
+    },
     restartToApply: 'この変更は Hermes の再起動後に有効になります。',
     restartToReconnect: '新しい認証情報は Hermes の再起動後に有効になります。',
     appliedLive: 'Hermes を再起動せずに適用しました。',
@@ -542,7 +552,7 @@ export const jaRedesign: RedesignOverlay = {
       '/export': 'エージェントの設定、スキル、テーマを共有用アーカイブに書き出す',
       '/import': '共有アーカイブを新しいエージェントとして読み込む',
       '/profile': 'アクティブなエージェントを切り替え',
-      '/suggestions': '提案されたルーティンを確認し、採用または却下',
+      '/suggestions': '提案されたルーティンを確認',
       '/blueprint': 'ブループリントからルーティンを設定',
       '/platform': '問題のあるメッセージングプラットフォームを一時停止、再開、一覧表示',
       '/clear': '新しいチャットを開始',
@@ -685,6 +695,9 @@ export const jaRedesign: RedesignOverlay = {
       },
       gatewayDisconnected: 'マシンに接続されていません',
       allowSession: 'このチャットで許可',
+      spoken: {
+        allowedSession: target => `このチャットで許可: ${target}`
+      },
       alwaysDescription: pattern =>
         `これにより "${pattern}" パターンが永続的な許可リスト (~/.hermes/config.yaml) に追加されます。エージェントはこのチャットや将来のチャットで、このようなコマンドについて再度尋ねません。`
     },

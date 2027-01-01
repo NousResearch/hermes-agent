@@ -17,7 +17,8 @@ from hermes_cli.config import (
 from hermes_cli.nous_account import format_nous_portal_entitlement_message
 from hermes_cli.nous_subscription import MANAGED_FEATURE_COVERAGE_CATEGORY, NousSubscriptionFeatures
 from tools.image_generation_catalog import picker_model_id
-from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, fal_key_is_configured
+from tools.tool_backend_helpers import (
+    NOUS_MANAGED_PROVIDER, drop_overriding_gateway_flag, fal_key_is_configured)
 from speech.transcription.settings import STT_MODEL_CATALOG, STT_MODEL_CONFIG_KEY
 from utils import base_url_hostname, is_truthy_value
 
@@ -488,7 +489,7 @@ def _managed_provider_active(provider: dict, config: dict, managed_feature: str,
             current = cfg_get(config, section, key)
             if current == NOUS_MANAGED_PROVIDER or is_truthy_value(cfg_get(config, section, "use_gateway")):
                 return True
-            # An unset stt.provider runs the managed route whenever it is managed (signed in).
+            # An unset stt.provider reads as managed only where the local model can never run.
             if section == "stt" and not current:
                 return True
             # Browser is the one category runtime auto-detects: with no stored selection a managed
@@ -519,8 +520,8 @@ def _imagegen_backend_active(provider: dict, config: dict) -> bool:
 
 
 def _unset_stt_row(config: dict) -> str:
-    """The row an unset ``stt.provider`` runs: the managed (Nous) row when the signed-in account
-    serves it, else Local Whisper (an API key alone never selects a paid row)."""
+    """The row an unset ``stt.provider`` runs: Local transcription, or the managed (Nous) row
+    on a machine where that can never run (an API key alone never selects a paid row)."""
     from hermes_cli.tools_config import get_nous_subscription_features
 
     return "nous" if get_nous_subscription_features(config).features["stt"].managed_by_nous else "local"
@@ -556,6 +557,9 @@ def _is_provider_active(provider: dict, config: dict, *, force_fresh: bool = Fal
 
     for marker, check in _ACTIVE_CHECKS:
         if _has_marker(provider, marker):
+            # Speech with a true legacy flag runs the managed row whatever engine tts.provider names.
+            if marker == "tts_provider" and is_truthy_value(cfg_get(config, "tts", "use_gateway")):
+                return False
             return check(provider, config)
     return False
 
@@ -716,7 +720,7 @@ def _select_into(config: dict, section: str, key: str, vendor, managed) -> dict:
 
     cfg = _cfg_section(config, section)
     cfg[key] = NOUS_MANAGED_PROVIDER if managed else vendor
-    cfg.pop("use_gateway", None)
+    drop_overriding_gateway_flag(cfg)
     return cfg
 
 
@@ -746,6 +750,7 @@ _select_plugin_video_gen_provider = partial(_select_plugin_gen_provider, "video_
 
 def _configure_stt_model(stt_provider: str, config: dict) -> None:
     """Prompt for the STT model after a provider pick (static catalog, or DeepInfra's live one)."""
+    from hermes_cli.config_version_stamp import record_whisper_choice, shown_config
     from hermes_cli.tools_config import _cfg_section, _prompt_choice
 
     catalog = STT_MODEL_CATALOG.get(stt_provider)
@@ -756,10 +761,12 @@ def _configure_stt_model(stt_provider: str, config: dict) -> None:
         return
     prov_cfg = _cfg_section(_cfg_section(config, "stt"), stt_provider)
     model_key = STT_MODEL_CONFIG_KEY.get(stt_provider, "model")
-    current = str(prov_cfg.get(model_key) or "").strip()
+    current = str(shown_config(dict(config))["stt"][stt_provider].get(model_key) or "").strip()
     ordered = list(catalog)
     chosen = ordered[_prompt_choice("  Select STT model:", ordered, ordered.index(current) if current in ordered else 0)]
     prov_cfg[model_key] = chosen
+    if stt_provider == "local":
+        record_whisper_choice(config, config)
     _print_success(f"  STT model set to: {chosen}")
 
 
@@ -788,7 +795,7 @@ def _write_provider_config(provider: dict, config: dict, *, managed_feature) -> 
         if bp or managed_feature:
             _select_into(config, "browser", "cloud_provider", bp, managed_feature)
         else:
-            config.setdefault("browser", {}).pop("use_gateway", None)
+            drop_overriding_gateway_flag(config.setdefault("browser", {}))
     # Local engine rows ("Local Browser" resets to auto, "Lightpanda" sets lightpanda).
     if provider.get("browser_engine"):
         config.setdefault("browser", {})["engine"] = provider["browser_engine"]
@@ -811,7 +818,7 @@ def _write_provider_config(provider: dict, config: dict, *, managed_feature) -> 
         section = config.setdefault(managed_feature, {})
         if isinstance(section, dict):
             section["provider"] = NOUS_MANAGED_PROVIDER
-            section.pop("use_gateway", None)
+            drop_overriding_gateway_flag(section)
     elif not managed_feature:
         # Non-gateway pick — clear any stale legacy use_gateway key on the category. Resolve the category from
         # the row's own markers first (plugin-injected rows are NOT in TOOL_CATEGORIES' hardcoded lists), then
@@ -820,8 +827,7 @@ def _write_provider_config(provider: dict, config: dict, *, managed_feature) -> 
         if not sections:
             sections = [cat_key for cat_key, cat in TOOL_CATEGORIES.items() if provider in cat.get("providers", [])][:1]
         for section_key in sections:
-            if isinstance(config.get(section_key), dict):
-                config[section_key].pop("use_gateway", None)
+            drop_overriding_gateway_flag(config.get(section_key))
 
 
 def apply_provider_selection(ts_key: str, provider_name: str, config: dict) -> dict:
@@ -1040,6 +1046,12 @@ def _configure_provider(provider: dict, config: dict, *, force_fresh: bool = Tru
     _print_provider_selection(provider, managed_feature, reconfigure=reconfigure)
     # Shared with the GUI provider-select endpoint (apply_provider_selection): one source of truth for config writes.
     _write_provider_config(provider, config, managed_feature=managed_feature)
+
+    if provider.get("post_setup") == "local_stt":  # the model picked here decides which engine to install
+        from hermes_cli.tools_config_post_setup import _post_setup_local_stt
+        _finish_provider_selection(provider, config, managed_feature)
+        _post_setup_local_stt(config["stt"])
+        return
 
     if not env_vars:
         if provider.get("post_setup"):

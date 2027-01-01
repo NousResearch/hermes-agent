@@ -3,10 +3,10 @@
 import bisect
 import re
 
+from agent.latex_macros import normalize_latex_macros, replace_macros_outside
 from gateway.platforms.helpers import (
     MD_LINK_LABEL, convert_table_to_bullets as _wrap_markdown_tables, unescape_md_link_label)
 from plugins.platforms.telegram.rich_code_regions import map_outside_code
-from plugins.platforms.telegram.telegram_latex import normalize_latex_macros, replace_macros_outside
 
 # Stands in for the ** of a line-start **> expandable-quote opener while emphasis is resolved.
 _EXPANDABLE_QUOTE = "\x00EQ\x00"

@@ -126,8 +126,10 @@ async def test_idle_loop_tick_runs_as_a_fifo_turn_not_beside_it(monkeypatch):
                            what='the first turn to settle and release the session')
     owner = runner.session_store.peek_session_id(key)
 
+    route = {'platform': 'discord', 'chat_id': '42', 'chat_type': 'dm', 'user_id': '42'}
+
     class Loop:
-        state = SimpleNamespace(ticks_fired=1)
+        state = SimpleNamespace(ticks_fired=1, route=route)
 
         def __init__(self, session_id=None):
             pass
@@ -141,8 +143,7 @@ async def test_idle_loop_tick_runs_as_a_fifo_turn_not_beside_it(monkeypatch):
         def abandon_tick(self):
             raise AssertionError('the tick was not admitted')
     monkeypatch.setattr(loops, 'LoopManager', Loop)
-    monkeypatch.setattr(loops, 'goal_blocks_loop_tick', lambda sid: False)
-    route = {'platform': 'discord', 'chat_id': '42', 'chat_type': 'dm', 'user_id': '42'}
+    monkeypatch.setattr(loops, 'goal_blocks_loop_tick', lambda sid, **_kwargs: False)
     await runner._loop_wakeup_fire_one(owner, SimpleNamespace(awaiting_response=False, next_due_at=0, route=route),
                                        1e12, set())
     await async_wait_until(lambda: len(started) >= 2, what='the loop tick turn to start')

@@ -14,6 +14,7 @@ import {
   dismissRestoredDraftNotice,
   mainComposerScope,
   NEW_SESSION_DRAFT_KEY,
+  requestComposerDraftSync,
   rotateFreshDraftKey,
   stashSessionDraft,
   takeSessionDraft
@@ -87,6 +88,31 @@ describe('useComposerDraft — attachment scope stays coherent with the committe
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
     vi.unstubAllGlobals()
     $connection.set(null)
+  })
+
+  it('declines a Library draft flush while the composer holds a queue edit, without disturbing another draft', () => {
+    const queueEditRef: { current: QueueEditState | null } = { current: null }
+
+    function EditingComposer() {
+      useComposerDraft({
+        activeQueueSessionKey: 'session-A',
+        focusKey: null,
+        inputDisabled: false,
+        queueEditRef,
+        sessionId: 'session-A'
+      })
+
+      return null
+    }
+
+    stashSessionDraft('session-A', 'normal draft', [])
+    render(<EditingComposer />)
+    queueEditRef.current = { attachments: [], draft: 'normal draft', entryId: 'queued', sessionKey: 'session-A' }
+    expect(requestComposerDraftSync('flush', 'main', 'session-A')).toBe(false)
+    expect(requestComposerDraftSync('flush', 'main', 'session-B')).toBe(true)
+    expect(takeSessionDraft('session-A').text).toBe('normal draft')
+    queueEditRef.current = null
+    expect(requestComposerDraftSync('flush', 'main', 'session-A')).toBe(true)
   })
 
   it('clears the outgoing session attachments by the layout phase right after switching sessions', () => {
@@ -969,6 +995,16 @@ describe('useComposerDraft — touch never re-enters the editor on its own', () 
     expect(globalThis.document.activeElement).not.toBe(draft.editorRef.current)
     act(() => draft.focusInput())
     expect(globalThis.document.activeElement).toBe(draft.editorRef.current)
+  })
+
+  it('restores a switched chat draft on touch without moving selection into the unfocused composer', () => {
+    stashSessionDraft('touch-clear', 'saved draft', [])
+    const { rerender } = render(<TouchDraft sessionId="touch-focus" />)
+    window.getSelection()?.removeAllRanges()
+    rerender(<TouchDraft sessionId="touch-clear" />)
+
+    expect(draft.editorRef.current?.textContent).toBe('saved draft')
+    expect(draft.editorRef.current?.contains(window.getSelection()?.anchorNode ?? null)).toBe(false)
   })
 
   // iOS treats a selection placed in a contenteditable during a tap as focus,

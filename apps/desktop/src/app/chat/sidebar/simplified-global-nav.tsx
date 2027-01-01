@@ -67,6 +67,7 @@ import {
   CRON_ROUTE,
   isOverlayView,
   isWorkspaceRevealInProgress,
+  MAIL_ROUTE,
   NEW_CHAT_ROUTE,
   PROFILES_ROUTE,
   sessionRoute,
@@ -80,7 +81,15 @@ import { navigateToSessionVisit } from '../../shell/session-history'
 import { $openSheet } from '../../shell/shell-sheet'
 import type { SidebarNavItem } from '../../types'
 
-import { type ChatReturn, focusedTile, noteTileFocus, refreshTileFocus, rememberChat, restoreChat } from './chat-return'
+import {
+  type ChatReturn,
+  focusedTile,
+  noteTileFocus,
+  refreshTileFocus,
+  rememberChat,
+  restoreChat,
+  shareChatReturn
+} from './chat-return'
 import { INBOX_NAV_ITEM, inboxNavShown } from './inbox-nav-badge'
 import { useIaNavigationMetrics } from './use-ia-navigation-metrics'
 import { useSimplifiedPluginPages } from './use-simplified-plugin-pages'
@@ -118,8 +127,10 @@ function trackChatReturn(returnToChat: { current: ChatReturn | null }): () => vo
   })
 
   const stopOpen = $userSessionOpenRevision.listen(() => refreshTileFocus(returnToChat.current))
+  const stopSharing = shareChatReturn(returnToChat)
 
   return () => {
+    stopSharing()
     stopPane()
     stopOpen()
   }
@@ -930,6 +941,16 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       route: ARTIFACTS_ROUTE,
       active: view === 'artifacts',
       metric: 'ia.rail.artifacts',
+      spot: undefined
+    },
+    {
+      id: 'mail',
+      label: 'Mail',
+      icon: 'mail',
+      area: 'mail',
+      route: MAIL_ROUTE,
+      active: view === 'mail',
+      metric: 'ia.rail.capabilities',
       spot: undefined
     },
     // Figma's Routines glyph is a clock (16292:15264).

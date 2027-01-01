@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 # Not a config key: a user-tunable wait with clamp rails was a foot-gun (PR1 shipped one, unmerged).
 # As long as a connect link lives (10 minutes), so a slow authorization settles connected, not failed.
 OPERATION_DEADLINE_SECONDS = 600.0
+# Why a row that was still waiting for its browser sign-in at the deadline is not connected.
+SIGN_IN_UNFINISHED = "The sign-in was not finished in time."
 
 
 class IllegalTransition(ValueError):
@@ -207,6 +209,9 @@ class ConnectionOperation:
             self.settled_by = by
             for target in self.targets:
                 if not target.resolved:
+                    if target.kind == "mcp" and target.state in (TargetState.pending, TargetState.initiated):
+                        # Text about the open card says nothing about the outcome; a failure keeps its reason.
+                        target.detail = SIGN_IN_UNFINISHED if by == SettleReason.deadline and target.connect_url else ""
                     target.state = TargetState.not_connected
             self._settled_snapshot = self._bump_locked()
             outcomes = ", ".join(f"{t.name}={t.state.value}" for t in self.targets)
@@ -222,6 +227,8 @@ class ConnectionOperation:
                 for target in self.targets:
                     if not target.resolved:
                         target.detail = detail
+                        if target.kind == "mcp":  # its reason survives the settle
+                            target.state = TargetState.failed
         self.settle(SettleReason.interrupt)
 
     def settle_if_all_resolved(self) -> bool:

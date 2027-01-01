@@ -4,13 +4,14 @@ Desktop and Ink both submit ``skill``/``send`` results with their own input ID.
 Executing those here would double-submit and bypass their retry identity.
 """
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import logging
 import os
 from pathlib import Path
 import shlex
 import time
 
+from agent.i18n_styles import capture_styles
 from gateway.session_cron_commands import cron_read
 from persistence.core.errors import AuthorityRefusal
 
@@ -64,6 +65,8 @@ _INFO_READS = frozenset({'toolsets', 'platforms'})
 _OWNER_COMMANDS = frozenset({'cron'})
 # Commands that move the session's goal/loop state (a saved heartbeat answers to /loop too): every viewer's cards repaint after them.
 _AUTOMATION_COMMANDS = frozenset({'goal', 'loop'})
+# Answers whose formatting a viewer draws: their styled runs go out beside the text (agent/i18n_styles.py).
+_STYLED_COMMANDS = frozenset({'usage', 'status', 'title', 'personality'})
 
 # Kanban verbs that only read the board. ``create`` would also subscribe the LOCAL chat to
 # messaging notifications, and every other verb mutates the board.
@@ -141,6 +144,8 @@ REFUSAL_HINTS = {
     'backup': 'Run `hermes backup --quick` or `hermes profile export|import` in a terminal.',
     'platforms pause': 'Send `/platforms pause <name>` from a messaging chat: it acts on the running gateway.',
     'platforms resume': 'Send `/platforms resume <name>` from a messaging chat: it acts on the running gateway.',
+    'suggestions': 'Accept, dismiss, or add suggestions from a messaging chat (Telegram, Discord, Slack, ...) '
+                   'or the classic CLI (`hermes --cli`): accepted jobs deliver to that chat.',
     'handoff': 'Hand off from the classic CLI: `hermes --cli --resume <session>`, then /handoff <platform>.',
     'pet hatch': 'Generate a pet from the classic CLI (`hermes --cli`, then /pet hatch), or use /pet to pick one.',
     'worktree': 'Start in a fresh worktree with `hermes -w`, or use the classic CLI (`hermes --cli`).',
@@ -169,6 +174,22 @@ def local_admission_refusal(canonical, source):
             and getattr(source, 'platform', None) == Platform.LOCAL):
         return REFUSAL_HINTS[canonical]
     return None
+
+
+def suggestions_prompt_reply(event) -> str:
+    """A gateway turn's ``/suggestions`` (``prompt.submit``): the shipped command with the event's
+    own origin, so an accepted schedule answers here. A local session offers only its bare read
+    whichever way the command arrives — ``command_verdict`` fences ``slash.exec`` and
+    ``command.dispatch`` before they reach it; the prompt path is fenced here."""
+    from gateway.config import Platform
+    from gateway.run import _command_origin_for_source
+    from hermes_cli.suggestions_cmd import handle_suggestions_command
+    args = (event.get_command_args() or "").strip()
+    if event.source.platform == Platform.LOCAL and args:
+        return REFUSAL_HINTS['suggestions']
+    return handle_suggestions_command(
+        args, origin=_command_origin_for_source(event.source),
+        surface="local" if event.source.platform == Platform.LOCAL else "gateway")
 
 
 def drop_local_confirm(session_key):
@@ -227,9 +248,9 @@ def command_verdict(name, arg=''):
 # the client submits): only these take ``attachments``, and their result always says whether that agent
 # took what the command carried (``attachments_used``: its files, or its expanded ``@`` references).
 # /review hands images to the reviewer natively; /refine's fork takes images, audio and video natively (it
-# has no tools to inspect them) and reads other files as path notes. A client that cannot see what a quick
+# has no tools to inspect them) and reads other files as path notes. /loop keeps them for its runs. A client that cannot see what a quick
 # alias resolves to sends its files anyway: any other command refuses them before anything runs.
-_ATTACHMENT_COMMANDS = frozenset({'review', 'refine'})
+_ATTACHMENT_COMMANDS = frozenset({'review', 'refine', 'loop'})
 
 
 def _parse(params, dispatch):
@@ -500,7 +521,7 @@ def _session_workspace(runner, source):
     reads the caller's checkout instead of the gateway process's configured directory."""
     import json
     from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-    from gateway.session_policy import policy_for_source
+    from gateway.session_policy import policy_for_source, route_scope
     from agent.runtime_scope import bind_terminal_policy
     from terminal_backends.terminal_scope import reset_terminal_scope
     policy = policy_for_source(runner, source)
@@ -512,7 +533,8 @@ def _session_workspace(runner, source):
     owner = getattr(active_authority(runner), 'profile_id', None)
     terminal_token = bind_terminal_policy(json.loads(policy.terminal_json), profile_home=owner)
     try:
-        yield
+        with route_scope(policy):
+            yield
     finally:
         reset_terminal_scope(terminal_token)
         reset_session_cwd(cwd_token)
@@ -728,7 +750,8 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     # Use the registry's existing busy contract, not a local approximation.
     from gateway.session_info_reads import pinned_session_entry
     with (_profile_runtime_scope(home), _session_workspace(runner, live.source), capture() as sink,
-          _accepting(before), pinned_session_entry(pinned)):
+          _accepting(before), pinned_session_entry(pinned),
+          capture_styles() if canonical in _STYLED_COMMANDS else nullcontext() as styles):
         if authority._handle(ref).execution_state != 'idle':
             output = await runner._dispatch_busy_slash_command(event, definition, live.route, live.source)
         elif canonical in _PROMPT_COMMANDS:
@@ -761,8 +784,12 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         return {'type': 'send', 'message': prompt, 'display': sink.display or typed,
                 **({'goal_resume': sink.goal_resume} if sink.goal_resume else {}),
                 **({'notice': notice} if notice else {})}
-    used = {'attachments_used': sink.attachments_used} if canonical in _ATTACHMENT_COMMANDS else {}
-    return {'type': 'exec', 'output': '\n'.join(filter(None, [*sink.notices, _text(output)])), **used}
+    asked = canonical in _ATTACHMENT_COMMANDS and (canonical != 'loop' or params.get('attachments') is not None)
+    used = {'attachments_used': sink.attachments_used} if asked else {}
+    text = '\n'.join(filter(None, [*sink.notices, _text(output)]))
+    if styles is None:
+        return {'type': 'exec', 'output': text, **used}
+    return {'type': 'exec', 'output': styles.plain(text), 'segments': styles.segments(text)}
 
 
 def _text(output):

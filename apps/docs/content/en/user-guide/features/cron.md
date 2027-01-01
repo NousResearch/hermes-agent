@@ -482,6 +482,20 @@ creates a new draft, so check the list first. A retry cannot restore a deleted
 or expired routine. The profile keeps an empty marker named by a hash of the
 draft key, not the routine's name, instructions, or schedule.
 
+To make a routine by typing, open **Routines** and write what should happen and when
+in the field at the top, for example `every weekday at 8, summarize my unread mail`.
+Enter opens a new chat with the agent you are using and sends the request. Hermes asks
+for what is missing or suggests it, then shows a card with the name, the time and the
+first run: Enter or **Allow** saves the routine, and it appears in **Routines**. Without a
+connected model or machine nothing is sent, and the text stays in the field. **New routine** opens the form.
+
+To change a routine in words instead of the form, open it in **Routines** and choose
+**Ask agent to edit**. Desktop opens a new chat with that routine's own agent, on
+the machine it lives on, and fills the composer with an unsent request naming the
+routine and its job id, so another agent's routine with the same name is never the
+one changed. Finish the sentence and send it when ready. The request also asks the
+agent to say so, rather than create a new routine, if the job no longer exists.
+
 Pausing prevents automatic fires, not operator overrides: existing
 explicit **Run now** / force-run behavior remains available and can resume and run
 the job. It is not a security boundary against an operator who can run jobs.
@@ -604,7 +618,10 @@ passes. Unknown attempts are audit records and are never automatically rerun.
 
 Inspect recent attempts with `hermes cron runs [job-id] --limit 20` (alias:
 `history`); each row shows the run's status and what happened to its message
-(`delivery=delivered`, `NOT delivered`, `nothing sent`, …). Terminal history is bounded; active attempts are never pruned. The
+(`delivery=delivered`, `NOT delivered`, `nothing sent`, …). Terminal history is bounded: the newest
+1,000 runs across all jobs, plus at least the newest 30 of every recurring job, so a
+frequent job cannot push out a weekly one. Deleted and one-time jobs get no extra
+share. Active attempts are never pruned. The
 ledger is included in quick backups.
 
 Scheduled attempts also record their exact scheduled instant, separately from
@@ -671,11 +688,15 @@ run-nows (`cronjob run`, dashboard Run), whose one-off prompt is used up by the
 failed run and whose pending scheduled slot must stay in place. Their failure
 alerts as usual.
 
+A one-time job gets the same 5, 15 and 30 minute re-runs when the provider was
+down, but only if it may run late (`--catch-up on`), and only for that cause.
+Any other one-time job fails once and alerts. A run in which the model replied
+even once is never repeated, so the task is not done twice.
+
 While a re-run is pending, the interim failure notice is suppressed — you get
 the real result when a re-run succeeds, or a normal failure alert once the
 ladder is exhausted. Any run that gets past the transient gate (success or
-failure) resets the ladder. One-shot jobs are excluded: their dispatch
-accounting is at-most-times and a consumed dispatch is never resurrected.
+failure) resets the ladder.
 Retries never fire past the schedule's own next occurrence when that comes
 sooner.
 
@@ -899,6 +920,17 @@ policy is rebuilt once as a fresh chat of that client (the Desktop gets its norm
 rebuilt for it. That one turn re-sends the prompt prefix uncached; afterwards the conversation is
 cached like any other chat. A run that is still executing stays read-only until it finishes, and
 a reply from the CLI or TUI keeps the run read-only.
+
+### Replying in a job's chat
+
+A job's chat only ever runs that job. Type a message into one that is not an Inbox item and it
+continues in a new ordinary chat instead: the job's transcript is copied there, your message runs as
+its next turn with your normal model and tools, in the job's `workdir` when it has one, and the job's
+chat keeps a note saying so. The job is not run again, and each message you send from the job's chat
+starts its own new chat, which the Desktop app opens for you. A reply from the CLI or TUI, which
+cannot follow it there, keeps the run read-only, as does a message sent before a gateway restart
+that was still waiting for the job to finish. A message with attachments is refused with a card
+asking you to start a new chat, and so are messages no person typed, such as a `hermes chat -q` run.
 
 ### Bot Chat delivery (`bot-chat`)
 
@@ -1141,6 +1173,8 @@ A whole reply that is a damaged marker also stays silent: one dropped, extra, sw
 
 Failed jobs always deliver regardless of the `[SILENT]` marker — only successful runs can be silenced. For quiet monitoring jobs, prompt the agent to reply with only `[SILENT]` when there is nothing to report.
 
+Hermes also tells the agent to report a check that failed or did not finish instead of staying silent, unless the job sets its own rule for failures. Smaller models can still miss this, so say it in the prompt when it matters (`Tell me if any check fails`). If you want fewer alerts, put your rule in the prompt, for example `Alert me only after 3 failures in a row` or `Ignore the staging site when it is unreachable`.
+
 ### Declaring a failed run
 
 Runtime failures (exceptions, timeouts, an unreachable model) mark a run as failed. When the agent itself
@@ -1367,6 +1401,11 @@ A failed agent run records a concise `last_error`, visible in job listings and `
 with credential patterns and URL credentials redacted (including previously stored errors).
 This is separate from `last_fire_error` (scheduler handoff) and `last_delivery_error` (delivery).
 Those fields can correctly be empty when the agent itself failed.
+
+For a failed script or monitor source, `last_error` is the script's own captured output. The CLI,
+Desktop and the API show it as stored. The agent's `cronjob_manage` tool and the result of a
+manual run it started show only a short line such as `Script exited with code 1` plus a pointer
+to `hermes cron runs <job_id>`, because what the agent reads can end up in a chat reply.
 
 For a connection failure, inspect the run document under `cron/output/<job_id>/` in the active
 Hermes home. Its `## Error` section includes the chained traceback, with credential patterns

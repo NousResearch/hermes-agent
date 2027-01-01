@@ -107,6 +107,23 @@ class TestSubdirectoryHintTracker:
 
 
 
+    def test_v4a_patch_headers_load_each_edited_directorys_rules_once(self, project):
+        """A V4A patch leaves ``path`` empty; the directories come from its file headers."""
+        tracker = SubdirectoryHintTracker(working_dir=str(project))
+        v4a = ("*** Begin Patch\n*** Add File: backend/src/util.py\n+x = 1\n"
+               "*** Update File: frontend/app.ts\n@@\n-a\n+b\n*** End Patch")
+        result = tracker.check_tool_call("patch", {"path": "", "patch": v4a})
+        assert result is not None
+        assert result.count("Backend-specific instructions") == 1 and result.count("Frontend rules") == 1
+        assert tracker.check_tool_call("patch", {"path": "", "patch": v4a}) is None
+
+    def test_v4a_relative_header_after_cd_uses_the_file_the_patch_changed(self, project):
+        tracker = SubdirectoryHintTracker(working_dir=str(project))
+        v4a = "*** Begin Patch\n*** Update File: frontend/app.ts\n@@\n-a\n+b\n*** End Patch"
+        done = json.dumps({"success": True, "files_modified": [str(project / "backend" / "src" / "app.ts")]})
+        result = tracker.check_tool_call("patch", {"patch": v4a}, done + "\n\nnote")
+        assert "Backend-specific instructions" in result and "Frontend rules" not in result
+
     def test_workdir_arg(self, project):
         """The workdir argument from terminal tool is checked."""
         tracker = SubdirectoryHintTracker(working_dir=str(project))

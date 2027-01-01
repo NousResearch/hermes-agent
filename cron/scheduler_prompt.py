@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
 from hermes_time import now as _hermes_now
 from typing import Optional
@@ -135,6 +136,35 @@ def _archive_answer(archive: str) -> str | None:
             or _sched._is_cron_silence_response(answer)):
         return None
     return answer
+
+
+def redact_run_document(document: str, redact: Callable[[str], str]) -> str:
+    """*document* masked part by part with its length frames recounted, for the last write that masks it.
+
+    Masking changes lengths, so frames stamped before it no longer fit and ``_archive_answer`` found no
+    answer (#153079). Text without intact frames is masked as a whole."""
+    prompt_at = _PROMPT_FRAME_RE.search(document)
+    if prompt_at is None or document.find(_PROMPT_HEADING) != prompt_at.end() - len(_PROMPT_HEADING):
+        return redact(document)
+    try:
+        prompt_end = prompt_at.end() + int(prompt_at.group(1))
+        response_at = _RESPONSE_FRAME_RE.match(document, prompt_end + len(_PROMPT_SEPARATOR))
+        response_length = int(response_at.group(1)) if response_at else -1
+    except (ValueError, OverflowError):  # a stamp no writer made
+        return redact(document)
+    if response_at is None or len(document) != response_at.end() + response_length + len(_RESPONSE_TERMINATOR):
+        return redact(document)
+    title, prompt, response = map(redact, (document[:prompt_at.start()], document[prompt_at.end():prompt_end],
+                                           document[response_at.end():-len(_RESPONSE_TERMINATOR)]))
+
+    def framed(prompt_stamp: object, response_stamp: object) -> str:
+        return (f"{title}{_PROMPT_FRAME}{prompt_stamp}\n{_PROMPT_HEADING}{prompt}{_PROMPT_SEPARATOR}"
+                f"{_RESPONSE_FRAME}{response_stamp}\n{_RESPONSE_HEADING}{response}{_RESPONSE_TERMINATOR}")
+
+    whole = redact(document)
+    if whole != framed(prompt_at.group(1), response_at.group(1)):
+        return whole  # a secret spans two parts (a private key cut by the prompt's end)
+    return framed(len(prompt), len(response))
 
 
 def _clip_to_context_budget(text: str, output_file: Path, limit: int) -> str:
@@ -329,7 +359,9 @@ _CRON_HINT = (
     "the task now. NEVER create or update a cron job because of "
     "recurring or future-schedule language in the task prompt below; "
     "treat phrasing like \"each Monday\" or \"every day at 9\" as "
-    "context for this run, not as a request to schedule another job.]\n\n"
+    "context for this run, not as a request to schedule another job. "
+    "Report a check that failed or could not be verified instead of answering "
+    "[SILENT], unless the job sets its own rule for failures.]\n\n"
 )
 
 
@@ -431,7 +463,7 @@ def _build_job_prompt(
         # instruction carries the volatile per-run data (cron hint + prompt + script output + run context).
         # See #81867.
         stable_prefix = append_user_instruction(parts, prompt)
-    assembled = _scan_assembled_cron_prompt("\n".join(parts), job, has_skills=True)
+    assembled = _scan_assembled_cron_prompt("\n".join(parts), job, has_skills=True, user_prompt=user_prompt)
     if (
         stable_prefix
         and len(assembled) > len(stable_prefix)
@@ -452,18 +484,20 @@ def _scan_assembled_cron_prompt(
     and cron auto-approves tool calls. Tier by what the prompt CONTAINS: user prompt + hint only →
     STRICT ``_scan_cron_prompt``; skills or injected data → LOOSER ``_scan_cron_skill_assembled``
     (command-shape patterns dropped, invisible unicode sanitized not blocked, so a false positive
-    cannot permanently kill a job); injected data without skills also scans ``user_prompt`` STRICT.
+    cannot permanently kill a job), and ``user_prompt`` on its own STRICT. With skills, invisible unicode
+    in ``user_prompt`` is stripped before that scan; without skills it blocks.
 
     Since cron runs non-interactively (auto-approves tool calls), a malicious skill carrying an injection
     payload bypassed every gate. See #3968.
     """
     from tools.cronjob_tools import _scan_cron_prompt
-    from cron.prompt_scan import _scan_cron_skill_assembled
+    from cron.prompt_scan import _scan_cron_skill_assembled, _strip_invisible_unicode
     if has_skills or has_injected_data:
         # The cleaned (sanitized) prompt is what actually runs.
         assembled, scan_error = _scan_cron_skill_assembled(assembled)
-        if not scan_error and not has_skills and user_prompt:
-            scan_error = _scan_cron_prompt(user_prompt)
+        if not scan_error and user_prompt:
+            # Skill jobs always ran with these characters stripped; refusing them now would stop stored jobs.
+            scan_error = _scan_cron_prompt(_strip_invisible_unicode(user_prompt)[0] if has_skills else user_prompt)
     else:
         scan_error = _scan_cron_prompt(assembled)
     if scan_error:

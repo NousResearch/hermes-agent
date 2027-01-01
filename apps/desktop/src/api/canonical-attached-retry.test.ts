@@ -9,12 +9,13 @@ import { HermesGateway } from './client'
 // admission is known. The attached /retry therefore sends a plain submit and never a rewind.
 const IMAGE = { path: '/tmp/a.png', mime: 'image/png' }
 
-async function wire(params: Record<string, unknown>, refuseSubmit: boolean) {
+async function wire(params: Record<string, unknown>, refuseSubmit: boolean, staleRewinds = 0) {
   const wsPackage = 'ws'
   const { WebSocketServer } = await import(wsPackage)
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
   await new Promise<void>(resolve => server.once('listening', resolve))
   const sent: Array<{ method: string; params: Record<string, unknown> }> = []
+  let revision = 4
 
   server.on('connection', (socket: any) => {
     socket.on('message', (bytes: Buffer) => {
@@ -29,12 +30,18 @@ async function wire(params: Record<string, unknown>, refuseSubmit: boolean) {
 
       if (frame.method === 'session.resume') {
         return reply({
-          result: { session_id: 's', stored_session_id: 's', revision: 4, execution_generation: 2, running: false, messages: [], prompts: [] }
+          result: { session_id: 's', stored_session_id: 's', revision, execution_generation: 2, running: false, messages: [], prompts: [] }
         })
       }
 
       if (frame.method === 'session.mutate') {
-        return reply({ result: { session_id: 's', revision: 5, rewound_count: 2 } })
+        revision += 1
+
+        if (staleRewinds-- > 0) {
+          return reply({ error: { code: 4001, message: 'revision_conflict', data: { reason: 'revision_conflict', revision, execution_generation: 2 } } })
+        }
+
+        return reply({ result: { session_id: 's', revision, rewound_count: 2 } })
       }
 
       if (refuseSubmit) {
@@ -93,4 +100,17 @@ test('a truncating canonical submit is not atomic: the rewind lands before a ref
 
   expect(run.outcome).toBe('refused')
   expect(run.methods).toEqual(['session.mutate', 'prompt.submit'])
+})
+
+// Edit or Restore while a reply runs: the rewind leaves right after the stop, and the stopped turn commits before
+// it arrives. Only the stopped reply was saved, so the edit must not fail. A pick that waited for that turn commits
+// right after it, so the first retry can meet a newer revision too. It never loops.
+test.each([
+  [1, 'admitted', ['session.mutate', 'session.mutate', 'prompt.submit']],
+  [2, 'admitted', ['session.mutate', 'session.mutate', 'session.mutate', 'prompt.submit']],
+  [3, 'refused', ['session.mutate', 'session.mutate', 'session.mutate']]
+])('a rewind that met a newer revision is sent again, twice at most (%i refused: %s)', async (staleRewinds, outcome, methods) => {
+  const run = await wire({ session_id: 's', submission_id: 'r4', text: 'again', confirm_truncate: true, truncate_before_row_id: 9 }, false, staleRewinds)
+
+  expect(run).toMatchObject({ outcome, methods })
 })

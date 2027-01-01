@@ -349,6 +349,44 @@ test('a refused branch retries once at a fresh revision_conflict, never on stale
   expect(protocol.retryableFence(whole, { data: { reason: 'stale_generation', revision: 4, execution_generation: 1 } })).toBe(false)
 })
 
+test('a refused edit retries while the transcript did not move, a typed /undo never', () => {
+  const protocol = new CanonicalDesktopProtocol()
+  protocol.result('session.resume', { session_id: 's' }, { session_id: 's', revision: 3, execution_generation: 1 })
+  const edit = { session_id: 's', target_message_id: 7 }
+  const undo = { ...edit, derived_target: true, expected_revision: 3, expected_generation: 1 }
+  const refusal = (reason: string, execution_generation: number) => ({ data: { reason, revision: 4, execution_generation } })
+  const rewind = protocol.prepare('session.rewind', edit)
+
+  // The stopped turn commits while the rewind is on its way: the next revision, the same generation.
+  expect(protocol.retryableFence(rewind, refusal('revision_conflict', 1))).toBe(true)
+  // A new turn or another window's rewind moves the generation: this window has not shown that chat yet.
+  expect(protocol.retryableFence(rewind, refusal('revision_conflict', 2))).toBe(false)
+  expect(protocol.retryableFence(rewind, refusal('stale_generation', 1))).toBe(false)
+
+  protocol.failure(rewind, refusal('revision_conflict', 1))
+  expect(protocol.prepare('session.rewind', edit)).toMatchObject({ expected_revision: 4, expected_generation: 1, payload: { target_message_id: 7 } })
+  expect(protocol.retryableFence(protocol.prepare('session.rewind', undo), refusal('revision_conflict', 1))).toBe(false)
+
+  // A model or effort picked during the turn lands right after it: a new generation, the same messages.
+  const updated = (payload: Record<string, unknown>) => protocol.event({ type: 'session.updated', session_id: 's', payload })
+  const late = protocol.prepare('session.rewind', edit)
+  updated({ operation: 'reasoning', execution_generation: 2 })
+  updated({ operation: 'model', execution_generation: 3 })
+  expect(protocol.retryableFence(late, refusal('revision_conflict', 3))).toBe(true)
+  // This window already knows of a newer generation than the refusal names.
+  expect(protocol.retryableFence(late, refusal('revision_conflict', 1))).toBe(false)
+  // Another window's rewind came first, then a pick.
+  updated({ operation: 'rewind', execution_generation: 4 })
+  updated({ operation: 'model', execution_generation: 5 })
+  expect(protocol.retryableFence(late, refusal('revision_conflict', 5))).toBe(false)
+  // A pick that waits for the turn names the generation that turn made.
+  protocol.failure(late, refusal('revision_conflict', 5))
+  const waiting = protocol.prepare('session.rewind', edit)
+  expect(protocol.retryableFence(waiting, refusal('revision_conflict', 5))).toBe(true)
+  updated({ operation: 'model', status: 'deferred', execution_generation: 6 })
+  expect(protocol.retryableFence(waiting, refusal('revision_conflict', 6))).toBe(false)
+})
+
 test('mints v4 create, submit and mutation ids where crypto.randomUUID is absent (plain-HTTP LAN origin)', () => {
   const V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
   vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) })

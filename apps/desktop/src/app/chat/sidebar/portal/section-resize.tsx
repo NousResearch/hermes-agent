@@ -48,9 +48,11 @@ const clampTo = ({ max, min }: SectionBounds, height: number) => Math.round(Math
 /** Puts the section under the resized rules at the height it has now. The stock split can hold a
  *  section below its cap to keep Agents' floor; without this the edge would jump down at the press.
  *  `held` is the section under this one when it competes for the same room (Group chats, under
- *  Pinned): frozen too, or it would take the room Agents gives up before this one can. Returns what
- *  ends it; the section's own height is the caller's to set. */
-function holdHeight(section: HTMLElement, held: HTMLElement | null): () => void {
+ *  Pinned): frozen too, or it would take the room Agents gives up before this one can. `gesture`
+ *  marks a real press — the one event allowed to hold stock Pinned, so a passive measure (the
+ *  observer, a focus, a keyboard step) never writes what a later window change would trap it at.
+ *  Returns what ends it; the section's own height is the caller's to set. */
+function holdHeight(section: HTMLElement, held: HTMLElement | null, gesture = false): () => void {
   const height = section.offsetHeight
   // A section sized by hand holds its own height already: freezing it would fight the saved
   // max-height it renders with, and it cannot grow into the room this one takes anyway.
@@ -58,10 +60,12 @@ function holdHeight(section: HTMLElement, held: HTMLElement | null): () => void 
   // Stock Pinned above Group chats is held by the stylesheet instead of an inline max-height: the
   // rule it reads is scoped to a Group chats that is being sized or was sized, so the gesture's
   // height comes back to the stock share the moment Delete clears it. `frozen` must stay null
-  // there, or the inline max-height would outlive the rule and pin Pinned for good.
+  // there, or the inline max-height would outlive the rule and pin Pinned for good. A press writes
+  // it even beside a Group chats already sized by hand: the reloaded height must still move under
+  // the pointer with Pinned steady.
   const above = stock?.dataset.slot === 'pinned-section' ? stock : null
 
-  if (above?.dataset.open === 'true' && !section.hasAttribute('data-resized')) {
+  if (gesture && above?.dataset.open === 'true') {
     above.style.setProperty('--portal-pin-at-group-resize', `${above.offsetHeight}px`)
   }
 
@@ -81,6 +85,15 @@ function holdHeight(section: HTMLElement, held: HTMLElement | null): () => void 
 /** The section right under `section` in the column, when it shares the room this one takes. */
 export function sectionUnder(section: HTMLElement | null, slot: string): HTMLElement | null {
   return section?.parentElement?.querySelector<HTMLElement>(`:scope > [data-slot='${slot}']`) ?? null
+}
+
+/** Hands stock Pinned back its own share: the gesture's hold is only for the gesture. */
+function clearPinnedHold(section: HTMLElement, slot: string | undefined): void {
+  const above = slot ? sectionUnder(section, slot) : null
+
+  if (above?.dataset.slot === 'pinned-section') {
+    above.style.removeProperty('--portal-pin-at-group-resize')
+  }
 }
 
 /** Bounds as they are once the section has been sized by hand: Agents' resized floor applies, so
@@ -145,6 +158,11 @@ export function SectionResizeHandle({
       return null
     }
 
+    // Back on the stock split (a Delete, a collapse, an unmount): no gesture holds Pinned now.
+    if (!section.matches('[data-resizing], [data-resized]')) {
+      clearPinnedHold(section, heldSelector)
+    }
+
     const next = resizedBounds(section, heldSelector ? sectionUnder(section, heldSelector) : null)
     setBounds(next)
 
@@ -162,7 +180,19 @@ export function SectionResizeHandle({
 
     const observer =
       section && typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(() => !endDragRef.current && measure())
+        ? new ResizeObserver(entries => {
+            if (endDragRef.current) {
+              return
+            }
+
+            // A window or a column the sidebar gave room to moves stock Pinned: the height one
+            // gesture found is stale, and holding it would trap Pinned at an old small share.
+            if (column && entries.some(entry => entry.target === column)) {
+              clearPinnedHold(section, heldSelector)
+            }
+
+            measure()
+          })
         : null
 
     if (section) {
@@ -173,14 +203,31 @@ export function SectionResizeHandle({
       }
     }
 
+    // Pinned's own state is the other way the held height goes stale: collapsed or reopened, sized
+    // by hand, or grown past the two rows that keep it out of the three-or-more share.
+    const pinned = heldSelector ? sectionUnder(section, heldSelector) : null
+    let pinnedObserver: MutationObserver | null = null
+
+    if (pinned && typeof MutationObserver !== 'undefined') {
+      pinnedObserver = new MutationObserver(() => {
+        if (!endDragRef.current) {
+          clearPinnedHold(section, heldSelector)
+        }
+      })
+      pinnedObserver.observe(pinned, { attributeFilter: ['data-many', 'data-open', 'data-resized'], attributes: true })
+    }
+
     return () => {
       observer?.disconnect()
+      pinnedObserver?.disconnect()
       endDragRef.current?.()
-      // No frame may come after this one: let go now.
+      // No frame may come after this one: let go now. The release is one-shot, so an unmount that
+      // asks again cannot strip a Group chats height set by hand in the meantime.
       cancelAnimationFrame(settleFrameRef.current)
+
       releaseRef.current?.()
     }
-  }, [measure, sectionRef])
+  }, [heldSelector, measure, sectionRef])
 
   const start = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -200,8 +247,19 @@ export function SectionResizeHandle({
       const startY = event.clientY
       const startCap = section.style.maxHeight
       // Agents' resized floor applies from the press, so the stop is measured against it.
-      const release = holdHeight(section, heldSelector ? sectionUnder(section, heldSelector) : null)
-      releaseRef.current = release
+      const release = holdHeight(section, heldSelector ? sectionUnder(section, heldSelector) : null, true)
+      // One release per gesture: the frame that follows it and an unmount both ask, and a second run
+      // would strip a Group chats height set by hand in the meantime.
+      let released = false
+
+      releaseRef.current = () => {
+        if (released) {
+          return
+        }
+
+        released = true
+        release()
+      }
       const range = sectionBounds(section)
       // Pointer travel is in screen pixels; under the Webapp's UI scale the CSS height is not.
       const scale = browserUiScale(section) || 1
@@ -255,7 +313,7 @@ export function SectionResizeHandle({
         // Agents' resized floor hands over from the gesture to the saved height after React has
         // marked the section, and the strip's values are read from that settled layout.
         settleFrameRef.current = requestAnimationFrame(() => {
-          release()
+          releaseRef.current?.()
           measure()
         })
       }

@@ -299,6 +299,65 @@ describe('Group chats ↔ Agents divider', () => {
     expect(groups.style.maxHeight).toBe('500px')
   })
 
+  it('keeps the height Group chats was given when Pinned unmounts mid-frame', () => {
+    const pinnedRef: { current: HTMLElement | null } = { current: null }
+    const column = render(
+      <div className="portal-sidebar-sections">
+        <section
+          className="portal-section"
+          data-open="true"
+          data-slot="pinned-section"
+          ref={node => {
+            pinnedRef.current = node
+          }}
+        >
+          <div className="portal-section-header" />
+          <div className="portal-section-scroll">
+            <div className="portal-session-item" />
+          </div>
+        </section>
+        <section className="portal-section" data-open="true" data-slot="group-chats-section">
+          <div className="portal-section-header" />
+          <div className="portal-section-scroll">
+            <div className="portal-session-item" />
+          </div>
+        </section>
+        <section data-slot="agent-section" />
+      </div>
+    )
+    const groups = column.container.querySelector<HTMLElement>("[data-slot='group-chats-section']")!
+
+    box(groups, { offsetHeight: 200 })
+
+    const strip = render(
+      <SectionResizeHandle
+        atom={$portalPinnedSectionHeight}
+        className="portal-pinned-resize"
+        heldSelector="group-chats-section"
+        label="Resize Pinned"
+        sectionId="pinned"
+        sectionRef={pinnedRef}
+        testId="portal-pinned-resize"
+      />
+    )
+    const handle = screen.getByTestId('portal-pinned-resize')
+
+    fireEvent.pointerDown(handle, { button: 0, clientY: 100, pointerId: 1 })
+    fireEvent.pointerMove(window, { clientY: 140, pointerId: 1 })
+    fireEvent.pointerUp(window, { pointerId: 1 })
+    // The release frame has run: whatever it was holding is let go of, once.
+    paintFrames()
+
+    // Group chats is sized by hand from here, and Pinned is taken off the sidebar: an unmount that
+    // ran the stale release again would strip the height Group chats now renders with.
+    groups.setAttribute('data-resized', '')
+    groups.style.maxHeight = '500px'
+    strip.unmount()
+
+    expect(groups.style.maxHeight).toBe('500px')
+    expect(groups.hasAttribute('data-resizing')).toBe(false)
+  })
+
   it('stands down while Group chats is collapsed, even with a height dragged earlier', () => {
     $portalGroupChatsSectionHeight.set(320)
     $portalGroupChatsSectionOpen.set(false)

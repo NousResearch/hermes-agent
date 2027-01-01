@@ -527,11 +527,17 @@
    sash its own strip instead, so the target touches neither. Each section measures the strip as part
    of its saved height, so the column still stops where it looks like it stops. */
 @media (hover: none), (pointer: coarse) {
-  .portal-sidebar-sections:has(> [data-slot='pinned-section'][data-open='true']) {
+  /* Either sash needs the taller caption: a Group chats alone has one too, whether Pinned is empty,
+     collapsed, or gone. */
+  .portal-sidebar-sections:has(> [data-slot='pinned-section'][data-open='true']),
+  .portal-sidebar-sections:has(> [data-slot='group-chats-section'][data-open='true']) {
     --portal-section-caption: calc(
       var(--portal-sidebar-label-top) + var(--portal-touch-target) + var(--portal-sidebar-label-bottom)
     );
-    /* The strip reserved under Pinned's rows for the sash. */
+  }
+
+  /* The strip reserved under Pinned's rows for its sash. */
+  .portal-sidebar-sections:has(> [data-slot='pinned-section'][data-open='true']) {
     --portal-pinned-strip: var(--portal-touch-target);
   }
 
@@ -568,7 +574,8 @@
 /* When the section floors no longer fit (touch, or a very low window), scroll the column instead of
    losing rows. */
 @media (hover: none), (pointer: coarse), (max-height: 35rem) {
-  .portal-sidebar-sections:has(> [data-slot='pinned-section'][data-open='true']) {
+  .portal-sidebar-sections:has(> [data-slot='pinned-section'][data-open='true']),
+  .portal-sidebar-sections:has(> [data-slot='group-chats-section'][data-open='true']) {
     min-height: 0;
     overflow-y: auto;
     /* Agents' scroller overhangs the column by the machine pad on each side: take it in here too, or

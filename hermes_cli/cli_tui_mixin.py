@@ -1434,6 +1434,19 @@ class CLITuiMixin:
         :mod:`hermes_cli.cli_tui.inline_commands`); True when handled."""
         return enter_inline_command(self, event, text, has_images)
 
+    def _tui_echo_busy_submission(self, text: str, note: str) -> None:
+        """Ack a message taken mid-run: the state note, then the message itself.
+
+        The echo goes through the submitted-prompt formatter, so a long or multi-line message
+        shows per ``display.user_message_preview`` instead of the old 80-character preview
+        that cut every mid-run message to its first line.
+        """
+        from cli import _ACCENT, _RST, _cprint
+        if note:
+            _cprint(f"  {_ACCENT}{note}{_RST}")
+        if text:
+            self._print_user_message_preview(text)  # ty: ignore[missing-attribute]
+
     def _tui_enter_while_busy(self, text: str, images: list, payload, mode: str | None = None) -> None:
         """Route busy input per ``busy_input_mode``: steer (provably undelivered falls back to queue;
         consumed/unconfirmed never re-queue), interrupt (redirect or interrupt queue), or queue (#134889 N5)."""
@@ -1455,8 +1468,9 @@ class CLITuiMixin:
                 if accepted in CONSUMED_CORRECTIONS:  # consumed or outcome unknown; never re-queue
                     return
                 if accepted:
-                    preview = text[:80] + ("..." if len(text) > 80 else "")
-                    _cprint(f"  {_ACCENT}{t('cli.tui.steered', preview=preview)}{_RST}")
+                    self._tui_echo_busy_submission(
+                        text,
+                        t("gateway.busy.steered_head") + t("gateway.busy.steered_tail"))
                 else:
                     _effective_mode = "queue"
         if _effective_mode == "queue" and text and not images and self._gateway_queue_store() is not None:
@@ -1479,8 +1493,9 @@ class CLITuiMixin:
             if redirected in CONSUMED_CORRECTIONS:  # consumed or outcome unknown; never re-queue
                 return
             if redirected:
-                preview = text[:80] + ("..." if len(text) > 80 else "")
-                _cprint(f"  {_ACCENT}{t('cli.tui.redirected_turn', preview=preview)}{_RST}")
+                self._tui_echo_busy_submission(
+                    text,
+                    t("gateway.busy.redirected_head") + t("gateway.busy.redirected_tail"))
             else:
                 self._interrupt_queue.put(payload)
         # First-touch onboarding: one-line tip about the /busy knob on the first busy-while-

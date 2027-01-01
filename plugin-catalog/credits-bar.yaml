@@ -1,0 +1,15 @@
+name: credits-bar
+title: Credits Bar
+repo: https://github.com/getafixza/hermes-credits-bar
+sha: 1e22f6a883f58a37ca76247c23994dce9f315947
+description: Monitor supported AI provider credit balances and access billing pages from the Hermes Desktop status bar.
+maintainer: getafixza
+tier: community
+category: desktop
+version: "1.0.1"
+docs_url: https://github.com/getafixza/hermes-credits-bar
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

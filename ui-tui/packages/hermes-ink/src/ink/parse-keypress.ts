@@ -21,8 +21,17 @@ const FN_KEY_RE =
 // ESC[1089::99;5u = Ctrl+С on a Russian layout whose base-layout key is c.
 // Modifier is optional - when absent, defaults to 1 (no modifiers). The
 // shifted/base alternates come from the "report alternate keys" flag.
+//
+// The modifier may also carry an event type (`ESC[97;2:1u` = press / 2 repeat /
+// 3 release). Hermes never asks for it, but a terminal behind a multiplexer
+// can keep the flags a previous application left behind. The event type is
+// captured: a release must not produce a keypress, or every character would
+// arrive twice.
 // eslint-disable-next-line no-control-regex
-const CSI_U_RE = /^\x1b\[(\d+)(?::(\d*)(?::(\d+))?)?(?:;(\d+)(?::\d+)?)?u/
+const CSI_U_RE = /^\x1b\[(\d+)(?::(\d*)(?::(\d+))?)?(?:;(\d+)(?::(\d+))?(?::\d+)*)?u/
+
+/** kitty event type 3 = key release; it must never be treated as a press. */
+const CSI_U_EVENT_RELEASE = '3'
 
 // xterm modifyOtherKeys: ESC [ 27 ; modifier ; keycode ~
 // Example: ESC[27;2;13~ = Shift+Enter. Emitted by Ghostty/tmux/xterm when
@@ -612,16 +621,23 @@ function decodeModifier(modifier: number): {
  * https://sw.kovidgoyal.net/kitty/keyboard-protocol/#functional-key-definitions
  */
 /**
- * The codepoint a CSI u key is named by. A Ctrl/Alt/Super chord whose active
+ * The name of a CSI u key. A Ctrl/Alt/Super chord whose active
  * layout produced a non-ASCII character (Ctrl+С on Russian) is named by its
  * base-layout key when the terminal reported one, so shortcuts keep working on
- * non-Latin layouts; every other key keeps the character it typed.
+ * non-Latin layouts; every other key keeps the character it typed. A key
+ * RELEASE gets no name, so the CSI u branch in input-event.ts swallows it.
  */
-function csiUChordCodepoint(match: RegExpExecArray, mods: { ctrl: boolean; meta: boolean; super: boolean }) {
+function csiUKeyName(match: RegExpExecArray, mods: { ctrl: boolean; meta: boolean; super: boolean }) {
+  if (match[5] === CSI_U_EVENT_RELEASE) {
+    return undefined
+  }
+
   const codepoint = parseInt(match[1]!, 10)
   const base = match[3] ? parseInt(match[3], 10) : undefined
 
-  return base !== undefined && codepoint > 127 && (mods.ctrl || mods.meta || mods.super) ? base : codepoint
+  return keycodeToName(
+    base !== undefined && codepoint > 127 && (mods.ctrl || mods.meta || mods.super) ? base : codepoint
+  )
 }
 
 function keycodeToName(keycode: number): string | undefined {
@@ -810,7 +826,7 @@ function parseKeypress(s: string = ''): ParsedKey {
     // Modifier defaults to 1 (no modifiers) when not present
     const modifier = match[4] ? parseInt(match[4], 10) : 1
     const mods = decodeModifier(modifier)
-    const name = keycodeToName(csiUChordCodepoint(match, mods))
+    const name = csiUKeyName(match, mods)
 
     return {
       kind: 'key',

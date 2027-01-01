@@ -16,6 +16,18 @@ from utils import base_url_host_matches
 logger = logging.getLogger(__name__)
 
 
+def _notify_route_change(agent: Any) -> None:
+    """Tell a live observer (a delegated child relay) which route is now serving. Observers are
+    display-only: a broken callback must never affect the route, and its exception text is not logged."""
+    callback = getattr(agent, "route_change_callback", None)
+    if not callable(callback):
+        return
+    try:
+        callback(model=agent.model, provider=agent.provider)
+    except Exception:
+        logger.warning("Route change callback failed")
+
+
 class RouteEntryClient(NamedTuple):
     """What the fallback swap builds for an entry. ``client`` is None when the provider has no
     usable client; ``model`` is normalized for the provider (a MoA entry keeps its preset name)."""
@@ -143,6 +155,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     _rescope_fallback_extra_body(agent, old_model, old_provider, old_base_url)
     if commit_pool_choice and choice is not None:
         choice.commit()
+    _notify_route_change(agent)
     return old_model, old_provider
 
 
@@ -329,3 +342,4 @@ def reinstall_primary_runtime(
     agent._fallback_activated = False
     agent._fallback_index = 0
     agent._rate_limit_backoff_count = 0
+    _notify_route_change(agent)

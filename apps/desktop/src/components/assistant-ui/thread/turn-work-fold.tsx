@@ -470,6 +470,7 @@ function turnWorkAction(rowId: string, index: number, part: WorkPart): TurnWorkA
             ...(childDuration !== undefined ? { durationSeconds: childDuration } : {}),
             goal: row.goal,
             id: row.id,
+            ...(row.model ? { model: row.model } : {}),
             ...(row.sessionId ? { sessionId: row.sessionId } : {}),
             status: workTaskStatus(row.status)
           }
@@ -825,6 +826,7 @@ const SettledTasks = memo(function SettledTasks({ tasks }: { tasks: readonly Tur
       return {
         ...task,
         ...(sessionId ? { sessionId } : {}),
+        ...(child.model ? { model: child.model } : {}),
         activity: [...steps, ...task.activity]
       }
     })

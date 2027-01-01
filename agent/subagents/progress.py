@@ -9,7 +9,9 @@ import posixpath
 import threading
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
-from agent.subagents.registry import _active_subagents, _active_subagents_lock
+from agent.subagents.registry import (
+    _active_subagents, _active_subagents_lock, _set_live_subagent_route,
+)
 from agent.subagents.steer_notice import missed_steer_note, missed_steer_of, without_missed_steer_note
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -348,7 +350,7 @@ class _ChildProgressRelay:
 
     def __init__(
         self, task_index: int, goal: str, spinner: Any, parent_cb: Any, task_count: int,
-        subagent_id, parent_id, depth, model, toolsets, session_ref,
+        subagent_id, parent_id, depth, model, toolsets, session_ref, provider: Optional[str] = None,
     ) -> None:
         self.task_index, self.task_count, self.goal_label = task_index, task_count, (goal or "").strip()
         # session_ref is a SHARED dict filled in later by the caller — keep the identity.
@@ -356,6 +358,7 @@ class _ChildProgressRelay:
         self.subagent_id, self.parent_id, self.depth, self.model, self.toolsets = (
             subagent_id, parent_id, depth, model, toolsets
         )
+        self.provider = provider
         self.batch: list[str] = []
         self.parent_scope: Any = None  # owning parent agent; set by _build_child_progress_callback
         self.tool_count = 0  # per-subagent running counter
@@ -387,6 +390,21 @@ class _ChildProgressRelay:
             # kwargs override identity (e.g. status, duration_seconds).
             with _quiet("Parent callback failed: %s"):
                 self.parent_cb(event_type, tool_name, preview, args, **{**self._identity_kwargs(), **kwargs})
+
+    def on_route_change(self, model: str | None = None, provider: str | None = None, **kwargs) -> None:
+        """Show the route now serving this child without touching its continuation identity."""
+        if model is None and provider is None:
+            return
+        next_model = model if model is not None else self.model
+        next_provider = provider if provider is not None else self.provider
+        if next_model == self.model and next_provider == self.provider:
+            return
+        self._flush()  # pending tool names ran on the route being left
+        self.model, self.provider = next_model, next_provider
+        _set_live_subagent_route(self.subagent_id, next_model, next_provider)
+        change_text = f"⚡ {next_model}" + (f" ({next_provider})" if next_provider else "")
+        self._tree_line(change_text)
+        self._relay("subagent.progress", preview=f"{self._prefix()}{change_text}")
 
     def _tree_line(self, text: str) -> None:
         """Print one tree-view line above the CLI spinner (no-op without a spinner)."""
@@ -475,6 +493,7 @@ def _build_child_progress_callback(
     task_index: int, goal: str, parent_agent, task_count: int = 1, *, subagent_id: Optional[str] = None,
     parent_id: Optional[str] = None, depth: Optional[int] = None, model: Optional[str] = None,
     toolsets: Optional[list[str]] = None, session_ref: Optional[dict[str, Any]] = None,
+    provider: Optional[str] = None,
 ) -> Optional[callable]:
     """Relay for one child's events (see ``_ChildProgressRelay``), or None when the parent has neither a spinner nor a
     progress callback — the child then runs with no progress callback at all (zero behavior change)."""
@@ -487,6 +506,7 @@ def _build_child_progress_callback(
         session_ref["_parent_scope"] = parent_agent
     relay = _ChildProgressRelay(
         task_index, goal, spinner, parent_cb, task_count, subagent_id, parent_id, depth, model, toolsets, session_ref,
+        provider=provider,
     )
     relay.parent_scope = parent_agent
     return relay

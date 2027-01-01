@@ -902,6 +902,9 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           // belongs to this runtime: a rebind during the dialog drops it.
           return await runEditRef.current(edited, planning)
         }
+
+        // The original message is back on screen: reopen its editor with the typed text.
+        return false
       }
     },
     [applySurvivorRowIds, copy, readMessages, readState, rewindGateway, submitRewind, t, update]

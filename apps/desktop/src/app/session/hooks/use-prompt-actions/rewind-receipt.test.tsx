@@ -122,4 +122,27 @@ describe('replacing a stored prompt', () => {
     const other = { ...stored, id: 'hist-22', rowId: 22, submissionId: 'another-send' }
     expect(mergeOlderTranscriptPage(merged, [stored, other]).filter(m => m.role === 'user')).toHaveLength(2)
   })
+
+  it('asks to reopen the editor when a sent edit fails, so the typed text is not lost', async () => {
+    const messages: ChatMessage[] = [{ id: 'hist-12', role: 'user', rowId: 12, parts: [textPart('prompt')] }]
+    $messages.set(messages)
+    $busy.set(false)
+    let handle!: HarnessHandle
+
+    await actRender(
+      <Harness
+        onReady={h => (handle = h)}
+        refreshSessions={async () => undefined}
+        requestGateway={async method => {
+          throw new Error(`${method} refused`)
+        }}
+        seedMessages={messages}
+      />
+    )
+
+    const edited = { content: [{ text: 'edited', type: 'text' }], parentId: null, role: 'user', sourceId: 'hist-12' }
+
+    expect(await handle.editMessage(edited as never)).toBe(false)
+    expect(handle.state().messages).toEqual(messages)
+  })
 })

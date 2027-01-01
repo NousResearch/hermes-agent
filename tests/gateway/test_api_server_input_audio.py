@@ -227,3 +227,13 @@ async def test_chained_image_followup_receives_original_png_bytes(api, owner):
     assert "hermes-retained:" not in repr(follow_up_history)
     assert "[image omitted" not in repr(follow_up_history)
     assert "[Image no longer retained]" not in repr(follow_up_history)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["assistant", "system"])
+async def test_responses_input_audio_on_non_user_role_is_invalid_content_part(role):
+    status, err, captured = await _post("/v1/responses", {"model": "hermes-agent", "input": [
+        {"role": role, "content": [
+            {"type": "input_audio", "audio_url": f"data:audio/wav;base64,{WAV}"}]}]}, native=True)
+    assert status == 400 and not captured
+    assert err["error"]["code"] == "invalid_content_part"

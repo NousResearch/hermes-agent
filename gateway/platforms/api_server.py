@@ -430,6 +430,10 @@ def _normalize_multimodal_content(content: Any, *, allow_audio: bool = False) ->
             normalized_parts.append(
                 {"type": "__attachment__", "attachment": dataclasses.asdict(marker)}
                 if marker is not None else normalize_audio_part(part))
+        elif part_type == "input_audio":
+            raise ValueError(
+                f"invalid_content_part:Unsupported content part type {raw_type!r}. "
+                "input_audio parts are only allowed on user messages.")
         else:
             raise ValueError(
                 f"unsupported_content_type:Unsupported content part type {raw_type!r}. "

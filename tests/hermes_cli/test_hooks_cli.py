@@ -392,6 +392,10 @@ def test_parsed_directive_stays_valid_json_when_masked():
     assert shown["args"]["lines"][1] == 3
 
 
+def test_replacement_text_mentioning_wake_is_printed_as_the_parsed_reply():
+    assert '(Hermes wire shape): "stay awake"' in _printed(parsed="stay awake")
+
+
 def _printed(**result):
     buf = io.StringIO()
     with redirect_stdout(buf):

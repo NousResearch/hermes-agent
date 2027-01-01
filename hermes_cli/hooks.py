@@ -343,7 +343,7 @@ def _print_run_result(result: dict[str, Any]) -> None:
     # when the hook errored or timed out. A failing hook's decision is the one thing `hooks test` exists
     # to show — failed-open and failed-closed must not render identically (#115968).
     parsed = result.get("parsed")
-    if parsed and "wake" in parsed:
+    if isinstance(parsed, dict) and "wake" in parsed:
         wake = parsed["wake"]
         print(f"      wake (async_rewake, exit 2): {_truncate(_shown(wake), 400) or '<no output>'}" if wake is not None
               else "      wake: <none; an async_rewake hook wakes its session only on exit 2>")

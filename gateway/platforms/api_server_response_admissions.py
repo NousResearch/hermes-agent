@@ -89,17 +89,31 @@ def _rehydrate_history(history):
     return out
 
 
-def admitted_context(admitted, *, replay=False):
-    from gateway.session_api_turn import observe_api_turn
-    _, ref, row = admitted
+def _rehydrate_admitted(admitted):
+    """Admitted turn restoration (filesystem reads, digest checks, base64): run it in a worker."""
+    from gateway.session_api_media import rehydrate_api_images
+    _, _, row = admitted
     payload = row['payload']
     data = payload.get('api_turn_v1', {})
-    from gateway.session_api_media import rehydrate_api_images
-    return dict(session_id=ref.session_id, user_message=rehydrate_api_images(payload.get('text', ''), data.get('media')),
-                conversation_history=_rehydrate_history(data.get('history') or []),
+    return dict(user_message=rehydrate_api_images(payload.get('text', ''), data.get('media')),
+                conversation_history=_rehydrate_history(data.get('history') or []))
+
+
+def admitted_context(admitted, *, replay=False, rehydrated=None):
+    from gateway.session_api_turn import observe_api_turn
+    _, ref, row = admitted
+    data = row['payload'].get('api_turn_v1', {})
+    if rehydrated is None:
+        rehydrated = _rehydrate_admitted(admitted)
+    return dict(session_id=ref.session_id, **rehydrated,
                 instructions=data.get('settings', {}).get('ephemeral_system_prompt'),
                 run_kwargs={}, run_agent=partial(observe_api_turn, admitted),
                 terminal_replay=replay or row['status'] == 'terminal')
+
+
+async def _admitted_context_off_loop(gate, admitted, *, replay=False):
+    rehydrated = await gate.to_thread(_rehydrate_admitted, admitted)
+    return admitted_context(admitted, replay=replay, rehydrated=rehydrated)
 
 
 def _admit_steps(adapter, durable_key, request_id, binding, run_kwargs, model):
@@ -128,10 +142,11 @@ def _admit_steps(adapter, durable_key, request_id, binding, run_kwargs, model):
 
 
 async def _admit(adapter, durable_key, request_id, binding, run_kwargs, model):
+    from gateway.platforms.api_server_drain import drain_gate
     from gateway.session_api_turn import admit_api_turn_async
     *admitted, replay = await admit_api_turn_async(
         adapter, _admit_steps(adapter, durable_key, request_id, binding, run_kwargs, model))
-    return admitted_context(tuple(admitted), replay=replay)
+    return await _admitted_context_off_loop(drain_gate(adapter), tuple(admitted), replay=replay)
 
 
 def _stored_owner(adapter, session_id):
@@ -176,7 +191,7 @@ async def prepare_context(adapter, request, body, gateway_session_key, durable_k
     if durable_key:
         admitted = await find_admission(adapter, durable_key, request_id)
         if admitted is not None:
-            return admitted_context(admitted, replay=True), None
+            return await _admitted_context_off_loop(gate, admitted, replay=True), None
     previous = body.get('previous_response_id')
     response_store = adapter._current_response_store()
     if body.get('conversation'):
@@ -195,7 +210,7 @@ async def prepare_context(adapter, request, body, gateway_session_key, durable_k
         stored = await response_store.off_loop(response_store.get, previous)
         if stored is None:
             return None, _error_response(f'Previous response not found: {previous}', 404)
-        history = _rehydrate_history(list(stored.get('conversation_history', [])))
+        history = await gate.to_thread(_rehydrate_history, list(stored.get('conversation_history', [])))
         chain_root = await gate.to_thread(_stored_owner, adapter, stored.get('session_id'))
         from gateway.platforms.api_server_authority_runs import continued_session
         stored_session_id, error = await continued_session(adapter, chain_root, request_id)

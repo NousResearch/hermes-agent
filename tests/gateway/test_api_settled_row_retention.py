@@ -133,3 +133,70 @@ def test_rehydrate_retained_images_restores_committed_bytes_and_degrades_on_miss
     plain = [{'type': 'image_url', 'image_url': 'https://example.com/a.png'},
              {'type': 'image_url', 'image_url': {'url': 'https://example.com/b.png'}}]
     assert rehydrate_retained_images(plain) == plain
+
+
+@pytest.mark.parametrize('error', [OSError('document cache unavailable'), ValueError('unusable root')],
+                         ids=['oserror', 'valueerror'])
+def test_rehydrate_retained_images_degrades_when_store_root_fails(monkeypatch, error):
+    import hashlib
+    from gateway import session_ingress_media
+    from gateway.session_api_media import rehydrate_retained_images
+    from session_rules.api_payloads import RETAINED
+
+    def _unavailable():
+        raise error
+
+    monkeypatch.setattr(session_ingress_media, 'native_inputs_root', _unavailable)
+    digest = hashlib.sha256(b'root unavailable').hexdigest()
+    content = [{'type': 'image_url', 'image_url': {'url': RETAINED + digest}},
+               {'type': 'text', 'text': 'kept'}]
+    assert rehydrate_retained_images(content) == [
+        {'type': 'text', 'text': '[Image no longer retained]'},
+        {'type': 'text', 'text': 'kept'}]
+
+
+@pytest.mark.asyncio
+async def test_responses_history_rehydration_runs_off_the_event_loop(api, owner, monkeypatch):
+    import threading
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from gateway import session_api_media
+    from gateway.session_results import execution_result
+
+    async def handle(event):
+        execution_result.get()['result'] = {'final_response': 'ok', 'messages': []}
+        return 'ok'
+
+    owner.runner._handle_message = handle
+    store = api._current_response_store()
+    store.put('resp_prev', {'conversation_history': [{'role': 'user', 'content': 'earlier'}],
+                            'instructions': None, 'session_id': None})
+    loop_thread = threading.get_ident()
+    threads = []
+    restore = session_api_media.rehydrate_retained_images
+
+    def _spy(content):
+        threads.append(threading.get_ident())
+        return restore(content)
+
+    monkeypatch.setattr(session_api_media, 'rehydrate_retained_images', _spy)
+    app = web.Application()
+    app.router.add_post('/v1/responses', api._handle_responses)
+    body = {'input': 'next', 'previous_response_id': 'resp_prev'}
+    headers = {'Idempotency-Key': 'rehydrate-off-loop'}
+    async with TestClient(TestServer(app)) as client:
+        first = await client.post('/v1/responses', json=body, headers=headers)
+        assert first.status == 200, await first.text()
+        # previous_response_id snapshot load and the new admission both rehydrated history.
+        assert threads, 'history rehydration did not run'
+        assert loop_thread not in threads, 'history rehydration ran on the event loop'
+        threads.clear()
+        # Drop only the replay record so the retry reaches admitted-row rehydration.
+        store._conn.execute("DELETE FROM responses WHERE response_id LIKE 'idem:%'")
+        store._conn.commit()
+        second = await client.post('/v1/responses', json=body, headers=headers)
+        assert second.status == 200, await second.text()
+        assert threads, 'admitted-row rehydration did not run'
+        assert loop_thread not in threads, 'history rehydration ran on the event loop'

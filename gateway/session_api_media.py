@@ -100,22 +100,25 @@ def rehydrate_retained_images(content):
         digest = url[len(RETAINED):]
         restored = None
         if len(digest) == 64 and all(c in '0123456789abcdef' for c in digest.lower()):
-            if root is None:
-                root = native_inputs_root()
-            # capture_native_media may keep identical bytes under several names; only the
-            # deterministic api_<digest[:32]><ext> candidates are authoritative here.
-            for ext in MIME_EXT.values():
-                candidate = root / digest / ('api_' + digest[:32] + ext)
-                try:
-                    size = candidate.stat().st_size
-                except OSError:
-                    continue
-                try:
-                    restored = (restore_native_media(
-                        [{'path': str(candidate), 'sha256': digest, 'size': size}])[0], ext)
-                except (AuthorityRefusal, OSError, ValueError, TypeError, KeyError):
-                    continue
-                break
+            try:
+                if root is None:
+                    root = native_inputs_root()
+                # capture_native_media may keep identical bytes under several names; only the
+                # deterministic api_<digest[:32]><ext> candidates are authoritative here.
+                for ext in MIME_EXT.values():
+                    candidate = root / digest / ('api_' + digest[:32] + ext)
+                    try:
+                        size = candidate.stat().st_size
+                    except OSError:
+                        continue
+                    try:
+                        restored = (restore_native_media(
+                            [{'path': str(candidate), 'sha256': digest, 'size': size}])[0], ext)
+                    except (AuthorityRefusal, OSError, ValueError, TypeError, KeyError):
+                        continue
+                    break
+            except (OSError, ValueError):
+                restored = None
         if restored is None:
             parts.append({'type': 'text', 'text': '[Image no longer retained]'})
             continue

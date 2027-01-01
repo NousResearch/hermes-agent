@@ -1,8 +1,7 @@
 """API error classification for smart failover and recovery.
 
-A priority-ordered pipeline maps an API exception to a ``ClassifiedError``
-whose recovery hints (retry, rotate credential, fallback, compress, abort) the
-retry loop in run_agent.py consults instead of re-matching strings itself.
+A priority-ordered pipeline maps an API exception to a ``ClassifiedError`` whose recovery hints (retry,
+rotate credential, fallback, compress, abort) the retry loop consults instead of re-matching strings itself.
 """
 
 from __future__ import annotations
@@ -19,6 +18,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 from agent.compaction.policy import MESSAGE_COUNT_LIMIT
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.google_quota_errors import google_quota_wall
+from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
 from agent.provider_error_resets import body_reset, names_spent_minute_window
 from agent.retry_utils import (
     _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, reset_delay_from_message,
@@ -27,8 +27,7 @@ from agent.retry_utils import (
 
 logger = logging.getLogger(__name__)
 
-# Synthetic code for the OpenAI SDK rejecting a provider's SSE ``data:`` field
-# before any completion chunk arrives; distinct from generic JSON parse errors.
+# Synthetic code: the OpenAI SDK rejected a provider's SSE ``data:`` field before any completion chunk.
 PROVIDER_STREAM_NON_JSON_ERROR_CODE = "provider_stream_non_json_data"
 
 # Same rejection with an EMPTY payload: the frame carried no ``data`` at all (``data:`` /
@@ -58,6 +57,7 @@ class FailoverReason(enum.Enum):
     payload_too_large = "payload_too_large"  # request body over a byte cap (413) — shrink images, then compress
     image_too_large = "image_too_large"   # Native image part exceeds provider's per-image limit — shrink and retry
     image_corrupt = "image_corrupt"       # Provider can't decode image bytes — strip and retry (shrinking won't help)
+    too_many_images = "too_many_images"   # Provider rejects more than N images in one prompt — strip oldest and retry
     model_not_found = "model_not_found"  # 404 or invalid model — fallback to different model
     provider_policy_blocked = "provider_policy_blocked"  # Aggregator account data/privacy policy excluded the only endpoint
     data_policy_denied = "data_policy_denied"  # Context holds a connector result needing a no-training model; none serves it
@@ -617,7 +617,7 @@ _V_SSL_CERT = _v(_R.ssl_cert_verification, **_ABORT_FALLBACK)
 _V_CONTEXT_OVERFLOW = _v(_R.context_overflow, should_compress=True)
 _V_PAYLOAD_TOO_LARGE = _v(_R.payload_too_large, should_compress=True)
 _V_OVERLOADED, _V_SERVER_ERROR, _V_TIMEOUT, _V_UNKNOWN = map(_v, (_R.overloaded, _R.server_error, _R.timeout, _R.unknown))
-_V_IMAGE_TOO_LARGE, _V_IMAGE_CORRUPT = _v(_R.image_too_large), _v(_R.image_corrupt)
+_V_IMAGE_TOO_LARGE, _V_IMAGE_CORRUPT, _V_TOO_MANY_IMAGES = _v(_R.image_too_large), _v(_R.image_corrupt), _v(_R.too_many_images, **_ABORT_FALLBACK)
 _V_MULTIMODAL, _V_INVALID_ENCRYPTED = _v(_R.multimodal_tool_content_unsupported), _v(_R.invalid_encrypted_content)
 _V_REASONING_MANDATORY = _v(_R.reasoning_mandatory, should_compress=False, should_fallback=False)
 _V_REASONING_CONFIGURATION = _v(_R.reasoning_configuration, retryable=False, should_fallback=False)
@@ -772,7 +772,7 @@ def _first_match(error_msg: str, rules: Sequence[tuple[Sequence[Any], Any]]) -> 
 # bytes need strip not shrink; image-shrink is cheaper than context compression.
 _IMAGE_TOOL_RULES = (
     (_MULTIMODAL_TOOL_CONTENT_PATTERNS, _V_MULTIMODAL), (_IMAGE_CORRUPT_PATTERNS, _V_IMAGE_CORRUPT),
-    (_IMAGE_TOO_LARGE_PATTERNS, _V_IMAGE_TOO_LARGE),
+    ((IMAGE_COUNT_LIMIT_RE,), _V_TOO_MANY_IMAGES), (_IMAGE_TOO_LARGE_PATTERNS, _V_IMAGE_TOO_LARGE),
 )
 
 # Overflow signals arriving as 5xx (llama.cpp reports overflow as 500; busy /
@@ -1551,8 +1551,7 @@ def _oversized_message_content_rejection(body: Any) -> bool:
 def _classify_400(c: _Ctx) -> Verdict:
     """400 Bad Request — image/tool shapes, request-shape rejections, overflow, or generic."""
     msg, code = c.msg, c.code
-    # A size cap reported *through* a message content field must beat the keyword
-    # multimodal rule, which would otherwise claim "input should be a valid string".
+    # A size cap reported *through* a message content field must beat the multimodal rule's "input should be a valid string".
     if _oversized_message_content_rejection(c.body):
         return _V_IMAGE_TOO_LARGE
     verdict = _first_match(msg, _IMAGE_TOOL_RULES)
@@ -1562,8 +1561,7 @@ def _classify_400(c: _Ctx) -> Verdict:
     # rotate. Before request-validation, whose "not supported" wording would abort as format_error (#71970).
     if CODEX_ACCOUNT_MODEL_ENTITLEMENT_MARKER in msg:
         return _V_MODEL_ENTITLEMENT
-    # Invalid encrypted reasoning replay blob (OpenAI Responses); before
-    # overflow because "encrypted content … could not be verified" trips it.
+    # Invalid encrypted reasoning replay blob (OpenAI Responses); before overflow, which "content … could not be verified" trips.
     if code == "invalid_encrypted_content" or "invalid_encrypted_content" in msg or (
         "encrypted content for item" in msg and "could not be verified" in msg
     ) or "could not decrypt the provided encrypted_content" in msg or (
@@ -1581,16 +1579,14 @@ def _classify_400(c: _Ctx) -> Verdict:
     # OpenRouter), a chat-only relay that does not accept ``reasoning_effort: none`` at all
     # (#114460), or an endpoint whose closed level set starts above the disable ("must be one of:
     # 'minimal', …" — Alibaba token-plan). Deterministic for the request shape, but the only bad
-    # value is the disable — the loop drops it (or, when the disable is refused rather than the
-    # field, steps the effort up to the floor) and retries once. Must precede request-validation,
-    # which would abort as format_error.
+    # value is the disable — the loop drops it (or, when the disable is refused rather than the field,
+    # steps the effort up to the floor) and retries once, before request-validation aborts as format_error.
     if is_workspace_reasoning_rejection(c.code) or is_workspace_reasoning_rejection(msg):
         return _V_REASONING_CONFIGURATION
     if (_REASONING_MANDATORY_PATTERN in msg or is_reasoning_field_rejection(msg)
             or is_reasoning_level_rejection(msg)):
         return _V_REASONING_MANDATORY
-    # 400 blaming a field this route never sent (Codex OAuth injects then rejects
-    # prompt_cache_retention ~20% of the time): transient, retry identical request.
+    # 400 blaming a field this route never sent (Codex OAuth injects then rejects prompt_cache_retention ~20% of the time).
     if _is_server_injected_param_rejection(msg, c.provider_slug):
         return _V_SERVER_ERROR
     if any(p in msg for p in _MALFORMED_TOOL_ARGS_PATTERNS):
@@ -1602,8 +1598,7 @@ def _classify_400(c: _Ctx) -> Verdict:
     literal = any(p in size_text for p in _PAYLOAD_TOO_LARGE_PATTERNS)
     if (literal and not _TOKEN_COUNT.search(msg) and not _NON_BYTE_MAX_SIZE.search(msg)) or _is_byte_size_limit_message(size_text):
         return _V_PAYLOAD_TOO_LARGE
-    # A 400 can mean invalid credentials (xAI, Google). Rotate before validation, except for
-    # an upstream key rejection in OpenRouter metadata.raw: the OpenRouter key is healthy.
+    # A 400 can mean invalid credentials (xAI, Google): rotate before validation, unless it is an OpenRouter key rejection in metadata.raw.
     if (any(p in msg for p in _400_AUTH_PATTERNS) or _error_info_reasons(c) & _400_AUTH_ERROR_INFO_REASONS) \
             and not _is_openrouter_upstream_error(c.body, c.provider_slug):
         return _V_AUTH_ROTATE
@@ -1628,17 +1623,22 @@ def _classify_400(c: _Ctx) -> Verdict:
         return _V_OVERLOADED
     if _account_gates_model(msg):
         return _V_MODEL_ENTITLEMENT
-    verdict = _first_match(size_text, _400_TAIL_RULES)
-    if verdict is not None:
+    return _tail_400(c, size_text)
+
+
+def _tail_400(c: _Ctx, size_text: str) -> Verdict:
+    """The 400 tail: provider rules, the usage-limit quota split (#181661), probable overflow, else format_error."""
+    if (verdict := _first_match(size_text, _400_TAIL_RULES)) is not None:
         return verdict
-    # Generic 400 + large session → probable overflow (Anthropic can return a
-    # bare "Error"); proxy shapes are read so a descriptive rejection isn't "bare".
-    body_msg = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
-    is_generic = len(body_msg) < 30 or body_msg in {"error", ""}
-    response_limit = size_text != msg and (_BYTE_SIZE_OVERFLOW.search(msg) or "larger than" in msg)
-    if is_generic and not response_limit and c.large_session(0.4, 80000, 80):
-        return _V_CONTEXT_OVERFLOW
-    return _V_FORMAT_ERROR
+    # A usage-limit wall in a 400 ("Subscription Sharing usage limit … try again after the limit resets") takes
+    # the 402/429 split: wording plus a reset/retry signal is a periodic quota (#181661); reset-less stays format_error.
+    if any(p in c.msg for p in _USAGE_LIMIT_PATTERNS) and _has_usage_limit_transient_signal(c.msg, c.body, c.headers):
+        return _V_RATE_LIMIT
+    # Proxy shapes are read so a descriptive rejection is not a "bare" one.
+    bare = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
+    generic = (len(bare) < 30 or bare in {"error", ""}) and c.large_session(0.4, 80000, 80) and (
+        size_text == c.msg or not (_BYTE_SIZE_OVERFLOW.search(c.msg) or "larger than" in c.msg))
+    return _V_CONTEXT_OVERFLOW if generic else _V_FORMAT_ERROR
 
 
 def _classify_image_tool_422(c: _Ctx) -> Verdict:

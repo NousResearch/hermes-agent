@@ -185,7 +185,8 @@ is a display label; their model or keyword selects the detection phrase.
 
 `input_device` is passed directly to the wake listener's PortAudio
 (`sounddevice`) stream. Use either a numeric device index or an unambiguous
-device-name substring. This setting only changes wake-word capture; desktop
+device-name substring; on Windows one device listed under several audio systems
+counts as one. This setting only changes wake-word capture; desktop
 push-to-talk still uses the desktop application's microphone path.
 
 ### Reducing false triggers on ambient speech

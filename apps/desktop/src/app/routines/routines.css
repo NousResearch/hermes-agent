@@ -267,6 +267,78 @@
   color: var(--portal-status-attention);
 }
 
+/* ── The text field a routine is asked for in ── */
+
+.routines-ask {
+  display: grid;
+  gap: 0.5rem;
+  margin-block-end: 1.75rem;
+}
+
+.routines-ask-box {
+  position: relative;
+}
+
+.routines-ask-box textarea {
+  display: block;
+  max-height: 10rem;
+  min-height: 3rem;
+  padding-block: 0.8125rem;
+  padding-inline-end: 3.25rem;
+  resize: none;
+}
+
+.routines-ask-box > button {
+  position: absolute;
+  inset-block-end: 0.375rem;
+  inset-inline-end: 0.375rem;
+}
+
+.routines-ask-note {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--ui-text-primary);
+  font-size: var(--portal-type-ui-size);
+  line-height: 1.4;
+}
+
+.routines-ask-note > p {
+  min-width: 0;
+  flex: 1;
+}
+
+.routines-ask-note > .codicon {
+  color: var(--portal-status-attention);
+}
+
+.routines-ask-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.routines-ask-examples > button {
+  max-width: 100%;
+  padding: 0.375rem 0.75rem;
+  border: 1px solid var(--portal-stroke-divider);
+  border-radius: var(--portal-radius-round);
+  color: var(--ui-text-secondary);
+  font-size: var(--portal-type-ui-size);
+  line-height: 1.4;
+  text-align: start;
+  cursor: pointer;
+}
+
+.routines-ask-examples > button:hover {
+  color: var(--ui-text-primary);
+}
+
+.routines-ask-examples > button:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
 /* ── Detail ── */
 
 /* Routine detail reuses the shared .portal-page-breadcrumb contract (portal-page-header.css). */

@@ -25,6 +25,9 @@ export const arDiagnostics = {
   },
   notifications: {
     region: 'الإشعارات',
+    providerAuth: {
+      signInExpired: provider => `انتهت صلاحية تسجيل الدخول إلى ${provider}. سجّل الدخول مرة أخرى.`
+    },
     hide: 'إخفاء',
     show: 'إظهار',
     more: count => `${count} إشعار إضافي`,
@@ -93,6 +96,7 @@ export const arDiagnostics = {
       microphoneInUse: 'الميكروفون مستخدم من تطبيق آخر.',
       microphoneNeedsHttps: 'يحتاج الميكروفون إلى اتصال آمن. افتح Webapp عبر HTTPS، أو عبر نفق SSH إلى 127.0.0.1، لاستخدامه.',
       microphonePermissionDenied: 'تم رفض إذن الميكروفون.',
+      microphoneBlockedByWindows: 'يحظر Windows الميكروفون. شغّل Hermes Agent (أو تطبيقات سطح المكتب) من إعدادات Windows > الخصوصية والأمان > الميكروفون، ثم أعد المحاولة.',
       microphoneStartFailed: 'تعذر بدء تسجيل الميكروفون.',
       microphoneUnsupported: 'هذا المتصفح لا يدعم تسجيل الميكروفون.',
       noMicrophone: 'لم يتم العثور على ميكروفون.',

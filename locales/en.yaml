@@ -128,6 +128,7 @@ gateway:
     always_plural: "✅ Commands approved (pattern approved permanently) ({count} commands). The agent is resuming..."
   background:
     usage: "Usage: /bg <prompt>\nExample: /bg Summarize the top HN stories today\n\nRuns the prompt in a separate session. You can keep chatting — the result will appear here when done."
+    voice_prompt: "🎙️ voice message"
     started: "🔄 Background task started: \"{preview}\"\nTask ID: {task_id}\nYou can keep chatting — results will appear when done."
     task_finished: "✅ Background task finished"
     task_failed: "❌ Background task failed"
@@ -877,6 +878,9 @@ gateway:
     compressing_history: "⏳ Conversation history is still being compressed. This message wasn't processed. Please resend it in a moment."
     another_turn_running: "⏳ Another turn is still running on this session. To protect the transcript, this message was not processed. Wait for the active turn to finish, then resend it."
     setup_timeout: "⏳ Turn setup stalled with no agent activity and was cancelled. Please resend your message."
+    still_starting: "⏳ Hermes is still starting. Your message is waiting and runs by itself as soon as it can."
+    still_starting_retry: "Hermes is still starting. Try again in a moment."
+    result_late: "⏳ The background result has not arrived yet. Your message runs now."
     setup_waiting: "⏳ Still starting this turn ({minutes} min, no agent activity yet). Your message is queued. Use /stop to cancel it and everything queued."
     behavior_queue_short: "queues for next turn"
     behavior_queue_long: "Messages will be queued for the next turn while Hermes is busy."
@@ -1091,6 +1095,7 @@ gateway:
     added: "✓ Added subgoal {index}: {text}"
 
   loop:
+    paused_chat_too_long: "⏸ Loop paused — this chat is too long for its model. Switch to a model with a bigger context window or try /compress, then use /loop resume to continue, or /loop stop to end it."
     unavailable: "Loops unavailable."
     no_session: "Loops unavailable (no active session)."
     goal_defers_note: "\nNote: an active /goal is driving this session — loop wakeups defer until the goal finishes, pauses, or parks."
@@ -1656,10 +1661,6 @@ platform:
   email:
     image_line: "Image: {url}"
     standalone_subject: "Hermes Agent"
-
-  irc:
-    quit_message: "Hermes Agent shutting down"
-    standalone_quit: "delivered"
 
   relay:
     confirm_approve_once: "Approve Once"
@@ -2860,6 +2861,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v Conversation saved to: {path} ({label})"
     save_resume_hint: "Resume the live session with: hermes --resume {session_id}"
+    save_kept_existing: "{name} already existed, so it was left untouched (add `overwrite` to replace it)."
     save_failed: "(x_x) Failed to save: {error}"
     retry_no_messages: "(._.) No messages to retry."
     retry_no_user_message: "(._.) No user message found to retry."
@@ -3148,6 +3150,7 @@ cli:
       already_in_flight: "Session is already in flight for handoff. Wait for it to settle, then retry."
       queued: "Queued handoff of '{title}' → {platform} (home: {home})."
       waiting: "Waiting for the gateway to pick it up..."
+      waiting_login: "Waiting for {platform} to log in..."
       config_load_failed: "Could not load gateway config: {error}"
       unknown_platform: "Unknown platform '{platform}'."
       platform_not_enabled: "Platform '{platform}' is not configured/enabled in the gateway."
@@ -4284,3 +4287,7 @@ commands:
   platforms_messaging_only: "`/platforms {action}` acts on a running gateway's adapter: send it from a messaging chat."
   backup_usage: "Usage: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — state snapshots of Hermes config/state\n/backup export [profile] [-o output.tar.gz] — export a profile to a shareable archive\n/backup import <archive.tar.gz> [--name <name>] — import a shared profile archive as a new profile"
   reload_usage: "Usage: /reload <mcp|skills>\n/reload mcp — Reload MCP servers from config\n/reload skills — Re-scan ~/.hermes/skills/ for newly installed or removed skills"
+local_models:
+  engine_in_use: "Another Hermes on this computer is running the local model, so the engine cannot be updated now. Close that Hermes (a terminal, for example) and try again."
+  restart_failed: "The local server could not be started again. Turn it on in Local Models."
+  stop_failed: "The local server could not be stopped. End the llama-server process and try again."

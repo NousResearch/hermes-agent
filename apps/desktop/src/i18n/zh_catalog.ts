@@ -55,6 +55,7 @@ export const zhCatalog = {
   updatedDate: '更新日期',
   repository: '代码仓库',
   documentation: '文档',
+  tierLabels: { official: '官方', verified: '已验证', community: '社区' },
   noResults: '没有匹配项',
   tryAnother: '请尝试其他搜索或清除筛选条件。',
   clearFilters: '清除筛选条件',

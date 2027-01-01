@@ -521,7 +521,8 @@ function SidebarSessionRowImpl({
                 )}
               </SidebarRowGrab>
             ) : (
-              <SidebarRowLead className="overflow-hidden">
+              // A branch's stem fills the lead, so a colored chat's mark gets room of its own.
+              <SidebarRowLead className={cn('overflow-hidden', branchStem && 'has-data-[slot=session-color]:w-max')}>
                 {lead ?? <SessionStatusDot branchStem={branchStem} session={session} storedSessionId={session.id} />}
               </SidebarRowLead>
             )

@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ 命令已批准（永久允许该模式）（{count} 条命令）。代理正在恢复…"
   background:
     usage: "用法：/bg <提示>\n示例：/bg 总结今天 HN 上热门的故事\n\n在独立会话中运行该提示。你可以继续聊天 — 结果完成后将在此显示。"
+    voice_prompt: "🎙️ 语音消息"
     started: "🔄 后台任务已启动：「{preview}」\n任务 ID：{task_id}\n你可以继续聊天 — 完成后结果将在此显示。"
     task_finished: "✅ 后台任务已完成"
     task_failed: "❌ 后台任务失败"
@@ -868,6 +869,9 @@ gateway:
     compressing_history: "⏳ 正在压缩对话历史。此消息未处理，请稍后重新发送。"
     another_turn_running: "⏳ 此会话上还有另一回合仍在运行。为保护对话记录，这条消息未被处理。请等待当前回合结束后重新发送。"
     setup_timeout: "⏳ 本轮准备工作卡住且代理无任何活动，已取消。请重新发送你的消息。"
+    still_starting: "⏳ Hermes 仍在启动。你的消息正在等待，准备就绪后会自动运行。"
+    still_starting_retry: "Hermes 仍在启动。请稍后再试。"
+    result_late: "⏳ 后台结果尚未到达。你的消息现在开始运行。"
     setup_waiting: "⏳ 本轮仍在启动中（{minutes} 分钟，代理尚无活动）。你的消息已排队。使用 /stop 可取消本轮及队列中的全部消息。"
     behavior_queue_short: "排队至下一回合"
     behavior_queue_long: "Hermes 忙碌时，消息将排队至下一回合处理。"
@@ -1054,6 +1058,7 @@ gateway:
     none_to_clear: "没有可清除的子目标。"
     added: "✓ 已添加子目标 {index}：{text}"
   loop:
+    paused_chat_too_long: "⏸ 循环已暂停——此对话对当前模型来说太长。请切换到上下文窗口更大的模型或尝试 /compress，然后使用 /loop resume 继续，或使用 /loop stop 结束。"
     unavailable: "循环不可用。"
     no_session: "循环不可用（没有活跃会话）。"
     goal_defers_note: "\n注意：当前有活跃的 /goal 在驱动此会话——循环唤醒将推迟到目标完成、暂停或停放之后。"
@@ -1591,9 +1596,6 @@ platform:
   email:
     image_line: "图片：{url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent 正在关闭"
-    standalone_quit: "已送达"
   relay:
     confirm_approve_once: "批准一次"
     confirm_always_approve: "始终批准"
@@ -2764,6 +2766,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v 对话已保存到：{path}（{label}）"
     save_resume_hint: "恢复当前会话：hermes --resume {session_id}"
+    save_kept_existing: "{name} 已存在，因此未被改动（加上 `overwrite` 即可替换）。"
     save_failed: "(x_x) 保存失败：{error}"
     retry_no_messages: "(._.) 没有可重试的消息。"
     retry_no_user_message: "(._.) 未找到可重试的用户消息。"
@@ -3052,6 +3055,7 @@ cli:
       already_in_flight: "会话正在移交中。请等待其完成后再重试。"
       queued: "已排队移交 '{title}' → {platform}（主频道：{home}）。"
       waiting: "正在等待网关接管..."
+      waiting_login: "正在等待 {platform} 登录..."
       config_load_failed: "无法加载网关配置：{error}"
       unknown_platform: "未知平台 '{platform}'。"
       platform_not_enabled: "平台 '{platform}' 未在网关中配置/启用。"
@@ -4171,3 +4175,7 @@ commands:
   platforms_messaging_only: "`/platforms {action}` 作用于运行中网关的适配器：请从消息聊天中发送。"
   backup_usage: "用法: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 配置/状态快照\n/backup export [profile] [-o output.tar.gz] — 将配置档导出为可分享的归档\n/backup import <archive.tar.gz> [--name <name>] — 将分享的配置档归档导入为新配置档"
   reload_usage: "用法: /reload <mcp|skills>\n/reload mcp — 从配置重新加载 MCP 服务器\n/reload skills — 重新扫描 ~/.hermes/skills/ 以发现新安装或已移除的技能"
+local_models:
+  engine_in_use: "这台电脑上的另一个 Hermes 正在运行本地模型，因此现在无法更新引擎。请关闭那个 Hermes（例如某个终端），然后重试。"
+  restart_failed: "无法重新启动本地服务器。请在“本地模型”中将其打开。"
+  stop_failed: "无法停止本地服务器。请结束 llama-server 进程，然后重试。"

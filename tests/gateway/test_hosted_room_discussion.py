@@ -10,7 +10,7 @@ from gateway import hosted_room_discussion as discussion
 from gateway import hosted_room_driver as driver
 from gateway import hosted_rooms
 from gateway.hosted_room_policy_checkpoint import HostedRoomPolicyCheckpoint
-from persistence.gateway.hosted_rooms import EventConflictError, HostedTaskIdentity
+from persistence.gateway.hosted_rooms import EventConflictError, HostedTaskIdentity, MemberRename
 from persistence_assembly import Persistence, open_persistence, profile_scope
 from session_rules.hosted_tasks import NOT_REACHED_REASON
 
@@ -290,6 +290,58 @@ def test_deterministic_task_fits_existing_driver_and_reconstructs_after_restart(
     )
     assert admitted["status"] == "queued"
     assert reconstructed == first
+
+
+def test_a_queued_turn_reconstructs_after_its_member_s_profile_is_renamed(room_db):
+    """The seat keeps its id, so the turn minted under the old profile name is still that seat's turn; the same
+    task is refused for a seat its message never addressed."""
+    db, room = room_db
+    _append_user(db, event_id="user-1", text="Check the release.")
+    first = _next_task(room, db)
+    driver.admit_task(db, first.identity, placement="profile", payload=first.payload, clock=time.time)
+    home = str(db.scope.profile_dir)
+    assert db.hosted_rooms.rename_member_profile(MemberRename("research", "science", home, home, GATEWAY_ID)) == (1, [])
+
+    stored = driver.get_task(db, first.identity, placement="profile")
+    events = HostedRoomPolicyCheckpoint(db, placement="profile").events_for_task(
+        room_id=ROOM_ID, source_event_seq=stored["payload"]["source_event_seq"], task_id=first.identity.task_id)
+    renamed = hosted_rooms.room_state(db, placement="profile", room_id=ROOM_ID)
+    plan = discussion.reconstruct_task_plan(renamed, events, stored, local_profiles=("science", *LOCAL_PROFILES))
+    assert (plan.identity, plan.payload["target_profile"]) == (first.identity, "science")
+
+    stranger = {**stored, "payload": {**stored["payload"], "target_member_id": "member-build", "target_profile": "build"}}
+    with pytest.raises(discussion.DiscussionReconstructionError):
+        discussion.reconstruct_task_plan(renamed, events, stranger, local_profiles=("science", *LOCAL_PROFILES))
+
+
+@pytest.mark.parametrize("published_until", ["the reply", "the settlement"])
+def test_a_half_published_turn_is_finished_as_it_began_after_a_rename(room_db, published_until):
+    db, room = room_db
+    _append_user(db, event_id="user-1", text="Check the release.")
+    first = _next_task(room, db)
+    driver.admit_task(db, first.identity, placement="profile", payload=first.payload, clock=time.time)
+    checkpoint = HostedRoomPolicyCheckpoint(db, placement="profile")
+
+    def publish(text, *, only=None):
+        stored = driver.get_task(db, first.identity, placement="profile")
+        state = hosted_rooms.room_state(db, placement="profile", room_id=ROOM_ID)
+        names = ("science", *LOCAL_PROFILES)
+        events = checkpoint.events_for_task(
+            room_id=ROOM_ID, source_event_seq=stored["payload"]["source_event_seq"], task_id=first.identity.task_id)
+        plan = discussion.plan_publication(
+            state, events, discussion.reconstruct_task_plan(state, events, stored, local_profiles=names),
+            status="settled", result={"text": text}, local_profiles=names)
+        return [hosted_rooms.append_event(db, placement="profile", **event.append_kwargs(ROOM_ID))
+                for event in plan.events[:only]]
+
+    begun = publish("Done.", only=1 if published_until == "the reply" else 2)
+    home = str(db.scope.profile_dir)
+    db.hosted_rooms.rename_member_profile(MemberRename("research", "science", home, home, GATEWAY_ID))
+    finished = publish("Done.")
+    assert [event["seq"] for event in finished][:len(begun)] == [event["seq"] for event in begun]
+    assert (finished[0]["actor"]["profile"], finished[1]["kind"]) == ("research", "turn.settled")
+    with pytest.raises(EventConflictError):  # another answer under the same id is still a conflict
+        publish("Something else.")
 
 
 def test_a_machine_named_default_answers_to_its_handle_and_core_aliases():

@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ Comandi approvati (modello approvato in modo permanente) ({count} comandi). L'agente sta riprendendo..."
   background:
     usage: "Uso: /bg <prompt>\nEsempio: /bg Riassumi le principali notizie di HN di oggi\n\nEsegue il prompt in una sessione separata. Puoi continuare a chattare — il risultato apparirà qui al termine."
+    voice_prompt: "🎙️ messaggio vocale"
     started: "🔄 Attività in background avviata: \"{preview}\"\nID attività: {task_id}\nPuoi continuare a chattare — i risultati appariranno al termine."
     task_finished: "✅ Attività in background terminata"
     task_failed: "❌ Attività in background non riuscita"
@@ -868,6 +869,9 @@ gateway:
     compressing_history: "⏳ La compressione della cronologia è ancora in corso. Questo messaggio non è stato elaborato. Invialo di nuovo tra poco."
     another_turn_running: "⏳ Un altro turno è ancora in esecuzione in questa sessione. Per proteggere la trascrizione, questo messaggio non è stato elaborato. Attendi che il turno attivo finisca, poi reinvialo."
     setup_timeout: "⏳ La preparazione del turno si è bloccata senza attività dell'agente ed è stata annullata. Invia di nuovo il messaggio."
+    still_starting: "⏳ Hermes si sta ancora avviando. Il tuo messaggio è in attesa e partirà da solo appena possibile."
+    still_starting_retry: "Hermes si sta ancora avviando. Riprova tra un momento."
+    result_late: "⏳ Il risultato in background non è ancora arrivato. Il tuo messaggio parte ora."
     setup_waiting: "⏳ Questo turno si sta ancora avviando ({minutes} min, ancora nessuna attività dell'agente). Il tuo messaggio è in coda. Usa /stop per annullarlo insieme a tutto ciò che è in coda."
     behavior_queue_short: "mette in coda per il prossimo turno"
     behavior_queue_long: "Mentre Hermes è occupato, i messaggi verranno messi in coda per il prossimo turno."
@@ -1054,6 +1058,7 @@ gateway:
     none_to_clear: "Nessun sotto-obiettivo da rimuovere."
     added: "✓ Sotto-obiettivo {index} aggiunto: {text}"
   loop:
+    paused_chat_too_long: "⏸ Loop in pausa — questa chat è troppo lunga per il suo modello. Passa a un modello con una finestra di contesto più grande o prova /compress, poi usa /loop resume per continuare o /loop stop per terminarlo."
     unavailable: "Loop non disponibili."
     no_session: "Loop non disponibili (nessuna sessione attiva)."
     goal_defers_note: "\nNota: un /goal attivo sta guidando questa sessione — i risvegli del loop vengono rimandati finché l'obiettivo non termina, va in pausa o viene parcheggiato."
@@ -1591,9 +1596,6 @@ platform:
   email:
     image_line: "Immagine: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent in arresto"
-    standalone_quit: "consegnato"
   relay:
     confirm_approve_once: "Approva una volta"
     confirm_always_approve: "Approva sempre"
@@ -2764,6 +2766,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v Conversazione salvata in: {path} ({label})"
     save_resume_hint: "Riprendi la sessione attiva con: hermes --resume {session_id}"
+    save_kept_existing: "{name} esisteva già ed è stato lasciato intatto (aggiungi `overwrite` per sostituirlo)."
     save_failed: "(x_x) Impossibile salvare: {error}"
     retry_no_messages: "(._.) Nessun messaggio da riprovare."
     retry_no_user_message: "(._.) Nessun messaggio utente da riprovare."
@@ -3052,6 +3055,7 @@ cli:
       already_in_flight: "La sessione è già in fase di trasferimento. Attendi che si stabilizzi, poi riprova."
       queued: "Trasferimento di '{title}' → {platform} in coda (canale principale: {home})."
       waiting: "In attesa che il gateway lo prenda in carico..."
+      waiting_login: "In attesa dell'accesso di {platform}..."
       config_load_failed: "Impossibile caricare la configurazione del gateway: {error}"
       unknown_platform: "Piattaforma sconosciuta '{platform}'."
       platform_not_enabled: "La piattaforma '{platform}' non è configurata/attiva nel gateway."
@@ -4171,3 +4175,7 @@ commands:
   platforms_messaging_only: "`/platforms {action}` agisce sull'adattatore di un gateway in esecuzione: invialo da una chat di messaggistica."
   backup_usage: "Uso: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — snapshot dello stato e della configurazione di Hermes\n/backup export [profile] [-o output.tar.gz] — esporta un profilo in un archivio condivisibile\n/backup import <archive.tar.gz> [--name <name>] — importa un archivio di profilo condiviso come nuovo profilo"
   reload_usage: "Uso: /reload <mcp|skills>\n/reload mcp — Ricarica i server MCP dalla configurazione\n/reload skills — Riesamina ~/.hermes/skills/ per trovare skill installate o rimosse di recente"
+local_models:
+  engine_in_use: "Un altro Hermes su questo computer sta eseguendo il modello locale, quindi ora il motore non può essere aggiornato. Chiudi quell'Hermes (per esempio un terminale) e riprova."
+  restart_failed: "Non è stato possibile riavviare il server locale. Attivalo nei modelli locali."
+  stop_failed: "Non è stato possibile arrestare il server locale. Termina il processo llama-server e riprova."

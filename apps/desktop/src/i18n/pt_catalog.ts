@@ -64,7 +64,7 @@ export const ptCatalog: CatalogTranslations = {
   updatesFilter: (count: number) => `Atualizações ${count}`,
   updateAllCount: (count: number) => `Atualizar tudo (${count})`,
   loadFailed: 'Não foi possível carregar o catálogo',
-  retry: 'Tentar novamente',
+  retry: 'Tentar de novo',
   more: 'Mostrar mais',
   pinned: 'Commit revisado',
   snapshotHint: 'Do catálogo do Hermes. A navegação nunca contata os repositórios de origem.',

@@ -527,7 +527,7 @@ export const ptRedesign: RedesignOverlay = {
     },
     providerSessions: 'Conversas',
     pinSession: 'Fixar conversa',
-    unpinSession: 'Desfixar conversa',
+    unpinSession: 'Desafixar conversa',
     exportSession: 'Exportar conversa',
     deleteSession: 'Excluir conversa',
     noSessions: 'Ainda não há conversas.',

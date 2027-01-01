@@ -327,6 +327,7 @@ const ptBR: MachineVersionCopy = {
   checking: 'Verificando a versão…',
   unknown: 'Versão desconhecida',
   upToDate: 'Em dia',
+  updateInContainer: 'Roda em um container, como Docker: baixe uma imagem mais nova e recrie o container',
   updateAvailable: 'Atualização disponível',
   updateAvailableMove: (from, to) => `Atualização disponível (v${from} → v${to})`,
   cloudManaged: 'Atualizado pelo Hermes Cloud',

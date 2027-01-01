@@ -25,6 +25,17 @@ const en: LibraryHistoryCopy = {
   retry: 'Try again'
 }
 
+const ptBR: LibraryHistoryCopy = {
+  covered: chats => `Mostrando itens de ${chats} ${chats === 1 ? 'chat' : 'chats'}`,
+  coveredAll: chats => `Mostrando itens de todos os ${chats} ${chats === 1 ? 'chat' : 'chats'}`,
+  older: 'Buscar em chats mais antigos',
+  listing: 'Procurando chats mais antigos',
+  progress: (done, total) => `Lendo chats mais antigos: ${done} de ${total}`,
+  listFailed: 'Os chats mais antigos não puderam ser carregados',
+  unread: chats => `${chats} ${chats === 1 ? 'chat' : 'chats'} não puderam ser lidos`,
+  retry: 'Tentar de novo'
+}
+
 const fr: LibraryHistoryCopy = {
   covered: chats => `Éléments de ${chats} ${chats === 1 ? 'discussion' : 'discussions'}`,
   coveredAll: chats => chats === 1 ? 'Éléments de votre seule discussion' : `Éléments de l’ensemble des ${chats} discussions`,
@@ -113,7 +124,7 @@ const ar: LibraryHistoryCopy = {
   retry: 'إعادة المحاولة'
 }
 
-const COPY: Record<BundledLocale, LibraryHistoryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, LibraryHistoryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, 'pt-br': ptBR }
 
 export const libraryHistoryCopy = redesignCopy('libraryHistory', COPY)
 

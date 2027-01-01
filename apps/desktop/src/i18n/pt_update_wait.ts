@@ -43,5 +43,9 @@ export const ptUpdateWait: UpdateWaitCopy = {
   kindBackgroundPrompt: 'Prompt em segundo plano',
   kindSideQuestion: 'Pergunta paralela',
   kindPreviewRestart: 'Reinício do preview',
-  kindWork: 'Tarefa ativa'
+  kindWork: 'Tarefa ativa',
+  sourceAppBody: 'O Hermes fecha e espera isto terminar, normalmente por até 30 minutos, depois atualiza e reabre.',
+  sourceStopNote:
+    'Se você parar em vez disso, as respostas interrompidas neste app ou em um terminal não continuam sozinhas: envie a sua mensagem de novo.',
+  sourceConfirmBody: 'Isso para tudo o que o Hermes está rodando neste computador, inclusive o que foi iniciado depois que esta lista apareceu.'
 }

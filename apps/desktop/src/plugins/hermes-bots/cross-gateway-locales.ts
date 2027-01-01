@@ -265,6 +265,12 @@ export const CROSS_GATEWAY_GROUP_LOCALES = {
       : `Roda em ${owner}, inclusive quando esta janela está fechada.`,
     textOnlyPeers: 'Apenas texto é enviado aos bots em outros computadores.',
     pickBots: max => `Escolha de 2 a ${max} bots.`,
+    seatAsk: name => `${name} está em qual máquina?`,
+    seatHint: (name, machines) =>
+      `A sua mensagem ainda não foi enviada. O Hermes não consegue dizer se esta ainda é a máquina em que ${name} estava. Conectadas agora: ${machines}.`,
+    seatChoose: 'Escolher máquina',
+    seatSkip: name => `Enviar sem ${name}`,
+    seatConfirm: 'Confirmar',
     gatewayMembership: 'As participações são salvas com este chat de grupo no computador que o executa.',
     checkingPeers: 'Verificando se todos os computadores deste chat de grupo estão prontos…',
     peerCheckFailed: (connection, local = false) => `Não foi possível verificar ${local ? 'este dispositivo' : connection}. Confirme que o Hermes está rodando lá e tente de novo.`,

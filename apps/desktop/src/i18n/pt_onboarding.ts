@@ -60,7 +60,7 @@ export const ptOnboarding: Translations['onboarding'] = {
     'A página de login expirou antes de você terminar. Tente novamente e conclua a etapa do navegador em alguns minutos, ou use uma chave de API.',
   signInDidNotFinish: provider =>
     `O login com o ${provider} não foi concluído. Verifique sua conexão com a internet e tente novamente, ou escolha outro provedor.`,
-  tryAgain: 'Tentar novamente',
+  tryAgain: 'Tentar de novo',
   useApiKeyInstead: 'Usar uma chave de API',
   errorDetails: 'Detalhes',
   pickDifferentProvider: 'Escolher outro provedor',
@@ -117,6 +117,11 @@ export const ptOnboarding: Translations['onboarding'] = {
     signInAgain: 'Entrar novamente',
     remove: label => `Remover ${label}`,
     removeDetail:
-      'O Hermes para de usar esta conta e esquece o login dela neste computador. A conta em si não é alterada.'
+      'O Hermes para de usar esta conta e esquece o login dela neste computador. A conta em si não é alterada.',
+  },
+  otherProvider: {
+    title: provider => `${provider} não pode ser usado agora`,
+    message: provider => `${provider} ainda está conectado. Escolha um dos modelos dele para continuar conversando.`,
+    chooseModel: 'Escolher um modelo'
   }
 }

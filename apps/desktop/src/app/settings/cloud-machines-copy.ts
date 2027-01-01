@@ -930,7 +930,7 @@ const ptBR: CloudMachinesCopy = {
   loadFailed: 'Não foi possível ler as suas contas do Hermes Cloud.',
   tooOld: 'Este Hermes é antigo demais para listar as suas máquinas do Cloud. Atualize-o para vê-las aqui.',
   noGateway: 'O Hermes Cloud precisa do Hermes deste computador em execução, e ele não respondeu.',
-  retry: 'Tentar novamente',
+  retry: 'Tentar de novo',
   noMachines: 'Ainda não há máquinas nesta equipe.',
   listStale: error => `Não foi possível atualizar (${error}). Mostrando a última lista.`,
   status: { running: 'Em execução', sleeping: 'Em repouso', starting: 'Iniciando', stopped: 'Parada', error: 'Erro' },

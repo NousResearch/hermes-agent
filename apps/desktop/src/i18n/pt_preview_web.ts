@@ -8,7 +8,7 @@ export const ptPreviewWeb: Translations['preview']['web'] = {
   remoteLoopback:
     'Este endereço aponta para a máquina que executa seu agente, não para esta. O painel do navegador carrega as páginas localmente, então um dev server remoto precisa de um port forward ou de um hostname acessível.',
   failedToLoad: 'Falha ao carregar o preview',
-  tryAgain: 'Tentar novamente',
+  tryAgain: 'Tentar de novo',
   restarting: 'O Hermes está reiniciando…',
   askRestart: 'Pedir para o Hermes reiniciar o servidor',
   lookingRestart: taskId => `O Hermes está procurando um servidor de preview para reiniciar (${taskId})`,
@@ -64,5 +64,66 @@ export const ptPreviewWeb: Translations['preview']['web'] = {
   vaultFilled: label => `${label} preenchido. Revise o formulário e depois faça login.`,
   vaultFillFailed: 'Não foi possível preencher o login',
   vaultLoadFailed: 'Não foi possível carregar os logins salvos',
-  vaultPageNotReady: 'A página ainda está carregando. Tente novamente quando terminar.'
+  vaultPageNotReady: 'A página ainda está carregando. Tente novamente quando terminar.',
+  annotateLost: 'A página não disse onde aquilo está, então nenhum comentário foi feito. Tente algo ao lado dela.',
+  captureAway: {
+    both: (app: string) => `${app} pode usar a sua câmera e microfone`,
+    camera: (app: string) => `${app} pode usar a sua câmera`,
+    microphone: (app: string) => `${app} pode usar o seu microfone`
+  },
+  captureEnd: 'Parar',
+  captureShow: 'Mostrar página',
+  captureStop: {
+    both: 'Esta página pode usar a sua câmera e microfone. Clique para parar e recarregar a página.',
+    camera: 'Esta página pode usar a sua câmera. Clique para parar e recarregar a página.',
+    microphone: 'Esta página pode usar o seu microfone. Clique para parar e recarregar a página.'
+  },
+  certificateTitle: 'O certificado deste site não é confiável',
+  certificateBody: 'Nada neste computador atesta a identidade deste site, então a página não foi aberta.',
+  certificateLocalBody: 'Nada neste computador atesta este certificado. Isso é comum para um servidor no seu próprio computador ou rede. Abra apenas se você conhece o servidor; vale até você fechar o app.',
+  certificateOpenAnyway: 'Abrir mesmo assim',
+  clearRecentPages: 'Limpar tudo',
+  commentsAdded: (count: number, target: string) =>
+    count === 1 ? `Comentário adicionado a “${target}”` : `${count} comentários adicionados a “${target}”`,
+  expand: 'Preencher o workspace',
+  leaveAsk: {
+    back: 'Voltar pode perder o que você digitou nesta página.',
+    chat: 'Excluir este chat fecha a página dele, o que pode perder o que você digitou nela.',
+    close: 'Fechar esta aba pode perder o que você digitou nesta página.',
+    forward: 'Avançar pode perder o que você digitou nesta página.',
+    move: 'A página recarrega na outra janela, o que pode perder o que você digitou nela.',
+    open: (target: string) => `Abrir ${target} pode perder o que você digitou nesta página.`,
+    reload: 'Recarregar pode perder o que você digitou nesta página.'
+  },
+  leaveConfirm: 'Sair',
+  leaveGone: 'A página para a qual você ia não está mais no histórico desta aba, então você continua nesta.',
+  leaveStay: 'Ficar',
+  leaveTitle: 'Sair desta página?',
+  permissionAllow: 'Permitir',
+  permissionAsk: {
+    both: 'Este site quer usar a sua câmera e microfone.',
+    camera: 'Este site quer usar a sua câmera.',
+    microphone: 'Este site quer usar o seu microfone.'
+  },
+  permissionBlock: 'Bloquear',
+  permissionLasts: 'O Permitir vale para este site até você fechar o app.',
+  permissionSystemRefused: 'Este computador não deixa o Hermes usar a câmera ou o microfone. Permita nas configurações de privacidade do sistema e recarregue a página.',
+  printFailed: 'Não foi possível imprimir esta página',
+  printPart: 'Esta página imprime apenas uma parte dela, o que o Hermes não consegue fazer. Abra no seu navegador para imprimir essa parte.',
+  recentPages: 'Páginas recentes',
+  removeRecentPage: (url: string) => `Remover ${url}`,
+  resetZoom: (percent: number) => `Redefinir o zoom (${percent}%)`,
+  restoreSize: 'Restaurar tamanho',
+  searchWeb: (query: string) => `Pesquisar “${query}” na web`,
+  siteSignInTitle: 'Entrar neste site',
+  siteSignInBody: 'Este site está pedindo nome de usuário e senha. O pedido vem do site, não do Hermes.',
+  siteSignInUser: 'Nome de usuário',
+  siteSignInPassword: 'Senha',
+  siteSignInSubmit: 'Entrar',
+  siteSignInRetry: 'O site não aceitou esse nome de usuário e senha. Tente de novo.',
+  siteSignInPopup: 'A janela que esta página abriu está pedindo.',
+  stopLoading: 'Parar o carregamento',
+  zoom: 'Zoom',
+  zoomIn: 'Ampliar o zoom',
+  zoomOut: 'Reduzir o zoom'
 }

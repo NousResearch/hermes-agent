@@ -68,6 +68,39 @@ const en: LibraryKeepCopy = {
   }
 }
 
+const ptBR: LibraryKeepCopy = {
+  menu: 'Salvos',
+  views: { all: 'Todos os itens', favorites: 'Favoritos', recent: 'Abertos recentemente', hidden: 'Ocultos' },
+  collections: 'Coleções',
+  newCollection: 'Nova coleção…',
+  savedSearches: 'Buscas salvas',
+  saveSearch: 'Salvar esta busca',
+  removeSearch: 'Remover esta busca salva',
+  organize: 'Organizar',
+  favorite: 'Favoritar',
+  addFavorite: 'Adicionar aos favoritos',
+  removeFavorite: 'Remover dos favoritos',
+  hide: 'Ocultar da Biblioteca',
+  unhide: 'Mostrar na Biblioteca de novo',
+  rename: 'Renomear',
+  renameCollection: 'Renomear coleção',
+  collectionName: 'Nome',
+  nameTaken: 'Você já tem uma coleção com este nome.',
+  hiddenNotice: item => `“${item}” está oculto. O arquivo não foi alterado.`,
+  deletedNotice: collection => `Coleção “${collection}” excluída. Nenhum arquivo foi alterado.`,
+  undo: 'Desfazer',
+  saveFailed: 'Não foi possível salvar. O armazenamento do seu navegador pode estar cheio.',
+  missing: count =>
+    `${count} ${count === 1 ? 'imagem não é mostrada' : 'imagens não são mostradas'}: só o chat guarda a imagem, e esse chat não está mais entre os seus recentes.`,
+  empty: {
+    favorites: { title: 'Nenhum favorito ainda', description: 'Adicione um item aos favoritos pelo menu dele.' },
+    recent: { title: 'Nada aberto ainda', description: 'Os itens que você abrir na Biblioteca aparecem aqui.' },
+    hidden: { title: 'Nada está oculto', description: 'Os itens que você ocultar esperam aqui até você mostrá-los de novo.' },
+    collection: { title: 'Esta coleção está vazia', description: 'Adicione um item a ela pelo menu do item.' },
+    allHidden: { title: 'Tudo está oculto', description: 'Abra Ocultos no menu Salvos para mostrar os itens de novo.' }
+  }
+}
+
 const fr: LibraryKeepCopy = {
   menu: 'Enregistrés',
   views: { all: 'Tous les éléments', favorites: 'Favoris', recent: 'Ouverts récemment', hidden: 'Masqués' },
@@ -365,7 +398,7 @@ const ar: LibraryKeepCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, LibraryKeepCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, LibraryKeepCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, 'pt-br': ptBR }
 
 export const libraryKeepCopy = redesignCopy('libraryKeep', COPY)
 

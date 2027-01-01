@@ -104,5 +104,9 @@ export const ptProjects: Translations['sidebar']['projects'] = {
   removeFromAgent: agent => `Remover de ${agent}`,
   deleteForAllAgents: 'Excluir para todos os agentes',
   createShareAgents: 'Compartilhar com agentes',
-  createShareHint: 'Opcional — agentes marcados também veem este projeto.'
+  createShareHint: 'Opcional — agentes marcados também veem este projeto.',
+  gitInitTitle: 'Inicializar Git nesta pasta?',
+  gitInitBody: 'Esta pasta ainda não é um repositório Git. O Hermes pode inicializar um aqui com um primeiro commit vazio para poder criar o worktree. Os seus arquivos ficam como estão e não são commitados. O novo worktree vai começar vazio: não vai conter os arquivos que estão nesta pasta agora.',
+  gitInitConfirm: 'Inicializar Git',
+  gitInitFolder: 'Pasta'
 }

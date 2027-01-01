@@ -10,7 +10,7 @@ export const ptBilling: BillingTranslations = {
     status: time => (time ? `Limite gratuito atingido · Renova em ${time}` : 'Limite gratuito atingido'),
     viewPlans: 'Ver planos',
     sendWhenResets: 'Enviar quando renovar',
-    sendsAt: time => `Envia em ${time}`,
+    sendsAt: (time: string | null) => `Envia em ${time}`,
     welcomeBack: 'Bem-vindo(a) de volta! Quer que eu envie o seu prompt anterior?',
     sendPrompt: 'Enviar o prompt anterior'
   },

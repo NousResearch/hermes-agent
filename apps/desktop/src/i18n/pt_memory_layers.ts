@@ -14,7 +14,7 @@ export const ptMemoryLayers: MemoryLayersTranslations = {
   providerUnknownDesc: name => `${name} é o provedor salvo; o Hermes não conseguiu ler se está pronto.`,
   statusUnavailable: 'Status da memória indisponível',
   statusUnavailableDesc: 'Não foi possível ler qual provedor de memória está ativo nem se está pronto.',
-  retry: 'Tentar novamente',
+  retry: 'Tentar de novo',
   status: {
     ready: 'pronto',
     needs_config: 'precisa de configuração',
@@ -53,7 +53,7 @@ export const ptMemoryLayers: MemoryLayersTranslations = {
     approveAll: 'Aprovar tudo',
     discardAll: 'Descartar tudo',
     done: 'Concluído',
-    retry: 'Tentar novamente',
+    retry: 'Tentar de novo',
     approvalGateOn: 'Aprovação: Ativada',
     approvalGateOff: 'Aprovação: Desativada',
     loadFailed: 'Não foi possível carregar as alterações de memória pendentes.',

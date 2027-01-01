@@ -81,7 +81,10 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   },
   'pt-br': {
+    providersMeta: 'Cada agente tem as próprias chaves e endpoints personalizados. Escolha o agente nas Configurações.',
     addSection: 'Adicionar seção',
+    chat: 'Conversar',
+    chatWith: agent => `Conversar com ${agent}`,
     importAgent: 'Importar agente de um arquivo…',
     createAgent: 'Criar agente',
     sectionDialog: {

@@ -179,5 +179,18 @@ export const ptErrorCodes: ThreadCopy['errorCodes'] = {
   usage_window: {
     title: 'Uso incluído esgotado',
     body: 'O uso incluído do seu plano está esgotado até ser renovado. Adicione créditos em /billing topup para continuar.'
+  },
+  compression_deferred: {
+    title: 'Este chat precisa ser resumido primeiro',
+    body: 'O Hermes encurta um chat longo antes de poder responder. Nada se perde. Envie a sua mensagem de novo em um instante.',
+    bodyNoRetry: 'Alguns scripts podem ter rodado. Confira os resultados deles antes de continuar.'
+  },
+  local_model_not_found: {
+    title: (provider, model) => `${model || 'Este modelo local'} não foi encontrado neste computador`,
+    body: 'Ele pode ter sido excluído, ou o nome foi digitado errado. A sua mensagem não foi enviada a nenhum modelo. Escolha outro modelo.'
+  },
+  local_pick_pending: {
+    title: 'A troca para o modelo local não está concluída',
+    body: 'A sua mensagem não foi enviada a nenhum modelo. Tente de novo para concluir a troca e confirme se for pedido, ou escolha outro modelo.'
   }
 }

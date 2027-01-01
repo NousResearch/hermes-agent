@@ -15,5 +15,15 @@ export const ptInbox: InboxCopy = {
   refreshing: 'Atualizando…',
   markReadFailed: 'Não foi possível marcar o resultado como lido',
   newResultsTitle: (count: number) => `${count} novos resultados de jobs agendados`,
-  newResultsBody: 'Abra a caixa de entrada para lê-los.'
+  newResultsBody: 'Abra a caixa de entrada para lê-los.',
+  unsupported: 'O Hermes ao qual este app está conectado não oferece a Caixa de entrada. Se for uma versão mais antiga, atualize-o e tente de novo.',
+  all: 'Tudo',
+  caughtUp: 'Você está em dia',
+  showAll: 'Mostrar todos os resultados',
+  earlierResults: (count: number) => `${count} ${count === 1 ? "resultado anterior" : "resultados anteriores"}`,
+  failedCount: (count: number) => `${count} falharam`,
+  markAllReadFailed: 'Não foi possível marcar todos os resultados como lidos',
+  resultGone: 'Este resultado não está mais na Caixa de entrada.',
+  rowActions: (name: string) => `Ações para ${name}`,
+  runningCount: (count: number) => `${count} em execução`
 }

@@ -61,9 +61,30 @@ export const ptApproval: ApprovalCopy = {
     askTitle: (agent, machine) => `Permitir que ${agent} em ${machine} use este computador?`,
     askBody:
       'Ele pode executar comandos, editar arquivos e usar apps aqui, passando pelas suas aprovações de comando habituais. “Não permitir” desativa isso para esse agente; você pode reativar na página dele.',
+    askBodyUnsaved:
+      'Ele pode executar comandos, editar arquivos e usar apps aqui, passando pelas suas aprovações de comando habituais. A sua resposta não é salva: Permitir vale para este chat; Não permitir vale apenas para esta solicitação.',
     allow: 'Permitir',
     deny: 'Não permitir',
     askFailed: 'Não foi possível salvar a sua resposta'
+  },
+  spoken: {
+    asksCommand: who => `${who} pede para executar um comando`,
+    asksAccess: who => `${who} pede acesso a pastas`,
+    asksNetwork: who => `${who} pede acesso a sites`,
+    position: (index: number, total: number) => `${index} de ${total}`,
+    needed: card => `Aprovação necessária: ${card}`,
+    runLasts: run => `${run} permite apenas desta vez.`,
+    allowLasts: (allow: string, until: string) => `${allow}: ${until}.`,
+    approvedOnce: target => `Aprovado uma vez: ${target}`,
+    allowed: target => `Permitido: ${target}`,
+    allowedSession: target => `Permitido nesta sessão: ${target}`,
+    alwaysAllowed: target => `Sempre permitido: ${target}`,
+    rejected: target => `Rejeitado: ${target}`,
+    denied: target => `Negado: ${target}`
+  },
+  spend: {
+    title: 'Iniciar este vídeo pago?',
+    timedOutSystemLine: 'A aprovação expirou — o vídeo não foi iniciado e nada foi cobrado. Peça ao Hermes para tentar de novo se você ainda quiser.'
   },
   fileEdit: {
     title: 'Permitir esta alteração de arquivo?',

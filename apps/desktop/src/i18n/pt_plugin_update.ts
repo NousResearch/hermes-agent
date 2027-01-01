@@ -34,5 +34,14 @@ export const ptPluginUpdate: PluginUpdateTranslations = {
   updateScanConfirm: 'Atualizar mesmo assim',
   updateScanBlocked: (name: string) =>
     `A verificação de segurança bloqueou a atualização de ${name} (veredito de perigo). Não é possível ignorar.`,
-  updatedGit: (name: string) => `${name} atualizado para o commit mais recente.`
+  updatedGit: (name: string) => `${name} atualizado para o commit mais recente.`,
+  leftoverAccess: {
+    title: 'Acesso salvo ainda está aí',
+    message: (skill: string, things: string) =>
+      `${skill} foi removida, mas acesso a pastas ou páginas continua salvo para: ${things}. Nenhum plugin instalado conhecido o usa.`,
+    clear: 'Limpar acesso',
+    cleared: 'Acesso salvo limpo.',
+    clearFailed: 'Não foi possível limpar o acesso salvo',
+    uncertain: 'Pode pertencer a outro plugin.'
+  }
 }

@@ -240,6 +240,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
   },
   'pt-br': {
     groups: { text: 'Texto', chat: 'Chat', layout: 'Layout', device: 'Este dispositivo' },
+    turnWorkFold: [
+      'Recolher turnos concluídos',
+      'Junta as linhas de ferramenta e as notas de um turno concluído em uma única linha de tempo trabalhado.'
+    ],
     interfaceScale: [
       'Escala da interface',
       'Ajusta o tamanho de menus e controles. Ctrl/Cmd + e − também funcionam.'

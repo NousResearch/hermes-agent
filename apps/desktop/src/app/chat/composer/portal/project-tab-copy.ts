@@ -30,6 +30,19 @@ const COPY: Record<BundledLocale, ProjectTabCopy> = {
     list: 'Projects',
     failed: 'Could not change the project'
   },
+  'pt-br': {
+    choose: 'Escolher um projeto',
+    trigger: n => `Projeto deste chat: ${n}`,
+    search: 'Buscar projetos',
+    newProject: 'Novo projeto…',
+    newNamed: n => `Novo projeto “${n}”…`,
+    openFolder: 'Abrir uma pasta…',
+    none: 'Nenhum projeto',
+    noFolder: 'Nenhuma pasta',
+    empty: 'Nenhum projeto correspondente',
+    list: 'Projetos',
+    failed: 'Não foi possível carregar os projetos'
+  },
   fr: {
     choose: 'Choisir un projet',
     trigger: n => `Projet de cette discussion : ${n}`,

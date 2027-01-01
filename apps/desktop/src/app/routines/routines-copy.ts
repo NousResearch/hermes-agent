@@ -843,6 +843,16 @@ const ptBR: RoutinesCopy = {
     paused: 'Pausada',
     finished: 'Concluída'
   },
+  editInChatPrompt: (name, id) =>
+    `Edite a minha rotina "${name}" (job ${id}). Se ela não existir mais, me diga em vez de criar uma nova. Mudança: `,
+  missing: {
+    agent: agent => `Não foi possível carregar as rotinas de ${agent}.`,
+    failed: machine => `Não foi possível carregar rotinas de ${machine}.`,
+    loading: machine => `Carregando rotinas de ${machine}…`,
+    notConnected: machine => `${machine} não está conectado, então as rotinas dele não aparecem.`,
+    outdated: machine => `Não foi possível alcançar ${machine}. As rotinas dele podem estar desatualizadas.`,
+    signedOut: machine => `Você está com o login encerrado em ${machine}, então as rotinas dele não aparecem.`
+  },
   notRunYet: 'Ainda não foi executada',
   runningNow: 'Executando agora',
   noMatchesDescription: 'Nenhuma rotina corresponde a esta busca.',
@@ -869,7 +879,7 @@ const ptBR: RoutinesCopy = {
   },
   actions: {
     runNow: 'Executar agora',
-    retry: 'Tentar novamente',
+    retry: 'Tentar de novo',
     change: 'Alterar',
     view: 'Ver',
     delete: 'Excluir',
@@ -878,7 +888,9 @@ const ptBR: RoutinesCopy = {
     viewError: 'Ver erro',
     undo: 'Desfazer',
     dismiss: 'Descartar',
-    dismissHint: 'Oculta esta falha. A rotina e o agendamento dela permanecem, e uma nova falha aparece aqui de novo.'
+    dismissHint: 'Oculta esta falha. A rotina e o agendamento dela permanecem, e uma nova falha aparece aqui de novo.',
+    askToEdit: 'Pedir para o agente editar',
+    askToEditHint: 'Abre um chat com o agente desta rotina e um rascunho para completar. Nada é enviado até você enviar.'
   },
   sendResultsTo: 'Enviar resultados para',
   keptInRuns: 'Salvos apenas em Execuções',

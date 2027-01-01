@@ -410,6 +410,9 @@ export const ptOverrides = {
 
   notifications: {
     region: 'Notificações',
+    providerAuth: {
+      signInExpired: provider => `O login em ${provider} expirou. Entre de novo.`
+    },
     hide: 'Ocultar',
     show: 'Mostrar',
     more: count => `mais ${count} ${count === 1 ? 'notificação' : 'notificações'}`,
@@ -562,6 +565,8 @@ export const ptOverrides = {
     native: {
       approvalTitle: 'Aprovação necessária',
       approvalTitleNamed: session => `Aprovação necessária — ${session}`,
+      spendTitle: 'O Hermes quer iniciar um vídeo pago',
+      spendTitleNamed: name => `O Hermes quer iniciar um vídeo pago — ${name}`,
       approveAction: 'Aprovar',
       rejectAction: 'Rejeitar',
       accessTitle: 'Acesso a pasta necessário',
@@ -1072,6 +1077,8 @@ export const ptOverrides = {
       system: { label: 'Automático', description: 'Seguir a aparência do sistema' }
     },
     appearance: {
+      turnWorkFoldTitle: 'Recolher turnos concluídos em uma linha',
+      turnWorkFoldDesc: 'Quando um turno termina, recolhe as linhas de ferramentas dele e as notas entre elas em uma única linha “Trabalhou por”. Desligue para manter o registro de trabalho na transcrição.',
       redesign: {
         toolViewTitle: 'Chamadas de ferramenta',
         toolViewDesc: 'Simples esconde os payloads brutos das ferramentas; Técnico mostra entrada/saída completas.',
@@ -2426,6 +2433,9 @@ export const ptOverrides = {
     },
     providers: {
       connectAccount: 'Conectar uma conta',
+      openDefaultProfile: 'Abrir as contas do perfil padrão',
+      removeInherited: (provider: string, command: string) =>
+        `${provider} está com login pelo perfil padrão; desconecte lá. \`${command}\` dá a este perfil um login próprio.`,
       signInCheckFailed: 'Não foi possível verificar este login',
       haveApiKey: 'Tem uma chave de API em vez disso?',
       intro:
@@ -2940,6 +2950,9 @@ export const ptOverrides = {
     steerQueued: 'Na fila para o próximo checkpoint',
     stopRequested: 'Parada solicitada',
     requestRejected: 'O subagente não aceitou a solicitação',
+    requestUnconfirmed: 'Entrega sem confirmação. Verifique o progresso do subagente antes de enviar de novo.',
+    steerUnavailable: 'O Hermes que executa este chat não pode comandar subagentes. Atualize-o onde este chat roda.',
+    stopUnavailable: 'O Hermes que executa este chat não pode parar um subagente. Atualize-o onde este chat roda, ou pare o turno inteiro.',
     delegation: index => `Delegação ${index}`,
     workers: count => `${count} ${count === 1 ? 'trabalhador' : 'trabalhadores'}`,
     workersActive: count => `${count} ativos`,
@@ -3000,7 +3013,10 @@ export const ptOverrides = {
       generatedTag: 'Gerado',
       adoptFailed: 'Não foi possível adotar esse pet.',
       toggleFailed: enabled => `Não foi possível ${enabled ? 'ligar' : 'desligar'} o pet.`,
-      noneAvailable: 'Nenhum pet disponível — escolha um abaixo para instalar.'
+      noneAvailable: 'Nenhum pet disponível — escolha um abaixo para instalar.',
+      madeElsewhere: (machine: string) => `Este pet foi criado em ${machine}. Troque para ${machine} para concluí-lo.`,
+      otherConnection: (machine: string) => `Este chat roda em ${machine}. Troque para ${machine} para mudar o pet dele.`,
+      unclearConnection: 'Não está claro onde este chat roda. Abra outro chat para mudar o pet.'
     },
     generatePet: {
       title: 'Gerar um pet',
@@ -3009,7 +3025,7 @@ export const ptOverrides = {
       readyHint: 'Pressione Enter para gerar quatro versões a partir da sua descrição.',
       generate: 'Gerar',
       generating: 'Gerando…',
-      retry: 'Tentar novamente',
+      retry: 'Tentar de novo',
       hatch: 'Chocar',
       spawning: 'Criando…',
       hatching: 'Chocando seu pet…',
@@ -3066,7 +3082,7 @@ export const ptOverrides = {
     refreshing: 'Atualizando…',
     noResults: 'Nenhum resultado correspondente.',
     pinSession: 'Fixar sessão',
-    unpinSession: 'Desfixar sessão',
+    unpinSession: 'Desafixar sessão',
     exportSession: 'Exportar sessão',
     deleteSession: 'Excluir sessão',
     noSessions: 'Nenhuma sessão ainda.',
@@ -3096,7 +3112,7 @@ export const ptOverrides = {
     statTokens: 'Tokens entrada/saída',
     loadingUsage: 'Carregando uso…',
     noUsage: period => `Sem uso nos últimos ${period} dias.`,
-    retry: 'Tentar novamente',
+    retry: 'Tentar de novo',
     dailyTokens: 'Tokens diários',
     input: 'entrada',
     output: 'saída',
@@ -3188,6 +3204,8 @@ export const ptOverrides = {
       installing: 'Instalando…',
       installed: (name: string) => `${name} instalado`,
       installedDetail: 'Insira as credenciais dele para conectá-lo.',
+      pluginNeedsPackage: pkg => `Este plugin precisa do pacote Python ${pkg}, que não está instalado. Atualize ou reinstale o plugin e reinicie o gateway.`,
+      pluginNotLoaded: 'Este plugin não pôde ser carregado. Veja o log do gateway para o motivo.',
       installFailed: (name: string) => `Não foi possível instalar ${name}`,
       lazyOff: 'As instalações automáticas de plugins estão desativadas (security.allow_lazy_installs), então o Hermes não o instala daqui.',
       runCommand: 'Instale-o de um terminal:',
@@ -3684,6 +3702,7 @@ export const ptOverrides = {
     runAgain: 'Executar de novo',
     deliveryLabels: {
       local: 'Este desktop',
+      inbox: 'Caixa de entrada',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -3936,7 +3955,7 @@ export const ptOverrides = {
     showSessions: 'Mostrar sessões',
     groupTitleGrouped: 'Desagrupar sessões',
     groupTitleUngrouped: 'Agrupar por workspace',
-    allPinned: 'Tudo aqui está fixado. Desfixe um chat para mostrá-lo nos recentes.',
+    allPinned: 'Tudo aqui está fixado. Desafixe um chat para mostrá-lo nos recentes.',
     shiftClickHint: 'Shift+clique em um chat para fixar',
     noWorkspace: 'Sem workspace',
     projectEmpty: 'Nenhuma sessão ainda',
@@ -3961,7 +3980,7 @@ export const ptOverrides = {
     toolCallCount: count => `${count} ${count === 1 ? 'chamada de ferramenta' : 'chamadas de ferramenta'}`,
     row: {
       pin: 'Fixar',
-      unpin: 'Desfixar',
+      unpin: 'Desafixar',
       pinFailed: 'Não foi possível fixar a sessão',
       unpinFailed: 'Não foi possível desafixar a sessão',
       markUnread: 'Marcar como não lida',
@@ -4284,6 +4303,13 @@ export const ptOverrides = {
       'O gateway reiniciou no meio do turno e não pode concluí-lo. Descarte-o para que os turnos na fila atrás dele rodem.',
     queueResume: 'Retomar',
     queueResumeTip: 'Pausado por Parar — retoma o envio dos turnos na fila',
+    micMuted: 'Seu microfone está mudo',
+    queueNotSentNote: 'Não pôde ser enviada. Envie de novo.',
+    queueUnconfirmedNote: 'Pode já ter rodado. Confira o chat antes de enviar de novo.',
+    queuedOffline: count => `${count} Na fila — aguardando reconexão`,
+    tapToHearReply: 'Toque para ouvir a resposta',
+    voiceAccessVoiceChatGptOnly: 'Esta voz só funciona com login do ChatGPT, então as chamadas usam a voz padrão.',
+    voiceAccessVoiceIgnored: 'Esta voz não está disponível com o seu login do ChatGPT, então as chamadas usam a voz padrão do ChatGPT.',
     queueStuckTitle: 'Mensagem na fila não enviada',
     queueStuckBody: 'Um turno na fila falhava ao enviar repetidamente. Ele continua na fila — tente enviá-lo de novo.',
     queueUnsavedTitle: 'Mensagem na fila não foi salva',
@@ -4343,7 +4369,6 @@ export const ptOverrides = {
     hermesTalking: agent => `${agent} está falando…`,
     announceListening: agent => `${agent} está ouvindo`,
     announceTalking: agent => `${agent} está falando`,
-    hermesMuted: agent => `${agent} está mudo`,
     voiceConversationEnded: 'Conversa de voz encerrada',
     fileAdded: name => `${name} adicionado`,
     voiceOptions: 'Opções de voz',
@@ -4403,6 +4428,8 @@ export const ptOverrides = {
       goalTurn: turn => `Turno ${turn}`,
       goalActions: 'Ações da meta',
       copyGoal: 'Copiar meta',
+      cannotControl: 'Este chat não pode ser comandado daqui.',
+      mustUsePlatform: platform => `Este é um chat ${platform}. Faça isso em ${platform}.`,
       editGoal: 'Editar meta',
       stopGoal: 'Parar meta',
       viewDetails: 'Ver detalhes',
@@ -4524,6 +4551,11 @@ export const ptOverrides = {
       noChanges: 'Sem alterações',
       notRepo: 'Não é um repositório git',
       noDiff: 'Nenhum diff para mostrar',
+      noDiffBecause: {
+        failed: 'As alterações não puderam ser carregadas.',
+        outside: 'Este arquivo está fora da pasta que pode ser mostrada aqui.',
+        refused: 'Este arquivo é protegido e não pode ser mostrado aqui.'
+      },
       scopeUncommitted: 'Não commitado',
       scopeBranch: 'Branch',
       scopeLastTurn: 'Último turno',
@@ -5017,7 +5049,13 @@ export const ptOverrides = {
       off: 'Desligado',
       offDescription: 'Rodar sem prompts de aprovação',
       unread: 'Desconhecido',
-      unreadDescription: "Este agente não está conectado agora, então o modo de aprovação dele ainda não pode ser lido."
+      unreadDescription: "Este agente não está conectado agora, então o modo de aprovação dele ainda não pode ser lido.",
+      managedDescription: 'Definido pelo seu administrador, ou pelo gerenciador de pacotes que instalou o Hermes, então não pode ser mudado aqui.',
+      notSaved: 'Não foi possível salvar o novo modo nas configurações deste agente.',
+      unchangedMessage: mode => `O modo de aprovação continua ${mode}; a mudança pedida não teve efeito.`,
+      unchangedTitle: 'Modo de aprovação inalterado',
+      updateFailed: mode => `O modo de aprovação continua ${mode}`,
+      yoloDescription: 'O YOLO está ligado neste chat, então ele roda sem prompts de aprovação. Digite /yolo no chat para desligar. O modo abaixo é para os outros chats deste agente.'
     },
     statusbar: {
       unknown: 'desconhecido',
@@ -5156,6 +5194,13 @@ export const ptOverrides = {
     terminalReadOnlyHelp:
       'Para responder a prompts, pare o comando em segundo plano e rode-o em um terminal novo. O terminal novo abre um shell separado; ele não se conecta a este processo.',
     terminalOpenInteractive: 'Abrir novo terminal',
+    terminalExitedBody: (code: number | null, signal: string | null) =>
+      `Shell encerrado (${code ? `código de saída ${code}` : `sinal ${signal}`}). Aperte Enter para iniciar um novo shell; o histórico é preservado.`,
+    terminalGatewayNoTerminalBody:
+      'Esse endereço não abriu terminal algum e não disse por quê: pode não oferecer nenhum, ou o Hermes dele pode ser antigo demais. Confira o endereço e atualize o Hermes lá.',
+    terminalGatewayUnsupportedSurfaceBody:
+      'O Hermes roda lá como dashboard sem terminais. Nesse computador, rode `hermes gateway migrate --backends --apply` e abra um novo terminal.',
+    terminalPasteRefused: 'O seu navegador bloqueou a colagem. Aperte Shift+Insert, ou permita colar nas configurações do navegador e tente de novo.',
     aria: 'Barra lateral direita',
     panelsAria: 'Painéis da barra lateral direita',
     files: 'Sistema de arquivos',
@@ -5382,7 +5427,9 @@ export const ptOverrides = {
     },
     page: {
       copyPageUrl: 'Copiar a URL da página',
-      inspectElement: 'Inspecionar elemento'
+      inspectElement: 'Inspecionar elemento',
+      print: 'Imprimir em PDF…',
+      saveAs: 'Salvar página como…'
     }
   },
 
@@ -5396,11 +5443,13 @@ export const ptOverrides = {
       processingPrompt: 'Processando o prompt',
       waitingForModel: model => `Aguardando ${model}`,
       waitingForResponse: 'Aguardando a resposta',
+      waitingForNetwork: host => `Aguardando a rede: não está alcançando ${host}. O Hermes segue sozinho quando voltar. Aperte Parar para encerrar.`,
       waitingSlowModel: model => `Aguardando ${model} · demorando mais que o normal`,
       waitingSlowResponse: 'Demorando mais que o normal',
       stillThinking: 'Ainda pensando',
       reviewingToolOutput: 'Revisando a saída da ferramenta',
       continuingWithModel: model => `Continuando com ${model}`,
+      finishingUp: 'Concluindo',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Vai retomar quando a tarefa em segundo plano terminar'
@@ -5550,6 +5599,11 @@ export const ptOverrides = {
     themePicker: ptThemePicker,
     catalogInstall: ptCatalogInstall,
     mcpSetup: {
+      signInGatewayOld: 'O Hermes no outro computador é antigo demais para concluir este login daqui. Atualize-o e tente de novo.',
+      signInNoAddress:
+        'O computador que roda o Hermes não tem endereço web público, então a página de login não consegue voltar para este navegador. Defina webapp.public_url lá, ou faça login pelo Hermes Desktop.',
+      signInDeclined: 'O login foi recusado no navegador.',
+      signInTimedOut: 'O login não foi concluído a tempo.',
       installTitle: 'Adicionar servidores MCP',
       updateTitle: 'Atualizar servidores MCP',
       enableTitle: 'Ativar servidores MCP',
@@ -5594,6 +5648,16 @@ export const ptOverrides = {
       failedCalls: (count: number) => `${count} chamada${count === 1 ? '' : 's'} de ferramenta falhou`,
       notRecordedCalls: (count: number) =>
         `mais ${count} chamada${count === 1 ? '' : 's'} de ferramenta não registrada${count === 1 ? '' : 's'}`,
+      drafting: {
+        browser: 'Preparando ação do navegador…',
+        command: 'Escrevendo comando…',
+        delegate: 'Preparando tarefa…',
+        edit: 'Preparando edição…',
+        lookup: 'Preparando busca de arquivo…',
+        other: 'Preparando chamada de ferramenta…',
+        page: 'Preparando para abrir página…',
+        search: 'Preparando busca…'
+      },
       skillActivity: {
         loading: 'Carregando a skill',
         loaded: 'Skill carregada',
@@ -5635,6 +5699,42 @@ export const ptOverrides = {
       loadingFullOutput: 'Carregando…',
       loadFullOutputFailed: 'Não foi possível carregar a saída completa',
       retryLoadFullOutput: 'Tentar de novo',
+      inputLabel: 'Entrada',
+      outputLabel: 'Saída',
+      noOutput: 'Sem saída.',
+      copyInput: 'Copiar entrada',
+      inputTruncated: (shown: number, total: number) =>
+        `… (${shown} de ${total} caracteres mostrados — use Copiar entrada para o valor completo)`,
+      usingIntegration: service => `Usando ${service}`,
+      usedIntegration: service => `Usou ${service}`,
+      usedIntegrationsTwo: (first: string, second: string) => `Usou ${first} e ${second}`,
+      usedIntegrationsMore: (first: string, second: string, extra: number) =>
+        `Usou ${first}, ${second} e mais ${extra}`,
+      nativeTitles: {
+        delegate_task: { done: 'Delegou uma tarefa', pending: 'Delegando uma tarefa' },
+        desktop_project: { done: 'Atualizou o workspace', pending: 'Atualizando o workspace' },
+        kanban_attach: { done: 'Anexou um arquivo a uma tarefa', pending: 'Anexando um arquivo a uma tarefa' },
+        kanban_attach_url: { done: 'Anexou um link a uma tarefa', pending: 'Anexando um link a uma tarefa' },
+        kanban_attachments: { done: 'Conferiu os anexos da tarefa', pending: 'Conferindo os anexos da tarefa' },
+        kanban_block: { done: 'Bloqueou uma tarefa', pending: 'Bloqueando uma tarefa' },
+        kanban_comment: { done: 'Comentou em uma tarefa', pending: 'Comentando em uma tarefa' },
+        kanban_complete: { done: 'Concluiu uma tarefa', pending: 'Concluindo uma tarefa' },
+        kanban_create: { done: 'Criou uma tarefa', pending: 'Criando uma tarefa' },
+        kanban_heartbeat: { done: 'Atualizou o progresso da tarefa', pending: 'Atualizando o progresso da tarefa' },
+        kanban_link: { done: 'Vinculou tarefas', pending: 'Vinculando tarefas' },
+        kanban_list: { done: 'Conferiu as tarefas', pending: 'Conferindo as tarefas' },
+        kanban_request_changes: { done: 'Solicitou mudanças na tarefa', pending: 'Solicitando mudanças na tarefa' },
+        kanban_request_review: { done: 'Solicitou revisão da tarefa', pending: 'Solicitando revisão da tarefa' },
+        kanban_schedule: { done: 'Agendou uma tarefa', pending: 'Agendando uma tarefa' },
+        kanban_show: { done: 'Abriu uma tarefa', pending: 'Abrindo uma tarefa' },
+        kanban_unblock: { done: 'Desbloqueou uma tarefa', pending: 'Desbloqueando uma tarefa' },
+        manage_connections: { done: 'Conferiu as conexões', pending: 'Conferindo as conexões' },
+        session_search: { done: 'Buscou chats anteriores', pending: 'Buscando chats anteriores' },
+        skill_manage: { done: 'Atualizou uma skill', pending: 'Atualizando uma skill' },
+        skill_view: { done: 'Carregou uma skill', pending: 'Carregando uma skill' },
+        skills_list: { done: 'Conferiu as skills', pending: 'Conferindo as skills' },
+        text_to_speech: { done: 'Gerou a fala', pending: 'Gerando a fala' }
+      },
       actions: {
         read: 'Leu',
         reading: 'Lendo',
@@ -5702,7 +5802,7 @@ export const ptOverrides = {
         cronjob: { done: 'Cron job', pending: 'Agendando cron job', pendingAction: 'Agendando' },
         edit_file: { done: 'Editou o arquivo', pending: 'Editando o arquivo', pendingAction: 'Editando' },
         execute_code: { done: 'Rodou código', pending: 'Fazendo script', pendingAction: 'Fazendo script' },
-        image_generate: { done: 'Gerou a imagem', pending: 'Gerando a imagem', pendingAction: 'Gerando' },
+        image_generate: { done: 'Gerou a imagem', pending: 'Gerando a imagem', pendingAction: 'Gerando', failed: 'Falha ao gerar a imagem' },
         list_files: { done: 'Listou os arquivos', pending: 'Listando os arquivos', pendingAction: 'Listando' },
         memory: { done: 'Salvou na memória', pending: 'Salvando na memória', pendingAction: 'Salvando' },
         patch: { done: 'Aplicou patch no arquivo', pending: 'Aplicando patch no arquivo', pendingAction: 'Aplicando' },
@@ -5775,6 +5875,9 @@ export const ptOverrides = {
     sessionOwnerConflictTitle: 'Não foi possível abrir este chat',
     sessionOwnerConflictBody:
       'Outro chat com o mesmo ID já está aberto. Feche-o primeiro, ou abra este chat em uma nova janela.',
+    clipboardFileElsewhere:
+      'O arquivo que você copiou não está salvo neste computador (pode vir da Área de Trabalho Remota), então não dá para colar aqui. Cole-o em uma pasta deste computador primeiro e anexe a partir de lá.',
+      rewindTargetUnknown: 'O Hermes não encontrou esta mensagem no chat salvo, então nada foi alterado. Tente de novo em um instante.',
     createSessionFailed: 'Não foi possível criar uma nova sessão',
     promptFailed: 'O prompt falhou',
     providerCredentialRequired: 'Adicione a credencial de um provedor antes de enviar sua primeira mensagem.',
@@ -5885,7 +5988,8 @@ export const ptOverrides = {
       failed: error => `Falha na entrega: ${error}`,
       timedOut:
         'O Hermes não conseguiu alcançar sua conexão de mensageria. Inicie-a em Configurações → Mensageria e tente a entrega de novo.',
-      startMessaging: 'Iniciar a mensageria'
+      startMessaging: 'Iniciar a mensageria',
+      waitingForLogin: platform => `Aguardando ${platform} fazer login. A transferência começa logo depois.`
     }
   },
 
@@ -5938,6 +6042,7 @@ export const ptOverrides = {
 
   pageDescriptions: {
     library: 'Imagens, arquivos e links que seus agentes fizeram ou salvaram, tudo em um só lugar.',
+    inbox: 'Resultados que os seus agentes te enviaram, mais recentes primeiro.',
     agent: 'O que este agente pode fazer, o que ele sabe e quando ele age sozinho.',
     providers: 'Os serviços de IA que seus agentes usam. Entre com uma conta ou adicione uma key.',
     toolsKeys: 'Keys que permitem aos seus agentes usar ferramentas externas, como busca na web ou voz.',

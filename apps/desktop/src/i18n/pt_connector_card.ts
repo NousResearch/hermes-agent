@@ -6,7 +6,7 @@ export const ptConnectorCard: Translations['connectors'] = {
   skip: 'Agora não',
   skipRemaining: 'Pular os restantes',
   cancel: 'Parar de esperar',
-  retry: 'Tentar novamente',
+  retry: 'Tentar de novo',
   grant: 'Reconectar',
   connected: 'Conectado',
   checking: 'Verificando os seus apps…',

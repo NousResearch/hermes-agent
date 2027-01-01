@@ -640,6 +640,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         title: 'Sua conta e seus dados',
         description: 'Quem está com o login feito, seu plano, o que você usou e seus chats anteriores.'
       },
+      agent: {
+        title: agent => `Configurações de ${agent}`,
+        description: 'Estes pertencem apenas a este agente. Os seus outros agentes mantêm os deles.'
+      },
       models: {
         title: 'Modelos',
         description: 'Escolha o modelo principal, fallbacks, subagentes e chaves de provedores.'
@@ -662,6 +666,11 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
     rows: {
       billing: 'Sua conta Nous, plano e cobrança',
       usage: 'Quanta IA você usou, por modelo e por agente',
+      chat: 'Personalidade, fuso horário, blocos de raciocínio e anexos',
+      voice: 'Chamadas de voz, entrada de voz e leitura das respostas em voz alta',
+      safety: 'Quando ele pede antes, quanto tempo espera, checkpoints e endereços web privados',
+      memory: 'O que ele lembra, quanto e como ele lida com chats longos',
+      browser: 'Logins salvos, uso do seu próprio navegador e endereços web privados',
       sessions: 'Arquivar chats antigos e onde os novos começam',
       models: 'Modelo principal, cadeia de fallbacks, delegação a subagentes e modelos auxiliares',
       backup: 'Faça backup das suas configurações ou mova-as para outro computador',

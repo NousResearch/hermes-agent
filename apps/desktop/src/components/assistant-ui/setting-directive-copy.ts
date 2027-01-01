@@ -66,6 +66,14 @@ const copy = {
     onlyThisChat: 'Изменится только этот чат.',
     openInSettings: 'Открыть в настройках'
   },
+  'pt-br': {
+    chooseModel: 'Escolher um modelo para este chat',
+    locked: 'Definido pelo seu administrador, então não pode ser mudado aqui.',
+    notKept: 'Esta máquina não manteve a mudança. Este é o valor atual.',
+    newChatsDefault: 'Mudar o padrão para novos chats',
+    onlyThisChat: 'Apenas este chat muda.',
+    openInSettings: 'Abrir nas Configurações'
+  },
   ar: {
     chooseModel: 'اختر نموذجًا لهذه المحادثة',
     locked: 'حدّده المسؤول، لذا لا يمكن تغييره هنا.',

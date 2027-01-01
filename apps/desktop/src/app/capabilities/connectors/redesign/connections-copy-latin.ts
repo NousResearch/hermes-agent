@@ -842,6 +842,14 @@ export const es: ConnectionsCopy = {
 
 export const ptBR: ConnectionsCopy = {
   badges: { destructive: 'Destrutiva', off: 'Desativada', read: 'Leitura', write: 'Escrita' },
+  empty: {
+    addBody: 'Você ainda pode adicionar um servidor MCP seu.',
+    offlineBody: 'Não foi possível verificar os seus apps. Tente de novo quando você voltar a ficar online.',
+    offlineTitle: 'O Hermes está offline',
+    signIn: 'Fazer login',
+    signedOutBody: 'Os apps gerenciados vêm com a sua conta Nous. Você pode adicionar um servidor MCP sem fazer login.',
+    signedOutTitle: 'Faça login para ver os seus apps'
+  },
   bulk: {
     someOn: 'Algumas ativadas',
     turnAllOff: 'Desativar todas',
@@ -926,7 +934,7 @@ export const ptBR: ConnectionsCopy = {
     dismiss: 'Descartar',
     loadBody: 'Não foi possível verificar os seus apps. O que já estava carregado continua aqui.',
     loadTitle: 'Não foi possível carregar as conexões',
-    tryAgain: 'Tentar novamente'
+    tryAgain: 'Tentar de novo'
   },
   facetTooltips: {
     destructive: 'Destrutiva: pode apagar dados ou desfazer trabalho.',
@@ -963,6 +971,7 @@ export const ptBR: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Apps',
+    emptyTitle: 'Nenhum app disponível por enquanto',
     subtitle:
       'Conecte os apps que você já usa. As conexões seguem a sua conta; escolha quais agentes usam cada uma nas configurações do agente.',
     title: 'Conexões'

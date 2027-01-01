@@ -128,5 +128,12 @@ export const ptLocalModels: Translations['settings']['localModels'] = {
   deleteAction: 'Excluir modelo',
   deleteConfirm: model => `Excluir ${model} do disco?`,
   deleted: model => `${model} excluído.`,
-  deleteFailed: 'Falha ao excluir'
+  deleteFailed: 'Falha ao excluir',
+  hardwareTitleOn: (machine: string) => `Hardware de ${machine}`,
+  installDetailOn: (machine: string) =>
+    `Baixa o motor de inferência llama.cpp (alguns centenas de MB) em ${machine}. Os modelos que você baixar rodam inteiramente em ${machine}, sem conta.`,
+  quickstartDetailOn: (model: string, size: string, machine: string) =>
+    `Um clique configura tudo em ${machine}: o motor local, ${model} (download de ${size}) e o seu padrão para novos chats.`,
+  quickstartDetailReadyOn: (model: string, machine: string) =>
+    `Um clique torna ${model} o seu padrão para novos chats. Tudo roda em ${machine}.`
 }

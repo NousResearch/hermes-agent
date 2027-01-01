@@ -47,5 +47,9 @@ export const ptModelMenu: Translations['shell']['modelMenu'] = {
   poolUnavailable: 'Fazer login novamente',
   usageTip: (provider: string) => `${provider} está perto do limite de uso.`,
   usageWindow: (label: string, percent: number, time: null | string) =>
-    time ? `${label}: ${percent}% restantes, redefine em ${time}` : `${label}: ${percent}% restantes`
+    time ? `${label}: ${percent}% restantes, redefine em ${time}` : `${label}: ${percent}% restantes`,
+  refreshModelsUpdated: 'Lista de modelos atualizada.',
+  refreshModelsUnchanged: 'Sem mudanças na lista de modelos.',
+  refreshModelsFailed: 'Não foi possível atualizar os modelos.',
+  refreshModelsUnreachable: (list: string) => `Não foi possível alcançar: ${list}`
 }

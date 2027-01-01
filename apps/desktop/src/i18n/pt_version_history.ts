@@ -35,5 +35,8 @@ export const ptVersionHistory: VersionHistoryTranslations = {
   conflict:
     'Nada foi restaurado, porque o arquivo mudou depois de você abrir esta comparação. A comparação está atualizada agora: confira e restaure de novo.',
   restoreFailed: reason => `O arquivo não foi restaurado. ${reason}`,
-  unsaved: 'Este arquivo tem edições não salvas na pré-visualização dele. Salve ou cancele antes de restaurar uma versão.'
+  unsaved: 'Este arquivo tem edições não salvas na pré-visualização dele. Salve ou cancele antes de restaurar uma versão.',
+  copyFailed: reason => `A cópia não foi salva. ${reason}`,
+  copySaved: when => `Salvei uma cópia da versão de ${when}.`,
+  saveCopy: 'Salvar uma cópia'
 }

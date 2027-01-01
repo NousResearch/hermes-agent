@@ -43,5 +43,13 @@ export const ptDesktopCommands = {
     '/import instala um perfil no host do gateway, que não é esta máquina. Execute `hermes profile import <archive>` nesse host.',
   timestampsUsage: 'uso: /timestamps [on|off|status]',
   timestampsOn: 'Timestamps: ativados (nesta janela; defina display.timestamps no config.yaml para manter)',
-  timestampsOff: 'Timestamps: desativados (nesta janela; defina display.timestamps no config.yaml para manter)'
+  timestampsOff: 'Timestamps: desativados (nesta janela; defina display.timestamps no config.yaml para manter)',
+  restartNotTyped:
+    'O /restart só funciona quando você mesmo o digita como mensagem inteira, sem arquivos. Nada foi reiniciado.',
+  restartOtherMachine: (machine: string) =>
+    `Este chat roda em ${machine}, mas esta janela está conectada em outro lugar. Nada foi reiniciado. Troque para ${machine} primeiro e envie isto de novo.`,
+  restartUnknownMachine: (menu: string) =>
+    `O Hermes não consegue dizer onde este chat roda, então nada foi reiniciado. Troque para onde ele roda e escolha “${menu}” no menu lá.`,
+  voiceChat: (button: string, setting: string) =>
+    `Para iniciar um chat de voz, clique em “${button}” no fim da caixa de mensagem vazia, ou use o atalho de voz em Configurações → ${setting}.`
 }

@@ -43,6 +43,9 @@ export const ptBoot = {
       gatewaySignInRequiredDetail: 'Faça login de novo para reconectar. As suas conversas e configurações estão seguras.',
       signInAgain: 'Entrar novamente',
       machineSignedOut: machine => `Login de ${machine} encerrado`,
+      gatewayStopped: machine => `O Hermes está parado em ${machine}`,
+      gatewayStoppedDetail: 'Alguém o parou lá, então o Hermes não o reiniciou sozinho. Inicie quando precisar dos chats dele.',
+      startStoppedGateway: 'Iniciar o Hermes',
       ipcBridgeUnavailable: 'O Hermes Desktop não conseguiu falar com a própria camada em segundo plano. Reinicie o app.'
     },
     // Plain causes for a local backend boot failure (`classifyBootFailure`);
@@ -66,7 +69,7 @@ export const ptBoot = {
         'A sessão do seu gateway remoto expirou. Faça login de novo para reconectar. Nada aqui apaga as suas conversas ou configurações.',
       webappTitle: 'Fazer login no Hermes',
       webappDescription: 'Execute hermes webapp neste computador para fazer login com este navegador.',
-      retry: 'Tentar novamente',
+      retry: 'Tentar de novo',
       repairInstall: 'Reparar instalação',
       useLocalGateway: 'Usar gateway local',
       gatewaySettings: 'Configurações do gateway',

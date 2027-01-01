@@ -461,7 +461,7 @@ const copy = {
     sheetModelDescription: 'O modelo com o qual este agente pensa.',
     sheetAskDescription: 'Quando este agente confere com você antes de agir.',
     sheetCouldNotSave: 'Não foi possível salvar. Sua alteração foi desfeita.',
-    tryAgain: 'Tentar novamente',
+    tryAgain: 'Tentar de novo',
     defaultOption: 'Padrão',
     failed: 'Falhou',
     findMore: 'Encontrar mais',
@@ -478,7 +478,7 @@ const copy = {
     noItems: 'Ainda não há nada aqui.',
     saveFailed: 'Não foi possível salvar. A opção voltou como estava.',
     loadFailed: 'Não foi possível carregar esta lista.',
-    retry: 'Tentar novamente',
+    retry: 'Tentar de novo',
     memoryPageDescription: 'O que este agente lembra entre conversas.',
     browserPageDescription: 'Sites onde este agente pode fazer login no navegador integrado.',
     instructionsLeaveTitle: 'Sair sem salvar?',
@@ -501,6 +501,7 @@ const copy = {
     couldNotLoad: 'Não foi possível carregar',
     needsSetupSummary: (name: string, more: number) =>
       more ? `${name} e mais ${more} precisam de configuração` : `${name} precisa de configuração`,
+    undoFailed: 'Não foi possível desfazer. Os interruptores mostram o que está ativo agora.'
   },
   ja: {
     needsAttention: '確認が必要です',
@@ -982,7 +983,7 @@ const copy = {
     machineOffline: (machine: string) => `${machine} غير متصل. ستظهر إعداداته مجددًا عند إعادة الاتصال.`,
     couldNotLoad: 'تعذّر التحميل',
     needsSetupSummary: (name: string, more: number) =>
-      more ? `${name} و${more} أخرى تحتاج إلى إعداد` : `${name} يحتاج إلى إعداد`,
+      more ? `${name} و${more} أخرى تحتاج إلى إعداد` : `${name} يحتاج إلى إعداد`
   }
 } satisfies Record<BundledLocale, AgentOverviewCopy>
 

@@ -29,6 +29,7 @@ import {
   preferReachableSameNameRows,
   resolveRosterMentions
 } from './data'
+import { buildOfferMentionTags } from './mention-match'
 import { indexAliasRoutes } from './routing'
 import type { RosterRow } from './types'
 
@@ -89,30 +90,33 @@ describe('renamed bots stay taggable', () => {
     expect(mentionNameForms('')).toEqual([])
   })
 
-  it('folds diacritics instead of dashing them, keeping pre-fold forms resolvable', () => {
-    expect(mentionNameForms('Gözcü')[0]).toBe('gozcu')
-    expect(mentionNameForms('Gözcü')).toContain('g-zc')
-    expect(mentionNameForms('Gözcü')).toContain('gzc')
-    expect(mentionNameForms('Café Bot')[0]).toBe('cafe-bot')
-    expect(mentionNameForms('Şirket Takibi')[0]).toBe('sirket-takibi')
-    expect(mentionNameForms('İşler')[0]).toBe('isler')
-    expect(mentionNameForms('Hermès')).toEqual([])
-  })
+  it('offers every bot a tag that reaches exactly that bot, and keeps saved old forms working', () => {
+    const roster = [
+      row({ name: 'alpha', title: 'Jose' }),
+      row({ name: 'beta', title: 'José' }),
+      row({ name: 'gamma', title: 'Gözcü' }),
+      row({ name: 'delta', title: 'Şirket Takibi' }),
+      row({ name: 'ivan', title: 'Иван Bot' }),
+      row({ name: 'maria', title: 'Мария Bot' }),
+      row({ name: 'eleni', title: 'Ελένη' }),
+      row({ name: 'zeta', title: 'Hermès' })
+    ]
 
-  it('keeps accent-twin bots reachable by their own names', () => {
-    const jose = row({ name: 'alpha', title: 'Jose' })
-    const joseAccent = row({ name: 'beta', title: 'José' })
-    const gozcu = row({ name: 'gamma', title: 'Gözcü' })
-    const roster = [jose, joseAccent, gozcu]
+    for (const order of [roster, [...roster].reverse()]) {
+      const { tagFor } = buildOfferMentionTags(order)
 
-    // Folding must not merge Jose/José into one ambiguous form: `jose` is
-    // Jose's own unfolded form, José keeps `jos`, Gözcü gains `gozcu`.
-    expect(resolveRosterMentions('@jose ping', roster)).toEqual([jose])
-    expect(resolveRosterMentions('@jos ping', roster)).toEqual([joseAccent])
-    expect(resolveRosterMentions('@gozcu ping', roster)).toEqual([gozcu])
-    expect(resolveRosterMentions('@g-zc ping', roster)).toEqual([gozcu])
-    // Member order must not change who owns the unfolded form.
-    expect(resolveRosterMentions('@jose ping', [joseAccent, jose])).toEqual([jose])
+      for (const bot of order) {
+        expect(resolveRosterMentions(`@${tagFor(bot)} ping`, order)).toEqual([bot])
+      }
+
+      expect(order.map(tagFor).sort()).toEqual(
+        ['alpha', 'beta', 'eleni', 'gozcu', 'ivan', 'maria', 'sirket-takibi', 'zeta'].sort()
+      )
+
+      for (const [old, name] of [['jose', 'alpha'], ['jos', 'beta'], ['g-zc', 'gamma'], ['herm-s', 'zeta']]) {
+        expect(resolveRosterMentions(`@${old} ping`, order).map(bot => bot.name)).toEqual([name])
+      }
+    }
   })
 
   it('inserts the renamed slug, falling back to the profile handle', () => {

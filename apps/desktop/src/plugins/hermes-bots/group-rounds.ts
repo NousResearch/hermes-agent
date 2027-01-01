@@ -5,15 +5,7 @@
  */
 import { host } from '@hermes/plugin-sdk'
 
-import {
-  $lastRoster,
-  botFriendlyNames,
-  botHandle,
-  botMentionTag,
-  botRosterKey,
-  mentionNameFormGroups,
-  mentionNameForms
-} from './data'
+import { $lastRoster, botFriendlyNames, botHandle, botMentionTag, botRosterKey, mentionNameForms } from './data'
 import { groupFailureReason, recordGroupActivity } from './group-activity'
 import {
   $groupChats,
@@ -39,6 +31,7 @@ import { type GroupRoundMemberContext, runGroupContinuationMembers, runGroupRoun
 import { rejectGroupSlashCommand } from './group-slash'
 import { GROUP_TURN_HARD_CAP_MS, harvestStrandedGroupReply } from './group-turns'
 import { botsText } from './i18n'
+import { mentionNameFormGroups } from './mention-names'
 import { requestForBot } from './routing'
 import type { Attachment, GroupMember, GroupMessage } from './types'
 

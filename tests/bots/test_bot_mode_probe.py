@@ -430,35 +430,24 @@ def test_roster_resolves_default_to_root_home_over_stray_directory(tmp_path):
     assert names.count("default") == 1
 
 
-def test_alias_forms_fold_diacritics_and_keep_legacy_forms():
-    forms = bot_mode_probe.alias_forms("Gözcü")
-    assert "gozcu" in forms
-    assert "g-zc" in forms  # pre-fold dashed form still resolves
-    assert "gzc" in forms  # pre-fold collapsed form still resolves
-    assert "cafe-bot" in bot_mode_probe.alias_forms("Café Bot")
-    assert "sirket-takibi" in bot_mode_probe.alias_forms("Şirket Takibi")
-    assert "isler" in bot_mode_probe.alias_forms("İşler")
-    assert bot_mode_probe.alias_forms("Hermès") == set()  # reserved after folding
-
-
-def test_accent_twin_bots_keep_their_own_names(tmp_path):
-    # Folding must not merge two bots whose titles differ only by accents:
-    # "Jose" owns ``jose`` unfolded, "José" keeps ``jos`` (and its accented
-    # spelling), and a lone accented bot still answers to its folded form.
+def test_a_name_with_accents_reaches_its_own_bot(tmp_path):
+    """Folding never hands one bot another's name, and mentions saved before it keep resolving."""
+    from bots import relay
     from bots.dm_delivery import _resolve_local_name
 
     home = tmp_path / ".hermes"
     home.mkdir()
-    for folder, title in (("alpha", "Jose"), ("beta", "José"), ("gamma", "Gözcü")):
+    titles = {"alpha": "Jose", "beta": "José", "gamma": "Gözcü", "zeta": "Hermès"}
+    for folder, title in titles.items():
         d = _make_bot_profile(home, folder, managed=True)
-        (d / "profile.yaml").write_text(
-            "ui_meta:\n  hermes-bots:\n    title: " + title + "\n", encoding="utf-8"
-        )
-    roster = ["alpha", "beta", "gamma"]
-    assert bot_mode_probe.local_alias_map(home)["jose"] == {"alpha"}
-    assert _resolve_local_name("jose", roster, home) == "alpha"
-    assert _resolve_local_name("Jose", roster, home) == "alpha"
-    assert _resolve_local_name("José", roster, home) == "beta"
-    assert _resolve_local_name("jos", roster, home) == "beta"
-    assert _resolve_local_name("gozcu", roster, home) == "gamma"
-    assert _resolve_local_name("g-zc", roster, home) == "gamma"
+        (d / "profile.yaml").write_text(f"ui_meta:\n  hermes-bots:\n    title: {title}\n", encoding="utf-8")
+    expected = {"jose": "alpha", "José": "beta", "jos": "beta", "gozcu": "gamma", "g-zc": "gamma", "herm-s": "zeta"}
+    assert {t: _resolve_local_name(t, list(titles), home) for t in expected} == expected
+
+    rows = [{"handle": name, "profile": name, "connection_id": "mac", "title": title}
+            for name, title in {**titles, "default": "Şirket", "ivan": "Иван Bot"}.items()]
+    forms = relay.remote_target_forms(rows, frozenset(titles) | {"default", "ivan"})
+    assert forms[-2:] == ["sirket", "ivan@mac"]
+    assert [relay.resolve_remote_target(form, rows) for form in forms] == rows
+    assert {t: relay.resolve_remote_target(t, rows)["profile"] for t in expected if t != "José"} == {
+        t: name for t, name in expected.items() if t != "José"}

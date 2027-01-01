@@ -198,56 +198,44 @@ _RESERVED_ALIASES = frozenset({"all", "everyone", "user", "default", "hermes"})
 
 
 # Letters with no NFD decomposition that still have a plain ASCII spelling.
-_NON_DECOMPOSING_LETTERS = {
-    ord("æ"): "ae", ord("ß"): "ss", ord("ð"): "d", ord("đ"): "d",
-    ord("ł"): "l", ord("ø"): "o", ord("œ"): "oe", ord("þ"): "th",
-    ord("ı"): "i",
-}
+_NON_DECOMPOSING_LETTERS = str.maketrans(
+    {"æ": "ae", "ß": "ss", "ð": "d", "đ": "d", "ł": "l", "ø": "o", "œ": "oe", "þ": "th", "ı": "i"})
 
 
 def _fold_mention_name(name: str) -> str:
-    """Fold diacritics to their ASCII base letters ("Gözcü" → "gozcu"),
-    mirroring the Desktop's ``foldMentionName``."""
-    decomposed = unicodedata.normalize("NFD", name)
-    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
-    return stripped.translate(_NON_DECOMPOSING_LETTERS)
+    """Fold accents to their base letters ("gözcü" → "gozcu"), like the Desktop's ``foldMentionName``."""
+    return re.sub("[\u0300-\u036f]", "", unicodedata.normalize("NFD", name)).translate(_NON_DECOMPOSING_LETTERS)
+
+
+def _charset_forms(name: str) -> tuple[str, ...]:
+    forms = (re.sub(r"[^a-z0-9_-]+", "-", name).strip("-"), re.sub(r"[^a-z0-9_-]+", "", name))
+    return tuple(f for f in forms if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", f) and f not in _RESERVED_ALIASES)
 
 
 def alias_form_groups(value: str) -> tuple[set[str], set[str]]:
-    """``(unfolded, folded)`` mention forms of a friendly name, mirroring the
-    Desktop's ``mentionNameFormGroups``. Unfolded forms are the pre-fold
-    dashed/collapsed spellings ("José" → ``jos``; an ASCII name's own forms);
-    folded forms fold diacritics to ASCII ("José" → ``jose``, "Gözcü" →
-    ``gozcu``). The split matters when two bots differ only by accents
-    ("Jose" / "José"): the unfolded owner of ``jose`` must win it, and the
-    folded form may only fill a gap. Reserved tokens and empty forms are
-    dropped; a name folding to a reserved token gets no forms at all."""
+    """``(unfolded, folded)`` mention forms of a friendly name, mirroring the Desktop's
+    ``mentionNameFormGroups``. ``unfolded`` is how mentions were built before accents were folded
+    (``g-zc`` for "Gözcü"), so saved ones keep resolving, and it decides who owns a form: "José"
+    never takes ``jose`` from "Jose"."""
     name = str(value or "").strip().lower()
-    folded = _fold_mention_name(name)
-    folded_forms = (
-        re.sub(r"[^a-z0-9_-]+", "-", folded).strip("-"),
-        re.sub(r"[^a-z0-9_-]+", "", folded),
-    )
-    if folded_forms[0] in _RESERVED_ALIASES or folded_forms[1] in _RESERVED_ALIASES:
-        return set(), set()  # folds to reserved ("Hermès" -> "hermes"); legacy forms go too
-    unfolded_forms = (
-        re.sub(r"[^a-z0-9_-]+", "-", name).strip("-"),
-        re.sub(r"[^a-z0-9_-]+", "", name),
-    )
-    def _clean(forms: tuple[str, ...]) -> set[str]:
-        return {f for f in forms
-                if f and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", f) and f not in _RESERVED_ALIASES}
-    return _clean(unfolded_forms), _clean(folded_forms)
+    return set(_charset_forms(name)), set(_charset_forms(_fold_mention_name(name)))
 
 
 def alias_forms(value: str) -> set[str]:
     """Lower-cased mention forms of a friendly name, mirroring the Desktop's
     ``mentionNameForms``: slugified (``"Dr. Foo"`` → ``dr-foo``, what autocomplete inserts)
-    and collapsed (``drfoo``), with diacritics folded to ASCII ("Gözcü" →
-    ``gozcu``). The pre-fold dashed/collapsed forms stay as aliases so older
-    mentions keep resolving. Reserved tokens and empty forms are dropped."""
+    and collapsed (``drfoo``). Reserved tokens and empty forms are dropped."""
     unfolded, folded = alias_form_groups(value)
     return unfolded | folded
+
+
+def mention_tag(value: str) -> str:
+    """The form the Desktop picker inserts for a friendly name; "" when letters would be lost
+    ("Иван Bot" is not ``bot``) or nothing usable is left."""
+    name = _fold_mention_name(str(value or "").strip().lower())
+    if any(unicodedata.category(ch)[0] in "LMN" and not ch.isascii() for ch in name):
+        return ""
+    return next(iter(_charset_forms(name)), "")
 
 
 def local_alias_map(root: Path) -> dict[str, set[str]]:
@@ -257,31 +245,17 @@ def local_alias_map(root: Path) -> dict[str, set[str]]:
     folder — a friendly name colliding with ANOTHER folder id never steals it. Ambiguity
     (one alias form shared by several profiles) surfaces as a multi-id set. Never raises."""
     def _build() -> dict[str, set[str]]:
-        # Two passes so folding never steals a form another bot owns unfolded:
-        # with bots titled "Jose" and "José", ``jose`` is Jose's own form and
-        # José keeps ``jos``; José's folded ``jose`` fills a gap only when no
-        # bot owns it unfolded (a lone "Gözcü" still answers to ``gozcu``).
-        # Several folded-only claimants of one form stay ambiguous (multi-id).
-        per_bot: list[tuple[str, set[str], set[str]]] = []
-        for name, profile_dir in _roster(root):
-            unfolded: set[str] = set()
-            folded: set[str] = set()
-            for friendly in _friendly_names(profile_dir):
-                u, f = alias_form_groups(friendly)
-                unfolded |= u
-                folded |= f
-            per_bot.append((name, unfolded, folded))
-        aliases: dict[str, set[str]] = {}
-        for name, unfolded, _folded in per_bot:
-            for form in unfolded:
-                aliases.setdefault(form, set()).add(name)
-        unfolded_owners = {form: set(ids) for form, ids in aliases.items()}
-        for name, _unfolded, folded in per_bot:
-            for form in folded:
-                owners = unfolded_owners.get(form)
-                if owners and name not in owners:
-                    continue  # another bot owns this form unfolded; folding must not steal it
-                aliases.setdefault(form, set()).add(name)
+        groups = [(name, [alias_form_groups(f) for f in _friendly_names(profile_dir)])
+                  for name, profile_dir in _roster(root)]
+        owned: dict[str, set[str]] = {}
+        folded: dict[str, set[str]] = {}
+        for name, forms in groups:
+            for unfolded_forms, folded_forms in forms:
+                for form in unfolded_forms:
+                    owned.setdefault(form, set()).add(name)
+                for form in folded_forms:
+                    folded.setdefault(form, set()).add(name)
+        aliases = folded | owned  # a form someone owns unfolded is never shared with a folded claimant
         return aliases
 
     return _swallow(_build, {})

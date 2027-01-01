@@ -169,24 +169,6 @@ describe('routing', () => {
     expect(parsed.mentioned.size).toBe(1)
   })
 
-  it('keeps accent-twin members reachable by their own names', async () => {
-    const { rounds } = await loadRoom()
-
-    const members: GroupMember[] = [
-      { name: 'alpha', title: 'Jose' },
-      { name: 'beta', title: 'José' },
-      { name: 'gamma', title: 'Gözcü' }
-    ]
-
-    expect([...rounds.parseGroupChatMentions('@jose take this', members).mentioned]).toEqual(['alpha'])
-    expect([...rounds.parseGroupChatMentions('@jos take this', members).mentioned]).toEqual(['beta'])
-    expect([...rounds.parseGroupChatMentions('@gozcu take this', members).mentioned]).toEqual(['gamma'])
-    expect([...rounds.parseGroupChatMentions('@g-zc take this', members).mentioned]).toEqual(['gamma'])
-    // Member order must not change who owns the unfolded form.
-    const reversed = [...members].reverse()
-    expect([...rounds.parseGroupChatMentions('@jose take this', reversed).mentioned]).toEqual(['alpha'])
-  })
-
   it('a previous-name alias cannot squat on a collapsed form of a live name', async () => {
     const { rounds } = await loadRoom()
 

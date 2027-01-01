@@ -81,35 +81,31 @@ export function buildOfferMentionTags(offered: RosterRow[]): {
   tagCounts: Map<string, number>
   tagFor: (profile: RosterRow) => string
 } {
+  const scoped = (profile: RosterRow, form: string) =>
+    `${String(profile.connectionId || '').toLowerCase()}::${form.toLowerCase()}`
+
+  // Submit matches every alias a row carries (its name, its handle, its friendly names), so a
+  // tag the picker offers must count the same forms — not just the one it chose to show.
   const perConnection = new Map<string, number>()
-
-  for (const profile of offered) {
-    const key = `${String(profile.connectionId || '').toLowerCase()}::${botMentionTag(profile).toLowerCase()}`
-    perConnection.set(key, (perConnection.get(key) || 0) + 1)
-  }
-
-  const tagFor = (profile: RosterRow): string => {
-    const handle = botHandle(profile.name, profile)
-    const tag = botMentionTag(profile)
-    const key = `${String(profile.connectionId || '').toLowerCase()}::${tag.toLowerCase()}`
-
-    return (perConnection.get(key) || 0) > 1 && tag.toLowerCase() !== handle.toLowerCase() ? handle : tag
-  }
-
   const tagCounts = new Map<string, number>()
 
   for (const profile of offered) {
-    // Submit matches every alias a row carries (its name, its handle, its friendly names), so a
-    // tag the picker offers must count the same forms — not just the one it chose to show.
     const forms = new Set([
       String(profile.name || '').toLowerCase(),
       botHandle(profile.name, profile).toLowerCase(),
       ...botFriendlyNames(profile).flatMap(mentionNameForms)
     ])
 
-    for (const key of forms) {
-      tagCounts.set(key, (tagCounts.get(key) || 0) + 1)
+    for (const form of forms) {
+      tagCounts.set(form, (tagCounts.get(form) || 0) + 1)
+      perConnection.set(scoped(profile, form), (perConnection.get(scoped(profile, form)) || 0) + 1)
     }
+  }
+
+  const tagFor = (profile: RosterRow): string => {
+    const tag = botMentionTag(profile)
+
+    return (perConnection.get(scoped(profile, tag)) || 0) > 1 ? botHandle(profile.name, profile) : tag
   }
 
   return { tagCounts, tagFor }

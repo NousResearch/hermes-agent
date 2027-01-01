@@ -2,8 +2,12 @@
 plus the /v1/files store routes. Stub pattern follows
 ``test_api_server_input_audio.py``: real handlers, patched ``_run_agent``."""
 
+import asyncio
 import base64
 import json
+import os
+import threading
+import types
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -455,3 +459,192 @@ async def test_files_upload_spool_unlimited_mode_succeeds(tmp_path, monkeypatch)
         resp = await cli.get(f"/v1/files/{record['id']}/content")
         assert await resp.read() == payload
     _assert_no_spool_leftovers(_store_root(home))
+
+
+class _ObservedQueue(asyncio.Queue):
+    """``asyncio.Queue`` that records when a producer waits for space."""
+
+    def __init__(self, maxsize):
+        super().__init__(maxsize=maxsize)
+        self.blocked = asyncio.Event()
+
+    async def put(self, item):
+        if self.full():
+            self.blocked.set()
+        await super().put(item)
+
+
+@pytest.mark.asyncio
+async def test_feed_upload_chunks_backpressures_on_bounded_queue():
+    from gateway.platforms.api_server_files_routes import _SPOOL_DONE, _feed_upload_chunks
+
+    chunks = [b"a", b"b", b"c"]
+    queue = _ObservedQueue(maxsize=1)
+    task = asyncio.create_task(_feed_upload_chunks(_FakeUploadRequest(_FakeStream(chunks)), queue))
+    blocked_wait = asyncio.create_task(queue.blocked.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {blocked_wait, task}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+        assert blocked_wait in done, "producer never blocked on the full queue"
+        assert not task.done()
+        received = []
+        while True:
+            item = await asyncio.wait_for(queue.get(), timeout=5)
+            if item is _SPOOL_DONE:
+                break
+            received.append(item)
+        await asyncio.wait_for(task, timeout=5)
+        assert received == chunks
+    finally:
+        for pending in (blocked_wait, task):
+            if not pending.done():
+                pending.cancel()
+        await asyncio.gather(blocked_wait, task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_files_upload_spool_runs_off_loop_with_bounded_queue(tmp_path, monkeypatch):
+    from gateway.platforms import api_server_files_routes as routes
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    worker_started = asyncio.Event()
+    release_worker = threading.Event()
+    captured = {}
+
+    def gated_spool(chunks, **kwargs):
+        captured["thread"] = threading.get_ident()
+        captured["queue"] = chunks
+        loop.call_soon_threadsafe(worker_started.set)
+        release_worker.wait(timeout=5)
+        raise RuntimeError("gated worker")
+
+    monkeypatch.setattr(routes, "_spool_upload", gated_spool)
+    request = _FakeUploadRequest(_FakeStream([b"chunk"] * 10))
+    task = asyncio.create_task(routes._handle_upload_file(None, request))
+    try:
+        await asyncio.wait_for(worker_started.wait(), timeout=5)
+    finally:
+        release_worker.set()
+    resp = await asyncio.wait_for(task, timeout=5)
+    assert resp.status == 500
+    assert captured["thread"] != loop_thread
+    assert isinstance(captured["queue"], asyncio.Queue)
+    assert 0 < captured["queue"].maxsize <= 16
+
+
+@pytest.mark.asyncio
+async def test_files_upload_rejects_oversized_chunk_before_writing(tmp_path, monkeypatch):
+    from gateway.platforms import api_server_files_routes as routes
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    _cap(monkeypatch, limit=10)
+    writes = []
+    real_fdopen = os.fdopen
+
+    class _WriteSpy:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def write(self, data):
+            writes.append(bytes(data))
+            return self._handle.write(data)
+
+        def __enter__(self):
+            self._handle.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._handle.__exit__(*exc)
+
+    monkeypatch.setattr(
+        routes, "os", types.SimpleNamespace(fdopen=lambda fd, mode: _WriteSpy(real_fdopen(fd, mode))))
+    resp = await routes._handle_upload_file(
+        None, _FakeUploadRequest(_FakeStream([b"12345", b"678901"])))
+    assert resp.status == 400
+    assert json.loads(resp.text)["error"]["code"] == "file_too_large"
+    assert writes == [b"12345"]
+    assert list(_store_root(tmp_path / "home").iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_files_upload_hash_init_failure_leaves_no_temp_file(tmp_path, monkeypatch):
+    from gateway.platforms import api_server_files_routes as routes
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+
+    def fail_hash():
+        raise RuntimeError("hash unavailable")
+
+    monkeypatch.setattr(routes, "hashlib", types.SimpleNamespace(sha256=fail_hash))
+    resp = await routes._handle_upload_file(None, _FakeUploadRequest(_FakeStream([b"data"])))
+    assert resp.status == 500
+    assert json.loads(resp.text)["error"]["code"] == "storage_error"
+    root = _store_root(tmp_path / "home")
+    assert not root.exists() or list(root.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_files_upload_cancel_mid_stream_cleans_up_spool(tmp_path, monkeypatch):
+    from gateway.platforms import api_server_files_routes as routes
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    loop = asyncio.get_running_loop()
+    release = asyncio.Event()
+    written = asyncio.Event()
+    real_fdopen = os.fdopen
+
+    class _WriteSignal:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def write(self, data):
+            result = self._handle.write(data)
+            loop.call_soon_threadsafe(written.set)
+            return result
+
+        def __enter__(self):
+            self._handle.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._handle.__exit__(*exc)
+
+    monkeypatch.setattr(
+        routes, "os", types.SimpleNamespace(fdopen=lambda fd, mode: _WriteSignal(real_fdopen(fd, mode))))
+
+    producer_tasks = []
+    original_feed = routes._feed_upload_chunks
+
+    async def tracking_feed(request, chunks):
+        producer_tasks.append(asyncio.current_task())
+        await original_feed(request, chunks)
+
+    monkeypatch.setattr(routes, "_feed_upload_chunks", tracking_feed)
+
+    class _GatedStream:
+        def iter_chunked(self, _size):
+            async def _gen():
+                yield b"partial"
+                await release.wait()
+                yield b"tail"
+
+            return _gen()
+
+    task = asyncio.create_task(routes._handle_upload_file(None, _FakeUploadRequest(_GatedStream())))
+    try:
+        await asyncio.wait_for(written.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        _assert_no_spool_leftovers(_store_root(home))
+    finally:
+        release.set()
+        for producer_task in producer_tasks:
+            if not producer_task.done():
+                try:
+                    await asyncio.wait_for(producer_task, timeout=5)
+                except BaseException:
+                    pass

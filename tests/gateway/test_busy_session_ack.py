@@ -619,6 +619,83 @@ class TestPerPlatformBusyInputMode:
         event = _make_event(text="hi", platform_val="telegram")
         assert runner._effective_busy_input_mode(event.source) == "queue"
 
+    def test_platform_interrupt_override_carries_text_mode(self):
+        """Global queue + platform interrupt: that platform's ordinary text follows the override."""
+        runner, _sentinel = _make_runner()
+        runner._busy_input_mode = "queue"
+        runner._busy_text_mode = "queue"
+        runner._busy_text_mode_explicit = False
+        runner._busy_input_modes_by_platform = {"sendblue": "interrupt"}
+
+        assert runner._effective_busy_text_mode(_make_event(platform_val="sendblue").source) == "interrupt"
+        assert runner._effective_busy_text_mode(_make_event(platform_val="telegram").source) == "queue"
+
+    def test_explicit_legacy_text_mode_wins_over_platform_override(self):
+        runner, _sentinel = _make_runner()
+        runner._busy_input_mode = "queue"
+        runner._busy_text_mode = "queue"
+        runner._busy_text_mode_explicit = True
+        runner._busy_input_modes_by_platform = {"sendblue": "interrupt"}
+
+        assert runner._effective_busy_text_mode(_make_event(platform_val="sendblue").source) == "queue"
+
+    @pytest.mark.asyncio
+    async def test_platform_interrupt_overrides_global_queue_text_mode(self):
+        """Global queue + platform interrupt: ordinary text interrupts instead of being queued."""
+        runner, _sentinel = _make_runner()
+        runner._busy_input_mode = "queue"
+        runner._busy_text_mode = "queue"
+        runner._busy_text_mode_explicit = False
+        runner._busy_input_modes_by_platform = {"sendblue": "interrupt"}
+        adapter = _make_adapter(platform_val="sendblue")
+        event = _make_event(text="interrupt this", platform_val="sendblue")
+        sk = build_session_key(event.source)
+        runner.adapters[event.source.platform] = adapter
+
+        agent = MagicMock()
+        runner._running_agents[sk] = agent
+        runner._session_state(sk).turn.started_ts = time.time() - 600
+
+        with patch("gateway.platforms.base.merge_pending_message_event"):
+            await runner._handle_active_session_busy_message(event, sk)
+
+        agent.interrupt.assert_called_once_with("interrupt this")
+        agent.steer.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_platform_interrupt_overrides_global_queue_text_in_preempt(self):
+        """The durable-FIFO preemption path also interrupts instead of queueing ordinary text."""
+        from gateway.platforms.base import Platform
+        from gateway.platforms.event import MessageEvent, MessageType
+
+        runner, _sentinel = _make_runner()
+        runner.config.multiplex_profiles = False
+        runner._busy_input_mode = "queue"
+        runner._busy_text_mode = "queue"
+        runner._busy_text_mode_explicit = False
+        runner._busy_input_modes_by_platform = {"signal": "interrupt"}
+        source = SessionSource(
+            platform=Platform.SIGNAL, chat_id="+15550000001", chat_type="dm", user_id="u1",
+        )
+        event = MessageEvent(
+            text="interrupt this", message_type=MessageType.TEXT, source=source, message_id="m-i",
+        )
+        sk = build_session_key(source)
+        adapter = _make_adapter(platform_val="signal")
+        runner.adapters[source.platform] = adapter
+        runner._delivery_adapter_for = lambda _source: adapter
+
+        agent = MagicMock()
+        runner._running_agents[sk] = agent
+        runner._session_state(sk).turn.started_ts = time.time() - 600
+        runner._resolve_busy_steer_or_redirect = AsyncMock(
+            return_value=MagicMock(steered=False, redirected=False))
+        runner._busy_interrupt_and_ack = AsyncMock()
+
+        assert await runner._hm_busy_preempt(event, source, sk) is False
+        runner._resolve_busy_steer_or_redirect.assert_awaited_once()
+        runner._busy_interrupt_and_ack.assert_awaited_once()
+
     def test_missing_override_map_falls_back_to_global(self):
         runner, _sentinel = _make_runner()
         runner._busy_input_mode = "queue"
@@ -694,6 +771,62 @@ class TestBusyInputModeByPlatformLoader:
 
         monkeypatch.setattr("gateway.run._load_gateway_config", dict)
         assert GatewayRunner._load_busy_input_mode_by_platform() == {}
+
+    def test_invalid_platform_value_warns_once_through_loader(self, monkeypatch, caplog):
+        import logging
+        from gateway import display_config
+        from gateway.run import GatewayRunner
+
+        monkeypatch.setattr(display_config, "_UNSUPPORTED_DISPLAY_WARNED", set())
+        monkeypatch.setattr(
+            "gateway.run._load_gateway_config",
+            lambda: {
+                "display": {
+                    "platforms": {
+                        "telegram": {"busy_input_mode": "steerr"},
+                        "discord": {"busy_input_mode": "queue"},
+                        "slack": {"busy_input_mode": None},
+                    },
+                }
+            },
+        )
+
+        with caplog.at_level(logging.WARNING, logger="gateway.display_config"):
+            for _ in range(3):
+                assert GatewayRunner._load_busy_input_mode_by_platform() == {"discord": "queue"}
+
+        named = [r.getMessage() for r in caplog.records if "busy_input_mode" in r.getMessage()]
+        assert len(named) == 1
+        assert "telegram" in named[0] and "steerr" in named[0]
+
+    def test_routed_profile_platform_override_carries_text_mode(self):
+        runner, _sentinel = _make_runner()
+        runner._busy_input_mode = "queue"
+        runner._busy_text_mode = "queue"
+        runner._busy_text_mode_explicit = False
+        runner.config.profile_routes = []
+        runner.config.multiplex_profiles = True
+        source = SessionSource(
+            platform=Platform.TELEGRAM, chat_id="1", chat_type="dm", user_id="u",
+        )
+
+        with patch.object(runner, "_busy_profile_name_for_source", return_value="research"):
+            runner._snapshot_profile_busy_modes(
+                "research",
+                {"display": {"busy_input_mode": "queue",
+                              "platforms": {"telegram": {"busy_input_mode": "interrupt"}}}},
+            )
+            assert runner._effective_busy_input_mode(source) == "interrupt"
+            assert runner._effective_busy_text_mode(source) == "interrupt"
+
+            # An explicit legacy busy_text_mode still wins over the platform override.
+            runner._snapshot_profile_busy_modes(
+                "research",
+                {"display": {"busy_input_mode": "queue", "busy_text_mode": "queue",
+                              "platforms": {"telegram": {"busy_input_mode": "interrupt"}}}},
+            )
+            assert runner._effective_busy_input_mode(source) == "interrupt"
+            assert runner._effective_busy_text_mode(source) == "queue"
 
     def test_routed_profile_uses_its_own_platform_override(self, tmp_path, monkeypatch):
         from gateway.run import GatewayRunner

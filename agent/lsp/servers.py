@@ -347,6 +347,12 @@ def _spawn_typescript(root: str, ctx: ServerContext) -> Optional[SpawnSpec]:
             _warn_once("ts-untrusted", _TS_UNTRUSTED_MSG)
             return None
         base = {"tsserver": {"path": sdk}}
+    # tsserver fetches @types with the npm beside node unless told otherwise, and PM's node carries none.
+    from hermes_constants import find_node_executable
+
+    npm = find_node_executable("npm")
+    if npm:
+        base["npmLocation"] = npm
     return _make_spec(root, ctx, "typescript", [bin_path, "--stdio"], base, seed=True)
 
 

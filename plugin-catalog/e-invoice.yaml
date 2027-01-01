@@ -1,0 +1,25 @@
+name: e-invoice
+title: EU E-Invoice (XRechnung, ZUGFeRD, Factur-X)
+repo: https://github.com/MadeByBrain/hermes-extensions
+sha: f272d911494f4ce2c864f736cd73d15262836b0b
+subdir: plugins/e-invoice
+description: "Read, check, view and create EU e-invoices. An XRechnung is plain XML and a ZUGFeRD or Factur-X invoice is a PDF with XML inside; your agent now reads both, explains them in plain words, checks them against the EN 16931 and XRechnung rules (rule id, affected field, fix hint), turns them into a clean printable page and creates valid XRechnung 3.0 or EN 16931 invoices and credit notes (UBL or CII) from your data. It calculates all sums, checks its own result before saving and asks for missing data instead of inventing it. Measured against the official KoSIT validator, numbers in the README. Not the official validator, no Peppol sending, no ZUGFeRD PDF output, no tax advice. Disclosure: no network calls, no model calls of its own, standard library only. Reads only .xml and .pdf files at paths the user or the model names, refuses XML with DOCTYPE or ENTITY and caps unpacked size; invoice data in tool results goes to the user's model provider like any tool result. Writes new files to HERMES_HOME/plugin-data/e-invoice/out or the configured output_dir and never overwrites a file. No credentials, no shell commands, no background processes, no telemetry."
+maintainer: MadeByBrain
+tier: community
+category: tools
+docs_url: https://github.com/MadeByBrain/hermes-extensions/tree/main/plugins/e-invoice#readme
+version: "1.0.0"
+image: https://raw.githubusercontent.com/MadeByBrain/hermes-extensions/f272d911494f4ce2c864f736cd73d15262836b0b/plugins/e-invoice/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/MadeByBrain/hermes-extensions/f272d911494f4ce2c864f736cd73d15262836b0b/plugins/e-invoice/docs/view.png
+requires_hermes: ">=1.1.1"
+platforms: []
+capabilities:
+  provides_tools:
+    - einvoice_read
+    - einvoice_check
+    - einvoice_create
+    - einvoice_view
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

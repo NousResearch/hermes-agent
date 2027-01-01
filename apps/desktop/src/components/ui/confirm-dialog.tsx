@@ -175,7 +175,7 @@ export function ConfirmDialog({
         showCloseButton={!portal}
       >
         <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
+          <DialogTitle className={portal ? undefined : 'pr-6'}>{title}</DialogTitle>
           {/* pre-line: a backend-composed description keeps its paragraph
               breaks instead of collapsing into one run-on line (#112458). */}
           {description ? <DialogDescription className="whitespace-pre-line">{description}</DialogDescription> : null}
@@ -189,7 +189,7 @@ export function ConfirmDialog({
           </div>
         )}
 
-        <DialogFooter>
+        <DialogFooter className="flex-wrap">
           <Button
             disabled={busy}
             onClick={onClose}

@@ -38,6 +38,7 @@ from fastapi.responses import FileResponse
 
 from hermes_cli.session_listing import hide_internal_sources, subagent_listing_scope
 from hermes_cli.web_deps import late
+from hermes_cli.web_routers import market_setup
 from hermes_cli.config import get_process_hermes_home
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.managed_scope import get_managed_dir
@@ -55,7 +56,7 @@ from persistence.conversation.sessions import SessionQuery, SessionWindow
 from persistence_assembly import open_persistence_reader, profile_scope, storage_health, store_location
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
-    ProfileCreate, ProfileActiveUpdate, ProfileExport, ProfileImport, ProfileRename,
+    ProfileCreate, ProfileCatalogInstall, ProfileActiveUpdate, ProfileExport, ProfileImport, ProfileRename,
     ProfileSoulUpdate, ProfileDescriptionUpdate, ProfileModelUpdate, ProfileDescribeAuto,
     SessionLocateBody, SessionPrScanBody)
 from hermes_cli.web_server_profiles import _hermes_home_scope
@@ -1375,6 +1376,39 @@ async def create_profile_endpoint(body: ProfileCreate):
             "model_error": result.model_error, "mcp_written": result.mcp_written,
             "skills_disabled": result.skills_disabled, "hub_installs": hub_installs,
             "soul_set": body.soul is not None, "warnings": result.warnings}
+
+
+router.include_router(market_setup.router)
+
+
+@router.get("/api/profiles/catalog")
+def list_catalog_profiles(request: Request, include_entries: bool = True):
+    from hermes_cli.agent_catalog import catalog_entries_payload
+    from hermes_cli.marketplace.install import installed_agents, offered_model_key
+
+    market_setup.validate_query(request, "include_entries")
+    installed = installed_agents(live=include_entries)
+    if not include_entries:
+        return {"installed": installed}
+    return {"installed": installed, "entries": catalog_entries_payload(), "model_key": offered_model_key()}
+
+
+@router.post("/api/profiles/catalog")
+def install_catalog_profile(body: ProfileCatalogInstall, request: Request):
+    from hermes_cli.marketplace.install import install_agent
+    from hermes_cli.profiles import normalize_profile_name
+
+    market_setup.validate_query(request)
+    with market_setup.market_errors():
+        name = normalize_profile_name(body.name)
+        if name == "default":
+            raise HTTPException(400, detail="Choose a name other than the default profile.")
+        market_setup.require_writable(name)
+        # Pass review guards to the installer itself: a separate lookup can race a refresh.
+        guards = body.model_dump(include={"expected_version", "expected_sha"}, exclude_none=True)
+        result = install_agent(body.id, name, display_name=body.display_name,
+                               use_model_key=body.use_model_key, **guards)
+    return {"name": result.path.name, "warnings": result.warnings}
 
 
 @router.get("/api/profiles/active")

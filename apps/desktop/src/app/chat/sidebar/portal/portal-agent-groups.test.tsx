@@ -239,6 +239,7 @@ afterEach(() => {
   $portalMachineOrder.set([])
   $hiddenSidebarAgents.set([])
   profile.$profiles.set([])
+  profile.$newChatRoute.set(null)
   $connection.set(null)
   $gatewayState.set('idle')
   $apiRequestScope.set({ connectionId: null, profile: null })
@@ -247,6 +248,25 @@ afterEach(() => {
   $sessionProfilesUsage.set({})
   $sessionProfilesTruncated.set({})
   $sessionTiles.set([])
+})
+
+it('outlines only the draft owner, not every expanded agent or the socket’s home', () => {
+  const { container } = mount([
+    agent('studio', 'default', 'Studio'),
+    agent('studio', 'ops', 'Studio'),
+    agent('lab', 'ops', 'Lab box')
+  ])
+
+  act(() => $freshDraftReady.set(true))
+
+  for (const [connectionId, name] of [['lab', 'Lab box'], ['studio', 'Studio']] as const) {
+    act(() => profile.$newChatRoute.set({ connectionId, profile: 'ops' }))
+    const selected = screen.getByRole('group', { current: true, name: `ops · ${name}` })
+    expect(container.querySelectorAll('[data-outline-visible]')).toHaveLength(1)
+    expect(selected.querySelector('[data-active-agent][data-outline-visible]')).toBeTruthy()
+  }
+
+  act(() => $freshDraftReady.set(false))
 })
 
 it('gives every machine its own New agent, each for its own machine', () => {

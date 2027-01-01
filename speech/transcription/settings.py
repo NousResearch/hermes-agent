@@ -37,10 +37,11 @@ LOCAL_STT_COMMAND_ENV = "HERMES_LOCAL_STT_COMMAND"
 LOCAL_STT_LANGUAGE_ENV = "HERMES_LOCAL_STT_LANGUAGE"
 COMMON_LOCAL_BIN_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
 
-GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
-OPENAI_BASE_URL = os.getenv("STT_OPENAI_BASE_URL", "https://api.openai.com/v1")
-XAI_STT_BASE_URL = os.getenv("XAI_STT_BASE_URL", "https://api.x.ai/v1")
-ELEVENLABS_STT_BASE_URL = os.getenv("ELEVENLABS_STT_BASE_URL", "https://api.elevenlabs.io/v1")
+# The vendors' own addresses. The env overrides are read per request, next to the key (``env_base_url``).
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+OPENAI_BASE_URL = "https://api.openai.com/v1"
+XAI_STT_BASE_URL = "https://api.x.ai/v1"
+ELEVENLABS_STT_BASE_URL = "https://api.elevenlabs.io/v1"
 GEMINI_STT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"  # stt.gemini.base_url overrides
 # DeepInfra STT base URL is resolved via hermes_cli.models.deepinfra_base_url (shared).
 
@@ -177,6 +178,13 @@ def xai_request_fields(cfg: dict[str, Any], language: Optional[str]) -> dict[str
     (auto-detect) the flag is dropped instead of failing every transcription."""
     flags = ((("format", True),) if language else ()) + (("diarize", False),)
     return {flag: "true" for flag, default in flags if is_truthy_value(cfg.get(flag, default))}
+
+
+def env_base_url(env_var: str, default: str) -> str:
+    """The address override in *env_var* right now, else *default*. Read by the key's own resolver, so a key
+    added to a running process, or another profile's key, is never sent to an address it does not belong to."""
+    from tools.tool_backend_helpers import resolve_provider_secret
+    return resolve_provider_secret(env_var, "") or default
 
 
 def is_managed_audio_gateway(base_url: Any) -> bool:

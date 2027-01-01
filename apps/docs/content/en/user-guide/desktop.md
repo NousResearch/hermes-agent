@@ -386,7 +386,7 @@ desktop:
 
 Changing any of these values invalidates only that agent's disk-discovery cache and starts a policy-compliant refresh. **Hide from sidebar** remains a separate per-item curation action.
 
-With **Group by → Projects**, each project row previews its three most recent sessions. A project with more ends in a **Show all N sessions** row that expands the rest in place; the sidebar menu's **Show all sessions** toggle removes the preview cap for every project at once.
+With **Group by → Projects**, each project row previews its three most recent sessions. A project with more ends in a **Show all N sessions** row that expands the rest in place, or in **Load older** when one click cannot show them all; the sidebar menu's **Show all sessions** toggle removes the preview cap for every project at once.
 
 In Advanced mode, a new chat's composer carries a **project tab** on its top-left edge. It shows the project and folder the chat will start in. Open it to search your projects, create one (name and folder), open a folder (which joins the project that already holds it, or makes a new one named after it), or choose **No project**. The list, and the folders you browse, are those of the machine and agent the chat is for. Choosing keeps the message you were writing. The tab leaves with the first message: it never moves a chat that has started. It sets where the agent starts working, not what it may reach. Use approvals or a sandboxed terminal backend for that.
 
@@ -1050,6 +1050,12 @@ contains a symbolic link is refused. Old `Settings → Plugins` links redirect
 here.
 
 ## Troubleshooting
+
+### Restart Hermes from a chat
+
+Type `/restart`, or send "Restart Hermes" or "restart the gateway" (with or without "please") as the whole message. It does what **Restart Hermes** in the machine's menu does, for the machine the chat runs on: Hermes asks first, names the machine, and stops the turns running there. The message never goes to the agent.
+
+It works only for a message you type. With a file, a quoted message or other words beside it, dictated, queued or sent by a plugin, the phrase goes to the agent as an ordinary message and `/restart` restarts nothing. When the chat runs on a machine this window is not connected to, Hermes says so and restarts nothing: switch to that machine first. Asking in other words ("Restart it") goes to the agent, which cannot restart Hermes.
 
 ### Reconnect without restarting the app
 

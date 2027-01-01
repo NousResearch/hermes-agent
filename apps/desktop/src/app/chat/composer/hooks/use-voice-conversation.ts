@@ -318,7 +318,7 @@ export function useVoiceConversation({
   ownerRef.current = { connectionId: ownerConnectionId, profile: ownerProfile }
   const [status, setStatus] = useState<CallPhase>('idle')
   const [muted, setMuted] = useState(false)
-  const turnTimeoutRef = useRef<number | null>(null)
+  const cancelTurnCapRef = useRef<(() => void) | null>(null)
   const pendingStartRef = useRef(false)
   const turnClosingRef = useRef(false)
   const meterFailuresRef = useRef(0)
@@ -434,8 +434,14 @@ export function useVoiceConversation({
   // would still say "Checking that now." and later progress lines from a closed composer).
   const cancelFallbackPollRef = useRef<(() => void) | null>(null)
 
+  const clearTurnCap = () => {
+    cancelTurnCapRef.current?.()
+    cancelTurnCapRef.current = null
+  }
+
   useEffect(
     () => () => {
+      clearTurnCap()
       cancelFallbackPollRef.current?.()
       ackGate.reset()
       const conversation = conversationRef.current
@@ -453,13 +459,6 @@ export function useVoiceConversation({
     },
     [ackGate, listener]
   )
-
-  const clearTurnTimeout = () => {
-    if (turnTimeoutRef.current) {
-      window.clearTimeout(turnTimeoutRef.current)
-      turnTimeoutRef.current = null
-    }
-  }
 
   const dropBargeTake = () => {
     stopBargePcmRef.current?.()
@@ -633,7 +632,7 @@ export function useVoiceConversation({
       }
 
       turnClosingRef.current = true
-      clearTurnTimeout()
+      clearTurnCap()
       setStatus('transcribing')
       const conversation = conversationRef.current
       const live = () => conversation !== null && conversationRef.current === conversation
@@ -881,13 +880,9 @@ export function useVoiceConversation({
       // cache hit otherwise. The promise is the readiness barrier the
       // transcription paths await before submitting audio.
       conversation.warmup = syncSttLease(VOICE_INPUT_LEASE, true, conversation.owner)
-      // Clear any prior turn-timeout before arming a fresh one. Each listen
-      // cycle reassigns turnTimeoutRef; without clearing first, a stale turn
-      // timer from an earlier cycle survives and later fires handleTurn() in
-      // the middle of a new listen, cutting it short (or, after enough idle
-      // re-listens, wedging the loop into a state it doesn't re-arm from).
-      clearTurnTimeout()
-      turnTimeoutRef.current = armVoiceTurnCap(conversation.owner, () => void handleTurn())
+      // Neither a deadline nor a late config for the previous take may end this one.
+      clearTurnCap()
+      cancelTurnCapRef.current = armVoiceTurnCap(conversation.owner, () => void handleTurn())
     } catch (error) {
       if (takeRef.current === take) {
         take?.cancel()
@@ -1246,7 +1241,7 @@ export function useVoiceConversation({
       // A listening start still under way must not open a take over this turn.
       statusRef.current = 'transcribing'
       bargedMidTurnRef.current = busyRef.current
-      clearTurnTimeout()
+      clearTurnCap()
       handle.cancel()
       takeRef.current?.cancel()
       takeRef.current = null
@@ -1768,7 +1763,7 @@ export function useVoiceConversation({
   const end = useCallback(async () => {
     pendingStartRef.current = false
     stopPendingRef.current = false
-    clearTurnTimeout()
+    clearTurnCap()
     stopVoicePlayback()
     releaseCapture()
     turnClosingRef.current = false
@@ -1804,7 +1799,7 @@ export function useVoiceConversation({
 
   /** Only the microphone goes off: what was said before is still sent, the answer still read aloud. */
   const muteMicrophone = useCallback(() => {
-    clearTurnTimeout()
+    clearTurnCap()
 
     if (bargeCapturePendingRef.current || doubtRef.current) {
       // Words said over the reply: the capture ends on the silence and its utterance closes the mic.
@@ -1902,7 +1897,7 @@ export function useVoiceConversation({
 
     owedRef.current.aside = false
     // A take opened meanwhile is dropped: the composer refuses a submit while that turn runs.
-    clearTurnTimeout()
+    clearTurnCap()
     handle.cancel()
     takeRef.current?.cancel()
     takeRef.current = null

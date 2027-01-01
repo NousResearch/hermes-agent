@@ -750,7 +750,9 @@ def _bind_turn_identity(
     agent._compaction_put_off = False  # set when a pass met rows this turn may not have read
     agent._request_context_row = None  # the wire-only context row of a turn no row proves (build_api_messages)
     begin_turn_token(agent)  # rows this turn appends carry it; only those count as its output
-    agent._persist_user_message_override = persist_user_message
+    agent._persist_user_message_override = (  # own copy: caller may pass the live list, which gains parts
+        list(persist_user_message) if isinstance(persist_user_message, list) else persist_user_message)
+    agent._persist_user_message_live_parts = None  # staged live list length (session_persistence.turn_override)
     agent._persist_user_message_timestamp = persist_user_timestamp
     agent._persist_user_message_platform_id = persist_user_platform_id
     # Unique task_id when not provided isolates VMs between tasks.
@@ -1440,7 +1442,7 @@ def _append_multimodal_context(
     appended = append_notes_to_multimodal_content(turn_user_msg.get("content"), _mm_ctx)
     if not appended and typed_ask_text(turn_user_msg) is None:
         return
-    from agent.session_persistence import _persist_lock
+    from agent.session_persistence import _persist_lock, durable_user_row_content
     from session_rules.turns import _durable_content
 
     with _persist_lock(agent):
@@ -1452,7 +1454,9 @@ def _append_multimodal_context(
         _store = agent_interface(agent)
         _db = _store.messages if _store is not None else _db
         _in_place_compacted = preflight_compressed and bool(getattr(agent, "_last_compaction_in_place", False))
-        content = turn_user_msg["content"] if _in_place_compacted else _durable_content(turn_user_msg["content"])
+        # The row holds the persist override's parts (never an API-only reply note) plus what the turn gained.
+        content = durable_user_row_content(agent, turn_user_msg, turn_user_msg["content"], None)[0]
+        content = content if _in_place_compacted else _durable_content(content)
         try:
             _origin = memory_context.recall_origin_digests(turn_user_msg)
             _db.set_user_message_content(agent.session_id, _row_id, content, typed_ask_fields(turn_user_msg) if not _origin
@@ -1666,6 +1670,8 @@ def build_turn_context(
     append_message(messages, user_msg)
     current_turn_user_idx = len(messages) - 1
     agent._persist_user_message_idx = current_turn_user_idx
+    _staged = user_msg.get("content") if isinstance(user_msg, dict) else None
+    agent._persist_user_message_live_parts = len(_staged) if isinstance(_staged, list) else None
 
     agent._user_turn_count += 1
     # cache_ttl auto: a person's chat moves from 5m to 1h once this message finds its 5m entry expired.

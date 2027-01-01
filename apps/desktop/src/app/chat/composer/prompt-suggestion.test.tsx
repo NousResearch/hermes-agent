@@ -281,22 +281,37 @@ describe('composer next-prompt suggestion', () => {
     expect(editor.textContent).toBe('')
   })
 
-  it('match-as-you-type shows the remaining inline suffix on a matching prefix and accepts on Tab', async () => {
+  it('match-as-you-type shows the remaining inline suffix via HistoryGhost and accepts without a newline', async () => {
     const { container, editor } = openComposer()
+    const rectSpy = vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{ top: 0 }] as unknown as DOMRectList)
 
-    finishTurn('turn-1')
-    type(editor, 'NOW ')
-    await waitFor(() =>
-      expect(container.querySelector('[data-slot="composer-prompt-suggestion-inline"]')?.textContent).toContain(
-        SUGGESTION.slice(4)
+    try {
+      finishTurn('turn-1')
+      editor.focus()
+      type(editor, 'NOW ')
+      const range = document.createRange()
+
+      range.selectNodeContents(editor)
+      range.collapse(false)
+      window.getSelection()?.removeAllRanges()
+      window.getSelection()?.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+
+      await waitFor(() =>
+        expect(container.querySelector('[data-slot="composer-history-ghost"]')?.textContent).toContain(
+          SUGGESTION.slice(4)
+        )
       )
-    )
-    expect(editor.hasAttribute('data-prompt-suggestion')).toBe(false)
+      expect(editor.hasAttribute('data-prompt-suggestion')).toBe(false)
 
-    act(() => {
-      fireEvent.keyDown(editor, { key: 'Tab' })
-    })
+      act(() => {
+        editor.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Tab' }))
+      })
 
-    expect(editor.textContent).toBe(`NOW ${SUGGESTION.slice(4)}`)
+      expect(editor.querySelector('br')).toBeNull()
+      expect(editor.textContent).toBe(`NOW ${SUGGESTION.slice(4)}`)
+    } finally {
+      rectSpy.mockRestore()
+    }
   })
 })

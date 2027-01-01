@@ -410,6 +410,16 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     except RuntimeError as exc:
         return tool_error(redact_cdp_url(exc), method=method)
     except WebSocketException as exc:
+        # 1009 MESSAGE_TOO_BIG: our max_size rejected the frame before buffering it. The client-side
+        # rejection puts the code on ``sent`` (``rcvd`` stays None), a server-side one on ``rcvd``.
+        if 1009 in (getattr(getattr(exc, "sent", None), "code", None),
+                    getattr(getattr(exc, "rcvd", None), "code", None)):
+            limit_mib = browser_session_cdp.CDP_MAX_MESSAGE_BYTES // (1024 * 1024)
+            return tool_error(
+                f"CDP response to {method!r} exceeded the {limit_mib} MiB "
+                "message limit and was not read. The connection is fine — "
+                "request a smaller payload (narrow the expression, pass a "
+                "clip/depth, or read a range) and call again.", method=method)
         # The endpoint can carry a gateway token in its path (#158758): every echo goes through redact_cdp_url.
         return tool_error(f"WebSocket error talking to CDP at {redact_cdp_url(endpoint)}: {redact_cdp_url(exc)}. The browser may have "
                           "disconnected — try '/browser connect' again.", method=method)

@@ -16,6 +16,10 @@ from agent.redaction.cdp_path import redact_cdp_url
 
 logger = logging.getLogger(__name__)
 
+# Same ceiling as the supervisor's live socket (browser/supervisor.py): bounds what one stateless
+# ``_cdp_call`` buffers before the tool ever sees it, so a huge DOM/screenshot reply cannot balloon memory.
+CDP_MAX_MESSAGE_BYTES = 50 * 1024 * 1024
+
 # Live ``/browser connect`` endpoints, one per profile home (``hermes_home_key()``): a multiplexed
 # gateway serves every profile from this process, so a process-wide value would reach them all.
 _live_overrides: dict[str, str] = {}
@@ -242,9 +246,9 @@ async def _cdp_call(ws_url: str, method: str, params: dict[str, Any], target_id:
     page-level session over the browser-level WebSocket; without it ``method`` runs at browser level."""
     # health: allow PLC0415 -- deferred: the import costs ~30 ms and only a raw CDP call needs it
     import websockets
-    # max_size=None: CDP responses (e.g. DOM.getDocument) can be large, ping_interval=None: CDP
+    # max_size: reject oversized frames at the socket instead of buffering them; ping_interval=None: CDP
     # servers don't expect pings.
-    async with websockets.connect(ws_url, max_size=None, open_timeout=timeout, close_timeout=5,
+    async with websockets.connect(ws_url, max_size=CDP_MAX_MESSAGE_BYTES, open_timeout=timeout, close_timeout=5,
                                   ping_interval=None, **loopback_connect_kwargs(ws_url)) as ws:
         next_id = 1
 

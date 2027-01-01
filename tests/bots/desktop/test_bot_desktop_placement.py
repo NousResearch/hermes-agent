@@ -410,3 +410,21 @@ def test_ssh_sandbox_desktop_asks_for_auto_display_but_docker_keeps_twenty(monke
     spawned["ok"] = False
     sandbox_host.start(ssh_env, "work", geometry="800x600", wait_seconds=0.5)
     assert captured[-1]["HERMES_BD_DISPLAY_NUM"] == "auto"
+
+
+def test_ssh_sandbox_browser_profile_is_scoped_to_hermes_home(monkeypatch, isolated_home):
+    import hashlib
+
+    from hermes_constants import get_hermes_home
+    from terminal_backends.ssh import SSHEnvironment
+
+    from bots.desktop import sandbox_host
+
+    monkeypatch.setattr(sandbox_host, "desktop_home", lambda env: "/home/pn")
+    monkeypatch.setattr(SSHEnvironment, "_establish_connection", lambda self: None)
+    identity = hashlib.sha256(str(get_hermes_home()).encode()).hexdigest()[:24]
+    ssh_env = SSHEnvironment(host="h", user="u", probe_only=True)
+    assert sandbox_host.browser_profile_dir(ssh_env) == (
+        f"/home/pn/.hermes/bot-desktop/browser-profiles/{identity}"
+    )
+    assert sandbox_host.browser_profile_dir(object()) == "/home/pn/.hermes/bot-desktop/browser-profile"

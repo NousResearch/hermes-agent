@@ -438,6 +438,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         retry on the next command. A login shell that outlasts ``_snapshot_timeout`` is hung and
         takes the non-login probe like any other failure; retrying it would hang every command."""
         self._init_session_transient_result = None
+        # A replacement environment has not yet failed a login probe.
+        self._prefer_nonlogin = False
         bootstrap = _snapshot_bootstrap_script(
             excluded_names=self._snapshot_excluded_passthrough_names(), **self._secret_dump_args(),
             **self._snapshot_script_kwargs(self.cwd))

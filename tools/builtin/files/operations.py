@@ -298,7 +298,8 @@ class Shell:
         # child never received the input.
         if result.get("stdin_error") and exit_code == 0:
             exit_code = 1
-        return ExecuteResult(stdout=output, exit_code=exit_code, cwd_error=cwd_error)
+        return ExecuteResult(stdout=output, exit_code=exit_code, cwd_error=cwd_error,
+                             hermes_interrupted=bool(result.get("hermes_interrupted")))
 
     def has_command(self, cmd: str, cwd: str | None = None) -> bool:
         """Check if a command exists in the environment (cached); rg goes through
@@ -307,7 +308,7 @@ class Shell:
             return self.resolve_command(cmd) is not None
         if cmd not in self._command_cache:
             result = self.run(f"command -v {cmd} >/dev/null 2>&1 && echo 'yes'", cwd=cwd)
-            if result.cwd_error:  # the probe never ran: no verdict to cache
+            if result.cwd_error or result.hermes_interrupted:  # no verdict to cache
                 return False
             self._command_cache[cmd] = result.stdout.strip() == "yes"
         return self._command_cache[cmd]
@@ -335,6 +336,8 @@ class Shell:
             return bundled
         lookup_cwd = self.lookup_cwd()
         result = self.run("command -v rg 2>/dev/null", cwd=lookup_cwd)
+        if result.hermes_interrupted:
+            return None
         if result.exit_code == 0 and result.stdout.strip():
             resolved = result.stdout.strip().splitlines()[0]
             if resolved == "yes":  # compatibility with old boolean-probe fakes

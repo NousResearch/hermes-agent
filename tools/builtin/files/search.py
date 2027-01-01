@@ -801,6 +801,8 @@ class Searcher:
         path = self.shell.expand_path(path)
         probe = self._path_exists_probe(path)
         exists_probe = probe.stdout
+        if probe.hermes_interrupted:
+            return SearchResult(error="Search interrupted while checking the root.")
         if probe.cwd_error:
             return SearchResult(error=probe.cwd_error)
         if "exists" not in exists_probe and "not_found" not in exists_probe:
@@ -839,6 +841,10 @@ class Searcher:
         if executable in self._rg_modified_capability:
             return self._rg_modified_capability[executable]
         result = self.shell.run(f"{self._quote_executable(executable)} --version", cwd=self.shell.lookup_cwd(), timeout=10)
+        if result.hermes_interrupted:
+            return "The ripgrep version check was interrupted. Retry the search."
+        if result.cwd_error:
+            return result.cwd_error
         match = self._RG_VERSION_RE.search(result.stdout or "")
         if result.exit_code == 0 and match and int(match.group(1)) >= 14:
             error = None
@@ -966,7 +972,8 @@ class Searcher:
         if os.path.isabs(root):
             return True
         if _IS_WINDOWS and self.shell.host_fs:
-            return bool(re.match(r"^(?:[A-Za-z]:[\\/]|/[A-Za-z](?:/|$))", root))
+            # Git Bash also has absolute POSIX paths such as /tmp and /usr/bin.
+            return root.startswith("/") or bool(re.match(r"^[A-Za-z]:[\\/]", root))
         return False
 
     def _roots_lookup_cwd(self, roots: list[str]) -> Optional[str]:
@@ -1152,6 +1159,8 @@ class Searcher:
         for p in parts:
             expanded = self.shell.expand_path(p)
             probe = self._path_exists_probe(expanded)
+            if probe.hermes_interrupted:
+                return SearchResult(error="Search interrupted while checking the root.")
             # With the session directory gone a part that needs it is not "missing": it was never looked up.
             (unresolved if probe.cwd_error else existing if "exists" in probe.stdout else missing).append(expanded)
         if not existing:

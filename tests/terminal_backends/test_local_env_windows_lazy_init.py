@@ -286,3 +286,43 @@ def test_interrupt_during_nonlogin_fallback_probe_skips_command_and_retries(tmp_
         assert env._prefer_nonlogin is True
     finally:
         env.cleanup()
+
+
+def test_interrupted_first_check_never_poisons_executable_or_sort_capability(tmp_path):
+    from tools.builtin.files.operations import ShellFileOperations
+
+    env = LocalEnvironment(cwd=str(tmp_path))
+    stopped = {"output": "[Command interrupted]", "returncode": 130, "hermes_interrupted": True}
+    answers = [stopped, {"output": "yes", "returncode": 0},
+               stopped, {"output": "ripgrep 14.1.0", "returncode": 0}]
+    try:
+        ops = ShellFileOperations(env)
+        with patch.object(env, "execute", side_effect=answers) as execute:
+            assert not ops.shell.has_command("find")
+            assert ops.shell.has_command("find")
+            assert ops.shell.has_command("find")
+            probe = ops.searcher._modified_rg_capability_error
+            error = probe("rg")
+            assert error is not None and "interrupt" in error.lower()
+            assert probe("rg") is None
+            assert probe("rg") is None
+            assert execute.call_count == 4
+    finally:
+        env.cleanup()
+
+
+def test_git_bash_absolute_roots_use_lookup_cwd_after_the_session_folder_is_removed(tmp_path):
+    from tools.builtin.files.operations import ShellFileOperations
+
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    env = LocalEnvironment(cwd=str(gone))
+    try:
+        ops = ShellFileOperations(env)
+        gone.rmdir()
+        assert ops.searcher._path_exists_probe("/tmp").stdout.strip() == "exists"
+        assert ops.searcher._roots_lookup_cwd(["/tmp/proj", "/usr/bin"]) == "/"
+        assert ops.searcher._roots_lookup_cwd(["/tmp/proj", "relative"]) is None
+        assert env.cwd == str(gone)
+    finally:
+        env.cleanup()

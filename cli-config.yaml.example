@@ -374,6 +374,12 @@ model:
 #   # Data policy: "allow" (default) or "deny" to exclude providers that may store data
 #   # data_collection: "deny"
 #
+#   # Only route to endpoints serving these quantizations (OpenRouter precision labels).
+#   # Default routing scores by price and health, so a cheaper 4-bit re-host can win over
+#   # a full-precision one. Allowed: int4, int8, fp4, mxfp4, nvfp4, fp6, fp8, mxfp8,
+#   # fp16, bf16, fp32, unknown ("unknown" = the provider's native weights).
+#   # quantizations: ["fp8", "mxfp8", "fp16", "bf16", "fp32"]
+#
 #   # Per-model overrides: same keys, applied only when the agent is on that model
 #   # (spelling-tolerant match; unset keys fall through to the flat values above).
 #   # models:

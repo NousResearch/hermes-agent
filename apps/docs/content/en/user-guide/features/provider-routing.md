@@ -27,6 +27,7 @@ provider_routing:
   order: []               # Explicit provider priority order
   require_parameters: false  # Only use providers that support all parameters
   data_collection: null   # Control data collection ("allow" or "deny")
+  quantizations: []       # Only route to endpoints serving these precisions
 ```
 
 :::info
@@ -102,11 +103,31 @@ provider_routing:
   data_collection: "deny"
 ```
 
+### `quantizations`
+
+Allowlist of endpoint precisions, using OpenRouter's quantization labels: `int4`, `int8`, `fp4`, `mxfp4`,
+`nvfp4`, `fp6`, `fp8`, `mxfp8`, `fp16`, `bf16`, `fp32`, and `unknown` (the provider's native weights; closed
+models whose lab publishes no precision also show `unknown`). Without this key, routing scores endpoints by
+health and price only, so a cheap 4-bit re-host can win over a full-precision one for the same model.
+
+```yaml
+provider_routing:
+  sort: "price"
+  quantizations: ["fp8", "mxfp8", "bf16", "fp32", "unknown"]
+```
+
+Quantization is independent of the provider slug: one host may serve `fp8` for a Pro model and `fp4` for
+its Flash sibling, so `only`/`ignore` cannot express a precision floor. Values are trimmed, lowercased,
+and de-duplicated; labels outside the list above are ignored with a warning in the log, and the key is
+dropped when nothing valid remains. It is sent only by the OpenRouter path (as `provider.quantizations`),
+since only OpenRouter understands the field.
+
 ### Per-model overrides (`models`)
 
 Pin a different provider set per model. Keys under `models` are model ids; each entry takes the same
-`sort` / `only` / `ignore` / `order` / `require_parameters` / `data_collection` keys and overrides the
-flat value for that model only. Anything you don't set per model falls through to the flat defaults.
+`sort` / `only` / `ignore` / `order` / `require_parameters` / `data_collection` / `quantizations` keys and
+overrides the flat value for that model only. Anything you don't set per model falls through to the flat
+defaults.
 
 ```yaml
 provider_routing:
@@ -207,6 +228,10 @@ provider_sort      ← from provider_routing.sort
 provider_require_parameters ← from provider_routing.require_parameters
 provider_data_collection    ← from provider_routing.data_collection
 ```
+
+`quantizations` is not a constructor parameter: both the flat and the per-model values are read from
+`config.yaml` when the provider-preferences object is built, so it follows the same per-model overlay as
+the keys above without any surface re-plumbing.
 
 :::tip
 You can combine multiple options. For example, sort by price but exclude certain providers and require parameter support:

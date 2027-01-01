@@ -6,8 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { newAgentTarget } from '@/app/agent-settings/new-agent-button'
+import { $workspaceIsPage } from '@/app/routes'
 import { StableNavigateProvider } from '@/app/stable-navigate'
+import { group, split } from '@/components/pane-shell/tree/model'
+import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { $pluginRecords } from '@/contrib/plugins-store'
 import type { DesktopAgentRoster, DesktopConnectionsRegistry } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { en } from '@/i18n/en'
@@ -28,15 +32,20 @@ import * as profile from '@/store/profile'
 import {
   $activeSessionId,
   $connection,
+  $freshDraftKey,
+  $freshDraftReady,
   $gatewayState,
   $selectedStoredSessionId,
   $sessionProfilesTruncated,
   $sessionProfilesUsage
 } from '@/store/session'
+import { recordRuntimeSessionEventScope } from '@/store/session-runtime-owners'
 import { $sessionTiles } from '@/store/session-states'
+import { $unseenBotReplies, ackStoredSessionId, markSessionUnreadFinished, ownerUnreadId } from '@/store/session-unread'
 import { stubMenuDomApis } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
+import { $dismissedMainDraftKey } from '../provisional-chats'
 import type * as BotChatRow from '../simplified-bot-chat-row'
 import { agentKey, type SimplifiedAgent, useSimplifiedAgents } from '../use-simplified-agents'
 
@@ -230,6 +239,7 @@ afterEach(() => {
   $portalMachineOrder.set([])
   $hiddenSidebarAgents.set([])
   profile.$profiles.set([])
+  profile.$newChatRoute.set(null)
   $connection.set(null)
   $gatewayState.set('idle')
   $apiRequestScope.set({ connectionId: null, profile: null })
@@ -238,6 +248,25 @@ afterEach(() => {
   $sessionProfilesUsage.set({})
   $sessionProfilesTruncated.set({})
   $sessionTiles.set([])
+})
+
+it('outlines only the draft owner, not every expanded agent or the socket’s home', () => {
+  const { container } = mount([
+    agent('studio', 'default', 'Studio'),
+    agent('studio', 'ops', 'Studio'),
+    agent('lab', 'ops', 'Lab box')
+  ])
+
+  act(() => $freshDraftReady.set(true))
+
+  for (const [connectionId, name] of [['lab', 'Lab box'], ['studio', 'Studio']] as const) {
+    act(() => profile.$newChatRoute.set({ connectionId, profile: 'ops' }))
+    const selected = screen.getByRole('group', { current: true, name: `ops · ${name}` })
+    expect(container.querySelectorAll('[data-outline-visible]')).toHaveLength(1)
+    expect(selected.querySelector('[data-active-agent][data-outline-visible]')).toBeTruthy()
+  }
+
+  act(() => $freshDraftReady.set(false))
 })
 
 it('gives every machine its own New agent, each for its own machine', () => {
@@ -1508,6 +1537,240 @@ it('leaves a tool-only SSH machine out of the sidebar', () => {
 
   expect(screen.queryByRole('group', { name: 'Hass' })).toBeNull()
   expect(screen.getByRole('group', { name: 'Studio' })).toBeTruthy()
+})
+
+const framed = (container: HTMLElement) =>
+  [...container.querySelectorAll('[data-slot="agent-group"]')]
+    .filter(card => card.querySelector('[data-outline-visible], [data-active-agent]'))
+    .map(card => card.getAttribute('aria-label'))
+
+it('frames only the card of the chat on screen, not every open one, also after the app starts again', () => {
+  const team = ['atlas', 'juno', 'vega'].map(name => agent('studio', name, 'Studio'))
+  const open = (profile: string) =>
+    act(() => {
+      $sessionTiles.set([{ ownerRoute: { connectionId: 'studio', profile }, storedSessionId: `${profile}-chat` } as never])
+      $selectedStoredSessionId.set(`${profile}-chat`)
+    })
+
+  open('juno')
+  const view = mount(team)
+  expect(framed(view.container)).toEqual(['juno · Studio'])
+
+  view.unmount()
+  expect(framed(mount(team).container)).toEqual(['juno · Studio'])
+})
+
+it('lights no card while a group chat is in front, and the card again on the way back', () => {
+  const room = 'plugin-workspace:hermes-bots:group:launch'
+  const tree = $layoutTree.get()
+  const front = (active: string) => act(() => $layoutTree.set(group(['workspace', room], { active, id: 'main' })))
+
+  $sessionTiles.set([{ ownerRoute: { connectionId: 'studio', profile: 'juno' }, storedSessionId: 'juno-chat' } as never])
+  $selectedStoredSessionId.set('juno-chat')
+  $activeTreeGroup.set('main')
+  front('workspace')
+  const view = mount([agent('studio', 'atlas', 'Studio'), agent('studio', 'juno', 'Studio')])
+  const lit = () => view.container.querySelectorAll('[data-active-agent]').length
+
+  expect(lit()).toBe(1)
+  front(room)
+  expect(lit()).toBe(0)
+  front('workspace')
+  expect(lit()).toBe(1)
+
+  view.unmount()
+  $activeTreeGroup.set(null)
+  $layoutTree.set(tree)
+})
+
+it('leaves the scrolled list alone on the way back from a group chat, and still brings another agent into view', () => {
+  const room = 'plugin-workspace:hermes-bots:group:launch'
+  const tree = $layoutTree.get()
+  const front = (active: string) => act(() => $layoutTree.set(group(['workspace', room], { active, id: 'main' })))
+  const open = (profile: string) =>
+    act(() => {
+      $sessionTiles.set([{ ownerRoute: { connectionId: 'studio', profile }, storedSessionId: `${profile}-chat` } as never])
+      $selectedStoredSessionId.set(`${profile}-chat`)
+    })
+
+  open('juno')
+  $activeTreeGroup.set('main')
+  front('workspace')
+  const view = mount([agent('studio', 'atlas', 'Studio'), agent('studio', 'juno', 'Studio')])
+  // Every card lies below the 300px the list shows.
+  const box = (top: number, height: number) => ({ bottom: top + height, height, top }) as DOMRect
+  const boxes = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => box(600, 40))
+  view.container.style.overflowY = 'auto'
+  view.container.getBoundingClientRect = () => box(0, 300)
+
+  front(room)
+  front('workspace')
+  expect(framed(view.container)).toEqual(['juno · Studio'])
+  expect(view.container.scrollTop).toBe(0)
+  open('atlas')
+  expect(view.container.scrollTop).toBeGreaterThan(0)
+
+  boxes.mockRestore()
+  view.unmount()
+  $activeTreeGroup.set(null)
+  $layoutTree.set(tree)
+})
+
+it('frames no card once the window holds no chat', () => {
+  $sessionTiles.set([{ ownerRoute: { connectionId: 'studio', profile: 'juno' }, storedSessionId: 'juno-chat' } as never])
+  $selectedStoredSessionId.set('juno-chat')
+  const view = mount([agent('studio', 'default', 'Studio'), agent('studio', 'juno', 'Studio')])
+  expect(framed(view.container)).toEqual(['juno · Studio'])
+
+  act(() => {
+    $sessionTiles.set([])
+    $selectedStoredSessionId.set(null)
+  })
+  expect(framed(view.container)).toEqual([])
+})
+
+describe('the card of an unsent chat', () => {
+  const team = [
+    agent('studio', 'default', 'Studio'),
+    agent('studio', 'juno', 'Studio'),
+    agent('lab', 'default', 'Lab box')
+  ]
+  const newChat = (route: null | { connectionId: string; profile: string } = null) =>
+    act(() => {
+      profile.$newChatRoute.set(route as never)
+      $freshDraftReady.set(true)
+    })
+
+  afterEach(() => {
+    profile.$newChatRoute.set(null)
+    $freshDraftReady.set(false)
+    $workspaceIsPage.set(false)
+    $sessionTiles.set([])
+  })
+
+  it('is the one its first message goes to, and follows another pick, through the send', () => {
+    const view = mount(team)
+    newChat()
+    expect(framed(view.container)).toEqual(['default · Studio'])
+    newChat({ connectionId: 'studio', profile: 'juno' })
+    expect(framed(view.container)).toEqual(['juno · Studio'])
+    newChat({ connectionId: 'lab', profile: 'default' })
+    expect(framed(view.container)).toEqual(['default · Lab box'])
+
+    // The first message creates the session: its runtime is there a moment before its stored id.
+    recordRuntimeSessionEventScope({ connectionId: 'lab', profile: 'default', session_id: 'rt-new' })
+    act(() => {
+      $freshDraftReady.set(false)
+      $activeSessionId.set('rt-new')
+    })
+    expect(framed(view.container)).toEqual(['default · Lab box'])
+  })
+
+  it('is the focused one of two drafts in a split', () => {
+    const tree = $layoutTree.get()
+    const tab = 'session-tile:draft-lab'
+    $sessionTiles.set([
+      { ownerRoute: { connectionId: 'lab', profile: 'default' }, storedSessionId: 'draft-lab' } as never
+    ])
+    $layoutTree.set(split('row', [group(['workspace'], { id: 'left' }), group([tab], { id: 'right' })]))
+    const view = mount(team)
+    newChat({ connectionId: 'studio', profile: 'juno' })
+
+    act(() => $activeTreeGroup.set('right'))
+    expect(framed(view.container)).toEqual(['default · Lab box'])
+    act(() => $activeTreeGroup.set('left'))
+    expect(framed(view.container)).toEqual(['juno · Studio'])
+
+    view.unmount()
+    $activeTreeGroup.set(null)
+    $layoutTree.set(tree)
+  })
+
+  it('is not framed behind a page or a group chat, nor once its own row is gone', () => {
+    const room = 'plugin-workspace:hermes-bots:group:launch'
+    const tree = $layoutTree.get()
+    const front = (active: string) => act(() => $layoutTree.set(group(['workspace', room], { active, id: 'main' })))
+    $activeTreeGroup.set('main')
+    front('workspace')
+    const view = mount(team)
+    newChat()
+    expect(framed(view.container)).toEqual(['default · Studio'])
+
+    act(() => $workspaceIsPage.set(true))
+    expect(framed(view.container)).toEqual([])
+    act(() => $workspaceIsPage.set(false))
+    front(room)
+    expect(framed(view.container)).toEqual([])
+    front('workspace')
+    expect(framed(view.container)).toEqual(['default · Studio'])
+    act(() => $dismissedMainDraftKey.set($freshDraftKey.get()))
+    expect(framed(view.container)).toEqual([])
+
+    view.unmount()
+    $dismissedMainDraftKey.set(null)
+    $activeTreeGroup.set(null)
+    $layoutTree.set(tree)
+  })
+})
+
+it('lights one of two rows that stand for the same backend agent: the one the chat was opened under', () => {
+  const alias: SimplifiedAgent = { ...agent('studio', 'research', 'Studio'), targetProfile: 'default' }
+  const view = mount([agent('studio', 'default', 'Studio'), alias])
+  const open = (profile: string) =>
+    act(() => {
+      $sessionTiles.set([
+        { ownerRoute: { connectionId: 'studio', profile, targetProfile: 'default' }, storedSessionId: 'chat' } as never
+      ])
+      $selectedStoredSessionId.set('chat')
+    })
+  const lit = () =>
+    [...view.container.querySelectorAll('[data-slot="agent-group"][aria-current]')].map(card => card.getAttribute('aria-label'))
+
+  open('research')
+  expect(lit()).toEqual(['research · Studio'])
+  open('default')
+  expect(lit()).toEqual(['default · Studio'])
+})
+
+it('says on the card what the agent\'s hidden Bot Chat is doing: working, needs you, then unread', () => {
+  $pluginRecords.set({ 'hermes-bots': { id: 'hermes-bots', kind: 'bundled', name: 'Bot Mode', status: 'loaded' } })
+  const roster = (remoteTurn?: 'needs-input' | 'working') =>
+    act(() =>
+      $lastRoster.set([
+        {
+          canonical_session: { id: 'bot-juno' },
+          connectionId: 'studio',
+          name: 'juno',
+          remoteSource: true,
+          remoteTurn,
+          sourceReachable: true,
+          sourceScoped: true
+        }
+      ] as never)
+    )
+  const view = mount([agent('studio', 'atlas', 'Studio'), agent('studio', 'juno', 'Studio')])
+  const mark = (name: string) =>
+    within(screen.getByRole('group', { name: `${name} · Studio` })).queryByText(
+      (_text, node) => node?.getAttribute('data-slot') === 'collapsed-live-rollup'
+    )?.dataset.state
+
+  for (const turn of ['working', 'needs-input'] as const) {
+    roster(turn)
+    expect(mark('juno')).toBe(turn)
+    expect(mark('atlas')).toBeUndefined()
+  }
+
+  roster()
+  expect(mark('juno')).toBeUndefined()
+  // A mark alone (a turn stopped before any output, a prompt waiting since before a reload) is no reply.
+  act(() => markSessionUnreadFinished('bot-juno', 'juno', 'studio'))
+  expect(mark('juno')).toBeUndefined()
+  act(() => $unseenBotReplies.set({ [ownerUnreadId('bot-juno', 'juno', 'studio')]: true }))
+  expect(mark('juno')).toBe('unread')
+  expect(view.getByRole('button', { name: 'juno, Unread' })).toBeTruthy()
+  act(() => ackStoredSessionId('bot-juno', 'juno', 'studio'))
+  expect(mark('juno')).toBeUndefined()
+  $pluginRecords.set({})
 })
 
 it('HADESK-439: gives distinct React keys to sibling rows sharing a targetProfile', () => {

@@ -99,7 +99,7 @@ def _tools_summary(config: dict) -> Optional[str]:
 _SECTION_SUMMARIES = {
     "model": _model_summary,
     "terminal": partial(_cfg_summary, section="terminal", key="backend", default="local", prefix="backend: "),
-    "agent": partial(_cfg_summary, section="agent", key="max_turns", default=90, prefix="max turns: "),
+    "agent": partial(_cfg_summary, section="agent", key="max_turns", default=None, prefix="max turns: "),
     "gateway": _gateway_summary,
     "tools": _tools_summary,
 }

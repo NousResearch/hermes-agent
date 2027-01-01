@@ -151,7 +151,7 @@ class TurnSummaryCollector:
 def format_elapsed(seconds: float) -> str:
     """``12.4s`` / ``2m05s``."""
     seconds = max(seconds, 0.0)
-    if seconds < 60:
+    if round(seconds, 1) < 60:
         return f"{seconds:.1f}s"
     minutes, rest = divmod(round(seconds), 60)
     return f"{minutes}m{rest:02d}s"
@@ -208,6 +208,6 @@ def format_token_flow(output_tokens: Any, *, arrow: str = "↓") -> str:
         return ""
     if count < 1000:
         return f"{arrow} {count} tok"
-    if count < 1_000_000:
+    if count < 999_950:  # 999_950 would round to "1000.0k"
         return f"{arrow} {count / 1000:.1f}k tok"
     return f"{arrow} {count / 1_000_000:.1f}M tok"

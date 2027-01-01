@@ -42,7 +42,7 @@ def _entry_status(entry: tuple, enabled: set, disabled: set, active: set, keys=N
 
 
 _STATUS_MARKUP = {"disabled": "[red]disabled[/red]", "enabled": "[green]enabled[/green]",
-                  "invalid manifest": "[red]invalid manifest[/red]"}
+                  "invalid manifest": "[red]invalid manifest[/red]", "missing": "[red]missing[/red]"}
 
 
 def _literal(value: object, style: str = ""):
@@ -77,6 +77,50 @@ def _json_value(value: Any, active: set[int] | None = None) -> Any:
     return value if value is None or isinstance(value, (str, int, float)) else str(value)
 
 
+def live_plugin_names(entries: list) -> set[str]:
+    """Every config entry that names a plugin still here: *entries* (``_discover_all_plugins`` rows) and this
+    folder's project plugins, by the loader's rule, so older names count."""
+    from hermes_cli.plugin_identity import plugin_identity
+    return {name for entry in (*entries, *_pc()._project_plugins()) for name in plugin_identity(entry[5], entry[0])}
+
+
+def missing_installs(entries: list, records: dict) -> dict[str, dict]:
+    """The install *records* whose ``plugins/<name>/`` folder is gone. Not one whose name another plugin still
+    answers to: a bundled copy its deleted override hid loads."""
+    plugins_dir = _pc()._plugins_dir()
+    present = live_plugin_names(entries)
+    return {name: record for name, record in sorted(records.items())
+            if isinstance(record, dict) and record.get("source")
+            and name not in present and not (plugins_dir / name).exists()}
+
+
+def missing_enabled_plugins(entries: list, records: dict) -> dict[str, dict]:
+    """The :func:`missing_installs` that config still turns on."""
+    from hermes_cli.plugin_identity import plugin_identity, plugin_listed
+    enabled, disabled = _pc()._get_enabled_set(), _pc()._get_disabled_set()
+    return {name: record for name, record in missing_installs(entries, records).items()
+            if plugin_listed(plugin_identity(name), enabled) and not plugin_listed(plugin_identity(name), disabled)}
+
+
+def _missing_rows(missing: dict[str, dict]) -> list[tuple]:
+    """``plugins list`` rows of :func:`missing_enabled_plugins`."""
+    return [(name, "missing", "", "enabled, but its installed files are gone", record["source"], "")
+            for name, record in missing.items()]
+
+
+def reinstall_hint(name: str, record: dict) -> str:
+    """Catalog installs by catalog name: a reinstall from the bare URL would drop their reviewed-catalog record."""
+    from hermes_cli.plugins_cmd_catalog import _stored_catalog_name
+    source = _stored_catalog_name(record) or record["source"]
+    return f"Reinstall it: hermes plugins install {source}  Or forget it: hermes plugins remove {name}"
+
+
+def _print_missing(console, missing: dict[str, dict]) -> None:
+    for name, record in missing.items():
+        console.print(_literal(f"✗ {name}", "red"), "is enabled but its files are gone.",
+                      _literal(reinstall_hint(name, record)))
+
+
 def cmd_list(args: Any | None = None) -> None:
     """List all plugins (bundled + user, and this folder's project plugins) with enabled/disabled state."""
     from hermes_cli.plugins_cmd_catalog import same_source_snapshot
@@ -96,6 +140,7 @@ def _list(args: Any | None) -> None:
     enabled = _pc()._get_enabled_set()
     disabled = _pc()._get_disabled_set()
     keys = {entry[5] for entry in entries}
+    installed = entries
     # An installed row keeps the verdict sessions give it; only a project row is judged beside this folder's others.
     project_keys = keys | {entry[5] for entry in project}
     errors = {**entries.errors, **project.errors}
@@ -108,7 +153,14 @@ def _list(args: Any | None) -> None:
     from hermes_cli import plugins_cmd_catalog as catalog
     # Source shows catalog provenance (``catalog:<tier>@<sha8>``) or a ``--ref`` pin
     # (``git pinned@<sha8>``) so a team can eyeball that everyone runs the same commit.
-    pins = _pc()._read_install_metadata()
+    try:
+        pins = _pc()._read_install_metadata()
+    except _pc().PluginOperationError as exc:
+        # The listing is how a user diagnoses a broken install: show it without pin annotations
+        # (warning on stderr so ``--json``/``--plain`` stdout stays parseable).
+        print(f"Warning: {exc} (pin info hidden; install/update/remove refuse until the file is fixed)",
+              file=sys.stderr)
+        pins = {}
     # One kill-list resolution for the whole listing: resolving per row costs a live-catalog
     # fetch per installed plugin when the catalog host is slow or unreachable.
     removed_entries = catalog.resolved_removed_entries()
@@ -125,6 +177,8 @@ def _list(args: Any | None) -> None:
         pin = _pc()._pin_annotation(name, pins) if source in {"user", "git"} else None
         rows.append((name, status, str(version), description, catalog.catalog_annotation(directory) or pin or source,
                      catalog.removed_annotation(name, directory, removed_entries)))
+    missing = missing_enabled_plugins(installed, pins)
+    rows += _missing_rows(missing)
 
     if getattr(args, "json", False) or getattr(args, "plain", False):
         for name, error in manifest_errors:  # stderr, so stdout stays machine-readable
@@ -142,7 +196,7 @@ def _list(args: Any | None) -> None:
             print(f"{status:16} {source:8} {version:8} {name}")
         return
 
-    if not entries:
+    if not rows:
         console.print("[dim]No plugins matched the selected filters.[/dim]")
         return
 
@@ -182,6 +236,7 @@ def _list(args: Any | None) -> None:
         console.print(_literal(f"✗ {name}", "red"), "is enabled but does not load:", _literal(error))
     for directory, error in unlisted:
         console.print(_literal(f"✗ {directory}", "red"), "does not load:", _literal(error))
+    _print_missing(console, missing)
     console.print()
     console.print("[dim]Compact view:[/dim] hermes plugins list --plain --no-bundled")
     console.print("[dim]Interactive toggle:[/dim] hermes plugins")

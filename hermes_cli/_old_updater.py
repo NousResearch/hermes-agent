@@ -156,7 +156,16 @@ def _run_child(request: dict) -> tuple[int, dict]:
             [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(root / "hermes_cli/_update_takeover.py"),
              str(context), str(result)], root, cwd=root, env=env,
         )
-        completed = json.loads(result.read_text(encoding="utf-8-sig")) if result.is_file() else {}
+        if result.is_file():
+            # The child writes this as it exits: a killed or crashed run leaves it truncated, empty
+            # or cut mid-character. That is an unreadable acknowledgement, not a failed update, so
+            # callers' controlled ValueError path owns it. OSError propagates and is reported as is.
+            try:
+                completed = json.loads(result.read_text(encoding="utf-8-sig"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError("invalid update takeover acknowledgement") from exc
+        else:
+            completed = {}
         if not isinstance(completed, dict):
             raise ValueError("invalid update takeover acknowledgement")
         return code if code >= 0 else 1, completed

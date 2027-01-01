@@ -19,12 +19,23 @@
 
 import type { BrowserWindow, MessageBoxOptions, MessageBoxSyncOptions } from 'electron'
 
-import { type ActiveWork, mergeActiveWork, type QuitPrompt, type UnsavedEditsAction, unsavedEditsPrompt } from './quit-guard'
+import {
+  type ActiveWork,
+  mergeActiveWork,
+  type QuitPrompt,
+  type UnsavedEditsAction,
+  unsavedEditsPrompt
+} from './quit-guard'
 
 export const UNSAVED_EDITS_ERROR = 'unsaved-edits'
 
 interface PromptHost {
-  showMessageBox: (parent: BrowserWindow, options: MessageBoxOptions) => Promise<{ response: number }>
+  /** Hermes's own dialog (app-question.ts). Null, now or later: this window cannot show it. */
+  askInApp?: (parent: BrowserWindow, prompt: QuitPrompt, onShown: () => void) => null | Promise<boolean | null>
+  showMessageBox: {
+    (options: MessageBoxOptions): Promise<{ response: number }>
+    (parent: BrowserWindow, options: MessageBoxOptions): Promise<{ response: number }>
+  }
   showMessageBoxSync: (parent: BrowserWindow, options: MessageBoxSyncOptions) => number
 }
 
@@ -46,15 +57,40 @@ function promptDialogOptions(prompt: QuitPrompt, type: 'question' | 'warning' = 
  */
 export async function confirmQuit(
   prompt: QuitPrompt,
-  parent: BrowserWindow,
+  parent: BrowserWindow | undefined,
   host: PromptHost,
-  keepOnFailure = false
+  keepOnFailure = false,
+  noteShown?: (isShown: boolean) => void
 ): Promise<boolean> {
   try {
-    return (await host.showMessageBox(parent, promptDialogOptions(prompt, 'question'))).response === 1
+    const inApp = parent && host.askInApp?.(parent, prompt, () => noteShown?.(true))
+    const answered = inApp ? await inApp : null
+
+    if (answered !== null) {
+      return answered
+    }
+
+    const options = promptDialogOptions(prompt, 'question')
+    const answer = parent ? host.showMessageBox(parent, options) : host.showMessageBox(options)
+    noteShown?.(true)
+
+    return (await answer).response === 1
   } catch {
+    noteShown?.(false)
+
     return !keepOnFailure
   }
+}
+
+/** A minimized window counts as visible on Windows and Linux, and not on macOS. */
+export const isOnScreen = (win: BrowserWindow): boolean => !win.isDestroyed() && !win.isMinimized() && win.isVisible()
+
+export function revealWindow(win: BrowserWindow): void {
+  if (win.isMinimized()) {
+    win.restore()
+  }
+
+  win.show()
 }
 
 /**
@@ -67,11 +103,7 @@ export function revealUnsavedWindow(
 ): BrowserWindow | undefined {
   for (const win of windows) {
     if (!win.isDestroyed() && reports.get(win.webContents.id)?.unsavedFiles?.length) {
-      if (win.isMinimized()) {
-        win.restore()
-      }
-
-      win.show()
+      revealWindow(win)
 
       return win
     }
@@ -90,10 +122,53 @@ export interface UnloadGuardOptions {
   unsavedFiles: () => readonly string[]
 }
 
+const keptListeners = new WeakMap<BrowserWindow, (() => void)[]>()
+
+/** Calls back when the user keeps `win` for its unsaved files, after anything else that was asked about the close. */
+export const onEditsKept = (win: BrowserWindow, listener: () => void): void =>
+  void keptListeners.set(win, [...(keptListeners.get(win) ?? []), listener])
+
+/**
+ * A close can wait for Hermes's own dialog, because it can be done again. A reload cannot: nothing says here
+ * where the page was going, so it keeps the native box, which answers at once.
+ */
 export function installUnsavedEditsUnloadGuard(win: BrowserWindow, options: UnloadGuardOptions): void {
+  let closing: Electron.Event | undefined
+  let isAsking = false
+  let answeredClose: Electron.Event | undefined
+
+  win.on('close', event => {
+    closing = event
+  })
+
+  const askToClose = async (prompt: QuitPrompt): Promise<void> => {
+    isAsking = true
+    const leaves = await confirmQuit(prompt, win, options.host, true)
+    isAsking = false
+
+    if (win.isDestroyed()) {
+      return
+    }
+
+    if (leaves) {
+      // A last-window quit or a tray hide can stop this replay before will-prevent-unload.
+      win.once('close', event => {
+        answeredClose = event
+      })
+      win.close()
+    } else {
+      keptListeners.get(win)?.forEach(listener => listener())
+    }
+  }
+
   win.webContents.on('will-prevent-unload', event => {
+    const isClose = closing !== undefined && !closing.defaultPrevented
+    const isAnswered = isClose && closing === answeredClose
+    closing = undefined
+    answeredClose = undefined
+
     // preventDefault() here means "ignore the page's beforeunload and unload".
-    if (options.allowUnload() || win.isDestroyed()) {
+    if (options.allowUnload() || win.isDestroyed() || isAnswered) {
       event.preventDefault()
 
       return
@@ -101,10 +176,21 @@ export function installUnsavedEditsUnloadGuard(win: BrowserWindow, options: Unlo
 
     const prompt = unsavedEditsPrompt(options.unsavedFiles(), 'leave')
 
+    if (isClose && options.host.askInApp) {
+      options.onStay?.()
+
+      if (!isAsking) {
+        void askToClose(prompt)
+      }
+
+      return
+    }
+
     if (options.host.showMessageBoxSync(win, promptDialogOptions(prompt)) === 1) {
       event.preventDefault()
     } else {
       options.onStay?.()
+      keptListeners.get(win)?.forEach(listener => listener())
     }
   })
 }

@@ -1079,6 +1079,41 @@ class TestBuildSkillsSystemPromptConditional:
         assert "openhue" not in result
 
 
+    @pytest.mark.parametrize(
+        "requirements, in_scope, listed",
+        [
+            ("requires_tools: [plugin_tool, skill_view]", {"plugin_tool"}, True),
+            ("requires_tools: [plugin_tool, skill_view]", set(), False),
+            ("requires_toolsets: [mcp-figma]", {"mcp__figma__probe"}, True),
+        ],
+    )
+    def test_skill_requirements_count_tools_deferred_behind_the_bridge(
+            self, monkeypatch, request, tmp_path, requirements, in_scope, listed):
+        """Skills may require either a deferred tool or its toolset."""
+        from types import SimpleNamespace
+
+        from agent import system_prompt, tool_executor
+        from tools.registry import registry
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        skill_dir = tmp_path / "skills" / "vault" / "vault-housekeeper"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: vault-housekeeper\ndescription: Housekeeping\nmetadata:\n  hermes:\n"
+            f"    {requirements}\n---\n"
+        )
+        registry.register(
+            name="mcp__figma__probe",
+            toolset="mcp-figma",
+            schema={},
+            handler=lambda args: "{}",
+        )
+        request.addfinalizer(lambda: registry.deregister("mcp__figma__probe"))
+        monkeypatch.setattr(tool_executor, "_tool_search_scoped_names", lambda agent: frozenset(in_scope))
+        agent = SimpleNamespace(valid_tool_names={"skill_view", "tool_search", "tool_call"}, platform="cli")
+
+        assert ("vault-housekeeper" in system_prompt._skills_prompt(agent)) is listed
+
     def test_no_args_shows_all_skills(self, monkeypatch, tmp_path):
         """Backward compat: calling with no args shows everything."""
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -1164,3 +1199,20 @@ class TestContextFileReadTimeout:
 
         with pytest.raises(FileNotFoundError):
             _read_text_with_timeout(tmp_path / "missing.md", timeout=1.0)
+
+    @pytest.mark.platforms("posix")
+    def test_named_pipe_agents_md_is_refused_without_a_stuck_reader(self, tmp_path):
+        """A FIFO at AGENTS.md must be skipped at once, not after the timeout with a reader parked on it forever."""
+        import threading
+        import time
+
+        (tmp_path / ".git").mkdir()
+        os.mkfifo(tmp_path / "AGENTS.md")
+        (tmp_path / "CLAUDE.md").write_text("Claude fallback rules.")
+
+        start = time.monotonic()
+        result = build_context_files_prompt(cwd=str(tmp_path))
+
+        assert time.monotonic() - start < 2.0
+        assert "Claude fallback rules" in result
+        assert not [t for t in threading.enumerate() if t.name == "context-read:AGENTS.md" and t.is_alive()]

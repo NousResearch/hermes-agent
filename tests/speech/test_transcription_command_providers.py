@@ -195,6 +195,13 @@ class TestTranscribeCommandSTT:
         assert result["success"] is True
         assert result["transcript"] == "stdout transcript"
 
+    def test_long_non_ascii_stdout_keeps_every_character(self, tmp_path):
+        """A pipe hands over whole blocks, so a three-byte character straddles two reads."""
+        audio = _make_silent_wav(tmp_path / "ok.wav")
+        cfg = {"command": _python_probe_command("import sys; sys.stdout.buffer.write(chr(0x8a9e).encode() * 100000)")}
+        transcript = _transcribe_command_stt(str(audio), "fake-cli", cfg, {})["transcript"]
+        assert (len(transcript), transcript.count("\ufffd")) == (100000, 0)
+
     def test_cmd_unsafe_value_is_an_error_result_not_an_exception(self, tmp_path):
         """On Windows a placeholder value cmd.exe cannot quote is refused (#138361); the STT
         runner must surface that as its error envelope instead of raising."""

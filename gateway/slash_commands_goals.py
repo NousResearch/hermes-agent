@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any, Optional
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.slash_access import admin_only_reply, policy_for_runner_source
 
 # Log-record parity with gateway/run.py and the origin module.
 logger = logging.getLogger("gateway.run")
@@ -283,10 +285,27 @@ class GatewayGoalCommandsMixin:
         from agent.review_engine import format_dispatch_note
         return format_dispatch_note(result, args)
 
+    def _loop_resume_denied(self, source: Any, state: Any) -> Optional[str]:
+        """The refusal of ``/loop resume`` over a slash command somebody else set, else None. Its skill runs
+        are judged by the member who set it (``_hm_skill_slash_denied``), so in a chat with an admin list only
+        that member or an admin brings it back. A loop without a route was set by the operator, in the CLI."""
+        if state is None or state.status == "cleared" or not state.prompt.lstrip().startswith("/"):
+            return None
+        policy = policy_for_runner_source(self, source)
+        caller, setter = str(getattr(source, "user_id", None) or ""), (state.route or {}).get("user_id")
+        if policy.bots_only or policy.is_admin(caller):
+            return None
+        # WhatsApp names one member by phone or by LID: ``same_principal`` knows both as the same account.
+        if caller and setter and (caller == setter or (
+                policy.same_principal is not None and policy.same_principal(caller, frozenset({setter})))):
+            return None
+        return admin_only_reply(policy, "loop resume")
+
     async def _handle_loop_command(self, event: MessageEvent) -> str:
         """Handle /loop — recurring in-session wakeups, via ``dispatch_loop_command`` (CLI mirror)."""
         try:
-            from hermes_cli.loops import LoopManager, dispatch_loop_command, goal_blocks_loop_tick
+            from hermes_cli.loops import (
+                LoopManager, dispatch_loop_command, goal_blocks_loop_tick, loop_takes_files)
         except Exception as exc:
             logger.debug("loops module unavailable: %s", exc)
             return t("gateway.loop.unavailable")
@@ -302,6 +321,9 @@ class GatewayGoalCommandsMixin:
         if not sid:
             return t("gateway.loop.no_session")
         mgr = LoopManager(session_id=sid)
+        args = (event.get_command_args() or "").strip()
+        if args.lower() == "resume" and (denied := self._loop_resume_denied(event.source, mgr.state)) is not None:
+            return denied
 
         # New loops capture the event's routing so the idle loop-wakeup watcher can inject ticks
         # here after a restart; best-effort, empty fields dropped. ``profile`` pins the wakeup to this
@@ -320,14 +342,31 @@ class GatewayGoalCommandsMixin:
         except Exception:
             route = {}
         from hermes_cli.heartbeat import HeartbeatManager
-        result = dispatch_loop_command(mgr, (event.get_command_args() or "").strip(), route=route,
-                                       heartbeat=HeartbeatManager(session_id=sid))
+        # Copied off the event loop (dispatch passes retained paths through): a chat's download is cleaned up
+        # within a day, and the loop may run for longer.
+        types = getattr(event, "media_types", None) or []
+        files: list[tuple[str, str]] = [(url, types[i] if i < len(types) else "")
+                                        for i, url in enumerate(getattr(event, "media_urls", None) or ())
+                                        if event.media_origin.get(url) != "quoted"]  # not the replied-to photo
+        in_executor = self._run_in_executor_with_context  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if files and await in_executor(loop_takes_files, args):
+            try:
+                kept = await in_executor(mgr.keep_files, files)
+                files = [(item["path"], item["mime"]) for item in kept]
+            except (OSError, ValueError):
+                logger.warning("/loop attachments could not be kept for %s", sid, exc_info=True)
+                return "/loop: the attached files could not be read, so no loop was set. Send them again to retry."
+        result = dispatch_loop_command(mgr, args, route=route,
+                                       heartbeat=HeartbeatManager(session_id=sid), files=files)
+        self._mark_attachments_used(bool(result.get("files_used")))
         quick_key = self._session_key_for_source(event.source) if event.source else None
         if quick_key and result.get("heartbeat") == "resume":
             self._register_heartbeat_watch(quick_key, event.source, sid)
         elif quick_key and result.get("heartbeat") in {"stop", "clear", "cancel", "off"}:
             self._unregister_heartbeat_watch(quick_key)
         output = result.get("output") or ""
-        if result.get("created") and _quiet_bool(lambda: goal_blocks_loop_tick(mgr.session_id)):
+        # Read-only: creating a /loop must not settle a due parked wait just to show this note — that
+        # barrier is the goal's own wake to run.
+        if result.get("created") and _quiet_bool(lambda: goal_blocks_loop_tick(mgr.session_id, settle=False)):
             output += t("gateway.loop.goal_defers_note")
         return output

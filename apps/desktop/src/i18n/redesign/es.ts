@@ -299,6 +299,11 @@ export const esRedesign: RedesignOverlay = {
       saveFailed: 'No se pudieron guardar los ajustes de la máquina',
       webappHostTitle: 'Máquina de Hermes'
     },
+    providers: {
+      openDefaultProfile: 'Abrir las cuentas del agente predeterminado',
+      removeInherited: (provider, command) =>
+        `${provider} tiene la sesión iniciada a través del agente predeterminado; desconéctalo allí. \`${command}\` da a este agente un inicio de sesión propio.`
+    },
     profileScope: {
       editsProfile: profile => `Los cambios de esta página se aplican al agente “${profile}”.`
     },
@@ -494,6 +499,11 @@ export const esRedesign: RedesignOverlay = {
     sharedListenerUrl: 'Disponible en',
     hintGatewayStopped: 'Inicia Hermes desde la barra de estado para conectar.',
     gatewayStopped: 'Mensajería detenida',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `Este plugin necesita el paquete de Python ${module}, que no está instalado. Actualiza o reinstala el plugin y luego reinicia Hermes.`,
+      pluginNotLoaded: 'No se pudo cargar este plugin. Consulta la causa en los registros de Hermes.'
+    },
     restartToApply: 'Reinicia Hermes para que este cambio surta efecto.',
     restartToReconnect: 'Reinicia Hermes para reconectar con las credenciales nuevas.',
     appliedLive: 'Aplicado a Hermes en ejecución.',
@@ -705,7 +715,7 @@ export const esRedesign: RedesignOverlay = {
       '/export': 'Exportar un agente (configuración, skills, tema) a un archivo compartible',
       '/import': 'Importar un archivo de agente compartido como agente nuevo',
       '/profile': 'Cambiar el agente activo',
-      '/suggestions': 'Revisar las rutinas sugeridas (aceptar/descartar)',
+      '/suggestions': 'Revisar las rutinas sugeridas',
       '/blueprint': 'Configurar una rutina a partir de una plantilla',
       '/platform': 'Pausar, reanudar o listar una plataforma de mensajería que falla',
       '/clear': 'iniciar un chat nuevo',
@@ -889,6 +899,9 @@ export const esRedesign: RedesignOverlay = {
       timedOutSystemLine:
         'Se agotó el tiempo de aprobación: el comando no se ejecutó. Pide al agente que lo intente de nuevo o sube el límite en Configuración → Seguridad → Tiempo de aprobación.',
       allowSession: 'Permitir en este chat',
+      spoken: {
+        allowedSession: target => `Permitido en este chat: ${target}`
+      },
       alwaysDescription: pattern =>
         `Esto añade el patrón “${pattern}” a tu allowlist permanente (~/.hermes/config.yaml). El agente no volverá a preguntar por comandos como este, ni en este chat ni en futuros.`
     },

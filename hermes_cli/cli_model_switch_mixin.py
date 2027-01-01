@@ -33,6 +33,7 @@ _RUNTIME_FIELDS = (
 
 _SWITCH_INIT_FIELDS = (
     "_reasoning_user_set", "_model_is_default", "acp_command", "acp_args", "_credential_pool", "_provider_source",
+    "_credential_source",
     "_credentials_rate_limited", "_credentials_terminal", "_active_agent_route_signature")
 
 
@@ -114,7 +115,8 @@ def stored_session_route(session_meta, *, current_model, current_provider):
     base_url = runtime.base_url or None
     api_mode = runtime.api_mode or None
     stored_provider = runtime.provider or None
-    provider = _heal_bare_custom_provider(stored_provider, base_url=base_url, model=stored_model)
+    typed = runtime.origin == "typed"
+    provider = stored_provider if typed else _heal_bare_custom_provider(stored_provider, base_url=base_url, model=stored_model)
     if provider != stored_provider:
         # A healed entry resolves its own current endpoint. A route that didn't heal is gone with its
         # endpoint and wire, which must not ride on the ambient provider.
@@ -122,7 +124,7 @@ def stored_session_route(session_meta, *, current_model, current_provider):
         if provider is None or not stored_provider:
             # An empty provider's saved wire came from turns that went to the wrong provider (#132648).
             api_mode = None
-    provider_changed = bool(provider) and provider != current_provider
+    provider_changed = typed or (bool(provider) and provider != current_provider)  # ``custom`` names no address
     if stored_model == current_model and not provider_changed:
         return None
     from hermes_cli.runtime_provider import is_foreign_provider_endpoint
@@ -145,8 +147,13 @@ def stored_session_route(session_meta, *, current_model, current_provider):
 def _main_slot_serves(model) -> bool:
     """An empty provider means the row ran on the profile's route; it is lost only once that route
     targets another model (#132648)."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.model_normalize import same_served_model
+    from hermes_cli.route_identity import configured_model_base_url
     from hermes_cli.runtime_provider import _get_model_config
-    return str(_get_model_config().get("default") or "").strip() == str(model or "").strip()
+    main = _get_model_config()
+    return same_served_model(main.get("default"), model,
+                             main.get("base_url") or configured_model_base_url(load_config_readonly() or {}))
 
 
 def _heal_bare_custom_provider(provider, *, base_url, model):
@@ -254,8 +261,10 @@ def _switch_model_from(
     cli, raw_input, *, is_global, explicit_provider, user_providers, custom_providers):
     """``switch_model`` seeded with this CLI's live route."""
     from hermes_cli.model_switch import switch_model
+    from hermes_cli.providers import managed_local_identity
+    provider = managed_local_identity(cli.provider or "", cli.base_url or "", getattr(cli, "requested_provider", None))
     return switch_model(
-        raw_input=raw_input, current_provider=cli.provider or "", current_model=cli.model or "",
+        raw_input=raw_input, current_provider=provider, current_model=cli.model or "",
         current_base_url=cli.base_url or "", current_api_key=cli.api_key or "", is_global=is_global,
         explicit_provider=explicit_provider, user_providers=user_providers,
         custom_providers=custom_providers)
@@ -540,10 +549,11 @@ class CLIModelSwitchMixin:
 
         try:
             from hermes_cli.model_normalize import (
-                _AGGREGATOR_PROVIDERS, normalize_model_for_provider)
+                _AGGREGATOR_PROVIDERS, normalize_model_for_provider, strip_ollama_prefix)
             if resolved_provider not in _AGGREGATOR_PROVIDERS:
                 _adopt(
-                    normalize_model_for_provider(current_model, resolved_provider),
+                    normalize_model_for_provider(
+                        strip_ollama_prefix(current_model, getattr(self, "base_url", "")), resolved_provider),
                     lambda new: t("cli.model.normalized_model", old=current_model, new=new, provider=resolved_provider))
         except Exception:
             pass
@@ -694,7 +704,9 @@ class CLIModelSwitchMixin:
             self._explicit_base_url = stored_base_url
             try:
                 from hermes_cli.runtime_provider import resolve_runtime_provider
-                resolved = resolve_runtime_provider(requested=stored_provider, target_model=self.model or None)
+                # Bare ``custom`` without its address is the ``providers.custom`` entry, with that entry's key.
+                resolved = resolve_runtime_provider(requested=stored_provider, target_model=self.model or None,
+                                                    explicit_base_url=stored_base_url if stored_provider == "custom" else None)
                 if resolved.get("api_key"):
                     self.api_key = resolved["api_key"]
                     self._credential_pool = resolved.get("credential_pool")
@@ -910,7 +922,9 @@ class CLIModelSwitchMixin:
         # Always overwrite explicit overrides so stale credentials from the previous provider
         # (e.g. Ollama api_key/base_url) don't leak into the next resolution.
         self._explicit_api_key = result.api_key
-        self._explicit_base_url = result.base_url
+        # The managed local server's address is its supervisor's to give, at every turn.
+        self._explicit_base_url = None if (
+            result.target_provider == "llamacpp" and not result.alias_endpoint_applied) else result.base_url
         if result.api_key:
             self.api_key = result.api_key
         if result.base_url:
@@ -934,6 +948,9 @@ class CLIModelSwitchMixin:
                 if getattr(self, "_model_switch_one_turn", False):
                     # The CLI and agent show the resolved model; the admission sends the alias.
                     fields.update(once=True, alias=getattr(result, "resolved_via_alias", "") or "")
+                elif (result.target_provider == "custom" and result.alias_endpoint_applied
+                      and hasattr(getattr(self, "agent", None), "connection")):
+                    fields["alias"] = result.resolved_via_alias
                 if self.agent.switch_model(**fields) is False:
                     # Declined at the gateway owner's guard prompt: nothing was committed.
                     _rollback_model_switch(self, snapshot, previous_agent)

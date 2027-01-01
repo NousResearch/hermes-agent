@@ -13,6 +13,7 @@ import { openVoiceMicrophone } from '@/lib/voice-input-device'
 import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
 import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
 import { decodeServerEvent, encodeClientEvent, type LiveWireProtocol, parseWireProtocol } from '@/lib/voice-live-wire'
+import { followVoiceMicrophone } from '@/lib/voice-mic-follow'
 import { openTalkOverTap, TalkOverHold, type TalkOverTap } from '@/lib/voice-talk-over'
 
 /**
@@ -560,6 +561,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private peer: null | RTCPeerConnection = null
   private events: null | RTCDataChannel = null
   private microphone: null | MediaStream = null
+  private micSender: null | RTCRtpSender = null
+  private unfollowMic: (() => void) | null = null
   private closeTimer: null | number = null
   private finalized = false
   private started = false
@@ -699,11 +702,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       }
     })
 
-    const microphone = await openVoiceMicrophone({
-      autoGainControl: true,
-      echoCancellation: true,
-      noiseSuppression: true
-    })
+    const audio = { autoGainControl: true, echoCancellation: true, noiseSuppression: true }
+    const microphone = await openVoiceMicrophone(audio)
 
     // A hangup during any await below already ran finish(): stop what arrived late, go no further.
     if (this.finalized || this.hangingUp) {
@@ -712,30 +712,23 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       return
     }
 
-    this.microphone = microphone
-    this.handlers.onMicStream?.(microphone)
-    const tapIO = {
-      muted: () => this.micMuted,
-      onTalkOver: () => {
+    this.useMicrophone(microphone)
+
+    for (const track of microphone.getAudioTracks()) {
+      this.micSender = connection.addTrack(track, microphone)
+    }
+
+    this.unfollowMic = followVoiceMicrophone({
+      adopt: async next => {
+        await this.micSender?.replaceTrack(next.getAudioTracks()[0])
+
         if (!this.hangingUp && !this.finalized) {
-          this.talkOver.heard()
+          this.useMicrophone(next)
         }
       },
-      // The probe's speaking read (sound within the last ~0.4 s): one 10 ms analyser window every
-      // 100 ms misses quiet syllables, and talk-over needs the voice audible on consecutive frames.
-      voiceAudible: () => this.lastSpeaking && !this.talkOver.silenced
-    }
-    void openTalkOverTap(microphone, tapIO).then(tap => {
-      if (this.finalized || this.hangingUp) {
-        tap?.close()
-      } else {
-        this.talkOverTap = tap
-      }
+      audio,
+      stream: microphone
     })
-
-    for (const track of this.microphone.getAudioTracks()) {
-      connection.addTrack(track, this.microphone)
-    }
 
     // Register the data channel before the offer so its m-line is negotiated.
     const events = connection.createDataChannel('oai-events')
@@ -806,6 +799,33 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       this.handlers.onAuthFallback?.(fallback)
     }
     await connection.setRemoteDescription({ sdp: response.transport.sdp, type: 'answer' })
+  }
+
+  /** The call's capture from now on: level meter and talk-over detector read this one. */
+  private useMicrophone(microphone: MediaStream): void {
+    this.microphone = microphone
+    this.handlers.onMicStream?.(microphone)
+    this.talkOverTap?.close()
+    this.talkOverTap = null
+    const tapIO = {
+      muted: () => this.micMuted,
+      onTalkOver: () => {
+        if (!this.hangingUp && !this.finalized) {
+          this.talkOver.heard()
+        }
+      },
+      // The probe's speaking read (sound within the last ~0.4 s): one 10 ms analyser window every
+      // 100 ms misses quiet syllables, and talk-over needs the voice audible on consecutive frames.
+      voiceAudible: () => this.lastSpeaking && !this.talkOver.silenced
+    }
+    void openTalkOverTap(microphone, tapIO).then(tap => {
+      // Hung up, or on another microphone by now.
+      if (this.finalized || this.hangingUp || this.microphone !== microphone) {
+        tap?.close()
+      } else {
+        this.talkOverTap = tap
+      }
+    })
   }
 
   /** The call is connected: say the configured greeting once, then record the session. */
@@ -1107,6 +1127,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   /** Terminal for what the user hears and what the call hears; safe to repeat. */
   private stopMedia(): void {
     this.hangingUp = true
+    this.unfollowMic?.()
     this.microphone?.getTracks().forEach(track => track.stop())
     this.talkOverTap?.close()
     this.talkOverTap = null

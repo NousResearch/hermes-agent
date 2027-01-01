@@ -268,3 +268,85 @@ def test_repair_keeps_a_slot_that_ran_at_its_true_time(clock):
     assert _scan() == [] and _next(job) == early  # repaired
     clock.set(NOW + timedelta(minutes=15, seconds=2))
     assert _scan() == []
+
+
+def _run_now(clock, job, how):
+    """Press Run Now and let it finish; returns how often it ran."""
+    if how == "queued":  # the gateway's tick picks it up
+        jobs.trigger_job(job["id"], "only this once")
+        ran = _run_due(clock, 1)
+        assert {prompt for _, prompt in ran} == {"only this once"}
+        return len(ran)
+    assert jobs.claim_job_for_fire(job["id"], manual=True) and jobs.mark_job_run(job["id"], True)
+    return 1 + len(_run_due(clock, 1))
+
+
+def _run_off_tick_ahead(clock, schedule, left_by="finished run"):
+    """An off-tick run on the wrong clock leaves only its own stamp: no ``last_dispatch``."""
+    job = jobs.create_job(prompt="x", schedule=schedule)
+    clock.set(AHEAD)
+    assert jobs.claim_job_for_fire(job["id"])
+    if left_by == "finished run":
+        jobs.mark_job_run(job["id"], True)
+    clock.set(NOW)
+    return job
+
+
+@pytest.mark.parametrize("schedule", RECURRING)
+@pytest.mark.parametrize("left_by", ["finished run", "crashed run"])
+@pytest.mark.parametrize("how", ["queued", "direct"])
+def test_run_now_before_the_repair_keeps_the_proof(clock, schedule, left_by, how):
+    job = _run_off_tick_ahead(clock, schedule, left_by)
+    assert _scan() == [] and clock.tick(5) == []
+    assert _run_now(clock, job, how) == 1
+    assert clock.tick(8) == [] and int(_next(job)[:4]) >= 2037  # the wait goes on, it is not skipped
+    assert clock.tick(1) == []  # repaired, not fired
+    expected = jobs.compute_next_run(job["schedule"], clock.wall.isoformat())
+    assert _next(job) == expected
+
+    clock.set(datetime.fromisoformat(expected) - timedelta(seconds=55))
+    assert [at for at, _ in _run_due(clock, 2)] == [datetime.fromisoformat(expected) + timedelta(seconds=5)]
+
+
+@pytest.mark.parametrize("how", ["queued", "direct"])
+def test_pressing_run_now_again_and_again_does_not_put_the_repair_off(clock, how):
+    job = _run_off_tick_ahead(clock, "0 9 * * *")
+    _scan()
+    assert [_run_now(clock, job, how) for _ in range(16)] == [1] * 16
+    assert clock.tick(1) == [] and _next(job).startswith("2026-06-11T09:00")
+
+
+@pytest.mark.parametrize("queue_another", [False, True])
+def test_run_now_that_spans_the_correction_keeps_the_proof(clock, queue_another):
+    job = jobs.create_job(prompt="x", schedule="every 10m")
+    clock.set(AHEAD)
+    assert jobs.claim_job_for_fire(job["id"]) and jobs.mark_job_run(job["id"], True)
+    assert jobs.claim_job_for_fire(job["id"], manual=True)
+    clock.set(NOW)
+    if queue_another:  # the far slot now waits in the run-now's marker, not in next_run_at
+        jobs.trigger_job(job["id"], "only this once")
+    jobs.mark_job_run(job["id"], True)
+    assert [prompt for _, prompt in _run_due(clock, 15)] == ["only this once"] * queue_another
+    clock.tick(1)
+    assert _next(job) == (clock.wall + timedelta(minutes=10)).isoformat()
+
+
+@pytest.mark.parametrize("how", ["queued", "direct"])
+def test_run_now_on_a_clock_that_is_behind_keeps_the_schedule(clock, how):
+    job = jobs.create_job(prompt="x", schedule="every 1h")
+    jobs.mark_job_run(job["id"], True)
+    slot = _next(job)
+    clock.set(NOW - timedelta(days=2000))
+    _scan()
+    assert _run_now(clock, job, how) == 1 and clock.tick(8) == []
+    clock.set(NOW + timedelta(minutes=5))
+    assert clock.tick(20) == [] and _next(job) == slot
+
+
+@pytest.mark.parametrize("how", ["queued", "direct"])
+@pytest.mark.parametrize("schedule", ["0 0 1 1 *", (NOW + timedelta(days=4000)).isoformat()])
+def test_run_now_keeps_a_far_slot_that_is_meant(clock, schedule, how):
+    job = jobs.create_job(prompt="x", schedule=schedule)
+    assert _run_now(clock, job, how) == 1 and clock.tick(20) == []
+    assert _next(job) == job["next_run_at"]
+    assert clock_correction.SET_AT_KEY not in _stored()[0]

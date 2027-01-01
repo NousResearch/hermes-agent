@@ -43,11 +43,15 @@ def _seconds_ahead(value: Any, now: datetime) -> Optional[float]:
     return None if instant is None else _elapsed_seconds(datetime.fromisoformat(instant), now)
 
 
-def _future_stamp(job: dict[str, Any], next_ahead: float, now: datetime) -> Optional[str]:
-    """A stamp from after *now* that ``next_run_at`` can have been computed at (so not later than
+def _future_stamp(job: dict[str, Any], slot: Optional[str], now: datetime) -> Optional[str]:
+    """A stamp from after *now* that the next run *slot* can have been computed at (so not later than
     it), or None. Only stamps written as the clock's "now" count."""
     from cron import extra_fire, quota_hold
 
+    ahead = _seconds_ahead(slot, now)
+    if ahead is None or not is_recurring(job):
+        return None
+    job = {**job, "next_run_at": slot}
     stamps = [job.get("last_run_at")]
     # A quota hold is made in the same save as ``last_run_at``, so older stamps say nothing about
     # it, and it moves a queued run-now's ``manual_run_at`` to the provider's reopening time.
@@ -58,7 +62,16 @@ def _future_stamp(job: dict[str, Any], next_ahead: float, now: datetime) -> Opti
         for key, field in (("last_dispatch", "dispatched_at"), ("fire_claim", "at")):
             record = job.get(key)
             stamps.append(record.get(field) if isinstance(record, dict) else None)
-    return next((s for s in stamps if 0 < (_seconds_ahead(s, now) or 0) <= next_ahead), None)
+    return next((s for s in stamps if 0 < (_seconds_ahead(s, now) or 0) <= ahead), None)
+
+
+def keep_proof(job: dict[str, Any], now: datetime) -> None:
+    """Called before a run-now overwrites ``fire_claim`` or ``last_run_at``. It leaves the pending slot
+    in place, so a future stamp that shows the slot was computed on a wrong clock must outlive it."""
+    from cron import extra_fire
+
+    if stamp := _future_stamp(job, extra_fire.restore_target(job), now):
+        job[SET_AT_KEY] = stamp
 
 
 def _confirmed(job: dict[str, Any], stamp: Optional[str]) -> bool:
@@ -85,7 +98,10 @@ def reanchor(job: dict[str, Any], scan: Any, next_run: Optional[str]) -> Optiona
 
     now = scan.now
     ahead = _seconds_ahead(next_run, now)
-    stamp = _future_stamp(job, ahead, now) if ahead is not None and is_recurring(job) else None
+    # A due run-now is judged by the slot it gives back, so pressing it does not restart the wait. It is
+    # never moved itself: the recomputed run below is always later than one that is due.
+    due = ahead is not None and ahead <= 0
+    stamp = _future_stamp(job, extra_fire.restore_target(job) if due else next_run, now)
     if (not _confirmed(job, stamp) or _job_running_in_this_process(str(job["id"]))
             or _claim_is_live(job.get("fire_claim"), now, FIRE_CLAIM_TTL_SECONDS)):
         return next_run

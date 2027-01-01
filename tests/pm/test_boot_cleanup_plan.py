@@ -25,10 +25,12 @@ WITH_AN_EXTRA = ["all", "fal", "messaging"]  # a selection the image's own envir
 def install(tmp_path, monkeypatch):
     """An image recording ``IMAGE``, with room on the volume and its uv cache already merged."""
     import pm.packages
+    import pm.recovery
     from pm import paths
     from pm.lock import Facts
     from pm.packages import Venv
 
+    monkeypatch.setattr(pm.recovery, "_uv_cache_removal_started", False)  # one process per container start
     root = tmp_path / "hermes"
     (root / "venv").mkdir(parents=True)
     (root / "venv" / "pyvenv.cfg").touch()
@@ -202,3 +204,147 @@ def test_a_rebuild_that_fills_the_volume_has_its_cache_removal_finished(install,
     monkeypatch.setattr(shutil, "rmtree", rmtree)  # the entrypoint repaired the cache
     finish_uv_cache_removal(root)
     assert not uv_cache_path().exists() and not uv_cache_removal_unfinished()
+
+
+def _stops_part_way(monkeypatch, freed: int):
+    """A cache removal that stops at a folder the service user does not own, after freeing ``freed``."""
+    rmtree = shutil.rmtree
+
+    def partial(path, **kwargs):
+        _free(monkeypatch, freed)
+
+    monkeypatch.setattr(shutil, "rmtree", partial)
+    return rmtree
+
+
+def _full_volume_fallback(root: Path, monkeypatch) -> Path:
+    """A selection whose rebuild fails on a volume with no room left; returns a folder in its uv cache."""
+    from pm.packages import uv_cache_path
+    from pm.recovery import REBUILD_HEADROOM_BYTES
+
+    _record(root, "previous-image", WITH_AN_EXTRA)
+    kept = uv_cache_path() / "archive-v0" / "package"
+    kept.mkdir(parents=True)
+    _free(monkeypatch, REBUILD_HEADROOM_BYTES - 1)
+    _offline(monkeypatch)
+    return kept
+
+
+def _selection(root: Path) -> dict:
+    from pm.environments import runtime_facts_path
+    from pm.lock import Facts
+
+    return Facts(runtime_facts_path(root)).get("venv")
+
+
+def test_a_removal_that_freed_room_without_finishing_is_still_finished(install, monkeypatch):
+    """The part that was removed can free enough that the volume no longer reads as full."""
+    from pm.packages import uv_cache_path
+    from pm.recovery import finish_uv_cache_removal, refresh_dependencies, uv_cache_removal_unfinished
+
+    root = install
+    kept = _full_volume_fallback(root, monkeypatch)
+    rmtree = _stops_part_way(monkeypatch, freed=1 << 40)
+
+    assert refresh_dependencies(root) == "fallback"
+    assert kept.is_dir() and uv_cache_removal_unfinished()
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)  # the entrypoint repaired the cache
+    finish_uv_cache_removal(root)  # with plenty of room free by now
+    assert not uv_cache_path().exists() and not uv_cache_removal_unfinished()
+
+
+def test_a_removal_that_left_no_room_for_the_record_is_finished_and_then_recorded(install, monkeypatch):
+    """The record is the write that fails on a full volume, so the refresh raises before it returns."""
+    from pm.lock import Facts
+    from pm.packages import uv_cache_path
+    from pm.recovery import finish_uv_cache_removal, refresh_dependencies, uv_cache_removal_unfinished
+
+    root = install
+    kept = _full_volume_fallback(root, monkeypatch)
+    rmtree = _stops_part_way(monkeypatch, freed=0)
+    record_state = Facts.record_state
+
+    def no_room(self, *args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Facts, "record_state", no_room)
+    with pytest.raises(OSError, match="No space left"):
+        refresh_dependencies(root)
+    assert kept.is_dir() and uv_cache_removal_unfinished()
+    assert _selection(root)["stamp"] == "previous-image"  # the previous image's build is still selected
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)  # the entrypoint repaired the cache
+    monkeypatch.setattr(Facts, "record_state", record_state)  # and removing it made room
+    finish_uv_cache_removal(root)
+    assert not uv_cache_path().exists()
+    assert _selection(root) == {"stamp": "stale", "extras": WITH_AN_EXTRA}
+
+
+def test_a_refresh_that_fails_before_its_fallback_keeps_the_cache(install, monkeypatch):
+    """Only a removal the fallback started is finished: any other failure leaves the cache alone."""
+    from pm.environments import runtime_facts_path
+    from pm.recovery import refresh_dependencies, uv_cache_removal_unfinished
+
+    root = install
+    kept = _full_volume_fallback(root, monkeypatch)
+    runtime_facts_path(root).write_text("not json", encoding="utf-8")
+
+    with pytest.raises(Exception):  # whatever the unreadable record raises
+        refresh_dependencies(root)
+    assert kept.is_dir() and not uv_cache_removal_unfinished()
+
+
+@pytest.mark.parametrize("failure", [
+    PermissionError(13, "Permission denied"),
+    RuntimeError("venv: uv sync exited 2: error: Failed to read directory `/opt/data/cache/uv/archive-v0/x/sub`\n"
+                 "  Caused by: Permission denied (os error 13)"),
+], ids=["os-error", "uv-report"])
+def test_a_rebuild_that_cannot_read_the_cache_is_handed_back_once_for_a_repair(install, monkeypatch, failure):
+    """A rebuild that merges nothing is not held for the full check, so the first sign is the build failing."""
+    import pm.client
+    from pm.recovery import boot_cleanup_trees, refresh_dependencies
+
+    root = install
+    _record(root, "previous-image", WITH_AN_EXTRA)
+    before = _selection(root)
+    builds = []
+
+    def unreadable_until_repaired(*args, **kwargs):
+        builds.append(1)
+        if len(builds) == 1:
+            raise failure
+
+    monkeypatch.setattr(pm.client, "sync_venv", unreadable_until_repaired)
+
+    assert boot_cleanup_trees(root) == []  # every offline retry would wait for the walk otherwise
+    assert refresh_dependencies(root, retry_unreadable=True) == "unreadable"
+    assert _selection(root) == before  # nothing recorded: this start has not fallen back
+    assert refresh_dependencies(root) == "rebuilt"  # after the entrypoint's repair
+
+
+def test_a_rebuild_that_still_cannot_read_the_cache_after_the_repair_falls_back(install, monkeypatch):
+    import pm.client
+    from pm.recovery import refresh_dependencies
+
+    root = install
+    _record(root, "previous-image", WITH_AN_EXTRA)
+
+    def unreadable(*args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(pm.client, "sync_venv", unreadable)
+
+    assert refresh_dependencies(root, retry_unreadable=True) == "unreadable"
+    assert refresh_dependencies(root) == "fallback"
+    assert _selection(root) == {"stamp": "stale", "extras": WITH_AN_EXTRA}
+
+
+def test_a_rebuild_that_fails_offline_is_not_handed_back(install, monkeypatch):
+    from pm.recovery import refresh_dependencies
+
+    root = install
+    _record(root, "previous-image", WITH_AN_EXTRA)
+    _offline(monkeypatch)
+
+    assert refresh_dependencies(root, retry_unreadable=True) == "fallback"

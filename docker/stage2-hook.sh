@@ -836,32 +836,67 @@ fi
 # container has none; every service starts after this, and a lease still held (a `docker exec`
 # racing boot) keeps its generation as always. A volume that a day of rebuilds filled is reclaimed
 # by the next restart instead of a day later.
-_pm_refresh_failed=""
-_pm_refresh=$(as_hermes "$INSTALL_DIR/.venv/bin/python" -c '
+# $1 is "retry" while the uv cache has not had its full ownership check on this start: a rebuild
+# that stops at a file hermes may not read then changes nothing and asks for that check.
+pm_refresh() {
+    as_hermes "$INSTALL_DIR/.venv/bin/python" -c '
+import sys
 from pathlib import Path
 from hermes_cli.runtime_state import collect_generations
 from pm.environments import install_state_dir
 from pm.recovery import refresh_dependencies, uv_cache_removal_unfinished
 from pm.runtime import collect_runtime_generations
-root = Path("'"$INSTALL_DIR"'")
-outcome = refresh_dependencies(root)
+root = Path(sys.argv[1])
+try:
+    outcome = refresh_dependencies(root, retry_unreadable=sys.argv[2] == "retry")
+except Exception:
+    # Only a removal the fallback itself started is finished below. A failure before the fallback
+    # (a facts.json that cannot be read) keeps its cache and is reported as before.
+    if not uv_cache_removal_unfinished():
+        raise
+    print("[stage2] the fallback could not be recorded; finishing the uv cache removal")
+    sys.exit(0)
 print("[stage2] dependency environment:", outcome)
-if outcome == "fallback" and uv_cache_removal_unfinished():
-    print("[stage2] the data volume is still full; finishing the uv cache removal")
+if outcome == "unreadable":
+    sys.exit(0)
+if uv_cache_removal_unfinished():
+    print("[stage2] part of the uv cache is still there; finishing the uv cache removal")
 removed = collect_generations(root, min_age_seconds=0) + collect_runtime_generations(install_state_dir(root) / "pm-runtime")
 print("[stage2] collected", len(removed), "unused dependency generations")
-') || _pm_refresh_failed=1
+' "$INSTALL_DIR" "$1"
+}
+_pm_refresh_failed=""
+_pm_retry=retry
+case " $_pm_repaired " in *" cache/uv "*) _pm_retry="" ;; esac
+_pm_refresh=$(pm_refresh "$_pm_retry") || _pm_refresh_failed=1
+# A root-owned file inside a package hermes owns passes the quick check, and a rebuild that only
+# reads the cache is not held for the full one. When that build cannot read such a file, check the
+# whole cache now and build once more, so the start does not fall back without the user's extras.
+case "$_pm_refresh" in *"dependency environment: unreadable"*)
+    echo "[stage2] the rebuild could not read a file in the uv cache; repairing the cache and retrying once"
+    repair_pm_tree_now cache/uv
+    _pm_refresh=$(pm_refresh "") || _pm_refresh_failed=1 ;;
+esac
 [ -z "$_pm_refresh" ] || printf '%s\n' "$_pm_refresh"
 [ -z "$_pm_refresh_failed" ] || echo "[stage2] Warning: dependency refresh failed; continuing"
 # A rebuild that filled the volume removes the uv cache only afterwards, which the check above
-# cannot know. That removal stopped at a folder hermes does not own: repair the cache and finish it.
+# cannot know. That removal stopped at a folder hermes does not own: repair the cache and finish
+# it, whatever the free space reads now. The record and the collections run again, because the
+# removal may have stopped before there was room for the record and nothing after it ran.
 case "$_pm_refresh" in *"finishing the uv cache removal"*)
     repair_pm_tree_now cache/uv
     as_hermes "$INSTALL_DIR/.venv/bin/python" -c '
+import sys
 from pathlib import Path
+from hermes_cli.runtime_state import collect_generations
+from pm.environments import install_state_dir
 from pm.recovery import finish_uv_cache_removal
-finish_uv_cache_removal(Path("'"$INSTALL_DIR"'"))
-' || echo "[stage2] Warning: could not finish removing the uv cache; continuing" ;;
+from pm.runtime import collect_runtime_generations
+root = Path(sys.argv[1])
+finish_uv_cache_removal(root)
+removed = collect_generations(root, min_age_seconds=0) + collect_runtime_generations(install_state_dir(root) / "pm-runtime")
+print("[stage2] removed the rest of the uv cache; collected", len(removed), "unused dependency generations")
+' "$INSTALL_DIR" || echo "[stage2] Warning: could not finish removing the uv cache; continuing" ;;
 esac
 
 # --- Ensure default catalog plugins are installed before services start ---

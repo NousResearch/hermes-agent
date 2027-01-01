@@ -3,6 +3,7 @@ differences a sign-in accepts, and what it asks for in their place."""
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -169,10 +170,11 @@ async def refresh_grant_refused(metadata: Any, response: Any) -> bool:
 
 async def follow_up_request(provider: Any, out: Any, sent: Any, absent: set[str]) -> Any:
     """What a browser sign-in asks for after the answer *sent* to its request *out*, which the SDK would not:
-    the MCP host's copy of the metadata, or the registration without ``refresh_token``. None for anything
-    else. *absent* collects the discovery URLs of this flow that hold no document."""
+    the MCP host's copy of the metadata, or the registration without ``refresh_token`` or with a localhost
+    callback. None for anything else. *absent* collects the discovery URLs of this flow that hold no document."""
     return (_mcp_host_metadata_request(provider, out, sent, absent)
-            or await _registration_without_refresh(provider, out, sent))
+            or await _registration_without_refresh(provider, out, sent)
+            or await _registration_on_localhost(provider, out, sent))
 
 
 async def settle_follow_up(provider: Any, answer: Any, sent: Any) -> Any:
@@ -225,3 +227,51 @@ async def _registration_without_refresh(provider: Any, out: Any, sent: Any) -> A
         metadata.scope = " ".join(name for name in metadata.scope.split() if name != "offline_access") or None
     return create_client_registration_request(
         context.oauth_metadata, metadata, context.get_authorization_base_url(context.server_url))
+
+
+def may_move_callback(cfg: dict) -> bool:
+    """Whether Hermes picks the callback's host: config names neither ``redirect_uri`` nor another host. A card or
+    dashboard sign-in does not read ``redirect_host``, so there "localhost" still has to be tried."""
+    return not cfg.get("redirect_uri") and cfg.get("redirect_host") in (None, "", "localhost")
+
+
+async def move_callback_to_localhost(provider: Any, response: Any) -> bool:
+    """Whether to register once more because *response* refused a callback on ``127.0.0.1``: some servers take a
+    loopback address only as ``localhost``. The client metadata then names it, which the authorization and token
+    requests use too. The listener stays on 127.0.0.1, as with ``oauth.redirect_host``."""
+    from tools.mcp.auth.flows import get_dashboard_oauth_flow  # health: allow PLC0415 -- coordinator imports this module
+    metadata = provider.context.client_metadata
+    callback = metadata.redirect_uris[0] if metadata.redirect_uris else None
+    if (response.status_code != 400 or not provider._hermes_may_move_callback or callback is None
+            or urlsplit(str(callback)).hostname != "127.0.0.1"):
+        return False
+    try:
+        error = json.loads(await response.aread()).get("error")
+    except (ValueError, AttributeError):
+        return False
+    if error not in ("invalid_redirect_uri", "invalid_request", "invalid_client_metadata"):
+        return False
+    moved = str(callback).replace("//127.0.0.1", "//localhost", 1)
+    metadata.redirect_uris = [type(callback)(moved)]
+    if (flow := get_dashboard_oauth_flow()) is not None:
+        flow.redirect_uri = moved
+    return True
+
+
+async def _registration_on_localhost(provider: Any, out: Any, sent: Any) -> Any:
+    """The registration *out* again with a ``localhost`` callback (``move_callback_to_localhost``)."""
+    context = provider.context
+    if (context.client_info is not None or out.method != "POST" or b'"redirect_uris"' not in out.content
+            or not await move_callback_to_localhost(provider, sent)):
+        return None
+    from mcp.client.auth.utils import create_client_registration_request  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    return create_client_registration_request(
+        context.oauth_metadata, context.client_metadata, context.get_authorization_base_url(context.server_url))
+
+
+def refused_callback_advice(message: str) -> str:
+    """What to do about a registration refused for its callback address, which *message* then names."""
+    if "Registration failed: 400" not in message or "redirect" not in message.lower():
+        return ""
+    return (" -- the server does not accept the address the browser returns to after you approve. Ask the provider "
+            "which one it allows, and set it as `redirect_uri` under this server's `oauth:` in config.yaml.")

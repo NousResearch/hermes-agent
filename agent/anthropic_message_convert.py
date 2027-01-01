@@ -656,6 +656,17 @@ def _image_source_data(block: Any) -> Optional[str]:
     return data if isinstance(data, str) else None
 
 
+def _image_tool_results(msg: dict[str, Any]) -> list[dict[str, Any]]:
+    """The image-bearing ``tool_result`` blocks of a wire message, newest first."""
+    content = msg.get("content")
+    return [
+        block for block in reversed(content if isinstance(content, list) else [])
+        if _block_type(block) == "tool_result"
+        and isinstance(block.get("content"), list)
+        and _has_block_type(block["content"], {"image"})
+    ]
+
+
 def _evict_old_screenshots(result: list[dict[str, Any]]) -> None:
     """Retire screenshot payloads once the request would cross the API's per-request image limit.
 
@@ -680,11 +691,10 @@ def _evict_old_screenshots(result: list[dict[str, Any]]) -> None:
     carriers = [
         (block, [(b, _image_source_data(b)) for b in block["content"] if _block_type(b) == "image"])
         for msg in reversed(result)
-        for block in reversed(msg.get("content") if isinstance(msg.get("content"), list) else [])
-        if _block_type(block) == "tool_result"
-        and isinstance(block.get("content"), list)
-        and _has_block_type(block["content"], {"image"})
+        for block in _image_tool_results(msg)
     ]
+    # Roles alternate here, so one user message holds exactly one tool round.
+    rounds = [n for n, msg in enumerate(reversed(result)) for _ in _image_tool_results(msg)]
     many_image_safe = images_all_within_many_image_limit(
         [
             *(data for _, data in reserved),
@@ -698,6 +708,7 @@ def _evict_old_screenshots(result: list[dict[str, Any]]) -> None:
             sum(len(data) for _, data in images if data) for _, images in carriers
         ],
         reserved_bytes=sum(len(data) for _, data in reserved if data),
+        carrier_rounds_newest_first=rounds,
         many_image_safe=many_image_safe,
     )
     for block, _ in carriers[len(carriers) - retire:]:

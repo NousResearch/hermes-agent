@@ -43,9 +43,10 @@ def _png_data_url(width: int, height: int) -> str:
 
 
 def _screenshot_tool_messages(n: int, url: str) -> list[dict]:
-    """``n`` OpenAI-shaped tool results, one image block each."""
+    """``n`` OpenAI-shaped tool rounds, one image block each."""
     messages: list[dict] = []
     for i in range(n):
+        messages.append({"role": "assistant", "content": f"shot {i}"})
         messages.append(
             {
                 "role": "tool",
@@ -341,3 +342,60 @@ def test_retirement_is_latched_when_an_upload_leaves_the_request(tmp_path, monke
     before = kept(oversized)
     assert len(before) == OUTBOUND_IMAGE_LIMIT - IMAGE_EVICTION_BATCH
     assert kept(None) == before
+
+
+def _tool_rounds(rounds: list[int], size: int) -> list[dict]:
+    """One assistant message per round, each answered by that many parallel one-image tool results."""
+    rows: list[dict] = [{"role": "user", "content": "look"}]
+    for r, width in enumerate(rounds):
+        ids = [f"r{r}_{k}" for k in range(width)]
+        rows.append({"role": "assistant", "content": "", "tool_calls": [
+            {"id": i, "type": "function", "function": {"name": "vision_analyze", "arguments": "{}"}} for i in ids]})
+        rows.extend({"role": "tool", "tool_call_id": i, "content": [
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + i + "Q" * size}}]} for i in ids)
+    return rows
+
+
+def _kept(rows: list[dict]) -> list[str]:
+    return [m["tool_call_id"] for m in rows if m["role"] == "tool"
+            and any(p.get("type") == "image_url" for p in m["content"])]
+
+
+@pytest.mark.parametrize("path", ["chat", "anthropic", "learned_limit"])
+@pytest.mark.parametrize(("fresh", "lost"), [(9, 0), (14, 2)])
+def test_images_the_model_has_not_seen_are_retired_only_when_they_cannot_fit(path, fresh, lost):
+    """A parallel round is never thinned out just to complete a retirement step. Every path here
+    accepts 12 of these images: nine new ones all survive, fourteen lose only the two that cannot fit."""
+    from agent.anthropic_message_convert import convert_messages_to_anthropic
+    from agent.image_count_limit import strip_images_to_count_limit
+
+    rows = _tool_rounds([1, 1, 1, 1, fresh], size=100 if path == "learned_limit" else 1_950_000)
+    if path == "chat":
+        evict_stale_outbound_tool_images(rows)
+        kept = _kept(rows)
+    elif path == "learned_limit":
+        strip_images_to_count_limit(rows, 12)
+        kept = _kept(rows)
+    else:
+        kept = [b["tool_use_id"] for m in convert_messages_to_anthropic(rows)[1] if isinstance(m["content"], list)
+                for b in m["content"] if b.get("type") == "tool_result" and isinstance(b.get("content"), list)
+                and any(x.get("type") == "image" for x in b["content"])]
+    assert [i for i in kept if i.startswith("r4_")] == [f"r4_{k}" for k in range(lost, fresh)]
+
+
+def test_sparing_a_fresh_round_does_not_move_the_cached_prefix_more_often():
+    """Keeping a parallel round whole leaves less room, which must not turn into a rewrite on every
+    later screenshot: the boundary still moves once per batch, and nothing retired comes back."""
+    rounds = [1] * 4 + [9] + [1] * 25
+    latch: set[str] = set()
+    moves, gone = 0, set()
+    for n in range(1, len(rounds) + 1):
+        rows = _tool_rounds(rounds[:n], size=1_950_000)
+        sent = {m["tool_call_id"] for m in rows if m["role"] == "tool"}
+        evict_stale_outbound_tool_images(rows, latch)
+        retired = sent - set(_kept(rows))
+        assert retired >= gone
+        assert f"r{n - 1}_0" not in retired
+        moves += retired != gone
+        gone = retired
+    assert moves <= 1 + -(-25 // IMAGE_EVICTION_BATCH)

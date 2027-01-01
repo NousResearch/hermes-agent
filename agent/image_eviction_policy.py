@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import base64
 import struct
+from itertools import accumulate
 from typing import Any, Iterable, Optional, Sequence
 
 OUTBOUND_IMAGE_LIMIT = 20
@@ -145,12 +146,19 @@ def outbound_image_block_limit(many_image_safe: bool) -> int:
     return OUTBOUND_IMAGE_HARD_LIMIT if many_image_safe else OUTBOUND_IMAGE_LIMIT
 
 
+def tool_rounds(messages: Sequence[Any], rows: Sequence[int]) -> list[int]:
+    """Tool round of each message index in ``rows``: how many assistant messages precede it."""
+    replies = list(accumulate(isinstance(m, dict) and m.get("role") == "assistant" for m in messages))
+    return [replies[i] for i in rows]
+
+
 def outbound_image_retire_count(
     carrier_blocks_newest_first: Sequence[int],
     reserved_blocks: int,
     *,
     carrier_bytes_newest_first: Optional[Sequence[int]] = None,
     reserved_bytes: int = 0,
+    carrier_rounds_newest_first: Optional[Sequence[int]] = None,
     many_image_safe: bool = False,
     limit: Optional[int] = None,
     budget: int = OUTBOUND_IMAGE_BUDGET_BYTES,
@@ -165,10 +173,18 @@ def outbound_image_retire_count(
     given. ``limit`` defaults to :func:`outbound_image_block_limit` of ``many_image_safe``,
     so both passes pick the same ceiling from the same per-request classification.
 
-    The retire count must be a STEP FUNCTION of the overshoot, because the pass is recomputed
-    on every request: an exact ``count - limit`` target moves the frontier on every new image,
-    and a fixed one-batch retire stops enforcing the limit after the first batch. So the count
-    advances in quanta until the request fits.
+    ``carrier_rounds_newest_first`` labels each carrier with its tool round (any value that
+    changes at every assistant message, see :func:`tool_rounds`); carriers of one round reach the model in the same
+    request. Omitted, every carrier is its own round.
+
+    The pass is recomputed from scratch on every request, so the decision is REPLAYED round by
+    round, as the earlier requests made it. A round changes nothing while the request still fits.
+    Once it does not, the count advances in quanta: an exact ``count - limit`` target would move
+    the frontier on every new image, and a fixed one-batch retire would stop enforcing the limit.
+
+    An advance stops where the newest round starts: the model has not seen those images, so the
+    step size alone never costs one. Only when that round does not fit by itself are its oldest
+    images retired, and then no more than the limit requires.
 
     The quantum is ``batch`` capped at ``window - floor``, where ``window`` is how many newest
     carriers fit under the ceiling. A quantum wider than that would step past the newest frames
@@ -177,34 +193,38 @@ def outbound_image_retire_count(
     visible whenever a tool result carries several images or uploads fill most of the ceiling.
     Holding for ``window - floor`` turns per advance is the most the floor allows.
 
-    The floor is a SATISFIABILITY floor: it shelters the newest frames only when reserved
-    uploads alone breach the block ceiling (no retirement can fix that), and never under byte
-    pressure — the request-size limit is hard and the provider answers 413. Even then the
-    count stays a step function: it retires whole quanta down toward the floor (keeping
-    ``floor`` to ``floor + batch - 1`` carriers, fewer when the byte budget binds), so the
-    cached prefix is rewritten once per quantum rather than on every new image.
+    When reserved uploads alone breach the block ceiling no retirement can fix that, so only the
+    byte budget binds: whole quanta are retired down toward the floor (keeping ``floor`` to
+    ``floor + batch - 1`` carriers). Byte pressure is never sheltered — the request-size limit is
+    hard and the provider answers 413.
     """
     if limit is None:
         limit = outbound_image_block_limit(many_image_safe)
     total = len(carrier_blocks_newest_first)
-    sizes = carrier_bytes_newest_first
-    return max(
-        (
-            _retire_count_for_request(
-                carrier_blocks_newest_first[total - m:],
-                reserved_blocks,
-                None if sizes is None else sizes[total - m:],
-                reserved_bytes,
-                limit,
-                budget,
-                batch,
-                floor,
-            )
-            for m in range(1, total + 1)
-        ),
-        default=0,
-    )
+    blocks = [0, *accumulate(reversed(carrier_blocks_newest_first))]  # oldest first
+    sizes = [0, *accumulate(reversed(carrier_bytes_newest_first or [0] * total))]
+    rounds = list(reversed(carrier_rounds_newest_first or range(total)))
+    fixable = reserved_blocks <= limit
 
+    def _fits(retired: int, end: int) -> bool:
+        return reserved_bytes + sizes[end] - sizes[retired] <= budget and (
+            not fixable or reserved_blocks + blocks[end] - blocks[retired] <= limit)
+
+    retire = start = owed = 0
+    for end in range(1, total + 1):
+        if end < total and rounds[end] == rounds[start]:
+            continue
+        window = next((end - n for n in range(end) if _fits(n, end)), 0)
+        quantum = max(1, min(batch, window - floor + (not fixable)))
+        keep = window if fixable else min(window, floor + quantum - 1)
+        if end - retire > keep:
+            goal = end - keep + quantum - 1
+            # Make up what a fresh round held back last time, so sparing it costs no extra prefix rewrite later.
+            goal = max(goal, min(goal + owed, end - floor))
+            retire = min(goal, max(start, end - window))
+            owed = goal - retire
+        start = end
+    return retire
 
 
 def outbound_retired_image_ids(agent: Any) -> set[str]:
@@ -237,52 +257,4 @@ def latched_retire_count(
     latched = [n for n, cid in enumerate(carrier_ids_newest_first) if cid and cid in retired_ids]
     retire = max(retire, total - latched[0]) if latched else retire
     retired_ids.update(cid for cid in carrier_ids_newest_first[total - retire:] if cid)
-    return retire
-
-def _retire_count_for_request(
-    carrier_blocks_newest_first: Sequence[int],
-    reserved_blocks: int,
-    sizes: Optional[Sequence[int]],
-    reserved_bytes: int,
-    limit: int,
-    budget: int,
-    batch: int,
-    floor: int,
-) -> int:
-    """Retire count for one request in isolation; see :func:`outbound_image_retire_count`."""
-    total = len(carrier_blocks_newest_first)
-    blocks_kept = [0] * (total + 1)
-    bytes_kept = [0] * (total + 1)
-    for i in range(total):
-        blocks_kept[i + 1] = blocks_kept[i] + carrier_blocks_newest_first[i]
-        bytes_kept[i + 1] = bytes_kept[i] + (sizes[i] if sizes is not None else 0)
-
-    def _bytes_fit(kept: int) -> bool:
-        return sizes is None or reserved_bytes + bytes_kept[kept] <= budget
-
-    def _fits(kept: int) -> bool:
-        return reserved_blocks + blocks_kept[kept] <= limit and _bytes_fit(kept)
-
-    if _fits(total):
-        return 0
-
-    floor = min(max(floor, 0), total)
-    if not _fits(0) and _bytes_fit(floor):
-        # Reserved uploads alone breach the block ceiling: no retirement can make the request
-        # fit it, so shelter the floor but keep advancing in whole quanta. Retiring down to
-        # exactly ``total - floor`` here moves the frontier on every new image (#133999). The
-        # quantum is capped by how many carriers the byte budget lets us keep, so byte
-        # pressure narrows the step instead of collapsing it back to the floor.
-        byte_window = max(k for k in range(floor, total + 1) if _bytes_fit(k))
-        quantum = max(1, min(batch, byte_window - floor + 1))
-        excess = total - floor
-        return excess - excess % quantum
-    window = max(k for k in range(total + 1) if _fits(k)) if _fits(0) else 0
-    quantum = max(1, min(batch, window - floor))
-
-    retire = 0
-    while retire < total:
-        retire = min(retire + quantum, total)
-        if _fits(total - retire):
-            break
     return retire

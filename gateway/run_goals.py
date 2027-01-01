@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Optional, cast
 from agent import auxiliary_client
 from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
-from gateway.run_goals_wakeup import GatewayGoalsWakeupMixin
+from gateway.run_goals_wakeup import GoalWakeupCoordinator
 from gateway.run_loop_acceptance import LOOP_TICK_METADATA, claim_of_identity, loop_tick_id
 from gateway.platforms.event import MessageEvent, MessageType
 from persistence.core.errors import AuthorityRefusal
@@ -49,12 +49,21 @@ def _goal_reply(event: Any, is_internal: bool) -> str | tuple[tuple[int, str], .
     return reply if isinstance(reply, str) else ""
 
 
-class GatewayGoalsMixin(GatewayGoalsWakeupMixin):
-    """Goal/heartbeat continuation, post-turn hooks and idle-wakeup methods for GatewayRunner.
+class GatewayGoalsMixin:
+    """Goal/heartbeat continuation, post-turn hooks and idle-wakeup entry points for GatewayRunner.
 
-    The idle wakeup collaborators (``run_goals_wakeup``) are a parent: the watcher here fires a parked goal
-    through them, and the resumed goal is what defers this session's /loop tick.
+    The idle wakeup itself lives in the ``GoalWakeupCoordinator`` collaborator (``run_goals_wakeup``):
+    the watcher here fires a parked goal through it, and the resumed goal is what defers this
+    session's /loop tick.
     """
+
+    def _unattended_source(self, sid: str, profile: Optional[str], for_goal: bool = False) -> tuple:
+        """The wakeup collaborator's route lookup for ``sid`` (see ``GoalWakeupCoordinator``)."""
+        return GoalWakeupCoordinator(self).unattended_source(sid, profile, for_goal=for_goal)
+
+    async def _parked_goal_wakeup(self, profile: Optional[str], warned_no_route: set) -> set[str]:
+        """Resume this store's due parked goals (see ``GoalWakeupCoordinator``)."""
+        return await GoalWakeupCoordinator(self).parked_goal_wakeup(profile, warned_no_route)
 
     # ── /goal — persistent cross-turn goals (Ralph-style loop) ──────────
     def _goal_max_turns_from_config(self) -> int:

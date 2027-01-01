@@ -21,6 +21,7 @@ import pytest
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.run import GatewayRunner
+from gateway.run_goals_wakeup import GoalWakeupCoordinator
 from gateway.session import SessionSource
 from hermes_cli.goals import manager as goals
 
@@ -693,7 +694,7 @@ class TestIdleParkedGoalWake:
         monkeypatch.setattr(wakeup, "barrier_still", replaced_then_lifted)
         runner, _adapter = _wait_runner()
 
-        assert runner._pause_exhausted_goal_wait(_WAIT_SID) is None  # the stale write is refused
+        assert GoalWakeupCoordinator(runner)._pause_exhausted_goal_wait(_WAIT_SID) is None  # stale write refused
 
         fresh = goals.GoalManager(_WAIT_SID).state
         assert (fresh.goal, fresh.status) == ("a different objective", "active")

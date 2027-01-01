@@ -14,11 +14,8 @@ The TUI/Desktop ``command.dispatch`` boundary is covered in
 
 from __future__ import annotations
 
-import asyncio
 import queue
-import time
 import uuid
-from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch

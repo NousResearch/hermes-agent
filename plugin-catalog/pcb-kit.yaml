@@ -1,0 +1,18 @@
+name: pcb-kit
+title: pcb-kit (KiCad workflow skills)
+repo: https://github.com/somebox/pcb-kit
+sha: ffd0b73c41b7e0b9960c748b5f36c2b64fd7a9a1
+version: "0.9.0"
+description: "Ten skills for KiCad 10 boards: checks before an order, failure review, placement, routing, power simulation, BOM cost, enclosure fit, pictures, the JLCPCB order and a project overview page. Agent Plugins v1 package, skills only: no MCP server, hooks or tools. Disclosure: the skills run the pcbkit CLI, installed separately from a clone of the repo, and kicad-cli on local files; some steps use the network (JLCPCB and LCSC part data, datasheets, EasyEDA 3-D models, web search), and bomi's datasheet summaries send a datasheet to OpenRouter with the user's own key. The order skill fills carts in the user's browser and never pays."
+maintainer: somebox
+tier: community
+category: tools
+docs_url: https://github.com/somebox/pcb-kit#readme
+requires_hermes: ">=1.0.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

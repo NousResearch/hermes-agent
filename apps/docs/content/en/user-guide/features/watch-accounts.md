@@ -28,7 +28,7 @@ Only what arrives after you turn watching on is read, only from the account you 
 
 ## How it decides
 
-About every 5 minutes Hermes looks for new items, or within seconds when the app reports them (see below). This uses no model. Your own messages, drafts, spam and newsletters are dropped first. Mail sent to a group on your own domain, such as `team@`, is kept. A small model then sorts what is left: tell you now, put it in the daily summary, or ignore it. You can pick that model with `hermes model` under **Auxiliary models**, as "Account watching".
+About every 5 minutes Hermes looks for new items, or within seconds when the app reports them (see below). This uses no model. Your own messages, drafts, spam, newsletters and mails with a one-time sign-in code (in English) are dropped first. Mail sent to a group on your own domain, such as `team@`, is kept. A small model then sorts what is left: tell you now, put it in the daily summary, or ignore it. You can pick that model with `hermes model` under **Auxiliary models**, as "Account watching".
 
 Only when something should be told does Hermes run its main model to write the message. That run has no tools, so a message somebody sends you cannot make Hermes do anything. If you want to act on it, reply as in any chat.
 

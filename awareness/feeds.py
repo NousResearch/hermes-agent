@@ -147,6 +147,21 @@ def _is_bulk(labels: list[str], headers: Mapping[str, str], sender: str, mailbox
             or headers.get("precedence", "").strip().lower() in ("bulk", "junk"))
 
 
+# A one-time code is only of use where it was asked for, and is no model's business. All three must be there, so a
+# person's "the door code is 4821" and "new sign-in to your account" still get sorted.
+_CODE = re.compile(r"\b(?:(?:sign|log)[- ]?in|verification|one[- ]time|authentication|security) (?:pass)?code\b"
+                   r"|\bone[- ]time pass(?:word|code)\b|\bOTP\b", re.IGNORECASE)
+_CODE_VALUE = re.compile(r"(?<![\w$€£.,-])(?:[A-Z]{1,3}-)?\d(?:[ -]?\d){3,7}(?![\w,-]|\.\d)")
+_CODE_TERMS = re.compile(r"\b(?:expires? in|valid for|(?:did not|didn[’']t) (?:request|ask for|try to)"
+                         r"|(?:do not|don[’']t|never) share)\b", re.IGNORECASE)
+_CODE_MAIL_CHARS = 600
+
+
+def _is_code_mail(subject: str, text: str) -> bool:
+    both = f"{subject}\n{text}"
+    return len(text) <= _CODE_MAIL_CHARS and all(part.search(both) for part in (_CODE, _CODE_VALUE, _CODE_TERMS))
+
+
 def _user_wrote_in(read: Reader, thread_id: str) -> bool:
     try:
         thread = read("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", user_id="me", thread_id=thread_id)
@@ -182,12 +197,14 @@ def _mail(read: Reader, message_id: str, mail: Mapping[str, Any]) -> Item:
     if _is_bulk(labels, headers, sender, mailbox) and not (
             headers.get("in-reply-to") and _user_wrote_in(read, str(mail.get("threadId") or ""))):
         return Item(message_id, {}, skip="newsletter or bulk mail")
-    text = mail.get("messageText") or mail.get("snippet") or _dict(mail.get("preview")).get("body") or ""
+    text = clean_body(str(mail.get("messageText") or mail.get("snippet") or _dict(mail.get("preview")).get("body") or ""))
+    subject = str(mail.get("subject") or headers.get("subject") or "")[:200]
+    if _is_code_mail(subject, text):
+        return Item(message_id, {}, skip="sign-in code")
     return Item(message_id, {
         "from": sender[:200],
         "sender_check": _sender_check(_list(_dict(mail.get("payload")).get("headers"))),
-        "subject": str(mail.get("subject") or headers.get("subject") or "")[:200],
-        "text": clean_body(str(text))}, at=_epoch(mail.get("internalDate") or mail.get("messageTimestamp")))
+        "subject": subject, "text": text}, at=_epoch(mail.get("internalDate") or mail.get("messageTimestamp")))
 
 
 def _read_mail(read: Reader, message_id: str, listed: Mapping[str, Any]) -> Item:

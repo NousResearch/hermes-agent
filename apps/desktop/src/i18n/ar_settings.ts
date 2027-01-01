@@ -1095,6 +1095,10 @@ export const arSettings = {
           label: 'الرؤية',
           hint: 'تحليل الصور'
         },
+        video: {
+          label: 'الفيديو',
+          hint: 'تحليل الفيديو'
+        },
         compression: {
           label: 'الضغط',
           hint: 'ضغط السياق'

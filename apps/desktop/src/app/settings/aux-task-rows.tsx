@@ -22,6 +22,7 @@ export interface AuxTaskMeta {
 
 const AUX_TASKS: readonly AuxTaskMeta[] = [
   { key: 'vision' },
+  { key: 'video' },
   { key: 'compression' },
   { key: 'approval' },
   { key: 'mcp' },

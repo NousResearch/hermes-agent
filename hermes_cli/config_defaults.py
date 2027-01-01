@@ -712,6 +712,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # none|minimal|low|medium|high|xhigh|max|ultra ("" = provider default); extra_body =
         # OpenAI-compatible request fields. Vision: download_timeout = image HTTP download (s).
         "vision": _aux(120, download_timeout=30),
+        # Video: video_analyze (tools/vision_tools.py) runs a 180s timeout floor, so the default
+        # block carries the same budget; falls back to the vision slot when unpinned.
+        "video": _aux(180, download_timeout=30),
         # web_extract, session_search, skills_hub: no aux LLM any more, leftover blocks are ignored.
         # Compression: raise timeout for local models. no_progress_timeout: seconds a streamed call
         # goes without a substantive chunk before it fails fast into retry/fallback; None = built-in

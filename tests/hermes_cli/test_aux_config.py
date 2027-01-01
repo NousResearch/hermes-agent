@@ -132,3 +132,35 @@ def test_picker_provider_switch_drops_old_endpoint_credentials(tmp_path, monkeyp
     _save_aux_choice("vision", provider="anthropic", model="claude-haiku-4-5")
 
     assert _resolve_task_provider_model("vision") == ("anthropic", "claude-haiku-4-5", None, None, None)
+
+
+# ── Video slot ──────────────────────────────────────────────────────────────
+
+def test_video_slot_is_wired_through_the_aux_task_lists():
+    """Video is a canonical auxiliary slot: served by the dashboard next to Vision, listed by the
+    `hermes model` picker, and backed by a DEFAULT_CONFIG["auxiliary"] block."""
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    from hermes_cli.main_provider_setup import _AUX_TASKS
+    from hermes_cli.web_server_config import _AUX_TASK_SLOTS, _aux_task_slots
+
+    assert "video" in _AUX_TASK_SLOTS
+    assert _AUX_TASK_SLOTS.index("video") == _AUX_TASK_SLOTS.index("vision") + 1
+    assert "video" in _aux_task_slots()
+    assert "video" in [task for task, _name, _desc in _AUX_TASKS]
+    assert DEFAULT_CONFIG["auxiliary"]["video"]["provider"] == "auto"
+
+
+def test_video_slot_choice_persists_to_config_yaml(tmp_path, monkeypatch):
+    """Picking a backend for the Video slot writes auxiliary.video.* without touching Vision."""
+    _isolate_home(tmp_path, monkeypatch)
+
+    _save_aux_choice(
+        "video", provider="custom", model="gemini-auto", base_url="http://127.0.0.1:1/v1",
+    )
+    cfg = load_config()
+    v = cfg["auxiliary"]["video"]
+    assert v["provider"] == "custom"
+    assert v["model"] == "gemini-auto"
+    assert v["base_url"] == "http://127.0.0.1:1/v1"
+    assert cfg["auxiliary"]["vision"]["provider"] == "auto"
+    assert cfg["auxiliary"]["vision"]["model"] == ""

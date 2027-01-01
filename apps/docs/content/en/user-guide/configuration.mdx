@@ -1864,6 +1864,7 @@ $ hermes model
 → Configure auxiliary models
 
 [ ] vision               currently: auto / main model
+[ ] video                currently: auto / main model
 [ ] title_generation     currently: openrouter / google/gemini-3-flash-preview
 [ ] tts_audio_tags       currently: auto / main model
 [ ] voice_chat           currently: auto / main model
@@ -2017,6 +2018,17 @@ auxiliary:
                                # CPU-bound encode step so a video-frame fan-out can't saturate
                                # every core and starve the event loop; LLM calls stay fully
                                # concurrent. Minimum 1; values < 1 are ignored.
+
+  # Video analysis (video_analyze tool). Unpinned, video_analyze sends its request
+  # through the vision route; this block supplies the model override, and provider /
+  # base_url take effect for video once the slot is routed on its own (#27313).
+  video:
+    provider: "auto"
+    model: ""                  # e.g. "google/gemini-3.5-flash-lite"
+    base_url: ""               # Custom OpenAI-compatible endpoint (overrides provider)
+    api_key: ""                # API key for base_url (OPENAI_API_KEY fallback: OpenAI hosts only)
+    timeout: 180               # seconds — video payloads are large; video_analyze floors this at 180
+    download_timeout: 30       # seconds — HTTP download of a video URL
 
   # Dangerous command approval classifier
   approval:

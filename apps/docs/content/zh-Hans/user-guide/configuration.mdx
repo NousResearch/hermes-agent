@@ -834,6 +834,7 @@ $ hermes model
 → Configure auxiliary models
 
 [ ] vision               currently: auto / main model
+[ ] video                currently: auto / main model
 [ ] title_generation     currently: openrouter / google/gemini-3-flash-preview
 [ ] compression          currently: auto / main model
 [ ] approval             currently: auto / main model
@@ -898,6 +899,15 @@ auxiliary:
     api_key: ""                # base_url 的 API 密钥（OPENAI_API_KEY 回退：仅限 OpenAI 主机）
     timeout: 120               # 秒 —— LLM API 调用超时；视觉负载需要宽裕的超时
     download_timeout: 30       # 秒 —— 图像 HTTP 下载；慢速连接请增加
+
+  # 视频分析（video_analyze 工具）：未单独配置时走视觉路由，此块提供模型覆盖
+  video:
+    provider: "auto"
+    model: ""                  # 例如 "google/gemini-3.5-flash-lite"
+    base_url: ""               # 自定义 OpenAI 兼容端点（覆盖 provider）
+    api_key: ""                # base_url 的 API 密钥（OPENAI_API_KEY 回退：仅限 OpenAI 主机）
+    timeout: 180               # 秒 —— 视频负载较大，video_analyze 以 180 秒为下限
+    download_timeout: 30       # 秒 —— 按 URL 下载视频的 HTTP 超时
 
   # 危险命令审批分类器
   approval:

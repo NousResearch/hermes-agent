@@ -1333,6 +1333,7 @@ export const zhHantSettings = {
       moaOpenProviders: '開啟提供方',
       tasks: {
         vision: { label: '視覺', hint: '圖片分析' },
+        video: { label: '影片', hint: '影片分析' },
         compression: { label: '壓縮', hint: '上下文壓縮' },
         approval: { label: '核准', hint: '智慧自動核准' },
         mcp: { label: 'MCP', hint: 'MCP 工具路由' },

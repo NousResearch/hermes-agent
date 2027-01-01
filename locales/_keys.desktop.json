@@ -6552,6 +6552,8 @@
     "settings.model.tasks.title_generation.label",
     "settings.model.tasks.triage_specifier.hint",
     "settings.model.tasks.triage_specifier.label",
+    "settings.model.tasks.video.hint",
+    "settings.model.tasks.video.label",
     "settings.model.tasks.vision.hint",
     "settings.model.tasks.vision.label",
     "settings.model.tasks.voice_chat.hint",

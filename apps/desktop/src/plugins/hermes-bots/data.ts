@@ -12,7 +12,7 @@ import type { QueryFunctionContext } from '@tanstack/react-query'
 
 import { isBackfilledFacePng } from './avatar-image'
 import { botsText } from './i18n'
-import { defaultBotMachineName, displayName, titleSource } from './labels'
+import { defaultBotMachineName, displayName, reconcileTitle, titleSource } from './labels'
 import { findQualifiedMentionBot, keepOwnMentionForms } from './mention-match'
 import { hydrateRemoteRoster, rosterRevision } from './remote-roster'
 import { ROSTER_POLL_VISIBLE_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterRefetchInterval } from './roster-poll-config'
@@ -380,9 +380,10 @@ async function persistBotMetaPatch(
       return null
     }
 
-    const { chat: _chat, localDeletionRevision: _local, ...base } = server.meta
+    const { chat: _chat, localClearedTitle: _old, localDeletionRevision: _local, ...base } = server.meta
     const {
       image: _image,
+      localClearedTitle: _cleared,
       localDeletionRevision: _revision,
       pet: _pet,
       ...fields
@@ -450,13 +451,12 @@ async function settleServerOutcome(
 /** Rewrite this window's copy of one bot's metadata (and its plugin storage) without touching
  *  the bot's backend: the local half of a save, and how a caller mirrors a server value it read. */
 function writeLocalBotMeta(key: string, route: null | ProfileRoute, patch: StoredBotMeta): Promise<void> {
-  const next = {
-    ...$botMeta.get(),
-    [key]: {
-      ...($botMeta.get()[key] || {}),
-      ...patch
-    }
+  const held = $botMeta.get()[key]
+  const record = { ...held, ...patch }
+  if (route && typeof patch.title === 'string') {
+    reconcileTitle(record, held, patch.title.trim())
   }
+  const next = { ...$botMeta.get(), [key]: record }
 
   noteBotMetaWrite(key)
   $botMeta.set(next)

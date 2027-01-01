@@ -50,7 +50,7 @@ interface AgentNameSource {
  *  rename. Reconciliation replaces a stale local title with the backend's own
  *  on the next roster read, which is why its title and the roster's
  *  `profileMetadata.title` come next. Then the core display name, then the
- *  canonical name. Only an explicit empty title clears the roster's copy. */
+ *  canonical name. Ignore only the specific name that was cleared. */
 function agentLabel(
   meta: BotMetaSnapshot,
   connectionId: null | string,
@@ -60,9 +60,9 @@ function agentLabel(
 ): string {
   const key = connectionId ? `${connectionId}::${profile}` : profile
   const held = meta[key]
+  const reported = (server.title || '').trim()
   const title =
-    (held?.title || '').trim() ||
-    (typeof held?.title === 'string' && server.rosterCopy ? '' : (server.title || '').trim())
+    (held?.title || '').trim() || (server.rosterCopy && held?.localClearedTitle === reported ? '' : reported)
 
   if (title) {
     return title

@@ -36,7 +36,7 @@ interface AgentTitleInput {
   /** The agent's machine; null: the one *profiles* was read from. */
   connectionId: null | string
   /** Names this window holds, keyed `connection::profile` (a bare profile when no machine is known). */
-  meta?: Readonly<Record<string, { title?: string } | undefined>>
+  meta?: Readonly<Record<string, { localClearedTitle?: string; title?: string } | undefined>>
   profile: string
   profiles: readonly ProfileInfo[]
   /** The machine *profiles* was read from, null when it has no id. */
@@ -81,9 +81,10 @@ export function agentTitle(input: AgentTitleInput): string {
   // A chat names the profile its machine runs, which the roster can list under another name.
   const row = rows.find(agent => agent.profile === profile) ?? rows.find(agent => agent.targetProfile === profile)
 
-  // Pinning a row need not set its title. Only an explicit clear hides the roster's copy.
   const listedName =
-    typeof held?.title === 'string' ? (row?.profileMetadata?.display_name || '').trim() : rosterTitle(row)
+    held?.localClearedTitle && held.localClearedTitle === row?.profileMetadata?.title?.trim()
+      ? (row?.profileMetadata?.display_name || '').trim()
+      : rosterTitle(row)
 
   return listedName || defaultAgentDisplayName(profile, machineLabel)
 }

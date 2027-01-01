@@ -66,13 +66,31 @@ export function replaysCachedMetadata(bot: Partial<RosterRow> | null | undefined
   return Boolean(bot?.remoteSource && String(bot?.sourceError || '').trim())
 }
 
-// Only an explicit title (including an empty one) supersedes a sleeping
-// machine's cached name. Pinning a row creates a partial local record.
+// Record which value was cleared. An unrelated edit or a never-named
+// profile must not shadow a name another client gives it later.
+export function reconcileTitle(target: BotMeta, previous: BotMeta | undefined, title: string): void {
+  const old = previous?.title?.trim() || previous?.localClearedTitle
+  delete target.localClearedTitle
+  if (title) {
+    target.title = title
+  } else {
+    delete target.title
+    if (old) {
+      target.localClearedTitle = old
+    }
+  }
+}
+
 export function titleSource<T extends Partial<RosterRow>>(
   bot: T | null | undefined,
   held?: BotMeta | null
 ): null | T {
-  return bot && !(typeof held?.title === 'string' && replaysCachedMetadata(bot)) ? bot : null
+  if (!bot || !held || !replaysCachedMetadata(bot)) {
+    return bot ?? null
+  }
+  const name = String(bot.ui_meta?.['hermes-bots']?.title || bot.title || '').trim()
+
+  return held.title || (name && held.localClearedTitle === name) ? null : bot
 }
 
 /** The Bot Mode title for a row: the one this window holds, else the row's own. */

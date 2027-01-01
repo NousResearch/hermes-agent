@@ -28,7 +28,7 @@ import {
   ROSTER_KEY,
   saveBotMeta
 } from './data'
-import { replaysCachedMetadata } from './labels'
+import { reconcileTitle, replaysCachedMetadata } from './labels'
 import { botUnreadConnection, botUnreadKey, botUnreadProfile, rosterWatermarks } from './remote-roster'
 import { aliasMetaFor, botConnectionRoute, botRouteKey, requestForBot } from './routing'
 import { getPluginCtx } from './shared'
@@ -353,9 +353,10 @@ function reconcileServerRow(
   // The name is the backend's: a local title it does not carry is stale or
   // another bot's (a restored record, a legacy name-keyed one), never this
   // bot's identity.
-  if (title || bot.remoteSource) {
-    // Preserve an explicit clear when a slower inventory still carries the old name.
-    merged.title = title ?? ''
+  if (bot.remoteSource) {
+    reconcileTitle(merged, mine, title || '')
+  } else if (title) {
+    merged.title = title
   } else {
     delete merged.title
   }
@@ -530,22 +531,18 @@ export async function duplicateBot(source: RosterRow, roster: RosterRow[]) {
   const meta = $botMeta.get()[botMetaKey(bot)]
 
   if (meta) {
-    const { chat, created, ...look } = meta
+    const { chat, created, localClearedTitle, localDeletionRevision, ...look } = meta
     await saveBotMeta(
       {
         ...bot,
         name,
-        // TODO(bot-mode-types): botConnectionRoute() returns null for an unrouted bot, so this
-        // synthesized row can carry `route: null`, which RosterRow['route'] (ProfileRoute |
-        // undefined) does not admit. Benign at runtime — every read of it is optional-chained —
-        // but the assertion below is covering for a domain type that is too narrow.
-        route: ownerRoute,
-        sourceScoped: Boolean(ownerRoute)
-      } as RosterRow,
-      {
-        ...look,
-        title: meta.title ? `${meta.title} (copy)` : ''
-      }
+        targetProfile: name,
+        route: ownerRoute ? { ...ownerRoute, profile: name, targetProfile: name } : undefined,
+        sourceScoped: Boolean(ownerRoute),
+        ui_meta: undefined,
+        ui_meta_revisions: undefined
+      },
+      meta.title ? { ...look, title: `${meta.title} (copy)` } : look
     )
   }
 

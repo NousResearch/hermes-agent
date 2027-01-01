@@ -270,10 +270,14 @@ it('does not bring back a title this window saw cleared from the roster’s olde
   const { result } = renderHook(() => useSimplifiedAgents([]))
   expect(result.current.agents.find(agent => agent.connectionId === 'remote-1')?.label).toBe('Night Shift')
   act(() => {
-    $botMeta.set({ 'remote-1::ops': { pinned: true, title: '' } })
+    $botMeta.set({ 'remote-1::ops': { pinned: true, localClearedTitle: 'Night Shift' } })
   })
 
   expect(result.current.agents.find(agent => agent.connectionId === 'remote-1')?.label).toBe('Ops Buddy')
+  act(() => {
+    $botMeta.set({ 'remote-1::ops': { pinned: true, localClearedTitle: 'Older' } })
+  })
+  expect(result.current.agents.find(agent => agent.connectionId === 'remote-1')?.label).toBe('Night Shift')
 })
 
 it('shows a rename saved in this window before the profile list catches up', () => {

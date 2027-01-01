@@ -879,6 +879,72 @@ def test_add_finds_a_plugin_only_the_live_catalog_knows(
     assert "charts" in (home / "distribution.yaml").read_text()
     assert cache.exists()
 
+    # After a failed refresh, Add reads the same saved copy as Setup, for up to a day.
+    def unreachable(*args, **kwargs):
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "stream", unreachable)
+    stale = time.time() - 7 * 3600
+    os.utime(cache, (stale, stale))
+    [row] = _plugins(card["plugins"], "default", catalog_only=True)
+    assert row.status == "preview" and row.ref == listed["sha"]
+    assert marketplace.install_agent("news", "second").path.is_dir()
+    expired = time.time() - 25 * 3600
+    os.utime(cache, (expired, expired))
+    with pytest.raises(ValueError, match="not in the reviewed catalog"):
+        marketplace.install_agent("news", "third")
+
+
+@pytest.mark.parametrize(
+    "declared, published, removed, fetches, accepted",
+    [
+        (["charts"], ["charts"], [], 0, True),
+        (["charts", "newer"], ["charts", "newer"], [], 1, True),
+        (["newer", "newest"], ["charts"], [], 1, False),
+        (["newer"], ["newer"], ["newer"], 1, False),
+        (["charts", "newer"], ["charts", "newer"], ["charts"], 1, False),
+    ],
+    ids=["all-known", "published-since", "still-unknown", "recalled", "earlier-recalled"],
+)
+def test_add_refreshes_a_fresh_copy_once_for_an_unknown_plugin(
+    distribution, charts, monkeypatch, declared, published, removed, fetches, accepted
+):
+    from hermes_cli import plugin_catalog
+
+    listed = json.loads((charts / "charts.yaml").read_text())
+
+    def feed(names, gone=()):
+        entries = [
+            {**listed, "name": n, "repo": f"https://example.org/{n}"} for n in names
+        ]
+        return json.dumps(
+            {"entries": entries, "removed": [{"name": n} for n in gone]}
+        ).encode()
+
+    manifest = distribution / "distribution.yaml"
+    data = json.loads(manifest.read_text())
+    data["plugins"] = [{"name": n} for n in declared]
+    manifest.write_text(json.dumps(data))
+    cache = plugin_catalog._live_cache_path()
+    cache.parent.mkdir(parents=True)
+    cache.write_bytes(feed(["charts"]))
+    monkeypatch.setattr(plugin_catalog, "_live_fetch_failed_until", 0.0)
+    _serve(monkeypatch, "identity", feed(published, removed))
+    serve, asked = httpx.stream, []
+    monkeypatch.setattr(
+        httpx, "stream", lambda *a, **kw: asked.append(a) or serve(*a, **kw)
+    )
+    entry = catalog.lookup_entry("news", live=False)
+    assert entry is not None and asked == []
+    if accepted:
+        package = catalog.read_market_package(distribution, entry)
+        assert [p.name for p in package.plugins] == declared
+        assert all(p.title == "Charts" for p in package.plugins)
+    else:
+        with pytest.raises(ValueError, match="not in the reviewed catalog"):
+            catalog.read_market_package(distribution, entry)
+    assert len(asked) == fetches
+
 
 def test_read_market_package_uses_live_plugin_removals(distribution, monkeypatch):
     from hermes_cli import plugin_catalog

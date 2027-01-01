@@ -34,6 +34,7 @@ def package(tmp_path, monkeypatch):
     (plugins / "accent-picker.yaml").write_text(yaml.safe_dump(listing))
     monkeypatch.setattr(plugin_catalog, "get_catalog_dir", lambda: plugins)
     monkeypatch.setattr(plugin_catalog, "load_catalog_cached", list)
+    monkeypatch.setattr(plugin_catalog, "fetch_live_catalog", lambda **kw: None)
     root = tmp_path / "palette-notes"
     shutil.copytree(EXAMPLE / "palette-notes", root)
     return root

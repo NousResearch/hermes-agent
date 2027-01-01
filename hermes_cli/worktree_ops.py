@@ -567,28 +567,58 @@ def _worktree_merge_base_ref(path: str, timeout: float = 5) -> Optional[str]:
     return None
 
 
-def _worktree_has_unpushed_commits(worktree_path: str, timeout: int = 10) -> bool:
-    """Whether a worktree has commits unreachable from any remote branch. Fails SAFE toward True.
+def _worktree_unpushed_verdict(worktree_path: str, timeout: int = 10) -> Optional[bool]:
+    """Tri-state reachability of a worktree HEAD: True = confirmed unpushed commits,
+    False = confirmed none, None = unknown (no baseline exists, or a Git read failed).
 
-    No remote-tracking refs = nothing was ever pushed, so the tree is compared against the local
-    trunk instead (``_worktree_local_trunk``); no trunk either -> True. A shallow boundary can
-    disconnect an older HEAD from origin/* so public commits look unpushed;
-    ``_deepen_shallow_repo`` first if affordable.
+    Destructive consumers must treat None as preserve: a failed comparison is not
+    evidence of unique work. No remote-tracking refs = nothing was ever pushed, so
+    the tree is compared against the local trunk instead (``_worktree_local_trunk``);
+    no trunk either -> None. A shallow boundary can disconnect an older HEAD from
+    origin/* so public commits look unpushed; ``_deepen_shallow_repo`` first if affordable.
     """
     try:
         remote_refs = _git_out(["for-each-ref", "--format=%(refname)", "refs/remotes"], worktree_path,
                                timeout=timeout)
         if remote_refs is None:
-            return True
+            return None
         baseline = ["--remotes"]
         if not remote_refs:
             trunk = _worktree_local_trunk(worktree_path, timeout=timeout)
             if trunk is None:
-                return True
+                return None
             baseline = [trunk]
         unpushed = _git_out(["log", "--no-show-signature", "--oneline", "HEAD", "--not", *baseline],
                             worktree_path, timeout=timeout)
-        return unpushed is None or bool(unpushed)
+        if unpushed is None:
+            return None
+        return bool(unpushed)
+    except Exception:
+        logger.debug("unpushed verdict failed for %s; treating comparison as unknown",
+                     worktree_path, exc_info=True)
+        return None
+
+
+def _worktree_has_unpushed_commits(worktree_path: str, timeout: int = 10) -> bool:
+    """Whether a worktree has commits unreachable from any remote branch. Fails SAFE toward True:
+    an unknown comparison (None verdict) reads as unpushed for preservation-oriented callers.
+    Destructive classification uses ``_worktree_unpushed_verdict`` instead.
+    """
+    return _worktree_unpushed_verdict(worktree_path, timeout=timeout) is not False
+
+
+def _worktree_baseline_unknown(path: str, timeout: int = 10) -> bool:
+    """True when there is nothing to compare HEAD against: no remote-tracking refs
+    and no local trunk. ``_worktree_has_unpushed_commits`` fails safe to True there,
+    which must not be read as a confirmed unpushed branch — the CLI guide promises
+    such repos retain their trees and branches. Git failures also count as unknown
+    (preserve rather than guess)."""
+    try:
+        remote_refs = _git_out(["for-each-ref", "--format=%(refname)", "refs/remotes"], path,
+                               timeout=timeout)
+        if remote_refs is None:
+            return True
+        return remote_refs == "" and _worktree_local_trunk(path, timeout=timeout) is None
     except Exception:
         return True
 
@@ -731,10 +761,14 @@ def _save_worktree_merge_cache(verdicts: dict[str, bool]) -> None:
         logger.debug("Could not persist worktree merge cache: %s", e)
 
 
-def _worktree_commits_all_merged_upstream(
+def _worktree_commits_merged_verdict(
     worktree_path: str, timeout: int = 30, max_ahead: int = 20, cache: Optional[dict[str, bool]] = None,
-) -> bool:
-    """Whether every local-only commit is patch-equivalent (``git cherry``) to upstream. Fails SAFE -> False.
+) -> Optional[bool]:
+    """Tri-state patch-equivalence to upstream: True/False confirmed, None = unknown.
+
+    Whether every local-only commit is patch-equivalent (``git cherry``) to upstream.
+    A missing baseline or a failed Git read is unknown (None), never a confirmed False;
+    destructive classification preserves on None instead of treating it as unique work.
 
     Catches squash-merged/cherry-picked PRs whose remote branch was deleted (commits unreachable
     from ``refs/remotes/*`` forever). Upstream is ``_worktree_merge_base_ref`` (the local trunk in
@@ -744,7 +778,7 @@ def _worktree_commits_all_merged_upstream(
     try:
         base = _worktree_merge_base_ref(worktree_path, timeout=timeout)
         if base is None:
-            return False
+            return None
 
         cache_key = None
         if cache is not None:
@@ -763,7 +797,7 @@ def _worktree_commits_all_merged_upstream(
 
         ahead = _git_out(["rev-list", "--count", f"{base}..HEAD"], worktree_path, timeout=timeout)
         if ahead is None:
-            return False
+            return None
         count = int(ahead or "0")
         if count == 0:
             return _memo(True)
@@ -774,16 +808,26 @@ def _worktree_commits_all_merged_upstream(
         # runs under the workspace env (no lazy fetch) and a refused or failed probe reads as False.
         git, env = workspace_git(worktree_path) or (None, None)
         if env is None:
-            return False
+            return None
         cherry = _git(["cherry", base, "HEAD"], worktree_path, timeout=timeout, stdin=subprocess.DEVNULL, env=env,
                       executable=git)
         if cherry.returncode != 0:
-            return False
+            return None
         lines = [ln for ln in cherry.stdout.splitlines() if ln.strip()]
         # "-" = patch-equivalent upstream; "+" = unique local work
         return _memo(bool(lines) and all(ln.startswith("-") for ln in lines))
     except Exception:
-        return False
+        logger.debug("merged verdict failed for %s; treating comparison as unknown",
+                     worktree_path, exc_info=True)
+        return None
+
+
+def _worktree_commits_all_merged_upstream(
+    worktree_path: str, timeout: int = 30, max_ahead: int = 20, cache: Optional[dict[str, bool]] = None,
+) -> bool:
+    """Boolean wrapper for preservation-oriented callers: unknown reads as not merged."""
+    return _worktree_commits_merged_verdict(worktree_path, timeout=timeout, max_ahead=max_ahead,
+                                            cache=cache) is True
 
 
 def _worktree_current_branch(worktree_path: str, timeout: int) -> Optional[str]:
@@ -795,33 +839,38 @@ def _worktree_current_branch(worktree_path: str, timeout: int) -> Optional[str]:
 def _worktree_branch_pr_merged(
     worktree_path: str, timeout: int = 15, cache: Optional[dict[str, bool]] = None,
 ) -> bool:
-    """Whether the branch's PR is MERGED on GitHub (``gh pr list``). Fails SAFE toward False.
+    """Whether a MERGED PR's head is exactly the current HEAD (``gh pr list``). Fails SAFE.
 
-    Catches rebase-merges whose altered diff defeats ``git cherry``. Memoized on
-    ``(branch, head_sha)``; only True is cached since the PR may merge later without new commits.
+    Catches rebase-merges whose altered diff defeats ``git cherry``. The receipt must
+    identify this HEAD (``headRefOid``): a merged PR for an earlier generation of the
+    branch proves nothing about today's work. Memoized on ``(branch, head_sha)``;
+    only True is cached since the PR may merge later without new commits.
     """
     try:
         branch = _worktree_current_branch(worktree_path, timeout)
         if branch is None:
             return False
+        sha = _git_out(["rev-parse", "HEAD"], worktree_path, timeout=timeout)
+        if not sha:
+            return False
 
         cache_key = None
         if cache is not None:
-            sha = _git_out(["rev-parse", "HEAD"], worktree_path, timeout=timeout)
-            if sha:
-                cache_key = f"pr-merged:{branch}:{sha}"
-                if cache.get(cache_key) is True:
-                    return True
+            cache_key = f"pr-merged:{branch}:{sha}"
+            if cache.get(cache_key) is True:
+                return True
 
         result = subprocess.run(
-            ["gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "number", "--limit", "1"],
+            ["gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "number,headRefOid",
+             "--limit", "1"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd=worktree_path,
             check=False,
         )
         if result.returncode != 0:
             return False
         prs = json.loads(result.stdout or "[]")
-        merged = isinstance(prs, list) and bool(prs)
+        merged = isinstance(prs, list) and any(
+            isinstance(pr, dict) and pr.get("headRefOid") == sha for pr in prs)
         if merged and cache is not None and cache_key is not None:
             cache[cache_key] = True
         return merged
@@ -1142,16 +1191,24 @@ def _classify_prune_candidates(repo_root: str, candidates: list) -> list:
         if _worktree_is_dirty(str(entry), repo_root, timeout=5):
             return (entry, mtime, force, "dirty", None)
         keep_branch = False
-        if _worktree_has_unpushed_commits(str(entry), timeout=5):
+        unpushed = _worktree_unpushed_verdict(str(entry), timeout=5)
+        if unpushed is None:
+            # The comparison itself failed (or no baseline exists): unknown is not
+            # confirmed-unpushed work, so preserve instead of archive-removing.
+            return (entry, mtime, force, "unknown", None)
+        if unpushed:
             # Squash-merge escape hatch: patch-equivalent commits are merged, not unpushed.
             with cache_lock:
                 snapshot = dict(merge_cache)
-            merged = _worktree_commits_all_merged_upstream(str(entry), timeout=30, cache=snapshot)
-            if not merged:
+            merged = _worktree_commits_merged_verdict(str(entry), timeout=30, cache=snapshot)
+            if merged is not True and _worktree_branch_pr_merged(str(entry), timeout=15, cache=snapshot):
                 # Rebase-merge escape hatch: cherry misses changed patch-ids, GitHub knows.
-                merged = _worktree_branch_pr_merged(str(entry), timeout=15, cache=snapshot)
+                # A negative lookup must not overwrite an unknown (None) local verdict.
+                merged = True
             with cache_lock:
                 merge_cache.update(snapshot)
+            if merged is None:
+                return (entry, mtime, force, "unknown", None)
             # Pushed tier: head EXACTLY matches origin -> reap the tree, keep the branch (open-PR anchor).
             if not merged and not _worktree_branch_pushed_exact(str(entry), _get_remote_heads(),
                                                                  timeout=10):
@@ -1184,7 +1241,8 @@ def _classify_prune_candidates(repo_root: str, candidates: list) -> list:
 
 
 # Preserving verdicts -> reason reported for trees past the stale-work cutoff.
-_PRESERVE_REASONS = {"dirty": "uncommitted changes", "unpushed": "unpushed commits"}
+_PRESERVE_REASONS = {"dirty": "uncommitted changes", "unpushed": "unpushed commits",
+                     "unknown": "comparison unavailable"}
 
 
 def removal_blocked(path: str) -> Optional[tuple[str, str]]:
@@ -1193,6 +1251,50 @@ def removal_blocked(path: str) -> Optional[tuple[str, str]]:
     repository, a per-worktree ref); unverifiable counts as blocked."""
     from hermes_cli.worktree_retention import removal_blocker
     return removal_blocker(path)
+
+
+def _reap_proof_receipt(entry: str, verdict: str, repo_root: str) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+    """(keep_reason, head_oid, base_ref, base_oid): proof bound to exact generations.
+
+    The receipt identifies the HEAD and comparison generations the proof was
+    obtained for; consumers fence deletion on the receipt HEAD and re-verify both
+    generations immediately before the effect, never substituting a fresh read.
+    A None reason with a None head means the lane needs no receipt (not used here).
+    """
+    head_oid = _git_out(["rev-parse", "HEAD"], entry, timeout=10)
+    if not head_oid:
+        return "comparison unavailable", None, None, None
+    if verdict == "reap-keep-branch" and _worktree_branch_pushed_exact(
+            entry, _fetch_remote_branch_heads(repo_root, timeout=10), timeout=10):
+        if _git_out(["rev-parse", "HEAD"], entry, timeout=10) != head_oid:
+            return "HEAD changed during recheck", None, None, None
+        return None, head_oid, None, None
+    if _worktree_baseline_unknown(entry):
+        return "no comparison baseline", None, None, None
+    base_ref = _worktree_merge_base_ref(entry, timeout=10)
+    base_oid = _git_out(["rev-parse", "--verify", f"{base_ref}^{{commit}}"], entry,
+                        timeout=10) if base_ref else None
+    if not base_oid:
+        return "comparison unavailable", None, None, None
+    unpushed = _worktree_unpushed_verdict(entry, timeout=10)
+    if unpushed is None:
+        return "comparison unavailable", None, None, None
+    if unpushed:
+        merged = _worktree_commits_merged_verdict(entry, timeout=30)
+        if merged is not True and _worktree_branch_pr_merged(entry, timeout=15):
+            merged = True
+        if merged is not True:
+            return "unpushed commits at recheck", None, None, None
+    if _git_out(["rev-parse", "HEAD"], entry, timeout=10) != head_oid:
+        return "HEAD changed during recheck", None, None, None
+    if _git_out(["rev-parse", "--verify", f"{base_ref}^{{commit}}"], entry, timeout=10) != base_oid:
+        return "comparison changed during recheck", None, None, None
+    return None, head_oid, base_ref, base_oid
+
+
+def _reap_proof_stale(entry: str, verdict: str, repo_root: str) -> Optional[str]:
+    """Why a planned clean reap may no longer proceed, or None if its proof is current."""
+    return _reap_proof_receipt(entry, verdict, repo_root)[0]
 
 
 def _reap_prune_verdicts(repo_root: str, verdicts: list, stale_work_cutoff: float) -> tuple[list, set]:
@@ -1220,6 +1322,15 @@ def _reap_prune_verdicts(repo_root: str, verdicts: list, stale_work_cutoff: floa
         if pinned := pinned_now(str(entry)):  # a continue pinned it after the plan was made
             logger.info("Keeping worktree %s: %s", entry.name, pinned)
             continue
+        receipt_head = receipt_base_ref = receipt_base = None
+        if verdict in ("reap", "reap-keep-branch"):
+            # Fresh proof at the shared destructive consumer: a verdict from
+            # classification time is not authorization to remove changed work.
+            why_stale, receipt_head, receipt_base_ref, receipt_base = _reap_proof_receipt(
+                str(entry), verdict, repo_root)
+            if why_stale:
+                logger.info("Keeping worktree %s: %s", entry.name, why_stale)
+                continue
 
         if lock_state == "dead":
             _git_quiet(["worktree", "unlock", str(entry)], repo_root,
@@ -1227,17 +1338,57 @@ def _reap_prune_verdicts(repo_root: str, verdicts: list, stale_work_cutoff: floa
 
         try:
             branch = _git(["branch", "--show-current"], str(entry), timeout=5).stdout.strip()
-            remove_result = _git(["worktree", "remove", str(entry), "--force"], repo_root, timeout=15)
-            if remove_result.returncode != 0:
-                logger.debug("Failed to remove worktree %s: %s", entry.name, remove_result.stderr.strip())
+            # Anchor the proved HEAD across the effect: if the branch or comparison
+            # moves mid-removal, the proved commit stays reachable until the fenced
+            # branch deletion below has run its course.
+            anchor_ref = f"refs/hermes/reap-anchor/{receipt_head}" if receipt_head else None
+            anchored = bool(anchor_ref) and _git(
+                ["update-ref", anchor_ref, receipt_head], repo_root, timeout=10).returncode == 0
+            if receipt_head and not anchored:
+                logger.info("Keeping worktree %s: could not anchor proved HEAD", entry.name)
                 continue
-            if branch and verdict == "reap-keep-branch":
-                kept_branches.add(branch)
-            elif branch and (guarded := workspace_git(repo_root)) is not None:
-                git, env = guarded
-                # Unattended sweep: the repository's reference-transaction hooks must not run.
-                _git(["branch", "-D", branch], repo_root, stdin=subprocess.DEVNULL, env=env, executable=git)
-            logger.debug("Pruned stale worktree: %s (force=%s)", entry.name, force)
+            try:
+                # Re-verify the receipt generations immediately before destroying
+                # the tree; a moved HEAD or comparison preserves everything.
+                if receipt_head:
+                    current_head = _git_out(["rev-parse", "HEAD"], str(entry), timeout=10)
+                    current_base = _git_out(["rev-parse", "--verify", f"{receipt_base_ref}^{{commit}}"],
+                                            str(entry), timeout=10) if receipt_base_ref else None
+                    if current_head != receipt_head or current_base != receipt_base:
+                        logger.info("Keeping worktree %s: worktree changed since recheck", entry.name)
+                        continue
+                remove_result = _git(["worktree", "remove", str(entry), "--force"], repo_root, timeout=15)
+                if remove_result.returncode != 0:
+                    logger.debug("Failed to remove worktree %s: %s", entry.name, remove_result.stderr.strip())
+                    continue
+                if branch and verdict == "reap-keep-branch":
+                    kept_branches.add(branch)
+                elif branch and (guarded := workspace_git(repo_root)) is not None:
+                    git, env = guarded
+                    # Unattended sweep: the repository's reference-transaction hooks must not run.
+                    # Fence on the receipt HEAD, never a fresh read: a branch that
+                    # advanced past the proved generation was never proved reachable.
+                    deleted = bool(receipt_head) and _git(
+                        ["update-ref", "-d", f"refs/heads/{branch}", receipt_head], repo_root,
+                        stdin=subprocess.DEVNULL, env=env, executable=git).returncode == 0
+                    if not deleted:
+                        kept_branches.add(branch)
+                logger.debug("Pruned stale worktree: %s (force=%s)", entry.name, force)
+            finally:
+                if anchored:
+                    # Settle the anchor only on a positive surviving-reachability
+                    # receipt (excluding the anchor itself): if no remaining ref
+                    # contains the proved HEAD, the anchor is the only thing
+                    # keeping it recoverable - keep it and say so.
+                    containing = _git_out(
+                        ["for-each-ref", "--contains", receipt_head, "--format=%(refname)"],
+                        repo_root, timeout=10) or ""
+                    if any(line.strip() != anchor_ref for line in containing.splitlines()):
+                        _git_quiet(["update-ref", "-d", anchor_ref], repo_root,
+                                   log=f"release reap anchor {anchor_ref}")
+                    else:
+                        logger.warning("Keeping reap anchor %s: proved HEAD %s is not reachable "
+                                       "from any remaining ref", anchor_ref, receipt_head)
         except Exception as e:
             logger.debug("Failed to prune worktree %s: %s", entry.name, e)
     return preserved_stale, kept_branches

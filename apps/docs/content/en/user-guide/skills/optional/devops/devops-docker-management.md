@@ -67,7 +67,7 @@ docker --version && docker compose version
 | Compose up | `docker compose up -d` |
 | Compose down | `docker compose down` |
 | Disk usage | `docker system df` |
-| Cleanup dangling | `docker image prune && docker container prune` |
+| Cleanup dangling images | `docker image prune` |
 
 ## Procedure
 
@@ -118,7 +118,7 @@ docker start NAME                # start stopped container
 docker restart NAME              # stop + start
 docker rm NAME                   # remove stopped container
 docker rm -f NAME                # force remove running container
-docker container prune           # remove ALL stopped containers
+docker container prune           # remove ALL stopped containers and the data inside them (confirm first)
 ```
 
 **Interact with containers:**
@@ -226,7 +226,7 @@ docker volume ls                       # list volumes
 docker volume create mydata            # create named volume
 docker volume inspect mydata           # details (mount point, etc.)
 docker volume rm mydata                # remove (fails if in use)
-docker volume prune                    # remove unused volumes
+docker volume prune                    # remove unused anonymous volumes (before API 1.42: named ones too)
 
 # Networks
 docker network ls                      # list networks
@@ -247,19 +247,22 @@ Always start with a diagnostic before cleaning:
 docker system df                       # summary
 docker system df -v                    # detailed breakdown
 
-# Targeted cleanup (safe)
-docker container prune                 # stopped containers
+# Rebuildable leftovers
 docker image prune                     # dangling images
-docker volume prune                    # unused volumes
 docker network prune                   # unused networks
 
-# Aggressive cleanup (confirm with user first!)
-docker system prune                    # containers + images + networks
+# Can delete data: show the user what will go and confirm first, one command at a time
+docker ps -a                           # look before container prune
+docker container prune                 # ALL stopped containers, with any files not in a volume
+docker volume ls --filter dangling=true  # look before volume prune
+docker volume prune                    # unused anonymous volumes
+docker volume prune -a                 # unused named volumes too (Docker 23.0.5+)
+docker system prune                    # stopped containers + dangling images + unused networks + build cache
 docker system prune -a                 # also unused images
-docker system prune -a --volumes       # EVERYTHING — named volumes too
+docker system prune -a --volumes       # also unused anonymous volumes
 ```
 
-**Warning:** Never run `docker system prune -a --volumes` without confirming with the user. This removes named volumes with potentially important data.
+**Warning:** A volume counts as unused when no container refers to it, so pruning containers can turn a database volume into an unused one; list the volumes again after pruning containers. When the client or the daemon is older than API 1.42 (Docker 23), `docker volume prune` and `docker system prune --volumes` remove named volumes as well. `docker version` shows both.
 
 ## Pitfalls
 

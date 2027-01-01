@@ -37,6 +37,7 @@ from agent import chat_completion_helpers as cch
 def _make_agent():
     """A MagicMock agent wired with just enough surface for the helpers."""
     agent = MagicMock()
+    agent.base_url = "https://provider.example/v1"
     agent.api_mode = "chat_completions"
     agent._interrupt_requested = False
     agent.verbose_logging = False

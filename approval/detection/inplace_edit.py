@@ -15,6 +15,7 @@ sibling or the prose of an `ssh` payload therefore reads as what it is.
 Note it stays inside the dangerous (approvable) layer: nothing here is a hardline floor.
 """
 
+import fnmatch
 import functools
 import posixpath
 import re
@@ -47,7 +48,13 @@ _CARRIERS = frozenset({"cd", "ssh"})
 _LAUNCHERS = frozenset({"busybox", "xargs", "find"})
 # xargs' options that take the next word as their value (`-n 1`, `-I {}`); the rest are flags.
 _XARGS_VALUE_OPTIONS = frozenset("adILnPsE")
+# The long spells of those options, whose value is the next word unless it is attached with `=`.
+_XARGS_LONG_VALUE_OPTIONS = frozenset({
+    "--arg-file", "--delimiter", "--eof", "--max-args", "--max-chars", "--max-lines", "--max-procs",
+    "--process-slot-var", "--replace",
+})
 _MAX_REMOTE_DEPTH = 3
+_MAX_LAUNCHER_DEPTH = 3
 # The Hermes home in the canonical form _resolve() returns, and the file names it (or a profile)
 # keeps the approval policy and credentials in. Neighbours (config.yaml.bak, .env.example) are not
 # them. `.op.env` is the operator-set env file the path patterns also protect.
@@ -114,10 +121,26 @@ def _carried(chain: list[tuple[int, ...]], directories: dict[tuple[int, ...], st
 
 
 def _pipes_into(gap: str) -> bool:
-    """True when the gap ends in a pipe (`|`, `|&`), so the next command runs in a subshell. A single
-    `&` only backgrounds the command BEFORE it (`sleep 1 & cd X && ...` still moves this shell)."""
-    tail = gap.rstrip()
-    return tail.endswith("|&") or (tail.endswith("|") and not tail.endswith("||"))
+    """True when the operator just before this command is a pipe, so it is a pipeline stage.
+
+    A single `&` only backgrounds the command before it (`sleep 1 & cd X && ...` still moves this
+    shell), `&&`/`||` leave the next command here, and `#` starts a comment that runs to the end of
+    its line — the same scan that reads the operators therefore never takes a `|` inside one for a
+    pipe (`echo $(true # |` on one line, `cd ~/.hermes && sed ...` on the next)."""
+    last = ""
+    for kind, index, _end, quote in _scan_shell(gap, subst="uq", brace=True, comments=True):
+        if kind != "char" or quote is not None:
+            continue
+        char = gap[index]
+        if char.isspace():
+            continue
+        if char not in "|&":
+            last = char
+        elif last == char:  # the second character of `&&` / `||`
+            last = char * 2
+        else:
+            last = "|&" if char == "&" and last == "|" else char
+    return last in ("|", "|&")
 
 
 def _basename(word: str) -> str:
@@ -303,43 +326,123 @@ def _file_operands(editor: str, args: list[str]) -> tuple[bool, list[str], list[
 
 
 def _is_protected_dir(path: str | None) -> bool:
-    """Whether *path* is the Hermes home or a profile directory: the `config.yaml`/`.env` homes."""
-    if path is None:
-        return False
-    if path == _HERMES_HOME:
+    """Whether *path* is a directory whose own `config.yaml`/`.env` is protected: the Hermes home, the
+    profiles root, or one profile."""
+    if path in (_HERMES_HOME, _HERMES_HOME + "/profiles"):
         return True
-    tail = path[len(_HERMES_HOME) + 1:] if path.startswith(_HERMES_HOME + "/") else ""
+    if path is None or not path.startswith(_HERMES_HOME + "/"):
+        return False
+    tail = path[len(_HERMES_HOME) + 1:]
     return tail.startswith("profiles/") and tail.count("/") == 1
 
 
-def _find_start(args: list[str], cwd: str | None) -> str | None:
-    """The directory a `find` search starts from: its first path operand (`~/.hermes`), else the cwd."""
-    for argument in args:
-        if argument.startswith(("-", "(", "!")):
-            break  # the expression starts here; find's default path is `.`
-        return _resolve(argument, cwd)
-    return _resolve(".", cwd)
+# `find` options that come before its paths; every other dash word starts the expression.
+_FIND_PATH_OPTION_RE = re.compile(r"-(?:H|L|P|O[0-3]?)$")
 
 
-def _launched_editors(name: str, args: list[str]) -> list[tuple[str, list[str]]]:
+def _find_paths(args: list[str], cwd: str | None) -> list[str]:
+    """Every directory a `find` search starts from: its path operands, or `.` when it names none."""
+    index = 0
+    while index < len(args) and (args[index] == "--" or _FIND_PATH_OPTION_RE.fullmatch(args[index])
+                                 or args[index] == "-D"):
+        index += 2 if args[index] == "-D" else 1  # -D takes its debug option as the next word
+    paths = []
+    while index < len(args) and not args[index].startswith(("-", "(", "!", ")")):
+        if (resolved := _resolve(args[index], cwd)) is not None:
+            paths.append(resolved)
+        index += 1
+    default = _resolve(".", cwd)
+    return paths or ([default] if default is not None else [])
+
+
+def _find_name_filters(args: list[str]) -> list[tuple[str, bool]]:
+    """The `-name`/`-iname` patterns of a `find` expression, with whether each ignores case.
+
+    A negated one (`! -name x`) only narrows, so it is left out: a search is taken to reach a
+    protected file when some pattern can match one."""
+    filters = []
+    for index, argument in enumerate(args):
+        if index == 0 or argument not in ("-name", "-iname") or args[index - 1] in ("!", "-not"):
+            continue
+        if index + 1 < len(args):
+            filters.append((args[index + 1], argument == "-iname"))
+    return filters
+
+
+def _find_target(args: list[str], cwd: str | None) -> str | None:
+    """The path a `find … -exec … {} +` hands over, when the search can reach a protected file.
+
+    A start path that is a protected directory or the protected file itself settles it; a search from
+    somewhere else only counts when its `-name`/`-iname` filter can match a protected file name, so
+    `find ~/.hermes -name '*.md' -exec sed -i … {} +` stays quiet while `-name config.yaml`,
+    `-name '*.yaml'` and an unfiltered `find ~/.hermes -exec … {} +` do not."""
+    paths = _find_paths(args, cwd)
+    reachable = [path for path in paths if _is_protected_dir(path) or _is_protected(path)]
+    if not reachable:
+        return None
+    filters = _find_name_filters(args)
+    for pattern, ignore_case in filters:
+        for name in _PROTECTED_FILE_NAMES:
+            if fnmatch.fnmatch(name.lower() if ignore_case else name,
+                               pattern.lower() if ignore_case else pattern):
+                return reachable[0]
+    return None if filters else reachable[0]
+
+
+def _xargs_command(args: list[str]) -> int:
+    """Index of the command `xargs` runs, past its own options (GNU's grammar, `--` included)."""
+    index = 0
+    while index < len(args):
+        token = args[index]
+        if token == "--":
+            return index + 1
+        if not token.startswith("-") or token == "-":
+            return index
+        index += 1
+        if token.startswith("--"):
+            name, equals, _ = token.partition("=")
+            index += bool(name in _XARGS_LONG_VALUE_OPTIONS and not equals)
+            continue
+        for position, char in enumerate(token[1:]):
+            if char in _XARGS_VALUE_OPTIONS:
+                # `-n1` carries its value, `-0n 1` takes the next word (a bundle ends on the value).
+                index += position == len(token) - 2
+                break
+    return index
+
+
+def _launcher_candidates(name: str, args: list[str]) -> list[list[str]]:
+    """The argv of each program a launcher word hands over (`busybox APP`, `xargs CMD`, `find -exec`)."""
+    if name == "busybox":  # busybox [applet] [args...]
+        return [args]
+    if name == "xargs":  # xargs [options] [command [args...]]
+        return [args[_xargs_command(args):]]
+    from approval.detection.shell_commands import _find_actions
+
+    # find [paths] [expression] -exec|-execdir [command [args...]] {} ;|+
+    # One variant reaches here with the shell's `\;` already joined into `_`.
+    return list(_find_actions(["find", *(";" if argument == "_" else argument for argument in args)]))
+
+
+def _launched_editors(
+    name: str, args: list[str], depth: int = 0,
+) -> list[tuple[str, list[str]]]:
     """The in-place editors a launcher word runs, as ``(family, the editor's own args)``.
 
     `busybox sed -i …`, `xargs [-options] sed -i …` and every `find … -exec/-execdir sed -i … {} ;|+`
-    hand their argv to a program that the word walk stops at, so the editor behind them is read here.
-    """
-    from approval.detection.shell_commands import _find_actions
+    hand their argv to a program the word walk stops at. Each argv is peeled the way a command segment
+    is — env assignments and wrappers (`sudo`, `env`, `nice`, …) included — so the editor behind them
+    is read even as `xargs sudo sed -i …` or `find … -exec env LC_ALL=C sed -i … {} +`."""
+    from approval.detection.shell_commands import _as_text, _commands
 
-    if name == "busybox":  # busybox [applet] [args...]
-        candidates = [args]
-    elif name == "xargs":  # xargs [options] [command [args...]]
-        index = 0
-        while index < len(args) and args[index].startswith("-") and args[index] != "-":
-            index += 2 if len(args[index]) == 2 and args[index][1] in _XARGS_VALUE_OPTIONS else 1
-        candidates = [args[index:]]
-    else:  # find [paths] [expression] -exec|-execdir [command [args...]] {} ;|+
-        candidates = list(_find_actions(["find", *args]))
-    return [(family, candidate[1:]) for candidate in candidates
-            if candidate and (family := _command_name(candidate[0])) in _IN_PLACE_EDITORS]
+    launched: list[tuple[str, list[str]]] = []
+    for candidate in _launcher_candidates(name, args):
+        for command in _commands(_as_text(candidate)):
+            if (family := _command_name(command.name)) in _IN_PLACE_EDITORS:
+                launched.append((family, command.argv[1:]))
+            elif depth < _MAX_LAUNCHER_DEPTH and command.name in _LAUNCHERS:
+                launched.extend(_launched_editors(command.name, command.argv[1:], depth + 1))
+    return launched
 
 
 def _editor_hit(
@@ -355,9 +458,9 @@ def _editor_hit(
     for word in (*operands, *programs):
         if _protected_word(word, cwd):
             return word
-    # `find <dir> -name config.yaml -exec sed -i … {} +` names its file at run time: the search's own
-    # directory decides, and only a protected one counts.
-    if _is_protected_dir(placeholder) and (not operands or any("{}" in word for word in operands)):
+    # `find <path> … -exec sed -i … {} +` names its file at run time, so the search decides (see
+    # `_find_target`): the caller passes that path only when it can reach a protected file.
+    if placeholder is not None and (not operands or any("{}" in word for word in operands)):
         return placeholder
     return None
 
@@ -468,7 +571,7 @@ class InPlaceHermesEditMatcher:
 
     def _launcher_hit(self, name: str, args: list[str], cwd: str | None) -> str | None:
         """The protected path an in-place editor behind a launcher (`busybox`, `xargs`, `find`) rewrites."""
-        placeholder = _find_start(args, cwd) if name == "find" else None
+        placeholder = _find_target(args, cwd) if name == "find" else None
         for family, launched in _launched_editors(name, args):
             if (hit := _editor_hit(family, launched, cwd, placeholder)) is not None:
                 return hit

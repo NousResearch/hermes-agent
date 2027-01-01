@@ -247,6 +247,8 @@ def test_a_cd_argument_does_not_settle_the_cd_before_its_operators(command):
     # A pipe inside the substitution still has to be seen through the enclosing scope's open command:
     # the outer `cd` is what the substitution inherits, and its own `cd` is a pipeline stage.
     "cd ~/.hermes && echo $(ls | cd /tmp && sed -i s/a/b/ config.yaml)",
+    # The `|` is inside a comment, so the `cd` on the next line is not a pipeline stage.
+    "echo $(true # |\ncd ~/.hermes && sed -i s/a/b/ config.yaml)",
 ])
 def test_a_pipe_inside_a_substitution_is_still_seen(command):
     assert _hit(command) == DESCRIPTION, command
@@ -291,6 +293,28 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     "find ~/.hermes -name .env -exec sed -i 's/a/b/' {} \\;",
     "cd ~/.hermes && find . -name config.yaml -exec sed -i 's/a/b/' {} +",
     "find ~/.hermes/profiles/work -name .env -execdir perl -pi -e 's/a/b/' {} +",
+    # A launcher behind a wrapper, and a wrapper behind a launcher.
+    "find ~/.hermes -name config.yaml -exec sudo sed -i 's/a/b/' {} +",
+    "find ~/.hermes -name config.yaml -exec env LC_ALL=C sed -i 's/a/b/' {} +",
+    "xargs sudo sed -i 's/a/b/' ~/.hermes/config.yaml",
+    "xargs busybox sed -i 's/a/b/' ~/.hermes/config.yaml",
+    # Bundled and long xargs options that take a value.
+    "xargs -0n 1 sed -i 's/a/b/' ~/.hermes/config.yaml",
+    "xargs -rI {} sed -i 's/a/b/' ~/.hermes/.env",
+    "xargs --max-args 1 sed -i 's/a/b/' ~/.hermes/config.yaml",
+    "xargs --max-procs 4 sed -i 's/a/b/' ~/.hermes/config.yaml",
+    # Several `-exec` actions: the second one edits the file the filter allows.
+    "find ~/.hermes -name config.yaml -exec echo {} \\; -exec sed -i 's/a/b/' {} \\;",
+    "find ~/.hermes -exec true \\; -exec sed -i 's/a/b/' ~/.hermes/config.yaml \\;",
+    # The search's own paths: a file named directly, the profiles root, a leading option, a second path.
+    "find ~/.hermes/config.yaml -exec sed -i 's/a/b/' {} +",
+    "find ~/.hermes/profiles -name config.yaml -exec sed -i 's/a/b/' {} +",
+    "find -L ~/.hermes -name config.yaml -exec sed -i 's/a/b/' {} +",
+    "find /tmp ~/.hermes -name config.yaml -exec sed -i 's/a/b/' {} +",
+    # A filter that can match a protected name, in either case, or through an `-o` branch.
+    "find ~/.hermes -name '*.yaml' -exec sed -i 's/a/b/' {} +",
+    "find ~/.hermes -iname '.ENV*' -exec sed -i 's/a/b/' {} +",
+    "find ~/.hermes -name '*.md' -o -name config.yaml -exec sed -i 's/a/b/' {} +",
 ])
 def test_an_editor_behind_a_launcher_is_read(command):
     assert _hit(command) == DESCRIPTION, command
@@ -303,6 +327,10 @@ def test_an_editor_behind_a_launcher_is_read(command):
     "find /tmp -name '*.md' -exec sed -i 's/a/b/' {} +",
     "find ~/.hermes -name '*.md' -exec ls {} \\;",
     "xargs ls ~/.hermes/config.yaml",
+    # A filter that cannot match a protected name leaves `{}` unknown, as does a search elsewhere.
+    "find ~/.hermes -name '*.md' -exec sed -i 's/a/b/' {} +",
+    "find ~/.hermes -name config.yaml.bak -exec sed -i 's/a/b/' {} +",
+    "find /tmp -name config.yaml -exec sed -i 's/a/b/' {} +",
 ])
 def test_a_launched_non_edit_or_unrelated_search_stays_clean(command):
     assert _hit(command) is None, command

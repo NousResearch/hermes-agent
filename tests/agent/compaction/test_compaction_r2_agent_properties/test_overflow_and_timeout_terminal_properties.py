@@ -20,9 +20,8 @@
 #   * the model server and the summariser behind it (network boundary): scripted ``Error`` / ``Text`` /
 #     ``ToolCall`` / ``Hang`` responses, and ``Raw`` SSE bodies that stream some text and then an SSE ``error``
 #     event (the shape a proxy sends when the upstream dies mid-stream);
-#   * the Stop issuer (a frontend thread): the summary responder, or a thread woken by it, calls the agent's real
-#     ``hard_interrupt()`` (A7: the ordinary ``interrupt()``) while the turn is inside a compaction or the
-#     compressed-retry pause;
+#   * the Stop issuer (a frontend thread): the summary responder calls the agent's real ``hard_interrupt()``
+#     (A7: the ordinary ``interrupt()``) while the turn is inside a compaction;
 #   * a heavy tool schema appended to the real agent's ``tools`` list (a large MCP/plugin tool), so the request's
 #     tool overhead dwarfs its messages;
 #   * output sinks the CLI and gateway install: ``status_callback`` (constructor argument), ``stream_delta_callback``
@@ -32,9 +31,9 @@
 # Every example sets ``compression.prepare_ahead: false`` so no background checkpoint request competes with the turn's
 # own summary requests (each summary request is matched to one planned answer, in order).
 #
-# Two properties call a production turn helper directly on the real agent, because the moment they pin has no
-# network edge a Stop could be timed against: the retry-pause helpers with a Stop already pending (A6), and the
-# 413 image shrink with a Stop pending when the shrink returns (A10).
+# Three properties call a production turn helper directly on the real agent, because the moment they pin has no
+# network edge a Stop could be timed against: the retry helpers with a Stop (A6) or a redirect (A4)
+# already pending, and the 413 image shrink with a Stop pending when the shrink returns (A10).
 #
 # Properties:
 #   A1. A provider rejection the turn cannot recover from ends it failed, and only an overflow of the session's own
@@ -46,10 +45,11 @@
 #       exhaustion); the same death on a payload-too-large error keeps the ordinary continuation.
 #   A3. A Stop during an overflow recovery pass (context-length 400 or the long-context tier 429) ends the turn
 #       interrupted with the recovery's own Stop text after the one rejected request, never failed or exhausted.
-#   A4. A Stop during the compressed-retry pause ends the pause at once with the pause's Stop text; no resend.
+#   A4. After an overflow pass the compacted request is resent at once: no sleep and no provider-wait
+#       receipt. A pending redirect arms its own restart instead.
 #   A5. A Stop during a turn-start pass (threshold preflight or idle compaction) ends the turn interrupted with no
 #       request sent; after an idle pass the preflight does not run.
-#   A6. A pending Stop wins the retry pause whatever its length, zero included, and never arms the restart.
+#   A6. A pending Stop wins a retry wait whatever its length, zero included, and never arms the compressed restart.
 #   A7. An ordinary interrupt the stalled pass outlives until it times out, during the forced pre-API re-check
 #       pass after a provider overflow, ends the turn interrupted, never as the typed compression timeout the same
 #       stall alone produces (A11), and nothing more is sent.
@@ -86,7 +86,6 @@ import logging
 import os
 import re
 import tempfile
-import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -122,7 +121,7 @@ _a_OUTPUT_CAP_UNPARSED = "max_tokens exceeds the model's output limit"
 _a_STREAM_OVERFLOW = "This model's maximum context length is 128000 tokens. However, you requested 140000 tokens."
 _a_STREAM_413 = "Request payload too large (413): 5MB exceeds the 4MB limit"
 _a_RECOVERY_STOP_TEXT = "Operation interrupted: reducing the request after the provider rejected its size."
-_a_PAUSE_STOP_TEXT = "Operation interrupted: waiting to retry after context compression."
+_a_RESTART_STOP_TEXT = "Operation interrupted: waiting to retry after context compression."
 
 
 @pytest.fixture(scope="module")
@@ -349,28 +348,43 @@ def test_a3_stop_during_overflow_recovery_ends_the_turn_interrupted(a_llm, kind)
         assert not chat.said("retrying")  # no buffered retry diagnostics were replayed
 
 
-# -- A4. Stop during the compressed-retry pause ------------------------------------------------------------------
+# -- A4. the compressed retry goes out at once -------------------------------------------------------------------
 
 
-@_a_PINNED
-@given(delay=st.sampled_from([0.6, 0.9]))
-def test_a4_stop_during_the_retry_pause_ends_it_at_once(a_llm, delay):
+@_a_CELLS
+@example(kind="context_400")
+@example(kind="payload_413")
+@example(kind="long_context_429")
+@given(kind=st.sampled_from(["context_400", "payload_413", "long_context_429"]))
+def test_a4_the_compressed_retry_goes_out_without_a_wait_or_a_wait_receipt(a_llm, fake_clock, kind):
+    from agent import turn_interrupt_exit
+
     server, home = a_llm
-    with _a_chat(server, home, plan=("ok",), script=lambda _r: Error(400, _a_PROMPT_TOO_LONG)) as chat:
-        def stopper() -> None:
-            deadline = time.monotonic() + 30
-            while not chat.summaries and time.monotonic() < deadline:
-                time.sleep(0.02)
-            time.sleep(delay)  # health: allow HX013 -- the Stop must land inside the running 2 s retry pause
-            chat.agent.hard_interrupt()
-
-        threading.Thread(target=stopper, daemon=True).start()
+    fake_clock.install(turn_interrupt_exit)  # records every sleep the retry helpers take
+    rejection = {"context_400": Error(400, _a_PROMPT_TOO_LONG), "payload_413": Error(413, "Request entity too large"),
+                 "long_context_429": Error(429, _a_LONG_CONTEXT_429)}[kind]
+    with _a_chat(server, home, script=[rejection, Text("Recovered")]) as chat:
         result = chat.turn("continue", _a_history(24, 4_000))
-        assert result.get("interrupted") is True and not result.get("failed"), result.get("final_response")
-        assert result.get("final_response") == _a_PAUSE_STOP_TEXT
-        assert "compression_exhausted" not in result
-        assert len(chat.mains()) == 1
-        assert chat.said("Retry stopped")
+        assert result.get("completed") is True and result.get("final_response") == "Recovered", result
+        assert chat.summaries and len(chat.mains()) == 2  # compacted, then resent once
+        assert fake_clock.sleep_calls == []
+        assert "retry_receipts" not in result and not chat.said("provider retry wait")
+
+
+def test_a4_a_pending_redirect_arms_its_own_restart_instead_of_the_compressed_one(a_llm):
+    from agent.turn_interrupt_exit import restart_after_compression
+    from agent.turn_retry_state import TurnRetryState
+
+    server, home = a_llm
+    with _a_chat(server, home) as chat:
+        chat.agent._model_request_active.set()  # a redirect is accepted only while a model request is live
+        assert chat.agent.redirect("use the other file") is True
+        retry = TurnRetryState()
+        rows = [{"role": "user", "content": "q"}]
+        assert restart_after_compression(chat.agent, retry, messages=rows, conversation_history=[],
+                                         api_call_count=1) is None
+        assert retry.restart_with_redirected_messages is True
+        assert retry.restart_with_compressed_messages is False
 
 
 # -- A5. Stop during a turn-start pass ---------------------------------------------------------------------------
@@ -433,7 +447,7 @@ def test_a6_a_pending_stop_wins_the_retry_pause_whatever_its_length(a_llm, wait,
         restarted = restart_after_compression(chat.agent, retry, messages=rows, conversation_history=[],
                                               api_call_count=1)
         assert restarted is not None and restarted["interrupted"] is True
-        assert restarted["final_response"] == _a_PAUSE_STOP_TEXT
+        assert restarted["final_response"] == _a_RESTART_STOP_TEXT
         assert retry.restart_with_compressed_messages is False
 
 

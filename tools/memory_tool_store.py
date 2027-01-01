@@ -710,6 +710,10 @@ class MemoryStore:
     def _char_limit(self, target: str) -> int:
         return self.user_char_limit if target == "user" else self.memory_char_limit
 
+    def size(self, target: str) -> tuple[int, int]:
+        """``(characters used, limit)`` of one store."""
+        return self._char_count(target), self._char_limit(target)
+
     def _usage(self, target: str) -> str:
         return f"{self._char_count(target):,}/{self._char_limit(target):,}"
 

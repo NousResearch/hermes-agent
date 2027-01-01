@@ -1,0 +1,81 @@
+# hermes-swarm catalog entry — rendered from the hermes-swarm repository at
+# commit 13193ff0f2ec6a741b36bc8ac70136500ea50c0a (plugin version 0.5.1, requires_hermes >=1.1.1).
+# Rule 13 disclosure is embedded in `description`; rule 21 name == file stem (hermes-swarm.yaml).
+# Rule 7 caution: catalog scanner reports role_hijack at README.md:364 and
+# hermes_swarm/tools.py:1203 (coordinator-turn text on `/swarm <task>`);
+# reviewed_scan_findings is maintainer-only and NOT added here.
+name: hermes-swarm
+title: "hermes-swarm"
+repo: https://github.com/mtlam1028/hermes-swarm
+sha: 13193ff0f2ec6a741b36bc8ac70136500ea50c0a
+description: >-
+  Antigravity-style /swarm for Hermes: a coordinator splits a task across named
+  workers with clean context, a public append-only board carries every handoff,
+  mentions route to wake/steer deliveries, @verifier checks workers, a
+  deterministic @monitor posts a stall nudge, kill is a permanent tombstone and
+  per-worker share/branch worktrees land conflict-safely: a merge conflict is
+  reported as aborted ONLY when `git merge --abort` is verified to succeed; when
+  abort recovery fails the worktree and worker edits are preserved and a
+  retryable abort-failed error is returned (stage `abort_failed`; `MERGE_HEAD`
+  may remain — re-run `git merge --abort` before retry); post-merge cleanup
+  failures retain the worktree binding and return retryable
+  `landed_cleanup_failed` info instead of claiming `landed` (failed
+  commits/merges preserve worker edits). The optional Desktop pane animates live
+  swarm worker activity and message flow while a swarm is active; 0.4.0 adds an
+  Antigravity-style Board / Members / Graph pane — a durable activity strip
+  seeded from board events, a swarm switcher, clickable @name/#seq and
+  session cross-links, and replay for stopped swarms — over an additive
+  read-only board-events API; 0.5.0 adds swarm_admin action=create for
+  headless swarm creation (task/context/card/board); 0.5.1 adds truthful land
+  abort/cleanup reporting and a swarm-board co-install note.
+  Disclosure — adds /swarm commands and five swarm_* tools; injects a coordinator
+  turn on /swarm <task> (needs plugins.entries.hermes-swarm.allow_gateway_injection:
+  true on gateway-backed surfaces); adds a system-prompt section to every new
+  session; runs git commands (rev-parse, worktree add/remove, branch, commit,
+  checkout, merge --abort) through the terminal tool only in branch/land/kill
+  paths; runs one background asyncio @monitor task (no model calls); rewrites the
+  model name (same provider) on llm_request for bound swarm child sessions only;
+  reads <profile>/config.yaml key delegation.worktree_isolation (declared in
+  config_keys); stores plain-text board data in the active profile's
+  plugin-data/hermes-swarm/swarm.db (the Dashboard backend resolves the active
+  profile through plugin services, falling back to HERMES_HOME only when none is
+  resolvable); no network calls or credentials. Every active worker is a full agent session and
+  consumes quota. Native subagent control is handed off to the coordinator's own
+  delegate_task tool (public SDK seam issue #177386). Optional opt-in Desktop pane
+  reads the plugin's own board read-only through /api/plugins/hermes-swarm/board.
+  An optional swarm-to-kanban card bridge (since 0.2.0): /swarm <task> --card <id>
+  [--board <slug>] (or swarm_dispatch card=) binds a swarm to a kanban card and
+  swarm_admin action=sync posts a bounded roster + recent-board summary, with
+  best-effort bind/stop comments, all through the public kanban_comment tool
+  (args task_id/body/board?). Profile-pinned workers (B2) are CUT: plugin tools
+  are profile-confined and each profile opens its own swarm.db, so a cross-profile
+  worker would bind without swarm_post/swarm_read; tracked in public seam issue
+  #178579 (see docs/seam-issues.md). Board schema v2 (swarms.card_id/board_slug)
+  is additive and refuses downgrade by an older plugin.
+maintainer: mtlam1028
+tier: community
+category: automation
+requires_hermes: ">=1.1.1"
+# Stable documentation URL: the repo README at the default branch (`#readme`
+# anchor, the catalog convention), never a blob pinned to the entry's sha.
+docs_url: https://github.com/mtlam1028/hermes-swarm#readme
+version: "0.5.1"
+readme: true
+platforms: [linux, macos]
+known_issues:
+  - "Public SDK has no programmatic delegate_task seam in Hermes v1.1.2 (issue #177386): swarm_dispatch/swarm_relay return exact delegate_task arguments for the coordinator model to call (documented hand-off mode)."
+  - "Repo name collides with bwotec/hermes-swarm (catalog key swarm-board); not a fork. A future core /swarm command (#156407) would collide with this plugin's /swarm command."
+  - "Branch worktrees and land require a persistent local checkout; non-local terminal backends refuse branch mode. Core delegation.worktree_isolation downgrades branch to share with a warning."
+  - "Gateway-backed surfaces need plugins.entries.hermes-swarm.allow_gateway_injection: true for /swarm <task> to inject the coordinator turn. One-shot/cron sessions join children inline."
+  - "Optional Desktop pane (desktop/plugin.js) passes the validate desktop-surface check and its read-only backend was exercised against a real swarm.db, but it was not loaded inside the Electron Desktop app in the build environment."
+  - "Profile-pinned workers (B2) are CUT: plugin tools are profile-confined (tools/registry.py) and each profile opens its own profile-local swarm.db, so a worker delegated to another profile would bind but have no swarm_post/swarm_read (silent board failure). Cross-profile board access is undesigned; tracked in public seam issue #178579 (see docs/seam-issues.md)."
+  - "Co-install unsupported: the catalog plugin swarm-board (bwotec/hermes-swarm, catalog key swarm-board) declares the same swarm_admin, swarm_post and swarm_read tool names, and Hermes core tools/registry.py cannot retain two independent handlers for the same tool name in one scope. Do NOT enable both hermes-swarm and swarm-board in the same profile — the second plugin's same-named handlers are dropped."
+  - "From a kanban-worker coordinator, kanban_comment on a card other than its own task is refused by core (agent/subagents/routes.py _refuse_under_worker_snapshot); swarm_admin sync surfaces the refusal as an error and leaves the swarm intact."
+  - "Per-task profile routing (future B2) is accepted only when the delegation backend DECLARES it (advanced-delegation profile_routes); a vanilla default backend refuses the parameter."
+  - "On non-Linux (macOS) there is no /proc, so process identity degrades to pid-only; a genuine restart that reuses the PID can leave a stale ACTIVE member until the @monitor stall nudge or an explicit stop."
+  - "Board schema v2 adds swarms.card_id/board_slug; an older plugin (schema v1) refuses to open a v2 board (RuntimeError). Do not run an older plugin against an upgraded board (no downgrade)."
+capabilities:
+  provides_tools: [swarm_admin, swarm_dispatch, swarm_post, swarm_read, swarm_relay]
+  provides_hooks: [post_compaction, subagent_start, subagent_stop]
+  provides_middleware: [llm_request]
+  requires_env: []

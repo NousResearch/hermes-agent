@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import socket
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 import pytest
+import requests
 
 from tools.hermes_mail_native import (
     HermesMailApiError,
     HermesMailAuthError,
+    HermesMailTimeoutError,
     HermesMailUnavailableError,
     hermes_mail_claim,
     hermes_mail_control,
@@ -85,8 +92,6 @@ def test_maps_401_to_auth_error() -> None:
 
 
 def test_maps_network_failure_to_unavailable() -> None:
-    import requests
-
     def boom(*_args, **_kwargs):
         raise requests.ConnectionError("offline")
 
@@ -98,20 +103,86 @@ def test_maps_network_failure_to_unavailable() -> None:
         )
 
 
-def test_hermes_mail_control_read_timeout_raises_timeout_error() -> None:
-    import requests
-    from tools.hermes_mail_native import HermesMailTimeoutError
+COMPOSE = {"kind": "compose", "mode": "send", "inboxId": "a@mail.test", "to": ["b@test.com"]}
 
-    def slow_post(*_args, **_kwargs):
-        raise requests.ReadTimeout("timed out")
 
-    with pytest.raises(HermesMailTimeoutError, match="may already have been processed"):
-        hermes_mail_control(
-            {"kind": "compose", "mode": "send", "inboxId": "a@mail.test", "to": ["b@test.com"]},
-            origin_resolver=lambda: "https://portal.test",
-            token_resolver=lambda: "tok",
-            request_fn=slow_post,
-        )
+def _control(action: dict, request_fn, origin: str = "https://portal.test"):
+    return hermes_mail_control(
+        action, origin_resolver=lambda: origin, token_resolver=lambda: "tok", request_fn=request_fn, timeout=5.0
+    )
+
+
+def _raising(exc: Exception):
+    def request_fn(*_args, **_kwargs):
+        raise exc
+
+    return request_fn
+
+
+@pytest.mark.parametrize("request_fn", [
+    _raising(requests.ReadTimeout("timed out")),
+    _raising(requests.ConnectionError("Connection aborted.")),
+    _raising(requests.exceptions.ChunkedEncodingError("cut off")),
+    lambda *_a, **_kw: _FakeResponse(502, {"code": "outcome_unknown", "error": "?"}),
+    lambda *_a, **_kw: _FakeResponse(503, ValueError("html")),
+    lambda *_a, **_kw: _FakeResponse(504, ValueError("html")),
+    lambda *_a, **_kw: _FakeResponse(200, ValueError("cut off")),
+])
+def test_only_a_write_with_a_lost_answer_has_an_unknown_outcome(request_fn) -> None:
+    with pytest.raises(HermesMailTimeoutError, match="Could not confirm whether"):
+        _control(COMPOSE, request_fn)
+    with pytest.raises((HermesMailApiError, HermesMailUnavailableError)) as read:
+        _control({"kind": "list_threads", "inboxId": "a@mail.test"}, request_fn)
+    assert not isinstance(read.value, HermesMailTimeoutError)
+
+
+def test_a_refused_write_is_a_definite_failure() -> None:
+    with pytest.raises(HermesMailApiError) as refused:
+        _control(COMPOSE, lambda *_a, **_kw: _FakeResponse(400, {"code": "invalid_request", "error": "Bad recipient"}))
+    assert refused.value.code == "invalid_request"
+
+
+@contextmanager
+def _portal_that_hangs_up() -> Iterator[str]:
+    """A real server that reads the whole request, then closes the connection without answering."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        def serve() -> None:
+            conn, _ = server.accept()
+            with conn:
+                data = b""
+                while b"compose" not in data:
+                    data += conn.recv(65536)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        yield f"http://127.0.0.1:{server.getsockname()[1]}"
+        thread.join(5)
+
+
+def test_a_real_disconnect_after_sending_is_unknown_but_a_refused_connection_is_not() -> None:
+    with _portal_that_hangs_up() as origin:
+        with pytest.raises(HermesMailTimeoutError):
+            _control(COMPOSE, requests.post, origin)
+    # Nothing listens there any more, so the request cannot have been sent.
+    with pytest.raises(HermesMailUnavailableError) as refused:
+        _control(COMPOSE, requests.post, origin)
+    assert not isinstance(refused.value, HermesMailTimeoutError)
+
+
+@pytest.mark.parametrize("kind", ["approve", "settings", "release", "compose", "rotate_subscribe_link"])
+def test_a_process_a_hermes_turn_started_cannot_act_for_the_person(monkeypatch, kind) -> None:
+    monkeypatch.setenv("HERMES_TURN_LINEAGE", "1")
+    sent: list[str] = []
+
+    def request_fn(*_args, json, **_kwargs):
+        sent.append(json["kind"])
+        return _FakeResponse(200, {"view": {"inboxes": []}})
+
+    with pytest.raises(HermesMailApiError) as refused:
+        _control({"kind": kind, "inboxId": "a@mail.test"}, request_fn)
+    assert refused.value.code == "human_required"
+    _control({"kind": "status"}, request_fn)
+    assert sent == ["status"]
 
 
 def test_tui_gateway_registers_hermes_mail_contracts() -> None:

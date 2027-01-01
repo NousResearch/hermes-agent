@@ -463,7 +463,6 @@ export function SettingsTabPanel({
   onChangeTrustCode,
   onChangeTrustEmail,
   onResetTrust,
-  onTrustCodeSent,
   runAction,
   trustCode,
   trustCodeSentTo,
@@ -476,7 +475,6 @@ export function SettingsTabPanel({
   onChangeTrustCode: (value: string) => void
   onChangeTrustEmail: (value: string) => void
   onResetTrust: () => void
-  onTrustCodeSent: (email: string) => void
   runAction: RunMailAction
   trustCode: string
   trustCodeSentTo: null | string
@@ -552,11 +550,10 @@ export function SettingsTabPanel({
             disabled={busy || !trustEmail.trim() || !inbox.inboxId}
             onClick={() => {
               const email = trustEmail.trim()
-              void runAction({ email, inboxId: inbox.inboxId, kind: 'request_trust_code' }, `Verification code sent to ${email}`).then(res => {
-                if (res && !res.error_message) {
-                  onTrustCodeSent(email)
-                }
-              })
+              void runAction(
+                { email, inboxId: inbox.inboxId, kind: 'request_trust_code' },
+                `Verification code sent to ${email}`
+              )
             }}
             size="sm"
           >

@@ -40,6 +40,7 @@ def handlers(connection):
            for name in ('subagent.steer', 'subagent.interrupt')}}
 
 
+@answers_client
 async def subagent_control(connection, ref, params, *, steer):
     """Desktop's per-child Steer / Stop: only a child of THIS session's live agent (the
     ``subagent.list`` rule). The sidecar handler never held an authority session."""
@@ -47,40 +48,45 @@ async def subagent_control(connection, ref, params, *, steer):
     if (set(params) - fields or not ref.session_id or any(not isinstance(params.get(k), str) or not params[k]
                                                            for k in fields - {'profile'})):
         raise AuthorityRefusal('invalid_params')
-    if ref.session_id not in connection.authority.sessions:
+    authority = connection.authority
+    if ref.session_id not in authority.sessions:
         raise AuthorityRefusal('not_found')
     authorize(connection, ref, params, 'session:control')
-    live, sub = connection.authority.sessions[ref.session_id], params['subagent_id']
-    target = physical_target(connection.authority, ref)  # reads storage: before the event lock
-    with live.event_stream.lock:
-        _require_current_route(connection.authority, ref, target=target)
-        parent, records = _owner_objects(connection.authority, ref)
-        child = next((r['agent'] for r in records if r.get('subagent_id') == sub), None)
-    if not steer and child is None:  # not live yet: this session's own continue may hold it before its start
-        from agent.subagents.auto_resume import stop_unregistered_continue
-        recorded = await asyncio.to_thread(stop_unregistered_continue, parent, sub)
-        with live.event_stream.lock:  # it attached meanwhile: stop the running child itself
-            if connection.authority.sessions.get(ref.session_id) is not live:
-                raise AuthorityRefusal('stale_generation')
-            _require_current_route(connection.authority, ref, target=target)
-            owner, records = _owner_objects(connection.authority, ref)
-            if owner is not parent:
-                raise AuthorityRefusal('stale_generation')
-            if recorded:
-                return {'found': True, 'subagent_id': sub}
+    live, sub = authority.sessions[ref.session_id], params['subagent_id']
+
+    def run():
+        target = physical_target(authority, ref)  # reads storage: before the event lock
+        with live.event_stream.lock:
+            _require_current_route(authority, ref, target=target)
+            parent, records = _owner_objects(authority, ref)
             child = next((r['agent'] for r in records if r.get('subagent_id') == sub), None)
-        if child is None and recorded is None:
-            raise AuthorityRefusal('storage_unavailable')
-    if not steer:
-        from agent.subagents.registry import interrupt_child
-        return {'found': interrupt_child(child, sub, source='Desktop'),
-                'subagent_id': sub}
-    from agent.subagents import registry
-    with registry._active_subagents_lock:  # linearized with the child's final steer drain
-        record = registry._active_subagents.get(sub)
-        queued = bool(child is not None and record and record.get('agent') is child and record.get('accepting_steer')
-                      and child.steer(params['text']))
-    return {'status': 'queued' if queued else 'rejected', 'subagent_id': sub, 'text': params['text']}
+        if not steer and child is None:  # not live yet: this session's own continue may hold it before its start
+            from agent.subagents.auto_resume import stop_unregistered_continue
+            recorded = stop_unregistered_continue(parent, sub)
+            with live.event_stream.lock:  # it attached meanwhile: stop the running child itself
+                if authority.sessions.get(ref.session_id) is not live:
+                    raise AuthorityRefusal('stale_generation')
+                _require_current_route(authority, ref, target=target)
+                owner, records = _owner_objects(authority, ref)
+                if owner is not parent:
+                    raise AuthorityRefusal('stale_generation')
+                if recorded:
+                    return {'found': True, 'subagent_id': sub}
+                child = next((r['agent'] for r in records if r.get('subagent_id') == sub), None)
+            if child is None and recorded is None:
+                raise AuthorityRefusal('storage_unavailable')
+        if not steer:
+            from agent.subagents.registry import interrupt_child
+            return {'found': interrupt_child(child, sub, source='Desktop'),
+                    'subagent_id': sub}
+        from agent.subagents import registry
+        with registry._active_subagents_lock:  # linearized with the child's final steer drain
+            record = registry._active_subagents.get(sub)
+            queued = bool(child is not None and record and record.get('agent') is child and record.get('accepting_steer')
+                          and child.steer(params['text']))
+        return {'status': 'queued' if queued else 'rejected', 'subagent_id': sub, 'text': params['text']}
+
+    return await to_thread(partial(_while_live, authority, live, ref, run))
 
 
 async def show_tools(connection, ref, params):
@@ -280,6 +286,7 @@ def _reachable_upload_home(connection, raw_home) -> bool:
         return False
 
 
+@answers_client
 async def approvals(connection, ref, params, *, ack=False):
     """The Desktop's approval replay (``approval.pending``) and card ack (``approval.received``)
     over the owner's generation-bound prompt projection. Left to the legacy sidecar they answered
@@ -294,19 +301,26 @@ async def approvals(connection, ref, params, *, ack=False):
         raise AuthorityRefusal('not_found')
     authorize(connection, ref, params, 'session:read')
     live = authority.sessions[ref.session_id]
-    with live.event_stream.lock:
-        pending = [(route, prompt) for route, prompt in live.controls.pending.values() if prompt['kind'] == 'approval']
-    if ack:
-        from approval.gate import ack_gateway_approval
-        route = next((route for route, prompt in pending if prompt['prompt_id'] == params['request_id']), None)
-        return {'acknowledged': route is not None and ack_gateway_approval(route, params['request_id'])}
-    # The replay redraws the card in place: without its kind a schedule card comes back as a command card.
-    return {'approvals': [{'request_id': prompt['prompt_id'], 'command': prompt['command'],
-                           'description': prompt['description'], 'choices': list(prompt['choices']),
-                           'allow_permanent': 'always' in prompt['choices'],
-                           **({'kind': prompt['approval_kind']} if 'approval_kind' in prompt else {}),
-                           **({'jobs': deepcopy(prompt['jobs'])} if 'jobs' in prompt else {})}
-                          for _, prompt in pending]}
+
+    def run():
+        with live.event_stream.lock:
+            if authority.sessions.get(ref.session_id) is not live:
+                raise AuthorityRefusal('not_found')
+            pending = [(route, prompt) for route, prompt in live.controls.pending.values()
+                       if prompt['kind'] == 'approval']
+        if ack:
+            from approval.gate import ack_gateway_approval
+            route = next((route for route, prompt in pending if prompt['prompt_id'] == params['request_id']), None)
+            return {'acknowledged': route is not None and ack_gateway_approval(route, params['request_id'])}
+        # The replay redraws the card in place: without its kind a schedule card comes back as a command card.
+        return {'approvals': [{'request_id': prompt['prompt_id'], 'command': prompt['command'],
+                               'description': prompt['description'], 'choices': list(prompt['choices']),
+                               'allow_permanent': 'always' in prompt['choices'],
+                               **({'kind': prompt['approval_kind']} if 'approval_kind' in prompt else {}),
+                               **({'jobs': deepcopy(prompt['jobs'])} if 'jobs' in prompt else {})}
+                              for _, prompt in pending]}
+
+    return await to_thread(run)
 
 
 @answers_client
@@ -333,7 +347,7 @@ async def read(connection, ref, params, *, kind):
 
         def run():
             # The receipt and lineage reads touch state.db, so they run BEFORE the event lock (no storage
-            # I/O under it: persistence.core.io_guard): ``approval.pending`` takes that lock on the loop.
+            # I/O under it: persistence.core.io_guard) so streamed tokens and approval polls never stall on storage.
             target = physical_target(authority, ref)
             if kind == 'tail':
                 # Transcript file I/O runs AFTER releasing live.event_stream.lock so streamed tokens never stall on disk.

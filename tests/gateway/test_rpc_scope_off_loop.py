@@ -219,3 +219,146 @@ async def test_subagent_tail_reads_transcript_outside_event_stream_lock(monkeypa
     result = await session_ancillary.read(connection, ref, {"session_id": "s1", "subagent_id": "sa-1"}, kind="tail")
     assert result == {"subagent_id": "sa-1", "available": True, "text": "hello tail", "truncated": False}
     assert reads_under_lock == [0], f"disk I/O ran under event_stream.lock: {reads_under_lock}"
+
+
+@pytest.mark.asyncio
+async def test_subagent_control_offloads_storage_and_locks_off_the_loop(monkeypatch):
+    """``subagent.interrupt`` and ``subagent.steer`` run ``physical_target``,
+    ``event_stream.lock``, ``interrupt_child``, and ``_active_subagents_lock`` in a worker thread."""
+    from agent.subagents import registry
+    from gateway import session_ancillary
+
+    loop_thread = threading.get_ident()
+    target_threads = []
+    interrupt_threads = []
+    steer_threads = []
+
+    class _Child:
+        def steer(self, text):
+            steer_threads.append((threading.get_ident(), text))
+            return True
+
+    child = _Child()
+    lock = _RecordingLock()
+    live = SimpleNamespace(event_stream=SimpleNamespace(lock=lock), source=None)
+    authority = SimpleNamespace(sessions={"s1": live}, persistence=None)
+    ref = SimpleNamespace(session_id="s1", profile_id="fixture")
+    connection = SimpleNamespace(authority=authority)
+
+    monkeypatch.setattr(session_ancillary, "authorize", lambda *a, **k: None)
+    monkeypatch.setattr(
+        session_ancillary,
+        "physical_target",
+        lambda *a, **k: (target_threads.append(threading.get_ident()), "s1")[1],
+    )
+    monkeypatch.setattr(session_ancillary, "_require_current_route", lambda *a, **k: None)
+    monkeypatch.setattr(
+        session_ancillary,
+        "_owner_objects",
+        lambda *a, **k: (None, [{"subagent_id": "sa-1", "agent": child}]),
+    )
+    monkeypatch.setattr(
+        registry,
+        "interrupt_child",
+        lambda *a, **k: (interrupt_threads.append(threading.get_ident()), True)[1],
+    )
+    monkeypatch.setitem(registry._active_subagents, "sa-1", {"agent": child, "accepting_steer": True})
+
+    stop_result = await session_ancillary.subagent_control(
+        connection, ref, {"session_id": "s1", "subagent_id": "sa-1"}, steer=False
+    )
+    assert stop_result == {"found": True, "subagent_id": "sa-1"}
+
+    steer_result = await session_ancillary.subagent_control(
+        connection, ref, {"session_id": "s1", "subagent_id": "sa-1", "text": "pivot"}, steer=True
+    )
+    assert steer_result == {"status": "queued", "subagent_id": "sa-1", "text": "pivot"}
+
+    assert target_threads and loop_thread not in target_threads
+    assert lock.threads and loop_thread not in lock.threads
+    assert interrupt_threads and loop_thread not in interrupt_threads
+    assert steer_threads == [(steer_threads[0][0], "pivot")] and steer_threads[0][0] != loop_thread
+
+
+@pytest.mark.asyncio
+async def test_subagent_control_retired_session_mid_dispatch_is_not_found(monkeypatch):
+    """Retiring the session while ``subagent_control`` awaits the event lock returns ``not_found``."""
+    from gateway import session_ancillary
+    from persistence.core.errors import AuthorityRefusal
+
+    holder = {}
+    lock = _RecordingLock(on_enter=lambda: holder["authority"].sessions.pop("s1"))
+    live = SimpleNamespace(event_stream=SimpleNamespace(lock=lock), source=None)
+    authority = SimpleNamespace(sessions={"s1": live}, persistence=None)
+    holder["authority"] = authority
+    ref = SimpleNamespace(session_id="s1", profile_id="fixture")
+    connection = SimpleNamespace(authority=authority)
+
+    monkeypatch.setattr(session_ancillary, "authorize", lambda *a, **k: None)
+    monkeypatch.setattr(session_ancillary, "physical_target", lambda *a, **k: "s1")
+
+    with pytest.raises(AuthorityRefusal) as exc:
+        await session_ancillary.subagent_control(
+            connection, ref, {"session_id": "s1", "subagent_id": "sa-1"}, steer=False
+        )
+    assert str(exc.value) == "not_found"
+    assert lock.threads and threading.get_ident() not in lock.threads
+
+
+@pytest.mark.asyncio
+async def test_approvals_pending_and_received_run_off_the_loop(monkeypatch):
+    """``approval.pending`` and ``approval.received`` acquire ``event_stream.lock`` and call
+    ``ack_gateway_approval`` in a worker thread instead of blocking the event loop."""
+    from approval import gate
+    from gateway import session_ancillary
+    from persistence.core.errors import AuthorityRefusal
+
+    loop_thread = threading.get_ident()
+    ack_threads = []
+    prompt = {
+        "kind": "approval",
+        "prompt_id": "req-1",
+        "command": "rm -rf build",
+        "description": "clean build",
+        "choices": ["once", "always"],
+    }
+    lock = _RecordingLock()
+    live = SimpleNamespace(
+        event_stream=SimpleNamespace(lock=lock),
+        controls=SimpleNamespace(pending={"k": ("route-1", prompt)}),
+    )
+    authority = SimpleNamespace(sessions={"s1": live}, persistence=None)
+    ref = SimpleNamespace(session_id="s1", profile_id="fixture")
+    connection = SimpleNamespace(authority=authority)
+
+    monkeypatch.setattr(session_ancillary, "authorize", lambda *a, **k: None)
+    monkeypatch.setattr(
+        gate,
+        "ack_gateway_approval",
+        lambda route, req_id: (ack_threads.append((threading.get_ident(), route, req_id)), True)[1],
+    )
+
+    pending_res = await session_ancillary.approvals(connection, ref, {"session_id": "s1"}, ack=False)
+    assert pending_res == {
+        "approvals": [{
+            "request_id": "req-1",
+            "command": "rm -rf build",
+            "description": "clean build",
+            "choices": ["once", "always"],
+            "allow_permanent": True,
+        }]
+    }
+    ack_res = await session_ancillary.approvals(
+        connection, ref, {"session_id": "s1", "request_id": "req-1"}, ack=True
+    )
+    assert ack_res == {"acknowledged": True}
+    assert len(lock.threads) == 2 and loop_thread not in lock.threads
+    assert ack_threads == [(ack_threads[0][0], "route-1", "req-1")] and ack_threads[0][0] != loop_thread
+
+    # Session retired before worker enters event_stream.lock -> not_found
+    retire_lock = _RecordingLock(on_enter=lambda: authority.sessions.pop("s1"))
+    live.event_stream.lock = retire_lock
+    with pytest.raises(AuthorityRefusal) as exc:
+        await session_ancillary.approvals(connection, ref, {"session_id": "s1"}, ack=False)
+    assert str(exc.value) == "not_found"
+    assert retire_lock.threads and loop_thread not in retire_lock.threads

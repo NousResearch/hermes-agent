@@ -13,7 +13,8 @@ Env vars (config.yaml ``matrix:`` keys alias several — env wins):
   MATRIX_AUTO_THREAD (default true), MATRIX_DM_AUTO_THREAD, MATRIX_DM_MENTION_THREADS,
   MATRIX_SESSION_SCOPE auto|room|thread; MATRIX_MAX_MESSAGE_LENGTH (UTF-8 bytes, default/max 15000),
   MATRIX_MAX_MEDIA_BYTES, MATRIX_ROOM_IDENTITY_TTL_SECONDS; MATRIX_APPROVAL_REQUIRE_SENDER (default
-  true), MATRIX_APPROVAL_TIMEOUT_SECONDS (default 300).
+  true), MATRIX_APPROVAL_TIMEOUT_SECONDS (default 300); MATRIX_BOT_COMMANDS (default true: advertise
+  Hermes slash commands as MSC4391 command descriptions in every joined room).
 
 Note: any room with <=2 joined members is auto-classified as a DM (see
 ``_resolve_room_identity``), regardless of ``m.direct`` account data or an explicit room name —
@@ -44,7 +45,7 @@ from dataclasses import dataclass, field
 
 from html import escape as _html_escape, unescape as _html_unescape
 from pathlib import Path
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, Iterable, Optional, Set
 
 from agent.i18n import t
 from gateway.platforms.base import approval_expired_text, approval_kind_scope, ea_t
@@ -180,6 +181,16 @@ def _normalize_matrix_bang_command(text: str) -> str:
 # The user pill that opens ``formatted_body``, past any quoted reply: (linked user ID, visible label).
 _MATRIX_LEADING_PILL_RE = re.compile(
     r"""\s*(?:<mx-reply>.*?</mx-reply>\s*)?(?:<p>\s*)?<a\s[^>]*?href=["']https://matrix\.to/#/([^"']+)["'][^>]*>(.*?)</a>""", re.IGNORECASE | re.DOTALL)
+
+
+def _normalize_matrix_command_text(text: str, source_content: Optional[dict] = None) -> str:
+    """Map a Matrix bot-command invocation (MSC4391) and ``!command`` aliases onto Hermes
+    ``/command`` text, so a client's command picker reaches the same dispatcher as typed chat."""
+    if isinstance(source_content, dict) and source_content:
+        from plugins.platforms.matrix.adapter_commands import normalize_bot_command
+        text = normalize_bot_command(source_content, text)
+    return _normalize_matrix_bang_command(text)
+
 
 # Reply fallback prefix: "> <@alice:example.org> quoted\n> more\n\nactual reply".
 _MATRIX_REPLY_FALLBACK_PILL_RE = re.compile(r"^>\s*<(@[^>]+)>\s*(.*)$")
@@ -662,6 +673,8 @@ class MatrixAdapter(BasePlatformAdapter):
     supports_code_blocks = True  # Matrix renders fenced code blocks (HTML/markdown)
     splits_long_messages = True  # send() chunks via truncate_message(max_message_length)
     typed_command_prefix = "!"  # clients reserve typed "/" for local commands; "!command" always reaches Hermes
+    _bot_commands: bool = True
+    _bot_commands_task: Optional[asyncio.Task] = None
     # Class-level defaults keep object.__new__-built test instances working.
     max_message_length = DEFAULT_MAX_MESSAGE_LENGTH
     _SPLIT_THRESHOLD = DEFAULT_MAX_MESSAGE_LENGTH - 100
@@ -743,6 +756,8 @@ class MatrixAdapter(BasePlatformAdapter):
         # clients). 5s is empirically safe; if it must be tunable, use config.yaml not env.
         self._reaction_redaction_delay_seconds = 5.0
         self._reaction_redaction_tasks: set[asyncio.Task] = set()
+        self._bot_commands: bool = self._extra_truthy(config, "bot_commands", "MATRIX_BOT_COMMANDS", "true")
+        self._bot_commands_pending: set[str] = set()
         self._proxy_url: str | None = resolve_proxy_url(platform_env_var="MATRIX_PROXY")
         if self._proxy_url:
             logger.info("Matrix: proxy configured — %s", safe_proxy_url_for_log(self._proxy_url))
@@ -1225,6 +1240,7 @@ class MatrixAdapter(BasePlatformAdapter):
         self._sync_task = asyncio.create_task(self._sync_loop())
         self._mark_connected()
         self._wire_plugin_handlers(self._client)  # plugin-registered native handlers
+        self._schedule_bot_commands_publish(set(self._joined_rooms))
         return True
 
     async def disconnect(self) -> None:
@@ -1245,6 +1261,11 @@ class MatrixAdapter(BasePlatformAdapter):
                 await asyncio.gather(*pending, return_exceptions=True)
         self._invite_join_tasks.clear()
         self._reaction_redaction_tasks.clear()
+        bot_commands_task = getattr(self, "_bot_commands_task", None)
+        if bot_commands_task is not None and not bot_commands_task.done():
+            bot_commands_task.cancel()
+            await asyncio.gather(bot_commands_task, return_exceptions=True)
+        self._bot_commands_task = None
         if getattr(self, "_crypto_db", None):
             try:
                 await self._crypto_db.stop()
@@ -2052,7 +2073,7 @@ class MatrixAdapter(BasePlatformAdapter):
         media_msgtype = extra.pop("media_msgtype", None)
         if media_msgtype is None:
             # Re-normalize after reply stripping so ``> quoted\n\n!model`` is still a command.
-            body = _normalize_matrix_bang_command(body)
+            body = _normalize_matrix_command_text(body, source_content)
             extra["message_type"] = MessageType.COMMAND if body.startswith("/") else MessageType.TEXT
         elif _is_bare_media_filename(media_msgtype, body):
             body = ""  # transport filename, not user text
@@ -2084,7 +2105,7 @@ class MatrixAdapter(BasePlatformAdapter):
                 self._background_read_receipt(room_id, event_id)  # the claim receipted the voice
                 return
         msg_event = await self._build_inbound_event(
-            room_id, sender, event_id, _normalize_matrix_bang_command(body), source_content, relates_to)
+            room_id, sender, event_id, _normalize_matrix_command_text(body, source_content), source_content, relates_to)
         if msg_event is None:
             return
         if msg_event.message_type == MessageType.TEXT and self._text_batch_delay_seconds > 0:
@@ -2214,6 +2235,33 @@ class MatrixAdapter(BasePlatformAdapter):
         # Join off the sync path; a declared DM is recorded in m.direct once the join lands.
         self._schedule_invite_join(room_id, is_direct=is_direct and bool(inviter), inviter=inviter)
 
+    def _schedule_bot_commands_publish(self, room_ids: Optional[Iterable[str]] = None) -> None:
+        """Advertise Hermes slash commands (MSC4391) off the sync path; no-op when disabled."""
+        if not getattr(self, "_bot_commands", True) or getattr(self, "_ephemeral_send", False):
+            return
+        pending = getattr(self, "_bot_commands_pending", None)
+        if pending is None:
+            self._bot_commands_pending = pending = set()
+        pending.update(str(room_id) for room_id in (room_ids if room_ids is not None else ()) if room_id)
+        if not pending:
+            return
+        task = getattr(self, "_bot_commands_task", None)
+        if task is None or task.done():
+            self._bot_commands_task = asyncio.create_task(self._run_bot_commands_publish())
+
+    async def _run_bot_commands_publish(self) -> None:
+        from plugins.platforms.matrix.adapter_commands import publish_bot_commands
+
+        while self._bot_commands_pending:
+            rooms = sorted(self._bot_commands_pending)
+            self._bot_commands_pending.clear()
+            try:
+                await publish_bot_commands(self, rooms)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("Matrix: bot command publish failed: %s", exc, exc_info=True)
+
     async def _join_room_by_id(self, room_id: str) -> bool:
         if not room_id or room_id in self._joined_rooms:
             return bool(room_id)
@@ -2223,6 +2271,7 @@ class MatrixAdapter(BasePlatformAdapter):
             self._invalidate_room_identities(room_id)
             logger.info("Matrix: joined %s", room_id)
             await self._refresh_dm_cache()
+            self._schedule_bot_commands_publish({room_id})
             return True
         except Exception as exc:
             logger.warning("Matrix: error joining %s: %s", room_id, exc)

@@ -1,5 +1,6 @@
 import type { HermesApiRequest } from '@/global'
 import { browserLaunchProfileOrDefault } from '@/lib/platform'
+import { shellCopy } from '@/lib/shell-copy'
 import { isSignedOutStatus } from '@/lib/signed-out-status'
 
 // The multiplexer applies a park, unpark or standalone change on its 30 s profile rescan, and none
@@ -19,7 +20,12 @@ const profileKey = (profile?: null | string) => profile?.trim() || 'default'
  */
 export class UnservedProfileError extends Error {
   constructor(readonly profile: string) {
-    super(`This gateway does not serve profile "${profile}", so this tab cannot open it.`)
+    super(
+      shellCopy({
+        classic: `This gateway does not serve profile "${profile}", so this tab cannot open it.`,
+        redesign: `This machine does not serve agent "${profile}", so this tab cannot open it.`
+      })
+    )
     this.name = 'UnservedProfileError'
   }
 }
@@ -33,8 +39,14 @@ export class UnservedProfileError extends Error {
  * Only an inventory read (`refresh`) fetches the set. Routing reads the cached answer (`serves`)
  * and never waits on the network. Until a gateway reports the set, every installed profile counts
  * as served, which is how the tab treated them before the set was read.
+ *
+ * `ownProfile` names the profile the gateway runs as: this tab's launch profile on the serving
+ * gateway, the active one a relayed gateway reports (browser-saved-connections.ts).
  */
-export function createServedProfiles(api: <T>(request: HermesApiRequest) => Promise<T>) {
+export function createServedProfiles(
+  api: <T>(request: HermesApiRequest) => Promise<T>,
+  ownProfile: () => null | Promise<null | string | undefined> | string = browserLaunchProfileOrDefault
+) {
   let served: null | Set<string> = null
   // The installed list the last read went with. A reconnect clears it so the next read re-reads.
   let readFor: null | string = null
@@ -43,10 +55,13 @@ export function createServedProfiles(api: <T>(request: HermesApiRequest) => Prom
 
   const read = async () => {
     try {
-      const status = await api<{ gateway_shared_with?: null | string[] }>({
-        path: '/api/status',
-        timeoutMs: SERVED_SET_READ_TIMEOUT_MS
-      })
+      const [status, own] = await Promise.all([
+        api<{ gateway_shared_with?: null | string[] }>({
+          path: '/api/status',
+          timeoutMs: SERVED_SET_READ_TIMEOUT_MS
+        }),
+        ownProfile()
+      ])
 
       // An access token that expired since the tab's last gated request reads as signed out here,
       // and that body omits the set; it is no answer about which profiles are served. Keep the last
@@ -61,7 +76,7 @@ export function createServedProfiles(api: <T>(request: HermesApiRequest) => Prom
 
       // Absent on a backend older than the field; [] on a gateway that serves only its own profile.
       served = Array.isArray(shared)
-        ? new Set([...shared.map(name => profileKey(String(name))), browserLaunchProfileOrDefault()])
+        ? new Set([...shared.map(name => profileKey(String(name))), profileKey(own)])
         : null
     } catch {
       // A failed read keeps the last answer: a status blip must not change which profiles are reachable.
@@ -97,3 +112,5 @@ export function createServedProfiles(api: <T>(request: HermesApiRequest) => Prom
     serves: (profile?: null | string) => served === null || served.has(profileKey(profile))
   }
 }
+
+export type ServedProfiles = ReturnType<typeof createServedProfiles>

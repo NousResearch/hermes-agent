@@ -35,7 +35,7 @@ export interface ClientLocalGatewayEventMap {
    *  layer projects them onto the named prompt listeners and answers over `approval.respond`
    *  / `clarify.respond`. Not part of the generated `tui_gateway` contract. */
   'approval.request': CanonicalPromptEvent & { command?: string; description?: string; choices?: string[]; edit?: unknown }
-  'approval.settled': CanonicalPromptEvent
+  'approval.settled': CanonicalPromptEvent & { reason?: string }
   'clarify.request': CanonicalPromptEvent & { question?: string; choices?: string[]; multi_select?: boolean }
   'clarify.settled': CanonicalPromptEvent
   'dashboard.new_session_requested': { reason?: string }

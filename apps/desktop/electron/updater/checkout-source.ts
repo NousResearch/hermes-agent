@@ -13,15 +13,17 @@ import type { UpdaterStatusWire } from './index'
 
 export interface SourceUpdate extends UpdaterStatusWire {}
 
+export type SourceChannelName = 'stable' | 'canary' | 'main'
+
 export interface SourceUpdateProbe {
   python: string | null
-  git: string
+  git: string | null
   updateRoot: string
   hermesHome: string
   branch?: string
-  channel?: 'main' | 'stable' | 'canary'
+  channel?: SourceChannelName
   /** Persist this install's channel first (the About selector); the check then reports it. */
-  setChannel?: 'main' | 'stable'
+  setChannel?: SourceChannelName
   force?: boolean
   cachePath?: string
   branchConfigPath?: string
@@ -29,10 +31,10 @@ export interface SourceUpdateProbe {
 
 const execute: typeof execFile.__promisify__ = promisify(execFile)
 
-/** The two channels a source checkout can select from Settings. */
-export function sourceChannelName(name: unknown): 'main' | 'stable' {
-  if (name !== 'stable' && name !== 'main') {
-    throw new Error('The update channel must be stable or main.')
+/** The channels a source checkout can select from Settings. */
+export function sourceChannelName(name: unknown): SourceChannelName {
+  if (name !== 'stable' && name !== 'canary' && name !== 'main') {
+    throw new Error('The update channel must be stable, canary, or main.')
   }
 
   return name
@@ -65,9 +67,18 @@ export async function sourceUpdateEnvironment(
   hermesHome: string,
   note?: (message: string) => void
 ): Promise<NodeJS.ProcessEnv> {
+  return installationEnvironment(updateRoot, hermesHome, await updateProxyEnv(process.env, note, updateRoot, hermesHome))
+}
+
+/** The same without the proxy, for a child that only reads this machine: finding one can wait on the network. */
+function installationEnvironment(
+  updateRoot: string,
+  hermesHome: string,
+  proxy: NodeJS.ProcessEnv = {}
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    ...(await updateProxyEnv(process.env, note, updateRoot)),
+    ...proxy,
     ...buildDesktopBackendEnv(),
     HERMES_HOME: hermesHome,
     HERMES_INSTALL_ROOT: updateRoot
@@ -75,7 +86,53 @@ export async function sourceUpdateEnvironment(
 
   delete env.HERMES_RUNTIME_DIR
 
+  // A GUI launch can pin an installed SDK that the active linker cannot read.
+  if (process.platform === 'darwin') {
+    delete env.SDKROOT
+  }
+
   return env
+}
+
+const ACTIVE_WORK_TIMEOUT_MS = 15_000
+
+export interface SourceActiveWork {
+  work: readonly unknown[]
+  /** False when the update could only wait for some of it. */
+  canStop: boolean
+}
+
+/**
+ * What this device's own gateways are running (`hermes_cli/source_active_work.py`), whatever machine
+ * serves the app. Empty when that cannot be told in time: the update then waits for it unasked.
+ */
+export async function readSourceActiveWork(
+  probe: Pick<SourceUpdateProbe, 'hermesHome' | 'python' | 'updateRoot'>,
+  log: (message: string) => void
+): Promise<SourceActiveWork> {
+  try {
+    const managed = existsSync(path.join(probe.updateRoot, 'pm'))
+    const command = managed ? resolveInstallationLauncher(probe.updateRoot, false, probe.hermesHome) : probe.python
+
+    if (!command) {
+      throw new Error('no interpreter for this installation')
+    }
+
+    const { stdout } = await execute(command, [managed ? '--run-module' : '-m', 'hermes_cli.source_active_work'], {
+      cwd: probe.updateRoot,
+      env: installationEnvironment(probe.updateRoot, probe.hermesHome),
+      encoding: 'utf8',
+      timeout: ACTIVE_WORK_TIMEOUT_MS
+    })
+
+    const answer = JSON.parse(stdout) as { active_work?: unknown; can_stop?: unknown }
+
+    return { work: Array.isArray(answer.active_work) ? answer.active_work : [], canStop: answer.can_stop === true }
+  } catch (error) {
+    log(`[updates] could not tell what this device is running: ${error instanceof Error ? error.message : String(error)}`)
+
+    return { work: [], canStop: false }
+  }
 }
 
 /** Python owns config identity and publication checks; this bridge only transports them. */
@@ -110,7 +167,7 @@ export async function readSourceUpdate(probe: SourceUpdateProbe): Promise<Source
     '--home',
     probe.hermesHome,
     '--git',
-    probe.git,
+    probe.git ?? '',
     ...probeFlags(probe)
   ]
 

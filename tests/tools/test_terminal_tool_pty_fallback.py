@@ -2,7 +2,7 @@ import json
 from types import SimpleNamespace
 
 import tools.terminal_tool as terminal_tool_module
-from tools import process_registry as process_registry_module
+from terminal_backends import process_registry as process_registry_module
 
 
 def _base_config(tmp_path):
@@ -154,3 +154,26 @@ def test_prepared_approval_keys_on_the_inferred_background(monkeypatch, tmp_path
     assert prepared_command({"command": "sleep 5 &"}) == "sleep 5"
     assert prepared_command({"command": "sleep 5 &", "pty": False}) == "sleep 5"
     assert [key[0] for key in checked] == ["sleep 5 &", "sleep 5 &", "sleep 5", "sleep 5"]
+
+
+def test_every_reader_of_background_sees_the_inferred_one():
+    """The child's check receipts, the device consent card and the tool deadline read ``background`` too: a pty
+    call without it only starts a session, so its spawn is no passed check and blocks no tool worker."""
+    from agent.subagents.receipts import build_receipts
+    from tools.user_device.dispatch import _describe
+
+    def readers(args):
+        transcript = [
+            {"role": "assistant", "tool_calls": [
+                {"id": "c0", "function": {"name": "terminal", "arguments": json.dumps(args)}}]},
+            {"role": "tool", "tool_call_id": "c0",
+             "content": json.dumps({"exit_code": 0, "output": "Background process started"})},
+        ]
+        summary, _detail = _describe("terminal", args)
+        return build_receipts(transcript) is not None, summary, terminal_tool_module._terminal_deadline_floor(args)
+
+    call = {"command": "pytest tests/a", "timeout": 60}
+    started = (False, "Start a background command: pytest tests/a", None)
+    assert readers({**call, "pty": True}) == started
+    assert readers({**call, "pty": True, "background": True}) == started
+    assert readers(call) == (True, "Run a command: pytest tests/a", 60.0)

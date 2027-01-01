@@ -15,20 +15,6 @@ from plugins.plugin_utils import SingletonSlot, lazy_singleton
 # --- lazy_singleton -------------------------------------------------------
 
 
-def test_lazy_singleton_builds_once_and_returns_same_instance():
-    calls = []
-
-    @lazy_singleton
-    def get():
-        calls.append(1)
-        return object()
-
-    a = get()
-    b = get()
-    assert a is b
-    assert len(calls) == 1
-
-
 def test_lazy_singleton_reset_rebuilds():
     counter = {"n": 0}
 

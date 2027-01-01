@@ -7,8 +7,6 @@ import logging
 import os
 from pathlib import Path
 from tools import tool_backend_helpers
-from tools.environments.docker import docker_runtime_name, find_docker
-from hermes_cli import nous_subscription
 
 logger = logging.getLogger("hermes_cli.setup")
 
@@ -129,7 +127,14 @@ def _setup_backend_local(config: dict) -> None:
     config["terminal"].setdefault("cwd", str(Path.home()))
 
 
+def find_docker() -> str | None:
+    # Deferred: terminal_backends.docker is heavy and this module loads on every hermes_cli.setup import.
+    from terminal_backends.docker import find_docker as _find_docker
+    return _find_docker()
+
+
 def _setup_backend_docker(config: dict) -> None:
+    from terminal_backends.docker import docker_runtime_name
     _setup.print_success("Terminal backend: Docker / Podman")
     docker_exe = find_docker()
     _report_binary(docker_exe, "Docker or Podman not found in PATH!",
@@ -157,12 +162,13 @@ def _setup_backend_modal(config: dict) -> None:
     _setup.print_success("Terminal backend: Modal")
     _setup.print_info("Serverless cloud sandboxes. Each session gets its own container.")
     from tools.managed_tool_gateway import is_managed_tool_gateway_ready
-    from tools.tool_backend_helpers import normalize_modal_mode
+    from tools.tool_backend_helpers import coerce_modal_mode
+    from hermes_cli import nous_subscription
     managed_modal_available = bool(
         tool_backend_helpers.managed_nous_tools_enabled()
         and nous_subscription.get_nous_subscription_features(config).nous_auth_present
         and is_managed_tool_gateway_ready("modal"))
-    modal_mode = normalize_modal_mode(_setup.cfg_get(config, "terminal", "modal_mode"))
+    modal_mode = coerce_modal_mode(_setup.cfg_get(config, "terminal", "modal_mode"))
     use_managed_modal = False
     if managed_modal_available:
         # Default to the configured mode; when unset, to "direct" only if Modal creds exist.
@@ -232,9 +238,13 @@ def _setup_backend_ssh(config: dict) -> None:
     if host and _setup.prompt_yes_no("  Test SSH connection?", True):
         _setup.print_info("  Testing connection...")
         import subprocess
-        ssh_cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", *(["-i", ssh_key] if ssh_key else []),
-                   *(["-p", port] if port and port != "22" else []), f"{user}@{host}" if user else host, "echo ok"]
-        result = subprocess.run(ssh_cmd, timeout=10, **_RUN_KW, check=False)
+        from terminal_backends.remote_common import ssh_connect_timeout  # health: allow PLC0415 -- importing the backends writes to the home; only this test needs them
+        target = [*(["-i", ssh_key] if ssh_key else []), *(["-p", port] if port and port != "22" else []),
+                  # ``--``: a destination starting with a dash is a (bad) host name, never an ssh option.
+                  "--", f"{user}@{host}" if user else host]
+        connect_opts, connect_secs = ssh_connect_timeout(target, default=5)
+        ssh_cmd = ["ssh", "-o", "BatchMode=yes", *connect_opts, *target, "echo ok"]
+        result = subprocess.run(ssh_cmd, timeout=max(10, connect_secs + 5), **_RUN_KW, check=False)
         if result.returncode == 0:
             _setup.print_success("  SSH connection successful!")
         else:
@@ -249,7 +259,8 @@ def _setup_backend_plugin(config: dict, backend: str) -> None:
         _setup.print_success(f"Terminal backend: {provider.display_name}")
         for line in provider.setup_instructions():
             _setup.print_info(line)
-        provider.post_setup()
+        from hermes_cli.plugin_sdk.cli import terminal_ui
+        provider.post_setup_with_ui(terminal_ui())
     except Exception as exc:
         _setup.print_warning(f"Backend plugin setup hook failed: {exc}")
 

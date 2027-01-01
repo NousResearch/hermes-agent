@@ -41,10 +41,11 @@ async def test_prompt_cancel_stops_a_started_turn_without_a_follow_up_interrupt(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('batch', [False, True])
 async def test_prompt_cancel_of_a_transferred_steer_is_refused_and_leaves_its_receiving_turn_running(
-        tmp_path, monkeypatch):
+        tmp_path, monkeypatch, batch):
     """B was steered into running A and A never read its text. B reads started (as A's claim), but
-    cancelling it must not stop A: it is refused, and B goes back to its queue place and runs once."""
+    cancelling it (single or batch) must not stop A: B goes back to its queue place and runs once."""
     from tests.gateway.test_prompt_queued_controls import _call, _connection, _ledger, interactive
     from tests.gateway.test_prompt_queued_transfer import BufferedAgent, _drained
     from tests.waiting import async_wait_until
@@ -79,11 +80,15 @@ async def test_prompt_cancel_of_a_transferred_steer_is_refused_and_leaves_its_re
         queued = await _submit(authority, 'follow-up')
         conn = _connection(authority)
         assert 'error' not in await _call(conn, 'prompt.steer_queued', admission_id=queued.admission_id)
-        reply = await _call(conn, 'prompt.cancel', admission_id=queued.admission_id)
+        if batch:
+            reply = await _call(conn, 'prompt.cancel', admission_ids=[queued.admission_id])
+        else:
+            reply = await _call(conn, 'prompt.cancel', admission_id=queued.admission_id)
         release.set()
         await _drained(authority)
         await async_wait_until(lambda: len(ran) == 2, timeout=30, what='the returned admission ran')
         await _drained(authority)
+        assert _ledger(db) == [('running', 'terminal', 'completed'), ('follow-up', 'terminal', 'completed')]
     assert agent.stops == [], 'cancelling the transferred prompt stopped the turn it was steered into'
-    assert reply.get('error', {}).get('data', {}).get('reason') == 'stale_generation', reply
-    assert _ledger(db) == [('running', 'terminal', 'completed'), ('follow-up', 'terminal', 'completed')]
+    if not batch:
+        assert reply.get('error', {}).get('data', {}).get('reason') == 'stale_generation', reply

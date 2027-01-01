@@ -5,7 +5,7 @@
  */
 import { host } from '@hermes/plugin-sdk'
 
-import { botFriendlyNames, botHandle, botMentionTag, mentionNameForms } from './data'
+import { $lastRoster, botFriendlyNames, botHandle, botMentionTag, botRosterKey, mentionNameForms } from './data'
 import { groupFailureReason, recordGroupActivity } from './group-activity'
 import {
   $groupChats,
@@ -337,7 +337,7 @@ function maskQuotedAndCodeSpans(value: string): string {
       continue
     }
 
-    const opened = line.match(/^\s*(`{3,}|~{3,})/)
+    const opened = line.match(/^\s*(`{3,}(?![^`]*`)|~{3,})/)
 
     if (opened) {
       fence = opened[1]
@@ -644,7 +644,7 @@ async function harvestGroupRoundMembers(context: GroupRoundMemberContext): Promi
  *  Watermarks are per thread+member (`${thread}::${memberKey}`), so parallel
  *  topics never eat each other's deltas. */
 export async function runGroupChatRounds(group: string, members: GroupMember[], thread: string, failedMembers = new Set<string>()) {
-  if (group.startsWith('canonical:')) {throw new Error('Canonical rooms are driven by the gateway')}
+  if (group.startsWith('canonical:')) {throw new Error('This group chat runs on its gateway')}
 
   const binding = followGroupChat(group, name => {
     group = name
@@ -880,7 +880,7 @@ export function sendToGroupChat(
   thread?: null | string,
   images?: Attachment[]
 ): null | string {
-  if (group.startsWith('canonical:')) {throw new Error('Canonical rooms are driven by the gateway')}
+  if (group.startsWith('canonical:')) {throw new Error('This group chat runs on its gateway')}
   const trimmed = String(text || '').trim()
 
   if (rejectGroupSlashCommand(trimmed)) {
@@ -914,8 +914,12 @@ export function sendToGroupChat(
   // Refresh the durable room roster on every send. This backfills rooms made
   // by older Desktop builds and keeps the gateway mirror complete even when
   // members overlap across multiple groups.
+  // What was certain when the person sent stays so, whatever this message adds to the log.
+  const live = new Set($lastRoster.get().filter(bot => !bot.ghost).map(botRosterKey))
+  const certain = new Set(members.filter(member => !member.unproven).map(botRosterKey).filter(key => live.has(key)))
+
   updateGroupChat(group, (room: GroupChatRoom) => {
-    room.members = durableGroupChatMembers(members)
+    room.members = durableGroupChatMembers(members).map(member => (certain.has(botRosterKey(member)) ? { ...member, placed: true } : member))
 
     return room
   })

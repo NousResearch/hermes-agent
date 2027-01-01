@@ -10,7 +10,7 @@ put in an ordinary snapshot and then removed stays removed.
 Ordinary path: ``build_policy`` on the raw file, then ``_worker_config``, bound with
 ``_bind_worker_config``. Bypass path: ``_bypass_policy`` then ``_worker_config``, bound
 with ``_bind_safe_worker_policy`` the way the worker bootstrap binds it. Always goes
-through ``tools.approval._persist_choice``.
+through ``approval.gate._persist_choice``.
 """
 import json
 import subprocess
@@ -47,7 +47,8 @@ def _bypass_snapshot(home, monkeypatch, *, safe_mode):
     return _worker_config(SimpleNamespace(profile_id=str(home)), policy)
 
 
-def _always_in_worker(tmp_path, monkeypatch, live_yaml, bind=True, *, safe_mode=False, action="always"):
+def _always_in_worker(tmp_path, monkeypatch, live_yaml, bind=True, *, safe_mode=False, action="always",
+                      removed_yaml=""):
     home = tmp_path / "home"
     home.mkdir()
     (home / "config.yaml").write_text(live_yaml, encoding="utf-8")
@@ -83,8 +84,64 @@ def _always_in_worker(tmp_path, monkeypatch, live_yaml, bind=True, *, safe_mode=
                 cfg["approvals"]["mode"] = "off"
                 save_config(cfg)
                 print(json.dumps({"ok": True}))
+            elif os.environ["GRANT_ACTION"] == "revoke":
+                from pathlib import Path
+                from approval import gate as approval
+                key, perm = os.environ["GRANT_KEY"], approval._is_permanently_approved
+                approval._persist_choice("route-1", "always", [key])
+                approval._persist_choice("route-1", "session", ["sess *"])
+                before = perm("old *") and perm(key)
+                # The operator withdraws both standing grants by hand while the turn runs.
+                (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text(
+                    "model:\\n  default: m\\ncommand_allowlist:\\n- other\\n", encoding="utf-8")
+                after = {"old": perm("old *"), "key": perm(key),
+                         "answering_chat": approval.is_approved("route-1", key),
+                         "other_chat": approval.is_approved("route-2", key),
+                         "session": approval.is_approved("route-1", "sess *")}
+                approval._persist_choice("route-2", "always", ["next *"])
+                after_save = {"old": perm("old *"), "key": perm(key), "next": perm("next *")}
+                print(json.dumps({"before": before, "after": after, "after_save": after_save}))
+            elif os.environ["GRANT_ACTION"] == "regrant":
+                from pathlib import Path
+                from approval import gate as approval
+                key, perm = os.environ["GRANT_KEY"], approval._is_permanently_approved
+                before = perm(key)
+                (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text(
+                    os.environ["GRANT_REMOVED_YAML"], encoding="utf-8")
+                revoked = not perm(key)
+                approval._persist_choice("route-1", "always", [key])
+                print(json.dumps({"before": before, "revoked": revoked, "in_memory": perm(key)}))
+            elif os.environ["GRANT_ACTION"] == "corrupt":
+                from pathlib import Path
+                from approval import gate as approval
+                key, perm = os.environ["GRANT_KEY"], approval._is_permanently_approved
+                cfg_path = Path(os.environ["HERMES_HOME"]) / "config.yaml"
+                before = perm(key)
+                cfg_path.write_text(": [broken\\n", encoding="utf-8")
+                corrupt_1 = perm(key)
+                corrupt_2 = perm(key)
+                cfg_path.write_text("model:\\n  default: m\\ncommand_allowlist:\\n- other\\n", encoding="utf-8")
+                recovered = perm(key)
+                print(json.dumps({"before": before, "corrupt_1": corrupt_1, "corrupt_2": corrupt_2, "recovered": recovered}))
+            elif os.environ["GRANT_ACTION"] == "transient":
+                from pathlib import Path
+                from approval import gate as approval
+                key, perm = os.environ["GRANT_KEY"], approval._is_permanently_approved
+                cfg_path = Path(os.environ["HERMES_HOME"]) / "config.yaml"
+                before = perm(key)
+                cfg_path.write_text("model:\\n  default: m\\ncommand_allowlist:\\n- other\\n", encoding="utf-8")
+                stat = cfg_path.stat()
+                real_read = approval.require_readable_strict_config
+                def flaky_read(path):
+                    raise OSError(5, "Input/output error", str(path))
+                approval.require_readable_strict_config = flaky_read
+                during = perm(key)
+                approval.require_readable_strict_config = real_read
+                untouched = (cfg_path.stat().st_mtime_ns, cfg_path.stat().st_size) == (stat.st_mtime_ns, stat.st_size)
+                recovered = perm(key)
+                print(json.dumps({"before": before, "during": during, "untouched": untouched, "recovered": recovered}))
             else:
-                from tools import approval
+                from approval import gate as approval
                 approval._persist_choice("route-1", "always", [os.environ["GRANT_KEY"]])
                 print(json.dumps({"in_memory": approval._is_permanently_approved(os.environ["GRANT_KEY"])}))
             """
@@ -96,7 +153,7 @@ def _always_in_worker(tmp_path, monkeypatch, live_yaml, bind=True, *, safe_mode=
     env.update(
         HOME=str(home), USERPROFILE=str(home), HERMES_HOME=str(home), GRANT_KEY=KEY,
         GRANT_SNAPSHOT=json.dumps(snapshot), GRANT_BIND=bind_mode,
-        GRANT_SAFE="1" if safe_mode else "0", GRANT_ACTION=action,
+        GRANT_SAFE="1" if safe_mode else "0", GRANT_ACTION=action, GRANT_REMOVED_YAML=removed_yaml,
         HERMES_DISABLE_LAZY_INSTALLS="1",
     )
     proc = subprocess.run(
@@ -120,6 +177,67 @@ def test_first_always_in_frozen_worker_persists(tmp_path, monkeypatch):
     assert "command_allowlist" not in snapshot, snapshot
     assert receipt["in_memory"] is True
     _assert_saved(on_disk, [KEY])
+
+
+def test_hand_removal_mid_turn_revokes_in_frozen_worker(tmp_path, monkeypatch):
+    """``command_allowlist`` is approval state the owner seeds live at bootstrap; a frozen
+    worker must also follow a hand removal made after it bound its snapshot, and a later
+    Always save must not restore the revoked entry from that snapshot. The chat that answered
+    Always loses that approval but keeps a separate explicit session grant."""
+    receipt, on_disk, snapshot = _always_in_worker(
+        tmp_path, monkeypatch, "model:\n  default: m\ncommand_allowlist:\n- old *\n- other\n", action="revoke",
+    )
+    assert snapshot["command_allowlist"] == ["old *", "other"]
+    assert receipt["before"] is True
+    assert receipt["after"] == {"old": False, "key": False, "answering_chat": False,
+                                "other_chat": False, "session": True}
+    assert receipt["after_save"] == {"old": False, "key": False, "next": True}
+    _assert_saved(on_disk, ["other", "next *"])
+
+
+@pytest.mark.parametrize(
+    "removed_yaml, expected",
+    [
+        ("model:\n  default: m\ncommand_allowlist:\n- other\n", ["other", KEY]),
+        ("model:\n  default: m\n", [KEY]),
+    ],
+    ids=["entry-removed", "list-removed"],
+)
+def test_always_again_after_a_hand_removal_in_frozen_worker_persists(tmp_path, monkeypatch, removed_yaml, expected):
+    """The snapshot still carries the entry the operator removed; answering Always for it again
+    must write it back, not read as "no edit" against that snapshot."""
+    receipt, on_disk, snapshot = _always_in_worker(
+        tmp_path, monkeypatch, f"model:\n  default: m\ncommand_allowlist:\n- {KEY}\n- other\n",
+        action="regrant", removed_yaml=removed_yaml,
+    )
+    assert KEY in snapshot["command_allowlist"]
+    assert receipt == {"before": True, "revoked": True, "in_memory": True}
+    _assert_saved(on_disk, expected)
+
+
+def test_malformed_live_config_preserves_grant_and_recovers_on_fix(tmp_path, monkeypatch):
+    """A malformed live config.yaml keeps the prior standing grant without raising, and once
+    repaired without the key the cached read failure clears and revocation takes effect."""
+    receipt, on_disk, snapshot = _always_in_worker(
+        tmp_path, monkeypatch, f"model:\n  default: m\ncommand_allowlist:\n- {KEY}\n- other\n",
+        action="corrupt",
+    )
+    assert KEY in snapshot["command_allowlist"]
+    assert receipt == {"before": True, "corrupt_1": True, "corrupt_2": True, "recovered": False}
+    _assert_saved(on_disk, ["other"])
+
+
+def test_transient_live_config_read_error_recovers_without_a_file_edit(tmp_path, monkeypatch):
+    """A transient I/O failure reading the live config.yaml keeps the prior grant, and the next
+    check reads the file again: the failure is not cached on the unchanged mtime/size, so the
+    operator's hand removal takes effect without another edit."""
+    receipt, on_disk, snapshot = _always_in_worker(
+        tmp_path, monkeypatch, f"model:\n  default: m\ncommand_allowlist:\n- {KEY}\n- other\n",
+        action="transient",
+    )
+    assert KEY in snapshot["command_allowlist"]
+    assert receipt == {"before": True, "during": True, "untouched": True, "recovered": False}
+    _assert_saved(on_disk, ["other"])
 
 
 @pytest.mark.parametrize(

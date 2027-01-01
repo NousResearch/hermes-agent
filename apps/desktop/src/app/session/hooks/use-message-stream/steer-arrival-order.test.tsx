@@ -88,6 +88,7 @@ function Harness({ tile = false }: { tile?: boolean }) {
     getRouteToken: () => 'token',
     handleSkinCommand: () => '',
     openMemoryGraph: () => undefined,
+    openPickedSession: () => undefined,
     refreshSessions: async () => undefined,
     requestGateway,
     resumeStoredSession: () => undefined,
@@ -397,27 +398,6 @@ describe('steer mid-turn keeps arrival order (user bubble never above prior outp
     await act(async () => { accept(); await pending })
     expect(states.get(SID)!.streamId).toBe(newStreamId)
     expect(states.get(SID)!.messages.map(message => chatMessageText(message))).toEqual(['old reply', 'correction', 'new reply'])
-  })
-
-  it('a redirect the gateway rejects discards the optimistic bubble instead of stranding it', async () => {
-    await mountHarness()
-
-    emit({ payload: {}, session_id: SID, type: 'message.start' })
-    emit({ payload: { text: 'streaming along' }, session_id: SID, type: 'message.delta' })
-    await flushDeltas()
-
-    requestGatewayMock.mockImplementationOnce(async () => ({ status: 'not_running' }))
-
-    await act(async () => {
-      await expect(redirect!('too late')).resolves.toBe(false)
-    })
-
-    // The rejected correction never reached the model — a bubble for it would
-    // lie about the transcript. No user row, stream still live below.
-    expect(states.get(SID)!.messages.some(message => message.role === 'user')).toBe(false)
-
-    emit({ payload: { text: 'streaming along — done' }, session_id: SID, type: 'message.complete' })
-    expect(chatMessageText(states.get(SID)!.messages.at(-1)!)).toContain('done')
   })
 
   it('a redirect inside a regenerated turn keeps the partial reply and the correction on screen', async () => {

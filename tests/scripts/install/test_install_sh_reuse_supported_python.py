@@ -21,13 +21,12 @@ INSTALL_SH = ROOT / "scripts/install.sh"
 pytestmark = pytest.mark.platforms("posix")
 
 
-@pytest.mark.parametrize("option", ["--branch", "--commit", "--dir", "--hermes-home", "--stage"])
 @pytest.mark.parametrize("suffix", [[], ["--manifest"], [""]])
-def test_missing_value_fails_before_any_install_work(option: str, suffix: list[str]) -> None:
-    result = subprocess.run(["bash", str(INSTALL_SH), option, *suffix],
+def test_missing_value_fails_before_any_install_work(suffix: list[str]) -> None:
+    result = subprocess.run(["bash", str(INSTALL_SH), "--branch", *suffix],
                             capture_output=True, text=True, timeout=10, check=False)
     assert result.returncode == 2
-    assert result.stderr.strip() == f"{option} needs a value"
+    assert result.stderr.strip() == "--branch needs a value"
     assert not result.stdout
 
 

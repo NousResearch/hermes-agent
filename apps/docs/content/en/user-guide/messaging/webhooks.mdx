@@ -80,7 +80,7 @@ Routes define how different webhook sources are handled. Each route is a named e
 |----------|----------|-------------|
 | `events` | No | List of event types to accept (e.g. `["pull_request"]`). If empty, all events are accepted. Event type is read from `X-GitHub-Event`, `X-GitLab-Event`, or `event_type` in the payload. |
 | `secret` | **Yes** | Secret for signature validation or Bearer authentication. Falls back to the global `secret` if not set on the route. Set to `"INSECURE_NO_AUTH"` for testing only (skips validation). |
-| `signature` | No | Pin the route to one signature scheme: `generic` (`X-Webhook-Signature-V2` + `X-Webhook-Timestamp`, or Standard Webhooks / Svix headers), `github` (`X-Hub-Signature-256`), `gitlab` (`X-Gitlab-Token`, or a GitLab signing token sent as Standard Webhooks headers), `linear` (`Linear-Signature`) or `bearer` (`Authorization: Bearer <secret>`). Every other header family gets the same `404` as an unknown route. Omit it to accept every supported scheme, including Bearer. `hermes webhook subscribe` writes `signature: generic` for new routes. Recommended; see [Pin the signature scheme](#pin-the-signature-scheme). |
+| `signature` | No | Pin the route to one signature scheme: `generic` (`X-Webhook-Signature-V2` + `X-Webhook-Timestamp`, or Standard Webhooks / Svix headers), `github` (`X-Hub-Signature-256`), `gitlab` (`X-Gitlab-Token`, or a GitLab signing token sent as Standard Webhooks headers), `linear` (`Linear-Signature`) or `bearer` (`Authorization: Bearer <secret>`). Every other header family gets the same `404` as an unknown route. Omit it to accept legacy signature-header schemes (Bearer requires an explicit `signature: bearer` pin). `hermes webhook subscribe` writes `signature: generic` for new routes. Recommended; see [Pin the signature scheme](#pin-the-signature-scheme). |
 | `profile` | No | Agent authorized to execute this route when `gateway.multiplex_profiles` is enabled. Omit it for a default-agent-only route; set an agent name (for example `coder`) to bind the route and its secret to `/p/coder/webhooks/<route>`. Dynamic subscriptions set it with `hermes webhook subscribe <name> --route-profile coder`. |
 | `prompt` | No | Template string with dot-notation payload access (e.g. `{pull_request.title}`). If omitted, the full JSON payload is dumped into the prompt. Payload fields are untrusted — see [Authenticated does not mean trusted](#authenticated-does-not-mean-trusted). |
 | `filters` | No | Declarative payload filters evaluated after auth/body/event filtering and before agent or direct delivery work. Non-matches return `{"status":"ignored","reason":"filter"}` with HTTP 200. |
@@ -535,7 +535,7 @@ hermes webhook subscribe github-issues \
   --description "Triage new GitHub issues"
 ```
 
-This returns the webhook URL and a masked form of the auto-generated HMAC secret; the full secret is stored under the route's name in `~/.hermes/webhook_subscriptions.json` (pass `--secret` to choose your own). Configure your service to POST to that URL.
+This returns the webhook URL and a masked form of the auto-generated secret; the full secret is stored under the route's name in `~/.hermes/webhook_subscriptions.json` (pass `--secret` to choose your own). Configure your service to POST to that URL.
 
 New subscriptions are pinned to `--signature generic` (timestamp-bound V2 or Standard Webhooks) unless you pass `--signature github`, `gitlab`, `linear` or `bearer` for the provider. Updating an existing subscription keeps its pin. A dashboard re-save of an existing route that omits `signature` keeps its pin too (an explicit pick replaces it), and MCP event subscriptions are pinned to `generic` when first created.
 
@@ -648,7 +648,7 @@ The adapter validates incoming webhook signatures using the appropriate method f
 - **Generic (V2, recommended)**: `X-Webhook-Signature-V2` + `X-Webhook-Timestamp` headers — HMAC-SHA256 hex digest of `<timestamp>.<body>`. The timestamp (Unix seconds) must be within ±300 seconds of the server clock, which prevents captured requests from being replayed later. Another Hermes instance's [outbound webhooks](../features/hooks.md) sign this way, so one Hermes can wake another by pointing `hooks.outbound` at this route with the route's secret.
 - **Generic (V1, rejected)**: `X-Webhook-Signature` signs only the body, so a captured request remains valid once its delivery identity is no longer remembered. V1-only requests receive the same `404` as an unknown route, including on loopback. Switch senders to the timestamp-bound V2 format above; the gateway logs migration instructions once per route.
 
-If a secret is configured but no recognized signature header is present, the request is rejected.
+If a secret is configured and the request carries neither a recognized signature header nor (on a route pinned to `signature: bearer`) a valid `Authorization: Bearer` token, the request is rejected.
 
 ### Pin the signature scheme [#pin-the-signature-scheme]
 
@@ -670,7 +670,7 @@ If a sender used body-only V1 (`X-Webhook-Signature`), **rotate that route's sec
 
 ### Bearer authentication
 
-For a provider without HMAC, use `hermes webhook subscribe NAME --signature bearer` or select **Bearer token** in the dashboard. Send `Authorization: Bearer <secret>` using the route secret, or the global secret if the route omits it. The CLI masks the secret; the dashboard displays a copyable header only once on creation. Legacy unpinned routes also accept Bearer; routes pinned to another scheme do not. New routes default to `generic`, not Bearer.
+For a provider without HMAC, use `hermes webhook subscribe NAME --signature bearer` or select **Bearer token** in the Webhooks view (Desktop/Webapp). Send `Authorization: Bearer <secret>` using the route secret, or the global secret if the route omits it. The CLI masks the secret; the Webhooks creation dialog displays a copyable `Authorization: Bearer <secret>` header only once on creation. Bearer authentication requires an explicit `signature: bearer` pin; legacy unpinned routes and routes pinned to another scheme reject Bearer tokens. New routes default to `generic`, not Bearer.
 
 Prefer timestamped HMAC V2 where available. A Bearer credential is reusable and has no replay protection: use TLS, protect the secret and rotate it if exposed. Recognized signature headers, even empty, block fallback to Bearer; nonempty signatures retain their existing precedence, including V2 freshness checks and V1 rejection. Authentication failure returns the same 404 as an unknown route.
 
@@ -785,4 +785,4 @@ A rendered prompt is always conversation text: one that starts with `/` (an issu
 |----------|-------------|---------|
 | `WEBHOOK_ENABLED` | Enable the webhook platform adapter | `false` |
 | `WEBHOOK_PORT` | HTTP server port for receiving webhooks | `8644` |
-| `WEBHOOK_SECRET` | Global HMAC secret (used as fallback when routes don't specify their own) | _(none)_ |
+| `WEBHOOK_SECRET` | Global secret for webhook signatures or Bearer authentication (used as fallback when routes don't specify their own) | _(none)_ |

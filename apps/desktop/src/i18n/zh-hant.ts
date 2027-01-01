@@ -346,6 +346,13 @@ export const zhHantOverrides = {
       signIn: '登入',
       notNow: '暫不'
     }
+  },
+  webhooks: {
+    bearerHeader: 'Bearer 驗證標頭',
+    bearerHeaderHint: '請使用 TLS。遭攔截的權杖可能會被重放。',
+    signatureOptions: {
+      bearer: 'Bearer 權杖（無重放保護）'
+    }
   }
 } satisfies TranslationOverrides
 

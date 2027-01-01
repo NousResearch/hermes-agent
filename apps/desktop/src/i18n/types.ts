@@ -2714,6 +2714,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     createdSecretHint: string
     webhookUrl: string
     secretOnce: string
+    bearerHeader: string
+    bearerHeaderHint: string
     done: string
     fieldName: string
     fieldNamePlaceholder: string

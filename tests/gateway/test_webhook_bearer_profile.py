@@ -9,7 +9,7 @@ from tests.gateway.test_webhook_bearer_contract import BODY, SECRET, make_app
 
 @pytest.mark.asyncio
 async def test_bearer_is_bound_to_named_profile(tmp_path, monkeypatch):
-    routes = {"probe": {"secret": SECRET, "profile": "worker", "events": ["pull_request"]}}
+    routes = {"probe": {"secret": SECRET, "signature": "bearer", "profile": "worker", "events": ["pull_request"]}}
     adapter, app = make_app(routes=routes)
     async with TestClient(TestServer(app)) as client:
         # Use the established served-profile fixture after default authority startup;

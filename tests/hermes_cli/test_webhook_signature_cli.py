@@ -125,14 +125,30 @@ def test_bearer_subscribe_masks_secret_and_keeps_script(capsys, script):
         assert f"Script: {script}" in out
 
 
-def test_update_of_pre_pin_route_stays_unpinned(monkeypatch):
+def test_cli_secret_help_is_scheme_neutral():
+    parser = ArgumentParser()
+    build_webhook_parser(parser.add_subparsers(), cmd_webhook=webhook_command)
+    sub_help = parser.parse_args(["webhook", "subscribe", "hook"]).webhook_action
+    assert sub_help == "subscribe"
+    webhook_sub = next(a for a in parser._actions if getattr(a, "choices", None) and "webhook" in a.choices)
+    sub_parser = next(
+        a for a in webhook_sub.choices["webhook"]._actions if getattr(a, "choices", None) and "subscribe" in a.choices
+    ).choices["subscribe"]
+    secret_action = next(a for a in sub_parser._actions if "--secret" in a.option_strings)
+    assert "HMAC secret" not in (secret_action.help or "")
+    assert "Bearer" in (secret_action.help or "")
+
+
+def test_update_of_pre_pin_route_stays_unpinned(monkeypatch, capsys):
     """A route created before pins existed may be a GitHub/Linear sender: updating it must not pin it
     to generic and start rejecting that provider."""
     _mutate_subscriptions(lambda subs: subs.update(hook={"secret": "s", "prompt": "", "deliver": "log"}))
     webhook_command(_args(description="updated"))
+    out = capsys.readouterr().out
     route = _load_subscriptions()["hook"]
     assert "signature" not in route
     assert json.loads(json.dumps(route))["secret"] == "s"
+    assert "--signature bearer" in out
 
 
 @pytest.mark.parametrize("bad_pin", [False, ""])

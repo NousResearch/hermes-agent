@@ -1,6 +1,6 @@
 // -- Webhooks (subscription CRUD) --------------------------------------------
 // Incoming HTTP event routes served by the webhook gateway platform. Backed by
-// the same JSON store the CLI/dashboard use; per-route HMAC secrets are
+// the same JSON store the CLI/dashboard use; per-route secrets are
 // redacted on read and surfaced exactly once on create.
 
 export interface WebhookRoute {
@@ -18,7 +18,7 @@ export interface WebhookRoute {
   url: string
 }
 
-export type WebhookSignature = 'generic' | 'github' | 'gitlab' | 'linear'
+export type WebhookSignature = 'bearer' | 'generic' | 'github' | 'gitlab' | 'linear'
 
 export interface WebhooksResponse {
   base_url: string

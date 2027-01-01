@@ -2495,6 +2495,8 @@ export const ruOverrides = {
     createdSecretHint: 'Скопируйте секрет сейчас — он показывается только один раз.',
     webhookUrl: 'URL вебхука',
     secretOnce: 'Секрет (показывается один раз)',
+    bearerHeader: 'Заголовок аутентификации Bearer',
+    bearerHeaderHint: 'Используйте TLS. Перехваченный токен можно воспроизвести повторно.',
     done: 'Готово',
     fieldName: 'Имя',
     fieldNamePlaceholder: 'например, github-push',
@@ -2512,7 +2514,8 @@ export const ruOverrides = {
       generic: 'Общая (с меткой времени)',
       github: 'GitHub',
       gitlab: 'GitLab',
-      linear: 'Linear'
+      linear: 'Linear',
+      bearer: 'Bearer-токен (без защиты от повтора)'
     },
     fieldPrompt: 'Промпт',
     fieldPromptPlaceholder: 'Инструкции для агента при срабатывании этого вебхука (необязательно)',

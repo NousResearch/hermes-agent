@@ -83,7 +83,11 @@ _SIGNATURE_SCHEMES: dict[str, frozenset[str]] = {
     "linear": frozenset({"linear"}),
     "bearer": frozenset({"bearer"}),
 }
-_UNPINNED_SIGNATURE_FAMILIES = frozenset().union(*_SIGNATURE_SCHEMES.values())
+# Legacy unpinned routes accept legacy signature header families, never reusable Bearer tokens;
+# Bearer requires an explicit ``signature: bearer`` pin.
+_UNPINNED_SIGNATURE_FAMILIES = frozenset().union(*(
+    families for name, families in _SIGNATURE_SCHEMES.items() if name != "bearer"
+))
 _TEMPLATE_KEY_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
 _REPO_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 # Credentials `gh` reads; a routed profile's github_comment must use its own, never the process env's.
@@ -1042,8 +1046,9 @@ class WebhookAdapter(BasePlatformAdapter):
                             scheme: Optional[str] = None) -> Optional[str]:
         """Validate webhook signature (GitHub, GitLab, Svix, Standard Webhooks, Linear, generic V2, Bearer).
 
-        ``scheme`` is the route's ``signature`` pin; ``None`` accepts every supported family. Returns the
-        family that authenticated the request (it picks the delivery identity), or None."""
+        ``scheme`` is the route's ``signature`` pin; ``None`` accepts legacy non-Bearer signature families,
+        while Bearer requires ``scheme == "bearer"``. Returns the family that authenticated the request
+        (it picks the delivery identity), or None."""
         headers = request.headers
 
         def _header(name: str) -> str:
@@ -1072,7 +1077,7 @@ class WebhookAdapter(BasePlatformAdapter):
                                  "x-webhook-signature-v2", "x-webhook-signature"}
             if signature_headers.intersection(name.lower() for name in headers):
                 return None
-            if scheme not in (None, "bearer"):
+            if scheme != "bearer":
                 return None
             auth_scheme, separator, token = _header("Authorization").partition(" ")
             if separator and auth_scheme.lower() == "bearer" and token.strip() and secrets_match(token.strip(), secret):

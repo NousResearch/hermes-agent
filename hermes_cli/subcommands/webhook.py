@@ -26,7 +26,9 @@ def build_webhook_parser(subparsers, *, cmd_webhook: Callable) -> None:
         help="Delivery target name: log, telegram, discord, slack, etc. Pass the chat ID with --deliver-chat-id.")
     wh_sub.add_argument(
         "--deliver-chat-id", default="", help="Target chat ID for cross-platform delivery")
-    wh_sub.add_argument("--secret", default="", help="HMAC secret (auto-generated if omitted)")
+    wh_sub.add_argument(
+        "--secret", default="",
+        help="Webhook secret for signatures or Bearer authentication (auto-generated if omitted)")
     wh_sub.add_argument(
         "--signature", choices=("generic", "github", "gitlab", "linear", "bearer"), default=None,
         help="Signature scheme this route accepts; every other header family is rejected. generic "

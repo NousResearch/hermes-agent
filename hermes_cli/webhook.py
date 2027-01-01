@@ -235,7 +235,7 @@ def _subscribe_input_error(name: str, deliver: str, args=None) -> str | None:
 
 def _print_subscription_auth(route):
     """Explain the stored authentication pin without exposing the route secret."""
-    if route.get("signature") in (None, "bearer"):
+    if route.get("signature") == "bearer":
         print("  Send Authorization: Bearer <stored secret> for fixed-token providers.")
         print("  Use TLS; Bearer tokens have no replay protection.")
     else:

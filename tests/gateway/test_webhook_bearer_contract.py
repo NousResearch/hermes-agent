@@ -21,7 +21,7 @@ RECOGNIZED = ["svix-signature", "webhook-signature", "linear-signature", "X-Hub-
 
 
 def make_app(routes=None, global_secret="global-secret", rate_limit=100):
-    a = WebhookAdapter(PlatformConfig(enabled=True, extra={"host": "127.0.0.1", "port": 0, "secret": global_secret, "rate_limit": rate_limit, "routes": routes or {"probe": {"secret": SECRET, "prompt": "hi"}}}))
+    a = WebhookAdapter(PlatformConfig(enabled=True, extra={"host": "127.0.0.1", "port": 0, "secret": global_secret, "rate_limit": rate_limit, "routes": routes or {"probe": {"secret": SECRET, "signature": "bearer", "prompt": "hi"}}}))
     a.handle_message = AsyncMock()
     app = web.Application()
     mount_authority(app, a)
@@ -41,6 +41,15 @@ def test_hostile_and_unicode_header_comparisons():
 
 
 @pytest.mark.asyncio
+async def test_legacy_unpinned_route_rejects_bearer():
+    adapter, app = make_app(routes={"legacy": {"secret": SECRET, "prompt": "hi"}})
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post('/webhooks/legacy', data=BODY, headers={"Authorization": "Bearer " + SECRET})
+        assert response.status == 404
+        adapter.handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_v1_remains_rejected_even_with_valid_bearer():
     adapter, app = make_app()
     async with TestClient(TestServer(app)) as client:
@@ -53,7 +62,7 @@ async def test_v1_remains_rejected_even_with_valid_bearer():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route,token,status", [("scoped", SECRET, 202), ("scoped", "global-secret", 404), ("global", "global-secret", 202), ("global", SECRET, 404), ("blank", SECRET, 403), ("missing", SECRET, 403)])
 async def test_effective_secret_and_no_dispatch(route, token, status):
-    routes = {"scoped": {"secret": SECRET}, "global": {"prompt": "x"}, "blank": {"secret": "  "}, "missing": {"secret": ""}}
+    routes = {"scoped": {"secret": SECRET, "signature": "bearer"}, "global": {"signature": "bearer", "prompt": "x"}, "blank": {"secret": "  ", "signature": "bearer"}, "missing": {"secret": "", "signature": "bearer"}}
     a, app = make_app(routes)
     async with TestClient(TestServer(app)) as client:
         r = await client.post('/webhooks/' + route, data=BODY, headers={"Authorization": "Bearer " + token})
@@ -86,7 +95,7 @@ async def test_recognized_signature_blocks_bearer(name, value):
 @pytest.mark.parametrize("name", [name for name in RECOGNIZED if name != "X-Webhook-Signature-V2"])
 @pytest.mark.parametrize("bearer", [False, True])
 async def test_empty_preexisting_header_still_allows_valid_v2(name, bearer):
-    a, app = make_app()
+    a, app = make_app(routes={"probe": {"secret": SECRET, "prompt": "hi"}})
     headers = {name: "", **valid_headers("v2")}
     if bearer:
         headers["Authorization"] = "Bearer " + SECRET
@@ -126,7 +135,7 @@ def valid_headers(kind):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["v2", "github", "linear", "gitlab", "svix", "standard"])
 async def test_valid_preexisting_schemes(kind):
-    a, app = make_app()
+    a, app = make_app(routes={"probe": {"secret": SECRET, "prompt": "hi"}})
     async with TestClient(TestServer(app)) as client:
         r = await client.post('/webhooks/probe', data=BODY, headers=valid_headers(kind))
         assert r.status == 202
@@ -178,7 +187,7 @@ async def test_bad_bearer_does_not_consume_rate_limit():
 
 @pytest.mark.asyncio
 async def test_bearer_cannot_cross_profile_binding():
-    a, app = make_app(routes={"probe": {"secret": SECRET, "profile": "secondary"}})
+    a, app = make_app(routes={"probe": {"secret": SECRET, "signature": "bearer", "profile": "secondary"}})
     async with TestClient(TestServer(app)) as client:
         for path in ('/webhooks/probe', '/p/unknown/webhooks/probe'):
             r = await client.post(path, data=BODY, headers={"Authorization": "Bearer " + SECRET})

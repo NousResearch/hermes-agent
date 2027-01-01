@@ -93,12 +93,15 @@ vi.mock('@/i18n', () => ({
       },
       errors: { genericFailure: 'Something went wrong' },
       sidebar: {
+        agentProjects: (name: string) => `${name} projects`,
+        removeFromProject: 'Remove from project',
         projects: {
           menuAppearance: 'Appearance',
           moveFailed: 'Could not move session',
           moveNoProjects: 'No other projects',
           movedTo: (name: string) => `Moved to ${name}`,
           moveToProject: 'Move to project',
+          newButton: 'New project',
           noColor: 'No color'
         },
         row: {

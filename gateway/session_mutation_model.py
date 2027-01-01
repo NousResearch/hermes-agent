@@ -181,11 +181,14 @@ async def prepare_model(authority, live, payload, prepared):
     frozen['model'] = await asyncio.to_thread(apply_model_selection, frozen.get('model'), result)
     if not (old.follows_profile or old.ignore_user_config):
         # The profile's limit, where it also limits the picked model. Read from the profile: this chat's copy
-        # names the last pick as its default, so a limit one pick dropped could never return.
+        # names the last pick as its default, so a limit one pick dropped could never return. The chat's own
+        # overrides and custom entries still decide.
         from agent.agent_init import config_context_length_for_runtime
         from gateway.session_policy import profile_config
+        from hermes_cli.model_switch_providers import expand_default_alias
         picked = SimpleNamespace(model=result.new_model, provider=result.target_provider, base_url=result.base_url)
-        limit = await asyncio.to_thread(lambda: config_context_length_for_runtime(picked, profile_config(authority)))
+        limit = await asyncio.to_thread(lambda: config_context_length_for_runtime(
+            picked, {**frozen, 'model': expand_default_alias(profile_config(authority)).get('model')}))
         frozen['model'].update({} if limit is None else {'context_length': limit})
     if 'reasoning' in payload:
         # The level picked with the model lands in the same commit (as prepare_reasoning writes it).

@@ -154,7 +154,7 @@ def pin_holds_for_sibling(pin: Any, configured_model: str, active_model: str, ba
                           config: Any = None) -> bool:
     """Whether the default model's ``model.context_length`` also limits *active_model* on the same route.
 
-    Only when the provider's catalog gives both models the same window and the pin does not exceed it:
+    Only when both windows are known (``known_context_length``) and the same, and the pin does not exceed them:
     another window is another model's business, and a pin above the catalog corrects that one model.
     Nothing else the user configured may touch either window or the route: only the configured built-in
     provider counts, without a custom entry for its endpoint or a window override for either model.
@@ -164,9 +164,8 @@ def pin_holds_for_sibling(pin: Any, configured_model: str, active_model: str, ba
         return False
     try:
         from agent import model_metadata
-        from agent.context_default_record import last_defaulted_context_length
+        from agent.context_default_record import known_context_length
         from agent.model_metadata_http import offline
-        from agent.models_dev import _default_override_context
         from hermes_cli.auth import resolve_provider
         from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
         from hermes_cli.config_providers import _entries_for_route
@@ -181,18 +180,10 @@ def pin_holds_for_sibling(pin: Any, configured_model: str, active_model: str, ba
         custom = get_compatible_custom_providers(config)
         if any(_entries_for_route(url, custom, config)):
             return False
-        windows = set()
         with offline(config):
-            if _default_override_context(name) is not None:
-                return False
-            for model in (configured_model, active_model):
-                if model_metadata._config_override_context_length(model, url, name, custom) is not None:
-                    return False
-                windows.add(model_metadata.get_model_context_length(
-                    model, base_url=url, provider=name, custom_providers=custom))
-                if last_defaulted_context_length() is not None:  # nobody knows this model
-                    return False
-        return len(windows) == 1 and pin <= windows.pop()
+            windows = {known_context_length(model, url, resolve_provider(name), custom)
+                       for model in (configured_model, active_model)}
+        return len(windows) == 1 and None not in windows and pin <= windows.pop()
     except Exception:  # fail closed, as should_clear_context_pin: an unreadable window drops the pin
         logger.debug("context limit check for sibling model %s failed", active_model, exc_info=True)
         return False

@@ -21,6 +21,7 @@ import {
   readBuild,
   readPayload,
   readRecord,
+  recordExists,
   writeRecord
 } from './store'
 import type { LocalAgentAction, LocalAgentError, LocalAgentState, LocalAgentStatus } from './types'
@@ -45,6 +46,7 @@ export interface LocalAgentHost {
   findRelease: () => Promise<AgentRelease | null>
   releaseFor: (tag: string) => Promise<AgentRelease | null>
   /** Another install's agent: the folder holding its payload, '' for a source install, null for none. */
+
   findExisting: () => Promise<null | string>
   hasSourceInstall: () => Promise<boolean>
   holdBorrowed: (dir: string) => Promise<boolean>
@@ -205,9 +207,37 @@ export class LocalAgent {
     return found.payload
   }
 
+  /** Another install's agent, unless it is known not to read the saved data. */
+  private async findUsable(): Promise<null | string> {
+    const existing = await this.host.findExisting()
+    const found = existing ? readPayload(existing) : null
+
+    if (!found) {
+      return existing
+    }
+
+    try {
+      await this.host.checkCompatible(found.payload)
+    } catch (error) {
+      const { error: code, detail } = failureOf(error)
+      this.host.log(`[local-agent] ${existing}: ${detail}`)
+
+      // Older installs have no such check.
+      if (code === 'incompatible') {
+        return (await this.host.hasSourceInstall()) ? '' : null
+      }
+    }
+
+    return existing
+  }
+
   /** The other app moves to a new folder when it updates. */
   private async followBorrowed(record: AgentRecord): Promise<void> {
-    const dir = (await this.host.findExisting()) || record.borrowed || ''
+    let dir = (await this.host.findExisting()) || record.borrowed || ''
+
+    if (dir !== record.borrowed) {
+      dir = (await this.findUsable()) || record.borrowed || ''
+    }
 
     if (dir !== record.borrowed && this.record === record) {
       this.save({ ...record, borrowed: dir })
@@ -282,7 +312,7 @@ export class LocalAgent {
     let failure: ReturnType<typeof failureOf> | undefined
 
     try {
-      const existing = await this.host.findExisting()
+      const existing = await this.findUsable()
       const release = existing === null ? await this.host.findRelease() : null
       this.offer = { at: Date.now(), existing, release }
     } catch (error) {
@@ -337,7 +367,7 @@ export class LocalAgent {
     const kept = () => (this.record ? { fallback: this.record.fallback, chosen: this.record.chosen } : { fallback })
 
     if (!before || before.borrowed !== null) {
-      const existing = await this.host.findExisting()
+      const existing = await this.findUsable()
       signal.throwIfAborted()
 
       if (existing !== null) {
@@ -551,6 +581,22 @@ export class LocalAgent {
     }
   }
 
+  /** Runs a change of primary that needs the fallback gone, and puts it back if the change fails. */
+  async withoutFallback(change: () => Promise<void>): Promise<void> {
+    const fallback = this.record?.fallback
+    this.forgetFallback()
+
+    try {
+      await change()
+    } catch (error) {
+      if (fallback && this.record && !this.record.fallback) {
+        this.save({ ...this.record, fallback })
+      }
+
+      throw error
+    }
+  }
+
   chose(choice: LocalChoice): void {
     if (this.record?.fallback && !this.record.chosen?.includes(choice)) {
       this.save({ ...this.record, chosen: [...(this.record.chosen ?? []), choice] })
@@ -663,6 +709,12 @@ export class LocalAgent {
       const { root } = this.host
 
       if (!this.record) {
+        if (recordExists(this.host.root)) {
+          this.host.log(`[local-agent] cannot read what is installed in ${this.host.root}; keeping its files`)
+
+          return
+        }
+
         // What an interrupted removal left. A partial download stays for the next try.
         for (const key of buildKeys(root)) {
           await this.host.discardUnused(key)

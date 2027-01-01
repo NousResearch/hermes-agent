@@ -1,10 +1,11 @@
 /** `<XDG data>/hermes/light-agent/`: one `<build>/agent-payload` per build, apart from full Desktop's
  *  copies so that neither app's cleanup removes the other's. */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
 import { payloadCopiesRoot } from '../appimage-payload'
+import { platformDefaultHermesHome } from '../data-paths'
 import { releaseTagVersion } from '../feature-flags'
 import type { InstallStamp, LocalChoice, PayloadRuntime } from '../install-stamp'
 import { bundledPayload, type PayloadInfo } from '../payload-backend'
@@ -40,8 +41,23 @@ export interface AgentRecord {
   chosen?: LocalChoice[]
 }
 
-export const agentStoreRoot = (env: NodeJS.ProcessEnv, home: string) =>
-  path.join(path.dirname(payloadCopiesRoot(env, home)), 'light-agent')
+/** One store per Hermes home and overridden app data folder, each of which has its own app lock. */
+export function agentStoreRoot(env: NodeJS.ProcessEnv, home: string, hermesHome: string): string {
+  const data = path.dirname(path.dirname(payloadCopiesRoot(env, home)))
+  const userData = env.HERMES_DESKTOP_USER_DATA_DIR ? path.resolve(env.HERMES_DESKTOP_USER_DATA_DIR) : ''
+
+  if (!userData && path.resolve(hermesHome) === platformDefaultHermesHome(home, {}, 'linux')) {
+    return path.join(data, 'hermes', 'light-agent')
+  }
+
+  const owner = createHash('sha256').update(`${path.resolve(hermesHome)}\0${userData}`).digest('hex').slice(0, 12)
+
+  // hermes_cli/bundled_app.py knows the store by these last two names.
+  return path.join(data, 'hermes', 'isolated', owner, 'hermes', 'light-agent')
+}
+
+export const isIsolatedStore = (root: string, env: NodeJS.ProcessEnv, home: string): boolean =>
+  root !== path.join(path.dirname(payloadCopiesRoot(env, home)), 'light-agent')
 
 export const downloadsDir = (root: string) => path.join(root, '.downloads')
 
@@ -98,6 +114,17 @@ export function readRecord(root: string): AgentRecord | null {
     borrowed: typeof raw.borrowed === 'string' ? raw.borrowed : null,
     fallback: text(raw.fallback),
     ...(Array.isArray(raw.chosen) ? { chosen: raw.chosen.filter(c => c === 'default' || c === 'lastUsed') } : {})
+  }
+}
+
+/** False only when there is no record, not when it cannot be read. */
+export function recordExists(root: string): boolean {
+  try {
+    fs.lstatSync(path.join(root, RECORD))
+
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT'
   }
 }
 

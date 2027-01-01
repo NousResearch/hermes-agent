@@ -17,9 +17,11 @@ from agent.compaction.persistence.locks import DeferredSession, deferred_session
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent
+from gateway.run_goals import goal_round_key
 from gateway.session_ingress import executing_admission
 from gateway.session_results import execution_result
 from gateway.turn_context import TurnContext
+from hermes_cli.goals import GoalManager
 from tests.gateway.test_internal_event_pin_wiring import KEY, _capture, _human_source, _make_runner
 
 
@@ -118,6 +120,29 @@ async def test_busy_ingress_followup_reenters_admission_in_order(monkeypatch, ma
     await adapter._session_tasks[KEY]
     assert seen == [(first, KEY, None)]
     assert runner._overflow_queue(KEY) == [second]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize("current_round", [False, True])
+async def test_queued_goal_checks_recovered_session_and_round(monkeypatch, current_round, deferred):
+    runner, adapter, ctx, calls = _setup(monkeypatch)
+    child = "recovered-child"
+    goal = GoalManager(session_id=child).set("finish the report")
+    event = _event("continue", "goal", internal=True,
+                   _goal_round=goal_round_key(goal) if current_round else "old-round")
+    runner._enqueue_fifo(KEY, event, adapter)
+    result = {"session_id": child, "messages": [], "interrupted": True}
+
+    await _finish_turn(runner, adapter, ctx, result, MARKERS["ended-holder"] if deferred else None)
+
+    if current_round and not deferred:
+        assert [call["session_id"] for call in calls] == [child]
+        runner._prepare_profile_scoped_inbound_message_text.assert_awaited_once()
+    else:
+        assert calls == []
+        runner._prepare_profile_scoped_inbound_message_text.assert_not_awaited()
+    assert _queued(runner, adapter) == ([event] if current_round and deferred else [])
 
 
 @pytest.mark.asyncio

@@ -30,7 +30,7 @@ from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
 from gateway.platforms.event import MessageEvent, abandon_processing, closing_turn
 from gateway.run_turn_followup_ack import _cancel_abandoned_tasks, _close_superseded_followup, _followup_cancel_outcome, _run_followup_processing_hook
-from gateway.run_turn_deferred_followup import defers_to_admission, finish_without_recursion
+from gateway.run_turn_deferred_followup import defers_to_admission, finish_without_recursion, followup_session_id
 from gateway.platforms.helpers import hash_for_log, typing_metadata_for_turn
 from gateway.reply_delivery import settle_queued_local_reply, settle_stale_local_reply, with_work_verdict
 from gateway.response_filters import (
@@ -1522,7 +1522,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
     ) -> Any:
         """Run the queued / interrupting follow-up as the next turn (recursive ``_run_agent``)."""
         from gateway.run import _preserve_queued_followup_history_offset
-        source, session_id, session_key, run_generation = (turn_ctx.source, turn_ctx.session_id, turn_ctx.session_key, turn_ctx.run_generation)
+        source, session_key, run_generation = turn_ctx.source, turn_ctx.session_key, turn_ctx.run_generation
         _interrupt_depth, history, _status_thread_metadata = (turn_ctx._interrupt_depth, turn_ctx.history, turn_ctx._status_thread_metadata)
         logger.debug("Processing pending message: '%s...'", (pending or "")[:40])
 
@@ -1542,11 +1542,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         # Interrupted: discard the response ("Operation interrupted." is noise).
         if not result.get("interrupted"):
-            # Register this turn's bubble cleanup BEFORE the first-response delivery pops and awaits
-            # the post-delivery callback: the follow-up returns early, so the normal-path
-            # registration after it would never run and the bubbles stayed up.
+            # A follow-up skips normal cleanup registration. Register before first-response
+            # delivery pops and awaits the post-delivery callback.
             register_bubble_cleanup(response, turn_ctx)
             await self._run_agent_deliver_first_response(turn_ctx, adapter, response, result, stream_task)
+        session_id = followup_session_id(turn_ctx.session_id, response)
         if finish_without_recursion(self, session_id, session_key, source, pending_event, pending):
             return result
 
@@ -1617,7 +1617,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         try:
             await _run_followup_processing_hook(_hook_adapter, _turn_event, "on_processing_start")
             # Re-baseline now (the outer handler refreshes only after recursion): else the coherence guard (#45966) takes our own writes for another process's and rebuilds the cached agent (#46237).
-            await self._refresh_agent_cache_message_count(session_key, session_id)
+            await self._refresh_agent_cache_message_count(next_session_key, session_id)
             if self._followup_superseded(session_key, run_generation, source, pending_event, pending):  # ty: ignore[missing-attribute]  # recheck after the hook and refresh awaits
                 return await _close_superseded_followup(_hook_adapter, _turn_event, result)
             # The follow-up is its own sender's turn: approvals it raises name that sender, not the opener.

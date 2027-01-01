@@ -197,3 +197,149 @@ def test_screen_start_and_stop_reach_the_models_turn_notes(tmp_path, monkeypatch
         if launcher.poll() is None:
             launcher.kill()
             launcher.wait(5)
+
+
+
+def _scoped_polls(server, homes, **globals_):
+    """The two poll bodies over ``homes`` in that order (the first is the launch home), rebound onto
+    a private copy of the server's globals: the process-wide watcher thread an earlier test started
+    keeps its own, and the idle-stop pass runs on every call."""
+    from tui_gateway.method_ctx import rebind
+    for home in homes:
+        (home / "bot-desktop").mkdir(parents=True, exist_ok=True)
+    g = {**vars(server), "_hermes_home": str(homes[0]), "_watched_lease_homes": lambda: list(homes),
+         "_runtime_marks": {}, "_IDLE_CHECK_S": float("-inf"),
+         "_broadcast_global_event": lambda *args, **kwargs: None,
+         "_notify_agents_of_screen_change": lambda *args, **kwargs: None, **globals_}
+    return g, rebind(server._poll_runtime_files, g), rebind(server._poll_idle_screens, g)
+
+
+def _probe(name, seen, fail_in=None):
+    """Stands in for a runtime probe: records the home and SSH user each call from the test's own
+    thread runs under, then raises when that home is ``fail_in``."""
+    from hermes_constants import get_hermes_home
+    from terminal_backends.terminal_scope import terminal_env
+    caller = threading.current_thread()
+
+    def record(*args, **kwargs):
+        if threading.current_thread() is not caller:
+            return
+        home = Path(get_hermes_home()).resolve()
+        seen.append((name, home, terminal_env("TERMINAL_SSH_USER")))
+        if fail_in is not None and home == fail_in.resolve():
+            raise RuntimeError("terminal policy refused")
+    return record
+
+
+def _served(tmp_path, name, user=None):
+    home = tmp_path / name
+    home.mkdir()
+    login = f", ssh_user: {user}" if user else ""
+    (home / "config.yaml").write_text(f"terminal: {{backend: ssh, ssh_host: box.invalid{login}}}\n", encoding="utf-8")
+    return home.resolve()
+
+
+def test_pollers_probe_a_served_profile_under_its_own_terminal_policy(tmp_path, monkeypatch):
+    """Regression for #143816: the status and idle-stop pollers bound only a served profile's
+    HERMES_HOME, so its screen was probed through the launch profile's terminal policy (its SSH
+    login, its forwarded secrets). Single-profile, the launch home keeps the live launch env, and
+    polling leaves it unfrozen."""
+    from hermes_constants import get_process_hermes_home
+    from bots.desktop import runtime
+    from tui_gateway import launch_profile_policy, server
+
+    launch, served = Path(get_process_hermes_home()).resolve(), _served(tmp_path, "served", "served-user")
+    _, status, idle = _scoped_polls(server, [launch, served])
+    monkeypatch.setenv("TERMINAL_SSH_USER", "launch-user")  # the launch profile's env-only policy
+    monkeypatch.setattr(launch_profile_policy, "_snapshot", None)
+    seen: list = []
+    monkeypatch.setattr(runtime, "_launcher_pid", _probe("status", seen))
+    monkeypatch.setattr(runtime, "stop_if_idle", _probe("idle", seen))
+
+    status()
+    idle()
+
+    assert seen == [("status", launch, "launch-user"), ("status", served, "served-user"),
+                    ("idle", launch, "launch-user"), ("idle", served, "served-user")]
+    assert launch_profile_policy._snapshot is None
+
+
+def test_pollers_route_by_the_pinned_launch_home_when_multiplexing(tmp_path, monkeypatch):
+    """Multiplexing, with a host mirroring the served home into HERMES_HOME: the served home is still
+    probed as itself, so a login it leaves unset is not filled from the launch env, and the launch
+    home runs under the launch env frozen at activation."""
+    import hermes_constants
+    from agent.secret_scope import reset_multiplex_context, set_multiplex_context
+    from bots.desktop import runtime
+    from tui_gateway import launch_profile_policy, server
+
+    launch, served = Path(hermes_constants.get_process_hermes_home()).resolve(), _served(tmp_path, "served")
+    _, status, idle = _scoped_polls(server, [launch, served])
+    monkeypatch.setattr(hermes_constants, "_PINNED_PROCESS_HERMES_HOME", str(launch))
+    monkeypatch.setattr(launch_profile_policy, "_snapshot", {**os.environ, "TERMINAL_SSH_USER": "launch-user"})
+    monkeypatch.setenv("TERMINAL_SSH_USER", "drifted-user")
+    monkeypatch.setenv("HERMES_HOME", str(served))  # the host's mirror
+    seen: list = []
+    monkeypatch.setattr(runtime, "_launcher_pid", _probe("status", seen))
+    monkeypatch.setattr(runtime, "stop_if_idle", _probe("idle", seen))
+
+    token = set_multiplex_context(True)
+    try:
+        status()
+        idle()
+    finally:
+        reset_multiplex_context(token)
+
+    assert seen == [("status", launch, "launch-user"), ("status", served, ""),
+                    ("idle", launch, "launch-user"), ("idle", served, "")]
+
+
+def test_one_profiles_failed_poll_leaves_the_next_polled(tmp_path, monkeypatch):
+    """A served profile whose scope or probe fails (an unreadable ``.env``, a refused terminal policy)
+    is skipped for that pass, and the home after it is still polled."""
+    from hermes_constants import hermes_home_key
+    from bots.desktop import runtime
+    from tui_gateway import server
+
+    launch, broken, healthy = (tmp_path / name for name in ("launch", "broken", "healthy"))
+    g, status, idle = _scoped_polls(server, [launch, broken, healthy])
+    seen: list = []
+    monkeypatch.setattr(runtime, "_launcher_pid", _probe("status", seen, fail_in=broken))
+    monkeypatch.setattr(runtime, "stop_if_idle", _probe("idle", seen, fail_in=broken))
+
+    status()
+    idle()
+
+    assert [(name, home) for name, home, _ in seen] == [
+        (name, home.resolve()) for name in ("status", "idle") for home in (launch, broken, healthy)]
+    assert set(g["_runtime_marks"]) == {hermes_home_key(launch), hermes_home_key(healthy)}  # broken's is retried
+
+
+def test_a_failed_snapshot_is_retried_on_the_next_pass(tmp_path, monkeypatch):
+    """A changed mark is recorded only once its snapshot is taken: a snapshot that fails is taken
+    again on the next pass, and the change is broadcast once."""
+    from bots.desktop import runtime
+    from tui_gateway import server
+
+    home = tmp_path / "home"
+    events: list = []
+    attempts: list = []
+
+    def snapshot():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("sandbox unreachable")
+        return {"running": True}
+
+    _, status, _ = _scoped_polls(server, [home], _display_snapshot=snapshot,
+                                 _broadcast_global_event=lambda event, payload=None: events.append((event, payload)))
+    monkeypatch.setattr(runtime, "_launcher_pid", lambda: None)
+    status()  # seed
+    (home / "bot-desktop" / "env").write_text("DISPLAY=:77\n", encoding="utf-8")
+
+    status()  # the snapshot fails
+    assert events == []
+    status()  # retried
+
+    assert len(attempts) == 2
+    assert events == [("display.status", {"running": True})]

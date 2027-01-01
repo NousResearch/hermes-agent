@@ -1,0 +1,25 @@
+# Catalog entry for the Zambo plugin.
+name: zambo
+title: Zambo
+repo: https://github.com/zambodotdev/zambo-hermes-plugin
+sha: "1acf871ceaf146d0c5238b72ae8b115508b27b72"
+subdir: ""
+description: "Zambo, the verifiable work layer for AI: check a Zambo / AER-1 receipt, read a receipt's public record, create a HANDOVER (a verifiable transfer of work with receipts and client sign-off), and read a handover's status. Four tools: zambo_verify_receipt and zambo_get_receipt check a receipt against Zambo's stored record, free with no key (a match confirms the saved record has not changed since it was issued; it does not prove the work was correct); zambo_create_handover packages work into one handover link whose client Accept or Flag decision is itself recorded; zambo_handover_status reads pickup status and the client's decision, free. Creating a handover requires a verified-email Zambo trial or a one-time pass on the Zambo side; the optional ZAMBO_KEY secret is read through Hermes' secrets route and sent only to zambo.dev. Disclosure: the tools make HTTPS calls to zambo.dev only (POST https://zambo.dev/mcp, GET https://zambo.dev/api/receipts/<id>) through Hermes' HTTP service; they send the receipt ID asked about and, for a handover, the content the user supplies; no subprocesses, no background processes, no telemetry, no stored state, no self-updating code."
+maintainer: zambodotdev
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://zambo.dev/docs/handover
+version: "0.1.0"
+readme: true
+platforms: []
+known_issues: []
+capabilities:
+  provides_tools:
+    - zambo_verify_receipt
+    - zambo_get_receipt
+    - zambo_create_handover
+    - zambo_handover_status
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

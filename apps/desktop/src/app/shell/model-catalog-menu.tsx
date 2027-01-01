@@ -1,3 +1,5 @@
+import './model-catalog-menu.css'
+
 import type { ModelOptionProvider, ModelOptionsResult, ModelPricing } from '@hermes/shared'
 import {
   DEFAULT_REASONING_EFFORT,

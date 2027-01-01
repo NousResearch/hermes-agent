@@ -45,7 +45,11 @@ async def complete_path(connection, ref, params):
         authorize(connection, ref, params, 'session:read')
         from gateway.session_policy import policy_for_source, terminal_uses_host_cwd
         policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
-        if policy is None or not terminal_uses_host_cwd(json.loads(policy.terminal_json)):
+        try:
+            terminal = json.loads(policy.terminal_json) if policy is not None else None
+        except (json.JSONDecodeError, TypeError):
+            terminal = None  # a corrupt frozen policy cannot name a host cwd; advisory, so nothing
+        if not isinstance(terminal, dict) or not terminal_uses_host_cwd(terminal):
             # A remote or sandboxed backend's tree is not this host's; completion is advisory, so nothing.
             return {'items': []}
     elif 'session:create' not in connection.actor.capabilities:

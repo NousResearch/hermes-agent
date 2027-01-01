@@ -118,3 +118,22 @@ def test_hold_suffix_and_bytes_contract(herm):
     raw = b"kein secret hier"
     assert cv.redact_credential_bytes(raw) is raw
     assert cv.redact_credential_bytes(f"a {TOKEN} b".encode()) == f"a {cv.PLACEHOLDER} b".encode()
+
+
+def test_public_key_blocks_are_not_registered(herm, tmp_path):
+    cert_body = "MIICaTCCAdKgAwIBAgIJAJ0" + "1234567890abcdef" * 3
+    pub = f"-----BEGIN PUBLIC KEY-----\n{cert_body}\n-----END PUBLIC KEY-----\n"
+    cert = f"-----BEGIN CERTIFICATE-----\n{cert_body}\n-----END CERTIFICATE-----\n"
+    (tmp_path / ".ssh" / "server.pem").write_text(pub + cert, encoding="utf-8")
+    cv.forget_credential_values()
+    assert cv.credential_values() == ()
+    assert cv.redact_credential_values(cert_body) == cert_body
+
+
+def test_encrypted_private_key_block_is_registered(herm, tmp_path):
+    key_body = "MIIFHjCCBAagAwIBAgIEAJ" + "Zx9Qw7Er5Ty2Ui8Op4Lm6Nc0" * 2
+    block = f"-----BEGIN ENCRYPTED PRIVATE KEY-----\n{key_body}\n-----END ENCRYPTED PRIVATE KEY-----\n"
+    (tmp_path / ".ssh" / "key.pem").write_text(block, encoding="utf-8")
+    cv.forget_credential_values()
+    out = cv.redact_credential_values(f"x {key_body} y")
+    assert key_body not in out

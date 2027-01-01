@@ -10,7 +10,7 @@ attachments, spillover files, shell snapshots).
 This module closes that gap through the existing exact-value registry: it reads
 the real values from credential files on disk (Hermes profile ``.env`` files and
 ``auth.json``, ``~/.netrc``, ``~/.pgpass``, ``~/.git-credentials``, ``~/.ssh``
-keys, ``~/.aws`` / ``~/.kube`` / ``~/.docker`` / ``~/.config/gh``, project
+private keys, ``~/.aws`` / ``~/.kube`` / ``~/.docker`` / ``~/.config/gh``, project
 ``.env`` files) and publishes them via
 ``agent.redact_secret_sources.publish_secret_source_values`` (origin
 ``credential-files``). Every ``redact_sensitive_text`` caller therefore scrubs
@@ -58,7 +58,11 @@ _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\
 _KV_LINE = re.compile(r"^\s*[\"']?([A-Za-z0-9_.\-]+)[\"']?\s*[:=]\s*(.+?)\s*$")
 _NETRC_PASSWORD = re.compile(r"(?:^|\s)password\s+(\S+)")
 _URI_PASSWORD = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^:@/\s]+:([^@\s]+)@")
-_PEM_BLOCK = re.compile(r"-----BEGIN [A-Z0-9 ]+-----.*?-----END [A-Z0-9 ]+-----", re.DOTALL)
+_PEM_BLOCK = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|SECRET KEY)[A-Z0-9 ]*-----"
+    r".*?-----END [A-Z0-9 ]*(?:PRIVATE KEY|SECRET KEY)[A-Z0-9 ]*-----",
+    re.DOTALL,
+)
 
 _cfg_lock = threading.Lock()
 _cfg_cache: dict = {"at": 0.0, "key": None, "value": (True, [])}

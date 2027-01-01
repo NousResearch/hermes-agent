@@ -128,9 +128,9 @@ def _desktop_build_needed(desktop_dir: Path, project_root: Path, *, source_mode:
         print("  ⚠ The packaged desktop app has no node-pty native binary; rebuilding it")
         return True
 
-    from hermes_cli.source_build import source_product_current
+    from hermes_cli.desktop_build_reuse import desktop_product_current
 
-    return dist_dir is None or not source_product_current(project_root, "desktop", dist_dir)
+    return dist_dir is None or not desktop_product_current(project_root, dist_dir)
 
 
 def _packaged_desktop_current_for_head(desktop_dir: Path, project_root: Path) -> bool:

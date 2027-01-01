@@ -1,5 +1,7 @@
 import asyncio
+import sqlite3
 
+import pytest
 
 from gateway.config import Platform
 from gateway.kanban_watchers_common import (
@@ -719,3 +721,88 @@ def test_block_loop_detected_wakes_the_origin_session(tmp_path, monkeypatch):
 
     assert len(adapter.sent) == 1
     assert tid in _wake_text(adapter)
+
+
+def _two_wake_subs():
+    """Two completed cards, each with its own notify+wake subscription; returned in claim order."""
+    with kbc.connect_closing() as conn:
+        tids = []
+        for chat in ("chat-a", "chat-b"):
+            tid = kb.create_task(conn, title=chat, assignee="worker", session_id=f"agent:main:telegram:dm:{chat}")
+            kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id=chat, delivery_mode="notify+wake")
+            kb.complete_task(conn, tid, summary="done")
+            tids.append(tid)
+        first = kbn.list_notify_subs(conn)[0]["task_id"]
+    return sorted(tids, key=lambda tid: tid != first)
+
+
+def _fail_sub_ops(runner, tid, ops):
+    """Make the named subscription writes of one task raise until the returned list is emptied."""
+    real, failing = runner._kanban_sub_op, list(ops)
+
+    def sub_op(board, op, sub, **extra):
+        if sub["task_id"] == tid and op in failing:
+            raise sqlite3.OperationalError("database is locked")
+        return real(board, op, sub, **extra)
+
+    runner._kanban_sub_op = sub_op
+    return failing
+
+
+def _tick(monkeypatch, runner):
+    runner._running = True
+    with monkeypatch.context() as scoped:
+        asyncio.run(_run_one_notifier_tick(scoped, runner))
+
+
+@pytest.mark.parametrize("failing_write", ["record_notify_wake", "advance_notify_cursor"])
+def test_failed_settle_neither_repeats_the_wake_nor_drops_other_subs(tmp_path, monkeypatch, failing_write):
+    """A wake runs the creator's whole turn, so a write that fails after it was accepted must not send it
+    again, and the subscriptions claimed in the same tick must still be delivered."""
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "settle.db"))
+    kb.init_db()
+    broken, _healthy = _two_wake_subs()
+    adapter = RecordingAdapter()
+    runner = _make_runner(adapter)
+    failing = _fail_sub_ops(runner, broken, [failing_write])
+
+    _tick(monkeypatch, runner)
+    failing.clear()
+    _tick(monkeypatch, runner)
+
+    assert sorted(e.source.chat_id for e in adapter.handled) == ["chat-a", "chat-b"]
+    assert sorted(s["chat_id"] for s in adapter.sent) == ["chat-a", "chat-b"]
+    with kbc.connect_closing() as conn:
+        for sub in kbn.list_notify_subs(conn):
+            assert kbn.unseen_events_for_sub(
+                conn, task_id=sub["task_id"], platform="telegram", chat_id=sub["chat_id"])[1] == []
+
+
+def test_failed_rewind_still_delivers_the_rest_of_the_tick(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "rewind.db"))
+    kb.init_db()
+    broken, _healthy = _two_wake_subs()
+    adapter = RecordingAdapter()
+    runner = _make_runner(adapter)
+    _fail_sub_ops(runner, broken, ["advance_notify_cursor", "rewind_notify_cursor"])
+
+    _tick(monkeypatch, runner)
+
+    assert sorted(e.source.chat_id for e in adapter.handled) == ["chat-a", "chat-b"]
+
+
+def test_permanently_failing_settle_drops_the_subscription(tmp_path, monkeypatch):
+    """It spends the send-failure budget instead of logging a traceback on every tick for good."""
+    from gateway.kanban_watchers_notifier import MAX_SEND_FAILURES
+
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "budget.db"))
+    kb.init_db()
+    broken, healthy = _two_wake_subs()
+    runner = _make_runner(RecordingAdapter())
+    _fail_sub_ops(runner, broken, ["advance_notify_cursor"])
+
+    for _ in range(MAX_SEND_FAILURES + 1):
+        _tick(monkeypatch, runner)
+
+    with kbc.connect_closing() as conn:
+        assert [s["task_id"] for s in kbn.list_notify_subs(conn)] == [healthy]

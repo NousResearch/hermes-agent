@@ -3,7 +3,6 @@
 import http.server
 import json
 import os
-import signal
 import subprocess
 import threading
 import time
@@ -19,6 +18,7 @@ from agent.verify.environment import (
 )
 from agent.verify.recipes import Recipe
 from agent.verify.runner import run_verify
+from tests.leftover_server import leftover_server
 from tests.loopback_ports import listen_port as _free_port
 
 
@@ -114,11 +114,13 @@ class TestRunner:
     @pytest.mark.platforms("posix")
     @pytest.mark.live_system_guard_bypass  # cleanup-kills a daemon reparented to init
     def test_phase_ends_with_its_command_not_with_a_daemon_it_left(self, tmp_path):
-        recipe = Recipe(name="x", test=["sleep 300 & echo $! > pid; echo tests passed"])
-        result = run_verify(tmp_path, recipe, phase_timeout=60, skip_start=True)
-        os.kill(int((tmp_path / "pid").read_text()), signal.SIGKILL)  # still running: raises if it is gone
-        assert result.ok
-        assert result.phases[0].output_tail == "tests passed\n"
+        """The next phase can use the server the build left: closing its output pipe broke it there."""
+        # ``go`` lets the server log more than a pipe holds; it writes ``served`` once it got past that.
+        use = "touch go; for i in $(seq 200); do [ -e served ] && exit 0; sleep 0.1; done; exit 1"
+        with leftover_server(tmp_path) as (command, _still_works):
+            result = run_verify(tmp_path, Recipe(name="x", build=[command], test=[use]), phase_timeout=60, skip_start=True)
+        assert [(p.phase, p.exit_code) for p in result.phases] == [("build", 0), ("test", 0)]
+        assert result.phases[0].output_tail == "last words\n"
 
     def test_commands_run_in_project_root(self, tmp_path):
         (tmp_path / "marker.txt").write_text("here", encoding="utf-8")

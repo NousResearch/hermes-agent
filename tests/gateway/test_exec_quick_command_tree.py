@@ -57,6 +57,13 @@ async def test_finished_exec_command_answers_and_keeps_the_server_it_started(tmp
 
 @pytest.mark.platforms("posix")
 @pytest.mark.asyncio
+async def test_exec_command_with_a_very_long_log_keeps_its_last_line():
+    command = r"head -c 18000000 /dev/zero | tr '\0' ' '; echo last words"
+    assert await GatewayInboundHooksMixin()._hm_run_exec_quick_command('build', command) == 'last words'
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.asyncio
 async def test_cancelled_exec_command_kills_shell_and_child(tmp_path):
     task = asyncio.create_task(
         GatewayInboundHooksMixin()._hm_run_exec_quick_command('probe', _TREE, cwd=str(tmp_path)))

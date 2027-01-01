@@ -78,7 +78,7 @@ def _communicate_off_loop(proc: subprocess.Popen) -> asyncio.Future:
     def _run() -> None:
         try:
             result, error = communicate_until_exit(
-                proc, "", _EXEC_QUICK_COMMAND_TIMEOUT, None, drain_leftover_pipe)[:2], None
+                proc, "", _EXEC_QUICK_COMMAND_TIMEOUT, sys.maxsize, drain_leftover_pipe)[:2], None
         except Exception as exc:  # health: allow BLE001 -- handed to the awaiting command, never lost
             result, error = None, exc
         with contextlib.suppress(RuntimeError):  # the loop closed first: nobody awaits the output

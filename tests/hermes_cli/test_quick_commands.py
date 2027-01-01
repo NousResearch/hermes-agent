@@ -105,6 +105,14 @@ def test_command_that_leaves_a_server_running_shows_its_output(surface, tmp_path
         still_works()
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("surface", [_classic_cli, _tui_rpc, _tui_bang])
+def test_a_very_long_log_keeps_its_last_line(surface, tmp_path):
+    """The cap meant for hook answers (16 MiB) cut the end, which is where a build prints its error."""
+    command = r"head -c 18000000 /dev/zero | tr '\0' ' '; echo last words"
+    assert surface(command, tmp_path) == "last words"
+
+
 # ── Gateway tests ──────────────────────────────────────────────────────────
 
 class TestGatewayQuickCommands:

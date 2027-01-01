@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from agent.shell_hooks.spawn import communicate_until_exit
+from agent.shell_hooks.spawn import communicate_until_exit, drain_leftover_pipe
 from agent.verify.recipes import Recipe
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
 from terminal_backends.local import build_subprocess_env
@@ -117,7 +117,7 @@ def _run_phase_command(
     try:
         # Done when the command exits, not at pipe EOF: a daemon the tests left running holds the pipe.
         proc = subprocess.Popen(command, cwd=str(root), env=_phase_env(), **_SUBPROCESS_KW)
-        output, _stderr, _cut = communicate_until_exit(proc, "", timeout, _MAX_OUTPUT_CHARS)
+        output, _stderr, _cut = communicate_until_exit(proc, "", timeout, _MAX_OUTPUT_CHARS, drain_leftover_pipe)
         exit_code, timed_out = proc.returncode, False
     except subprocess.TimeoutExpired as exc:
         output, exit_code, timed_out = exc.output or "", None, True

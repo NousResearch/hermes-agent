@@ -133,7 +133,8 @@ def run_until_exit(command: str, *, timeout: float, **popen_kwargs: Any) -> subp
     proc = subprocess.Popen(  # noqa: S602 -- the user's own command, as at each caller
         command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", **popen_kwargs)
-    stdout, stderr, _cut = communicate_until_exit(proc, "", timeout, None, drain_leftover_pipe)
+    stdout, stderr, _cut = communicate_until_exit(
+        proc, "", timeout, sys.maxsize, drain_leftover_pipe)  # maxsize: a long log's last line is the error
     return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
 
 

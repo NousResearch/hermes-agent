@@ -616,6 +616,42 @@ def test_poll_loop_keeps_dispatched_identity_across_failed_listings(tmp_path, mo
 
 
 @pytest.mark.platforms("posix")
+def test_poll_loop_backs_off_across_recurring_per_item_errors(tmp_path, monkeypatch):
+    """A read/remove exception on one request must grow error_streak across cycles even
+    though every listing succeeded: the reset belongs after the whole cycle completes."""
+    from tools.code_execution_rpc import _rpc_poll_loop
+
+    rpc = tmp_path / "rpc"
+    rpc.mkdir()
+    (rpc / "req_000001").write_text(json.dumps(
+        {"seq": 1, "token": "tok", "tool": "terminal", "args": {}}), encoding="utf-8")
+    shell = _local_shell()
+
+    class FailingRemoveShell:
+        def execute(self, command, cwd=None, timeout=None, stdin_data=None):
+            if "rm -rf" in command and "req_000001" in command:
+                raise RuntimeError("transport drop")
+            return shell.execute(command, cwd=cwd, timeout=timeout, stdin_data=stdin_data)
+
+    class FakeStop:
+        def __init__(self):
+            self.calls = 0
+
+        def is_set(self):
+            return self.calls >= 4
+
+        def wait(self, seconds=None):
+            waits.append(seconds)
+            self.calls += 1
+            return False
+
+    waits = []
+    _rpc_poll_loop(FailingRemoveShell(), str(rpc), "owner", [], [0], 5,
+                   frozenset({"terminal"}), FakeStop(), "tok")
+    assert waits == [0.2, 0.4, 0.8, 1.6]
+
+
+@pytest.mark.platforms("posix")
 def test_poll_loop_answers_oversized_request_with_a_size_error(tmp_path, monkeypatch):
     """A valid request over the read cap must be answered by filename with a size error,
     not truncated into malformed JSON and dropped silently (the caller would wait 300s)."""

@@ -51,7 +51,8 @@ function Harness({
   )
 }
 
-const FAILED_TURN_NOTICE = 'Your request was not processed. Send it again if you still want me to carry it out.'
+const FAILED_TURN_NOTICE =
+  'Your request was not processed. Send it again if you still want me to carry it out.'
 
 const noticeMessage = (): ThreadMessage =>
   ({
@@ -131,7 +132,12 @@ afterEach(() => {
   $cronRunReadOnlyVerdicts.set(new Map())
 })
 
-const DUMP = Array.from({ length: 13 }, (_, n) => `line ${n + 1}`).join('\n')
+const DUMP = [
+  'Approved 5 memory write(s).',
+  'Agent notes: 456 → 239 of 2,200 characters (1,961 free)',
+  'Still waiting for approval: 0',
+  ...Array.from({ length: 10 }, (_, n) => `line ${n + 4}`)
+].join('\n')
 
 /** jsdom measures every block as 0 tall; this one reports a tall one. */
 class TallResizeObserver {
@@ -186,6 +192,12 @@ describe('long command output', () => {
     fireEvent.click(await findByRole('button', { name: 'Expand' }))
     fireEvent.click(getByRole('button', { name: 'Collapse' }))
     expect(queryByRole('button', { name: 'Collapse' })).toBeNull()
+
+    // Folded, the preview starts at the summary and fades into whatever it lies on, without a colour of its own.
+    const preview = container.querySelector('[data-slot="aui_command-output"] .scrollbar-overlay')!
+    expect(preview.textContent?.trimStart().startsWith('Approved 5 memory write(s).')).toBe(true)
+    expect(preview.className).toContain('mask-b-from-')
+    expect(container.querySelector('[data-slot="aui_command-output"] [class*="ui-chat-surface-background"]')).toBeNull()
 
     // Folding hides nothing from search or copy, and the row keeps its place above the later turn.
     const text = container.textContent ?? ''
@@ -458,7 +470,9 @@ describe('failed-turn retry notice', () => {
   it('leaves a notice without prompt payload as plain text', () => {
     const onRetryFailedTurn = vi.fn(async () => {})
     const empty = { ...noticeMessage(), metadata: { custom: {} } } as unknown as ThreadMessage
-    const { queryByRole } = render(<RetryHarness notice={empty} onRetryFailedTurn={onRetryFailedTurn} />)
+    const { queryByRole } = render(
+      <RetryHarness notice={empty} onRetryFailedTurn={onRetryFailedTurn} />
+    )
 
     expect(queryByRole('button', { name: 'Send it again' })).toBeNull()
   })

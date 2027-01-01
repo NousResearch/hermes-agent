@@ -1034,7 +1034,7 @@ gateway:
     item: "• `/{slug}` — {desc} _({count} навичок)_"
     invoke_hint: "Викличте пакет через `/<slug>`, щоб завантажити всі його навички."
   memory:
-    unknown_subcommand: "Невідома підкоманда /memory. Використовуйте: pending, approve <id>, reject <id>, changes, approval <on|off>."
+    unknown_subcommand: "Невідома підкоманда /memory. Використовуйте: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "Лише адміністратори шлюзу можуть змінювати постійний режим схвалення."
   refine:
@@ -3175,7 +3175,7 @@ cli:
     kanban:
       failed: "(._.) помилка kanban: {error}"
     memory:
-      unknown_subcommand: "Невідома підкоманда /memory. Доступні: pending, approve <id>, reject <id>, changes, approval <on|off>."
+      unknown_subcommand: "Невідома підкоманда /memory. Доступні: pending, approve <id>, reject <id>, approval <on|off>."
     learn:
       from_description: "⚡ Вивчаю навичку з вашого опису..."
       from_conversation: "⚡ Вивчаю навичку з цієї розмови..."

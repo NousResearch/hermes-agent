@@ -107,7 +107,7 @@ def _first_word(arg):
 _READ_ARGUMENTS = {
     'skills': lambda arg: _first_word(arg) in {'', 'pending', 'diff'},
     'usage': lambda arg: not arg.strip(),
-    'memory': lambda arg: _first_word(arg) in {'', 'pending', 'changes'},
+    'memory': lambda arg: _first_word(arg) in {'', 'pending'},
     'suggestions': lambda arg: not arg.strip(),
     'kanban': lambda arg: _first_token(arg) in _KANBAN_READS,
 }

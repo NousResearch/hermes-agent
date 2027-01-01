@@ -1034,7 +1034,7 @@ gateway:
     item: "• `/{slug}` — {desc} _（{count} 個技能）_"
     invoke_hint: "使用 `/<slug>` 呼叫組合包即可載入其全部技能。"
   memory:
-    unknown_subcommand: "未知的 /memory 子指令。可用：pending、approve <id>、reject <id>、changes、approval <on|off>。"
+    unknown_subcommand: "未知的 /memory 子指令。可用：pending、approve <id>、reject <id>、approval <on|off>。"
   approvals:
     admin_only: "只有閘道管理員可以變更持久的批准模式。"
   refine:
@@ -3175,7 +3175,7 @@ cli:
     kanban:
       failed: "(._.) kanban 錯誤：{error}"
     memory:
-      unknown_subcommand: "未知的 /memory 子指令。可用：pending、approve <id>、reject <id>、changes、approval <on|off>。"
+      unknown_subcommand: "未知的 /memory 子指令。可用：pending、approve <id>、reject <id>、approval <on|off>。"
     learn:
       from_description: "⚡ 正在從你的描述學習技能…"
       from_conversation: "⚡ 正在從這段對話學習技能…"

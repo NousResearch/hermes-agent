@@ -1034,7 +1034,7 @@ gateway:
     item: "• `/{slug}` — {desc} _({count} 個のスキル)_"
     invoke_hint: "`/<slug>` でバンドルを呼び出すと、含まれるすべてのスキルを読み込みます。"
   memory:
-    unknown_subcommand: "不明な /memory サブコマンドです。使用可能: pending、approve <id>、reject <id>、changes、approval <on|off>。"
+    unknown_subcommand: "不明な /memory サブコマンドです。使用可能: pending、approve <id>、reject <id>、approval <on|off>。"
   approvals:
     admin_only: "永続的な承認モードを変更できるのはゲートウェイ管理者のみです。"
   refine:
@@ -3175,7 +3175,7 @@ cli:
     kanban:
       failed: "(._.) kanban エラー: {error}"
     memory:
-      unknown_subcommand: "不明な /memory サブコマンドです。次のいずれかを使ってください: pending, approve <id>, reject <id>, changes, approval <on|off>。"
+      unknown_subcommand: "不明な /memory サブコマンドです。次のいずれかを使ってください: pending, approve <id>, reject <id>, approval <on|off>。"
     learn:
       from_description: "⚡ 説明された内容からスキルを学習しています..."
       from_conversation: "⚡ この会話からスキルを学習しています..."

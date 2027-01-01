@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-from collections import Counter
 from typing import List, Optional
 
 from approval import write_approval as wa
@@ -53,8 +52,6 @@ def handle_pending_subcommand(
         return _reject(subsystem, rest)
     if sub == "diff" and subsystem == wa.SKILLS:
         return _diff(rest)
-    if sub == "changes" and subsystem == wa.MEMORY:
-        return _fmt_changes(subsystem)
     if sub in {"approval", "mode"}:  # 'mode' kept as a back-compat alias
         return _set_approval(subsystem, rest, set_mode_fn)
     return None  # not ours — caller handles
@@ -80,36 +77,48 @@ def _approve(subsystem: str, rest: list[str], memory_store) -> str:
         targets = [rec]
 
     sizes = _store_sizes() if memory_store is not None else {}
-    applied, failed, warnings, changed, touched = 0, [], [], [], set()
+    applied, failed, overwritten, patched, removed = 0, [], [], [], []
+    warnings, touched = [], set()
     for rec in targets:
         rec = wa.get_pending(subsystem, rec["id"]) or rec  # an approval just above may have updated it
         ok, msg, result = _apply_one(subsystem, rec, memory_store)
         if ok:
             wa.discard_pending(subsystem, rec["id"])
             applied += 1
+            touched.add(result.get("target"))
             if result.get("cron_warning"):
                 warnings.append(f"{rec['id']}: {result['cron_warning']}")
-            store = str(result.get("target") or "")
-            touched.add(store)
-            changed.extend({"id": rec["id"], "target": store, "kind": kind, "text": text}
-                           for kind in _CHANGE_LABELS for text in _changed_entries(result, kind))
+            overwritten.extend(f"  {rec['id']}: {text}" for text in _changed_entries(result, "replaced"))
+            patched.extend(f"  {rec['id']}: {text}" for text in _changed_entries(result, "patched"))
+            removed.extend(f"  {rec['id']}: {text}" for text in _changed_entries(result, "removed"))
         else:
             failed.append(f"{rec['id']}: {msg}")
 
-    out = [f"Approved {applied} {subsystem} write(s).", *warnings]
+    # The summary comes first: Desktop folds a long answer to its first lines.
+    out = [f"Approved {applied} {subsystem} write(s)."]
     out.extend(_size_line(store, before, memory_store.size(store))
                for store, before in sizes.items() if store in touched)
-    if changed:
-        out.extend(_changed_lines(subsystem, changed))
+    out.append(f"Still waiting for approval: {len(wa.list_pending(subsystem))}")
+    out.extend(warnings)
+    if overwritten:
+        # A memory 'replace' overwrites the WHOLE matched entry (#117952); the approver
+        # is the last person who can notice a clause went missing, so show what was lost.
+        out.append("Overwrote entire entry (re-add anything you still need):")
+        out.extend(overwritten)
+    if patched:
+        # A patch keeps the rest of the entry, so show it as it was, not as lost text.
+        out.append("Patched entry (as it was before the edit):")
+        out.extend(patched)
+    if removed:
+        out.append("Removed entry (re-add anything you still need):")
+        out.extend(removed)
     if failed:
         out.append("Failed:")
         out.extend(f"  {f}" for f in failed)
-    out.append(f"Still waiting for approval: {len(wa.list_pending(subsystem))}")
     return "\n".join(out)
 
 
 _STORE_LABELS = {"memory": "Agent notes", "user": "User profile"}
-_CHANGE_LABELS = {"replaced": "overwritten", "patched": "patched, as it was before the edit", "removed": "removed"}
 
 
 def _store_sizes() -> dict[str, int]:
@@ -124,34 +133,6 @@ def _size_line(target: str, before: int, now: tuple[int, int]) -> str:
     used, limit = now
     return (f"{_STORE_LABELS[target]}: {before:,} \u2192 {used:,} of {limit:,} characters "
             f"({max(limit - used, 0):,} free)")
-
-
-def _changed_lines(subsystem: str, rows: list[dict]) -> list[str]:
-    """How many existing entries an approval changed, and where their old text is. A replace overwrites
-    the WHOLE entry (#117952) and the approver is the last person who can notice what went missing, so
-    the text is kept one command away, or shown here when it could not be kept."""
-    kinds = Counter(row["kind"] for row in rows)
-    counts = ", ".join(f"{kinds[kind]} {_CHANGE_LABELS[kind].split(',')[0]}" for kind in _CHANGE_LABELS if kinds[kind])
-    if wa.keep_changed_entries(subsystem, rows):
-        return [f"Existing entries: {counts}. Old text: /{subsystem} changes"]
-    return [f"Existing entries: {counts}. Old text (re-add anything you still need):", *_old_text_lines(rows)]
-
-
-def _old_text_lines(rows: list[dict]) -> list[str]:
-    lines = []
-    for row in rows:
-        store = _STORE_LABELS.get(str(row.get("target")), "Memory")
-        lines.append(f"  {row.get('id')}  {store}, {_CHANGE_LABELS.get(str(row.get('kind')), 'changed')}:")
-        lines += [f"      {line}" for line in str(row.get("text")).splitlines()]
-    return lines
-
-
-def _fmt_changes(subsystem: str) -> str:
-    rows = wa.changed_entries(subsystem)
-    if not rows:
-        return "No approved write has changed an existing entry yet."
-    return "\n".join(["Old text of entries that approved writes changed, newest first (re-add anything you still need):",
-                      *_old_text_lines(rows)])
 
 
 def _changed_entries(result: dict, kind: str) -> list[str]:

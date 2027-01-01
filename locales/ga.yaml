@@ -1034,7 +1034,7 @@ gateway:
     item: "• `/{slug}` — {desc} _({count} scil)_"
     invoke_hint: "Glaoigh ar chuach le `/<slug>` chun a scileanna uile a lódáil."
   memory:
-    unknown_subcommand: "Fo-ordú /memory anaithnid. Úsáid: pending, approve <id>, reject <id>, changes, approval <on|off>."
+    unknown_subcommand: "Fo-ordú /memory anaithnid. Úsáid: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "Ní féidir ach le riarthóirí gateway an mód ceadaithe buan a athrú."
   refine:
@@ -3175,7 +3175,7 @@ cli:
     kanban:
       failed: "(._.) earráid kanban: {error}"
     memory:
-      unknown_subcommand: "Fo-ordú /memory anaithnid. Úsáid: pending, approve <id>, reject <id>, changes, approval <on|off>."
+      unknown_subcommand: "Fo-ordú /memory anaithnid. Úsáid: pending, approve <id>, reject <id>, approval <on|off>."
     learn:
       from_description: "⚡ Ag foghlaim scile ón gcur síos a thug tú..."
       from_conversation: "⚡ Ag foghlaim scile ón gcomhrá seo..."

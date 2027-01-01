@@ -1034,7 +1034,7 @@ gateway:
     item: "• `/{slug}`——{desc} _（{count} 个技能）_"
     invoke_hint: "用 `/<slug>` 调用技能包，即可加载其全部技能。"
   memory:
-    unknown_subcommand: "未知的 /memory 子命令。可用：pending、approve <id>、reject <id>、changes、approval <on|off>。"
+    unknown_subcommand: "未知的 /memory 子命令。可用：pending、approve <id>、reject <id>、approval <on|off>。"
   approvals:
     admin_only: "只有网关管理员才能更改持久化的审批模式。"
   refine:
@@ -3175,7 +3175,7 @@ cli:
     kanban:
       failed: "(._.) 看板错误：{error}"
     memory:
-      unknown_subcommand: "未知的 /memory 子命令。可用：pending、approve <id>、reject <id>、changes、approval <on|off>。"
+      unknown_subcommand: "未知的 /memory 子命令。可用：pending、approve <id>、reject <id>、approval <on|off>。"
     learn:
       from_description: "⚡ 正在根据你的描述学习技能..."
       from_conversation: "⚡ 正在从本次对话中学习技能..."

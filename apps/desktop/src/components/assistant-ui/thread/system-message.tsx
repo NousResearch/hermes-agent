@@ -290,7 +290,7 @@ const LongSlashOutput: FC<{ children: ReactNode }> = ({ children }) => {
 
   return (
     <div data-opened={opened ? '' : undefined} data-slot="aui_command-output">
-      <ExpandableBlock defaultExpanded={!movedOn} onToggle={onToggle}>
+      <ExpandableBlock defaultExpanded={!movedOn} fadesContent onToggle={onToggle}>
         {children}
       </ExpandableBlock>
     </div>

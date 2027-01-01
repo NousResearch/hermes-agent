@@ -183,45 +183,6 @@ def pending_count(subsystem: str) -> int:
     return 0
 
 
-# --- Old text of approved changes ---
-
-_CHANGED_KEPT = 20
-
-
-def _changed_path(subsystem: str) -> Path:
-    return get_hermes_home() / "pending" / f"{subsystem}-changes.json"
-
-
-def changed_entries(subsystem: str) -> list[dict[str, Any]]:
-    """What approved writes changed, newest first: ``id``, ``target``, ``kind``, ``text`` (the entry as
-    it was). Only the latest ``_CHANGED_KEPT`` are kept."""
-    try:
-        rows = json.loads(_changed_path(subsystem).read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
-        return []
-    except (OSError, ValueError):
-        logger.warning("Could not read the old text of approved %s writes", subsystem, exc_info=True)
-        return []
-    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
-
-
-def keep_changed_entries(subsystem: str, rows: list[dict[str, Any]]) -> bool:
-    """Put *rows* in front of the kept old text. False when it could not be saved: the caller must then
-    show the text itself, since nothing else holds it any more."""
-    try:
-        # One approval is kept whole, however many entries it changed.
-        kept = [*rows, *changed_entries(subsystem)][:max(_CHANGED_KEPT, len(rows))]
-        atomic_json_write(_changed_path(subsystem), kept)
-        return True
-    except OSError as e:
-        logger.error("Could not save the old text of approved %s writes: %s", subsystem, e, exc_info=True)
-        return False
-
-
-def forget_changed_entries(subsystem: str) -> None:
-    _changed_path(subsystem).unlink(missing_ok=True)
-
-
 # --- Write origin ---
 
 def current_origin() -> str:

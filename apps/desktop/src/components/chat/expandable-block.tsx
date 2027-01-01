@@ -13,11 +13,32 @@ interface ExpandableBlockProps {
   className?: string
   /** Show the whole block until the reader folds it. The reader's own choice always wins. */
   defaultExpanded?: boolean
+  /** Fade the text itself instead of laying the chat surface's colour over it, for a block that lies
+   *  on the bare chat background: that one differs per shell and theme and can be a picture. */
+  fadesContent?: boolean
   /** Told before the block changes height because the reader opened or folded it. */
   onToggle?: (opening: boolean) => void
 }
 
-export function ExpandableBlock({ children, className, defaultExpanded = false, onToggle }: ExpandableBlockProps) {
+/** The edges where content is cut off, and the classes that fade the text there. */
+function cutEdges(below: boolean, belowAtEnd: boolean, aside: boolean, asideAtEnd: boolean) {
+  const bottom = below && !belowAtEnd
+  const right = aside && !asideAtEnd
+
+  return {
+    bottom,
+    right,
+    mask: cn(bottom && 'mask-b-from-[calc(100%-1.75rem)]', right && 'mask-r-from-[calc(100%-1.25rem)]')
+  }
+}
+
+export function ExpandableBlock({
+  children,
+  className,
+  defaultExpanded = false,
+  fadesContent = false,
+  onToggle
+}: ExpandableBlockProps) {
   const { t } = useI18n()
   const innerRef = useRef<HTMLDivElement>(null)
   const [choice, setChoice] = useState<boolean | null>(null)
@@ -69,6 +90,7 @@ export function ExpandableBlock({ children, className, defaultExpanded = false, 
     setChoice(!expanded)
   }
 
+  const cut = cutEdges(overflowing && !expanded, verticalAtEnd, horizontalOverflowing, horizontalAtEnd)
   const toggleLabel = expanded ? t.common.collapse : t.common.expand
 
   return (
@@ -82,6 +104,7 @@ export function ExpandableBlock({ children, className, defaultExpanded = false, 
             // block never keeps a wheel-scroll trap inside itself.
             'scrollbar-overlay overflow-y-auto overflow-x-auto',
             expanded ? 'max-h-none' : 'max-h-[7.5rem]',
+            fadesContent && cut.mask,
             className
           )}
           data-horizontal-overflow={horizontalOverflowing ? '' : undefined}
@@ -90,7 +113,7 @@ export function ExpandableBlock({ children, className, defaultExpanded = false, 
         >
           {children}
         </div>
-        {horizontalOverflowing && !horizontalAtEnd && (
+        {cut.right && !fadesContent && (
           <div
             aria-hidden
             className="pointer-events-none absolute inset-y-0 right-0 w-5 bg-linear-to-l from-[var(--expandable-fade-from,var(--ui-chat-surface-background))] to-transparent"
@@ -112,7 +135,8 @@ export function ExpandableBlock({ children, className, defaultExpanded = false, 
           <div
             className={cn(
               'pointer-events-none absolute inset-x-0 bottom-0 flex h-7 justify-end',
-              !verticalAtEnd &&
+              cut.bottom &&
+                !fadesContent &&
                 'bg-linear-to-t from-[var(--expandable-fade-from,var(--ui-chat-surface-background))] to-transparent'
             )}
             data-slot="expandable-bottom-fade"

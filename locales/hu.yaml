@@ -1048,7 +1048,7 @@ gateway:
     item: "• `/{slug}` — {desc} _({count} skill)_"
     invoke_hint: "Egy csomag összes skilljét a `/<slug>` paranccsal töltheted be."
   memory:
-    unknown_subcommand: "Ismeretlen /memory alparancs. Használható: pending, approve <id>, reject <id>, changes, approval <on|off>."
+    unknown_subcommand: "Ismeretlen /memory alparancs. Használható: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "A tartós jóváhagyási módot csak az átjáró adminjai módosíthatják."
   refine:
@@ -3192,7 +3192,7 @@ cli:
     kanban:
       failed: "(._.) kanban hiba: {error}"
     memory:
-      unknown_subcommand: "Ismeretlen /memory alparancs. Használható: pending, approve <id>, reject <id>, changes, approval <on|off>."
+      unknown_subcommand: "Ismeretlen /memory alparancs. Használható: pending, approve <id>, reject <id>, approval <on|off>."
     learn:
       from_description: "⚡ Skill tanulása a leírásod alapján..."
       from_conversation: "⚡ Skill tanulása ebből a beszélgetésből..."

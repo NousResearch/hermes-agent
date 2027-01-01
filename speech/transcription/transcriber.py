@@ -88,11 +88,21 @@ _IDLE_UNLOAD_CHECK_INTERVAL = 30  # seconds between idle checks
 
 
 # ---- Config helpers -----------------------------------------------------
+def runtime_stt_config(stt: dict) -> dict:
+    """*stt* as this machine runs it: a seeded Whisper `base` stays while Whisper is installed and TinyASR
+    can neither run nor be installed. Never save the result, or that fallback becomes a choice."""
+    effective = without_seeded_whisper(stt)
+    if (effective is not stt and _HAS_FASTER_WHISPER
+            and tinyasr.engine_path() is None and not tinyasr.installable()):
+        return stt
+    return effective
+
+
 def _load_stt_config() -> dict:
     """Load the ``stt`` section from user config, falling back to defaults."""
     try:
         from hermes_cli.config import load_config
-        return without_seeded_whisper(load_config().get("stt") or {})
+        return runtime_stt_config(load_config().get("stt") or {})
     except Exception:
         return {}
 

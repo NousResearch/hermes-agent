@@ -445,9 +445,8 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
                 # The provider an unset stt.provider actually runs (the transcriber's resolver, in
                 # this profile's scope), so the picker names it instead of assuming Local transcription.
                 # health: allow PLC0415 -- the transcriber pulls the audio stack; only the STT panel asks
-                from speech.transcription.transcriber import auto_stt_provider
-                from hermes_cli.config_version_stamp import without_seeded_whisper
-                payload["stt_auto_provider"] = auto_stt_provider(without_seeded_whisper(config.get("stt") or {}))
+                from speech.transcription.transcriber import auto_stt_provider, runtime_stt_config
+                payload["stt_auto_provider"] = auto_stt_provider(runtime_stt_config(config.get("stt") or {}))
             if cat is not None:
                 # The keys a pick writes through PUT .../provider: the page never saves them through
                 # the plain config save, so a queued or rolled-back draft cannot write a pick back.

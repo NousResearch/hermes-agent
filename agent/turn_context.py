@@ -17,6 +17,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.compaction.attempt import CompactionWindowMixin
 from agent.compaction.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
 from agent.request_tool_rows import tool_call_projection
@@ -735,6 +736,12 @@ def _refresh_mcp_tools_between_turns(agent: Any) -> None:
                 refresh_agent_mcp_tools(agent, quiet_mode=True, preserve_prefix=True)
     except Exception:
         logger.debug("between-turns MCP tool refresh skipped", exc_info=True)
+
+
+def _bind_process_owner(engine: Any, task_id: str) -> None:
+    """The built-in compressor lists this chat's running processes, not every one the agent must close."""
+    if isinstance(engine, CompactionWindowMixin):
+        engine._process_owner_ids = {*engine._process_owner_ids, task_id}
 
 
 def _bind_turn_identity(
@@ -1629,6 +1636,7 @@ def build_turn_context(
         agent, task_id, stream_callback, persist_user_message,
         persist_user_timestamp, persist_user_platform_id,
     )
+    _bind_process_owner(agent.context_compressor, effective_task_id)
     _reset_per_turn_agent_state(agent)
 
     _preview_text = summarize_user_message_for_log(user_message)

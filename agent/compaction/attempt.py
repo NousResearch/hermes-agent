@@ -28,7 +28,7 @@ import re
 import sqlite3
 import threading
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional, cast
 
@@ -1165,6 +1165,7 @@ class CompactionWindowMixin:
     prepared_compaction: Optional[PreparedCompaction] = None
     # Set on delegated children (agent/subagents/spawn.py): their first user turn is the whole brief.
     pin_task_turn: bool = False
+    _process_owner_ids: Collection[str] = ()  # task ids this chat's turns ran under; they own its running processes
 
     def _effective_protect_first_n(self, messages: Optional[list[dict[str, Any]]] = None) -> int:
         """``protect_first_n``, decayed to 0 once the session has been compressed so early turns don't fossilize.
@@ -1388,9 +1389,8 @@ class CompactionWindowMixin:
             canonical=canonical_messages,
         )
         if prepared is not None and self._user_leading_tail_cut(messages, compress_start, prepared.compress_end) != prepared.compress_end:
-            # A newer user turn arrived after the background pass planned its cut, leaving
-            # leading assistant(tool_calls)/tool rows ahead of that user turn with no visible
-            # non-system head. Fall back to a fresh summary over the extended window (#121880).
+            # A newer user turn arrived after the background pass planned its cut, leaving leading assistant(tool_calls)/tool
+            # rows ahead of it with no visible non-system head. Fall back to a fresh summary over the extended window (#121880).
             return None
         return prepared
 
@@ -1401,9 +1401,10 @@ class CompactionWindowMixin:
             self.prepared_compaction.save(self, "chat closed", "chat_closed")
 
     def _forget_prepared_summary(self) -> None:
-        """``on_session_reset``: the summary in memory goes with the reset (``user_reset``). The saved copy is not
-        touched here: a /resume or /branch switch also resets, after saving the chat it leaves
-        (``modes.prepared.save_for_agent``); /new and /reset delete it (``forget_for_agent``)."""
+        """``on_session_reset``: the summary in memory goes with the reset (``user_reset``), and so do the process owners,
+        which the next chat's summary must not list. The saved copy is not touched here: a /resume or /branch switch also
+        resets, after saving the chat it leaves (``modes.prepared.save_for_agent``); /new and /reset delete it (``forget_for_agent``)."""
+        self._process_owner_ids = ()
         if self.prepared_compaction is not None:
             self.prepared_compaction.discard("user reset", "user_reset")
 
@@ -1415,11 +1416,10 @@ class CompactionWindowMixin:
 
     def _adopt_prepared_summary(self, prepared: PreparedSummary) -> str:
         """Adopt a prepared summary as an inline summary call would have left it; returns the handoff text."""
+        from agent.compaction.background import with_live_background_section
         from agent.compaction.modes.prepared import adopt
-
         adopt(self, prepared)
-        # The pass wrote its recovery text for the tools of its moment (or of the agent that saved it): name
-        # session_search only if this session can call it now.
+        # Written at the pass's moment (or by the agent that saved it): name the tools and running processes of now.
         if self._previous_summary:
-            self._previous_summary = self._regate_recovery_text(self._previous_summary)
-        return self._regate_recovery_text(prepared.summary)
+            self._previous_summary = self._regate_recovery_text(with_live_background_section(self, self._previous_summary))
+        return self._regate_recovery_text(with_live_background_section(self, prepared.summary))

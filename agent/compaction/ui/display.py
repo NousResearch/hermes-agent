@@ -444,20 +444,20 @@ _COMPACTED_COUNT = re.compile(r"The (\d+) compacted message\(s\) remain fully pr
 
 
 def compaction_summary(message: Any) -> Optional[dict[str, Any]]:
-    """What a compaction handoff tells a reader: ``{summary, compacted_messages}``, or ``None`` for any
-    other message. ``summary`` is the summary as the compressor wrote it, without the model-facing
-    preamble and end marker, prior-tail content or live ask merged into the carrier, the lean
-    sections and the snapshot's ranking line; ``compacted_messages`` is the count the recovery
-    footer names (``None`` when it has none)."""
+    """What a compaction handoff tells a reader: ``{summary, compacted_messages}``, or ``None`` for any other message.
+    ``summary`` is the summary as the compressor wrote it, without the model-facing preamble and end marker,
+    prior-tail content or live ask merged into the carrier, the lean sections and the snapshot's ranking line;
+    ``compacted_messages`` is the count the recovery footer names (``None`` when it has none)."""
     from agent.compaction.context_compressor import _LEAN_RECOVERY_HEADING, _LEAN_USER_MESSAGES_HEADING, ContextCompressor
+    from agent.compaction.skills import _LEAN_BACKGROUND_HEADING, without_code_built_sections
     from session_rules.turns import flatten_message_text, is_compaction_summary_message
 
     if not is_compaction_summary_message(message):
         return None
+    # Lean-mode sections written for the model, not for a reader: the processes running then, the compacted turns' user
+    # messages quoted again, and the footer naming ``session_search`` (``ContextCompressor._augment_summary_lean``).
     text = ContextCompressor._strip_summary_prefix(flatten_message_text(message.get("content")))
-    sections = {}
-    # Lean-mode sections written for the model, not for a reader: the compacted turns' user messages
-    # quoted again, and the footer naming ``session_search`` (``ContextCompressor._augment_summary_lean``).
+    text, sections = without_code_built_sections(text, (_LEAN_BACKGROUND_HEADING,)), {}
     for heading in (_LEAN_USER_MESSAGES_HEADING, _LEAN_RECOVERY_HEADING):
         start = text.find(heading)
         if start >= 0:

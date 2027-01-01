@@ -111,7 +111,10 @@ class FakeMediaRecorder {
   onstop: (() => void) | null = null
   onerror: ((event: Event) => void) | null = null
 
-  constructor() {
+  constructor(
+    _stream?: MediaStream,
+    readonly options?: MediaRecorderOptions
+  ) {
     FakeMediaRecorder.instances.push(this)
   }
 
@@ -223,6 +226,23 @@ describe('useMicRecorder voice.input_device hint', () => {
     await startOnce()
     expect(gUM).toHaveBeenCalledTimes(1)
     expect(gUM.mock.calls[0]?.[0]).toEqual({ audio: { echoCancellation: true, noiseSuppression: true } })
+  })
+})
+
+describe('useMicRecorder recording size', () => {
+  const optionsWith = async (supported: string) => {
+    vi.spyOn(FakeMediaRecorder, 'isTypeSupported').mockImplementation(((type: string) => type === supported) as () => boolean)
+    const { result } = renderHook(() => useMicRecorder(copy))
+    await act(async () => result.current.handle.start())
+
+    return FakeMediaRecorder.instances.at(-1)?.options
+  }
+
+  it('an hour of Opus speech fits the 25 MB upload limit, and other codecs keep their own bitrate', async () => {
+    const opus = await optionsWith('audio/webm;codecs=opus')
+
+    expect(((opus?.audioBitsPerSecond ?? Infinity) / 8) * 3_600).toBeLessThan(25 * 1024 * 1024)
+    expect(await optionsWith('audio/mp4')).toEqual({ mimeType: 'audio/mp4' })
   })
 })
 

@@ -4,10 +4,11 @@ import importlib
 import json
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
+from os import PathLike, fspath
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, TypedDict, get_args
 
-from .models import ModelFacts, UsageCost
+from .models import ModelFacts, OwnedExternalLogins, OwnedLogins, UsageCost
 from .projection import Json, thaw
 
 if TYPE_CHECKING:
@@ -1462,6 +1463,16 @@ class ModelServices:
         return self._host.login_dir()
 
     @property
+    def inherited_login_dir(self) -> Path | None:
+        """This package's `login_dir` in the default profile, while the serving profile inherits its logins.
+
+        `None` in the default profile and with `auth.inherit_default_logins: false`. Refreshing an inherited
+        login may need files kept there. Not created. Raises `PermissionError` unless the package is bundled or
+        an official or verified catalog install at the reviewed pin.
+        """
+        return self._host.inherited_login_dir()
+
+    @property
     def cli_prefix(self) -> str:
         """How a command for the serving profile starts, for instructions a user copies.
 
@@ -1479,14 +1490,91 @@ class ModelServices:
         """
         return self._host.owner_setting(key)
 
+    def plugin_setting(self, key: str, default: object = None) -> object:
+        """This plugin's own setting *key* in the serving profile's config, or *default* when it is not set.
+
+        Read-only and read fresh on every call, from `plugins.entries.<id>.settings`. Dots select nested
+        values. A package shipped inside another plugin (`provides_model_providers`) reads that plugin's
+        settings. YAML dates and times arrive as ISO 8601 strings. For a guard a served profile must not
+        lift, use `owner_setting`.
+        """
+        found = self._host.plugin_setting(key)
+        return found[0] if found else default
+
+    @property
+    def serves_other_profile(self) -> bool:
+        """Whether this call serves a profile other than the one this Hermes process started for.
+
+        Also `True` where Hermes cannot tell: in a gateway's separate cron worker when that gateway
+        serves several profiles, and in a call with no profile bound there.
+        """
+        return self._host.serves_other_profile()
+
+    def owner_secret(self, name: str) -> str | None:
+        """A declared variable as the profile this Hermes process started for holds it, to share its login.
+
+        `None` when that profile has no value, in a gateway's separate cron worker, and while an owner
+        config turns on the package's `owner_secret_opt_out` setting or cannot be read. *name* needs
+        `requires_env` or `optional_env`. Raises `ValueError` when either declaration is missing and
+        `PermissionError` unless the package is bundled or an official or verified catalog install.
+        """
+        return self._host.owner_secret(name)
+
+    def is_owner_path(self, name: str, path: str | PathLike[str]) -> bool | None:
+        """Whether the absolute *path* is the location `owner_secret(name)` holds, without revealing it.
+
+        Answers while the owner's opt-out is on, so a package can refuse a served profile pointed at the
+        owner's login folder. Links are followed. `None` means unknown: in a gateway's separate cron worker, or
+        when the owner's value is a relative path. Needs the same declaration and install as `owner_secret`.
+        """
+        return self._host.is_owner_path(name, fspath(path))
+
     def process_env(self, keep: Sequence[str] = ()) -> dict[str, str]:
         """A new environment for a process this package starts, with Hermes' secrets removed.
 
-        Built by Hermes for the serving profile. Each name in *keep* carries that profile's own value.
-        Hermes passes basic runtime variables such as PATH and HOME. Each additional name
-        needs `requires_env` or `optional_env`. Names Hermes never passes to a child raise `ValueError`.
+        Built by Hermes for the serving profile. Hermes passes basic runtime variables such as PATH, HOME,
+        USER and TZ, and the standard proxy and CA bundle variables. A proxy URL may contain a user name
+        and password, so do not log this mapping.
+
+        Each name in *keep* carries that profile's own value and needs `requires_env` or `optional_env`.
+        Names Hermes never passes to a child raise `ValueError`.
         """
         return self._host.process_env(tuple(keep))
+
+    def env_present(self, names: Sequence[str]) -> frozenset[str]:
+        """Which of *names* are set to a non-empty value for the serving profile. Returns no values.
+
+        Counts variables Hermes removes from a child, such as another provider's base URL, so a package
+        can refuse a conflicting setup. So a name can be reported as set although `process_env(keep)` does
+        not pass it to a served profile's child. Each name needs `requires_env` or `optional_env`; any other
+        raises `ValueError`.
+        """
+        return self._host.env_present(tuple(names))
+
+    def logins(self, provider: str, *, subject_extra_keys: Sequence[str] = ()) -> OwnedLogins:
+        """The pooled logins of *provider*, an OAuth or external-process provider this package published.
+
+        Any enabled plugin may use it, however it was installed. Any provider of someone else raises
+        `PermissionError`, and so does a name that another loaded plugin, Hermes or an endpoint in
+        `config.yaml` also uses. Logins another package saved through this handle are not listed, and Hermes
+        never picks one while this package publishes the provider. An inherited login saved any other way is
+        listed only for a package that is bundled or an official or verified catalog install at the reviewed pin.
+
+        `subject_extra_keys` names the fields where logins this plugin saved without `add` keep their account
+        ID, as in `OAuthPKCEConfig`. `add` then finds and replaces those too. Naming a token field raises
+        `ValueError`.
+        """
+        keys = tuple(subject_extra_keys)
+        self._host.logins(provider, "open", {"subject_extra_keys": keys})
+        return OwnedLogins(provider, self._host, keys)
+
+    def external_logins(self, provider: str) -> OwnedExternalLogins:
+        """`logins` for an `ExternalProcess` provider, which can also read the stored references.
+
+        Raises `ValueError` for an OAuth provider: Hermes never hands out its tokens this way.
+        """
+        self._host.logins(provider, "open_external", {})
+        return OwnedExternalLogins(provider, self._host)
 
 
 @dataclass(frozen=True, slots=True)

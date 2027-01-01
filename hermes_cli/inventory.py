@@ -546,7 +546,7 @@ def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
             entries = anthropic_usage_rows()
             active_token = anthropic_usage_token(entries)
         else:
-            entries = list(load_pool(slug).entries())
+            entries = load_pool(slug).candidates()
             active_token = None
     except Exception:  # an unreadable pool must not fail the whole catalog
         logging.getLogger(__name__).debug("Pool usage read failed for %s", slug, exc_info=True)

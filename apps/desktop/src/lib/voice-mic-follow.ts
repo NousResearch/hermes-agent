@@ -49,9 +49,16 @@ async function findMicrophones() {
   const devices = await navigator.mediaDevices.enumerateDevices().catch(() => [])
   const inputs = devices.filter(({ deviceId, kind }) => kind === 'audioinput' && deviceId !== 'communications')
   const entry = inputs.find(({ deviceId }) => deviceId === 'default')
-  // The entry's id is always "default"; the device behind it shows in the group and the name.
-  const group = inputs.filter(device => device !== entry && device.groupId === entry?.groupId)
-  const standard = group.length > 1 ? group.find(({ label }) => entry?.label.endsWith(label)) : group[0]
+  // The entry's id is always "default"; the device behind it shows in the group and in the name, "Default - "
+  // (in the system's language) and then its own. The longest fits best: "Headset Microphone" ends with "Microphone".
+  const fits = inputs.filter(
+    ({ deviceId, groupId, label }) =>
+      deviceId !== 'default' && groupId && label && groupId === entry?.groupId && entry.label.endsWith(label)
+  )
+
+  const longest = Math.max(...fits.map(({ label }) => label.length))
+  const best = fits.filter(({ label }) => label.length === longest)
+  const standard = best.length === 1 ? best[0] : undefined
 
   return { chosen: resolveVoiceInputDevice(devices, $voiceInputDevice.get()), standard: standard?.deviceId }
 }
@@ -185,6 +192,7 @@ export function followVoiceMicrophone({ adopt, audio, quiet, stream }: FollowedM
 
   media.addEventListener('devicechange', onDeviceChange)
   watchEnd(stream)
+  captureEnded(stream) && onEnded()
 
   return () => {
     stopped = true

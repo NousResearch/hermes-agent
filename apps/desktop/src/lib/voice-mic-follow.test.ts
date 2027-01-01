@@ -14,11 +14,15 @@ import { createSharedMic } from './voice-shared-mic'
 
 interface Mic {
   groupId: string
+  /** Where one sound card has several inputs. */
+  id?: string
   label: string
 }
 
 const LAPTOP: Mic = { groupId: 'laptop', label: 'MacBook Pro Microphone' }
 const PODS: Mic = { groupId: 'pods', label: 'AirPods Pro' }
+
+const idOf = ({ groupId, id }: Mic) => id ?? `id-${groupId}`
 
 class Track extends EventTarget {
   enabled = true
@@ -41,19 +45,20 @@ class Track extends EventTarget {
 class Devices extends EventTarget {
   plugged = [LAPTOP, PODS]
   standard = LAPTOP
+  prefix = 'Default - '
   tracks: Track[] = []
   refuse: null | string = null
 
   enumerateDevices = async () => [
-    { deviceId: 'default', groupId: this.standard.groupId, kind: 'audioinput', label: `Default - ${this.standard.label}` },
-    ...this.plugged.map(mic => ({ ...mic, deviceId: `id-${mic.groupId}`, kind: 'audioinput' }))
+    { deviceId: 'default', groupId: this.standard.groupId, kind: 'audioinput', label: `${this.prefix}${this.standard.label}` },
+    ...this.plugged.map(mic => ({ ...mic, deviceId: idOf(mic), kind: 'audioinput' }))
   ]
 
   getUserMedia = async ({ audio }: { audio: MediaTrackConstraints }) => {
     const id = (audio.deviceId as undefined | { exact: string })?.exact
     // Chromium: asking for the default again while a default capture is open hands that one back.
     const open = this.live().find(track => track.settings.deviceId === 'default')?.mic
-    const mic = id ? this.plugged.find(({ groupId }) => `id-${groupId}` === id) : (open ?? this.standard)
+    const mic = id ? this.plugged.find(plugged => idOf(plugged) === id) : (open ?? this.standard)
 
     if (!mic || mic.label === this.refuse) {
       throw new DOMException('gone', mic ? 'NotReadableError' : 'NotFoundError')
@@ -345,6 +350,66 @@ describe('a running call and the system microphone', () => {
     await settle()
     expect(devices.live()).toEqual([])
     expect(switched).toHaveBeenCalledTimes(2)
+  })
+
+  const CARD: Mic = { groupId: 'realtek', id: 'card', label: 'Microphone (Realtek Audio)' }
+  const HEADSET: Mic = { groupId: 'realtek', id: 'headset', label: 'Headset Microphone (Realtek Audio)' }
+
+  it.each(['Default - ', 'Standard - ', '既定 - ', 'برنامج افتراضي - '])(
+    'tells two inputs of one sound card apart when one name ends with the other (%s)',
+    async prefix => {
+      Object.assign(devices, { plugged: [CARD, HEADSET], prefix, standard: CARD })
+      const call = await engines['GPT-Live']()
+      await settle()
+
+      devices.setDefault(HEADSET)
+      await settle()
+      expect(devices.heard()).toEqual([HEADSET.label])
+      devices.setDefault(CARD)
+      await settle()
+      expect(devices.heard()).toEqual([CARD.label])
+      call.close()
+    }
+  )
+
+  it.each<[string, Mic, Mic]>([
+    ['the same name twice', { ...CARD, id: 'other' }, CARD],
+    ['no group', { ...CARD, groupId: '' }, { ...HEADSET, groupId: '', label: '' }],
+    ['no name', { ...CARD, label: '' }, { ...HEADSET, label: '' }],
+    ['only another input of the card listed', CARD, { ...HEADSET, label: 'Line In (Realtek Audio)' }]
+  ])('stays where it is when the default cannot be told: %s', async (what, listed, standard) => {
+    Object.assign(devices, { plugged: [LAPTOP, listed, standard] })
+    const call = await engines['GPT-Live']()
+    await settle()
+    const before = devices.tracks.length
+
+    if (what.startsWith('only')) {
+      devices.plugged = [LAPTOP, listed]
+    }
+
+    devices.setDefault(standard)
+    await settle()
+    expect(devices.tracks).toHaveLength(before)
+    expect(devices.heard()).toEqual([LAPTOP.label])
+    call.close()
+  })
+
+  it('replaces a microphone that was unplugged while the call was being set up', async () => {
+    const getUserMedia = devices.getUserMedia
+
+    devices.getUserMedia = async constraints => {
+      const stream = await getUserMedia(constraints)
+      devices.getUserMedia = getUserMedia
+      devices.standard = PODS
+      devices.tracks[0].unplug()
+
+      return stream
+    }
+
+    const call = await engines['GPT-Live']()
+    await settle()
+    expect(sent).toMatchObject({ mic: PODS, readyState: 'live' })
+    call.close()
   })
 
   it('another device coming or going leaves the capture alone', async () => {

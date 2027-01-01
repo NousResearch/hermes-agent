@@ -12,6 +12,7 @@ import time
 from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -345,16 +346,79 @@ def _look_alike_error(entries: list[str], old_text: str, removes: int = 1) -> Op
             "editing the memory file.")
 
 
+# Fuzzy best-match for OVERSIZED old_text only. Models regenerate a stored entry
+# from context with drift (punctuation, spacing, small rewording); the typography
+# fold in _substring_matches covers punctuation/spacing but NOT rewording, so a
+# drifted whole-entry paste still reports "No entry matched" and the model
+# retry-loops. A drifted paste is safe to resolve when it clearly identifies ONE
+# entry: accept the best similarity score only past a high threshold AND with a
+# clear margin over the runner-up. Short old_text keeps exact/folded-substring
+# semantics (unchanged behavior).
+_FUZZY_GATE_CHARS = 200   # only whole-entry-sized pastes get fuzzy treatment
+_FUZZY_MIN_SCORE = 0.85   # below this the paste is not recognizable as an entry
+_FUZZY_MIN_MARGIN = 0.10  # best must beat the runner-up by this much to be unambiguous
+_FUZZY_MIN_CHARS = 40     # below this, never fuzzy (short anchors stay exact)
+
+
+def _fuzzy_entry_match(entries: list[str], old_text: str) -> Optional[int]:
+    """Index of the single entry a drifted *old_text* paste clearly identifies,
+    else None (no recognizable match, or ambiguous between entries)."""
+    if not entries or len(old_text) < _FUZZY_MIN_CHARS:
+        return None
+    best_i, best_s, second_best = None, 0.0, 0.0
+    for i, e in enumerate(entries):
+        s = SequenceMatcher(None, old_text, e).ratio()
+        if best_i is None or s > best_s:
+            # the previous best becomes the runner-up
+            if best_i is not None and best_s > second_best:
+                second_best = best_s
+            best_i, best_s = i, s
+        elif s > second_best:
+            second_best = s
+    if best_s < _FUZZY_MIN_SCORE or (best_s - second_best) < _FUZZY_MIN_MARGIN:
+        return None
+    return best_i
+
+
+def _is_drifted_whole_entry_paste(entry: str, old_text: str) -> bool:
+    """True when oversized *old_text* is a drifted re-emission of the WHOLE *entry*
+    (not just a span inside it) — the shape that fuzzy resolution accepts."""
+    if len(old_text) <= _FUZZY_GATE_CHARS or len(old_text) < 0.75 * len(entry):
+        return False
+    return SequenceMatcher(None, old_text, entry).ratio() >= _FUZZY_MIN_SCORE
+
+
+def _display_entry_candidates(old_text: str) -> tuple[str, ...]:
+    """Only strip MEMORY.md display prefixes when identifying a COMPLETE entry.
+
+    The rendered '§' delimiter and '##' header are not stored entry content.
+    Do not strip interior delimiters or fuzzy-match a partial span into a write.
+    """
+    if old_text.startswith("§\n"):
+        bare = old_text[2:]
+        return (bare, bare[3:]) if bare.startswith("## ") else (bare,)
+    return (old_text[3:],) if old_text.startswith("## ") else ()
+
 def _find_unique_match(entries: list[str], old_text: str) -> tuple[Optional[int], bool]:
     """``(index, ambiguous)`` for entries matching *old_text*. A whole-entry
     EXACT match (``old_text == entry``) takes absolute priority — substring
     matches are only considered when no entry equals *old_text*, so a short
     entry stays addressable even when its full text is contained inside a
     longer sibling entry (remove('test') vs '...tests pass...'). Exact-duplicate
-    matches are safe (first wins); distinct matches → ``(None, True)``."""
+    matches are safe (first wins); distinct matches → ``(None, True)``. A whole-entry
+    paste that DRIFTED (reworded) still resolves when it clearly identifies one
+    entry — oversized old_text only, see _fuzzy_entry_match."""
     matches = _whole_matches(entries, old_text) or _substring_matches(entries, old_text)
     if len({entries[i] for i in matches}) > 1:
         return None, True
+    if not matches:
+        for candidate in _display_entry_candidates(old_text):
+            if candidate in entries:
+                return entries.index(candidate), False
+    if not matches and len(old_text) > _FUZZY_GATE_CHARS:
+        # Drifted whole-entry paste: one fuzzy best-match before declaring no match.
+        if (fi := _fuzzy_entry_match(entries, old_text)) is not None:
+            return fi, False
     return (matches[0] if matches else None), False
 
 
@@ -441,18 +505,28 @@ def _patch_entry(entry: str, old_text: str, new_text: str, *, singleton: bool,
                  hidden: set[str]) -> tuple[Optional[str], str, str]:
     """``(patched entry, "", "none")``, or ``(None, error, failure class)`` when the span occurs more
     than once in the entry, the edit changes nothing, it would save a mask, or the patched entry fails the threat scan.
-    Single and batch patches both go through here, so they share one rule."""
+    Single and batch patches both go through here, so they share one rule. A whole-entry paste that
+    DRIFTED (reworded) resolves like an exact whole-entry patch — the same outcome an exact
+    whole-entry patch produces; oversized old_text only, see _is_drifted_whole_entry_paste."""
     if (count := _span_occurrences(entry, old_text)) > 1:
         return None, _repeated_span_message(old_text, count), "ambiguous"
-    whole = not count and _quotes_masked_entry(entry, old_text)
-    if not count and not whole and old_text in mask_credentials(entry):
+    whole = not count and (_quotes_masked_entry(entry, old_text)
+                           or entry in _display_entry_candidates(old_text))
+    # A drifted whole-entry paste (the model re-emitted the entry with wording drift)
+    # resolves like an exact whole-entry patch; the mask and threat-scan guards below
+    # still apply to its result, so it cannot slip past them.
+    drifted = not count and not whole and _is_drifted_whole_entry_paste(entry, old_text)
+    if not count and not whole and not drifted and old_text in mask_credentials(entry):
         return None, ("old_text covers a credential that is hidden here, so nothing was changed. "
                       "Patch a smaller span that leaves it out, or set old_text to the whole entry as shown to "
                       "replace all of it with text that has no hidden value."), "no_match"
-    if not count and not whole:
+    if not count and not whole and not drifted:
         return None, ("No exact match for old_text in the selected entry. Copy the exact span from the "
                       "current entry, including spaces, line breaks and punctuation, then retry."), "no_match"
-    patched = new_text if whole else entry.replace(old_text, new_text, 1)
+    if drifted:
+        patched = new_text.strip()
+    else:
+        patched = new_text if whole else entry.replace(old_text, new_text, 1)
     if singleton:
         # Match _parse_entries at the entry boundary, never trim a literal
         # span or an intermediate value another operation may select.

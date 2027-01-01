@@ -374,6 +374,9 @@ function MailWorkspace({
         isRead ? setPendingReads(c => Math.max(0, c + delta)) : adjustWriting(scopeKey, delta)
 
       trackPending(1)
+      if (action.kind === 'rotate_subscribe_link') {
+        setLinks(null)
+      }
       setError(null)
       const res = await request(action)
       if (!isRead) {
@@ -583,7 +586,7 @@ function MailWorkspace({
             {meta.uncertainSend ? (
               <div className="flex flex-wrap items-center gap-3">
                 <ErrorBanner className="flex-1">{meta.uncertainSend}</ErrorBanner>
-                <Button onClick={() => dismissUncertain(scopeKey)} size="sm" variant="outline">
+                <Button disabled={writing} onClick={() => dismissUncertain(scopeKey)} size="sm" variant="outline">
                   I checked
                 </Button>
               </div>

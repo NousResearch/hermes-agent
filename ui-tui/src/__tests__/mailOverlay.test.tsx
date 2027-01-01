@@ -161,9 +161,12 @@ describe('MailOverlay approvals', () => {
       for (const recipient of RECIPIENTS) {
         expect(painted).toContain(recipient)
       }
-      expect(painted).toContain('past the end of the row in this terminal d1')
+      expect(painted).toContain('past the end of the row in this terminal')
       expect(painted).toContain('Please wire the deposit today.')
-      expect(painted).toContain('Final sentence.')
+      expect(painted).toContain('[ / ] scroll')
+      const scrolled = await ui.press(']')
+      expect(scrolled).toContain('Final sentence.')
+      expect(await ui.press('[')).toContain('person-number-0@example.com')
       expect(await ui.press('3')).toContain('Held words hidden')
     } finally {
       ui.unmount()

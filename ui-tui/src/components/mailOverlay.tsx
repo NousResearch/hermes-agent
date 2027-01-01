@@ -157,30 +157,65 @@ function ComposeForm({
 }
 
 /** Everything known about the selected message, wrapped and never cut. */
+const DETAIL_LINES = 6
+
+function wrapDetailLines(text: string, width: number): string[] {
+  const maxCols = Math.max(24, width)
+  const out: string[] = []
+  for (const para of text.split(/\r?\n/)) {
+    if (!para) {
+      out.push('')
+      continue
+    }
+    let rest = para
+    while (rest.length > maxCols) {
+      const cut = rest.lastIndexOf(' ', maxCols)
+      const splitAt = cut > 0 ? cut : maxCols
+      out.push(rest.slice(0, splitAt).trimEnd())
+      rest = rest.slice(splitAt).trimStart()
+    }
+    out.push(rest)
+  }
+  return out
+}
+
 function MessageDetail({
+  cols,
+  detailOffset,
   party,
   partyLabel,
   preview,
   subject,
   t
 }: {
+  cols: number
+  detailOffset: number
   party: string
   partyLabel: string
   preview: string | undefined
   subject: string | undefined
   t: Theme
 }) {
+  const allLines = [
+    ...wrapDetailLines(`${partyLabel}: ${party}`, cols),
+    ...wrapDetailLines(`Subject: ${plain(subject, '(no subject)')}`, cols),
+    ...wrapDetailLines(plain(preview, '(no preview)'), cols)
+  ]
+  const maxStart = Math.max(0, allLines.length - DETAIL_LINES)
+  const start = Math.min(Math.max(0, detailOffset), maxStart)
+  const visible = allLines.slice(start, start + DETAIL_LINES)
   return (
     <Box flexDirection="column" marginTop={1}>
-      <Text color={t.color.text} wrap="wrap">
-        {partyLabel}: {party}
-      </Text>
-      <Text color={t.color.text} wrap="wrap">
-        Subject: {plain(subject, '(no subject)')}
-      </Text>
-      <Text color={t.color.text} wrap="wrap">
-        {plain(preview, '(no preview)')}
-      </Text>
+      {visible.map((line, i) => (
+        <Text color={t.color.text} key={start + i}>
+          {line || ' '}
+        </Text>
+      ))}
+      {allLines.length > DETAIL_LINES ? (
+        <Text color={t.color.muted}>
+          Lines {start + 1}–{start + visible.length} of {allLines.length} · [ / ] scroll
+        </Text>
+      ) : null}
     </Box>
   )
 }
@@ -356,9 +391,18 @@ function MailModalBody({
   )
 }
 
+function detailScrollDelta(tab: Tab, input: string): number {
+  if (tab !== 'approvals' && tab !== 'held') {
+    return 0
+  }
+  return input === ']' ? DETAIL_LINES - 1 : input === '[' ? -(DETAIL_LINES - 1) : 0
+}
+
 function MailTabBody({
   address,
+  cols,
   confirm,
+  detailOffset,
   heldMessages,
   inbox,
   links,
@@ -368,7 +412,9 @@ function MailTabBody({
   tab
 }: {
   address: string
+  cols: number
   confirm: ApprovalConfirm | null
+  detailOffset: number
   heldMessages: HeldMessageRow[]
   inbox: MailInboxView
   links: MailCalendarLinks | null
@@ -414,6 +460,8 @@ function MailTabBody({
         )}
         {selected ? (
           <MessageDetail
+            cols={cols}
+            detailOffset={detailOffset}
             party={recipients(selected)}
             partyLabel="To"
             preview={selected.preview}
@@ -454,6 +502,8 @@ function MailTabBody({
         )}
         {selected ? (
           <MessageDetail
+            cols={cols}
+            detailOffset={detailOffset}
             party={plain(selected.from, '(unknown)')}
             partyLabel="From"
             preview={selected.preview}
@@ -618,6 +668,7 @@ export function MailOverlay({
   const [links, setLinks] = useState<MailCalendarLinks | null>(null)
   const [tab, setTab] = useState<Tab>('overview')
   const [idx, setIdx] = useState(0)
+  const [detailOffset, setDetailOffset] = useState(0)
   const [modal, setModal] = useState<SubModal>({ kind: 'none' })
   const [confirm, setConfirm] = useState<ApprovalConfirm | null>(null)
 
@@ -633,6 +684,10 @@ export function MailOverlay({
     }
   }, [idx, selectedIdx])
 
+  useEffect(() => {
+    setDetailOffset(0)
+  }, [selectedIdx, tab])
+
   // An old success line must never stand beside, or come back after, a newer action or failure.
   const fail = useCallback((message: string) => {
     setNotice(null)
@@ -647,6 +702,9 @@ export function MailOverlay({
       }
       const capturedSeq = ++actionSeqRef.current
       setBusy(true)
+      if (action.kind === 'rotate_subscribe_link') {
+        setLinks(null)
+      }
       setNotice(null)
       setError(null)
       try {
@@ -826,6 +884,12 @@ export function MailOverlay({
       if (nextTab) {
         setTab(nextTab)
         setIdx(0)
+        setDetailOffset(0)
+        return
+      }
+      const scrollDelta = detailScrollDelta(tab, input)
+      if (scrollDelta !== 0) {
+        setDetailOffset(prev => Math.max(0, prev + scrollDelta))
         return
       }
       if (input === 'r') {
@@ -913,7 +977,9 @@ export function MailOverlay({
           </Box>
           <MailTabBody
             address={address}
+            cols={Math.max(24, width - 4)}
             confirm={confirm}
+            detailOffset={detailOffset}
             heldMessages={heldMessages}
             inbox={inbox}
             links={links}

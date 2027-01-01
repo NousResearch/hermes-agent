@@ -383,7 +383,7 @@ const ERROR_SUMMARIES: ErrorSummaryRule[] = [
   {
     // Its own sentence says where to turn the microphone on, so it is shown as it is.
     category: 'microphone_permission',
-    test: msg => msg === translateNow('notifications.voice.microphoneBlockedByWindows'),
+    test: msg => /^Windows is blocking the microphone\b/.test(msg),
     summarize: msg => msg
   },
   {

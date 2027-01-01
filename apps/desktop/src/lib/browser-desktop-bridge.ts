@@ -11,6 +11,7 @@ import { createBrowserDesktopPluginsBridge } from '@/lib/browser-desktop-plugins
 import { createBrowserFilesBridge } from '@/lib/browser-files'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import {
+  closeBrowserNotifications,
   installBrowserNotifications,
   onBrowserFocusSession,
   showBrowserNotification
@@ -260,6 +261,7 @@ export function installBrowserDesktopBridge(): boolean {
       return { count: query && find?.call(window, query) ? 1 : 0 }
     },
     notify: async payload => showBrowserNotification(payload),
+    notifySeen: closeBrowserNotifications,
     // A browser has no idle clock that counts other apps; the reporter falls back to input in this tab.
     presence: {
       get: async () => ({

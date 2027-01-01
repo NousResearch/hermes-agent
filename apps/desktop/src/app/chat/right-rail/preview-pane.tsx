@@ -3,59 +3,59 @@
 import './preview-mind'
 
 import { useStore } from '@nanostores/react'
-import type { ComponentProps, PointerEvent as ReactPointerEvent } from 'react'
+import type { ComponentProps } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { requestComposerAttachImages, requestComposerFocus, requestComposerInsert } from '@/app/chat/composer/focus'
 import { openGuestContextMenu } from '@/app/context-menu/store'
-import { PanelEmpty } from '@/app/overlays/panel'
 import { useRestoredFileRefresh } from '@/components/chat/file-history-button'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
 import { type Translations, useI18n } from '@/i18n'
-import { browserUiScale } from '@/lib/browser-zoom'
 import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
-import { guardGuestPointers } from '@/lib/guest-pointer-guard'
 import { hostHas } from '@/lib/host-capabilities'
 import { isLoopbackPreviewUrl, openPreviewTargetInBrowser } from '@/lib/local-preview'
 import { isRemoteGateway } from '@/lib/media'
 import {
-  addAnnotatePin,
   ANNOTATE_PILL_BG,
   ANNOTATE_PILL_FG,
   ANNOTATE_PILL_SEND,
+  type AnnotateStack,
   beginAnnotateMode,
   clearAnnotatePins,
   compactIdentity,
   emptyAnnotateSession,
   emptyAnnotateStack,
   endAnnotateMode,
-  flushAnnotateStack
+  flushAnnotateStack,
+  removeAnnotatePin,
+  saveAnnotateDraft
 } from '@/lib/preview-annotate'
 import { handoffPreviewAnnotateStack } from '@/lib/preview-annotate/handoff'
 import { admitPreviewExternalUrl, PREVIEW_EXTERNAL_CHANNEL } from '@/lib/preview-external'
-import { reachablePreviewUrl } from '@/lib/preview-reach'
-import { rafCoalesce } from '@/lib/raf-coalesce'
+import { needsForward, reachablePreviewUrl, startGuestAt, tabAddressSource } from '@/lib/preview-reach'
+import { noteTabOpened, noteUserTouch } from '@/lib/preview-touch'
 import { cn } from '@/lib/utils'
+import { noteBrowserPage } from '@/store/browser-pages'
+import { recentPagesOwnerOfTab } from '@/store/browser-recents'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { notify, notifyError } from '@/store/notifications'
 import {
-  $browserPages,
   $previewServerRestart,
-  commitBrowserTabLocation,
+  $previewTabs,
   failPreviewServerRestart,
-  noteBrowserPage,
   popOutBrowserTab,
   type PreviewRenderMode,
   previewTabOwnerProfile,
   type PreviewTarget,
   setPreviewRenderMode
 } from '@/store/preview'
-import { currentSessionId } from '@/store/preview-ownership'
+import { currentSessionId, previewTabComposerTarget } from '@/store/preview-ownership'
 import { $selectedStoredSessionId, knownSessionProfile, ownerLookupSessionRows } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
+import { isCertificateError, mayOpenUntrustedCertificate } from '../../../../electron/preview-certificate-policy'
 import { previewPartitionForProfile } from '../../../../electron/preview-guest-throttle'
 
 import { placeAnnotateCard, PreviewAnnotateCard } from './preview-annotate-card'
@@ -72,23 +72,35 @@ import { ArtifactPreview } from './preview-artifact'
 import { externalOpenerFor, PreviewBrowserToolbar } from './preview-browser-bar'
 import { mountBrowserPreviewFrame, type PreviewNavigationSurface } from './preview-browser-frame'
 import { PreviewBrowserFrameHint } from './preview-browser-frame-hint'
+import { noteCommentsAdded } from './preview-comments-added'
 import {
-  clampConsoleHeight,
   compactUrl,
   formatLogLine,
   isNearConsoleBottom,
   PreviewConsolePanel
 } from './preview-console'
+import { usePreviewConsoleResize } from './preview-console-resize'
 import { type ConsoleEntry, type PreviewConsoleState } from './preview-console-state'
 import { previewConsoleState } from './preview-console-store'
-import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
+import { usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
 import { LocalFilePreview, PreviewEmptyState, PreviewFileActions, PreviewModeSwitcher } from './preview-file'
 import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
-import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
+import { guestId, usePreviewGuestOffscreen } from './preview-guest-offscreen'
+import { usePreviewGuestTabs } from './preview-guest-tabs'
 import { type PreviewInputEvent } from './preview-input'
+import { usePreviewLeave } from './preview-leave'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
+import { usePreviewPageCommands } from './preview-page-commands'
+import { watchPreviewPageUse } from './preview-page-hold'
+import { PreviewPagePrompts, usePreviewPagePrompts } from './preview-page-prompts'
+import { readPreviewPageText } from './preview-page-text'
+import { pageRectInPane, usePageZoom } from './preview-page-zoom'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
+import { PreviewStartPage } from './preview-start-page'
+import { useKeptTabLocation } from './preview-tab-location'
+import { readPreviewView } from './preview-view'
+import { visitRecorder, watchVisitedPages } from './preview-visits'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
 
 type PreviewWebview = HTMLElement &
@@ -112,6 +124,7 @@ type PreviewWebview = HTMLElement &
     replaceMisspelling?: (word: string) => void
     selectAll?: () => void
     sendInputEvent?: (event: PreviewInputEvent) => void
+    stop?: () => void
     getZoomFactor?: () => number
   }
 
@@ -151,6 +164,27 @@ function steerPreview(
   load()
 }
 
+/** A failed `loadURL` rejects with Electron's wrapper around the network error
+ *  `did-fail-load` reports, and lands after it. Unwrap it, so a typed address
+ *  and a clicked link that fail alike show the same page. */
+function steerError(error: unknown, url: string, fallback: string): PreviewLoadErrorState {
+  const message = error instanceof Error ? error.message : fallback
+  const network = /\b(ERR_[A-Z0-9_]+) \((-\d+)\) loading '([^']+)'/.exec(message)
+
+  return network
+    ? { code: Number(network[2]), description: network[1]!, url: network[3]! }
+    : { description: message, url }
+}
+
+/** "Open anyway": main trusts the certificate this guest just failed on, then the page loads again. */
+async function openAnyway(webview: PreviewWebview | null, reload: () => void) {
+  const id = guestId(webview)
+
+  if (id !== null && (await window.hermesDesktop?.acceptPreviewCertificate?.(id))) {
+    reload()
+  }
+}
+
 /** Escape only claims the key when the guest can actually go back. */
 function stepHistory(webview: PreviewWebview | null, direction: 'back' | 'forward'): boolean {
   try {
@@ -166,6 +200,65 @@ function stepHistory(webview: PreviewWebview | null, direction: 'back' | 'forwar
     // Electron refuses history commands until the guest attaches.
   }
   return false
+}
+
+/** Buttons 3/4 are a mouse's back/forward. Chromium delivers them to the
+ *  renderer as a normal mouse event inside the app's own chrome (the guest page
+ *  gets its own via `app-command` in main), and unhandled they walk the HOST
+ *  document's history. A browser tab keeps its own back button. */
+function stepOnMouseButton(event: React.MouseEvent, goBack: () => unknown, goForward: () => unknown) {
+  if (!hostHas('appMouseHistoryButtons') || (event.button !== 3 && event.button !== 4)) {
+    return
+  }
+
+  event.preventDefault()
+
+  if (event.button === 3) {
+    goBack()
+  } else {
+    goForward()
+  }
+}
+
+/** A button of the tab's own bar: whatever comes of it is the user's doing, not the agent's. */
+const asUser = (tabId: string | undefined, run: () => unknown) => () => {
+  if (tabId) {
+    noteUserTouch(tabId)
+  }
+
+  run()
+}
+
+/** The comments with the one that is open in the card, as it reads now. */
+const withOpenComment = ({ draft, stack }: ReturnType<typeof emptyAnnotateSession>, note: string) =>
+  draft ? saveAnnotateDraft(stack, draft, note.trim()) : stack
+
+/** The comments without the one that is open in the card. */
+const withoutOpenComment = ({ draft, stack }: ReturnType<typeof emptyAnnotateSession>) =>
+  draft?.id ? removeAnnotatePin(stack, draft.id) : stack
+
+/** As the window's x does: `window.close()` would skip the `close` that main holds to ask the page. */
+const closeByMain = () => window.hermesDesktop?.windowControls.close()
+
+/** Escape is the universal "leave where I am" key, and a preview webview that
+ *  navigated away from the original page (a report's in-page links) is a
+ *  dead end without it. Only the pane that holds DOM focus backs up, so two
+ *  side-by-side panes never fight, and only when the webview actually has
+ *  history — a remote-HTML report (data: document, no webview) or a
+ *  first-page preview claims no back at all. While focus sits in an editable
+ *  surface inside the pane (the browser bar's address input, an annotate
+ *  note), Escape keeps its native meaning for that control and does not
+ *  also navigate. */
+function backOnEscape(event: React.KeyboardEvent<HTMLElement>, goBack: () => boolean) {
+  const target = event.target as HTMLElement | null
+
+  if (event.key !== 'Escape' || target?.closest?.('input, textarea, [contenteditable="true"], [contenteditable=""]')) {
+    return
+  }
+
+  if (goBack()) {
+    event.preventDefault()
+  }
 }
 
 /** The live surface a web preview mounts: Electron's `<webview>`, or a plain
@@ -222,6 +315,10 @@ interface PreviewLoadErrorState {
 const SERVER_RESTART_TIMEOUT_MS = 45_000
 
 function loadErrorTitle(error: PreviewLoadErrorState, copy: Translations['preview']['web']): string {
+  if (isCertificateError(error.description)) {
+    return copy.certificateTitle
+  }
+
   const description = error.description.toLowerCase()
 
   if (description.includes('module script') || description.includes('mime type')) {
@@ -253,24 +350,11 @@ function isModuleMimeError(message: string): boolean {
   return lower.includes('failed to load module script') && lower.includes('mime type')
 }
 
-/**
- * #101880: a guest page's `window.print()` (e.g. a Google Doc's Print
- * button) reaches the macOS native print panel, whose construction
- * segfaults inside PrintCore — the whole app dies before any dialog
- * appears. Stub `print` in the guest so the native panel is never built;
- * the warn surfaces in the preview console via the existing pipe. The
- * `__hermesPrintGuard` flag keeps re-arms idempotent. Full print-to-PDF
- * routing is the follow-up; this stops the crash.
- */
-const PREVIEW_PRINT_GUARD_SCRIPT =
-  '(function(){if(window.__hermesPrintGuard)return;window.__hermesPrintGuard=true;' +
-  'window.print=function(){console.warn("[Hermes] Printing is disabled in the in-app preview. ' +
-  'Open the page in your browser to print.");};})()'
-
 export function PreviewLoadError({
   consoleOpen,
   consoleState,
   error,
+  onOpenAnyway,
   onRestartServer,
   onRetry,
   restarting
@@ -278,6 +362,8 @@ export function PreviewLoadError({
   consoleOpen: boolean
   consoleState: PreviewConsoleState
   error: PreviewLoadErrorState
+  /** Trusts the certificate this page failed on; offered for local addresses only. */
+  onOpenAnyway?: () => void
   onRestartServer?: () => void
   onRetry: () => void
   restarting?: boolean
@@ -289,6 +375,20 @@ export function PreviewLoadError({
   // frame while dragging the console splitter. This state is only needed by the
   // error layout.
   const consoleHeight = useStore(consoleState.$height)
+  const certificate = isCertificateError(error.description)
+  const canOpenAnyway = Boolean(onOpenAnyway) && mayOpenUntrustedCertificate(error.url, error.description)
+
+  const restartAction = onRestartServer && {
+    disabled: restarting,
+    label: restarting ? copy.restarting : copy.askRestart,
+    onClick: onRestartServer
+  }
+
+  const openAnywayAction =
+    canOpenAnyway && onOpenAnyway ? { label: copy.certificateOpenAnyway, onClick: onOpenAnyway } : undefined
+
+  // Restarting the server does not change what certificate it has.
+  const secondaryAction = certificate ? openAnywayAction : restartAction
 
   return (
     <PreviewEmptyState
@@ -306,6 +406,9 @@ export function PreviewLoadError({
             {error.code ? ` (${error.code})` : ''}
           </a>
           <div className="mt-1 text-[0.6875rem] text-muted-foreground/70">{error.description}</div>
+          {certificate && (
+            <div className="mt-2">{canOpenAnyway ? copy.certificateLocalBody : copy.certificateBody}</div>
+          )}
           {isRemoteLoopbackUrl(error.url) && (
             <div className="mt-2 text-[0.6875rem] leading-relaxed text-muted-foreground/70">{copy.remoteLoopback}</div>
           )}
@@ -313,15 +416,7 @@ export function PreviewLoadError({
       }
       consoleHeight={consoleOpen ? consoleHeight : 0}
       primaryAction={{ label: copy.tryAgain, onClick: onRetry }}
-      secondaryAction={
-        onRestartServer
-          ? {
-              disabled: restarting,
-              label: restarting ? copy.restarting : copy.askRestart,
-              onClick: onRestartServer
-            }
-          : undefined
-      }
+      secondaryAction={secondaryAction}
       title={loadErrorTitle(error, copy)}
     />
   )
@@ -345,6 +440,10 @@ function RemoteHtmlBody({ html, title }: { html: ReturnType<typeof useRemoteHtml
     />
   )
 }
+
+/** The tab's own name, or the address when the name only repeats it. */
+const labelFor = ({ label }: PreviewTarget, address: string) =>
+  label && label.replace(/\/$/, '') !== address.replace(/\/$/, '') ? label : address
 
 const filePathOf = (target: PreviewTarget) => target.path || target.source
 
@@ -446,13 +545,16 @@ export function PreviewPane({
   const lastRestartEventRef = useRef('')
   const navigationRef = useRef<PreviewNavigationSurface | null>(null)
   const steerRef = useRef<AbortController | null>(null)
+  const firstLoadRef = useRef<AbortController | null>(null)
   const previewContentRef = useRef<HTMLDivElement | null>(null)
   const webviewRef = useRef<PreviewWebview | null>(null)
-  const noteGuestReady = usePreviewGuestOffscreen(webviewRef, tabId)
+  usePreviewGuestTabs(webviewRef, tabId)
   const previewServerRestart = useStore($previewServerRestart)
   const consoleOpen = useStore(consoleState.$open)
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
   const [currentUrl, setCurrentUrl] = useState(target.url)
+  const noteOffscreen = usePreviewGuestOffscreen(webviewRef, tabId)
+  const { noteGuestReady, zoom: pageZoom } = usePageZoom(webviewRef, currentUrl, noteOffscreen)
   const liveUrlRef = useRef(currentUrl)
   liveUrlRef.current = currentUrl
   // The guest-creation effect below deliberately omits target.url from its
@@ -460,6 +562,14 @@ export function PreviewPane({
   // the live address through this mirror instead of a stale closure.
   const targetUrlRef = useRef(target.url)
   targetUrlRef.current = target.url
+  // The same localhost address on another machine is another page.
+  const targetMachine = target.machine?.connectionId
+  const shownMachineRef = useRef(targetMachine)
+  // Read by the guest effect and `navigateTo` for the same reason: a language
+  // change hands over new copy, and as a dependency it would rebuild the page
+  // or send it back to the address its tab was opened with.
+  const copyRef = useRef(copy)
+  copyRef.current = copy
   const ownerSessionIdRef = useRef(sessionId)  // tab owner, read by the guest effect to resolve its partition
   ownerSessionIdRef.current = sessionId
   const [devtoolsOpen, setDevtoolsOpen] = useState(false)
@@ -493,26 +603,7 @@ export function PreviewPane({
     }
   }
 
-  // Hand the live address to storage when this guest is about to go away
-  // (pop-out, dock-back, tab close). The other renderer builds from
-  // `target.url`; without this it would reopen the tab's original page.
-  useEffect(() => {
-    if (target.kind !== 'url' || !tabId) {
-      return
-    }
-
-    const persist = () => {
-      const page = $browserPages.get()[tabId]
-      commitBrowserTabLocation(tabId, page?.url || liveUrlRef.current, page?.title)
-    }
-
-    window.addEventListener('pagehide', persist)
-
-    return () => {
-      window.removeEventListener('pagehide', persist)
-      persist()
-    }
-  }, [tabId, target.kind])
+  useKeptTabLocation(target, tabId, liveUrlRef)
 
   const isRemoteHtml = isRemoteHtmlTarget && renderMode !== 'source'
 
@@ -524,78 +615,30 @@ export function PreviewPane({
   const reloads = usePreviewReloads(setLoadError, isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, remoteHtml.reload, target.url, webviewRef)
   const reloadPreview = reloads.reloadPreview
 
-  const currentLabel = compactUrl(currentUrl)
+  /** Nothing is on its way any more: the address of the page really there. */
+  const showRealPage = useCallback(() => {
+    setLoading(false)
+    setCurrentUrl(guestPage(webviewRef.current).url || 'about:blank')
+  }, [])
+
+  const step = (kind: 'back' | 'forward') => stepHistory(webviewRef.current, kind)
+  const leave = usePreviewLeave({ onClose, onStay: showRealPage, reload: reloadPreview, step, tabId, webviewRef })
+  const { goBack, goForward, open: openPage, reload: reloadByUser, targetRetries, watch: watchLeave } = leave
+  const pagePrompts = usePreviewPagePrompts(webviewRef, tabId, leave)
+  const { menuFor, onAddressKey, watch: watchCommands } = usePreviewPageCommands({ ...leave, onClose, tabId, webviewRef })
 
   // Nothing loaded: no address yet, or the blank page itself. A webview on
   // `about:blank` paints a white void that reads as broken next to the app's
   // dark chrome, so the pane says what it is instead.
   const isBlankPage = isWebPreview && !isRemoteHtml && (!currentUrl || /^about:blank\/?$/i.test(currentUrl))
 
-  const previewLabel =
-    target.label && target.label.replace(/\/$/, '') !== currentLabel.replace(/\/$/, '') ? target.label : currentLabel
+  const previewLabel = labelFor(target, compactUrl(currentUrl))
 
   const restartingServer =
     previewServerRestart?.status === 'running' &&
     (previewServerRestart.url === target.url || previewServerRestart.url === currentUrl)
 
-  const startConsoleResize = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      event.preventDefault()
-
-      const handle = event.currentTarget
-      const pointerId = event.pointerId
-      const scale = browserUiScale(handle)
-      const startY = event.clientY
-      const startHeight = consoleState.$height.get()
-      const previousCursor = document.body.style.cursor
-      const previousUserSelect = document.body.style.userSelect
-      let active = true
-
-      handle.setPointerCapture?.(pointerId)
-
-      document.body.style.cursor = 'row-resize'
-      document.body.style.userSelect = 'none'
-      // The webview above the console must not swallow the gesture.
-      const releaseGuests = guardGuestPointers()
-
-      // pointermove outpaces 60fps and each setHeight reflows the webview +
-      // console split, so coalesce to one apply per frame (commits on cleanup).
-      const resize = rafCoalesce((height: number) => consoleState.setHeight(height))
-
-      const handleMove = (moveEvent: PointerEvent) => {
-        if (!active) {
-          return
-        }
-
-        resize.push(clampConsoleHeight(startHeight + (startY - moveEvent.clientY) / scale))
-      }
-
-      const cleanup = () => {
-        if (!active) {
-          return
-        }
-
-        active = false
-        resize.finish()
-        releaseGuests()
-        document.body.style.cursor = previousCursor
-        document.body.style.userSelect = previousUserSelect
-        handle.releasePointerCapture?.(pointerId)
-        window.removeEventListener('pointermove', handleMove, true)
-        window.removeEventListener('pointerup', cleanup, true)
-        window.removeEventListener('pointercancel', cleanup, true)
-        window.removeEventListener('blur', cleanup)
-        handle.removeEventListener('lostpointercapture', cleanup)
-      }
-
-      window.addEventListener('pointermove', handleMove, true)
-      window.addEventListener('pointerup', cleanup, true)
-      window.addEventListener('pointercancel', cleanup, true)
-      window.addEventListener('blur', cleanup)
-      handle.addEventListener('lostpointercapture', cleanup)
-    },
-    [consoleState]
-  )
+  const startConsoleResize = usePreviewConsoleResize(consoleState)
 
   const annotateGuest = useCallback(() => createPreviewAnnotateGuest(webviewRef.current), [])
 
@@ -613,7 +656,10 @@ export function PreviewPane({
     annotateLoopRef.current?.abort()
     setDraftNote('')
     setAnnotate(emptyAnnotateSession())
-  }, [])
+    const guest = annotateGuest()
+
+    void (guest && syncAnnotatePins(guest, [], '').catch(() => undefined))
+  }, [annotateGuest])
 
   useEffect(() => {
     if (annotateConversationRef.current !== selectedStoredSessionId) {
@@ -621,44 +667,32 @@ export function PreviewPane({
     }
   }, [resetAnnotateForConversation, selectedStoredSessionId])
 
-  const saveAnnotateDraft = useCallback(async () => {
-    const session = annotateRef.current
+  const closeAnnotateCard = useCallback(
+    async (stack: AnnotateStack) => {
+      // The card is done with; `stack` is what its comment made of the others.
+      const { draft, stack: before } = annotateRef.current
+      const guest = annotateGuest()
 
-    if (!session.draft) {
-      return
-    }
+      setDraftNote('')
+      setAnnotate(session => ({ ...session, draft: null, stack }))
 
-    const draft = { ...session.draft, note: draftNote.trim() }
-    const guest = annotateGuest()
+      if (guest && draft) {
+        const { url } = guestPage(webviewRef.current, draft.pageUrl)
 
-    const stack = addAnnotatePin(session.stack, draft)
-    setAnnotate({ ...session, draft: null, stack })
-    setDraftNote('')
+        if (stack !== before) {
+          await syncAnnotatePins(guest, stack.pins, url).catch(() => undefined)
+        }
 
-    if (guest) {
-      await syncAnnotatePins(
-        guest,
-        stack.pins.map(pin => ({
-          kind: pin.kind,
-          number: pin.number,
-          rect: pin.rect,
-          selector: pin.identity?.selector
-        }))
-      ).catch(() => undefined)
-      await hideAnnotateDraft(guest).catch(() => undefined)
-    }
-  }, [annotateGuest, draftNote])
+        await hideAnnotateDraft(guest).catch(() => undefined)
+      }
 
-  const cancelAnnotateDraft = useCallback(async () => {
-    setDraftNote('')
-    setAnnotate(session => ({ ...session, draft: null }))
-
-    const guest = annotateGuest()
-
-    if (guest) {
-      await hideAnnotateDraft(guest).catch(() => undefined)
-    }
-  }, [annotateGuest])
+      // It was opened from its mark in the page: the keyboard goes back there.
+      if (draft?.number !== undefined) {
+        webviewRef.current?.focus()
+      }
+    },
+    [annotateGuest]
+  )
 
   const flushComments = useCallback(async () => {
     const pins = annotateRef.current.stack.pins
@@ -684,17 +718,20 @@ export function PreviewPane({
         return
       }
     } else {
+      const composerTarget = previewTabComposerTarget($previewTabs.get(), tabId)
+
       await flushAnnotateStack(
         pins,
         {
           attachImage: blob => {
-            requestComposerAttachImages([blob])
+            requestComposerAttachImages([blob], { target: composerTarget })
           },
-          insertText: text => requestComposerInsert(text, { mode: 'block' })
+          insertText: text => requestComposerInsert(text, { mode: 'block', target: composerTarget })
         },
         currentUrl
       )
-      requestComposerFocus()
+      requestComposerFocus(composerTarget)
+      noteCommentsAdded(pins.length, tabId)
     }
 
     setAnnotate(session => ({ ...session, draft: null, stack: clearAnnotatePins(session.stack) }))
@@ -702,7 +739,7 @@ export function PreviewPane({
 
     if (guest) {
       await hideAnnotateDraft(guest).catch(() => undefined)
-      await syncAnnotatePins(guest, []).catch(() => undefined)
+      await syncAnnotatePins(guest, [], currentUrl).catch(() => undefined)
     }
   }, [annotateGuest, copy.annotate, currentUrl, tabId])
 
@@ -722,15 +759,8 @@ export function PreviewPane({
 
     try {
       await installAnnotateOverlay(guest, lifetime.signal)
-      await syncAnnotatePins(
-        guest,
-        annotateRef.current.stack.pins.map(pin => ({
-          kind: pin.kind,
-          number: pin.number,
-          rect: pin.rect,
-          selector: pin.identity?.selector
-        }))
-      )
+      const { url } = guestPage(webviewRef.current, liveUrlRef.current)
+      await syncAnnotatePins(guest, annotateRef.current.stack.pins, url)
     } catch (error) {
       if (lifetime.signal.aborted) {
         return
@@ -759,13 +789,36 @@ export function PreviewPane({
       if (event.type === 'end') {
         await stopAnnotate()
 
+        if (event.failed) {
+          notify({ kind: 'warning', title: copy.annotate, message: copy.annotateFailed })
+        }
+
         break
+      }
+
+      if (event.type === 'lost') {
+        notify({ kind: 'warning', title: copy.annotate, message: copy.annotateLost })
+
+        continue
       }
 
       if (event.type === 'reposition') {
         setAnnotate(session =>
-          session.draft ? { ...session, draft: { ...session.draft, rect: event.rect } } : session
+          session.draft ? { ...session, draft: { ...session.draft, page: event.page, rect: event.rect } } : session
         )
+
+        continue
+      }
+
+      if (event.type === 'open-pin') {
+        const { number, rect } = event
+        const pin = annotateRef.current.stack.pins.find(one => one.number === number)
+
+        if (pin) {
+          await showAnnotateDraft(guest, rect, number).catch(() => undefined)
+          setDraftNote(pin.note)
+          setAnnotate(session => ({ ...session, draft: { ...pin, rect } }))
+        }
 
         continue
       }
@@ -787,10 +840,12 @@ export function PreviewPane({
       }
 
       const draft = {
+        anchor: event.type === 'pick-area' ? event.anchor : undefined,
         imageDataUrl,
         identity: event.type === 'pick-element' ? compactIdentity(event.identity) : undefined,
         kind: event.type === 'pick-element' ? ('element' as const) : ('area' as const),
         note: '',
+        page: event.type === 'pick-area' ? event.page : undefined,
         pageTitle: page.title,
         pageUrl: page.url,
         rect: event.rect
@@ -799,7 +854,7 @@ export function PreviewPane({
       setDraftNote('')
       setAnnotate(session => ({ ...session, draft }))
     }
-  }, [annotateGuest, copy.annotate, copy.annotateFailed, copy.annotateNeedPage, stopAnnotate])
+  }, [annotateGuest, copy.annotate, copy.annotateFailed, copy.annotateLost, copy.annotateNeedPage, stopAnnotate])
 
   const toggleAnnotate = useCallback(() => {
     if (annotateRef.current.mode) {
@@ -880,53 +935,57 @@ export function PreviewPane({
       // Show progress during the reach probe, before `did-start-loading` can fire.
       setLoading(true)
       const onError = (error: unknown) => {
-        setLoadError({ description: error instanceof Error ? error.message : copy.unreachableDescription, url })
+        const failure = steerError(error, url, copyRef.current.unreachableDescription)
+
+        // Replaced by another load, or stopped (-3, or a generic -2): `did-stop-loading` ends it. A
+        // real -2 failure has its own `did-fail-load`.
+        if (steer.signal.aborted || navigationRef.current !== navigation || failure.code === -3 || failure.code === -2) {
+          return
+        }
+
+        setLoadError(failure)
         setLoading(false)
       }
 
       const load = (reached: string) => {
         if (!steer.signal.aborted && navigationRef.current === navigation) {
-          steerPreview(navigation, reached, steer.signal, onError)
+          openPage(url, reached, () => steerPreview(navigation, reached, steer.signal, onError))
         }
       }
 
-      // Only typed addresses still need the remote loopback check.
-      if (source === 'address') {
-        void reachablePreviewUrl(url).then(load, onError)
+      if (source === 'address' && tabId) {
+        noteUserTouch(tabId)
+      }
+
+      const tab = $previewTabs.get().find(item => item.id === tabId)
+      const from = tabAddressSource(tab)
+      shownMachineRef.current = tab?.target.machine?.connectionId
+
+      // A target is loadable as it is, unless it was saved: then it needs its forward again.
+      if (source === 'address' || needsForward(url, from)) {
+        void reachablePreviewUrl(url, from).then(load, onError)
       } else {
         load(url)
       }
     },
-    [copy.unreachableDescription]
+    [openPage, tabId]
   )
 
-  const goBack = useCallback(() => stepHistory(webviewRef.current, 'back'), [])
-  const goForward = useCallback(() => stepHistory(webviewRef.current, 'forward'), [])
+  /** Leaves what has loaded so far on screen, and the address of the page really there. */
+  const stopLoading = useCallback(() => {
+    steerRef.current?.abort()
+    firstLoadRef.current?.abort()
 
-  // Escape is the universal "leave where I am" key, and a preview webview that
-  // navigated away from the original page (a report's in-page links) is a
-  // dead end without it. Only the pane that holds DOM focus backs up, so two
-  // side-by-side panes never fight, and only when the webview actually has
-  // history — a remote-HTML report (data: document, no webview) or a
-  // first-page preview claims no back at all. While focus sits in an editable
-  // surface inside the pane (the browser bar's address input, an annotate
-  // note), Escape keeps its native meaning for that control and does not
-  // also navigate.
-  const onPaneKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Escape') {
-      return
+    try {
+      webviewRef.current?.stop?.()
+    } catch {
+      // Not attached yet: its first load has not begun.
     }
 
-    const target = event.target as HTMLElement | null
+    showRealPage()
+  }, [showRealPage])
 
-    if (target?.closest?.('input, textarea, [contenteditable="true"], [contenteditable=""]')) {
-      return
-    }
-
-    if (goBack()) {
-      event.preventDefault()
-    }
-  }, [goBack])
+  const onPaneKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => backOnEscape(event, goBack), [goBack])
 
   // Gestures that land on the app's chrome (⌘R from the address bar, a mouse
   // button over the frame). A gesture made INSIDE the page is answered by main
@@ -936,8 +995,8 @@ export function PreviewPane({
       return
     }
 
-    return registerPreviewNav(tabId, { back: goBack, forward: goForward, reload: reloadPreview })
-  }, [goBack, goForward, reloadPreview, tabId, usesWebview])
+    return registerPreviewNav(tabId, { back: goBack, forward: goForward, reload: reloadByUser, reloadCached: leave.reloadCached })
+  }, [goBack, goForward, leave.reloadCached, reloadByUser, tabId, usesWebview])
 
   // Publish the PAGE reader for this tab (the read_preview tool): extract the
   // rendered page's title + visible text from the webview. innerText (not
@@ -957,15 +1016,16 @@ export function PreviewPane({
         throw new Error('preview webview is not ready')
       }
 
+      const started = Date.now()
+
       const text = await withPreviewDeadline(
-        signal => runPreviewGuestScript(webview, 'document.body ? document.body.innerText : ""', signal),
+        signal => readPreviewPageText(webview, signal),
         lifetime.signal
       )
 
-      return {
-        text: typeof text === 'string' ? text : '',
-        ...guestPage(webview)
-      }
+      const page = { text, ...guestPage(webview) }
+
+      return { ...page, view: await readPreviewView(webview, tabId, started, lifetime.signal) }
     })
 
     return () => {
@@ -1106,13 +1166,20 @@ export function PreviewPane({
       return
     }
 
+    const pagesOwner = () => recentPagesOwnerOfTab(ownerSessionIdRef.current, tabId)
+
+    if (tabId) {
+      noteTabOpened(tabId, initialUrl)
+    }
+
     // A browser host has no `<webview>` tag: past the guard above, this is
     // exactly `usesBrowserIframe`, so the iframe mounts instead.
     if (!hostHas('webviewPreview')) {
       return mountBrowserPreviewFrame({
         host,
         navigationRef,
-        onError: url => setLoadError({ description: copy.unreachableDescription, url }),
+        onError: url => setLoadError({ description: copyRef.current.unreachableDescription, url }),
+        onLoaded: tabId ? visitRecorder(tabId, pagesOwner).land : undefined,
         setCurrentUrl,
         setLoading,
         url: initialUrl
@@ -1124,11 +1191,15 @@ export function PreviewPane({
     webview.className = 'flex h-full w-full flex-1 bg-white'
     // Per-profile cookie jar so one profile's in-app sign-ins never land in another's jar (#150283 P1-3).
     webview.setAttribute('partition', previewPartitionForTab(ownerSessionIdRef.current, tabId))
-    webview.setAttribute('src', initialUrl)
+    firstLoadRef.current = new AbortController()
+    startGuestAt(webview, initialUrl, tabAddressSource($previewTabs.get().find(tab => tab.id === tabId)), firstLoadRef.current.signal)
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
+    // Without it `window.open` is null before anyone is asked. What actually opens is decided in the
+    // main process, per real click (electron/preview-guest-popups.ts).
+    webview.setAttribute('allowpopups', '')
 
     // The guest preload (main.ts installs it on this partition) forwards a
-    // clicked `_blank` anchor here. Admission is our side of the contract —
+    // Ctrl/Cmd+Shift-clicked link here. Admission is our side of the contract —
     // http/https only, so a guest page can never reach the local-file
     // opener — and the open itself goes through the audited
     // `hermes:openExternal` channel, never a popup side effect.
@@ -1165,7 +1236,7 @@ export function PreviewPane({
 
       if ((detail.level ?? 0) >= 3 && isModuleMimeError(message)) {
         setLoadError({
-          description: copy.moduleMimeDescription,
+          description: copyRef.current.moduleMimeDescription,
           url: guestPage(webview, liveUrlRef.current).url
         })
         setLoading(false)
@@ -1201,6 +1272,13 @@ export function PreviewPane({
         annotateLoopRef.current?.abort()
         setDraftNote('')
         setAnnotate(endAnnotateMode)
+      } else if (annotateRef.current.mode) {
+        // Another page of the same document: the marks of its own comments.
+        const guest = createPreviewAnnotateGuest(webview)
+        const { url } = guestPage(webview, detail.url)
+        const { draft, stack } = annotateRef.current
+
+        void (guest && syncAnnotatePins(guest, stack.pins, url, draft !== null).catch(() => undefined))
       }
 
       if (detail.url) {
@@ -1235,11 +1313,14 @@ export function PreviewPane({
 
       appendConsoleEntry({
         level: 3,
-        message: copy.loadFailedConsole(errorCode, detail.errorDescription || detail.validatedURL || copy.unknownError)
+        message: copyRef.current.loadFailedConsole(
+          errorCode,
+          detail.errorDescription || detail.validatedURL || copyRef.current.unknownError
+        )
       })
       setLoadError({
         code: errorCode,
-        description: detail.errorDescription || copy.unreachableDescription,
+        description: detail.errorDescription || copyRef.current.unreachableDescription,
         url: detail.validatedURL || guestPage(webview, liveUrlRef.current).url
       })
       setLoading(false)
@@ -1254,15 +1335,6 @@ export function PreviewPane({
       // buttons can't be left stale.
       syncHistory()
       notePage()
-    }
-
-    // #101880: arm the print guard for every new guest document — a fresh
-    // load gets a fresh window object, so the stub must be re-injected.
-    const armPrintGuard = () => {
-      void webview.executeJavaScript?.(PREVIEW_PRINT_GUARD_SCRIPT)?.catch(() => {
-        // Guest tore down mid-arm (a navigation raced the injection) — the
-        // next dom-ready arms it again.
-      })
     }
 
     // The WEBVIEW is the source of truth for DevTools, not our click handler:
@@ -1282,7 +1354,8 @@ export function PreviewPane({
     // true window CSS point was (901, 272) arrived as params (811, 246) =
     // (901*0.9, 272*0.9). Dividing by the zoom factor recovers CSS
     // coordinates; adding the webview rect on top double-counted the offset
-    // and dropped the menu far right+below the click.
+    // and dropped the menu far right+below the click. The page's own zoom is
+    // already in params, so only the window's is divided out.
     const onGuestContextMenu = (event: Event) => {
       const detail = event as Event & { params?: GuestContextMenuParams }
       const params = detail.params
@@ -1295,11 +1368,6 @@ export function PreviewPane({
       // Window CSS point of the click (the menu anchors here).
       const windowX = params.x / zoom
       const windowY = params.y / zoom
-      // Guest CSS point (inspectElement wants coordinates INSIDE the page):
-      // subtract the webview's own offset from the window point.
-      const rect = webview.getBoundingClientRect()
-      const guestX = Math.max(0, Math.round(windowX - rect.left))
-      const guestY = Math.max(0, Math.round(windowY - rect.top))
 
       openGuestContextMenu(
         windowX,
@@ -1339,7 +1407,9 @@ export function PreviewPane({
             webview.focus()
             webview[command]?.()
           },
-          inspectElement: () => webview.inspectElement?.(guestX, guestY),
+          // Same window-relative pixels as params: Electron subtracts the guest's own offset.
+          inspectElement: () => webview.inspectElement?.(Math.round(params.x), Math.round(params.y)),
+          page: menuFor(webview),
           replaceMisspelling: (word: string) => webview.replaceMisspelling?.(word)
         }
       )
@@ -1352,6 +1422,10 @@ export function PreviewPane({
     webview.addEventListener('devtools-opened', onDevToolsOpened)
     webview.addEventListener('did-fail-load', onFail)
     const stopWatchingDocument = watchPreviewDocumentLifecycle(webview, tabId)
+    const stopWatchingLeave = watchLeave(webview)
+    const stopWatchingCommands = watchCommands(webview)
+    const stopWatchingUse = watchPreviewPageUse(webview, tabId)
+    const stopWatchingVisits = watchVisitedPages(webview, tabId, pagesOwner)
     webview.addEventListener('did-navigate', onNavigate)
     webview.addEventListener('did-navigate-in-page', onNavigate)
     webview.addEventListener('did-start-loading', onStart)
@@ -1359,9 +1433,8 @@ export function PreviewPane({
     // SPAs title themselves long after the load settles, and a route change
     // renames the page without navigating at all.
     webview.addEventListener('page-title-updated', notePage)
-    // #101880: never let a guest reach the native print panel.
-    webview.addEventListener('dom-ready', armPrintGuard)
     webview.addEventListener('dom-ready', noteGuestReady)
+    webview.addEventListener('did-attach', noteOffscreen)
     host.appendChild(webview)
     navigationRef.current = webview
     webviewRef.current = webview
@@ -1385,17 +1458,21 @@ export function PreviewPane({
       webview.removeEventListener('devtools-opened', onDevToolsOpened)
       webview.removeEventListener('did-fail-load', onFail)
       stopWatchingDocument()
+      stopWatchingLeave()
+      stopWatchingCommands()
+      stopWatchingUse()
+      stopWatchingVisits()
       webview.removeEventListener('did-navigate', onNavigate)
       webview.removeEventListener('did-navigate-in-page', onNavigate)
       webview.removeEventListener('did-start-loading', onStart)
       webview.removeEventListener('did-stop-loading', onStop)
       webview.removeEventListener('page-title-updated', notePage)
-      webview.removeEventListener('dom-ready', armPrintGuard)
       webview.removeEventListener('dom-ready', noteGuestReady)
+      webview.removeEventListener('did-attach', noteOffscreen)
       webview.remove()
       setAnnotate(session => (session.mode ? { ...endAnnotateMode(session), stack: emptyAnnotateStack() } : session))
     }
-  }, [appendConsoleEntry, consoleState, copy, isRemoteHtml, isWebPreview, noteGuestReady, tabId, target.kind])
+  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, menuFor, noteGuestReady, noteOffscreen, tabId, target.kind, watchCommands, watchLeave])
 
   // Steers the LIVE guest when the session opens a new URL (#120265): loadURL
   // keeps the webview instance (JS state, cookies, form data, scroll, refs,
@@ -1410,7 +1487,9 @@ export function PreviewPane({
 
     const nextUrl = targetUrlRef.current
 
-    if (!navigationRef.current?.loadURL || liveUrlRef.current === nextUrl) {
+    const samePage = liveUrlRef.current === nextUrl && shownMachineRef.current === targetMachine
+
+    if (!navigationRef.current?.loadURL || samePage) {
       steerRef.current?.abort()
       return
     }
@@ -1421,30 +1500,20 @@ export function PreviewPane({
     consoleState.reset()
     setHistory({ back: false, forward: false })
     setCurrentUrl(nextUrl)
+
+    if (tabId) {
+      noteTabOpened(tabId, nextUrl)
+    }
+
     navigateTo(nextUrl, 'target')
-  }, [consoleState, isRemoteHtml, isWebPreview, navigateTo, target.url])
+  }, [consoleState, isRemoteHtml, isWebPreview, navigateTo, tabId, target.url, targetMachine, targetRetries])
 
   return (
     <aside
       className="relative flex h-full w-full min-w-0 flex-col overflow-hidden bg-transparent text-muted-foreground"
+      data-preview-pane=""
       onKeyDown={onPaneKeyDown}
-      // Buttons 3/4 are a mouse's back/forward. Chromium delivers them to
-      // the renderer as a normal mouse event inside the app's own chrome (the
-      // guest page gets its own via `app-command` in main), and unhandled they
-      // walk the HOST document's history. A browser tab keeps its own back button.
-      onMouseDown={event => {
-        if (!hostHas('appMouseHistoryButtons') || (event.button !== 3 && event.button !== 4)) {
-          return
-        }
-
-        event.preventDefault()
-
-        if (event.button === 3) {
-          goBack()
-        } else {
-          goForward()
-        }
-      }}
+      onMouseDown={event => stepOnMouseButton(event, goBack, goForward)}
       {...(usesWebview && tabId ? { [PREVIEW_BROWSER_ATTR]: tabId } : {})}
     >
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -1493,31 +1562,37 @@ export function PreviewPane({
 
         {webSurface && (
           <PreviewBrowserToolbar
+            {...pagePrompts.bar}
             annotateMode={annotate.mode}
             canGoBack={history.back}
             canGoForward={history.forward}
             commentCount={annotate.stack.pins.length}
             consoleOpen={consoleOpen}
             devToolsOpen={devtoolsOpen}
+            loadFailed={Boolean(loadError)}
             loading={loading}
-            onBack={goBack}
+            onBack={asUser(tabId, goBack)}
             onClose={onClose}
             onFlushComments={() => void flushComments()}
-            onForward={goForward}
+            onForward={asUser(tabId, goForward)}
             onNavigate={navigateTo}
             onOpenExternal={externalOpenerFor(currentUrl)}
-            onPopIn={isBrowserWindow() ? () => window.close() : undefined}
+            onPageKey={onAddressKey}
+            onPopIn={isBrowserWindow() ? closeByMain : undefined}
             onPopOut={
               target.kind !== 'url' || isBrowserWindow() || !tabId || !canOpenBrowserWindow()
                 ? undefined
                 : () => popOutBrowserTab(tabId)
             }
-            onReload={reloadPreview}
+            onReload={asUser(tabId, reloadByUser)}
+            onStop={stopLoading}
             onToggleAnnotate={toggleAnnotate}
             onToggleConsole={() => consoleState.setOpen(open => !open)}
             onToggleDevTools={toggleDevTools}
+            pagesOwner={recentPagesOwnerOfTab(sessionId, tabId)}
             tabId={tabId}
             url={currentUrl}
+            zoom={pageZoom}
           />
         )}
 
@@ -1545,25 +1620,23 @@ export function PreviewPane({
               onSelectRendered={canRenderHtmlFile ? () => selectRenderMode('preview') : undefined}
               reloadKey={reloads.localReloadKey}
               sessionId={sessionId}
+              tabId={tabId}
               target={target}
             />
           )}
-          {isBlankPage && (
-            <div className="absolute inset-0 grid bg-background">
-              <PanelEmpty description={copy.blankPageBody} icon="globe" />
-            </div>
-          )}
+          {isBlankPage && <PreviewStartPage onOpen={navigateTo} owner={recentPagesOwnerOfTab(sessionId, tabId)} />}
           {isWebPreview && loadError && (
             <PreviewLoadError
               consoleOpen={consoleOpen}
               consoleState={consoleState}
               error={loadError}
+              onOpenAnyway={() => void openAnyway(webviewRef.current, reloadPreview)}
               onRestartServer={target.kind === 'url' && onRestartServer ? () => void restartServer() : undefined}
               onRetry={reloadPreview}
               restarting={restartingServer}
             />
           )}
-
+          <PreviewPagePrompts {...pagePrompts} />
           <PreviewAnnotateAndConsoleOverlays
             advanced={advanced}
             annotate={annotate}
@@ -1575,11 +1648,13 @@ export function PreviewPane({
             draftNote={draftNote}
             isWebPreview={isWebPreview}
             loadError={loadError}
-            onCancelDraft={() => void cancelAnnotateDraft()}
+            onCancelDraft={() => void closeAnnotateCard(annotateRef.current.stack)}
             onChangeDraft={setDraftNote}
+            onDeleteComment={() => void closeAnnotateCard(withoutOpenComment(annotateRef.current))}
             onFlushComments={() => void flushComments()}
-            onSaveDraft={() => void saveAnnotateDraft()}
+            onSaveDraft={() => void closeAnnotateCard(withOpenComment(annotateRef.current, draftNote))}
             onStopAnnotate={stopAnnotate}
+            pageZoom={pageZoom}
             portal={portal}
             previewContentRef={previewContentRef}
             startConsoleResize={startConsoleResize}
@@ -1604,9 +1679,11 @@ function PreviewAnnotateAndConsoleOverlays({
   loadError,
   onCancelDraft,
   onChangeDraft,
+  onDeleteComment,
   onFlushComments,
   onSaveDraft,
   onStopAnnotate,
+  pageZoom,
   portal,
   previewContentRef,
   startConsoleResize,
@@ -1614,7 +1691,7 @@ function PreviewAnnotateAndConsoleOverlays({
 }: {
   advanced: boolean
   annotate: {
-    draft: { rect: { height: number; width: number; x: number; y: number } } | null
+    draft: { number?: number; rect: { height: number; width: number; x: number; y: number } } | null
     mode: boolean
     stack: { nextNumber: number; pins: readonly unknown[] }
   }
@@ -1628,14 +1705,20 @@ function PreviewAnnotateAndConsoleOverlays({
   loadError: unknown
   onCancelDraft: () => void
   onChangeDraft: (note: string) => void
+  onDeleteComment: () => void
   onFlushComments: () => void
   onSaveDraft: () => void
   onStopAnnotate: () => void
+  pageZoom: ReturnType<typeof usePageZoom>['zoom']
   portal: boolean
   previewContentRef: React.RefObject<HTMLDivElement | null>
   startConsoleResize: (event: React.PointerEvent<HTMLDivElement>) => void
   usesWebview: boolean
 }) {
+  const { t } = useI18n()
+  const savedNumber = annotate.draft?.number
+  const number = savedNumber ?? annotate.stack.nextNumber
+
   return (
     <>
       {isWebPreview && annotate.draft ? (
@@ -1643,16 +1726,18 @@ function PreviewAnnotateAndConsoleOverlays({
           {...placeAnnotateCard({
             paneHeight: previewContentRef.current?.clientHeight || 360,
             paneWidth: previewContentRef.current?.clientWidth || 360,
-            rect: annotate.draft.rect
+            rect: pageRectInPane(annotate.draft.rect, pageZoom)
           })}
+          deleteLabel={t.common.delete}
           note={draftNote}
-          number={annotate.stack.nextNumber}
+          number={number}
           onCancel={onCancelDraft}
           onChange={onChangeDraft}
+          onDelete={savedNumber === undefined ? undefined : onDeleteComment}
           onSave={onSaveDraft}
           placeholder={copy.commentPlaceholder}
           saveLabel={copy.saveComment}
-          title={copy.commentTitle(annotate.stack.nextNumber)}
+          title={copy.commentTitle(number)}
         />
       ) : null}
       {portal && annotate.mode && isWebPreview && !loadError ? (

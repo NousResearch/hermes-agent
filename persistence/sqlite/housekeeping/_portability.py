@@ -61,7 +61,7 @@ _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
                            billing_provider, billing_base_url, billing_mode,
                            estimated_cost_usd, actual_cost_usd, cost_status, cost_source,
                            pricing_version, title, api_call_count, archived, auto_archived, pinned, hidden,
-                           project_id
+                           project_id, compression_count, runtime_generation
                        )
                        VALUES (
                            :id, :source, :user_id, :model, :model_config,
@@ -73,7 +73,7 @@ _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
                            :estimated_cost_usd, :actual_cost_usd, :cost_status,
                            :cost_source, :pricing_version, :title,
                            :api_call_count, :archived, :auto_archived, :pinned, :hidden,
-                           :project_id
+                           :project_id, :compression_count, :runtime_generation
                        )"""
 # Columns copied verbatim from the payload; typed columns are converted below.
 _IMPORT_PASSTHROUGH_COLS = (
@@ -82,6 +82,7 @@ _IMPORT_PASSTHROUGH_COLS = (
 )
 _IMPORT_INT_COLS = (
     "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "api_call_count",
+    "compression_count",  # #146153: a restored session continues its compaction count
 )
 _IMPORT_FLOAT_COLS = ("ended_at", "estimated_cost_usd", "actual_cost_usd")
 # Flags a restore must keep: pinned/hidden/auto_archived drive the prune, listings and resume-unarchive.
@@ -93,7 +94,8 @@ _EXPORT_COLUMNS = tuple(field.name for field in dataclasses.fields(SessionExport
 def _export_row(session: dict[str, Any], recency: Optional[float] = None) -> SessionExportRow:
     """The contract record of one session row dict: the ``search_sessions`` shape, or the ``get_session`` one with its
     ``recency`` beside it. A session that is not active exports no ``turn_started_at``: its process was killed mid-turn."""
-    session = {"turn_started_at": None, **session}  # READER_OPTIONAL_COLUMNS: an unmigrated store's row lacks it
+    # READER_OPTIONAL_COLUMNS: an unmigrated store's row lacks them.
+    session = {"turn_started_at": None, "compression_count": 0, **session}
     if session["turn_started_at"] is not None and not session_is_active(
             session["ended_at"], session.get("last_active", recency), time.time()):
         session["turn_started_at"] = None
@@ -376,6 +378,9 @@ def _import_session_row(holder, conn, raw: dict[str, Any], messages: list[dict[s
         "id": session_id, "source": str(raw.get("source") or "import"),
         "system_prompt_hash": holder._store_system_prompt(conn, raw.get("system_prompt")),
         "started_at": time.time() if started_at is None else started_at, "project_id": project_id,
+        # A one-shot run's turns: the lists tell a continued run from a bare one by this count (_NOT_A_BARE_ONESHOT_SQL).
+        "runtime_generation": sum(msg.get("role") == "user" and not msg.get("display_kind") for msg in messages)
+        if raw.get("source") == "oneshot" else 0,
         **{col: 1 if _coerce_or(raw.get(col), int, 0) else 0 for col in _IMPORT_FLAG_COLS},
         **{col: raw.get(col) for col in _IMPORT_PASSTHROUGH_COLS},
         **{col: _import_float_or_finite(raw.get(col), col) for col in _IMPORT_FLOAT_COLS},

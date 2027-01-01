@@ -59,6 +59,31 @@ describe('parseCommandDispatch', () => {
     })
   })
 
+  it('keeps the text of a styled run whose style it does not know', () => {
+    const segments = [
+      { style: 'strong', text: 'Title:' },
+      { style: {}, text: ' a' },
+      { style: 'blink', text: ' b' },
+      { style: 'toString', text: ' c' },
+      { style: null, text: ' d' }
+    ]
+
+    expect(parseCommandDispatch({ output: 'x', segments, type: 'exec' })).toEqual({
+      output: 'x',
+      segments: [{ style: 'strong', text: 'Title:' }, { text: ' a' }, { text: ' b' }, { text: ' c' }, { text: ' d' }],
+      type: 'exec'
+    })
+  })
+
+  it('falls back to the plain output when a styled run has no text to show', () => {
+    const segments = [{ style: 'strong', text: 'Title:' }, { text: 5 }]
+
+    expect(parseCommandDispatch({ output: 'Title: 5', segments, type: 'exec' })).toEqual({
+      output: 'Title: 5',
+      type: 'exec'
+    })
+  })
+
   it('rejects malformed payloads', () => {
     expect(parseCommandDispatch(null)).toBeNull()
     expect(parseCommandDispatch([{ type: 'exec' }])).toBeNull()

@@ -10,6 +10,7 @@ logs "No adapter available for <platform>" (#85357).
 from __future__ import annotations
 
 import plistlib
+import unicodedata
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 from xml.sax.saxutils import escape
@@ -19,6 +20,8 @@ BUNDLED_RESOURCE_ENV_VARS = (
     "HERMES_BUNDLED_PLUGINS",
     "HERMES_BUNDLED_SKILLS",
     "HERMES_BUNDLED_LOCALES",
+    "HERMES_BUNDLED_AGENT_CATALOG",
+    "HERMES_BUNDLED_PLUGIN_CATALOG",
     "HERMES_OPTIONAL_SKILLS",
     "HERMES_TUI_DIR",
 )
@@ -40,11 +43,39 @@ def bundled_resource_env_pairs(prior: dict[str, str] | None = None) -> list[tupl
     return pairs
 
 
+def fits_systemd_line(value: str) -> bool:
+    """Whether *value* can stand on one line of a unit file: no control character other than a tab, no
+    other line separator (the unit readers split on those too), nothing that UTF-8 cannot encode."""
+    return all(ch == "\t" or unicodedata.category(ch) not in ("Cc", "Zl", "Zp", "Cs") for ch in value)
+
+
+def systemd_literal(value: str) -> str:
+    """*value* with ``%`` doubled, so specifier expansion leaves it alone. ``ValueError`` when no line of a
+    unit file can hold it."""
+    if not fits_systemd_line(value):
+        raise ValueError(f"A systemd unit cannot hold this value, it contains a line break or control character: {value!r}")
+    return value.replace("%", "%%")
+
+
+def systemd_directory(path: str) -> str:
+    """*path* for ``WorkingDirectory=``, which takes the rest of its line without unquoting it. A backslash
+    at the end would continue the line, so such a path gets a ``/`` after it, which names the same directory."""
+    return systemd_literal(path) + ("/" if path.endswith("\\") else "")
+
+
+def systemd_quoted(value: str) -> str:
+    """*value* as one double-quoted word of a unit file (``systemd_literal`` plus escaped ``\\`` and ``"``)."""
+    return '"' + systemd_literal(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def systemd_unquoted(text: str) -> str:
+    """What ``systemd_quoted`` was given, from the *text* between its quotes."""
+    return text.replace('\\"', '"').replace("\\\\", "\\").replace("%%", "%")
+
+
 def systemd_env_line(name: str, value: str) -> str:
-    """One ``Environment="NAME=value"`` line: ``\\`` and ``"`` escaped for systemd's quoting, ``%``
-    doubled so specifier expansion leaves the value alone."""
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
-    return f'Environment="{name}={escaped}"\n'
+    """One ``Environment="NAME=value"`` line, quoted so that every character stays part of the value."""
+    return f"Environment={systemd_quoted(f'{name}={value}')}\n"
 
 
 def systemd_bundled_env_block(unit_path: Path) -> str:

@@ -250,6 +250,9 @@ class ProjectTreeSession(StoredSessionRow):
     sidebar renders, stamped with the profile it belongs to."""
 
     profile: str | None = None
+    #: True only when the session has a live running turn (in-process running session or active
+    #: turn lease), distinct from the 300s ``is_active`` activity window (#175950).
+    is_running: bool | None = None
 
 
 class ProjectTreeLane(Result):
@@ -287,6 +290,11 @@ class ProjectTreeNode(Result):
     icon: str | None = None
     isAuto: bool = False
     isNoProject: bool = False
+    #: True on an auto project whose folder is declared by an archived project; absent otherwise.
+    inArchivedProject: bool | None = None
+    #: Folders of this node's chats, as written, that its paths do not explain: reached through a symlink,
+    #: or in no project (Home). Absent when there are none, or no archived project.
+    linkedCwds: list[str] | None = None
     #: An explicit project's declared folder paths. Absent on auto projects and Home.
     folders: list[str] | None = None
     sessionCount: int = 0

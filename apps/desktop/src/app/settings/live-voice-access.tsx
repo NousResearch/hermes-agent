@@ -5,6 +5,7 @@ import { StatusLabel } from '@/app/redesign/status-label'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { type Translations, useI18n } from '@/i18n'
+import { normalize } from '@/lib/text'
 import {
   engineKeyRoute,
   fetchVoiceLiveStatus,
@@ -22,8 +23,22 @@ import { $desktopOnboarding } from '@/store/onboarding'
 import { requestRoute } from '@/store/recovery-requests'
 import { signInForLiveEngine } from '@/store/voice-live'
 
-import { settingsScopeProfile, useSettingsRequestScope } from './profile-scope'
+import { type SettingsOwner, settingsScopeProfile, useSettingsRequestScope } from './profile-scope'
 import { useVoiceKindsCopy } from './voice-kinds-copy'
+
+/** Keep the vendor name used by Keys and any extra price or plan terms together. */
+export const ENGINE_ACCESS: Record<
+  LiveEngineMode,
+  {
+    vendor: string
+    terms?: (kinds: ReturnType<typeof useVoiceKindsCopy>, nous: boolean) => string
+  }
+> = {
+  'gpt-live': { vendor: 'OpenAI', terms: (kinds, nous) => kinds.gptTerms(nous) },
+  'grok-live': { vendor: 'xAI' },
+  'gemini-live': { vendor: 'Gemini' },
+  'elevenlabs-live': { vendor: 'ElevenLabs', terms: kinds => kinds.elevenTerms }
+}
 
 /** What the profile holds for one engine (never the credentials); `nous` only for an engine with a
  *  Nous route. */
@@ -31,6 +46,14 @@ interface HeldCredentials {
   apiKey: boolean
   nous?: boolean
   subscription: boolean
+}
+
+/** A stored `voice.<engine>.auth`, read as `speech/voice/live_auth.py` `auth_preference` reads it: case,
+ *  spaces around it and `-` for `_` do not matter, and anything unknown is Auto. */
+export const liveAuthMode = (raw: unknown): LiveAuthMode => {
+  const mode = normalize(raw).replaceAll('-', '_')
+
+  return LIVE_AUTH_MODES.find(known => known === mode) ?? 'auto'
 }
 
 /** Which credential the next call on an engine uses, from what the profile holds and the
@@ -59,14 +82,6 @@ function liveCredentialChain(auth: LiveAuthMode, held: HeldCredentials): LiveCre
   return order[auth].filter(kind => holds[kind])
 }
 
-/** Whose API key each engine reads, as the Keys page names it. */
-const KEY_NAME: Record<LiveEngineMode, string> = {
-  'elevenlabs-live': 'ElevenLabs',
-  'gemini-live': 'Gemini',
-  'gpt-live': 'OpenAI',
-  'grok-live': 'xAI'
-}
-
 interface LiveVoiceAccessProps {
   /** The page's draft value of each engine's `voice.<engine>.auth`. */
   authFor: (key: string) => unknown
@@ -87,24 +102,25 @@ export function callButtonSummary(
   return status.available ? kinds.callLive(engineName(status.mode)) : kinds.callNotReady(engineName(status.mode))
 }
 
-/**
- * Under the voice engine picker: what the call button starts now, then for each live engine, which subscription sign-in and API key
- * this agent has, a sign-in / add-key action for the missing one, and which of the two the engine
- * runs on (`voice.<engine>.auth`: subscription first by default, then the key).
- */
-export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAccessProps) {
-  const { t } = useI18n()
-  const c = t.composer
-  const kinds = useVoiceKindsCopy()
-  const scope = useSettingsRequestScope(profile)
-  const [status, setStatus] = useState<null | VoiceLiveStatus>(null)
+/** The profile's live voice status: undefined until the first read lands, null when it failed or the
+ *  backend predates it. `keepLast` holds the last good answer through a failed refresh, and a new
+ *  `saved` value re-reads it. */
+export function useLiveVoiceStatus(
+  scope: ProfileScope | undefined,
+  { keepLast = false, saved }: { keepLast?: boolean; saved?: unknown } = {}
+) {
+  const [status, setStatus] = useState<null | VoiceLiveStatus>()
   // Only the newest read may land: one begun before a sign-in must not undo its "connected".
   const generation = useRef(0)
 
   const reload = useCallback(() => {
     const mine = ++generation.current
-    void fetchVoiceLiveStatus(scope).then(next => mine === generation.current && setStatus(next))
-  }, [scope])
+    void fetchVoiceLiveStatus(scope, { fresh: saved !== undefined }).then(next => {
+      if (mine === generation.current) {
+        setStatus(last => next ?? (keepLast && last ? last : null))
+      }
+    })
+  }, [keepLast, saved, scope])
 
   useEffect(() => {
     reload()
@@ -118,6 +134,21 @@ export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAcc
     }
   }, [reload])
 
+  return status
+}
+
+/**
+ * Under the voice engine picker: what the call button starts now, then for each live engine, which subscription sign-in and API key
+ * this agent has, a sign-in / add-key action for the missing one, and which of the two the engine
+ * runs on (`voice.<engine>.auth`: subscription first by default, then the key).
+ */
+export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAccessProps) {
+  const { t } = useI18n()
+  const c = t.composer
+  const kinds = useVoiceKindsCopy()
+  const scope = useSettingsRequestScope(profile)
+  const status = useLiveVoiceStatus(scope)
+
   if (!status) {
     return null
   }
@@ -129,11 +160,6 @@ export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAcc
     return null
   }
 
-  // The Keys page edits the profile the app talks to; for another agent's page, it would save the
-  // key to the wrong agent, so that row offers no shortcut there.
-  const scopedProfile = settingsScopeProfile(scope)
-  const keysEditable = !scopedProfile || scopedProfile === activeGatewayProfileKey()
-
   return (
     <div className="grid gap-2 pt-2" data-testid="live-voice-access">
       <p className="text-sm font-medium" data-testid="voice-call-summary">
@@ -144,28 +170,50 @@ export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAcc
       )}
       <p className="text-muted-foreground text-xs">{c.voiceAccessDescription}</p>
       {engines.map(mode => (
-        <EngineAccessRow
+        <EngineAccount
           authFor={authFor}
-          held={
-            status.engines[mode]?.credentials ?? {
-              apiKey: false,
-              subscription: false
-            }
-          }
           key={mode}
-          keysEditable={keysEditable}
           mode={mode}
-          nousRefresh={status.engines[mode]?.nousLogin === 'refresh'}
           onAuthChange={onAuthChange}
-          ready={status.engines[mode]?.available === true}
           scope={scope}
+          status={status}
         />
       ))}
     </div>
   )
 }
 
+interface EngineAccountProps extends Pick<LiveVoiceAccessProps, 'authFor' | 'onAuthChange'> {
+  /** Drawn inside the engine's own disclosure, which already has the frame and the name. */
+  compact?: boolean
+  mode: LiveEngineMode
+  scope?: SettingsOwner | string
+  status: VoiceLiveStatus
+}
+
+/** One engine's accounts, from the status the backend reported for it. */
+export function EngineAccount({ compact = false, mode, scope, status, ...rest }: EngineAccountProps) {
+  const engine = status.engines[mode]
+  // The Keys page edits the profile the app talks to; for another agent's page, it would save the
+  // key to the wrong agent, so that row offers no shortcut there.
+  const scopedProfile = settingsScopeProfile(scope)
+
+  return engine?.credentials ? (
+    <EngineAccessRow
+      {...rest}
+      compact={compact}
+      held={engine.credentials}
+      keysEditable={!scopedProfile || scopedProfile === activeGatewayProfileKey()}
+      mode={mode}
+      nousRefresh={engine.nousLogin === 'refresh'}
+      ready={engine.available === true}
+      scope={scope}
+    />
+  ) : null
+}
+
 interface EngineAccessRowProps {
+  compact: boolean
   authFor: (key: string) => unknown
   /** The Nous login has expired and the next call refreshes it. */
   nousRefresh: boolean
@@ -250,8 +298,19 @@ function readinessLabel(kinds: ReturnType<typeof useVoiceKindsCopy>, ready: bool
   return onNous ? kinds.readyNous : kinds.ready
 }
 
+/** Inside an engine's own card the card already draws the frame and the name. */
+function rowFrame(compact: boolean, mode: LiveEngineMode, name: string) {
+  return compact
+    ? { frame: { className: 'grid gap-1 text-sm' }, title: null }
+    : {
+        frame: { className: 'grid gap-1 rounded-md border px-3 py-2 text-sm', 'data-engine': mode },
+        title: <span className="shrink-0 font-medium whitespace-nowrap">{name}</span>
+      }
+}
+
 function EngineAccessRow({
   authFor,
+  compact,
   held,
   keysEditable,
   mode,
@@ -264,21 +323,22 @@ function EngineAccessRow({
   const c = t.composer
   const kinds = useVoiceKindsCopy()
   const signIn = LIVE_ENGINE_SIGN_IN[mode]
-  const vendor = KEY_NAME[mode]
+  const vendor = ENGINE_ACCESS[mode].vendor
   const raw = signIn ? authFor(signIn.authKey) : 'api_key'
-  const auth: LiveAuthMode = (LIVE_AUTH_MODES as readonly unknown[]).includes(raw) ? (raw as LiveAuthMode) : 'auto'
+  const auth = liveAuthMode(raw)
   // `nous` is offered only where the Nous tool gateway serves the engine AND the backend knows it
   // (it reports `credentials.nous`): an older backend would read a saved `nous` as `auto`.
   const nousRoute = Boolean(signIn?.nous) && typeof held.nous === 'boolean'
   const authModes = LIVE_AUTH_MODES.filter(value => value !== 'nous' || nousRoute)
   const authLabels = authModeLabels(c, vendor, nousRoute)
   const badge = readinessLabel(kinds, ready, nousRoute && nextLiveCredential(auth, held) === 'nous')
+  const { frame, title } = rowFrame(compact, mode, engineShortName(c, mode))
 
   return (
-    <div className="grid gap-1 rounded-md border px-3 py-2 text-sm" data-engine={mode}>
+    <div {...frame}>
       <div className="flex items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-2">
-          <span className="shrink-0 font-medium whitespace-nowrap">{engineShortName(c, mode)}</span>
+          {title}
           <StatusLabel tone={ready ? 'ok' : 'neutral'}>{badge}</StatusLabel>
         </span>
         {signIn ? (
@@ -299,7 +359,7 @@ function EngineAccessRow({
           </Select>
         ) : null}
       </div>
-      {ready ? null : <EngineNeeds account={signIn?.account} nous={nousRoute} vendor={vendor} />}
+      {ready || compact ? null : <EngineNeeds account={signIn?.account} nous={nousRoute} vendor={vendor} />}
       <div className="flex items-center justify-between gap-2">
         <span className="text-muted-foreground">
           {signIn

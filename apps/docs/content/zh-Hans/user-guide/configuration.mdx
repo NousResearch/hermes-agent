@@ -30,6 +30,8 @@ description: "配置 Hermes Agent — config.yaml、providers、模型、API 密
 
 ## 管理配置
 
+每个设置都有默认值。[All Settings](../reference/settings.md)（英文）列出了每个设置的默认值以及可以覆盖它的位置。
+
 ```bash
 hermes config              # 查看当前配置
 hermes config edit         # 在编辑器中打开 config.yaml
@@ -95,6 +97,8 @@ delegation:
 ```
 
 单个值中可以有多个引用：`url: "${HOST}:${PORT}"`。如果引用的变量未设置，占位符将保持原样（`${UNDEFINED_VAR}` 保持不变）。仅支持 `${VAR}` 语法 —— 裸 `$VAR` 不会被展开。
+
+当引用是某个设置的完整值时，它会采用该设置的类型：若 `MY_CHECKPOINTS=false`，则 `checkpoints.enabled: ${MY_CHECKPOINTS}` 为关闭。数字同理，列表用 JSON 书写（`MY_DENY='["*curl*"]'`）。在 `providers` 等映射中，请引用其中的单个值。设置无法接受的文本仍保持为文本。
 
 关于 AI provider 设置（OpenRouter、Anthropic、自定义端点、自托管 LLM、回退模型等），请参阅 [AI Providers](../integrations/providers.md)。
 
@@ -1230,7 +1234,6 @@ display:
   bell_on_complete: false # 当 agent 完成时播放终端铃声（适合长任务）
   show_reasoning: false   # 在每次响应上方显示模型推理/思考（用 /reasoning show|hide 切换）
   streaming: false        # 将 token 实时流式传输到终端
-  show_cost: false        # 在 CLI 状态栏中显示估计 $ 成本
   timestamps: false       # 为 true 时，在 CLI/TUI 记录中为用户和 assistant 标签添加 [HH:MM] 时间戳前缀
   tool_preview_length: 0  # 工具调用预览的最大字符数（0 = 无限制，显示完整路径/命令）
   runtime_footer:         # Gateway：在最终回复中附加运行时上下文页脚
@@ -1337,11 +1340,14 @@ stt:
 
 Provider 行为：
 
-- `local` 使用在您机器上运行的 `faster-whisper`。使用 `python -c "import pm; pm.sync_venv(['stt-whisper'], explicit=True)"` 单独安装。静音幻觉防护默认开启:Silero VAD 过滤器让静音/噪声不会进入 Whisper,跨窗口条件预测被禁用,并且模型自己标记为"很可能不是语音"且低置信度的片段会被丢弃。设置 `stt.local.vad: false` 可用原始行为转录非语音音频(音乐、环境声)。
+- `local` 在您的机器上运行。默认模型 `tinyasr` 支持 75 种语言并自动检测所说的语言；引擎随 Hermes 提供，每种语言的模型（约 35 MB）在首次使用时下载。
+- 将 `stt.local.model` 设为 Whisper 尺寸（`tiny`、`base`、`small`、`medium`、`large-v3`、`turbo`）时，改用 `faster-whisper`，首次使用时自动安装。静音幻觉防护默认开启:Silero VAD 过滤器让静音/噪声不会进入 Whisper,跨窗口条件预测被禁用,并且模型自己标记为"很可能不是语音"且低置信度的片段会被丢弃。设置 `stt.local.vad: false` 可用原始行为转录非语音音频(音乐、环境声)。
 - `groq` 使用 Groq 的 Whisper 兼容端点，读取 `GROQ_API_KEY`。
 - `openai` 使用 OpenAI 语音 API，读取 `VOICE_TOOLS_OPENAI_KEY`。
 
-从未选择 provider 时：本配置已登录包含语音转文字的 Nous Portal 套餐则使用 Nous Subscription，否则使用本地 Whisper（首次使用时自动安装）。仅设置云端 API 密钥（Groq、OpenAI 等）不会自动选用该付费 provider，需设置 `stt.provider`。
+从未选择 provider 时：无论是否登录 Nous Portal，都在您的机器上转录。只有在本地引擎无法运行的机器上，才会使用包含语音转文字的 Nous Subscription。仅设置云端 API 密钥（Groq、OpenAI 等）不会自动选用该付费 provider，需设置 `stt.provider`。
+
+旧版本会为已登录的订阅用户把语音转文字设为 Nous Subscription。配置版本 69 会一次性取消该设置，改为在您的机器上转录；如果您选择了其他语音模型、自己的端点或密钥，或者 TinyASR 无法在该机器上运行，则保持不变。要恢复使用订阅，请运行 `hermes config set stt.provider nous`。
 
 Groq 和 OpenAI 模型覆盖由环境变量驱动：
 

@@ -168,6 +168,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         socket for an immediate rescan); a gateway standalone only because the host had one profile
         starts multiplexing here once a second one exists."""
         await self._start_primary_platform_watch()
+        await self._watch_platforms_during_warmup()
         releasing: Optional[asyncio.Future] = None
         while self._running:
             await asyncio.sleep(interval)
@@ -923,6 +924,24 @@ def migrate_profile_identity_verb(runner):
                     profile_store.close()
                 except Exception:
                     logger.debug("Failed to release renamed profile state DB", exc_info=True)
+
+    return _handler
+
+
+def migrate_group_seats_verb(runner):
+    """Build the ``migrate-group-seats`` control-verb handler: a rename asks the gateway that owns ``home``'s
+    store to move the group chat seats and member sessions in it (``move_home_seats``)."""
+
+    def _handler(params: dict) -> dict:
+        from hermes_cli.profile_identity import move_home_seats
+        home = Path(params["home"])
+        authority = runner.session_authorities.require(home.resolve())
+        try:
+            moved, left = move_home_seats(home, params["old"], params["new"])
+        except Exception:
+            authority.hosted_room_service.seats_owed = True  # no new member session there before a retry
+            raise
+        return {"moved": moved, "left": left}
 
     return _handler
 

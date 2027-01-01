@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n'
+import { TEST_CATALOGS } from '@/i18n/catalogs.test-util'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { CONFIG_SUBPAGES, configSubpageForField } from './config-subpages'
@@ -39,7 +39,7 @@ describe('settings subpage routing', () => {
       for (const page of pages) {
         expect(resolveSettingsSubpage(view, new URLSearchParams({ page: page.id }))).toBe(page.id)
 
-        for (const locale of Object.values(TRANSLATIONS)) {
+        for (const locale of Object.values(TEST_CATALOGS)) {
           expect(locale.settings.subpages[page.labelKey]).toBeTruthy()
         }
       }
@@ -55,7 +55,7 @@ describe('settings subpage routing', () => {
     try {
       expect(settingsSubpages('gateway')).toEqual([])
       expect(resolveSettingsSubpage('gateway', new URLSearchParams({ page: 'devices' }))).toBeUndefined()
-      expect(settingSearchTargets(TRANSLATIONS.en).filter(target => target.view === 'gateway')).toEqual([])
+      expect(settingSearchTargets(TEST_CATALOGS.en).filter(target => target.view === 'gateway')).toEqual([])
     } finally {
       window.document.documentElement.removeAttribute('data-hermes-desktop-host')
     }
@@ -65,7 +65,7 @@ describe('settings subpage routing', () => {
   })
 
   it('gives every settings group its own nav label in every locale', () => {
-    for (const locale of Object.values(TRANSLATIONS)) {
+    for (const locale of Object.values(TEST_CATALOGS)) {
       const nav: Record<string, string> = locale.settings.nav
 
       for (const view of Object.keys(OTHER_SUBPAGES)) {
@@ -129,7 +129,7 @@ describe('settings subpage routing', () => {
           ).toBe(setting.subpage)
         }
 
-        for (const [code, locale] of Object.entries(TRANSLATIONS)) {
+        for (const [code, locale] of Object.entries(TEST_CATALOGS)) {
           expect(setting.copy(locale, false, code).label).toBeTruthy()
           expect(setting.copy(locale, true, code).label).toBeTruthy()
         }
@@ -139,14 +139,14 @@ describe('settings subpage routing', () => {
     // Platform-gated rows aside, the whole manifest reaches the palette.
     const definitions = Object.values(SETTINGS_MANIFEST).flatMap(rows => Object.values(rows))
     const gated = definitions.filter(setting => 'available' in setting).length
-    const targets = settingSearchTargets(TRANSLATIONS.en)
+    const targets = settingSearchTargets(TEST_CATALOGS.en)
     expect(targets.length).toBeGreaterThanOrEqual(definitions.length - gated)
     expect(new Set(targets.map(target => target.id)).size).toBe(targets.length)
   })
 
   // The redesign has Spacing where classic has its session list density: one setting id, two rows.
   describe('the density setting in search', () => {
-    const target = () => settingSearchTargets(TRANSLATIONS.en).find(row => row.id === SETTING_IDS.appearance.sessionDensity)!
+    const target = () => settingSearchTargets(TEST_CATALOGS.en).find(row => row.id === SETTING_IDS.appearance.sessionDensity)!
 
     afterEach(() => $shellChoice.set(null))
 
@@ -159,7 +159,7 @@ describe('settings subpage routing', () => {
     it('is the session list density in classic, which a search for "spacing" does not find', () => {
       $shellChoice.set(false)
 
-      expect(target().label).toBe(TRANSLATIONS.en.settings.appearance.sessionDensityTitle)
+      expect(target().label).toBe(TEST_CATALOGS.en.settings.appearance.sessionDensityTitle)
       expect([target().label, target().description, ...target().keywords].join(' ').toLowerCase()).not.toContain('spacing')
     })
   })
@@ -167,7 +167,7 @@ describe('settings subpage routing', () => {
   // Two controls act only through the native app's bridge.
   describe('the native-only controls in search', () => {
     const NATIVE_ONLY = ['Keep computer awake', 'Disable F12 DevTools']
-    const labels = () => settingSearchTargets(TRANSLATIONS.en).map(target => target.label)
+    const labels = () => settingSearchTargets(TEST_CATALOGS.en).map(target => target.label)
     const bridge = window.hermesDesktop
 
     afterEach(() => {

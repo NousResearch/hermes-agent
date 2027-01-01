@@ -191,7 +191,15 @@ async def _mutate(agent, client, session_id, command, arg):
     from hermes_cli.gateway_mutations import slash_mutation
     operation, payload = ('reset', {}) if command in {'new', 'clear'} else slash_mutation('/' + command, arg)
     confirm = agent._model_confirmer(session_id) if operation == 'model' else None
-    result = await agent._mutations.apply(client, session_id, operation, payload, confirm=confirm)
+    try:
+        result = await agent._mutations.apply(client, session_id, operation, payload, confirm=confirm)
+    except GatewayRPCError as exc:
+        from hermes_cli.gateway_mutations import DEFINITIVE_REFUSALS
+        if str(exc) not in DEFINITIVE_REFUSALS:
+            raise
+        # The owner's answer to a typed command (an unknown model or provider, a busy session) is the
+        # command's reply, never a failed prompt the editor shows as "Internal error".
+        raise CommandRefused(_refused_text(command, arg, exc)) from exc
     # Answers that changed nothing (declined, deferred to the next turn, a preview, nothing to remove).
     unchanged = _UNCHANGED.get(result.get('status'))
     if unchanged is not None:
@@ -205,6 +213,22 @@ async def _mutate(agent, client, session_id, command, arg):
                  'reset': lambda: 'Conversation history cleared.'}[operation]()
     agent._mutations.acknowledge(session_id, operation, payload)
     return reply
+
+
+def _refused_text(command, arg, exc):
+    from agent.redact import redact_sensitive_text
+    from hermes_cli.cli_chat_error_copy import refusal_text
+
+    def masked(text):
+        return redact_sensitive_text(text, force=True, redact_url_credentials=True)
+
+    if str(exc) != 'model_resolution_failed':
+        return masked(f"/{command} refused: {refusal_text(exc)}")
+    # The detail quotes the typed name, which the switch may have lowercased or re-dotted into a form
+    # the redactor no longer knows as a key: quote nothing when what was typed holds one.
+    detail = str((exc.data or {}).get('detail') or '').strip() if masked(arg or '') == (arg or '') else ''
+    return masked(f"Model not switched: {detail or 'that model or provider was not found.'} "
+                  "Run /model to see the current model.")
 
 
 def _cancelled_text(_result):

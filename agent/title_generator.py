@@ -22,9 +22,10 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from agent.auxiliary_client import call_llm
-from agent.context_compressor import LEGACY_SUMMARY_PREFIX
+from agent.compaction.context_compressor import LEGACY_SUMMARY_PREFIX
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from hermes_constants import get_hermes_home
+from session_rules.reference_labels import label_without_leading_references
 from session_rules.turns import flatten_message_text
 
 logger = logging.getLogger(__name__)
@@ -100,6 +101,8 @@ _CJK_RANGES = (
 # ! ? , or a full stop that ends a sentence (followed by space or the end, so "Node.js" is not one).
 # Not "、" or ":": list commas and "Topic: detail" prefixes are title shapes.
 _SENTENCE_PUNCTUATION = re.compile(r"[\u3002!?,]|\.(?:\s|$)")
+# Chat-template control tokens (``<|channel|>``, ``<|im_end|>``): a title model that leaks one has not titled.
+_CONTROL_TOKEN_RE = re.compile(r"<\|[^|<>\s]{1,40}\|>")
 # Output budget for the title call: room for a fenced/prefixed JSON reply and for a reasoning model that
 # thinks despite the thinking-disabled request, without letting a runaway reply burn minutes.
 TITLE_MAX_TOKENS = 512
@@ -389,13 +392,27 @@ def is_titleable_user_message(user_message: str, title_preview: str | None = Non
                  or (isinstance(title_preview, str) and is_titleable_user_message(title_preview))))
 
 
+# A line that is only a code-fence delimiter (```json) or only images: it says nothing about the topic.
+# Same rule as ``apps/desktop/src/lib/draft-title.ts``.
+_IMAGE = r"!\[[^\]]*\]\(\S*\)"
+_MARKUP_LINE_RE = re.compile(rf"(?:`{{3,}}|~{{3,}})\s*[^\s`]*|{_IMAGE}(?:\s+{_IMAGE})*")
+
+
+def _opening_line(text: str) -> str:
+    """First line that is more than markup, so a pasted code block or picture does not name the chat after
+    its delimiter (every such chat then collided on ```` ```json ````, up to "#10"). Only markup: the first line."""
+    lines = (line.strip() for line in text.splitlines())
+    return next((line for line in lines if line and not _MARKUP_LINE_RE.fullmatch(line)), "") or _first_line(text)
+
+
 def derive_title(user_message: str, title_preview: str | None = None) -> Optional[str]:
     """Instant title: first meaningful line trimmed to a word boundary. No model, never fails."""
     # Attachment-only opener, no paste preview: a file drop has no topic —
     # refuse rather than name the session after the truncated path (#92068).
     if _attachment_only_opener(user_message) and not is_titleable_user_message(user_message, title_preview):
         return None
-    line = " ".join(_first_line(build_title_input(user_message, title_preview)).split())
+    opening = label_without_leading_references(build_title_input(user_message, title_preview))
+    line = " ".join(_opening_line(opening).split())
     if len(line) > MAX_DERIVED_TITLE_CHARS:
         cut = line[:MAX_DERIVED_TITLE_CHARS]
         space = cut.rfind(" ")
@@ -753,6 +770,12 @@ def request_title(
         if title is not None and _is_prompt_example_echo(title):
             logger.debug("Rejecting prompt-example echo title: %r", title)
             title = None
+        # Leaked chat-template token (``<|channel|>final``): reject so the next exchange retries, unless the user's
+        # own message carries it (a question about ``<|endoftext|>``). Read before _clean_title's 80-char cut, which
+        # can split the token. Port of can1357/oh-my-pi#22502.
+        if title is not None and any(tok not in user_snippet for tok in _CONTROL_TOKEN_RE.findall(raw_title)):
+            logger.debug("Rejecting title with a leaked control token: %r", title)
+            title = None
         return TitleReply(title, needs_context)
     except Exception as e:
         # WARNING so it shows in agent.log without debug mode; stack at debug.
@@ -962,11 +985,11 @@ def _title_thread(target: Callable, *args: Any, persistence=None, **kwargs: Any)
     # The caller may close its handle while the model is still answering: the thread writes through its own
     # reference, which keeps the profile's store open until the title is written (released when the thread ends,
     # or when a thread that never started is collected).
-    from persistence_assembly import open_persistence
+    from persistence_assembly import close_when_collected, open_persistence
     hold = open_persistence(persistence.scope)
     thread = spawn_context_thread(
         _run_holding_store, name="auto-title", args=(hold, target, *args), kwargs={**kwargs, "persistence": hold})
-    weakref.finalize(thread, hold.close)
+    close_when_collected(thread, hold)
     return thread
 
 

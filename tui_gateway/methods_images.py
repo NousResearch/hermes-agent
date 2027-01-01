@@ -22,7 +22,7 @@ def _image_to_data_url(ref: str, cap: int):
         if ref.startswith(("http://", "https://")):
             # Provider-result URLs are remote-party-controlled — same SSRF guard as
             # agent/provider_media.save_url (which may have fallen back to the bare URL).
-            from tools.url_safety import create_ssrf_safe_client, is_safe_url
+            from utils.url_safety import create_ssrf_safe_client, is_safe_url
             if not is_safe_url(ref):
                 return None
             with create_ssrf_safe_client(timeout=60, follow_redirects=True) as client, \

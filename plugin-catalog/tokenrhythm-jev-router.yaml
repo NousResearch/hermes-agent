@@ -1,0 +1,19 @@
+name: tokenrhythm-jev-router
+repo: https://github.com/TokenRhythm/jev-router
+sha: 512fd3592db79ed93158a881e2f11553e6d45168
+subdir: adapters/hermes
+version: "0.2.0"
+description: "Native Hermes SDK tool for model tier recommendations. Disclosure — each paid call sends up to 1,600 characters of the supplied task and four tier descriptions to https://tokenrhythm.studio/v1/decision using the active profile's TOKENRHYTHM_API_KEY. No automatic retries, model changes or stored credentials."
+maintainer: TokenRhythm
+tier: community
+category: models
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/TokenRhythm/jev-router/tree/512fd3592db79ed93158a881e2f11553e6d45168/adapters/hermes
+platforms: []
+capabilities:
+  provides_tools:
+    - tokenrhythm_jev_route
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - TOKENRHYTHM_API_KEY

@@ -53,6 +53,10 @@ export interface PluginSettingsPage {
   icon?: string
   /** Ascending; ties sort alphabetically by title. */
   order?: number
+  /** Your landing page already edits everything in the package's `config_schema`: the generated Agent settings
+   *  page is not listed while Settings edits the agent your `ctx.rest` reaches. It stays the way in for every other
+   *  agent, and when your page cannot be shown. */
+  hideAgentSettings?: boolean
   /** The page's landing content. */
   render: () => ReactNode
   /** Sub-pages listed beneath the entry when it is selected. */
@@ -84,6 +88,9 @@ export interface PluginSettingsEntry extends PluginSettingsNode {
   order: number
   /** Registering desktop plugin id, when contributed by one. */
   pluginId?: string
+  /** Agent plugin key whose generated form this entry's landing page replaces (`hideAgentSettings`): links to the
+   *  form open the landing page, and a landing page that crashes shows the form under its error. */
+  replacesAgentKey?: string
   children: PluginSettingsNode[]
 }
 
@@ -138,7 +145,7 @@ export function pluginSettingsNavId(entry: PluginSettingsEntry, child?: PluginSe
 export function settingsPageContribution(page: PluginSettingsPage): Omit<Contribution, 'source'> {
   return {
     area: SETTINGS_PLUGINS_AREA,
-    data: { children: page.children ?? [], icon: page.icon },
+    data: { children: page.children ?? [], hideAgentSettings: page.hideAgentSettings === true, icon: page.icon },
     id: page.id,
     order: page.order,
     render: page.render,
@@ -148,6 +155,8 @@ export function settingsPageContribution(page: PluginSettingsPage): Omit<Contrib
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const hidesForm = (data: unknown) => isRecord(data) && data.hideAgentSettings === true
 
 const nonEmpty = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
 
@@ -178,6 +187,8 @@ const pluginIdOf = (source: string | undefined) =>
   source?.startsWith('plugin:') ? source.slice('plugin:'.length) : undefined
 
 export interface PluginSettingsEntriesInput {
+  /** The plugins' own pages reach another agent than the one Settings edits: `hideAgentSettings` hides nothing. */
+  keepForms?: boolean
   /** Live `SETTINGS_PLUGINS_AREA` contributions. */
   contributions: readonly Contribution[]
   /** Agent plugin rows (already filtered to what the user can manage). */
@@ -187,15 +198,20 @@ export interface PluginSettingsEntriesInput {
   /** Desktop plugin id → its package folder name (the agent row's `name`),
    *  for unified packages. */
   packageOf?: (pluginId: string) => null | string | undefined
+  /** Agent row → its package folder name, which need not be its manifest name. */
+  packageOfRow?: (row: AgentPluginRow) => string
 }
 
 export function pluginSettingsEntries({
   configTitle,
   contributions,
+  keepForms,
   packageOf,
+  packageOfRow,
   rows
 }: PluginSettingsEntriesInput): PluginSettingsEntry[] {
   const entries: PluginSettingsEntry[] = []
+  const customForms = new Set<PluginSettingsEntry>()
 
   for (const contribution of contributions) {
     if (!nonEmpty(contribution.title) || typeof contribution.render !== 'function') {
@@ -204,7 +220,7 @@ export function pluginSettingsEntries({
 
     const icon = isRecord(contribution.data) && nonEmpty(contribution.data.icon) ? contribution.data.icon : undefined
 
-    entries.push({
+    const entry: PluginSettingsEntry = {
       children: subpagesOf(contribution.data),
       icon,
       id: contribution.id,
@@ -215,7 +231,12 @@ export function pluginSettingsEntries({
       render: contribution.render,
       title: contribution.title,
       uid: `desktop:${contribution.id}`
-    })
+    }
+
+    entries.push(entry)
+    if (!keepForms && hidesForm(contribution.data)) {
+      customForms.add(entry)
+    }
   }
 
   for (const row of rows) {
@@ -234,6 +255,15 @@ export function pluginSettingsEntries({
     })
 
     if (owner) {
+      // A plugin id can equal the name of another package's agent plugin: a desktop half that belongs to some other
+      // package never hides this one's form. A desktop half installed on its own has no package to compare.
+      const pkg = owner.pluginId && packageOf?.(owner.pluginId)
+
+      if (customForms.has(owner) && (!pkg || pkg === row.name || pkg === packageOfRow?.(row))) {
+        owner.replacesAgentKey = row.key
+        continue
+      }
+
       if (!owner.children.some(child => child.agentKey)) {
         owner.children.push({ agentKey: row.key, id: row.key, title: configTitle })
       }
@@ -276,6 +306,10 @@ export function resolvePluginSettingsTarget(
     }
 
     for (const entry of entries) {
+      if (entry.replacesAgentKey === route.agent) {
+        return { entry }
+      }
+
       const child = entry.kind === 'desktop' ? entry.children.find(node => node.agentKey === route.agent) : undefined
 
       if (child) {

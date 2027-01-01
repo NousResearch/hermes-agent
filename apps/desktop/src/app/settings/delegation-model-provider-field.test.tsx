@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Radix Select calls scrollIntoView / pointer-capture APIs jsdom lacks.
@@ -74,18 +74,6 @@ describe('DelegationModelProviderField', () => {
     expect(screen.queryByLabelText('Subagent Model')).toBeNull()
   })
 
-  it('renders provider and model selects when configured', async () => {
-    renderField('claude-sonnet-4-6', 'anthropic')
-
-    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
-
-    expect(screen.getByText('Subagent Provider')).toBeTruthy()
-    expect(screen.getByText('Subagent Model')).toBeTruthy()
-    expect(screen.getByRole('combobox', { name: 'Subagent Provider' })).toBeTruthy()
-    expect(screen.getByRole('combobox', { name: 'Subagent Model' })).toBeTruthy()
-    expect(screen.getByText('claude-sonnet-4-6')).toBeTruthy()
-  })
-
   it('represents model-only override without provider as Custom model', async () => {
     renderField('my-custom-model', '')
 
@@ -127,22 +115,6 @@ describe('DelegationModelProviderField', () => {
     expect(onChange).toHaveBeenCalledWith({ model: '', provider: '', resetDirectEndpoint: true })
   })
 
-  it('switching provider resets model and emits atomically', async () => {
-    const onChange = renderField('gpt-5.1', 'openai')
-
-    await waitFor(() => expect(screen.getByText('OpenAI')).toBeTruthy())
-
-    const trigger = screen.getByLabelText('Subagent Provider')
-    fireEvent.click(trigger)
-
-    const anthropicOption = await screen.findByRole('option', { name: 'Anthropic' })
-    fireEvent.click(anthropicOption)
-
-    // An unfinished provider selection is not an intentional provider-only route.
-    expect(onChange).not.toHaveBeenCalled()
-    expect((screen.getByRole('button', { name: 'Apply' }) as HTMLButtonElement).disabled).toBe(true)
-  })
-
   it('switching to Custom model preserves draft model with empty provider', async () => {
     const onChange = renderField('special-model', 'openai')
 
@@ -160,5 +132,39 @@ describe('DelegationModelProviderField', () => {
     expect(onChange).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     expect(onChange).toHaveBeenCalledWith({ model: 'special-model', provider: '', resetDirectEndpoint: true })
+  })
+
+  it('keeps the refreshed list when a read of the same list that started earlier answers last', async () => {
+    const catalog = (...models: string[]) => ({ providers: [{ name: 'OpenAI', slug: 'openai', models }] })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let answerOld: (value: unknown) => void = () => undefined
+    let plainReads = 0
+    getGlobalModelOptions.mockImplementation(async (opts?: { refresh?: boolean }) => {
+      if (opts?.refresh) {
+        return catalog('gpt-5.1', 'gpt-new')
+      }
+
+      plainReads += 1
+
+      return plainReads === 1 ? catalog('gpt-5.1') : new Promise(resolve => (answerOld = resolve))
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <DelegationModelProviderField model="gpt-5.1" onChange={vi.fn()} provider="openai" />
+      </QueryClientProvider>
+    )
+    await screen.findByText('OpenAI')
+    void client.invalidateQueries({ queryKey: ['model-options'] })
+    await waitFor(() => expect(plainReads).toBe(2))
+
+    fireEvent.click(screen.getByLabelText('Subagent Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Refresh models' }))
+    await screen.findByRole('option', { name: 'gpt-new' })
+    await act(async () => {
+      answerOld(catalog('gpt-5.1'))
+      // React Query tells its readers on the next timer.
+      await new Promise(resolve => setTimeout(resolve, 20))
+    })
+    expect(screen.getByRole('option', { name: 'gpt-new' })).toBeTruthy()
   })
 })

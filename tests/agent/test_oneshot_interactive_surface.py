@@ -32,12 +32,12 @@ def _by_name(agent):
 
 
 def test_oneshot_tool_build_drops_clarify_and_delegate_live_control(monkeypatch):
-    import model_tools
+    from tools import schemas as tool_schemas
 
     interactive = _built_agent(monkeypatch, oneshot=False)
     tools = _by_name(interactive)
     assert "clarify" in tools and LIVE_CONTROL <= set(tools["delegate_task"]["parameters"]["properties"])
-    registry_delegate = next(t["function"] for t in model_tools.get_tool_definitions(
+    registry_delegate = next(t["function"] for t in tool_schemas.get_tool_definitions(
         enabled_toolsets=["hermes-cli"], disabled_toolsets=interactive.disabled_toolsets, quiet_mode=True)
         if t["function"]["name"] == "delegate_task")
     assert tools["delegate_task"] == registry_delegate  # interactive schema untouched
@@ -55,15 +55,20 @@ def test_oneshot_tool_build_drops_clarify_and_delegate_live_control(monkeypatch)
 def test_oneshot_resume_keeps_the_pinned_interactive_tool_bytes(monkeypatch, config_disables_clarify):
     # `hermes -z --resume <interactive session>`: the same-code pin's bytes head every request (prompt cache), so
     # neither the one-shot delegate_task variant nor the one-shot clarify gate may rewrite or drop a pinned tool;
-    # a clarify the user's config disables since the pin still drops, as it would for an interactive resume.
-    from tools.mcp_tool_agent import restore_agent_tool_prefix, tool_pin_version
+    # a clarify the user's config disables since the pin still drops, as it would for an interactive resume. That
+    # drop already moved tools[], so delegate_task, whose text names clarify, takes this build's definition there.
+    from agent.tool_snapshot import restore_agent_tool_prefix, tool_pin_version
 
     interactive = _built_agent(monkeypatch, oneshot=False)
     oneshot = _built_agent(monkeypatch, oneshot=True, disabled=["clarify"] if config_disables_clarify else None)
+    built_here = {t["function"]["name"]: t for t in oneshot.tools}
     restore_agent_tool_prefix(oneshot, {"version": tool_pin_version(), "tools": interactive.tools})
 
-    expected = [t for t in interactive.tools if not (config_disables_clarify and t["function"]["name"] == "clarify")]
+    expected = [built_here["delegate_task"] if config_disables_clarify and t["function"]["name"] == "delegate_task"
+                else t for t in interactive.tools
+                if not (config_disables_clarify and t["function"]["name"] == "clarify")]
     assert oneshot.tools == expected
+    assert not config_disables_clarify or "clarify" not in _by_name(oneshot)["delegate_task"]["description"]
 
 
 def test_gateway_oneshot_inventory_drops_clarify(tmp_path, monkeypatch):
@@ -94,15 +99,15 @@ def test_oneshot_prompt_drops_steering_note(monkeypatch):
 
 
 def _compress(messages):
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         c = ContextCompressor(model="test/model", quiet_mode=True, protect_first_n=1, protect_last_n=2)
     response = MagicMock()
     response.choices = [MagicMock()]
     response.choices[0].message.content = "## Goal\nBuild the report.\n\n## Completed Actions\n1. Worked on it."
     with patch.object(c, "_find_tail_cut_by_tokens", return_value=9), \
-            patch("agent.context_compressor.call_llm", return_value=response):
+            patch("agent.compaction.context_compressor.call_llm", return_value=response):
         result = c.compress(messages, force=True)
     return next(m["content"] for m in result if ContextCompressor.classify_summary_content(m.get("content")))
 
@@ -125,7 +130,7 @@ def _transcript(tool, tool_content):
 @pytest.mark.parametrize("pruned", [True, False])
 def test_skill_safety_rule_rides_the_compaction_handoff_not_the_system_prompt(pruned):
     from agent import system_prompt
-    from agent.context_compressor import _skill_pruned_marker
+    from agent.compaction.context_compressor import _skill_pruned_marker
 
     fresh = system_prompt._tool_guidance_block(SimpleNamespace(valid_tool_names={"skill_manage"},
                                                                _kanban_worker_guidance=""))
@@ -138,18 +143,18 @@ def test_skill_safety_rule_rides_the_compaction_handoff_not_the_system_prompt(pr
 
 
 def test_skill_safety_rule_survives_prune_only_and_salvage_rewrites():
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         COMPRESSED_SUMMARY_METADATA_KEY, SKILL_PRUNED_MARKER_PREFIX, ContextCompressor, _SUMMARY_END_MARKER,
         _skill_pruned_marker, salvage_grown_transcript,
     )
-    from agent.context_compressor_tail import SKILL_SAFETY_RULE
+    from agent.compaction.attempt import SKILL_SAFETY_RULE
 
     def texts(messages):
         return "\n".join(str(m.get("content") or "") for m in messages)
 
     # Prune-only: no handoff exists, so the row the prune turns into a marker carries the rule itself.
-    with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
-        c = ContextCompressor(model="test", quiet_mode=True, threshold_percent=0.5, protect_first_n=2,
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=1_000_000):
+        c = ContextCompressor(model="test", quiet_mode=True, threshold_percent=0.5, protect_first_n=0,
                               protect_last_n=4, proactive_prune_tokens=48_000, proactive_prune_min_result_chars=8_000)
     calls = [("skill_view", '{"name":"pdf"}', "P" * 9000)] + [("terminal", '{"cmd":"ls"}', ch * 9000) for ch in "AB"]
     calls += [("terminal", '{"cmd":"ls"}', "ok")] * 5

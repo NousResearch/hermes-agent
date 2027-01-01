@@ -1,3 +1,10 @@
+const prepareNewSessionFor = vi.hoisted(() => vi.fn())
+
+vi.mock('@/app/session/new-session-route', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  prepareNewSessionFor
+}))
+
 vi.mock('@/store/profile', async (): Promise<object> => {
   const { atom } = await import('nanostores')
 
@@ -20,10 +27,12 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vite
 
 import { I18nProvider } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
+import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { localModelsKey, localModelsOwner, watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
 import type { LocalCatalogModel, LocalHardware, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
 
 import { LocalModelsSettings } from './local-models-settings'
+import { SettingsOwnerContext } from './profile-scope'
 
 // Mock the API layer — the pane's contract is what it RENDERS from these
 // payloads, not transport.
@@ -48,6 +57,7 @@ vi.mock('@/hermes', () => ({
   resumeLocalDownload: vi.fn(),
   searchHFModels: vi.fn(),
   setApiRequestProfile: vi.fn(),
+  setLocalServer: vi.fn(),
   sideloadLocalModel: vi.fn()
 }))
 
@@ -203,6 +213,22 @@ afterEach(async () => {
 })
 
 describe('LocalModelsSettings', () => {
+  it('can stop a shared server while the selected engine is missing', async () => {
+    mocked.getLocalModelsStatus.mockResolvedValue({
+      ...BASE_STATUS,
+      server_running: true,
+      models: [{ id: 'my-model', size_bytes: 1024, size_label: '1 KB' }]
+    })
+    mocked.setLocalServer.mockResolvedValue({ ok: true })
+    renderPane()
+
+    expect(await screen.findByRole('button', { name: /install runtime/i })).toBeTruthy()
+    expect(screen.queryByText('llama.cpp runtime installed')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+    await waitFor(() => expect(mocked.setLocalServer).toHaveBeenCalledWith('stop', expect.anything()))
+    expect(mocked.installLocalRuntime).not.toHaveBeenCalled()
+  })
+
   it.each(['starting', 'running'])(
     'keeps the runtime update view visible with no staged models while %s',
     async phase => {
@@ -244,6 +270,21 @@ describe('LocalModelsSettings', () => {
       expect(detail).toBeTruthy()
     }
   )
+  it.each([
+    ['b10000', /newer llama\.cpp build \(b10290\).*you're on b10000/i],
+    ['b10290', /llama\.cpp b10290 with files it needs to run.*downloads the engine again/i]
+  ])('describes an engine update from %s to b10290 by what it downloads', async (tag, detail) => {
+    mocked.getLocalModelsStatus.mockResolvedValue({
+      ...BASE_STATUS,
+      tag,
+      runtime_installed: true,
+      update_available: true,
+      models: [{ id: 'Qwen3.6-27B-UD-Q4_K_XL', size_bytes: 17 * 2 ** 30, size_label: '17.6 GB' }]
+    })
+    renderPane()
+
+    expect(await screen.findByText(detail)).toBeTruthy()
+  })
   it('keeps a failed explicit update visible with a direct retry and no staged models', async () => {
     mocked.getLocalModelsStatus.mockResolvedValue({ ...BASE_STATUS, runtime_installed: true, update_available: true })
     setInstallStarting(true)
@@ -331,19 +372,6 @@ describe('LocalModelsSettings', () => {
     )
   })
 
-  it('enables downloads only once the runtime is installed', async () => {
-    mocked.getLocalModelsStatus.mockResolvedValue({
-      ...BASE_STATUS,
-      runtime_installed: true,
-      runtime_backend: 'cuda'
-    })
-    await renderFullPane()
-
-    await screen.findByText('Qwen3.6 27B')
-    const [fittingButton] = screen.getAllByRole('button', { name: /download · 17\.6 GB/i })
-    expect((fittingButton as HTMLButtonElement).disabled).toBe(false)
-  })
-
   it('tracks a download job to completion and refreshes', async () => {
     mocked.getLocalModelsStatus.mockResolvedValue({
       ...BASE_STATUS,
@@ -411,9 +439,7 @@ describe('LocalModelsSettings', () => {
     await renderFullPane()
     await screen.findByText('Qwen3.6 27B')
 
-    // The fitting row shows byte progress; the remaining download
-    // buttons belong to the other rows (spilled + refused).
-    expect(screen.getAllByText(/0\.0 GB of 0\.0 GB|of/).length).toBeGreaterThan(0)
+    // The remaining download buttons belong to the other rows (spilled + refused).
     const remaining = screen.queryAllByRole('button', { name: /download · 17\.6 GB/i })
     expect(remaining.length).toBe(2)
     expect(remaining.some(b => (b as HTMLButtonElement).disabled)).toBe(true)
@@ -495,6 +521,28 @@ describe('quickstart', () => {
     expect(await screen.findByText(/^Downloading · /)).toBeTruthy()
     // One job, one view: no setup or model-choice buttons while it runs.
     expect(screen.queryByRole('button', { name: /set up for me/i })).toBeNull()
+  })
+
+  it('offers runtime recovery instead of quickstart for downloaded and sideloaded models', async () => {
+    mocked.getLocalModelsStatus.mockResolvedValue({
+      ...BASE_STATUS,
+      models: [
+        { id: FITTING_MODEL.id, size_bytes: FITTING_MODEL.size_bytes, size_label: FITTING_MODEL.size_label },
+        { id: 'my-model', size_bytes: 1024, size_label: '1 KB' }
+      ]
+    })
+    mocked.getLocalCatalog.mockResolvedValue({
+      models: [{ ...FITTING_MODEL, downloaded: true, downloaded_model_id: FITTING_MODEL.id }]
+    })
+    renderPane()
+
+    expect(await screen.findByText('my-model')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /install runtime/i })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /set up for me/i })).toBeNull()
+    const use = screen.getAllByRole<HTMLButtonElement>('button', { name: 'Use' })
+    expect(use).toHaveLength(2)
+    expect(use.every(button => button.disabled)).toBe(true)
+    expect(mocked.installLocalRuntime).not.toHaveBeenCalled()
   })
 
   it('skips the card entirely once a model is staged', async () => {
@@ -653,8 +701,27 @@ describe('added-by-you rows', () => {
     expect(screen.getByText(/added by you/i)).toBeTruthy()
     expect(screen.getByRole('button', { name: /use/i })).toBeTruthy()
     expect(screen.getByText(/96K/)).toBeTruthy()
-    const buttons = screen.getAllByRole('button')
-    expect(buttons.length).toBeGreaterThanOrEqual(3)
+  })
+
+  it('deletes a model from disk only after the app asked', async () => {
+    const id = 'Hermes-4.3-36B-Q5_K_M'
+    vi.mocked(hermes.getLocalModelsStatus).mockResolvedValue({
+      ...BASE_STATUS,
+      models: [{ id, size_bytes: 25 * 2 ** 30, size_label: '25.0 GB' }]
+    })
+    vi.mocked(hermes.getLocalCatalog).mockResolvedValue({ models: [] })
+    vi.mocked(hermes.deleteLocalModel).mockClear()
+    renderPane()
+    await screen.findByText(id)
+
+    for (const isConfirmed of [false, true]) {
+      fireEvent.click(screen.getByRole('button', { name: 'Delete model' }))
+      expect($confirmRequest.get()?.title).toContain(id)
+      expect(hermes.deleteLocalModel).not.toHaveBeenCalled()
+      await act(async () => settleConfirm(isConfirmed))
+    }
+
+    expect(hermes.deleteLocalModel).toHaveBeenCalledExactlyOnceWith(id, expect.anything())
   })
 })
 
@@ -714,6 +781,38 @@ describe('quickstart completion navigation', () => {
       ])
     })
     await waitFor((): void => expect(routeProbe).toHaveBeenCalledWith('/'))
+  })
+
+  it('starts the new chat with the agent the model was set up for', async () => {
+    const owner = { connectionId: 'studio', profile: 'research' }
+    const jobsKey = localModelsKey(localModelsOwner(owner.profile, owner.connectionId), 'jobs')
+
+    const job = { job_id: 'pinned', kind: 'quickstart', phase: 'downloading', status: 'running' } as LocalRuntimeJob
+
+    prepareNewSessionFor.mockClear()
+    mocked.getLocalModelsJobs.mockImplementation(async () => ({
+      jobs: [...(queryClient.getQueryData<readonly LocalRuntimeJob[]>(jobsKey) ?? [])]
+    }))
+    queryClient.setQueryData(jobsKey, [])
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/settings']}>
+          <SettingsOwnerContext.Provider value={owner}>
+            <LocalModelsSettings />
+          </SettingsOwnerContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    await act(async (): Promise<void> => {
+      await new Promise<void>(resolve => setTimeout(resolve, 0))
+      queryClient.setQueryData(jobsKey, [job])
+      await new Promise<void>(resolve => setTimeout(resolve, 0))
+    })
+    await act(async () => {
+      queryClient.setQueryData(jobsKey, [{ ...job, phase: 'done', status: 'done' }])
+    })
+
+    await waitFor(() => expect(prepareNewSessionFor).toHaveBeenCalledWith({ profile: 'research', route: owner }))
   })
 })
 

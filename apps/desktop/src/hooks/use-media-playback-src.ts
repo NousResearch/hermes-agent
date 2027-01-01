@@ -3,9 +3,12 @@ import { type SyntheticEvent, useCallback, useEffect, useMemo, useRef, useState 
 
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
-import { mediaKind, resolveMediaPlaybackSrc } from '@/lib/media'
+import { isUserDeviceFile, userDevicePath } from '@/lib/local-file'
+import { mediaKind, mediaStreamUrl, resolveMediaPlaybackSrc } from '@/lib/media'
 import { cachedPlaybackSrc, forgetPlaybackSrc, rememberPlaybackSrc } from '@/lib/playback-source-cache'
 import { $connection } from '@/store/session'
+
+import { useTranscriptOrigin } from './use-local-file'
 
 type PlaybackEvent = SyntheticEvent<HTMLAudioElement | HTMLVideoElement>
 
@@ -40,6 +43,7 @@ export function useMediaPlaybackSrc(path: string) {
   const storedId = useStore(view.$storedId)
   const runtimeId = useStore(view.$runtimeId)
   const sessionId = storedId || runtimeId || undefined
+  const origin = useTranscriptOrigin()
 
   // A remount reuses the URL an earlier mount resolved: the browser keeps what it fetched, and the
   // clip's remembered position (keyed by URL) still applies.
@@ -80,7 +84,13 @@ export function useMediaPlaybackSrc(path: string) {
       return
     }
 
-    void resolveMediaPlaybackSrc(path, owner, sessionId)
+    const source = isUserDeviceFile(path, origin)
+      ? userDevicePath(path, origin).then(here =>
+          here ? mediaStreamUrl(here) : resolveMediaPlaybackSrc(path, owner, sessionId)
+        )
+      : resolveMediaPlaybackSrc(path, owner, sessionId)
+
+    void source
       .then(value => {
         if (value.startsWith('blob:')) {
           objectUrl = value
@@ -107,7 +117,7 @@ export function useMediaPlaybackSrc(path: string) {
         URL.revokeObjectURL(objectUrl)
       }
     }
-  }, [cacheKey, kind, owner, path, sessionId])
+  }, [cacheKey, kind, origin, owner, path, sessionId])
 
   const onLoadedMetadata = useCallback((event: PlaybackEvent) => {
     const element = event.currentTarget

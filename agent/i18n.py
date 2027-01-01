@@ -25,6 +25,7 @@ from typing import Any
 
 from agent import i18n_layers
 from agent.i18n_languages import language_options
+from agent.i18n_styles import mark_template
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +84,8 @@ def _locales_dir() -> Path:
             "HERMES_BUNDLED_LOCALES points to a non-directory path (%s); "
             "falling back to bundled/source locale resolution", override,
         )
-    return Path(__file__).resolve().parent.parent / "locales"
+    from hermes_cli._startup_fast import project_root_str
+    return Path(project_root_str()) / "locales"
 
 
 def _current_home() -> str:
@@ -212,10 +214,6 @@ def _config_language_cached(hermes_home: str) -> str | None:
         return None
 
 
-def _config_language() -> str | None:
-    return _config_language_cached(_current_home())
-
-
 def reset_language_cache() -> None:
     """Invalidate cached language resolution, merged catalogs and every layer view (call after
     ``save_config`` changes ``display.language``, after a pack registers/unregisters, or after editing
@@ -258,6 +256,7 @@ def t(key: str, lang: str | None = None, **format_kwargs: Any) -> str:
     if value is None:
         logger.debug("i18n miss: key=%r lang=%r", key, target)
         value = key
+    value = mark_template(value)
     if not format_kwargs:
         return value
     try:

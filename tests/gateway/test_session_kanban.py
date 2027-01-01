@@ -76,7 +76,7 @@ def test_real_dispatcher_lifecycle(tmp_path, mode):
     assert receipt['task_status'] == 'done' and receipt['source'] == 'kanban'
     assert receipt['tools'] and receipt['task_context'] and receipt['skill_context'] and receipt['hook_effect']
     assert receipt['admissions'] == 1 and receipt['retry_same_session']
-    assert receipt['goal_continuation'] and receipt['stable_prefix']
+    assert receipt['goal_continuation'] and receipt['stable_prefix'] and receipt['stable_tools']
     print(json.dumps(receipt))
 
 

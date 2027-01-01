@@ -80,6 +80,7 @@ def main():
     hook.write_text('from pathlib import Path\nPath(' + repr(str(home / 'hook-effect')) + ').write_text("accepted")\n', encoding='utf-8')
     cfg = {'gateway': {'multiplex_profiles': False}, 'model': {'provider': 'custom', 'default': 'loop-model', 'base_url': url},
         'auxiliary': {'title_generation': {'enabled': False}}, 'updates': {'check': False},
+        'tools': {'tool_search': {'defer': ['kanban_complete', 'kanban_block', 'kanban_heartbeat']}},
         'platform_toolsets': {'cli': ['terminal', 'file']},
         'terminal': {'backend': 'local'}, 'agent': {'api_max_retries': 1}, 'kanban': {'dispatch_in_gateway': False},
         'hooks': {'post_tool_call': [{'command': f'{sys.executable} {hook}'}]}}
@@ -189,8 +190,11 @@ def main():
             wire = json.dumps(peer.requests)
             turns = [r for r in peer.requests if r.get('tools')]
             prefixes = [json.dumps([m for m in r['messages'] if m['role'] in {'system', 'developer'}]) for r in turns]
+            schemas = [json.dumps(r['tools']) for r in turns]
+            names = [{t['function']['name'] for t in r['tools']} for r in turns]
             receipt.update(goal_continuation=len(turns) >= 4, stable_prefix=len(set(prefixes)) == 1,
-                retry_same_session=same, tools='kanban_complete' in wire,
+                stable_tools=len(set(schemas)) == 1, retry_same_session=same,
+                tools=bool(names) and all({'kanban_complete', 'kanban_block', 'kanban_heartbeat'} <= row for row in names),
                 task_context='KANBAN_TASK_SENTINEL' in wire, skill_context='KANBAN_SKILL_SENTINEL' in wire,
                 hook_effect=(home / 'hook-effect').exists())
     finally:

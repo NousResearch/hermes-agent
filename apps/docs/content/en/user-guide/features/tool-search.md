@@ -27,6 +27,9 @@ named in `tools.tool_search.defer`; the shipped curated list defers
 `manage_catalog` and the desktop-app helpers. MCP and non-core plugin tools remain eligible automatically.
 An explicit `defer` list replaces the curated list, and `defer: []` keeps every
 tool eager.
+
+Available built-in Kanban tools stay direct in dispatcher-owned workers, even
+when listed in `defer`. [Kanban chats can still opt in](./kanban#keeping-chat-schemas-smaller).
 :::
 
 ## How it works

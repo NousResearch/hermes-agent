@@ -178,6 +178,54 @@ class TestGitHubSecondaryRateLimit:
         assert waits == [2.0]
         assert src._rate_limited is False
 
+    def test_secondary_retry_after_above_cap_stays_capped(self, monkeypatch):
+        import tools.skills_hub as hub
+
+        src = self._source()
+        calls = {"n": 0}
+        waits = []
+
+        def fake_get(url, **_kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(
+                    403,
+                    headers={"X-RateLimit-Remaining": "42", "Retry-After": "45", "X-RateLimit-Reset": "9999999999"},
+                )
+            return httpx.Response(200, json={"ok": True})
+
+        monkeypatch.setattr(hub, "_skills_hub_http_get", fake_get)
+        monkeypatch.setattr("tools.skills_hub_github.time.sleep", lambda seconds: waits.append(seconds))
+
+        resp = src._github_get("https://api.github.com/repos/o/r")
+
+        assert resp is not None and resp.status_code == 200
+        assert waits == [30.0]
+        assert src._rate_limited is False
+
+    def test_permission_403_with_remaining_quota_is_not_retried(self, monkeypatch):
+        import tools.skills_hub as hub
+
+        src = self._source()
+        calls = {"n": 0}
+
+        def fake_get(url, **_kw):
+            calls["n"] += 1
+            return httpx.Response(
+                403,
+                headers={"X-RateLimit-Remaining": "42"},
+                json={"message": "Resource not accessible by integration"},
+            )
+
+        monkeypatch.setattr(hub, "_skills_hub_http_get", fake_get)
+        monkeypatch.setattr("tools.skills_hub_github.time.sleep", lambda _seconds: None)
+
+        resp = src._github_get("https://api.github.com/repos/o/r")
+
+        assert resp is not None and resp.status_code == 403
+        assert calls["n"] == 1
+        assert src._rate_limited is False
+
     def test_primary_quota_403_still_flags_exhaustion(self, monkeypatch):
         import tools.skills_hub as hub
 

@@ -70,22 +70,33 @@ def _is_rate_limit_response(resp: httpx.Response) -> bool:
     )
 
 
+def _secondary_rate_limit_signal(resp: httpx.Response) -> bool:
+    """True when the 403 itself says it is a secondary limiter, not a permission denial."""
+    if parse_retry_after_seconds(resp.headers) is not None:
+        return True
+    try:
+        body = resp.text.lower()
+    except Exception:
+        return False
+    return "secondary rate limit" in body
+
+
 def _secondary_rate_limit_wait(resp: httpx.Response, backoff: float) -> Optional[float]:
     """Seconds to wait on a transient secondary 403, or None when this is not one.
 
-    GitHub's secondary limiter returns 403 while ``X-RateLimit-Remaining`` is
-    still above zero, and clears in a few seconds. Remaining ``""`` or ``"0"``
-    is a missing header or real primary exhaustion, which must not take this path.
+    Remaining quota is not enough: a permission denial can carry the same header.
+    Require ``Retry-After`` or GitHub's secondary-limit message, then cap the wait
+    at 30s so a later primary-reset calculation cannot replace it.
     """
     if resp.status_code != 403:
         return None
     remaining = resp.headers.get("X-RateLimit-Remaining", "")
-    if remaining in ("", "0"):
+    if remaining in ("", "0") or not _secondary_rate_limit_signal(resp):
         return None
     retry_after = parse_retry_after_seconds(resp.headers)
     if retry_after is not None:
         return min(float(retry_after), 30.0)
-    return backoff
+    return min(float(backoff), 30.0)
 
 
 class GitHubAuth:
@@ -532,16 +543,16 @@ class GitHubSource(SkillSource):
                                 logger.warning("GitHub API rate limit exhausted (unauthenticated: 60 req/hr). "
                                                "Set GITHUB_TOKEN or install the gh CLI to raise the limit to 5,000/hr.")
                             return resp
-                    reset = resp.headers.get("X-RateLimit-Reset", "")
-                    retry_after = parse_retry_after_seconds(resp.headers)
-                    if retry_after is not None:
-                        wait = min(retry_after, 60.0)
-                    elif reset.isdigit():
-                        delta = float(reset) - time.time()
-                        if 0 < delta <= 60.0:
-                            wait = delta
-                    logger.debug("GitHub rate limited on %s, waiting %.1fs (attempt %d/%d)",
-                                 url, wait, attempt + 1, max_retries)
+                        reset = resp.headers.get("X-RateLimit-Reset", "")
+                        retry_after = parse_retry_after_seconds(resp.headers)
+                        if retry_after is not None:
+                            wait = min(retry_after, 60.0)
+                        elif reset.isdigit():
+                            delta = float(reset) - time.time()
+                            if 0 < delta <= 60.0:
+                                wait = delta
+                        logger.debug("GitHub rate limited on %s, waiting %.1fs (attempt %d/%d)",
+                                     url, wait, attempt + 1, max_retries)
                 elif not (500 <= resp.status_code < 600) or last_attempt:
                     return resp
             time.sleep(wait)

@@ -91,8 +91,17 @@ export function AddServerDialog({ controller, onOpenChange, open, profile }: Add
     }
   }
 
+  const requestOpen = (next: boolean) => {
+    if (next) {
+      onOpenChange(true)
+    } else if (!saving) {
+      // A save under way closes the dialog itself; "Discard" could not take it back.
+      askFirst(close)
+    }
+  }
+
   return (
-    <Dialog onOpenChange={next => (next ? onOpenChange(true) : askFirst(close))} open={open}>
+    <Dialog onOpenChange={requestOpen} open={open}>
       <DialogContent
         bodyClassName="gap-0 overflow-hidden p-0"
         className={

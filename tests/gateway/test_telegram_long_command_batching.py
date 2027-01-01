@@ -6,8 +6,10 @@ plain TEXT continuation chunk(s).  Before the fix, `_handle_command`
 dispatched the command chunk immediately, orphaning the continuation — which
 then landed as a separate plain message and interrupted the running agent.
 
-Near-limit command chunks must route through the text-batching pipeline so
+Paste-like command chunks must route through the text-batching pipeline so
 continuations merge in before dispatch; short commands stay immediate.
+Clients split at paragraph boundaries, so the first chunk can land well
+below the near-limit split threshold (regression for #180990).
 """
 import asyncio
 from types import SimpleNamespace
@@ -97,4 +99,26 @@ async def test_split_queue_command_merges_with_continuation():
     assert dispatched.text.startswith("/queue ")
     assert "y" * 500 in dispatched.text
     # One merged event — the continuation never dispatched on its own.
+    assert not adapter._pending_text_batches
+
+
+@pytest.mark.asyncio
+async def test_sub_threshold_split_command_merges_with_continuation():
+    # First chunk splits at a paragraph boundary below _SPLIT_THRESHOLD
+    # (4000) but is still a paste-like command; the continuation must
+    # coalesce into the same turn instead of running separately.
+    adapter = _make_adapter()
+    first = "/skill " + "x" * 2000
+    continuation = "y" * 1013
+
+    await adapter._handle_command(_make_update(first), SimpleNamespace())
+    adapter.handle_message.assert_not_awaited()
+
+    await adapter._handle_text_message(_make_update(continuation), SimpleNamespace())
+    await asyncio.sleep(0.3)
+
+    adapter.handle_message.assert_awaited_once()
+    dispatched = adapter.handle_message.call_args[0][0]
+    assert dispatched.text.startswith("/skill ")
+    assert "y" * 1013 in dispatched.text
     assert not adapter._pending_text_batches

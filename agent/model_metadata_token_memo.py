@@ -51,6 +51,27 @@ _retired_owners: weakref.WeakSet[Any] = weakref.WeakSet()
 # and a snapshot is dropped whenever its fingerprint entry leaves the memo, so the
 # identity cache pins nothing the memo's byte budget does not already account for.
 _IDENTITY_CACHE: OrderedDict[Any, tuple[tuple, tuple, int, int, Any, bool]] = OrderedDict()
+# fingerprint key -> identity keys indexed under it, so dropping a fingerprint entry drops its
+# snapshots in O(snapshots) instead of scanning the whole identity cache per evicted entry
+# (an idle shed evicts thousands at once; the scan made that quadratic under the lock).
+_IDENTITY_KEYS_BY_FINGERPRINT: dict[Any, set] = {}
+
+
+def _drop_identity(key: Any) -> None:
+    """Remove one identity snapshot and its reverse-index entry. Caller holds ``_lock``."""
+    entry = _IDENTITY_CACHE.pop(key, None)
+    if entry is not None and entry[4] is not None:
+        keys = _IDENTITY_KEYS_BY_FINGERPRINT.get(entry[4])
+        if keys is not None:
+            keys.discard(key)
+            if not keys:
+                del _IDENTITY_KEYS_BY_FINGERPRINT[entry[4]]
+
+
+def _drop_identity_for_fingerprint(fingerprint_key: Any) -> None:
+    """Remove every identity snapshot indexed under ``fingerprint_key``. Caller holds ``_lock``."""
+    for key in _IDENTITY_KEYS_BY_FINGERPRINT.pop(fingerprint_key, ()):
+        _IDENTITY_CACHE.pop(key, None)
 
 
 def _current_owner() -> Any:
@@ -164,8 +185,7 @@ def remember_message_tokens(key: Any, entry: tuple[MemoPins, int, int]) -> None:
                 break
             evicted_key, evicted = cache.popitem(last=False)
             _retained_bytes -= _entry_bytes(evicted)
-            for ikey in [k for k, e in list(_IDENTITY_CACHE.items()) if e[4] == evicted_key]:
-                del _IDENTITY_CACHE[ikey]
+            _drop_identity_for_fingerprint(evicted_key)
 
 
 def retained_bytes() -> int:
@@ -221,11 +241,12 @@ def forget_message_token_memo(messages: Any, *, keep: Any = None, owner: Any = N
         # Identity snapshots live and die with their fingerprint entry: a request-only
         # prompt is in no history, so matching on owned strings alone would leave its
         # snapshot pinned after the fingerprint entry is retired/evicted here.
-        stale_keys = set(stale)
-        for key in [k for k, e in list(_IDENTITY_CACHE.items())
-                    if e[4] in stale_keys
-                    or (owned and any(type(v) is str and v in owned for v in e[1]))]:
-            del _IDENTITY_CACHE[key]
+        for key in stale:
+            _drop_identity_for_fingerprint(key)
+        if owned:
+            for key in [k for k, e in list(_IDENTITY_CACHE.items())
+                        if any(type(v) is str and v in owned for v in e[1])]:
+                _drop_identity(key)
     return len(stale)
 
 
@@ -271,7 +292,7 @@ def lookup_identity_tokens(scope: Any, msg: Any) -> tuple[int, int] | None:
     with _lock:
         entry = _IDENTITY_CACHE.get(key)
         if entry is not None and entry[4] is not None and entry[4] not in _MSG_TOKENS_CACHE:
-            del _IDENTITY_CACHE[key]  # fingerprint entry gone: snapshot must not outlive it
+            _drop_identity(key)  # fingerprint entry gone: snapshot must not outlive it
             entry = None
         elif entry is not None:
             _IDENTITY_CACHE.move_to_end(key)
@@ -294,11 +315,15 @@ def remember_identity_tokens(scope: Any, msg: Any, text: int, images: int, finge
                                      for v in msg.values()):
             return
     with _lock:
+        if fingerprint_key is not None and fingerprint_key not in _MSG_TOKENS_CACHE:
+            return  # backing entry retired/evicted since lookup: publishing would re-pin its strings
+        _drop_identity(key)  # an overwrite may move the snapshot under a different fingerprint
         _IDENTITY_CACHE[key] = (tuple(msg.keys()), tuple(msg.values()), text, images, fingerprint_key,
                                 any(type(v) not in (str, type(None)) for v in msg.values()))
-        _IDENTITY_CACHE.move_to_end(key)
+        if fingerprint_key is not None:
+            _IDENTITY_KEYS_BY_FINGERPRINT.setdefault(fingerprint_key, set()).add(key)
         while len(_IDENTITY_CACHE) > _MSG_TOKENS_CACHE_MAX:
-            _IDENTITY_CACHE.popitem(last=False)
+            _drop_identity(next(iter(_IDENTITY_CACHE)))
 
 
 def identity_token_weights(scope: Any, messages: list, image_cost: int) -> list:
@@ -314,14 +339,15 @@ def identity_token_weights(scope: Any, messages: list, image_cost: int) -> list:
         for i, msg in enumerate(messages):
             if type(msg) is not dict or type(msg.get("content")) is not str:
                 continue
-            entry = cache.get((scope, id(msg["content"]), msg.get("role"), len(msg)))
+            ikey = (scope, id(msg["content"]), msg.get("role"), len(msg))
+            entry = cache.get(ikey)
             if entry is not None and _snapshot_matches(entry, msg):
                 # Touch the fingerprint entry so eviction still sees this row as active;
                 # an identity entry whose fingerprint entry was evicted is dead weight
                 # pinning strings past the byte budget, so drop it and miss.
                 fp_entry = _MSG_TOKENS_CACHE.get(entry[4]) if entry[4] is not None else None
                 if entry[4] is not None and fp_entry is None:
-                    del cache[(scope, id(msg["content"]), msg.get("role"), len(msg))]
+                    _drop_identity(ikey)
                     continue
                 if fp_entry is not None:
                     fp_entry[0].touched = _clock()

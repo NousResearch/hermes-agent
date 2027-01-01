@@ -8,6 +8,7 @@ from typing import Optional
 
 from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
 from persistence.conversation.search import SenderScope
+from persistence.conversation.sessions import LOCAL_CHAT_PREFIX
 from persistence.sqlite._schema_ddl import (
     READER_OPTIONAL_COLUMNS, _BRANCH_CHILD_SQL, _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract, _sql_literal,
 )
@@ -222,6 +223,13 @@ _RESUME_SUBAGENT_CHILD_CLAUSE = (f"AND NOT ({_DELEGATE_CHILD_SQL.format(a='child
 # Picker-visible rows: roots + branch/reset children (not subagent runs or compression continuations).
 _LISTABLE_CHILD_SQL = (f"(s.parent_session_id IS NULL OR {_BRANCH_CHILD_SQL.format(a='s')}"
     f" OR {_RESET_CHILD_SQL.format(a='s')})")
+
+
+# Leaves a one-shot run out only when its own row proves it bare (no message is read): the runtime created it (``local-``
+# id) and started one turn at most. A branch's count starts over, and a run from before the runtime (Oct 2026) has none.
+_NOT_A_BARE_ONESHOT_SQL = f"""(s.source != 'oneshot' OR s.pinned = 1 OR s.title_source = 'user'
+    OR s.runtime_generation > 1 OR (s.runtime_generation = 0 AND s.message_count > 0)
+    OR s.id NOT GLOB '{LOCAL_CHAT_PREFIX}*' OR {_sql_json_extract('s.model_config', '$._branched_from')} IS NOT NULL)"""
 
 
 _SQL_IN_WINDOW = f"BETWEEN {EPOCH_MIN!r} AND {EPOCH_MAX!r}"

@@ -22,7 +22,7 @@ from persistence.sqlite.conversation._store.sql_common import (
     sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_last_message_at, _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
-    _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
+    _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql, _NOT_A_BARE_ONESHOT_SQL,
 )
 from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,
@@ -139,13 +139,6 @@ _LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (? <= 1 AND {_voice_ch
           AND COALESCE(child.source, '') != 'tool'
     )
     SELECT 1 FROM _lin JOIN sessions _lin_s ON _lin_s.id = _lin.id WHERE _lin_s.message_count >= ?)))"""
-
-
-# Leaves a one-shot run out only when its own row proves it bare (no message is read): the runtime created it (``local-``
-# id) and started one turn at most. A branch's count starts over, and a run from before the runtime (Oct 2026) has none.
-_NOT_A_BARE_ONESHOT_SQL = f"""(s.source != 'oneshot' OR s.pinned = 1 OR s.title_source = 'user'
-    OR s.runtime_generation > 1 OR (s.runtime_generation = 0 AND s.message_count > 0)
-    OR s.id NOT GLOB '{LOCAL_CHAT_PREFIX}*' OR {_sql_json_extract('s.model_config', '$._branched_from')} IS NOT NULL)"""
 
 
 def _session_filter_where(

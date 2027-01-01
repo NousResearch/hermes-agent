@@ -6,10 +6,29 @@ Verifies worktree creation, cleanup, .worktreeinclude handling,
 
 import os
 import subprocess
+import time
+
 import pytest
 
 from hermes_cli import worktree_ops
 from hermes_cli._subprocess_compat import supports_no_lazy_fetch, workspace_git
+
+
+def age_tree(path, hours=100):
+    """Nobody worked in *path* for *hours*: date its folder and what git writes at a checkout or commit back."""
+    stamp = time.time() - hours * 3600
+    admin = worktree_ops._admin_dir(path)
+    for item in (path, admin / "HEAD", admin / "COMMIT_EDITMSG", admin / "logs" / "HEAD"):
+        if item.exists():
+            os.utime(item, (stamp, stamp))
+
+
+@pytest.fixture
+def classic_pruner():
+    """Unpushed work survives at any age. By default (``archive_dirty: true``) an idle tree with such work
+    is archived, then removed."""
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "config.yaml").write_text("worktrees:\n  archive_dirty: false\n", encoding="utf-8")
 
 
 @pytest.fixture
@@ -159,11 +178,7 @@ class TestWorktreeLockReaping:
     - clean/unlocked stale               -> reaped (aggressive cleanup intact)
     """
 
-    @staticmethod
-    def _age(path, hours):
-        import time
-        t = time.time() - (hours * 3600)
-        os.utime(path, (t, t))
+    _age = staticmethod(age_tree)
 
     @staticmethod
     def _mk(cli, repo, name, pid=None, dirty=False, unpushed=False, age_h=100):
@@ -209,6 +224,7 @@ class TestWorktreeLockReaping:
         cli._prune_stale_worktrees(str(git_repo))
         assert wt.exists(), "dead-locked worktree with uncommitted work must survive"
 
+    @pytest.mark.usefixtures("classic_pruner")
     def test_dead_locked_unpushed_survives(self, git_repo):
         import cli
         wt = self._mk(cli, git_repo, "hermes-deadunp", pid=999999, unpushed=True)
@@ -282,11 +298,7 @@ class TestWidenedPruner:
     unpushed guard preserved fully-merged scratch trees indefinitely.
     """
 
-    @staticmethod
-    def _age(path, hours):
-        import time
-        t = time.time() - (hours * 3600)
-        os.utime(path, (t, t))
+    _age = staticmethod(age_tree)
 
     @staticmethod
     def _mk(repo, name, commit=False, dirty=False, age_h=100):
@@ -457,6 +469,7 @@ class TestMergeVerdictCache:
         assert len(worktree_ops._load_worktree_merge_cache()) == 10
 
 
+@pytest.mark.usefixtures("classic_pruner")
 class TestPruneParallelEquivalence:
     """Classification runs on a thread pool, so verdicts must not depend on
     concurrency: the same mixed board must produce the same survivors whether
@@ -548,6 +561,7 @@ class TestPruneParallelEquivalence:
         assert not wt.exists(), "serial fallback must still reap the merged tree"
 
 
+@pytest.mark.usefixtures("classic_pruner")
 class TestShallowCloneDeepening:
     """Shallow installer clones (`git clone --depth 1`) break the unpushed
     guard: the shallow boundary disconnects an older worktree HEAD from
@@ -597,11 +611,7 @@ class TestShallowCloneDeepening:
         cls._run(["git", "config", "user.name", "Test"], clone)
         return clone
 
-    @staticmethod
-    def _age(path, hours=100):
-        import time
-        t = time.time() - (hours * 3600)
-        os.utime(path, (t, t))
+    _age = staticmethod(age_tree)
 
     def _stuck_worktree(self, tmp_path):
         """Build the incident shape: shallow clone at A, worktree at A,
@@ -707,6 +717,7 @@ class TestShallowCloneDeepening:
         )
 
 
+@pytest.mark.usefixtures("classic_pruner")
 @pytest.mark.platforms("linux")
 class TestPrMergedEscapeHatch:
     """Rebase-merged PRs whose diff changed during salvage defeat ``git

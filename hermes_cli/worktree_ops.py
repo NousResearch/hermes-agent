@@ -5,6 +5,7 @@ bounded timeout). Classification helpers fail SAFE toward "preserve". ``cli`` re
 these names; ``_cprint`` is imported lazily from ``cli`` to avoid a cycle.
 """
 import concurrent.futures
+import contextlib
 import json
 import logging
 import os
@@ -1002,6 +1003,14 @@ def _retained_tree_is_live(db_path: str, worktree_path: str, *, pending_only: bo
         return True
 
 
+def _admin_dir(tree: Path) -> Path:
+    """The folder git keeps about a linked *tree* (``gitdir:`` of its ``.git`` file). Raises when unreadable."""
+    link = (tree / ".git").read_text(encoding="utf-8-sig")
+    if not link.startswith("gitdir:"):
+        raise RuntimeError(f"unreadable .git file in {tree}")
+    return (tree / link[len("gitdir:"):].strip()).resolve()
+
+
 def _worktree_lock_reason(repo_root: str, worktree_path: str, timeout: int):
     """``(found, reason)`` from the tree's admin dir (``gitdir:`` of its ``.git`` file, under
     ``<common-dir>/worktrees/``); reason is ``None`` when unlocked and ``""`` for a bare lock.
@@ -1013,10 +1022,7 @@ def _worktree_lock_reason(repo_root: str, worktree_path: str, timeout: int):
     tree = Path(worktree_path)
     if not (tree / ".git").is_file():
         return False, None  # no tree there, or the main checkout
-    link = (tree / ".git").read_text(encoding="utf-8-sig")
-    if not link.startswith("gitdir:"):
-        raise RuntimeError(f"unreadable .git file in {tree}")
-    admin = (tree / link[len("gitdir:"):].strip()).resolve()
+    admin = _admin_dir(tree)
     if admin.parent != (Path(repo_root) / common / "worktrees").resolve():
         return False, None  # a checkout of another repository
     try:
@@ -1085,8 +1091,30 @@ def resumable_pins() -> dict:
         return {}
 
 
+def _last_reflog_entry(log: Path) -> float:
+    """When the last entry of *log* was written, 0.0 without one. The file's own date can be newer:
+    ``git gc`` rewrites the reflog of every worktree."""
+    try:
+        entry = log.read_text(encoding="utf-8-sig", errors="replace").rstrip("\n").rpartition("\n")[2]
+        return min(log.stat().st_mtime, float(entry.partition("\t")[0].split()[-2]))
+    except (OSError, ValueError, IndexError):
+        return 0.0
+
+
+def tree_last_used(tree: Path) -> float:
+    """When *tree* was last worked in, without a git process: the newest of its folder, ``HEAD``, its last
+    commit message and its last reflog entry. A commit inside a subfolder moves only the last two, so by
+    its folder a lane in daily use looks days old."""
+    dates = [tree.stat().st_mtime]
+    with contextlib.suppress(OSError, RuntimeError, ValueError):  # not a linked worktree: only its folder tells
+        admin = _admin_dir(tree)
+        dates.append(_last_reflog_entry(admin / "logs" / "HEAD"))
+        dates += [(admin / name).stat().st_mtime for name in ("HEAD", "COMMIT_EDITMSG") if (admin / name).exists()]
+    return max(dates)
+
+
 def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float, pins: Optional[dict] = None) -> list:
-    """Phase 1, stat-only age filter -> ``[(entry, mtime, force)]`` for trees past their soft cutoff.
+    """Phase 1, age filter without git processes -> ``[(entry, mtime, force)]`` for trees past their soft cutoff.
 
     Kanban trees (``t_<hex>``) belong to the kanban gc. Hermes-made trees age on *max_age_hours*,
     deliberately named trees at 3x (``prune_tier_hours``); *force* marks the hard (3x) tier. A tree a
@@ -1104,7 +1132,7 @@ def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float, pins:
             continue
         tier_hours = prune_tier_hours(entry.name, max_age_hours)
         try:
-            mtime = entry.stat().st_mtime
+            mtime = tree_last_used(entry)
             if mtime > now - (tier_hours * 3600):
                 continue  # Too recent — skip
         except Exception:

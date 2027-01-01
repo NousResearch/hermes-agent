@@ -62,3 +62,7 @@ optional_env:
     description: "Thread replies under the triggering message (true/false, default: true); false posts flat to the channel timeline"
     prompt: "Reply in thread? (true/false)"
     password: false
+  - name: BUZZ_TOP_LEVEL_THREAD_SESSIONS
+    description: "Give each top-level channel message the session of the thread its reply opens (true/false, default: false); needs threaded replies"
+    prompt: "One session per top-level message? (true/false)"
+    password: false

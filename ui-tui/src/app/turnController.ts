@@ -82,6 +82,27 @@ const diffSegmentBody = (msg: Msg): null | string => {
 
 const hasDetails = (msg: Msg): boolean => Boolean(msg.thinking || msg.tools?.length || msg.toolTokens)
 
+// display.show_reasoning=false for a sealed segment: strip its reasoning, or null when nothing
+// else is left. MoA references are not reasoning and pass through.
+const withoutReasoning = (msg: Msg): Msg | null => {
+  if (!msg.thinking || msg.isMoaReference) {
+    return msg
+  }
+
+  const { isLiveReasoning, thinking, thinkingTokens, ...rest } = msg
+
+  return rest.text || hasDetails(rest) ? rest : null
+}
+
+// Reasoning to attach to the finalized reply: live/payload reasoning first, else what was
+// split out of `<think>` tags. Nothing when display.show_reasoning is off.
+const completionReasoning = (show: boolean, live: string, wire: unknown, split: string): string =>
+  show ? live.trim() || String(wire ?? '').trim() || split : ''
+
+// The sealed partial had reasoning stripped, so the persisted text must too before comparing.
+const comparablePayload = (payload: MessageCompletePayload, show: boolean): MessageCompletePayload =>
+  show || typeof payload.text !== 'string' ? payload : { ...payload, text: splitReasoning(payload.text).text }
+
 const isTodoStatus = (status: unknown): status is TodoItem['status'] =>
   status === 'pending' || status === 'in_progress' || status === 'completed' || status === 'cancelled'
 
@@ -437,8 +458,13 @@ class TurnController {
 
     this.closeReasoningSegment()
 
-    const segments = this.segmentMessages
-    const partial = this.bufRef.trimStart()
+    const { showReasoning } = getUiState()
+
+    const segments = showReasoning
+      ? this.segmentMessages
+      : this.segmentMessages.flatMap(msg => withoutReasoning(msg) ?? [])
+
+    const partial = showReasoning ? this.bufRef.trimStart() : splitReasoning(this.bufRef).text
     const tools = this.pendingSegmentTools
 
     // Drain streaming/segment state off the nanostore before writing the
@@ -542,7 +568,10 @@ class TurnController {
         : { reasoning: '', text: raw }
       : { reasoning: '', text: '' }
 
-    if (split.reasoning && !this.reasoningText.trim()) {
+    // Drop split reasoning when display.show_reasoning is off — without this
+    // gate, embedded <think>…</think> chunks leak from streamed text into
+    // turn state and the finalized assistant Msg's `thinking` field. See #22894.
+    if (split.reasoning && !this.reasoningText.trim() && getUiState().showReasoning) {
       this.reasoningText = split.reasoning
       this.activeReasoningText = split.reasoning
       patchTurnState({ reasoning: this.reasoningText, reasoningTokens: estimateTokensRough(this.reasoningText) })
@@ -730,8 +759,40 @@ class TurnController {
     this.flushPendingNotice()
   }
 
+  // Reasoning captured while show_reasoning was still on lives in committed trail
+  // segments, so the setting applies to them at completion too.
+  private dropReasoningSegments() {
+    // Dropping segments renumbers the array, so the interim boundary (where
+    // message.complete slices from) shifts by the removals ahead of it.
+    const boundary = this.interimBoundaryIndex
+    let droppedBeforeBoundary = 0
+
+    this.segmentMessages = this.segmentMessages.flatMap((msg, i) => {
+      const kept = withoutReasoning(msg)
+
+      if (!kept && boundary !== null && i < boundary) {
+        droppedBeforeBoundary += 1
+      }
+
+      return kept ?? []
+    })
+
+    if (boundary !== null) {
+      this.interimBoundaryIndex = boundary - droppedBeforeBoundary
+    }
+  }
+
   recordMessageComplete(payload: MessageCompletePayload) {
     this.closeReasoningSegment()
+
+    // When display.show_reasoning is off, drop any saved/streamed/payload
+    // reasoning so finalized assistant messages don't render `thinking`. The
+    // visible text is still split out of `<think>` tags below. See #22894.
+    const showReasoning = getUiState().showReasoning
+
+    if (!showReasoning) {
+      this.dropReasoningSegments()
+    }
 
     // Ink renders markdown via <Md>; the gateway's Rich-rendered ANSI
     // (`payload.rendered`) is for terminals that can't.  Prioritising
@@ -760,8 +821,9 @@ class TurnController {
     // review: duplicate-message blocker)
     const dedupeStart = payload.response_previewed ? 0 : (this.interimBoundaryIndex ?? 0)
     const finalText = finalTail(split.text, this.segmentMessages.slice(dedupeStart))
-    const existingReasoning = this.reasoningText.trim() || String(payload.reasoning ?? '').trim()
-    const savedReasoning = [existingReasoning, existingReasoning ? '' : split.reasoning].filter(Boolean).join('\n\n')
+
+    const savedReasoning = completionReasoning(showReasoning, this.reasoningText, payload.reasoning, split.reasoning)
+
     const savedToolTokens = this.toolTokenAcc
     let tools = this.pendingSegmentTools
     const last = this.segmentMessages[this.segmentMessages.length - 1]
@@ -816,7 +878,9 @@ class TurnController {
     }
 
     const wasInterrupted = this.interrupted
-    const interruptedReply = wasInterrupted ? lateInterruptedReply(this.sealedInterrupt, payload) : null
+    const interruptedReply = wasInterrupted
+      ? lateInterruptedReply(this.sealedInterrupt, comparablePayload(payload, showReasoning))
+      : null
 
     // Archive the turn's spawn tree to history BEFORE idle() drops subagents
     // from turnState.  Lets /replay and the overlay's history nav pull up

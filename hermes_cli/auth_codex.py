@@ -839,14 +839,31 @@ def _codex_quota_probe_cache_key(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
 
 
+def _purge_stale_codex_quota_probe_cache(now: float, min_interval_seconds: float) -> None:
+    """Drop entries that can no longer satisfy the probe throttle.
+
+    The cache is keyed by a digest of each access token, so rotating tokens leave
+    entries behind for the lifetime of the process. An entry whose age has reached
+    the throttle interval is already treated as absent by every reader, so removing
+    it here changes no verdict and bounds the cache to the tokens active in the
+    last interval. Must be called while holding ``_codex_quota_probe_lock``.
+    """
+    for cache_key in [
+        cache_key for cache_key, (cached_at, _) in _codex_quota_probe_cache.items()
+        if now - cached_at >= min_interval_seconds
+    ]:
+        _codex_quota_probe_cache.pop(cache_key, None)
+
+
 def _mark_adopted_codex_retry(token: str) -> None:
     """A replacement from another process is already the retry, not a new refresh budget."""
     if not token:
         return
     key = _codex_quota_probe_cache_key(token)
     with _codex_quota_probe_lock:
-        cached = _codex_quota_probe_cache.get(key)
         now = time.monotonic()
+        _purge_stale_codex_quota_probe_cache(now, CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS)
+        cached = _codex_quota_probe_cache.get(key)
         if not cached or now - cached[0] >= CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS:
             _codex_quota_probe_cache[key] = (now, _ProbeAuth.RETRY)
         elif cached[1] is _ProbeAuth.REJECTED:
@@ -878,7 +895,9 @@ def _record_codex_quota_exhausted(entry: Any) -> None:
             getattr(entry, "last_error_code", None), getattr(entry, "last_error_reason", None),
             getattr(entry, "last_error_message", None)):
         with _codex_quota_probe_lock:
-            _codex_quota_probe_cache[_codex_quota_probe_cache_key(token)] = (time.monotonic(), False)
+            now = time.monotonic()
+            _purge_stale_codex_quota_probe_cache(now, CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS)
+            _codex_quota_probe_cache[_codex_quota_probe_cache_key(token)] = (now, False)
 
 
 def _probe_codex_quota_restored(
@@ -898,6 +917,7 @@ def _probe_codex_quota_restored(
     cache_key = _codex_quota_probe_cache_key(token)
     now = time.monotonic()
     with _codex_quota_probe_lock:
+        _purge_stale_codex_quota_probe_cache(now, min_interval_seconds)
         cached = _codex_quota_probe_cache.get(cache_key)
         retry = False
         if cached is not None and now - cached[0] < min_interval_seconds:
@@ -1009,9 +1029,11 @@ def _codex_probe_refresh_due(
     token = _stripped(access_token)
     if not token or not _stripped(refresh_token):
         return False
+    now = time.monotonic()
     with _codex_quota_probe_lock:
+        _purge_stale_codex_quota_probe_cache(now, min_interval_seconds)
         cached = _codex_quota_probe_cache.get(_codex_quota_probe_cache_key(token))
-    if cached is not None and time.monotonic() - cached[0] < min_interval_seconds:
+    if cached is not None and now - cached[0] < min_interval_seconds:
         return cached[1] is _ProbeAuth.REJECTED
     return _codex_access_token_is_expiring(token, 0)
 
@@ -1088,9 +1110,11 @@ def _probe_codex_pool_entry_quota_restored(entry: dict[str, Any]) -> Optional[bo
 
 def _check_codex_mirrored_probe(token: str) -> None:
     from hermes_cli.auth import _codex_quota_probe_cache
+    now = time.monotonic()
     with _codex_quota_probe_lock:
+        _purge_stale_codex_quota_probe_cache(now, CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS)
         cached = _codex_quota_probe_cache.get(_codex_quota_probe_cache_key(token))
-    if not cached or time.monotonic() - cached[0] >= CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS:
+    if not cached or now - cached[0] >= CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS:
         return
     if cached[1] is not False and not isinstance(cached[1], _ProbeAuth):
         return

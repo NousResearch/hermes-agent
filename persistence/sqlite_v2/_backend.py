@@ -24,8 +24,9 @@ import os
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Literal, Mapping, Optional
+from typing import Any, Callable, Generator, Literal, Mapping, Optional
 
 from persistence import (
     AwaitableStore, CorruptStoreError, DeclarativeDrift, DeletedWalGeneration, DiskFull, MalformedSchema,
@@ -244,6 +245,23 @@ def _store_executor() -> ThreadPoolExecutor:
 
 # ------------------------------------------------------------------ backend and handle
 
+@contextmanager
+def _home_bound(home: Path) -> Generator[None, None, None]:
+    """``home`` as the current Hermes home while its store opens, so the open reads that profile's own ``database.*``
+    settings, as the current store's does. A folder without a ``config.yaml`` has no settings of its own and is left
+    unbound: reading the configuration under a bound home sets that folder up as a Hermes home."""
+    from hermes_constants import get_hermes_home, hermes_home_key
+    from hermes_scope import push_state
+
+    bind = (home / "config.yaml").is_file() and hermes_home_key(home) != hermes_home_key(get_hermes_home())
+    token = push_state(home=str(home)) if bind else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            token.reset()
+
+
 class SQLiteV2Backend:
     """Every store one assembly was built for; ``open(scope)`` binds a handle to one of them."""
 
@@ -303,7 +321,7 @@ class SQLiteV2Backend:
             if current is not None and not current.closed and (self.read_only or _registry.is_current(current)):
                 return current
         try:
-            with translated():
+            with translated(), _home_bound(path.parent):
                 fresh = (StoreHolder(path, read_only=True, read_patience_s=self._read_patience_s,
                                      check_drift=self._check_drift)
                          if self.read_only else _registry.acquire(path))

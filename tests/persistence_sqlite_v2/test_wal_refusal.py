@@ -9,8 +9,11 @@ from pathlib import Path
 
 import pytest
 
+import persistence_assembly
 import sqlite_support
-from persistence.sqlite_v2 import _ddl
+from persistence import PersistenceError
+from persistence.sqlite_v2 import _ddl, _registry
+from persistence.sqlite_v2._backend import SQLiteV2Backend
 from persistence.sqlite_v2._holder import StoreHolder
 from sqlite_support import WalUnsupportedError
 
@@ -73,6 +76,26 @@ def test_an_existing_file_outside_wal_is_not_switched_when_wal_is_turned_off(tmp
     with pytest.raises(WalUnsupportedError, match="database.journal_mode is delete"):
         StoreHolder(tmp_path / "state.db").close()
     assert _mode(tmp_path / "state.db") == "delete"
+
+
+@pytest.mark.parametrize("own, active", [("delete", "wal"), ("wal", "delete")])
+def test_a_lazy_open_follows_the_stores_own_journal_mode(tmp_path: Path, configure, own: str, active: str):
+    home = tmp_path / "store"
+    home.mkdir()
+    (home / "config.yaml").write_text(f"database:\n  journal_mode: {own}\n", encoding="utf-8")
+    configure(active)
+    scope = persistence_assembly.profile_scope(home=home)
+    backend = SQLiteV2Backend({scope.hermes_home_key: home / "state.db"})
+    try:
+        backend.open(scope).ready()
+        opened = True
+    except PersistenceError as exc:
+        assert "database.journal_mode is delete" in str(exc)
+        opened = False
+    finally:
+        backend.close()
+        _registry.close_all()
+    assert opened is (own == "wal")                       # sqlite-v2 runs only in WAL, so "delete" is a refusal
 
 
 def _initialize(conn: sqlite3.Connection) -> None:

@@ -1,0 +1,27 @@
+name: openrouter-web-search
+title: OpenRouter Web Search & Extract
+repo: https://github.com/hra42/hermes-openrouter-web-search
+sha: 2f6044de7f2dc825369de82f083d45d253dd7d52
+description: >-
+  Backend for Hermes's web_search and web_extract tools (web.search_backend and
+  web.extract_backend independently) on OpenRouter's openrouter:web_search and
+  openrouter:web_fetch server tools. Returns only search URLs OpenRouter cites, and the original
+  page text instead of a model summary. Disclosure — sends search queries, configured domain
+  filters, extract URLs and OPENROUTER_API_KEY (read through Hermes's profile-scoped secrets) to
+  openrouter.ai, which uses Exa or Firecrawl and passes the query, hits and page text to the
+  provider of the configured helper model; every request spends OpenRouter credits with no
+  separate approval prompt. Registers one web provider that is used only when selected, and has
+  no tools, hooks, background processes, file writes, telemetry, self-updates or extra Python
+  dependencies. Independent community plugin.
+maintainer: hra42
+tier: community
+category: web
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/hra42/hermes-openrouter-web-search#readme
+version: "1.1.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - OPENROUTER_API_KEY

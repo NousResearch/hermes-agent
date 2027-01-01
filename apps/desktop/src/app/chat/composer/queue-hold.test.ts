@@ -14,6 +14,7 @@ import {
   migrateQueuedPrompts,
   parkQueuedPrompts,
   reconcileOwnerQueueHold,
+  shouldAutoDrain,
   unparkQueuedPrompts
 } from '@/store/composer-queue'
 import { reconcilePendingSubmissions } from '@/store/pending-submissions'
@@ -190,6 +191,48 @@ it('keeps a server-only Stop through a release read before it', () => {
   reconcilePendingSubmissions('stopping', moving, { epoch: 'e', sequence: 11 }, true)
   reconcilePendingSubmissions('stopping', moving, { epoch: 'e', sequence: 12 }, false)
   expect(isQueueParked('stopping')).toBe(false)
+})
+
+it('lets the owner’s release lift a Stop over a queue that also holds its rows', () => {
+  $queuedPromptsBySession.set({})
+  reconcilePendingSubmissions('mixed', moving, { epoch: 'e', sequence: 10 }, false)
+  enqueueQueuedPrompt('mixed', { attachments: [], text: 'mine too' })
+  expect(parkQueuedPrompts('mixed')).toBe(true)
+
+  reconcilePendingSubmissions('mixed', moving, { epoch: 'e', sequence: 11 }, true)
+  reconcilePendingSubmissions('mixed', moving, { epoch: 'e', sequence: 12 }, false)
+
+  // Only the owner can run its own row: once it lets go, the local prompt must flow again.
+  expect(shouldAutoDrain({ isBusy: false, parked: isQueueParked('mixed'), queueLength: getQueuedPrompts('mixed').length }))
+    .toBe(true)
+})
+
+it('takes the destination’s later snapshot when a migration meets it', () => {
+  $queuedPromptsBySession.set({})
+  reconcilePendingSubmissions('newer-dst', moving, { epoch: 'e', sequence: 12 }, false)
+  reconcilePendingSubmissions('newer-src', moving, { epoch: 'e', sequence: 10 }, true)
+
+  migrateQueuedPrompts('newer-src', 'newer-dst')
+
+  // The destination already saw the release: the migrated Stop is older news there.
+  expect(isQueueParked('newer-src')).toBe(false)
+  expect(isQueueParked('newer-dst')).toBe(false)
+})
+
+it('keeps the source’s later snapshot and its hold across a migration', () => {
+  $queuedPromptsBySession.set({})
+  reconcilePendingSubmissions('older-dst', moving, { epoch: 'e', sequence: 5 }, false)
+  reconcilePendingSubmissions('held-src', moving, { epoch: 'e', sequence: 20 }, true)
+
+  migrateQueuedPrompts('held-src', 'older-dst')
+  expect(isQueueParked('older-dst')).toBe(true)
+
+  // A release read at 10 predates the hold the entries carried; only a later one lifts it.
+  reconcilePendingSubmissions('older-dst', moving, { epoch: 'e', sequence: 10 }, false)
+  expect(isQueueParked('older-dst')).toBe(true)
+
+  reconcilePendingSubmissions('older-dst', moving, { epoch: 'e', sequence: 21 }, false)
+  expect(isQueueParked('older-dst')).toBe(false)
 })
 
 it('warns only when the owner served the Stop but could not store its queue hold', () => {

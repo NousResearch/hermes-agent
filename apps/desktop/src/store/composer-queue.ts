@@ -953,53 +953,78 @@ export const migrateQueuedPrompts = (fromKey: string | null | undefined, toKey: 
 
   commit(next, from, to)
 
-  // The park is a property of the entries the user halted — it re-homes with
-  // them. Without this, a backend bounce right after Stop would shed the park
-  // and auto-send the exact prompts the user just held back.
-  const fromWasParked = Boolean($parkedQueueSessions.get()[from])
-  const targetWasParked = Boolean($parkedQueueSessions.get()[to])
-
-  if (fromWasParked) {
-    setParked(from, false)
-    setParked(to, true)
-  }
-
-  // The bookkeeping that lets the owner lift that park re-homes too. Left under the dead key, the
-  // owner's release finds nothing of its own to lift and the queue stays paused for good (#181251).
-  rekeyOwnerHold(from, to, fromWasParked, targetWasParked)
+  // The park is a property of the entries the user halted — it re-homes with them, and so does the
+  // bookkeeping that lets the owner lift it. Without this, a backend bounce right after a Stop would
+  // shed the park and auto-send the exact prompts the user just held back (#181251).
+  rekeyOwnerHold(from, to)
 
   return true
 }
 
-/** Re-key a migrated queue's owner hold, and with it the pause the owner may lift later. A park the
- *  entries brought with them is the owner's to lift only if the owner made it; a Stop the user took,
- *  on the migrated rows or on the ones already at `to`, is not. */
-function rekeyOwnerHold(from: string, to: string, fromWasParked: boolean, targetWasParked: boolean): void {
+/** Which of two keys' hold fences a merged queue keeps, and whether either side is the later word. */
+interface FenceOrder {
+  keep: QueueHoldFence | undefined
+  sourceNewer: boolean
+  targetNewer: boolean
+}
+
+/** The later sequence of one numbering wins; across numberings they cannot be compared, so the fence
+ *  `to` already observed stands. */
+function orderHoldFences(source: QueueHoldFence | undefined, target: QueueHoldFence | undefined): FenceOrder {
+  if (!source) {
+    return { keep: target, sourceNewer: false, targetNewer: false }
+  }
+
+  if (!target || source.epoch !== target.epoch) {
+    return { keep: target ?? source, sourceNewer: false, targetNewer: false }
+  }
+
+  if (source.sequence > target.sequence) {
+    return { keep: source, sourceNewer: true, targetNewer: false }
+  }
+
+  return { keep: target, sourceNewer: false, targetNewer: source.sequence < target.sequence }
+}
+
+/** Re-key a migrated queue's park, the owner hold that may lift it, and the fence ordering both. The
+ *  two keys can hold snapshots of one numbering: the later one is what `to` keeps, and its hold, its
+ *  owner-made park and its fence travel together. A park the user made on either key stays theirs. */
+function rekeyOwnerHold(from: string, to: string): void {
+  const fences = orderHoldFences(holdFences.get(from), holdFences.get(to))
+  const parked = $parkedQueueSessions.get()
+  const localStop = Boolean((parked[from] && !ownerParks.has(from)) || (parked[to] && !ownerParks.has(to)))
+  const ownerPark = Boolean((!fences.targetNewer && parked[from]) || (!fences.sourceNewer && parked[to]))
+
   if (ownerHoldsQueue.delete(from)) {
     ownerHoldsQueue.add(to)
   }
 
-  if (ownerHeld.delete(from)) {
+  const held = ownerHeld.delete(from)
+
+  if (fences.sourceNewer) {
+    ownerHeld.delete(to)
+  }
+
+  if (held && !fences.targetNewer) {
     ownerHeld.add(to)
   }
 
-  const fromWasOwnerParked = ownerParks.delete(from)
+  holdFences.delete(from)
 
-  if (fromWasParked && !fromWasOwnerParked) {
-    ownerParks.delete(to)
-  } else if (fromWasOwnerParked && !targetWasParked) {
+  if (fences.keep) {
+    holdFences.set(to, fences.keep)
+  }
+
+  ownerParks.delete(from)
+  ownerParks.delete(to)
+
+  // The owner may only lift the park it made: a Stop the user took outlives its release.
+  if (ownerPark && !localStop) {
     ownerParks.add(to)
   }
 
-  const fence = holdFences.get(from)
-  const targetFence = holdFences.get(to)
-
-  holdFences.delete(from)
-
-  // Only a later sequence of the same numbering replaces the one the target already saw.
-  if (fence && (!targetFence || (fence.epoch === targetFence.epoch && fence.sequence > targetFence.sequence))) {
-    holdFences.set(to, fence)
-  }
+  setParked(from, false)
+  setParked(to, localStop || ownerPark)
 }
 
 /** Whether the session's owner holds its queue on a Stop (it has said so in a pending snapshot). */
@@ -1025,14 +1050,19 @@ export const parkQueuedPrompts = (key: string | null | undefined): boolean => {
     return false
   }
 
+  const alreadyParked = Boolean($parkedQueueSessions.get()[sid])
+
   setParked(sid, true)
 
-  // A pause over this window's own entries is the user's to lift. A pause over nothing but the
-  // owner's rows is not: only the owner can run those, so its release still lifts this Stop.
-  if (queue.every(entry => entry.serverStatus)) {
-    ownerParks.add(sid)
-  } else {
-    ownerParks.delete(sid)
+  // A park already standing keeps its owner (an independent Stop stays local). A fresh one is the
+  // owner's to lift when the queue it holds back carries the owner's own rows: only the owner can
+  // run those, so its release is what lets this window flow again.
+  if (!alreadyParked) {
+    if (ownerHoldsQueue.has(sid) && queue.some(entry => entry.serverStatus === 'queued')) {
+      ownerParks.add(sid)
+    } else {
+      ownerParks.delete(sid)
+    }
   }
 
   return true

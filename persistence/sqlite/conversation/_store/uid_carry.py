@@ -73,6 +73,7 @@ def legacy_display_copies(holder, conn, sid, messages, watermark, covered):
     never give the new row the old UID, clock, or authority to claim a raced row.
     """
     from persistence.sqlite.conversation._store.messages import _serialized_message_row
+    from persistence.sqlite.conversation._store.reasoning import row_as_written
 
     targets = snapshot_display_links(conn, sid)
     links = []
@@ -98,7 +99,9 @@ def legacy_display_copies(holder, conn, sid, messages, watermark, covered):
         # role, tool fields and timestamp. Require equal replay sidecars as well.
         if row["role"] != "user" and row["content"] != data["content"]:
             continue
-        if any(row[k] != value for k, value in data.items() if k not in ("message_uid", "content")):
+        # Read the row as this build writes it: a legacy row holds an equal reasoning pair twice (#125273).
+        written = row_as_written(row)
+        if any(written[k] != value for k, value in data.items() if k not in ("message_uid", "content")):
             continue
         # A prior UID-preserving carry can leave the link pointing to an
         # archived sibling. Move the whole proven chain, never a live sibling.

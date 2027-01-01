@@ -32,6 +32,7 @@ import {
   fileUrlHostOutsidePin,
   installPreviewFileScope,
   type PreviewFilePin,
+  previewFilePinFor,
   previewFileVerdict
 } from './preview-file-scope'
 import { applyPreviewGuestAttachPrefs, PREVIEW_GUEST_PARTITION, previewPartitionForProfile } from './preview-guest-throttle'
@@ -245,7 +246,9 @@ describe('preview file:// gate', () => {
 
   it('never resolves a file:// URL on another host for a local page, so no share is contacted', async () => {
     const { guest, load } = await openedAt(at('A', 'index.html'))
-    const realpath = vi.spyOn(fs.realpathSync, 'native').mockImplementation(target => String(target))
+    const realpath = vi
+      .spyOn(fs.promises, 'realpath')
+      .mockImplementation((async (target: fs.PathLike) => String(target)) as never)
     windowsUnc.on = true
 
     try {
@@ -263,7 +266,9 @@ describe('preview file:// gate', () => {
 
   it('never resolves a top-level load onto another host from a local page, yet a new tab opens one', async () => {
     const { guest, load } = await openedAt(at('A', 'index.html'))
-    const realpath = vi.spyOn(fs.realpathSync, 'native').mockImplementation(target => String(target))
+    const realpath = vi
+      .spyOn(fs.promises, 'realpath')
+      .mockImplementation((async (target: fs.PathLike) => String(target)) as never)
     windowsUnc.on = true
 
     try {
@@ -574,5 +579,170 @@ describe('installPreviewFileScope wiring', () => {
     const sibling = fakeSession()
     attach(previewPartitionForProfile('work'), sibling)
     expect(sibling.onBeforeRequest).toHaveBeenCalledTimes(1)
+  })
+})
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  const promise = new Promise<T>(res => {
+    resolve = res
+  })
+
+  return { promise, resolve }
+}
+
+describe('preview file:// gate stays asynchronous on slow drives', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    setSensitiveHermesHome(null)
+  })
+
+  it('makes no blocking fs.*Sync calls when opening a local HTML preview and its subresources', async () => {
+    setSensitiveHermesHome(null)
+    const blocking: string[] = []
+    const syncNames = [
+      'accessSync',
+      'existsSync',
+      'lstatSync',
+      'openSync',
+      'readdirSync',
+      'readFileSync',
+      'statSync'
+    ] as const
+
+    for (const name of syncNames) {
+      const real = fs[name] as (...args: unknown[]) => unknown
+
+      vi.spyOn(fs, name).mockImplementation(((...args: unknown[]) => {
+        blocking.push(`${name}(${String(args[0])})`)
+
+        return real(...args)
+      }) as never)
+    }
+
+    const realNative = fs.realpathSync.native
+    vi.spyOn(fs.realpathSync, 'native').mockImplementation(((...args: unknown[]) => {
+      blocking.push(`realpathSync.native(${String(args[0])})`)
+
+      return realNative(...(args as [fs.PathLike]))
+    }) as never)
+
+    const { guest, load } = await openedAt(at('A', 'index.html'))
+
+    expect(await load(at('A', 'style.css'), 'stylesheet', guest)).toBe(true)
+    expect(await load(at('A', 'sub', 'data.json'), 'xhr', guest)).toBe(true)
+    expect(await load(at('B', 'canary.txt'), 'xhr', guest)).toBe(false)
+    expect(await previewFilePinFor(pathToFileURL(at('A')).href)).toEqual({
+      file: null,
+      fileOnly: false,
+      root: at('A')
+    })
+    expect(blocking).toEqual([])
+  })
+
+  it('waits for an in-flight did-navigate pin before judging subresources and keeps the loop responsive', async () => {
+    const original = fs.promises.realpath.bind(fs.promises) as (target: fs.PathLike) => Promise<string>
+    const slowPin = deferred<string>()
+    let interceptPin = false
+
+    vi.spyOn(fs.promises, 'realpath').mockImplementation((async (target: fs.PathLike) => {
+      if (interceptPin && String(target) === at('A', 'index.html')) {
+        return await slowPin.promise
+      }
+
+      return await original(target)
+    }) as never)
+
+    const gate = fakeSession()
+    installPreviewFileScope(gate.session)
+    const guest = fakeGuest()
+
+    expect(await gate.load(at('A', 'index.html'), 'mainFrame', guest)).toBe(true)
+
+    interceptPin = true
+    guest.emit('did-navigate', {}, pathToFileURL(at('A', 'index.html')).href)
+
+    const cssPromise = gate.load(at('A', 'style.css'), 'stylesheet', guest)
+    const otherPromise = gate.load(at('B', 'canary.txt'), 'xhr', guest)
+
+    let settledEarly = false
+    void cssPromise.then(() => {
+      settledEarly = true
+    })
+
+    // Unrelated timer ticks while the slow drive check is pending, and subresources wait for the pin.
+    await new Promise<void>(resolve => setTimeout(resolve, 10))
+    expect(settledEarly).toBe(false)
+
+    slowPin.resolve(at('A', 'index.html'))
+    expect(await cssPromise).toBe(true)
+    expect(await otherPromise).toBe(false)
+  })
+
+  it('does not let a slow earlier navigation block or overwrite a newer navigation', async () => {
+    const original = fs.promises.realpath.bind(fs.promises) as (target: fs.PathLike) => Promise<string>
+    const slowA = deferred<string>()
+    let interceptA = false
+
+    vi.spyOn(fs.promises, 'realpath').mockImplementation((async (target: fs.PathLike) => {
+      if (interceptA && String(target) === at('A', 'index.html')) {
+        return await slowA.promise
+      }
+
+      return await original(target)
+    }) as never)
+
+    const gate = fakeSession()
+    installPreviewFileScope(gate.session)
+    const guest = fakeGuest()
+
+    expect(await gate.load(at('A', 'index.html'), 'mainFrame', guest)).toBe(true)
+
+    interceptA = true
+    guest.emit('did-navigate', {}, pathToFileURL(at('A', 'index.html')).href)
+    guest.emit('did-navigate', {}, pathToFileURL(at('B', 'page.html')).href)
+
+    // The newer fast navigation settles without waiting on slow A.
+    expect(await gate.load(at('B', 'canary.txt'), 'xhr', guest)).toBe(true)
+    expect(await gate.load(at('A', 'style.css'), 'xhr', guest)).toBe(false)
+
+    // When slow A finishes later, it must not clobber B's pin.
+    slowA.resolve(at('A', 'index.html'))
+    await new Promise<void>(resolve => setTimeout(resolve, 10))
+
+    expect(await gate.load(at('B', 'canary.txt'), 'xhr', guest)).toBe(true)
+    expect(await gate.load(at('A', 'style.css'), 'xhr', guest)).toBe(false)
+  })
+
+  it('cancels pending requests immediately when the tab is destroyed during a slow pin', async () => {
+    const original = fs.promises.realpath.bind(fs.promises) as (target: fs.PathLike) => Promise<string>
+    const slowPin = deferred<string>()
+    let interceptPin = false
+
+    vi.spyOn(fs.promises, 'realpath').mockImplementation((async (target: fs.PathLike) => {
+      if (interceptPin && String(target) === at('A', 'index.html')) {
+        return await slowPin.promise
+      }
+
+      return await original(target)
+    }) as never)
+
+    const gate = fakeSession()
+    installPreviewFileScope(gate.session)
+    const guest = fakeGuest()
+
+    expect(await gate.load(at('A', 'index.html'), 'mainFrame', guest)).toBe(true)
+
+    interceptPin = true
+    guest.emit('did-navigate', {}, pathToFileURL(at('A', 'index.html')).href)
+
+    const pendingLoad = gate.load(at('A', 'style.css'), 'stylesheet', guest)
+    guest.emit('destroyed')
+
+    // Resolves false right away without waiting for the stalled drive.
+    expect(await pendingLoad).toBe(false)
+
+    slowPin.resolve(at('A', 'index.html'))
+    await new Promise<void>(resolve => setTimeout(resolve, 10))
   })
 })

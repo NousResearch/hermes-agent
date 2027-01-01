@@ -26,6 +26,8 @@ WAKE_TURN_TIMEOUT_SECONDS = 600.0
 # is worth waiting out.
 _RETRY_DELAYS_SECONDS = (2.0, 5.0, 10.0)
 
+_RECEIPT_CHARS = 200
+
 
 def adapter_supports_push(adapter: Any) -> bool:
     """Whether this adapter can push a message to the user after a turn ends. Reads
@@ -49,12 +51,16 @@ class WakeNotAccepted(RuntimeError):
     """No adapter admission: retry without treating a healthy chat as dead. ``reason`` is the
     store's refusal code when the session authority refused it, ``runtime_draining`` when the
     adapter path refused it during a drain (None: the adapter did not accept);
-    ``permanent`` is set once the refusal is proven final (``refusal_proven_permanent``)."""
+    ``permanent`` is set once the refusal is proven final (``refusal_proven_permanent``);
+    ``receipt_refused`` when the local chat's own receipt was refused, which seldom clears by itself,
+    and ``refused_by`` the profile id of the authority that refused it."""
 
     def __init__(self, message: str = "internal wake not accepted by adapter", *, reason: Optional[str] = None):
         super().__init__(message)
         self.reason = reason
         self.permanent = False
+        self.receipt_refused = False
+        self.refused_by: Optional[str] = None
 
 
 def session_owned_by_profile(config: Any, profile: Optional[str], session_id: Any) -> bool:
@@ -90,6 +96,20 @@ def session_owned_by_profile(config: Any, profile: Optional[str], session_id: An
     return row is not None and (row.profile_name or profile) == profile
 
 
+def profile_that_started(config: Any, evt: dict) -> Optional[str]:
+    """The served profile that started the background process *evt* (a queued event or a watcher) is about; None
+    when that is not recorded (an older release's process, no process at all) or the profile is not served."""
+    from gateway.run import _multiplex_profile_homes
+    from hermes_constants import hermes_home_key
+    from terminal_backends.process_owner import record_directory
+    from terminal_backends.process_registry import process_registry
+    process = process_registry.get(str(evt.get("session_id") or ""))
+    owner = str(evt.get("owner_home") or getattr(process, "owner_home", "") or "")
+    home = record_directory(owner) if owner else None
+    return next((name for name, served in _multiplex_profile_homes(config)
+                 if home is not None and hermes_home_key(served) == hermes_home_key(home)), None)
+
+
 async def admit_internal_event(adapter: Any, event: Any) -> None:
     """Require a concrete adapter admission, not merely a handler returning None.
 
@@ -120,13 +140,25 @@ def _runner_draining(adapter: Any) -> bool:
     return getattr(getattr(adapter, "gateway_runner", None), "_draining", False) is True
 
 
+def _local_receipt(source: Any, display_text: str) -> dict:
+    from gateway.config import Platform
+    receipt = " ".join(str(display_text or "").split())[:_RECEIPT_CHARS]
+    if not receipt or getattr(source, "platform", None) != Platform.LOCAL:
+        return {}
+    from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND
+    return {"display_kind": INTERNAL_NOTIFICATION_DISPLAY_KIND, "display_text": receipt}
+
+
 async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source: Any = None,
-                       notification_category: str = "result", profile: Optional[str] = None) -> None:
+                       notification_category: str = "result", profile: Optional[str] = None,
+                       display_text: str = "") -> None:
     """Deliver a wake turn to the session behind ``adapter``. ``session_id`` is the RAW session id
     (``X-Hermes-Session-Id`` / state.db key) — required for non-push adapters. ``source`` is the
     ``SessionSource`` for the synthetic event — required for push-capable adapters. ``profile``
     names the served profile that canonically owns a non-push destination; a non-default value is
     delivered in-process under the caller's profile scope (see ``_self_post_chat_completion``).
+    ``display_text`` (collapsed to one line of at most 200 characters; blank means none) becomes the
+    card on a LOCAL source's authority-admitted wake, which an idle classic CLI needs to open the turn.
     Raises on failure so the caller can rewind/retry."""
     if adapter_supports_push(adapter):
         if source is None:
@@ -134,16 +166,24 @@ async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source:
         from gateway.platforms.event import MessageEvent, MessageType
         runner = getattr(adapter, "gateway_runner", None)
         if runner is not None:
+            from gateway.session_authorities import active_authority
             from gateway.session_automation import admit_route_wake
+            from gateway.session_local_recovery import LocalSessionGone, _ReceiptRefused
             from persistence.core.errors import AuthorityRefusal
             category = {"notification_category": notification_category} if notification_category != "result" else {}
             try:
-                if await admit_route_wake(runner, adapter, source, text, "kanban-wake", category):
+                if await admit_route_wake(runner, adapter, source, text, "kanban-wake",
+                                          category | _local_receipt(source, display_text)):
                     return  # committed to the session FIFO: never interrupts the admitted turn
             except AuthorityRefusal as exc:
-                raise WakeNotAccepted(str(exc), reason=exc.reason) from exc
+                refused = WakeNotAccepted(str(exc), reason=exc.reason)
+                refused.permanent = isinstance(exc, LocalSessionGone)
+                refused.receipt_refused = isinstance(exc, _ReceiptRefused)
+                refused.refused_by = getattr(active_authority(runner), "profile_id", None)
+                raise refused from exc
         synth_event = MessageEvent(text=text, message_type=MessageType.TEXT, source=source, internal=True,
                                    metadata={"notification_category": notification_category})
+        synth_event.set_turn_origin("kanban_wake")
         await admit_internal_event(adapter, synth_event)
         return
     if not session_id:
@@ -262,7 +302,8 @@ async def _self_post_chat_completion(adapter: Any, *, text: str, session_id: str
     url = f"http://{host}:{port}/v1/chat/completions"
     headers = {"Authorization": f"Bearer {api_key}", "X-Hermes-Session-Id": session_id}
     payload = {"model": str(getattr(adapter, "_model_name", "") or "hermes-agent"),
-               "messages": [{"role": "user", "content": text}], "stream": False}
+               "messages": [{"role": "user", "content": text}], "stream": False,
+               "hermes_wake": True}  # the turn is stored as a notice, not as a person's prompt
     if notification_category == "diagnostic":
         payload["hermes_notification_category"] = "diagnostic"
     last_err: Optional[BaseException] = None

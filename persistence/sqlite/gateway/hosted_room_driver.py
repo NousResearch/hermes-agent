@@ -17,7 +17,7 @@ import json
 import sqlite3
 from collections.abc import Collection, Mapping
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal, overload
 
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import (
@@ -76,7 +76,7 @@ _GENERATION_FENCE = "execution_generation=? AND cancel_generation=?"
 _RUN_FENCE = "run_gateway_id=? AND run_process_generation=? AND run_lease_generation=?"
 _SETTLE_SET = "status=?, settlement_id=?, settlement_status=?, result_json=?, terminal_at=?, updated_at=?"
 _REQUEUE_SET = "status='queued', run_gateway_id=NULL, run_process_generation=NULL, run_lease_generation=NULL"
-_CANCEL_SET = "status='cancelled', cancel_generation=?, cancel_id=?, terminal_at=?, updated_at=?"
+_CANCEL_SET = "status='cancelled', result_json=NULL, cancel_generation=?, cancel_id=?, terminal_at=?, updated_at=?"
 
 
 def _task_update(set_clause: str, fence: str) -> str:
@@ -271,6 +271,14 @@ def _task_from_row(row: Row, *, idempotent: bool = False) -> dict[str, Any]:
 
 
 # The stored task of ``identity``; refuses a task id bound to another turn, and a missing task when ``required``.
+@overload
+def _load_task(conn: sqlite3.Connection, identity: HostedTaskIdentity, *, required: Literal[True] = True) -> Row: ...
+
+
+@overload
+def _load_task(conn: sqlite3.Connection, identity: HostedTaskIdentity, *, required: Literal[False]) -> Row | None: ...
+
+
 def _load_task(conn: sqlite3.Connection, identity: HostedTaskIdentity, *, required: bool = True) -> Row | None:
     row = conn.execute(_SELECT_TASK, (identity.room_id, identity.task_id)).fetchone()
     if row is None:
@@ -786,16 +794,16 @@ class SQLiteHostedRoomDriverRepository:
             return self._files._hosted_write(placement, _txn, immediate=True)
 
     # Deletes published terminal tasks past retention or beyond the newest ``retain``, at most one batch per call.
+    # A room's supervisor calls this on every preparation cycle, so the candidates are read first and the writer is
+    # entered only when there is one to delete; the transaction re-reads them, which is the answer that counts.
     def prune_published_terminal_tasks(self, *, placement: HostedPlacement, room_id: str, now: float | None = None,
                                        retention_seconds: float = TERMINAL_TASK_RETENTION_SECONDS,
                                        retain: int = MAX_RETAINED_TERMINAL_TASKS) -> int:
         now = clock(now)
 
-        def _txn(conn: sqlite3.Connection) -> int:
-            publications = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hosted_room_policy_publications'").fetchone()
-            if publications is None:
-                return 0
+        def _candidates(conn: sqlite3.Connection) -> list[str]:
+            if not table_exists(conn, "hosted_room_policy_publications"):
+                return []
             rows = conn.execute("""SELECT t.task_id, t.terminal_at FROM hosted_room_driver_tasks t
                     WHERE t.room_id=? AND t.status IN ('settled', 'failed', 'cancelled')
                       AND EXISTS (SELECT 1 FROM hosted_room_policy_publications p
@@ -803,10 +811,13 @@ class SQLiteHostedRoomDriverRepository:
                                     AND p.kind IN ('turn.settled', 'turn.failed', 'turn.cancelled'))
                     ORDER BY t.terminal_at DESC, t.task_id ASC""", (room_id,)).fetchall()
             cutoff = now - float(retention_seconds)
-            candidates = [
+            return [
                 str(row["task_id"]) for index, row in enumerate(rows)
                 if index >= retain or (row["terminal_at"] is not None and float(row["terminal_at"]) <= cutoff)
             ][:MAX_TASK_PRUNE_BATCH]
+
+        def _txn(conn: sqlite3.Connection) -> int:
+            candidates = _candidates(conn)
             if not candidates:
                 return 0
             deleted = conn.execute(
@@ -814,6 +825,10 @@ class SQLiteHostedRoomDriverRepository:
                 (room_id, *candidates))
             return max(0, int(deleted.rowcount))
         with translated():
+            # One predicate for both passes: a cheaper approximate gate would be a second rule to keep in step with
+            # this one, and a gate that answers "prunable" where the transaction finds nothing takes the writer anyway.
+            if not self._files._hosted_read(placement, _candidates):
+                return 0
             return self._files._hosted_write(placement, _txn, immediate=True)
 
     # ── reads ───────────────────────────────────────────────────────────────
@@ -828,6 +843,33 @@ class SQLiteHostedRoomDriverRepository:
                    status: TaskStatus | None = None) -> tuple[Mapping[str, JsonValue], ...]:
         def _read(conn: sqlite3.Connection) -> tuple[dict[str, Any], ...]:
             return tuple(_task_from_row(row) for row in _tasks_in_order(conn, room_id, status))
+        with translated():
+            return self._files._hosted_read(placement, _read)
+
+    def task_by_id(self, *, placement: HostedPlacement, room_id: str, task_id: str) -> Mapping[str, JsonValue] | None:
+        def _read(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            row = conn.execute(_SELECT_TASK, (room_id, task_id)).fetchone()
+            return _task_from_row(row) if row is not None else None
+        with translated():
+            return self._files._hosted_read(placement, _read)
+
+    def unpublished_tasks(self, *, placement: HostedPlacement, room_id: str) -> tuple[Mapping[str, JsonValue], ...]:
+        def _read(conn: sqlite3.Connection) -> tuple[dict[str, Any], ...]:
+            # The policy checkpoint is created lazily. Before its first sync there are no receipts.
+            # Filter on the publication key before loading and decoding retained payloads.
+            missing = ""
+            if table_exists(conn, "hosted_room_policy_publications"):
+                missing = """AND NOT EXISTS (
+                    SELECT 1 FROM hosted_room_policy_publications p
+                    WHERE p.room_id=t.room_id AND p.task_id=t.task_id
+                      AND ((t.status='deferred' AND p.kind='turn.deferred'
+                            AND p.execution_generation=t.execution_generation)
+                        OR (t.status!='deferred' AND p.kind IN ('turn.settled', 'turn.failed', 'turn.cancelled'))))"""
+            rows = conn.execute(f"""SELECT t.* FROM hosted_room_driver_tasks t
+                WHERE t.room_id=? AND t.status IN ('deferred', 'settled', 'failed', 'cancelled')
+                {missing} {_TASK_ORDER}""", (room_id,))
+            return tuple(_task_from_row(row) for row in rows)
+
         with translated():
             return self._files._hosted_read(placement, _read)
 
@@ -857,7 +899,8 @@ class SQLiteHostedRoomDriverRepository:
             return self._files._hosted_read(placement, _read)
 
     def room_change_rows(self, *, placement: HostedPlacement,
-                         statuses: Collection[str] = SHOWN_TASK_STATUSES) -> Mapping[str, RoomChangeRows]:
+                         statuses: Collection[str] = SHOWN_TASK_STATUSES,
+                         room_id: str | None = None) -> Mapping[str, RoomChangeRows]:
         statuses = tuple(statuses)
 
         # Each room's rows are read through the status index (``room_id, status`` prefix) and sorted here: an
@@ -867,8 +910,9 @@ class SQLiteHostedRoomDriverRepository:
                 "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('hosted_rooms', 'hosted_room_driver_tasks')")}
             if "hosted_rooms" not in tables:
                 return {}
+            only, params = ("", ()) if room_id is None else (" AND room_id=?", (room_id,))
             rooms = conn.execute(
-                "SELECT room_id, next_seq, revision FROM hosted_rooms WHERE disbanded_at IS NULL").fetchall()
+                f"SELECT room_id, next_seq, revision FROM hosted_rooms WHERE disbanded_at IS NULL{only}", params).fetchall()
             if "hosted_room_driver_tasks" not in tables:
                 return {room_id: RoomChangeRows(next_seq, revision, ()) for room_id, next_seq, revision in rooms}
             query = f"""SELECT task_id, status, execution_generation, cancel_generation FROM hosted_room_driver_tasks

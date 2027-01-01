@@ -9,7 +9,7 @@ from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession
 from persistence.core.errors import TransientStoreError
 from persistence_assembly import open_persistence, profile_scope
-from tools.tool_result_storage import _sweep_archive_dir, referenced_archive_refs
+from tools.results import _sweep_archive_dir, referenced_archive_refs
 
 
 @pytest.fixture

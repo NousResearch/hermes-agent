@@ -34,17 +34,18 @@ interface CatalogChip {
   onClick?: () => void
 }
 
-/** Source and version, leading the card footer. Stars sit opposite them. */
-export function CatalogHeaderMeta({ entry }: { entry: CatalogEntry }) {
+/** Source and version, leading the card footer. Stars sit opposite them. `hideUpdate` drops the
+ *  Update badge where the surface offers an Update button instead. */
+export function CatalogHeaderMeta({ entry, hideUpdate }: { entry: CatalogEntry; hideUpdate?: boolean }) {
   return (
     <span className="flex min-w-0 items-center justify-start gap-1">
       {entry.source && (
         <Badge className="max-w-full" size="xs" variant={SOURCE_TONE[entry.source] ?? 'muted'}>
           {entry.source === 'verified' && <CheckCircle2 aria-hidden className="size-3 shrink-0" />}
-          <span className="truncate">{catalogLabel(entry.source)}</span>
+          <span className="truncate">{entry.provider?.label ?? catalogLabel(entry.source)}</span>
         </Badge>
       )}
-      {entry.updateAvailable && <CatalogUpdateBadge />}
+      {entry.updateAvailable && !hideUpdate && <CatalogUpdateBadge />}
       {entry.version && (
         <Badge size="xs" variant="muted">
           v{entry.version}

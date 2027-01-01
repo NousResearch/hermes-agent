@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix="hermes-deny-dispatch-") as directory:
     sys.path.insert(0, str(source))
     from tools import terminal_tool
     from tools.registry import registry
-    from tools import approval_context
+    from approval import context as approval_context
 
     binary = shlex.quote(str(executable))
     cases = [binary + " -n id -u", "env -i " + binary + " -n id -u",

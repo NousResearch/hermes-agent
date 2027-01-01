@@ -65,16 +65,22 @@ def test_probe_falls_back_to_config_only_without_recorded_key(served_root):
     assert named_profile_served_by_running_multiplexer("coder") is True
 
 
-def test_probe_survives_a_missing_default_pid_file(served_root):
-    """A launch-service-managed multiplexer can be live with no ``gateway.pid``: a replace/cleanup path
-    unlinks it while the process keeps serving. Keying liveness off that file alone made every surface
-    (``hermes -p X status``, ``cron list``, the dashboard ladder) say "not running" about the gateway
-    that was in fact serving the profile."""
-    from hermes_cli.gateway import named_profile_served_by_running_multiplexer
-    from hermes_cli.gateway_multiplex_served import live_default_gateway_pid
-    (served_root / "gateway.pid").unlink()
-    assert live_default_gateway_pid() == os.getpid()
-    assert named_profile_served_by_running_multiplexer("coder") is True
+def test_a_restarted_gateway_never_answers_with_the_previous_ones_roster(served_root, monkeypatch):
+    """The old roster listed ``coder``; coder then opted out. Read as the new gateway's word, it refused coder's
+    own gateway for good (#152451). It counts as unpublished until the new process writes its own."""
+    from gateway import status
+    from hermes_cli import profiles
+    from hermes_cli.gateway_multiplex_served import recorded_served_profiles
+    state = served_root / "gateway_state.json"
+    state.write_text(json.dumps({**json.loads(state.read_text()), "pid": os.getpid() + 1}))
+    monkeypatch.setenv("HERMES_HOME", str(served_root))
+    monkeypatch.setattr(status, "_runtime_status_state", None)
+    assert recorded_served_profiles() is None  # live, but has written nothing yet
+    assert status.write_runtime_status(gateway_state="starting", wait_timeout=10)
+    assert json.loads(state.read_text())["pid"] == os.getpid() and recorded_served_profiles() is None
+    assert profiles._live_default_multiplexer()  # it already holds the homes: a rename has to ask it first
+    assert status.write_runtime_status(served_profiles=["default"], wait_timeout=10)
+    assert recorded_served_profiles() == ["default"]
 
 
 def test_setup_wizard_skips_service_install_for_profile_served_by_multiplexer(

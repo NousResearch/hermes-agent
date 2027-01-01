@@ -149,6 +149,7 @@ export const tr: Translations = {
     noMatch: "Aramanızla eşleşen oturum yok",
     startConversation: "Burada görmek için bir konuşma başlatın",
     noMessages: "Mesaj yok",
+    showEarlier: "Önceki mesajları göster",
     untitledSession: "Başlıksız oturum",
     deleteSession: "Oturumu sil",
     confirmDeleteTitle: "Oturum silinsin mi?",
@@ -217,7 +218,6 @@ export const tr: Translations = {
 
   models: {
     modelsUsed: "Kullanılan Modeller",
-    estimatedCost: "Tahmini Maliyet",
     tokens: "token",
     sessions: "oturum",
     avgPerSession: "ort/oturum",
@@ -798,5 +798,24 @@ export const tr: Translations = {
       "workspace yolu (isteğe bağlı, boşsa atanan kişiden türetilir)",
     logTruncated: "(son 100 KB gösteriliyor — tam günlük şurada: ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `${name} için önceki oturumunuz hâlâ kullanılıyor.`,
+    keep: "Koru",
+    signOut: "Oturumu kapat",
+    signedOut: (name: string) => `${name} oturumu kapatıldı.`,
+  },
+  channelsCatalog: {
+    title: "Kurulabilir",
+    hint: "Hermes eklenti kataloğundaki mesajlaşma platformları. Birini kurmak eklentisini ekler ve etkinleştirir, ardından kurulumunu açar.",
+    badgeOfficial: "Resmî",
+    badgeVerified: "Doğrulanmış",
+    disclosure: "Açıklama:",
+    lazyInstallsOff: "Otomatik eklenti kurulumu kapalı (security.allow_lazy_installs).",
+    run: "Çalıştırın:",
+    install: "Kur",
+    installing: "Kuruluyor…",
+    installed: (title: string) => `${title} kuruldu. Bağlamak için kimlik bilgilerini girin.`,
+    installFailed: (title: string) => `${title} kurulamadı`,
   },
 };

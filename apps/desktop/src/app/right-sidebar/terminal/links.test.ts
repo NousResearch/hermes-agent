@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { ILink, Terminal as TerminalType } from '@xterm/xterm'
 import { Terminal } from '@xterm/xterm'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -69,7 +70,7 @@ describe('terminal links', () => {
   })
 
   it('routes OSC 8 hyperlinks the same way, instead of xterm’s confirm() dialog', async () => {
-    terminalLinkHandler.activate(new MouseEvent('click', { metaKey: true }), 'https://example.com/osc8', {
+    terminalLinkHandler().activate(new MouseEvent('click', { metaKey: true }), 'https://example.com/osc8', {
       end: { x: 10, y: 1 },
       start: { x: 1, y: 1 }
     })

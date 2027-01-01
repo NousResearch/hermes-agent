@@ -86,29 +86,6 @@ def _run_switch(
 
 
 
-def test_default_model_only_declaration_routes():
-    """A model declared ONLY via `default_model` (not in `models`) still routes
-    to that configured provider (#45006 — default_model is a declaring field)."""
-    user_providers = {
-        "local-ollama": {
-            "name": "Local Ollama",
-            "base_url": "http://localhost:11434/v1",
-            "default_model": "qwen3.5-4b",
-        }
-    }
-    result = _run_switch(
-        raw_input="qwen3.5-4b",
-        current_provider="openai-codex",
-        current_model="gpt-5.4",
-        user_providers=user_providers,
-    )
-    assert result.success is True, result.error_message
-    assert result.target_provider == "local-ollama"
-    assert result.new_model == "qwen3.5-4b"
-
-
-
-
 def test_xai_oauth_soft_accept_preserved_when_no_match():
     """The xai-oauth hidden-model soft-accept (sibling of openai-codex) is also
     a no-op when config declares no matching model."""

@@ -1,17 +1,18 @@
 name: acedatacloud
 title: Ace Data Cloud
-repo: https://github.com/AceDataCloud/AceDataCloudModelProviderHermes
-sha: 568763ee21fe081562bb9bcd91e7323f8f81d6ff
-image: https://raw.githubusercontent.com/AceDataCloud/AceDataCloudModelProviderHermes/568763ee21fe081562bb9bcd91e7323f8f81d6ff/assets/catalog.png
-description: Ace Data Cloud GPT models with streaming and tool calling.
+repo: https://github.com/AceDataCloud/ModelProviderHermes
+sha: f4bfbcbf1122925fe34209d4d725eec54ce620b8
+image: https://raw.githubusercontent.com/AceDataCloud/ModelProviderHermes/f4bfbcbf1122925fe34209d4d725eec54ce620b8/assets/catalog.png
+description: Chat with GPT, Claude, Gemini, GLM, DeepSeek, Grok, Kimi and MiMo models using your Ace Data Cloud application key. GPT-6.2 Sol is offered first on a fresh model selection. Requests use your Ace Data Cloud balance.
 maintainer: AceDataCloud
 tier: community
 category: models
 requires_hermes: ">=0.21.5"
-version: "1.0.2"
-docs_url: https://github.com/AceDataCloud/AceDataCloudModelProviderHermes/blob/568763ee21fe081562bb9bcd91e7323f8f81d6ff/README.md
+version: "1.1.3"
+docs_url: https://github.com/AceDataCloud/ModelProviderHermes/blob/f4bfbcbf1122925fe34209d4d725eec54ce620b8/README.md
 known_issues:
-  - The model picker currently offers gpt-4.1-mini and gpt-4.1 only.
+  - All 104 models use Chat Completions by default. For native Messages on Claude models, follow the README for the optional Anthropic SDK and endpoint-scoped credentials.
+  - Catalog presence does not guarantee account access or current model availability.
 capabilities:
   provides_tools: []
   provides_hooks: []

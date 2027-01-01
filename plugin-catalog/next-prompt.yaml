@@ -1,11 +1,11 @@
 name: next-prompt
 repo: https://github.com/soymarketing/hermes-plugin-next-prompt
-sha: 4aae7023abd112ed90a694159ad8fa95ea96b9c2
+sha: 16becfedda5e08e1eb3c7fbd77782a4322a0d4fe
 description: "Suggests your next message after each turn as a pill under the Desktop composer: your likely answer when the agent asks you something, or the natural next step."
 maintainer: soymarketing
 tier: community
 category: desktop
-version: "0.3.5"
+version: "0.3.7"
 requires_hermes: ">=0.21.0"
 docs_url: https://github.com/soymarketing/hermes-plugin-next-prompt#readme
 platforms: [windows, macos, linux]

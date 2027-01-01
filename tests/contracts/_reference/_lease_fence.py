@@ -82,10 +82,10 @@ def _lease_rows(backend: InMemoryBackend, scope: ProfileScope, session_id: Sessi
     return rows
 
 
-def refuse_live_leases(backend: InMemoryBackend, scope: ProfileScope, session_id: SessionId) -> None:
-    """The holder-blind reject of ``replace_transcript(reject_active_turn_lease=True)``: a live compaction lease on the session refuses first, then a live turn lease on its conversation. Leaves lease rows unchanged but may initialize empty tables; the caller drops stale rows with :func:`drop_stale_leases` only after every refusal has passed."""
+def refuse_live_leases(backend: InMemoryBackend, scope: ProfileScope, session_id: SessionId, *, check_turn_lease: bool = True) -> None:
+    """The holder-blind reject of ``replace_transcript(reject_active_turn_lease=True)``: a live compaction lease on the session refuses first, then a live turn lease on its conversation (unless ``check_turn_lease=False``). Leaves lease rows unchanged but may initialize empty tables; the caller drops stale rows with :func:`drop_stale_leases` only after every refusal has passed."""
     for kind, _table, _key, live in _lease_rows(backend, scope, session_id):
-        if live:
+        if live and (check_turn_lease or kind == "compaction"):
             raise CompressionInProgress(session_id) if kind == "compaction" else TurnLeaseLost(session_id, f"Session has an active turn lease; refusing transcript mutation for {str(session_id)!r}")
 
 

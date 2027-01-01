@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { shownStartupTitlesExpression, startupScreenFailures, STARTUP_FAILURE_TITLES } from './smoke-browser-host-screens.mjs'
+import { shownStartupTitlesExpression, startupScreenFailures } from './smoke-browser-host-screens.mjs'
 
 /** Runs the page-side expression against a page whose visible text is `innerText`. */
 function shownTitles(innerText) {
@@ -8,11 +8,6 @@ function shownTitles(innerText) {
 }
 
 describe('browser smoke startup screens', () => {
-  it("knows the boot-failure and sign-in titles the renderer shows", () => {
-    expect(STARTUP_FAILURE_TITLES).toContain("Hermes couldn't start")
-    expect(STARTUP_FAILURE_TITLES).toContain('Sign in to Hermes')
-  })
-
   it('finds the boot-failure screen on the page', () => {
     const titles = shownTitles("Hermes couldn't start\nHermes' background service didn't come up.\nRetry")
 

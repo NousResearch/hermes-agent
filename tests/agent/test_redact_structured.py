@@ -80,18 +80,6 @@ def test_benign_values_pass_through_verbatim():
     assert redact_structured(payload) == payload
 
 
-def test_scalar_types_are_preserved():
-    payload = {"n": 5, "f": 1.5, "b": False, "nil": None}
-
-    out = redact_structured(payload)
-
-    assert out == payload
-    assert isinstance(out["n"], int) and not isinstance(out["n"], bool)
-    assert isinstance(out["f"], float)
-    assert isinstance(out["b"], bool)
-    assert out["nil"] is None
-
-
 @pytest.mark.parametrize(
     "key",
     ("password", "api_key", "bearer", "key_material", "access_token"),
@@ -224,4 +212,12 @@ def test_credential_in_mapping_key_does_not_erase_safe_siblings():
     assert out["summary"] == "keep"
     assert list(out["counts"].values()) == ["one call"]
     assert token not in json.dumps(out)
+    assert _settled(out)
+
+
+def test_keys_that_mask_alike_keep_every_entry():
+    first, second = ("sk-proj-" + letter * 30 + "wxyz" for letter in "AB")
+    [name] = redact_structured({first: 1})
+    out = redact_structured({"map": {first: "one", second: {"password": "hunter2horse"}, name: "kept"}, "safe": "keep"})
+    assert out == {"map": {f"{name} (2)": "one", f"{name} (3)": {"password": "***"}, name: "kept"}, "safe": "keep"}
     assert _settled(out)

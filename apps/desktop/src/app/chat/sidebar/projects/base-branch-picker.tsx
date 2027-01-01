@@ -160,6 +160,7 @@ export function BaseBranchPicker({
               <CommandGroup>
                 {sorted.map(branch => (
                   <CommandItem
+                    checked={value === branch.name}
                     key={branch.name}
                     onSelect={() => {
                       onValueChange(branch.name)

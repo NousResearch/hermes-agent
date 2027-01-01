@@ -42,7 +42,7 @@ sys.path.insert(0, TREE)
 import agent.turn_response_check as trc
 from hermes_state import SessionDB
 from run_agent import AIAgent
-from tools.delegate_tool import delegate_task
+from agent.subagents.spawn import delegate_task
 
 calls = []
 _orig = trc.record_response_usage
@@ -56,7 +56,7 @@ def _rec(agent, *a, **k):
     return out
 
 
-trc.record_response_usage = _rec
+trc.record_response_usage = _rec  # ty: ignore[invalid-assignment]  # counting wrapper, same call shape
 
 parent = AIAgent(base_url=URL, api_key=KEY, provider=PROVIDER, api_mode=API_MODE, model=MODEL, quiet_mode=True,
                  platform="cli", session_db=SessionDB(db_path=Path(home) / "state.db"),

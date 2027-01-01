@@ -142,6 +142,41 @@ def test_job_without_just_runs_it_in_the_checkouts_own_env(checkout: Path):
     assert not (checkout.parent / "calls").exists()
 
 
+@pytest.mark.parametrize("just_on_path", [False, True])
+def test_hook_job_requires_explicit_roots_before_sync(checkout: Path, just_on_path: bool):
+    """A fresh shell cannot trigger PM setup implicitly, including via a Just recipe."""
+    bindir = checkout.parent / "bin"
+    (bindir / "just").unlink()
+    if not just_on_path and shutil.which("just", path="/usr/bin:/bin"):
+        pytest.skip("a system just would take the on-PATH branch")
+    runner = checkout / "scripts" / "run-in-hermes-env"
+    for script in (runner.name, "_activation.sh"):
+        shutil.copy2(REPO_ROOT / "scripts" / script, checkout / "scripts" / script)
+    if just_on_path:
+        _shim(bindir / "just", f'exec "{posix(runner)}" python')
+    home = checkout.parent / "home"
+    home.mkdir()
+    setup_calls = checkout.parent / "setup-calls"
+    (checkout / "setup-hermes.sh").write_text(f'echo sync >> "{posix(setup_calls)}"; exit 1\n', encoding="utf-8")
+    env = {**os.environ, "HOME": posix(home), "PATH": f"{posix(bindir)}:/usr/bin:/bin"}
+    for name in ("HERMES_HOME", "HERMES_RUNTIME_DIR", "__HERMES_ACTIVATED"):
+        env.pop(name, None)
+
+    command = ["sh", str(checkout / "scripts" / "hook-just"), "ruff", "a.py"]
+    for roots in ({}, {"HERMES_HOME": posix(home / "test-home")},
+                  {"HERMES_RUNTIME_DIR": posix(home / "test-tools")}):
+        run = subprocess.run(command, cwd=checkout, env=env | roots,
+                             capture_output=True, text=True, timeout=60, check=False)
+        assert run.returncode != 0
+        assert not setup_calls.exists(), run.stderr
+        assert "source ./activate" in run.stderr
+
+    subprocess.run(command, cwd=checkout, env=env | {"HERMES_HOME": posix(home / "test-home"),
+                                                    "HERMES_RUNTIME_DIR": posix(home / "test-tools")},
+                   capture_output=True, text=True, timeout=60, check=False)
+    assert setup_calls.read_text(encoding="utf-8").splitlines() == ["sync"]
+
+
 def _pinned_lefthook() -> Path | None:
     """The pnpm-installed lefthook of this checkout or its clone's main checkout."""
     common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=REPO_ROOT,
@@ -210,3 +245,26 @@ def test_commit_no_job_matches_sets_up_no_environment(checkout: Path, tmp_path: 
     assert commit.returncode == 0, commit.stderr
     assert not runner.exists()
     assert not (tmp_path / "calls").exists()
+
+
+def test_root_job_in_a_linked_worktree_finds_the_checkouts_hook_just(checkout: Path, tmp_path: Path):
+    """A `root: apps/desktop/` job committed from a linked worktree resolves `{just}` at the
+    worktree root. Git exports GIT_DIR to hooks there, and with it set `--show-toplevel`
+    answers the job's cwd, so the job died on `apps/desktop/scripts/hook-just`."""
+    pinned, env = _install_hooks(checkout, tmp_path)
+    native = _native_lefthook(checkout)
+    native.parent.mkdir(parents=True)
+    shutil.copy2(pinned, native)
+    received = tmp_path / "just-args"
+    _shim(tmp_path / "bin" / "just", f'echo "$PWD $*" >> "{posix(received)}"')
+    subprocess.run([*GIT, "add", "lefthook.yml", "scripts"], cwd=checkout, env=env, check=True, timeout=60)
+    subprocess.run([*GIT, "commit", "-q", "--no-verify", "-m", "init"], cwd=checkout, env=env, check=True, timeout=60)
+    linked = tmp_path / "linked"
+    subprocess.run([*GIT, "worktree", "add", "-q", "--detach", str(linked)], cwd=checkout, env=env, check=True,
+                   timeout=60)
+    (linked / "apps" / "desktop").mkdir(parents=True)
+
+    commit = _commit(linked, env, "apps/desktop/a.ts")
+
+    assert commit.returncode == 0, commit.stdout + commit.stderr
+    assert received.read_text(encoding="utf-8").split() == [posix(linked / "apps" / "desktop"), "oxlint", "./a.ts"]

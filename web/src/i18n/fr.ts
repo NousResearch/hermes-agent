@@ -149,6 +149,7 @@ export const fr: Translations = {
     noMatch: "Aucune session ne correspond à votre recherche",
     startConversation: "Démarrez une conversation pour la voir ici",
     noMessages: "Aucun message",
+    showEarlier: "Afficher les messages précédents",
     untitledSession: "Session sans titre",
     deleteSession: "Supprimer la session",
     confirmDeleteTitle: "Supprimer la session ?",
@@ -217,7 +218,6 @@ export const fr: Translations = {
 
   models: {
     modelsUsed: "Modèles utilisés",
-    estimatedCost: "Coût est.",
     tokens: "tokens",
     sessions: "sessions",
     avgPerSession: "moy/session",
@@ -798,5 +798,24 @@ export const fr: Translations = {
       "chemin du workspace (facultatif, dérivé de l'assigné si vide)",
     logTruncated: "(affichage des derniers 100 KB — log complet à ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `Votre connexion précédente à ${name} est toujours utilisée.`,
+    keep: "Conserver",
+    signOut: "Se déconnecter",
+    signedOut: (name: string) => `Déconnecté de ${name}.`,
+  },
+  channelsCatalog: {
+    title: "Disponible à l’installation",
+    hint: "Plateformes de messagerie du catalogue de plugins Hermes. L’installation ajoute et active le plugin, puis ouvre sa configuration.",
+    badgeOfficial: "Officiel",
+    badgeVerified: "Vérifié",
+    disclosure: "Avertissement :",
+    lazyInstallsOff: "Les installations automatiques de plugins sont désactivées (security.allow_lazy_installs).",
+    run: "Exécutez :",
+    install: "Installer",
+    installing: "Installation…",
+    installed: (title: string) => `${title} installé. Saisissez ses identifiants pour le connecter.`,
+    installFailed: (title: string) => `Impossible d’installer ${title}`,
   },
 };

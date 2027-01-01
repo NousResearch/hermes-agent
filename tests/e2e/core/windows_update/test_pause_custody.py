@@ -19,8 +19,9 @@ published ``hermes.exe`` that really restarts the real gateway.
   service that cannot start. The ready one runs; only the other two stay owed.
 * never asked: the REAL pause dies after recording its intent to stop the gateway, before asking it.
   The gateway keeps serving and owes nothing; when the user stops it later, no launch restarts it.
-* asked: the REAL pause dies right after issuing the request (planned-stop marker on disk), before
-  the socket call. The gateway drains and exits on its own; the next launch restarts it once.
+* asked: the REAL pause dies after socket acceptance but before recording the ACK. The gateway
+  drains and exits on its own; the next launch restarts it once.
+* controls: Cancel leaves the same gateway serving a live cron turn. Force ends that turn.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ import psutil
 import pytest
 
 from tests.e2e.core.windows_update._machine import REQUIRES_OPT_IN, fail_with, new_machine
-from tests.fakes.fake_llm_provider import FakeLLMServer
+from tests.fakes.fake_llm_provider import FakeLLMServer, Hang
 
 pytestmark = [pytest.mark.platforms("windows"), pytest.mark.integration,
               pytest.mark.live_system_guard_bypass, REQUIRES_OPT_IN]
@@ -276,19 +277,22 @@ def _gone(pid: int, timeout: float) -> bool:
     return not psutil.pid_exists(pid)
 
 
-# The real pause, killed on one line of the installed update_cmd_windows (texts present before and
-# after round 6, so the same cell runs on the red branch).
+# Crash at the custody boundary, not at a particular spelling of the transport call.
 _PAUSE = """
 from hermes_cli import update_cmd_windows as w
-stop_at(getattr(w, sys.argv[2]), (sys.argv[3],), "kill")
+def crash(*args, **kwargs):
+    os._exit(71)
+if sys.argv[2] == "asked":
+    r.mark_stop_sent = crash
+else:
+    w._stop_windows_gateways = crash
 w._pause_windows_gateways_for_update()
 """
 
 
 def _never_asked(machine, out: dict) -> None:
     live = _fresh_gateway(machine)
-    out["never_kill"] = _run_driver(machine, "never-asked-update", _PAUSE, "_pause_windows_gateways_for_update",
-                                    "profiles = _stop_windows_gateways(")
+    out["never_kill"] = _run_driver(machine, "never-asked-update", _PAUSE, "never")
     out["never_intent"] = _owed(machine)
     out["never_live_before"] = psutil.pid_exists(live)
     out["never_launch_while"] = _launch(machine, "never-asked-while-serving")
@@ -305,14 +309,78 @@ def _never_asked(machine, out: dict) -> None:
 
 def _asked(machine, out: dict) -> None:
     live = _fresh_gateway(machine)
-    out["asked_kill"] = _run_driver(machine, "asked-update", _PAUSE, "_request_socket_pauses",
-                                    "ack = pause_gateway_for_update(Path(proc.path))")
+    out["asked_kill"] = _run_driver(machine, "asked-update", _PAUSE, "asked")
     out["asked_owed_at_death"] = _owed(machine)
-    out["asked_gone"] = _gone(live, 120)  # the gateway acts on the request on disk by itself
+    out["asked_gone"] = _gone(live, 120)
     out["asked_launch"] = _launch(machine, "asked-after-exit")
     out["asked_running"] = _running(machine, live, 150)
     out["asked_again"] = _launch(machine, "asked-again")
     out["asked_owed"] = _owed(machine)
+    _clear(machine)
+
+
+_CONTROLS = """
+from concurrent.futures import ThreadPoolExecutor
+from agent.deadline import poll_until
+from gateway.control_socket import query_gateway_control
+from hermes_cli import update_cancel_gate as gate, update_cmd_windows as w
+from hermes_cli.web_routers import update_wait
+from hermes_constants import get_hermes_home
+home, pid = get_hermes_home(), int(sys.argv[2])
+assert w._discover_windows_gateways()[3] == [pid]
+marker = home / '.gateway-planned-stop.json'
+job = next(j for j in json.loads((home / 'cron' / 'jobs.json').read_text(encoding='utf-8-sig'))['jobs']
+           if j['name'] == 'pause-custody')
+assert query_gateway_control(home, 'cron-run-now', params={'job_id': job['id']}, timeout=30)['status'] == 202
+def active():
+    report = query_gateway_control(home, 'active-work') or {}
+    return report.get('pid') == pid and any(u.get('kind') == 'cron' and u.get('job_id') == job['id']
+                                            for u in report['active_work'])
+assert poll_until(Path(sys.argv[3]).exists, 120, 0.2) and active()
+with ThreadPoolExecutor(1) as pool:
+    for choice in ('cancel', 'force'):
+        aid = 'pause-custody-' + choice
+        os.environ['HERMES_ACTION_ID'] = aid
+        pending = pool.submit(w._pause_windows_gateways_for_update)
+        try:
+            assert poll_until(lambda: pending.done() or gate.read_pause_targets(aid), 60, 0.2)
+            assert not pending.done() and not marker.exists() and active()
+            if choice == 'cancel':
+                assert update_wait.claim_action_cancel(aid)
+                try:
+                    pending.result(timeout=30)
+                except RuntimeError as exc:
+                    assert 'cancelled' in str(exc)
+                else:
+                    raise AssertionError('cancelled pause proceeded')
+                assert r.read() is None and not marker.exists() and active()
+                assert query_gateway_control(home, 'identify')['state'] != 'draining'
+            else:
+                assert update_wait.escalate_running_update_force(aid)
+                token = pending.result(timeout=120)
+                assert token['profiles']['default'] == pid and str(pid) in token['stop_prepared']
+                assert gate.read_gate_state() == 'committed' and not marker.exists()
+        finally:
+            if not pending.done():
+                gate.request_cancel(aid)
+"""
+
+
+def _controls(machine, out: dict) -> None:
+    created = machine.hermes("cron", "create", "1d", "Reply with the word ready.", "--name", "pause-custody",
+                             "--deliver", "local", label="pause-cron")
+    assert created.returncode == 0, fail_with(machine, "could not create the cron turn", created)
+    live = _fresh_gateway(machine)
+    server = out["server"]
+    before = len(server.main_requests())
+    server.push(Hang(seconds=300))
+    started = machine.root / "provider-received-turn"
+    proc, log = _driver(machine, "pause-controls", _CONTROLS, str(live), str(started))
+    server.wait_for_requests(before + 1, timeout=120)
+    started.touch()
+    proc.wait(timeout=300)
+    out["controls_run"] = proc.returncode, _text(log)
+    out["controls_exited"] = not psutil.pid_exists(live)
     _clear(machine)
 
 
@@ -331,7 +399,8 @@ def journey(tmp_path_factory):
             off = machine.hermes("config", "set", "gateway.respawn_storm.max_starts", "0", label="storm-breaker-off")
             assert off.returncode == 0, fail_with(machine, "harness: could not disable the respawn-storm breaker", off)
             with machine.gateway_phase():
-                for cell in (_claim_race, _publish_crash, _draining, _readiness, _never_asked, _asked):
+                out["server"] = srv
+                for cell in (_claim_race, _publish_crash, _draining, _readiness, _never_asked, _asked, _controls):
                     started = time.monotonic()
                     try:
                         cell(machine, out)
@@ -432,8 +501,16 @@ def test_a_gateway_the_update_asked_is_restarted_once_after_it_exits(journey) ->
     assert rc == 71 and len(journey["asked_owed_at_death"]) == 1, fail_with(
         m, f"premise: the pause did not die right after issuing its request (rc={rc}, "
            f"records={journey['asked_owed_at_death']})\n{text}")
-    assert journey["asked_gone"], fail_with(m, "premise: the asked gateway never acted on the request on disk", run)
+    assert journey["asked_owed_at_death"][0].get("stop_prepared"), fail_with(m, "no pre-ACK socket custody", run)
+    assert journey["asked_gone"], fail_with(m, "premise: the asked gateway never acted on the socket request", run)
     assert _restarts(run.stdout) == 1 and journey["asked_running"], fail_with(
         m, "a gateway the update asked to stop was not started again after it exited", run)
     assert _restarts(journey["asked_again"].stdout) == 0 and journey["asked_owed"] == [], fail_with(
         m, f"a restarted gateway was owed again: {journey['asked_owed']}", journey["asked_again"])
+
+
+def test_cancel_keeps_the_ongoing_turn_and_force_stops_it(journey) -> None:
+    _no_error(journey, "controls")
+    rc, text = journey["controls_run"]
+    assert rc == 0 and journey["controls_exited"], fail_with(
+        journey["machine"], f"Windows cancel/force with a live cron turn failed (rc={rc})\n{text}")

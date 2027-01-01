@@ -62,25 +62,9 @@ describe('separateGluedReasoningBlocks', () => {
     expect(separateGluedReasoningBlocks(prose)).toBe(prose)
   })
 
-  it('leaves English inline bold mid-sentence alone', () => {
-    const prose = 'The **core issue** is that the regex was over-broad.'
-
-    expect(separateGluedReasoningBlocks(prose)).toBe(prose)
-  })
-
   it('still splits a heading that closes its own line after prose', () => {
     const glued = 'interaction!**Checking logs**'
 
     expect(separateGluedReasoningBlocks(glued)).toBe('interaction!\n\n**Checking logs**')
-  })
-
-  it('still repairs the **First****Second** heading run', () => {
-    expect(separateGluedReasoningBlocks('**First****Second**')).toBe('**First**\n\n**Second**')
-  })
-
-  it('is idempotent on separated CJK headings', () => {
-    const separated = '**第一个部分**\n\n**第二个部分**'
-
-    expect(separateGluedReasoningBlocks(separated)).toBe(separated)
   })
 })

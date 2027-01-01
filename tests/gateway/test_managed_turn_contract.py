@@ -12,7 +12,7 @@ import pytest
 def assignment(tmp_path, monkeypatch, *, finite=True, unattended=False, yolo=False):
     from gateway.session_local import _bypass_policy
     from gateway.session_managed_worker import _bootstrap
-    from tools.approval import clear_session
+    from approval.gate import clear_session
     clear_session('managed-contract')
     policy = _bypass_policy({'cwd': str(tmp_path), 'model': 'fixture', 'provider': 'custom',
                             'base_url': 'http://127.0.0.1:9/v1', 'ignore_user_config': True}, private_secrets={})
@@ -32,7 +32,7 @@ def test_child_executes_under_finite_policy_and_preserves_receipt(tmp_path, monk
     from agent import managed_worker as worker
     from gateway.session_finite import finite_turn_required, unattended_turn
     from hermes_scope import Fence, current_scope
-    from tools.approval import _yolo_active, clear_session
+    from approval.gate import _yolo_active, clear_session
     frame, _ = assignment(tmp_path, monkeypatch, finite=finite, unattended=unattended)
     frame['scope'].update(epoch=3, generation=8)  # distinct, so a swapped fence is caught
     import hermes_cli.config
@@ -68,7 +68,7 @@ def test_child_executes_under_finite_policy_and_preserves_receipt(tmp_path, monk
 
     class Store:
         def __init__(self, *args): pass
-        def get_messages_as_conversation(self, sid): return []
+        def get_messages_as_conversation(self, sid, **_kwargs): return []
         def flush_token_counts(self): pass
         def finish(self): pass
         def close(self): pass
@@ -87,7 +87,7 @@ def test_child_executes_under_finite_policy_and_preserves_receipt(tmp_path, monk
     monkeypatch.setattr(worker, 'WorkerControls', Controls)
     monkeypatch.setattr('agent.runtime_session_store.WorkerRPC', lambda home: lambda *a, **k: {'owner_epoch': 3})
     monkeypatch.setattr('agent.runtime_session_store.RuntimeSessionStore', Store)
-    monkeypatch.setattr('tools.process_registry.process_registry.recover_from_checkpoint', lambda: None)
+    monkeypatch.setattr('terminal_backends.process_registry.process_registry.recover_from_checkpoint', lambda: None)
     monkeypatch.setattr('run_agent.AIAgent', Agent)
     monkeypatch.setattr('agent.title_generator.wait_for_title_upgrades', lambda: None)
     clear_session('managed-contract')  # the child owns a fresh approval registry
@@ -113,7 +113,7 @@ def test_child_executes_under_finite_policy_and_preserves_receipt(tmp_path, monk
 
 def test_current_yolo_revocation_overrides_frozen_launch(tmp_path, monkeypatch):
     from gateway.session_managed_worker import _bootstrap
-    from tools.approval import disable_session_yolo, clear_session, is_session_yolo_enabled
+    from approval.gate import disable_session_yolo, clear_session, is_session_yolo_enabled
     frame, args = assignment(tmp_path, monkeypatch, yolo=True)
     assert json.loads(frame['policy']['request_json'])['turn_v1']['yolo'] is True
     from gateway.session_managed_worker import worker_turn_scope
@@ -129,7 +129,7 @@ def test_current_yolo_revocation_overrides_frozen_launch(tmp_path, monkeypatch):
 def test_committed_surface_crosses_the_bootstrap_validated_and_one_turn_only(tmp_path, monkeypatch):
     from agent.managed_worker import validate_bootstrap
     from gateway.session_kanban import run_worker_turns
-    from tools.voice_live import VOICE_LIVE_TURN_NOTE
+    from speech.voice.live_policy import VOICE_LIVE_TURN_NOTE
     frame, (authority, ref, row, policy, scope) = assignment(tmp_path, monkeypatch)
     surface = {'surface': 'voice-live', 'voice_context': 'User: UNIQUE_PRIOR_CONTEXT', 'voice_turn': True}
     from gateway.session_managed_worker import _bootstrap
@@ -150,6 +150,27 @@ def test_committed_surface_crosses_the_bootstrap_validated_and_one_turn_only(tmp
     with pytest.raises(ValueError, match='invalid_managed_worker_bootstrap'):
         run_worker_turns(agent, forged, [])
     assert len(seen) == 2
+
+
+def test_a_client_stamp_crosses_the_bootstrap_and_reads_only_inside_its_turn(tmp_path, monkeypatch):
+    """A client-only commit reaches the child: ``surface_turn_client()`` reads it inside the turn,
+    no note or voice route is armed, and the plain turn after it reads nothing."""
+    from agent.managed_worker import validate_bootstrap
+    from gateway.session_kanban import run_worker_turns
+    from gateway.session_managed_worker import _bootstrap
+    from gateway.session_surface import surface_turn_client
+    frame, (authority, ref, row, policy, scope) = assignment(tmp_path, monkeypatch)
+    client = {'name': 'hermes-desktop', 'version': '2.1.0', 'kind': 'desktop'}
+    stamped = validate_bootstrap(json.loads(json.dumps(_bootstrap(
+        authority, ref, {'payload': {**row['payload'], 'surface_v1': {'client': client}}}, policy, scope))))
+    assert json.loads(stamped['policy']['request_json'])['turn_v1']['surface_v1'] == {'client': client}
+    seen = []
+    agent = SimpleNamespace(valid_tool_names=set(), run_conversation=lambda text, **kw: seen.append(
+        (surface_turn_client(), agent._voice_turn_pending, agent._gateway_turn_context_notes)) or {'final_response': 'ok'})
+    run_worker_turns(agent, stamped, [])
+    run_worker_turns(agent, frame, [])
+    assert seen == [(client, False, ''), (None, False, '')]
+    assert surface_turn_client() is None
 
 @pytest.mark.asyncio
 async def test_stop_during_environment_preparation_prevents_bootstrap(tmp_path, monkeypatch):
@@ -188,6 +209,41 @@ async def test_stop_during_environment_preparation_prevents_bootstrap(tmp_path, 
     assert not frames
     assert authority.pending_results['adm']['result']['interrupted'] is True
     assert not authority.pending_stops
+
+
+@pytest.mark.parametrize('raw, cause', [('{bad', json.JSONDecodeError), ('[]', None), ('123', None), ('null', None),
+                                        (123, TypeError), ([], TypeError)])
+def test_worker_turn_scope_rejects_a_corrupt_request_object(raw, cause):
+    """A corrupt owner ``request_json`` is a controlled bootstrap failure, not a raw decode/attribute error."""
+    from gateway.session_managed_worker import worker_turn_scope
+    frame = {'route': 'managed-contract', 'scope': {'execution_id': 'x'}, 'policy': {'request_json': raw}}
+    with pytest.raises(ValueError, match='^invalid_managed_worker_bootstrap$') as raised:
+        with worker_turn_scope(frame):
+            pytest.fail('a corrupt request must not bind a turn')
+    assert (raised.value.__cause__ is not None) is (cause is not None)
+    if cause is not None:
+        assert isinstance(raised.value.__cause__, cause)
+
+
+@pytest.mark.parametrize('request_json', ['{}', '{"turn_v1": null}', None])
+def test_worker_turn_scope_binds_nothing_without_a_turn(request_json):
+    from agent.managed_worker import activity_frame_interval, worker_request
+    from gateway.session_managed_worker import worker_turn_scope
+    frame = {'policy': {'request_json': request_json}}
+    assert worker_request(frame).get('turn_v1') is None
+    assert activity_frame_interval(frame) is None
+    with worker_turn_scope(frame):
+        pass
+
+
+@pytest.mark.parametrize('raw', ['{bad', '[]'])
+def test_worker_frame_readers_reject_a_corrupt_request_object(raw):
+    """The worker's own request reads share the turn scope's controlled failure."""
+    from agent.managed_worker import activity_frame_interval, schedule_outcome_callback
+    frame = {'policy': {'request_json': raw}}
+    for reader in (activity_frame_interval, lambda f: schedule_outcome_callback(f, None)):
+        with pytest.raises(ValueError, match='^invalid_managed_worker_bootstrap$'):
+            reader(frame)
 
 
 def test_shared_tool_events_bound_large_content_without_losing_error_or_path():

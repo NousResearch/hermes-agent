@@ -262,3 +262,74 @@ class TestToolResultPreflightCompression:
         assert result["completed"] is True
         assert result["final_response"] == "Done after one compression"
         assert mock_compress.call_count == 1
+
+
+
+class TestMeasuredShortTurn:
+    """A short turn the provider already priced under the window must survive the rough count a pass leaves.
+
+    Committing a pass drops the usage anchor, so the re-estimate falls back to a rough count that charges
+    the system prompt and every tool schema at heuristic rates. On a schema-heavy short turn that figure
+    can pass the model window while the priced request that just fit did not: failing closed there tells
+    the user to start a new session for a request the provider would have accepted (#181570).
+    """
+
+    PRICED_FITS = 100_000  # provider's count for the last request; +8K reserve stays under 128K
+
+    def _run_short_turn(self, priced_tokens: int) -> Any:
+        from agent.compaction.context_accounting import capture_usage_anchor, set_usage_anchor
+        from agent.compaction.turn import turn_start
+
+        agent: Any = _new_test_agent()
+        compressor = agent.context_compressor
+        compressor.context_length = 128_000
+        compressor.threshold_tokens = 12_000
+        compressor.last_real_prompt_tokens = priced_tokens
+        agent.max_tokens = 8_000
+        # Roughly 50K tokens of system prompt and 120K of tool schema: over the window at heuristic rates,
+        # while the provider priced the same request at `priced_tokens`.
+        system_prompt = "s" * 200_000
+        agent._cached_system_prompt = system_prompt
+        agent.tools = [{
+            "type": "function",
+            "name": "big",
+            "description": "d" * 480_000,
+            "parameters": {"type": "object", "properties": {}},
+        }]
+        messages = [{"role": "user", "content": "hi"}] * 19
+        set_usage_anchor(agent, capture_usage_anchor(priced_tokens, 0, messages))
+        rebuilt = [messages[0], {"role": "assistant", "content": "summary"}, messages[-1]]
+
+        def _commit(msgs, *_args, **_kwargs):
+            # A committed pass: fresh rows, anchor dropped, the next response must re-price the request.
+            set_usage_anchor(agent, None)
+            compressor.last_prompt_tokens = -1
+            compressor.awaiting_real_usage_after_compression = True
+            return rebuilt, system_prompt
+
+        with (
+            patch.object(agent, "_compress_context", side_effect=_commit) as compress,
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            out = turn_start.run_turn_start_compaction(
+                agent, messages=messages, system_message=system_prompt, active_system_prompt=system_prompt,
+                conversation_history=None, current_turn_user_idx=len(messages) - 1,
+                user_message=messages[-1], effective_task_id="task",
+            )
+        assert compress.call_count == 1
+        return out
+
+    def test_measured_short_turn_survives_rough_schema_overcount(self):
+        out = self._run_short_turn(self.PRICED_FITS)
+
+        assert out.compressed is True
+        assert out.blocked is False
+
+    def test_priced_request_over_the_window_still_fails_closed(self):
+        """The guard is narrow: a request the provider already priced past the window keeps failing closed."""
+        from agent.turn_context import PreflightCompressionTimedOut
+
+        with pytest.raises(PreflightCompressionTimedOut):
+            self._run_short_turn(126_000)

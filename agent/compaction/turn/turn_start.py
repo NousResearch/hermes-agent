@@ -324,6 +324,22 @@ def _run_preflight_passes(
         tokens = remaining
 
 
+def _rough_overflow_after_commit(agent: Any, compressor: Any, before: int, after: int) -> bool:
+    """Whether *after* is a rough count that cannot prove the rebuilt request is unsendable.
+
+    A committed pass drops the usage anchor, so the re-estimate charges the system prompt and every tool
+    schema at heuristic rates. On a short, schema-heavy turn that rough figure can pass the model window
+    while the priced request that just fit did not: the provider is the one that can refute it."""
+    from agent.compaction.persistence.locks import request_exceeds_model_window, request_fits_with_output_reserve
+
+    return (
+        not vars(agent).get("_request_pressure_anchored")
+        and flow._awaiting_real_usage(compressor)
+        and request_fits_with_output_reserve(agent, before)
+        and request_exceeds_model_window(agent, after) is True
+    )
+
+
 def _preflight_pass(
     agent: Any, out: CompactionOutcome, compressor: Any, tokens: int, system_message: str | None, effective_task_id: str,
 ) -> int | None:
@@ -333,6 +349,7 @@ def _preflight_pass(
     from agent.turn_interrupt_exit import is_interrupt_requested
 
     rows = len(out.messages)
+    anchored = vars(agent).get("_request_pressure_anchored") is True
     rebuilt = _compress(agent, out, system_message, effective_task_id, tokens, "turn_start_threshold")
     if is_interrupt_requested(agent):
         # A pass that Stop cut short proves nothing; never fail closed on it.
@@ -349,6 +366,12 @@ def _preflight_pass(
         return None
     # Re-estimate so size-only compression (same rows, fewer tokens) counts as progress.
     after = _tc._preflight_request_tokens(agent, out.messages, out.active_system_prompt or "")
+    if anchored and rebuilt and _rough_overflow_after_commit(agent, compressor, tokens, after):
+        # The pass succeeded and the request it produced still fits the window: send it to the provider
+        # instead of failing closed on a rough overcount the commit itself created.
+        _rebaseline(agent, out)
+        flow._reset_retry_state_after_compaction(agent)
+        return None
     if not _tc.compression_made_progress(rows, len(out.messages), tokens, after):
         _tc._fail_closed_after_preflight_timeout(agent, after)
         _tc._fail_closed_on_insufficient_progress(agent, after)

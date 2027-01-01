@@ -1239,6 +1239,15 @@ def _(rid, params: dict) -> dict:
     sid = params.get("session_id", "")
     if retired := _tools_mod("hermes_cli.commands").retired_command_notice(base):
         return _ok(rid, {"output": retired})  # renamed: runs nothing, no slash worker
+    # Owner-only control surface (design §3/§7), live half: the live route answers /reasoning
+    # and /yolo in-process (they change the LIVE agent through the gated config.set writer),
+    # so the worker lane's gate below would never see them and a member's run would only see
+    # config.set's refusal echoed as ordinary output text. The same classifier decides what
+    # is a write; benign and read-only live commands stay open.
+    if live_slash_command(base) and _worker_lane_config_write(base, arg):
+        from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+        if owner_denied(session, profile_home=(session or {}).get("profile_home")):
+            return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     live_output = _live_slash_command_output(sid, session, base, arg)
     if live_output is not None:
         return _ok(rid, {"output": live_output or "(no output)"})

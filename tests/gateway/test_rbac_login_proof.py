@@ -894,7 +894,7 @@ def test_http_owner_gated_route_denies_a_forged_login_claim_and_admits_a_verifie
     calls = []
     job = {"id": "job-1", "enabled": True,
            "origin": {"platform": "tui", "user_id": OWNER_LOGIN, "chat_id": "c1"}}
-    monkeypatch.setattr(cron_router, "_job_profile", lambda job_id, profile: PROFILE)
+    monkeypatch.setattr(cron_router, "_job_profile", lambda job_id, profile, exact=False: PROFILE)
     monkeypatch.setattr(web_server_cron, "_cron_rbac_policy_for_profile", lambda profile: _policy())
     monkeypatch.setattr(web_server_cron, "_notify_cron_provider_for_profile", lambda profile: None)
 

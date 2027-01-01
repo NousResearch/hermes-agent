@@ -164,7 +164,7 @@ def _turn_harness(monkeypatch, cfg, user_id):
 
 def test_role_change_rebuilds_same_role_hits_cache(monkeypatch):
     cfg = _config()
-    runner, turn, route, built = _turn_harness(monkeypatch, cfg, user_id="123")
+    _runner, turn, route, built = _turn_harness(monkeypatch, cfg, user_id="123")
 
     first, reused = turn._resolve_turn_agent(route, "telegram", "", 10, None, {})
     assert not reused and len(built) == 1

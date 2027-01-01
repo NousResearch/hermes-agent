@@ -26,7 +26,7 @@ def _config():
 
 
 def _setup(tmp_path, monkeypatch):
-    monkeypatch.setattr(cron_jobs, "load_jobs", lambda: [])
+    monkeypatch.setattr(cron_jobs, "load_jobs", list)
     monkeypatch.setattr(cron_jobs, "save_jobs", lambda jobs: None)
     store = tmp_path / "cron"
     store.mkdir()

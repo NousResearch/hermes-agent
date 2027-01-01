@@ -869,7 +869,7 @@ def test_http_owner_gated_cron_route_denies_forged_claims_with_403_and_one_warn(
     calls = []
     job = {"id": "job-1", "enabled": True,
            "origin": {"platform": "tui", "user_id": LOGIN, "chat_id": "c1"}}
-    monkeypatch.setattr(cron_router, "_job_profile", lambda job_id, profile: "default")
+    monkeypatch.setattr(cron_router, "_job_profile", lambda job_id, profile, exact=False: "default")
     monkeypatch.setattr(web_server_cron, "_cron_rbac_policy_for_profile",
                         lambda profile: load_toolset_policy(_rbac_config()))
     monkeypatch.setattr(web_server_cron, "_notify_cron_provider_for_profile", lambda profile: None)
@@ -903,7 +903,7 @@ def test_cron_trigger_forward_always_carries_the_login_key(monkeypatch):
 
     forwarded = []
     job = {"id": "job-1", "enabled": True, "last_run_at": None}
-    monkeypatch.setattr(cron_router, "_job_profile", lambda job_id, profile: "default")
+    monkeypatch.setattr(cron_router, "_job_profile", lambda job_id, profile, exact=False: "default")
     monkeypatch.setattr(cron_router, "_call_cron_for_profile",
                         lambda profile, action, *a, **k: job if action == "resolve_job_ref"
                         else {**job, "last_run_at": 1})

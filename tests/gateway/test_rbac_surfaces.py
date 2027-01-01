@@ -6,8 +6,6 @@ local ``subjects.local``) and messaging builds including the shared-group rule
 (only ``default_role``, no per-speaker lookup, Req 24).
 """
 
-import getpass  # noqa: F401  (kept from the earlier local-subject fixture)
-
 from gateway.config import Platform
 from gateway.session import SessionSource
 from gateway.session_contract import SessionActor

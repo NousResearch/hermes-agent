@@ -485,6 +485,15 @@ _LIVE_SLASH_OUTPUT = {
     "reasoning": (None, _format_live_reasoning_output), "yolo": (None, _format_live_yolo_output)}
 
 
+def live_slash_command(name: str) -> bool:
+    """Whether the live route owns ``/<name>`` (a row in ``_LIVE_SLASH_OUTPUT``).
+
+    ``slash.exec`` asks this before it runs the owner gate for the live control surfaces: the
+    route answers them in-process, so the worker lane's gate never sees them.
+    """
+    return (name or "").lstrip("/").lower() in _LIVE_SLASH_OUTPUT
+
+
 def _live_slash_command_output(sid: str, session: Optional[dict], name: str, arg: str) -> Optional[str]:
     """Answer a slash command from the live session instead of the slash worker; None = not ours."""
     name = (name or "").lstrip("/").lower()

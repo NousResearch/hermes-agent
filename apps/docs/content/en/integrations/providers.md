@@ -21,6 +21,7 @@ You need at least one way to connect to an LLM. Use `hermes model` to switch pro
 | **Ramp Router** | `RAMP_ROUTER_API_KEY` in `~/.hermes/.env` (provider: `router`; aliases: `ramp-router`, `ramp`, `router.com`; Responses-native gateway, live account-scoped catalog) |
 | **Fireworks AI** | `FIREWORKS_API_KEY` in `~/.hermes/.env` (provider: `fireworks`; aliases: `fireworks-ai`, `fw`) |
 | **NovitaAI** | `NOVITA_API_KEY` in `~/.hermes/.env` (provider: `novita`, 200+ models, Model API, Agent Sandbox, GPU Cloud) |
+| **LLMBase** | named custom provider in `config.yaml` with `LLMBASE_API_KEY` (OpenAI-compatible, provider: `custom:llmbase`) |
 | **AI Gateway** | `AI_GATEWAY_API_KEY` in `~/.hermes/.env` (provider: `ai-gateway`) |
 | **z.ai / GLM** | `GLM_API_KEY` in `~/.hermes/.env` (provider: `zai`) |
 | **Kimi / Moonshot** | `KIMI_API_KEY` in `~/.hermes/.env` (provider: `kimi-coding`) |
@@ -772,6 +773,65 @@ When switching providers, Hermes persists the base URL and provider to config so
 :::
 
 Everything below follows this same pattern — just change the URL, key, and model name.
+
+---
+
+### LLMBase — Sovereign Open-Source Model Platform
+
+[LLMBase](https://llmbase.ai) is a privacy-focused, sovereign AI platform for
+hosted open-source models. Its inference API speaks the OpenAI-compatible Chat
+Completions protocol, so Hermes can use it as a named custom provider.
+
+Create an API key in the LLMBase dashboard and add it to `~/.hermes/.env`:
+
+```bash
+# ~/.hermes/.env
+LLMBASE_API_KEY=llmbase_...
+```
+
+Then define an `llmbase` entry under `providers:` in `~/.hermes/config.yaml` and
+select it as the default:
+
+```yaml
+# ~/.hermes/config.yaml
+providers:
+  llmbase:
+    api: https://api.llmbase.ai/v1
+    key_env: LLMBASE_API_KEY
+
+model:
+  default: deepseek/deepseek-v4.1-flash
+  provider: custom:llmbase
+```
+
+With this config, `hermes chat` starts on LLMBase. To select it explicitly for
+one run, pass the provider and model:
+
+```bash
+hermes chat --provider custom:llmbase --model deepseek/deepseek-v4.1-flash
+```
+
+Switch LLMBase models mid-session with `/model custom:llmbase:<model>`.
+
+To list available models from LLMBase's OpenAI-compatible model endpoint, export
+the key in your current shell first (Hermes reads `~/.hermes/.env`, but that
+file does not set variables in your shell):
+
+```bash
+export LLMBASE_API_KEY=llmbase_...
+curl https://api.llmbase.ai/v1/models \
+  -H "Authorization: Bearer $LLMBASE_API_KEY"
+```
+
+For agent-focused model discovery, LLMBase also exposes
+`https://api.llmbase.ai/v1/agents/models`.
+
+:::tip[API key types]
+Use a normal inference API key with the `llmbase_...` prefix for Hermes custom
+provider requests. LLMBase chat-agent keys with the `llmbase_chat_...` prefix
+are for subscription-backed agent tools and are not needed for this direct
+OpenAI-compatible setup.
+:::
 
 ---
 

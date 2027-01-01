@@ -6,6 +6,7 @@ export type { StdoutHandle } from './src/hooks/use-stdout.ts'
 export { Ansi } from './src/ink/Ansi.tsx'
 export { evictInkCaches } from './src/ink/cache-eviction.ts'
 export type { EvictLevel, InkCacheSizes } from './src/ink/cache-eviction.ts'
+export { colorize } from './src/ink/colorize.ts'
 export { AlternateScreen } from './src/ink/components/AlternateScreen.tsx'
 export { default as Box } from './src/ink/components/Box.tsx'
 export type { Props as BoxProps } from './src/ink/components/Box.tsx'
@@ -36,6 +37,7 @@ export { createRoot, forceRedraw, default as render, renderSync } from './src/in
 export type { Instance, RenderOptions, Root } from './src/ink/root.ts'
 export { stringWidth } from './src/ink/stringWidth.ts'
 export type { MouseTrackingMode } from './src/ink/termio/dec.ts'
+export * as kittyKeyboard from './src/ink/termio/kitty-keyboard.ts'
 export { wrapAnsi } from './src/ink/wrapAnsi.ts'
 // 'ink-text-input' types deliberately not re-exported here; see
 // src/entry-exports.ts for the full rationale (#31227). Use the

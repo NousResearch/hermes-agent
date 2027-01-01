@@ -6,17 +6,18 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     SUMMARY_PREFIX,
     ContextCompressor,
 )
+import itertools
 
 
 @pytest.fixture()
 def compressor() -> ContextCompressor:
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=100_000,
     ):
         instance = ContextCompressor(
@@ -64,7 +65,7 @@ def _compress(compressor: ContextCompressor, messages: list[dict]) -> list[dict]
 
 
 def _assert_no_adjacent_user_roles(messages: list[dict]) -> None:
-    for previous, current in zip(messages, messages[1:]):
+    for previous, current in itertools.pairwise(messages):
         assert (previous.get("role"), current.get("role")) != ("user", "user")
 
 

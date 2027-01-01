@@ -1,10 +1,10 @@
-"""GET /api/config must not block the event loop on _SKILLS_PROFILE_LOCK.
+"""GET /api/config must not block the event loop while it reads.
 
-Regression for a captured 1.044s gateway stall: the endpoint entered
-``_profile_scope`` (which acquires the process-wide ``_SKILLS_PROFILE_LOCK``)
-directly on the asyncio event loop, so any slow lock-holder in a worker
-thread froze every request and WebSocket in the gateway. The handler now
-runs the scope + ``load_config()`` in ``asyncio.to_thread``.
+Regression for a captured 1.044s gateway stall: the endpoint entered its
+profile scope and ran ``load_config()`` directly on the asyncio event loop, so
+a slow read froze every request and WebSocket in the gateway. The handler now
+runs both in ``asyncio.to_thread``. (It takes no process-wide lock either:
+``test_web_reads_skip_profile_lock.py``.)
 """
 
 import asyncio
@@ -12,6 +12,32 @@ import threading
 import time
 
 import pytest
+import hermes_cli.config as _cfg_mod
+
+
+def _loop_answers_during_config_read(monkeypatch, routes, path: str) -> list[bool]:
+    """GET *path*; for each ``load_config`` of *routes*, did the event loop run a callback before it returned?"""
+    httpx = pytest.importorskip("httpx")
+    from hermes_cli import web_server
+    read, answers = routes.load_config, []
+
+    async def _scenario():
+        loop = asyncio.get_running_loop()
+
+        def _load_config_once_the_loop_answers():
+            answered = threading.Event()
+            loop.call_soon_threadsafe(answered.set)
+            answers.append(answered.wait(5))  # a loop busy in this very call never answers
+            return read()
+
+        monkeypatch.setattr(routes, "load_config", _load_config_once_the_loop_answers)
+        async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=web_server.app), base_url="http://testserver",
+                headers={web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN}) as client:
+            assert (await client.get(path)).status_code == 200
+
+    asyncio.run(_scenario())
+    return answers
 
 
 class TestGetConfigOffLoop:
@@ -35,80 +61,12 @@ class TestGetConfigOffLoop:
         assert isinstance(body, dict)
         assert not any(k.startswith("_") for k in body)
 
-    def test_loop_stays_responsive_while_profile_lock_held(self):
-        """Heartbeats on the request's event loop must keep ticking while
-        another thread holds _SKILLS_PROFILE_LOCK and /api/config is in
-        flight. Before the fix the handler blocked the loop for the full
-        hold; now only the worker thread waits."""
-        try:
-            import httpx
-        except ImportError:
-            pytest.skip("httpx not installed")
-        from hermes_cli import web_server
-
-        hold_s = 1.0
-        release = threading.Event()
-        acquired = threading.Event()
-
-        def _holder():
-            with web_server._SKILLS_PROFILE_LOCK:
-                acquired.set()
-                release.wait(hold_s)
-
-        async def _scenario():
-            holder = threading.Thread(target=_holder)
-            holder.start()
-            # Deterministic gate: wait until the holder has actually taken the
-            # lock (signalled from inside the `with` block) before issuing the
-            # request — no sleep-and-hope race on slow CI machines.
-            loop = asyncio.get_running_loop()
-            assert await loop.run_in_executor(None, acquired.wait, 5), (
-                "holder thread never acquired _SKILLS_PROFILE_LOCK"
-            )
-
-            ticks = 0
-
-            async def _heartbeat(stop: asyncio.Event):
-                # Tick COUNT is the starvation signal, not max gap: when the
-                # handler blocks the loop, this task never runs at all during
-                # the request, so a gap-based assertion passes vacuously.
-                nonlocal ticks
-                while not stop.is_set():
-                    await asyncio.sleep(0.02)
-                    ticks += 1
-
-            stop = asyncio.Event()
-            hb = asyncio.create_task(_heartbeat(stop))
-            # Let the heartbeat task actually start before the request.
-            await asyncio.sleep(0)
-            transport = httpx.ASGITransport(app=web_server.app)
-            try:
-                async with httpx.AsyncClient(
-                    transport=transport, base_url="http://testserver"
-                ) as client:
-                    client.headers[web_server._SESSION_HEADER_NAME] = (
-                        web_server._SESSION_TOKEN
-                    )
-                    resp = await client.get("/api/config")
-            finally:
-                stop.set()
-                release.set()
-                await hb
-                holder.join()
-
-            assert resp.status_code == 200
-            return ticks
-
-        ticks = asyncio.run(_scenario())
-        # The request waits out the ~1s lock hold in a worker thread while
-        # the loop keeps ticking (~50 ticks at 20ms). Pre-fix, the handler
-        # blocked the loop for the whole hold and the heartbeat got ~0
-        # ticks. Threshold is generous so slow CI machines don't flake.
-        assert ticks >= 10, (
-            f"event loop heartbeat only ticked {ticks} time(s) while "
-            "_SKILLS_PROFILE_LOCK was held — /api/config is blocking the "
-            "loop again"
-        )
+    def test_loop_stays_responsive_while_config_is_read(self, monkeypatch):
+        """The request's event loop must keep running callbacks while /api/config reads the config.
+        Before the fix the handler read it on the loop; now only a worker thread waits."""
+        from hermes_cli.web_routers import config_env
+        answers = _loop_answers_during_config_read(monkeypatch, config_env, "/api/config")
+        assert answers and all(answers), "/api/config is blocking the loop again"
 
 
 class TestRouterOffLoop:
@@ -119,74 +77,17 @@ class TestRouterOffLoop:
     def _home(self, _isolate_hermes_home):
         pass
 
-    def test_get_skills_loop_stays_responsive_while_profile_lock_held(self):
-        try:
-            import httpx
-        except ImportError:
-            pytest.skip("httpx not installed")
-        from hermes_cli import web_server
-
-        hold_s = 1.0
-        release = threading.Event()
-        acquired = threading.Event()
-
-        def _holder():
-            with web_server._SKILLS_PROFILE_LOCK:
-                acquired.set()
-                release.wait(hold_s)
-
-        async def _scenario():
-            holder = threading.Thread(target=_holder)
-            holder.start()
-            # Deterministic gate: wait until the holder has actually taken the
-            # lock before issuing the request (see TestGetConfigOffLoop).
-            loop = asyncio.get_running_loop()
-            assert await loop.run_in_executor(None, acquired.wait, 5), (
-                "holder thread never acquired _SKILLS_PROFILE_LOCK"
-            )
-
-            ticks = 0
-
-            async def _heartbeat(stop: asyncio.Event):
-                nonlocal ticks
-                while not stop.is_set():
-                    await asyncio.sleep(0.02)
-                    ticks += 1
-
-            stop = asyncio.Event()
-            hb = asyncio.create_task(_heartbeat(stop))
-            await asyncio.sleep(0)
-            transport = httpx.ASGITransport(app=web_server.app)
-            try:
-                async with httpx.AsyncClient(
-                    transport=transport, base_url="http://testserver"
-                ) as client:
-                    client.headers[web_server._SESSION_HEADER_NAME] = (
-                        web_server._SESSION_TOKEN
-                    )
-                    resp = await client.get("/api/skills")
-            finally:
-                stop.set()
-                release.set()
-                await hb
-                holder.join()
-
-            assert resp.status_code == 200
-            return ticks
-
-        ticks = asyncio.run(_scenario())
-        assert ticks >= 10, (
-            f"event loop heartbeat only ticked {ticks} time(s) while "
-            "_SKILLS_PROFILE_LOCK was held — GET /api/skills is blocking "
-            "the loop"
-        )
+    def test_get_skills_loop_stays_responsive_while_config_is_read(self, monkeypatch):
+        from hermes_cli.web_routers import skills
+        answers = _loop_answers_during_config_read(monkeypatch, skills, "/api/skills")
+        assert answers and all(answers), "GET /api/skills is blocking the loop"
 
 
 class TestConfigMutationLock:
     """Off-loop read-modify-write handlers must not lose concurrent updates.
 
     config.py's _CONFIG_LOCK covers each load/save individually; the span
-    between them is serialized by web_server._CONFIG_MUTATION_LOCK. Two
+    between them is serialized by config_backend.CONFIG_MUTATION_LOCK. Two
     concurrent writers touching DIFFERENT keys must both survive."""
 
     @pytest.fixture(autouse=True)
@@ -207,7 +108,7 @@ class TestConfigMutationLock:
         # Race the two handlers' load→mutate→save spans. This is probabilistic,
         # not deterministically gated: the slow save_config below widens the
         # unserialized race window to ~150ms so a lost update is near-certain
-        # without _CONFIG_MUTATION_LOCK, while remaining impossible with it.
+        # without CONFIG_MUTATION_LOCK, while remaining impossible with it.
         results = []
 
         def _put_theme():
@@ -220,7 +121,7 @@ class TestConfigMutationLock:
 
         # Widen the race window: make save_config slow so an unserialized
         # interleave is near-certain, not just possible.
-        real_save = web_server.save_config
+        real_save = _cfg_mod.save_config
 
         def _slow_save(cfg, **kwargs):
             time.sleep(0.15)
@@ -228,7 +129,7 @@ class TestConfigMutationLock:
 
         threads = []
         try:
-            web_server.save_config = _slow_save
+            _cfg_mod.save_config = _slow_save
             threads = [
                 threading.Thread(target=_put_theme),
                 threading.Thread(target=_put_font),
@@ -238,7 +139,7 @@ class TestConfigMutationLock:
         finally:
             for t in threads:
                 t.join()
-            web_server.save_config = real_save
+            _cfg_mod.save_config = real_save
 
         assert all(code == 200 for _, code in results), results
         cfg = load_config()
@@ -256,7 +157,7 @@ class TestConfigMutationLock:
     def test_plugin_providers_put_serialized_against_other_writers(self):
         """PUT /api/dashboard/plugin-providers does config RMW through
         plugins_cmd._save_context_engine — it must hold the same
-        _CONFIG_MUTATION_LOCK as every other config writer, or a concurrent
+        CONFIG_MUTATION_LOCK as every other config writer, or a concurrent
         locked writer's update gets erased by its stale save."""
         try:
             from starlette.testclient import TestClient
@@ -314,5 +215,5 @@ class TestConfigMutationLock:
         assert (cfg.get("dashboard") or {}).get("theme") == "midnight", (
             "theme write lost to a concurrent plugin-providers write — "
             "PUT /api/dashboard/plugin-providers is not holding "
-            "_CONFIG_MUTATION_LOCK around its read-modify-write span"
+            "CONFIG_MUTATION_LOCK around its read-modify-write span"
         )

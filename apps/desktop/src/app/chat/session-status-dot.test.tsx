@@ -86,3 +86,17 @@ it('draws the color as a bar beside the state, never as a dot', () => {
   expect(marks('idle', '#ff0000')).toEqual({ bar: true, dots: [], inked: false })
   expect(marks('unread', '#ff0000')).toEqual({ ...unread, bar: true })
 })
+
+it('gives the color bar and the dot one slot that is the same in every state', () => {
+  const slot = (state: 'idle' | 'needs-input' | 'unread') => {
+    const { container, unmount } = render(<SessionStatusDotView branchStem="└─ " color="#ff0000" state={state} />)
+    const mark = container.querySelector<HTMLElement>('[data-slot="session-color"]')!
+    const seen = [mark.className, mark.parentElement?.childElementCount]
+    unmount()
+
+    return seen
+  }
+
+  expect(slot('unread')).toEqual(slot('idle'))
+  expect(slot('needs-input')).toEqual(slot('idle'))
+})

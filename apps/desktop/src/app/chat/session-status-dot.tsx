@@ -257,6 +257,18 @@ export function SessionStatusDotView({ state: dotState, color, branchStem, class
   const r = t.sidebar.row
   const variant = DOT_VARIANTS[dotState]
 
+  const dot =
+    dotState === 'idle' ? (
+      <span aria-hidden="true" className={variant.className} />
+    ) : (
+      <span
+        aria-label={variant.ariaLabel?.(r)}
+        className={variant.className}
+        role={variant.role}
+        title={variant.title?.(r)}
+      />
+    )
+
   return (
     <span className={cn('flex items-center gap-0.5', className)}>
       {branchStem ? (
@@ -265,22 +277,13 @@ export function SessionStatusDotView({ state: dotState, color, branchStem, class
         </span>
       ) : null}
       {color ? (
-        <span
-          aria-hidden="true"
-          className="h-2.5 w-0.5 shrink-0 rounded-full"
-          data-slot="session-color"
-          style={{ backgroundColor: color }}
-        />
-      ) : null}
-      {dotState === 'idle' ? (
-        color ? null : <span aria-hidden="true" className={variant.className} />
+        // One width in every state, so a title never moves when the status changes.
+        <span className="flex w-2.5 shrink-0 items-center gap-0.5" data-slot="session-color">
+          <span aria-hidden="true" className="h-2.5 w-0.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+          {dotState === 'idle' ? null : dot}
+        </span>
       ) : (
-        <span
-          aria-label={variant.ariaLabel?.(r)}
-          className={variant.className}
-          role={variant.role}
-          title={variant.title?.(r)}
-        />
+        dot
       )}
     </span>
   )

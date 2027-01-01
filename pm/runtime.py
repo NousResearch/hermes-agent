@@ -115,7 +115,7 @@ def _validate(python: Path, env: dict[str, str]) -> str:
         checked = subprocess.run(
             [str(python), "-I", "-B", "-c",
              "import packaging, tomli_w, truststore; from ruamel.yaml import YAML"],
-            env=env, capture_output=True, text=True, timeout=30,
+            env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:

@@ -101,6 +101,40 @@ def test_cold_worker_bootstrap_reuses_the_requests_cache(tmp_path, monkeypatch):
     assert dict(os.environ) == before
 
 
+@pytest.fixture
+def unusable_stdin():
+    """Descriptor 0 as a directory: open, but Python aborts at startup on it, as on a revoked terminal."""
+    saved, directory = os.dup(0), os.open("/", os.O_RDONLY)
+    os.dup2(directory, 0)
+    try:
+        yield
+    finally:
+        os.dup2(saved, 0)
+        os.close(saved)
+        os.close(directory)
+
+
+@pytest.mark.platforms("posix")
+def test_runtime_is_staged_and_reused_without_a_usable_stdin(tmp_path, unusable_stdin):
+    """#173811: a gateway that outlived its terminal could not validate the PM runtime."""
+    from pm.runtime import prepare_runtime
+
+    uv = shutil.which("uv")
+    assert uv, "the runtime contract requires real uv"
+    python = prepare_runtime(Path(uv), Path(sys.executable), tmp_path / "runtime")
+    assert prepare_runtime(Path(uv), Path(sys.executable), tmp_path / "runtime", offline=True) == python
+
+
+@pytest.mark.platforms("posix")
+def test_target_markers_are_read_without_a_usable_stdin(tmp_path, unusable_stdin):
+    from pm import workspace
+
+    python = tmp_path / "python"  # not this interpreter's own file, which is answered in-process
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    assert workspace._target_environment(python) == workspace._target_environment(Path(sys.executable))
+
+
 @pytest.mark.platforms("macos", "windows")
 def test_sealed_worker_command_uses_only_its_recorded_site(tmp_path, monkeypatch):
     from pm import paths

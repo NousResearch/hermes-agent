@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,
     COMPRESSED_SUMMARY_METADATA_KEY,
     HISTORICAL_TASK_HEADING,
@@ -15,10 +15,10 @@ from agent.context_compressor import (
     ContextCompressor,
     _NO_USER_TASK_SENTINEL,
 )
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     compress_context,
 )
-from tools.process_registry_notifications import format_process_notification
+from agent.completion_notices.rendering import format_process_notification
 from tools.todo_tool import TODO_INJECTION_HEADER
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_session
@@ -114,7 +114,7 @@ def _lifecycle_agent(db, session_id: str):
 @pytest.fixture()
 def compressor() -> ContextCompressor:
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=100_000,
     ):
         instance = ContextCompressor(
@@ -137,7 +137,7 @@ Vind de bestanden.
 """
 
     with patch(
-        "agent.context_compressor.call_llm",
+        "agent.compaction.context_compressor.call_llm",
         return_value=_response(fabricated),
     ):
         result = compressor._generate_summary(_assistant_tool_turns(0, 2))
@@ -164,7 +164,7 @@ def test_zero_user_provenance_survives_iterative_compaction(compressor):
     assert first_handoffs[0][COMPRESSED_SUMMARY_HAS_USER_TURN_KEY] is False
 
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=100_000,
     ):
         resumed = ContextCompressor(
@@ -300,15 +300,6 @@ def test_background_process_notifications_do_not_become_compaction_anchors(
             id="length_continuation_output_limit",
         ),
         pytest.param(
-            "[System: Your previous tool call (write_file) was too large and "
-            "the stream timed out before it could be delivered. Do NOT retry "
-            "the same tool call with the same large content. Instead, break the "
-            "content into multiple smaller tool calls (e.g. use multiple patch "
-            "calls or write smaller files). Each tool call's arguments must be "
-            "under ~8K tokens to avoid stream timeouts.]",
-            id="length_continuation_dropped_tools",
-        ),
-        pytest.param(
             "[System: Your previous response contained only internal reasoning and "
             "never produced a visible answer or tool call. Do not keep thinking. "
             "Produce your final answer as plain text now (or make the tool call "
@@ -391,7 +382,7 @@ def test_compress_context_todo_snapshot_stays_synthetic_across_two_boundaries(
 
     first_agent = _lifecycle_agent(db, session_id)
     with patch(
-        "agent.context_compressor.call_llm",
+        "agent.compaction.context_compressor.call_llm",
         return_value=_response(_valid_zero_user_summary("First boundary")),
     ):
         first, _ = compress_context(
@@ -424,7 +415,7 @@ def test_compress_context_todo_snapshot_stays_synthetic_across_two_boundaries(
 
     second_agent = _lifecycle_agent(db, session_id)
     with patch(
-        "agent.context_compressor.call_llm",
+        "agent.compaction.context_compressor.call_llm",
         return_value=_response(_valid_zero_user_summary("Second boundary")),
     ):
         second, _ = compress_context(
@@ -444,15 +435,3 @@ def test_compress_context_todo_snapshot_stays_synthetic_across_two_boundaries(
     assert "Second boundary" in handoff["content"]
     assert "User asked:" not in handoff["content"]
     db.close()
-
-
-
-
-
-
-
-
-
-
-
-

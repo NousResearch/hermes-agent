@@ -16,17 +16,22 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea'
 import type { DelegationModelRoute, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { findCatalogProvider } from '@/lib/model-options'
+import { persistentReasoningOffered } from '@/lib/model-options'
+import { offeredEfforts } from '@/lib/reasoning-effort'
 
-import { displayProviders, useOwnerCatalog } from '../delegation-model-provider-field'
+import { useOwnerCatalog } from '../delegation-model-provider-field'
 import { ModelSelect } from '../model-select'
+import { providerSelectOptions, resolveCatalogProvider } from '../provider-identity'
 
+import { RouteFallbacks } from './route-fallbacks'
 import {
   draftFromRoute,
   emptyRouteDraft,
   type ModelRouteDraft,
   type RouteField,
   routeFromDraft,
+  routeModelChoice,
+  type RouteModelChoice,
   SERVICE_TIERS,
   validateRouteDraft
 } from './routes'
@@ -49,20 +54,24 @@ interface ModelRouteDialogProps {
 export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSave }: ModelRouteDialogProps) {
   const { t } = useI18n()
   const r = t.settings.model.subagents.routing
-  const { providers } = useOwnerCatalog(scope)
+  const { providers, refreshModels } = useOwnerCatalog(scope)
   const [draft, setDraft] = useState<ModelRouteDraft>(() => (route ? draftFromRoute(route) : emptyRouteDraft()))
   const [submitted, setSubmitted] = useState(false)
   const [touched, setTouched] = useState<Partial<Record<RouteField, boolean>>>({})
   const [busy, setBusy] = useState(false)
   const errors = validateRouteDraft(draft, taken, Boolean(route?.base_url))
-  const selected = findCatalogProvider(providers, draft.provider)
+
+  const resolveProvider = (provider: string) =>
+    resolveCatalogProvider(providers, provider, provider === (route?.provider ?? '') ? route?.base_url : undefined)
+
+  const selected = resolveProvider(draft.provider)
 
   // Offered only when the installed backend runs it (an older plugin would ignore the key) and this account's
   // Codex catalog lists Daybreak for the model (the main model menu's gate).
   const daybreakSupported = routeKeys.includes('daybreak')
 
   const daybreakFor = (provider: string, model: string) =>
-    daybreakSupported && findCatalogProvider(providers, provider)?.capabilities?.[model]?.daybreak === true
+    daybreakSupported && resolveProvider(provider)?.capabilities?.[model]?.daybreak === true
 
   const daybreakOffered = daybreakFor(draft.provider, draft.model)
 
@@ -72,26 +81,43 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
       ? r.daybreakHint
       : r.daybreakUnlisted
 
+  const modelChoice = routeModelChoice(selected, draft.model)
+  const persistent = persistentReasoningOffered(selected?.capabilities, draft.model)
+  const visibleEffort = draft.reasoning_effort === 'persistent' && !persistent ? '' : draft.reasoning_effort || INHERIT
+
   const set = (field: RouteField, value: string) => setDraft(current => ({ ...current, [field]: value }))
   const touch = (field: RouteField) => setTouched(current => ({ ...current, [field]: true }))
 
   const errorFor = (field: RouteField) =>
     (submitted || touched[field]) && errors[field] ? r.errors[errors[field]] : null
 
+  const forRoute = (current: ModelRouteDraft, provider: string, model: string) => {
+    const capabilities = resolveProvider(provider)?.capabilities
+    const resetEffort = current.reasoning_effort === 'persistent' && !persistentReasoningOffered(capabilities, model)
+
+    return {
+      ...current,
+      provider,
+      model,
+      daybreak: current.daybreak && daybreakFor(provider, model),
+      reasoning_effort: resetEffort ? '' : current.reasoning_effort
+    }
+  }
+
   const chooseProvider = (slug: string) => {
-    const models = findCatalogProvider(providers, slug)?.models ?? []
+    const models = resolveProvider(slug)?.models ?? []
 
     // Never carry a model id (or a Daybreak opt-in) over to a provider that does not list it.
     setDraft(current => {
       const model = models.includes(current.model) ? current.model : ''
 
-      return { ...current, provider: slug, model, daybreak: current.daybreak && daybreakFor(slug, model) }
+      return forRoute(current, slug, model)
     })
     touch('provider')
   }
 
   const chooseModel = (model: string) => {
-    setDraft(current => ({ ...current, model, daybreak: current.daybreak && daybreakFor(current.provider, model) }))
+    setDraft(current => forRoute(current, current.provider, model))
     touch('model')
   }
 
@@ -121,7 +147,16 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
 
   return (
     <Dialog onOpenChange={open => !open && !busy && onClose()} open>
-      <DialogContent className="max-w-lg" data-slot="delegation-route-dialog">
+      <DialogContent
+        className="max-w-lg"
+        data-slot="delegation-route-dialog"
+        onEscapeKeyDown={event => {
+          // Escape in a "Custom model…" input only leaves that input; the dialog and its draft stay.
+          if (event.target instanceof Element && event.target.closest('[data-custom-model-input]')) {
+            event.preventDefault()
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{route ? r.dialogEdit : r.dialogNew}</DialogTitle>
           <DialogDescription>{r.dialogDesc}</DialogDescription>
@@ -168,7 +203,7 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
                   <SelectValue placeholder={r.providerPlaceholder} />
                 </SelectTrigger>
                 <SelectContent>
-                  {displayProviders(providers, draft.provider).map(provider => (
+                  {providerSelectOptions(providers, draft.provider, selected).map(provider => (
                     <SelectItem key={provider.slug} value={provider.slug}>
                       {provider.name}
                     </SelectItem>
@@ -184,11 +219,16 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
                   aria-invalid={Boolean(errorFor('model'))}
                   aria-label={r.modelLabel}
                   className="w-full [&_[data-slot=select-value]]:truncate"
-                  models={selected?.models ?? []}
+                  // Remount once the catalog lands: a saved `…-900k` id then shows as its base row, and Radix
+                  // keeps a blank value when the selected item is swapped out from under a mounted Select.
+                  key={selected ? 'catalog' : 'pending'}
+                  models={modelChoice.models}
+                  onRefresh={refreshModels}
                   onValueChange={chooseModel}
                   provider={selected}
                   providerSlug={draft.provider}
-                  value={draft.model}
+                  resolvedSlug={selected?.slug}
+                  value={modelChoice.baseId}
                 />
               </div>
               {errorFor('model') && <FieldHint error>{errorFor('model')}</FieldHint>}
@@ -199,14 +239,14 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
             <Field htmlFor="delegation-route-effort" label={r.effortLabel} optional optionalLabel={r.optional}>
               <Select
                 onValueChange={value => set('reasoning_effort', value === INHERIT ? '' : value)}
-                value={draft.reasoning_effort || INHERIT}
+                value={visibleEffort}
               >
                 <SelectTrigger id="delegation-route-effort">
-                  <SelectValue />
+                  <SelectValue placeholder={draft.reasoning_effort} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={INHERIT}>{r.effortInherit}</SelectItem>
-                  {['none', ...REASONING_EFFORTS].map(effort => (
+                  {offeredEfforts(['none', ...REASONING_EFFORTS], persistent).map(effort => (
                     <SelectItem key={effort} value={effort}>
                       {effort}
                     </SelectItem>
@@ -234,25 +274,23 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
             </Field>
           </div>
 
-          {(daybreakOffered || draft.daybreak) && (
-            <div className="grid items-start gap-4 sm:grid-cols-2">
-              <Field htmlFor="delegation-route-daybreak" label={r.daybreakLabel} optional optionalLabel={r.optional}>
-                <Select
-                  onValueChange={value => setDraft(current => ({ ...current, daybreak: value === 'on' }))}
-                  value={draft.daybreak ? 'on' : 'off'}
-                >
-                  <SelectTrigger id="delegation-route-daybreak">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="off">{r.daybreakOff}</SelectItem>
-                    <SelectItem value="on">{r.daybreakOn}</SelectItem>
-                  </SelectContent>
-                </Select>
-                <FieldHint error={!daybreakOffered}>{daybreakHint}</FieldHint>
-              </Field>
-            </div>
-          )}
+          <RouteExtrasRow
+            choice={modelChoice}
+            daybreak={{
+              hint: daybreakHint,
+              listed: daybreakOffered,
+              on: draft.daybreak,
+              onChange: on => setDraft(current => ({ ...current, daybreak: on }))
+            }}
+            onChooseModel={chooseModel}
+          />
+
+          <RouteFallbacks
+            error={submitted && errors.fallbacks ? r.errors[errors.fallbacks] : null}
+            onChange={patch => setDraft(current => ({ ...current, ...patch }))}
+            scope={scope}
+            value={draft.fallbacks ?? route?.fallback_providers}
+          />
 
           <DialogFooter>
             <Button disabled={busy} onClick={onClose} type="button" variant="ghost">
@@ -265,5 +303,79 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
         </form>
       </DialogContent>
     </Dialog>
+  )
+}
+
+interface DaybreakFieldProps {
+  hint: string
+  listed: boolean
+  on: boolean
+  onChange: (on: boolean) => void
+}
+
+/** The optional per-route row: Daybreak (listed models, or a stored opt-in) beside Context (models with a
+ *  `…-900k` sibling). Absent when neither applies. */
+function RouteExtrasRow({
+  choice,
+  daybreak,
+  onChooseModel
+}: {
+  choice: RouteModelChoice
+  daybreak: DaybreakFieldProps
+  onChooseModel: (model: string) => void
+}) {
+  const showDaybreak = daybreak.listed || daybreak.on
+
+  if (!showDaybreak && !choice.contextId) {
+    return null
+  }
+
+  return (
+    <div className="grid items-start gap-4 sm:grid-cols-2">
+      {showDaybreak && <DaybreakField {...daybreak} />}
+      {choice.contextId && <ContextField choice={choice} onChoose={onChooseModel} />}
+    </div>
+  )
+}
+
+function DaybreakField({ hint, listed, on, onChange }: DaybreakFieldProps) {
+  const r = useI18n().t.settings.model.subagents.routing
+
+  return (
+    <Field htmlFor="delegation-route-daybreak" label={r.daybreakLabel} optional optionalLabel={r.optional}>
+      <Select onValueChange={value => onChange(value === 'on')} value={on ? 'on' : 'off'}>
+        <SelectTrigger id="delegation-route-daybreak">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="off">{r.daybreakOff}</SelectItem>
+          <SelectItem value="on">{r.daybreakOn}</SelectItem>
+        </SelectContent>
+      </Select>
+      <FieldHint error={!listed}>{hint}</FieldHint>
+    </Field>
+  )
+}
+
+/** Standard / Extended for a model with a `…-900k` sibling: picks which of the two ids the route stores. */
+function ContextField({ choice, onChoose }: { choice: RouteModelChoice; onChoose: (model: string) => void }) {
+  const r = useI18n().t.settings.model.subagents.routing
+
+  return (
+    <Field htmlFor="delegation-route-context" label={r.contextLabel} optional optionalLabel={r.optional}>
+      <Select
+        onValueChange={value => onChoose(value === 'extended' && choice.contextId ? choice.contextId : choice.baseId)}
+        value={choice.extended ? 'extended' : 'standard'}
+      >
+        <SelectTrigger id="delegation-route-context">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="standard">{r.contextStandard}</SelectItem>
+          <SelectItem value="extended">{r.contextExtended(choice.size)}</SelectItem>
+        </SelectContent>
+      </Select>
+      <FieldHint>{r.contextHint}</FieldHint>
+    </Field>
   )
 }

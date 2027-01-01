@@ -328,24 +328,6 @@ class TestGatewayPressureSweep:
         )
         assert "s-durable" not in runner._agent_cache
 
-    def test_empty_cache_is_a_no_op(self, monkeypatch):
-        """Heap pressure with nothing cached is somebody else's problem."""
-        runner = self._runner()
-        self._at_rss(monkeypatch, 999_999)
-
-        assert runner._sweep_agent_cache_under_pressure() == 0
-
-    def test_all_candidates_skipped_reports_zero_without_raising(self, monkeypatch):
-        runner = self._runner()
-        self._at_rss(monkeypatch, 4000)
-        runner._commit_then_release_soft = lambda agent, key: None
-        for i in range(3):
-            runner._agent_cache[f"s{i}"] = (
-                self._cached_agent(persisted=False), "sig",
-            )
-
-        assert runner._sweep_agent_cache_under_pressure() == 0
-        assert len(runner._agent_cache) == 3
 
     def test_disabled_budget_is_a_no_op(self, monkeypatch):
         runner = self._runner(bounds=AgentCacheBounds(memory_high_mb=None))

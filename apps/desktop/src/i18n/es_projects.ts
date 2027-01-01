@@ -26,8 +26,10 @@ export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   menuRename: 'Renombrar',
   menuAppearance: 'Apariencia',
   noColor: 'Sin color',
+  defaultIcon: 'Icono predeterminado',
   menuAddFolder: 'Agregar carpeta',
   menuSetActive: 'Establecer activo',
+  menuClearActive: 'Quitar como activo',
   menuDelete: 'Borrar',
   moveToProject: 'Mover a proyecto',
   movedTo: name => `Movido a ${name}`,
@@ -57,6 +59,19 @@ export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   startWorkFailed: 'No se pudo crear el worktree',
   worktreeStaleBackend:
     'Actualiza el backend de Hermes para crear worktrees por esta conexión remota: es anterior a la API de git worktree.',
+  lowDiskTitle: 'No hay espacio en disco suficiente para un worktree nuevo',
+  lowDiskBody: (free, need) =>
+    `Un worktree nuevo necesita ${need} libres en este disco y solo quedan ${free}. Libera espacio con \`hermes worktree prune --emergency\`, o define \`worktree_min_free_gb: 0\` en config.yaml para desactivar esta comprobación.`,
+  lowDiskFree: 'Libre',
+  lowDiskNeeded: 'Necesario',
+  lowDiskRepo: 'Repositorio',
+  lowDiskCreateAnyway: 'Crear de todos modos',
+  lowDiskCreating: 'Creando…',
+  gitInitTitle: '¿Inicializar Git en esta carpeta?',
+  gitInitBody:
+    'Esta carpeta aún no es un repositorio Git. Hermes puede inicializar uno aquí con un primer commit vacío para crear el worktree. Tus archivos quedan como están y no se incluyen en ningún commit. El nuevo worktree estará vacío al principio: no contendrá los archivos que hay ahora en esta carpeta.',
+  gitInitFolder: 'Carpeta',
+  gitInitConfirm: 'Inicializar Git',
   worktreeProjectLabel: 'Proyecto',
   worktreeProjectPlaceholder: 'Buscar proyectos…',
   worktreeProjectNone: 'Ningún proyecto con carpeta',
@@ -82,5 +97,18 @@ export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   reorder: label => `Reordenar ${label}`,
   toggle: (label, open) => `${open ? 'Mostrar' : 'Ocultar'} sesiones de ${label}`,
   showAllCount: (count: number) => `Mostrar las ${count} sesiones`,
-  back: 'Todos los proyectos'
+  back: 'Todos los proyectos',
+  shareAgents: 'Compartir con agentes…',
+  shareAgentsTitle: name => `Compartir «${name}»`,
+  shareAgentsHint: 'Elige qué agentes de este equipo pueden ver este proyecto.',
+  shareAgentsRequired: 'Mantén al menos un agente vinculado.',
+  shareAgentsSave: 'Guardar',
+  sharedWith: agents => `Compartido con ${agents}`,
+  deleteSharedTitle: name => `¿Eliminar «${name}»?`,
+  deleteSharedBody:
+    'Este proyecto está compartido con más de un agente. Elimínalo solo de este agente o bórralo para todos los agentes.',
+  removeFromAgent: agent => `Quitar de ${agent}`,
+  deleteForAllAgents: 'Eliminar para todos los agentes',
+  createShareAgents: 'Compartir con agentes',
+  createShareHint: 'Opcional: los agentes marcados también verán este proyecto.'
 }

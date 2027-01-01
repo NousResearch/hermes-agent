@@ -49,8 +49,20 @@ const TITLE_KEYS = {
   human: 'mentionUser'
 } as const
 
+/** Lower-case handle -> the name shown for it. */
+type MentionNames = ReadonlyMap<string, string>
+
+/** A mention as shown: the agent's name for its handle, where the room has one. A handle at the end of a sentence
+ *  takes its full stop into the token. */
+function shownMention(token: string, names?: MentionNames) {
+  const handle = names?.has(token.toLowerCase()) ? token : token.replace(/[._-]+$/, '')
+  const name = names?.get(handle.toLowerCase())
+
+  return name ? { handle, text: `@${name}${token.slice(handle.length)}` } : null
+}
+
 /** Split one text node into prose and recognized mention spans. */
-export function renderGroupMentionText(text: string, members: GroupMember[], labels: MentionLabels): ReactNode {
+export function renderGroupMentionText(text: string, members: GroupMember[], labels: MentionLabels, names?: MentionNames): ReactNode {
   const parts: ReactNode[] = []
   let last = 0
 
@@ -62,14 +74,16 @@ export function renderGroupMentionText(text: string, members: GroupMember[], lab
     }
 
     const start = match.index ?? 0
+    const shown = kind === 'agent' ? shownMention(match[1], names) : null
+    const label = labels[TITLE_KEYS[kind]]
 
     if (start > last) {
       parts.push(text.slice(last, start))
     }
 
     parts.push(
-      <span className="ref font-medium" data-ref={kind} key={`${start}:${match[0]}`} title={labels[TITLE_KEYS[kind]]}>
-        {match[0]}
+      <span className="ref font-medium" data-ref={kind} key={`${start}:${match[0]}`} title={shown ? `${label} · @${shown.handle}` : label}>
+        {shown?.text ?? match[0]}
       </span>
     )
     last = start + match[0].length
@@ -86,10 +100,10 @@ export function renderGroupMentionText(text: string, members: GroupMember[], lab
   return <Fragment>{parts}</Fragment>
 }
 
-function mapTextChildren(children: ReactNode, members: GroupMember[], labels: MentionLabels): ReactNode {
+function mapTextChildren(children: ReactNode, members: GroupMember[], labels: MentionLabels, names?: MentionNames): ReactNode {
   return Children.map(children, child => {
     if (typeof child === 'string') {
-      return renderGroupMentionText(child, members, labels)
+      return renderGroupMentionText(child, members, labels, names)
     }
 
     if (!isValidElement(child)) {
@@ -99,11 +113,11 @@ function mapTextChildren(children: ReactNode, members: GroupMember[], labels: Me
     const element = child as ReactElement<{ children?: ReactNode }>
 
     if (element.type === Fragment) {
-      return <Fragment>{mapTextChildren(element.props.children, members, labels)}</Fragment>
+      return <Fragment>{mapTextChildren(element.props.children, members, labels, names)}</Fragment>
     }
 
     if (typeof element.type === 'string' && NESTED_INLINE.has(element.type)) {
-      return cloneElement(element, undefined, mapTextChildren(element.props.children, members, labels))
+      return cloneElement(element, undefined, mapTextChildren(element.props.children, members, labels, names))
     }
 
     return child
@@ -114,8 +128,8 @@ function mapTextChildren(children: ReactNode, members: GroupMember[], labels: Me
  *  splitter, applied to the text nodes of its paragraph-level containers
  *  (p / li / td). Nested emphasis is walked so a bot's `**@name**` still
  *  colours; code and links stay literal. */
-export function groupMentionText(members: GroupMember[], labels: MentionLabels) {
-  return (children: ReactNode) => mapTextChildren(children, members, labels)
+export function groupMentionText(members: GroupMember[], labels: MentionLabels, names?: MentionNames) {
+  return (children: ReactNode) => mapTextChildren(children, members, labels, names)
 }
 
 /** Streamdown `components` override (older shells without
@@ -123,10 +137,10 @@ export function groupMentionText(members: GroupMember[], labels: MentionLabels) 
  *  their text through the mention splitter. Nested emphasis is walked
  *  so a bot's `**@name**` still colours; a mention inside a backtick
  *  or a link stays literal on purpose. */
-export function groupMentionComponents(members: GroupMember[], labels: MentionLabels) {
+export function groupMentionComponents(members: GroupMember[], labels: MentionLabels, names?: MentionNames) {
   return {
-    li: ({ children, ...props }: ComponentProps<'li'>) => <li {...props}>{mapTextChildren(children, members, labels)}</li>,
-    p: ({ children, ...props }: ComponentProps<'p'>) => <p {...props}>{mapTextChildren(children, members, labels)}</p>,
-    td: ({ children, ...props }: ComponentProps<'td'>) => <td {...props}>{mapTextChildren(children, members, labels)}</td>
+    li: ({ children, ...props }: ComponentProps<'li'>) => <li {...props}>{mapTextChildren(children, members, labels, names)}</li>,
+    p: ({ children, ...props }: ComponentProps<'p'>) => <p {...props}>{mapTextChildren(children, members, labels, names)}</p>,
+    td: ({ children, ...props }: ComponentProps<'td'>) => <td {...props}>{mapTextChildren(children, members, labels, names)}</td>
   }
 }

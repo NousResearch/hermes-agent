@@ -1,23 +1,22 @@
 /**
  * Tab attention for the Webapp: while the tab is in the background and an
- * event that would raise an OS notification arrives, the tab title alternates
- * between that notification's title and the normal one, and the favicon wears
- * a dot, until the user comes back to the tab. The browser counterpart of
- * Electron's `flashFrame`; it never focuses or navigates on its own.
+ * event that would raise an OS notification arrives, the tab title shows that
+ * notification's title and the favicon wears a dot, until the user comes back
+ * to the tab. The browser counterpart of Electron's `flashFrame`; it never
+ * focuses or navigates on its own.
  */
 
 import { atom } from 'nanostores'
 
 import { hostHas } from '@/lib/host-capabilities'
 
-const FLASH_INTERVAL_MS = 1000
+const RETURN_CHECK_MS = 1000
 const BADGE_COLOR = '#f59e0b'
 
-/** The text shown in place of the normal title right now; null shows the normal title. */
+/** The attention text shown in place of the normal title; null shows the normal title. */
 export const $tabFlashText = atom<null | string>(null)
 
-let label: null | string = null
-let timer: null | ReturnType<typeof setInterval> = null
+let returnCheck: null | ReturnType<typeof setInterval> = null
 const originalIconHrefs = new Map<HTMLLinkElement, string>()
 
 function userIsAway(): boolean {
@@ -41,8 +40,8 @@ function badgeFavicon(): void {
   const image = new Image()
 
   image.onload = () => {
-    // The flash may have ended while the icon loaded.
-    if (!originalIconHrefs.size) {
+    // The flash may have ended, or the icon changed, while this one loaded.
+    if (originalIconHrefs.get(links[0]) !== source) {
       return
     }
 
@@ -78,13 +77,24 @@ function restoreFavicon(): void {
   originalIconHrefs.clear()
 }
 
+/** Change the icon the tab rests on. A badge already up moves onto the new one. */
+export function setTabIcon(href: string): void {
+  const badged = originalIconHrefs.size > 0
+
+  restoreFavicon()
+  iconLinks().forEach(link => (link.href = href))
+
+  if (badged) {
+    badgeFavicon()
+  }
+}
+
 function stop(): void {
-  if (timer) {
-    clearInterval(timer)
+  if (returnCheck) {
+    clearInterval(returnCheck)
   }
 
-  timer = null
-  label = null
+  returnCheck = null
   $tabFlashText.set(null)
   restoreFavicon()
   window.removeEventListener('focus', onReturn)
@@ -104,23 +114,12 @@ export function flagTabAttention(text: string): void {
     return
   }
 
-  label = text
   $tabFlashText.set(text)
   badgeFavicon()
 
-  if (timer) {
-    return
-  }
-
   window.addEventListener('focus', onReturn)
   document.addEventListener('visibilitychange', onReturn)
-  timer = setInterval(() => {
-    if (!userIsAway()) {
-      stop()
-
-      return
-    }
-
-    $tabFlashText.set($tabFlashText.get() === null ? label : null)
-  }, FLASH_INTERVAL_MS)
+  // Coming back into an embedded frame fires neither event here; this only
+  // looks for the return and never touches the text.
+  returnCheck ??= setInterval(onReturn, RETURN_CHECK_MS)
 }

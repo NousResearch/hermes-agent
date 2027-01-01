@@ -4,6 +4,7 @@ the passed fences a bind keeps, the mutation receipt check, the delete a mutatio
 import json
 
 from persistence.authority.runtime import mutation_receipt_key
+from persistence.core.errors import AuthorityRefusal
 
 from ._runtime import _text, identity_key
 
@@ -67,8 +68,20 @@ def delete_in_transaction(holder, conn, session_id, payload, *, media_root, owne
     from ..conversation._store.messages import _bump_conversation_generation
     from ..conversation._store.retirement import retire_sessions
     targets = delete_targets(conn, session_id, owner)
+    if payload.get('keep_pinned'):
+        # In the writer's transaction, over the writer's own target walk: a pin set after the caller's
+        # preview, or on a segment or delegate child the listing never showed, still refuses.
+        if conn.execute('SELECT 1 FROM sessions WHERE COALESCE(pinned, 0) = 1 AND id IN (SELECT value FROM json_each(?))',
+                        (json.dumps(targets),)).fetchone() is not None:
+            raise AuthorityRefusal('session_pinned', field='session_id', detail='the delete would remove a pinned chat')
     require_idle(holder, conn, targets)
     retire_sessions(conn, targets, media_root=media_root)
+    # A deleted chat's legacy binding goes with it once no receipt is left for it to bind (a pruned reset ancestor's
+    # receipt, kept for the segments still living, keeps its binding too).
+    from ..conversation._store.local import POLICY_PREFIX
+    from ..conversation._store.local_migration import LEGACY_PREFIX
+    conn.executemany('DELETE FROM state_meta WHERE key=? AND NOT EXISTS (SELECT 1 FROM state_meta WHERE key=?)',
+                     [(LEGACY_PREFIX + sid, POLICY_PREFIX + sid) for sid in targets])
     for sid in targets:
         _bump_conversation_generation(holder, conn, sid, 'session_reset')
         conn.execute('UPDATE sessions SET parent_session_id=NULL, runtime_revision=runtime_revision+1 WHERE parent_session_id=?', (sid,))

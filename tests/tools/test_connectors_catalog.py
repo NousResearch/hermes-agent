@@ -106,13 +106,13 @@ def _approve(env=None):
 
 def test_only_a_desktop_session_carries_the_tool():
     import model_tools
-    import toolsets
+    from tools import toolsets
     from hermes_cli.config_defaults import DEFAULT_CONFIG
-    from tools.tool_search import is_deferrable_tool_name
+    from tools.deferral import is_deferrable_tool_name
 
     # A config may name the toolset; `all` never brings it in.
-    assert "manage_catalog" in model_tools._select_tool_names(["catalog", "web"], None, quiet_mode=True)
-    assert "manage_catalog" not in model_tools._select_tool_names(None, None, quiet_mode=True)
+    assert "manage_catalog" in toolsets._select_tool_names(["catalog", "web"], None, quiet_mode=True)
+    assert "manage_catalog" not in toolsets._select_tool_names(None, None, quiet_mode=True)
     assert "manage_catalog" not in toolsets.resolve_toolset("all")
     # The agent's own session platform decides whether it keeps the tool.
     for platform in ("cli", "tui", "telegram", "cron", None):
@@ -123,7 +123,7 @@ def test_only_a_desktop_session_carries_the_tool():
 
 
 def _desktop_child_toolsets():
-    from tools.delegate_tool_toolsets import _resolve_child_toolsets
+    from agent.subagents.toolsets import _resolve_child_toolsets
     parent = SimpleNamespace(enabled_toolsets=["catalog", "web"], disabled_toolsets=None)
     return _resolve_child_toolsets(parent, None, "leaf")
 
@@ -132,7 +132,7 @@ def _desktop_child_toolsets():
 def test_a_session_off_the_desktop_never_hears_of_the_tool_even_through_tool_search(monkeypatch, platform):
     """A CLI config naming ``catalog``, and a delegate child of a desktop chat, lose manage_catalog from
     the direct tools, the tool_search listing and the bridge's search, not just from the direct tools."""
-    import model_tools
+    from tools import calls as call_path
     from agent.agent_init import _load_tools
 
     monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
@@ -141,7 +141,7 @@ def test_a_session_off_the_desktop_never_hears_of_the_tool_even_through_tool_sea
     agent = SimpleNamespace(quiet_mode=True, platform=platform, enabled_toolsets=enabled, disabled_toolsets=disabled)
 
     _load_tools(agent, enabled, disabled)
-    found = json.loads(model_tools.handle_function_call(
+    found = json.loads(call_path.handle_function_call(
         "tool_search", {"queries": ["catalog plugin install"]},
         enabled_toolsets=agent.enabled_toolsets, disabled_toolsets=agent.disabled_toolsets))
 

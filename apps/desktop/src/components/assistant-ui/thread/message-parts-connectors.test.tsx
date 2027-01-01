@@ -87,6 +87,7 @@ function view(sessionId: string, storedId: string): SessionView {
     $reasoningEffortWire: atom(''),
     $runtimeId: atom(sessionId),
     $storedId: atom(storedId),
+    $transcriptStoredId: atom(storedId),
     $turnStartedAt: atom(null),
     kind: 'primary'
   }
@@ -120,5 +121,12 @@ describe('manage_connections routing outside guided onboarding', () => {
       expect(screen.getAllByRole('button', { name: 'Connect' })).toHaveLength(2)
     })
     expect(screen.queryByText(/running manage connections/i)).toBeNull()
+
+    // A row waiting on one decision carries no empty circle and no catalog type badge.
+    for (const row of window.document.querySelectorAll('[data-connector-row]')) {
+      expect(row.querySelector('[role="status"] svg')).toBeNull()
+    }
+    expect(screen.queryByText('Plugin')).toBeNull()
+    expect(screen.queryByText('Skill')).toBeNull()
   })
 })

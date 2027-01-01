@@ -106,6 +106,8 @@ class GoalReminder(AutomaticPrompt):
         elif mgr.is_waiting(resuming=True) or not mgr.is_active():
             return None
         if self.owner == (mgr.session_id, mgr.state.created_at, mgr.state.round):
+            if mgr.state.edited_round_key and not self.verify_at:  # the whole prompt: an edit may replace the contract
+                return mgr.next_continuation_prompt(queued=str(self))
             # Keep the original gate diagnostics or blocker instructions, even for multiline goals.
             return str(self).replace(f"\nGoal: {self.objective}\n", f"\nGoal: {mgr.state.goal}\n", 1)
         return None

@@ -225,13 +225,14 @@ def _gate(mgr, arg, authorize_gate):
 
 
 def _typed_goal(arg, expand):
-    """``(headline, contract or None)`` of typed goal text, collapsed pastes in the contract unfolded."""
+    """``(headline, contract or None)`` of typed goal text, collapsed pastes in the contract unfolded;
+    the headline is empty when only contract lines were typed."""
     headline, contract = goals.parse_contract(arg)
     if contract.is_empty():
         return headline or arg, None
     if expand:
         contract = replace(contract, **{field: expand(text) for field, text in contract.to_dict().items()})
-    return headline or arg, contract
+    return headline, contract
 
 
 def _edit(mgr, arg, expand=None):
@@ -243,9 +244,9 @@ def _edit(mgr, arg, expand=None):
                                  "(/goal -- edit … for a goal that starts with 'edit').", error=True)
     previous = mgr.state.goal
     typed, contract = _typed_goal(arg, expand)
-    state = mgr.edit(expand(typed) if expand else typed, contract=contract)
+    state = mgr.edit((expand(typed) if expand else typed) if typed else previous, contract=contract)
     output = (f"✎ Goal updated ({state.status}, {state.turns_used}/{state.max_turns} turns kept): "
-              f"{typed if expand else state.goal}\n  was: {previous}")
+              f"{typed if typed and expand else state.goal}" + (f"\n  was: {previous}" if typed else ""))
     if contract:
         output += f"\nCompletion contract:\n{state.contract.render_block()}"
     return GoalCommandResult(output)
@@ -265,6 +266,7 @@ def _set(mgr, arg, *, drafting, last_user_message, render, progress, expand=None
         typed = arg
     else:
         typed, contract = _typed_goal(arg, expand)
+        typed = typed or arg
     previous = mgr.state.goal if mgr.has_goal() else ""
     state = mgr.set(expand(typed) if expand else typed, contract=contract)
     output = render("gateway.goal.set", "⊙ Goal set ({budget}-turn budget): {goal}",

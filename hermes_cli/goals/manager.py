@@ -1348,15 +1348,15 @@ class GoalManager:
         )
         return self._save()
 
-    def edit(self, text: str, *, expected_title: str | None = None, expected_created_at: float | None = None,
-             contract: Optional[GoalContract] = None) -> GoalState:
+    def edit(self, text: str, *, expected_title: str | None = None, expected_created_at: float | None = None, contract: Optional[GoalContract] = None) -> GoalState:
         """Edit the objective (and ``contract``, if given) without restarting the round or replacing a concurrent update."""
         state = self._require_goal(expected_title, expected_created_at)
         if not text.strip():
             raise ValueError("goal text is empty")
         def apply(goal: GoalState) -> None:
             goal.edited_round_key, goal.goal = goal_round_key(goal), text.strip()
-            goal.contract = contract or goal.contract
+            if contract and contract != goal.contract:
+                goal.contract, goal.evidence = contract, {}  # proof against the old contract, as in set_contract
         return self._mutate(state, apply)
 
     def _mutate(self, state: GoalState, apply: Callable[[GoalState], None], *, guarded: bool = True) -> GoalState:

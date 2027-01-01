@@ -242,6 +242,14 @@ def test_edit_rewords_goal_in_place_keeping_progress():
     assert 'was: ship the parser' in result.output
     _dispatch(goals.GoalManager(session_id=mgr.session_id), 'edit lexer only\nverify: lexer tests pass')
     assert goals.load_goal(mgr.session_id).contract.verification == 'lexer tests pass'
+    # Contract lines alone keep the objective; results proven against the old contract are dropped with it.
+    proven = goals.GoalManager(session_id=mgr.session_id)
+    proven.state.evidence = {'keep the CLI flags': ['done', 'flags ok']}
+    proven._save()
+    only_contract = _dispatch(goals.GoalManager(session_id=mgr.session_id), 'edit verify: npm test')
+    state = goals.load_goal(mgr.session_id)
+    assert (state.goal, state.contract.verification, state.evidence) == ('lexer only', 'npm test', {})
+    assert 'lexer only' in only_contract.output
     mgr.clear()
     fresh = goals.GoalManager(session_id=mgr.session_id)
     assert _dispatch(fresh, 'edit something').error and goals.load_goal(mgr.session_id).status == 'cleared'
@@ -252,6 +260,7 @@ def test_edit_while_the_judge_runs_survives_and_keeps_the_loop_going(monkeypatch
     goals._DB_CACHE.clear()
     mgr = goals.GoalManager(session_id='edit-during-judge')
     mgr.set('ship the parser')
+    mgr.state.evidence = {'ship the parser': ['done', 'parser shipped']}
 
     def judge(*_args, **_kwargs):
         edited = _dispatch(goals.GoalManager(session_id=mgr.session_id), 'edit ship the lexer\nverify: lexer tests pass')

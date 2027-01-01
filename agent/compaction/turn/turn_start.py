@@ -186,7 +186,8 @@ def _needs_assembled_check(agent: Any, tokens: int, measured: int) -> bool:
     if not vars(agent).get("_request_pressure_anchored"):
         return vars(agent).get("_usage_anchor") is not None
     return (
-        request_fits_with_output_reserve(agent, measured)
+        # The previous response priced the input, not this turn's output cap.
+        request_exceeds_model_window(agent, measured) is False
         and request_exceeds_model_window(agent, tokens) is False
         and not request_fits_with_output_reserve(agent, tokens)
     )

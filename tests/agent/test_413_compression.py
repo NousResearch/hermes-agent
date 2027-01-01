@@ -332,8 +332,7 @@ class TestMeasuredShortTurn:
         from agent.turn_context import PreflightCompressionTimedOut
 
         with pytest.raises(PreflightCompressionTimedOut):
-            self._run_short_turn(126_000)
-
+            self._run_short_turn(129_000)  # past the 128K window, so no pass can vouch for it
 
 
 class TestShortTurnFollowUps:
@@ -362,7 +361,7 @@ class TestShortTurnFollowUps:
             "type": "function", "name": "big", "description": "d" * 480_000,
             "parameters": {"type": "object", "properties": {}},
         }]
-        history = [{"role": "user", "content": "hi"}] * 18
+        history = [{"role": "assistant" if i % 2 else "user", "content": "hi"} for i in range(18)]
         # Reserve growth: the anchor priced the turn so far and the new input adds ~6k tokens on top.
         input_text = "q" * 24_000
         messages = [*history, {"role": "user", "content": "go" if rewind else input_text}]
@@ -398,9 +397,81 @@ class TestShortTurnFollowUps:
 
         assert result["completed"] is True
         assert result["final_response"] == "Answer"
-        assert agent.client.chat.completions.create.call_count == 1
-        assert "turn_start_threshold" not in triggers  # the assembled pass owns this measurement
+        call, = agent.client.chat.completions.create.call_args_list
+        assert triggers == ["pre_api"]  # the assembled pre-API pass owns this measurement
+        assert any(m.get("content") == "summary" for m in call.kwargs["messages"])
         # What the provider priced still fits the window it accepts, output reserve included.
         assert request_fits_with_output_reserve(
             agent, agent.context_compressor.last_real_prompt_tokens
         ) is True
+
+
+class TestOutputCapGrowth:
+    """A follow-up under a bigger output cap must not be refused on the previous, smaller cap's reading.
+
+    The provider priced the last request, not this turn's output cap: when the cap grows from 16K to 18K the
+    previous prompt no longer "fits with the reserve" even though it sits inside the window. Turn start owns
+    no decision there; the assembled pre-API pass compacts and sends a request that does fit.
+    """
+
+    WINDOW = 128_000
+    THRESHOLD = 60_000
+
+    def test_follow_up_with_a_larger_reserve_still_sends_and_fits(self, agent):
+        import json
+
+        from agent.compaction.context_accounting import capture_usage_anchor, set_usage_anchor
+
+        compressor = agent.context_compressor
+        compressor.context_length = self.WINDOW
+        compressor.threshold_tokens = self.THRESHOLD
+        agent.max_tokens = 16_000
+        agent._cached_system_prompt = "s" * 320_000  # ~80K tokens
+        agent.tools = [{
+            "type": "function", "name": "big", "description": "d" * 60_000,
+            "parameters": {"type": "object", "properties": {}},
+        }]
+        history = [{"role": "assistant" if i % 2 else "user", "content": "x" * 3_400} for i in range(18)]
+        sizes: list[int] = []
+
+        def _strict(**kwargs):
+            body = len(json.dumps(kwargs, default=str)) // 4
+            sizes.append(body)
+            assert body + agent.max_tokens <= self.WINDOW, f"provider refused {body:,}+{agent.max_tokens:,}"
+            return _mock_response("Answer", "stop", usage={
+                "prompt_tokens": body, "completion_tokens": 5, "total_tokens": body + 5,
+            })
+
+        agent.client.chat.completions.create.side_effect = _strict
+        rebuilt = [history[0], {"role": "assistant", "content": "summary"}, {"role": "user", "content": "go"}]
+        triggers: list[str] = []
+
+        def _commit(msgs, *_args, trigger=None, **_kwargs):
+            triggers.append(trigger)
+            set_usage_anchor(agent, None)
+            compressor.last_prompt_tokens = -1
+            compressor.awaiting_real_usage_after_compression = True
+            return rebuilt, agent._cached_system_prompt
+
+        with (
+            patch.object(agent, "_compress_context", side_effect=_commit),
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            first = agent.run_conversation("open", conversation_history=history)
+            priced = compressor.last_real_prompt_tokens
+            # The provider priced the turn so far; the cap grows and the follow-up lands on top.
+            set_usage_anchor(agent, capture_usage_anchor(priced, 0, history))
+            agent.max_tokens = 18_000
+            second = agent.run_conversation("f" * 2_000, conversation_history=history)
+
+        assert first["completed"] is True
+        assert second["completed"] is True
+        assert second["final_response"] == "Answer"
+        assert triggers == ["pre_api"]
+        sent = agent.client.chat.completions.create.call_args.kwargs["messages"]
+        assert any(m.get("content") == "summary" for m in sent)
+        # The old cap-only fit test declined the guard here; the window test does not.
+        assert priced + 18_000 > self.WINDOW > priced
+        assert sizes[-1] + 18_000 <= self.WINDOW

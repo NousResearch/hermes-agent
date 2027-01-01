@@ -730,11 +730,13 @@ const upsertSession = (rows: SessionInfo[], session: SessionInfo, ownerKey?: Ses
 function livePathForRepo(repoRoot: string, session: SessionInfo): string {
   const cwd = (session.cwd || '').trim()
 
+  const persistedRoot = (session.git_repo_root || '').trim()
+  if (isShare(cwd) && persistedRoot && checkoutKey(persistedRoot) !== checkoutKey(repoRoot)) {
+    return ''
+  }
   if (cwd) {
     return cwd
   }
-
-  const persistedRoot = (session.git_repo_root || '').trim()
 
   return persistedRoot && pathKey(persistedRoot) === pathKey(repoRoot) ? persistedRoot : ''
 }
@@ -757,16 +759,22 @@ function liveLaneForRepo(
     return null
   }
 
-  if (isShare(sessionPath)) {
-    const nested = sessionPath.match(/^(.*)[/\\]\.claude[/\\]worktrees[/\\]([^/\\]+)/)
-    if (nested && checkoutKey(nested[1]) === checkoutKey(repoRoot)) {
+  // Match only a marker directly below the repository on a share. Nested
+  // folders named .worktrees must not move a live chat when history reloads.
+  const underRoot = (candidate: string) => checkoutKey(candidate) === checkoutKey(repoRoot)
+  const share = isShare(sessionPath)
+  if (share) {
+    const nested = sessionPath.match(/^(.*?)[/\\]\.claude[/\\]worktrees[/\\]([^/\\]+)/)
+    if (nested && underRoot(nested[1])) {
       return { id: nested[0], isMain: false, isGit: false, label: nested[2], path: nested[0], sessions: [] }
     }
   }
 
-  const wt = sessionPath.match(/^(.*[/\\]\.worktrees)[/\\]([^/\\]+)/)
+  const wt = share
+    ? sessionPath.match(/^(.*?[/\\]\.worktrees)[/\\]([^/\\]+)/)
+    : sessionPath.match(/^(.*[/\\]\.worktrees)[/\\]([^/\\]+)/)
 
-  if (wt) {
+  if (wt && (!share || checkoutKey(wt[1]) === checkoutKey(repoRoot) + '/.worktrees')) {
     const [worktreeRoot, worktreesDir, slug] = [wt[0], wt[1], wt[2]]
 
     return /^t_[0-9a-f]+$/.test(slug)

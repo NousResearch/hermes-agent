@@ -192,7 +192,7 @@ def needs_git_metadata(row) -> bool:
 
 
 def history_resolver(persistence, sessions, extra_paths=()):
-    """Resolve exact saved paths without probing shares or leaking across profiles."""
+    """Reuse known checkout roots without probing shares or crossing profiles."""
     if os.name != "nt" or persistence is None:
         return resolve
     if not any(is_unc_path(s.get("cwd") or "") for s in sessions) and not any(map(is_unc_path, extra_paths)):
@@ -213,7 +213,27 @@ def history_resolver(persistence, sessions, extra_paths=()):
                 pairs[key] = None
 
     def lookup(path):
-        return resolve(path) or (pairs.get(checkout_key(path)) if is_unc_path(path) else None)
+        if not is_unc_path(path):
+            return resolve(path)
+        key = checkout_key(path)
+        if key in pairs:
+            return pairs[key]
+        if exact := _cache.cached_pair(key):
+            return exact
+        # Older sessions may predate checkout metadata. Only inherit a known
+        # checkout boundary, never a sibling's cwd or an ambiguous old path.
+        parent = os.path.dirname(key)
+        while parent != key:
+            key = parent
+            if os.path.basename(key) in {".worktrees", ".claude"}:
+                break
+            if key in pairs and pairs[key] is None:
+                break
+            candidate = pairs.get(key) or _cache.cached_pair(key)
+            if candidate and checkout_key(candidate["worktree_root"]) == key:
+                return candidate
+            parent = os.path.dirname(key)
+        return None
 
     return lookup
 

@@ -374,6 +374,22 @@ def test_nested_share_worktrees_remain_folder_targets_without_a_git_probe():
 
 
 @pytest.mark.platforms("windows")
+def test_reused_share_checkout_does_not_overwrite_the_recorded_repository():
+    first, second = "//host/share/first", "//host/share/second"
+    checkout = "//host/share/linked"
+    rows = [_session(checkout, repo_root=root) for root in (first, second)]
+    current = _resolver({checkout: (second, checkout)})
+    tree = pt.build_tree([_project("p_share", "Team", ["//host/share"])], rows, [], resolve=current, hydrate=True)
+    project, = tree["projects"]
+    repos = {repo["path"]: repo for repo in project["repos"]}
+    assert {path for path, repo in repos.items() if repo["sessionCount"]} == {first, second}
+    for row in rows:
+        root = row["git_repo_root"]
+        assert pt._session_repo_root(row, current) == root
+        assert repos[root]["groups"][0]["sessions"] == [row]
+
+
+@pytest.mark.platforms("windows")
 def test_unc_sibling_name_does_not_prove_a_checkout_was_deleted():
     root = "//host/share/repo"
     sibling = root + "-topic"

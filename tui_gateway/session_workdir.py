@@ -1004,6 +1004,11 @@ def _persist_session_git_meta(session: dict, cwd: str, generation: int) -> None:
                 return
             with _session_db(db_session) as db, _persistence_for(db) as persistence:
                 if persistence is not None:
+                    if git_probe.is_unc_path(cwd):
+                        existing = persistence.sessions.get(session_key)
+                        recorded = existing.git_repo_root if existing and existing.cwd == cwd else None
+                        if recorded and git_probe.checkout_key(recorded) != git_probe.checkout_key(root):
+                            return
                     persistence.sessions.publish_git_metadata(
                         session_key, cwd, generation, branch, root, **git_probe.checkout_fields(cwd, root))
         except Exception:

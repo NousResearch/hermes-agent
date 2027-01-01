@@ -131,3 +131,20 @@ def test_forked_child_can_warm_new_roots(counted):
                 os._exit(status)
     assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
     assert git_probe._warm_executor() is parent_pool
+
+
+@pytest.mark.platforms("windows")
+def test_share_history_uses_known_checkout_for_older_subfolders_and_rejects_conflicts(counted):
+    from types import SimpleNamespace
+
+    root = "//files.example.invalid/group/repo"
+    checkout = "//files.example.invalid/group/linked"
+    rows = [SimpleNamespace(cwd=checkout + "/src", git_repo_root=root, git_worktree_root=checkout)]
+    db = SimpleNamespace(sessions=SimpleNamespace(saved_checkouts=lambda: rows))
+    resolve = git_probe.history_resolver(db, [{"cwd": checkout + "/docs"}])
+    assert resolve(checkout + "/docs") == {"repo_root": root, "worktree_root": checkout}
+    assert resolve(checkout + "/.worktrees/other/src") is None
+    assert resolve(checkout + "-other/docs") is None
+    rows.append(SimpleNamespace(cwd=checkout, git_repo_root=root + "-other", git_worktree_root=checkout))
+    assert git_probe.history_resolver(db, [{"cwd": checkout}])(checkout + "/docs") is None
+    assert counted == []

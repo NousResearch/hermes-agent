@@ -231,9 +231,17 @@ def _share_folder(cwd: str, root: str, branch: str, resolve: Optional[Resolve]) 
     return _placement(root, cwd, base_name(cwd) or cwd, cwd, False, False, is_git=False)
 
 
+def _session_checkout(cwd: str, saved: str, resolve: Optional[Resolve]) -> Optional[dict]:
+    """A share folder can be reused. A different checkout must not move an old chat."""
+    info = resolve(cwd) if cwd and resolve else None
+    if info and saved and is_unc_path(cwd) and checkout_key(info.get("repo_root") or "") != checkout_key(saved):
+        return None
+    return info
+
+
 def _place(
         cwd: str, branch: str, resolve: Optional[Resolve], persisted_root: str) -> Optional[dict]:
-    info = resolve(cwd) if resolve else None
+    info = _session_checkout(cwd, persisted_root, resolve)
     if info and info.get("repo_root") and info.get("worktree_root"):
         repo_root, worktree_root = info["repo_root"], info["worktree_root"]
         same = checkout_key(worktree_root) == checkout_key(repo_root) if is_unc_path(worktree_root) else (
@@ -276,11 +284,9 @@ def _place_session(session: dict, resolve: Optional[Resolve]) -> Optional[dict]:
 def _session_repo_root(session: dict, resolve: Optional[Resolve]) -> str:
     """The COMMON repo root a session belongs to (folds linked worktrees)."""
     cwd = _field(session, "cwd")
-    if cwd and resolve:
-        info = resolve(cwd)
-        if info and info.get("repo_root"):
-            return info["repo_root"]
-    return _field(session, "git_repo_root")
+    root = _field(session, "git_repo_root")
+    info = _session_checkout(cwd, root, resolve)
+    return (info or {}).get("repo_root") or root
 
 
 def _lane_sort_key(group: dict) -> tuple:
@@ -341,7 +347,7 @@ def _build_repos(
 
     When *include_unplaced* is True (explicit Tier 1 projects), sessions with no cwd or git root
     keep a synthetic folder-less lane so ``projects.project_sessions`` never drops them."""
-    lanes: dict[str, tuple[dict, dict]] = {}  # lane identity -> (group, placement)
+    lanes: dict[tuple[str, str], tuple[dict, dict]] = {}  # lane identity -> (group, placement)
     unplaced: list[dict] = []
     place = _placement_memo(resolve)
     lane_key = cache(_lane_key)
@@ -351,7 +357,8 @@ def _build_repos(
             if include_unplaced:
                 unplaced.append(session)
             continue
-        lane_identity = lane_key(placement["lane_key"])
+        owner = placement["repo_key"]
+        lane_identity = (checkout_key(owner) if is_unc_path(owner) else "", lane_key(placement["lane_key"]))
         if lane_identity not in lanes:
             group = dict(zip(_LANE_FIELDS, (placement[k] for k in _PLACEMENT_LANE_KEYS)))
             group["sessions"] = []
@@ -366,7 +373,8 @@ def _build_repos(
         if include_lane_counts:
             group["sessionCount"] = len(group["sessions"])
         repo_key = placement["repo_key"]
-        repo = repos.setdefault(_path_key(repo_key), _repo_node(repo_key, placement["repo_label"]))
+        identity = checkout_key(repo_key) if is_unc_path(repo_key) else _path_key(repo_key)
+        repo = repos.setdefault(identity, _repo_node(repo_key, placement["repo_label"]))
         repo["groups"].append(group)
         repo["sessionCount"] += len(group["sessions"])
     repo_list = list(repos.values())

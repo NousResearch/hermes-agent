@@ -168,6 +168,22 @@ describe('mergeRepoWorktreeGroups (visual enhancer)', () => {
     expect(overlay.groups[0].isKanban).not.toBe(true)
   })
 
+  it('does not attach a live chat to another repository that reused the same share folder', () => {
+    const path = '//host/share/work'
+    const group = lane({ id: path, path, isMain: false, label: 'linked', sessions: [] })
+    const repo = { groups: [group], id: 'repo', label: 'repo', path: '//host/share/a', sessionCount: 0 }
+    const other = makeCwdSession(path + '/src', { id: 'new', git_repo_root: '//host/share/b' })
+    expect(overlayRepoLanes(repo, [other]).groups[0]?.sessions).toEqual([])
+  })
+
+  it('keeps the outer named share lane when a nested path looks like another worktree', () => {
+    const path = '//host/share/repo'
+    const repo = { groups: [], id: path, label: 'repo', path, sessionCount: 0 }
+    const outer = path + '/.worktrees/one'
+    const chat = makeCwdSession(outer + '/.worktrees/t_abcd/src', { git_repo_root: path })
+    expect(overlayRepoLanes(repo, [chat]).groups[0]?.path).toBe(outer)
+  })
+
   it('keeps case-distinct share folders and does not move an older chat by a matching branch name', () => {
     const path = String.raw`\\host\share\Topic`
     const group = lane({

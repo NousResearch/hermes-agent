@@ -88,3 +88,44 @@ describe('markdown prose renders tilde ranges and unknown tags literally', () =>
     expect(container.textContent).toContain('deleted')
   })
 })
+
+const STRONG_SELECTOR = 'strong, [data-streamdown="strong"]'
+
+describe('markdown prose renders CJK punctuation-flanking strong emphasis without U+200B', () => {
+  it.each([
+    ['corner brackets', '一份**「冲突归零」**的报告', '「冲突归零」'],
+    ['trailing percent before CJK', '提升**100%**的效果', '100%'],
+    ['curly quotes inside CJK', '所谓**“重点”**问题', '“重点”'],
+    ['fullwidth parens inside CJK', '注意**（说明）**细节', '（说明）'],
+    ['black lenticular brackets inside CJK', '开启**【标题】**模式', '【标题】'],
+    ['book title marks inside CJK', '详见**《书名》**原文', '《书名》'],
+    ['double corner brackets inside CJK', '包含**『测试』**用例', '『测试』']
+  ])('renders %s as strong without U+200B', (_label, source, expectedStrong) => {
+    const { container } = render(<MarkdownTextContent isRunning={false} text={source} />)
+
+    const strong = container.querySelector(STRONG_SELECTOR)
+    expect(strong?.textContent).toBe(expectedStrong)
+    expect(container.textContent).not.toContain('**')
+    expect(container.textContent).not.toContain('\u200b')
+  })
+
+  it('preserves nested inline code inside rescued CJK strong spans', () => {
+    const source = '包含**「内联 `SOUL.md` 代码」**的句子'
+    const { container } = render(<MarkdownTextContent isRunning={false} text={source} />)
+
+    const strong = container.querySelector(STRONG_SELECTOR)
+    expect(strong?.textContent).toBe('「内联 SOUL.md 代码」')
+    expect(strong?.querySelector('code')?.textContent).toBe('SOUL.md')
+    expect(container.textContent).not.toContain('**')
+    expect(container.textContent).not.toContain('\u200b')
+  })
+
+  it('leaves inline code and unclosed CJK openers untouched without creating strong spans', () => {
+    const source = '内联代码 `a**「b」**c` 与未闭合的一份**「测试'
+    const { container } = render(<MarkdownTextContent isRunning={false} text={source} />)
+
+    expect(container.querySelectorAll(STRONG_SELECTOR).length).toBe(0)
+    expect(container.querySelector('code')?.textContent).toBe('a**「b」**c')
+    expect(container.textContent).not.toContain('\u200b')
+  })
+})

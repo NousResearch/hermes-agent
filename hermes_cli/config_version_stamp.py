@@ -122,6 +122,10 @@ def note_first_stamp(
     if ("stt.provider" not in chosen and holds_seeded_nous_stt(on_disk) and _on_nous_stt(to_write.get("stt"))
             and ("stt", "provider") not in (preserve_keys or ())):
         to_write["stt"] = _off_nous_stt(to_write["stt"])
+    if "stt.provider" not in chosen and holds_seeded_nous_stt(on_disk) and not (to_write.get("stt") or {}).get("provider"):
+        from hermes_cli.config_migrations import nous_stt_moved_note
+        from hermes_cli.left_core_migration import defer_startup_notice
+        defer_startup_notice(nous_stt_moved_note(home), home=home)  # v69 won't run here to say it
     for version in sorted({feature.left_at for feature in LEFT_CORE if feature.left_at}):
         record_core_use(home, to_write, version, first_stamp=True)
     return adopt_agent_browser_env(home, to_write, pinned_out=pinned_out, preserve_keys=preserve_keys)
@@ -204,16 +208,20 @@ def _nous_stt_unchosen(stt) -> bool:
 
 
 def _tinyasr_serves(stt: dict) -> bool:
-    """Whether TinyASR would transcribe for *stt* on this machine: it can run or be installed here, and no
-    command of the user's own, Whisper size or language it cannot write is set."""
+    """Whether TinyASR would transcribe for *stt* on this machine: it can run or be installed here, no command of
+    the user's own, Whisper size or language it cannot write is set, and a language set for Nous still applies."""
     if os.getenv("HERMES_LOCAL_STT_COMMAND", "").strip() or _local_stt_model(stt) not in (
             None, "", DEFAULT_CONFIG["stt"]["local"]["model"]):
         return False
     openai = stt.get("openai")
-    spoken = openai.get("language") if isinstance(openai, dict) else None  # wins over stt.language on Nous
+    spoken = str((openai.get("language") if isinstance(openai, dict) else None) or "").strip()
     try:
         from speech.transcription import tinyasr
-        return tinyasr.covers(stt) and tinyasr.covers(stt, str(spoken or "").strip()) and (tinyasr.engine_path() is not None or tinyasr.installable())
+        # Nous reads stt.openai.language, then stt.language; TinyASR reads stt.local.language, then stt.language.
+        on_nous = spoken or tinyasr.pinned_language({"language": stt.get("language")})
+        if on_nous and on_nous != tinyasr.pinned_language(stt):
+            return False
+        return tinyasr.covers(stt) and (tinyasr.engine_path() is not None or tinyasr.installable())
     except Exception:  # health: allow BLE001 -- a failed engine lookup keeps the speech-to-text that works
         logger.warning("TinyASR lookup failed; speech-to-text stays on Nous", exc_info=True)
         return False
@@ -314,7 +322,8 @@ def settle_form_stt(config: dict, sent: dict, raw: dict) -> None:
         record_whisper_choice(config, sent, raw)
     if _on_nous_stt(sent.get("stt")):
         # Where the file stays on Nous the form showed it, and may only send it back.
-        if holds_seeded_nous_stt(raw) or not _on_nous_stt(raw.get("stt")):
+        # An edit that makes it look like the old default (the model back to whisper-1) is a choice too.
+        if holds_seeded_nous_stt(raw) or not _on_nous_stt(raw.get("stt")) or holds_seeded_nous_stt(config):
             record_nous_stt_choice(config, raw)
     elif holds_seeded_nous_stt(raw) and _on_nous_stt(config.get("stt")) and not holds_seeded_nous_stt(config):
         # The form showed local transcription. What it changed (a Whisper size, a language, the stamp of a reset
@@ -389,8 +398,10 @@ def edit_for_config_set(path, key: str, value: str, force: bool):
     from hermes_cli.config_backend import config_exists, supports_file_tooling
 
     needed = _version_before_choice(key, value) if supports_file_tooling() else 0
-    if key.startswith("stt.") and holds_seeded_nous_stt(_pending_raw() or {}):
-        needed = _NOUS_STT_CHOICE_VERSION  # the edit could make the old Nous selection read as a choice
+    if key.startswith("stt."):
+        raw = _pending_raw() or {}
+        if _on_nous_stt(raw.get("stt")) and _reset_pending(raw, "stt.provider", _NOUS_STT_CHOICE_VERSION):
+            needed = _NOUS_STT_CHOICE_VERSION  # decide on the file as it was: the edit could turn a yes into a no
     if needed:
         stamp, _ = read_config_version_stamp(raise_on_parse_error=True)
         if stamp is None or stamp < needed:

@@ -89,6 +89,7 @@ def test_an_update_moves_the_unchosen_nous_selection_once(root, stt, kept, stamp
     {**NOUS, "openai": {"base_url": "http://speech.lan/v1"}}, {**NOUS, "openai": {"api_key": "own"}},
     {"provider": "openai"}, {"provider": "groq", "use_gateway": True}, {"provider": "local", "local": {"model": "small"}},
     {**NOUS, "enabled": False}, {**NOUS, "language": "ca"}, {**NOUS, "openai": {"language": "ca"}},
+    {**NOUS, "language": "fr", "openai": {"language": "de"}}, {**NOUS, "language": "ca", "local": {"language": "fr"}},
     {**NOUS, "local": {"model": "small"}},
 ])
 @STAMPS
@@ -191,6 +192,10 @@ def test_an_unrelated_save_does_not_turn_the_old_selection_into_a_choice(root, c
     save(work, client)
 
     assert _runs(work) == "local"
+    # A save that settles the move itself says so: v69 will not run on that file any more.
+    kept = work / "cache" / "left-core-notices.jsonl"
+    told = kept.exists() and "hermes -p work config set stt.provider nous" in kept.read_text(encoding="utf-8")
+    assert told is (not stamp and _read(work).get("_config_version") == CURRENT)
     _migrate(work)
     assert _runs(work) == "local"
 
@@ -212,6 +217,23 @@ def test_a_speech_setting_changed_before_the_migration_does_not_bring_nous_back(
     _migrate(work)
 
     assert _read(work)["stt"] == {section: {key: value}}
+
+
+@pytest.mark.parametrize("through", ["settings", "config set"])
+@STAMPS
+def test_going_back_to_the_default_cloud_model_before_the_migration_stays_on_nous(root, client, through, stamp):
+    work = _write(root / "profiles" / "work", {**NOUS, "openai": {"model": "gpt-4o-transcribe"}}, stamp)
+    if through == "settings":
+        form = client.get("/api/config", params={"profile": "work"}).json()
+        form["stt"]["openai"]["model"] = "whisper-1"
+        assert client.put("/api/config", params={"profile": "work"}, json={"config": form}).status_code == 200
+    else:
+        with bind_profile_scope(work):
+            set_config_value("stt.openai.model", "whisper-1")
+
+    assert _runs(work) == "openai"
+    _migrate(work)
+    assert _runs(work) == "openai"
 
 
 def test_a_new_profile_does_not_inherit_the_old_selection_as_a_choice(root):

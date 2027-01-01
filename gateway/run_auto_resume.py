@@ -60,9 +60,12 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
     never the runner-wide one the last turn of another conversation left), with the parent's session id and the
     profile's own store. It runs no turn. Its toolsets are the child's own, so the rebuild keeps every tool it had."""
     from gateway.session_authorities import active_authority
+    from gateway.run import _load_gateway_config
     from gateway.session_worker_construct import session_routing
+    from gateway.session_execution import coding_score_floor
     from run_agent import AIAgent
     pr = session_routing(active_authority(runner), policy) if policy else runner._provider_routing
+    config = policy.config(active_authority(runner), secrets=False) if policy else _load_gateway_config()
     key = route["session_key"] or None
     model, runtime = runner._resolve_session_agent_runtime(source=source, session_key=key)
     tier = (policy.current_service_tier(runner, key) if policy else
@@ -73,8 +76,10 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
                      providers_allowed=pr.get("only"), providers_ignored=pr.get("ignore"), providers_order=pr.get("order"),
                      provider_sort=pr.get("sort"), provider_require_parameters=pr.get("require_parameters", False),
                      provider_data_collection=pr.get("data_collection"),
+                     openrouter_min_coding_score=coding_score_floor(None, config, policy),
                      quiet_mode=True, verbose_logging=False, session_id=route["session_id"], platform="gateway",
                      gateway_session_key=route["session_key"] or None, skip_memory=True, skip_context_files=True,
+                     skip_memory_prompt=bool(policy and policy.ignore_rules),  # the resumed child inherits it
                      session_db=db, enabled_toolsets=record.get("toolsets") or None,
                      # The resumed child's hooks name who asked for it; a record from before that was saved has only
                      # the route's user.
@@ -196,8 +201,11 @@ class GatewayAutoResumeMixin:
     async def _delegation_auto_resume_watcher(self, interval: float = TICK_SECONDS) -> None:
         await asyncio.sleep(5)  # platforms connect and boot recovery runs first
         while self._running:
+            self._auto_resume_pass_running = True  # an idle exit waits for a claimed child to be dispatched
             try:
                 await asyncio.to_thread(tick_profiles, self)
             except Exception as exc:  # health: allow BLE001 -- the watcher keeps its cadence
                 logger.debug("delegation auto-resume watcher error: %s", exc)
+            finally:
+                self._auto_resume_pass_running = False
             await asyncio.sleep(interval)

@@ -114,7 +114,9 @@ export function sightKit(
         entry.disabled = true
       }
 
-      const state = value || stateOf(el, at >= candidates.length)
+      const mode = stateOf(el, at >= candidates.length)
+      // A tick box's value is its state already.
+      const state = value && mode && !/^(un)?checked$/.test(value) ? value + ', ' + mode : value || mode
 
       if (state) {
         entry.value = state

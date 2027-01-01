@@ -85,6 +85,27 @@ class TestTavilyRequest:
                 with pytest.raises(ValueError, match="Rate limit hit"):
                     _tavily_request("search", {"query": "test"})
 
+    @pytest.mark.parametrize("quoted_by", ["the vendor's answer", "the transport error"])
+    def test_an_error_that_quotes_our_header_does_not_carry_the_key(self, monkeypatch, quoted_by):
+        """The error becomes the tool result: it goes to the model and into the saved transcript."""
+        from plugins.web.tavily.provider import TavilyWebSearchProvider
+        key = "tvly-TESTkey0123456789abcdefTEST"
+        monkeypatch.setenv("TAVILY_API_KEY", key)
+        monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+
+        def post(url, *, headers, **_kwargs):
+            quoted = f"Invalid credentials: {headers['Authorization']}. Upgrade at tavily.com"
+            if quoted_by == "the transport error":
+                raise RuntimeError(quoted)
+            return MagicMock(status_code=401, text=quoted)
+
+        monkeypatch.setattr("plugins.web.tavily.provider.httpx.post", post)
+        provider = TavilyWebSearchProvider()
+        for error in (provider.search("q")["error"], provider.extract(["https://example.com"])[0]["error"]):
+            assert key not in error
+            assert "Invalid credentials: Bearer " in error
+            assert error.endswith("Upgrade at tavily.com")  # the vendor's own words still reach the model
+
 
 # ─── _normalize_tavily_search_results ─────────────────────────────────────────
 

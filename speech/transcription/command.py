@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from agent.model_metadata import CHARS_PER_TOKEN
+from agent.transcription_provider import TranscriptionProvider
 from speech.command_provider import (
     _command_output_format, _command_timeout, _is_command_provider_config as _is_command_stt_provider_config,
     _named_provider_config, _resolve_command_config, command_env_passthrough as _command_stt_env_passthrough,
@@ -172,15 +173,13 @@ def _unregistered_stt_provider_error(provider: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------- Plugin provider dispatch
 # (issue follow-up to #30398 — STT pluggability)
 # ---------------------------------------------------------------------------
-def _dispatch_to_plugin_provider(
-    file_path: str, provider: str, stt_config: Optional[dict[str, Any]] = None, *,
-    model: Optional[str] = None, language: Optional[str] = None, prompt: Optional[str] = None,
-) -> Optional[dict[str, Any]]:
-    """Route to a plugin-registered transcription provider; None when no plugin claims the name.
-    Invariants re-verified here so a caller refactor can't break them: built-in names never reach
-    the registry; a same-name command provider wins over a plugin. A matched plugin with
-    ``is_available() == False`` returns an error envelope — not None — because the user
-    explicitly opted in via ``stt.provider``. Provider exceptions become the error envelope."""
+def find_plugin_provider(
+    provider: str, stt_config: Optional[dict[str, Any]] = None, *, refresh_on_miss: bool = False,
+) -> Optional[TranscriptionProvider]:
+    """The plugin-registered provider *provider* names, loading this profile's plugins first; None when no
+    plugin claims it. Built-in names and ``none`` never load plugins, and a same-name command provider
+    wins over a plugin. ``refresh_on_miss`` reloads EVERY plugin once more on a miss (a long-lived session
+    may predate the install), so only a transcription asks for it, never a capability check."""
     key = (provider or "").lower().strip()
     if not key or key in _NON_COMMAND_STT_NAMES:
         return None
@@ -190,15 +189,26 @@ def _dispatch_to_plugin_provider(
         from agent.transcription_registry import get_provider
         from hermes_cli.plugins import _ensure_plugins_discovered
         _ensure_plugins_discovered()
-        plugin_provider = get_provider(key)
-        if plugin_provider is None:
-            # Long-lived sessions may have discovered plugins before a backend
-            # was patched in or config changed — retry once with a forced refresh.
+        found = get_provider(key)
+        if found is None and refresh_on_miss:
             _ensure_plugins_discovered(force=True)
-            plugin_provider = get_provider(key)
+            found = get_provider(key)
     except Exception as exc:
-        logger.debug("STT plugin dispatch skipped (discovery failed): %s", exc)
+        logger.debug("STT plugin lookup skipped (discovery failed): %s", exc, exc_info=True)
         return None
+    return found
+
+
+def _dispatch_to_plugin_provider(
+    file_path: str, provider: str, stt_config: Optional[dict[str, Any]] = None, *,
+    model: Optional[str] = None, language: Optional[str] = None, prompt: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Route to a plugin-registered transcription provider; None when no plugin claims the name.
+    :func:`find_plugin_provider` re-verifies that built-ins and command providers win. A matched plugin with
+    ``is_available() == False`` returns an error envelope — not None — because the user
+    explicitly opted in via ``stt.provider``. Provider exceptions become the error envelope."""
+    key = (provider or "").lower().strip()
+    plugin_provider = find_plugin_provider(key, stt_config, refresh_on_miss=True)
     if plugin_provider is None:
         return None
     # ``is_available()`` MUST NOT raise per the ABC contract; defend anyway so

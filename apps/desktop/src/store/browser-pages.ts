@@ -26,7 +26,24 @@ export function noteBrowserPage(tabId: string, page: BrowserPage) {
   $browserPages.set({ ...$browserPages.get(), [tabId]: page })
 }
 
+/** The site icon of each tab's page, as a `data:` address (electron/preview-page-icon.ts). */
+export const $browserPageIcons = atom<Record<string, string>>({})
+
+export function noteBrowserPageIcon(tabId: string, icon: null | string) {
+  const { [tabId]: current, ...rest } = $browserPageIcons.get()
+
+  if ((current ?? null) !== icon) {
+    $browserPageIcons.set(icon ? { ...rest, [tabId]: icon } : rest)
+  }
+}
+
+/** The tab is gone, whoever closed it. */
 export function forgetBrowserPage(tabId: string) {
+  forgetShownPage(tabId)
+  noteBrowserPageIcon(tabId, null)
+}
+
+function forgetShownPage(tabId: string) {
   const { [tabId]: gone, ...rest } = $browserPages.get()
 
   if (gone) {
@@ -48,6 +65,6 @@ export function addressToSave(url: string): null | string {
 /** `tab` is being sent to `url`: the page it showed is no longer the address to save for it. */
 export function forgetReplacedPage(tab: undefined | { id: string; target: { url: string } }, url: string) {
   if (tab && tab.target.url !== url) {
-    forgetBrowserPage(tab.id)
+    forgetShownPage(tab.id)
   }
 }

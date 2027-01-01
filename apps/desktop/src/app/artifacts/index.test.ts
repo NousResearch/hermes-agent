@@ -232,6 +232,42 @@ describe('collectArtifactsForSession', () => {
     ])
   })
 
+  it('keeps the Windows paths a producer tool reported, not their JSON-escaped spelling (#175973)', () => {
+    const artifacts = collectArtifactsForSession(makeSession({ id: 'windows-producer-session' }), [
+      {
+        content: JSON.stringify({ bytes_written: 7, files_modified: ['C:\\work\\report.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_001,
+        tool_name: 'write_file'
+      },
+      {
+        content: JSON.stringify({ bytes_written: 7, files_modified: ['C:\\work\\my report.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_002,
+        tool_name: 'write_file'
+      },
+      {
+        content: JSON.stringify({ bytes_written: 7, files_modified: ['\\\\server\\share\\report.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_003,
+        tool_name: 'write_file'
+      },
+      {
+        content: JSON.stringify({ bytes_written: 7, files_modified: ['/srv/data/report.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_004,
+        tool_name: 'write_file'
+      }
+    ])
+
+    expect(artifacts.map(({ value }) => value)).toEqual([
+      'C:\\work\\report.md',
+      'C:\\work\\my report.md',
+      '\\\\server\\share\\report.md',
+      '/srv/data/report.md'
+    ])
+  })
+
   it('keeps an explicit browser screenshot but ignores page assets', () => {
     const payload = JSON.stringify({
       images: ['https://cdn.example.com/advertising/banner.gif'],
@@ -419,6 +455,27 @@ ${payload}
 
     expect(artifacts).toHaveLength(1)
     expect(artifacts[0]).toMatchObject({ kind: 'file', value: '/tmp/generated/palette.icc' })
+  })
+
+  it('leaves out files a stored compaction summary quotes, not files of a reply that quotes one (#177442)', () => {
+    const summary = '[CONTEXT COMPACTION — REFERENCE ONLY] Saved to /work/old.png ![](https://example.com/old.png)'
+
+    const artifacts = collectArtifactsForSession(makeSession({ id: 'compaction-session' }), [
+      { _compressed_summary: true, content: summary, display_kind: 'hidden', role: 'assistant' },
+      {
+        _compressed_summary: true,
+        content: `Saved to /work/merged.md\n\n${summary}`,
+        display_content: 'Saved to /work/merged.md',
+        role: 'assistant'
+      },
+      { content: summary.replaceAll('old', 'quoted'), role: 'assistant' }
+    ])
+
+    expect(artifacts.map(artifact => artifact.value).sort()).toEqual([
+      '/work/merged.md',
+      '/work/quoted.png',
+      'https://example.com/quoted.png'
+    ])
   })
 
   it('lists the file the agent wrote, not the files it read, listed, grepped or logged to (#164214)', () => {

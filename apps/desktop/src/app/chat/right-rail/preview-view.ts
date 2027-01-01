@@ -24,7 +24,16 @@ export interface PreviewView {
   selected: null | { after: string; before: string; text: string }
   /** The text on screen, one piece per text node, and how many characters of
    *  the page come before it, spaces not counted. */
-  shown: { before: number; pieces: string[]; size: number }
+  shown: Shown
+  /** The same for what components draw, which the page text tells after the
+   *  page's own. Null without components. */
+  shownInside?: null | Shown
+}
+
+interface Shown {
+  before: number
+  pieces: string[]
+  size: number
 }
 
 export interface PlacedView {
@@ -48,24 +57,33 @@ const ANCHOR = 200
 
 /** The selected page text. What is selected inside a form field is not text of
  *  the page: it is in no text node that is laid out. */
-export function selectedInPage(doc: Document): PreviewView['selected'] {
+export function selectedInPage(doc: Document, inside: ShadowRoot[]): PreviewView['selected'] {
   const context = 20
   const maxNodes = 30_000
-  const selection = doc.defaultView ? doc.defaultView.getSelection() : null
 
-  if (!doc.body || !selection || !selection.rangeCount || selection.isCollapsed) {
-    return null
+  /** The selection inside `root` itself: a component keeps its own. */
+  const rangeIn = (root: Document | ShadowRoot): null | Range => {
+    const holder = root as { getSelection?: () => null | Selection }
+    const selection = holder.getSelection ? holder.getSelection() : null
+
+    if (!selection || !selection.rangeCount || selection.isCollapsed) {
+      return null
+    }
+
+    const range = selection.getRangeAt(0)
+
+    return range.commonAncestorContainer.getRootNode() === root ? range : null
   }
 
-  const range = selection.getRangeAt(0)
+  const root = doc.body && [doc, ...inside].find(rangeIn)
+  const range = root && rangeIn(root)
 
-  // Inside a component: its text cannot be compared with the page's own.
-  if (range.commonAncestorContainer.getRootNode() !== doc) {
+  if (!root || !range) {
     return null
   }
 
   const probe = doc.createRange()
-  const walker = doc.createTreeWalker(doc.body, 4)
+  const walker = doc.createTreeWalker(root === doc ? doc.body : root, 4)
   const found = { after: '', before: '', text: '' }
 
   const laidOut = (node: Node): boolean => {
@@ -101,8 +119,9 @@ export function selectedInPage(doc: Document): PreviewView['selected'] {
   return found.text.trim() ? found : null
 }
 
-/** The longest stretch of text on screen, and how far into the page it is. */
-export function shownInPage(doc: Document, secrets: SecretKit): PreviewView['shown'] {
+/** The longest stretch of text on screen, and how far into the page it is: of
+ *  the page's own text, or of what the components `inside` it draw. */
+export function shownInPage(doc: Document, secrets: SecretKit, inside: ShadowRoot[]): Shown {
   const maxNodes = 30_000
   const win = doc.defaultView
 
@@ -217,9 +236,8 @@ export function shownInPage(doc: Document, secrets: SecretKit): PreviewView['sho
   }
 
   const bare = (text: string) => text.replace(/\s+/g, '').length
-  const walker = doc.createTreeWalker(doc.body, 4)
   let passed = 0
-  let run: PreviewView['shown'] = { before: 0, pieces: [], size: 0 }
+  let run: Shown = { before: 0, pieces: [], size: 0 }
   let best = run
 
   /** The characters of `node` on screen, as offsets; null when there are none. */
@@ -263,33 +281,43 @@ export function shownInPage(doc: Document, secrets: SecretKit): PreviewView['sho
     }
   }
 
-  for (let n = 0, node = walker.nextNode(); node && n < maxNodes; n++, node = walker.nextNode()) {
-    const text = node.nodeValue || ''
-    const parent = secrets.above(node)
-    const frame = parent && text.trim() ? frameOf(parent) : null
+  let n = 0
 
-    if (!parent || !frame || win.getComputedStyle(parent).visibility !== 'visible') {
-      continue
+  for (const root of [doc.body, ...inside]) {
+    const walker = doc.createTreeWalker(root, 4)
+
+    if (root === inside[0]) {
+      best = run = { before: 0, pieces: [], size: 0 }
     }
 
-    const box = boxOf(node, 0, text.length)
+    for (let node = walker.nextNode(); node && n < maxNodes; n++, node = walker.nextNode()) {
+      const text = node.nodeValue || ''
+      const parent = secrets.above(node)
+      const frame = parent && text.trim() ? frameOf(parent) : null
 
-    // Not laid out, so not in the page's text either.
-    if (!box.width && !box.height) {
-      continue
+      if (!parent || !frame || win.getComputedStyle(parent).visibility !== 'visible') {
+        continue
+      }
+
+      const box = boxOf(node, 0, text.length)
+
+      // Not laid out, so not in the page's text either.
+      if (!box.width && !box.height) {
+        continue
+      }
+
+      const part = partShown(node, parent, box, frame)
+
+      if (part) {
+        add(text, part)
+      }
+
+      if (!part || part.to < text.length) {
+        run = { before: 0, pieces: [], size: 0 }
+      }
+
+      passed += bare(text)
     }
-
-    const part = partShown(node, parent, box, frame)
-
-    if (part) {
-      add(text, part)
-    }
-
-    if (!part || part.to < text.length) {
-      run = { before: 0, pieces: [], size: 0 }
-    }
-
-    passed += bare(text)
   }
 
   return best
@@ -297,9 +325,13 @@ export function shownInPage(doc: Document, secrets: SecretKit): PreviewView['sho
 
 /** The expression a guest page answers with a `PreviewView`. */
 export const previewViewScript = () => `(function () {
+  var secrets = (${secretKit.toString()})();
+  var shown = ${shownInPage.toString()};
+  var inside = secrets.shadows(document);
   return {
-    selected: (${selectedInPage.toString()})(document),
-    shown: (${shownInPage.toString()})(document, (${secretKit.toString()})())
+    selected: (${selectedInPage.toString()})(document, inside),
+    shown: shown(document, secrets, []),
+    shownInside: inside.length ? shown(document, secrets, inside) : null
   };
 })()`
 
@@ -370,7 +402,7 @@ function closest(text: string, needle: string, near: number): number {
 
 /** Where the text on screen is in the page text. A piece the page text leaves
  *  out is skipped at either end, and does not hide the pieces next to it. */
-function rangeOf(page: Squeezed, { before, pieces }: PreviewView['shown']): null | { from: number; to: number } {
+function rangeOf(page: Squeezed, { before, pieces }: Shown): null | { from: number; to: number } {
   const said = pieces.map(piece => squeeze(piece).text).filter(Boolean)
   const shown = said.join('')
 
@@ -442,7 +474,9 @@ export function placeView(text: string, start: number, end: number, view?: null 
   }
 
   const page = squeeze(text)
-  const visible = rangeOf(page, view.shown)
+  // The longer one, unless the page text leaves it out.
+  const stretches = [view.shown, view.shownInside].filter(one => !!one).sort((a, b) => b.size - a.size)
+  const visible = stretches.reduce<ReturnType<typeof rangeOf>>((found, one) => found || rangeOf(page, one), null)
 
   if (visible) {
     const { from, to } = visible

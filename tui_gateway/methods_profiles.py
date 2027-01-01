@@ -13,6 +13,8 @@ from .method_ctx import HandlerRegistry, bind_module
 _registry = HandlerRegistry()
 method = _registry.method
 
+# The asset names both profiles.set_asset and profiles.get_asset accept.
+_ASSET_NAMES = frozenset({"avatar"})
 # ext -> mime; iteration order is the on-disk lookup order for assets.
 _ASSET_EXTS = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 # ext -> [(start, end, magic bytes)]; format is sniffed, the declared mime is never trusted.
@@ -460,7 +462,7 @@ def _(rid, params: dict) -> dict:
     asset = str(params.get("asset") or "avatar").strip().lower()
     if not str(params.get("name") or "").strip():
         return _err(rid, 4063, "name required")
-    if asset != "avatar":
+    if asset not in _ASSET_NAMES:
         return _err(rid, 4066, f"unknown asset '{asset}' (supported: avatar)")
     import base64
     import re
@@ -493,8 +495,11 @@ def _(rid, params: dict) -> dict:
 
 @_profile_handler("profiles.get_asset", 5066)
 def _(rid, params: dict) -> dict:
-    """Profile asset as a data URL; absent is ``found: false``, not an error."""
+    """Profile asset as a data URL; absent is ``found: false``, an unknown asset name an error."""
     asset = str(params.get("asset") or "avatar").strip().lower()
+    # The name becomes a path segment under ``assets/``: only names set_asset can write resolve.
+    if asset not in _ASSET_NAMES:
+        return _err(rid, 4066, f"unknown asset '{asset}' (supported: avatar)")  # ty: ignore[unresolved-reference] -- bound by bind_module
     import base64
     _name, profile_dir, err = _resolve_profile(rid, params)
     if err is not None:

@@ -29,6 +29,7 @@ const buildOverlayState = (): OverlayState => ({
   ambient: [],
   widget: null,
   journey: false,
+  mail: false,
   modelPicker: false,
   pager: null,
   petPicker: false,
@@ -56,6 +57,7 @@ const BLOCKING_KEYS = [
   'connection',
   'connectors',
   'journey',
+  'mail',
   'modelPicker',
   'pager',
   'petPicker',
@@ -143,6 +145,7 @@ export const $isBlocked = computed([$overlayState, $writingPastCard], (overlay, 
 export const hasFloatingPanel = (overlay: OverlayState): boolean =>
   Boolean(
     overlay.connectors ||
+    overlay.mail ||
     overlay.modelPicker ||
     overlay.pager ||
     overlay.petPicker ||
@@ -197,6 +200,7 @@ export const resetFlowOverlays = () =>
     ambient: $overlayState.get().ambient,
     connection: $overlayState.get().connection,
     connectors: $overlayState.get().connectors,
+    mail: $overlayState.get().mail,
     widget: $overlayState.get().widget,
     journey: $overlayState.get().journey,
     modelPicker: $overlayState.get().modelPicker,

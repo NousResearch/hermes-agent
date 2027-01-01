@@ -5,6 +5,7 @@ All I/O is injected: fake ``cache_fn``/``fetch_url``/file stores and a fake
 """
 import base64
 import socket
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -540,3 +541,60 @@ async def test_text_plain_unnamed_invalid_utf8_cached_not_inlined():
     assert result.text is None
     assert result.path == "/cache/x"
     assert len(cache.calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# kind_hint tie-breaker through materialization
+# ---------------------------------------------------------------------------
+
+
+class RecordingCache:
+    """Accepts ``default_kind`` like the real cache and records every call."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, data, filename=None, mime_type=None, default_kind=None):
+        self.calls.append((data, filename, mime_type, default_kind))
+        return SimpleNamespace(path="/cache/x")
+
+
+@pytest.mark.asyncio
+async def test_materialize_kind_hint_threaded_when_inconclusive():
+    cache = RecordingCache()
+    result = await materialize_attachment(
+        AttachmentRef(kind_hint="audio", source="base64",
+                      data=_b64(b"plain unrecognized bytes")),
+        cache_fn=cache, max_bytes=1000)
+    assert (result.kind, result.mime) == ("audio", "application/octet-stream")
+    # Authoritative classification, not the (absent) label, reaches the cache.
+    assert cache.calls == [(b"plain unrecognized bytes", "attachment",
+                            "application/octet-stream", "audio")]
+
+
+@pytest.mark.asyncio
+async def test_materialize_kind_hint_does_not_override_sniff():
+    cache = RecordingCache()
+    png = b"\x89PNG\r\n\x1a\n" + b"fake-png"
+    result = await materialize_attachment(
+        AttachmentRef(kind_hint="audio", source="base64", data=_b64(png),
+                      filename="x.png", mime="image/png"),
+        cache_fn=cache, max_bytes=1000)
+    assert (result.kind, result.mime) == ("image", "image/png")
+    assert cache.calls == [(png, "x.png", "image/png", "image")]
+
+
+@pytest.mark.asyncio
+async def test_materialize_real_cache_mp3_named_png_is_audio():
+    # Real cache_media_bytes_async (conftest-isolated HERMES_HOME): sniffed
+    # audio must not be downgraded to a document by the .png / image/png label.
+    mp3 = b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"mp3-payload"
+    result = await materialize_attachment(
+        AttachmentRef(kind_hint=None, source="base64", data=_b64(mp3),
+                      filename="x.png", mime="image/png"),
+        max_bytes=1000)
+    assert (result.kind, result.mime) == ("audio", "audio/mpeg")
+    assert result.cached is not None and result.cached.kind == "audio"
+    assert "audio" in Path(result.path).parts
+    assert Path(result.path).suffix == ".mp3"
+    assert "documents" not in Path(result.path).parts

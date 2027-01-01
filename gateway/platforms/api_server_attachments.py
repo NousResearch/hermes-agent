@@ -106,7 +106,13 @@ def _sniff(header: bytes) -> tuple[str, str] | None:
         return "document", "application/pdf"
     if header.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")):
         return "document", "application/zip"
-    if header.startswith(b"ID3") or (len(header) >= 2 and header[0] == 0xFF and header[1] & 0xE0 == 0xE0):
+    if header.startswith(b"ID3") or (
+            len(header) >= 4 and header[0] == 0xFF and header[1] & 0xE0 == 0xE0
+            and (header[1] >> 3) & 0x03 != 0  # layer bits: 00 is reserved
+            and (header[2] >> 4) not in (0, 15)  # bitrate index: 0/15 are reserved
+            and (header[2] >> 2) & 0x03 != 3):  # sampling index: 11 is reserved
+        # A bare 0xFF 0xFE sync (UTF-16 LE BOM / reserved frame) must not
+        # hijack a declared text/plain body now that sniffing runs first.
         return "audio", "audio/mpeg"
     if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE":
         return "audio", "audio/wav"
@@ -115,6 +121,14 @@ def _sniff(header: bytes) -> tuple[str, str] | None:
     if header.startswith(b"fLaC"):
         return "audio", "audio/flac"
     if len(header) >= 8 and header[4:8] == b"ftyp":
+        brand = header[8:12] if len(header) >= 12 else b""
+        if brand == b"M4A ":
+            return "audio", "audio/mp4"
+        if brand in (b"heic", b"heix", b"hevc"):
+            return "image", "image/heic"
+        if brand == b"mif1":
+            return "image", "image/heif"
+        # avc1/mp41/isom/M4V and unknown brands keep the video/mp4 fallback.
         return "video", "video/mp4"
     return None
 
@@ -126,21 +140,23 @@ def _declared_document_mime(mime: str) -> str:
     return "application/octet-stream"
 
 
-def classify_attachment(ext: str, mime: str | None, header: bytes = b"") -> tuple[str, str]:
+def classify_attachment(ext: str, mime: str | None, header: bytes = b"",
+                        *, kind_hint: str | None = None) -> tuple[str, str]:
     """Return ``(kind, canonical_mime)`` for an attachment.
 
-    Extension first, then declared MIME, then magic sniffing. Extensions
-    that are ambiguous (``.bmp``/``.svg``/``.tiff``) only count as images
-    when the header confirms them.
+    Sniffed bytes first, then extension, then declared MIME, then
+    ``kind_hint`` as a tie-breaker only when the first three are
+    inconclusive. Ambiguous extensions (``.bmp``/``.svg``/``.tiff``) fall
+    back to a document only when sniffing is inconclusive.
     """
     ext = (ext or "").strip().lower()
     if ext and not ext.startswith("."):
         ext = f".{ext}"
     mime = (mime or "").strip().lower().split(";", 1)[0].strip()
+    sniffed = _sniff(header or b"")
+    if sniffed is not None:
+        return sniffed
     if ext in _AMBIGUOUS_IMAGE_EXTS:
-        sniffed = _sniff(header or b"")
-        if sniffed is not None and sniffed[0] == "image":
-            return sniffed
         return "document", _declared_document_mime(mime)
     if ext in _IMAGE_EXTS:
         return "image", _IMAGE_EXTS[ext]
@@ -152,7 +168,6 @@ def classify_attachment(ext: str, mime: str | None, header: bytes = b"") -> tupl
         return "audio", _AUDIO_EXTS[ext]
     if ext in SUPPORTED_DOCUMENT_TYPES:
         return "document", SUPPORTED_DOCUMENT_TYPES[ext]
-    # Unknown / missing extension: declared MIME, then sniffing.
     if mime.startswith("image/"):
         return "image", mime
     if mime.startswith("audio/"):
@@ -161,9 +176,9 @@ def classify_attachment(ext: str, mime: str | None, header: bytes = b"") -> tupl
         return "video", mime
     if mime in _DOCUMENT_MIMES or mime.startswith("text/"):
         return "document", mime
-    sniffed = _sniff(header or b"")
-    if sniffed is not None:
-        return sniffed
+    hint = kind_hint.strip().lower() if isinstance(kind_hint, str) else ""
+    if hint in ("image", "audio", "video"):
+        return hint, mime if mime.startswith(f"{hint}/") else "application/octet-stream"
     return "document", _declared_document_mime(mime)
 
 
@@ -381,14 +396,17 @@ async def _call_fetch_url(fetch_url: Any, url: str, max_bytes: int) -> bytes:
     return await _awaitable(fetch_url(url))
 
 
-async def _call_cache_fn(cache_fn: Any, data: bytes, *, filename: str, mime_type: str) -> Any:
+async def _call_cache_fn(cache_fn: Any, data: bytes, *, filename: str, mime_type: str,
+                         default_kind: str | None = None) -> Any:
     try:
         params = inspect.signature(cache_fn).parameters
     except (TypeError, ValueError):
         return await _awaitable(cache_fn(data, filename=filename, mime_type=mime_type))
     if any(p.kind == p.VAR_KEYWORD for p in params.values()):
-        return await _awaitable(cache_fn(data, filename=filename, mime_type=mime_type))
-    kwargs = {name: value for name, value in (("filename", filename), ("mime_type", mime_type))
+        return await _awaitable(cache_fn(data, filename=filename, mime_type=mime_type,
+                                         default_kind=default_kind))
+    kwargs = {name: value for name, value in (("filename", filename), ("mime_type", mime_type),
+                                              ("default_kind", default_kind))
               if name in params}
     return await _awaitable(cache_fn(data, **kwargs))
 
@@ -432,8 +450,15 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
     digest = hashlib.sha256(raw).hexdigest()
     cached = seen.get(digest) if seen is not None else None
     ext = ref.filename.rsplit(".", 1)[-1] if ref.filename and "." in ref.filename else ""
-    kind, mime = classify_attachment(ext, ref.mime, raw[:512])
+    kind, mime = classify_attachment(ext, ref.mime, raw[:512], kind_hint=ref.kind_hint)
     filename = ref.filename or f"attachment{_MIME_TO_EXT.get(mime, '')}"
+    # The cache reclassifies by filename/MIME alone, so give it the
+    # authoritative extension (stem preserved) instead of a lying label.
+    cache_filename = filename
+    if (cache_ext := _MIME_TO_EXT.get(mime)) and "." in filename[1:]:
+        cache_filename = f"{filename.rsplit('.', 1)[0]}{cache_ext}"
+    elif cache_ext:
+        cache_filename = f"{filename}{cache_ext}"
     if cached is not None:
         if isinstance(cached, CachedMedia):
             cached = replace(cached, display_name=filename, kind=kind, media_type=mime)
@@ -441,7 +466,8 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
             cached = replace(cached, display_name=filename)
     else:
         cached = await _call_cache_fn(cache_fn or cache_media_bytes_async, raw,
-                                      filename=filename, mime_type=mime)
+                                      filename=cache_filename, mime_type=mime,
+                                      default_kind=kind)
         if cached is None:
             kind = "document"
             cached = await cache_document_from_bytes_async(raw, filename)

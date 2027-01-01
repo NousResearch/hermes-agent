@@ -3,7 +3,7 @@ import base64
 import pytest
 
 from gateway.platforms.api_server_attachments import (
-    classify_attachment, parse_chat_part, parse_responses_part, try_parse_audio_marker)
+    _sniff, classify_attachment, parse_chat_part, parse_responses_part, try_parse_audio_marker)
 
 B64 = base64.b64encode(b"hello").decode()
 
@@ -17,6 +17,58 @@ def test_classify_extension_first_then_mime_then_sniff():
 
 def test_classify_ambiguous_image_mime_falls_back_to_document_without_magic():
     assert classify_attachment(".bmp", "image/bmp", b"not a bmp") == ("document", "application/octet-stream")
+
+
+def test_classify_kind_hint_only_when_inconclusive():
+    assert classify_attachment("", "", b"", kind_hint="image") == ("image", "application/octet-stream")
+    assert classify_attachment("", "", b"", kind_hint="audio") == ("audio", "application/octet-stream")
+    assert classify_attachment("", "", b"", kind_hint="video") == ("video", "application/octet-stream")
+    assert classify_attachment("", "image/png", b"", kind_hint="image") == ("image", "image/png")
+    assert classify_attachment("", "application/octet-stream", b"", kind_hint="audio") == (
+        "audio", "application/octet-stream")
+    # MIME beats hint, extension beats hint, sniff beats hint.
+    assert classify_attachment("", "audio/mpeg", b"", kind_hint="image") == ("audio", "audio/mpeg")
+    assert classify_attachment("", "text/plain", b"", kind_hint="audio") == ("document", "text/plain")
+    assert classify_attachment(".png", "", b"", kind_hint="audio") == ("image", "image/png")
+    assert classify_attachment("", "", b"\x89PNG\r\n\x1a\n", kind_hint="audio") == ("image", "image/png")
+    assert classify_attachment("", "", b"", kind_hint="bogus") == ("document", "application/octet-stream")
+
+
+def test_sniff_mp3_frame_header_not_utf16_bom():
+    assert _sniff(b"\xff\xfb\x90\x00") == ("audio", "audio/mpeg")
+    # 0xFF 0xFE is a UTF-16 LE BOM with a reserved bitrate index, not MP3.
+    assert _sniff(b"\xff\xfe\x00binary") is None
+    assert classify_attachment("", "text/plain", b"\xff\xfe\x00binary") == ("document", "text/plain")
+
+
+def test_classify_sniff_wins_over_extension_and_mime():
+    mp3 = b"ID3\x03\x00\x00\x00\x00\x00\x00"
+    jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF"
+    assert classify_attachment(".png", "image/png", mp3) == ("audio", "audio/mpeg")
+    assert classify_attachment(".mp3", "audio/mpeg", jpeg) == ("image", "image/jpeg")
+    # Ambiguous-extension fallback applies only when sniffing is inconclusive.
+    assert classify_attachment(".bmp", "image/bmp", mp3) == ("audio", "audio/mpeg")
+    assert classify_attachment(".bmp", "image/bmp", b"not a bmp") == ("document", "application/octet-stream")
+
+
+@pytest.mark.parametrize(("brand", "expected"), [
+    (b"avc1", ("video", "video/mp4")),
+    (b"mp41", ("video", "video/mp4")),
+    (b"isom", ("video", "video/mp4")),
+    (b"M4A ", ("audio", "audio/mp4")),
+    (b"M4V ", ("video", "video/mp4")),
+    (b"heic", ("image", "image/heic")),
+    (b"heix", ("image", "image/heic")),
+    (b"hevc", ("image", "image/heic")),
+    (b"mif1", ("image", "image/heif")),
+    (b"zzzz", ("video", "video/mp4")),
+])
+def test_sniff_ftyp_major_brands(brand, expected):
+    header = b"\x00\x00\x00\x18ftyp" + brand + b"\x00\x00\x00\x00"
+    assert _sniff(header) == expected
+    assert classify_attachment("", "", header) == expected
+    # Sniff beats a conflicting extension too.
+    assert classify_attachment(".mp4", "video/mp4", header) == expected
 
 
 def test_parse_chat_file_base64_and_filename():

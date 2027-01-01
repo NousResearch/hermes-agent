@@ -614,6 +614,11 @@ def _redact_secret_source_content(content: Any, *, key_shapes: bool = False) -> 
         return scrub(content)
     if isinstance(content, list):
         return [{**item, "text": scrub(item["text"])} if _is_text_item(item) else item for item in content]
+    if _is_multimodal_tool_result(content):  # a screenshot's captions carry window titles and control labels
+        parts = [{**item, "text": _sanitize_surrogates(item["text"])} if _is_text_item(item) else item
+                 for item in content["content"]]
+        summary = {"text_summary": _sanitize_surrogates(content["text_summary"])} if content.get("text_summary") else {}
+        return {**content, "content": parts, **summary}
     return content
 
 

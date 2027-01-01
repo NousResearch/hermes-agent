@@ -82,6 +82,7 @@ def test_browser_dialog_result_keeps_text_literal():
 @pytest.mark.parametrize("content", [
     json.dumps({"name": "ok \ud800"}, ensure_ascii=False),
     [{"type": "text", "text": "ok \ud800"}],
+    {"_multimodal": True, "content": [{"type": "text", "text": "ok \ud800"}], "text_summary": "ok \ud800"},
 ])
 def test_a_lone_surrogate_never_enters_history(content):
     """Literal text can carry half a surrogate pair from an outside source, which no UTF-8 request can encode."""

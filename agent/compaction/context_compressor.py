@@ -508,10 +508,8 @@ class ContextCompressor(
     def on_session_start(self, session_id: str, **kwargs) -> None:
         """Bind session-scoped compression state for a new or resumed session."""
         super().on_session_start(session_id, **kwargs)
-        if "session_db" in kwargs:
-            session_db, persistence = kwargs["session_db"], kwargs.get("persistence")
-        else:
-            session_db, persistence = self._session_db, self._persistence
+        session_db, persistence = ((kwargs["session_db"], kwargs.get("persistence")) if "session_db" in kwargs
+                                   else (self._session_db, self._persistence))
         if kwargs.get("boundary_reason") != "compression":
             self.bind_session_state(session_db, session_id, persistence=persistence)
             return

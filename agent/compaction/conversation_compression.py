@@ -41,12 +41,13 @@ from agent.compaction.persistence.locks import (
 )
 from agent.compaction.host_defaults import pending_engine_notice
 from agent.compaction.protocols import AttemptOwner, CooldownEngine, NoticeSink, PreparedEngine
+from agent.compaction.modes.prepared_commit import restore_prepared_head, settle_prepared
 from agent.compaction.ui.telemetry import CompressionTelemetryMixin
 from agent.compaction.attempt import (
     DurableStateMixin, _snapshot_compressor_attempt_state, _COMPRESSOR_ATTEMPT_GENERATION,
     _claim_compressor_attempt, _mark_compressor_working_attempt, _raise_if_stale_attempt,
     _working_attempt_is_current, _install_compression_cancelled_check, _clear_compression_cancelled_check_if_owner,
-    _restore_compressor_attempt_state, _compressor_attempt_is_current, _compressor_attempt_serial_lock,
+    _restore_compressor_attempt_state,
 )
 from agent.compaction._feasibility import (
     _direct_messages_for_pre_compress_memory, check_compression_model_feasibility, lazy_compression_feasibility_check,
@@ -451,27 +452,6 @@ class _Attempt:
     durable_cooldown_authoritative: Optional[bool] = None
     durable_cooldown_state: Optional[dict[str, Any]] = None
     selected_in_place: bool = False  # this attempt's selected candidate is the engine's own in-place list
-
-    def settle_prepared(self, compressor: Any, commit: _CommitOutcome, deferred: bool) -> None:
-        if commit.rolled_back:
-            self.restore_prepared_head(compressor)
-        elif commit.split_status == "not_applicable" and not deferred:
-            builtin = _builtin_compressor(compressor)
-            if builtin is not None and builtin.prepared_compaction is not None:
-                builtin.prepared_compaction.consumed()  # in-memory only, no durable boundary notification
-
-    def restore_prepared_head(self, compressor: Any, *, would_grow: bool = False) -> None:
-        # A refused splice must not decay protect_first_n on retry. Keep the refusal's telemetry and backoff.
-        builtin = _builtin_compressor(compressor)
-        state = builtin.prepared_compaction if builtin is not None else None
-        if state is not None and state.spliced_attempt_id == self.seed["attempt_id"]:
-            with _compressor_attempt_serial_lock(compressor):
-                if _compressor_attempt_is_current(compressor, self.generation):
-                    _restore_compression_count(compressor, self.snapshot)
-                    builtin._previous_summary = self.snapshot.get("_previous_summary")
-                    builtin._summary_has_user_turn = self.snapshot.get("_summary_has_user_turn")
-                    if would_grow:
-                        state.discard("splice grew transcript", "would_grow")
 
     def restore_compressor(self, compressor: Any) -> None:
         """Roll the compressor back to this attempt's snapshot (durable cooldown included)."""
@@ -995,13 +975,12 @@ def _salvage_or_refuse_grown_transcript(
         "Compression refused: compressed transcript would be larger than the original (session=%s, ~%s -> ~%s "
         "tokens); keeping the original transcript unchanged", agent.session_id or "none", f"{rough_in:,}", f"{rough_out:,}",
     )
-    # Flag the refusal on compressor state so /compress feedback reports it instead
-    # of comparing list lengths and claiming success.
+    # /compress feedback reports the refusal from this flag instead of comparing list lengths and claiming success.
     with contextlib.suppress(Exception):
         agent.context_compressor._last_compress_refused_would_grow = True
     with contextlib.suppress(Exception):
         agent._emit_warning(COMPRESSION_REFUSED_WOULD_GROW_WARNING)
-    attempt.restore_prepared_head(agent.context_compressor, would_grow=True)
+    restore_prepared_head(attempt, agent.context_compressor, would_grow=True)
     attempt.emit_aborted(agent, "would_grow")
     # Count the refusal as an ineffective-compaction strike so the anti-thrash breaker latches; otherwise automatic
     # compression retries the identical summary every turn (#88568). Manual /compress (force) skips the latch.
@@ -1546,10 +1525,8 @@ def _admit_candidate(req: _Request, messages: list, candidate: _Candidate) -> Op
         _refuse_unmeasurable_candidate(agent, e, attempt=req.attempt)
         return None
     if reinserted_reply is not None:
-        logger.info(
-            "Compression: engine folded away the just-delivered assistant reply; reinserted it into the "
-            "active set (session=%s).", agent.session_id or "none",
-        )
+        logger.info("Compression: engine folded away the just-delivered assistant reply; reinserted it into the "
+                    "active set (session=%s).", agent.session_id or "none")
     _fold_todo_snapshot(agent, rows)
     _ensure_compressed_has_user_turn(messages, rows)
     sized = _salvage_or_refuse_grown_transcript(agent, candidate.before, rows, attempt=req.attempt)
@@ -1587,7 +1564,7 @@ def _publish_admitted(
     commit = _commit_compaction(req, lease, messages, candidate.before, admitted, prompt)
     prompt = request_state.settle(commit.rolled_back, prompt, req.system_message)
     compressed = publish_selected_candidate(messages, commit.rows, attempt.selected_in_place)  # the one write
-    attempt.settle_prepared(agent.context_compressor, commit, req.defer_notification)
+    settle_prepared(attempt, agent.context_compressor, commit, deferred=req.defer_notification)
     estimate = _finish_compaction_boundary(req, compressed, commit, prompt, record_completed)
     logger.info(
         "context compression done: session=%s messages=%d->%d rough_tokens=~%s awaiting_real_usage=true",
@@ -1617,7 +1594,7 @@ def _commit_candidate(
     fence_entered = False
 
     def _refused() -> tuple[list, str]:
-        attempt.restore_prepared_head(agent.context_compressor)
+        restore_prepared_head(attempt, agent.context_compressor)
         # Engines may mutate their input in place; a refused candidate must not leak that mutation.
         _restore_messages_snapshot(messages, candidate.before)
         return req.unchanged(messages)
@@ -1631,9 +1608,8 @@ def _commit_candidate(
             if not fence_entered:
                 attempt.restore_compressor(agent.context_compressor)
                 _restore_messages_snapshot(messages, candidate.before)
-                logger.info(
-                    "Compression commit cancelled before session mutation (session=%s).", agent.session_id or "none"
-                )
+                logger.info("Compression commit cancelled before session mutation (session=%s).",
+                            agent.session_id or "none")
                 agent._last_compaction_in_place = False
                 stalled = req.record_stall_backoff(messages)
                 prompt = _existing_system_prompt(agent, req.system_message)

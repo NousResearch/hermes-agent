@@ -826,22 +826,6 @@ class CheckpointRequest:
     timeout: Optional[float]
     covered: int  # how many of the chat's rows, from the first, the request carries
 
-    def send_background(self) -> Optional[_Rows]:
-        # Retirement shuts down in-flight sockets on the shared client, even while a stream is reading.
-        from dataclasses import replace
-        from openai import OpenAI
-        from agent.process_bootstrap import build_keepalive_http_client
-        from agent.ssl_verify import resolve_httpx_verify
-
-        if not isinstance(self.client, OpenAI):
-            return self.send()
-        url = str(self.client.base_url)
-        transport = build_keepalive_http_client(url, verify=resolve_httpx_verify(base_url=url))
-        if transport is None:
-            return self.send()
-        with self.client.copy(http_client=transport) as client:
-            return replace(self, client=client).send()
-
     def send(self) -> Optional[_Rows]:
         """The stamped checkpoint items, or None when the server returned none. Honours this thread's auxiliary
         cancel source and progress hook; raises ``AuxiliaryExplicitCancellation`` once cancelled."""
@@ -979,7 +963,7 @@ def _attach_ready_checkpoint(agent: Any, messages: _Rows) -> Optional[_Rows]:
     state = compressor.prepared_compaction
     if not isinstance(state, PreparedCompaction):
         return None
-    state.restore(compressor)
+    state.restore(compressor)  # one saved on the session row
     ready = state.take_checkpoint(messages, compressor._session_id, checkpoint_route(agent), compressor.last_prompt_tokens)
     if ready is None:
         return None
@@ -988,7 +972,6 @@ def _attach_ready_checkpoint(agent: Any, messages: _Rows) -> Optional[_Rows]:
             messages[carrier:], system_prompt=agent._cached_system_prompt or "",
             tools=request_tools(agent, agent.tools) or None) >= compressor.threshold_tokens:
         state.discard("too little covered", "superseded")
-        logger.info("prepared compaction: checkpoint not attached session=%s (too little covered)", agent.session_id)
         return None
     from agent.compaction.host_views import compaction_attempt_id
 

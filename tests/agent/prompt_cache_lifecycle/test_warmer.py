@@ -427,3 +427,35 @@ def test_a_refresh_moves_the_clock_and_the_next_one_is_due_from_its_new_deadline
     assert warmer._run.next_warm_at == pytest.approx(after.guaranteed_until - 50, rel=0, abs=0.5)
     (row,) = booked
     assert row["task"] == "cache_warm" and json.loads(row["prompt_cache_clock"])["read_tokens"] == 119_997
+
+
+@pytest.mark.parametrize("base_url, spec, action", [
+    ("process://process-claude", "anthropic_spec", "warm"), ("process://process-claude", None, "stop"),
+    ("https://gateway.invalid/v1", "anthropic_spec", "stop")])
+def test_a_local_runtime_that_caches_on_anthropics_spec_is_priced_at_its_list_rates(monkeypatch, base_url, spec, action):
+    """Claude Code behind ``process://`` has no price entry, and its profile only prices finished replies, so
+    keep-alives never ran. A gateway on the same spec sets its own prices, so an unpriced one still refuses."""
+    import providers
+    from agent.usage_pricing import CostResult
+
+    unknown = CostResult(amount_usd=None, status="unknown", source="none", label="n/a")
+    profile = SimpleNamespace(prompt_cache_spec=spec, get_usage_cost=lambda model, usage: unknown)
+    real = providers.get_provider_profile
+    monkeypatch.setattr(providers, "get_provider_profile", lambda name: profile if name == "process-claude" else real(name))
+    warmer = pcw.PromptCacheWarmer(_agent(
+        provider="process-claude", base_url=base_url, model="claude-opus-5-6[1m]", api_mode="chat_completions"))
+    warmer._marked = False  # the runtime places the markers, so the payload carries none
+    monkeypatch.setattr("agent.usage_pricing.fetch_endpoint_model_metadata", lambda *a, **k: {})
+    decision = warmer._decide(400_000, 100)
+    assert decision.action == action, decision.stop_reason
+
+
+@pytest.mark.parametrize("base_url, header", [
+    ("process://process-claude", None), ("https://openrouter.ai/api/v1", {"X-OpenRouter-Cache": "false"})])
+def test_a_keep_alive_to_a_local_process_carries_no_gateway_header(base_url, header):
+    agent = _agent(api_mode="chat_completions", provider="p", base_url=base_url)
+    client = _Client()
+    run = SimpleNamespace(api_kwargs={"model": "m", "messages": [], "max_tokens": 64}, api_mode="chat_completions",
+                          model="m", billing={"provider": "p", "base_url": base_url})
+    pcw.PromptCacheWarmer(agent)._send_with(run, client)
+    assert client.calls[0].get("extra_headers") == header

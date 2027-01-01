@@ -16,6 +16,7 @@ const corpusPath = resolve(__dirname, '../../../../tests/fixtures/identifier_spe
 const corpus = JSON.parse(readFileSync(corpusPath, 'utf8')) as {
   identifier_tokens: [string, string[], string[]][]
   pass_through_tokens: [string, string[], string[]][]
+  spoken_tokens: [string, string[], string[]][]
 }
 
 describe('sanitizeTextForSpeech identifier-dense tokens (#119207)', () => {
@@ -25,6 +26,20 @@ describe('sanitizeTextForSpeech identifier-dense tokens (#119207)', () => {
 
       for (const needle of mustNotContain) {
         expect(spoken, `${needle} leaked from ${text}`).not.toContain(needle)
+      }
+
+      for (const needle of mustContain) {
+        expect(spoken, `${needle} lost from ${text}`).toContain(needle)
+      }
+    }
+  })
+
+  it('expands spoken tokens instead of deleting them (VOICE-03)', () => {
+    for (const [text, mustNotContain, mustContain] of corpus.spoken_tokens) {
+      const spoken = sanitizeTextForSpeech(text)
+
+      for (const needle of mustNotContain) {
+        expect(spoken, `${needle} leaked verbatim from ${text}`).not.toContain(needle)
       }
 
       for (const needle of mustContain) {

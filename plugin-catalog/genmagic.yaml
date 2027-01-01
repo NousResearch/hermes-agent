@@ -1,0 +1,18 @@
+name: genmagic
+title: GenMagic
+repo: https://github.com/founden-bot/genmagic-plugin
+sha: f34b7593b25a751b5eb7abc62dbe5f6daabeddea
+subdir: hermes-plugin
+description: "Generate AI images, video clips, editable SVG vectors, background cutouts, speech, music, and up to 100-item media batches across 470+ models (Veo, Kling, Wan, Nano Banana, FLUX, GPT Image, Recraft, Lyria) through GenMagic's hosted Streamable HTTP MCP server, with a skill that applies only when the user chooses GenMagic and checks live per-output prices first. Requires GENMAGIC_API_KEY; without it Hermes does not start the server and the plugin adds no tools. Disclosure: connects to GenMagic's hosted MCP server at `https://genmagic.co/api/mcp` and sends prompts, model options, and any reference image URLs the agent supplies, authenticated with `GENMAGIC_API_KEY` and labelled with `X-GenMagic-Client: hermes-plugin/1.0.0` and `User-Agent: genmagic-hermes-plugin/1.0.0`. Generation calls spend USD credit on your GenMagic balance (prepaid top-ups from $5, valid for 12 months; read-only calls like `list_models`, `check_balance`, `estimate_prompt_credits`, `get_video`, and `get_batch` are free). The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: GenMagic
+tier: community
+category: tools
+requires_hermes: ">=0.22.2"
+docs_url: https://github.com/founden-bot/genmagic-plugin/tree/f34b7593b25a751b5eb7abc62dbe5f6daabeddea/hermes-plugin#readme
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [GENMAGIC_API_KEY]

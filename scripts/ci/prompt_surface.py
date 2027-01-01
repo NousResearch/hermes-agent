@@ -94,7 +94,7 @@ def _pin_environment() -> None:
     from agent import skill_utils
     skill_utils._ENV_DETECT_CACHE.update({"docker": False, "s6": False})
     # The toolchain probe line reports the host's python/node/pip; it is environment, not code.
-    from tools import env_probe
+    from agent import environment_probe as env_probe
     env_probe.get_environment_probe_line = lambda **_k: ""  # type: ignore[assignment]
     # Workspace detection walks up from the cwd; the throwaway home sits under the host's temp
     # dir, whose ancestors (on Windows the real user profile, which may hold a package.json or
@@ -148,7 +148,7 @@ def _enabled_toolsets(platform: str) -> list[str]:
         from tui_gateway.server import _load_enabled_toolsets
         return list(_load_enabled_toolsets(platform) or [])
     from hermes_cli.config import load_config
-    from hermes_cli.tools_config import _get_platform_tools
+    from tools.toolsets import _get_platform_tools
     return sorted(_get_platform_tools(load_config(), platform))
 
 
@@ -225,6 +225,7 @@ def render(out: Path) -> int:
     """Render into *out* from a fresh child process and home, so nothing from the caller's
     environment, config or imported modules reaches the bytes."""
     with tempfile.TemporaryDirectory(prefix="prompt-surface-") as tmp:
+        tmp = str(Path(tmp).resolve())  # the child scrubs the resolved home; macOS temp dirs sit behind a symlink
         home = Path(tmp) / "home"
         home.mkdir()
         staging = Path(tmp) / "out"

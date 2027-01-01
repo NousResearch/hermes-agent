@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import re
 
-from gateway.platforms.base import HTML_IMAGE_TAG_PATTERN, MD_IMAGE_TAG_PATTERN, BasePlatformAdapter
+from gateway.platforms.base import (
+    HTML_IMAGE_TAG_PATTERN, MD_IMAGE_TAG_PATTERN, BasePlatformAdapter, _terminal_sentinel_start, media_tags)
 
 # A delivery directive still being typed on the open (last) line: "MEDIA:" the cleaner has not
 # stripped yet whose remainder can still become a path (MEDIA_TAG_CLEANUP_RE's openers: a quote,
@@ -29,6 +30,24 @@ _PENDING_IMAGE_RE = re.compile(
     r"""!\[[^\]]*(?:\](?:\([^)\s]*)?)?\Z|(?<![\w)\]"'”’!?.*_~`])!\Z"""
     r"""|<(?:i(?:m(?:g(?:\s+(?:s(?:r(?:c(?:=["']?[^\s"'<>]*["']?\s*/?)?)?)?)?)?)?)?)?\Z"""
     r"""|</(?:i(?:m(?:g)?)?)?\Z""")
+
+
+def strip_media_in_place(text: str) -> str:
+    """``strip_media_directives_for_display`` for a message that can only grow: blank lines are collapsed only
+    where a directive was cut out, never in text that is already shown."""
+    def cut_out(mark: str, text: str) -> str:
+        return re.sub(rf"\n*(?:{mark}\n*)+", lambda m: "\n" * min(m.group(0).count("\n"), 2), text)
+
+    if "MEDIA:" not in text and "[[" not in text:
+        return text
+    text = cut_out(r"\[\[(?:audio_as_voice|as_document)\]\]", text)
+    spans = sorted((span for span, _ in media_tags(text)), reverse=True)
+    if spans and (end := _terminal_sentinel_start(text)) >= 0:
+        text = text[:end]
+    limit = len(text)
+    for start, end in spans:
+        text, limit = text[:start] + "\0" + text[min(end, limit):], start
+    return cut_out(r"\0", text) if spans else text
 
 
 def strip_image_tags_for_display(text: str) -> str:

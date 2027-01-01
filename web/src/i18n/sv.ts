@@ -52,6 +52,9 @@ export const sv = defineLocale({
       'Det gick inte att läsa in insticksprogrammets skript. Kontrollera fliken Nätverk (dashboard-plugins/…) och serverns pluginsökväg.',
     pluginNotRegistered:
       'Insticksprogrammets skript anropade inte register(), eller så uppstod ett fel i skriptet. Öppna webbläsarkonsolen för detaljer.'
+  ,
+    "loadFailed": "Det gick inte att läsa in {what}. Kontrollera att instrumentpanelens server körs och klicka på Försök igen.",
+    "loadFailedDetails": "Detaljer: {detail}"
   },
   webhooksUi: {
     copy: 'Kopiera',
@@ -267,6 +270,9 @@ export const sv = defineLocale({
       running: 'Körs',
       starting: 'Startar',
       stopped: 'Stoppad'
+    ,
+      "degraded": "Nedsatt funktion",
+      "heartbeatStale": "Inga aktuella livstecken"
     },
     nav: {
       analytics: 'Analys',
@@ -305,6 +311,31 @@ export const sv = defineLocale({
       'Agentens disk är nästan full. Nya meddelanden, minnen och inställningar kanske inte kan sparas.',
     diskElevatedBanner: 'Agentens disk fylls. Överväg att rensa gamla sessioner eller utöka lagringsutrymmet.',
     dismiss: 'Avfärda'
+  ,
+    "multiplexStandaloneBanner": "Din gateway betjänar bara en profil. Betjänas inte: {profiles}. Orsak: {reason}. Åtgärda med hermes gateway migrate --multiplex",
+    "dashboardDeprecatedBanner": "Webbinstrumentpanelen har fasats ut. Gatewayens webbapp (hermes webapp) och Hermes Desktop ersätter den. Se vad en flytt skulle innebära med hermes gateway migrate --backends.",
+    "sharedMetricsTitle": "Vill du hjälpa till att förbättra Hermes?",
+    "sharedMetricsBody": "Delad statistik består av begränsade räknare, bland annat för Desktops layout (klassiskt eller omarbetat gränssnitt), sparad sidopanelsstil, gränssnittets täthet och sessionslistans täthet, inklusive standardvärden. Delning skickar antal till Nous dagligen, aldrig prompter, filer, sökvägar eller feltexter.",
+    "sharedMetricsReaskBody": "Vi frågar igen eftersom en tidigare version kunde spara ”Nej tack” innan du såg frågan.",
+    "sharedMetricsShare": "Dela med Nous",
+    "sharedMetricsOff": "Nej tack",
+    "sharedMetricsDetails": "Detaljer",
+    "sharedMetricsSaveFailed": "Det gick inte att spara ditt val",
+    "dashboardMovingMeta": "Äldre instrumentpanel / Avveckling",
+    "dashboardMovingNotice": "Instrumentpanelen flyttar till Hermes webbapp den {date}.",
+    "dashboardMovingTitle": "Din instrumentpanel flyttar",
+    "dashboardMovingBody": "Dina agenter, chattar, färdigheter och rutiner följer med. Använd samma inloggning.",
+    "dashboardMovingMachineTitle": "Din molndator",
+    "dashboardMovingMachineDetail": "Fortsätt arbeta i den nya appen",
+    "dashboardMovingMachineReady": "Redo",
+    "dashboardMovingMachineStarting": "Startar",
+    "dashboardMovingMachineDown": "Frånkopplad",
+    "dashboardMovingMachineNotAvailable": "Inte tillgänglig ännu",
+    "dashboardMovingMachineNotAvailableDetail": "Webbappen finns inte på den här datorn ännu",
+    "dashboardMovingSettingsTitle": "Avancerade inställningar",
+    "dashboardMovingSettingsDetail": "Finns i agentinställningarna",
+    "dashboardMovingOpen": "Öppna i webbappen",
+    "dashboardMovingLater": "Senare"
   },
   status: {
     actionFailed: 'Åtgärden misslyckades',
@@ -345,6 +376,8 @@ export const sv = defineLocale({
     updateHermesConfirmTitle: 'Uppdatera Hermes?',
     updatingHermes: 'Uppdaterar Hermes…',
     waitingForOutput: 'Väntar på utdata…'
+  ,
+    "actionFinishedOwed": "Uppdaterat, men arbete återstår (kör hermes update igen för att slutföra)"
   },
   sessions: {
     title: 'Sessioner',
@@ -389,6 +422,13 @@ export const sv = defineLocale({
     previousPage: 'Föregående sida',
     nextPage: 'Nästa sida',
     roles: { user: 'Användare', assistant: 'Assistent', system: 'System', tool: 'Verktyg' }
+  ,
+    "showEarlier": "Visa tidigare meddelanden",
+    "selectedSessionsSkippedActive": "{deleted} borttagna, {count} behållna eftersom en tur pågår",
+    "workspace": "arbetsyta",
+    "workspaceDefault": "Standard",
+    "workspaceRescan": "Sök efter kodförråd igen",
+    "workspaceCustom": "Annan sökväg…"
   },
   sessionsUi: {
     contextHandoff: 'Kontextöverlämning',
@@ -662,7 +702,6 @@ export const sv = defineLocale({
   },
   models: {
     modelsUsed: 'Använda modeller',
-    estimatedCost: 'Beräknad kostnad',
     tokens: 'token',
     sessions: 'sessioner',
     avgPerSession: 'genomsnitt/session',
@@ -742,6 +781,11 @@ export const sv = defineLocale({
       noneConfigured:
         'Inga meddelandeplattformar är konfigurerade. Konfigurera en under Kanaler för att leverera rapporter.'
     }
+  ,
+    "loadWhat": "schemalagda jobb",
+    "scriptRequired": "Jobb som bara kör skript behöver en skriptsökväg. Fyll i fältet Skript eller byt tillbaka jobbet till promptläge.",
+    "overdueSince": "Försenat sedan",
+    "schedulerLastTicked": "Schemaläggaren kördes senast {when} – jobb som förfallit sedan dess har inte startat"
   },
   profiles: {
     newProfile: 'Ny profil',
@@ -803,6 +847,8 @@ export const sv = defineLocale({
     modelSaved: 'Modellen uppdaterades',
     modelSelect: 'Välj en modell',
     actions: 'Åtgärder'
+  ,
+    "unfinishedDelete": "Borttagningen slutfördes inte"
   },
   pluginsPage: {
     contextEngineLabel: 'Kontextmotor',
@@ -860,6 +906,11 @@ export const sv = defineLocale({
       'Insticksprogram installeras inaktiverade. Aktivera insticksprogrammet efter installationen för att börja använda det.',
     catalogRequiresEnv: 'Kräver miljövariabler',
     removedFromCatalog: 'Borttaget från katalogen'
+  ,
+    "toggleTakesEffectAfterRestart": "Sparat – starta om gatewayen för att tillämpa ändringen.",
+    "updateAll": "Uppdatera alla",
+    "updatingAll": "Uppdaterar insticksmoduler…",
+    "autoUpdate": "Uppdatera automatiskt"
   },
   skills: {
     title: 'Skills',
@@ -882,6 +933,10 @@ export const sv = defineLocale({
     profileSelector: 'Profil',
     currentProfile: 'nuvarande ({name})',
     managingProfile: 'Hanterar profilen ”{name}” — växlingar gäller den profilen, inte denna instrumentpanel.'
+  ,
+    "loadWhat": "färdigheter",
+    "browseHub": "Bläddra i färdighetsbiblioteket",
+    "createSkill": "Skapa färdighet"
   },
   skillsUi: {
     browseHub: 'Bläddra bland färdigheter',
@@ -1343,5 +1398,28 @@ export const sv = defineLocale({
     commentHintTitle:
       'Kommentarer är kanalen för att prata med en uppgifts arbetare. De hamnar direkt i tråden — du behöver inte blockera uppgiften först. En pågående arbetare läser tråden vid nästa kanban_show() eller återstart; blockering används bara när du vill att arbetaren ska STOPPA och vänta på din inmatning.',
     trash: { confirmTitle: 'Ta bort uppgift?', confirmManyTitle: 'Ta bort {n} uppgifter?' }
+  }
+,
+  "systemMemory": {
+    "activeProvider": "Aktiv minnesleverantör",
+    "noProvider": "ingen – endast inbyggt minne",
+    "builtinLayer": "Inbyggt minne",
+    "builtinNote": "MEMORY.md och USER.md är Hermes egna minnesfiler, skilda från externa leverantörer. Båda läses in i sessioner som standard. Inställningarna memory.memory_enabled och memory.user_profile_enabled stänger av respektive fil. En leverantör kompletterar dem och ersätter dem aldrig."
+  },
+  "mcpSignIn": {
+    "keep": "Behåll",
+    "signOut": "Logga ut"
+  },
+  "channelsCatalog": {
+    "title": "Tillgängliga för installation",
+    "hint": "Meddelandeplattformar från Hermes insticksmodulskatalog. När du installerar en plattform läggs dess insticksmodul till och aktiveras, sedan öppnas dess konfiguration.",
+    "badgeOfficial": "Officiell",
+    "badgeVerified": "Verifierad",
+    "disclosure": "Upplysning:",
+    "lazyInstallsOff": "Automatisk installation av insticksmoduler är avstängd (security.allow_lazy_installs).",
+    "pluginNotLoaded": "Det gick inte att läsa in insticksmodulen. Se gatewayloggen för orsaken.",
+    "run": "Kör:",
+    "install": "Installera",
+    "installing": "Installerar…"
   }
 })

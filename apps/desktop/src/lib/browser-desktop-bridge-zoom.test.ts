@@ -1,10 +1,18 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { pageStorage } from '@/test/page-storage'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
-import { createBrowserZoom } from './browser-zoom'
+import {
+  browserUiScale,
+  createBrowserZoom,
+  layoutRect,
+  layoutViewport,
+  onBrowserZoomSettled,
+  toLayoutRect
+} from './browser-zoom'
 
 const win = window
 
@@ -79,5 +87,94 @@ describe('browser UI scale', () => {
     zoom.setPercent(-10)
     expect((await zoom.get()).percent).toBe(100)
     vi.restoreAllMocks()
+  })
+
+  it('prefers element.currentCSSZoom over --browser-ui-scale and falls back when absent', () => {
+    document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
+    const element = document.createElement('div')
+    expect(browserUiScale(element)).toBe(1.5)
+
+    Object.defineProperty(element, 'currentCSSZoom', { configurable: true, value: 1 })
+    expect(browserUiScale(element)).toBe(1)
+
+    Object.defineProperty(element, 'currentCSSZoom', { configurable: true, value: 1.25 })
+    expect(browserUiScale(element)).toBe(1.25)
+  })
+
+  it('without currentCSSZoom, converts by the zoom the element was measured at, not the stored scale', () => {
+    // WebKit has no currentCSSZoom, and in the task that set a new scale it can still measure a box
+    // at the previous one: here the stored scale says 1.25 while the box is still unzoomed.
+    document.documentElement.style.setProperty('--browser-ui-scale', '1.25')
+    const element = document.createElement('div')
+    Object.defineProperty(element, 'offsetWidth', { configurable: true, value: 800 })
+    Object.defineProperty(element, 'offsetHeight', { configurable: true, value: 186 })
+    const measure = vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 186))
+    expect(browserUiScale(element)).toBe(1)
+
+    measure.mockReturnValue(new DOMRect(0, 0, 1000, 232.5))
+    expect(browserUiScale(element)).toBe(1.25)
+  })
+
+  it('converts rects and viewport dimensions into layout CSS pixels and settles zoom changes over two frames', () => {
+    document.documentElement.style.setProperty('--browser-ui-scale', '1.25')
+    const element = document.createElement('div')
+    Object.defineProperty(element, 'currentCSSZoom', { configurable: true, value: 1.25 })
+    vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(new DOMRect(500, 250, 125, 25))
+
+    expect(toLayoutRect(new DOMRect(500, 250, 125, 25), 1.25)).toEqual({
+      bottom: 220,
+      height: 20,
+      left: 400,
+      right: 500,
+      top: 200,
+      width: 100
+    })
+    expect(layoutRect(element)).toEqual({
+      bottom: 220,
+      height: 20,
+      left: 400,
+      right: 500,
+      top: 200,
+      width: 100
+    })
+    expect(layoutViewport({ height: 800, width: 1200 }, element)).toEqual({ height: 640, width: 960 })
+
+    // Live zoom change runs synchronously plus two RAF settle passes, and cleanup cancels pending frames.
+    const rafQueue: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => {
+      rafQueue.push(cb)
+
+      return rafQueue.length
+    })
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+
+    try {
+      expect(installBrowserDesktopBridge()).toBe(true)
+      const hits = vi.fn()
+      const stop = onBrowserZoomSettled(hits)
+
+      win.hermesDesktop!.zoom!.setPercent(150)
+      expect(hits).toHaveBeenCalledTimes(1)
+      expect(rafQueue).toHaveLength(1)
+
+      rafQueue.shift()!(16)
+      expect(hits).toHaveBeenCalledTimes(2)
+      expect(rafQueue).toHaveLength(1)
+
+      rafQueue.shift()!(32)
+      expect(hits).toHaveBeenCalledTimes(3)
+      expect(rafQueue).toHaveLength(0)
+
+      // Unsubscribing while a settle frame is queued cancels it and stops future notifications.
+      win.hermesDesktop!.zoom!.setPercent(125)
+      expect(hits).toHaveBeenCalledTimes(4)
+      stop()
+      expect(cancelSpy).toHaveBeenCalled()
+      win.hermesDesktop!.zoom!.setPercent(100)
+      expect(hits).toHaveBeenCalledTimes(4)
+    } finally {
+      rafSpy.mockRestore()
+      cancelSpy.mockRestore()
+    }
   })
 })

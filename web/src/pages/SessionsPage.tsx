@@ -1,3 +1,4 @@
+import { en } from "@/i18n/en";
 import {
   useEffect,
   useLayoutEffect,
@@ -38,13 +39,11 @@ import {
 } from "@/lib/session-import";
 import type {
   SessionInfo,
-  SessionMessage,
   SessionSearchResult,
   SessionStoreStats,
   StatusResponse,
 } from "@/lib/api";
 import { timeAgo } from "@/lib/utils";
-import { Markdown } from "@/components/Markdown";
 import {
   AUTOMATION_SESSION_SOURCES,
   NO_MATCHING_SESSION_SOURCE,
@@ -55,13 +54,12 @@ import {
   sourceBelongsToCategory,
   sourceLabel,
 } from "./SessionsPage_sources";
-import { StructuredReasoning } from "@/components/StructuredReasoning";
+import { SessionTranscript } from "./SessionsPage_transcript";
+import { useTranscript } from "@/lib/use-session-transcript";
 import { PlatformsCard } from "@/components/PlatformsCard";
-import { shouldRenderStructuredReasoning } from "@/lib/reasoning-markup";
 import { Toast } from "@nous-research/ui/ui/components/toast";
 import { Button } from "@nous-research/ui/ui/components/button";
 import { Checkbox } from "@nous-research/ui/ui/components/checkbox";
-import { ListItem } from "@nous-research/ui/ui/components/list-item";
 import { Segmented } from "@nous-research/ui/ui/components/segmented";
 import { Spinner } from "@nous-research/ui/ui/components/spinner";
 import { Badge } from "@nous-research/ui/ui/components/badge";
@@ -80,7 +78,6 @@ import {
 import { useSystemActions } from "@/contexts/useSystemActions";
 import { useToast } from "@nous-research/ui/hooks/use-toast";
 import { useI18n } from "@/i18n";
-import { en } from "@/i18n/en";
 import { usePageHeader } from "@/contexts/usePageHeader";
 import { PluginSlot } from "@/plugins";
 import { isDashboardEmbeddedChatEnabled } from "@/lib/dashboard-flags";
@@ -116,282 +113,6 @@ function SnippetHighlight({ snippet }: { snippet: string }) {
   );
 }
 
-function ToolCallBlock({
-  toolCall,
-}: {
-  toolCall: { id: string; function: { name: string; arguments: string } };
-}) {
-  const [open, setOpen] = useState(false);
-  const { t } = useI18n();
-  const sessionUi = t.sessionsUi ?? en.sessionsUi!;
-
-  let args = toolCall.function.arguments;
-  try {
-    args = JSON.stringify(JSON.parse(args), null, 2);
-  } catch {
-    // keep as-is
-  }
-
-  return (
-    <div className="mt-2 border border-warning/20 bg-warning/5">
-      <ListItem
-        onClick={() => setOpen(!open)}
-        aria-label={sessionUi.toolCallNamed
-          .replace("{action}", open ? t.common.collapse : t.common.expand)
-          .replace("{name}", toolCall.function.name)}
-        aria-expanded={open}
-        className="px-3 py-2 text-xs text-warning hover:bg-warning/10 hover:text-warning"
-      >
-        {open ? (
-          <ChevronDown className="h-3 w-3" />
-        ) : (
-          <ChevronRight className="h-3 w-3" />
-        )}
-        <span className="font-mono-ui font-medium">
-          {toolCall.function.name}
-        </span>
-        <span className="text-warning/50 ml-auto">{toolCall.id}</span>
-      </ListItem>
-      {open && (
-        <pre className="border-t border-warning/20 px-3 py-2 text-xs text-warning/80 overflow-x-auto whitespace-pre-wrap font-mono">
-          {args}
-        </pre>
-      )}
-    </div>
-  );
-}
-
-// Context-compaction handoff blocks are persisted as ``role="user"`` or
-// ``role="assistant"`` with content starting with one of these prefixes —
-// they're metadata inserted by ``agent/context_compressor.py``, NOT real
-// turns the user typed or the model replied with. Rendering them with
-// the same styling as regular messages confuses operators scrolling the
-// session timeline (#29824 — "WebUI can show context compaction block
-// instead of latest assistant response after compression"), so we
-// detect them here and downgrade them to a muted, clearly-labelled
-// "Context handoff" row.
-//
-// Keep these prefixes (and the END marker below) in sync with
-// ``SUMMARY_PREFIX`` / ``LEGACY_SUMMARY_PREFIX`` and the
-// merge-into-tail marker in ``agent/context_compressor.py``.
-const COMPACTION_PREFIXES = [
-  "[CONTEXT COMPACTION — REFERENCE ONLY]",
-  "[CONTEXT COMPACTION - REFERENCE ONLY]",
-  "[CONTEXT SUMMARY]:",
-] as const;
-
-// Marker the compressor inserts between a merged summary and the
-// original tail message content. When the summary role would collide
-// with both head and tail roles (e.g. head ends with ``user`` and tail
-// starts with ``assistant``), the compressor merges the summary as a
-// prefix on the first tail message instead of inserting a standalone
-// row. We split on this marker so the WebUI still shows the original
-// assistant reply as its own readable bubble — otherwise the merged
-// row reads as a single opaque "Context compaction" block and the
-// user can't see the reply (#29824).
-const COMPACTION_END_MARKER =
-  "--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---";
-
-interface CompactionSplit {
-  /** Summary text (header + body, without the end marker). */
-  summary: string;
-  /** Original message content that came after the end marker. */
-  remainder: string;
-}
-
-function splitCompactionContent(content: string): CompactionSplit | null {
-  const head = content.trimStart();
-  if (!COMPACTION_PREFIXES.some((p) => head.startsWith(p))) return null;
-  const markerIdx = content.indexOf(COMPACTION_END_MARKER);
-  if (markerIdx < 0) {
-    return { summary: content, remainder: "" };
-  }
-  return {
-    summary: content.slice(0, markerIdx),
-    remainder: content
-      .slice(markerIdx + COMPACTION_END_MARKER.length)
-      .replace(/^\s+/, ""),
-  };
-}
-
-
-function MessageBubble({
-  msg,
-  highlight,
-}: {
-  msg: SessionMessage;
-  highlight?: string;
-}) {
-  const { t } = useI18n();
-  const sessionUi = t.sessionsUi ?? en.sessionsUi!;
-
-  const ROLE_STYLES: Record<
-    string,
-    { bg: string; text: string; label: string }
-  > = {
-    user: {
-      bg: "bg-primary/10",
-      text: "text-primary",
-      label: t.sessions.roles.user,
-    },
-    assistant: {
-      bg: "bg-success/10",
-      text: "text-success",
-      label: t.sessions.roles.assistant,
-    },
-    system: {
-      bg: "bg-muted",
-      text: "text-muted-foreground",
-      label: t.sessions.roles.system,
-    },
-    tool: {
-      bg: "bg-warning/10",
-      text: "text-warning",
-      label: t.sessions.roles.tool,
-    },
-    // Compaction handoffs render as faded system-style metadata with a
-    // distinctive label so they can't be mistaken for real assistant
-    // replies during a scroll-back review (#29824).
-    compaction: {
-      bg: "bg-muted/50",
-      text: "text-muted-foreground italic",
-      label: sessionUi.contextHandoff,
-    },
-  };
-
-  // When a compaction handoff is merged into the front of the first
-  // tail message (the compressor's double-collision path —
-  // ``_merge_summary_into_tail`` in ``agent/context_compressor.py``),
-  // the message we received is ``[CONTEXT COMPACTION ...] + END_MARKER
-  // + <original assistant reply>``. We split it back into two visual
-  // rows here so the operator's actual answer survives as a readable
-  // bubble next to the (clearly-labelled) handoff metadata (#29824).
-  const compactionSplit =
-    typeof msg.content === "string"
-      ? splitCompactionContent(msg.content)
-      : null;
-
-  if (compactionSplit && compactionSplit.remainder) {
-    return (
-      <>
-        <MessageBubble
-          msg={{ ...msg, content: compactionSplit.summary }}
-          highlight={highlight}
-        />
-        <MessageBubble
-          msg={{
-            ...msg,
-            content: compactionSplit.remainder,
-            // The remainder is the original assistant reply that the
-            // compressor pre-pended the summary to — render with the
-            // normal assistant styling, NOT the muted handoff style.
-            // ``isCompactionMessage`` returns false on this stripped
-            // content because it no longer starts with the prefix.
-          }}
-          highlight={highlight}
-        />
-      </>
-    );
-  }
-
-  const isCompaction = compactionSplit !== null;
-  const style = isCompaction
-    ? ROLE_STYLES.compaction
-    : ROLE_STYLES[msg.role] ?? ROLE_STYLES.system;
-  const label = isCompaction
-    ? ROLE_STYLES.compaction.label
-    : msg.tool_name
-      ? `${t.sessions.roles.tool}: ${msg.tool_name}`
-      : style.label;
-
-  // Check if any search term appears as a prefix of any word in content
-  const isHit = (() => {
-    if (!highlight || !msg.content) return false;
-    const content = msg.content.toLowerCase();
-    const terms = highlight.toLowerCase().split(/\s+/).filter(Boolean);
-    return terms.some((term) => content.includes(term));
-  })();
-
-  // Split search query into terms for inline highlighting
-  const highlightTerms =
-    isHit && highlight ? highlight.split(/\s+/).filter(Boolean) : undefined;
-
-  return (
-    <div
-      className={`${style.bg} p-3 ${isHit ? "ring-1 ring-warning/40" : ""}`}
-      data-search-hit={isHit || undefined}
-    >
-      <div className="flex items-center gap-2 mb-1">
-        <span className={`text-xs font-semibold ${style.text}`}>{label}</span>
-        {isHit && (
-          <Badge tone="warning" className="text-xs py-0 px-1.5">
-            {t.common.match}
-          </Badge>
-        )}
-        {msg.timestamp && (
-          <span className="text-xs text-text-tertiary">
-            {timeAgo(msg.timestamp)}
-          </span>
-        )}
-      </div>
-      {msg.content &&
-        (msg.role === "system" ? (
-          <div className="text-sm text-foreground whitespace-pre-wrap leading-relaxed">
-            {msg.content}
-          </div>
-        ) : shouldRenderStructuredReasoning(msg.role, msg.content) ? (
-          <StructuredReasoning
-            content={msg.content}
-            highlightTerms={highlightTerms}
-          />
-        ) : (
-          <Markdown content={msg.content} highlightTerms={highlightTerms} />
-        ))}
-      {msg.tool_calls && msg.tool_calls.length > 0 && (
-        <div className="mt-1">
-          {msg.tool_calls.map((tc) => (
-            <ToolCallBlock key={tc.id} toolCall={tc} />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Message list with auto-scroll to first search hit. */
-function MessageList({
-  messages,
-  highlight,
-}: {
-  messages: SessionMessage[];
-  highlight?: string;
-}) {
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!highlight || !containerRef.current) return;
-    // Scroll to first hit after render
-    const timer = setTimeout(() => {
-      const hit = containerRef.current?.querySelector("[data-search-hit]");
-      if (hit) {
-        hit.scrollIntoView({ behavior: "smooth", block: "center" });
-      }
-    }, 50);
-    return () => clearTimeout(timer);
-  }, [messages, highlight]);
-
-  return (
-    <div
-      ref={containerRef}
-      className="flex flex-col gap-3 max-h-[600px] overflow-y-auto pr-2"
-    >
-      {messages.map((msg, i) => (
-        <MessageBubble key={i} msg={msg} highlight={highlight} />
-      ))}
-    </div>
-  );
-}
-
 function SessionRow({
   session,
   snippet,
@@ -405,30 +126,12 @@ function SessionRow({
   onExport,
   resumeInChatEnabled,
 }: SessionRowProps) {
-  const [messages, setMessages] = useState<SessionMessage[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const transcript = useTranscript(session.id, session.profile, isExpanded);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState(session.title ?? "");
   const [renameSaving, setRenameSaving] = useState(false);
   const { t } = useI18n();
-  const sessionUi = t.sessionsUi ?? en.sessionsUi!;
   const navigate = useNavigate();
-
-  useEffect(() => {
-    if (!isExpanded || messages !== null) return;
-    let cancelled = false;
-    api
-      .getSessionMessages(session.id, session.profile)
-      .then((resp) => {
-        if (!cancelled) setMessages(resp.messages);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(errorMessage(err));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isExpanded, session.id, session.profile, messages]);
 
   const sourceKey = session.source?.split(":")[0];
   const sourceInfo = (session.source
@@ -456,7 +159,7 @@ function SessionRow({
     <>
       <Badge tone="outline" className="text-xs">
         <SourceIcon className={`mr-1 h-3 w-3 ${sourceInfo.color}`} />
-        {session.source ? sourceLabel(session.source, sessionUi) : sessionUi.localSource}
+        {session.source ? sourceLabel(session.source) : "local"}
       </Badge>
 
       {resumeInChatEnabled && (
@@ -479,8 +182,8 @@ function SessionRow({
         ghost
         size="icon"
         className="text-muted-foreground hover:text-foreground"
-        aria-label={sessionUi.renameSession}
-        title={sessionUi.renameSession}
+        aria-label={(t.sessionsUi?.renameSession ?? en.sessionsUi!.renameSession)}
+        title={(t.sessionsUi?.renameSession ?? en.sessionsUi!.renameSession)}
         onClick={(e) => {
           e.stopPropagation();
           setRenameValue(
@@ -498,8 +201,8 @@ function SessionRow({
         ghost
         size="icon"
         className="text-muted-foreground hover:text-foreground"
-        aria-label={sessionUi.exportSession}
-        title={sessionUi.exportSessionJson}
+        aria-label={(t.sessionsUi?.exportSession ?? en.sessionsUi!.exportSession)}
+        title={(t.sessionsUi?.exportSessionJson ?? en.sessionsUi!.exportSessionJson)}
         onClick={(e) => {
           e.stopPropagation();
           onExport(session.id);
@@ -581,7 +284,7 @@ function SessionRow({
                         if (e.key === "Enter") void submitRename();
                         else if (e.key === "Escape") setRenaming(false);
                       }}
-                      placeholder={sessionUi.sessionTitle}
+                      placeholder={(t.sessionsUi?.sessionTitle ?? en.sessionsUi!.sessionTitle)}
                       className="h-7 min-w-0 flex-1 py-0 text-sm"
                       disabled={renameSaving}
                     />
@@ -589,8 +292,8 @@ function SessionRow({
                       ghost
                       size="icon"
                       className="text-muted-foreground hover:text-success"
-                      aria-label={sessionUi.saveTitle}
-                      title={sessionUi.saveTitle}
+                      aria-label={(t.sessionsUi?.saveTitle ?? en.sessionsUi!.saveTitle)}
+                      title={(t.sessionsUi?.saveTitle ?? en.sessionsUi!.saveTitle)}
                       disabled={renameSaving}
                       onClick={() => void submitRename()}
                     >
@@ -604,8 +307,8 @@ function SessionRow({
                       ghost
                       size="icon"
                       className="text-muted-foreground hover:text-foreground"
-                      aria-label={sessionUi.cancelRename}
-                      title={sessionUi.cancelRename}
+                      aria-label={(t.sessionsUi?.cancelRename ?? en.sessionsUi!.cancelRename)}
+                      title={(t.sessionsUi?.cancelRename ?? en.sessionsUi!.cancelRename)}
                       disabled={renameSaving}
                       onClick={() => setRenaming(false)}
                     >
@@ -669,22 +372,7 @@ function SessionRow({
 
       {isExpanded && (
         <div className="min-w-0 border-t border-border bg-background/50 p-4">
-          {messages === null && !error && (
-            <div className="flex items-center justify-center py-8">
-              <Spinner className="text-xl text-primary" />
-            </div>
-          )}
-          {error && (
-            <p className="text-sm text-destructive py-4 text-center">{error}</p>
-          )}
-          {messages && messages.length === 0 && (
-            <p className="text-sm text-muted-foreground py-4 text-center">
-              {t.sessions.noMessages}
-            </p>
-          )}
-          {messages && messages.length > 0 && (
-            <MessageList messages={messages} highlight={searchQuery} />
-          )}
+          <SessionTranscript {...transcript} highlight={searchQuery} />
         </div>
       )}
     </div>
@@ -802,7 +490,6 @@ export default function SessionsPage() {
   const [importingSessions, setImportingSessions] = useState(false);
   const { toast, showToast } = useToast();
   const { t } = useI18n();
-  const sessionUi = t.sessionsUi ?? en.sessionsUi!;
   const { setAfterTitle, setEnd } = usePageHeader();
   const { activeAction, actionStatus, dismissLog } = useSystemActions();
   const resumeInChatEnabled = isDashboardEmbeddedChatEnabled();
@@ -819,7 +506,7 @@ export default function SessionsPage() {
   const allSourceOptions = useMemo(() => {
     const entries = Object.entries(stats?.by_source ?? {}).sort(
       ([aSource, aCount], [bSource, bCount]) =>
-        bCount - aCount || sourceLabel(aSource, sessionUi).localeCompare(sourceLabel(bSource, sessionUi)),
+        bCount - aCount || sourceLabel(aSource).localeCompare(sourceLabel(bSource)),
     );
     const seen = new Set(entries.map(([source]) => source));
     for (const source of pinnedSourceSelections) {
@@ -829,7 +516,7 @@ export default function SessionsPage() {
       }
     }
     return entries;
-  }, [pinnedSourceSelections, sessionUi, stats]);
+  }, [pinnedSourceSelections, stats]);
 
   const allSourceNames = useMemo(
     () => allSourceOptions.map(([source]) => source),
@@ -888,29 +575,29 @@ export default function SessionsPage() {
   );
 
   const defaultSourceFilterLabel = useMemo(() => {
-    if (sessionCategory === "chats") return sessionUi.anyChatSource;
-    if (sessionCategory === "automation") return sessionUi.anyAutomationSource;
+    if (sessionCategory === "chats") return "Any chat source";
+    if (sessionCategory === "automation") return "Any automation source";
     return t.sessions.anySource;
-  }, [sessionCategory, sessionUi.anyAutomationSource, sessionUi.anyChatSource, t.sessions.anySource]);
+  }, [sessionCategory, t.sessions.anySource]);
 
   const sourceMenuTitle = useMemo(() => {
-    if (sessionCategory === "chats") return sessionUi.chatSources;
-    if (sessionCategory === "automation") return sessionUi.automationSources;
+    if (sessionCategory === "chats") return "Chat sources";
+    if (sessionCategory === "automation") return "Automation sources";
     return t.sessions.sourceFilter;
-  }, [sessionCategory, sessionUi.automationSources, sessionUi.chatSources, t.sessions.sourceFilter]);
+  }, [sessionCategory, t.sessions.sourceFilter]);
 
   const sourceFilterLabel = useMemo(() => {
     if (selectedSources === null) {
       return defaultSourceFilterLabel;
     }
     if (selectedSources.length === 0) {
-      return sessionUi.noSources;
+      return "No sources";
     }
     if (selectedSources.length === 1) {
-      return sourceLabel(selectedSources[0], sessionUi);
+      return sourceLabel(selectedSources[0]);
     }
-    return sessionUi.sourceCount.replace("{count}", String(selectedSources.length));
-  }, [defaultSourceFilterLabel, selectedSources, sessionUi]);
+    return `${selectedSources.length} sources`;
+  }, [defaultSourceFilterLabel, selectedSources]);
 
   const refreshEmptyCount = useCallback(() => {
     api
@@ -947,13 +634,13 @@ export default function SessionsPage() {
         onClick={() => setPruneOpen(true)}
         prefix={<Archive />}
       >
-        {sessionUi.pruneOldSessions}
+        {(t.sessionsUi?.pruneOldSessions ?? en.sessionsUi!.pruneOldSessions)}
       </Button>,
     );
     return () => {
       setEnd(null);
     };
-  }, [sessionUi.pruneOldSessions, setEnd]);
+  }, [setEnd, t.sessionsUi]);
 
   useEffect(() => {
     if (!sourceMenuOpen) return;
@@ -981,7 +668,7 @@ export default function SessionsPage() {
     if (!silent) sessionsRequestRef.current = requestId;
     if (!silent) setLoading(true);
     api
-      .getSessions(PAGE_SIZE, p * PAGE_SIZE, sessionQueryOptions)
+      .getSessions(PAGE_SIZE, p * PAGE_SIZE, { ...sessionQueryOptions, includeInternal: true })
       .then((resp) => {
         if (requestId !== sessionsRequestRef.current) return;
         setSessions(resp.sessions);
@@ -1070,7 +757,7 @@ export default function SessionsPage() {
         })
         .catch(() => {});
       api
-        .getSessions(50, 0, sessionQueryOptions)
+        .getSessions(50, 0, { ...sessionQueryOptions, includeInternal: true })
         .then((r) => {
           if (cancelled) return;
           setOverviewSessions(r.sessions);
@@ -1422,13 +1109,13 @@ export default function SessionsPage() {
         setOverviewSessions((prev) =>
           prev.map((s) => (s.id === id ? { ...s, title } : s)),
         );
-        showToast(sessionUi.sessionRenamed, "success");
+        showToast((t.sessionsUi?.sessionRenamed ?? en.sessionsUi!.sessionRenamed), "success");
         loadStats();
       } catch {
-        showToast(sessionUi.sessionRenameFailed, "error");
+        showToast((t.sessionsUi?.sessionRenameFailed ?? en.sessionsUi!.sessionRenameFailed), "error");
       }
     },
-    [rowProfile, showToast, loadStats, sessionUi.sessionRenamed, sessionUi.sessionRenameFailed],
+    [rowProfile, showToast, loadStats, t.sessionsUi],
   );
 
   const handleExport = useCallback(
@@ -1453,16 +1140,16 @@ export default function SessionsPage() {
         a.click();
         URL.revokeObjectURL(url);
       } catch {
-        showToast(sessionUi.sessionExportFailed, "error");
+        showToast((t.sessionsUi?.sessionExportFailed ?? en.sessionsUi!.sessionExportFailed), "error");
       }
     },
-    [rowProfile, showToast, sessionUi.sessionExportFailed],
+    [rowProfile, showToast, t.sessionsUi],
   );
 
   const handlePrune = useCallback(async () => {
     const days = parseInt(pruneDays, 10);
     if (!Number.isFinite(days) || days < 0) {
-      showToast(sessionUi.validNumberOfDays, "error");
+      showToast((t.sessionsUi?.validNumberOfDays ?? en.sessionsUi!.validNumberOfDays), "error");
       return;
     }
     setPruning(true);
@@ -1474,11 +1161,11 @@ export default function SessionsPage() {
       setPage(0);
       loadStats();
     } catch {
-      showToast(sessionUi.sessionsPruneFailed, "error");
+      showToast((t.sessionsUi?.sessionsPruneFailed ?? en.sessionsUi!.sessionsPruneFailed), "error");
     } finally {
       setPruning(false);
     }
-  }, [pruneDays, showToast, loadSessions, loadStats, sessionUi.sessionsPruneFailed, sessionUi.validNumberOfDays]);
+  }, [pruneDays, showToast, loadSessions, loadStats, t.sessionsUi]);
 
   const pendingSession = sessionDelete.pendingId
     ? sessions.find((s) => s.id === sessionDelete.pendingId)
@@ -1599,9 +1286,10 @@ export default function SessionsPage() {
       >
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>{sessionUi.pruneOldSessions}</DialogTitle>
+            <DialogTitle>{(t.sessionsUi?.pruneOldSessions ?? en.sessionsUi!.pruneOldSessions)}</DialogTitle>
             <DialogDescription>
-              {sessionUi.pruneDescription}
+              Permanently remove archived sessions whose last activity is older
+              than the given number of days. Active sessions are never pruned.
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-1.5">
@@ -1609,7 +1297,7 @@ export default function SessionsPage() {
               htmlFor="prune-days"
               className="text-xs font-medium text-muted-foreground"
             >
-              {sessionUi.olderThanDays}
+              {(t.sessionsUi?.olderThanDays ?? en.sessionsUi!.olderThanDays)}
             </label>
             <Input
               id="prune-days"
@@ -1638,7 +1326,7 @@ export default function SessionsPage() {
               className="gap-1.5"
             >
               {pruning && <Spinner className="text-sm" />}
-              {sessionUi.prune}
+              {(t.sessionsUi?.prune ?? en.sessionsUi!.prune)}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1650,32 +1338,32 @@ export default function SessionsPage() {
             <span className="text-lg font-semibold tabular-nums leading-none">
               {stats.total}
             </span>
-            <span className="text-xs text-muted-foreground">{sessionUi.total}</span>
+            <span className="text-xs text-muted-foreground">{(t.sessionsUi?.total ?? en.sessionsUi!.total)}</span>
           </div>
           <div className="flex flex-col">
             <span className="text-lg font-semibold tabular-nums leading-none text-success">
               {stats.active_store}
             </span>
-            <span className="text-xs text-muted-foreground">{sessionUi.activeInStore}</span>
+            <span className="text-xs text-muted-foreground">{(t.sessionsUi?.activeInStore ?? en.sessionsUi!.activeInStore)}</span>
           </div>
           <div className="flex flex-col">
             <span className="text-lg font-semibold tabular-nums leading-none">
               {stats.archived}
             </span>
-            <span className="text-xs text-muted-foreground">{sessionUi.archived}</span>
+            <span className="text-xs text-muted-foreground">{(t.sessionsUi?.archived ?? en.sessionsUi!.archived)}</span>
           </div>
           <div className="flex flex-col">
             <span className="text-lg font-semibold tabular-nums leading-none">
               {stats.messages}
             </span>
-            <span className="text-xs text-muted-foreground">{sessionUi.messages}</span>
+            <span className="text-xs text-muted-foreground">{(t.sessionsUi?.messages ?? en.sessionsUi!.messages)}</span>
           </div>
           {Object.keys(stats.by_source).length > 0 && (
             <div className="flex flex-col">
               <span className="text-lg font-semibold tabular-nums leading-none">
                 {Object.keys(stats.by_source).length}
               </span>
-              <span className="text-xs text-muted-foreground">{sessionUi.sources}</span>
+              <span className="text-xs text-muted-foreground">{(t.sessionsUi?.sources ?? en.sessionsUi!.sources)}</span>
             </div>
           )}
         </div>
@@ -1842,7 +1530,7 @@ export default function SessionsPage() {
                                 event.stopPropagation();
                                 toggleSourceFilter(source);
                               }}
-                              aria-label={`${t.sessions.sourceFilter}: ${sourceLabel(source, sessionUi)}`}
+                              aria-label={`${t.sessions.sourceFilter}: ${sourceLabel(source)}`}
                             />
                             <button
                               type="button"
@@ -1851,7 +1539,7 @@ export default function SessionsPage() {
                             >
                               <SourceIcon className={`h-3.5 w-3.5 shrink-0 ${sourceColor}`} />
                               <span className="min-w-0 flex-1 truncate">
-                                {sourceLabel(source, sessionUi)}
+                                {sourceLabel(source)}
                               </span>
                               <span className="shrink-0 tabular-nums text-muted-foreground">
                                 {count}
@@ -1930,12 +1618,12 @@ export default function SessionsPage() {
                 className="shrink-0"
                 disabled={importingSessions}
                 onClick={() => importInputRef.current?.click()}
-                aria-label={sessionUi.importExportedSessions}
-                title={sessionUi.importExportedSessionsHint}
+                aria-label={(t.sessionsUi?.importExportedSessions ?? en.sessionsUi!.importExportedSessions)}
+                title={(t.sessionsUi?.importExportedSessionsHint ?? en.sessionsUi!.importExportedSessionsHint)}
                 prefix={importingSessions ? <Spinner /> : <Upload />}
               >
                 <span className="font-mondwest normal-case text-xs">
-                  {sessionUi.importSessions}
+                  {(t.sessionsUi?.importSessions ?? en.sessionsUi!.importSessions)}
                 </span>
               </Button>
             )}
@@ -2127,7 +1815,7 @@ export default function SessionsPage() {
                       className="shrink-0 self-start text-xs sm:self-center"
                     >
                       <Database className="mr-1 h-3 w-3" />
-                      {s.source ? sourceLabel(s.source, sessionUi) : sessionUi.localSource}
+                      {s.source ? sourceLabel(s.source) : "local"}
                     </Badge>
                   </div>
                 ))}

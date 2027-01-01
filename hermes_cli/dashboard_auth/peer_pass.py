@@ -20,7 +20,8 @@ from starlette.concurrency import run_in_threadpool
 from hermes_cli.dashboard_auth import TokenPrincipal, list_providers
 from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
 from hermes_cli.dashboard_auth.base import ProviderError
-from hermes_cli.dashboard_auth.request_utils import client_ip, extract_bearer, unreachable_response
+from hermes_cli.dashboard_auth.registry import ProviderEntry, list_provider_entries
+from hermes_cli.dashboard_auth.request_utils import client_ip, extract_bearer, keyed_identity, unreachable_response
 
 _log = logging.getLogger(__name__)
 
@@ -29,7 +30,8 @@ PEER_PREFIX = "/api/peer/"
 #: provider that mints passes is registered. The issuer mints passes only for agents reporting it,
 #: because an agent without this route reads a pass as a dashboard sign-in. Raise it when what a
 #: pass may carry changes, so agents on the older contract stop getting the new passes.
-PEER_ACCESS_CONTRACT = 1
+#: 1: ``agents:message`` and ``agents:control``. 2: also ``agents:files``.
+PEER_ACCESS_CONTRACT = 2
 
 
 def is_peer_path(path: str) -> bool:
@@ -42,30 +44,30 @@ def peer_access_contract() -> int:
     return PEER_ACCESS_CONTRACT if any(getattr(p, "supports_peer_pass", False) for p in list_providers()) else 0
 
 
-async def _verify(providers: list, token: str) -> tuple[Optional[TokenPrincipal], Optional[str]]:
+async def _verify(entries: list[ProviderEntry], token: str) -> tuple[Optional[TokenPrincipal], Optional[str]]:
     """``(principal, None)`` for a pass; ``(None, provider name)`` when none accepted it and one
-    was unreachable (503); ``(None, None)`` otherwise (401)."""
+    was unreachable (503); ``(None, None)`` otherwise (401). Names are registry keys."""
     unreachable: Optional[str] = None
-    for provider in providers:
+    for name, provider in entries:
         try:
             principal = await run_in_threadpool(provider.verify_peer_pass, token=token)
         except ProviderError as exc:
-            _log.warning("dashboard-auth: peer pass provider %r unreachable: %s", provider.name, exc)
-            unreachable = unreachable or provider.name
+            _log.warning("dashboard-auth: peer pass provider %r unreachable: %s", name, exc)
+            unreachable = unreachable or name
             continue
         if principal is not None:
-            return principal, None
+            return keyed_identity(principal, name), None
     return None, unreachable
 
 
 async def peer_pass_middleware(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
-    providers = [p for p in list_providers() if getattr(p, "supports_peer_pass", False)]
-    if not providers:
+    entries = [e for e in list_provider_entries() if getattr(e.provider, "supports_peer_pass", False)]
+    if not entries:
         return JSONResponse({"error": "peer_access_unavailable",
                              "detail": "This agent does not accept peer passes."}, status_code=404)
     token = extract_bearer(request)
-    principal, unreachable = await _verify(providers, token) if token else (None, None)
+    principal, unreachable = await _verify(entries, token) if token else (None, None)
     if principal is not None:
         request.state.token_principal = request.state.peer_principal = principal
         request.state.token_authenticated = True

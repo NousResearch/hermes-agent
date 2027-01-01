@@ -10,24 +10,23 @@
  * (a reaction you set before turning it off shouldn't vanish from history).
  */
 
-import { atom } from 'nanostores'
-
-import { persistString, storedString } from '@/lib/storage'
+import { persistentAtom } from '@/lib/persisted'
 import { mirrorDisplayToggle } from '@/store/display-toggles'
 
 import { recordFeatureToggle } from './desktop-metrics'
 
 const KEY = 'hermes.desktop.reactions.v1'
 
-export const $reactionsEnabled = atom<boolean>(typeof window === 'undefined' ? false : storedString(KEY) === 'on')
+export const $reactionsEnabled = persistentAtom<boolean>(
+  KEY,
+  false,
+  { decode: raw => raw === 'on', encode: enabled => (enabled ? 'on' : 'off') },
+  { follow: true }
+)
 
 export function setReactionsEnabled(enabled: boolean): void {
   recordFeatureToggle('reactions', $reactionsEnabled.get(), enabled)
   $reactionsEnabled.set(enabled)
-}
-
-if (typeof window !== 'undefined') {
-  $reactionsEnabled.listen(enabled => persistString(KEY, enabled ? 'on' : 'off'))
 }
 
 // The backend gates the agent's react_to_message tool and the model-context

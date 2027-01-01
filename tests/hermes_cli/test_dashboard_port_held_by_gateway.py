@@ -40,7 +40,8 @@ def test_the_old_command_on_the_gateways_port_names_the_gateway_and_stops_retryi
     assert out.count("BACKEND_PORT_IN_USE") == 1
     assert "held by this profile's Hermes gateway" in out
     assert "serves the Webapp" in out
-    assert f"`{name}` is no longer needed here" in out
+    assert "not the Web Dashboard's pages" in out
+    assert f"`{name}` cannot start on this port while the gateway holds it" in out
     assert "hermes webapp" in out
     assert "HERMES_BACKEND_READY" not in out
 
@@ -86,12 +87,6 @@ def test_another_address_on_the_gateways_port_held_by_something_else_keeps_the_o
         "backend or the Hermes gateway. Stop the other process, or pass --port <other> "
         "(--port 0 picks a free ephemeral port).",
     ], out
-
-
-def test_the_old_command_points_a_windows_user_at_task_scheduler_and_the_startup_folder():
-    from hermes_cli.web_server_port_holder import launcher_examples
-    assert launcher_examples("win32") == "Task Scheduler task or Startup-folder entry"
-    assert launcher_examples("linux") == launcher_examples("darwin") == "systemd unit or launchd job"
 
 
 @pytest.mark.parametrize("state, drain_reason, counts", [

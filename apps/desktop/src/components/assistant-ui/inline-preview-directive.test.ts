@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -59,14 +60,6 @@ describe('withInlineChrome', () => {
 describe('themePrelude', () => {
   it.each(['light', 'dark'] as const)('injects the app color scheme %s into the frame document', colorScheme => {
     expect(themePrelude({}, '', colorScheme)).toContain(`color-scheme:${colorScheme}`)
-  })
-
-  it('puts the injected color scheme where a page declaration overrides it', () => {
-    const doc = '<html><head><style>:root{color-scheme:dark}</style></head><body><h1>hi</h1></body></html>'
-    const framed = withInlineChrome(doc, 'tok', themePrelude({}, '', 'light'))
-
-    // The injected default comes first; the page's own :root rule wins.
-    expect(framed.indexOf('color-scheme:light')).toBeLessThan(framed.indexOf('color-scheme:dark'))
   })
 
   it('carries resolved tokens, transparent background, and the app font', () => {

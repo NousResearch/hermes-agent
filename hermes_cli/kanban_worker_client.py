@@ -11,6 +11,7 @@ import asyncio
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import time
 from typing import Optional
@@ -44,6 +45,10 @@ class _Claim:
 
     def silent_for(self):
         return time.monotonic() - self.answered
+
+
+class OwnerNeverAnswered(Exception):
+    """The gateway stayed silent past ``OWNER_WAIT_S`` and never answered ``kanban.run``."""
 
 
 async def run(params, board_db):
@@ -85,7 +90,10 @@ async def run(params, board_db):
                 status = getattr(getattr(exc, 'response', None), 'status_code', None)
                 detail = exc if isinstance(exc, GatewayClientError) else type(exc).__name__ + (
                     f' (HTTP {status})' if status else '')
-                raise GatewayClientError(f'Kanban owner silent for {claim.silent_for():.0f}s: {detail}') from exc
+                silent = f'Kanban owner silent for {claim.silent_for():.0f}s: {detail}'
+                if claim.admission_id is None:
+                    raise OwnerNeverAnswered(silent) from exc
+                raise GatewayClientError(silent) from exc
         else:
             return _exit_code(receipt, params, board_db)
         failures = 1 if claim.answered != seen else failures + 1
@@ -119,7 +127,10 @@ async def _await_receipt(client, params, board_db, claim):
         receipt = await _receipt(client, claim)
     claim.answered = time.monotonic()
     while receipt['status'] not in {'terminal', 'unknown'}:
-        await asyncio.sleep(.2)
+        # 1 s, not 0.2 s: every poll is an RPC the owner dispatches on its loop, and N workers
+        # polling 5x/s is precisely the loop load that stalls fleet hosts (#145022 field data:
+        # 21 profiles on one gateway, one tick spawned=6/crashed=6).
+        await asyncio.sleep(1)
         receipt = await _receipt(client, claim)
         claim.answered = time.monotonic()
     return receipt
@@ -141,23 +152,48 @@ async def _receipt(client, claim):
     return await client.rpc('prompt.receipt', session_id=claim.session_id, admission_id=claim.admission_id)
 
 
+def _register_worker(params, board_db) -> bool:
+    """Adopt this worker's pid on its run if the dispatcher died before ``_set_worker_pid``.
+
+    Returns False when the run is already reclaimed/closed so the caller exits without
+    contacting the owner or appending a trailer to the replacement run's log.
+    """
+    path = Path(board_db).resolve(strict=True)
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_dispatch as kbd
+    with kbc.connect_closing(path) as conn:
+        return kbd.adopt_worker_pid(
+            conn, params['task_id'], params['run_id'], os.getpid(), claim_lock=params['claim_lock'],
+        )
+
+
 def main():
     # The dead-worker sweep books this process's exit from the trailer in its log (it never
     # reaps us), so every exit path writes it — the same contract as a quiet one-shot worker.
     from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
     rc = 1
+    write_trailer = True
     try:
-        rc = _submit()
+        submitted = _submit()
+        if submitted is None:
+            write_trailer = False
+            return 0
+        rc = submitted
     finally:
-        print(f'\n{KANBAN_WORKER_EXIT_TRAILER}{int(rc)}', file=sys.stderr, flush=True)
+        if write_trailer:
+            print(f'\n{KANBAN_WORKER_EXIT_TRAILER}{int(rc)}', file=sys.stderr, flush=True)
     return rc
 
 
-def _submit():
+def _submit() -> Optional[int]:
     try:
         params = {'board': os.environ['HERMES_KANBAN_BOARD'], 'task_id': os.environ['HERMES_KANBAN_TASK'],
             'run_id': int(os.environ['HERMES_KANBAN_RUN_ID']), 'claim_lock': os.environ['HERMES_KANBAN_CLAIM_LOCK']}
         board_db = os.environ['HERMES_KANBAN_DB']
+        if not _register_worker(params, board_db):
+            # No exit trailer: the task log now belongs to the run that replaced this one.
+            print("kanban: this worker's run was reclaimed before it started; exiting", file=sys.stderr)
+            return None
         # Owner startup must never inherit this worker's task/tool/goal identity.
         for key in list(os.environ):
             # The busy timeout is a host tuning knob, not task identity: the answer budget reads it.
@@ -166,7 +202,11 @@ def _submit():
         for key in ('HERMES_SESSION_SOURCE', 'HERMES_TENANT', 'TERMINAL_CWD'):
             os.environ.pop(key, None)
         return asyncio.run(run(params, board_db))
-    except (KeyError, ValueError, OSError) as exc:
+    except OwnerNeverAnswered as exc:
+        from hermes_cli.kanban_owner_recovery import HOST_STALL_EXIT_CODE
+        print(f'Kanban host unavailable: {exc}', file=sys.stderr)
+        return HOST_STALL_EXIT_CODE
+    except (KeyError, ValueError, OSError, sqlite3.Error) as exc:
         print(f'Kanban owner refused: {exc}', file=sys.stderr)
         return 1
 

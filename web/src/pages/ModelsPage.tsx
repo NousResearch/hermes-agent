@@ -4,7 +4,6 @@ import {
   Brain,
   ChevronDown,
   Cpu,
-  DollarSign,
   Eye,
   RefreshCw,
   Settings2,
@@ -54,16 +53,10 @@ const PERIODS = [
 ] as const;
 
 function formatTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  // 999_950 would round to "1000.0K"; promote it to the M rung.
+  if (n >= 999_950) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(n);
-}
-
-function formatCost(n: number): string {
-  if (n >= 1) return `$${n.toFixed(2)}`;
-  if (n >= 0.01) return `$${n.toFixed(3)}`;
-  if (n > 0) return `$${n.toFixed(4)}`;
-  return "$0";
 }
 
 /** Short model name: strip vendor prefix like "openrouter/" or "anthropic/". */
@@ -511,12 +504,6 @@ function ModelCard({
 
         <div className="flex items-center justify-between text-xs text-text-secondary border-t border-border/30 pt-2">
           <div className="flex items-center gap-3">
-            {showTokens && entry.estimated_cost > 0 && (
-              <span className="flex items-center gap-0.5">
-                <DollarSign className="h-2.5 w-2.5" />
-                {formatCost(entry.estimated_cost)}
-              </span>
-            )}
             {showTokens && entry.tool_calls > 0 && (
               <span className="flex items-center gap-0.5">
                 <Zap className="h-2.5 w-2.5" />
@@ -977,8 +964,6 @@ function ModelSettingsPanel({
   const [pendingReloadModel, setPendingReloadModel] = useState<string | null>(
     null,
   );
-  // Nous window plans, Large model: the backend's switch warning (never a confirm).
-  const [switchNotice, setSwitchNotice] = useState<string | null>(null);
 
   const mainProv = aux?.main.provider ?? "";
   const mainModel = aux?.main.model ?? "";
@@ -1123,7 +1108,6 @@ function ModelSettingsPanel({
                 model,
               });
               if (!result.confirm_required) {
-                setSwitchNotice(result.notice ?? null);
                 setPendingReloadModel(model.split("/").slice(-1)[0]);
               }
               return result;
@@ -1143,7 +1127,6 @@ function ModelSettingsPanel({
 
         <ModelReloadConfirm
           model={pendingReloadModel}
-          notice={switchNotice}
           onCancel={() => setPendingReloadModel(null)}
         />
         {moaModalOpen && moa && (
@@ -1173,7 +1156,7 @@ export default function ModelsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saveKey, setSaveKey] = useState(0);
-  // Gate the token/cost UI on `dashboard.show_token_analytics`.  See
+  // Gate the token UI on `dashboard.show_token_analytics`.  See
   // hermes_cli/config.py for the rationale: the numbers exclude auxiliary
   // calls and retries, so they're misleading next to provider billing.
   const [showTokens, setShowTokens] = useState(false);
@@ -1321,10 +1304,6 @@ export default function ModelsPage() {
                           value: formatTokens(data.totals.total_output),
                         },
                         {
-                          label: t.models.estimatedCost,
-                          value: formatCost(data.totals.total_estimated_cost),
-                        },
-                        {
                           label: t.analytics.totalSessions,
                           value: String(data.totals.total_sessions),
                         },
@@ -1344,7 +1323,7 @@ export default function ModelsPage() {
               </div>
               {!showTokens && (
                 <p className="mt-4 text-xs text-text-tertiary leading-relaxed">
-                  Token & cost analytics are hidden because the local counts
+                  Token analytics are hidden because the local counts
                   exclude auxiliary calls (compression, vision, web extract,
                   …) and provider retries, so they diverge from your provider
                   bill. Enable{" "}

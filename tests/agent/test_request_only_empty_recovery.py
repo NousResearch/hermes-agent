@@ -22,7 +22,7 @@ def test_recovery_is_request_only(tmp_path, monkeypatch, after_tool, parts, stre
     import agent.conversation_loop as loop
     from agent.conversation_loop import _CODEX_INCOMPLETE_NUDGE, _EMPTY_TOOL_RESPONSE_NUDGE
     from agent.model_metadata import estimate_tokens_rough
-    from agent.usage_anchor import anchored_context_tokens
+    from agent.compaction.context_accounting import anchored_context_tokens
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent
     from tests.fixtures.storage_read import transcript_rows
@@ -128,7 +128,7 @@ def test_recovery_is_request_only(tmp_path, monkeypatch, after_tool, parts, stre
         agent.valid_tool_names = {"lookup"}
         # Only the leaf tool is substituted; Hermes owns request assembly,
         # the real SDK/HTTP transport, execution bookkeeping and SQLite writes.
-        monkeypatch.setattr("model_tools.handle_function_call", lambda *a, **kw: "42")
+        monkeypatch.setattr("tools.calls.handle_function_call", lambda *a, **kw: "42")
         prompt = "Look up the answer."
         if parts:
             prompt = [

@@ -19,10 +19,11 @@ from pathlib import Path
 
 from hermes_cli._subprocess_compat import (
     FILTER_DISCOVERY_FAILED,
+    UPLOAD_PACK_ARGS,
     _git_argv0_unusable,
     harden_git_argv,
     noninteractive_git_env,
-    noninteractive_repo_git_env,
+    workspace_git,
 )
 
 _GIT_TIMEOUT = 30
@@ -42,7 +43,7 @@ def _run(argv: list[str], cwd: str, timeout: int, env: dict) -> subprocess.Compl
     ``fetch``/``push`` could never be answered from a REST request, so fail fast and surface
     the real auth error in the toast. None when the process could not run at all, including a
     git that is missing or is macOS's uninstalled CLT stub (launching it opens Apple's dialog)."""
-    if _git_argv0_unusable(argv, env):
+    if _git_argv0_unusable(argv, env, cwd=cwd):
         return None
     try:
         return subprocess.run(
@@ -54,8 +55,8 @@ def _run(argv: list[str], cwd: str, timeout: int, env: dict) -> subprocess.Compl
         return None
 
 
-def _git_in(cwd: str, args: list[str], timeout: int, env: dict) -> tuple[int, str, str]:
-    proc = _run(["git", *harden_git_argv(args)], cwd, timeout, env)
+def _git_in(cwd: str, args: list[str], timeout: int, env: dict, git: str = "git") -> tuple[int, str, str]:
+    proc = _run([git, *harden_git_argv(args)], cwd, timeout, env)
     if proc is None:
         return 1, "", "git invocation failed"
     return proc.returncode, proc.stdout, proc.stderr
@@ -69,10 +70,10 @@ def _git(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int
     in ``.gitattributes`` on a stat-dirty file, and those commands are emptied. When the filters
     cannot be discovered git is not spawned and the result is ``(1, "", FILTER_DISCOVERY_FAILED)``.
     """
-    env = noninteractive_repo_git_env(cwd)
-    if env is None:
+    guarded = workspace_git(cwd)
+    if guarded is None:
         return 1, "", FILTER_DISCOVERY_FAILED
-    return _git_in(cwd, args, timeout, env)
+    return _git_in(cwd, args, timeout, guarded[1], guarded[0])
 
 
 def _git_write(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, str]:
@@ -81,7 +82,8 @@ def _git_write(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tup
     Repository filters stay active: staging or checking out with an emptied clean/smudge filter
     would store or write unconverted content (encrypted files, large-file pointers).
     """
-    return _git_in(cwd, args, timeout, noninteractive_git_env())
+    # worktree_add matches git's stderr by an English phrase, so a translated git must answer in English.
+    return _git_in(cwd, args, timeout, {**noninteractive_git_env(), "LANGUAGE": "C"})
 
 
 _GitRunner = Callable[..., tuple[int, str, str]]
@@ -98,11 +100,12 @@ def _git_line(cwd: str, args: list[str], *, run: _GitRunner = _git) -> str:
     return _git_out(cwd, args, run=run).strip()
 
 
-def _git_ok(cwd: str, args: list[str]) -> None:
-    """Run a git mutation, raising RuntimeError with stderr on failure."""
-    code, _, err = _git_write(cwd, args)
+def _git_ok(cwd: str, args: list[str]) -> str:
+    """Run a git command, raising RuntimeError with stderr on failure and returning stdout."""
+    code, out, err = _git_write(cwd, args)
     if code != 0:
         raise RuntimeError(err.strip() or f"git {' '.join(args)} failed")
+    return out
 
 
 def _is_dir(cwd: str) -> bool:
@@ -113,8 +116,11 @@ def _is_dir(cwd: str) -> bool:
 
 
 def _status_z(cwd: str, *extra: str, run: _GitRunner = _git) -> tuple[int, str]:
-    """(returncode, raw) of ``git status --porcelain=v2 -z``."""
-    code, raw, _ = run(cwd, ["status", "--porcelain=v2", *extra, "-z"])
+    """(returncode, raw) of ``git status --porcelain=v2 -z``. A repo's ``status.showUntrackedFiles=no``
+    is overruled: it would hide new files that Revert all deletes and Commit takes. An explicit
+    ``all`` is kept, so each new file stays a row of its own to stage or revert."""
+    untracked = "all" if _git_line(cwd, ["config", "status.showUntrackedFiles"], run=run) == "all" else "normal"
+    code, raw, _ = run(cwd, ["status", "--porcelain=v2", f"--untracked-files={untracked}", *extra, "-z"])
     return code, raw
 
 
@@ -148,9 +154,15 @@ def resolve_rename_path(raw: str) -> str:
 
 
 def _numstat(cwd: str, args: list[str]) -> dict[str, tuple[int, int]]:
-    """``git diff --numstat`` → {path: (added, removed)}; binary files (``-``) → 0."""
+    """``git diff --numstat`` → {path: (added, removed)}; binary files (``-``) → 0.
+
+    ``diff`` rewrites ``.git/index`` under ``index.lock`` whenever a file is stat-dirty and ignores
+    ``GIT_OPTIONAL_LOCKS``, so the polled coding rail made a concurrent ``git add`` fail.
+    ``diff.autoRefreshIndex=false`` skips that write; numstat compares content, so a stat-only file
+    still yields no row (``--name-only`` would list it, which is why only this call opts out).
+    """
     counts: dict[str, tuple[int, int]] = {}
-    for line in _git_out(cwd, ["diff", "--numstat", *args]).splitlines():
+    for line in _git_out(cwd, ["-c", "diff.autoRefreshIndex=false", "diff", "--numstat", *args]).splitlines():
         parts = line.split("\t")
         if len(parts) >= 3:
             added, removed = (0 if p == "-" else int(p or 0) for p in parts[:2])
@@ -171,6 +183,13 @@ def _untracked_insertions(cwd: str, rel: str) -> int:
         return lines + 1 if data and not data.endswith(b"\n") else lines
     except OSError:
         return 0
+
+
+def _revision_arg(ref: str) -> str:
+    """A caller-supplied revision; one starting with ``-`` would be read as a git option."""
+    if ref.startswith("-"):
+        raise RuntimeError(f"Invalid revision: {ref}")
+    return ref
 
 
 def _branch_base(cwd: str) -> str | None:
@@ -291,10 +310,10 @@ def review_list(cwd: str, scope: str, base_ref: str | None) -> dict:
         base = _branch_base(cwd) if scope == "branch" else base_ref
         if not base:
             return {"files": [], "base": None}
-        rng = f"{base}...HEAD" if scope == "branch" else base
+        rng = f"{base}...HEAD" if scope == "branch" else _revision_arg(base)
         files = [
             {"path": path, "added": a, "removed": r, "status": "M", "staged": False}
-            for path, (a, r) in _numstat(cwd, [rng]).items()
+            for path, (a, r) in _numstat(cwd, ["--end-of-options", rng, "--"]).items()
         ]
         if scope == "lastTurn":
             seen = {f["path"] for f in files}
@@ -329,14 +348,14 @@ def _all_add_diff(cwd: str, file_path: str) -> str:
 def _single_file_diff(cwd: str, args: list[str], file_path: str) -> str:
     """Literal Git pathspecs still expand directories, including deleted ones."""
     literal = f":(literal){file_path}"
-    names = _git_out(cwd, ["diff", *args, "--no-renames", "--name-only", "-z", "--", literal])
+    names = _git_out(cwd, ["diff", "--no-renames", "--name-only", "-z", *args, "--", literal])
     if not names:
         return ""
     root = Path(_git_line(cwd, ["rev-parse", "--show-toplevel"]))
     target = (Path(cwd) / file_path).resolve()
     if any((root / name).resolve() != target for name in names.split("\0") if name):
         raise RuntimeError("Expected a single file, not a directory")
-    return _git_out(cwd, ["diff", *args, "--no-renames", "--", literal])
+    return _git_out(cwd, ["diff", "--no-renames", *args, "--", literal])
 
 
 def review_diff(cwd: str, file_path: str, scope: str, base_ref: str | None, staged: bool) -> str:
@@ -344,9 +363,9 @@ def review_diff(cwd: str, file_path: str, scope: str, base_ref: str | None, stag
         return ""
     if scope == "branch":
         base = _branch_base(cwd)
-        return _single_file_diff(cwd, [f"{base}...HEAD"], file_path) if base else ""
+        return _single_file_diff(cwd, ["--end-of-options", f"{base}...HEAD"], file_path) if base else ""
     if scope == "lastTurn":
-        return _single_file_diff(cwd, [base_ref], file_path) if base_ref else ""
+        return _single_file_diff(cwd, ["--end-of-options", _revision_arg(base_ref)], file_path) if base_ref else ""
     if staged:
         return _single_file_diff(cwd, ["--cached"], file_path)
     worktree = _single_file_diff(cwd, [], file_path)
@@ -367,25 +386,164 @@ def file_diff_vs_head(cwd: str, file_path: str) -> str:
 
 
 def review_stage(cwd: str, file_path: str | None) -> dict:
-    _git_ok(cwd, ["add", "--", file_path] if file_path else ["add", "-A"])
+    _git_ok(cwd, ["add", "--", f":(literal){file_path}"] if file_path else ["add", "-A"])
     return {"ok": True}
 
 
 def review_unstage(cwd: str, file_path: str | None) -> dict:
-    _git_ok(cwd, ["reset", "-q", "HEAD", *(["--", file_path] if file_path else [])])
+    _git_ok(cwd, ["reset", "-q", "HEAD", *(["--", f":(literal){file_path}"] if file_path else [])])
     return {"ok": True}
+
+
+_GIT_IN_PROGRESS_MARKERS = (
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+    "sequencer",
+)
+_CLEAN_BATCH_MAX_CHARS = 8_000
+
+
+def _batch_pathspecs(pathspecs: list[str], max_chars: int = _CLEAN_BATCH_MAX_CHARS) -> list[list[str]]:
+    batches: list[list[str]] = []
+    current: list[str] = []
+    chars = 0
+    for spec in pathspecs:
+        if current and chars + len(spec) + 1 > max_chars:
+            batches.append(current)
+            current = []
+            chars = 0
+        current.append(spec)
+        chars += len(spec) + 1
+    if current:
+        batches.append(current)
+    return batches
+
+
+def _assert_no_git_operation_in_progress(cwd: str) -> None:
+    for marker in _GIT_IN_PROGRESS_MARKERS:
+        raw = _git_ok(cwd, ["rev-parse", "--git-path", marker]).strip()
+        if not raw:
+            continue
+        p = Path(raw)
+        full = p if p.is_absolute() else (Path(cwd) / p)
+        if full.exists():
+            raise RuntimeError("Cannot revert all changes while a git merge, rebase, cherry-pick, or revert is in progress")
+
+
+def _parse_diff_cached_renames(raw: str) -> list[tuple[str, str]]:
+    records = raw.split("\0")
+    pairs: list[tuple[str, str]] = []
+    idx = 0
+    while idx < len(records):
+        status = records[idx]
+        idx += 1
+        if not status:
+            continue
+        if status.startswith(("R", "C")):
+            src = records[idx] if idx < len(records) else ""
+            dest = records[idx + 1] if idx + 1 < len(records) else ""
+            idx += 2
+            if status.startswith("R") and src and dest:
+                pairs.append((dest, src))
+        else:
+            idx += 1
+    return pairs
+
+
+def _resolve_staged_rename_sources_for_revert(
+    cwd: str, file_path: str | None, staged_before: set[str]
+) -> list[str]:
+    # Index-only diff avoids running unrelated working-tree clean filters.
+    code, raw, _ = _git_write(cwd, ["diff", "--cached", "--no-relative", "--name-status", "-M", "-z"])
+    if code != 0:
+        return []
+    return [
+        src
+        for dest, src in _parse_diff_cached_renames(raw)
+        if (dest == file_path if file_path else dest in staged_before)
+    ]
+
+
+def _assert_rename_sources_unobstructed(top: Path, sources: list[str], selected: set[str]) -> None:
+    for src in sources:
+        for parent in reversed(Path(src).parents):
+            if parent.as_posix() in selected:
+                break  # The staged destination itself will be removed.
+            entry = top / parent
+            if entry.is_symlink() or (entry.exists() and not entry.is_dir()):
+                raise RuntimeError(f"A file prevents restoring {src}")
+
+
+def _entry_exists_on_disk(path: Path) -> bool:
+    try:
+        os.lstat(path)
+        return True
+    except FileNotFoundError:
+        return False
 
 
 def review_revert(cwd: str, file_path: str | None) -> dict:
     """Discard changes back to the committed state (restore tracked, remove untracked)."""
-    target = ["--", file_path or "."]
-    _git_write(cwd, ["checkout", "HEAD", *target])
-    _git_write(cwd, ["clean", "-fd", *target])
+    if _git_argv0_unusable(["git"], cwd=cwd):
+        raise RuntimeError("git is not available")
+    if not file_path:
+        _assert_no_git_operation_in_progress(cwd)
+    # Literal + top: Review rows carry repo-root paths, and ``a[1].txt`` must stay literal.
+    target = ["--", f":(top,literal){file_path}" if file_path else "."]
+    staged_before = [p for p in _git_ok(cwd, ["ls-files", "--full-name", "-z", *target]).split("\0") if p]
+    rename_sources = _resolve_staged_rename_sources_for_revert(cwd, file_path, set(staged_before))
+    top = Path(_git_ok(cwd, ["rev-parse", "--show-toplevel"]).rstrip("\r\n") or cwd) if (rename_sources or staged_before) else Path(cwd)
+    if rename_sources:
+        _assert_rename_sources_unobstructed(top, rename_sources, set(staged_before))
+    # Unstage first: ``checkout`` cannot restore a staged new file (it is not in HEAD)
+    # and ``clean`` skips whatever the index holds, so reverting one did nothing. A
+    # repository without commits just ends with an empty index.
+    _git_ok(cwd, ["reset", "-q", *target])
+    # Only paths the index now holds (i.e. HEAD has) can be restored; a new file is
+    # left for ``clean`` to remove. Every failure raises so the pane can toast.
+    tracked_after = [p for p in _git_ok(cwd, ["ls-files", "--full-name", "-z", *target]).split("\0") if p]
+    if tracked_after:
+        _git_ok(cwd, ["checkout", "HEAD", *target])
+    _git_ok(cwd, ["clean", "-fd", *target])
+    # A force-added (`git add -f`) staged new file matches `.gitignore`, so plain
+    # `clean -fd` leaves it on disk after reset. Remove only those exact staged
+    # additions in bounded batches without touching unrelated ignored files.
+    tracked_set = set(tracked_after)
+    # Only pass remaining non-directory files/symlinks to ``clean -fdx`` so a
+    # replacement directory at a previously staged file path never loses ignored
+    # children inside it.
+    staged_additions = [
+        f":(top,literal){p}"
+        for p in staged_before
+        if p not in tracked_set and ((top / p).is_symlink() or (top / p).is_file())
+    ]
+    for batch in _batch_pathspecs(staged_additions):
+        _git_ok(cwd, ["clean", "-fdx", "--", *batch])
+    # Restore the source end of any staged rename pair so reverting the renamed
+    # destination never leaves the original staged as deleted. Checking existence
+    # AFTER `clean` removed the destination handles case-only renames on both
+    # case-insensitive and case-sensitive filesystems, plus recreated files,
+    # hardlinks, and symlinks: any distinct entry still on disk is preserved.
+    for src in rename_sources:
+        src_spec = f":(top,literal){src}"
+        _git_ok(cwd, ["reset", "-q", "HEAD", "--", src_spec])
+        if not _entry_exists_on_disk(top / src):
+            _git_ok(cwd, ["checkout", "HEAD", "--", src_spec])
     return {"ok": True}
 
 
+def repo_root(cwd: str) -> str | None:
+    """Top of the work tree holding ``cwd`` (a linked worktree's own root), or None off a repo."""
+    if not _is_dir(cwd):
+        return None
+    return _git_line(cwd, ["rev-parse", "--show-toplevel"]) or None
+
+
 def review_rev_parse(cwd: str, ref: str | None) -> str | None:
-    return _git_line(cwd, ["rev-parse", ref or "HEAD"]) or None
+    return _git_line(cwd, ["rev-parse", "--verify", "--end-of-options", _revision_arg(ref or "HEAD")]) or None
 
 
 def _has_staged(raw: str) -> bool:
@@ -447,6 +605,8 @@ def _review_push(cwd: str) -> None:
 
 
 def review_push(cwd: str) -> dict:
+    if _git_argv0_unusable(["git"], cwd=cwd):
+        raise RuntimeError("git is not available")
     _review_push(cwd)
     return {"ok": True}
 
@@ -514,7 +674,11 @@ def review_ship_info(cwd: str) -> dict:
     """gh availability/auth + this branch's PR. ghReady false when gh missing/unauthed, or when git
     is macOS's CLT stub: gh reads the branch and repo with git, so neither the PR lookup nor
     Create PR (gated on ghReady) can run without launching it."""
-    if not _is_dir(cwd) or _git_argv0_unusable(["git"]) or not _gh(cwd, ["auth", "status"])[0]:
+    if not _is_dir(cwd) or _git_argv0_unusable(["git"], cwd=cwd):
+        return {"ghReady": False, "pr": None}
+    # `auth status` exits 1 when ANY stored account or host is stale; `repo view` then asks whether the
+    # login gh uses for THIS repository works.
+    if not any(_gh(cwd, args)[0] for args in (["auth", "status"], ["repo", "view", "--json", "url"])):
         return {"ghReady": False, "pr": None}
     pr = _gh_json(cwd, ["pr", "view", "--json", "url,state,number"])
     if pr and pr.get("url"):
@@ -567,7 +731,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
         return not_ready
     wanted = list(dict.fromkeys(str(b) for b in (branches or []) if b))[:_PR_QUERY_BRANCH_CAP]
     by_number = list(dict.fromkeys(int(n) for n in (numbers or []) if n))[:_PR_QUERY_BRANCH_CAP]
-    if (not wanted and not by_number) or _git_argv0_unusable(["git"]):  # gh reads the repo from git
+    if (not wanted and not by_number) or _git_argv0_unusable(["git"], cwd=cwd):  # gh reads the repo from git
         return not_ready
     repo_ok, repo_out, _repo_err = _gh(cwd, ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"])
     owner, _, name = repo_out.strip().partition("/")
@@ -592,7 +756,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
 
 def review_create_pr(cwd: str) -> dict:
     """Create a PR for the current branch (push first), letting gh fill title/body."""
-    if _git_argv0_unusable(["git"]):  # gh pr create --fill reads the branch and commits with git
+    if _git_argv0_unusable(["git"], cwd=cwd):  # gh pr create --fill reads the branch and commits with git
         raise RuntimeError("git is not available")
     try:
         _review_push(cwd)
@@ -658,7 +822,13 @@ def _fetch_tracking_ref(root: str, remote: str, branch: str) -> bool:
     """
     from hermes_cli.update_cmd_check import tracking_refspec
 
-    return _git_write(root, ["fetch", remote, tracking_refspec(remote, branch)])[0] == 0
+    # Not the plain _git_write env: the ref update runs the repository's configured hooks, so this
+    # follow-on fetch takes the discovered pins and is skipped (best effort) when discovery fails.
+    guarded = workspace_git(root)
+    if guarded is None:
+        return False
+    args = ["fetch", *UPLOAD_PACK_ARGS, "--no-recurse-submodules", remote, tracking_refspec(remote, branch)]
+    return _git_in(root, args, _GIT_TIMEOUT, guarded[1], guarded[0])[0] == 0
 
 
 def _slugify(name: str) -> str:
@@ -676,16 +846,36 @@ def _default_branch(cwd: str, *, run: _GitRunner = _git) -> str:
     )
 
 
-def _ensure_repo(cwd: str) -> None:
+class WorktreeNeedsGitInit(RuntimeError):
+    """A folder that already holds files is not a repo; ``initGit`` makes it one."""
+
+    def __init__(self, path: str):
+        super().__init__(f"{path} is not a Git repository.")
+        self.path = path
+
+
+def _ensure_repo(cwd: str, options: dict) -> None:
     """A new project folder may not be a repo (or has no commit to branch from);
     init it with a root commit so worktrees just work. No-op for a committed repo.
+    A folder that already holds files is only initialized once the user agreed
+    (``initGit``), and the free-space gate runs before anything is written, so
+    cancelling either prompt leaves the folder exactly as it was.
 
     Both probes decide a mutation (``init``, a root commit), so they run as ``_git_write``."""
-    if _git_line(cwd, ["rev-parse", "--is-inside-work-tree"], run=_git_write) != "true":
+    code, inside, err = _git_write(cwd, ["rev-parse", "--is-inside-work-tree"])
+    # Only "not a git repository (or any of the parent directories)" is that answer. A missing
+    # folder, a checkout whose repository moved ("not a git repository: <path>"), or a repository
+    # git refuses to open (another owner) keeps its real error.
+    if code != 0 and "not a git repository (or any" not in err.lower():
+        raise RuntimeError(err.strip() or "git rev-parse failed")
+    fresh = inside.strip() != "true"
+    if fresh and options.get("initGit") is not True and os.listdir(cwd):
+        raise WorktreeNeedsGitInit(cwd)
+    needs_root = fresh or not _ref_exists(cwd, "HEAD", run=_git_write)
+    if needs_root:
+        _check_disk_space(cwd, options, "HEAD")
+    if fresh:
         _git_ok(cwd, ["init"])
-        needs_root = True
-    else:
-        needs_root = not _ref_exists(cwd, "HEAD", run=_git_write)
     if needs_root:
         _git_ok(cwd, ["-c", "user.email=hermes@localhost", "-c", "user.name=Hermes",
                       "commit", "--allow-empty", "-m", "Initial commit"])
@@ -705,7 +895,7 @@ def _remote_of_ref(cwd: str, name: str) -> str:
     return name.split("/", 1)[0]
 
 
-def _worktree_for_existing(root: str, raw_name: str) -> dict:
+def _worktree_for_existing(root: str, raw_name: str, options: dict) -> dict:
     """Check out an existing local or remote-tracking branch into a worktree (or switch the
     main tree when it IS the trunk).
 
@@ -739,6 +929,8 @@ def _worktree_for_existing(root: str, raw_name: str) -> dict:
     if not remote and existing == _default_branch(root, run=_git_write):
         _git_ok(root, ["switch", existing])
         return {"path": root, "branch": existing, "repoRoot": root}
+    # A new checkout of what git will check out needs room; switching the main tree does not.
+    _check_disk_space(root, options, requested if remote else existing)
     target = _unique_dir(os.path.join(root, ".worktrees", _slugify(existing)))
     if remote:
         # Best-effort freshness: on failure (offline, branch gone) the last known ref is still
@@ -758,17 +950,36 @@ def _worktree_for_existing(root: str, raw_name: str) -> dict:
     return {"path": target, "branch": existing, "repoRoot": root}
 
 
+class WorktreeLowDisk(RuntimeError):
+    """A fresh checkout refused for lack of free space; ``ignoreDiskSpace`` creates it anyway."""
+
+    def __init__(self, shortfall):
+        from hermes_cli.worktree_space import shortfall_summary
+        super().__init__(shortfall_summary(shortfall))
+        self.shortfall = shortfall
+
+
+def _check_disk_space(root: str, options: dict, ref: str) -> None:
+    from hermes_cli.worktree_space import worktree_space_shortfall
+    shortfall = None if options.get("ignoreDiskSpace") else worktree_space_shortfall(root, ref)
+    if shortfall is not None:
+        raise WorktreeLowDisk(shortfall)
+
+
 def worktree_add(cwd: str, options: dict) -> dict:
-    _ensure_repo(cwd)
-    root = _main_root(cwd)
     options = options or {}
+    if not options.get("existingBranch") and options.get("base"):
+        _revision_arg(str(options["base"]))  # before _ensure_repo may init a plain folder
+    _ensure_repo(cwd, options)
+    root = _main_root(cwd)
     if options.get("existingBranch"):
-        result = _worktree_for_existing(root, options["existingBranch"])
+        result = _worktree_for_existing(root, options["existingBranch"], options)
         if result.get("path") != root:  # a new checkout, not a switch of the main tree
             from hermes_cli.worktree_registry import record_worktree_repo
             record_worktree_repo(root)
         return result
 
+    _check_disk_space(root, options, str(options.get("base") or "HEAD"))
     slug = _slugify(options.get("name") or f"work-{os.urandom(4).hex()}")
     branch = _sanitize_branch(options.get("branch") or "") or f"hermes/{slug}"
     target = _unique_dir(os.path.join(root, ".worktrees", slug))
@@ -787,7 +998,7 @@ def worktree_add(cwd: str, options: dict) -> dict:
             # Branching off a remote-tracking ref auto-wires upstream tracking; the user wants
             # a standalone local branch (Electron-op parity).
             args.append("--no-track")
-        args.append(base)
+        args += ["--end-of-options", base]
     code, _, err = _git_write(root, args)
     if code != 0:
         if "already exists" not in (err or "").lower():

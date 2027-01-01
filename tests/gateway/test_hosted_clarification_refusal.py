@@ -7,7 +7,7 @@ from dataclasses import replace
 
 import pytest
 
-from tools import clarify_gateway as clarify_mod
+from approval import clarify_gateway as clarify_mod
 from tests.fixtures.storage_seed import seed_session
 
 

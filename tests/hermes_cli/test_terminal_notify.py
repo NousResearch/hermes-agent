@@ -15,7 +15,7 @@ _WARP_OK = {
 
 
 def _ring(monkeypatch, *, flag_on, env, **kwargs):
-    for key in _WARP_OK:
+    for key in (*_WARP_OK, "TMUX"):
         monkeypatch.delenv(key, raising=False)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -62,6 +62,43 @@ def test_turn_outcome_matches_the_tui():
         "error", "429")
     assert _program_outcome({"failed": True, "partial": True, "error": "429", "final_response": "half"}) == (
         "done", "")
+    # A cut-off turn has no ``failed`` key (``partial_result``): the same kept-text rule applies.
+    from agent.turn_truncation import partial_result
+    assert _program_outcome(partial_result([], 3, "cut off")) == ("error", "cut off")
+    assert _program_outcome(partial_result([], 3, "", "cut off")) == ("error", "cut off")
+    assert _program_outcome(partial_result([], 3, "half an answer", "cut off", answer_kept=True)) == ("done", "")
+    # The iteration limit's summary is a reply, and so is text a turn at the limit already had.
+    at_limit = {"completed": False, "partial": False, "failed": False, "final_response": "so far"}
+    assert _program_outcome({**at_limit, "turn_exit_reason": "max_iterations_reached(3/3)"}) == ("done", "")
+    assert _program_outcome({**at_limit, "turn_exit_reason": "fallback_prior_turn_content"}) == ("done", "")
+
+
+def test_cut_off_turn_with_only_a_hermes_notice_reports_error():
+    """Unfinished turns report done only when the producer kept model text, never for Hermes's notice
+    (thinking exhausted, repetition, output ceiling, filled window) whose ``error`` differs."""
+    from agent.turn_final_response import _REPETITION_STOPPED
+    from agent.turn_truncation import (
+        _CEILING_NO_TEXT, _REPETITION_DOMINATED, _REPETITION_STREAM_CUT, _THINKING_EXHAUSTED, _WINDOW_FILLED,
+        partial_result)
+    from hermes_cli.cli_chat_turn_mixin import _program_outcome
+
+    from gateway.session_cli_turn import take_cli_result_fields
+
+    def receipt(raw):
+        projected = {key: raw[key] for key in ('partial', 'completed', 'error')}
+        return {**projected, **take_cli_result_fields(raw)}
+
+    notices = [(user, error) for _line, user, error in (
+        _THINKING_EXHAUSTED, _REPETITION_DOMINATED, _REPETITION_STREAM_CUT, _REPETITION_STOPPED)]
+    notices += [(_CEILING_NO_TEXT, "Response remained truncated after 4 continuation attempts"),
+                (_WINDOW_FILLED.format(prompt=9, ctx=10), "Prompt used 9 of 10 context tokens; no room to answer")]
+    for user, error in notices:
+        assert user.strip() != error.strip()
+        raw = partial_result([], 3, user, error)
+        assert _program_outcome(raw) == _program_outcome(receipt(raw)) == ("error", error)
+    kept = partial_result([], 3, "half an answer\n\n" + _WINDOW_FILLED.format(prompt=9, ctx=10), "no room",
+                          answer_kept=True)
+    assert _program_outcome(kept) == _program_outcome(receipt(kept)) == ("done", "")
 
 
 def test_program_status_follows_the_screen_through_one_owner(monkeypatch):
@@ -168,6 +205,14 @@ def test_display_program_status_false_from_config_writes_nothing(monkeypatch):
     assert written == []
 
 
+def test_inside_tmux_notification_is_wrapped_in_dcs_passthrough(monkeypatch):
+    """tmux swallows bare OSC 9; only the DCS-wrapped form (ESC doubled) reaches the outer terminal."""
+    out = _ring(monkeypatch, flag_on=True, env={"TMUX": "/tmp/tmux-1000/default,1,0"}, context="approval")
+    assert out == "\a\x1bPtmux;\x1b\x1b]9;Hermes: approval\x07\x1b\\"
+    monkeypatch.delenv("TMUX")
+    assert _ring(monkeypatch, flag_on=True, env={}, context="approval") == "\a\x1b]9;Hermes: approval\x07"
+
+
 def test_warp_osc777_only_under_supported_warp_build(monkeypatch):
     out = _ring(monkeypatch, flag_on=True, env=_WARP_OK, context="approval", detail="rm -rf build")
     prefix = "\x1b]777;notify;warp://cli-agent;"
@@ -189,7 +234,7 @@ def test_warp_osc777_only_under_supported_warp_build(monkeypatch):
 def test_running_app_gets_bell_and_osc9_on_its_loop_never_a_second_tty_writer(monkeypatch):
     """With the prompt_toolkit app live, the bell + notification must reach the tty through the
     app's output ON THE APP LOOP, never via a second writer from the calling thread."""
-    for key in _WARP_OK:
+    for key in (*_WARP_OK, "TMUX"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(terminal_notify, "write_tty", lambda seq: pytest.fail(f"stray tty write: {seq!r}"))
 
@@ -223,3 +268,57 @@ def test_running_app_gets_bell_and_osc9_on_its_loop_never_a_second_tty_writer(mo
     assert len(_Loop.queued) == 1
     _Loop.queued[0]()
     assert _Output.raw == ["\a\x1b]9;Hermes: turn complete\x07", "<flush>"]
+
+
+_SPEC_TOKEN = "dummy-token-replace-me"
+_SPEC_TIME = 1795543200
+_SPEC_PID = 74877
+
+
+def test_program_resume_spec_vectors():
+    """Official OSC 7577 rev 0.5 test vectors match byte-for-byte."""
+    assert (
+        terminal_notify.program_resume_sequence(
+            ["nvim", "-S", "/home/user/.local/state/nvim/sessions/8f2c1d.vim"],
+            token=_SPEC_TOKEN, pid=_SPEC_PID, now=_SPEC_TIME,
+        )
+        == "\x1b]7577;pid=74877:time=1795543200:"
+           "argv=bnZpbQ==,LVM=,L2hvbWUvdXNlci8ubG9jYWwvc3RhdGUvbnZpbS9zZXNzaW9ucy84ZjJjMWQudmlt:"
+           "mac=9dbb99bfb856749a87563839d7ce9062818d78cf25909db93f309e0cd3b1909b\x1b\\"
+    )
+    assert (
+        terminal_notify.program_resume_clear_sequence(
+            token=_SPEC_TOKEN, pid=_SPEC_PID, now=_SPEC_TIME,
+        )
+        == "\x1b]7577;pid=74877:time=1795543200:clear=1:"
+           "mac=c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93\x1b\\"
+    )
+    assert (
+        terminal_notify.program_resume_sequence(
+            ["lazygit"], cwd="/home/user/src/project",
+            token=_SPEC_TOKEN, pid=_SPEC_PID, now=_SPEC_TIME,
+        )
+        == "\x1b]7577;pid=74877:time=1795543200:argv=bGF6eWdpdA==:"
+           "cwd=L2hvbWUvdXNlci9zcmMvcHJvamVjdA==:"
+           "mac=35cb909805c380336efd3689a125acc774a9dec8422a1d21492ebec06ca758e1\x1b\\"
+    )
+
+
+def test_program_resume_validation_rejects_malformed_inputs(monkeypatch):
+    monkeypatch.delenv("OSC7577_TOKEN", raising=False)
+    assert terminal_notify.osc7577_token() is None
+
+    for bad_token in ("", "short", "a" * 65, f"{_SPEC_TOKEN}\n", f" {_SPEC_TOKEN}", "bad$token_123456789012"):
+        assert terminal_notify.osc7577_token({"OSC7577_TOKEN": bad_token}) is None
+        with pytest.raises(ValueError):
+            terminal_notify.program_resume_sequence(["hermes"], token=bad_token, pid=1, now=1)
+
+    for bad_argv in ([], ["./hermes"], ["bin/hermes"], ["-hermes"], [""], ["hermes", "ok\n"], ["hermes", "x\x85"], ["a"] * 65):
+        with pytest.raises(ValueError):
+            terminal_notify.program_resume_sequence(bad_argv, token=_SPEC_TOKEN, pid=1, now=1)
+
+    with pytest.raises(ValueError):
+        terminal_notify.program_resume_sequence(["hermes"], cwd="relative/dir", token=_SPEC_TOKEN, pid=1, now=1)
+
+    with pytest.raises(ValueError):
+        terminal_notify.program_resume_sequence(["hermes", "--resume", "s" * 2000], token=_SPEC_TOKEN, pid=1, now=1)

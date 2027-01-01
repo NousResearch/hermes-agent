@@ -25,6 +25,7 @@ import { Spinner } from "@nous-research/ui/ui/components/spinner";
 import { Switch } from "@nous-research/ui/ui/components/switch";
 import { Toast } from "@nous-research/ui/ui/components/toast";
 import { useToast } from "@nous-research/ui/hooks/use-toast";
+import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type {
   CatalogMessagingPlatform,
@@ -42,7 +43,6 @@ import { usePageHeader } from "@/contexts/usePageHeader";
 import { cn, themedBody } from "@/lib/utils";
 import { errorMessage } from "@/lib/api-error";
 import { en } from "@/i18n/en";
-import { useI18n } from "@/i18n";
 import type { Translations } from "@/i18n/types";
 import { RelayLinkPanel } from "./ChannelsRelayLink";
 import { AvailablePlatforms } from "./ChannelsCatalog";
@@ -66,6 +66,15 @@ const STATE_BADGE: Record<
 
 // The relay-exclusive rule turns this platform off on every gateway start (#141175):
 // a plain "Disabled" plus a live toggle reads as a setting that will not save.
+/** A plugin that did not load has a fixed sentence per cause; every other error is the gateway's own message. */
+export function PlatformError({ platform }: { platform: MessagingPlatform }) {
+  const { t } = useI18n();
+  const c = t.channelsCatalog;
+  const text = platform.error_code !== "plugin_load_failed" ? platform.error_message
+    : platform.missing_module ? c.pluginNeedsPackage(platform.missing_module) : c.pluginNotLoaded;
+  return text ? <span className="text-xs text-destructive">{text}</span> : null;
+}
+
 export function RelayManagedNote({ platform }: { platform: MessagingPlatform }) {
   const { t } = useI18n();
   const channelsUi = t.channelsUi ?? en.channelsUi!;
@@ -696,11 +705,7 @@ export default function ChannelsPage() {
                         {platform.description}
                       </span>
                       <RelayManagedNote platform={platform} />
-                      {platform.error_message && (
-                        <span className="text-xs text-destructive">
-                          {platform.error_message}
-                        </span>
-                      )}
+                      <PlatformError platform={platform} />
                       {platform.ingress_url && (
                         <span className="text-xs text-muted-foreground break-all">
                           {channelsUi.callbackUrl}{" "}

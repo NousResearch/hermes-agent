@@ -94,6 +94,18 @@ def identity_is_live(ident: dict | None) -> bool:
     return update_lock.incarnation_live(ident.get("pid") or 0, ident.get("ct") or None) is not False
 
 
+def paused_pid_is_live(pid: int, identities: dict | None) -> bool:
+    """Is the gateway a pause recorded under *pid* still owed a wait before anything respawns over it?
+
+    ``identities`` is the token's ``{pid: ct}``. Its identity live (a stop that did not take) keeps the wait;
+    so does no identity at all (a record from before identities, an unreadable creation time): unproven
+    is never taken as gone. ``False`` only for a proven-gone identity: the process exited, or the pid is
+    another incarnation's now.
+    """
+    ct = (identities or {}).get(str(int(pid)))
+    return True if ct is None else identity_is_live({"pid": int(pid), "ct": ct})
+
+
 class RecordConflict(OSError):
     """The record names another pause whose owner is still live."""
 

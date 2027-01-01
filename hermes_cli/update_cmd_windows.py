@@ -1578,17 +1578,27 @@ def _resume_windows_services(token: dict) -> None:
         print("\n  ✓ Restarted Windows gateway service(s): " + ", ".join(restarted_services))
 
 
-def _relaunch_paused_gateways(profiles: dict, unmapped: list) -> tuple[dict, list]:
+def _relaunch_paused_gateways(profiles: dict, unmapped: list, identities: dict | None = None) -> tuple[dict, list]:
     """Spawn the restart watcher for each paused profile gateway and unmapped argv; ``(launched
     profiles, launched unmapped entries)``. Nothing leaves the token here: a watcher only proves a
-    relaunch was scheduled, so every entry stays owed until ITS gateway is verified ready."""
+    relaunch was scheduled, so every entry stays owed until ITS gateway is verified ready.
+
+    ``identities`` (the token's ``{pid: ct}``) decides each watcher's wait: the update already stopped
+    the gateway, so once its identity is proven gone the watcher respawns at once instead of polling a
+    PID that may be a bystander's now for the whole deadline (Windows cannot read a start time to tell).
+    A live identity (a stop that did not take) or none recorded keeps the wait: never over a survivor."""
     with _abort_on_error("Could not load Windows gateway restart helper"):
+        from hermes_cli import update_pause_record as pause_record
         from hermes_cli.gateway import launch_detached_gateway_restart_by_cmdline, launch_detached_profile_gateway_restart
+
+    def waits(old_pid) -> bool:
+        return _try_call(lambda o=old_pid: pause_record.paused_pid_is_live(int(o), identities),
+                         "Could not judge whether paused Windows gateway %s exited: %s", old_pid, default=True)
 
     # An exception from a launch (incl. bad pid/argv coercion) logs at debug and reads as a failed relaunch.
     launched = {}
     for profile, old_pid in sorted(profiles.items()):
-        if _try_call(lambda p=profile, o=old_pid: launch_detached_profile_gateway_restart(str(p), int(o)),
+        if _try_call(lambda p=profile, o=old_pid: launch_detached_profile_gateway_restart(str(p), int(o), wait_for_exit=waits(o)),
                      "Could not restart Windows gateway profile %s after update: %s", profile):
             launched[str(profile)] = int(old_pid)
     launched_unmapped = []
@@ -1605,7 +1615,7 @@ def _relaunch_paused_gateways(profiles: dict, unmapped: list) -> tuple[dict, lis
             if isinstance(host, bool):
                 entry["host"] = host
         if argv and old_pid and _try_call(lambda o=old_pid, a=argv, h=entry.get("home"), hh=host: launch_detached_gateway_restart_by_cmdline(
-                int(o), list(a), home=h, host=hh),
+                int(o), list(a), home=h, host=hh, wait_for_exit=waits(o)),
                                           "Could not restart unmapped Windows gateway (pid %s) after update: %s", old_pid):
             launched_unmapped.append(entry)
     return launched, launched_unmapped
@@ -1614,28 +1624,32 @@ def _relaunch_paused_gateways(profiles: dict, unmapped: list) -> tuple[dict, lis
 _RELAUNCH_VERIFY_TIMEOUT_S = 30.0
 
 
-def _pending_relaunch_pids(profiles: dict, unmapped: list, pid_exists) -> list[int]:
+def _pending_relaunch_pids(profiles: dict, unmapped: list, pid_exists, identities: dict | None = None) -> list[int]:
     """Old PIDs a restart watcher is still waiting on, sorted; empty when every relaunch can have run.
 
     ``_spawn_gateway_restart_watcher`` respawns the gateway only once the PID it was handed is gone,
-    so while any of them is alive the relaunch has provably not started yet. Pure function of data
-    (``pid_exists`` is injected) so the decision is testable off Windows.
+    so while any of them is alive the relaunch has provably not started yet — unless the watcher was
+    armed without that wait (``_relaunch_paused_gateways``: the paused identity is proven gone, so the
+    PID alive now is a bystander's). Pure function of data (``pid_exists`` is injected) so the decision
+    is testable off Windows.
     """
+    from hermes_cli.update_pause_record import paused_pid_is_live
     candidates = [int(pid) for pid in profiles.values()]
     candidates += [int(entry["pid"]) for entry in unmapped if entry.get("argv") and entry.get("pid")]
-    return sorted({pid for pid in candidates if pid > 0 and pid_exists(pid)})
+    return sorted({pid for pid in candidates if pid > 0 and pid_exists(pid) and paused_pid_is_live(pid, identities)})
 
 
-def _relaunch_verify_timeout_s(profiles: dict, unmapped: list, pid_exists) -> float:
+def _relaunch_verify_timeout_s(profiles: dict, unmapped: list, pid_exists, identities: dict | None = None) -> float:
     """Liveness budget for the post-relaunch poll.
 
     The base window assumes the watchers respawn immediately. When an old PID is still alive the
     watcher is still in its wait loop, so the poll must reach at least the watcher's own deadline —
     otherwise ``hermes update`` declares "no stable gateway process appeared" for a gateway that was
-    never scheduled to appear inside the window (#107002).
+    never scheduled to appear inside the window (#107002). A watcher armed without the wait (its old
+    gateway proven gone) is not waiting, so a bystander on that PID does not stretch the budget.
     """
     from hermes_cli.gateway import GATEWAY_RESTART_WATCHER_TIMEOUT_S
-    if not _pending_relaunch_pids(profiles, unmapped, pid_exists):
+    if not _pending_relaunch_pids(profiles, unmapped, pid_exists, identities):
         return _RELAUNCH_VERIFY_TIMEOUT_S
     return float(GATEWAY_RESTART_WATCHER_TIMEOUT_S) + _RELAUNCH_VERIFY_TIMEOUT_S
 
@@ -1783,7 +1797,7 @@ def _verify_relaunched_gateways_alive(token: dict, profiles: dict, unmapped: lis
         from gateway.status import _pid_exists
         from hermes_cli import gateway_windows
         from hermes_cli.profiles import get_profile_dir
-    deadline = _time.monotonic() + _relaunch_verify_timeout_s(profiles, unmapped, _pid_exists)
+    deadline = _time.monotonic() + _relaunch_verify_timeout_s(profiles, unmapped, _pid_exists, token.get("identities"))
     taken: set = set()
     # Profiles first: a gateway on a profile's home is that profile's, never an unmapped entry's.
     targets: list[tuple[tuple[str, Any], Callable[..., Any], bool]] = [(("profile", name), lambda _scan, h=Path(get_profile_dir(name)), o=int(old_pid): gateway_windows._live_gateway_pids(
@@ -1890,7 +1904,7 @@ def _resume_paused_set(token: dict) -> None:
     profiles = dict(token.get("profiles") or {})
     unmapped = list(token.get("unmapped") or [])
     if profiles or any(u.get("argv") for u in unmapped):
-        launched, launched_unmapped = _relaunch_paused_gateways(profiles, unmapped)
+        launched, launched_unmapped = _relaunch_paused_gateways(profiles, unmapped, token.get("identities"))
         if launched or launched_unmapped:
             attempt(lambda: _verify_relaunched_gateways_alive(token, launched, launched_unmapped))
         else:

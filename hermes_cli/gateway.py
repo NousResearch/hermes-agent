@@ -995,17 +995,17 @@ def _prepare_profile_gateway_update_restart(profile: str, pid: int) -> str | Non
     return None
 
 
-def launch_detached_gateway_restart_by_cmdline(old_pid: int, run_argv: list[str], home: str | None = None, host: bool | None = None) -> bool:
-    """Relaunch a gateway with no profile→PID-file mapping by replaying its captured argv (on Windows under ``home``, the one it ran on) after exit."""
-    return old_pid > 0 and bool(run_argv) and _spawn_gateway_restart_watcher(old_pid, list(run_argv), host=host, home=home)
+def launch_detached_gateway_restart_by_cmdline(old_pid: int, run_argv: list[str], home: str | None = None, host: bool | None = None, *, wait_for_exit: bool = True) -> bool:
+    """Relaunch a gateway with no profile→PID-file mapping by replaying its captured argv (on Windows under ``home``, the one it ran on) after exit; at once when ``wait_for_exit=False`` (the caller proved that gateway gone)."""
+    return old_pid > 0 and bool(run_argv) and _spawn_gateway_restart_watcher(old_pid, list(run_argv), host=host, home=home, wait_for_exit=wait_for_exit)
 
 
-def launch_detached_profile_gateway_restart(profile: str, old_pid: int) -> bool:
+def launch_detached_profile_gateway_restart(profile: str, old_pid: int, *, wait_for_exit: bool = True) -> bool:
     """Relaunch a manually-run profile gateway after its current PID exits (preserving on-demand and ``--listen`` flags)."""
     argv = (_capture_gateway_argv(old_pid) or ()) if old_pid > 0 else ()
     return old_pid > 0 and _spawn_gateway_restart_watcher(old_pid, _gateway_run_args_for_profile(
         profile, idle_exit="--idle-exit" in argv, sessions_only="--sessions-only" in argv,
-        listen=_extract_listen_arg(argv)), host=profile == "default")
+        listen=_extract_listen_arg(argv)), host=profile == "default", wait_for_exit=wait_for_exit)
 
 
 GATEWAY_RESTART_WATCHER_TIMEOUT_S = 120
@@ -1017,10 +1017,10 @@ before the relaunch it is verifying has even started (#107002).
 """
 
 
-def _spawn_gateway_restart_watcher(old_pid: int, run_argv: list[str], *, host: bool | None = None, home: str | None = None) -> bool:
-    """Spawn the detached watcher that respawns ``run_argv`` once ``old_pid`` exits. Watcher and respawn
-    both need platform-appropriate detach: POSIX setsid; on Windows ``start_new_session`` does NOT detach
-    (the watcher would die with the CLI console), so ``windows_detach_popen_kwargs()`` supplies flags."""
+def _spawn_gateway_restart_watcher(old_pid: int, run_argv: list[str], *, host: bool | None = None, home: str | None = None, wait_for_exit: bool = True) -> bool:
+    """Spawn the detached watcher that respawns ``run_argv`` once ``old_pid`` exits (at once for ``wait_for_exit=False``:
+    only a caller that proved that gateway gone). Watcher and respawn both need platform-appropriate detach: POSIX
+    setsid; on Windows ``start_new_session`` does NOT detach (the watcher would die with the CLI console), so ``windows_detach_popen_kwargs()`` supplies flags."""
     if old_pid <= 0 or not run_argv:
         return False
     run_argv, host = settle_host_respawn(run_argv, host, pid=old_pid, home=home)
@@ -1044,7 +1044,7 @@ def _spawn_gateway_restart_watcher(old_pid: int, run_argv: list[str], *, host: b
             respawn_env_overlay = {}
 
     watcher = watcher_source(old_pid, respawn_cwd=respawn_cwd, respawn_env_overlay=respawn_env_overlay,
-                             timeout_s=GATEWAY_RESTART_WATCHER_TIMEOUT_S, project_root=str(PROJECT_ROOT))
+                             timeout_s=GATEWAY_RESTART_WATCHER_TIMEOUT_S, project_root=str(PROJECT_ROOT), wait_for_exit=wait_for_exit)
 
     watcher_argv = [sys.executable, "-c", watcher, str(old_pid), *run_argv]
     devnull = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}

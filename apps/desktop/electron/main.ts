@@ -16562,7 +16562,7 @@ function registerChatWindow(window: BrowserWindow) {
 
     const work = mergeActiveWork(activeWorkByWebContents.values())
 
-    if (!shouldGuardWindowClose({ ...work, unsavedPages: endsWithChatWindow() ? [''] : [] }, isQuittingForHandoff, IS_MAC, hasOtherChatWindows(window), quitStopsBackendWork())) {
+    if (!shouldGuardWindowClose({ ...work, unsavedPages: endsWithChatWindow() ? [''] : [] }, isQuittingForHandoff, IS_MAC, hasOtherChatWindows(window), quitStopsBackendWork(), browserWindows.size > 0)) {
       return
     }
 

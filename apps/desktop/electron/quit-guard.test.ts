@@ -128,6 +128,13 @@ test('shouldGuardWindowClose leaves the app to its other windows when only an at
   assert.equal(shouldGuardWindowClose({ ...running, unsavedFiles: ['notes.md'] }, false, false, false, false), true)
 })
 
+test('closing beside a Browser popout leaves file edits to the window guard, not Quit', () => {
+  const dirty = { count: 0, titles: [], unsavedFiles: ['notes.md'] }
+
+  assert.equal(shouldGuardWindowClose(dirty, false, false, false, false, true), false)
+  assert.equal(shouldGuardWindowClose(dirty, false, false, false, false, false), true)
+})
+
 test('shouldGuardWindowClose does not guard when no work is active', () => {
   assert.equal(shouldGuardWindowClose({ count: 0, titles: [] }, false, false, false), false)
 })

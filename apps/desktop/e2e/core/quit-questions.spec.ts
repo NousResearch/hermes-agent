@@ -217,6 +217,68 @@ test('closing one of two windows asks about its own edit and leaves the other op
   })
 })
 
+test('Discard holds for that one close, not for a later one', async () => {
+  test.skip(process.platform === 'darwin', 'on macOS the app outlives its windows')
+  await journey('discard-once', async one => {
+    const { app, page } = await one.open()
+    await editFile(one, page)
+    const openPeer = async () => {
+      const opened = app.waitForEvent('window')
+      await page.evaluate(
+        () => void (window as unknown as { hermesDesktop: { openWindow: () => void } }).hermesDesktop.openWindow()
+      )
+      const peer = await opened
+      await peer.waitForLoadState('domcontentloaded')
+
+      return peer
+    }
+
+    // The other window goes while this one asks, so the close that follows Discard would end the app.
+    const peer = await openPeer()
+    const question = page.getByRole('dialog').filter({ hasText: 'You have unsaved changes in 1 file.' })
+    await closeWindow(app, page)
+    await expect(question.getByRole('button', { name: 'Discard Changes' })).toBeVisible()
+    const peerClosed = peer.waitForEvent('close')
+    await closeWindow(app, peer)
+    await peerClosed
+    await question.getByRole('button', { name: 'Discard Changes' }).click()
+    await expect(question.getByRole('button', { name: 'Quit Without Saving' })).toBeVisible()
+    await question.getByRole('button', { name: 'Cancel' }).click()
+    await expect(question).toHaveCount(0)
+
+    await openPeer()
+    await closeWindow(app, page)
+    await expect(question.getByRole('button', { name: 'Discard Changes' })).toBeVisible()
+    await question.getByRole('button', { name: 'Keep Editing' }).click()
+    await expect(page.locator('.cm-content').first()).toContainText('unsaved words')
+  })
+})
+
+test('discarding an edit in the last chat window leaves a popped-out Browser open', async () => {
+  test.skip(process.platform === 'darwin', 'on macOS the app outlives its windows')
+  await journey('discard-popout', async one => {
+    const { app, page } = await one.open()
+    await editFile(one, page)
+    await page.evaluate(
+      () =>
+        void (
+          window as unknown as { hermesDesktop: { openBrowserWindow: (tab: string) => void } }
+        ).hermesDesktop.openBrowserWindow('popped-out')
+    )
+    const popout = await findWindow(app, 'win=browser')
+    await popout.waitForLoadState('domcontentloaded')
+
+    const question = page.getByRole('dialog').filter({ hasText: 'You have unsaved changes in 1 file.' })
+    await closeWindow(app, page)
+    const closed = page.waitForEvent('close')
+    await question.getByRole('button', { name: 'Discard Changes' }).click()
+    await closed
+    // Long enough for a quit to follow the window.
+    await popout.waitForTimeout(3_000)
+    expect(popout.isClosed()).toBe(false)
+  })
+})
+
 const PAGE = `<title>Timetable</title><input id="from"><script>
   addEventListener('beforeunload', event => { if (document.querySelector('#from').value) event.preventDefault() })
 </script>`

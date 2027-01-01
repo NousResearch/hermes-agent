@@ -266,11 +266,16 @@ export function shouldGuardWindowClose(
   quittingForHandoff: boolean,
   isMac: boolean,
   hasOtherChatWindows: boolean,
-  backendOwned = true
+  backendOwned = true,
+  hasBrowserWindow = false
 ): boolean {
   if (isMac || quittingForHandoff || hasOtherChatWindows) {
     return false
   }
 
-  return (backendOwned && work.count > 0) || Boolean(work.unsavedFiles?.length || work.unsavedPages?.length)
+  // With a popout still open, this window's file and page guards can handle its own edits.
+  return (
+    (backendOwned && work.count > 0) ||
+    (!hasBrowserWindow && Boolean(work.unsavedFiles?.length || work.unsavedPages?.length))
+  )
 }

@@ -111,7 +111,20 @@ def saved_catalog_lists(provider: str, model: str, api_key: str, base_url: Optio
     return login and entry.get("fp") == _m._credential_fingerprint(provider)
 
 
-def _store_cache_entry(cache_key: str, entry: Optional[dict]) -> None:
+_UNCONDITIONAL = object()
+
+
+def _may_replace(current: object, observed: object) -> bool:
+    """A reply still owns the row it queried. A concurrent offline retry may
+    have started a wait on that same row, but cannot supersede a live answer."""
+    if observed is _UNCONDITIONAL or current == observed:
+        return True
+    return (isinstance(current, dict) and isinstance(observed, dict)
+            and current.get("recheck") is not None
+            and current == {**observed, "retry_at": current.get("retry_at")})
+
+
+def _store_cache_entry(cache_key: str, entry: Optional[dict], *, observed: object = _UNCONDITIONAL) -> None:
     """Write one row into the disk cache (``None`` removes it), re-reading it under the thread +
     cross-process locks: a slow fetch worker or another process must never write back the snapshot it
     loaded before fetching."""
@@ -120,6 +133,8 @@ def _store_cache_entry(cache_key: str, entry: Optional[dict]) -> None:
 
     def write_row() -> None:
         cache = models._load_provider_models_cache()
+        if not _may_replace(cache.get(cache_key), observed):
+            return
         if entry is None:
             cache.pop(cache_key, None)
         else:
@@ -150,11 +165,16 @@ def refresh_saved_catalogs(provider: Optional[str]) -> None:
 
     write_under_cache_lock(path, clear_file)
     openrouter_path = models._openrouter_catalog_disk_path()
-    if provider is not None:
-        if models._normalized_cache_slug(provider) == "openrouter":
+    if provider is not None and models._normalized_cache_slug(provider) != "openrouter":
+        return
+
+    def refresh_openrouter() -> None:
+        if provider is not None:
             openrouter_path.unlink(missing_ok=True)
-    elif saved := models._read_json_cache(openrouter_path):  # no manifest: read live, this list if offline
-        models._write_json_cache(openrouter_path, {**saved, "manifest_at": None, **new_recheck()})
+        elif saved := models._read_json_cache(openrouter_path):
+            models._write_json_cache(openrouter_path, {**saved, "manifest_at": None, **new_recheck()})
+
+    write_under_cache_lock(openrouter_path, refresh_openrouter)
 
 
 def new_recheck() -> dict:

@@ -29,7 +29,7 @@ from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_m
 from hermes_cli.catalog_reach import catalog_request
 from hermes_cli.models_cache_lock import (
     _cache_entry, _cache_entry_valid, _live_result_entry, defer_openrouter_recheck, defer_recheck, discovery_route, kept_rows,
-    _store_cache_entry, recheck_deferred, refresh_saved_catalogs, write_under_cache_lock)
+    _may_replace, _store_cache_entry, _UNCONDITIONAL, recheck_deferred, refresh_saved_catalogs, write_under_cache_lock)
 from hermes_cli.models_process_fingerprint import drop_outdated_catalog_memo, plugin_settings_identity, process_catalog_identity
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
@@ -165,11 +165,10 @@ class _OpenRouterSnapshot(NamedTuple):
     saved: dict[str, Any]  # the row as read
 
 
-def _read_openrouter_catalog_disk() -> _OpenRouterSnapshot | None:
+def _openrouter_snapshot(obj: dict | None) -> _OpenRouterSnapshot | None:
     """The persisted curated list, or None (missing, corrupt or empty)."""
     from hermes_cli.model_catalog import manifest_written_at
 
-    obj = _read_json_cache(_openrouter_catalog_disk_path())
     if obj is None or not isinstance(items := obj.get("curated"), list):
         return None
     curated = [(str(it[0]), str(it[1])) for it in items if isinstance(it, (list, tuple)) and len(it) == 2]
@@ -183,11 +182,19 @@ def _read_openrouter_catalog_disk() -> _OpenRouterSnapshot | None:
         curated, in_ttl, obj.get("manifest_at") == manifest_written_at(), obj)
 
 
-def _write_openrouter_catalog_disk(curated: list[tuple[str, str]], manifest_at: float) -> None:
+def _write_openrouter_catalog_disk(
+    curated: list[tuple[str, str]], manifest_at: float, *, observed: object = _UNCONDITIONAL,
+) -> None:
     path = _openrouter_catalog_disk_path()
     row = {"fetched_at": time.time(), "manifest_at": manifest_at, "curated": [list(c) for c in curated]}
+
+    def write() -> None:
+        current = _read_json_cache(path)
+        if _may_replace(current, observed):
+            _write_json_cache(path, row)
+
     try:
-        write_under_cache_lock(path, lambda: _write_json_cache(path, row))
+        write_under_cache_lock(path, write)
     except Exception as exc:
         logger.debug("openrouter curated catalog disk write failed: %s", exc)
 _ai_gateway_catalog_cache: list[tuple[str, str]] | None = None
@@ -656,7 +663,8 @@ def fetch_openrouter_models(
 
     A list from the current manifest refreshes in the background on expiry. ``cache_only``
     also avoids waiting when the manifest changed or the list is missing."""
-    snapshot = _read_openrouter_catalog_disk()
+    observed = _read_json_cache(_openrouter_catalog_disk_path())
+    snapshot = _openrouter_snapshot(observed)
     if snapshot is not None and recheck_deferred(snapshot.saved, time.time()) and not force_refresh:
         return CuratedFallbackModels(snapshot.curated)
     if snapshot is not None and snapshot.matches_manifest and not force_refresh:
@@ -708,7 +716,7 @@ def fetch_openrouter_models(
         return previous or fallback
     if not curated[0][1]:
         curated[0] = (curated[0][0], "recommended")
-    _write_openrouter_catalog_disk(curated, manifest_at)
+    _write_openrouter_catalog_disk(curated, manifest_at, observed=observed)
     return list(curated)
 
 
@@ -1818,7 +1826,7 @@ def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
             else:
                 # _store_cache_entry re-reads under the write lock: the GUI read path spawns one of these
                 # per stale provider, so a plain load-modify-save would let concurrent warms drop rows.
-                _store_cache_entry(cache_key, entry)
+                _store_cache_entry(cache_key, entry, observed=before)
         except Exception:
             logger.debug("SWR refresh failed for %s", cache_key, exc_info=True)
         finally:
@@ -2012,11 +2020,11 @@ def cached_provider_model_ids(
     drop_outdated_catalog_memo(normalized, entry, fp)
     route, live = discovery_route(normalized), provider_model_ids(normalized, force_refresh=force_refresh)
     if live and (fresh := _live_result_entry(fp, live, entry, now, route=route)) is not None:
-        _store_cache_entry(normalized, fresh)
+        _store_cache_entry(normalized, fresh, observed=entry)
         return _chat_catalog_rows(list(live))
     if is_ollama and not live and _ollama_native_probe_reachable():
         # A reachable empty native catalog is authoritative; do not resurrect a stale disk catalog.
-        _store_cache_entry(normalized, _cache_entry(fp, [], now))
+        _store_cache_entry(normalized, _cache_entry(fp, [], now), observed=entry)
         return []
     # The live fetch returned nothing or degraded to the curated list: a same-fingerprint entry beats it.
     if _cache_entry_valid(entry, fp):
@@ -2590,10 +2598,10 @@ def cached_fetch_api_models(
     live = _live()
     if live or isinstance(live, _NativePickerModelList):
         stored = _entry(live, now)
-        _store_cache_entry(cache_key, stored)
+        _store_cache_entry(cache_key, stored, observed=entry)
         return _catalog(stored)
     if recheck and live is not None:  # the endpoint answered an explicit refresh: it has no models now
-        _store_cache_entry(cache_key, None)
+        _store_cache_entry(cache_key, None, observed=entry)
         return _chat_catalog_rows(live)
     # Live returned nothing (offline, timeout, auth hiccup): a stale same-fingerprint entry beats it
     # (non-empty only: an empty native row is not worth resurrecting over the generic fallback).

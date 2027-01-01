@@ -251,8 +251,8 @@ class TestPrefetchProviderModelsParallel:
 
         real_store = mod._store_cache_entry
 
-        def store_then_signal(cache_key, entry):
-            real_store(cache_key, entry)
+        def store_then_signal(cache_key, entry, **kwargs):
+            real_store(cache_key, entry, **kwargs)
             if cache_key == "openrouter":
                 fast_persisted.set()
 

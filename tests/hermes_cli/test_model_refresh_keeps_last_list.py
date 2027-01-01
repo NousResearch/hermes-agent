@@ -423,3 +423,85 @@ def test_a_refresh_brings_new_built_in_models_where_there_is_no_live_list(
     for _ in range(2):  # the refresh, then reopening the picker
         assert models.cached_provider_model_ids(provider) == expected
     assert bool(models._load_provider_models_cache()[provider].get("recheck")) is has_listing
+
+
+@pytest.mark.parametrize("late", [[], ["old"]])
+def test_a_late_custom_answer_cannot_remove_or_replace_a_newer_catalog(late):
+    def ask(fetch):
+        return models.cached_fetch_api_models(
+            "key", "https://custom.invalid", force_refresh=True, fetch_models=fetch)
+
+    assert ask(lambda: ["saved"]) == ["saved"]
+    models.clear_provider_models_cache()
+
+    def slow_answer():
+        assert ask(lambda: ["new"]) == ["new"]
+        return late
+
+    ask(slow_answer)
+    assert models.cached_fetch_api_models("key", "https://custom.invalid", cache_only=True) == ["new"]
+
+
+@pytest.mark.parametrize("clear", [False, True])
+def test_openrouter_refresh_and_clear_serialize_with_concurrent_writers(monkeypatch, clear):
+    from hermes_cli import models_cache_lock as locks
+    from contextlib import nullcontext
+    from tests.lock_contention import watch_file_lock_contention
+    from tests.waiting import wait_until
+
+    path = models._openrouter_catalog_disk_path()
+    models._write_openrouter_catalog_disk([("vendor/old", "")], 1.0)
+    models.clear_provider_models_cache()
+    saved = models._read_json_cache(path)
+    read_json = models._read_json_cache
+    loaded, release = threading.Event(), threading.Event()
+    contended = watch_file_lock_contention(monkeypatch)
+    # Processes share only the on-disk lock. The in-process lock would serialize
+    # even writes to unrelated paths and hide an unlocked OpenRouter clear.
+    monkeypatch.setattr(locks, "_thread_lock", nullcontext())
+
+    def pause_reader(file, **kwargs):
+        row = read_json(file, **kwargs)
+        if file == path and threading.current_thread() is reader:
+            loaded.set()
+            release.wait(10)
+        return row
+
+    monkeypatch.setattr(models, "_read_json_cache", pause_reader)
+    if clear:
+        reader = threading.Thread(target=locks.defer_openrouter_recheck, args=(saved,))
+        second = threading.Thread(target=models.clear_provider_models_cache, args=("openrouter",))
+    else:
+        reader = threading.Thread(target=models.clear_provider_models_cache)
+        second = threading.Thread(target=models._write_openrouter_catalog_disk, args=([("vendor/new", "")], 2.0))
+    reader.start()
+    try:
+        assert loaded.wait(10)
+        second.start()
+        wait_until(lambda: not second.is_alive() or contended.is_set(),
+                   what="the concurrent writer finished or waited for the lock")
+    finally:
+        release.set()
+        reader.join(10)
+        if second.ident is not None:
+            second.join(10)
+    assert not reader.is_alive() and not second.is_alive()
+    if clear:
+        assert not path.exists()
+    else:
+        assert read_json(path)["curated"] == [["vendor/new", ""]]
+
+
+def test_openrouter_live_answer_does_not_revive_a_cleared_catalog(monkeypatch):
+    monkeypatch.setattr(model_catalog, "manifest_written_at", lambda: 1.0)
+    monkeypatch.setattr(model_catalog, "get_curated_openrouter_models", lambda: [("vendor/old", "")])
+    models._write_openrouter_catalog_disk([("vendor/old", "")], 1.0)
+
+    def cleared_during_fetch(*args):
+        models.clear_provider_models_cache("openrouter")
+        item = {"id": "vendor/old", "supported_parameters": ["tools"]}
+        return [item], {"vendor/old": item}
+
+    monkeypatch.setattr(models, "_fetch_live_catalog_index", cleared_during_fetch)
+    models.fetch_openrouter_models(force_refresh=True)
+    assert not models._openrouter_catalog_disk_path().exists()

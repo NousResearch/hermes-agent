@@ -171,6 +171,36 @@ class TestCustomReasoningWireShape:
         assert "think" not in kwargs.get("extra_body", {}) and "reasoning" not in kwargs.get("extra_body", {})
 
 
+class TestCustomDeclaredEffortVocabulary:
+    """A per-model ``reasoning_efforts`` declaration narrows the custom wire vocabulary."""
+
+    @pytest.fixture(autouse=True)
+    def _declared(self, custom_profile, monkeypatch):
+        import sys
+        module = sys.modules[type(custom_profile).__module__]
+        monkeypatch.setattr(module, "_declared_route_efforts", lambda ctx: ("off", "low", "high", "xhigh"))
+
+    def test_disabled_uses_declared_off_spelling(self, custom_profile):
+        eb, tl = custom_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": False}, model="qwen4-35b-a3b",
+            base_url="http://192.168.0.15:8080/v1",
+        )
+        assert tl == {"reasoning_effort": "off"}
+        assert "think" not in eb
+
+    @pytest.mark.parametrize("effort, expected", [
+        ("minimal", "low"), ("medium", "low"), ("low", "low"), ("high", "high"),
+        ("xhigh", "xhigh"), ("max", "xhigh"),
+    ])
+    def test_enabled_effort_clamps_to_declared(self, custom_profile, effort, expected):
+        eb, tl = custom_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": True, "effort": effort}, model="qwen4-35b-a3b",
+            base_url="http://192.168.0.15:8080/v1",
+        )
+        assert tl == {"reasoning_effort": expected}
+        assert "think" not in eb
+
+
 class TestCustomReasoningWithNumCtx:
     """Ollama num_ctx and reasoning are independent and compose."""
 

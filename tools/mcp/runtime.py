@@ -22,7 +22,7 @@ import psutil
 from hermes_cli.process_identity import release_process_groups
 from hermes_constants import get_hermes_home
 from tools.context import is_interrupted
-from tools.mcp.auth.refresh import has_active_refreshes, is_refresh_exchange
+from tools.mcp.auth.refresh import has_active_refreshes, is_refresh_exchange, settle_refreshes
 from tools.mcp.models import ServerSpec
 from tools.mcp.models import (
     _key_name,
@@ -622,6 +622,8 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
             for server, result in zip(servers_snapshot, results):
                 if isinstance(result, Exception):
                     logger.debug("Error closing MCP server '%s': %s", server.name, result)
+            # Here, not in the server's own shutdown: closing a temporary connection leaves its refresh alive.
+            await asyncio.gather(*(settle_refreshes(server._oauth_token_file) for server in servers_snapshot))
             with _store.lock:
                 for key in selected:
                     _store.servers.pop(key, None)

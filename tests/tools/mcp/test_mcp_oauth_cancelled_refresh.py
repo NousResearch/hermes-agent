@@ -10,7 +10,7 @@ import pytest
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, RunningFakeOAuthServer, get_server_entry, reset_mcp_state
 from tests.tools.mcp.test_mcp_oauth_refresh_outage import _SignedIn
 from tools.mcp.auth import HermesTokenStorage, coordinator, login_device, refresh, suppress_interactive_oauth
-from tools.mcp.connection import sdk_httpx
+from tools.mcp.connection import MCPServerTask, sdk_httpx
 from tools.mcp.manager import register_mcp_servers
 from tools.mcp.models import get_runtime_store
 from tools.mcp.runtime import _drain_mcp_loop_tasks, borrowed_mcp_loop, shutdown_mcp_servers
@@ -177,14 +177,19 @@ def test_stopping_a_server_leaves_the_refresh_of_another_profiles_namesake(tmp_p
     asyncio.run(run())
 
 
-def test_an_idle_loop_stays_up_for_a_refresh_still_waiting_for_its_answer(tmp_path):
+def test_closing_a_temporary_connection_leaves_its_refresh_waiting_for_the_answer(tmp_path, monkeypatch):
+    monkeypatch.setattr(refresh, '_SHUTDOWN_GRACE_SECONDS', 0.05)
     with reset_mcp_state():
         with borrowed_mcp_loop():
             loop = get_runtime_store().loop
 
             async def start():
                 task = asyncio.create_task(asyncio.Event().wait())
-                refresh.track_refresh(task, HermesTokenStorage('srv', hermes_home=tmp_path))
+                storage = HermesTokenStorage('srv', hermes_home=tmp_path)
+                refresh.track_refresh(task, storage)
+                server = MCPServerTask('srv')
+                server._oauth_token_file = storage._tokens_path()
+                await server.shutdown()
                 return task
 
             task = asyncio.run_coroutine_threadsafe(start(), loop).result(3)

@@ -276,7 +276,7 @@ async def test_default_profiles_mcp_server_is_still_owned_after_the_flip(standal
                                  annotations=None)
     srv = types.SimpleNamespace(name="github", session=object(), _config=cfg, _tools=[tool], tool_timeout=30,
                                 initialize_result=None, _registered_tool_names=[], _sampling=None,
-                                _is_recycled_stdio=lambda: False, shutdown=_shutdown)
+                                _is_recycled_stdio=lambda: False, shutdown=_shutdown, _oauth_token_file=None)
     _adopt_server("github", srv)                    # single-profile discovery: bare key, owner None
     srv._registered_tool_names = _register_server_tools("github", srv, cfg)
     try:

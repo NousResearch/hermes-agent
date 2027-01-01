@@ -414,9 +414,13 @@ the tool; only `available` controls listing. Hermes supplies the first `ToolCall
 a choice in `hermes tools`. A toolset is limited this way only when each of its tools
 names platforms; without it the tool starts enabled everywhere.
 
+`schema` publishes a ready tool schema unchanged: a mapping with `name`, `description` and
+`parameters`, as `ctx.register_tool` takes it. The function then receives the model's arguments
+as one dict and checks them itself.
+
 ```python
-Plugin.tool(fn: _F, *, available: Callable[[], bool] | Callable[[Services], bool] | None = None, toolset: str | None = None, summary: str = '', emoji: str = '', requires_env: tuple[str, ...] = (), default_platforms: Sequence[str] | None = None) -> _F
-Plugin.tool(*, available: Callable[[], bool] | Callable[[Services], bool] | None = None, toolset: str | None = None, summary: str = '', emoji: str = '', requires_env: tuple[str, ...] = (), default_platforms: Sequence[str] | None = None) -> Callable[[_F], _F]
+Plugin.tool(fn: _F, *, schema: Mapping[str, object] | None = None, available: Callable[[], bool] | Callable[[Services], bool] | None = None, toolset: str | None = None, summary: str = '', emoji: str = '', requires_env: tuple[str, ...] = (), default_platforms: Sequence[str] | None = None) -> _F
+Plugin.tool(*, schema: Mapping[str, object] | None = None, available: Callable[[], bool] | Callable[[Services], bool] | None = None, toolset: str | None = None, summary: str = '', emoji: str = '', requires_env: tuple[str, ...] = (), default_platforms: Sequence[str] | None = None) -> Callable[[_F], _F]
 ```
 
 See [`Services`](./services.md#services).

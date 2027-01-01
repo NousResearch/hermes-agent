@@ -92,6 +92,7 @@ Install the directory using the [plugin installation guide](../../user-guide/fea
   - By default, Hermes rejects unknown keys, wrong primitive types and nonfinite numbers. If an existing tool ignored extra keys, `class Inputs(ToolParams, extra="ignore")` preserves that behavior.
   - Typed tool parameters reject `bytes`, `bytearray` and `memoryview` (including nested models, dataclasses, `TypedDict` and `TypeAliasType`); pass a base64-encoded `str` instead.
   - Hermes refuses invalid arguments before the tool runs and returns `{"error": ..., "error_type": "invalid_arguments"}`, naming each field, its constraint, the received value and the field's `description`. A `field_validator` that raises `ValueError("...")` supplies its own message. An `int` input accepts a whole number written as `2.0` and passes `2`.
+- If you already have a JSON schema for the tool, pass it with `schema=`. See [Reuse an existing tool schema](#reuse-an-existing-tool-schema).
 - Keep an existing toolset name with `@plugin.tool(toolset="warehouse")` so saved selections still work. Without it, the toolset defaults to the plugin ID. `emoji` sets a display icon. `requires_env=("PACKING_ZONE",)` lists configuration names and does not grant access to secrets.
 - `plugin.include(group)` copies declarations in order. Import and include each group explicitly. Use ordinary Python objects, bound methods or closures to share dependencies. Only the root plugin can declare setup.
 - In `@plugin.setup`, call `ctx.on_cleanup(client.close)` immediately after acquiring a resource (or return a cleanup function).
@@ -104,8 +105,8 @@ Install the directory using the [plugin installation guide](../../user-guide/fea
   - `plugin.skill("listen", "guide/SKILL.md")` publishes a package-relative file as `reply-note:listen`.
   - `@plugin.rpc("voice.name")` serves an RPC method as `plugin.reply-note.voice.name`.
 
-For model calls, Hermes repairs string-encoded integers and arrays when the schema
-requires those types. Strict field validation still runs. An editor that returns no
+For model calls to a typed tool, Hermes repairs string-encoded integers and arrays when the
+schema requires those types. Strict field validation still runs. An editor that returns no
 change leaves the normal tool refusal and status intact. An event must be finite JSON
 data with at most 64 levels of nesting and 1,000,000 values. If Hermes cannot build one,
 an argument editor, a decision hook or `middleware.tool_request` refuses the tool call,
@@ -477,3 +478,26 @@ With SDK subscribers, output edits feed the next transform (pass `hold_stream=Tr
 Keep your plugin ID and storage layout. Regenerate the manifest locally and compare real results before and after the change. Set `requires_hermes` to a Hermes version that includes `hermes_sdk`, so older installs do not load the plugin.
 
 Starting January 31, 2027, catalog CI rejects [catalog submissions and updates](./catalog-submission.md) for Python plugins that do not use the SDK. Until then, it only warns. This is a catalog check: installed legacy plugins still load, and removing the legacy API from Hermes follows the [deprecation policy](./index.md#deprecation-policy).
+
+### Reuse an existing tool schema
+
+`plugin.tool` builds a schema from the function's type hints. If your plugin already passes a `schema` to `ctx.register_tool`, hand the same dictionary to `plugin.tool`. It needs `name`, `description` and `parameters`:
+
+```diff
+-def register(ctx):
+-    ctx.register_tool(name="data_read", toolset="data", schema=DATA_READ, handler=data_read)
++from hermes_sdk import Plugin, ToolCall
++plugin = Plugin()
+
+-def data_read(args, **kwargs):
+-    return json.dumps(read(args["table"], kwargs.get("session_id")))
++@plugin.tool(schema=DATA_READ, toolset="data")
++def data_read(ctx: ToolCall, args: dict):
++    return read(args["table"], ctx.session_id)
+```
+
+- The model sees the schema unchanged, and the tool is called `schema["name"]`, whatever the function is called.
+- The function receives the arguments as one dictionary, after the optional `ToolCall`. Remove `**kwargs` and read the session from the `ToolCall`.
+- Hermes repairs the arguments as it does for `ctx.register_tool`. It turns `"5"` into `5` for an integer, for example, and leaves out an optional argument sent as `null`. Your code still has to check the values: Hermes only refuses arguments that are not finite JSON data, and unknown names if the schema sets `additionalProperties: false`.
+
+For a new tool, prefer type hints. Hermes then checks every argument before your code runs.

@@ -59,7 +59,7 @@ export function coverKit(doc: Document, win: null | Window, secrets: SecretKit, 
 
   /** Is `el` in a turned frame, at any depth? Nothing says where it is then. */
   const adrift = (el: Element): boolean => {
-    for (let at = el; at.ownerDocument !== doc; ) {
+    for (let at = el; at.ownerDocument !== doc;) {
       const frame: Element | null | undefined = at.ownerDocument.defaultView?.frameElement
 
       if (!frame || turned(frame)) {
@@ -156,7 +156,10 @@ export function coverKit(doc: Document, win: null | Window, secrets: SecretKit, 
 
       if (
         held.length &&
-        (secrets.repeats(held, written(els[i], node => node.childNodes)) ||
+        (secrets.repeats(
+          held,
+          written(els[i], node => node.childNodes)
+        ) ||
           secrets.repeats(held, written(els[i], secrets.inside)))
       ) {
         hidden.add(els[i])
@@ -186,7 +189,8 @@ export function coverKit(doc: Document, win: null | Window, secrets: SecretKit, 
       (position === 'relative' && ['top', 'right', 'bottom', 'left'].some(side => Math.abs(px(side)) > 2)) ||
       ['top', 'right', 'bottom', 'left'].some(side => px(`margin-${side}`) < -2 || px(`margin-${side}`) > 16) ||
       Math.abs(px('vertical-align')) > 4 ||
-      (host.display === 'inline' && (set('float') || px('font-size') > 1.5 * (parseFloat(host.fontSize) || Infinity))) ||
+      (host.display === 'inline' &&
+        (set('float') || px('font-size') > 1.5 * (parseFloat(host.fontSize) || Infinity))) ||
       // It has run out of a box that does not grow.
       el.scrollWidth > el.clientWidth + 1 ||
       el.scrollHeight > el.clientHeight + 1
@@ -225,7 +229,7 @@ export function coverKit(doc: Document, win: null | Window, secrets: SecretKit, 
   const toTop = (el: Element, rect: DOMRect): AnnotatePageRect => {
     let { bottom, left, right, top } = rect
 
-    for (let at = el; ; ) {
+    for (let at = el; ;) {
       const from = visibility.outward(at, left, top)
       const to = visibility.outward(at, right, bottom)
 
@@ -358,8 +362,7 @@ export function coverKit(doc: Document, win: null | Window, secrets: SecretKit, 
 
       // A copy in an attribute is no text, but a style sheet can print it.
       const printed =
-        !hidden.has(el) &&
-        el.getAttributeNames().some(name => secrets.repeats(tied(el), el.getAttribute(name) || ''))
+        !hidden.has(el) && el.getAttributeNames().some(name => secrets.repeats(tied(el), el.getAttribute(name) || ''))
 
       if (printed || (hidden.has(el) && !dots)) {
         cover(el)

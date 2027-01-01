@@ -837,7 +837,10 @@ function stopTunnelChild(child, timeoutMs = 5_000) {
   })
 }
 
-function resolveMuxTimeouts(connectTimeoutMs: number, opts: any): { controlSocketTimeoutMs: number; muxVerifyTimeoutMs: number } {
+function resolveMuxTimeouts(
+  connectTimeoutMs: number,
+  opts: any
+): { controlSocketTimeoutMs: number; muxVerifyTimeoutMs: number } {
   const muxVerifyTimeoutMs =
     opts.muxVerifyTimeoutMs ??
     (opts.connectTimeoutMs !== undefined && opts.connectTimeoutMs > DEFAULT_CONNECT_TIMEOUT_MS
@@ -984,9 +987,10 @@ class SshConnection {
     if (err?.kind !== 'superseded') {
       const code = raw && typeof raw === 'object' && 'code' in raw ? String(raw.code) : '?'
       // A browser challenge can include a one-time URL even when ssh exits immediately.
-      const stderr = err.kind === SSH_ERROR.INTERACTIVE_AUTH
-        ? '(interactive check required)'
-        : String(sshCloseStderr(raw)).trim().slice(-500) || '(empty)'
+      const stderr =
+        err.kind === SSH_ERROR.INTERACTIVE_AUTH
+          ? '(interactive check required)'
+          : String(sshCloseStderr(raw)).trim().slice(-500) || '(empty)'
 
       this._logLine(
         `connect to ${target(this.user, this.host)}:${this.port} failed ` +

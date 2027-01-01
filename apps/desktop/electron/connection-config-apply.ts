@@ -43,7 +43,9 @@ export async function applyConnectionConfigAtomically<TConfig, TRegistry>({
 
   try {
     writeConfig(nextConfig)
-    writeRegistry(nextRegistry, previousRegistry, () => { committed = true })
+    writeRegistry(nextRegistry, previousRegistry, () => {
+      committed = true
+    })
     committed = true
     await apply()
   } catch (error) {

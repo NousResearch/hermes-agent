@@ -247,9 +247,7 @@ function downloadInstallScript(ref, destPath) {
             .get(redirectUrl, res2 => {
               if (res2.statusCode !== 200) {
                 reject(
-                  new Error(
-                    `Failed to download ${scriptName}: HTTP ${res2.statusCode} from redirect ${redirectUrl}`
-                  )
+                  new Error(`Failed to download ${scriptName}: HTTP ${res2.statusCode} from redirect ${redirectUrl}`)
                 )
 
                 return

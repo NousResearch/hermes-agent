@@ -23,7 +23,8 @@ export const jaLocalModels: TranslationOverride<Translations['settings']['localM
     `llama.cpp 推論エンジン（数百 MB）を ${machine} にダウンロードします。ダウンロードしたモデルはすべて ${machine} 上で動作し、アカウントは不要です。`,
   quickstartDetailOn: (model, size, machine) =>
     `ワンクリックで ${machine} にすべてを設定します：ローカルエンジン、${model}（${size} のダウンロード）、新しいチャットの既定モデル。`,
-  quickstartDetailReadyOn: (model, machine) => `ワンクリックで ${model} を新しいチャットの既定モデルにします。すべて ${machine} 上で動作します。`,
+  quickstartDetailReadyOn: (model, machine) =>
+    `ワンクリックで ${model} を新しいチャットの既定モデルにします。すべて ${machine} 上で動作します。`,
   hardwareLoading: 'ハードウェアを確認中…',
   vram: label => `GPU メモリ ${label}`,
   ram: label => `RAM ${label}`,

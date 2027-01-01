@@ -24,7 +24,11 @@ const primaryMachine = () => $primaryGatewayRoute.get().connectionId ?? $connect
 /** Whether the window's own machine is one of them. */
 export const windowGatewayStopped = () => $stoppedGateways.get().includes(primaryMachine())
 
-const machineLabel = (id: string) => $connectionsRegistry.get()?.connections.find(row => row.id === id)?.label.trim() || id
+const machineLabel = (id: string) =>
+  $connectionsRegistry
+    .get()
+    ?.connections.find(row => row.id === id)
+    ?.label.trim() || id
 
 /** Start the gateway the user asked for (null: the window's own machine), then reconnect with *redial*. */
 export async function startStoppedGateway(connectionId: null | string, redial: () => unknown): Promise<void> {

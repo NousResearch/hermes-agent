@@ -1008,4 +1008,134 @@ describe('ProvidersSettings', () => {
     expect(note.kind).toBe('success')
     expect(note.title).toBe('Account removed')
   })
+
+  it('positions a plugin-driven api_key card after its anchor and opens its env key directly', async () => {
+    $shellChoice.set(true)
+    const onOpenApiKey = vi.fn()
+    const onViewChange = vi.fn()
+    listOAuthProviders.mockResolvedValue({
+      providers: [
+        provider('nous', true),
+        provider('anthropic', false, { name: 'Anthropic Account' }),
+        provider('google-ai-ultra', false, {
+          flow: 'pkce',
+          name: 'Google AI Ultra plan',
+          sign_in_label: 'Sign in with Google (AI Ultra)'
+        }),
+        provider('gemini', false, {
+          after: 'google-ai-ultra',
+          description: 'Direct Gemini API — use your Google AI Studio API key',
+          disconnectable: false,
+          env_key: 'GOOGLE_API_KEY',
+          flow: 'api_key',
+          name: 'Google AI Studio API'
+        })
+      ]
+    })
+
+    render(
+      <ProvidersSettings onClose={vi.fn()} onOpenApiKey={onOpenApiKey} onViewChange={onViewChange} view="accounts" />
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: /Connect another provider/ }))
+
+    const ultra = await screen.findByText('Sign in with Google (AI Ultra)')
+    const studio = screen.getByText('Google AI Studio API')
+    const fireworks = screen.getByText('Fireworks AI')
+    expect(ultra.compareDocumentPosition(studio) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(studio.compareDocumentPosition(fireworks) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.click(studio)
+    expect(onOpenApiKey).toHaveBeenCalledWith('GOOGLE_API_KEY')
+    expect(onViewChange).not.toHaveBeenCalled()
+  })
+
+  it('omits plugin api_key rows when the plugin does not supply them', async () => {
+    $shellChoice.set(true)
+    listOAuthProviders.mockResolvedValue({
+      providers: [provider('nous', true), provider('anthropic', false, { name: 'Anthropic Account' })]
+    })
+
+    render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />)
+    fireEvent.click(await screen.findByRole('button', { name: /Connect another provider/ }))
+
+    await screen.findByText('Fireworks AI')
+    expect(screen.queryByText('Google AI Studio API')).toBeNull()
+  })
+
+  it('shows a connected api_key card without Remove and opens its env key on click', async () => {
+    $shellChoice.set(true)
+    const onOpenApiKey = vi.fn()
+    listOAuthProviders.mockResolvedValue({
+      providers: [
+        provider('nous', true),
+        provider('gemini', true, {
+          description: 'Direct Gemini API — use your Google AI Studio API key',
+          disconnectable: false,
+          env_key: 'GOOGLE_API_KEY',
+          flow: 'api_key',
+          name: 'Google AI Studio API',
+          status: { logged_in: true, source: 'env_var', source_label: 'GOOGLE_API_KEY' },
+          subtitle: 'Using your Google AI Studio API key'
+        })
+      ]
+    })
+
+    render(<ProvidersSettings onClose={vi.fn()} onOpenApiKey={onOpenApiKey} onViewChange={vi.fn()} view="accounts" />)
+
+    const studio = await screen.findByText('Google AI Studio API')
+    expect(screen.queryByRole('button', { name: 'Remove Google AI Studio API' })).toBeNull()
+    fireEvent.click(studio)
+    expect(onOpenApiKey).toHaveBeenCalledWith('GOOGLE_API_KEY')
+  })
+
+  it('uses backend provider_label, inherits prefix priority, and opens the card for primary or unset alias keys', async () => {
+    $shellChoice.set(true)
+    const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+    Element.prototype.scrollIntoView = vi.fn()
+    try {
+      getEnvVars.mockResolvedValue({
+        GEMINI_API_KEY: keyVar({
+          description: 'Google AI Studio API key (alias for GOOGLE_API_KEY)',
+          provider: 'gemini',
+          provider_label: 'Google AI Studio API',
+          provider_primary: false
+        }),
+        GOOGLE_API_KEY: keyVar({
+          description: 'Direct Gemini API via Google AI Studio',
+          provider: 'gemini',
+          provider_label: 'Google AI Studio API',
+          provider_primary: true,
+          url: 'https://aistudio.google.com/apikey'
+        }),
+        UNRANKED_API_KEY: keyVar({
+          provider: 'unranked',
+          provider_label: 'Alpha Unranked'
+        })
+      })
+      listOAuthProviders.mockResolvedValue({ providers: [] })
+
+      render(
+        <ProvidersSettings
+          focusEnvKey={{ envKey: 'GEMINI_API_KEY', token: 1 }}
+          onClose={vi.fn()}
+          onViewChange={vi.fn()}
+          view="keys"
+        />
+      )
+
+      const studio = await screen.findByText('Google AI Studio API')
+      const unranked = screen.getByText('Alpha Unranked')
+      // GOOGLE_ prefix priority (4) beats unranked default (99) despite alphabetical order.
+      expect(studio.compareDocumentPosition(unranked) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(screen.getByPlaceholderText('Paste Google AI Studio API key')).toBeTruthy()
+      await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled())
+    } finally {
+      if (originalScrollIntoView) {
+        Object.defineProperty(Element.prototype, 'scrollIntoView', originalScrollIntoView)
+      } else {
+        Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+      }
+    }
+  })
 })

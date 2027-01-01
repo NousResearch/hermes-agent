@@ -46,6 +46,7 @@ export const zhOnboarding: TranslationOverrides['onboarding'] = {
   connecting: '连接中',
   update: '更新',
   flowSubtitles: {
+    api_key: '使用 API 密钥连接',
     pkce: '打开浏览器登录，然后回到这里继续',
     device_code: '在浏览器中打开验证页面 — Hermes 会自动连接',
     external: '先在终端登录一次，然后回来继续对话'

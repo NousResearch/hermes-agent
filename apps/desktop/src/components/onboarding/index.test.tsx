@@ -120,6 +120,54 @@ describe('onboarding Picker', () => {
 
     expect(screen.queryByRole('button', { name: "I'll choose a provider later" })).toBeNull()
   })
+
+  it('orders plugin-supplied api_key providers after their anchor and preselects them without duplicating', () => {
+    setProviders([
+      makeOAuthProvider('nous', 'Nous Portal'),
+      makeOAuthProvider('anthropic', 'Anthropic Account'),
+      {
+        ...makeOAuthProvider('google-ai-ultra', 'Google AI Ultra plan'),
+        flow: 'pkce',
+        sign_in_label: 'Sign in with Google (AI Ultra)'
+      },
+      {
+        ...makeOAuthProvider('gemini', 'Google AI Studio API'),
+        after: 'google-ai-ultra',
+        description: 'Direct Gemini API — use your Google AI Studio API key',
+        docs_url: 'https://aistudio.google.com/apikey',
+        env_key: 'GOOGLE_API_KEY',
+        flow: 'api_key'
+      }
+    ])
+    render(<Picker ctx={ctx} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Other providers' }))
+
+    const ultra = screen.getByText('Sign in with Google (AI Ultra)')
+    const studio = screen.getByText('Google AI Studio API')
+    const openRouter = screen.getByText('OpenRouter')
+    expect(ultra.compareDocumentPosition(studio) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(studio.compareDocumentPosition(openRouter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.click(studio)
+
+    expect($desktopOnboarding.get().mode).toBe('apikey')
+    expect(screen.getAllByRole('button', { name: /Google AI Studio API/ })).toHaveLength(1)
+    expect(screen.getByText('Direct Gemini API — use your Google AI Studio API key')).toBeTruthy()
+    expect((screen.getByRole('link', { name: /Get a key/ }) as HTMLAnchorElement).href).toBe(
+      'https://aistudio.google.com/apikey'
+    )
+  })
+
+  it('does not render a hardcoded Google AI Studio row when no plugin supplies it', () => {
+    setProviders([makeOAuthProvider('nous', 'Nous Portal'), makeOAuthProvider('anthropic', 'Anthropic Account')])
+    render(<Picker ctx={ctx} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Other providers' }))
+
+    expect(screen.getByText('Fireworks AI')).toBeTruthy()
+    expect(screen.queryByText('Google AI Studio API')).toBeNull()
+  })
 })
 
 describe('ApiKeyForm manual local-model fallback', () => {

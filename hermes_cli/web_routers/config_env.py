@@ -489,8 +489,35 @@ _CREDENTIAL_PROBES: dict[str, tuple[str, str]] = {
     "OPENROUTER_API_KEY": ("https://openrouter.ai/api/v1/key", "bearer"),
     "OPENAI_API_KEY": ("https://api.openai.com/v1/models", "bearer"),
     "XAI_API_KEY": ("https://api.x.ai/v1/models", "bearer"),
+    "GOOGLE_API_KEY": ("https://generativelanguage.googleapis.com/v1beta/models", "x-goog-api-key"),
     "GEMINI_API_KEY": ("https://generativelanguage.googleapis.com/v1beta/models", "x-goog-api-key"),
 }
+
+
+def _resolve_credential_probe(key: str) -> Optional[tuple[str, str]]:
+    """Consult registered provider profiles' ``credential_probe()`` hook, then the built-in table."""
+    try:
+        from providers import list_providers
+        for prof in list_providers():
+            if key not in (getattr(prof, "env_vars", ()) or ()):
+                continue
+            probe_fn = getattr(prof, "credential_probe", None)
+            if not callable(probe_fn):
+                continue
+            try:
+                spec = probe_fn(key)
+            except Exception:  # health: allow BLE001 -- third-party plugin probe must not break key validation
+                _log.debug("credential_probe failed for %s (%s)", getattr(prof, "name", "?"), key, exc_info=True)
+                continue
+            if not isinstance(spec, dict):
+                continue
+            url = str(spec.get("url") or "").strip()
+            auth = str(spec.get("auth") or "").strip()
+            if url.lower().startswith(("https://", "http://")) and auth:
+                return (url, auth)
+    except Exception:  # health: allow BLE001 -- provider discovery must not block key validation
+        _log.debug("provider credential_probe lookup failed for %s", key, exc_info=True)
+    return _CREDENTIAL_PROBES.get(key)
 
 
 def _custom_endpoint_id(raw: str, fallback: str = "custom") -> str:
@@ -1449,13 +1476,13 @@ async def validate_provider_credential(body: EnvVarUpdate, request: Request):
         return {"ok": True, "reachable": True, "message": "", "models": models, "model_details": entries,
                 "resolved_base_url": resolved}
 
-    probe = _CREDENTIAL_PROBES.get(key)
+    probe = _resolve_credential_probe(key)
     if not probe:
         # No probe for this provider — can't validate, don't block.
         return {"ok": True, "reachable": False, "message": ""}
 
     url, auth = probe
-    if key == "GEMINI_API_KEY":
+    if key in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
         from agent.gemini_urls import normalize_gemini_base_url
         # Normalize guarantees the version segment; the key itself never decides the surface —
         # AQ. keys exist for both AI Studio and Vertex express mode (#115306).

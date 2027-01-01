@@ -3012,6 +3012,7 @@
     "onboarding.externalPending",
     "onboarding.featuredPitch",
     "onboarding.fireworksPitch",
+    "onboarding.flowSubtitles.api_key",
     "onboarding.flowSubtitles.device_code",
     "onboarding.flowSubtitles.external",
     "onboarding.flowSubtitles.pkce",

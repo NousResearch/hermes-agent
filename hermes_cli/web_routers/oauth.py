@@ -356,7 +356,7 @@ def _resolve_provider_status(provider_id: str, status_fn) -> dict[str, Any]:
     """Dispatch to the right status helper for an OAuth provider entry; an auth.json-backed login a
     named profile reads from the default profile is marked ``inherited``."""
     status = _provider_status(provider_id, status_fn)
-    if status_fn is None and status.get("logged_in"):
+    if status_fn is None and status.get("logged_in") and status.get("source") != "env_var":
         from providers import get_provider_profile
         # A profile's own ``disconnect_account`` reports inheritance itself (``inherited_from_default``).
         owns_disconnect = callable(getattr(get_provider_profile(provider_id), "disconnect_account", None))
@@ -397,11 +397,21 @@ def _provider_status(provider_id: str, status_fn) -> dict[str, Any]:
         # a new OAuth/account provider plugin never renders permanently logged-out.
         raw = hauth.get_auth_status(provider_id)
         if isinstance(raw, dict) and "logged_in" in raw:
+            is_api_key_status = "key_source" in raw and not raw.get("source")
+            source = (
+                "env_var" if is_api_key_status and raw.get("logged_in")
+                else (raw.get("source") or raw.get("provider") or provider_id)
+            )
+            source_label = (
+                raw.get("key_source") or raw.get("name") or ""
+                if is_api_key_status
+                else (raw.get("source_label") or raw.get("auth_store") or raw.get("auth_store_path")
+                      or raw.get("base_url") or raw.get("name") or "")
+            )
             card = _status_card(
                 raw,
-                raw.get("source") or raw.get("provider") or provider_id,
-                raw.get("source_label") or raw.get("auth_store") or raw.get("auth_store_path")
-                or raw.get("base_url") or raw.get("name") or "",
+                source,
+                source_label,
                 _truncate_token(raw.get("access_token") or raw.get("api_key")),
                 raw.get("expires_at") or raw.get("access_expires_at"),
                 bool(raw.get("has_refresh_token")),
@@ -654,7 +664,7 @@ def _oauth_provider_disconnect_hint(provider: dict[str, Any], status: dict[str, 
             # Fallback wording for surfaces without the one-click "run in terminal" path.
             return "Managed outside Hermes — run the disconnect command to remove it."
         return "Managed by that provider's CLI; remove it there."
-    if status.get("source") == "env_var":
+    if provider.get("flow") == "api_key" or status.get("source") == "env_var":
         return "Remove the API key from Settings → Keys instead."
     if status.get("inherited"):
         # Root owns that login: deleting it from here would sign out every profile, and rewriting
@@ -699,12 +709,23 @@ def _profile_account_row(d) -> Optional[dict[str, Any]]:
     pkce = oauth_pkce.pkce_login_profile(d.slug) is not None
     if d.tab != "accounts" and not (card or device or pkce):
         return None
+    default_flow = "api_key" if d.tab == "keys" else "external"
+    flow = ("device_code" if device
+            else ("pkce" if pkce else oauth_pkce.normalize_card_flow(card.get("flow"), default=default_flow)))
+    extras = oauth_pkce.account_card_extras(card)
+    if flow == "api_key":
+        if "env_key" not in extras and d.api_key_env_vars:
+            derived_env = oauth_pkce.valid_env_key(d.api_key_env_vars[0])
+            if derived_env:
+                extras["env_key"] = derived_env
+        if "description" not in extras and isinstance(d.description, str) and d.description.strip():
+            extras["description"] = d.description.strip()
     return {
         "id": d.slug, "name": card.get("name") or d.label,
-        "flow": "device_code" if device else ("pkce" if pkce else card.get("flow") or "external"),
-        "cli_command": card.get("cli_command") or f"hermes auth add {d.slug}",
+        "flow": flow,
+        "cli_command": card.get("cli_command") or ("hermes setup" if flow == "api_key" else f"hermes auth add {d.slug}"),
         "docs_url": card.get("docs_url") or d.signup_url or "",
-        "status_fn": getattr(prof, "account_status", None), "card_extras": oauth_pkce.account_card_extras(card),
+        "status_fn": getattr(prof, "account_status", None), "card_extras": extras,
     }
 
 
@@ -867,6 +888,8 @@ async def start_oauth_login(
     catalog_entry = next((p for p in catalog if p["id"] == provider_id), None)
     if catalog_entry is None:
         raise HTTPException(status_code=400, detail=f"Unknown provider {provider_id}")
+    if catalog_entry["flow"] == "api_key":
+        raise HTTPException(400, f"Provider {provider_id} uses an API key; configure it in Settings → API keys.")
     if catalog_entry["flow"] == "external":
         if not await scoped_to_thread(profile, lambda: oauth_cli_login.cli_login_profile(provider_id)):
             raise HTTPException(400, f"{provider_id} uses an external CLI; run `{catalog_entry['cli_command']}` manually")

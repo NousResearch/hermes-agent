@@ -46,6 +46,7 @@ import { setMainModelAssignment } from '@/store/model-assignment'
 import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $setupGuidePhase } from '@/store/onboarding-phase'
 import { afterOnboardingSurfaceClear, onboardingSurfaceOpen } from '@/store/onboarding-presence'
+import { matchOnboardingProvider, onboardingApiKeySlugCandidates } from '@/store/onboarding-provider-match'
 import { captureOnboardingScope, chatOnboardingScope, type OnboardingScope } from '@/store/onboarding-scope'
 import {
   dismissReadinessNotices,
@@ -507,13 +508,10 @@ async function fetchProviderDefaultModel(
     return null
   }
 
-  // Try each preferred slug (lowercased), fall back to the first provider
-  // returned (model.options orders by recency / authenticated state, so
-  // the just-authenticated provider is usually first anyway).
-  const lower = preferredSlugs.map(s => s.toLowerCase())
-
-  const matched =
-    providers.find((p: ModelOptionProvider) => lower.includes(String(p.slug).toLowerCase())) ?? providers[0]
+  // Try each preferred slug / alias / key_env (lowercased), fall back to the
+  // first provider returned (model.options orders by recency / authenticated
+  // state, so the just-authenticated provider is usually first anyway).
+  const matched = matchOnboardingProvider(providers, preferredSlugs)
 
   const models = matched.models ?? []
 
@@ -1676,7 +1674,10 @@ export async function saveOnboardingApiKey(
   // Cohere's OpenAI-compatible endpoint, which serves no OpenAI-shaped model
   // catalog). Mirrors the runtime's `discover_models: false` + explicit
   // `models:` config path. Ignored for plain API-key providers.
-  modelName?: string
+  modelName?: string,
+  // Optional canonical provider slug from the selected card (e.g. a plugin
+  // card whose env key prefix differs from its slug).
+  providerId?: string
 ) {
   ctx = captureContext(ctx)
   const generation = flowGeneration
@@ -1707,13 +1708,7 @@ export async function saveOnboardingApiKey(
       return { ok: false }
     }
 
-    // For API-key flows we don't have a definitive provider id (the
-    // user picked which API key they're entering, but the corresponding
-    // backend slug — e.g. OPENROUTER_API_KEY → "openrouter" — is the
-    // env-key prefix stripped). Pass a couple of likely candidates;
-    // fetchProviderDefaultModel falls back to the first authenticated
-    // provider returned by /api/model/options if none match.
-    const slugCandidates = [envKey.replace(/_API_KEY$/, '').toLowerCase(), label.toLowerCase()]
+    const slugCandidates = onboardingApiKeySlugCandidates(envKey, label, providerId)
     // ignoreRuntimeGate=true: never block onboarding on the runtime check.
     await completeWithModelConfirm(ctx, label, slugCandidates, () => undefined, true)
 

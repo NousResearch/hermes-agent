@@ -64,6 +64,7 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   connecting: 'Connexion',
   update: 'Mettre à jour',
   flowSubtitles: {
+    api_key: 'Connectez-vous avec une clé API',
     pkce: 'Ouvre votre navigateur pour vous connecter, puis continue ici',
     device_code: 'Ouvre une page de vérification dans votre navigateur — Hermes se connecte automatiquement',
     external: 'Connectez-vous une fois dans votre terminal, puis revenez discuter'

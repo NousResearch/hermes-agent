@@ -50,6 +50,7 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   connecting: 'Подключение',
   update: 'Обновить',
   flowSubtitles: {
+    api_key: 'Подключитесь с помощью API-ключа',
     pkce: 'Откроет браузер для входа, затем продолжит здесь',
     device_code: 'Откроет страницу подтверждения в браузере — Hermes подключится автоматически',
     external: 'Войдите один раз в терминале, затем вернитесь в чат'

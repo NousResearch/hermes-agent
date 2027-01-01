@@ -42,7 +42,6 @@ function openMenu() {
 
 describe('portal-session-filter (HADESK-247)', () => {
   const s1 = makeSessionInfo({
-    actual_cost_usd: 0.05,
     id: 's1',
     input_tokens: 100,
     last_active: 300,
@@ -50,7 +49,6 @@ describe('portal-session-filter (HADESK-247)', () => {
     started_at: 100
   })
   const s2 = makeSessionInfo({
-    actual_cost_usd: 0.5,
     id: 's2',
     input_tokens: 5000,
     last_active: 200,
@@ -58,7 +56,6 @@ describe('portal-session-filter (HADESK-247)', () => {
     started_at: 250
   })
   const s3 = makeSessionInfo({
-    actual_cost_usd: 0.01,
     id: 's3',
     input_tokens: 10,
     last_active: 100,
@@ -76,11 +73,10 @@ describe('portal-session-filter (HADESK-247)', () => {
     ])
   })
 
-  it('sorts sessions by created, status, tokens, and cost while preserving drag order on updated', () => {
+  it('sorts sessions by created, status and tokens while preserving drag order on updated', () => {
     expect(sortPortalSessions([s1, s2, s3], 'created', dots).map(s => s.id)).toEqual(['s2', 's1', 's3'])
     expect(sortPortalSessions([s1, s2, s3], 'status', dots).map(s => s.id)).toEqual(['s3', 's2', 's1'])
     expect(sortPortalSessions([s1, s2, s3], 'tokens', dots).map(s => s.id)).toEqual(['s2', 's1', 's3'])
-    expect(sortPortalSessions([s1, s2, s3], 'cost', dots).map(s => s.id)).toEqual(['s2', 's1', 's3'])
     expect(
       sortPortalSessions([s1, s2, s3], 'updated', dots, { at: 500_000, ids: ['s3', 's1', 's2'] }).map(s => s.id)
     ).toEqual(['s3', 's1', 's2'])
@@ -120,20 +116,6 @@ describe('PortalFilterMenu & PortalActiveFilterBar (HADESK-247)', () => {
     expect($sidebarShowArchived.get()).toBe(false)
     expect(toggle.getAttribute('data-active')).toBeNull()
     expect(screen.queryByRole('status')).toBeNull()
-  })
-
-  it('hides Cost ordering until at least one loaded session reports spend', async () => {
-    render(
-      <RootTooltipProvider>
-        <PortalFilterMenu />
-      </RootTooltipProvider>
-    )
-
-    openMenu()
-    expect(screen.queryByRole('menuitemradio', { name: en.sidebar.filter.cost })).toBeNull()
-
-    $sessions.set([makeSessionInfo({ actual_cost_usd: 0.25, id: 'paid' })])
-    expect(await screen.findByRole('menuitemradio', { name: en.sidebar.filter.cost })).toBeTruthy()
   })
 
   it('keeps reset reachable from the active bar even when set externally', () => {

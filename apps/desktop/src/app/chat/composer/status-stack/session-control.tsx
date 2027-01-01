@@ -3,7 +3,8 @@ import { memo, useCallback, useState } from 'react'
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
+import { gatewayFailureText } from '@/store/notifications'
 import { type SessionControlEntry, visibleControlError } from '@/store/session-control'
 
 import { SessionControlGoalSection } from './session-control-goal'
@@ -22,6 +23,12 @@ export interface SessionControlSectionsProps {
   sessionBusy?: boolean
   /** Null for a read-only goal preview while switching chats. */
   sessionId: string | null
+}
+
+function readFailureText(entry: SessionControlEntry, busy: boolean, ctrl: Translations['statusStack']['control']) {
+  const error = visibleControlError(entry, busy)
+
+  return error && (gatewayFailureText(error) ?? ctrl.controlUnavailable(error))
 }
 
 export const SessionControlSections = memo(function SessionControlSections({
@@ -46,8 +53,7 @@ export const SessionControlSections = memo(function SessionControlSections({
 
   // Action failures arrive through onFeedback (which wins below); a store
   // error with no feedback is a read/hydration failure, not a failed action.
-  const readError = visibleControlError(entry, sessionBusy)
-  const storeError = readError && ctrl.controlUnavailable(readError)
+  const storeError = readFailureText(entry, sessionBusy, ctrl)
   const displayError = feedbackError ?? (entry.error === dismissedStoreError ? null : storeError)
 
   const handleDismissError = useCallback(() => {

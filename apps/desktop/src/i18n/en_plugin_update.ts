@@ -18,8 +18,19 @@ export const enPluginUpdate: PluginUpdateTranslations = {
       `${name} cannot use that folder: it holds Hermes settings, keys or plugin data. Choose a folder that does not contain them.`,
     loadFailed: (name: string) => `Could not load the folders shared with ${name}.`
   },
+  leftoverAccess: {
+    title: 'Saved access is still there',
+    message: (name: string, ids: string) =>
+      `${name} was removed, but folder or page access is still saved for: ${ids}. No installed plugin is known to use it.`,
+    uncertain: 'It may belong to another plugin.',
+    clear: 'Clear access',
+    cleared: 'Saved access cleared.',
+    clearFailed: 'Could not clear the saved access'
+  },
   updateToPin: (sha: string) => `Update to ${sha}`,
   updateFailed: (name: string) => `Could not update ${name}`,
+  updateDesktopHalfFailed: (name: string, reason: string) =>
+    `${name} was updated in Hermes, but its page in this app was not: ${reason}`,
   updated: (name: string) => `${name} updated to the current catalog pin. Restart the gateway to apply.`,
   updateConsentTitle: (name: string) => `${name} asks for more`,
   updateConsentBody: (name: string, sha: string) =>

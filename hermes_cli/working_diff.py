@@ -4,7 +4,8 @@ Surface-agnostic so the CLI (colored terminal) and gateway (fenced, truncated
 messages) render the same data. Modes: ``working`` (unstaged + untracked),
 ``staged`` (``git diff --cached``), ``all`` (everything since HEAD plus untracked).
 Untracked files are folded in via ``git diff --no-index /dev/null <file>`` so
-brand-new files show as additions instead of being invisible.
+brand-new files show as additions instead of being invisible; like ``git diff``
+they cover the whole worktree even when run from a subdirectory.
 """
 
 from __future__ import annotations
@@ -63,9 +64,17 @@ def _run(args: list[str], cwd: str, timeout: int = _GIT_TIMEOUT):
     return proc.returncode, proc.stdout
 
 
-def _untracked_files(cwd: str) -> list[str]:
-    code, out = _run(["ls-files", "--others", "--exclude-standard"], cwd)
+def _untracked_files(cwd: str, paths: list[str] | None = None) -> list[str]:
+    """Untracked files as repo-root-relative paths. ``ls-files`` is cwd-scoped by default while
+    ``git diff`` is repo-wide, so from a subdirectory files elsewhere in the worktree went missing;
+    ``:/`` (top magic) widens it to the whole worktree, user ``paths`` narrow it like the diff."""
+    code, out = _run(["ls-files", "--others", "--exclude-standard", "--full-name", "--", *(paths or [":/"])], cwd)
     return [line for line in out.splitlines() if line.strip()] if code == 0 else []
+
+
+def _toplevel(cwd: str) -> str:
+    code, out = _run(["rev-parse", "--show-toplevel"], cwd, timeout=5)
+    return out.strip() if code == 0 and out.strip() else cwd
 
 
 def _untracked_diff(cwd: str, files: list[str]) -> str:
@@ -122,8 +131,9 @@ def collect_working_diff(cwd: str, mode: str = "working",
         diff_code, diff_out = _run([*base_args, *pathspec], cwd, timeout=_GIT_TIMEOUT * 2)
         if _REFUSED in (stat_code, diff_code):
             return {"success": False, "error": _REFUSED_ERROR}
-        untracked = _untracked_files(cwd) if mode in ("working", "all") and not paths else []
-        untracked_diff = _untracked_diff(cwd, untracked) if untracked else ""
+        untracked = _untracked_files(cwd, paths) if mode in ("working", "all") else []
+        # Root-relative names, so render them from the top of the worktree (matches git diff's a/ b/ paths).
+        untracked_diff = _untracked_diff(_toplevel(cwd), untracked) if untracked else ""
     except subprocess.TimeoutExpired:
         return {"success": False, "error": "git diff timed out."}
     except OSError as e:

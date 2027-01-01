@@ -337,7 +337,7 @@ def role_agent(a: dict, out: Out) -> int:
     With ``compress_at`` the agent runs ``/compress here <keep>`` after that turn, exactly as the CLI/TUI
     slash command does, and journals ``C <kept bases…>``. ``resume`` reloads history from state.db first
     (a fresh process resuming the session)."""
-    from agent.compaction.conversation_compression_manual import compress_now, parse_compress_args
+    from agent.compaction.modes.manual import compress_now, parse_compress_args
     from run_agent import AIAgent
     from tests.fixtures.storage_read import conversation
 
@@ -346,8 +346,7 @@ def role_agent(a: dict, out: Out) -> int:
     agent = AIAgent(base_url=a["base_url"], api_key="sk-fake-e2e", model="fake-model", quiet_mode=True,
                     persistence=db, session_id=a["session_id"], skip_context_files=True, skip_memory=True)
     history = conversation(db, a["session_id"]) if a.get("resume") else None
-    out.report(event="ready", micro=bool(getattr(agent.context_compressor, "_micro_compact_enabled", False)),
-               resumed=len(history or []), wal=_wal_active(db))
+    out.report(event="ready", resumed=len(history or []), wal=_wal_active(db))
     bases: list[str] = []
     try:
         for i in range(int(a["turns"])):

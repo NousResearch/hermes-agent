@@ -4959,7 +4959,7 @@
   "messages": [
    {
     "content": "stable",
-    "role": "developer"
+    "role": "system"
    },
    {
     "content": "hello",
@@ -5028,7 +5028,7 @@
   "messages": [
    {
     "content": "stable",
-    "role": "developer"
+    "role": "system"
    },
    {
     "content": "hello",
@@ -5097,7 +5097,7 @@
   "messages": [
    {
     "content": "stable",
-    "role": "developer"
+    "role": "system"
    },
    {
     "content": "hello",
@@ -5443,7 +5443,7 @@
   "messages": [
    {
     "content": "prepared",
-    "role": "developer"
+    "role": "system"
    },
    {
     "content": "hello",
@@ -9228,7 +9228,7 @@
   "high": {
    "context_management": [
     {
-     "compact_threshold": 223008,
+     "compact_threshold": 251600,
      "type": "compaction"
     }
    ],
@@ -9307,7 +9307,7 @@
   "off": {
    "context_management": [
     {
-     "compact_threshold": 223008,
+     "compact_threshold": 251600,
      "type": "compaction"
     }
    ],
@@ -9382,7 +9382,7 @@
   "unset": {
    "context_management": [
     {
-     "compact_threshold": 223008,
+     "compact_threshold": 251600,
      "type": "compaction"
     }
    ],

@@ -2,8 +2,12 @@
 from dataclasses import asdict
 import json
 import math
+import os
+from pathlib import Path
 import sys
 from contextlib import redirect_stdout
+
+from hermes_cli import _startup_fast
 
 INVALID_INVOCATION = {"state": "inaccessible", "reason_code": "invalid_invocation", "endpoint": None}
 
@@ -25,8 +29,8 @@ def _verdict_payload(result) -> dict:
     # The code THIS client (and any gateway it starts) runs, resolved exactly like the owner's
     # ``endpoint.code_sha``: a client that sees them differ is attached to a gateway that
     # outlived ``hermes update`` and must restart it rather than re-attach.
-    from hermes_cli.version_info import get_code_identity
-    payload["client_code_sha"] = get_code_identity().get("sha")
+    from hermes_cli.version_info import code_sha
+    payload["client_code_sha"] = code_sha()
     return payload
 
 
@@ -56,7 +60,6 @@ def cmd_gateway_attach(args) -> None:
     ``message`` Ink's bootstrap shows (``gateway <state>: <reason>`` lines) and exits like ensure.
     Every reply carries ``start_context.windows_service_session``."""
     from hermes_constants import get_hermes_home
-    from hermes_cli.gateway_client import GATEWAY_WS_PROTOCOL, gateway_ws_target
     from hermes_cli.gateway_runtime import GatewayDiscovery
     from hermes_cli.gateway_runtime_attach import (SERVICE_SESSION_START_WARNING, GatewayAttach, TicketUnavailable,
                                                    attach_gateway, failure_message, scrub_client_launch_env,
@@ -86,9 +89,13 @@ def cmd_gateway_attach(args) -> None:
         message = failure_message(attached.receipt)
         print(message, file=sys.stderr)
         _emit({**payload, "message": message}, ensure_exit_code(attached.receipt))
+    _emit(_attached_payload(attached, payload), 0)
+
+
+def _attached_payload(attached, payload: dict) -> dict:
+    from hermes_cli.gateway_client import GATEWAY_WS_PROTOCOL, gateway_ws_target
     url, protocols = gateway_ws_target(attached.receipt.endpoint, attached.ticket)
-    _emit({**payload, "url": url, "protocol": GATEWAY_WS_PROTOCOL, "protocols": protocols,
-           "ticket": attached.ticket}, 0)
+    return {**payload, "url": url, "protocol": GATEWAY_WS_PROTOCOL, "protocols": protocols, "ticket": attached.ticket}
 
 
 def cmd_gateway_service_status(args) -> None:
@@ -111,3 +118,78 @@ def answer_service_status_early(argv: list[str]) -> None:
     resolution, before startup logging and boot maintenance create anything under HERMES_HOME."""
     if argv[:2] == ["gateway", "service-status"] and set(argv[2:]) <= {"--json"}:
         cmd_gateway_service_status(None)
+
+
+# The flags each verb's parser takes beside ``--timeout SECONDS`` (``subcommands.gateway``).
+_EARLY_FLAGS = {"ensure": {"--json", "--no-replace"}, "attach": {"--json", "--start", "--recover"}}
+# A live owner answers within milliseconds; one that does not is left to the full command's own deadline.
+_EARLY_TIMEOUT = 1.0
+
+
+def _early_timeout(argv: list[str]) -> float | None:
+    """The probe's budget for a valid ``gateway ensure|attach`` spelled as clients spell it, else None
+    (any other spelling, and every invalid one, is the real parser's)."""
+    flags, timeout = argv[2:], "60"
+    if "--timeout" in flags:
+        at = flags.index("--timeout")
+        timeout, flags = "".join(flags[at + 1:at + 2]), flags[:at] + flags[at + 2:]
+    if (len(set(flags)) != len(flags) or not set(flags) <= _EARLY_FLAGS[argv[1]]
+            or {"--start", "--recover"} <= set(flags)):
+        return None
+    budget = float(timeout)
+    return min(_EARLY_TIMEOUT, budget / 4) if math.isfinite(budget) and budget > 0 else None
+
+
+def _startup_may_decide(home: Path, project_root: Path) -> bool:
+    """Whether the startup this answer would skip could route or refuse the command: Windows (launcher
+    repair), container routing, a run that ignores the user config (``main_ignored_config`` refuses these verbs),
+    or a config backend other than the file one, named by any ``.env``."""
+    from hermes_cli.config_backend import user_config_ignored
+
+    if user_config_ignored():
+        return True
+    if sys.platform == "win32" or any(map(os.path.lexists, (_startup_fast.ROOT_CONTAINER_MODE, home / ".container-mode"))):
+        return True
+    managed = Path(os.environ.get("HERMES_MANAGED_DIR", "").strip() or "/etc/hermes")
+    return "HERMES_CONFIG_BACKEND" in os.environ or any(
+        env.exists() and b"HERMES_CONFIG_BACKEND" in env.read_bytes()
+        for env in (home / ".env", project_root / ".env", managed / ".env"))
+
+
+def _ready_owner_payload(argv: list[str]) -> dict | None:
+    from hermes_constants import get_hermes_home
+    from hermes_cli.boot_bootstrap import maintenance_settled
+    from hermes_cli.gateway_runtime import ready_owner
+    from hermes_cli.gateway_runtime_attach import attach_gateway, windows_service_session
+
+    home, project_root = get_hermes_home(), Path(_startup_fast.project_root_str())
+    timeout = _early_timeout(argv)
+    if timeout is None or _startup_may_decide(home, project_root):
+        return None
+    owner = ready_owner(home, timeout=timeout)
+    if owner is None or owner.endpoint is None:
+        return None
+    payload = _verdict_payload(owner)
+    sha = payload["client_code_sha"]
+    # Only an owner running this very commit, on a home whose maintenance for it is done.
+    if not sha or owner.endpoint.code_sha != sha or not maintenance_settled(project_root, home, sha):
+        return None
+    if argv[1] == "ensure":
+        return payload
+    attached = attach_gateway(home, start=False, timeout=timeout)
+    if attached.ticket is None or attached.receipt != owner:  # it went away or changed since the look above
+        return None
+    return _attached_payload(attached, {**payload, "start_context": {"windows_service_session": windows_service_session()}})
+
+
+def answer_ready_owner_early(argv: list[str]) -> None:
+    """``gateway ensure`` and ``gateway attach`` with a current, ready owner answer from ``hermes_cli.main``
+    before the rest of its startup: Desktop runs one on every launch. Anything else, any error included,
+    returns, and the full command decides."""
+    try:
+        with redirect_stdout(sys.stderr):
+            payload = _ready_owner_payload(argv)
+    except (Exception, SystemExit):  # health: allow BLE001 -- the full command runs next and reports it
+        return
+    if payload is not None:
+        _emit(payload, 0)

@@ -130,10 +130,11 @@ print(save_connection(json.load(sys.stdin))[0]['id'])
       )
       await expect(row.getByRole('status')).toHaveCount(0)
 
-      // Observe a complete refresh interval, not just the optimistic click.
+      // Observe a complete refresh interval, not just the optimistic click: the open Bots list polls
+      // every 30 s while nothing changes (ROSTER_POLL_VISIBLE_MS).
       const polls = () => observer.sent.filter(frame => frame.method === 'profiles.list').length
       const opened = polls()
-      await expect.poll(polls, { timeout: 20000 }).toBeGreaterThan(opened + 1)
+      await expect.poll(polls, { timeout: 75_000 }).toBeGreaterThan(opened + 1)
       await expect(row).toBeVisible()
       await expect(row.getByRole('status')).toHaveCount(0)
       await expect(row.getByTitle(draft)).toHaveCount(0)

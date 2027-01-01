@@ -1,6 +1,8 @@
 export interface ApprovalCopy {
   gatewayDisconnected: string
   sendFailed: string
+  alreadyAnswered: string
+  permanentUnconfirmed: string
   reconnect: string
   timedOutSystemLine: string
   openSafetySettings: string
@@ -38,6 +40,15 @@ export interface ApprovalCopy {
   effect: ApprovalEffectCopy
   /** The tool row badge for a call that ran on the user's computer, and the first-use card. */
   device: UserDeviceBadgeCopy
+  /** A write to a guarded file (`ApprovalRequest.fileDiff`): the card shows the diff. */
+  fileEdit: {
+    title: string
+    partial: string
+  }
+  spend: {
+    title: string
+    timedOutSystemLine: string
+  }
   schedule: {
     title: string
     allowSession: string
@@ -100,6 +111,8 @@ export interface UserDeviceBadgeCopy {
   /** *agent* is its name, *machine* the saved connection it runs on. */
   askTitle: (agent: string, machine: string) => string
   askBody: string
+  /** Where the answer is not kept (`savesUserDeviceAnswer`), so there is no setting to turn back on. */
+  askBodyUnsaved: string
   allow: string
   deny: string
   askFailed: string

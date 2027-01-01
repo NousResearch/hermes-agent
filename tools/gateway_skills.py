@@ -78,9 +78,20 @@ class _CachedGuide:
     payload: dict[str, Any]
 
 
-GUIDES = (GatewaySkillEntry(
-    name="gateway:hosted-artifacts", description="Use when publishing, reading or updating Hosted Artifacts.",
-    toolkit="artifacts", gate="hosted-artifacts"),)
+GUIDES = (
+    GatewaySkillEntry(
+        name="gateway:hosted-artifacts",
+        description="Use when publishing, reading or updating Hosted Artifacts.",
+        toolkit="artifacts",
+        gate="hosted-artifacts",
+    ),
+    GatewaySkillEntry(
+        name="gateway:hermes-mail",
+        description="Use for the agent's own Hermes Mail, drafts and calendar.",
+        toolkit="hermes_mail",
+        gate="hermes-mail",
+    ),
+)
 
 _CACHE_LOCK = threading.Lock()
 _MEMORY_CACHE: dict[tuple[str, str, str, str], _CachedGuide] = {}

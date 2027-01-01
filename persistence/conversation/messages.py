@@ -137,7 +137,7 @@ TOOL_PREVIEW_ENVELOPE_FAMILIES: tuple[tuple[tuple[str, ...], tuple[str, ...], tu
 #: Prefix of a stored ``content`` cell holding JSON-encoded structured content; NUL cannot collide with text.
 CONTENT_JSON_PREFIX = "\x00json:"
 
-#: The born-durable marker every replay dict carries (``agent.context_compressor._DB_PERSISTED_MARKER``).
+#: The born-durable marker every replay dict carries (``agent.compaction.context_compressor._DB_PERSISTED_MARKER``).
 DB_PERSISTED_MARKER_KEY = "_db_persisted"
 
 #: The ``display_metadata`` key marking a user row accepted while a turn was running and not yet drained.
@@ -758,7 +758,7 @@ class ResumeConversations:
 
 @dataclass(frozen=True, slots=True)
 class ConversationRevision:
-    """A fingerprint of what a live replay read would load: the lineage ids, the active row count, the highest active id and the summed per-session ``transcript_revision``."""
+    """A fingerprint of what a live replay read would load: the lineage ids, the active row count, the highest active id and the summed per-session ``transcript_revision``. A ``DISPLAY`` revision counts the shown rows instead (live plus compaction-archived, over the lineage a display page crosses)."""
 
     lineage_ids: tuple[SessionId, ...]
     active_count: int
@@ -991,6 +991,7 @@ class TranscriptRead:
     ``before_cursor`` requires ``latest=True``, matching ``view``, and zero ``offset`` / no ``after_id``.
     ``tool_preview_chars`` optionally slices long generic ``tool`` row bodies inside storage (keeping
     structured card tool results whole) and stamps ``content_truncated`` / ``content_bytes`` / ``content_chars``.
+    ``omit_tool_outputs`` leaves out every ``tool`` row but the card results (``WHOLE_CARD_TOOL_NAMES``) and pages the rest.
     """
 
     view: TranscriptView = TranscriptView.ACTIVE
@@ -1002,6 +1003,7 @@ class TranscriptRead:
     include_lineage: bool = False
     tool_preview_chars: Optional[int] = None
     extra_whole_tool_names: frozenset[str] = frozenset()
+    omit_tool_outputs: bool = False
 
     def __post_init__(self) -> None:
         if self.after_id is not None and (self.latest or self.offset):
@@ -1322,8 +1324,9 @@ class MessageRepository(Protocol):
         """How many logical messages a display read of this session shows."""
         ...
 
-    def conversation_revision(self, session_id: SessionId, *, include_lineage: bool = False) -> ConversationRevision:
-        """The fingerprint of the session's live rows (with ``include_lineage``, of its resume lineage); any append, rewind, compaction or in-place rewrite changes it."""
+    def conversation_revision(self, session_id: SessionId, *, include_lineage: bool = False,
+                              view: TranscriptView = TranscriptView.ACTIVE) -> ConversationRevision:
+        """The fingerprint of the rows ``view`` reads (with ``include_lineage``, of the lineage a display page crosses, overflow resets included); any append, rewind, compaction or in-place rewrite changes it. ``DISPLAY`` also counts the compaction-archived rows such a page still shows."""
         ...
 
     def read_conversation(self, session_id: SessionId, request: ConversationRequest = ConversationRequest()) -> tuple[ConversationMessage, ...]:

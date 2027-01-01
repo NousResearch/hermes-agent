@@ -13,6 +13,7 @@ from typing import Any
 
 from persistence.conversation.sessions import PREVIEW_MAX_CHARS
 from process_identity import persistent_record_pidns_checkable, pid_namespace_id
+from session_rules.reference_labels import label_without_leading_references
 from session_rules.turns import SKILL_EXCERPT_JOINT, _without_replay_frame, describe_skill_invocation
 
 
@@ -73,7 +74,7 @@ def _shape_preview(raw: Any) -> str:
     text = _without_replay_frame(str(raw or "")).strip()
     if not text:
         return ""
-    text = text.replace("\n", " ").replace("\r", " ")
+    text = label_without_leading_references(text.replace("\n", " ").replace("\r", " "))
     described = describe_skill_invocation(text)
     text = described if described is not None else text.split(SKILL_EXCERPT_JOINT)[0]
     return text[:_PREVIEW_MAX_CHARS] + "..." if len(text) > _PREVIEW_MAX_CHARS else text

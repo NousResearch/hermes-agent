@@ -156,6 +156,14 @@ def cancel_flow(session_id: str, server_name: str, hermes_home: str) -> dict[str
     return {"ok": True, "status": flow.snapshot()["status"]}
 
 
+def pending_flow_by_state(server_name: str, state: Optional[str]):
+    """The pending card flow a redirect to the public callback route belongs to, or None. The route has no
+    session id; the OAuth ``state`` names the flow, and with it the agent that started it."""
+    with _sessions_lock:
+        flows = [rec["flow"] for rec in _sessions.values() if rec["server_name"] == server_name]
+    return next((f for f in flows if f.status == "authorization_required" and f.state_matches(state)), None)
+
+
 def deliver_callback_flow(
     session_id: str, server_name: str, *, code: Optional[str], state: Optional[str],
     error: Optional[str] = None, iss: Optional[str] = None) -> dict[str, Any]:

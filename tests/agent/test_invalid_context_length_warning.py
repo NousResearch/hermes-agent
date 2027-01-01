@@ -1,5 +1,6 @@
 """Tests that invalid context_length values in config produce visible warnings."""
 
+import logging
 from unittest.mock import patch
 
 def _build_agent(model_cfg, custom_providers=None, model=None):
@@ -30,25 +31,25 @@ def _build_agent(model_cfg, custom_providers=None, model=None):
         )
     return agent
 
-def test_valid_integer_context_length_no_warning():
+def _invalid_warnings(caplog):
+    return [r.getMessage() for r in caplog.records
+            if r.name == "run_agent" and r.levelno == logging.WARNING and "Invalid" in r.getMessage()]
+
+
+def test_valid_integer_context_length_no_warning(caplog):
     """Plain integer context_length should work silently."""
-    with patch("run_agent.logger") as mock_logger:
+    with caplog.at_level(logging.WARNING, logger="run_agent"):
         agent = _build_agent({"default": "gpt5.4", "provider": "custom",
                               "base_url": "http://localhost:4000/v1",
                               "context_length": 256000})
     assert agent._config_context_length == 256000
-    # No warning about invalid context_length
-    for c in mock_logger.warning.call_args_list:
-        assert "Invalid" not in str(c)
+    assert _invalid_warnings(caplog) == []
 
-def test_string_k_suffix_context_length_warns():
+def test_string_k_suffix_context_length_warns(caplog):
     """context_length: '256K' should warn the user clearly."""
-    with patch("run_agent.logger") as mock_logger:
+    with caplog.at_level(logging.WARNING, logger="run_agent"):
         agent = _build_agent({"default": "gpt5.4", "provider": "custom",
                               "base_url": "http://localhost:4000/v1",
                               "context_length": "256K"})
     assert agent._config_context_length is None
-    # Should have warned
-    warning_calls = [c for c in mock_logger.warning.call_args_list
-                     if "Invalid" in str(c) and "256K" in str(c)]
-    assert len(warning_calls) == 1
+    assert len([m for m in _invalid_warnings(caplog) if "256K" in m]) == 1

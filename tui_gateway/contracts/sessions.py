@@ -225,7 +225,7 @@ class SessionListParams(ProfileParams):
 
 
 class SessionListRow(Result):
-    """``methods_session._session_row_summary``; ``resolved_id`` only on a title lookup that followed a
+    """``methods_profiles._session_row_summary``; ``resolved_id`` only on a title lookup that followed a
     compression lineage to its tip."""
 
     id: str
@@ -236,6 +236,9 @@ class SessionListRow(Result):
     message_count: int = 0
     live_message_count: int | None = None
     source: str = ""
+    # Shared read state with REST /api/sessions (#171466).
+    unread: bool = False
+    last_read_at: float | None = None
     # Durable lineage root of a compressed conversation (REST parity, #66663); None on
     # rows that are not projected compression tips.
     lineage_root_id: str | None = Field(default=None, alias="_lineage_root_id")
@@ -269,7 +272,8 @@ class SessionActiveListParams(ProfileParams):
 
 
 class SessionActiveItem(Result):
-    """``server._session_live_item``."""
+    """``server._session_live_item`` / ``gateway.session_active_list.active_list``. ``started_at`` is when the
+    session was created; ``turn_started_at`` when its running turn started (null while idle)."""
 
     current: bool
     id: str
@@ -282,6 +286,7 @@ class SessionActiveItem(Result):
     started_at: float
     status: LiveSessionStatus
     title: str
+    turn_started_at: float | None = None
 
 
 class SessionActiveListResult(Result):
@@ -568,7 +573,7 @@ class PromptCacheWindow(Result):
 
 
 class SessionContextBreakdownResult(Result):
-    """``agent.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)
+    """``agent.compaction.ui.display.compute_session_context_breakdown`` (empty categories before the agent builds)
     plus the per-file context manifest (empty until the agent exists)."""
 
     categories: list[ContextCategory]
@@ -592,7 +597,7 @@ method("session.context_breakdown", params=SessionContextBreakdownParams, result
 
 
 class CompressionSummary(OpenModel):
-    """``agent.compaction.manual_compression_feedback.summarize_manual_compression``."""
+    """``agent.compaction.ui.display.summarize_manual_compression``."""
 
     noop: bool = False
     aborted: bool = False

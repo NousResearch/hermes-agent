@@ -688,6 +688,20 @@ describe('clarify and approvals (#90694)', () => {
     expect(turns.groupHasPendingClarify(chat.$groupClarify.get(), 'Core')).toBe(false)
   })
 
+  it("tells the member's gateway once that someone is filling in its question card", async () => {
+    const room = await loadRoom()
+    const member: GroupMember = { name: 'research', title: '' }
+
+    room.turns.syncGroupClarify('Core', member, 't1', { open_requests: [CLARIFY], session_id: 'member-chat' })
+    const [prompt] = Object.values(room.chat.$groupClarify.get())
+    room.turns.touchGroupClarify(prompt, member)
+    room.turns.touchGroupClarify(prompt, member)
+
+    await expect.poll(() => room.gateway.rpcFor('clarify.activity').map(call => call.params)).toEqual([
+      { request_id: prompt.requestId, session_id: 'member-chat' }
+    ])
+  })
+
   it('locks one batch question per clarify.lock call, in order', async () => {
     const room = await loadRoom()
     const member: GroupMember = { name: 'research', title: '' }

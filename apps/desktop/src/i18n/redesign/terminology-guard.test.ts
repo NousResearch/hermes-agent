@@ -24,13 +24,12 @@ import { redesignNavigationCopy } from '@/app/settings/redesign-navigation-copy'
 import { settingsHomeCopy } from '@/app/settings/settings-home-copy'
 import { settingsPagesCopy } from '@/app/settings/settings-pages-copy'
 
-import { TRANSLATIONS } from '../catalog'
+import { TEST_CATALOGS, TEST_REDESIGN_OVERLAYS } from '../catalogs.test-util'
 import { resolveTranslations } from '../registry'
 import type { BundledLocale } from '../types'
 
 import { enRedesign } from './en'
 
-import { REDESIGN_OVERLAYS } from './index'
 
 /** Every user-visible leaf as `dotted.key → text`; functions render with placeholder arguments. */
 function leaves(tree: unknown, prefix = '', out: Record<string, string> = {}): Record<string, string> {
@@ -82,6 +81,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.gateway.tokenTitle',
     'settings.gateway.tokenDesc',
     'settings.gateway.pasteSessionToken',
+    'settings.gateway.useTokenInstead',
     'settings.gateway.incompleteToken',
     'settings.gateway.incompleteTokenTest',
     'settings.gateway.signedOutMessage',
@@ -119,6 +119,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.fieldDescriptions.browser.useRealProfile',
     'settings.fieldDescriptions.memory.userProfileEnabled',
     'settings.memoryLayers.builtinDesc',
+    'settings.memoryLayers.pendingMemory.targetUser',
     'settings.toolsets.browserRealProfile.label',
     'settings.toolsets.browserRealProfile.description',
     'settings.toolsets.browserRealProfile.enabledTitle',
@@ -205,7 +206,7 @@ function redesignCopyModules(): Record<string, unknown> {
     routines: routinesCopy('en'),
     settingsHome: settingsHomeCopy('en'),
     settingsPages: settingsPagesCopy('en'),
-    simplifiedAgents: TRANSLATIONS.en.simplifiedAgents,
+    simplifiedAgents: TEST_CATALOGS.en.simplifiedAgents,
     usageStats: usageStatsCopy('en')
   }
 }
@@ -315,7 +316,7 @@ describe('redesign terminology', () => {
   })
 
   it('takes redesign-only words into classic from nowhere: the overlay is their only source', () => {
-    const offenders = Object.entries(leaves(TRANSLATIONS.en))
+    const offenders = Object.entries(leaves(TEST_CATALOGS.en))
       .filter(([key, text]) => REDESIGN_TERMS.test(text) && !(key in CLASSIC_KEEPS))
       .filter(([key]) => !REDESIGN_ONLY_BASE.some(prefix => key.startsWith(prefix)))
       .map(([key, text]) => `${key}: ${text}`)
@@ -327,15 +328,15 @@ describe('redesign terminology', () => {
   })
 
   it('keeps every classic keep real and still carrying its redesign word', () => {
-    const classic = leaves(TRANSLATIONS.en)
+    const classic = leaves(TEST_CATALOGS.en)
     const stale = Object.keys(CLASSIC_KEEPS).filter(key => !REDESIGN_TERMS.test(classic[key] ?? ''))
 
     expect(stale).toEqual([])
   })
 
   it('restates no base value in any locale overlay: an overlay holds only the wording that differs', () => {
-    const restated = Object.entries(REDESIGN_OVERLAYS).flatMap(([locale, overlay]) =>
-      restatedKeys(overlay, TRANSLATIONS[locale as BundledLocale]).map(key => `${locale}: ${key}`)
+    const restated = Object.entries(TEST_REDESIGN_OVERLAYS).flatMap(([locale, overlay]) =>
+      restatedKeys(overlay, TEST_CATALOGS[locale as BundledLocale]).map(key => `${locale}: ${key}`)
     )
 
     expect(restated).toEqual([])

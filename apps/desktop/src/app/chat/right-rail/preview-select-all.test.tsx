@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
 import { resolveDomTarget } from '@/app/context-menu/target'
-import { MarkdownPreviewView } from '@/app/library/library-markdown-view'
+import { FilePreviewView } from '@/app/library/library-file-view'
 
 import { MarkdownPreview, PreviewSelectAllScroller, SourceView } from './preview-file'
 import { usePreviewSelectAll } from './preview-select-all'
@@ -236,17 +236,19 @@ describe('file preview ⌘A / Ctrl+A', () => {
 })
 
 describe('Library Markdown preview ⌘A / Ctrl+A', () => {
-  const item = { sessionId: 's1', value: '/notes/library.md', label: 'library.md', timestamp: 0 } as ArtifactRecord
+  const item = { kind: 'file', sessionId: 's1', value: '/notes/library.md', label: 'library.md', timestamp: 0 } as ArtifactRecord
 
   async function renderLibrary() {
     render(
       <Chrome>
-        <MarkdownPreviewView
+        <FilePreviewView
           backLabel="Back"
           chats={{}}
-          item={item}
+          index={0}
+          items={[item]}
           onBack={() => undefined}
           onDownload={() => undefined}
+          onIndex={() => undefined}
           onOpenChat={() => undefined}
           onOpenExternal={() => undefined}
         />

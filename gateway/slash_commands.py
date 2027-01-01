@@ -16,18 +16,23 @@ import re
 import shlex
 import sys
 import time
+from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
-from typing import Optional, Union
+from typing import Literal, Optional, Union
 
 from agent.i18n import t
+from gateway.agents_listing import record_bg_run, record_job
 from gateway.chat_mute import any_mutes, clear_chat_mute, event_muted, format_remaining, parse_mute_duration, set_chat_mute
 from gateway.config import HomeChannel, Platform, PlatformConfig, persist_home_channel
 from gateway.platforms.base import BasePlatformAdapter, EphemeralReply, is_schedule_kind
-from gateway.platforms.event import MessageEvent
+from gateway.platforms.base_exec_approval import code_fence
+from gateway.platforms.event import MessageEvent, TextReply
 from gateway.session import AsyncSessionStore, is_single_principal_session
 from gateway.session_detached import chat_running_key
 from gateway.session_transcript import TranscriptReadError
+from gateway.slash_access import policy_for_runner_source
 from gateway.slash_commands_goals import GatewayGoalCommandsMixin
 from gateway.slash_commands_model import GatewayModelCommandsMixin
 from gateway.slash_commands_session import GatewaySessionCommandsMixin
@@ -103,7 +108,10 @@ def _write_raw_config_leaf(config_path: Path, keys: tuple, value) -> None:
     atomic_config_write(config_path, raw)
 
 
-def _preview(text: str, limit: int = 60) -> str:
+def _preview(platform, text: str, limit: int = 60) -> str:
+    """Quote of a /bg or /btw prompt. Scrubbed before it is cut: half a key matches no pattern."""
+    from gateway.run import _sanitize_gateway_final_response
+    text = _sanitize_gateway_final_response(platform, text, replace_errors=False)
     return text[:limit] + ("..." if len(text) > limit else "")
 
 
@@ -221,6 +229,80 @@ def _job_selection(args: list[str], *, closed: bool = False) -> Optional[list[in
             continue
         numbers += [int(n) for n in arg.split(",") if n]
     return sorted(set(numbers)) if numbers else None
+
+
+@dataclass(frozen=True)
+class _ApproveSelection:
+    """What a typed ``/approve`` names. ``None`` fields were not named; *refusal* is the i18n key of the
+    reply when it names, or could name, both a command and a job card: then nothing is answered."""
+    target: Literal["jobs", "command"] | None = None
+    jobs: list[int] | None = None  # the jobs of a card it keeps
+    commands: list[int] | None = None  # numbers from the list of waiting commands
+    unreadable: str | None = None  # an argument meant as numbers that is none (``1-2``)
+    refusal: str | None = None
+
+
+def _approve_selection(session_key: str, args: list[str]) -> _ApproveSelection:
+    """``/approve 1,3`` (or ``1 3``) means jobs while a card listing or suggesting jobs waits, else commands.
+    A number that a list of commands gave out in this session needs the word ``jobs`` to mean a job."""
+    from approval.gate import list_gateway_approvals
+    from approval.schedule_card import is_optional_card, names_listed_approval
+    cards = list_gateway_approvals(session_key)
+    include = _job_selection(args, closed=any(card.get("jobs") for card in cards))
+    if all(word in args for word in _ANSWER_TARGETS):  # one answer, one card
+        return _ApproveSelection(refusal="gateway.approve.choose_card")
+    target = next((word for word in _ANSWER_TARGETS if word in args), None)
+    if not isinstance(include, list):
+        return _ApproveSelection(target, unreadable=include)
+    job_cards = [card for card in cards if card.get("jobs") or is_optional_card(card)]
+    if target is None and job_cards and names_listed_approval(session_key, include):
+        return _ApproveSelection(refusal="gateway.approve.suggestion_waiting" if len(job_cards) == len(cards)
+                                 else "gateway.approve.choose_card")
+    if target == "jobs" or (target is None and job_cards):
+        return _ApproveSelection("jobs", jobs=include)
+    return _ApproveSelection("command", commands=include)
+
+
+def _request_rows(requests: list[tuple[str, str]]) -> list[str]:
+    """One short line per ``(body, reason)``. A long body keeps its start and its end. Requests that would
+    look the same also show their reason (same body) or the part where they differ, so no number is a guess."""
+    bodies = [body for body, _reason in requests]
+    texts = [f"{body} — {reason}" if reason not in ("", body) and bodies.count(body) > 1 else body
+             for body, reason in requests]
+    rows = [text if len(text) <= 160 else f"{text[:100]} … {text[-57:]}" for text in texts]
+
+    def alike(i: int) -> list[str]:
+        return [other for other, row in zip(texts, rows, strict=True) if row == rows[i] and other != texts[i]]
+
+    parted = []
+    for i, text in enumerate(texts):
+        at = max((len(os.path.commonprefix([text, other])) for other in alike(i)), default=None)
+        row = rows[i] if at is None else f"{text[:100]} … {text[max(at - 20, 0):at + 40]} … {text[-57:]}"
+        parted.append(min(row, text, key=len))
+    rows = parted
+    return [text if alike(i) else rows[i] for i, text in enumerate(texts)]
+
+
+def _choose_command_text(session_key: str, prefix: str) -> str:
+    """The reply to an approve that did not say which waiting command it means: a numbered list. Each line
+    is only a reminder of a prompt already shown in full, so it is short (:func:`_request_rows`)."""
+    from approval.schedule_card import number_required_approvals
+    from gateway.run import _redact_approval_command
+    from gateway.run_turn_runner_approval_text import kind_and_body
+    requests = []
+    waiting = number_required_approvals(session_key)
+    if not waiting:  # answered or timed out just now
+        return t("gateway.approve.no_pending")
+    for _number, card in waiting:
+        reason = _redact_approval_command(card.get("description") or "")
+        _kind, body = kind_and_body(card, _redact_approval_command(card.get("command", "")), reason)
+        requests.append(("⏎".join(body.strip().splitlines()), "⏎".join(reason.strip().splitlines())))
+    suggestion = _suggestion_still_waiting(session_key)
+    listed = "\n".join(f"{number}. {row}" for (number, _card), row in zip(waiting, _request_rows(requests), strict=True))
+    fence = code_fence(listed)
+    # TextReply: a quoted command nobody approved must not get the files or images it names sent.
+    return TextReply(t("gateway.approve.choose_command", approve=f"{prefix}approve{' command' if suggestion else ''}",
+                       number=waiting[0][0], deny=f"{prefix}deny") + f"\n{fence}\n{listed}\n{fence}{suggestion}")
 
 
 def _suggestion_still_waiting(session_key: str) -> str:
@@ -442,10 +524,15 @@ class GatewaySlashCommandsMixin(
             else:
                 action = tok
                 break
+        # /kanban takes every option of the host CLI, and the central slash gate can expose it to
+        # non-admins via user_allowed_commands: the forms that act on this machine stay with admins,
+        # as /yolo and /approvals do at their side-effect boundary, and a reply attaches no file.
+        host_paths = policy_for_runner_source(self, event.source).is_admin(event.source.user_id)
         try:
-            output = await asyncio.to_thread(run_slash, text)
+            output = await asyncio.to_thread(run_slash, text, host_paths=host_paths)
         except Exception as exc:  # pragma: no cover - defensive
-            return t("gateway.kanban.error_prefix", error=exc)
+            failure = t("gateway.kanban.error_prefix", error=exc)
+            return failure if host_paths else TextReply(failure)
 
         # Auto-subscribe on create, parsing the task id from the CLI's standard success line
         # ("Created t_abcd  (ready, ...)"). With --json there is no such line, so a scripting user
@@ -462,7 +549,8 @@ class GatewaySlashCommandsMixin(
         # Gateway messages have practical length caps; truncate long listings.
         if len(output) > 3800:
             output = output[:3800] + "\n" + t("gateway.kanban.truncated_suffix")
-        return output or t("gateway.kanban.no_output")
+        output = output or t("gateway.kanban.no_output")
+        return output if host_paths else TextReply(output)
 
     async def _kanban_auto_subscribe(self, event: MessageEvent, task_id: str, requested_board) -> bool:
         """Subscribe the event's chat to *task_id* notifications (notify+wake). False when the
@@ -576,13 +664,13 @@ class GatewaySlashCommandsMixin(
         chat's session started are killed too (never another chat's: ``gateway/stop_processes.py``)."""
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
         from gateway.run import _AGENT_PENDING_SENTINEL, _INTERRUPT_REASON_STOP
-        from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
+        from gateway.stop_processes import chat_process_ids, runs_a_stop_may_end, stop_chat_processes, stopped_reply
         source = event.source
         initial_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         initial_run_key = chat_running_key(self, initial_key)
         pre_keys = [initial_key, initial_run_key]
         deferred_fallback_ids: dict[str, str] = {}
-        pre_fallback = self._chat_scoped_run_keys(source, self._same_chat_runs(source, initial_key))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        pre_fallback = self._chat_scoped_run_keys(source, runs_a_stop_may_end(self, event, self._same_chat_runs(source, initial_key)))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         # Snapshot answerable confirmation IDs, pre-existing idle resume targets, and live fallback
         # run identities before the first await so a later replacement or shutdown mark is never hit.
         pre_confirm_ids = self._snapshot_slash_confirm_ids(event, *pre_keys, *pre_fallback)
@@ -630,7 +718,7 @@ class GatewaySlashCommandsMixin(
         # it is the set to act on — acting on the sibling subset alone would reply "Stopped" while a
         # same-thread run under a differently shaped key kept going. See `_chat_scoped_run_keys` for
         # the shapes and isolation bounds; both tiers are authorization-gated.
-        runs = self._same_chat_runs(source, session_key)
+        runs = runs_a_stop_may_end(self, event, self._same_chat_runs(source, session_key))
         sibling_keys = self._sibling_thread_run_keys(source, runs)
         fallback_keys = self._chat_scoped_run_keys(source, runs)
         # Reason is per-stop, not per-key: a stop that only ever had thread siblings keeps its own
@@ -872,14 +960,15 @@ class GatewaySlashCommandsMixin(
         return {}
 
     async def _handle_help_command(self, event: MessageEvent) -> str:
-        """Handle /help — list available commands; ``/help <page>`` is the paginated full list."""
+        """Handle /help — list available commands; ``/help <page>`` is the paginated full list.
+        A ``TextReply``, like the other skill lists: a file named in a description is not sent."""
         args = event.get_command_args().strip()
         # A page is the full listing, its own ``help-pages`` permission; without it the one-page help.
         paged = args.isdigit() and not self._check_slash_access(event.source, "help-pages")
         page_size = 15 if event.source.platform == Platform.TELEGRAM else 20  # Telegram messages are shorter
         options = {"page_size": page_size, **self._catalog_options(event)}
-        return self._telegramized_command_reply(
-            event, _execute("help", args=args if paged else "", options=options).text)
+        return TextReply(self._telegramized_command_reply(
+            event, _execute("help", args=args if paged else "", options=options).text))
 
     async def _handle_set_home_command(self, event: MessageEvent) -> str:
         """Handle /sethome command -- set the current chat as the platform's home channel."""
@@ -1129,11 +1218,12 @@ class GatewaySlashCommandsMixin(
             note = t("gateway.diff.truncated_note", lines=len(diff_lines))
         return f"```diff\n{diff}{note}\n```"
 
-    def _track_background_task(self, coro) -> None:
+    def _track_background_task(self, coro) -> asyncio.Task:
         """Fire-and-forget *coro*, keeping a strong ref in ``_background_tasks`` until it finishes."""
         task = asyncio.create_task(coro)
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
+        return task
 
     async def _handle_background_command(self, event: MessageEvent) -> str:
         """Handle /bg <prompt> — run a prompt in a background thread with its own session; the
@@ -1142,11 +1232,12 @@ class GatewaySlashCommandsMixin(
         if not prompt:
             return t("gateway.background.usage")
         task_id = f"bg_{datetime.now().strftime('%H%M%S')}_{os.urandom(3).hex()}"
-        self._track_background_task(self._run_background_task(
+        task = self._track_background_task(self._run_background_task(
             prompt, event.source, task_id, event_message_id=self._reply_anchor_for_event(event),
             # Forward image/audio attachments so the background agent can see them.
             media_urls=list(event.media_urls or []), media_types=list(event.media_types or [])))
-        return t("gateway.background.started", preview=_preview(prompt), task_id=task_id)
+        record_bg_run(self, task, task_id, self._session_key_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return t("gateway.background.started", preview=_preview(event.source.platform, prompt), task_id=task_id)
 
     async def _handle_btw_command(self, event: MessageEvent) -> str:
         """Handle /btw <question> — one-shot auxiliary LLM call on a transcript snapshot; live history
@@ -1184,10 +1275,11 @@ class GatewaySlashCommandsMixin(
             parent_agent = None
         _thread_metadata = self._reply_metadata(event)
         adapter = self._delivery_adapter_for(source)
-        preview = _preview(question)
+        preview = _preview(source.platform, question)
 
         async def _run_side_question() -> None:
             from agent.side_question import answer_side_question
+            from gateway.run import _sanitize_gateway_final_response
             try:
                 answer = await asyncio.to_thread(
                     answer_side_question, question, history_snapshot,
@@ -1195,11 +1287,15 @@ class GatewaySlashCommandsMixin(
                 reply = t("gateway.btw.answer", preview=preview, answer=answer or "")
             except Exception as e:
                 logger.warning("/btw side question failed: %s", e)
-                reply = t("gateway.btw.failed", preview=preview, error=str(e))
+                # Before the header goes on: a provider error is recognised by how its text starts.
+                reply = t("gateway.btw.failed", preview=preview,
+                          error=_sanitize_gateway_final_response(source.platform, str(e)))
             if adapter is not None:
-                await adapter.send(source.chat_id, reply, metadata=_thread_metadata)
+                await adapter.send(source.chat_id, _sanitize_gateway_final_response(source.platform, reply),
+                                   metadata=_thread_metadata)
 
-        self._track_background_task(_run_side_question())
+        task = self._track_background_task(_run_side_question())
+        record_job(task, session_entry.session_key)
         return t("gateway.btw.started", preview=preview)
 
     async def _handle_memory_command(self, event: MessageEvent) -> str:
@@ -1273,6 +1369,7 @@ class GatewaySlashCommandsMixin(
         persisted on the routing entry so it survives a gateway restart."""
         from approval.gate import is_session_yolo_enabled
         from approval.yolo import toggle_session_yolo
+        from gateway.session_approval_mode import publish_session_yolo
         from gateway.slash_access import policy_for_runner_source
         session_key = self._session_key_for_source(event.source)
         persisted, persist = False, None
@@ -1298,6 +1395,7 @@ class GatewaySlashCommandsMixin(
                 return EphemeralReply(t("gateway.yolo.shared_refused"))
         # Off the loop: the persist is a routing-store write (thread-safe, like AsyncSessionStore's calls).
         await asyncio.to_thread(toggle_session_yolo, session_key, enabled=enable, persist=persist)
+        await asyncio.to_thread(publish_session_yolo, self, session_key)
         return EphemeralReply(t("gateway.yolo.enabled" if enable else "gateway.yolo.disabled"))
 
     async def _handle_verbose_command(self, event: MessageEvent) -> str:
@@ -1515,7 +1613,7 @@ class GatewaySlashCommandsMixin(
                 self._pending_skills_reload_notes = {}
             if session_key:
                 self._pending_skills_reload_notes[session_key] = "\n".join(sections)
-            return "\n".join(lines)
+            return TextReply("\n".join(lines))
         except Exception as e:
             logger.warning("Skills reload failed: %s", e)
             return t("gateway.reload_skills.failed", error=e)
@@ -1535,32 +1633,43 @@ class GatewaySlashCommandsMixin(
             skills = info.get("skills", [])
             desc = info.get("description") or t("gateway.bundles.default_desc", count=len(skills))
             lines += [t("gateway.bundles.item", slug=info["slug"], desc=desc, count=len(skills))] + [f"    · {s}" for s in skills]
-        return "\n".join(lines + ["", t("gateway.bundles.invoke_hint")])
+        return TextReply("\n".join(lines + ["", t("gateway.bundles.invoke_hint")]))
 
     def _blocking_approval_or_stale(self, event: MessageEvent, stale_key: str, none_key: str,
-                                    resolve_all: bool = False, choice: str = "once", target: str | None = None):
+                                    resolve_all: bool = False, choice: str = "once", target: str | None = None,
+                                    numbers: Optional[list[int]] = None):
         """``(session_key, None, request_ids)`` when an agent thread is blocked on approval and the
         sender may answer the approvals this command selects (*choice* names its ``/approve`` or
         ``/deny`` for the chat's slash policy: the bare-word "always" lands here without dispatch's
         gate), else ``(session_key, reply, [])``. Which ones: ``approval.schedule_card.typed_answer_targets``
-        (*target* ``jobs`` / ``command``); an approve naming no card while a command and a job suggestion both
-        wait answers nothing and asks which one.
+        (*target* ``jobs`` / ``command``, *numbers* from the list below); an approve naming no card while a
+        command and a job suggestion both wait, or naming no number while several commands wait, answers
+        nothing and asks which one.
         A pending-approvals entry with no blocked thread is a stale prompt: drop it and say so."""
         from approval.gate import has_blocking_approval
-        from approval.schedule_card import typed_answer_targets
+        from approval.schedule_card import has_required_approval, typed_answer_targets
         session_key = self._session_key_for_source(event.source)
         if has_blocking_approval(session_key):
             from gateway.relay.admitted_authors import answer_admitted
             from gateway.approval_actor import answerable_request_ids, refusal_text
             from gateway.slash_access import policy_for_runner_source
-            targets = typed_answer_targets(session_key, target=target, resolve_all=resolve_all, approve=choice != "deny")
+            targets = typed_answer_targets(session_key, target=target, resolve_all=resolve_all, approve=choice != "deny",
+                                           numbers=numbers)
+            may_answer = partial(answerable_request_ids, session_key, event.sender_id(), choice=choice,
+                                 admin_ids=policy_for_runner_source(self, event.source), admitted=answer_admitted(event))
             if targets is None:
-                return session_key, t("gateway.approve.choose_card"), []
+                if not has_required_approval(session_key):
+                    return session_key, t("gateway.approve.suggestion_waiting"), []
+                waiting = typed_answer_targets(session_key, target="command", resolve_all=True) or []
+                if target is None and len(waiting) == 1:
+                    return session_key, t("gateway.approve.choose_card"), []
+                refused_by = [name for rid in waiting if (name := may_answer(request_id=rid)[1])]
+                if refused_by and len(refused_by) == len(waiting):  # nothing here for this sender to choose from
+                    return session_key, refusal_text(refused_by[0]), []
+                return session_key, _choose_command_text(session_key, self._typed_command_prefix_for(event.source.platform)), []
             ids = []
             for request_id in targets:
-                picked, requester = answerable_request_ids(
-                    session_key, event.sender_id(), request_id=request_id, choice=choice,
-                    admin_ids=policy_for_runner_source(self, event.source), admitted=answer_admitted(event))
+                picked, requester = may_answer(request_id=request_id)
                 if requester:
                     return session_key, refusal_text(requester), []
                 ids += picked
@@ -1577,27 +1686,25 @@ class GatewaySlashCommandsMixin(
         from approval.gate import approve_gateway_text_requests
         from approval.schedule_card import pending_gateway_approvals
         # Args: "all", "all session", "all always", "session", "always" ("always" beats "session").
-        from approval.gate import list_gateway_approvals
         args = event.get_command_args().strip().lower().split()
         # ``/approve 1,3`` (or ``1 3``) keeps only those jobs of a batched schedule card; without numbers
         # the card keeps every job, and the reply names them (a Desktop viewer may have unticked some).
         # Job numbers or ``jobs`` answer the job suggestion; anything else a required approval first.
         session_key = self._session_key_for_source(event.source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        include = _job_selection(args, closed=any(card.get("jobs") for card in list_gateway_approvals(session_key)))
-        named = {"jobs"} if isinstance(include, list) else set()
-        named |= {word for word in _ANSWER_TARGETS if word in args}
-        if len(named) > 1:  # one answer, one card
-            return t("gateway.approve.choose_card")
+        selection = _approve_selection(session_key, args)
+        if selection.refusal:
+            return t(selection.refusal)
+        include = selection.jobs
         session_key, stale, request_ids = self._blocking_approval_or_stale(
             event, "gateway.approval_expired", "gateway.approve.no_pending", resolve_all="all" in args,
-            target=next(iter(named), None))
+            target=selection.target, numbers=selection.commands)
         if stale:
             return stale
         choices = {_APPROVE_CHOICE_BY_ARG[a] for a in args if a in _APPROVE_CHOICE_BY_ARG}
         choice = "always" if "always" in choices else "session" if "session" in choices else "once"
         cards = pending_gateway_approvals(session_key, request_ids)
-        if isinstance(include, str) or (include is not None and "all" in args):  # nothing is answered
-            return t("gateway.approve.no_such_jobs", numbers=include if isinstance(include, str) else " ".join(args))
+        if selection.unreadable or (include is not None and "all" in args):  # nothing is answered
+            return t("gateway.approve.no_such_jobs", numbers=selection.unreadable or " ".join(args))
         if include is not None:
             job_cards = [card for card in cards if card.get("jobs")]  # one card: numbers never go with "all"
             total = len(job_cards[0]["jobs"]) if job_cards else 0

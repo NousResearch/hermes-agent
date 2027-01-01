@@ -5,6 +5,8 @@ export const jaApproval: Partial<ApprovalCopy> = {
   sendFailed: '承認応答を送信できませんでした',
   alreadyAnswered: 'このリクエストは回答済みです。今回の選択は確認できませんでした。',
   permanentUnconfirmed: 'このリクエストは回答済みです。常に許可されたかどうかは確認できませんでした。',
+  timedOutSystemLine:
+    '承認がタイムアウトしました — コマンドは実行されませんでした。Hermes にもう一度依頼するか、設定 → 安全 → 承認タイムアウトで上限を引き上げてください。',
   run: '実行',
   command: 'コマンド',
   moreOptions: 'その他の承認オプション',

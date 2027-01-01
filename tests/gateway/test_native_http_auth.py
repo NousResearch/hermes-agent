@@ -143,6 +143,11 @@ def test_native_http_grants_are_single_use_and_bound_to_daemon(tmp_path):
                           headers=headers(ticket(home, descriptor))).status_code == 200
         assert client.post('/api/profiles/sessions/pull-requests?profile=default', json={'ids': ['x']},
                            headers=headers(ticket(home, descriptor))).status_code == 200
+        # Locating chats reads every profile's store, so no profile grant covers it, its own scope included.
+        for body in ({'ids': ['x']}, {'ids': ['x'], 'rows': True}):
+            for scope in ('', '?profile=default'):
+                assert client.post('/api/profiles/sessions/locate' + scope, json=body,
+                                   headers=headers(ticket(home, descriptor))).status_code == 403, (body, scope)
         for scope in ('', '?profile=all', '?profile=other', '?profile=default&profile=other'):
             assert client.get('/api/profiles/projects/tree' + scope,
                               headers=headers(ticket(home, descriptor))).status_code == 403, scope

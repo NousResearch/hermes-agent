@@ -12,6 +12,7 @@ from hermes_cli.nous_account import (
 from tools.managed_tool_gateway import is_managed_tool_gateway_ready
 from utils import is_truthy_value
 from tools.tool_backend_helpers import (
+    drop_overriding_gateway_flag,
     coerce_modal_mode, fal_key_is_configured, has_direct_modal_credentials, normalize_browser_cloud_provider,
     resolve_modal_backend_state, resolve_openai_audio_api_key
 )
@@ -144,7 +145,7 @@ def _select_nous(config: dict[str, object], key: str, model: Optional[str] = Non
     section_key, field = _GATEWAY_SECTION_FIELDS[key]
     section = _ensure_section(config, section_key)
     section[field] = "nous"
-    section.pop("use_gateway", None)
+    drop_overriding_gateway_flag(section)
     if model:
         section["model"] = model
 
@@ -194,14 +195,19 @@ def _has_browser_harness() -> bool:
 
 def _local_browser_runnable(browser_cfg: dict[str, object]) -> bool:
     """True when the *local* browser would actually start: browser-harness plus the engine it attaches
-    to — ``lightpanda serve`` when ``browser.engine`` selects it, else a Chromium the launcher can run."""
+    to — ``lightpanda serve`` when ``browser.engine`` selects it, else a Chromium the launcher can run
+    or will download on first use."""
     if not _has_browser_harness():
         return False
     if str(browser_cfg.get("engine") or "auto").strip().lower() == "lightpanda":
         return True
-    from hermes_cli.browser_runtime import chromium_executable
+    from hermes_cli.browser_runtime import resolved_chromium_executable
 
-    return chromium_executable() is not None
+    if resolved_chromium_executable() is not None:
+        return True
+    from browser.launcher import chromium_installs_on_first_use
+
+    return chromium_installs_on_first_use()
 
 
 # kind -> (default provider, provider -> display label)

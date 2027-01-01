@@ -203,6 +203,7 @@ describe('ConfigSettings voice providers', () => {
       stt: {
         enabled: true,
         provider: 'xai',
+        local: { model: 'base' },
         xai: { model: 'grok-voice-transcribe-2.0' },
         gemini: { mode: 'smart' },
         elevenlabs: { diarize: false }
@@ -233,6 +234,7 @@ describe('ConfigSettings voice providers', () => {
     const field = (key: string) => globalThis.document.getElementById(`setting-field-${key}`)
     await waitFor(() => expect(field('stt.xai.model')?.closest('details')).toBeTruthy())
     const advanced = field('stt.xai.model')!.closest('details')!
+    expect(field('stt.local.model')).toBeNull()
     expect(field('stt.gemini.mode')).toBeNull()
     expect(field('stt.elevenlabs.diarize')).toBeNull()
     expect(advanced.querySelector('[id^="setting-field-voice."][id*="_live."]')).toBeNull()
@@ -307,7 +309,7 @@ describe('ConfigSettings voice providers', () => {
     const picker = await fieldCombobox('stt.provider')
     await waitFor(() => expect(picker.textContent).toBe('Automatic: Groq'))
     expect(globalThis.document.getElementById('setting-field-stt.groq.model')).toBeTruthy()
-    expect(globalThis.document.getElementById('setting-field-stt.local.model')).toBeNull()
+    expect(globalThis.document.getElementById('setting-field-stt.local.model')).toBeTruthy()
     expect(screen.queryByText(/isn’t ready|can run for this agent/)).toBeNull()
     unmount()
 
@@ -323,6 +325,53 @@ describe('ConfigSettings voice providers', () => {
     expect(await screen.findByText(/No speech-to-text provider can run for this agent yet/)).toBeTruthy()
     // The setup note names the provider, never its internal hook key.
     expect(screen.getByText(/one-time install \(Local transcription\)/)).toBeTruthy()
+  })
+
+  it('shows Nous while the old gateway flag speaks, saves nothing for it, and lets the stored engine be picked', async () => {
+    getHermesConfigRecord.mockResolvedValue({
+      stt: { enabled: true, provider: 'groq', use_gateway: true },
+      tts: { edge: { voice: 'en-US-AriaNeural' }, openai: { voice: 'nova' }, provider: 'edge', use_gateway: true }
+    })
+
+    renderVoiceSettings()
+    const picker = await fieldCombobox('tts.provider')
+    const field = (key: string) => globalThis.document.getElementById(`setting-field-${key}`)
+    expect(picker.textContent).toBe('Nous')
+    expect(field('tts.openai.voice')).toBeTruthy()
+    // Transcription never reads the flag: its stored engine runs and is shown.
+    expect((await fieldCombobox('stt.provider')).textContent).toBe('Groq')
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+
+    fireEvent.pointerDown(picker, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('option', { name: 'Edge' }))
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalled(), { timeout: 5_000 })
+    expect(saveHermesConfig.mock.calls[0]![0]).toEqual({ tts: { use_gateway: false } })
+    expect(picker.textContent).toBe('Edge')
+    expect(field('tts.edge.voice')).toBeTruthy()
+  })
+
+  it('shows the options of the provider autodetect runs beside the local ones that decide it', async () => {
+    getHermesConfigRecord.mockResolvedValue({
+      stt: {
+        enabled: true,
+        groq: { model: 'whisper-large-v3' },
+        local: { model: 'base' },
+        openai: { model: 'whisper-1' }
+      }
+    })
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      stt_auto_provider: 'nous',
+      providers: [sttRow('Nous Subscription', 'openai', 'ready', { managed_nous_feature: 'stt' })]
+    })
+
+    renderVoiceSettings()
+    const field = (key: string) => globalThis.document.getElementById(`setting-field-${key}`)
+    await waitFor(() => expect(field('stt.openai.model')).toBeTruthy())
+    expect(field('stt.local.model')).toBeTruthy()
+    expect(field('stt.groq.model')).toBeNull()
+    expect(saveHermesConfig).not.toHaveBeenCalled()
   })
 
   it('names the credential autodetect bills, an off state when STT is disabled, and an unentitled plan', async () => {

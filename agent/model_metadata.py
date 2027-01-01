@@ -352,7 +352,7 @@ DEFAULT_CONTEXT_LENGTHS = {
     # grok-build-latest aliases grok-4.5; grok-4-fast / grok-4.20 also match their
     # -(non-)reasoning and -multi-agent variants (all 1M on docs.x.ai); "grok" is the catch-all.
     "grok-composer": 200000, "grok-build-latest": 500000, "grok-build": 256000, "grok-code-fast": 256000,
-    "grok-2-vision": 8192, "grok-4-fast": 2000000, "grok-4.20": 1000000,
+    "grok-2-vision": 8192, "grok-4-fast": 2000000, "grok-4.20": 1000000, "grok-5": 576000,
     "grok-4.7": 500000, "grok-4.6": 500000, "grok-4.5": 500000, "grok-4.3": 1000000, "grok-4": 256000,
     "grok-3": 131072, "grok-2": 131072, "grok": 131072,
     # Kimi — K3 is 1 Mi (matches the endpoint-scoped override); older Kimi 256K.

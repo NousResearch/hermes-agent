@@ -7,7 +7,6 @@ import { $pluginRecords } from '@/contrib/plugins-store'
 import { getEnvVars, getHermesConfigSchema } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { type IconComponent, Monitor, Package, Settings2, SlidersHorizontal, Wrench } from '@/lib/icons'
-import { normalize } from '@/lib/text'
 import { type AgentPluginRow, isDesktopRelevantPlugin } from '@/store/agent-plugins'
 import { $activeConnectionId } from '@/store/connections'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -23,7 +22,7 @@ import { getNested } from './helpers'
 import { OTHER_SUBPAGES } from './other-subpages'
 import { settingSearchTargets } from './settings-manifest'
 import { buildConfigSearchEntries, buildCredentialSearchEntries, type SettingsSearchEntry } from './settings-search'
-import { useSttToolset } from './stt-toolset'
+import { useSttAutoProvider } from './stt-provider-field'
 import { settingsSubpages } from './subpages'
 import type { SettingsView } from './types'
 
@@ -116,14 +115,10 @@ export function useSettingsSearchCatalog(enabled: boolean) {
   ]
 
   const live = useStore($voiceLiveStatus)
-  const stt = useSttToolset(
+  const sttAuto = useSttAutoProvider(
     configQuery.writeScope,
-    enabled &&
-      Boolean(
-        configQuery.data &&
-        getNested(configQuery.data, 'stt.enabled') &&
-        !normalize(getNested(configQuery.data, 'stt.provider'))
-      )
+    configQuery.data,
+    enabled && !!configQuery.data && Boolean(getNested(configQuery.data, 'stt.enabled'))
   )
 
   // Never expose stale profile-scoped targets while a catalog is refreshing.
@@ -141,7 +136,7 @@ export function useSettingsSearchCatalog(enabled: boolean) {
             sections: t.settings.sections
           },
           SECTIONS,
-          { live: live?.mode, portal, stt: stt.autoProvider }
+          { live: live?.mode, portal, sttAuto }
         )
 
   const credentialEntries = buildCredentialSearchEntries(

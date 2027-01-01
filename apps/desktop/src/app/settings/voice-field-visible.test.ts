@@ -43,17 +43,16 @@ describe('voiceFieldVisible', () => {
 
   it('gives an explicit STT pick precedence over autodetect and keeps shared fields', () => {
     const config = cfg({ stt: { enabled: true, provider: ' Gemini ' } })
-    expect(voiceFieldVisible('stt.gemini.mode', config, { stt: 'xai' })).toBe(true)
-    expect(voiceFieldVisible('stt.xai.model', config, { stt: 'xai' })).toBe(false)
-    expect(voiceFieldVisible('stt.language', config, { stt: 'xai' })).toBe(true)
+    expect(voiceFieldVisible('stt.gemini.mode', config, { sttAuto: 'xai' })).toBe(true)
+    expect(voiceFieldVisible('stt.xai.model', config, { sttAuto: 'xai' })).toBe(false)
+    expect(voiceFieldVisible('stt.language', config, { sttAuto: 'xai' })).toBe(true)
   })
 
-  it('uses managed OpenAI fields without realtime for automatic Nous and none for unavailable STT', () => {
+  it('keeps only local setup available when automatic detection finds no ready engine', () => {
     const config = cfg({ stt: { enabled: true } })
-    expect(voiceFieldVisible('stt.openai.model', config, { stt: 'nous' })).toBe(true)
-    expect(voiceFieldVisible('stt.openai.streaming_model', config, { stt: 'nous' })).toBe(false)
-    expect(voiceFieldVisible('stt.local.model', config, { stt: 'none' })).toBe(false)
-    expect(voiceFieldVisible('stt.local.model', config, { stt: 'disabled' })).toBe(false)
+    expect(voiceFieldVisible('stt.local.model', config, { sttAuto: 'none' })).toBe(true)
+    expect(voiceFieldVisible('stt.xai.model', config, { sttAuto: 'none' })).toBe(false)
+    expect(voiceFieldVisible('stt.local.model', cfg({ stt: { enabled: false } }), { sttAuto: 'disabled' })).toBe(false)
   })
 
   it('hides live engine fields in chained mode and while Auto has no resolved engine', () => {
@@ -70,5 +69,23 @@ describe('voiceFieldVisible', () => {
     // ...but the enable/provider toggles themselves stay visible.
     expect(voiceFieldVisible('stt.enabled', config)).toBe(true)
     expect(voiceFieldVisible('stt.provider', config)).toBe(true)
+  })
+
+  it('keeps every speech-to-text option that takes effect', () => {
+    const local = cfg({ stt: { enabled: true, provider: 'local_command' } })
+    expect(voiceFieldVisible('stt.local.model', local)).toBe(true)
+
+    // Unset: the local model decides whether local can run, and Nous serves it when it cannot.
+    const unset = cfg({ stt: { enabled: true } })
+    expect(voiceFieldVisible('stt.local.model', unset, { sttAuto: 'nous' })).toBe(true)
+    expect(voiceFieldVisible('stt.openai.model', unset, { sttAuto: 'nous' })).toBe(true)
+    expect(voiceFieldVisible('stt.openai.streaming_model', unset, { sttAuto: 'nous' })).toBe(false)
+    expect(voiceFieldVisible('stt.openai.model', unset, { sttAuto: 'none' })).toBe(false)
+    expect(voiceFieldVisible('stt.local.model', unset, { sttAuto: 'none' })).toBe(true)
+
+    // A pick is never overridden by what autodetect would run, and shared options stay.
+    const groq = cfg({ stt: { enabled: true, provider: 'groq' } })
+    expect(voiceFieldVisible('stt.openai.model', groq, { sttAuto: 'nous' })).toBe(false)
+    expect(voiceFieldVisible('stt.language', groq)).toBe(true)
   })
 })

@@ -39,6 +39,7 @@ import { activeGatewayConnectionId } from '@/store/gateway'
 import { applyGoalStatusText } from '@/store/goals'
 import { dismissNotification, notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { openPendingMemoryDialog } from '@/store/pending-memory'
+import { notePetAsk } from '@/store/pet-ask'
 import { setPetScale } from '@/store/pet-gallery'
 import { $petGenInput, openPetGenerate } from '@/store/pet-generate'
 import {
@@ -90,6 +91,7 @@ import { rememberedOwnerForResume } from '../use-session-actions/remembered-owne
 import { probeStoredSession } from '../use-session-actions/utils'
 
 import { remoteBrowserManageRefusal } from './browser-manage-refusal'
+import { sendPetQuestion } from './pet-question'
 import { adoptPreparedSubmission, preparedSubmissionKey } from './prepared-submissions'
 import { queueKickoffIfSessionBusy } from './queue-if-busy'
 import { resolveTargetSessionId } from './resolve-target-session'
@@ -1718,6 +1720,41 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             }
 
             setPetScale(requestGateway, value)
+
+            return
+          }
+
+          // `/pet ask <question>` — the pet answers about this conversation out
+          // loud, in its speech bubble. sendPetQuestion owns the wire (prompt.btw
+          // with the pet persona), the registry note for the bubble echo and the
+          // companion-thread row; the Q + A still land in the transcript as a
+          // normal btw record. The chatbox input rides the same helper.
+          if (lower === 'ask') {
+            const question = ctx.arg.trim().slice(sub.length).trim()
+
+            const resolved = await withSlashOutput(ctx)
+
+            if (!resolved) {
+              return
+            }
+
+            if (!question) {
+              resolved.render('Usage: /pet ask <question> — the pet answers from a snapshot of this conversation.')
+
+              return
+            }
+
+            const result = await sendPetQuestion(requestGateway, resolved.sessionId, question)
+
+            if (!result.ok) {
+              resolved.render(`error: ${result.error}`)
+
+              return
+            }
+
+            resolved.render(
+              result.taskId ? `pet ${result.taskId} — the pet is answering…` : 'the pet is answering…'
+            )
 
             return
           }

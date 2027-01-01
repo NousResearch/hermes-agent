@@ -11291,17 +11291,29 @@ function spawnPetOverlayWindow(bounds) {
 function openPetOverlay(bounds) {
   if (petOverlayWindow && !petOverlayWindow.isDestroyed() && !petOverlayClosing) {
     if (bounds) {
-      petOverlayWindow.setBounds({
+      const next = {
         x: Math.round(bounds.x),
         y: Math.round(bounds.y),
         width: Math.max(80, Math.round(bounds.width)),
         height: Math.max(80, Math.round(bounds.height))
-      })
+      }
+      const [curW, curH] = petOverlayWindow.getSize()
+      const resizing = next.width !== curW || next.height !== curH
+
+      if (resizing && !petOverlayWindow.isResizable()) {
+        petOverlayWindow.setResizable(true)
+      }
+
+      petOverlayWindow.setBounds(next)
+
+      if (resizing) {
+        petOverlayWindow.setResizable(false)
+      }
     }
 
     petOverlayWindow.showInactive()
 
-    return petOverlayWindow
+    return { warm: true, window: petOverlayWindow }
   }
 
   // A previous close was requested but never finished (close() can be aborted
@@ -11317,7 +11329,25 @@ function openPetOverlay(bounds) {
   petOverlayClosing = false
   petOverlayWindow = spawnPetOverlayWindow(bounds)
 
-  return petOverlayWindow
+  return { warm: false, window: petOverlayWindow }
+}
+
+/**
+ * Hide the overlay while keeping its BrowserWindow warm so switching between
+ * Hermes window and Desktop roaming is instantaneous (<20ms) instead of
+ * cold-spawning Chromium + reloading Vite every time. While hidden, Electron
+ * pauses the renderer's visibility loop (0% CPU). `closePetOverlay()` still
+ * destroys the window on app shutdown.
+ */
+function hidePetOverlay() {
+  if (petOverlayWindow && !petOverlayWindow.isDestroyed() && !petOverlayClosing) {
+    if (petOverlayClickThrough()) {
+      petOverlayWindow.setIgnoreMouseEvents(true, { forward: true })
+    }
+
+    petOverlayWindow.setFocusable(false)
+    petOverlayWindow.hide()
+  }
 }
 
 function closePetOverlay() {
@@ -11338,7 +11368,7 @@ function closePetOverlay() {
 // back to the renderer via the existing 'bounds' control channel, which it
 // persists for the next pop-out/restart.
 function rehomePetOverlay() {
-  if (!petOverlayWindow || petOverlayWindow.isDestroyed() || petOverlayClosing) {
+  if (!petOverlayWindow || petOverlayWindow.isDestroyed() || petOverlayClosing || !petOverlayWindow.isVisible()) {
     return
   }
 
@@ -12877,6 +12907,7 @@ registerPetOverlayIpc({
   getMainWindow: () => mainWindow,
   getPetOverlayWindow: () => petOverlayWindow,
   openPetOverlay,
+  hidePetOverlay,
   closePetOverlay
 })
 

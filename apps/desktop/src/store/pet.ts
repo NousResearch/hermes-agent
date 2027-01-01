@@ -1,7 +1,7 @@
 import { atom, computed } from 'nanostores'
 
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
-import { persistBoolean, storedBoolean } from '@/lib/storage'
+import { persistBoolean, persistString, storedBoolean, storedString } from '@/lib/storage'
 import { $focusedWindowProfile } from '@/store/focused-agent'
 
 /**
@@ -239,6 +239,82 @@ export const $petRoam = atom<boolean>(storedBoolean(ROAM_KEY, false))
 export const setPetRoam = (on: boolean) => {
   $petRoam.set(on)
   persistBoolean(ROAM_KEY, on)
+}
+
+/**
+ * Where the roaming pet may wander. The original on/off flag (`ROAM_KEY`, kept
+ * unchanged for backward compatibility) says *whether* it roams; this scope says
+ * *where*:
+ *  - `window`  — the original behaviour: inside the Hermes window only (the
+ *                docked pet roams the app UI; a popped-out pet is bounded by the
+ *                Hermes window's content area).
+ *  - `desktop` — the popped-out pet wanders the whole desktop, across monitors.
+ *
+ * `window` is the default so existing installs (roam = true, no scope stored)
+ * keep their exact original behaviour after upgrading — no migration needed.
+ */
+export type PetRoamScope = 'window' | 'desktop'
+
+/** The three user-facing roaming modes, derived from (enabled, scope). */
+export type PetRoamMode = 'off' | PetRoamScope
+
+const ROAM_SCOPE_KEY = 'hermes.desktop.pet-roam-scope.v1'
+
+export function parsePetRoamScope(raw: unknown): PetRoamScope {
+  return raw === 'desktop' ? 'desktop' : 'window'
+}
+
+export function resolvePetRoamMode(enabled: boolean, scope: PetRoamScope): PetRoamMode {
+  return enabled ? scope : 'off'
+}
+
+export const $petRoamScope = atom<PetRoamScope>(parsePetRoamScope(storedString(ROAM_SCOPE_KEY)))
+
+/** Single derived mode — the only thing roaming consumers should branch on. */
+export const $petRoamMode = computed([$petRoam, $petRoamScope], resolvePetRoamMode)
+
+export const setPetRoamScope = (scope: PetRoamScope) => {
+  $petRoamScope.set(scope)
+  persistString(ROAM_SCOPE_KEY, scope)
+}
+
+/**
+ * Select one of the three modes atomically. `off` only clears the enable flag, so
+ * the last chosen scope is remembered for when roaming is turned back on. Modes
+ * are mutually exclusive by construction: there is one scope value, never two
+ * independent booleans that could both be true.
+ */
+export const setPetRoamMode = (mode: PetRoamMode) => {
+  if (mode === 'off') {
+    setPetRoam(false)
+
+    return
+  }
+
+  setPetRoamScope(mode)
+  setPetRoam(true)
+}
+
+/**
+ * Companion chatbox layout. A pure presentation switch: `pixel` is the retro
+ * pixel-game dialogue, `hermes` is the conventional Hermes look. Both read the
+ * same Hermes theme variables and drive the same chat transport/state — only the
+ * rendering differs. The storage key predates the setting UI (it was the
+ * overlay-header toggle), so an earlier choice carries over unchanged.
+ */
+export type PetChatLayout = 'pixel' | 'hermes'
+
+export const PET_CHAT_LAYOUT_KEY = 'hermes.desktop.pet-chat-style.v1'
+
+export function parsePetChatLayout(raw: unknown): PetChatLayout {
+  return raw === 'hermes' ? 'hermes' : 'pixel'
+}
+
+export const $petChatLayout = atom<PetChatLayout>(parsePetChatLayout(storedString(PET_CHAT_LAYOUT_KEY)))
+
+export const setPetChatLayout = (layout: PetChatLayout) => {
+  $petChatLayout.set(layout)
+  persistString(PET_CHAT_LAYOUT_KEY, layout)
 }
 
 /**

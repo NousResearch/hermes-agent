@@ -1015,6 +1015,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         scaleDesc: string
         roamTitle: string
         roamDesc: string
+        roamScopeTitle: string
+        roamScopeDesc: string
+        roamScopeWindow: string
+        roamScopeDesktop: string
+        layoutTitle: string
+        layoutDesc: string
+        layoutPixel: string
+        layoutHermes: string
         chooseTitle: string
         chooseDesc: string
         searchPlaceholder: string

@@ -247,7 +247,10 @@ async def background(connection, ref, params):
 async def btw(connection, ref, params):
     """``/btw <question>``: a side question over a snapshot of the conversation
     (``agent/side_question.py``); the live history, FIFO and prompt cache stay untouched."""
-    _live, policy, text, task_id = _admit(connection, ref, params, 'btw', attachments=True)
+    _live, policy, text, task_id = _admit(connection, ref, params, 'btw', optional=('persona',), attachments=True)
+    persona_kind = str(params.get('persona') or '').strip()
+    if persona_kind and persona_kind != 'pet':
+        raise AuthorityRefusal('invalid_params')
     authority = connection.authority
     question = await _side_text(authority, _live, text)
     files = await _side_files(authority, params)
@@ -269,13 +272,17 @@ async def btw(connection, ref, params):
             model, runtime = _resolve_runtime(authority, policy, _live)
             main_runtime = {'model': model, 'session_id': ref.session_id,
                             **{key: runtime.get(key) for key in ('provider', 'base_url', 'api_key', 'api_mode')}}
+            persona = ''
+            if persona_kind == 'pet':
+                from agent.pet import soul
+                persona = soul.load_pet_soul()
             # A fresh or evicted chat has no warm parent. Give its attachments a media-capable
             # fork on the session route instead of sending just their names to a text-only helper.
             cold = _side_agent(authority, policy, _live, task_id) if files and agent is None else None
             try:
                 return answer_side_question(question, history, parent_agent=agent or cold, main_runtime=main_runtime,
                                             on_fork=handle.set_fork, should_stop=handle.stopped.is_set,
-                                            attachments=files) or ''
+                                            attachments=files, persona=persona) or ''
             finally:
                 if cold is not None:
                     cold.close()

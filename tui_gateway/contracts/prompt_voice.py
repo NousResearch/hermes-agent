@@ -299,6 +299,13 @@ class SideAgentParams(SessionParams):
     attachments: list[SideAttachment] | None = None
 
 
+class SideAgentBtwParams(SideAgentParams):
+    """``prompt.btw`` adds the desktop companion's voice flag: ``persona: "pet"`` answers in the
+    active pet's voice (``agent/pet/soul.py``); absent keeps a plain ``/btw`` untouched."""
+
+    persona: Literal["pet"] | None = None
+
+
 class TaskIdResult(Result):
     """The side agent runs detached; its answer lands on the parent session as an event carrying
     this ``task_id``."""
@@ -308,7 +315,7 @@ class TaskIdResult(Result):
 
 method("prompt.background", params=SideAgentParams, result=TaskIdResult,
        doc="Run a task on a fresh agent in the background; the answer arrives as background.complete.")
-method("prompt.btw", params=SideAgentParams, result=TaskIdResult,
+method("prompt.btw", params=SideAgentBtwParams, result=TaskIdResult,
        doc="Side question over a snapshot of the live conversation; the answer arrives as btw.complete.")
 
 

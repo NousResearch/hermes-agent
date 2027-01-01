@@ -1,0 +1,1033 @@
+/* Pixel-art UI frames, 4-way tails, and GPU-composited animations for the G1 pet companion.
+   Uses Hermes theme variables exclusively so every theme (dark, light, custom skins) works.
+   Animates transform + opacity only; respects prefers-reduced-motion and low-resource mode. */
+
+.pet-px-root {
+  --pet-px: 2px;
+  --pet-surface: var(--ui-bg-elevated);
+  --pet-surface-alt: color-mix(in srgb, var(--ui-bg-elevated) 78%, var(--ui-bg-chrome, var(--ui-bg-elevated)));
+  --pet-outline: color-mix(in srgb, var(--foreground) 76%, var(--ui-bg-elevated));
+  --pet-highlight: color-mix(in srgb, var(--foreground) 14%, var(--ui-bg-elevated));
+  --pet-shade: color-mix(in srgb, #000000 28%, var(--ui-bg-elevated));
+  --pet-user-fill: color-mix(in srgb, var(--portal-surface-brand, var(--primary, #4f7cff)) 20%, var(--ui-bg-elevated));
+  --pet-user-border: color-mix(in srgb, var(--portal-surface-brand, var(--primary, #4f7cff)) 58%, var(--pet-outline));
+  --pet-alert-fill: color-mix(in srgb, var(--ui-yellow, #f4c44e) 22%, var(--ui-bg-elevated));
+  --pet-alert-ink: var(--ui-yellow, #f4c44e);
+  --pet-shadow: rgba(0, 0, 0, 0.36);
+}
+
+/* Stepped 2px pixel-art frame (crisp integer offsets, zero border-radius) */
+.pet-px-frame {
+  background: var(--pet-surface);
+  box-shadow:
+    inset 0 var(--pet-px) 0 0 var(--pet-highlight),
+    inset var(--pet-px) 0 0 0 var(--pet-highlight),
+    inset 0 calc(var(--pet-px) * -1) 0 0 var(--pet-shade),
+    inset calc(var(--pet-px) * -1) 0 0 0 var(--pet-shade),
+    0 calc(var(--pet-px) * -1) 0 0 var(--pet-outline),
+    0 var(--pet-px) 0 0 var(--pet-outline),
+    calc(var(--pet-px) * -1) 0 0 0 var(--pet-outline),
+    var(--pet-px) 0 0 0 var(--pet-outline),
+    var(--pet-px) calc(var(--pet-px) * 2) 0 0 var(--pet-shadow);
+  color: var(--foreground);
+  position: relative;
+}
+
+.pet-px-frame-lg {
+  background: var(--pet-surface);
+  box-shadow:
+    inset 0 var(--pet-px) 0 0 var(--pet-highlight),
+    inset var(--pet-px) 0 0 0 var(--pet-highlight),
+    inset 0 calc(var(--pet-px) * -1) 0 0 var(--pet-shade),
+    inset calc(var(--pet-px) * -1) 0 0 0 var(--pet-shade),
+    0 calc(var(--pet-px) * -1) 0 0 var(--pet-outline),
+    0 var(--pet-px) 0 0 var(--pet-outline),
+    calc(var(--pet-px) * -1) 0 0 0 var(--pet-outline),
+    var(--pet-px) 0 0 0 var(--pet-outline),
+    calc(var(--pet-px) * 2) calc(var(--pet-px) * 2) 0 0 var(--pet-shadow);
+  color: var(--foreground);
+  position: relative;
+}
+
+/* Transform origins anchored to whichever side the tail sits on */
+.pet-px-frame[data-side='above'],
+.pet-px-frame-lg[data-side='above'],
+.pet-px-thought[data-side='above'] {
+  transform-origin: var(--tail-pos, 50%) calc(100% + 10px);
+}
+.pet-px-frame[data-side='below'],
+.pet-px-frame-lg[data-side='below'],
+.pet-px-thought[data-side='below'] {
+  transform-origin: var(--tail-pos, 50%) -10px;
+}
+.pet-px-frame[data-side='left'],
+.pet-px-frame-lg[data-side='left'],
+.pet-px-thought[data-side='left'] {
+  transform-origin: calc(100% + 10px) var(--tail-pos, 50%);
+}
+.pet-px-frame[data-side='right'],
+.pet-px-frame-lg[data-side='right'],
+.pet-px-thought[data-side='right'] {
+  transform-origin: -10px var(--tail-pos, 50%);
+}
+
+/* 4-way speech tails — glide smoothly along the flat border edge */
+.pet-px-tail {
+  display: block;
+  pointer-events: none;
+  position: absolute;
+  transition: left 120ms cubic-bezier(0.22, 1, 0.36, 1), top 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pet-px-tail.tail-bottom {
+  bottom: -12px;
+  height: 12px;
+  left: var(--tail-pos, 50%);
+  transform: translateX(-50%);
+  width: 18px;
+}
+.pet-px-tail.tail-top {
+  height: 12px;
+  left: var(--tail-pos, 50%);
+  top: -12px;
+  transform: translateX(-50%);
+  width: 18px;
+}
+.pet-px-tail.tail-right {
+  height: 18px;
+  right: -12px;
+  top: var(--tail-pos, 50%);
+  transform: translateY(-50%);
+  width: 12px;
+}
+.pet-px-tail.tail-left {
+  height: 18px;
+  left: -12px;
+  top: var(--tail-pos, 50%);
+  transform: translateY(-50%);
+  width: 12px;
+}
+
+/* Speech bubble */
+.pet-px-speech {
+  display: inline-flex;
+  flex-direction: column;
+  font-size: 12px;
+  font-weight: 500;
+  gap: 3px;
+  line-height: 1.4;
+  max-width: 260px;
+  min-width: 64px;
+  padding: 6px 9px;
+  width: max-content;
+}
+
+.pet-px-speech-body {
+  cursor: text;
+  max-height: 112px;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  padding-right: 2px;
+  -webkit-user-select: text;
+  user-select: text;
+  white-space: pre-wrap;
+}
+
+/* Thought cloud ("...") */
+.pet-px-thought {
+  align-items: center;
+  background: var(--pet-surface);
+  box-shadow:
+    inset 0 2px 0 0 var(--pet-highlight),
+    inset 0 -2px 0 0 var(--pet-shade),
+    0 -2px 0 0 var(--pet-outline),
+    0 2px 0 0 var(--pet-outline),
+    -2px 0 0 0 var(--pet-outline),
+    2px 0 0 0 var(--pet-outline),
+    -4px 0 0 -2px var(--pet-surface),
+    4px 0 0 -2px var(--pet-surface),
+    -6px 0 0 -2px var(--pet-outline),
+    6px 0 0 -2px var(--pet-outline),
+    2px 4px 0 0 var(--pet-shadow);
+  display: inline-flex;
+  height: 30px;
+  justify-content: center;
+  min-width: 68px;
+  padding: 0 14px;
+  position: relative;
+}
+
+.pet-px-thought::before {
+  background: var(--pet-surface);
+  box-shadow:
+    0 -2px 0 0 var(--pet-outline),
+    -2px 0 0 0 var(--pet-outline),
+    2px 0 0 0 var(--pet-outline),
+    inset 0 2px 0 0 var(--pet-highlight);
+  content: '';
+  height: 4px;
+  left: 14px;
+  position: absolute;
+  right: 14px;
+  top: -4px;
+}
+
+.pet-px-thought-puffs {
+  display: block;
+  height: 14px;
+  pointer-events: none;
+  position: absolute;
+  width: 16px;
+}
+.pet-px-thought-puffs.tail-bottom {
+  bottom: -16px;
+  left: var(--tail-pos, 50%);
+  transform: translateX(-50%);
+}
+.pet-px-thought-puffs.tail-top {
+  left: var(--tail-pos, 50%);
+  top: -18px;
+  transform: translateX(-50%) scaleY(-1);
+}
+.pet-px-thought-puffs.tail-right {
+  right: -20px;
+  top: var(--tail-pos, 50%);
+  transform: translateY(-50%) rotate(-90deg);
+}
+.pet-px-thought-puffs.tail-left {
+  left: -20px;
+  top: var(--tail-pos, 50%);
+  transform: translateY(-50%) rotate(90deg);
+}
+
+/* Exclamation bubble ("!") — clickable when answer arrived while closed */
+.pet-px-exclaim {
+  align-items: center;
+  appearance: none;
+  background: var(--pet-alert-fill);
+  border: none;
+  color: var(--pet-alert-ink);
+  cursor: pointer;
+  display: inline-flex;
+  height: 34px;
+  justify-content: center;
+  min-width: 44px;
+  padding: 0 12px;
+}
+.pet-px-exclaim .pet-px-tail rect[data-fill='surface'] {
+  fill: var(--pet-alert-fill);
+}
+
+/* Click-pet chat icon bubble */
+.pet-px-chat-cue {
+  align-items: center;
+  appearance: none;
+  background: var(--pet-surface);
+  border: none;
+  color: var(--portal-surface-brand, var(--primary, #4f7cff));
+  cursor: pointer;
+  display: inline-flex;
+  height: 34px;
+  justify-content: center;
+  min-width: 46px;
+  padding: 0 12px;
+}
+.pet-px-chat-cue:hover {
+  background: var(--pet-user-fill);
+}
+.pet-px-chat-cue:hover .pet-px-tail rect[data-fill='surface'] {
+  fill: var(--pet-user-fill);
+}
+.pet-px-chat-cue:active {
+  transform: translateY(1px);
+}
+
+/* Resting bubble — static, 0% idle CPU */
+.pet-px-resting {
+  align-items: center;
+  color: var(--ui-text-secondary, var(--muted-foreground));
+  display: inline-flex;
+  font-size: 11.5px;
+  gap: 6px;
+  padding: 5px 10px;
+  white-space: nowrap;
+}
+.pet-px-resting-zzz {
+  align-items: flex-end;
+  color: var(--ui-yellow, #f4c44e);
+  display: inline-flex;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-weight: 700;
+  gap: 1px;
+  line-height: 1;
+}
+.pet-px-resting-zzz span:nth-child(1) { font-size: 9px; opacity: 0.65; }
+.pet-px-resting-zzz span:nth-child(2) { font-size: 11px; opacity: 0.85; }
+.pet-px-resting-zzz span:nth-child(3) { font-size: 13px; opacity: 1; }
+
+/* Pixel-framed chat panel (compact 316x300 / expanded phone 380x500) */
+.pet-px-chat {
+  display: flex;
+  flex-direction: column;
+  height: 300px;
+  width: 316px;
+}
+.pet-px-chat.expanded {
+  height: 500px;
+  width: 380px;
+}
+
+.pet-px-chat-header {
+  align-items: center;
+  background: var(--pet-surface-alt);
+  border-bottom: 2px solid var(--pet-outline);
+  display: flex;
+  flex: none;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 6px 8px 6px 10px;
+}
+
+.pet-px-chat-title {
+  align-items: center;
+  color: var(--foreground);
+  display: inline-flex;
+  font-size: 11.5px;
+  font-weight: 700;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pet-px-chat-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pet-px-status-pip {
+  background: var(--portal-surface-brand, var(--primary, #4f7cff));
+  box-shadow: 0 0 0 1px var(--pet-outline);
+  flex: none;
+  height: 6px;
+  width: 6px;
+}
+.pet-px-status-pip.thinking {
+  background: var(--ui-yellow, #f4c44e);
+}
+
+.pet-px-chat-actions {
+  align-items: center;
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+}
+
+.pet-px-icon-btn {
+  align-items: center;
+  appearance: none;
+  background: var(--pet-surface);
+  border: none;
+  box-shadow:
+    inset 0 2px 0 0 var(--pet-highlight),
+    inset 2px 0 0 0 var(--pet-highlight),
+    inset 0 -2px 0 0 var(--pet-shade),
+    inset -2px 0 0 0 var(--pet-shade),
+    0 -2px 0 0 var(--pet-outline),
+    0 2px 0 0 var(--pet-outline),
+    -2px 0 0 0 var(--pet-outline),
+    2px 0 0 0 var(--pet-outline);
+  color: var(--foreground);
+  cursor: pointer;
+  display: inline-flex;
+  height: 24px;
+  justify-content: center;
+  padding: 0;
+  width: 24px;
+}
+.pet-px-icon-btn:hover {
+  background: var(--pet-user-fill);
+}
+.pet-px-icon-btn:active {
+  transform: translateY(1px);
+}
+.pet-px-icon-btn.close:hover {
+  background: color-mix(in srgb, var(--ui-red, #f26464) 28%, var(--pet-surface));
+}
+
+.pet-px-chat-thread {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 10px 8px;
+}
+
+.pet-px-chat-row {
+  display: flex;
+  flex-direction: column;
+  max-width: 88%;
+}
+.pet-px-chat-row.pet {
+  align-self: flex-start;
+}
+.pet-px-chat-row.user {
+  align-items: flex-end;
+  align-self: flex-end;
+}
+
+.pet-px-chat-sender {
+  color: var(--ui-text-secondary, var(--muted-foreground));
+  font-size: 10px;
+  font-weight: 700;
+  margin-bottom: 3px;
+}
+
+.pet-px-chat-msg {
+  color: var(--foreground);
+  cursor: text;
+  font-size: 12.5px;
+  line-height: 1.48;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+  white-space: pre-wrap;
+}
+.pet-px-chat.expanded .pet-px-chat-msg {
+  font-size: 13px;
+  line-height: 1.52;
+}
+
+.pet-px-chat-row.pet .pet-px-chat-msg {
+  background: var(--pet-surface-alt);
+  box-shadow:
+    0 -2px 0 0 var(--ui-stroke-secondary),
+    0 2px 0 0 var(--ui-stroke-secondary),
+    -2px 0 0 0 var(--ui-stroke-secondary),
+    2px 0 0 0 var(--ui-stroke-secondary);
+  padding: 6px 9px;
+}
+
+.pet-px-chat-row.user .pet-px-chat-msg {
+  background: var(--pet-user-fill);
+  box-shadow:
+    0 -2px 0 0 var(--pet-user-border),
+    0 2px 0 0 var(--pet-user-border),
+    -2px 0 0 0 var(--pet-user-border),
+    2px 0 0 0 var(--pet-user-border);
+  padding: 6px 9px;
+}
+
+.pet-px-chat-footer {
+  align-items: center;
+  background: var(--pet-surface-alt);
+  border-top: 2px solid var(--pet-outline);
+  display: flex;
+  flex: none;
+  gap: 8px;
+  padding: 8px 10px;
+}
+
+.pet-px-input-well {
+  align-items: center;
+  background: var(--pet-surface);
+  box-shadow:
+    inset 0 2px 0 0 var(--pet-shade),
+    0 -2px 0 0 var(--ui-stroke-secondary),
+    0 2px 0 0 var(--ui-stroke-secondary),
+    -2px 0 0 0 var(--ui-stroke-secondary),
+    2px 0 0 0 var(--ui-stroke-secondary);
+  display: flex;
+  flex: 1;
+  height: 30px;
+  padding: 0 8px;
+}
+.pet-px-input-well:focus-within {
+  box-shadow:
+    inset 0 2px 0 0 var(--pet-shade),
+    0 -2px 0 0 var(--portal-surface-brand, var(--primary, #4f7cff)),
+    0 2px 0 0 var(--portal-surface-brand, var(--primary, #4f7cff)),
+    -2px 0 0 0 var(--portal-surface-brand, var(--primary, #4f7cff)),
+    2px 0 0 0 var(--portal-surface-brand, var(--primary, #4f7cff));
+}
+
+.pet-px-input {
+  background: transparent;
+  border: none;
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 12.5px;
+  outline: none;
+  -webkit-user-select: text;
+  user-select: text;
+  width: 100%;
+}
+.pet-px-input::placeholder {
+  color: var(--ui-text-secondary, var(--muted-foreground));
+}
+
+.pet-px-send-btn {
+  appearance: none;
+  background: var(--portal-surface-brand, var(--primary, #4f7cff));
+  border: none;
+  box-shadow:
+    inset 0 2px 0 0 rgba(255, 255, 255, 0.25),
+    inset 0 -2px 0 0 rgba(0, 0, 0, 0.22),
+    0 -2px 0 0 var(--pet-outline),
+    0 2px 0 0 var(--pet-outline),
+    -2px 0 0 0 var(--pet-outline),
+    2px 0 0 0 var(--pet-outline);
+  color: var(--portal-text-on-brand, #ffffff);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  height: 30px;
+  padding: 0 10px;
+}
+.pet-px-send-btn:active {
+  transform: translateY(1px);
+}
+
+.pet-px-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.pet-px-scroll::-webkit-scrollbar-track {
+  background: var(--pet-surface-alt);
+}
+.pet-px-scroll::-webkit-scrollbar-thumb {
+  background: var(--ui-stroke-secondary);
+}
+
+/* =========================================================================
+   ANIMATIONS — TRANSFORM & OPACITY ONLY
+   ========================================================================= */
+@keyframes pet-px-hop-squash {
+  0%   { transform: translateY(0) scale(1, 1); }
+  25%  { transform: translateY(2px) scale(1.12, 0.86); }
+  55%  { transform: translateY(-8px) scale(0.94, 1.08); }
+  80%  { transform: translateY(1px) scale(1.06, 0.94); }
+  100% { transform: translateY(0) scale(1, 1); }
+}
+.pet-anim-hop {
+  animation: pet-px-hop-squash 200ms steps(1, end) 1;
+}
+
+@keyframes pet-px-bubble-pop {
+  0%   { transform: scale(0.35, 0.25); opacity: 0; }
+  40%  { transform: scale(1.06, 1.06); opacity: 1; }
+  75%  { transform: scale(0.98, 0.98); opacity: 1; }
+  100% { transform: scale(1, 1); opacity: 1; }
+}
+.pet-anim-bubble-pop {
+  animation: pet-px-bubble-pop 180ms steps(1, end) 1 both;
+}
+
+@keyframes pet-px-panel-open {
+  0%   { transform: scale(0.26, 0.18); opacity: 0; }
+  35%  { transform: scale(0.72, 0.62); opacity: 0.9; }
+  70%  { transform: scale(1.03, 1.03); opacity: 1; }
+  100% { transform: scale(1, 1); opacity: 1; }
+}
+.pet-anim-panel-open {
+  animation: pet-px-panel-open 200ms steps(1, end) 1 both;
+}
+
+@keyframes pet-px-panel-expand {
+  0%   { transform: scale(0.86, 0.72); opacity: 0.85; }
+  65%  { transform: scale(1.02, 1.02); opacity: 1; }
+  100% { transform: scale(1, 1); opacity: 1; }
+}
+.pet-anim-panel-expand {
+  animation: pet-px-panel-expand 180ms steps(1, end) 1 both;
+}
+
+@keyframes pet-px-panel-close {
+  0%   { transform: scale(1, 1); opacity: 1; }
+  35%  { transform: scale(0.74, 0.64); opacity: 0.9; }
+  70%  { transform: scale(0.36, 0.26); opacity: 0.55; }
+  100% { transform: scale(0.22, 0.16); opacity: 0; }
+}
+.pet-anim-panel-close {
+  animation: pet-px-panel-close 180ms steps(1, end) 1 forwards;
+}
+
+@keyframes pet-px-greeting-fade {
+  0%   { opacity: 0; transform: translateY(3px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+.pet-anim-greeting-in {
+  animation: pet-px-greeting-fade 120ms ease-out 180ms 1 both;
+}
+
+@keyframes pet-px-thought-appear {
+  0%   { transform: scale(0.55, 0.45); opacity: 0; }
+  100% { transform: scale(1, 1); opacity: 1; }
+}
+.pet-anim-thought-in {
+  animation: pet-px-thought-appear 80ms steps(2, end) 1 both;
+}
+
+/* Staggered three-dot wave (~1 loop/sec) — mounted only while waiting */
+.pet-px-dots {
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
+  height: 12px;
+}
+.pet-px-dot {
+  animation: pet-px-dot-wave 960ms steps(1, end) infinite;
+  background: var(--foreground);
+  display: inline-block;
+  height: 4px;
+  width: 4px;
+  will-change: transform, opacity;
+}
+.pet-px-dot:nth-child(1) { animation-delay: 0ms; }
+.pet-px-dot:nth-child(2) { animation-delay: 160ms; }
+.pet-px-dot:nth-child(3) { animation-delay: 320ms; }
+
+@keyframes pet-px-dot-wave {
+  0%   { transform: translateY(0); opacity: 0.45; }
+  16%  { transform: translateY(-2px); opacity: 0.85; }
+  33%  { transform: translateY(-5px); opacity: 1; }
+  50%  { transform: translateY(-2px); opacity: 0.85; }
+  66%  { transform: translateY(0); opacity: 0.45; }
+  100% { transform: translateY(0); opacity: 0.45; }
+}
+
+@keyframes pet-px-exclaim-pop {
+  0%   { transform: scale(0.4, 0.3) translateX(0); opacity: 0; }
+  22%  { transform: scale(1.14, 1.14) translateX(-2px); opacity: 1; }
+  44%  { transform: scale(1.04, 1.04) translateX(2px); opacity: 1; }
+  66%  { transform: scale(1.06, 1.06) translateX(-1px); opacity: 1; }
+  85%  { transform: scale(0.98, 0.98) translateX(1px); opacity: 1; }
+  100% { transform: scale(1, 1) translateX(0); opacity: 1; }
+}
+@keyframes pet-px-exclaim-bounce {
+  0%, 100% { transform: translateY(0); }
+  40%      { transform: translateY(-4px); }
+  70%      { transform: translateY(0); }
+}
+.pet-anim-exclaim-pop {
+  animation: pet-px-exclaim-pop 300ms steps(1, end) 1 both;
+}
+.pet-anim-exclaim-idle-limited {
+  animation:
+    pet-px-exclaim-pop 300ms steps(1, end) 1 both,
+    pet-px-exclaim-bounce 600ms steps(1, end) 320ms infinite;
+}
+
+/* Reduced motion & Low Resource Mode fallbacks */
+@keyframes pet-px-simple-fade {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes pet-px-simple-fade-out {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pet-anim-hop { animation: none; }
+  .pet-anim-bubble-pop,
+  .pet-anim-panel-open,
+  .pet-anim-panel-expand,
+  .pet-anim-thought-in,
+  .pet-anim-exclaim-pop,
+  .pet-anim-exclaim-idle-limited,
+  .pet-anim-greeting-in {
+    animation: pet-px-simple-fade 120ms linear 1 both;
+  }
+  .pet-anim-panel-close {
+    animation: pet-px-simple-fade-out 120ms linear 1 forwards;
+  }
+  .pet-px-dot {
+    animation: none;
+    opacity: 0.9;
+  }
+}
+
+[data-low-resource='true'] .pet-anim-hop,
+[data-low-resource='true'] .pet-anim-bubble-pop,
+[data-low-resource='true'] .pet-anim-panel-open,
+[data-low-resource='true'] .pet-anim-panel-expand,
+[data-low-resource='true'] .pet-anim-panel-close,
+[data-low-resource='true'] .pet-anim-thought-in,
+[data-low-resource='true'] .pet-anim-exclaim-pop,
+[data-low-resource='true'] .pet-anim-exclaim-idle-limited,
+[data-low-resource='true'] .pet-anim-greeting-in,
+[data-low-resource='true'] .pet-px-dot {
+  animation: none !important;
+  opacity: 1;
+}
+
+/* =========================================================================
+   HERMES NATIVE DESIGN THEME ([data-pet-style='hermes'])
+   Matches Hermes Portal/Desktop tokens: soft rounded surfaces, hairline
+   --ui-stroke-secondary border, gentle elevation shadow, smooth motion.
+   ========================================================================= */
+.pet-px-root[data-pet-style='hermes'] {
+  --pet-surface: var(--portal-composer-fill, var(--ui-bg-elevated));
+  --pet-surface-alt: color-mix(in srgb, var(--ui-bg-elevated) 72%, var(--ui-bg-chrome, var(--ui-bg-elevated)));
+  --pet-outline: var(--ui-stroke-secondary);
+}
+
+[data-pet-style='hermes'] .pet-px-frame {
+  background: var(--pet-surface);
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 12px;
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+[data-pet-style='hermes'] .pet-px-frame-lg {
+  background: var(--pet-surface);
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 16px;
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  overflow: visible;
+}
+
+[data-pet-style='hermes'] .pet-px-chat-header {
+  background: transparent;
+  border-bottom: 1px solid var(--ui-stroke-secondary);
+  border-top-left-radius: 15px;
+  border-top-right-radius: 15px;
+  padding: 8px 10px 8px 12px;
+}
+
+[data-pet-style='hermes'] .pet-px-status-pip {
+  border-radius: 999px;
+  box-shadow: none;
+  height: 7px;
+  width: 7px;
+}
+
+[data-pet-style='hermes'] .pet-px-icon-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  box-shadow: none;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+[data-pet-style='hermes'] .pet-px-icon-btn:hover {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  border-color: var(--ui-stroke-secondary);
+}
+[data-pet-style='hermes'] .pet-px-icon-btn.close:hover {
+  background: color-mix(in srgb, var(--ui-red, #f26464) 16%, transparent);
+  border-color: color-mix(in srgb, var(--ui-red, #f26464) 40%, transparent);
+}
+
+[data-pet-style='hermes'] .pet-px-chat-row.pet .pet-px-chat-msg {
+  background: color-mix(in srgb, var(--foreground) 5%, var(--pet-surface));
+  border: 1px solid color-mix(in srgb, var(--ui-stroke-secondary) 70%, transparent);
+  border-radius: 12px 12px 12px 4px;
+  box-shadow: none;
+  padding: 7px 10px;
+}
+
+[data-pet-style='hermes'] .pet-px-chat-row.user .pet-px-chat-msg {
+  background: var(--pet-user-fill);
+  border: 1px solid color-mix(in srgb, var(--portal-surface-brand, var(--primary, #4f7cff)) 36%, transparent);
+  border-radius: 12px 12px 4px 12px;
+  box-shadow: none;
+  padding: 7px 10px;
+}
+
+[data-pet-style='hermes'] .pet-px-chat-footer {
+  background: transparent;
+  border-bottom-left-radius: 15px;
+  border-bottom-right-radius: 15px;
+  border-top: 1px solid var(--ui-stroke-secondary);
+  padding: 8px 10px;
+}
+
+[data-pet-style='hermes'] .pet-px-input-well {
+  background: color-mix(in srgb, var(--ui-bg-chrome, var(--pet-surface)) 70%, var(--pet-surface));
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 10px;
+  box-shadow: none;
+  height: 32px;
+  padding: 0 10px;
+  transition: border-color 120ms ease;
+}
+[data-pet-style='hermes'] .pet-px-input-well:focus-within {
+  border-color: var(--portal-surface-brand, var(--primary, #4f7cff));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--portal-surface-brand, var(--primary, #4f7cff)) 22%, transparent);
+}
+
+[data-pet-style='hermes'] .pet-px-send-btn {
+  border-radius: 9px;
+  box-shadow: none;
+  height: 32px;
+  padding: 0 12px;
+  transition: opacity 120ms ease;
+}
+[data-pet-style='hermes'] .pet-px-send-btn:hover {
+  opacity: 0.92;
+}
+
+[data-pet-style='hermes'] .pet-px-thought {
+  background: var(--pet-surface);
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 999px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.24);
+  height: 32px;
+}
+[data-pet-style='hermes'] .pet-px-thought::before {
+  display: none;
+}
+
+[data-pet-style='hermes'] .pet-px-dot {
+  animation-timing-function: ease-in-out;
+  border-radius: 999px;
+  height: 5px;
+  width: 5px;
+}
+
+[data-pet-style='hermes'] .pet-px-chat-cue,
+[data-pet-style='hermes'] .pet-px-exclaim {
+  border-radius: 999px;
+}
+
+[data-pet-style='hermes'] .pet-px-resting {
+  border-radius: 10px;
+  padding: 5px 12px;
+}
+
+[data-pet-style='hermes'] .pet-px-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+}
+
+/* Seamless 1px border overlap for Hermes organically curved speech tails */
+[data-pet-style='hermes'] .pet-px-tail.tail-bottom {
+  bottom: -12px;
+  height: 13px;
+  width: 22px;
+}
+[data-pet-style='hermes'] .pet-px-tail.tail-top {
+  height: 13px;
+  top: -12px;
+  width: 22px;
+}
+[data-pet-style='hermes'] .pet-px-tail.tail-right {
+  height: 22px;
+  right: -12px;
+  width: 13px;
+}
+[data-pet-style='hermes'] .pet-px-tail.tail-left {
+  height: 22px;
+  left: -12px;
+  width: 13px;
+}
+
+/* Smooth easing curves for Hermes theme (same durations, transform+opacity only) */
+[data-pet-style='hermes'] .pet-anim-hop { animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+[data-pet-style='hermes'] .pet-anim-bubble-pop { animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+[data-pet-style='hermes'] .pet-anim-panel-open { animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+[data-pet-style='hermes'] .pet-anim-panel-expand { animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+[data-pet-style='hermes'] .pet-anim-panel-close { animation-timing-function: cubic-bezier(0.4, 0, 1, 1); }
+[data-pet-style='hermes'] .pet-anim-thought-in { animation-timing-function: ease-out; }
+[data-pet-style='hermes'] .pet-anim-exclaim-pop { animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+[data-pet-style='hermes'] .pet-anim-exclaim-idle-limited { animation-timing-function: ease-in-out; }
+
+/* Compact style toggle pill in header */
+.pet-px-style-btn {
+  align-items: center;
+  appearance: none;
+  background: var(--pet-surface);
+  border: none;
+  box-shadow:
+    inset 0 2px 0 0 var(--pet-highlight),
+    inset 2px 0 0 0 var(--pet-highlight),
+    inset 0 -2px 0 0 var(--pet-shade),
+    inset -2px 0 0 0 var(--pet-shade),
+    0 -2px 0 0 var(--pet-outline),
+    0 2px 0 0 var(--pet-outline),
+    -2px 0 0 0 var(--pet-outline),
+    2px 0 0 0 var(--pet-outline);
+  color: var(--ui-text-secondary, var(--muted-foreground));
+  cursor: pointer;
+  display: inline-flex;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  height: 24px;
+  justify-content: center;
+  letter-spacing: 0.02em;
+  padding: 0 7px;
+}
+.pet-px-style-btn:hover {
+  background: var(--pet-user-fill);
+  color: var(--foreground);
+}
+[data-pet-style='hermes'] .pet-px-style-btn {
+  background: transparent;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 7px;
+  box-shadow: none;
+}
+[data-pet-style='hermes'] .pet-px-style-btn:hover {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  color: var(--foreground);
+}
+
+/* Smooth repositioning & unobstructed dragging */
+.pet-px-bubble-slot {
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+  will-change: transform;
+}
+.pet-px-root[data-dragging='true'] .pet-px-chat,
+.pet-px-root[data-dragging='true'] .pet-px-bubble-slot {
+  pointer-events: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pet-px-bubble-slot {
+    transition: none;
+  }
+}
+[data-low-resource='true'] .pet-px-bubble-slot {
+  transition: none !important;
+}
+
+/* =========================================================================
+   FLOATING PET CLICK EXPRESSIONS (outside chat bubble, transform+opacity only)
+   ========================================================================= */
+.pet-fx-layer {
+  inset: 0;
+  pointer-events: none;
+  position: absolute;
+  z-index: 4;
+}
+
+.pet-fx-bang {
+  position: absolute;
+  right: -6px;
+  top: -12px;
+}
+
+.pet-fx-sparkle {
+  position: absolute;
+  right: -8px;
+  top: -6px;
+}
+
+.pet-fx-dizzy-halo {
+  height: 14px;
+  left: 50%;
+  position: absolute;
+  top: -12px;
+  transform: translateX(-50%);
+  width: 44px;
+}
+
+.pet-fx-star {
+  position: absolute;
+  top: 0;
+}
+
+@keyframes pet-fx-bang-pop {
+  0%   { transform: translateY(6px) scale(0.4); opacity: 0; }
+  25%  { transform: translateY(-4px) scale(1.18); opacity: 1; }
+  55%  { transform: translateY(0) scale(1); opacity: 1; }
+  85%  { transform: translateY(-2px) scale(1); opacity: 1; }
+  100% { transform: translateY(0) scale(1); opacity: 1; }
+}
+.pet-anim-fx-bang {
+  animation: pet-fx-bang-pop 320ms steps(1, end) 1 both;
+}
+
+@keyframes pet-fx-sparkle-pop {
+  0%   { transform: scale(0.3); opacity: 0; }
+  35%  { transform: scale(1.2); opacity: 1; }
+  70%  { transform: scale(0.95); opacity: 1; }
+  100% { transform: scale(1); opacity: 0.9; }
+}
+.pet-anim-fx-sparkle {
+  animation: pet-fx-sparkle-pop 280ms steps(1, end) 1 both;
+}
+
+@keyframes pet-fx-orbit-a {
+  0%   { transform: translate(0px, 2px) scale(1); opacity: 1; }
+  25%  { transform: translate(16px, -3px) scale(0.85); opacity: 0.75; }
+  50%  { transform: translate(32px, 2px) scale(1); opacity: 1; }
+  75%  { transform: translate(16px, 6px) scale(1.1); opacity: 1; }
+  100% { transform: translate(0px, 2px) scale(1); opacity: 1; }
+}
+@keyframes pet-fx-orbit-b {
+  0%   { transform: translate(32px, 2px) scale(1); opacity: 1; }
+  25%  { transform: translate(16px, 6px) scale(1.1); opacity: 1; }
+  50%  { transform: translate(0px, 2px) scale(1); opacity: 1; }
+  75%  { transform: translate(16px, -3px) scale(0.85); opacity: 0.75; }
+  100% { transform: translate(32px, 2px) scale(1); opacity: 1; }
+}
+@keyframes pet-fx-orbit-c {
+  0%   { transform: translate(16px, -3px) scale(0.85); opacity: 0.75; }
+  25%  { transform: translate(32px, 2px) scale(1); opacity: 1; }
+  50%  { transform: translate(16px, 6px) scale(1.1); opacity: 1; }
+  75%  { transform: translate(0px, 2px) scale(1); opacity: 1; }
+  100% { transform: translate(16px, -3px) scale(0.85); opacity: 0.75; }
+}
+
+.pet-fx-star-a { animation: pet-fx-orbit-a 840ms steps(1, end) infinite; left: 0; }
+.pet-fx-star-b { animation: pet-fx-orbit-b 840ms steps(1, end) infinite; left: 0; }
+.pet-fx-star-c { animation: pet-fx-orbit-c 840ms steps(1, end) infinite; left: 0; }
+
+@keyframes pet-anim-dizzy-wobble {
+  0%, 100% { transform: rotate(0deg) translateX(0); }
+  25%      { transform: rotate(-5deg) translateX(-2px); }
+  50%      { transform: rotate(0deg) translateX(0); }
+  75%      { transform: rotate(5deg) translateX(2px); }
+}
+.pet-anim-dizzy {
+  animation: pet-anim-dizzy-wobble 480ms steps(1, end) infinite;
+}
+
+@keyframes pet-anim-perk {
+  0%   { transform: translateY(0) scale(1, 1); }
+  35%  { transform: translateY(-5px) scale(0.96, 1.06); }
+  70%  { transform: translateY(1px) scale(1.04, 0.96); }
+  100% { transform: translateY(0) scale(1, 1); }
+}
+.pet-anim-perk {
+  animation: pet-anim-perk 220ms steps(1, end) 1;
+}
+
+.pet-px-chat-cue-glyphs {
+  align-items: center;
+  display: inline-flex;
+  gap: 5px;
+}
+
+.pet-px-chat-cue-extra {
+  align-items: center;
+  color: var(--ui-yellow, #f4c44e);
+  display: inline-flex;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pet-anim-fx-bang,
+  .pet-anim-fx-sparkle,
+  .pet-anim-dizzy,
+  .pet-anim-perk,
+  .pet-fx-star-a,
+  .pet-fx-star-b,
+  .pet-fx-star-c {
+    animation: none;
+  }
+}
+
+[data-low-resource='true'] .pet-anim-fx-bang,
+[data-low-resource='true'] .pet-anim-fx-sparkle,
+[data-low-resource='true'] .pet-anim-dizzy,
+[data-low-resource='true'] .pet-anim-perk,
+[data-low-resource='true'] .pet-fx-star-a,
+[data-low-resource='true'] .pet-fx-star-b,
+[data-low-resource='true'] .pet-fx-star-c {
+  animation: none !important;
+}

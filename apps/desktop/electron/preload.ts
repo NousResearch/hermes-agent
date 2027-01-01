@@ -209,6 +209,9 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     setIgnoreMouse: ignore => ipcRenderer.send('hermes:pet-overlay:ignore-mouse', ignore),
     // Flip the overlay focusable (and focus it) while the composer needs keys.
     setFocusable: focusable => ipcRenderer.send('hermes:pet-overlay:set-focusable', focusable),
+    // Overlay → main: every display's work area + the Hermes window rect/state,
+    // read once per roam beat (desktop-wide and window-only roaming bounds).
+    getDesktopInfo: () => ipcRenderer.invoke('hermes:pet-overlay:desktop-info'),
     // Main renderer → overlay (forwarded by main): push the latest pet state.
     pushState: payload => ipcRenderer.send('hermes:pet-overlay:state', payload),
     // Overlay → main renderer (forwarded by main): pop back in / composer submit.

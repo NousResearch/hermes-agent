@@ -254,3 +254,61 @@ def test_preview_restart_history_trims_a_plain_message_list():
     assert [m['role'] for m in trimmed] == ['user', 'assistant', 'tool']
     assert 'reasoning' not in trimmed[1] and trimmed[2]['content'].startswith('x' * 10 + '\n... (truncated')
     assert _preview_restart_history([]) == [] and _preview_restart_history(None) == []
+
+
+def test_btw_admits_pet_persona_and_forwards_pet_soul(monkeypatch):
+    """Desktop pet chatbox and `/pet ask` send `persona: 'pet'` on `prompt.btw`."""
+    from types import SimpleNamespace
+    import gateway.session_tui_side as side
+    from persistence.core.errors import AuthorityRefusal
+
+    captured = {}
+
+    class _FakeAuthority:
+        def __init__(self):
+            self.sessions = {'s1': SimpleNamespace(source='desktop', route='local')}
+            self.runner = SimpleNamespace()
+            self.profile_id = 'default'
+            self.persistence = None
+
+        def _require_admission_open(self):
+            pass
+
+        def agent(self, _ref):
+            return SimpleNamespace(_session_messages=[{'role': 'user', 'content': 'hi'}])
+
+    conn = SimpleNamespace(authority=_FakeAuthority(), subscriptions={'s1'})
+    ref = SimpleNamespace(session_id='s1')
+
+    monkeypatch.setattr(side, 'authorize', lambda *a, **k: None)
+    monkeypatch.setattr('gateway.session_policy.policy_for_source', lambda *_a: SimpleNamespace())
+    monkeypatch.setattr(side, '_resolve_runtime', lambda *_a: ('test-model', {}))
+
+    import contextlib
+    @contextlib.contextmanager
+    def _fake_scope(*_a, **_k):
+        yield
+
+    monkeypatch.setattr(side, '_side_scope', _fake_scope)
+    monkeypatch.setattr('agent.pet.soul.load_pet_soul', lambda: 'PET_SOUL_TEXT')
+
+    def _fake_answer(question, history, **kwargs):
+        captured['question'] = question
+        captured['persona'] = kwargs.get('persona')
+        return 'PET_REPLY'
+
+    monkeypatch.setattr('agent.side_question.answer_side_question', _fake_answer)
+
+    def _fake_spawn(_authority, _ref, task_id, _event_type, body, **_k):
+        captured['reply'] = body()
+        return {'task_id': task_id}
+
+    monkeypatch.setattr(side, '_spawn', _fake_spawn)
+
+    res = asyncio.run(side.btw(conn, ref, {'session_id': 's1', 'text': 'what happened?', 'persona': 'pet'}))
+    assert res['task_id'].startswith('btw_')
+    assert captured == {'question': 'what happened?', 'persona': 'PET_SOUL_TEXT', 'reply': 'PET_REPLY'}
+
+    with pytest.raises(AuthorityRefusal) as exc:
+        asyncio.run(side.btw(conn, ref, {'session_id': 's1', 'text': 'hi', 'persona': 'unknown'}))
+    assert exc.value.reason == 'invalid_params'

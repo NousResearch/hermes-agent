@@ -8,6 +8,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { SearchField } from '@/components/ui/search-field'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Slider } from '@/components/ui/slider'
 import { Tip } from '@/components/ui/tooltip'
@@ -17,7 +18,7 @@ import { Download, Loader2, PawPrint, Pencil, Trash2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { selectableCardClass } from '@/lib/selectable-card'
 import { cn } from '@/lib/utils'
-import { $petInfo, $petRoam, setPetRoam } from '@/store/pet'
+import { $petChatLayout, $petInfo, $petRoam, $petRoamScope, setPetChatLayout, setPetRoam, setPetRoamScope } from '@/store/pet'
 import {
   $petBusy,
   $petGallery,
@@ -60,6 +61,8 @@ export function PetSettings() {
   const busySlug = useStore($petBusy)
   const petInfo = useStore($petInfo)
   const roam = useStore($petRoam)
+  const roamScope = useStore($petRoamScope)
+  const chatLayout = useStore($petChatLayout)
   const [query, setQuery] = useState('')
   const [confirmDelete, setConfirmDelete] = useState<GalleryPet | null>(null)
   const [renameTarget, setRenameTarget] = useState<GalleryPet | null>(null)
@@ -299,6 +302,51 @@ export function PetSettings() {
 
         {enabled && (
           <ToggleRow checked={roam} description={copy.roamDesc} label={copy.roamTitle} onChange={setPetRoam} />
+        )}
+
+        {/* Where roaming happens. Only meaningful while roaming is on; Roaming Off
+            (the toggle above) keeps the pet put, so the three modes are
+            off / Hermes window / Desktop with no way to select two at once. */}
+        {enabled && roam && (
+          <ListRow
+            action={
+              <SegmentedControl
+                onChange={scope => {
+                  triggerHaptic('crisp')
+                  setPetRoamScope(scope)
+                }}
+                options={[
+                  { id: 'window', label: copy.roamScopeWindow },
+                  { id: 'desktop', label: copy.roamScopeDesktop }
+                ]}
+                value={roamScope}
+              />
+            }
+            description={copy.roamScopeDesc}
+            title={copy.roamScopeTitle}
+          />
+        )}
+
+        {/* Presentation only: both layouts share the Hermes theme variables, the
+            roaming mode, the avatar and the chat transport. */}
+        {enabled && (
+          <ListRow
+            action={
+              <SegmentedControl
+                onChange={layout => {
+                  triggerHaptic('crisp')
+                  setPetChatLayout(layout)
+                }}
+                options={[
+                  { id: 'pixel', label: copy.layoutPixel },
+                  { id: 'hermes', label: copy.layoutHermes }
+                ]}
+                value={chatLayout}
+              />
+            }
+            description={copy.layoutDesc}
+            title={copy.layoutTitle}
+          />
         )}
       </div>
 

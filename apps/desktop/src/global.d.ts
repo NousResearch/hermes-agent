@@ -30,6 +30,7 @@ import type { DesktopSyncReceipt } from './lib/sync-receipt'
 import type { UiPreferencesBridge } from './lib/ui-preferences/sync'
 import type { WakeIndicatorState } from './lib/wake-indicator'
 import type {
+  PetDesktopInfo,
   PetOverlayBounds,
   PetOverlayControl,
   PetOverlayOpenRequest,
@@ -182,11 +183,13 @@ declare global {
       // the mascot. The main renderer drives it (open/close/drag + state push);
       // the overlay sends control messages back (pop-in, composer submit).
       petOverlay?: {
-        open: (request: PetOverlayOpenRequest) => Promise<{ ok: boolean; bounds?: PetOverlayBounds }>
+        open: (request: PetOverlayOpenRequest) => Promise<{ ok: boolean; bounds?: PetOverlayBounds; warm?: boolean }>
         close: () => Promise<{ ok: boolean }>
         setBounds: (bounds: PetOverlayBounds) => void
         setIgnoreMouse: (ignore: boolean) => void
         setFocusable: (focusable: boolean) => void
+        // Displays' work areas + the Hermes window rect, for roaming bounds.
+        getDesktopInfo?: () => Promise<PetDesktopInfo>
         pushState: (payload: PetOverlayStatePayload) => void
         control: (payload: PetOverlayControl) => void
         onState: (callback: (payload: PetOverlayStatePayload) => void) => () => void

@@ -1441,6 +1441,14 @@ def _(rid, params: dict) -> dict:
     def body():
         from agent.side_question import answer_side_question
         extra = {"attachments": files} if files else {}
+        # ``persona: "pet"`` (the desktop companion chatbox / ``/pet ask``): answer in the
+        # active pet's voice — its soul (pets/<slug>/soul.md, else the built-in default).
+        # Resolved HERE because _spawn_side_agent runs body() under the session's profile
+        # scope, so the pets directory is the session profile's; never raises (soul.py
+        # falls back to DEFAULT_PET_SOUL), so plain /btw and failures stay answerable.
+        if str(params.get("persona") or "").strip() == "pet":
+            from agent.pet import soul
+            extra["persona"] = soul.load_pet_soul()
         return answer_side_question(
             text, snapshot, parent_agent=agent, main_runtime=main_runtime, **extra) or ""
 

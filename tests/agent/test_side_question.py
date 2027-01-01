@@ -214,3 +214,84 @@ class TestForkPath:
                 assert not _Env.cleaned
             finally:
                 terminal_tool._active_environments.pop("sess-btw", None)
+class TestPersona:
+    """``/pet ask`` persona (the pet's soul) rides both answer paths; a plain /btw —
+    empty persona — keeps its prompts byte-identical."""
+
+    def test_oneshot_instructions_carry_persona(self):
+        captured = {}
+
+        def fake_run_oneshot(**kwargs):
+            captured.update(kwargs)
+            return "arr"
+
+        with patch("agent.oneshot.run_oneshot", side_effect=fake_run_oneshot):
+            answer_side_question("q?", [], persona="Ye are a pirate.")
+
+        assert "Ye are a pirate." in captured["instructions"]
+        assert "Persona for this answer" in captured["instructions"]
+
+    def test_oneshot_without_persona_is_unchanged(self):
+        captured = {}
+
+        def fake_run_oneshot(**kwargs):
+            captured.update(kwargs)
+            return "ok"
+
+        with patch("agent.oneshot.run_oneshot", side_effect=fake_run_oneshot):
+            answer_side_question("q?", [])
+
+        assert "Persona" not in captured["instructions"]
+        assert captured["instructions"].startswith("You are the same AI assistant")
+
+    def test_fork_question_message_carries_persona(self):
+        from agent.side_question import _answer_via_fork
+
+        calls = {}
+
+        class FakeFork:
+            def run_conversation(self, user_message, conversation_history):
+                calls["user_message"] = user_message
+                return {"final_response": "arr"}
+
+        def fake_build(parent, task_cfg, *, max_iterations, write_origin):
+            return FakeFork(), {"model": "m"}, False
+
+        history = [
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1"},
+        ]
+        with patch("agent.background_review.build_cache_parity_fork", fake_build), \
+             patch("hermes_cli.plugins.set_thread_tool_whitelist"), \
+             patch("hermes_cli.plugins.clear_thread_tool_whitelist"), \
+             patch("agent.background_review._snapshot_review_usage", return_value={}), \
+             patch("agent.background_review._record_review_usage_to_parent"):
+            _answer_via_fork(object(), "which file?", history, persona="Ye are a pirate.")
+
+        assert "Ye are a pirate." in calls["user_message"]
+        assert "which file?" in calls["user_message"]
+
+    def test_answer_side_question_forwards_persona_to_fork(self):
+        seen = {}
+
+        def fake_fork(parent, question, history, on_fork=None, **extra):
+            seen.update(extra)
+            return "fork answer"
+
+        with patch("agent.side_question._answer_via_fork", side_effect=fake_fork):
+            out = answer_side_question("q?", [], parent_agent=object(), persona="Be brief.")
+
+        assert out == "fork answer"
+        assert seen.get("persona") == "Be brief."
+
+    def test_plain_ask_receives_no_persona_kwarg(self):
+        seen = {}
+
+        def fake_fork(parent, question, history, on_fork=None, **extra):
+            seen.update(extra)
+            return "fork answer"
+
+        with patch("agent.side_question._answer_via_fork", side_effect=fake_fork):
+            answer_side_question("q?", [], parent_agent=object())
+
+        assert "persona" not in seen

@@ -3467,6 +3467,14 @@ export interface SideAttachment {
 export interface TaskIdResult {
   task_id: string
 }
+/** ``prompt.btw`` adds the desktop companion's voice flag: ``persona: "pet"`` answers in the active pet's voice (``agent/pet/soul.py``); absent keeps a plain ``/btw`` untouched. */
+export interface SideAgentBtwParams {
+  session_id: string
+  profile?: string | null
+  text: string
+  attachments?: SideAttachment[] | null
+  persona?: 'pet' | null
+}
 export interface PreviewRestartParams {
   session_id: string
   profile?: string | null
@@ -7763,7 +7771,7 @@ export interface RpcMethods {
   /** Run a task on a fresh agent in the background; the answer arrives as background.complete. */
   'prompt.background': { params: SideAgentParams; result: TaskIdResult }
   /** Side question over a snapshot of the live conversation; the answer arrives as btw.complete. */
-  'prompt.btw': { params: SideAgentParams; result: TaskIdResult }
+  'prompt.btw': { params: SideAgentBtwParams; result: TaskIdResult }
   /** Send a user turn to a live session; busy sessions queue / steer / redirect instead of refusing. */
   'prompt.submit': { params: PromptSubmitParams; result: PromptSubmitResult }
   /** Re-read, verify, and hot-swap OAuth credentials for a provider, broadcasting the updated health. */

@@ -1,8 +1,10 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react'
 
+import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { useRouteOverlayActive } from '@/app/hooks/use-route-overlay-active'
+import { sendPetQuestion } from '@/app/session/hooks/use-prompt-actions/pet-question'
 import { useWindowTopDragInset } from '@/app/shell/use-touch-titlebar'
 import { PetHeartField } from '@/components/chat/vibe-hearts'
 import { PetBubble } from '@/components/pet/pet-bubble'
@@ -11,10 +13,11 @@ import { persistString, storedString } from '@/lib/storage'
 import { $changeEventsAvailable, $petChange } from '@/store/live-sync'
 import {
   $petAtRest,
+  $petChatLayout,
   $petInfo,
   $petProfile,
-  $petRoam,
   $petRoamDir,
+  $petRoamMode,
   clearPetUnread,
   hasPetSpriteForMeta,
   mergePetInfoMeta,
@@ -23,16 +26,41 @@ import {
   petProfile,
   setPetInfo
 } from '@/store/pet'
+import { $petChatBySession } from '@/store/pet-chat'
 import { resetPetGallery, setPetScale } from '@/store/pet-gallery'
-import { $petOverlayActive, initPetOverlayBridge, popOutPet, restorePetOverlay } from '@/store/pet-overlay'
+import {
+  $petChatOpen,
+  $petOverlayActive,
+  $petOverlayVisible,
+  closePetChatWithRest,
+  initPetOverlayBridge,
+  popInPet,
+  popOutPet,
+  restorePetOverlay,
+  setPetChatOpen
+} from '@/store/pet-overlay'
+import { $petPluginMessage, sayPetMessage } from '@/store/pet-plugin-messages'
 import { $onBattery } from '@/store/power'
+import { currentSessionId } from '@/store/preview-ownership'
 import { $gatewayState } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { isSecondaryWindow } from '@/store/windows'
 import { useTheme } from '@/themes/context'
 
 import { clampPetPoint, loadPetPosition, PET_POSITION_KEY, type PetPoint, petViewport } from './pet-bounds'
+import {
+  COMPACT_PANEL_H,
+  COMPACT_PANEL_W,
+  EXPANDED_PANEL_H,
+  EXPANDED_PANEL_W,
+  PANEL_GAP,
+  PetChatPanel
+} from './pet-chat-panel'
+import { PetClickEffects } from './pet-click-effects'
 import { PET_FOCUS_MIN_GAP_MS, PET_STARTUP_RETRY_MS, petInfoPollIntervalMs } from './pet-info-poll'
+import { computeOverlayLayout, type ScreenArea } from './pet-pixel-chrome'
 import { PetSprite, roamWalkRow } from './pet-sprite'
+import { usePetCompanion } from './use-pet-companion'
 import { usePetRoam } from './use-pet-roam'
 import { type PetZoomAnchor, usePetZoomGesture } from './use-pet-zoom-gesture'
 
@@ -41,6 +69,9 @@ import { type PetZoomAnchor, usePetZoomGesture } from './use-pet-zoom-gesture'
 function facing(leftX: number, petW: number): string {
   return leftX + petW / 2 < petViewport().width / 2 ? 'scaleX(-1)' : 'none'
 }
+
+// Below this much pointer travel, a press counts as a click, not a drag.
+const PET_CLICK_SLOP_PX = 4
 
 // Sprites already fetched for other profiles, so switching between chats of
 // different profiles swaps the mascot at once; the pull below still validates
@@ -78,15 +109,26 @@ export function FloatingPet() {
   const changeEventsAvailable = useStore($changeEventsAvailable)
   const petChange = useStore($petChange)
   const overlayActive = useStore($petOverlayActive)
-  const roamEnabled = useStore($petRoam)
+  const overlayVisible = useStore($petOverlayVisible)
+  const roamMode = useStore($petRoamMode)
+  const roamEnabled = roamMode === 'window'
   const atRest = useStore($petAtRest)
   const roamDir = useStore($petRoamDir)
   const routeOverlayOpen = useRouteOverlayActive()
+  const chatOpen = useStore($petChatOpen)
+  const focusedStoredSessionId = useStore($focusedStoredSessionId)
+  const chatFocus = currentSessionId(focusedStoredSessionId) ?? ''
+  const chatMessages = useStore($petChatBySession)[chatFocus] ?? []
+  const petStyle = useStore($petChatLayout)
+  const busy = useStore(PRIMARY_SESSION_VIEW.$busy)
+  const pluginMessage = useStore($petPluginMessage)
+  const petName = info.displayName?.trim() || 'Companion'
   // Native drag chrome (classic titlebar band / redesign rail-top strip). Electron hit-tests
   // app-region through stacking, so the pet must never sit behind it — clamp, don't just z-index.
   const topInset = useWindowTopDragInset()
 
   const [position, setPosition] = useState<PetPoint>(() => loadPetPosition(topInset))
+  const [draggingUi, setDraggingUi] = useState(false)
   const containerRef = useRef<HTMLDivElement | null>(null)
   // The facing mirror lives on the sprite wrapper, not the container, so the
   // speech bubble (a container child) never renders flipped/backwards.
@@ -100,8 +142,58 @@ export function FloatingPet() {
   const shadowAlpha = resolvedMode === 'light' ? 0.2 : 0.55
   // Live drag offset (pointer → element top-left). Drag updates the DOM
   // directly to avoid a React re-render (and canvas reflow) per pointermove —
-  // state is only committed on release.
-  const dragRef = useRef<{ dx: number; dy: number; x: number; y: number } | null>(null)
+  // state is only committed on release (or per frame while chat/bubble is open
+  // so the adaptive chatbox + tail follow smoothly).
+  const dragRef = useRef<{ downX: number; downY: number; dx: number; dy: number; moved: boolean; x: number; y: number } | null>(null)
+
+  const handleAsk = useCallback(
+    (text: string) => {
+      const sessionId = currentSessionId($focusedStoredSessionId.get()) ?? ''
+
+      void sendPetQuestion(requestGateway, sessionId, text).then(result => {
+        if (!result.ok) {
+          sayPetMessage('pet', $petInfo.get().displayName?.trim() || 'Pet', `couldn't ask: ${result.error}`, {
+            tone: 'error'
+          })
+        }
+      })
+    },
+    [requestGateway]
+  )
+
+  const handleOpenChat = useCallback(() => {
+    setPetChatOpen(true)
+  }, [])
+
+  const handleMinimizeChat = useCallback(() => {
+    setPetChatOpen(false)
+  }, [])
+
+  const handleCloseChat = useCallback(() => {
+    closePetChatWithRest()
+  }, [])
+
+  const companion = usePetCompanion({
+    busy,
+    chatFocus,
+    chatMessages,
+    chatOpen,
+    onAsk: handleAsk,
+    onOpenChat: handleOpenChat,
+    pluginMessage
+  })
+
+  const { cancelPendingClick, recordPetClick } = companion
+
+  const hasVisibleBubble = Boolean(
+    !chatOpen &&
+      !draggingUi &&
+      (companion.chatCue || companion.petPending || companion.hasUnreadAnswer || pluginMessage)
+  )
+  const needsLayoutTrackingRef = useRef(false)
+  needsLayoutTrackingRef.current = chatOpen || hasVisibleBubble
+  const allowWanderRef = useRef(true)
+  allowWanderRef.current = !chatOpen && !hasVisibleBubble && !companion.clickExpression
 
   // Keep the *whole* pet on-screen at its current size and below the native
   // drag chrome, so growing it near an edge can't leave the window cropping it.
@@ -395,6 +487,10 @@ export function FloatingPet() {
   }, [])
 
   const onPointerDown = useCallback((e: React.PointerEvent) => {
+    if (e.button !== 0) {
+      return
+    }
+
     const el = containerRef.current
 
     if (!el) {
@@ -409,17 +505,17 @@ export function FloatingPet() {
     const pointerX = e.clientX / scale
     const pointerY = e.clientY / scale
 
-    // Shift-click pops the pet out into a free-floating desktop overlay (it can
-    // leave the window and stays visible while Hermes is minimized) instead of
-    // starting an in-window drag. Primary window only — the overlay is anchored
-    // to it.
-    if (e.shiftKey && !isSecondaryWindow()) {
-      popOutPet({ height: rect.height, width: rect.width, x: rect.left, y: rect.top })
-
-      return
+    // Strictly locked inside Hermes: no Shift-click or gesture pop-out. Only
+    // switching Settings → Where to roam → Desktop moves the pet out.
+    dragRef.current = {
+      downX: e.clientX,
+      downY: e.clientY,
+      dx: pointerX - rect.left,
+      dy: pointerY - rect.top,
+      moved: false,
+      x: rect.left,
+      y: rect.top
     }
-
-    dragRef.current = { dx: pointerX - rect.left, dy: pointerY - rect.top, x: rect.left, y: rect.top }
     el.setPointerCapture(e.pointerId)
     el.style.cursor = 'grabbing'
   }, [])
@@ -433,40 +529,61 @@ export function FloatingPet() {
         return
       }
 
+      if (!drag.moved && Math.hypot(e.clientX - drag.downX, e.clientY - drag.downY) > PET_CLICK_SLOP_PX) {
+        drag.moved = true
+        setDraggingUi(true)
+        cancelPendingClick()
+      }
+
       const scale = browserUiScale(el)
       const next = clamp({ x: e.clientX / scale - drag.dx, y: e.clientY / scale - drag.dy })
       drag.x = next.x
       drag.y = next.y
-      // Mutate the DOM directly — no setState, so no re-render while dragging. The
-      // mirror follows the pointer across the midline for the same reason; it
-      // rides the sprite wrapper so the bubble stays upright.
+      // Mutate the DOM directly — no setState, so no re-render while dragging
+      // idle. When a chatbox or bubble is open, also sync state so the adaptive
+      // panel and speech tail follow the pet smoothly inside the Hermes window.
       el.style.left = `${next.x}px`
       el.style.top = `${next.y}px`
 
       if (spriteWrapRef.current) {
         spriteWrapRef.current.style.transform = facing(next.x, petW)
       }
+
+      if (needsLayoutTrackingRef.current) {
+        setPosition(next)
+      }
     },
-    [clamp, petW]
+    [cancelPendingClick, clamp, petW]
   )
 
-  const onPointerUp = useCallback((e: React.PointerEvent) => {
-    const drag = dragRef.current
+  const onPointerUp = useCallback(
+    (e: React.PointerEvent) => {
+      const drag = dragRef.current
 
-    if (drag) {
-      dragRef.current = null
-      const committed = { x: drag.x, y: drag.y }
-      setPosition(committed)
-      persistString(PET_POSITION_KEY, JSON.stringify(committed))
-    }
+      if (drag) {
+        dragRef.current = null
+        setDraggingUi(false)
+        const committed = { x: drag.x, y: drag.y }
+        setPosition(committed)
+        persistString(PET_POSITION_KEY, JSON.stringify(committed))
 
-    const el = containerRef.current
+        // Clean click (single / double / rapid) triggers the shared companion
+        // expressions and chat-icon cue directly inside Hermes — never auto-opens
+        // chat and never pops the pet out of the window.
+        if (!drag.moved && Math.hypot(e.clientX - drag.downX, e.clientY - drag.downY) <= PET_CLICK_SLOP_PX) {
+          recordPetClick()
+        }
+      }
 
-    if (el) {
-      el.style.cursor = 'grab'
-      el.releasePointerCapture?.(e.pointerId)
-    }
-  }, [])
+      const el = containerRef.current
+
+      if (el) {
+        el.style.cursor = 'grab'
+        el.releasePointerCapture?.(e.pointerId)
+      }
+    },
+    [recordPetClick]
+  )
 
   // Alt+wheel over the pet resizes it (persisted via the same path as the
   // settings slider). Zoom toward the cursor — shift the top-left so the pixel
@@ -508,95 +625,270 @@ export function FloatingPet() {
   }, [])
 
   const isDragging = useCallback(() => dragRef.current !== null, [])
+  const allowRoamWander = useCallback(() => allowWanderRef.current, [])
+  const onRoamFrame = useCallback((point: PetPoint) => {
+    if (needsLayoutTrackingRef.current) {
+      setPosition(point)
+    }
+  }, [])
 
   // Roam only the in-window pet, only while it's idle (agent at rest) and not
   // popped out into the OS overlay. Activity pauses the wander; the pet reacts
   // in place, then resumes strolling when the turn ends.
+  //
+  // Gated on the *window* roaming mode: Desktop mode is carried out by the
+  // popped-out overlay (`useDesktopPetRoam`), never by this in-window loop, so
+  // the two modes can't both drive one pet. When the chatbox/bubble is open,
+  // `allowWander` pauses strolls while letting gravity drops finish smoothly
+  // with the chatbox following via `onFrame`.
   usePetRoam({
+    allowWander: allowRoamWander,
     commit: commitRoamPosition,
     containerRef,
     enabled: roamEnabled && active && !overlayActive && atRest,
     isInteracting: isDragging,
     loopMs: info.loopMs ?? 1100,
+    onFrame: onRoamFrame,
     overlayOpen: routeOverlayOpen,
     petH,
     petW,
     topInset
   })
 
+  // Roaming mode is the ONLY authority for popping the pet out of or back into
+  // the Hermes window: Desktop mode pops it out to the OS overlay; Hermes window
+  // and Off modes strictly lock it inside Hermes (`popInPet` if an overlay is open).
+  useEffect(() => {
+    if (!active || isSecondaryWindow()) {
+      return
+    }
+
+    if (roamMode !== 'desktop') {
+      if (overlayActive) {
+        popInPet()
+      }
+
+      return
+    }
+
+    if (overlayActive) {
+      return
+    }
+
+    const petEl = containerRef.current
+
+    if (petEl) {
+      const rect = layoutRect(petEl)
+      popOutPet({ height: rect.height, width: rect.width, x: rect.left, y: rect.top })
+    }
+  }, [active, overlayActive, roamMode])
+
   // While roaming, drive the directional run row + mirror from the travel
   // direction; at rest, fall back to the inward-facing static mascot.
   const walk = roamWalkRow(roamDir, info.stateRows)
 
-  // While popped out, the desktop overlay window owns the mascot — hide the
-  // in-window one so there aren't two.
-  if (!info.enabled || !info.spritesheetBase64 || overlayActive) {
+  // While popped out AND the desktop overlay is actually visible, hide the
+  // in-window mascot so there aren't two. Keeping it rendered while a cold
+  // overlay loads eliminates the blank vanish gap on first Desktop switch.
+  if (!info.enabled || !info.spritesheetBase64 || (overlayActive && overlayVisible)) {
     return null
   }
 
+  const vp = petViewport()
+  const screenArea: ScreenArea = {
+    availHeight: Math.max(1, vp.height - topInset),
+    availLeft: 0,
+    availTop: topInset,
+    availWidth: Math.max(1, vp.width)
+  }
+  const boxW = chatOpen ? (companion.chatExpanded ? EXPANDED_PANEL_W : COMPACT_PANEL_W) : companion.bubbleSize.w
+  const boxH = chatOpen ? (companion.chatExpanded ? EXPANDED_PANEL_H : COMPACT_PANEL_H) : companion.bubbleSize.h
+  const layout =
+    chatOpen || hasVisibleBubble
+      ? computeOverlayLayout({
+          boxH,
+          boxW,
+          gap: PANEL_GAP,
+          petEdgePad: 8,
+          petH,
+          petScreenX: position.x,
+          petScreenY: position.y,
+          petW,
+          screen: screenArea
+        })
+      : null
+
+  const side = layout?.side ?? 'above'
+  const bubbleCenterX = Math.max(
+    companion.bubbleSize.w / 2 + 8,
+    Math.min(position.x + petW / 2, Math.max(companion.bubbleSize.w / 2 + 8, vp.width - companion.bubbleSize.w / 2 - 8))
+  )
+  const bubbleCenterY = Math.max(
+    topInset + companion.bubbleSize.h / 2 + 8,
+    Math.min(
+      position.y + petH / 2,
+      Math.max(topInset + companion.bubbleSize.h / 2 + 8, vp.height - companion.bubbleSize.h / 2 - 8)
+    )
+  )
+  const bubbleSlotStyle: CSSProperties =
+    side === 'above'
+      ? {
+          bottom: Math.max(8, vp.height - position.y + PANEL_GAP),
+          left: bubbleCenterX,
+          pointerEvents: 'auto',
+          position: 'fixed',
+          transform: 'translateX(-50%)'
+        }
+      : side === 'below'
+        ? {
+            left: bubbleCenterX,
+            pointerEvents: 'auto',
+            position: 'fixed',
+            top: Math.min(vp.height - companion.bubbleSize.h - 8, position.y + petH + PANEL_GAP),
+            transform: 'translateX(-50%)'
+          }
+        : side === 'left'
+          ? {
+              pointerEvents: 'auto',
+              position: 'fixed',
+              right: Math.max(8, vp.width - position.x + PANEL_GAP),
+              top: bubbleCenterY,
+              transform: 'translateY(-50%)'
+            }
+          : {
+              left: Math.min(vp.width - companion.bubbleSize.w - 8, position.x + petW + PANEL_GAP),
+              pointerEvents: 'auto',
+              position: 'fixed',
+              top: bubbleCenterY,
+              transform: 'translateY(-50%)'
+            }
+
+  const animClass =
+    companion.clickExpression === 'dizzy'
+      ? 'pet-anim-dizzy'
+      : companion.clickExpression === 'attention'
+        ? 'pet-anim-perk'
+        : companion.petHopSeq > 0
+          ? 'pet-anim-hop'
+          : undefined
+
   return (
-    <div
-      className="[-webkit-app-region:no-drag]"
-      data-slot="floating-pet"
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      ref={containerRef}
-      style={{
-        cursor: 'grab',
-        left: position.x,
-        pointerEvents: 'auto',
-        position: 'fixed',
-        top: position.y,
-        touchAction: 'none',
-        userSelect: 'none',
-        zIndex: 60
-      }}
-    >
+    <>
       <div
-        aria-hidden
-        style={{
-          background: `radial-gradient(ellipse at center, rgba(0,0,0,${shadowAlpha}) 0%, rgba(0,0,0,0) 70%)`,
-          bottom: -shadowH * 0.4,
-          height: shadowH,
-          left: '50%',
-          pointerEvents: 'none',
-          position: 'absolute',
-          transform: 'translateX(-50%)',
-          width: shadowW,
-          zIndex: 0
+        className="[-webkit-app-region:no-drag]"
+        data-slot="floating-pet"
+        onDoubleClick={e => {
+          e.preventDefault()
+          e.stopPropagation()
         }}
-      />
-      <div
-        ref={spriteWrapRef}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        ref={containerRef}
         style={{
-          lineHeight: 0,
-          position: 'relative',
-          transform: roamDir !== 0 ? (walk.mirror ? 'scaleX(-1)' : 'none') : facing(position.x, petW),
-          zIndex: 1
+          cursor: 'grab',
+          left: position.x,
+          pointerEvents: 'auto',
+          position: 'fixed',
+          top: position.y,
+          touchAction: 'none',
+          userSelect: 'none',
+          zIndex: 60
         }}
       >
-        <PetSprite info={info} rowOverride={walk.row} />
+        <div
+          aria-hidden
+          style={{
+            background: `radial-gradient(ellipse at center, rgba(0,0,0,${shadowAlpha}) 0%, rgba(0,0,0,0) 70%)`,
+            bottom: -shadowH * 0.4,
+            height: shadowH,
+            left: '50%',
+            pointerEvents: 'none',
+            position: 'absolute',
+            transform: 'translateX(-50%)',
+            width: shadowW,
+            zIndex: 0
+          }}
+        />
+        <div className={animClass} style={{ lineHeight: 0, position: 'relative', zIndex: 1 }}>
+          <div
+            ref={spriteWrapRef}
+            style={{
+              lineHeight: 0,
+              position: 'relative',
+              transform: roamDir !== 0 ? (walk.mirror ? 'scaleX(-1)' : 'none') : facing(position.x, petW)
+            }}
+          >
+            <PetSprite info={info} rowOverride={walk.row} />
+          </div>
+          <PetClickEffects expression={chatOpen ? null : companion.clickExpression} />
+        </div>
+        {/* Hearts puff off the pet; its celebrate ("yay"/jump) pose is driven by
+            burstVibeHearts's router. */}
+        <PetHeartField petH={petH} petW={petW} />
       </div>
-      {/* Hearts puff off the pet; its celebrate ("yay"/jump) pose is driven by
-          burstVibeHearts's router. */}
-      <PetHeartField petH={petH} petW={petW} />
-      {/* Plugin lines (ctx.pet.say) float above the pet, upright (outside the
-          mirrored sprite wrapper) and grown toward the window's middle so a pet
-          parked at an edge never pushes its bubble off-screen. Core status
-          lines stay in the pop-out overlay; in-window the app is the surface. */}
-      <div
-        style={{
-          bottom: '100%',
-          marginBottom: 4,
-          pointerEvents: 'none',
-          position: 'absolute',
-          zIndex: 2,
-          ...(position.x + petW / 2 < petViewport().width / 2 ? { left: 0 } : { right: 0 })
-        }}
-      >
-        <PetBubble showStatus={false} />
-      </div>
-    </div>
+
+      {(chatOpen || hasVisibleBubble) && (
+        <div
+          className="pet-px-root"
+          data-dragging={draggingUi ? 'true' : 'false'}
+          data-pet-style={petStyle}
+          style={{
+            inset: 0,
+            pointerEvents: 'none',
+            position: 'fixed',
+            zIndex: 61
+          }}
+        >
+          {chatOpen && layout && (
+            <PetChatPanel
+              chatDraft={companion.chatDraft}
+              chatExpanded={companion.chatExpanded}
+              chatMessages={chatMessages}
+              greeting={companion.greeting}
+              inlineError={companion.inlineError}
+              inputRef={companion.chatInputRef}
+              onChatDraftChange={companion.setChatDraft}
+              onClose={handleCloseChat}
+              onMinimize={handleMinimizeChat}
+              onSend={companion.sendChat}
+              onToggleExpand={companion.toggleExpand}
+              optimisticUserText={companion.optimisticUserText}
+              panelAnim={companion.panelAnim}
+              petName={petName}
+              petPending={companion.petPending}
+              petStyle={petStyle}
+              side={side}
+              style={{
+                left: layout.bounds.x + layout.boxLocalX,
+                pointerEvents: 'auto',
+                position: 'fixed',
+                top: layout.bounds.y + layout.boxLocalY
+              }}
+              tailPx={layout.tailPx}
+              threadRef={companion.threadRef}
+            />
+          )}
+
+          {!chatOpen && hasVisibleBubble && (
+            <div className="pet-px-bubble-slot" style={bubbleSlotStyle}>
+              <PetBubble
+                chatCue={companion.chatCue}
+                chatCueMode={companion.clickExpression}
+                exclaim={companion.hasUnreadAnswer}
+                onChatCueClick={companion.openChatFromBubble}
+                onChatCueHoverChange={companion.setChatCueHovered}
+                onExclaimClick={companion.openChatFromBubble}
+                onThinkingClick={companion.openChatFromBubble}
+                petStyle={petStyle}
+                showStatus={false}
+                side={side}
+                thinking={companion.petPending}
+              />
+            </div>
+          )}
+        </div>
+      )}
+    </>
   )
 }

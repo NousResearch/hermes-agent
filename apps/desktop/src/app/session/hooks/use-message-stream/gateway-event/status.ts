@@ -30,7 +30,10 @@ import {
   notifyError
 } from '@/store/notifications'
 import { requestDesktopOnboarding } from '@/store/onboarding'
-import { flashPetActivity, setPetActivity } from '@/store/pet'
+import { $petInfo, flashPetActivity, setPetActivity } from '@/store/pet'
+import { PET_ASK_BUBBLE_MAX_CHARS, PET_ASK_BUBBLE_TTL_MS, takePetAsk } from '@/store/pet-ask'
+import { appendPetChat } from '@/store/pet-chat'
+import { sayPetMessage } from '@/store/pet-plugin-messages'
 import { clearAllPrompts } from '@/store/prompts'
 import { setTurnStartedAt } from '@/store/session'
 import { knownOwnerForSession } from '@/store/session-states'
@@ -416,6 +419,19 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
 
       const id = noticeId('btw-complete', event, taskId)
       appendNoticeOnce(deps, sessionId, { at: occurredAt, id, text: `${header}\n${text}` })
+
+      // A `/pet ask` answer also speaks through the pet's bubble — its task id
+      // was noted when the question went out; a plain /btw stays transcript-only.
+      if (taskId && takePetAsk(taskId)) {
+        // ...and lands in that session's companion thread (the event's own
+        // session id IS the one the question was asked against — the registry
+        // only needs to mark pet asks, not re-derive the session).
+        appendPetChat(sessionId, { role: 'pet', text, taskId })
+        sayPetMessage('pet', $petInfo.get().displayName?.trim() || 'Pet', text, {
+          maxChars: PET_ASK_BUBBLE_MAX_CHARS,
+          ttlMs: PET_ASK_BUBBLE_TTL_MS
+        })
+      }
     }
 
     return true

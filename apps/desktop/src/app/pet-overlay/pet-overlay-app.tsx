@@ -1,85 +1,200 @@
+import '@/components/pet/pet-pixel-ui.css'
+
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { PetHeartField, playVibeHearts } from '@/components/chat/vibe-hearts'
 import { PetBubble } from '@/components/pet/pet-bubble'
-import { PetSprite } from '@/components/pet/pet-sprite'
+import {
+  COMPACT_PANEL_H,
+  COMPACT_PANEL_W,
+  EXPANDED_PANEL_H,
+  EXPANDED_PANEL_W,
+  PANEL_GAP,
+  PetChatPanel
+} from '@/components/pet/pet-chat-panel'
+import { PetClickEffects } from '@/components/pet/pet-click-effects'
+import {
+  type BubbleSide,
+  computeOverlayLayout,
+  loadPetChatStyle,
+  type PetChatStyle
+} from '@/components/pet/pet-pixel-chrome'
+import { PetSprite, roamWalkRow } from '@/components/pet/pet-sprite'
+import { type Rect, roamAreasFor } from '@/components/pet/roam-desktop'
+import { useDesktopPetRoam } from '@/components/pet/use-desktop-pet-roam'
+import {
+  CHAT_CUE_TTL_MS,
+  DOUBLE_CLICK_WINDOW_MS,
+  EXPRESSION_TTL_MS,
+  usePetCompanion
+} from '@/components/pet/use-pet-companion'
 import { type PetZoomAnchor, usePetZoomGesture } from '@/components/pet/use-pet-zoom-gesture'
 import { Mail } from '@/lib/icons'
-import { isSubmitEnter } from '@/lib/ime'
-import { $petActivity, $petInfo, setPetInfo } from '@/store/pet'
-import { overlayWindowSize } from '@/store/pet-overlay'
-import { mirrorPetPluginMessages } from '@/store/pet-plugin-messages'
-import { setAwaitingResponse, setBusy } from '@/store/session'
+import {
+  $petActivity,
+  $petAtRest,
+  $petInfo,
+  $petRoamDir,
+  $petState,
+  parsePetChatLayout,
+  type PetRoamMode,
+  type PetRoamScope,
+  type PetState,
+  setPetInfo
+} from '@/store/pet'
+import { $petChatBySession, $petChatFocus, mirrorPetChatThread } from '@/store/pet-chat'
+import { $petChatOpen, setPetChatOpen } from '@/store/pet-overlay'
+import { $petPluginMessage, mirrorPetPluginMessages } from '@/store/pet-plugin-messages'
+import { $busy, setAwaitingResponse, setBusy } from '@/store/session'
+
+export { CHAT_CUE_TTL_MS, DOUBLE_CLICK_WINDOW_MS, EXPRESSION_TTL_MS }
 
 // Fallbacks mirror pet-sprite's defaults; the gateway normally sends real values.
 const DEFAULT_FRAME_W = 192
 const DEFAULT_FRAME_H = 208
 const DEFAULT_SCALE = 0.33
 
-// Must match the root's paddingBottom — the sprite renders bottom-centered, this
-// many px above the window's bottom edge. Used to anchor the resize.
-const PET_PADDING_BOTTOM = 24
+// Tight edge padding so the pet can reach extreme screen corners & edges.
+const PET_EDGE_PAD = 8
 
 // A sprite pixel counts as "solid" (interactive) at/above this alpha (0-255).
-// Low enough to catch anti-aliased edges, high enough that the faint halo around
-// the art still clicks through.
 const ALPHA_HIT_THRESHOLD = 16
-
-/**
- * The pop-out overlay's only view: a transparent, draggable mascot with a mini
- * composer.
- *
- * This runs in a separate, gateway-less BrowserWindow (`?win=overlay`). It is a
- * pure puppet — the main renderer pushes the live pet state over IPC and we
- * mirror it into the same atoms the in-window pet reads, so `PetSprite` /
- * `PetBubble` render identically with zero extra logic.
- *
- * The window is a full rectangle but mostly transparent; we toggle OS-level
- * mouse click-through so only the sprite (or the open composer) is interactive
- * and the empty margins pass clicks through to whatever is behind.
- *
- * Gestures on the pet: drag to move it anywhere on screen (even outside the
- * app), shift-click to pop it back into the window, single-click to open a small
- * composer, double-click to toggle the app window (minimize ↔ restore). A mail
- * icon (shown only when a turn finished while you were away) raises the app on
- * the most recent thread.
- */
 
 // Below this much pointer travel, a press counts as a click, not a drag.
 const CLICK_SLOP_PX = 3
-// A second click within this window is a double-click (raise app) and cancels
-// the deferred single-click (open composer), so a double never flashes it open.
-const DOUBLE_CLICK_MS = 250
 
 interface DragState {
   startX: number
   startY: number
   offX: number
   offY: number
+  /** Cursor offset relative to the pet sprite's top-left (invariant across window resizes/flips). */
+  petGrabOffX: number
+  petGrabOffY: number
   width: number
   height: number
+  petRect: { x: number; y: number; width: number; height: number }
   moved: boolean
 }
 
+function readScreenArea() {
+  const s = window.screen as Screen & { availLeft?: number; availTop?: number }
+
+  return {
+    availLeft: typeof s?.availLeft === 'number' ? s.availLeft : 0,
+    availTop: typeof s?.availTop === 'number' ? s.availTop : 0,
+    availWidth: typeof s?.availWidth === 'number' && s.availWidth > 0 ? s.availWidth : 1920,
+    availHeight: typeof s?.availHeight === 'number' && s.availHeight > 0 ? s.availHeight : 1080
+  }
+}
+
+/**
+ * Wanderable rectangles for the roam loop, asked of the main process (it knows
+ * every display and the Hermes window; this renderer only sees its own monitor).
+ * Desktop scope degrades to this monitor's work area if the IPC is unavailable;
+ * window scope never does (see `roamAreasFor`).
+ */
+async function readRoamAreas(scope: PetRoamScope): Promise<Rect[]> {
+  let info = null
+
+  try {
+    info = (await window.hermesDesktop?.petOverlay?.getDesktopInfo?.()) ?? null
+  } catch {
+    info = null
+  }
+
+  const screen = readScreenArea()
+
+  return roamAreasFor(scope, info, {
+    height: screen.availHeight,
+    width: screen.availWidth,
+    x: screen.availLeft,
+    y: screen.availTop
+  })
+}
+
+/**
+ * The Desktop-mode overlay view: a transparent, draggable companion with
+ * position-aware Pixel Art / Default Hermes speech, thought, and exclamation
+ * bubbles and an expandable companion chat panel.
+ *
+ * Shares the exact `usePetCompanion` state machine and `PetChatPanel` with the
+ * in-window `FloatingPet`, keeping both hosts behaviorally identical.
+ */
 export function PetOverlayApp() {
   const info = useStore($petInfo)
-  const [composerOpen, setComposerOpen] = useState(false)
-  const [draft, setDraft] = useState('')
-  // Mirrored from the main renderer: a finish landed while you were away.
+  const petState = useStore($petState)
+  const petActivity = useStore($petActivity)
+  const atRest = useStore($petAtRest)
+  const roamDir = useStore($petRoamDir)
+  const pluginMessage = useStore($petPluginMessage)
+  const chatOpen = useStore($petChatOpen)
+  const chatFocus = useStore($petChatFocus)
+  const chatMessages = useStore($petChatBySession)[chatFocus] ?? []
+  const busy = useStore($busy)
+  const [petStyle, setPetStyle] = useState<PetChatStyle>(() => loadPetChatStyle())
+  // Roaming mode is owned by the main renderer's settings and pushed here; the
+  // overlay only obeys it. `off` until the first push so nothing moves early.
+  const [roamMode, setRoamMode] = useState<PetRoamMode>('off')
+  const [side, setSide] = useState<BubbleSide>('above')
+  const [tailPx, setTailPx] = useState<number | undefined>(undefined)
+  const [petLocal, setPetLocal] = useState<{ x: number; y: number }>(() => ({
+    x: PET_EDGE_PAD,
+    y: PET_EDGE_PAD
+  }))
+  const [boxLocal, setBoxLocal] = useState<{ x: number; y: number }>(() => ({
+    x: PET_EDGE_PAD,
+    y: PET_EDGE_PAD
+  }))
+  const [isDragging, setIsDragging] = useState(false)
+  const [dropPending, setDropPending] = useState(false)
+  const [openSeq, setOpenSeq] = useState(0)
+  const petName = info.displayName?.trim() || 'Companion'
+  // Mirrored from the main renderer: a main-session finish landed while away.
   const [unread, setUnread] = useState(false)
 
   const dragRef = useRef<DragState | null>(null)
-  // Last Alt+wheel anchor, consumed by the resize effect to zoom toward the
-  // cursor; null means a non-wheel scale change (slider) → anchor bottom-center.
   const zoomAnchorRef = useRef<PetZoomAnchor | null>(null)
   const petRef = useRef<HTMLDivElement | null>(null)
-  const inputRef = useRef<HTMLInputElement | null>(null)
-  // Last mirrored reaction id — a bump means the main window fired a reaction.
+  const bubbleSlotRef = useRef<HTMLDivElement | null>(null)
   const lastReactionRef = useRef<number | null>(null)
+  const lastOpenSeqRef = useRef<number | null>(null)
   const ignoreRef = useRef(true)
-  const composerOpenRef = useRef(false)
-  const clickTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const sideRef = useRef<BubbleSide>('above')
+  // Single source of truth for the pet's absolute screen coordinates.
+  // ONLY updated by user drags and roam/fall steps (never by async window resizes),
+  // so rapid open / close / chat-icon / resting transitions never drift or jump.
+  const petScreenRef = useRef<{ x: number; y: number } | null>(null)
+
+  const petW = Math.round((info.frameW ?? DEFAULT_FRAME_W) * (info.scale ?? DEFAULT_SCALE))
+  const petH = Math.round((info.frameH ?? DEFAULT_FRAME_H) * (info.scale ?? DEFAULT_SCALE))
+
+  const handleAsk = useCallback((text: string) => {
+    window.hermesDesktop?.petOverlay?.control({ text, type: 'pet-ask' })
+  }, [])
+
+  const handleOpenChat = useCallback(() => {
+    window.hermesDesktop?.petOverlay?.control({ type: 'chat-open' })
+  }, [])
+
+  const handleMinimizeChat = useCallback(() => {
+    window.hermesDesktop?.petOverlay?.control({ type: 'chat-minimize' })
+  }, [])
+
+  const handleCloseChat = useCallback(() => {
+    window.hermesDesktop?.petOverlay?.control({ type: 'chat-close' })
+  }, [])
+
+  const companion = usePetCompanion({
+    busy,
+    chatFocus,
+    chatMessages,
+    chatOpen,
+    onAsk: handleAsk,
+    onOpenChat: handleOpenChat,
+    pluginMessage
+  })
 
   const setIgnore = (ignore: boolean) => {
     if (ignoreRef.current !== ignore) {
@@ -97,9 +212,29 @@ export function PetOverlayApp() {
       setBusy(Boolean(payload.busy))
       setAwaitingResponse(Boolean(payload.awaiting))
       setUnread(Boolean(payload.unread))
+      setRoamMode(payload.roamMode ?? 'off')
+
+      // Warm-reused overlay: re-seed screen coordinates from the fresh window
+      // origin placed at the pet's current Hermes-window position.
+      if (typeof payload.openSeq === 'number' && payload.openSeq !== lastOpenSeqRef.current) {
+        lastOpenSeqRef.current = payload.openSeq
+        petScreenRef.current = null
+        setOpenSeq(payload.openSeq)
+      }
+
+      if (payload.chatLayout) {
+        setPetStyle(parsePetChatLayout(payload.chatLayout))
+      }
+
       mirrorPetPluginMessages(payload.pluginMessages)
 
-      // Play a reaction on a new id (ignore the first sync, which just primes it).
+      const nextChatOpen = Boolean(payload.chatOpen)
+      const sessionId = String(payload.chatSessionId ?? '')
+      const messages = payload.chatMessages ?? []
+
+      setPetChatOpen(nextChatOpen)
+      mirrorPetChatThread(sessionId, messages)
+
       const reaction = payload.reaction ?? null
 
       if (lastReactionRef.current === null) {
@@ -113,30 +248,29 @@ export function PetOverlayApp() {
       }
     })
 
-    // Tell the main renderer we're mounted so it pushes the current frame (the
-    // subscribe-time pushes during open() can land before this view exists).
     window.hermesDesktop?.petOverlay?.control({ type: 'ready' })
 
     return off
   }, [])
 
-  // Click-through: make only the *solid* sprite pixels (plus the bubble / mail
-  // button / open composer) interactive — clicks on the transparent rectangle
-  // around the art pass through to whatever's behind. With ignore+forward, the
-  // renderer still receives mousemove so we can re-arm the moment the cursor
-  // returns to a solid pixel.
+  // Click-through: make only solid sprite pixels (plus bubbles / buttons / open
+  // chat panel) interactive — clicks on transparent margins pass through.
   useEffect(() => {
     setIgnore(true)
 
-    // True when the point sits on a solid sprite pixel or on the pet's other
-    // interactive chrome (bubble, mail button). Over the canvas we sample the
-    // rendered alpha; elsewhere inside the pet (bubble/button) we trust DOM
-    // hit-testing. Anything else is transparent backdrop.
     const isInteractiveAt = (x: number, y: number): boolean => {
       const pet = petRef.current
+      const bubbleSlot = bubbleSlotRef.current
       const target = document.elementFromPoint(x, y)
 
-      if (!pet || !target || !pet.contains(target)) {
+      if (!target) {
+        return false
+      }
+
+      const inPet = Boolean(pet && pet.contains(target))
+      const inBubble = Boolean(bubbleSlot && bubbleSlot.contains(target) && target !== bubbleSlot)
+
+      if (!inPet && !inBubble) {
         return false
       }
 
@@ -162,13 +296,12 @@ export function PetOverlayApp() {
       try {
         return ctx.getImageData(px, py, 1, 1).data[3] >= ALPHA_HIT_THRESHOLD
       } catch {
-        // Tainted/zero-size read — fail open so the pet stays grabbable.
         return true
       }
     }
 
     const onMove = (ev: MouseEvent) => {
-      if (dragRef.current || composerOpenRef.current) {
+      if (dragRef.current || companion.chatOpenRef.current) {
         setIgnore(false)
 
         return
@@ -181,27 +314,85 @@ export function PetOverlayApp() {
 
     return () => {
       window.removeEventListener('mousemove', onMove)
-      clearTimeout(clickTimerRef.current)
     }
-  }, [])
+  }, [companion.chatOpenRef])
 
-  // The whole window must stay interactive while the composer is open (so the
-  // input keeps focus); focus it on open. The overlay is a non-activating panel
-  // (so it never steals the app's cmd/alt-tab anchor) — flip it focusable while
-  // the composer needs the keyboard, then back to non-activating when it closes.
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
+  // Flip the overlay window focusable while the chat panel needs keyboard input.
   useEffect(() => {
-    composerOpenRef.current = composerOpen
+    window.hermesDesktop?.petOverlay?.setFocusable(chatOpen)
 
-    window.hermesDesktop?.petOverlay?.setFocusable(composerOpen)
-
-    if (composerOpen) {
+    if (chatOpen) {
       setIgnore(false)
-      // The OS window has to become key first (setFocusable + focus happen in
-      // the main process), so focus the input on the next frame.
-      requestAnimationFrame(() => inputRef.current?.focus())
     }
-  }, [composerOpen])
+  }, [chatOpen])
+
+  const measurePetRect = useCallback(() => {
+    const rect = petRef.current?.getBoundingClientRect()
+
+    if (rect && rect.width > 0 && rect.height > 0) {
+      return {
+        x: Math.round(rect.left),
+        y: Math.round(rect.top),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height)
+      }
+    }
+
+    return {
+      x: Math.round((window.outerWidth - petW) / 2),
+      y: Math.round(window.outerHeight - PET_EDGE_PAD - petH),
+      width: petW,
+      height: petH
+    }
+  }, [petH, petW])
+
+  const hasCoreStatusBubble =
+    petState === 'run' ||
+    petState === 'review' ||
+    petState === 'failed' ||
+    petState === 'waiting' ||
+    (petState === 'idle' && Boolean(petActivity.awaitingInput))
+  const hasVisibleBubble = Boolean(
+    !chatOpen &&
+      !isDragging &&
+      (companion.chatCue || companion.petPending || companion.hasUnreadAnswer || pluginMessage || hasCoreStatusBubble)
+  )
+
+  const layoutAtPet = useCallback(
+    (petScreenX: number, petScreenY: number, persist: boolean) => {
+      const boxW = chatOpen ? (companion.chatExpanded ? EXPANDED_PANEL_W : COMPACT_PANEL_W) : companion.bubbleSize.w
+      const boxH = chatOpen ? (companion.chatExpanded ? EXPANDED_PANEL_H : COMPACT_PANEL_H) : companion.bubbleSize.h
+      const layout = computeOverlayLayout({
+        petScreenX,
+        petScreenY,
+        petW,
+        petH,
+        boxW,
+        boxH,
+        screen: readScreenArea(),
+        gap: PANEL_GAP,
+        petEdgePad: PET_EDGE_PAD
+      })
+
+      sideRef.current = layout.side
+      setSide(layout.side)
+      setTailPx(layout.tailPx)
+      setPetLocal({ x: layout.petLocalX, y: layout.petLocalY })
+      setBoxLocal({ x: layout.boxLocalX, y: layout.boxLocalY })
+
+      const bounds = {
+        ...layout.bounds,
+        petRect: { x: layout.petLocalX, y: layout.petLocalY, width: petW, height: petH }
+      }
+
+      window.hermesDesktop?.petOverlay?.setBounds(bounds)
+
+      if (persist && !chatOpen) {
+        window.hermesDesktop?.petOverlay?.control({ bounds, type: 'bounds' })
+      }
+    },
+    [chatOpen, companion.bubbleSize.h, companion.bubbleSize.w, companion.chatExpanded, petH, petW]
+  )
 
   const onPetPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) {
@@ -209,11 +400,18 @@ export function PetOverlayApp() {
     }
 
     ;(e.target as Element).setPointerCapture?.(e.pointerId)
+    const petRect = measurePetRect()
+    const currentScreenX = window.screenX + petRect.x
+    const currentScreenY = window.screenY + petRect.y
+    petScreenRef.current = { x: currentScreenX, y: currentScreenY }
     dragRef.current = {
       height: window.outerHeight,
       moved: false,
       offX: e.screenX - window.screenX,
       offY: e.screenY - window.screenY,
+      petGrabOffX: e.screenX - currentScreenX,
+      petGrabOffY: e.screenY - currentScreenY,
+      petRect,
       startX: e.screenX,
       startY: e.screenY,
       width: window.outerWidth
@@ -228,20 +426,58 @@ export function PetOverlayApp() {
     }
 
     if (Math.hypot(e.screenX - drag.startX, e.screenY - drag.startY) > CLICK_SLOP_PX) {
+      if (!drag.moved) {
+        setIsDragging(true)
+        setDropPending(false)
+        companion.cancelPendingClick()
+
+        // When dragging with chat closed, immediately collapse the dragged window
+        // to the tight pet-only footprint so stale bubble padding (e.g. 250px to the
+        // right from a prior bubble) never creates a wall on any edge.
+        if (!companion.chatOpenRef.current) {
+          const tightW = Math.max(80, petW + PET_EDGE_PAD * 2)
+          const tightH = Math.max(80, petH + PET_EDGE_PAD * 2)
+          const localX = Math.round((tightW - petW) / 2)
+          const localY = Math.round((tightH - petH) / 2)
+          drag.width = tightW
+          drag.height = tightH
+          drag.petRect = { x: localX, y: localY, width: petW, height: petH }
+          setPetLocal({ x: localX, y: localY })
+        }
+      }
+
       drag.moved = true
     }
 
+    if (!drag.moved) {
+      return
+    }
+
+    const screen = readScreenArea()
+    const petTargetX = Math.round(e.screenX - drag.petGrabOffX)
+    // Clamp Y to the display's workArea (excluding the Windows taskbar) so dragging
+    // the cursor onto the taskbar lets the pet slide smoothly along the border right
+    // above the taskbar instead of entering the taskbar or freezing.
+    const petTargetY = Math.round(
+      Math.max(screen.availTop, Math.min(e.screenY - drag.petGrabOffY, screen.availTop + screen.availHeight - petH))
+    )
+    petScreenRef.current = { x: petTargetX, y: petTargetY }
+
+    // Never clamp X to `window.screen` in the renderer during drag — that lets the
+    // pet glide freely across side-by-side monitors while staying above the taskbar.
     window.hermesDesktop?.petOverlay?.setBounds({
       height: drag.height,
+      petRect: drag.petRect,
       width: drag.width,
-      x: e.screenX - drag.offX,
-      y: e.screenY - drag.offY
+      x: Math.round(petTargetX - drag.petRect.x),
+      y: Math.round(petTargetY - drag.petRect.y)
     })
   }
 
   const onPetPointerUp = (e: React.PointerEvent) => {
     const drag = dragRef.current
     dragRef.current = null
+    setIsDragging(false)
     ;(e.target as Element).releasePointerCapture?.(e.pointerId)
 
     if (!drag) {
@@ -249,65 +485,45 @@ export function PetOverlayApp() {
     }
 
     if (drag.moved) {
-      // A drag cancels any deferred single-click so the composer can't pop open
-      // after you reposition the pet.
-      clearTimeout(clickTimerRef.current)
-      clickTimerRef.current = undefined
+      const screen = readScreenArea()
+      const petTargetX = Math.round(e.screenX - drag.petGrabOffX)
+      const petTargetY = Math.round(
+        Math.max(screen.availTop, Math.min(e.screenY - drag.petGrabOffY, screen.availTop + screen.availHeight - petH))
+      )
+      petScreenRef.current = { x: petTargetX, y: petTargetY }
 
-      // Remember the spot on the desktop (screen coords) so the pet reopens here
-      // next time / after a restart.
-      window.hermesDesktop?.petOverlay?.control({
-        bounds: { height: drag.height, width: drag.width, x: e.screenX - drag.offX, y: e.screenY - drag.offY },
-        type: 'bounds'
-      })
+      if (companion.chatOpenRef.current || hasVisibleBubble) {
+        layoutAtPet(petTargetX, petTargetY, false)
+      } else {
+        window.hermesDesktop?.petOverlay?.control({
+          bounds: {
+            height: drag.height,
+            petRect: drag.petRect,
+            width: drag.width,
+            x: Math.round(petTargetX - drag.petRect.x),
+            y: Math.round(petTargetY - drag.petRect.y)
+          },
+          type: 'bounds'
+        })
+      }
+
+      // Trigger gravity fall if dropped in mid-air while roaming is enabled,
+      // even when the chatbox or a bubble is open (it follows the pet down).
+      if (roamMode !== 'off') {
+        setDropPending(true)
+      }
 
       return
     }
 
-    // Shift-click always pops the pet back in (no double-click ambiguity).
-    if (e.shiftKey) {
-      window.hermesDesktop?.petOverlay?.control({ type: 'pop-in' })
-
-      return
-    }
-
-    // Double-click toggles the app window (minimize ↔ restore); defer the
-    // single-click composer toggle so a double never flashes the composer open.
-    if (clickTimerRef.current) {
-      clearTimeout(clickTimerRef.current)
-      clickTimerRef.current = undefined
-      window.hermesDesktop?.petOverlay?.control({ type: 'toggle-app' })
-
-      return
-    }
-
-    clickTimerRef.current = setTimeout(() => {
-      clickTimerRef.current = undefined
-      setComposerOpen(open => !open)
-    }, DOUBLE_CLICK_MS)
-  }
-
-  const send = () => {
-    const text = draft.trim()
-
-    if (text) {
-      window.hermesDesktop?.petOverlay?.control({ text, type: 'submit' })
-    }
-
-    setDraft('')
-    setComposerOpen(false)
+    companion.recordPetClick()
   }
 
   const openApp = () => {
-    // Hide the icon immediately; the main renderer also clears the source flag.
     setUnread(false)
     window.hermesDesktop?.petOverlay?.control({ type: 'open-app' })
   }
 
-  // Alt+wheel over the popped-out pet resizes it. The overlay has no gateway,
-  // so paint the new scale locally for instant feedback, then ask the main
-  // renderer to persist it (it pushes the reconciled scale back). Stash the
-  // cursor anchor for the resize effect; the window itself is grown to fit there.
   const onScale = useCallback((next: number, anchor: PetZoomAnchor) => {
     zoomAnchorRef.current = anchor
     setPetInfo({ ...$petInfo.get(), scale: next })
@@ -316,108 +532,270 @@ export function PetOverlayApp() {
 
   usePetZoomGesture(petRef, onScale, Boolean(info.enabled && info.spritesheetBase64))
 
-  // Grow/shrink the OS overlay window to fit the pet at its current scale so the
-  // sprite is never cropped — covers both the wheel gesture here and a scale
-  // changed from the app's settings slider (pushed in as a state update). With a
-  // wheel anchor we zoom toward the cursor (keep the pixel under it fixed);
-  // otherwise we anchor the bottom-center (the pet's feet stay planted). New
-  // bounds are persisted so the pet reopens at the right size.
+  // Resize the transparent OS overlay window tightly to the pet sprite when idle,
+  // and expand only when a bubble or chat panel is visible — ALWAYS pinning the pet
+  // at its exact `(petScreenX, petScreenY)` screen coordinates (0px movement!).
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (!info.enabled || !info.spritesheetBase64) {
       return
     }
 
-    const { width, height } = overlayWindowSize(
-      info.frameW ?? DEFAULT_FRAME_W,
-      info.frameH ?? DEFAULT_FRAME_H,
-      info.scale ?? DEFAULT_SCALE
-    )
-
     const curW = window.outerWidth
     const curH = window.outerHeight
+    const screen = readScreenArea()
+    const anchor = zoomAnchorRef.current
+    zoomAnchorRef.current = null
 
-    if (width === curW && height === curH) {
-      zoomAnchorRef.current = null
+    if (!petScreenRef.current) {
+      const livePetRect = measurePetRect()
+      petScreenRef.current = {
+        x: Math.round(window.screenX + livePetRect.x),
+        y: Math.round(window.screenY + livePetRect.y)
+      }
+    }
+
+    const petScreenX = petScreenRef.current.x
+    const petScreenY = petScreenRef.current.y
+
+    if (!chatOpen && !hasVisibleBubble) {
+      const width = Math.max(80, petW + PET_EDGE_PAD * 2)
+      const height = Math.max(80, petH + PET_EDGE_PAD * 2)
+      const rawX = Math.round(petScreenX - (width - petW) / 2)
+      const rawY = Math.round(petScreenY - (height - petH) / 2)
+      const x = Math.max(screen.availLeft, Math.min(rawX, screen.availLeft + screen.availWidth - width))
+      const y = Math.max(screen.availTop, Math.min(rawY, screen.availTop + screen.availHeight - height))
+      const localX = Math.round(Math.max(0, Math.min(petScreenX - x, width - petW)))
+      const localY = Math.round(Math.max(0, Math.min(petScreenY - y, height - petH)))
+
+      setPetLocal({ x: localX, y: localY })
+
+      if (width === curW && height === curH && !anchor) {
+        return
+      }
+
+      const bounds = {
+        width,
+        height,
+        x,
+        y,
+        petRect: { x: localX, y: localY, width: petW, height: petH }
+      }
+
+      window.hermesDesktop?.petOverlay?.setBounds(bounds)
+      window.hermesDesktop?.petOverlay?.control({ bounds, type: 'bounds' })
 
       return
     }
 
-    const anchor = zoomAnchorRef.current
-    zoomAnchorRef.current = null
+    const boxW = chatOpen ? (companion.chatExpanded ? EXPANDED_PANEL_W : COMPACT_PANEL_W) : companion.bubbleSize.w
+    const boxH = chatOpen ? (companion.chatExpanded ? EXPANDED_PANEL_H : COMPACT_PANEL_H) : companion.bubbleSize.h
+    const layout = computeOverlayLayout({
+      petScreenX,
+      petScreenY,
+      petW,
+      petH,
+      boxW,
+      boxH,
+      screen,
+      gap: PANEL_GAP,
+      petEdgePad: PET_EDGE_PAD
+    })
 
-    // The sprite scales about its bottom-center, at window-local (curW/2,
-    // curH - paddingBottom). Hold the anchor pixel fixed on screen as it scales;
-    // with no wheel anchor we pin the bottom-center itself (ratio 1 ⇒ no shift).
-    const ratio = anchor?.ratio ?? 1
-    const ax = anchor?.clientX ?? curW / 2
-    const ay = anchor?.clientY ?? curH - PET_PADDING_BOTTOM
+    sideRef.current = layout.side
+    setSide(layout.side)
+    setTailPx(layout.tailPx)
+    setPetLocal({ x: layout.petLocalX, y: layout.petLocalY })
+    setBoxLocal({ x: layout.boxLocalX, y: layout.boxLocalY })
+
+    const targetBounds = layout.bounds
+
+    if (targetBounds.width === curW && targetBounds.height === curH && !anchor) {
+      return
+    }
 
     const bounds = {
-      height,
-      width,
-      x: Math.round(window.screenX + ax - (ax - curW / 2) * ratio - width / 2),
-      y: Math.round(window.screenY + ay - (ay - (curH - PET_PADDING_BOTTOM)) * ratio - (height - PET_PADDING_BOTTOM))
+      ...targetBounds,
+      petRect: { x: layout.petLocalX, y: layout.petLocalY, width: petW, height: petH }
     }
 
     window.hermesDesktop?.petOverlay?.setBounds(bounds)
-    window.hermesDesktop?.petOverlay?.control({ bounds, type: 'bounds' })
-  }, [info.enabled, info.spritesheetBase64, info.scale, info.frameW, info.frameH])
+
+    if (!chatOpen) {
+      window.hermesDesktop?.petOverlay?.control({ bounds, type: 'bounds' })
+    }
+  }, [
+    chatOpen,
+    companion.bubbleSize.h,
+    companion.bubbleSize.w,
+    companion.chatExpanded,
+    hasVisibleBubble,
+    info.enabled,
+    info.spritesheetBase64,
+    info.scale,
+    info.frameW,
+    info.frameH,
+    measurePetRect,
+    openSeq,
+    petH,
+    petW
+  ])
+
+  const allowWander = Boolean(!chatOpen && !hasVisibleBubble && !companion.clickExpression)
+  const canExplore = Boolean(
+    roamMode !== 'off' &&
+      info.enabled &&
+      info.spritesheetBase64 &&
+      !isDragging &&
+      atRest &&
+      (allowWander || dropPending)
+  )
+
+  const handleRoamPushBounds = useCallback(
+    (pos: { x: number; y: number }, persist: boolean): boolean => {
+      if (!chatOpen && !hasVisibleBubble) {
+        return false
+      }
+
+      layoutAtPet(pos.x, pos.y, persist)
+
+      return true
+    },
+    [chatOpen, hasVisibleBubble, layoutAtPet]
+  )
+
+  const handleDropSettled = useCallback(() => {
+    setDropPending(false)
+  }, [])
+
+  const { roamPose, glanceMirror } = useDesktopPetRoam({
+    allowWander,
+    enabled: canExplore,
+    scope: roamMode === 'desktop' ? 'desktop' : 'window',
+    petW,
+    petH,
+    petEdgePad: PET_EDGE_PAD,
+    loopMs: info.loopMs ?? 1100,
+    onDropSettled: handleDropSettled,
+    onPushBounds: handleRoamPushBounds,
+    readAreas: readRoamAreas,
+    petScreenRef
+  })
 
   if (!info.enabled || !info.spritesheetBase64) {
     return null
   }
 
+  const walk = roamWalkRow(roamDir, info.stateRows)
+  // Avatar-agnostic pose: a hop/fall plays the pet's jump state (PetSprite resolves
+  // the `jump`/`jumping` aliases per sheet, falling back to idle if a sheet has
+  // none); walking uses a dedicated left/right row when the sheet ships one and
+  // the in-place `run` state (mirrored) when it doesn't.
+  const spriteRow = roamPose === 'jump' ? undefined : walk.row
+  const spriteState: PetState | undefined =
+    roamPose === 'jump' ? 'jump' : roamDir !== 0 && !walk.row ? 'run' : undefined
+  const spriteMirror = roamDir !== 0 ? walk.mirror : Boolean(glanceMirror)
+
   return (
     <div
+      className="pet-px-root"
+      data-dragging={isDragging || dropPending ? 'true' : 'false'}
+      data-pet-style={petStyle}
       onPointerDown={e => {
-        // Click on the transparent backdrop (not the pet/composer) dismisses
-        // the composer.
-        if (composerOpen && e.target === e.currentTarget) {
-          setComposerOpen(false)
+        if (companion.chatCue && e.target === e.currentTarget) {
+          companion.setChatCue(false)
         }
       }}
       style={{
-        alignItems: 'center',
         background: 'transparent',
-        display: 'flex',
-        flexDirection: 'column',
         height: '100vh',
-        justifyContent: 'flex-end',
-        paddingBottom: PET_PADDING_BOTTOM,
-        userSelect: 'none',
+        position: 'relative',
         width: '100vw'
       }}
     >
-      {composerOpen && (
-        <input
-          onChange={e => setDraft(e.target.value)}
-          onKeyDown={e => {
-            if (isSubmitEnter(e) && !e.shiftKey) {
-              e.preventDefault()
-              send()
-            } else if (e.key === 'Escape') {
-              setComposerOpen(false)
-            }
-          }}
-          placeholder="Message…"
-          ref={inputRef}
+      {chatOpen && (
+        <PetChatPanel
+          chatDraft={companion.chatDraft}
+          chatExpanded={companion.chatExpanded}
+          chatMessages={chatMessages}
+          greeting={companion.greeting}
+          inlineError={companion.inlineError}
+          inputRef={companion.chatInputRef}
+          onChatDraftChange={companion.setChatDraft}
+          onClose={handleCloseChat}
+          onMinimize={handleMinimizeChat}
+          onSend={companion.sendChat}
+          onToggleExpand={companion.toggleExpand}
+          optimisticUserText={companion.optimisticUserText}
+          panelAnim={companion.panelAnim}
+          petName={petName}
+          petPending={companion.petPending}
+          petStyle={petStyle}
+          side={side}
           style={{
-            background: 'var(--ui-bg-elevated)',
-            border: '1px solid var(--ui-stroke-secondary)',
-            borderRadius: 2,
-            boxShadow: '0 6px 18px rgba(0,0,0,0.28)',
-            color: 'var(--foreground)',
-            fontSize: 12,
-            marginBottom: 8,
-            padding: '4px 8px',
-            width: 184
+            left: boxLocal.x,
+            position: 'absolute',
+            top: boxLocal.y
           }}
-          value={draft}
+          tailPx={tailPx}
+          threadRef={companion.threadRef}
         />
       )}
 
+      {!chatOpen && hasVisibleBubble && (
+        <div
+          className="pet-px-bubble-slot"
+          ref={bubbleSlotRef}
+          style={
+            side === 'above'
+              ? {
+                  bottom: `calc(100% - ${Math.max(0, petLocal.y - PANEL_GAP)}px)`,
+                  left: petLocal.x + petW / 2,
+                  position: 'absolute',
+                  transform: 'translateX(-50%)'
+                }
+              : side === 'below'
+                ? {
+                    left: petLocal.x + petW / 2,
+                    position: 'absolute',
+                    top: petLocal.y + petH + PANEL_GAP,
+                    transform: 'translateX(-50%)'
+                  }
+                : side === 'left'
+                  ? {
+                      position: 'absolute',
+                      right: `calc(100% - ${Math.max(0, petLocal.x - PANEL_GAP)}px)`,
+                      top: petLocal.y + petH / 2,
+                      transform: 'translateY(-50%)'
+                    }
+                  : {
+                      left: petLocal.x + petW + PANEL_GAP,
+                      position: 'absolute',
+                      top: petLocal.y + petH / 2,
+                      transform: 'translateY(-50%)'
+                    }
+          }
+        >
+          <PetBubble
+            chatCue={companion.chatCue}
+            chatCueMode={companion.clickExpression}
+            exclaim={companion.hasUnreadAnswer}
+            onChatCueClick={companion.openChatFromBubble}
+            onChatCueHoverChange={companion.setChatCueHovered}
+            onExclaimClick={companion.openChatFromBubble}
+            onThinkingClick={companion.openChatFromBubble}
+            petStyle={petStyle}
+            side={side}
+            thinking={companion.petPending}
+          />
+        </div>
+      )}
+
       <div
+        onDoubleClick={e => {
+          e.preventDefault()
+          e.stopPropagation()
+        }}
         onPointerDown={onPetPointerDown}
         onPointerMove={onPetPointerMove}
         onPointerUp={onPetPointerUp}
@@ -427,26 +805,35 @@ export function PetOverlayApp() {
           cursor: 'grab',
           display: 'flex',
           flexDirection: 'column',
-          position: 'relative',
-          touchAction: 'none'
+          left: petLocal.x,
+          position: 'absolute',
+          top: petLocal.y,
+          touchAction: 'none',
+          userSelect: 'none'
         }}
       >
-        <div style={{ marginBottom: 4 }}>
-          <PetBubble />
-        </div>
-        <div style={{ lineHeight: 0, position: 'relative' }}>
-          <PetSprite info={info} pauseWhenUnfocused={false} />
+        <div
+          className={
+            companion.clickExpression === 'dizzy'
+              ? 'pet-anim-dizzy'
+              : companion.clickExpression === 'attention'
+                ? 'pet-anim-perk'
+                : companion.petHopSeq > 0
+                  ? 'pet-anim-hop'
+                  : undefined
+          }
+          style={{
+            lineHeight: 0,
+            position: 'relative',
+            transform: spriteMirror ? 'scaleX(-1)' : undefined
+          }}
+        >
+          <PetSprite info={info} pauseWhenUnfocused={false} rowOverride={spriteRow} stateOverride={spriteState} />
 
-          {/* Hearts on the popped-out pet — identical to in-window. */}
-          <PetHeartField
-            petH={(info.frameH ?? DEFAULT_FRAME_H) * (info.scale ?? DEFAULT_SCALE)}
-            petW={(info.frameW ?? DEFAULT_FRAME_W) * (info.scale ?? DEFAULT_SCALE)}
-          />
+          <PetClickEffects expression={chatOpen ? null : companion.clickExpression} />
 
-          {/* Mail icon: only when a finish landed while you were away. Jumps to
-              the app's most recent thread. Anchored to the sprite (kept inside
-              its box so the overlay's click-through hit-test still catches it);
-              stopPropagation keeps a click from starting a window drag. */}
+          <PetHeartField petH={petH} petW={petW} />
+
           {unread && (
             <button
               aria-label="Open in Hermes"

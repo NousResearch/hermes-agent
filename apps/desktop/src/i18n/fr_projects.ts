@@ -57,6 +57,7 @@ export const frProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   baseBranchPlaceholder: 'Rechercher des branches…',
   baseBranchNone: 'Aucune branche trouvée',
   startWorkFailed: 'Impossible de créer le worktree',
+  checkoutHookFailed: "La branche est extraite, mais le hook post-checkout de ce dépôt ne s'est pas terminé correctement.",
   worktreeStaleBackend:
     'Mettez à jour le backend Hermes pour créer des worktrees depuis Desktop — votre backend est plus ancien que cette application (Paramètres → Mises à jour → Backend).',
   lowDiskTitle: 'Espace disque insuffisant pour un nouveau worktree',

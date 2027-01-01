@@ -56,6 +56,7 @@ export const enProjects: Translations['sidebar']['projects'] = {
   baseBranchPlaceholder: 'Search branches…',
   baseBranchNone: 'No branches found',
   startWorkFailed: 'Could not create worktree',
+  checkoutHookFailed: "The branch is checked out, but this repository's post-checkout hook did not finish successfully.",
   worktreeStaleBackend:
     'Update the Hermes backend to create worktrees over this remote connection — it predates the git worktree API.',
   lowDiskTitle: 'Not enough disk space for a new worktree',

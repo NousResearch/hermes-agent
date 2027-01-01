@@ -1682,6 +1682,21 @@ export function refreshWorktrees(): void {
 // A repo another gateway owns is on that machine: its git, never this window's.
 const gitFor = (owner?: GitOwnerRoute) => (owner ? desktopGitFor(owner) : desktopGit())
 
+// The branch is checked out, so the action goes on; only the repo's own setup step did not finish.
+function warnCheckoutHook(hookError?: string): void {
+  if (hookError) {
+    // Persistent: the new chat that opens in the worktree clears every other notice.
+    notify({
+      id: 'checkout-hook-failed',
+      kind: 'warning',
+      message: translateNow('sidebar.projects.checkoutHookFailed'),
+      detail: hookError,
+      detailOpen: true,
+      persistent: true
+    })
+  }
+}
+
 // Spin up a fresh worktree the lightest way (`git worktree add -b`) under the
 // repo, returning where Hermes should start working. Git is the source of
 // truth; the caller starts a session in the returned path. On a nearly full
@@ -1724,6 +1739,7 @@ export async function startWorkInRepo(
   }
 
   bumpWorktrees()
+  warnCheckoutHook(result.hookError)
 
   return { branch: result.branch, path: result.path }
 }
@@ -1765,8 +1781,10 @@ export async function switchBranchInRepo(repoPath: string, branch: string, owner
     return
   }
 
-  await git.branchSwitch(repoPath, branch)
+  const { hookError } = await git.branchSwitch(repoPath, branch)
+
   bumpWorktrees()
+  warnCheckoutHook(hookError)
 }
 
 // A composer-driven "branch off into a new worktree" hand-off. The composer

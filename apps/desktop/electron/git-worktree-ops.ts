@@ -159,6 +159,35 @@ async function gitOk(gitBin, args, cwd) {
   }
 }
 
+// Git runs the `post-checkout` hook once `tree` is on `branch` with its files in place, then exits
+// with the hook's status. A hook that fails, or outlives our timeout, is therefore not a failed
+// checkout: this returns what git printed for the caller to show, and throws only when the
+// checkout itself did not happen. Until a new worktree's files are written, git keeps it `locked`.
+async function runCheckout(gitBin, args, cwd, tree, branch): Promise<string | undefined> {
+  // A switch to the branch already checked out: nothing to do, and git would run the hook again.
+  // Never for a new worktree, whose folder may be left from an attempt that was cut off.
+  if (args[0] === 'switch' && (await gitLine(gitBin, ['branch', '--show-current'], tree)) === branch) {
+    return undefined
+  }
+
+  try {
+    await runGit(gitBin, args, cwd)
+  } catch (err) {
+    if (!fs.existsSync(tree)) {
+      throw err
+    }
+
+    const current = await gitLine(gitBin, ['branch', '--show-current'], tree)
+    const gitDir = await gitLine(gitBin, ['rev-parse', '--absolute-git-dir'], tree)
+
+    if (current !== branch || !gitDir || fs.existsSync(path.join(gitDir, 'locked'))) {
+      throw err
+    }
+
+    return errorStderr(err).trim() || String(err)
+  }
+}
+
 // The remote that a ref belongs to ("origin" for "origin/main"), or "" when the
 // name is not a remote-tracking ref in this repo. This function asks git. It
 // does not assume that the remote has the name "origin", because a repo can
@@ -323,26 +352,31 @@ async function addExistingBranchWorktree(gitBin, root, name, space) {
   const branch = remote ? requested.slice(remote.length + 1) : requested
 
   if (!remote && branch === (await defaultBranch(gitBin, root))) {
-    await runGit(gitBin, ['switch', branch], root)
+    const hookError = await runCheckout(gitBin, ['switch', branch], root, root, branch)
 
-    return { path: root, branch, repoRoot: root }
+    return { path: root, branch, repoRoot: root, hookError }
   }
 
   await space(remote ? requested : branch)
   const dir = uniqueDir(path.join(root, '.worktrees', slugify(branch)))
+  const add = (...args: string[]) => runCheckout(gitBin, ['worktree', 'add', ...args], root, dir, branch)
 
   if (remote) {
     // Best effort freshness: after a failure (offline, branch gone from the
     // remote) the last known ref is still there to branch from.
     fetched = fetched || (await fetchTrackingRef(gitBin, root, remote, branch))
 
-    if (!(await gitOk(gitBin, ['worktree', 'add', '--track', '-b', branch, dir, requested], root))) {
+    let hookError: string | undefined
+
+    try {
+      hookError = await add('--track', '-b', branch, dir, requested)
+    } catch {
       // `--track` needs remote.<remote>.fetch to map the ref back to a remote
       // branch; a narrow clone maps only its tag. Branch untracked, then
       // register the branch and wire upstream, but only for a branch the fetch
       // just proved exists: a configured refspec whose source is gone makes
       // every later plain `git fetch` fail.
-      await runGit(gitBin, ['worktree', 'add', '-b', branch, dir, requested], root)
+      hookError = await add('-b', branch, dir, requested)
 
       if (fetched) {
         await gitOk(gitBin, ['remote', 'set-branches', '--add', remote, branch], root)
@@ -350,12 +384,10 @@ async function addExistingBranchWorktree(gitBin, root, name, space) {
       }
     }
 
-    return { path: dir, branch, repoRoot: root }
+    return { path: dir, branch, repoRoot: root, hookError }
   }
 
-  await runGit(gitBin, ['worktree', 'add', dir, branch], root)
-
-  return { path: dir, branch, repoRoot: root }
+  return { path: dir, branch, repoRoot: root, hookError: await add(dir, branch) }
 }
 
 async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTREE_MIN_FREE_GB) {
@@ -420,21 +452,23 @@ async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTR
     args.push(base)
   }
 
+  let hookError: string | undefined
+
   try {
-    await runGit(gitBin, args, root)
+    hookError = await runCheckout(gitBin, args, root, dir, branch)
   } catch (err) {
     // Branch name may already exist — retry checking out the existing branch
     // into a fresh worktree dir instead of failing the whole flow.
     const stderr = errorStderr(err)
 
     if (/already exists/i.test(stderr)) {
-      await runGit(gitBin, ['worktree', 'add', dir, branch], root)
+      hookError = await runCheckout(gitBin, ['worktree', 'add', dir, branch], root, dir, branch)
     } else {
       throw err
     }
   }
 
-  return { path: dir, branch, repoRoot: root }
+  return { path: dir, branch, repoRoot: root, hookError }
 }
 
 async function removeWorktree(repoPath, worktreePath, options, gitBin) {
@@ -574,9 +608,9 @@ async function switchBranch(repoPath, branch, gitBin) {
     throw new Error('Branch name is required.')
   }
 
-  await runGit(gitBin, ['switch', target], resolved)
+  const hookError = await runCheckout(gitBin, ['switch', target], resolved, resolved, target)
 
-  return { branch: target }
+  return hookError ? { branch: target, hookError } : { branch: target }
 }
 
 // Branches the new worktree can be based on: local heads + remote-tracking

@@ -57,6 +57,7 @@ export const deProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   baseBranchPlaceholder: 'Branches durchsuchen…',
   baseBranchNone: 'Keine Branches gefunden',
   startWorkFailed: 'Worktree konnte nicht erstellt werden',
+  checkoutHookFailed: 'Der Branch ist ausgecheckt, aber der post-checkout-Hook dieses Repositorys wurde nicht erfolgreich beendet.',
   worktreeStaleBackend:
     'Aktualisieren Sie das Hermes-Backend, um Worktrees über diese Remote-Verbindung zu erstellen – es ist älter als die Git-Worktree-API.',
   lowDiskTitle: 'Nicht genug Speicherplatz für einen neuen Worktree',

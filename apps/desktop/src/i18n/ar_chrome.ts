@@ -293,6 +293,7 @@ export const arChrome = {
       newWorktreeDesc: 'سمِّ الفرع لشجرة العمل هذه.',
       branchPlaceholder: 'مثال: my-feature',
       startWorkFailed: 'تعذّر إنشاء شجرة العمل',
+      checkoutHookFailed: 'تم سحب الفرع، لكن خطاف post-checkout الخاص بهذا المستودع لم يكتمل.',
       worktreeStaleBackend:
         'حدِّث خادم Hermes لإنشاء أشجار العمل عبر هذا الاتصال البعيد — فهو أقدم من واجهة git worktree.',
       lowDiskTitle: 'لا توجد مساحة كافية على القرص لشجرة عمل جديدة',

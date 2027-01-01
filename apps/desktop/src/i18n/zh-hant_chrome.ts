@@ -170,6 +170,7 @@ export const zhHantChrome = {
       baseBranchPlaceholder: '搜尋分支…',
       baseBranchNone: '未找到分支',
       startWorkFailed: '無法建立工作樹',
+      checkoutHookFailed: '分支已簽出，但此儲存庫的 post-checkout 鉤子未成功完成。',
       worktreeStaleBackend: '請更新 Hermes 後端以在此遠端連線上建立工作樹 —— 該後端早於 git 工作樹 API。',
       lowDiskTitle: '磁碟空間不足，無法建立新工作樹',
       lowDiskBody: (free, need) =>

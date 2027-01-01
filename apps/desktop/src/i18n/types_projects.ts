@@ -54,6 +54,7 @@ export interface SidebarProjectsTranslations {
   baseBranchPlaceholder: string
   baseBranchNone: string
   startWorkFailed: string
+  checkoutHookFailed: string
   worktreeStaleBackend: string
   lowDiskTitle: string
   lowDiskBody: (free: string, need: string) => string

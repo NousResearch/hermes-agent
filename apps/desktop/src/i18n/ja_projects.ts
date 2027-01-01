@@ -52,6 +52,7 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   baseBranchPlaceholder: 'ブランチを検索…',
   baseBranchNone: 'ブランチが見つかりません',
   startWorkFailed: 'ワークツリーを作成できませんでした',
+  checkoutHookFailed: 'ブランチはチェックアウトされましたが、このリポジトリの post-checkout フックが正常に完了しませんでした。',
   worktreeStaleBackend:
     'このリモート接続でワークツリーを作成するには Hermes バックエンドを更新してください — git ワークツリー API 以前のバージョンです。',
   lowDiskTitle: '新しいワークツリーに必要なディスク容量が足りません',

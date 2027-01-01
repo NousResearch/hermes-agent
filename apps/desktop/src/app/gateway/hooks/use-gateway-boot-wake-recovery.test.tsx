@@ -97,7 +97,7 @@ function fakeDesktop() {
       }
     }),
     onPowerResume: vi.fn(() => () => undefined),
-    revalidateConnection: vi.fn(async () => ({ ok: true, rebuilt: false })),
+    revalidateConnection: vi.fn(async (_options?: { force?: boolean }) => ({ ok: true, rebuilt: false })),
     gatewayConnected: vi.fn(),
     onWindowStateChanged: vi.fn(() => () => undefined),
     profile: { get: vi.fn(async () => ({ profile: 'default' })) }
@@ -820,7 +820,7 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect($gatewayState.get()).toBe('open')
 
     // The outgoing primary's reconnect is stuck on its connection lookup.
-    const lookup = deferred<Record<string, unknown>>()
+    const lookup = deferred<typeof primaryConn>()
     desktop.getConnection.mockReturnValueOnce(lookup.promise)
 
     let interrupted!: Promise<void>

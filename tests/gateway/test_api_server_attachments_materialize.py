@@ -496,3 +496,34 @@ def test_request_body_max_bytes_scales_with_limit(monkeypatch):
 def test_request_body_max_bytes_zero_limit_is_unlimited(monkeypatch):
     monkeypatch.setattr(mod, "get_inbound_media_max_bytes", lambda: 0)
     assert request_body_max_bytes() == 0
+
+
+# ---------------------------------------------------------------------------
+# text/plain without an extension (P2.3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_text_plain_no_extension_inlined():
+    cache = FakeCache()
+    result = await materialize_attachment(
+        AttachmentRef(kind_hint=None, source="base64", data=_b64(b"hello readme"),
+                      filename="README", mime="text/plain"),
+        cache_fn=cache, max_bytes=1000)
+    assert (result.kind, result.mime, result.filename) == ("document", "text/plain", "README")
+    assert result.text == "hello readme"
+    assert result.path == "/cache/x"
+    assert len(cache.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_text_plain_no_extension_binary_cached_not_inlined():
+    cache = FakeCache()
+    result = await materialize_attachment(
+        AttachmentRef(kind_hint=None, source="base64", data=_b64(b"\xff\xfe\x00binary"),
+                      filename="README", mime="text/plain"),
+        cache_fn=cache, max_bytes=1000)
+    assert result.kind == "document"
+    assert result.text is None
+    assert result.path == "/cache/x"
+    assert len(cache.calls) == 1

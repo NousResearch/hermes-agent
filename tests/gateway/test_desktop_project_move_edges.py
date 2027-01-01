@@ -381,3 +381,29 @@ async def test_a_busy_boundary_keeps_the_move_for_the_next_one(tmp_path, monkeyp
         assert chat.authority.sessions[chat.sid].pending_workspace is None
     finally:
         await _closed(chat)
+
+
+@pytest.mark.asyncio
+async def test_a_move_to_the_chats_own_folder_keeps_its_sandbox_and_forgets_a_cd(tmp_path, monkeypatch):
+    """``--resume <id> --in <its folder>``: closing the environment would delete a non-persistent container."""
+    from gateway.session_persistence import authority_persistence
+    from tools import terminal_tool
+    chat = await _chat(tmp_path, monkeypatch)
+
+    async def move(folder):
+        row = authority_persistence(chat.authority).sessions.get(chat.sid)
+        await _call(chat.owner, 'session.mutate', session_id=chat.sid, request_id=f'move-{row.runtime_revision}',
+                    operation='workspace', expected_revision=row.runtime_revision,
+                    expected_generation=row.runtime_generation, payload={'cwd': str(folder)})
+    try:
+        assert _pwd(chat) == str(chat.start)
+        terminal_tool.record_session_cwd(chat.authority.sessions[chat.sid].route, str(chat.worktree))
+        assert _pwd(chat) == str(chat.worktree)
+        await move(chat.start)
+        assert _pwd(chat) == str(chat.start)
+        assert len(chat.built) == 1
+        await move(chat.worktree)
+        assert _pwd(chat) == str(chat.worktree)
+        assert len(chat.built) == 2  # another folder still starts a fresh environment
+    finally:
+        await _closed(chat)

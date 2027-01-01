@@ -30,7 +30,7 @@ _RELOCATED = {
     "image": "`hermes --tui` or the Desktop app to attach the image",
     "worktree": "`hermes --tui -w`",
     "w": "`hermes --tui -w`",
-    "no_restore_cwd": "`--in <dir>` (the gateway keeps the session's frozen cwd)",
+    "no_restore_cwd": "`--in <dir>` to move the chat (it runs in its own folder otherwise)",
     "run_budget": "`agent.run_budget_seconds` in config.yaml",
     "verbose": "`hermes logs --follow`, or `hermes chat --tui -v`",
     "compact": "`display.compact: true` in config.yaml",
@@ -138,6 +138,64 @@ def _caller_cwd(args) -> str:
     return str(Path(getattr(args, "in_dir", None) or os.getcwd()).expanduser().resolve())
 
 
+def resume_target(args):
+    """The folder ``--in`` moves a resumed chat to, or None. With ``--create-if-missing`` (every bot-to-bot DM:
+    ``--in ~ -c "Bot Chat" --create-if-missing``) it is only the folder of the chat it may create, and with
+    ``--worktree`` the launcher picks the folder: an existing chat then stays where it is."""
+    if not getattr(args, "in_dir", None) or getattr(args, "create_if_missing", False) or getattr(args, "worktree", False):
+        return None
+    return _caller_cwd(args)
+
+
+def workspace_move(snapshot, cwd):
+    """The ``session.mutate workspace`` (Desktop's Move to project) that takes *snapshot*'s chat to *cwd*.
+    Sent for the chat's own folder too: it also drops a ``cd`` an earlier command left behind."""
+    return {"session_id": snapshot["stored_session_id"], "request_id": uuid.uuid4().hex, "operation": "workspace",
+            "expected_revision": snapshot["revision"], "expected_generation": snapshot["execution_generation"],
+            "payload": {"cwd": cwd}}
+
+
+def move_refusal(exc, snapshot, cwd):
+    """The owner's refusal of :func:`workspace_move`, in the user's words (nothing was moved or sent), or None
+    for a chat still working in *cwd* itself: the message then waits its turn as without ``--in``."""
+    from hermes_cli.cli_chat_error_copy import refusal_text
+    if str(exc) == "session_busy":
+        frozen = (snapshot.get("info") or {}).get("cwd")
+        if frozen and os.path.realpath(frozen) == os.path.realpath(cwd):
+            return None
+        return GatewayClientError(f"This chat is still working, so it was not moved to {cwd} and nothing was sent. "
+                                  "Wait until it finishes, or resume it without --in.")
+    why = "the folder does not exist" if str(exc) == "invalid_params" else refusal_text(exc)
+    return GatewayClientError(f"Could not move this chat to {cwd}: {why}. Nothing was sent.")
+
+
+async def move_resumed(client, args, snapshot):
+    """``--in DIR`` on a resume -> the snapshot of the chat, working in DIR."""
+    cwd = await asyncio.to_thread(resume_target, args)
+    if not cwd:
+        return snapshot
+    try:
+        await client.rpc("session.mutate", **workspace_move(snapshot, cwd))
+    except GatewayClientError as exc:
+        if refusal := move_refusal(exc, snapshot, cwd):
+            raise refusal from None
+        return snapshot
+    return await _resume(client, args, session_id=snapshot["stored_session_id"])
+
+
+async def move_attached(args):
+    """``hermes --tui --resume <id> --in DIR``: the Ink client only attaches, so the launcher moves the chat."""
+    async with connect_gateway() as client:
+        try:
+            snapshot = await _resume(client, args, session_id=args.resume)
+        except GatewayClientError as exc:
+            if str(exc) in RESUME_REFUSALS:
+                return  # the TUI reports the missing session itself
+            raise
+        check_resume_policy(args, snapshot)
+        await move_resumed(client, args, snapshot)
+
+
 def _workspace_key(cwd):
     """The classic CLI's workspace identity for ``-c`` (git root, else the cwd)."""
     from hermes_cli.main import _resolve_workspace_key
@@ -202,6 +260,7 @@ async def run_gateway_chat(args, emitter=None):
         if latest:
             snapshot = await _resume_latest(client, args)
             check_resume_policy(args, snapshot)
+            snapshot = await move_resumed(client, args, snapshot)
         elif getattr(args, "resume", None) or (title and not create_if_missing):
             name = getattr(args, "resume", None) or title
             try:
@@ -219,6 +278,7 @@ async def run_gateway_chat(args, emitter=None):
                         f"No session found matching '{name}'. Use 'hermes sessions list' to see available "
                         "sessions, or pass -c <name> --create-if-missing to start a new session with that title.")
             check_resume_policy(args, snapshot)
+            snapshot = await move_resumed(client, args, snapshot)
         else:
             contract = description.get("session_create", {})
             # Finite runs are stored as ``oneshot`` (hidden from human pickers, still CLI history);
@@ -279,7 +339,7 @@ _RESUME_POLICY_MISMATCH = "Resume retains gateway session policy; creation overr
 _RESUME_FLAG_HINTS = {"model": ("-m/--model", "/model"), "provider": ("--provider", "/model"),
                       "base_url": ("--base-url", "/model"), "reasoning": ("--reasoning", "/reasoning"),
                       "yolo": ("--yolo", "/yolo"), "toolsets": ("-t/--toolsets", None),
-                      "skills": ("-s/--skills", None), "verbose": ("-v/--verbose", None), "cwd": ("--in", None)}
+                      "skills": ("-s/--skills", None), "verbose": ("-v/--verbose", None)}
 
 
 def resume_policy_error(keys):
@@ -326,16 +386,13 @@ def _requested_policy(args):
 
 def check_resume_policy(args, snapshot):
     """A resume may repeat the flags the session was created with (scripts re-run one command
-    line); anything that would CHANGE the frozen route is refused, as before."""
+    line); anything that would CHANGE the frozen route is refused, as before. ``--in`` is not one of
+    them: it moves the chat (:func:`move_resumed`)."""
     requested = _requested_policy(args)
-    if getattr(args, "in_dir", None):
-        requested["cwd"] = str(Path(args.in_dir).expanduser().resolve())
     if not requested:
         return
     info = snapshot.get("info") if isinstance(snapshot, dict) else None
     frozen = dict((info or {}).get("launch_request") or {})
-    if info and "cwd" in info:
-        frozen["cwd"] = info["cwd"]
     if "model" in requested and requested["model"] == frozen.get("model_requested"):
         requested["model"] = frozen.get("model")  # the alias the owner resolved at creation
     elif "model" in requested and requested["model"] != frozen.get("model") and "model_requested" not in frozen:

@@ -1,11 +1,16 @@
 """The ``-w`` worktree of a chat session, for any launcher: the Ink TUI's and a plugin's own chat
 client. ``create`` before the client starts, ``restore`` when a session is resumed, ``finish``
-after the client exits."""
+after the client exits. Also the folder of any resumed chat: ``restore_workspace`` and the move of
+``--resume <id> --in DIR``."""
 
+import contextlib
 import logging
 import os
+import shlex
+import subprocess
 import sys
 from pathlib import Path
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -128,3 +133,70 @@ def finish(info: dict, session_id: str | None, *, ask: bool) -> None:
         _retain_worktree_for_session(info["repo_root"], info["path"], session_id,
                                      _retention_store())
     print(f"Worktree retained for this session: {info['path']}", file=sys.stderr)
+
+
+def resume_in_command(session_id: str, folder: Optional[str] = None) -> str:
+    """The command that moves a chat to *folder* (default: a ``<folder>`` placeholder) and resumes it there."""
+    from hermes_cli.profiles import get_active_profile_name
+    profile = get_active_profile_name()
+    argv = ["hermes", *(() if profile in ("default", "custom") else ("-p", profile)), "--resume", session_id, "--in"]
+    if folder is None:
+        return " ".join([*argv, "<folder>"])
+    return subprocess.list2cmdline([*argv, folder]) if os.name == "nt" else shlex.join([*argv, folder])
+
+
+def offer_current_folder(args, gone: str, *, use_tui: bool) -> bool:
+    """A resumed chat whose folder is gone refuses every message until it is moved: ask whether to use the
+    current folder (as ``--in .``) -> True when the user said yes. Nobody to ask: the resume names the command."""
+    from agent.turn_lineage import launched_by_hermes_turn
+    from hermes_cli.setup import is_noninteractive
+    try:
+        here = os.getcwd()
+    except OSError:  # the shell itself stands in the deleted folder
+        return False
+    if (getattr(args, "quiet", False) or getattr(args, "oneshot_exit", False) or launched_by_hermes_turn()
+            or is_noninteractive() or not (sys.stdin.isatty() and sys.stdout.isatty())):
+        if use_tui:  # the classic CLI prints its own line when it restores the session
+            print(f"⚠ This chat's folder is gone: {gone}. To use it here: {resume_in_command(args.resume, here)}")
+        return False
+    print(f"⚠ This chat's folder is gone: {gone}")
+    try:
+        reply = input(f"Use the current folder ({here}) for this chat? [Y/n] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        reply = "n"
+    if reply not in {"", "y", "yes"}:
+        return False
+    args.in_dir, args.create_if_missing = here, False  # a move the user asked for, not a creation default
+    return True
+
+
+def restore_workspace(args, *, use_tui: bool) -> None:
+    """cd back into a resumed session's recorded cwd (opt out: --no-restore-cwd; --worktree owns its own
+    dir). When the folder its commands run in is gone, offer the current one instead."""
+    if not getattr(args, "resume", None) or getattr(args, "no_restore_cwd", False) or getattr(args, "worktree", False):
+        return
+    from hermes_cli.main import _session_db
+    saved = runs_in = ""
+    with _session_db() as db:  # never let cwd-restore break a resume
+        session = db.persistence.sessions.get(args.resume)
+        saved = ((session.cwd if session else None) or "").strip()
+        runs_in = _frozen_cwd(db, args.resume) or saved
+    if runs_in and not os.path.isdir(runs_in) and offer_current_folder(args, runs_in, use_tui=use_tui):
+        return
+    with contextlib.suppress(OSError):
+        if os.path.isdir(saved) and os.path.realpath(saved) != os.path.realpath(os.getcwd()):
+            os.chdir(saved)
+            print(f"↪ restored workspace dir: {saved}")
+
+
+def move_before_tui(args) -> None:
+    """``--tui --resume <id> --in DIR``: the Ink client only attaches, so move the chat first."""
+    import asyncio
+    from hermes_cli.gateway_chat import move_attached
+    from hermes_cli.gateway_client import GatewayClientError
+    try:
+        asyncio.run(move_attached(args))
+    except GatewayClientError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)

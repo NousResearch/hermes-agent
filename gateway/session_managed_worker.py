@@ -935,7 +935,7 @@ async def admit_managed(authority, ref, row, policy):
     from gateway.session_policy import recover_workspace, workspace_ready, workspace_unavailable_result
     if not workspace_ready(policy) and await asyncio.to_thread(
             recover_workspace, authority, ref.session_id, policy) is None:
-        result = workspace_unavailable_result(policy)
+        result = workspace_unavailable_result(policy, ref.session_id)
         authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
         return result['final_response']
     result = _unsupported_command_result(row) or await _held_for_local_result(authority, ref, row)

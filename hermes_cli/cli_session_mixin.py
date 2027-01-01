@@ -248,7 +248,9 @@ class CLISessionMixin:
                     claim_session_cwd(runs_in)
             return
         if not os.path.isdir(recorded):
-            msg = t("cli.session.cwd_gone", recorded=recorded, current=current or ".")
+            from hermes_cli.session_worktree import resume_in_command
+            command = resume_in_command(str((session_meta or {}).get("id") or self.session_id), current or ".")
+            msg = t("cli.session.cwd_gone", recorded=recorded, command=command)
         else:
             try:
                 os.chdir(recorded)

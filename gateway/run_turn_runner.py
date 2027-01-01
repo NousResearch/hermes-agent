@@ -1625,7 +1625,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         raise
                     scope.enter_context(policy_scope(policy, authority=active_authority(self._runner)))
             except AuthorityRefusal as exc:
-                result = refused_turn_result(policy, exc)
+                result = refused_turn_result(policy, exc, self._ctx.session_id)
                 if result is None:
                     raise
             else:

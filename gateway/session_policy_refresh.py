@@ -12,9 +12,11 @@ a terminal surface runs on the Desktop's from then on (``desktop_bot_chat``).
 import asyncio
 import json
 import logging
+import os
 from dataclasses import asdict, replace
 from functools import partial
 
+from gateway.config import Platform
 from persistence.core.answering import awaited_task, to_thread
 
 logger = logging.getLogger(__name__)
@@ -345,10 +347,23 @@ async def refresh_resumed_policy(authority, ref, *, attached=False):
                    ref.session_id, reason)
 
 
-def drop_session_terminal(authority, ref):
+def _stays_in_folder(authority, ref):
+    """Whether the committed, not yet published, workspace is the folder the chat already runs in."""
+    from gateway.session_local_recovery import local_adapter_map
+    from gateway.session_persistence import authority_persistence
+    from gateway.session_policy import restore_policy
+    source = authority.sessions[ref.session_id].source
+    live = local_adapter_map(authority)[Platform.LOCAL].policies.get(source.chat_id) if source else None
+    committed = restore_policy(authority_persistence(authority).bindings.receipt(ref.session_id).policy)
+    return live is not None and os.path.realpath(live.cwd) == os.path.realpath(committed.cwd)
+
+
+def drop_session_terminal(authority, ref, *, workspace_move=False):
     """The session's own cached terminal environments (keyed by its route, or its ids under per-session
     isolation): the terminal tool reuses one by key whatever backend built it. A profile-shared one stays.
-    Its recorded cwd (keyed by its route or task id) goes too: it wins over the new binding's directory."""
+    Its recorded cwd (keyed by its route or task id) goes too: it wins over the new binding's directory.
+    A *workspace_move* to the chat's own folder drops only that record: the environment still fits, and
+    closing it would delete a non-persistent container with the files and commands in it."""
     from gateway.session_authorities import owner_scope
     from gateway.session_persistence import authority_persistence
     from tools.terminal_tool import _qualify_task_key, clear_session_cwd
@@ -364,6 +379,8 @@ def drop_session_terminal(authority, ref):
             clear_session_cwd(key)
         from gateway.session_terminal_cwd import forget_turn_cwd
         forget_turn_cwd(authority.runner, route)  # its saved copy too, or the next turn restores it
+    if workspace_move and _stays_in_folder(authority, ref):
+        return
     for key in keys:
         cleanup_vm(key)
 

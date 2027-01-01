@@ -831,7 +831,7 @@ gateway:
     no_credentials: "⚠️ I couldn't connect to the AI model service, so this message wasn't processed. Use /login to sign in again, or /model to pick a different model. If it keeps failing, run `hermes doctor` on the host."
     cron_session_read_only: "⚠️ This chat belongs to a scheduled job and only runs that job, so your message was not run. Start a new chat to send it."
     cron_session_continued: "↪️ Continuing in a new chat, with this job's output carried over — your message is running there."
-    workspace_unavailable: "⚠️ This chat's working folder no longer exists ({path}), so your message was not run. Recreate the folder, or move the chat to another one (`/worktree new` in the CLI, Move to project in the desktop app), then send your message again."
+    workspace_unavailable: "⚠️ This chat's working folder no longer exists ({path}), so your message was not run. Recreate the folder, or move the chat to another one (`{command}` in a terminal, Move to project in the desktop app), then send your message again."
     workspace_recreated: "⚠️ This chat's worktree was gone, so Hermes made a new one at {path}. Uncommitted changes from the old one are not in it."
     launch_credentials_unavailable: "⚠️ This chat can't use the API key it was started with any more{detail}, so nothing can run in it. An open chat never switches to a different key on its own, so /retry fails the same way. Use /new to start a new chat on your current key."
 
@@ -2816,7 +2816,7 @@ cli:
     title_rejected: "Title rejected: {error}"
     title_empty_untitled: "Title is empty after cleanup — session started untitled."
     title_error_untitled: "{error} — session started untitled."
-    cwd_gone: "⚠ Session's working directory is gone: {recorded} — staying in {current}"
+    cwd_gone: "⚠ Session's working directory is gone: {recorded}. To continue it here: {command}"
     cwd_restored: "↻ Working directory: {path}"
     cwd_enter_failed: "⚠ Could not enter session's working directory {path}: {error}"
     yolo_restored: "⚡ YOLO mode restored from session — all commands auto-approved. /yolo to turn off."

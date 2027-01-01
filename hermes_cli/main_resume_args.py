@@ -34,6 +34,7 @@ def apply_in_dir(args) -> None:
         from hermes_cli.terminal_env import claim_session_cwd
         claim_session_cwd(_target_dir)
     args.no_restore_cwd = True
+    args.in_dir = _target_dir  # a relative DIR no longer resolves from here
 
 
 def import_foreign_resume(args) -> None:

@@ -514,11 +514,11 @@
   }
 }
 
-/* Touch: the strip shows its line at rest and takes a full touch target of its own, reserved
-   under Pinned's rows. A centred 44px halo on the 8px gap would reach up into the last row (and
-   its ellipsis) and down into Agents' caption (and its plus); the padding gives the sash its own
-   strip instead, so the target touches neither. Pinned measures the strip as part of its saved
-   height, so the column still stops where it looks like it stops. */
+/* Touch: the strip shows its line at rest and takes a full touch target of its own, reserved under
+   the rows of the section it belongs to. A centred 44px halo on the 8px gap would reach up into the
+   last row (and its ellipsis) and down into Agents' caption (and its plus); the padding gives the
+   sash its own strip instead, so the target touches neither. Each section measures the strip as part
+   of its saved height, so the column still stops where it looks like it stops. */
 @media (hover: none), (pointer: coarse) {
   .portal-sidebar-sections:has(> [data-slot='pinned-section'][data-open='true']) {
     --portal-section-caption: calc(
@@ -532,8 +532,10 @@
     min-height: var(--portal-section-caption);
   }
 
-  .portal-sidebar [data-slot='pinned-section'][data-open='true'] ~ [data-slot='group-chats-section'][data-open='true'] {
-    /* Its own strip for the group chats sash, above the floor. */
+  /* Every open Group chats keeps its own strip for the sash, Pinned or not: the 44px halo sits on
+     the gap under its rows, so without the reservation it would cover the last row and its ellipsis
+     (an empty Pinned is a shelf, and a collapsed one is not a sibling selector match at all). */
+  .portal-sidebar [data-slot='group-chats-section'][data-open='true'] {
     min-height: calc(var(--portal-section-floor) + var(--portal-touch-target));
     padding-block-end: var(--portal-touch-target);
   }

@@ -4,7 +4,7 @@ export const RESPONSE_REVEAL_LINE_DURATION_MS = 320
 export const RESPONSE_REVEAL_LINE_DELAY_MS = 120
 export const RESPONSE_REVEAL_MAX_LINES = 12
 
-const UNSUPPORTED_REVEAL_DESCENDANT_SELECTOR = 'video, audio, iframe, embed, object, canvas, pre'
+const UNSUPPORTED_REVEAL_DESCENDANT_SELECTOR = 'video, audio, iframe, embed, object, canvas, pre, img, svg'
 
 export interface VisualLineBand {
   bottom: number
@@ -304,6 +304,7 @@ export function ResponseLineReveal({
     <div
       className={active ? 'response-reveal relative min-w-0' : 'min-w-0'}
       data-response-reveal={active ? 'active' : undefined}
+      data-slot="response-reveal"
       ref={containerRef}
       style={active && revealState ? ({ minHeight: `${revealState.height}px` } as CSSProperties) : undefined}
     >

@@ -2737,8 +2737,20 @@ body.guest-pointer-lock :is(webview, iframe) {
    *pairs* qualified meant the live status line (not tool, thinking or prose)
    fell through every branch and carried its own half-size margin instead. */
 [data-slot='aui_assistant-message-content']
-  > :is([data-slot='tool-block'], [data-slot='aui_thinking-disclosure'], [data-slot='aui_turn-activity'], .aui-md)
-  + :is([data-slot='tool-block'], [data-slot='aui_thinking-disclosure'], [data-slot='aui_turn-activity'], .aui-md) {
+  > :is(
+    [data-slot='tool-block'],
+    [data-slot='aui_thinking-disclosure'],
+    [data-slot='aui_turn-activity'],
+    [data-slot='response-reveal'],
+    .aui-md
+  )
+  + :is(
+    [data-slot='tool-block'],
+    [data-slot='aui_thinking-disclosure'],
+    [data-slot='aui_turn-activity'],
+    [data-slot='response-reveal'],
+    .aui-md
+  ) {
   margin-top: var(--turn-block-gap);
 }
 
@@ -2767,7 +2779,9 @@ body.guest-pointer-lock :is(webview, iframe) {
 /* Except prose ↔ prose: one reading column that happens to arrive as several
    parts, so it keeps the in-block paragraph rhythm. Same specificity as the
    rule above and deliberately after it. */
-[data-slot='aui_assistant-message-content'] > .aui-md + .aui-md {
+[data-slot='aui_assistant-message-content']
+  > :is([data-slot='response-reveal'], .aui-md)
+  + :is([data-slot='response-reveal'], .aui-md) {
   margin-top: var(--paragraph-gap);
 }
 

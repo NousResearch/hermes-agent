@@ -46,6 +46,15 @@ def interrupt_issuer(agent) -> Optional[str]:
     return system_interrupt_cause(agent).replace(" ", "_") or None
 
 
+def waiting_for_model_wall(agent, prefix: str, elapsed: float) -> str:
+    """The ``waiting for model response`` diagnostic for a stop that arrived before any text
+    streamed: the stable ``prefix`` (ACP/TUI/gateway suppress on it, so it stays byte-identical)
+    plus the elapsed time, naming the recorded system producer when there is one (#126748).
+    One formatter for every producer so the walls cannot drift apart."""
+    cause = system_interrupt_cause(agent)
+    cause_note = f", cause: {cause}" if cause else ""
+    return f"{prefix}{elapsed:.1f}s elapsed{cause_note})."
+
 
 def _hard_stop_event(agent):
     return getattr(agent, "_hard_interrupt_requested", None)

@@ -15,7 +15,7 @@ import time
 from typing import Any, Dict, Optional
 
 from agent.error_classifier import FailoverReason
-from agent.interrupt_control import note_model_dispatch
+from agent.interrupt_control import note_model_dispatch, waiting_for_model_wall
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.message_metadata import append_message
 from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
@@ -253,10 +253,7 @@ def handle_api_interrupt(
         # is recorded: the bare timer wall fuses every hard-interrupt path into one
         # undiagnosable message (#126748). The prefix stays byte-identical for the
         # ACP/TUI/gateway sentinel suppression.
-        from agent.interrupt_control import system_interrupt_cause
-        _cause = system_interrupt_cause(agent)
-        _cause_note = f", cause: {_cause}" if _cause else ""
-        final_response = f"{INTERRUPT_WAITING_FOR_MODEL_PREFIX}{api_elapsed:.1f}s elapsed{_cause_note})."
+        final_response = waiting_for_model_wall(agent, INTERRUPT_WAITING_FOR_MODEL_PREFIX, api_elapsed)
     agent._persist_session(messages, conversation_history)
     return ApiInterruptVerdict("break", thinking_spinner, interrupted, final_response)
 

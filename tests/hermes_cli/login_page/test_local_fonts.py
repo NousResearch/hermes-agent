@@ -61,3 +61,29 @@ def test_dashboard_index_serves_local_fonts_under_the_prefix(monkeypatch, tmp_pa
         font = client.get(f"/assets/{name}")
         assert font.status_code == 200
         assert font.content == (ROOT / "apps" / "desktop" / "public" / "assets" / name).read_bytes()
+
+
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [({}, ""), ({"X-Forwarded-Prefix": "/hermes"}, "/hermes"), ({"X-Forwarded-Prefix": "//evil"}, "")],
+)
+def test_gateway_connection_callback_fonts_follow_the_prefix(monkeypatch, headers, expected, failed):
+    from hermes_cli.oauth_callback_page import CALLBACK_SECURITY_HEADERS
+    from hermes_cli.web_routers import gateway_connections_reach as reach
+
+    def complete_sign_in(**kwargs):
+        if failed:
+            raise reach.oauth.OAuthSignInError("sign-in failed")
+
+    monkeypatch.setattr(reach.oauth, "complete_sign_in", complete_sign_in)
+    app = FastAPI()
+    app.include_router(reach.router)
+    response = TestClient(app).get(reach.oauth.CALLBACK_PATH, params={"code": "c", "state": "s"}, headers=headers)
+
+    assert response.status_code == (400 if failed else 200)
+    assert response.headers["Content-Security-Policy"] == CALLBACK_SECURITY_HEADERS["Content-Security-Policy"]
+    for name in FONTS:
+        assert f"url('{expected}/assets/{name}')" in response.text
+    if expected:
+        assert "url('/assets/" not in response.text

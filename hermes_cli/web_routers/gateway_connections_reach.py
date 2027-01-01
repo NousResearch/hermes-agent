@@ -23,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from hermes_cli import gateway_connections as store
 from hermes_cli import gateway_connections_oauth as oauth
 from hermes_cli import gateway_connections_ssh as ssh
+from hermes_cli.dashboard_auth.prefix import prefix_from_request
 from hermes_cli.oauth_callback_page import CALLBACK_SECURITY_HEADERS, render_oauth_callback_page
 
 router = APIRouter()
@@ -102,7 +103,9 @@ async def oauth_sign_out(connection_id: str) -> dict:
 
 
 @router.get(oauth.CALLBACK_PATH)
-async def oauth_callback(code: str = "", state: str = "", error: str = "", error_description: str = ""):
+async def oauth_callback(
+    request: Request, code: str = "", state: str = "", error: str = "", error_description: str = "",
+):
     """The loopback redirect the remote sends the browser to. Answers a page only: the tokens stay
     on this server."""
     try:
@@ -115,6 +118,7 @@ async def oauth_callback(code: str = "", state: str = "", error: str = "", error
             subtitle="Return to Hermes Agent and try signing in again.",
             status="error",
             pill="Gateway connection",
+            prefix=prefix_from_request(request),
         )
         return HTMLResponse(page, status_code=400, headers=CALLBACK_SECURITY_HEADERS)
     page = render_oauth_callback_page(
@@ -122,6 +126,7 @@ async def oauth_callback(code: str = "", state: str = "", error: str = "", error
         subtitle="You can close this tab and return to Hermes Agent.",
         status="success",
         pill="Gateway connection",
+        prefix=prefix_from_request(request),
     )
     return HTMLResponse(page, headers=CALLBACK_SECURITY_HEADERS)
 

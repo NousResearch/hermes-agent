@@ -526,6 +526,30 @@ class TestCompress:
         return [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"} for i in range(n)]
 
 
+    @pytest.mark.parametrize("replies", [10, 11, 20])
+    def test_fallback_preserves_terminal_outcome_after_later_replies(self, replies):
+        def handoff(executed):
+            c = ContextCompressor(model="test/model", quiet_mode=True, config_context_length=100_000)
+            call = {"id": "c1", "type": "function", "function": {
+                "name": "terminal", "arguments": json.dumps({"command": "rebuild-index"}),
+            }}
+            result = {"executed": executed, "exit_code": 0 if executed else None,
+                      "output": "complete" if executed else "approval declined"}
+            turns = [
+                {"role": "user", "content": "Check index"},
+                {"role": "assistant", "content": "", "tool_calls": [call]},
+                {"role": "tool", "tool_call_id": "c1", "content": json.dumps(result)},
+            ]
+            for i in range(replies):
+                turns.append({"role": "user", "content": f"Check {i}"})
+                turns.append({"role": "assistant", "content": f"Checked {i}"})
+            return c._build_static_fallback_summary(turns)
+
+        refused, successful = handoff(False), handoff(True)
+        assert refused != successful
+        assert "did not run" in refused
+        assert "exit 0" in successful
+
     def test_fallback_summary_does_not_triplicate_latest_user_ask(self):
         """Regression for #49307: the deterministic fallback summary used to
         render the latest user ask verbatim under THREE headings (Task

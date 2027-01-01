@@ -210,7 +210,7 @@ def outbound_image_retire_count(
         return reserved_bytes + sizes[end] - sizes[retired] <= budget and (
             not fixable or reserved_blocks + blocks[end] - blocks[retired] <= limit)
 
-    retire = start = owed = 0
+    retire = start = 0
     for end in range(1, total + 1):
         if end < total and rounds[end] == rounds[start]:
             continue
@@ -218,11 +218,7 @@ def outbound_image_retire_count(
         quantum = max(1, min(batch, window - floor + (not fixable)))
         keep = window if fixable else min(window, floor + quantum - 1)
         if end - retire > keep:
-            goal = end - keep + quantum - 1
-            # Make up what a fresh round held back last time, so sparing it costs no extra prefix rewrite later.
-            goal = max(goal, min(goal + owed, end - floor))
-            retire = min(goal, max(start, end - window))
-            owed = goal - retire
+            retire = min(end - keep + quantum - 1, max(start, end - window))
         start = end
     return retire
 

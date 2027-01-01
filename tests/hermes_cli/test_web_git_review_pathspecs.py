@@ -68,3 +68,12 @@ def test_stage_accepts_a_tracked_file_in_an_ignored_folder(tmp_path: Path) -> No
 
     staged = _git(tmp_path, "diff", "--cached", "--name-only").split()
     assert staged == ["out/deleted.txt", "out/edited.txt"]
+
+    # A file that replaced a tracked folder is staged with the folder's removal, not instead of it.
+    (out / "edited.txt").unlink()
+    (out / "new.txt").unlink()
+    out.rmdir()
+    (tmp_path / ".gitignore").unlink()
+    out.write_text("now a file\n", encoding="utf-8")
+    web_git.review_stage(str(tmp_path), "out")
+    assert "out" in _git(tmp_path, "diff", "--cached", "--name-only", "--no-renames").split("\n")

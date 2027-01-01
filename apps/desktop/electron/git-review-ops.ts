@@ -594,9 +594,9 @@ async function reviewStage(repoPath, filePath, gitBin) {
   }
 
   // Below a git-ignored folder a plain `add <path>` exits 1 even for a file git tracks; `-u` does not
-  // read ignore rules, but it skips untracked files.
+  // read ignore rules, but it skips untracked files, such as one that replaced a tracked folder.
   const pathspec = literalPathspec(filePath)
-  const tracked = (await git.raw(['ls-files', '--', pathspec])).trim()
+  const tracked = (await git.raw(['ls-files', '-z', '--', pathspec])).split('\0').includes(filePath)
 
   await git.raw(tracked ? ['add', '-u', '--', pathspec] : ['add', '--', pathspec])
 

@@ -391,8 +391,8 @@ def review_stage(cwd: str, file_path: str | None) -> dict:
         return {"ok": True}
     literal = f":(literal){file_path}"
     # Below a git-ignored folder a plain ``add <path>`` exits 1 even for a file git tracks; ``-u`` does not
-    # read ignore rules, but it skips untracked files.
-    tracked = _git_ok(cwd, ["ls-files", "--", literal]).strip()
+    # read ignore rules, but it skips untracked files, such as one that replaced a tracked folder.
+    tracked = file_path in _git_ok(cwd, ["ls-files", "-z", "--", literal]).split("\0")
     _git_ok(cwd, ["add", *(["-u"] if tracked else []), "--", literal])
     return {"ok": True}
 

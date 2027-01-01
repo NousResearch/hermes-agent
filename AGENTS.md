@@ -138,8 +138,9 @@ per variant and a name → variant table (`terminal_backends/`, its table still 
   use only the published plugin API (`hermes_cli/data/plugin_api.json`, `ctx`).
   `scripts/boundary_lint.py` fails the test suite (not `scripts/check`) on new ones.
 - **A new config key or slash command ships with its docs** (`tests/ci/test_docs_drift.py`).
-- **Commits and PRs:** search open and merged PRs first; rebase onto `main` before merging (a squash
-  from a stale branch silently reverts newer fixes); 1–2 invariant tests per fix, red on the base.
+- **Commits and PRs:** search open and merged PRs first; rebase onto `main` before merging (a stale
+  squash reverts newer fixes); per fix, extend a covering test, else add 1–2 invariant
+  tests, red on the base.
 - **Tests:** always `scripts/run_tests.sh`, never bare `pytest`; behaviour contracts, never
   change-detectors or source-reading tests; OS-specific code runs on that OS via
   `@pytest.mark.platforms(...)`, never by faking `sys.platform`; never write to `~/.hermes/`.
@@ -154,7 +155,7 @@ per variant and a name → variant table (`terminal_backends/`, its table still 
 | `plugins/platforms/` new adapter | `gateway/platforms/ADDING_A_PLATFORM.md` | step-by-step guide |
 | `tools/`, `agent/subagents/`, `browser/`, `speech/`, `terminal_backends/` | `tools/AGENTS.md` | tools, toolsets, backends, delegation |
 | `plugins/`, `hermes_cli/plugins*.py` | `plugins/AGENTS.md` | plugin kinds, compat contract, in-tree policy |
-| `plugin-catalog/` | `plugin-catalog/README.md` | admission rules (mirrored in the developer guide; keep identical) |
+| `plugin-catalog/`, `agent-catalog/` | their `README.md` | admission rules (mirrored in the developer guide; keep identical) |
 | `tui_gateway/`, `ui-tui/` | `tui_gateway/AGENTS.md` | process model, JSON-RPC, slash flow |
 | `web/`, `hermes_cli/web_routers/` | `web/AGENTS.md` | deprecated dashboard; routers Desktop still uses |
 | `apps/desktop/` | `apps/desktop/AGENTS.md`, `apps/desktop/src/AGENTS.md` | state authority, backend contract, Bot Mode |

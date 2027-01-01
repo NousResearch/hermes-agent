@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone, UTC
@@ -31,6 +32,7 @@ import pytest
 from tests.e2e.core.providers._catalog_helpers import Known, gate, known_gate
 from tests.fakes.providers.catalog_fake import CatalogFake
 from tests.fakes.providers.catalog_oauth import NOUS_INVOKE_SCOPE, OAuthFake, make_jwt
+from tools.skill_revocation import SHIPPED_LIST
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX harness")
 
@@ -69,6 +71,10 @@ class Home:
             + (f"  base_url: {base_url}\n" if base_url else "") +
             "updates:\n  check: false\n"
             "agent:\n  api_max_retries: 1\n  auto_recovery_cycles: 0\n")
+        # A chat downloads the public recalled-skills list when its saved copy is stale. A current copy
+        # keeps that off the wire, so any host the sentinel records belongs to the turn itself.
+        (self.hermes_home / "cache").mkdir()
+        shutil.copyfile(SHIPPED_LIST, self.hermes_home / "cache" / "revoked-skills.json")
 
     @property
     def auth_path(self) -> Path:

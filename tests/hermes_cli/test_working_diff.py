@@ -45,6 +45,22 @@ def test_clean_repo_reports_empty(repo):
     assert result["diff"] == ""
 
 
+def test_default_mode_keeps_staged_changes_separate_from_unstaged(repo):
+    # staged edit, then a further unstaged edit on top of it
+    (repo / "tracked.py").write_text("print('staged')\n")
+    _git(repo, "add", "tracked.py")
+    only_staged = collect_working_diff(str(repo))
+    assert only_staged.get("empty") is None
+    assert "+print('staged')" in only_staged["staged_diff"]
+    assert only_staged["diff"] == ""
+
+    (repo / "tracked.py").write_text("print('unstaged')\n")
+    both = collect_working_diff(str(repo))
+    assert "-print('hello')" in both["staged_diff"] and "+print('staged')" in both["staged_diff"]
+    assert "-print('staged')" in both["diff"] and "+print('unstaged')" in both["diff"]
+    assert "staged_diff" not in collect_working_diff(str(repo), mode="staged")
+
+
 def test_unknown_mode_rejected(repo):
     result = collect_working_diff(str(repo), mode="bogus")
     assert result["success"] is False
@@ -115,3 +131,21 @@ def test_external_differ_is_ignored(repo):
     assert staged["success"] is True
     assert "EXTERNAL-DIFF-GARBAGE" not in staged["diff"]
     assert "+print('changed')" in staged["diff"]
+
+
+def test_untracked_files_are_worktree_wide_from_a_subdirectory(repo):
+    """``git diff`` is repo-wide from a subdirectory, so untracked files must be too (and use the same
+    root-relative names); a pathspec narrows both the same way."""
+    (repo / "sub").mkdir()
+    (repo / "other").mkdir()
+    (repo / "sub" / "here.py").write_text("x = 1\n")
+    (repo / "other" / "elsewhere.py").write_text("y = 2\n")
+
+    result = collect_working_diff(str(repo / "sub"))
+    assert result["success"] is True
+    assert sorted(result["untracked"]) == ["other/elsewhere.py", "sub/here.py"]
+    assert "+++ b/other/elsewhere.py" in result["diff"]
+
+    scoped = collect_working_diff(str(repo / "sub"), paths=["."])
+    assert scoped["untracked"] == ["sub/here.py"]
+    assert "elsewhere.py" not in scoped["diff"]

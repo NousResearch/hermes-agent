@@ -278,6 +278,21 @@ async def test_connector_decline_after_upload_is_a_failed_send_with_one_notice(t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("caption, sent", [("Q3", True), (None, False)])
+async def test_dropped_file_with_warnings_off_reports_whether_its_caption_was_sent(tmp_path: Path, monkeypatch, caption, sent):
+    """/bg sends the image's link next and must not repeat the caption."""
+    monkeypatch.setattr("gateway.warning_notifications.warning_notifications_enabled", lambda *_a, **_k: False)
+    adapter, stub, _fake = _adapter()
+    stub.next_media_result = {"success": False, "error": "file too large for the platform"}
+    f = tmp_path / "shot.png"
+    f.write_bytes(b"png")
+    result = await adapter.send_image_file("chat1", str(f), caption=caption)
+    assert result.success is False and result.raw_response["failure_notice_sent"] is False
+    assert result.raw_response["caption_sent"] is sent
+    assert [a["content"] for a in stub.sent if a["op"] == "send"] == ([caption] if sent else [])
+
+
+@pytest.mark.asyncio
 async def test_lost_ack_on_send_media_is_not_reported_as_an_undelivered_attachment(tmp_path: Path):
     """Frame sent, ack lost: the file may be on screen. No "couldn't send" fallback, and no
     failure the send_message tool or cron would read as "not delivered" and re-send."""
@@ -369,14 +384,20 @@ async def test_download_sends_a_user_agent_on_every_request():
 
     import gateway.relay.media as _media
 
-    orig = _media.open_credentialed_url
+    def _fake_public(url, *, headers, timeout, public_only):
+        seen.append(dict(headers))
+        return _Resp()
+
+    orig, orig_public = _media.open_credentialed_url, _media._open_public_url
     _media.open_credentialed_url = _fake_urlopen  # type: ignore[assignment]
+    _media._open_public_url = _fake_public  # type: ignore[assignment]
     try:
         c = RelayMediaClient("https://conn.example", "gw1", "sec")
         assert await c.download("https://cdn.discordapp.com/attachments/1/2/v.ogg")
         assert await c.download("https://conn.example/relay/media/deadbeef")
     finally:
         _media.open_credentialed_url = orig  # type: ignore[assignment]
+        _media._open_public_url = orig_public  # type: ignore[assignment]
 
     assert len(seen) == 2
     for headers in seen:
@@ -417,11 +438,11 @@ async def test_disabled_client_refuses_rehosts_but_fetches_public_urls_without_a
         def __exit__(self, *_a):
             return False
 
-    def _fake_urlopen(req, timeout=None):
-        seen.append(dict(req.headers))
+    def _fake_public(url, *, headers, timeout, public_only):
+        seen.append(dict(headers))
         return _Resp()
 
-    monkeypatch.setattr("gateway.relay.media.open_credentialed_url", _fake_urlopen)
+    monkeypatch.setattr("gateway.relay.media._open_public_url", _fake_public)
     assert await c.download("https://cdn.discordapp.com/attachments/1/2/i.png")
     assert len(seen) == 1 and "Authorization" not in seen[0]
 
@@ -473,11 +494,11 @@ async def test_download_never_sends_bearer_to_foreign_origin_with_relay_path(mon
         def __exit__(self, *_a):
             return False
 
-    def _fake_urlopen(req, timeout=None):
-        seen.append((req.full_url, dict(req.headers)))
+    def _fake_public(url, *, headers, timeout, public_only):
+        seen.append((url, dict(headers)))
         return _Resp()
 
-    monkeypatch.setattr("gateway.relay.media.open_credentialed_url", _fake_urlopen)
+    monkeypatch.setattr("gateway.relay.media._open_public_url", _fake_public)
     c = RelayMediaClient("https://conn.example", "gw1", "sec")
     hostile = "https://evil.example/relay/media/abc.png"
     path = await c.download(hostile)
@@ -544,8 +565,9 @@ async def test_malformed_url_does_not_abort_later_attachments(monkeypatch):
     adapter._media_client = RelayMediaClient("https://conn.example", "gw1", "sec")
     event = _make_event(["https://[::1/relay/media/x", "https://conn.example/relay/media/good"])
     await adapter._localize_inbound_media(event)
-    bad, local = event.media_urls[0], Path(event.media_urls[1])
-    assert bad == "https://[::1/relay/media/x"  # not a re-host of ours: kept like any public URL
+    assert len(event.media_urls) == 1  # what cannot be parsed cannot be judged public: dropped with the note
+    assert event.text.endswith("[The user sent an attachment (file) that could not be retrieved.]")
+    local = Path(event.media_urls[0])
     assert local.is_file()
     local.unlink()
 

@@ -299,6 +299,7 @@ _R15_CASES = {
     "hermes_cli/memory_provider_migration.py": ("e2e_upgrade", "e2e_desktop_update"),
     "hermes_cli/source_build.py": ("e2e_upgrade", "e2e_desktop_update"),
     "hermes_cli/source_completion.py": ("e2e_upgrade", "e2e_desktop_update"),
+    "hermes_cli/web_routers/update_wait.py": ("e2e_upgrade", "e2e_desktop_update"),
     "apps/desktop/electron/update-marker.ts": ("desktop_updater", "e2e_desktop_update"),
     "apps/desktop/electron/handoff-result.ts": ("desktop_updater", "e2e_desktop_update"),
 }
@@ -875,6 +876,48 @@ def test_windows_arm64_is_path_gated_on_prs_and_fails_open_on_push_and_release()
         event_name="workflow_dispatch",
     )
     assert _reached(release_run, "tests-os", "os-tests-win-arm64") is not None
+
+
+_ENTRY = "plugin-catalog/foo.yaml"
+
+
+@pytest.mark.parametrize("event_name,files,inputs,jobs", [
+    ("pull_request", ["agent-catalog/foo.yaml"], {}, {"structural", "pinned-source-validate"}),
+    ("pull_request", ["agent-catalog/bundled/foo/SOUL.md"], {}, {"structural", "pinned-source-validate"}),
+    # A listed agent may name the plugin a catalog PR removes or moves.
+    ("pull_request", [_ENTRY, "agent/x.py"], {}, {"structural", "pinned-source-validate"}),
+    ("pull_request", ["agent/x.py", "contributors/emails/a@example.com"], {}, None),
+    ("push", [], {}, {"structural"}),
+    ("workflow_dispatch", [], {"release": True, "commit": "0" * 40}, {"structural"}),
+], ids=["pr-entry", "pr-bundled", "pr-plugin-entry", "pr-no-catalog-file", "push", "release"])
+def test_agent_admission_checks_run_in_ci_for_each_event(event_name, files, inputs, jobs):
+    run = _run_workflow(".github/workflows/ci.yaml", inputs=inputs,
+                        detect=_detect_outputs(cc.classify(files), event_name, inputs), event_name=event_name)
+    node = _reached(run, "agent-catalog-ci")
+    assert (set(node["jobs"]) if node else None) == jobs
+    if node:
+        assert (node["inputs"]["commit"] or "") == inputs.get("commit", "")
+    assert set(_on(_yaml(".github/workflows/agent-catalog-ci.yml"))) == {"workflow_call"}
+
+
+@pytest.mark.parametrize("event_name,files,inputs,jobs", [
+    ("pull_request", [_ENTRY], {}, {"structural", "pinned-source-validate"}),
+    ("pull_request", ["plugin-catalog/README.md", "agent/x.py"], {}, {"structural", "pinned-source-validate"}),
+    ("pull_request", ["agent/x.py", "contributors/emails/a@example.com"], {}, None),
+    # No pull request merge commit to diff: only the whole-directory check can run.
+    ("push", [], {}, {"structural"}),
+    ("workflow_dispatch", [], {}, {"structural"}),
+    ("workflow_dispatch", [], {"release": True, "commit": "0" * 40}, {"structural"}),
+], ids=["pr-entry", "pr-readme-and-code", "pr-no-catalog-file", "push", "dispatch", "release"])
+def test_catalog_admission_checks_run_in_ci_for_each_event(event_name, files, inputs, jobs):
+    run = _run_workflow(".github/workflows/ci.yaml", inputs=inputs,
+                        detect=_detect_outputs(cc.classify(files), event_name, inputs), event_name=event_name)
+    node = _reached(run, "plugin-catalog-ci")
+    assert (set(node["jobs"]) if node else None) == jobs
+    if node:
+        assert (node["inputs"]["commit"] or "") == inputs.get("commit", "")
+    # ci.yaml is the only thing that starts them, so a pull request never runs them twice.
+    assert set(_on(_yaml(".github/workflows/plugin-catalog-ci.yml"))) == {"workflow_call"}
 
 
 @pytest.mark.platforms("linux")

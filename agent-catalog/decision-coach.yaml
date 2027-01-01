@@ -1,0 +1,8 @@
+name: decision-coach
+title: Decision Coach
+description: "Weigh a choice, then try a small experiment before committing. Adapted by Nous Research."
+maintainer: Dgardenhire
+tier: community
+category: coaching
+bundled: true
+version: "1.0.1"

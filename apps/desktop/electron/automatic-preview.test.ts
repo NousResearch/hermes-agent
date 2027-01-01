@@ -13,26 +13,24 @@ vi.mock('node:path', async importOriginal => {
 
 const share = String.raw`\\nas\share`
 
-test('automatic preview checks skip shares on initial resolution and retries, but clicks still probe', () => {
-  const stat = vi.spyOn(fs, 'statSync').mockImplementation(() => {
-    throw new Error('missing')
-  })
+test('automatic preview checks skip shares on initial resolution and retries, but clicks still probe', async () => {
+  const stat = vi.spyOn(fs.promises, 'stat').mockRejectedValue(new Error('missing'))
 
   try {
     const local = String.raw`C:\work`
     const probe = (raw: string, base: string, automatic = true) =>
       resolvePreviewFilePath(raw, raw, base, share, local, automatic)
 
-    expect(() => probe('notes.txt', share)).toThrow(/network share/i)
+    await expect(probe('notes.txt', share)).rejects.toThrow(/network share/i)
     expect(stat).not.toHaveBeenCalled()
-    probe('notes.txt', local)
+    await probe('notes.txt', local)
     expect(stat).toHaveBeenCalledWith(`${local}\\notes.txt`)
     expect(stat.mock.calls.every(([name]) => String(name).startsWith(local))).toBe(true)
     stat.mockClear()
-    probe('notes.txt', share, false)
+    await probe('notes.txt', share, false)
     expect(stat).toHaveBeenCalledWith(`${share}\\notes.txt`)
     stat.mockClear()
-    probe('notes.txt', String.raw`\\wsl.localhost\Ubuntu`)
+    await probe('notes.txt', String.raw`\\wsl.localhost\Ubuntu`)
     expect(stat).toHaveBeenCalledWith(String.raw`\\wsl.localhost\Ubuntu\notes.txt`)
   } finally {
     stat.mockRestore()

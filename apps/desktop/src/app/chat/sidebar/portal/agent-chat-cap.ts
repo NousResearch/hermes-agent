@@ -53,6 +53,8 @@ export interface AgentChatBudgetInput {
     count: number
     showAll?: boolean
     active?: boolean
+    /** An open project folder inside an agent's card: it shares the rows, but has no card of its own. */
+    folder?: boolean
   }[]
 }
 
@@ -70,7 +72,7 @@ function computeUsableAgentPx(input: AgentChatBudgetInput): number {
   const screenPx = input.extraChromePx ?? (input.botScreenRows ?? 0) * BOT_SCREEN_ROW_PX
   const perAgentChromePx =
     input.machineCount * MACHINE_HEADER_PX +
-    input.openAgents.length * AGENT_CARD_CHROME_PX +
+    input.openAgents.filter(agent => !agent.folder).length * AGENT_CARD_CHROME_PX +
     input.collapsedAgentCount * COLLAPSED_AGENT_PX +
     screenPx +
     SAFETY_BUFFER_PX
@@ -110,9 +112,15 @@ export function computeAgentChatLimits(input: AgentChatBudgetInput): Record<stri
   let budgetRows = Math.floor(computeUsableAgentPx(input) / rowHeightFor(input.compact))
 
   // Reserve every open agent's baseline rows (full count if already expanded, else min(count, floor)).
+  // A lone chat past the floor is listed in place of the fold row it would need, so it is charged here.
   for (const agent of input.openAgents) {
-    const baseline = agent.showAll ? agent.count : Math.min(agent.count, AGENT_CHAT_CAP)
-    const foldRow = !agent.showAll && agent.count > baseline + 1 ? 1 : 0
+    const baseline = agent.showAll ? agent.count : agent.count === AGENT_CHAT_CAP + 1 ? agent.count : Math.min(agent.count, AGENT_CHAT_CAP)
+    const foldRow = !agent.showAll && agent.count > baseline ? 1 : 0
+
+    if (!agent.showAll) {
+      limits[agent.key] = Math.max(baseline, AGENT_CHAT_CAP)
+    }
+
     budgetRows -= baseline + foldRow
   }
 

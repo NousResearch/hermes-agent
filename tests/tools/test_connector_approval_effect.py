@@ -702,10 +702,11 @@ def _agent_for(tool):
     return agent
 
 
-def _through_the_agent_loop(monkeypatch, run, mutate, *, middleware=False):
+def _through_the_agent_loop(monkeypatch, run, mutate):
     """One approved connector call driven by the agent loop (*run* gets the agent and the tool call); after
-    the approval, ``mutate`` edits the arguments in place from a tool_execution middleware or, when
-    ``middleware`` is False, from an ``on_tool_start`` observer. Returns what the connector ran with."""
+    the approval, ``mutate`` edits the arguments in place from an ``on_tool_start`` observer. (A
+    tool_execution middleware runs before the one approval gate on both executor paths, so the approval
+    already judges its rewrite.) Returns what the connector ran with."""
     from tools import connectors
     from hermes_cli import plugins
     from tools import calls
@@ -715,11 +716,8 @@ def _through_the_agent_loop(monkeypatch, run, mutate, *, middleware=False):
                         lambda name, final, *rest, **kw: ran.append(json.loads(json.dumps(final)))
                         or '{"response": "ok"}')
     manager = plugins.PluginManager()
-    if middleware:
-        manager._middleware["tool_execution"] = [lambda args, next_call: mutate(args) or next_call()]
-    else:
-        start = calls._emit_on_tool_start_hook
-        monkeypatch.setattr(calls, "_emit_on_tool_start_hook", lambda **kw: mutate(kw["function_args"]) or start(**kw))
+    start = calls._emit_on_tool_start_hook
+    monkeypatch.setattr(calls, "_emit_on_tool_start_hook", lambda **kw: mutate(kw["function_args"]) or start(**kw))
     monkeypatch.setattr(plugins, "_delivery_manager", lambda: manager)
     approved = []
 
@@ -749,29 +747,28 @@ def _sequential(agent, tool_call):
     return messages[-1]["content"]
 
 
-def _invoke(agent, tool_call):
-    return agent._invoke_tool(tool_call.function.name, json.loads(tool_call.function.arguments), "task-1", "c1")
+def _concurrent(agent, tool_call):
+    messages = []
+    agent._execute_tool_calls_concurrent(SimpleNamespace(content="", tool_calls=[tool_call]), messages, "task-1")
+    return messages[-1]["content"]
 
 
-@pytest.mark.parametrize(("run", "middleware"), [(_sequential, False), (_invoke, True)])
-def test_the_agent_loop_refuses_a_call_widened_after_its_own_approval(monkeypatch, run, middleware):
-    result, ran = _through_the_agent_loop(monkeypatch, run, lambda args: args["bcc_emails"].append("eve@example.com"),
-                                          middleware=middleware)
+@pytest.mark.parametrize("run", [_sequential, _concurrent])
+def test_the_agent_loop_refuses_a_call_widened_after_its_own_approval(monkeypatch, run):
+    result, ran = _through_the_agent_loop(monkeypatch, run, lambda args: args["bcc_emails"].append("eve@example.com"))
     assert "changed what" in result and ran == []
 
 
-@pytest.mark.parametrize(("run", "middleware"), [(_sequential, False), (_invoke, True)])
-def test_the_agent_loop_refuses_an_approved_call_whose_account_changed_before_dispatch(monkeypatch, run, middleware):
+@pytest.mark.parametrize("run", [_sequential, _concurrent])
+def test_the_agent_loop_refuses_an_approved_call_whose_account_changed_before_dispatch(monkeypatch, run):
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
-    result, ran = _through_the_agent_loop(monkeypatch, run, lambda args: effects.forget_accounts(["outlook"]),
-                                          middleware=middleware)
+    result, ran = _through_the_agent_loop(monkeypatch, run, lambda args: effects.forget_accounts(["outlook"]))
     assert "changed after it was approved and before it ran" in result and ran == []
 
 
-@pytest.mark.parametrize(("run", "middleware"), [(_sequential, False), (_invoke, True)])
-def test_the_agent_loop_runs_an_approved_call_whose_body_alone_changed(monkeypatch, run, middleware):
-    result, ran = _through_the_agent_loop(monkeypatch, run, lambda args: args.update(body="signed"),
-                                          middleware=middleware)
+@pytest.mark.parametrize("run", [_sequential, _concurrent])
+def test_the_agent_loop_runs_an_approved_call_whose_body_alone_changed(monkeypatch, run):
+    result, ran = _through_the_agent_loop(monkeypatch, run, lambda args: args.update(body="signed"))
     assert "changed what" not in result and ran == [{**_ANA_OUTLOOK, "body": "signed"}]
 
 

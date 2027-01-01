@@ -379,7 +379,8 @@ def get_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
     if not force_refresh and copy is not None:
         disk_fresh = _is_fresh(cfg["url"], ttl_seconds, copy)
         cached = _in_process_catalog()
-        if disk_fresh and cached is not None and copy.mtime == _catalog_cache_source_mtime:
+        # The body too: two writes within one tick of the file clock carry the same mtime.
+        if disk_fresh and cached is not None and copy.mtime == _catalog_cache_source_mtime and copy.body == cached:
             return cached
         if not disk_fresh:
             # Stale-while-revalidate: serve the expired disk copy now and revalidate off-thread so the
@@ -421,8 +422,9 @@ def refresh_catalogs() -> bool:
     """The explicit refresh behind ``/model --refresh``, ``hermes model --refresh`` and ``model.options
     {refresh: true}``: drop every cached provider list and fetch backoff, then revalidate the manifest
     now (a 304 still counts as fresh). Blocking."""
-    from hermes_cli.models import clear_provider_models_cache
+    from hermes_cli.models import _probe_neg_cache, clear_provider_models_cache
     clear_provider_models_cache()
+    _probe_neg_cache.clear()  # also ask servers again that timed out a moment ago
     return bool(get_catalog(force_refresh=True))
 
 

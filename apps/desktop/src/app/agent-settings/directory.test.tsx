@@ -103,6 +103,18 @@ it('lands on the full-page Agents directory instead of auto-redirecting (HADESK-
   expect(screen.getByLabelText('route').textContent).toBe('/settings?agentProfile=research&connection=beta')
 })
 
+it('opens Hermes Market directly on Agents from the directory', () => {
+  render(
+    <MemoryRouter initialEntries={['/profiles']}>
+      <AgentDirectory onClose={vi.fn()} />
+      <Route />
+    </MemoryRouter>,
+    { wrapper: withQueries }
+  )
+  fireEvent.click(screen.getByRole('link', { name: 'Browse Hermes Market' }))
+  expect(screen.getByLabelText('route').textContent).toBe('/capabilities?tab=agents')
+})
+
 it('opens the shared AI accounts & keys row on Providers & Keys, not Account & Plan (HADESK-893)', () => {
   narrow = false
   render(
@@ -461,9 +473,8 @@ describe('Bot Mode roster sections on the Agents page', () => {
       [expect.stringMatching(/unassigned/i), 'Notes · Laptop']
     ])
     // The page's own count is still every agent.
-    expect(
-      window.document.querySelector('[data-slot="portal-section"] > [data-slot="portal-section-head"]')?.textContent
-    ).toBe('Your agents3')
+    const heading = screen.getByRole('heading', { name: 'Your agents' })
+    expect(heading.parentElement?.querySelector('.portal-section-meta')?.textContent).toBe('3')
 
     fireEvent.click(screen.getByRole('button', { name: `${en.common.collapse}: Research` }))
     expect(screen.queryByRole('button', { name: 'Literature · Laptop' })).toBeNull()

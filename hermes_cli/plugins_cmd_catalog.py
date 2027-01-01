@@ -18,13 +18,13 @@ import urllib.parse
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, Dict, List, NamedTuple, NoReturn, Optional
 
 from hermes_cli.plugin_catalog import (
     CATALOG_TIERS, PluginCatalogEntry, RemovedEntry, cached_removed_entries, entry_capability_summary, entry_from_mapping,
     filter_entries,
     find_catalog_entry_for_user, find_removed, get_live_catalog_entry, load_catalog_live, match_removed,
-    resolved_removed_entries,
+    resolved_removed_entries, shipped_name_note,
     _NAME_RE, _normalize_repo,
 )
 from pm.filesystem import is_junction
@@ -496,16 +496,17 @@ def installed_plugin_removal(name: str, plugin_dir) -> Optional[RemovedEntry]:
     return None
 
 
-def refuse_if_installed_removed(name: str, plugin_dir) -> None:
+def refuse_if_installed_removed(name: str, plugin_dir, *, remedy: str = "") -> None:
     """``PluginOperationError`` form of :func:`installed_plugin_removal` for ``update``/``enable``, which
-    otherwise keep pulling and activating code the catalog recalled."""
+    otherwise keep pulling and activating code the catalog recalled. *remedy* replaces the advice for an install."""
     from hermes_cli.plugins_cmd import PluginOperationError
     removed = installed_plugin_removal(name, plugin_dir)
     if removed is not None:
         raise PluginOperationError(
             f"Plugin '{name}' was removed from the Hermes plugin catalog: "
-            f"{removed.reason or 'no reason recorded'}. Remove it with `hermes plugins remove {name}`, "
-            "or reinstall with `hermes plugins install <source> --force --allow-removed` if you trust it.")
+            f"{removed.reason or 'no reason recorded'}. " + (remedy or (
+                f"Remove it with `hermes plugins remove {name}`, or reinstall with "
+                "`hermes plugins install <source> --force --allow-removed` if you trust it.")))
 
 
 _PRESERVE_SKIP = ("__pycache__", ".git", CATALOG_SIDECAR)
@@ -547,7 +548,7 @@ def _local_changes(target: Path) -> tuple[Optional[list[str]], list[str]]:
         raise PluginOperationError(
             f"Could not inspect local changes for '{target.name}': git executable is unavailable."
         )
-    status = _run_plugin_git(git_exe, target, "status", "--porcelain", "--ignored", "-z", "--untracked-files=all",
+    status = _run_plugin_git(git_exe, target, "status", "--porcelain", "--ignored", "-z", "--no-renames", "--untracked-files=all",
                              "--ignored=matching", timeout=30)
     if status.returncode != 0:
         detail = (status.stderr or status.stdout or "git status failed").strip()
@@ -706,11 +707,14 @@ class RepinResult(NamedTuple):
 _SURFACE_LABELS = {"capabilities": "host capabilities", "tools": "tools", "hooks": "hooks",
                    "middleware": "middleware", "model_providers": "model provider packages",
                    "python_dependencies": "Python dependencies", "desktop": "Desktop UI half",
-                   "requires_auth": "your sign-in for", "oauth": "your OAuth sign-in for"}
+                   "requires_auth": "your sign-in for", "oauth": "your OAuth sign-in for",
+                   "requires_env": "required environment variables", "mcp_servers": "MCP servers it starts or calls"}
 
 
 def plugin_surface(manifest: dict, tree: Path) -> dict[str, set]:
-    """What an installed tree exposes: declared host capabilities, tools, hooks, Python deps, Desktop half."""
+    """What an installed tree exposes: declared host capabilities, tools, hooks, Python deps, Desktop half,
+    required env var names and the MCP servers a portable package launches (names only, never values)."""
+    from hermes_cli.agent_plugins import mcp_launch_surface
     from hermes_cli.plugin_oauth import oauth_surface
     from hermes_cli.plugins_cmd import _declared_capabilities_from_manifest
     manifest = manifest or {}
@@ -722,6 +726,7 @@ def plugin_surface(manifest: dict, tree: Path) -> dict[str, set]:
                 return {str(x) for x in raw if isinstance(x, (str, int, float))}
         return set()
 
+    env = manifest.get("requires_env")
     return {
         "capabilities": set(_declared_capabilities_from_manifest(manifest, str(manifest.get("name") or "?"))),
         "tools": _list("provides_tools"), "hooks": _list("provides_hooks", "hooks"),
@@ -730,6 +735,8 @@ def plugin_surface(manifest: dict, tree: Path) -> dict[str, set]:
         "python_dependencies": _list("python_dependencies"), "requires_auth": _list("requires_auth"),
         "oauth": oauth_surface(manifest),
         "desktop": _desktop_surface(tree),
+        "requires_env": {str(e.get("name") if isinstance(e, dict) else e) for e in (env if isinstance(env, list) else ())},
+        "mcp_servers": mcp_launch_surface(tree),
     }
 
 
@@ -753,7 +760,7 @@ def _added(surface: str, old: set, new: set) -> set:
 
 def surface_delta(old: dict[str, set], new: dict[str, set]) -> dict[str, list[str]]:
     """``{surface: [added...]}`` for every surface the new tree widens; empty when nothing widened."""
-    delta = {k: sorted(_added(k, old.get(k, set()), new.get(k, set()))) for k in _SURFACE_LABELS}
+    delta = {k: sorted(map(str, _added(k, old.get(k, set()), new.get(k, set())))) for k in _SURFACE_LABELS}
     return {k: v for k, v in delta.items() if v}
 
 
@@ -1032,6 +1039,9 @@ def cmd_info(name: str) -> None:
         console.print(f"[red bold]✗ REMOVED from catalog: {removed.reason or 'no reason recorded'}"
                       f"{f' ({removed.date})' if removed.date else ''}[/red bold]")
         console.print()
+    if note := shipped_name_note(entry):
+        console.print(f"[yellow]⚠ {note}.[/yellow]")
+        console.print()
     held = catalog_hermes_error(entry)
     if held:
         from hermes_cli.config import recommended_update_command
@@ -1077,11 +1087,16 @@ def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
                 probe = (venv_command(root, selected_venv(root)), activation_environment(root))
         except Exception as exc:  # validation still runs; the probe reports what is missing
             print(f"dependency preparation failed: {exc}", file=sys.stderr)
-    report = validate_plugin_dir(Path(path), probe, entry, require_sdk=require_sdk)
+    print_validation_report(validate_plugin_dir(Path(path), probe, entry, require_sdk=require_sdk), as_json)
+
+
+def print_validation_report(report, as_json: bool) -> NoReturn:
+    """Print a plugin's or an agent package's admission report, then exit 0/1."""
     if as_json:
         print(json.dumps(report.to_dict(), indent=2))
         sys.exit(report.exit_code)
     from rich.markup import escape
+    from hermes_cli.plugins_cmd import _console
     console = _console()
     console.print()
     # Details, warnings and notes quote plugin and catalog-entry text (a reviewed finding's reason):
@@ -1091,6 +1106,10 @@ def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
                       + (f" [dim]— {escape(detail)}[/dim]" if detail else ""))
     for warning in report.warnings:
         console.print(f"[yellow]⚠ {escape(warning)}[/yellow]")
+    if report.files:
+        from hermes_cli.agent_files import inventory
+        for line in inventory(report.files, report.addresses):
+            console.print(escape(line), soft_wrap=True, highlight=False)
     if report.isolation:
         from hermes_cli.plugin_isolation_audit import IsolationReport
         iso = IsolationReport(report.isolation["verdict"], report.isolation["reasons"], report.isolation["notes"])

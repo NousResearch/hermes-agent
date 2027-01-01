@@ -34,6 +34,7 @@ from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
 from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM, FIRE_CLAIM_SKEW_SECONDS, FIRE_CLAIM_TTL_SECONDS
 from cron.env_settings import cron_env_setting
+from cron.output_retention import prune_job_output
 from cron.jobs_invariants import _validate_job_mode_invariants, validate_pause_options, validate_schedule_knobs
 from cron.jobs_tristate import normalize_catch_up as _normalize_catch_up, normalize_wrap_response
 from cron.jobs_model_pin import _main_model_pin
@@ -43,7 +44,7 @@ from cron.jobs_normalize import (
 )
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
-from cron import extra_fire, jobs_error_text, store_health
+from cron import extra_fire, jobs_error_text, oneshot_retry, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
 logger = logging.getLogger(__name__)
@@ -1254,16 +1255,21 @@ def compute_next_run(
         # Strictly-after guard for the DST fall-back hour (qwen-code#11723 class):
         # attaching the zone to a naive wall clock resolves the repeated autumn hour
         # to its EARLIER occurrence (fold=0), so a base inside the second occurrence
-        # got a "next run" up to an hour in the PAST — the fire path would re-fire
-        # immediately and re-anchor, looping. Try both folds of each candidate wall
-        # clock and return the earliest instant strictly after the base; a repeated
-        # hour has two instants, so two candidates always suffice.
+        # got a "next run" up to an hour in the PAST. Return the earliest instant strictly
+        # after the base, trying the second pass (fold=1) only for a job that runs in it:
+        # a fixed-time job whose run ended in the second pass fired a second time that
+        # night (jobs_time.repeated_hour_folds). A fixed-time job can have several slots in
+        # the repeated hour (``0,15,30,45 1 * * *``), so keep advancing until a candidate is
+        # strictly later; the repeated hour holds at most 60 minute slots, so 62 bounds it.
         base_ts = base_time.timestamp()
+        repeat = jobs_time.repeated_hour_second_pass(croniter, expr, base_time.astimezone(zone), zone)
         next_wall = it.get_next(datetime)
-        for _ in range(2):
-            for fold in (0, 1):
+        for _ in range(62):
+            for fold in jobs_time.repeated_hour_folds(expr):
                 candidate = next_wall.replace(tzinfo=zone, fold=fold)
                 if candidate.timestamp() > base_ts:
+                    if repeat is not None and repeat.timestamp() < candidate.timestamp():
+                        candidate = repeat
                     return candidate.isoformat()
             next_wall = it.get_next(datetime)
         return next_wall.replace(tzinfo=zone).isoformat()
@@ -1272,12 +1278,12 @@ def compute_next_run(
 
 # --- Ticker heartbeat (liveness signal for `hermes cron status`) ---
 
-def _write_marker(name: str, text: str, tmp_prefix: str) -> None:
+def _write_marker(name: str, text: str, tmp_prefix: str, *, fsync: bool = True) -> None:
     """Atomic (never torn) best-effort marker write; failures swallowed so markers never break the
     tick."""
     try:
         ensure_dirs()
-        atomic_write_text(_current_cron_store().cron_dir / name, text, tmp_prefix=tmp_prefix, mode=0o600)
+        atomic_write_text(_current_cron_store().cron_dir / name, text, tmp_prefix=tmp_prefix, mode=0o600, fsync=fsync)
     except Exception:
         pass
 
@@ -1296,9 +1302,11 @@ def record_ticker_heartbeat(success: bool = False) -> None:
     """
     # ``<epoch> <pid>``: a killed ticker's last stamp reads fresh for ~3 minutes, so a reader with no
     # other proof of the scheduler (the in-process serve/Desktop ticker) checks the writer is alive.
-    _write_marker("ticker_heartbeat", f"{time.time()} {os.getpid()}", ".hb_")
+    # Not fsynced: every served profile writes both stamps each minute, jobs or not, and a power loss that
+    # drops one also ended the ticker it vouched for. The next tick rewrites them.
+    _write_marker("ticker_heartbeat", f"{time.time()} {os.getpid()}", ".hb_", fsync=False)
     if success:
-        _write_marker("ticker_last_success", str(time.time()), ".hb_")
+        _write_marker("ticker_last_success", str(time.time()), ".hb_", fsync=False)
 
 
 def _read_marker_fields(name: str) -> list[str]:
@@ -1351,7 +1359,7 @@ def get_ticker_success_age() -> Optional[float]:
 def record_ticker_error(message: str) -> None:
     """Persist the latest tick failure so `cron status` (another process) can show WHY, not just
     staleness."""
-    _write_marker("ticker_last_error", f"{time.time()}\n{message.strip()}\n", ".terr_")
+    _write_marker("ticker_last_error", f"{time.time()}\n{jobs_error_text.sanitize_persisted_error(message.strip())}\n", ".terr_")
 
 
 def clear_ticker_error() -> None:
@@ -2126,7 +2134,9 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
         # the record from the stale-error re-arm while no longer describing where it is
         # parked. The next fire re-parks (with a fresh notice) if the window is still closed.
         from cron.quota_hold import clear_state as _clear_quota_hold
+        from cron.unreachable_retry import clear_state as _clear_retry
         _clear_quota_hold(updated)
+        _clear_retry(updated)  # a re-run parked under the old schedule
     elif "timezone" in updates and updated.get("state") != "paused":
         # The instant on file was computed in the OLD zone; leaving it would make the new
         # zone fire it at the wrong wall clock (or skip it). Only overwrite when the new
@@ -2142,6 +2152,7 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
     if shown_next_run and updated.get("next_run_at") != shown_next_run and effective_job_state(updated) != "paused":
         updated["next_run_at"] = shown_next_run
         updated.pop("pending_slot", None)
+    extra_fire.keep_moved_slot(job, updated, _hermes_now())
     _reject_terminal_activation(job, updated, job_id)
     return updated
 
@@ -2343,7 +2354,7 @@ def remove_job(job_id: str) -> bool:
             from cron.notepad import clear_notepad
             clear_notepad(canonical_id)
         except Exception:
-            logger.debug("Failed to clear notepad for removed job %s", canonical_id, exc_info=True)
+            logger.warning("Job %s was removed, but clearing its notes in cron/notepad.db failed", canonical_id, exc_info=True)
         # Prune the fire-fence lock entry so the registry doesn't grow monotonically.
         _fence_key = f"{_current_cron_store().cron_dir.resolve()}::{canonical_id}"
         with _fire_fence_locks_guard:
@@ -2549,6 +2560,8 @@ def mark_job_run(
                     job_id)
                 return False
         now = _hermes_now().isoformat()
+        from cron.unreachable_retry import clear_state, drop_retry, keep_retry, plan_retry
+
         extra = extra_fire.is_extra(job)  # read before the outcome clears the claim
         held = extra_fire.held_markers(job) if extra else {}
         _record_run_outcome(job, success, error, delivery_error, status, now, silent=silent)
@@ -2557,16 +2570,17 @@ def mark_job_run(
             from cron.scheduler_authority import replayable_completions as live
             job["canonical_completions"] = [*live(job_id, job.get("canonical_completions")), execution_id]
         if extra:  # a manual run: repeat budget and pending occurrence untouched
+            if success:
+                drop_retry(job)
             extra_fire.settle(job, now)
-        else:
+        elif success or not model_unreachable or not oneshot_retry.park(job):
             _advance_after_run(job, now, ladder_rung=ladder_rung)
         from cron import quota_hold
-        from cron.unreachable_retry import clear_state, plan_retry
 
         if not success and (model_unreachable or storage_busy) and not is_terminal_job(job):
             plan_retry(job, cause="storage_busy" if storage_busy else "model_unreachable")
-        else:
-            # Any run past the transient gate (either outcome) resets the re-run ladder.
+        elif success or not extra or not keep_retry(job, now, extra):  # a failed run-now keeps the parked re-run
+            # Any other run past the transient gate (either outcome) resets the re-run ladder.
             clear_state(job)
         if not success and quota_hold_seconds and not is_terminal_job(job):
             quota_hold.plan_hold(job, quota_hold_seconds, recover_consumed_fire=recover_consumed_fire)
@@ -2784,7 +2798,8 @@ def claim_job_for_fire(
         if (instant is not None
                 and datetime.fromisoformat(instant) - now >= timedelta(seconds=FIRE_CLAIM_SKEW_SECONDS)):
             instant = None
-        if not manual_fire and redelivered_occurrence_taken(job, occurrence, instant):
+        if not manual_fire and (extra_fire.moved_away(job, occurrence)
+                                or redelivered_occurrence_taken(job, occurrence, instant)):
             return False
         if instant and completed_occurrence(job, instant):
             if job.get("schedule", {}).get("kind") in {"cron", "interval"}:
@@ -2887,12 +2902,11 @@ def get_due_jobs() -> list[dict[str, Any]]:
     """Return all jobs due now. A recurring job more than one period stale (gateway down, or a run
     overran the interval) has its backlog collapsed — next_run_at fast-forwards so nothing
     burst-fires — but still fires ONCE now (via mark_job_run, consuming one ``repeat.times`` run),
-    avoiding the perpetual-defer loop for runs longer than interval + grace.
-
-    This prevents the perpetual-defer loop (#33315) where a job whose runtime exceeds ``interval + grace``
-    would be skipped forever.
+    avoiding the perpetual-defer loop (#33315) for runs longer than interval + grace.
     """
-    with _jobs_lock():
+    from cron.occurrences import shared_ledger_connection
+
+    with _jobs_lock(), shared_ledger_connection():  # one executions.db open per scan (#133883)
         return _get_due_jobs_locked()
 
 
@@ -3348,28 +3362,6 @@ def _cron_output_keep() -> int:
     return _cron_config_number("output_retention", _CRON_OUTPUT_DEFAULT_KEEP, int)
 
 
-def _prune_job_output(job_output_dir: Path, keep: int) -> int:
-    """Remove the oldest ``*.md`` run-output files beyond *keep*; returns count deleted. Filenames
-    are timestamps, so a reverse lexical sort is newest-first. Non-positive *keep* disables pruning;
-    failures are swallowed so they can never break output saving."""
-    if keep <= 0:
-        return 0
-    try:
-        files = sorted(
-            (f for f in job_output_dir.glob("*.md") if f.is_file()),
-            key=lambda f: f.name, reverse=True)
-    except OSError:
-        return 0
-    deleted = 0
-    for stale in files[keep:]:
-        try:
-            stale.unlink()
-            deleted += 1
-        except OSError as exc:
-            logger.debug("Failed to prune cron output %s: %s", stale.name, exc)
-    return deleted
-
-
 def save_job_output(job_id: str, output: str):
     """Save job output to file."""
     ensure_dirs()
@@ -3380,7 +3372,7 @@ def save_job_output(job_id: str, output: str):
     atomic_write_text(output_file, output, tmp_prefix=".output_", mode=0o600)
     _secure_file(output_file)
     # Bound per-job output growth so long-running deploys don't fill the disk (#52383).
-    _prune_job_output(job_output_dir, _cron_output_keep())
+    prune_job_output(job_output_dir, _cron_output_keep())
     return output_file
 
 

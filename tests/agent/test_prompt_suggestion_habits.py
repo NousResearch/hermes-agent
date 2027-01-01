@@ -1,4 +1,4 @@
-"""Tests for cross-session user prompt habits (agent/prompt_suggestion_habits.py)."""
+"""Tests for cross-session user prompt habits (agent/prompt_suggestion/habits.py)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent import prompt_suggestion, prompt_suggestion_habits as habits
+from agent import prompt_suggestion
+from agent.prompt_suggestion import habits
 
 
 def test_two_hit_promotion_and_latest_casing(tmp_path):
@@ -31,15 +32,24 @@ def test_two_hit_promotion_and_latest_casing(tmp_path):
         "line one\nline two",
         "/rewind",
         "!git status",
+        "[Kanban] task completed",
         "check https://example.com/pr/1",
         "email user@example.com",
         "look at @file:src/app.py",
         "open ~/src/app.py",
         "read /etc/passwd",
+        'open "/etc/passwd"',
+        "open C:/Users/bob/key.pem",
+        "open C:\\Users\\bob\\key.pem",
         "set FOO=bar",
-        "use sk-proj-1234567890",
-        "token ghp_abcdef1234567890",
+        "password: hunter2",
+        "api key: my-secret-value",
+        "Bearer abc123def456ghi789",
+        "Basic dXNlcjpwYXNz",
+        "use " + "sk-" + "proj-1234567890",
+        "token " + "ghp_" + "abcdef1234567890",
         "key abcdefghijklmnopqrstuvwxyz012345",
+        "jwt eyJhbGci.eyJzdWIi.SflKxwRJSM",
         "one two three four five six seven eight nine ten eleven",
         "a" * 81,
     ],
@@ -50,6 +60,12 @@ def test_noise_and_privacy_filters_reject_unsafe_inputs(tmp_path, bad):
     assert not habits.habits_path(tmp_path).exists()
 
 
+@pytest.mark.parametrize("good", ["run targeted tests", "bump to v1.2.3", "arm it", "check CI"])
+def test_benign_phrases_pass_filter(good):
+    assert habits.clean_habit_phrase(good) == good
+
+
+@pytest.mark.platforms("posix")
 def test_store_file_is_owner_only_0600(tmp_path):
     assert habits.record_user_prompt("check CI", hermes_home=tmp_path) is True
     mode = stat.S_IMODE(os.stat(habits.habits_path(tmp_path)).st_mode)
@@ -68,6 +84,18 @@ def test_bounded_store_keeps_promoted_ahead_of_one_offs(tmp_path):
     assert habits.top_habits(hermes_home=tmp_path, now=base + 1000) == ["arm it"]
     loaded = habits._load_entries(habits.habits_path(tmp_path))
     assert len(loaded) == habits.MAX_ENTRIES
+
+
+def test_full_promoted_store_still_learns_new_two_hit_habit(tmp_path):
+    base = 1_800_000_000.0
+    for i in range(habits.MAX_ENTRIES + 5):
+        habits.record_user_prompt(f"old habit {i}", hermes_home=tmp_path, now=base + i)
+        habits.record_user_prompt(f"old habit {i}", hermes_home=tmp_path, now=base + i + 0.5)
+
+    now = base + 10_000.0
+    habits.record_user_prompt("brand new habit", hermes_home=tmp_path, now=now)
+    habits.record_user_prompt("brand new habit", hermes_home=tmp_path, now=now + 1)
+    assert "brand new habit" in habits.top_habits(limit=20, hermes_home=tmp_path, now=now + 2)
 
 
 def test_recency_weighted_ranking_favors_active_habits(tmp_path):

@@ -335,7 +335,7 @@ def test_preservation_cleanup_works_for_non_segment_ids(kanban_env: Path, tmp_pa
     bad_archive = str(tmp_path / "archive-me")
     bad_delete = str(tmp_path / "delete-me")
     with kbc.connect_closing(board="alpha") as conn:
-        _insert_raw_task(conn, bad_archive, title="archive-me", status="ready")
+        _insert_raw_task(conn, bad_archive, title="archive-me", status="todo")  # ready is protected
         _insert_raw_task(conn, bad_delete, title="delete-me", status="ready")
 
         listed_ids = {t.id for t in kb.list_tasks(conn)}

@@ -1,0 +1,6 @@
+name: kanban
+version: 1.0.0
+description: "Refuses bad Kanban tool calls before they run: an unknown assignee or reviewer, an archive without a reason, a card unlinked from itself. On by default."
+kind: backend
+provides_hooks:
+  - pre_tool_call

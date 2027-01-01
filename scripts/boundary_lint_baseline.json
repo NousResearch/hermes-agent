@@ -157,6 +157,7 @@
     "plugins/image_gen/xai/__init__.py plugins.image_gen._common.load_image_gen_config": 1,
     "plugins/image_gen/xai/__init__.py plugins.image_gen._common.materialize_image": 1,
     "plugins/image_gen/xai/__init__.py plugins.image_gen._common.post_json": 1,
+    "plugins/kanban/__init__.py hermes_cli.kanban_validation.require_profile": 1,
     "plugins/kanban/dashboard/plugin_api.py agent.auxiliary_client.call_llm": 1,
     "plugins/kanban/dashboard/plugin_api.py agent.portal_tags.get_affinity_scope": 1,
     "plugins/kanban/dashboard/plugin_api.py agent.portal_tags.reset_affinity_scope": 1,

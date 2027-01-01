@@ -26,7 +26,9 @@ On name collision, later sources win — a user plugin named `disk-cleanup` woul
 
 ## Bundled plugins are opt-in
 
-Bundled plugins ship disabled. Discovery finds them (they appear in `hermes plugins list` and the interactive `hermes plugins` UI), but none load until you explicitly enable them:
+Bundled plugins ship disabled. Discovery finds them (they appear in `hermes plugins list` and the interactive `hermes plugins` UI), but none load until you explicitly enable them. The exceptions are bundled backends, platforms and model providers, which load on their own; in the table below those are [`kanban`](#kanban) and the `image_gen/*` backends.
+
+To enable one of the others by hand:
 
 ```bash
 hermes plugins enable disk-cleanup
@@ -40,7 +42,7 @@ plugins:
     - disk-cleanup
 ```
 
-This is the same mechanism user-installed plugins use. In-repo **bundled** plugins (`<repo>/plugins/`) are never auto-enabled — not on fresh install, not on upgrade. You always opt in explicitly.
+This is the same mechanism user-installed plugins use. Other in-repo **bundled** plugins (`<repo>/plugins/`) are never auto-enabled — not on fresh install, not on upgrade. You opt in explicitly.
 
 By contrast, **default catalog plugins** — official or verified entries in `plugin-catalog/` marked `default: true` (such as the official `hermes-mobile-app-connector` plugin for Hermes Mobile push notifications) — are installed and enabled once automatically during install, `hermes update`, or agent creation unless `security.allow_lazy_installs` is disabled. Disabling or removing a default catalog plugin is remembered across later updates; see [Plugin Catalog](./plugin-catalog.md) for details.
 
@@ -53,12 +55,13 @@ hermes plugins disable disk-cleanup
 
 ## Currently shipped
 
-The repo ships these bundled plugins under `plugins/`. All are opt-in — enable them via `hermes plugins enable <name>`.
+The repo ships these bundled plugins under `plugins/`. Enable the opt-in ones with `hermes plugins enable <name>`; `kanban` and the `image_gen/*` backends load without it.
 
 | Plugin | Kind | Purpose |
 |---|---|---|
 | `disk-cleanup` | hooks + slash command | Auto-track ephemeral files and clean them on session end |
 | `security-guidance` | hooks | Pattern-match dangerous code on `write_file`/`patch` and append a security warning (or block) — 25 rules (Apache-2.0 fork of Anthropic's `claude-plugins-official` patterns) |
+| `kanban` | hooks + dashboard tab | On by default. Refuses bad Kanban tool calls before they reach the board, and serves the Kanban board UI (`plugins/kanban/dashboard`). |
 | `image_gen/openai` | image backend | OpenAI GPT Image 2 and 2.5 Flare/Sunburst generation and editing (API key) |
 | `image_gen/openai-codex` | image backend | OpenAI image generation via Codex OAuth |
 | `image_gen/xai` | image backend | xAI `grok-2-image` backend |
@@ -137,6 +140,36 @@ The file is still written. The model reads the warning in the next turn's tool m
 **Disabling again:** `hermes plugins disable security-guidance`.
 
 **What it does not do (yet):** the upstream Anthropic plugin has two more layers — an LLM diff review on each agent turn that touched files, and an agentic commit-time review that traces data flow across files. Neither is ported. The agent can already run those reviews on demand via `delegate_task`.
+
+### kanban
+
+A `pre_tool_call` hook that checks the arguments of the agent-facing Kanban tools and refuses a bad call before the tool runs, so nothing is written. It is on by default; there is nothing to enable.
+
+| Tool | Refused when |
+|---|---|
+| `kanban_create`, `kanban_reassign` | `assignee` is supplied but is not an installed profile (the dispatcher would otherwise skip the card as non-spawnable forever) |
+| `kanban_request_review` | a supplied `reviewer` is not an installed profile |
+| `kanban_archive` | `reason` is missing, not a string, or blank |
+| `kanban_unlink` | `parent_id` and `child_id` are the same task |
+
+An unknown-profile refusal comes from the same `hermes_cli.kanban_validation` kernel the CLI uses and lists the available profiles. A missing assignee is left to the tool's own "assignee is required" error. The hook judges the model's raw arguments: a number or list sent where a name belongs is judged as its text form.
+
+Checks the board enforces for every surface (a reviewer's `sdlc-review` skill, forced skills, review-policy conflicts, reassign gates, dependency links, the decompose graph) stay in the board, so the CLI and dashboard keep them. Caller permissions (orchestrator-only, own-card and delegated-child rules) stay in the tools.
+
+**Where the hook does not run.** In the cases below the hook's refusals are absent; the board checks and caller permissions still apply.
+
+| Case | Hook |
+|---|---|
+| `hermes plugins disable kanban` (this also turns off the Kanban dashboard tab) | does not run |
+| Safe mode (`--safe-mode` / `HERMES_SAFE_MODE=1`) | does not run |
+| A safe-mode managed worker | does not run; the Kanban tools are not loaded there either |
+| A plugin calling `ctx.dispatch_tool(...)`, which invokes the tool handler directly | does not run |
+| Agent turns, ordinary managed workers, and the `hermes-tools` MCP bridge | runs |
+| CLI `hermes kanban ...` and the dashboard | not a tool call; these never had the tool-only checks |
+
+With the hook absent, `kanban_create` and `kanban_reassign` can store an assignee that no profile matches (the card is never spawned), `kanban_archive` archives without a reason, and `kanban_unlink` of a card from itself reports that nothing was removed. `kanban_request_review` still refuses an unknown reviewer, which the tool checks itself.
+
+**Disabling:** `hermes plugins disable kanban`.
 
 ### Langfuse (moved to the plugin catalog)
 

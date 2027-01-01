@@ -39,6 +39,29 @@ def _all_tool_schemas():
             yield value
 
 
+def test_archive_is_a_manual_move_except_for_work_in_flight():
+    # Archiving is open from every column except the work-in-flight ones, which the
+    # archive policy refuses (block first). The server enforces the same refusal.
+    assert all(W.can_move(k, kw.ARCHIVED) == (k not in kw.ARCHIVE_PROTECTED_STATUSES) for k in W.keys())
+    assert not any(W.can_move(k, "running") for k in W.keys())
+
+
+def test_can_move_is_total_over_task_statuses():
+    # Every value tasks.status can hold is a valid source; a same-column drop is not a move.
+    for src in kb.VALID_STATUSES:
+        assert not W.can_move(src, src)
+        assert any(W.can_move(src, dst) for dst in kb.VALID_STATUSES)
+
+
+@pytest.mark.parametrize("call", [
+    lambda: W.can_move("bogus", kw.ARCHIVED),
+    lambda: W.can_move("ready", "bogus"),
+])
+def test_unknown_column_keys_are_rejected_not_defaulted(call):
+    with pytest.raises(ValueError, match="unknown kanban workflow column"):
+        call()
+
+
 @pytest.mark.parametrize("mutate, message", [
     (lambda w: replace(w, columns=w.columns + (w.columns[0],)), "duplicate"),
     (lambda w: replace(w, columns=w.columns + (kw.Column(key=kw.ARCHIVED, label="A"),)), "reserved"),

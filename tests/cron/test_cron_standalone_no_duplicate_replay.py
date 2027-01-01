@@ -244,3 +244,66 @@ def test_a_maybe_delivered_attempt_is_never_erased_by_a_later_connect_failure(mo
     assert _queued_rows(t, "the report") == []
     assert len(attempts) >= 2  # the 5xx attempt went out, then the connect failure
     assert t.standalone_in_flight is True
+
+
+@pytest.mark.parametrize("live_failure, fallback_none, expected", [
+    ("connect", True, True),
+    ("connect", False, False),
+    ("partial", True, False),
+    ("uncertain", True, False),
+])
+def test_matrix_cron_queues_only_when_both_lanes_never_sent(monkeypatch, loop, caplog,
+                                                            live_failure, fallback_none, expected):
+    """The live Matrix verdict must survive the router and cron's conservative replay gate."""
+    aiohttp = pytest.importorskip("aiohttp")
+    import socket
+    from types import SimpleNamespace
+
+    from gateway.config import PlatformConfig
+    from gateway.delivery import DeliveryTransport
+    from gateway.platforms._shared import send_error
+    from plugins.platforms.matrix.adapter import MatrixAdapter, _create_matrix_session
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))  # bound but not listening: connection refused
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        config = PlatformConfig(enabled=True, token="test_token", extra={
+            "homeserver": url, "user_id": "@bot:example.org", "e2ee_mode": "off",
+        })
+        adapter = MatrixAdapter(config)
+        adapter._owner_profile = "primary"
+        sent = []
+
+        async def send_message_event(room, event_type, content):
+            if live_failure == "partial" and not sent:
+                sent.append(content)
+                return "$first"
+            if live_failure == "uncertain":
+                raise aiohttp.ServerDisconnectedError()
+            async with _create_matrix_session(None) as session:
+                async with session.put(url, json=content):
+                    pytest.fail("The bound socket must refuse the connection")
+
+        adapter._client = SimpleNamespace(send_message_event=send_message_event)
+        platform = Platform("matrix")
+        t = _target(loop, platform=platform, name="matrix")
+        t.pconfig = config
+        t.chat_id = "!room:example.org"
+        t.transport = DeliveryTransport(adapter, config, platform)
+
+        # The Matrix sender envelope is tested separately against a loopback homeserver.
+        # Exercise cron's real standalone dispatch and replay gate with either verdict.
+        async def standalone_fallback(*args, **kwargs):
+            return send_error("Matrix fallback failed", nothing_sent=fallback_none)
+
+        monkeypatch.setattr("gateway.outbound.send._send_to_platform", standalone_fallback)
+
+        content = "the report"
+        if live_failure == "partial":
+            content = "x" * adapter.max_message_length + "\n\ntail"
+        rows = _queued_rows(t, content)
+        assert t.standalone_in_flight is not fallback_none
+        assert [row["content"] for row in rows] == ([content] if expected else [])
+        assert len(sent) == (1 if live_failure == "partial" else 0)
+        if live_failure == "connect":
+            assert "Cannot connect to host" in caplog.text

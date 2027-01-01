@@ -1,4 +1,4 @@
-"""Skills Hub adapters for well-known endpoints, direct URLs, LobeHub, and browse.sh."""
+"""Skills Hub adapters for well-known endpoints, direct URLs, LobeHub, browse.sh, and browseapps.sh."""
 
 import hashlib
 import json
@@ -435,3 +435,202 @@ class BrowseShSource(SkillSource):
     def _slug_from_identifier(self, identifier: str) -> str:
         """'browse-sh/airbnb.com/search-listings-abc' -> 'airbnb.com/search-listings-abc'."""
         return identifier.removeprefix("browse-sh/")
+
+
+# --- browseapps.sh source adapter -------------------------------------------
+
+class BrowseAppsSource(SkillSource):
+    """browseapps.sh catalog of mobile app automation SKILL.md files (Android and iOS).
+
+    The catalog is ``/api/skills`` (JSON array of app, core, and kit skills); per-skill detail lives at
+    ``/api/skills/{slug}`` with ``skillMdUrl`` and optional ``references`` files under ``/.well-known/skills/``.
+    """
+
+    SOURCE_ID = "browse-apps"
+    CATALOG_URL = "https://browseapps.sh/api/skills"
+    SKILL_DETAIL_URL = "https://browseapps.sh/api/skills/{slug}"
+    _CACHE_KEY = "browse_apps_catalog"
+
+    def _fetch_catalog(self) -> list[dict]:
+        def compute():
+            data = _get_json(self.CATALOG_URL)
+            if isinstance(data, list):
+                return [item for item in data if isinstance(item, dict)]
+            if isinstance(data, dict):
+                skills = data.get("skills")
+                if isinstance(skills, list):
+                    return [item for item in skills if isinstance(item, dict)]
+            return None
+
+        return _memo_json(self._CACHE_KEY, compute) or []
+
+    def _item_to_meta(self, item: dict) -> Optional[SkillMeta]:
+        slug = item.get("slug", "")
+        name = item.get("name") or slug
+        if not isinstance(slug, str) or not slug or not isinstance(name, str) or not name:
+            return None
+        description = item.get("description") or item.get("title") or name
+        if not isinstance(description, str):
+            description = str(description)
+        if len(description) > 1024:
+            description = description[:1021] + "..."
+        raw_tags = item.get("tags")
+        tags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else []
+        raw_platforms = item.get("platforms")
+        platforms = [str(p) for p in raw_platforms] if isinstance(raw_platforms, list) else []
+        raw_refs = item.get("references")
+        references = raw_refs if isinstance(raw_refs, list) else []
+        raw_maps = item.get("appMapUrls")
+        app_map_urls = [str(u) for u in raw_maps] if isinstance(raw_maps, list) else []
+        page_url = item.get("pageUrl", "")
+        if not isinstance(page_url, str):
+            page_url = ""
+        return SkillMeta(
+            name=name,
+            description=description,
+            source=self.SOURCE_ID,
+            identifier=f"{self.SOURCE_ID}/{slug}",
+            trust_level="community",
+            tags=tags,
+            extra={
+                "slug": slug,
+                "title": item.get("title", ""),
+                "kind": item.get("kind", ""),
+                "verified": bool(item.get("verified", False)),
+                "platforms": platforms,
+                "category": item.get("category", ""),
+                "page_url": page_url,
+                "detail_url": page_url,
+                "source_url": item.get("sourceUrl", ""),
+                "skill_md_url": item.get("skillMdUrl", ""),
+                "app_map_urls": app_map_urls,
+                "references": references,
+            },
+        )
+
+    def search(self, query: str, limit: int = 10) -> list[SkillMeta]:
+        def fields(item):
+            return (
+                item.get("name", ""),
+                item.get("title", ""),
+                item.get("slug", ""),
+                item.get("description", ""),
+                item.get("category", ""),
+                item.get("kind", ""),
+                item.get("platforms", []),
+                item.get("tags", []),
+            )
+
+        return _first_matching(query.lower(), self._fetch_catalog(), fields, self._item_to_meta, limit)
+
+    def _catalog_item(self, identifier: str) -> Optional[dict]:
+        slug = self._slug_from_identifier(identifier)
+        return next((i for i in self._fetch_catalog() if i.get("slug") == slug), None) if slug else None
+
+    def inspect(self, identifier: str) -> Optional[SkillMeta]:
+        item = self._catalog_item(identifier)
+        return self._item_to_meta(item) if item else None
+
+    def fetch(self, identifier: str) -> Optional[SkillBundle]:
+        item = self._catalog_item(identifier)
+        if not item:
+            return None
+        slug = item["slug"]
+        detail = self._fetch_detail(slug)
+        md_url = self._resolve_skill_md_url(slug, item, detail)
+        content = _get_text(md_url) if md_url else None
+        if content is None:
+            return None
+        files: dict[str, str | bytes] = {"SKILL.md": content}
+        ref_files = self._fetch_references(slug, item, detail, md_url)
+        if ref_files is None:
+            return None
+        files.update(ref_files)
+        meta = self._item_to_meta(item)
+        return SkillBundle(
+            name=meta.name if meta else slug.split("/")[-1],
+            files=files,
+            source=self.SOURCE_ID,
+            identifier=f"{self.SOURCE_ID}/{slug}",
+            trust_level="community",
+            metadata={
+                "slug": slug,
+                "kind": item.get("kind", ""),
+                "verified": bool(item.get("verified", False)),
+                "platforms": meta.extra["platforms"] if meta else [],
+                "page_url": item.get("pageUrl", ""),
+                "source_url": item.get("sourceUrl", ""),
+                "skill_md_url": md_url,
+                "references": sorted(p for p in files if p != "SKILL.md"),
+            },
+        )
+
+    def _fetch_detail(self, slug: str) -> Optional[dict]:
+        data = _get_json(self.SKILL_DETAIL_URL.format(slug=quote(slug, safe="/")))
+        return data if isinstance(data, dict) else None
+
+    _UNSET = object()
+
+    def _resolve_skill_md_url(
+        self, slug: str, item: dict, detail: Any = _UNSET
+    ) -> Optional[str]:
+        """Prefer ``skillMdUrl`` from ``/api/skills/{slug}``, then catalog ``skillMdUrl``,
+        then a ``raw.githubusercontent.com`` ``sourceUrl``."""
+        if detail is self._UNSET:
+            detail = self._fetch_detail(slug)
+        for source_dict in (detail, item):
+            md_url = source_dict.get("skillMdUrl") if isinstance(source_dict, dict) else None
+            if isinstance(md_url, str) and md_url.startswith(("http://", "https://")):
+                return md_url
+        source_url = item.get("sourceUrl", "") if isinstance(item, dict) else ""
+        from utils import base_url_host_matches
+        return source_url if source_url and base_url_host_matches(source_url, "raw.githubusercontent.com") else None
+
+    def _fetch_references(
+        self, slug: str, item: dict, detail: Optional[dict], md_url: str
+    ) -> Optional[dict[str, str]]:
+        """Download reference files advertised by the detail endpoint (or relative to ``md_url``
+        if the detail endpoint was unavailable). Returns ``None`` if an advertised path is unsafe."""
+        candidates: list[tuple[str, str]] = []
+        if isinstance(detail, dict) and isinstance(detail.get("references"), list):
+            for entry in detail["references"]:
+                if isinstance(entry, dict) and isinstance(entry.get("path"), str) and entry["path"]:
+                    ref_url = entry.get("url")
+                    candidates.append((entry["path"], ref_url if isinstance(ref_url, str) else ""))
+        elif isinstance(item, dict) and isinstance(item.get("references"), list) and md_url:
+            md_netloc = urlparse(md_url).netloc
+            for ref_path in item["references"]:
+                if not isinstance(ref_path, str) or not ref_path:
+                    continue
+                try:
+                    safe_rel_path = _validate_bundle_rel_path(ref_path)
+                except ValueError:
+                    logger.warning("browse-apps skill %s advertised unsafe reference path: %r", slug, ref_path)
+                    return None
+                ref_url = urljoin(md_url, quote(safe_rel_path, safe="/"))
+                if urlparse(ref_url).netloc != md_netloc:
+                    return None
+                candidates.append((safe_rel_path, ref_url))
+
+        downloaded: dict[str, str] = {}
+        for ref_path, ref_url in candidates:
+            try:
+                safe_rel_path = _validate_bundle_rel_path(ref_path)
+            except ValueError:
+                logger.warning("browse-apps skill %s advertised unsafe reference path: %r", slug, ref_path)
+                return None
+            if safe_rel_path == "SKILL.md" or not ref_url.startswith(("http://", "https://")):
+                continue
+            ref_text = _get_text(ref_url)
+            if ref_text is None:
+                logger.warning(
+                    "browse-apps skill %s: reference %r could not be fetched from %s; skipping",
+                    slug, safe_rel_path, ref_url,
+                )
+                continue
+            downloaded[safe_rel_path] = ref_text
+        return downloaded
+
+    def _slug_from_identifier(self, identifier: str) -> str:
+        """'browse-apps/airbnb' -> 'airbnb'."""
+        return identifier.removeprefix("browse-apps/")

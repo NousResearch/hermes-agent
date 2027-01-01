@@ -23,7 +23,9 @@ from tools.skills_hub_github import GitHubAuth, GitHubSource, _filter_results_by
 from tools.skills_hub_models import SkillMeta, SkillSource, TRUST_RANK, _dedupe_by_trust, hub
 from tools.skills_hub_official import HermesIndexSource, OptionalSkillSource
 from tools.skills_hub_skillssh import SkillsShSource
-from tools.skills_hub_sources import BrowseShSource, LobeHubSource, UrlSource, WellKnownSkillSource
+from tools.skills_hub_sources import (
+    BrowseAppsSource, BrowseShSource, LobeHubSource, UrlSource, WellKnownSkillSource,
+)
 from utils import atomic_json_write, atomic_write_bytes, read_json_or_empty
 
 # Log-record parity with the origin module.
@@ -263,7 +265,9 @@ def _registry_prefixes() -> tuple[tuple[str, str], ...]:
     it was meant for. Bare owner/repo/path stays unresolved, ``github/<repo>/<skill>`` included:
     ``github`` is a GitHub account there."""
     return (
-        *((f"{cls.SOURCE_ID}/", cls.SOURCE_ID) for cls in (OptionalSkillSource, ClawHubSource, LobeHubSource, BrowseShSource)),
+        *((f"{cls.SOURCE_ID}/", cls.SOURCE_ID) for cls in (
+            OptionalSkillSource, ClawHubSource, LobeHubSource, BrowseShSource, BrowseAppsSource,
+        )),
         *((prefix, SkillsShSource.SOURCE_ID) for prefix in SkillsShSource._ID_PREFIX_ALIASES),
         (f"{WellKnownSkillSource.SOURCE_ID}:", WellKnownSkillSource.SOURCE_ID),
         ("http://", UrlSource.SOURCE_ID), ("https://", UrlSource.SOURCE_ID),
@@ -316,6 +320,7 @@ def create_source_router(auth: Optional[GitHubAuth] = None) -> list[SkillSource]
         ClawHubSource(),
         LobeHubSource(),
         BrowseShSource(),                 # browse.sh site-specific browser skills
+        BrowseAppsSource(),               # browseapps.sh mobile app skills
     ]
 
 

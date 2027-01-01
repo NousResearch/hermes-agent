@@ -211,6 +211,17 @@ def _owes_any() -> bool:
         return True
 
 
+def hand_backs_pending() -> bool:
+    """A claim some failed start could not hand back yet; the next ``tick`` in any profile retries it."""
+    from agent.subagents.resumable import _PENDING_HAND_BACKS
+    return bool(_PENDING_HAND_BACKS)
+
+
+def nothing_to_do() -> bool:
+    """``tick`` would do nothing in the bound profile, and that stays true until its config or store changes."""
+    return not hand_backs_pending() and not enabled() and not _owes_any()
+
+
 def _settle_disabled(now: float) -> None:
     if not _owes_any():
         return
@@ -461,6 +472,8 @@ def _gave_up_completion(record: dict[str, Any], reason: str, row: dict[str, Any]
         tail = next(iter(tails.values()), None)
     entry = {"task_index": index, "subagent_id": sid, "status": "failed", "summary": last.get("summary"),
              "error": f"automatic resume {reason}", "auto_gave_up": reason, "failure_reason": record.get("failure_reason"),
+             # The last stop's late steer still never landed: the give-up report (and its durable replay) carries it.
+             **({"missed_steer": last["missed_steer"]} if last.get("missed_steer") else {}),
              **({"transcript_tail": tail} if tail else {})}
     unit = {"delegation_id": gave_up_delegation_id(record["unit_id"], sid), "session_key": row.get("origin_session") or "",
             "origin_ui_session_id": row.get("origin_ui_session_id") or "", "parent_session_id": row["parent_session_id"],
@@ -580,19 +593,21 @@ def supersede_for_session(*, session_key: str = "", origin_ui_session_id: str = 
         parent_session_id=parent_session_id, promised_only=not enabled())) or 0)
 
 
-def dismiss(parent_agent: Any, sid: str) -> Optional[str]:
+def dismiss(parent_agent: Any, sid: str, *, claimed_only: bool = False) -> Optional[str]:
     """``delegate_task(action='stop')`` on a child that is not running but waits to resume: it never resumes on its
     own and its worktree pin is released (its transcript stays): ``"dismissed"``. None when there is no such record
     of this parent. With ``auto_resume`` off only a promised one is dismissed (its parent was told to stop it this way).
     A stop on a row the parent's own continue holds is recorded on it (``$.auto_cancel``): ``"recorded"``.
     The decision is taken on the row it is written to: a refused continue handing the row back in between would
-    otherwise make the cancel match nothing and lose the stop, so a row that moved is read and judged again."""
+    otherwise make the cancel match nothing and lose the stop, so a row that moved is read and judged again.
+    *claimed_only*: only that last case (a UI Stop on a child that is not live yet).
+    Return "unavailable" if storage cannot confirm the decision."""
     from agent.subagents.resumable import _CAS_TRIES, _db_path_for, _write as write
 
     def do(ledger):
         for _ in range(_CAS_TRIES):
             stored = ledger.get_subagent(subagent_id=sid)
-            if not _dismissable(stored, parent_agent):
+            if not _dismissable(stored, parent_agent, claimed_only):
                 return None
             # The parent's own continue holding it records the stop for its hand-back (``recorded``); an automatic
             # continue that claimed it but has not started it yet is cancelled too (``confirm_start``).
@@ -600,11 +615,20 @@ def dismiss(parent_agent: Any, sid: str) -> Optional[str]:
                 return done
             if ledger.get_subagent(subagent_id=sid) == stored:
                 return None  # nothing to change on an unmoved row
-        return None
-    return write(_db_path_for(parent_agent), do)
+        return "unavailable"
+    return write(_db_path_for(parent_agent), do, on_error="unavailable")
 
 
-def _dismissable(stored: Any, parent_agent: Any) -> bool:
+def stop_unregistered_continue(parent_agent: Any, sid: str) -> Optional[bool]:
+    """A UI Stop (Desktop, CLI dock, TUI) on a child that is not in the live registry: when *parent_agent*'s own
+    continue holds it and has not started it, record the stop on that claim (the ``stop_recorded`` path of
+    ``delegate_task(action='stop')``), so the continue never runs. False for anything else (not this parent's,
+    finished, waiting on an automatic resume, already running). None if storage could not confirm the stop."""
+    decision = dismiss(parent_agent, sid, claimed_only=True) if parent_agent is not None else None
+    return None if decision == "unavailable" else decision == "recorded"
+
+
+def _dismissable(stored: Any, parent_agent: Any, claimed_only: bool = False) -> bool:
     """Whether the parent may stop *stored* here: a child of its own waiting to resume, or one its own continue
     holds and has not run yet (a refused continue must not hand its promise back)."""
     from agent.subagents.registry import _owns_subagent_record
@@ -615,7 +639,8 @@ def _dismissable(stored: Any, parent_agent: Any) -> bool:
     state = record.get("state")
     owed_expired = state == "expired" and not record.get("auto_gave_up")
     manual_claim = state == "claimed" and not record.get("auto_claim")
-    waiting = state in ("resumable", SUPERSEDED) or owed_expired or (state == "claimed" and record.get("auto_claim"))
+    waiting = not claimed_only and (state in ("resumable", SUPERSEDED) or owed_expired
+                                    or (state == "claimed" and record.get("auto_claim")))
     if not (manual_claim or (waiting and (record.get("auto_promised") or enabled()))):
         return False
     return bool(_owns_subagent_record({"ancestor_owner_session_ids": record.get("owners") or ()}, parent_agent))

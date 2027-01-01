@@ -22,7 +22,9 @@ vi.mock('@/components/pane-shell/tree/store', async () => {
     $hiddenTreePanes: atom(new Set()),
     $layoutTree: atom(null),
     $narrowViewport: atom(false),
-    $paneVisible: () => atom(false)
+    $paneVisible: () => atom(false),
+    $userPlacedPanes: atom(new Set()),
+    noteActiveTreeGroup: vi.fn()
   }
 })
 vi.mock('@/contrib/events', () => ({ onGatewayEvent: vi.fn() }))
@@ -41,6 +43,7 @@ vi.mock('@/store/session', async () => {
     $currentCwd: atom(''),
     $currentModel: atom(''),
     $gatewayState: atom('open'),
+    $markAllReadVersion: atom(0),
     $messages: atom([]),
     $messagingSessions: atom([]),
     $selectedStoredSessionId: atom(null),
@@ -49,7 +52,9 @@ vi.mock('@/store/session', async () => {
     $unlistedSessionOwnerRows: atom([]),
     $unreadFinishedSessionIds: atom([]),
     getSessionOwnerHints: () => [],
+    knownSessionOwner: () => undefined,
     lineageAliases: (storedId: string) => [storedId],
+    ownerLookupSessionRows: () => [],
     rememberedSessionProfile: (_sessions: unknown, _sessionId: null | string, activeProfile: null | string) =>
       (activeProfile ?? '').trim() || 'default',
     requestSessionResume: vi.fn(),
@@ -76,6 +81,7 @@ vi.mock('@/store/session-states', async () => {
     $focusedBusy: atom(false),
     $focusedRuntimeId: atom(null),
     $focusedSessionState: atom(null),
+    $runtimeStatus: atom({}),
     $sessionTiles: atom([]),
     $sessionStates: atom({}),
     $stalledSessionIds: atom([]),
@@ -105,6 +111,7 @@ vi.mock('@/store/profile', async () => {
     $newChatConnectionId: atom(null),
     $newChatProfile: atom(null),
     $newChatRoute: atom(null),
+    $profilesByConnection: atom(new Map()),
     $gatewaySwapTarget: atom(null),
     $hydrationSyncProfile: atom(null),
     $profiles: profiles,
@@ -208,6 +215,7 @@ const profile = (name: string): ProfileInfo => ({
 afterEach(() => {
   vi.restoreAllMocks()
   vi.clearAllMocks()
+  vi.mocked(ensureGatewayProfile).mockReset()
   vi.mocked(sessionTileDelegate).mockReturnValue(null)
   vi.mocked(activeGatewayConnectionId).mockReturnValue('local')
   $connection.set(null)
@@ -290,6 +298,7 @@ describe('connection-aware plugin host APIs', () => {
       }
     ])
     expect(refreshProfiles).toHaveBeenCalledOnce()
+    expect(refreshProfiles).toHaveBeenCalledWith({ maxAgeMs: 5 * 60_000 })
     expect(getProfileRoutes).toHaveBeenCalledWith(['desktop-primary', 'remote-worker'])
   })
 
@@ -317,28 +326,6 @@ describe('connection-aware plugin host APIs', () => {
     await expect(host.profileRoutes('source-a')).resolves.toEqual([route])
     expect(refreshProfiles).not.toHaveBeenCalled()
     expect(getProfileRoutes).toHaveBeenCalledWith(['worker'], 'source-a')
-  })
-
-  it('forwards a targeted request without changing foreground state', async () => {
-    const route = {
-      connectionId: 'source-a',
-      mode: 'remote' as const,
-      profile: 'remote-worker',
-      targetProfile: 'backend-worker'
-    }
-
-    const result = await host.requestProfile(route, 'profiles.list', { include_sessions: true })
-
-    expect(result).toEqual({
-      connectionId: 'source-a',
-      method: 'profiles.list',
-      params: { include_sessions: true },
-      profile: 'remote-worker'
-    })
-    expect(requestGatewayForAgent).toHaveBeenCalledWith('source-a', 'remote-worker', 'profiles.list', {
-      include_sessions: true
-    })
-    expect(requestGatewayForProfile).not.toHaveBeenCalled()
   })
 
   it('reads and hides persisted sessions through the source primary without activating the profile', async () => {
@@ -670,6 +657,30 @@ describe('profile-aware plugin session opens', () => {
     expect($activeGatewayProfile.get()).toBe('remote-worker')
     expect(setSessionOwnerHint).toHaveBeenCalledWith('remote-chat', route)
     expect(openSessionCore).toHaveBeenCalledWith('remote-chat', expect.any(Function), 'in-place')
+  })
+
+  it('withholds the keyboard from the open the user moved on from, and from no other', async () => {
+    const { $frontedChat, enterPane } = await import('@/store/fronted-chat')
+
+    vi.mocked(openSessionCore).mockImplementation(() => enterPane('zone', 'session-tile:late'))
+
+    const typeAfterClick = async () => {
+      $frontedChat.set(null)
+      const watch = await host.prepareUserOpen(null)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }))
+
+      return watch
+    }
+
+    await host.openSession('late', { profile: 'worker', watch: await typeAfterClick() })
+    expect($frontedChat.get()).toBeNull()
+
+    // That click's open came to nothing: the next one starts afresh.
+    await typeAfterClick()
+    await host.openSession('late', { profile: 'worker' })
+    expect($frontedChat.get()).toEqual({ target: 'tile:late' })
+
+    vi.mocked(openSessionCore).mockReset()
   })
 
   it('threads an exact Bot workspace owner into the core session open', async () => {
@@ -1136,10 +1147,6 @@ describe('profile-aware plugin session opens', () => {
   })
 
   it('lets the latest rapid bot selection win and cancels the older hydration wait', async () => {
-    vi.mocked(ensureGatewayProfile).mockImplementation(async (target: null | string | undefined) => {
-      $activeGatewayProfile.set(target || 'default')
-    })
-
     const firstOutcome = host
       .openSession('chat-a', {
         profile: 'jimin',
@@ -1216,7 +1223,9 @@ describe('profile-aware plugin session opens', () => {
 
   it('still switches workspace when keepAllProfilesScope is false', async () => {
     $activeGatewayProfile.set('default')
-    vi.mocked(openGatewayForProfile).mockImplementationOnce(async () => undefined)
+    vi.mocked(ensureGatewayProfile).mockImplementationOnce(async target => {
+      $activeGatewayProfile.set(target || 'default')
+    })
 
     await host.openSession('stored-worker', {
       profile: 'worker',

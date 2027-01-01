@@ -1,5 +1,4 @@
 import { useStore } from '@nanostores/react'
-import { useState } from 'react'
 
 import { requestComposerSubmit } from '@/app/chat/composer/focus'
 import { Button } from '@/components/ui/button'
@@ -15,7 +14,9 @@ import { notifyError } from '@/store/notifications'
 import {
   $reviewCommitDefault,
   $reviewCommitMsgBusy,
+  $reviewFallbackMode,
   $reviewFiles,
+  $reviewIsRepo,
   $reviewScope,
   $reviewScopeTarget,
   $reviewShipBusy,
@@ -26,6 +27,7 @@ import {
   createOrOpenPr,
   generateCommitMessage
 } from '@/store/review'
+import { $commitDraft, $commitDraftKey, clearCommittedDraft, setCommitDraft } from '@/store/review-commit-draft'
 
 // One size for every glyph in the bar so the row reads as a set of peers.
 const ICON = '0.85rem'
@@ -38,17 +40,36 @@ export function ReviewShipBar() {
   const c = t.statusStack.coding
   const files = useStore($reviewFiles)
   const scope = useStore($reviewScope)
+  const isRepo = useStore($reviewIsRepo)
+  const fallbackMode = useStore($reviewFallbackMode)
   const ship = useStore($reviewShipInfo)
   const scopeTarget = useStore($reviewScopeTarget)
   const busy = useStore($reviewShipBusy)
   const generating = useStore($reviewCommitMsgBusy)
   const commitDefault = useStore($reviewCommitDefault)
-  const [message, setMessage] = useState('')
+  const message = useStore($commitDraft)
+  // Captured per render: a commit or a generated message lands in the repository it started in.
+  const draftKey = useStore($commitDraftKey)
   const prLabel = ship.pr?.url ? c.openPr : c.createPr
 
   const hasFiles = files.length > 0
   const canCommit = hasFiles && message.trim().length > 0 && !busy
   const canGenerate = hasFiles && !generating && !busy
+
+  if (fallbackMode) {
+    return (
+      <div
+        className="shrink-0 px-2 pb-1.5 text-center text-[0.64rem] text-(--ui-text-tertiary)"
+        data-suppress-pane-reveal-side=""
+      >
+        {c.readOnlyTurnDiff}
+      </div>
+    )
+  }
+
+  if (!isRepo) {
+    return null
+  }
 
   // Commit / push / PR operate on the working tree, so they only make sense for
   // the uncommitted scope — the branch / last-turn scopes are read-only views.
@@ -76,7 +97,7 @@ export function ReviewShipBar() {
     }
 
     void commitChanges(message, { push: action === 'commitPush' })
-      .then(() => setMessage(''))
+      .then(() => clearCommittedDraft(draftKey, message))
       .catch(err => notifyError(err, c.commit))
   }
 
@@ -88,7 +109,7 @@ export function ReviewShipBar() {
     }
 
     void generateCommitMessage(message)
-      .then(text => text && setMessage(text))
+      .then(text => text && setCommitDraft(draftKey, text))
       .catch(err => notifyError(err, c.generateCommitMessage))
   }
 
@@ -100,7 +121,7 @@ export function ReviewShipBar() {
         <Textarea
           className="field-sizing-content max-h-40 min-h-0 resize-none pr-9"
           disabled={generating}
-          onChange={event => setMessage(event.target.value)}
+          onChange={event => setCommitDraft(draftKey, event.target.value)}
           onKeyDown={event => {
             if ((event.metaKey || event.ctrlKey) && isSubmitEnter(event)) {
               event.preventDefault()

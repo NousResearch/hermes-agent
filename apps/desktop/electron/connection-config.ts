@@ -703,7 +703,13 @@ export interface ProfileRouteOptions {
   backendProfile?: null | string
   globalRemote?: boolean
   primaryProfile?: null | string
+  /** A named primary can itself be served by the root multiplexer. */
+  localPrimaryOwner?: null | string
   profileRemoteOverride?: boolean
+  /** That override is a URL/cloud gateway (`isUrlOverrideBackend`), not SSH or a plugin's launcher. */
+  profileUrlOverride?: boolean
+  /** That override is a managed SSH connection (a plugin's launcher or a URL gateway is not). */
+  profileSshOverride?: boolean
   /** The primary profile's own backend resolves to a remote host. */
   primaryRemoteActive?: boolean
   /** A desktop plugin's launcher runs the primary profile (a sandbox serving
@@ -713,6 +719,7 @@ export interface ProfileRouteOptions {
   ownEntry?: boolean
   /** `HERMES_DESKTOP_ISOLATED_BACKEND=1`: opt out of the host singleton. */
   isolatedBackend?: boolean
+  requestBody?: unknown
   requestMethod?: null | string
   requestPath?: null | string
 }
@@ -752,11 +759,14 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   'POST /api/skills/hub/install',
   'GET /api/skills/hub/official',
   'GET /api/skills/hub/preview',
+  'POST /api/skills/hub/review',
+  'POST /api/skills/hub/confirm',
   'GET /api/skills/hub/scan',
   'GET /api/skills/hub/search',
   'GET /api/skills/hub/sources',
   'POST /api/skills/hub/uninstall',
   'POST /api/skills/hub/update',
+  'POST /api/skills/hub/update-one',
   // Gateway lifecycle: the handlers take `?profile=` and already decide, per
   // profile, whether X has its own gateway or is served by the default
   // multiplexer (409 / restart the multiplexer). Spawning from the primary keeps
@@ -771,6 +781,7 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   // import) REFUSE an unnamed profile while several are served, so the query is
   // not optional here.
   'GET /api/memory',
+  'GET /api/memory/pending',
   'PUT /api/memory/provider',
   'POST /api/memory/reset',
   'GET /api/curator',
@@ -796,6 +807,16 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   'GET /api/linear/issue'
 ])
 
+const LOCAL_PRIMARY_SCOPED_PATTERNS: ReadonlyArray<RegExp> = [
+  /^POST \/api\/memory\/pending\/[^/]+\/(?:approve|discard)$/
+]
+
+function isLocalPrimaryScopedRoute(method: string, pathname: string): boolean {
+  const key = `${method} ${pathname}`
+
+  return LOCAL_PRIMARY_SCOPED_ROUTES.has(key) || LOCAL_PRIMARY_SCOPED_PATTERNS.some(pattern => pattern.test(key))
+}
+
 function localPrimaryRequestScope(opts: ProfileRouteOptions): boolean | null {
   const rawPath = String(opts.requestPath || '')
 
@@ -813,10 +834,9 @@ function localPrimaryRequestScope(opts: ProfileRouteOptions): boolean | null {
 
   const method = String(opts.requestMethod || 'GET').toUpperCase()
 
-  if (LOCAL_PRIMARY_SCOPED_ROUTES.has(`${method} ${pathname}`)) {
+  if (isLocalPrimaryScopedRoute(method, pathname)) {
     return true
   }
-
   // Action-status polls MUST land on the same backend as the endpoints that
   // spawned them: `_spawn_hermes_action` registers the (often dynamic, e.g.
   // `skills-install-<slug>-<hash>`) action name only in the spawning
@@ -997,6 +1017,13 @@ function resolveProfileBackendRoute(profile, opts: ProfileRouteOptions = {}): Pr
     return { backend: 'pool', descriptorProfile: null, scopePath: false }
   }
 
+  // Only the root can multiplex. A named profile owning its own socket cannot
+  // issue tickets for the root. Resolve default through its canonical gateway
+  // even for scopable reads, keeping the shared path for a root-owned primary.
+  if (scopedProfile === 'default' && opts.localPrimaryOwner && opts.localPrimaryOwner !== 'default') {
+    return { backend: 'pool', descriptorProfile: null, scopePath: false }
+  }
+
   const localScope = localPrimaryRequestScope(opts)
 
   if (localScope !== null) {
@@ -1035,8 +1062,19 @@ function pathWithGlobalRemoteProfile(path, profile, opts: ProfileRouteOptions = 
     return translated
   }
 
+  // A v1 per-profile SSH override runs one serve, but a host with several
+  // profiles still activates multi-profile hosting: the same routes need its
+  // remote profile named, not the local alias.
+  if (opts.profileSshOverride && needsExplicitProfileScope(translated, opts.requestMethod)) {
+    return pathWithProfileScope(
+      translated,
+      connectionScopeKey(opts.backendProfile) || connectionScopeKey(profile) || 'default',
+      opts.requestMethod || undefined
+    )
+  }
+
   if (!resolveProfileBackendRoute(profile, opts).scopePath) {
-    return path
+    return opts.profileUrlOverride ? pathNamingChatProfile(path, opts.backendProfile || profile, opts.requestBody) : path
   }
 
   return pathWithProfileScope(path, profile)
@@ -1058,7 +1096,8 @@ const SELF_PROFILE_QUERY_KEYS_BY_PATH: Record<string, string[]> = {
  * another concrete profile) and unfiltered paths pass through untouched. Used
  * by the v1 profile route above and by the registry SSH branch of the
  * `hermes:api` handler — both routes reach a backend whose namespace is the
- * remote profile, not the alias.
+ * remote profile, not the alias. `exact_profile=true` says the name came from
+ * the backend's own list, so it is never an alias.
  */
 function translateSelfProfileQuery(path, profile, backendProfile) {
   const scopedProfile = connectionScopeKey(profile)
@@ -1079,6 +1118,10 @@ function translateSelfProfileQuery(path, profile, backendProfile) {
   try {
     parsed = new URL(rawPath, 'http://hermes.local')
   } catch {
+    return path
+  }
+
+  if (parsed.searchParams.get('exact_profile') === 'true') {
     return path
   }
 
@@ -1141,23 +1184,110 @@ function pathWithProfileScope(path, profile, method?: string) {
 }
 
 export interface RegistryBackendRequestScope {
+  launcher?: unknown
   mode?: string
+  /** Desktop routing label stamped on a reused/backed descriptor. */
+  profile?: null | string
+  remoteKind?: string
   remoteProfile?: null | string
   sharedPrimary?: boolean
   sharedRemote?: boolean
+  source?: string
+  /** The live SSH config a dialled or reused primary descriptor carries. */
+  ssh?: { remoteProfile?: null | string }
+}
+
+/**
+ * Whether a backend is one profile's own URL/cloud override. Its gateway may serve several profiles.
+ * An SSH override runs as the profile, and a plugin's launcher refuses a request that names it.
+ */
+function isUrlOverrideBackend(backend: RegistryBackendRequestScope): boolean {
+  return backend.source === 'profile' && backend.remoteKind !== 'ssh' && !backend.launcher
+}
+
+/**
+ * A file request naming a chat (`session_id`, in the query or the body) names the chat's profile too: the gateway
+ * looks the chat up there, and refuses it in its own default profile (#174620). Requests naming no chat stay unscoped.
+ */
+function pathNamingChatProfile(path, profile, body?: unknown) {
+  const requestPath = String(path || '')
+  const chatInBody = Boolean((body as null | undefined | { session_id?: unknown })?.session_id)
+
+  return /^\/api\/(?:files|fs)\//.test(requestPath) && (chatInBody || /\?(?:.*&)?session_id=./.test(requestPath))
+    ? pathWithProfileScope(path, profile)
+    : path
+}
+
+/**
+ * Query-scoped routes that refuse an unnamed profile when the backend serves
+ * several (`destructive_profile` in `hermes_cli/web_routers/_common.py`). A
+ * private SSH serve is spawned for one profile, but a host with several
+ * profiles still activates multi-profile hosting at boot, so the handler
+ * rejects the request unless the path names its profile. Routes whose profile
+ * only arrives in the body are out of reach here.
+ */
+const SSH_EXPLICIT_PROFILE_PATTERNS: ReadonlyArray<RegExp> = [
+  /^GET \/api\/memory\/pending$/,
+  /^POST \/api\/memory\/pending\/[^/]+\/(?:approve|discard)$/,
+  /^POST \/api\/memory\/reset$/,
+  /^POST \/api\/curator\/run$/,
+  /^DELETE \/api\/webhooks\/[^/]+$/,
+  /^POST \/api\/webapp-access\/(?:start|stop|restart)$/,
+  /^DELETE \/api\/providers\/oauth\/[^/]+\/accounts\/[^/]+$/,
+  /^POST \/api\/ops\/transfer\/(?:chunk|restore|profiles\/undo|profiles)$/,
+  /^POST \/api\/ops\/(?:import-upload|import|hooks|checkpoints\/prune)$/,
+  /^DELETE \/api\/ops\/hooks$/,
+  /^DELETE \/api\/credentials\/pool\/[^/]+\/[^/]+$/,
+  /^DELETE \/api\/sessions\/empty$/,
+  /^POST \/api\/skills\/hub\/(?:review|confirm|install|uninstall|update|update-one)$/
+]
+
+function needsExplicitProfileScope(path, method?: string | null): boolean {
+  let pathname
+
+  try {
+    pathname = new URL(String(path || ''), 'http://hermes.local').pathname
+  } catch {
+    return false
+  }
+
+  const route = `${String(method || 'GET').toUpperCase()} ${pathname}`
+
+  return SSH_EXPLICIT_PROFILE_PATTERNS.some(pattern => pattern.test(route))
 }
 
 /**
  * Scope a REST path for a resolved registry backend. Local host backends and
  * shared remotes need an explicit profile query, including the primary profile
- * when Desktop attaches to a process launched under a different home;
- * isolated SSH backends already own one profile but may translate a Desktop
- * alias in an existing self-profile filter.
+ * when Desktop attaches to a process launched under a different home.
+ * Isolated SSH backends own one profile but may translate a Desktop alias in
+ * an existing self-profile filter, and still name that profile on the routes
+ * above: the serve can host several profiles even when Desktop dialled one.
  */
-function pathForRegistryBackendRequest(path, profile, backend: RegistryBackendRequestScope, method?: string) {
-  return backend.sharedRemote || backend.sharedPrimary || backend.mode === 'local'
-    ? pathWithProfileScope(path, profile, method)
-    : translateSelfProfileQuery(path, profile, backend.remoteProfile)
+function pathForRegistryBackendRequest(
+  path,
+  profile,
+  backend: RegistryBackendRequestScope,
+  method?: string,
+  body?: unknown
+) {
+  if (backend.sharedRemote || backend.sharedPrimary || backend.mode === 'local') {
+    return pathWithProfileScope(path, profile, method)
+  }
+
+  // A reused primary SSH backend carries the alias only on its live `ssh` block.
+  const remoteProfile = connectionScopeKey(backend.remoteProfile) || connectionScopeKey(backend.ssh?.remoteProfile)
+  const translated = translateSelfProfileQuery(path, profile, remoteProfile)
+  const scoped =
+    (backend.remoteKind === 'ssh' || backend.mode === 'ssh') && needsExplicitProfileScope(translated, method)
+      ? pathWithProfileScope(
+          translated,
+          remoteProfile || connectionScopeKey(profile) || connectionScopeKey(backend.profile) || 'default',
+          method
+        )
+      : translated
+
+  return isUrlOverrideBackend(backend) ? pathNamingChatProfile(scoped, remoteProfile || profile, body) : scoped
 }
 
 /**
@@ -1213,11 +1343,26 @@ function tokenPreview(value) {
 
 /**
  * Classify a gateway's auth mode from its public /api/status body.
- * `auth_required: true` → OAuth gate engaged; otherwise legacy token auth.
+ * `auth_required: true` → sign-in gate engaged; otherwise legacy token auth.
+ * A gate that lists `session-token` and no `native_pkce` flow has no sign-in to
+ * offer, only the provisioned token (#167625). Both are checked because v0.19.1
+ * to v0.20.1 also omit `native_pkce` for username/password gateways.
  * Returns 'oauth' | 'token'.
  */
 function authModeFromStatus(statusBody) {
-  return statusBody && statusBody.auth_required ? 'oauth' : 'token'
+  if (!statusBody?.auth_required) {
+    return 'token'
+  }
+
+  const { auth_flows: flows, auth_providers: providers } = statusBody
+
+  const tokenOnly =
+    Array.isArray(flows) &&
+    !flows.includes('native_pkce') &&
+    Array.isArray(providers) &&
+    providers.includes('session-token')
+
+  return tokenOnly ? 'token' : 'oauth'
 }
 
 /**
@@ -1253,11 +1398,14 @@ function resolveAuthMode(inputAuthMode, existingAuthMode) {
  * need to know whether an unexpired access token is present right now.
  */
 function cookiesHaveSession(cookies) {
-  if (!Array.isArray(cookies)) {
-    return false
-  }
+  return sessionCookieValues(cookies).length > 0
+}
 
-  return cookies.some(c => c && isCookieVariant(c.name, AT_COOKIE_VARIANTS) && c.value)
+/** The access-token values in `cookies`: a renewal tells the new session from the refused one by them. */
+function sessionCookieValues(cookies): string[] {
+  return Array.isArray(cookies)
+    ? cookies.filter(c => c && isCookieVariant(c.name, AT_COOKIE_VARIANTS) && c.value).map(c => c.value)
+    : []
 }
 
 /**
@@ -1297,6 +1445,7 @@ export {
   hostLabelFromBaseUrl,
   isGatewayAuthRejection,
   isSessionTokenCookieName,
+  isUrlOverrideBackend,
   localProfileEntry,
   modeIsRemoteLike,
   normalizeLauncherUrl,
@@ -1324,6 +1473,7 @@ export {
   RT_COOKIE_VARIANTS,
   sanitizeRemoteHeaderValue,
   savedProfileSsh,
+  sessionCookieValues,
   sshScopeKey,
   tokenPreview,
   translateSelfProfileQuery,

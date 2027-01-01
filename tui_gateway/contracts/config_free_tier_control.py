@@ -43,9 +43,12 @@ class ConfigGetResult(Result):
     """Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,
     ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,
     ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.
-    ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``)."""
+    ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``).
+    ``managed`` is ``True`` only for ``approvals.mode`` / ``approval_mode`` when a write
+    here would be refused (an administrator pin, or a package-managed install)."""
 
     value: str | bool | None = None
+    managed: bool | None = None
     display: str | None = None
     tool_progress: str | None = None
     model: str | None = None
@@ -144,6 +147,10 @@ class SetupRuntimeCheckResult(Result):
     error: str | None = None
     #: ``local_runtime_unavailable``: the selected model is the managed local server and it is down.
     error_code: str | None = None
+    #: On failure: another provider this profile holds a key or login for, so a client can offer a
+    #: model switch instead of first-time setup. Absent when there is none or one provider was named.
+    other_provider: str | None = None
+    other_provider_label: str | None = None
     free_tier_route: bool | None = None
     profile: str | None = None
 
@@ -384,10 +391,12 @@ class SharedMetricsUpdateRunParams(ProfileParams):
     hand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the
     backend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``
     download|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall
-    time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known."""
+    time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known,
+    ``failure_class`` a closed reason for a failed run (anything else reads ``unknown``)."""
 
     outcome: str
     failed_stage: str | None = None
+    failure_class: str | None = None
     mechanism: str | None = None
     duration_ms: float | None = None
     from_commit_date: float | None = None
@@ -518,7 +527,7 @@ _ConnectionKind = Literal["cloud", "local", "remote", "ssh"]
 
 
 class SharedMetricsDesktopConnectionInventory(Params):
-    """Counts read from the saved-connection registry when the day is reported; no label, host, URL or id."""
+    """Saved connection counts and optional layout at report time; no label, host, URL or id."""
 
     saved_ssh: int = 0
     saved_remote: int = 0
@@ -531,6 +540,11 @@ class SharedMetricsDesktopConnectionInventory(Params):
     cloud_synced: int = 0
     cloud_manual: int = 0
     access_headers: int = 0
+    # Older renderers send no layout. Never infer their preferences from current defaults.
+    sidebar_style: Literal["cards", "slim", "rows"] | None = None
+    portal_density: Literal["comfortable", "compact"] | None = None
+    session_list_density: Literal["compact", "comfortable", "detailed"] | None = None
+    shell: Literal["redesign", "classic"] | None = None
 
 
 class SharedMetricsDesktopConnectionSwitch(Params):
@@ -599,6 +613,9 @@ class ModelCapabilities(Result):
     # The model's explicitly declared effort levels (config ``reasoning_efforts`` or the managed
     # catalog, ``agent.reasoning_effort.explicit_route_efforts``); absent = the full ladder.
     reasoning_efforts: list[str] | None = None
+    # The level ``agent.reasoning_overrides`` sets for the model (``none`` = thinking off); absent = the
+    # profile's ``agent.reasoning_effort`` applies.
+    configured_effort: str | None = None
 
 
 class ProviderLimit(Result):
@@ -693,7 +710,8 @@ class ProviderUsage(Result):
 
 class ModelOptionProvider(OpenModel):
     """One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field
-    the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path)."""
+    the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path,
+    ``usage_pending`` a single login whose usage is still being read in the background)."""
 
     slug: str
     name: str
@@ -712,6 +730,7 @@ class ModelOptionProvider(OpenModel):
     capabilities: dict[str, ModelCapabilities] | None = None
     pricing: dict[str, ModelPricing] | None = None
     pricing_pending: bool | None = None
+    usage_pending: bool | None = None
     free_tier: bool | None = None
     free_tier_pending: bool | None = None
     free_tier_row: bool | None = None
@@ -724,18 +743,29 @@ class ModelOptionProvider(OpenModel):
     usage_basis: str | None = None
     usage_basis_name: str | None = None
     usage_free_models: list[str] | None = None
+    # A server of the user's own (custom endpoint, LM Studio) that was just asked for its models and could not be reached.
+    unreachable: bool | None = None
     limit: ProviderLimit | None = None
     usage: ProviderUsage | None = None
+    # Listed model -> the text a client confirms before it stores that model for a NEW chat (a data-training
+    # tier). A pick in an existing chat is asked by the switch itself (``confirm_required``).
+    selection_warnings: dict[str, str] | None = None
+
+
+class PickerFallbackRoute(Result):
+    model: str
+    provider: str
 
 
 class ModelOptionsResult(Result):
     providers: list[ModelOptionProvider]
     model: str = ""
     provider: str = ""
+    serving_fallback: PickerFallbackRoute | None = None
 
 
 method("model.options", params=ModelOptionsParams, result=ModelOptionsResult,
-       doc="Provider/model inventory for the picker, layered over the session's live provider when given.")
+       doc="Provider/model inventory with the session's selection and, during provider fallback, the serving route.")
 
 
 # ── image.generate ────────────────────────────────────────────────────────────────────────────
@@ -899,6 +929,7 @@ method("session.control.read", params=SessionControlReadParams, result=SessionCo
 
 
 class SessionControlAction(WireEnum):
+    goal_edit = "goal.edit"
     goal_pause = "goal.pause"
     goal_resume = "goal.resume"
     goal_clear = "goal.clear"
@@ -915,7 +946,11 @@ class SessionControlAction(WireEnum):
 
 
 class SessionControlArgs(Params):
-    """``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``."""
+    """Goal edits compare the original title before applying text; subgoal indices are 1-based.
+    ``expected_created_at`` names the goal round (a goal set again with the same text is another)."""
+
+    expected_title: str | None = None
+    expected_created_at: float | None = None
 
     text: str | None = None
     index: int | None = None
@@ -943,6 +978,7 @@ class SessionControlDispatch(Result):
 class SessionControlResult(Result):
     control: SessionControlSnapshot
     dispatch: SessionControlDispatch
+    goal_resume: str | None = None
 
 
 method("session.control", params=SessionControlParams, result=SessionControlResult,

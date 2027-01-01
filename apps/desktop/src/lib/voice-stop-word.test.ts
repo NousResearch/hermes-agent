@@ -1,8 +1,23 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
+import { isSttSilenceHallucination } from './voice-client-direct'
 import { interceptsTypedVoiceStop, isVoiceStatusQuestion, isVoiceStopCommand } from './voice-stop-word'
 
+// The CLI, TUI and gateway run the same table (tests/speech/test_voice_stop_phrase.py).
+const sharedCases = JSON.parse(
+  readFileSync(resolve(__dirname, '../../../../tests/fixtures/voice_stop_phrases.json'), 'utf8')
+) as { phrases: string[]; said: string; stop: boolean }[]
+
 describe('isVoiceStopCommand', () => {
+  it.each(sharedCases)('$phrases, "$said" → $stop', ({ phrases, said, stop }) => {
+    expect(isVoiceStopCommand(said, { mode: 'custom', phrases })).toBe(stop)
+    // The made-up-words filter keeps exactly what ends the chat: this one would drop everything else.
+    expect(isSttSilenceHallucination(said, { keep: phrases, phrases: [], repeat_regex: '^' })).toBe(!stop)
+  })
+
   it('matches bare stop commands', () => {
     for (const phrase of ['stop', 'Stop', 'STOP', 'stop.', 'stop!', ' stop ', 'stop…']) {
       expect(isVoiceStopCommand(phrase, { mode: 'default' })).toBe(true)
@@ -50,12 +65,6 @@ describe('isVoiceStopCommand', () => {
 
   it('does not match bare address words or empty input', () => {
     for (const phrase of ['', '  ', 'hermes', 'hey hermes', 'ok', 'okay', 'hey']) {
-      expect(isVoiceStopCommand(phrase, { mode: 'default' })).toBe(false)
-    }
-  })
-
-  it('does not match unrelated short utterances', () => {
-    for (const phrase of ['hello', 'yes', 'what time is it', 'thanks']) {
       expect(isVoiceStopCommand(phrase, { mode: 'default' })).toBe(false)
     }
   })

@@ -123,3 +123,33 @@ def test_a_present_writer_row_that_holds_no_readable_text_is_refused_until_the_r
     _drop_meta(holder, WRITER_KEY)
     assert store.runtime.begin_epoch(instance_id="a") == first + 1
     assert json.loads(holder.get_meta(WRITER_KEY)) == running_release().to_record()
+
+
+def test_uppercase_state_meta_tables_are_not_treated_as_absent():
+    import sqlite3
+    from contextlib import closing
+    from persistence.sqlite.authority.state_compat import activate_for_running_build, read_state_compat_facts
+
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("CREATE TABLE STATE_META (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("CREATE TABLE SCHEMA_VERSION (version INTEGER)")
+        conn.execute("CREATE TABLE RUNTIME_EPOCH (singleton INTEGER PRIMARY KEY, epoch INTEGER)")
+        conn.execute("INSERT INTO SCHEMA_VERSION VALUES (36)")
+        conn.execute("INSERT INTO RUNTIME_EPOCH VALUES (1, 7)")
+        conn.execute("INSERT INTO STATE_META VALUES (?, '{}')", (FEATURE_MARKER_PREFIX + "detached_worker_hold",))
+        conn.execute("INSERT INTO STATE_META VALUES (?, ?)", (WRITER_KEY, _NEWER_STAMP))
+
+        facts = read_state_compat_facts(conn)
+        assert facts["declared"] == frozenset({"detached_worker_hold"})
+        assert facts["schema_version"] == 36
+        assert facts["runtime_epoch"] == 7
+        with pytest.raises(IncompatibleSavedState) as exc:
+            activate_for_running_build(conn)
+        assert exc.value.verdict.blocking_features == ("detached_worker_hold",)
+
+        # Unreadable writer stamp in uppercase STATE_META is also refused as UNVERIFIED.
+        conn.execute("DELETE FROM STATE_META WHERE key = ?", (FEATURE_MARKER_PREFIX + "detached_worker_hold",))
+        conn.execute("UPDATE STATE_META SET value = '{torn' WHERE key = ?", (WRITER_KEY,))
+        with pytest.raises(IncompatibleSavedState) as torn:
+            activate_for_running_build(conn)
+        assert torn.value.verdict.status is CompatStatus.UNVERIFIED

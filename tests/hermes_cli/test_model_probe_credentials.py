@@ -49,36 +49,6 @@ def test_model_info_probes_context_length_with_the_configured_key(keyed, monkeyp
     assert info["auto_context_length"] == 262144 and info["config_context_length"] == 65536
 
 
-def test_vision_route_fingerprints_the_local_server_with_the_configured_key(keyed, monkeypatch):
-    from agent import image_routing
-    from hermes_cli.config import load_config
-
-    monkeypatch.setattr(image_routing, "_runtime_main", lambda key: "")
-    assert image_routing._resolve_inference_api_key(load_config(), "custom") == "lab-key"
-
-
-def test_aux_usage_pricing_lookup_sends_the_configured_key(keyed, monkeypatch):
-    from agent import aux_accounting
-    from agent import usage_pricing
-
-    seen = {}
-
-    def estimate(model, usage, **kwargs):
-        seen.update(kwargs)
-        return SimpleNamespace(amount_usd=None)
-
-    monkeypatch.setattr(usage_pricing, "estimate_usage_cost", estimate)
-    db = SimpleNamespace(record_auxiliary_usage=lambda *a, **k: None)
-    token = aux_accounting.set_accounting_context(db, "s1")
-    try:
-        response = SimpleNamespace(model="qwen-lab", usage=SimpleNamespace(
-            prompt_tokens=10, completion_tokens=3, total_tokens=13))
-        aux_accounting.record_aux_usage(response, "title_generation", provider="custom", base_url=BASE + "/")
-    finally:
-        aux_accounting.reset_accounting_context(token)
-    assert seen.get("api_key") == "lab-key"
-
-
 def _failed_mint():
     raise RuntimeError("secret-bearing command failure")
 

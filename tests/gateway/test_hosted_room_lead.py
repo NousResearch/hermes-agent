@@ -88,6 +88,25 @@ def test_unaddressed_message_wakes_only_who_the_lead_picks(room_db):
     assert (_plan(room_db, seq).status, _plan(room_db, seq).reason) == ("settled", "silent_round")
 
 
+def test_a_recorded_assignment_stands_when_the_member_it_names_is_renamed_before_the_receipt(room_db):
+    """The lead named the member by its profile name; replaying the answer after the rename would not find it."""
+    _lead_room(room_db)
+    members = [{**member, "handle": "kernel"} if member["profile"] == "linus" else member for member in MEMBERS]
+    routing = _plan(room_db, _say(room_db, "The build is slow, can someone look?"))
+
+    def publish(profile):
+        room = {**_room(room_db), "members": [
+            {**member, "profile": profile} if member["profile"] == "linus" else member for member in members]}
+        return discussion.plan_publication(
+            room, _events(room_db), routing.task, status="settled", result={"text": '{"assign": ["linus"]}'},
+            local_profiles=(*PROFILES, profile)).events
+
+    first = hosted_rooms.append_event(room_db, placement="profile", **publish("linus")[0].append_kwargs(ROOM_ID))
+    assert first["payload"]["member_ids"] == ["member-linus"]
+    again = [hosted_rooms.append_event(room_db, placement="profile", **event.append_kwargs(ROOM_ID)) for event in publish("torvalds")]
+    assert (again[0]["seq"], again[0]["payload"]) == (first["seq"], first["payload"]) and again[1]["kind"] == "turn.settled"
+
+
 @pytest.mark.parametrize("answer", ["Linus should take it", '{"assign": ["@all"]}', '{"assign": []}', "(pass)"])
 def test_a_routing_answer_naming_no_member_wakes_the_lead_alone_never_everyone(room_db, answer: str):
     _lead_room(room_db)
@@ -296,10 +315,9 @@ def test_batch_bounded_member_turn_publishes_its_real_reply(routing: str):
     assert message.payload["text"] == "Review @bob"
 
 
-@pytest.mark.parametrize("mention", ["@hermes", "@default"])
-@pytest.mark.parametrize("routing_ctx", [
-    {"routing": "lead", "lead_member_id": "m-research"},
-    {"routing": "auto"},
+@pytest.mark.parametrize(("mention", "routing_ctx"), [
+    ("@hermes", {"routing": "lead", "lead_member_id": "m-research"}),
+    ("@default", {"routing": "auto"}),
 ])
 def test_alias_mention_bypasses_lead_and_auto_routing(mention: str, routing_ctx: dict[str, str]):
     """Core aliases (@hermes/@default) directly address a machine-named default without routing."""

@@ -1,10 +1,15 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { $diskPluginsScanPending } from '@/contrib/runtime-loader'
+import { sessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
+import { $diskPluginsScanPending } from '@/contrib/plugins-store'
 import { getSession } from '@/hermes'
 import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
-import { announceNewSessionDraftKey } from '@/store/composer'
+import { useStoresSelector } from '@/lib/use-session-slice'
+import { cloudMachineAsleep } from '@/store/cloud-machine-sleep'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $fleetRoster } from '@/store/fleet-roster'
 import {
   type FocusedChat,
   focusedChatRow,
@@ -12,14 +17,20 @@ import {
   ownerHasListed,
   setLastFocusedChat
 } from '@/store/last-focused-chat'
+import { $launchRestore, settleLaunchRestore } from '@/store/launch-restore'
+import { launchKeepsNewChat } from '@/store/left-on-new-chat'
+import { normalizeProfileKey } from '@/store/profile'
+import { $remoteLaunchActive, $remoteLaunchPicture } from '@/store/remote-launch'
+import { savedResumeLastSession } from '@/store/resume-last-session'
 import {
   $sessionResumeRequest,
+  $sessions,
+  $sessionsLoading,
   forgetSessionOwnerHintsForSession,
   getRememberedRoute,
   getRememberedSessionId,
   getSessionOwnerHint,
   requestSessionResume,
-  resolveComposerSessionKey,
   sessionBelongsToProfile,
   sessionMatchesStoredId,
   sessionOwnerRouteFromRow,
@@ -27,18 +38,23 @@ import {
   setRememberedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
+import { $botChatSessionIds, markSelectionRestore } from '@/store/session-states'
+import { isSidebarSnapshotRow } from '@/store/sidebar-snapshot'
 import {
   isBrowserWindow,
   isHudWindow,
   isPeerInstanceWindow,
+  launchesOnThisMachine,
   windowConnectionOverride,
   windowProfileOverride
 } from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
 import { appViewForPath, isOverlayView, NEW_CHAT_ROUTE, routeSessionId, sessionRoute } from '../../routes'
+import { showReopenedChat } from '../../session/hooks/use-saved-chat-preview'
 
 import { resolveRememberedSessionId } from './remembered-session'
+import { useKeptNewChat } from './use-kept-new-chat'
 
 /**
  * Cold-start restore and persistence of where the window was: the startup agent's
@@ -121,7 +137,8 @@ function tryRestoreFocusedChat({ navigate, sessions }: ColdStartRestoreContext, 
   // dials this row's backend, never the active profile's.
   setSessionOwnerHint(chat.id, ownerRoute)
   requestSessionResume(chat.id, ownerRoute)
-  announceNewSessionDraftKey(resolveComposerSessionKey(chat.id, sessions))
+  // A chat its agent had to confirm first opens late: the tab in front at quit still stays in front.
+  markSelectionRestore(chat.id)
   navigate(sessionRoute(chat.id), { replace: true })
 
   return true
@@ -141,13 +158,10 @@ function tryRestoreRememberedRoute(
     !isOverlayView(appViewForPath(route)) &&
     (!routeSession || (restorableRouteSession && sessionBelongsToProfile(sessions, routeSession, activeProfile)))
   ) {
-    // The user may have started typing on the fresh chat while the backend was
-    // still coming up; the composer moves that draft onto the restored session (#114122).
     if (routeSession) {
       repairOwnerHintsForRestore(sessions, routeSession)
     }
 
-    announceNewSessionDraftKey(routeSession && resolveComposerSessionKey(routeSession, sessions))
     navigate(route, { replace: true })
 
     return true
@@ -181,7 +195,6 @@ function restoreRememberedSession(
     sessionBelongsToProfile(sessions, last, activeProfile)
   ) {
     repairOwnerHintsForRestore(sessions, last)
-    announceNewSessionDraftKey(resolveComposerSessionKey(last, sessions))
     navigate(sessionRoute(last), { replace: true })
 
     return
@@ -196,6 +209,7 @@ function restoreRememberedSession(
     .then(remembered => {
       if (!remembered || !sessionBelongsToProfile(sessions, remembered, activeProfile)) {
         setRememberedSessionId(null, activeProfile)
+        settleLaunchRestore()
 
         return
       }
@@ -213,11 +227,10 @@ function restoreRememberedSession(
       }
 
       repairOwnerHintsForRestore(sessions, remembered)
-      announceNewSessionDraftKey(resolveComposerSessionKey(remembered, sessions))
       setRememberedSessionId(remembered, activeProfile)
       navigate(sessionRoute(remembered), { replace: true })
     })
-    .catch(() => undefined)
+    .catch(() => settleLaunchRestore())
 }
 
 /**
@@ -350,16 +363,28 @@ function focusedChatForWindow(): FocusedChat | null {
 }
 
 /**
- * Whether this window is past restoring. Any key or pointer press ends every pending
- * restore, whatever it did: the user is already working in the window they were shown.
+ * Once the user starts working in the window they were shown, never replace it; nor a new chat they
+ * left with an unsent message. A reopened chat never takes that message over (#179080).
  */
 function restoreDeclined({ creatingSessionRef, locationPathname, userInput }: ColdStartRestoreContext): boolean {
   return (
     userInput.acted ||
     Boolean(creatingSessionRef?.current) ||
     locationPathname !== NEW_CHAT_ROUTE ||
-    Boolean(browserDraftOwnerFromHash())
+    Boolean(browserDraftOwnerFromHash()) ||
+    launchKeepsNewChat()
   )
+}
+
+function rememberedDestination(activeProfile: string) {
+  const focused = focusedChatForWindow()
+  const route = getRememberedRoute(activeProfile)
+  const routeSession = route ? routeSessionId(route) : null
+  const last = getRememberedSessionId(activeProfile)
+  const restorableNonSessionRoute =
+    !!route && route !== NEW_CHAT_ROUTE && !routeSession && !isOverlayView(appViewForPath(route))
+
+  return { focused, route, routeSession, last, restorableNonSessionRoute }
 }
 
 /**
@@ -376,6 +401,8 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
   // destination. Hijacking `/` mid-create aborts the submit and leaves the
   // restored session stranded while creatingSessionRef suppresses resume.
   if (restoreDeclined(ctx)) {
+    settleLaunchRestore()
+
     return true
   }
 
@@ -385,15 +412,12 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
   }
 
   if (!resumeLastSession) {
+    settleLaunchRestore()
+
     return true
   }
 
-  const focused = focusedChatForWindow()
-  const route = getRememberedRoute(activeProfile)
-  const routeSession = route ? routeSessionId(route) : null
-  const last = getRememberedSessionId(activeProfile)
-  const restorableNonSessionRoute =
-    !!route && route !== NEW_CHAT_ROUTE && !routeSession && !isOverlayView(appViewForPath(route))
+  const { focused, route, routeSession, last, restorableNonSessionRoute } = rememberedDestination(activeProfile)
 
   // Boot adoption can publish renderer.ready before sessions or disk plugins finish loading.
   if (
@@ -410,12 +434,96 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
 
   if (last) {
     restoreRememberedSession(ctx, last)
+  } else {
+    settleLaunchRestore()
   }
 
   return true
 }
 
+/** Whether the list kept from the last launch names the chat to reopen, whoever's it is. */
+function savedListNamesLastChat(profile: string, sessions: readonly SessionInfo[]): boolean {
+  if (!sessions.some(isSidebarSnapshotRow)) {
+    return false
+  }
+
+  const focused = focusedChatForWindow()
+
+  if (focused) {
+    return Boolean(focusedChatRow(sessions, focused))
+  }
+
+  const route = getRememberedRoute(profile)
+  const last = route && route !== NEW_CHAT_ROUTE ? routeSessionId(route) : getRememberedSessionId(profile)
+
+  return Boolean(last && sessionBelongsToProfile(sessions, last, profile) && findStoredSessionRow(sessions, last))
+}
+
+/**
+ * Run once, before the first render: when the list kept from the last launch settles which chat to
+ * reopen, the window opens on that chat, with its gateway up or still starting (`useSavedChatPreview`).
+ * Whatever the list cannot settle waits for the live one, below.
+ */
+export function reopenLastChatBeforeRender(): void {
+  if ($remoteLaunchActive.get()) {
+    const last = $remoteLaunchPicture.get()?.lastSessionId
+    if (last && liveRoutePath() === NEW_CHAT_ROUTE && !launchKeepsNewChat()) {
+      window.history.replaceState(null, '', `#${sessionRoute(last)}`)
+      settleLaunchRestore()
+      showReopenedChat(last)
+    }
+    return
+  }
+
+  const activeProfile = normalizeProfileKey(window.hermesDesktop?.localProfile)
+  const sessions = $sessions.get()
+
+  if (!launchesOnThisMachine() || !savedListNamesLastChat(activeProfile, sessions)) {
+    return
+  }
+
+  runColdStartRestore({
+    activeProfile,
+    diskPluginsScanPending: false,
+    focusedOwnerWaitOver: false,
+    leftNewChatRef: { current: false },
+    locationPathname: liveRoutePath(),
+    navigate: route => window.history.replaceState(null, '', `#${route}`),
+    resumeLastSession: savedResumeLastSession(activeProfile),
+    sessions,
+    userInput: { acted: false }
+  })
+
+  const chat = routeSessionId(liveRoutePath())
+
+  if (chat) {
+    settleLaunchRestore()
+    showReopenedChat(chat)
+  }
+}
+
 const MODIFIER_KEYS = new Set(['Alt', 'AltGraph', 'CapsLock', 'Control', 'Fn', 'Meta', 'Shift'])
+const REMOTE_BOOT_RETRY = 'button[data-remote-boot-retry]'
+
+// Retry continues the same cold start. Keyboard users may need to Tab from the
+// composer through the window controls before they can activate the button.
+function isBootRetryInput(event: KeyboardEvent | PointerEvent): boolean {
+  if (event instanceof KeyboardEvent) {
+    if (event.altKey || event.ctrlKey || event.metaKey) {
+      return false
+    }
+
+    if (event.key === 'Tab') {
+      return window.document.querySelector(REMOTE_BOOT_RETRY) !== null
+    }
+
+    if (event.shiftKey || (event.key !== 'Enter' && event.key !== ' ')) {
+      return false
+    }
+  }
+
+  return event.target instanceof Element && event.target.closest(REMOTE_BOOT_RETRY) !== null
+}
 
 /** A latch the input listener flips once; read live by restores still in flight. */
 interface UserInputLatch {
@@ -428,15 +536,19 @@ interface UserInputLatch {
  * draft in another project or any future control all count, so no caller can forget to
  * cancel a pending restore. It is armed from mount, not from profileReady: no restore can
  * have run before then, and a click into the composer while the backend connects is input
- * too. A bare modifier press is not input.
+ * too. Bare modifiers and retrying the same connection are not new work.
  */
 function useUserInputSinceShown(): { userActed: boolean; userInput: UserInputLatch } {
   const [userInput] = useState<UserInputLatch>(() => ({ acted: false }))
   const [userActed, setUserActed] = useState(false)
 
   useEffect(() => {
-    const onInput = (event: Event) => {
-      if (userInput.acted || (event instanceof KeyboardEvent && MODIFIER_KEYS.has(event.key))) {
+    const onInput = (event: KeyboardEvent | PointerEvent) => {
+      if (
+        userInput.acted ||
+        (event instanceof KeyboardEvent && MODIFIER_KEYS.has(event.key)) ||
+        isBootRetryInput(event)
+      ) {
         return
       }
 
@@ -470,6 +582,120 @@ interface RememberedNavigationParams {
   sessions: readonly RememberedSession[]
 }
 
+function hiddenBotOwner(id: string | null, focused: FocusedChat | null, sessions: readonly RememberedSession[]) {
+  if (!id) {
+    return undefined
+  }
+
+  const request = $sessionResumeRequest.get()
+  const owner =
+    focused?.owner ?? (request?.sessionId === id ? request.ownerRoute : undefined) ?? getSessionOwnerHint(id)
+
+  return owner && !focusedChatRow(sessions, { id, owner }) ? owner : undefined
+}
+
+// A bot-mode tab can be absent from the sidebar even after every owner has
+// listed. Its persisted id carries no ownership information. Only use a live
+// response from the remembered owner, and keep it local to navigation.
+function useHiddenBotChat(id: null | string, owner: FocusedChat['owner'] | undefined, ownerWaitOver: boolean) {
+  const connectionId = owner?.connectionId
+  const profile = owner?.targetProfile ?? owner?.profile
+  const lookup = useMemo(
+    () => (id && connectionId && profile ? { id, connectionId, profile } : null),
+    [id, connectionId, profile]
+  )
+  const [checked, setChecked] = useState<{ lookup: NonNullable<typeof lookup>; row?: RememberedSession }>()
+
+  // Nobody clicked: like any background contact, this never wakes a sleeping Cloud machine, and
+  // until the saved machines are read any other machine may be one.
+  const reachable = useStoresSelector(
+    [$connectionsRegistry, $fleetRoster],
+    () =>
+      connectionId === LOCAL_CONNECTION_ID ||
+      ($connectionsRegistry.get() !== null && !cloudMachineAsleep(connectionId ?? null))
+  )
+
+  // Past the wait the new chat shows; the keys stay for the next launch.
+  useEffect(() => {
+    if (lookup && !reachable && ownerWaitOver) {
+      settleLaunchRestore()
+    }
+  }, [lookup, ownerWaitOver, reachable])
+
+  useEffect(() => {
+    if (!lookup || !reachable) {
+      return
+    }
+
+    let current = true
+    const { id, connectionId, profile } = lookup
+
+    void getSession(id, { connectionId, profile })
+      .then(row => {
+        if (!current) {
+          return
+        }
+
+        const live =
+          row.id === id &&
+          row.profile === profile &&
+          (!row.connection_id || row.connection_id === connectionId) &&
+          row.hidden &&
+          !row.archived &&
+          row.source !== 'subagent'
+
+        setChecked({ lookup, row: live ? { ...row, connection_id: connectionId } : undefined })
+      })
+      // A failed read cannot prove deletion. Keep the keys for the next launch.
+      .catch(() => current && settleLaunchRestore())
+
+    return () => {
+      current = false
+    }
+  }, [lookup, reachable])
+
+  return !lookup ? undefined : checked?.lookup === lookup ? checked : null
+}
+
+function forgetRememberedChat(id: string, activeProfile: string): void {
+  if (getRememberedSessionId(activeProfile) === id) {
+    setRememberedSessionId(null, activeProfile)
+  }
+
+  if (routeSessionId(getRememberedRoute(activeProfile) ?? '') === id) {
+    setRememberedRoute(null, activeProfile)
+  }
+
+  if (getLastFocusedChat()?.id === id) {
+    setLastFocusedChat(null, undefined)
+  }
+}
+
+/** The rows navigation may trust, a verified hidden Bot Chat included; null while nothing can be decided. */
+function navigationRows(
+  bot: ReturnType<typeof useHiddenBotChat>,
+  restoring: boolean,
+  sessions: readonly RememberedSession[],
+  activeProfile: string
+): null | readonly RememberedSession[] {
+  if (bot === null || (bot && restoring && liveRoutePath() !== NEW_CHAT_ROUTE)) {
+    return null
+  }
+
+  if (!bot || bot.row) {
+    return bot?.row ? [bot.row, ...sessions] : sessions
+  }
+
+  if (!restoring) {
+    return null
+  }
+
+  // A stale marker must never fall through to a same-id row on a peer.
+  forgetRememberedChat(bot.lookup.id, activeProfile)
+
+  return sessions
+}
+
 export function useRememberedNavigation({
   activeProfile,
   creatingSessionRef,
@@ -485,6 +711,29 @@ export function useRememberedNavigation({
   const leftNewChatRef = useRef(false)
   const [focusedOwnerWaitOver, setFocusedOwnerWaitOver] = useState(false)
   const { userActed, userInput } = useUserInputSinceShown()
+  const botChatIds = useStore($botChatSessionIds)
+  const canRemember = profileReady && !isHudWindow() && !isBrowserWindow() && !isPeerInstanceWindow()
+  const restoring =
+    canRemember &&
+    locationPathname === NEW_CHAT_ROUTE &&
+    resumeLastSession &&
+    !userActed &&
+    !browserDraftOwnerFromHash() &&
+    botChatIds.size > 0
+  const destination = restoring ? rememberedDestination(activeProfile) : null
+  const stored = destination
+    ? (destination.focused?.id ??
+      destination.routeSession ??
+      (destination.restorableNonSessionRoute ? null : destination.last))
+    : routedSessionId
+  const botId = canRemember && stored && stored !== resumeExhaustedSessionId && botChatIds.has(stored) ? stored : null
+  const bot = useHiddenBotChat(
+    botId,
+    hiddenBotOwner(botId, destination?.focused ?? null, sessions),
+    focusedOwnerWaitOver
+  )
+
+  useKeptNewChat({ locationPathname, profileReady, userActed })
 
   useEffect(() => {
     if (!profileReady) {
@@ -496,6 +745,7 @@ export function useRememberedNavigation({
     return () => clearTimeout(timer)
   }, [profileReady])
   const diskPluginsScanPending = useStore($diskPluginsScanPending)
+  const sessionsLoading = useStore($sessionsLoading)
 
   // Wait until boot has adopted the primary profile, then restore that profile's
   // navigation exactly once. The same effect owns subsequent writes so the
@@ -505,6 +755,12 @@ export function useRememberedNavigation({
   useEffect(() => {
     if (locationPathname !== NEW_CHAT_ROUTE) {
       leftNewChatRef.current = true
+      $launchRestore.set('settled')
+    } else if (userInput.acted) {
+      settleLaunchRestore('declined')
+    } else if (!sessionsLoading && sessions.length === 0 && bot !== null) {
+      // The list came back empty and no hidden Bot Chat is being looked up: the remembered chat is gone.
+      settleLaunchRestore()
     }
 
     // A peer instance window (Ctrl+Shift+N / New Window) boots on the fresh
@@ -512,7 +768,27 @@ export function useRememberedNavigation({
     // remembered-route/remembered-session restore, which lands it back on the
     // very session Window 1 has open (#74948). Connections' source
     // restoration already skips peers for the same reason.
-    if (!profileReady || isHudWindow() || isBrowserWindow() || isPeerInstanceWindow()) {
+    if (isHudWindow() || isBrowserWindow() || isPeerInstanceWindow()) {
+      return
+    }
+
+    if (!profileReady) {
+      // The socket can accept a first turn while startup reads are still pending.
+      // Save that chat before quit, but never restore or persist an initial URL here.
+      if (userActed && routedSessionId && sessionCreatedThisRun(routedSessionId)) {
+        const row = routedOwnerRow(sessions, routedSessionId)
+
+        if (row && row.source !== 'subagent' && sessionOwnerRouteFromRow(row)?.profile === activeProfile) {
+          rememberNavigation({ activeProfile, locationPathname, resumeExhaustedSessionId, routedSessionId, sessions: [row] })
+        }
+      }
+
+      return
+    }
+
+    const rows = navigationRows(bot, Boolean(restoring), sessions, activeProfile)
+
+    if (!rows) {
       return
     }
 
@@ -526,7 +802,7 @@ export function useRememberedNavigation({
         locationPathname,
         navigate,
         resumeLastSession,
-        sessions,
+        sessions: rows,
         userInput
       })
 
@@ -541,11 +817,14 @@ export function useRememberedNavigation({
       }
     }
 
-    rememberNavigation({ activeProfile, locationPathname, resumeExhaustedSessionId, routedSessionId, sessions })
+    rememberNavigation({ activeProfile, locationPathname, resumeExhaustedSessionId, routedSessionId, sessions: rows })
   }, [
     activeProfile,
+    bot,
+    canRemember,
     creatingSessionRef,
     diskPluginsScanPending,
+    restoring,
     focusedOwnerWaitOver,
     locationPathname,
     navigate,
@@ -554,6 +833,7 @@ export function useRememberedNavigation({
     resumeLastSession,
     routedSessionId,
     sessions,
+    sessionsLoading,
     userActed,
     userInput
   ])
@@ -563,16 +843,6 @@ export function useRememberedNavigation({
       return
     }
 
-    if (getRememberedSessionId(activeProfile) === resumeExhaustedSessionId) {
-      setRememberedSessionId(null, activeProfile)
-    }
-
-    if (routeSessionId(getRememberedRoute(activeProfile) ?? '') === resumeExhaustedSessionId) {
-      setRememberedRoute(null, activeProfile)
-    }
-
-    if (getLastFocusedChat()?.id === resumeExhaustedSessionId) {
-      setLastFocusedChat(null, undefined)
-    }
+    forgetRememberedChat(resumeExhaustedSessionId, activeProfile)
   }, [activeProfile, profileReady, resumeExhaustedSessionId])
 }

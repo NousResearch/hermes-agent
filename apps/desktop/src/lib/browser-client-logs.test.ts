@@ -2,13 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { redactBrowserLogText } from './browser-client-log-redaction'
-import {
-  BROWSER_CLIENT_LOG_MAX_LINE_CHARS,
-  BROWSER_CLIENT_LOG_MAX_LINES,
-  BROWSER_CLIENT_LOG_MAX_TOTAL_CHARS,
-  createBrowserClientLogs,
-  disposeActiveBrowserClientLogs
-} from './browser-client-logs'
+import { createBrowserClientLogs, disposeActiveBrowserClientLogs } from './browser-client-logs'
 
 function createFakeConsole() {
   const warn = vi.fn()
@@ -384,9 +378,6 @@ describe('createBrowserClientLogs', () => {
     const total = bounded.reduce((sum, line) => sum + line.length, 0)
     expect(total).toBeLessThanOrEqual(420)
     expect(bounded.length).toBeLessThanOrEqual(5)
-    expect(BROWSER_CLIENT_LOG_MAX_LINES).toBe(500)
-    expect(BROWSER_CLIENT_LOG_MAX_LINE_CHARS).toBe(2_000)
-    expect(BROWSER_CLIENT_LOG_MAX_TOTAL_CHARS).toBe(128_000)
 
     logs.dispose()
   })

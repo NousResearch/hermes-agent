@@ -1,7 +1,7 @@
 import type { ModelCapabilities, ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
 import type { QueryFunctionContext } from '@tanstack/react-query'
 
-import { getGlobalModelOptions, type HermesGateway } from '@/hermes'
+import { getGlobalModelOptions, type HermesGateway, type ProfileScope } from '@/hermes'
 import { contextPickBase } from '@/lib/context-variant'
 import { queryClient } from '@/lib/query-client'
 
@@ -87,15 +87,14 @@ export function currentModelCapabilities(
   return findCatalogProvider(options?.providers ?? [], provider)?.capabilities?.[model]
 }
 
-/** The current model's declared effort levels (`capabilities.reasoning_efforts`, #164122) from
- *  the owner's cached `model.options` catalog — this session's query, else the same owner's
- *  `global` one, never another profile's or connection's — for callers outside the menu's React
- *  tree (the reasoning step shortcut). undefined = none known. */
-export function cachedDeclaredEffortLevels(
+/** `currentModelCapabilities` from the owner's cached `model.options` catalog — this session's query,
+ *  else the same owner's `global` one, never another profile's or connection's — for callers outside
+ *  the menu's React tree (the reasoning step shortcut). undefined = none known. */
+export function cachedModelCapabilities(
   owner: { ownerConnectionId?: null | string; profile: null | string | undefined; sessionId?: null | string },
   provider: string,
   model: string
-): readonly string[] | undefined {
+): ModelCapabilities | undefined {
   const keys = [
     modelOptionsQueryKey(owner.profile, owner.sessionId, owner.ownerConnectionId),
     modelOptionsQueryKey(owner.profile, null, owner.ownerConnectionId)
@@ -105,7 +104,7 @@ export function cachedDeclaredEffortLevels(
     const caps = currentModelCapabilities(queryClient.getQueryData<ModelOptionsResult>(key), provider, model)
 
     if (caps) {
-      return caps.reasoning_efforts ?? undefined
+      return caps
     }
   }
 
@@ -243,6 +242,12 @@ export function modelSetupOwner(connectionId: null | string | undefined, catalog
   return { connectionId, profile: setupProfile ?? catalogProfile }
 }
 
+/** The same owner as a setup request takes it. With no machine given, the name alone: it stays on the machine the
+ *  catalog was read from, where an explicit blank would mean the primary one. */
+export function setupScope(owner: { connectionId?: null | string; profile: string }): ProfileScope {
+  return owner.connectionId === undefined ? owner.profile : owner
+}
+
 export function modelOptionsQueryKey(
   profile: null | string | undefined,
   sessionId?: null | string,
@@ -354,6 +359,7 @@ export async function requestModelOptions({
           return {
             ...restOptions,
             ...(sessionId ? { providers: withoutRouteUsage(restOptions.providers) } : {}),
+            serving_fallback: gatewayOptions?.serving_fallback,
             ...(gatewayOptions?.provider ? { provider: gatewayOptions.provider } : {}),
             ...(gatewayOptions?.model ? { model: gatewayOptions.model } : {})
           }

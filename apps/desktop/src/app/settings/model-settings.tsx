@@ -1,4 +1,4 @@
-import type { ModelOptionProvider } from '@hermes/shared'
+import type { ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
 import { DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -45,7 +45,7 @@ import { composerServiceTier } from '@/lib/model-status-label'
 import { offeredEfforts } from '@/lib/reasoning-effort'
 import { cn } from '@/lib/utils'
 import { $customModels, withCustomModels } from '@/store/custom-models'
-import { setMainModelAssignment } from '@/store/model-assignment'
+import { followNewMainModel, setMainModelAssignment } from '@/store/model-assignment'
 import { notify, notifyError, readableError } from '@/store/notifications'
 import { startManualLocalEndpoint, startManualOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 import { usePortalShell } from '@/store/shell-variant'
@@ -55,6 +55,7 @@ import { useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-co
 import { agentSettingsSearch } from '../agent-settings/settings-routes'
 import { hermesConfigCacheWriter, invalidateHermesConfig, useHermesConfigRecord } from '../hooks/use-config-record'
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
+import { useSaveOnLeave } from '../hooks/use-save-on-leave'
 import { PanelEmpty } from '../overlays/panel'
 import { SETTINGS_ROUTE } from '../routes'
 
@@ -75,6 +76,7 @@ import { useSettingsRequestScope } from './profile-scope'
 import { SettingsCard, SettingsDisclosure, SettingsGroup } from './settings-card'
 import { useSettingsEditsActiveAgent } from './settings-owner-request'
 import { dismissStaleAux, readStaleAuxDismissal, staleAuxFingerprint } from './stale-aux-dismissal'
+import { useRefreshModels } from './use-refresh-models'
 
 // Skeleton mirror of the Model settings DOM so the page keeps its shape while
 // the provider/model catalog loads, instead of collapsing to a centered
@@ -439,6 +441,7 @@ interface ModelSettingsProps {
 }
 
 interface MainModelDefaultsProps {
+  agentLayout?: boolean
   config: HermesConfigRecord
   extraRows?: ReactNode
   mainModel: { model: string; provider: string }
@@ -455,7 +458,15 @@ function mainEffortSelection(raw: string, persistentOffered: boolean) {
   return raw === 'false' || raw === 'disabled' ? 'none' : raw || DEFAULT_REASONING_EFFORT
 }
 
-function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, unifiedLayout }: MainModelDefaultsProps) {
+function MainModelDefaults({
+  agentLayout,
+  config,
+  extraRows,
+  mainModel,
+  onChange,
+  providers,
+  unifiedLayout
+}: MainModelDefaultsProps) {
   const { t } = useI18n()
   const m = t.settings.model
 
@@ -560,6 +571,15 @@ function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, 
     )
   }
 
+  // The agent page keeps the everyday main-model tuning visible above Advanced.
+  if (agentLayout) {
+    return (
+      <SettingsGroup title={m.defaultsLabel}>
+        <SettingsCard>{rows}</SettingsCard>
+      </SettingsGroup>
+    )
+  }
+
   return (
     <div className="mt-6 grid gap-1">
       <p className="mb-1 text-xs text-muted-foreground">{m.defaultsLabel}</p>
@@ -582,6 +602,7 @@ interface AuxiliaryModelsSectionProps {
   onAssign: (task: string, route: Omit<ModelAssignmentRequest, 'scope' | 'task'>) => void
   onBeginEdit: (task: string) => void
   onDismissStale: () => void
+  onRefreshModels: () => Promise<void>
   onReset: () => void
   onSetDraft: Dispatch<SetStateAction<{ model: string; provider: string; reasoningEffort: string }>>
   onSetEditing: (task: null | string) => void
@@ -610,6 +631,7 @@ function AuxiliaryModelsSection({
   onAssign,
   onBeginEdit,
   onDismissStale,
+  onRefreshModels,
   onReset,
   onSetDraft,
   onSetEditing,
@@ -721,6 +743,7 @@ function AuxiliaryModelsSection({
                             aria-label={`${copy.label} model`}
                             className="min-w-48"
                             models={auxDraftProviderModels}
+                            onRefresh={onRefreshModels}
                             onValueChange={value => onSetDraft(prev => ({ ...prev, model: value }))}
                             provider={findCatalogProvider(providers, auxDraft.provider)}
                             providerSlug={auxDraft.provider}
@@ -785,6 +808,24 @@ function AuxiliaryModelsSection({
   )
 }
 
+/** The page's catalog rows, and the "Refresh models" of its lists. */
+function useProviderCatalog(scopeProfile: ProfileScope | undefined, epoch: { readonly current: number }) {
+  const [catalogProviders, setCatalogProviders] = useState<ModelOptionProvider[]>([])
+  // Slugs typed into any picker ride along as rows of their provider, so a
+  // model added from the composer is selectable here too.
+  const customModels = useStore($customModels)
+  const providers = useMemo(() => withCustomModels(catalogProviders, customModels), [catalogProviders, customModels])
+  // Counts "Refresh models" answers: a page read that started before one holds an older, shorter list.
+  const refreshed = useRef(0)
+  const apply = useCallback((options: ModelOptionsResult) => {
+    refreshed.current += 1
+    setCatalogProviders(options.providers || [])
+  }, [])
+  const refreshModels = useRefreshModels(scopeProfile, apply, { epoch })
+
+  return { providers, refreshed, refreshModels, setCatalogProviders }
+}
+
 export function ModelSettings({
   onMainModelChanged,
   scopeProfile: requestedProfile,
@@ -809,11 +850,6 @@ export function ModelSettings({
   const [skewRestart, setSkewRestart] = useState(false)
   const [restartingBackend, setRestartingBackend] = useState(false)
   const [mainModel, setMainModel] = useState<{ model: string; provider: string } | null>(null)
-  const [catalogProviders, setCatalogProviders] = useState<ModelOptionProvider[]>([])
-  // Slugs typed into any picker ride along as rows of their provider, so a
-  // model added from the composer is selectable here too.
-  const customModels = useStore($customModels)
-  const providers = useMemo(() => withCustomModels(catalogProviders, customModels), [catalogProviders, customModels])
   const moaPendingSave = useRef<(() => void) | null>(null)
   const moaRead = moaStatusReady(showMoa, loading, mainModel)
   const { reloadStatus: reloadMoaStatus, slotRow: moaSlotRow } = useMoaSlotRows(moaRead, scopeProfile, agentLayout, moaPendingSave)
@@ -848,6 +884,7 @@ export function ModelSettings({
   // so a request in flight when the user switches profiles can't paint profile
   // A's models/providers into profile B (or fire onMainModelChanged for A).
   const profileEpoch = useRef(0)
+  const { providers, refreshed, refreshModels, setCatalogProviders } = useProviderCatalog(scopeProfile, profileEpoch)
   useEffect(
     () => () => {
       profileEpoch.current += 1
@@ -867,6 +904,7 @@ export function ModelSettings({
   const refresh = useCallback(
     async ({ replaceSelection = false }: { replaceSelection?: boolean } = {}) => {
       const epoch = profileEpoch.current
+      const listed = refreshed.current
       setLoading(true)
       setError('')
       setSkewRestart(false)
@@ -920,7 +958,7 @@ export function ModelSettings({
           }
         }
 
-        if (modelOptions) {
+        if (modelOptions && refreshed.current === listed) {
           setCatalogProviders(modelOptions.providers || [])
         }
 
@@ -948,7 +986,7 @@ export function ModelSettings({
         }
       }
     },
-    [m.loadFailed, scopeProfile, setCaughtError]
+    [m.loadFailed, refreshed, scopeProfile, setCatalogProviders, setCaughtError]
   )
 
   useEffect(() => {
@@ -983,7 +1021,7 @@ export function ModelSettings({
         setSelectedProvider,
         setSelectedModel
       ),
-    [providers, scopeProfile]
+    [providers, scopeProfile, setCatalogProviders]
   )
 
   // MoA reference/aggregator slots must never be the moa virtual provider —
@@ -1038,14 +1076,15 @@ export function ModelSettings({
 
   const moaSaveTimer = useRef<number | null>(null)
 
-  useEffect(
-    () => () => {
-      if (moaSaveTimer.current) {
-        window.clearTimeout(moaSaveTimer.current)
-      }
-    },
-    []
-  )
+  const mounted = useRef(true)
+  useSaveOnLeave(() => moaPendingSave.current?.())
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- mount flag, not an atom mirror
+  useEffect(() => {
+    mounted.current = true
+
+    return () => void (mounted.current = false)
+  }, [])
 
   // Guard against stale save responses overwriting newer state.
   const moaSaveGeneration = useRef(0)
@@ -1087,8 +1126,15 @@ export function ModelSettings({
             }
           })
           .catch(err => {
-            if (moaSaveGeneration.current === generation) {
+            if (moaSaveGeneration.current !== generation) {
+              return
+            }
+
+            // The inline error is gone with the page: tell the user where they are now.
+            if (mounted.current) {
               setCaughtError(err, m.loadFailed)
+            } else {
+              notifyError(err, t.settings.config.autosaveFailed, { durationMs: 0 })
             }
           })
       }
@@ -1096,7 +1142,7 @@ export function ModelSettings({
       moaPendingSave.current = save
       moaSaveTimer.current = window.setTimeout(save, 600)
     },
-    [m.loadFailed, scopeProfile, setCaughtError]
+    [m.loadFailed, scopeProfile, setCaughtError, t.settings.config.autosaveFailed]
   )
 
   const updateMoaPreset = useCallback(
@@ -1271,7 +1317,7 @@ export function ModelSettings({
     } finally {
       setActivating(false)
     }
-  }, [apiKeyDraft, m.loadFailed, reloadMoaStatus, scopeProfile, selectedProviderRow, setCaughtError])
+  }, [apiKeyDraft, m.loadFailed, reloadMoaStatus, scopeProfile, selectedProviderRow, setCatalogProviders, setCaughtError])
 
   // OAuth / external providers can't be activated with a pasted key — hand off
   // to the shared onboarding flow scoped to this provider's real sign-in. The
@@ -1332,6 +1378,8 @@ export function ModelSettings({
       // profile or machine must not repaint them.
       if (editsActiveAgent) {
         onMainModelChanged?.(provider, model)
+      } else {
+        followNewMainModel(scopeProfile, provider, model)
       }
 
       await refresh()
@@ -1506,6 +1554,7 @@ export function ModelSettings({
   )
 
   const mainDefaults = renderMainModelDefaults({
+    agentLayout,
     config,
     defaultsExtra,
     defaultsLabel: m.defaultsLabel,
@@ -1536,6 +1585,7 @@ export function ModelSettings({
           onActivateApiKey={() => void activateApiKeyProvider()}
           onApiKeyDraftChange={setApiKeyDraft}
           onApply={() => void applyMainModel()}
+          onRefreshModels={refreshModels}
           onSelectModel={setSelectedModel}
           onStartProviderSetup={startProviderSetup}
           onSwitchProvider={switchProvider}
@@ -1548,10 +1598,9 @@ export function ModelSettings({
         />
       )}
       {mainFooter}
-      {unifiedLayout && mainDefaults}
+      {(unifiedLayout || agentLayout) && mainDefaults}
       {shouldShowMoreModelSettings(unifiedLayout, agentLayout, advancedOpen) && moreModelSettings}
       <ModelAdvanced enabled={agentLayout} open={advancedOpen} title={t.settings.sections.advanced}>
-        {agentLayout && mainDefaults}
         {advancedChildren}
 
         {showAuxiliary && (
@@ -1569,6 +1618,7 @@ export function ModelSettings({
             onAssign={(task, route) => void assignAuxiliary(task, route)}
             onBeginEdit={beginAuxiliaryEdit}
             onDismissStale={dismissPersistentAux}
+            onRefreshModels={refreshModels}
             onReset={() => void resetAuxiliaryModels()}
             onSetDraft={setAuxDraft}
             onSetEditing={setEditingAuxTask}
@@ -1732,6 +1782,7 @@ export function ModelSettings({
                       <ModelSelect
                         className="min-w-48"
                         models={modelsForProvider(slot.provider)}
+                        onRefresh={refreshModels}
                         onValueChange={value =>
                           updateMoaPreset(prev => ({
                             ...prev,
@@ -1810,6 +1861,7 @@ export function ModelSettings({
                     <ModelSelect
                       className="min-w-48"
                       models={modelsForProvider(currentMoaPreset.aggregator.provider)}
+                      onRefresh={refreshModels}
                       onValueChange={value =>
                         updateMoaPreset(prev => ({
                           ...prev,
@@ -1880,6 +1932,7 @@ function shouldShowMoreModelSettings(
 }
 
 function renderMainModelDefaults({
+  agentLayout,
   config,
   defaultsExtra,
   defaultsLabel,
@@ -1888,6 +1941,7 @@ function renderMainModelDefaults({
   providers,
   unifiedLayout
 }: {
+  agentLayout?: boolean
   config: HermesConfigRecord | undefined
   defaultsExtra: ReactNode
   defaultsLabel: string
@@ -1899,8 +1953,9 @@ function renderMainModelDefaults({
   if (config && mainModel) {
     return (
       <MainModelDefaults
+        agentLayout={agentLayout}
         config={config}
-        extraRows={unifiedLayout ? defaultsExtra : undefined}
+        extraRows={unifiedLayout || agentLayout ? defaultsExtra : undefined}
         mainModel={mainModel}
         onChange={onChange}
         providers={providers}
@@ -1909,10 +1964,12 @@ function renderMainModelDefaults({
     )
   }
 
-  if (unifiedLayout && defaultsExtra) {
+  if ((unifiedLayout || agentLayout) && defaultsExtra) {
     return (
       <SettingsGroup title={defaultsLabel}>
-        <SettingsCard data-slot="unified-model-defaults-card">{defaultsExtra}</SettingsCard>
+        <SettingsCard data-slot={unifiedLayout ? 'unified-model-defaults-card' : undefined}>
+          {defaultsExtra}
+        </SettingsCard>
       </SettingsGroup>
     )
   }

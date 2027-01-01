@@ -34,7 +34,7 @@ from hermes_constants import OPENROUTER_MODELS_URL, openrouter_variant_base
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, unpriced_replay_fields, without_persistence_fields
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.model_metadata_token_memo import (  # _MSG_TOKENS_CACHE: tests and benches read it here
-    _MSG_TOKENS_CACHE, MemoPins, lookup_message_tokens, remember_message_tokens,
+    _MSG_TOKENS_CACHE, MemoPins, lookup_message_tokens, message_fingerprint, remember_message_tokens,
 )
 from agent.media_input import AUDIO_PART_TYPES, audio_context_tokens
 from session_rules.turns import _IMAGE_PART_TYPES
@@ -352,7 +352,7 @@ DEFAULT_CONTEXT_LENGTHS = {
     # grok-build-latest aliases grok-4.5; grok-4-fast / grok-4.20 also match their
     # -(non-)reasoning and -multi-agent variants (all 1M on docs.x.ai); "grok" is the catch-all.
     "grok-composer": 200000, "grok-build-latest": 500000, "grok-build": 256000, "grok-code-fast": 256000,
-    "grok-2-vision": 8192, "grok-4-fast": 2000000, "grok-4.20": 1000000,
+    "grok-2-vision": 8192, "grok-4-fast": 2000000, "grok-4.20": 1000000, "grok-5": 576000,
     "grok-4.7": 500000, "grok-4.6": 500000, "grok-4.5": 500000, "grok-4.3": 1000000, "grok-4": 256000,
     "grok-3": 131072, "grok-2": 131072, "grok": 131072,
     # Kimi — K3 is 1 Mi (matches the endpoint-scoped override); older Kimi 256K.
@@ -1998,12 +1998,12 @@ def _catalog_or_fallback(model: str, base_url: str) -> int:
 
 def _resolve_custom_codex_route_context_length(model: str, base_url: str, api_key: str, provider: str) -> int:
     """Step 2 for a custom ``api_mode: codex_responses`` route — a Codex proxy on a generic URL.
-    The Codex OAuth table (with the opted-in ``-900k`` bump) answers first: the proxy's own /models
-    and the direct-API catalog both advertise the 1.05M direct window that Codex does not honour.
-    The proxy's context_window is never trusted; only an opted-in ``-900k`` variant asks the route's own
-    catalog (with the route's own key), and only for its max_context_window cap. Slugs the table does
-    not know take the ordinary endpoint probes."""
+    The Codex OAuth table (with the opted-in ``-900k`` bump) answers first: the proxy's own /models and the
+    direct-API catalog advertise the 1.05M direct window Codex does not honour. Only a ``-900k`` variant asks
+    the route's own catalog, for its max_context_window cap. Unknown slugs take the ordinary endpoint probes."""
     ctx, _source = _resolve_codex_oauth_context_length_with_source(model)
+    if ctx and model_metadata_http.is_offline() and is_codex_context_variant(model):
+        mark_context_unconfirmed(defaulted=True)  # that cap was not asked for
     if ctx and api_key and is_codex_context_variant(model):
         # The -900k bump is an account-level assumption; a gateway whose own catalog publishes a
         # Codex-shaped max_context_window caps it, as the native provider's live catalog does.
@@ -2077,9 +2077,7 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
     with contextlib.suppress(Exception):  # fall through to models.dev
         if profile is not None and (ctx := model_metadata_http.offline_skip()(profile.live_context_length)(model, api_key=api_key or "", base_url=base_url or "")):
             return ctx
-    # 5b/5c. Nous portal and Codex OAuth (lower limits than the direct API for the same slug; its
-    # own /models is authoritative). Persist ONLY the authoritative source ("portal" / "live"): an
-    # OR-fallback or static-table value cached on a blip would be frozen in by step 1 forever.
+    # 5b/5c. Nous portal and Codex OAuth: only an authoritative source ("portal" / "live") may be persisted.
     sourced = {
         "nous": lambda: _resolve_nous_context_length(model, base_url=base_url or "", api_key=api_key or "") + ("portal",),
         "openai-codex": lambda: _resolve_codex_oauth_context_length_with_source(model, access_token=api_key or "", base_url=base_url or "") + ("live",),
@@ -2089,6 +2087,8 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
         if ctx:
             if base_url and source == persist_on:
                 save_context_length(model, base_url, ctx)
+            if source != persist_on and model_metadata_http.is_offline():  # the account's own catalog, not asked, decides
+                mark_context_unconfirmed(defaulted=is_codex_context_variant(model))  # no alias names the extended cap
             return ctx
     if effective_provider in {"gmi", "commandcode", "commandcode-anthropic"} and base_url:
         # GMI and CommandCode expose authoritative context_length via /models (e.g. muse-spark 1M) but are
@@ -2284,17 +2284,22 @@ def estimate_tokens_rough(text: str) -> int:
 
 def estimate_messages_tokens_rough(messages: list[dict[str, Any]], *, charge_stale_thinking: bool = True) -> int:
     """Rough token estimate for a message list (pre-flight only). Images cost the per-image price
-    learned from provider usage (``agent.image_token_cost``; flat default before calibration)
+    learned from provider usage (``agent.compaction.media``; flat default before calibration)
     rather than their base64 length. ``charge_stale_thinking=False`` mirrors the tail-budget
     walk (``context_compressor._estimate_msg_budget_tokens``): on non-echo routes stale reasoning
     rides the wire only for the NEWEST assistant turn, so excluding it keeps the compaction TRIGGER
     in the same size class as the walk — otherwise reasoning-heavy sessions fire preflight forever."""
-    from agent.image_token_cost import current_image_token_cost
-
-    image_cost = current_image_token_cost()
     if not charge_stale_thinking:
         messages = _strip_stale_thinking_for_estimate(messages)
-    return sum(_estimate_message_tokens_cached(msg, image_cost) for msg in messages)
+    return sum(message_token_weights(messages))
+
+
+def message_token_weights(messages: list[dict[str, Any]]):
+    """Price each row with one image cost and provider registry scope per walk."""
+    from agent.compaction.context_accounting import current_image_token_cost
+    from providers import bound_registry_key
+    image_cost, scope = current_image_token_cost(), bound_registry_key()
+    return (_estimate_message_tokens_cached(msg, image_cost, scope) for msg in messages)
 
 
 def estimate_native_anthropic_messages_tokens_rough(messages: list[dict[str, Any]]) -> int:
@@ -2334,39 +2339,7 @@ def _strip_stale_thinking_for_estimate(messages: list[dict[str, Any]]) -> list[d
     ]
 
 
-# Per-message token-estimate memo keyed by an exact value fingerprint: strings by ``id()`` AND
-# pinned (strong ref in the entry, so the id can't be reused and immutability makes id-equality
-# value-equality); numbers/bools/None by value (floats by repr); dicts/lists structurally in key order
-# (``str(shadow)`` depends on it); any other type aborts the memo. api_messages shallow-copies dicts but shares the strings.
-# ``estimate_messages_tokens_rough`` is called on the full history every loop iteration (conversation_loop
-# preflight), repeatedly during compaction telemetry, and inside an O(n^2) shrink loop in moa_loop. The
-# per-message helpers are pure functions of the message's value, so a memo keyed on a fingerprint that
-# uniquely determines the value is exactly equivalent. Fingerprint design (soundness argument): While the
-# entry lives, that id cannot be reused by another object, so id-equality implies object-equality — strings
-# are immutable, so value-equality too (no #50372-style aliasing). Equal fingerprints therefore imply
-# deep-equal messages built from identical immutable leaves ⇒ identical ``str(shadow)`` bytes ⇒ identical
-# estimate. Because the api_messages build shallow-copies history dicts each iteration, the copies share the
-# same content strings — so unchanged history messages hit the memo even though the outer dicts are fresh
-# objects every turn. Storage, LRU + retained-bytes bounds and release live in ``model_metadata_token_memo``.
-
-
-def _msg_fingerprint(value: Any, pins: list) -> Any:
-    if value is None or value is True or value is False:
-        return value
-    t = type(value)
-    if t is str:
-        pins.append(value)
-        return ("s", id(value))
-    if t is int or t is float:  # floats by repr: 0.0 == -0.0 (same hash) yet they render apart
-        return ("n", t.__name__, repr(value) if t is float else value)
-    if t is dict:
-        return ("d", tuple((_msg_fingerprint(k, pins), _msg_fingerprint(v, pins)) for k, v in value.items()))
-    if t is list or t is tuple:
-        return ("l" if t is list else "t", tuple(_msg_fingerprint(v, pins) for v in value))
-    raise ValueError("unfingerprintable message value")
-
-
-def _estimate_message_tokens_cached(msg: Any, image_cost: int) -> int:
+def _estimate_message_tokens_cached(msg: Any, image_cost: int, scope: tuple[str, int]) -> int:
     """Text tokens + images x ``image_cost``; the memo holds text and image COUNT so a recalibrated
     per-image price re-prices cached rows without invalidating them."""
     def _compute() -> tuple[int, int]:
@@ -2374,10 +2347,10 @@ def _estimate_message_tokens_cached(msg: Any, image_cost: int) -> int:
     replay = codex_reasoning_replay_tokens(msg)  # stamp lives in display_metadata, outside the memo key
     try:
         pins = MemoPins()
-        # Persistence-only fields (identity, timestamps, display metadata) never reach the estimate: keep them
-        # out of the key so stamping them neither costs a walk nor misses the memo.
-        key = _msg_fingerprint(
-            without_persistence_fields(msg) if type(msg) is dict else msg, pins)
+        # Persistence-only fields (identity, timestamps, display metadata) never reach the estimate:
+        # keep them out of the key so stamping them neither costs a walk nor misses the memo.
+        key = (scope, message_fingerprint(
+            without_persistence_fields(msg) if type(msg) is dict else msg, pins))
         cached = lookup_message_tokens(key)
     except Exception:
         text, images = _compute()
@@ -2412,7 +2385,7 @@ def _count_image_tokens(msg: dict[str, Any], cost_per_image: int) -> int:
 def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
     """Shadow of a message holding only what the provider actually receives.
     * ``api_content`` SUBSTITUTES ``content`` (mirrors ``turn_context.substitute_api_content`` exactly):
-      only a non-empty STRING sidecar on a user/assistant row displaces content; substituting any
+      only a non-empty STRING sidecar on a user/assistant row without parts displaces content; any
       other shape would UNDERcount — the dangerous direction.
     * Base64 images become a placeholder; ``_count_image_tokens`` charges them flat.
     * ``reasoning`` never ships as-is (request builds pop it after optionally promoting it into
@@ -2421,8 +2394,8 @@ def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
       ciphertext, never priced by bytes (a native compaction checkpoint alone can be 5M chars,
       #100611); replayed reasoning is priced at its provider-reported count by
       ``replayed_reasoning.codex_reasoning_replay_tokens``."""
-    sidecar = msg.get("api_content")
-    sidecar_wins = isinstance(sidecar, str) and bool(sidecar) and msg.get("role") in ("user", "assistant")
+    sidecar = msg.get("api_content") if isinstance(msg.get("api_content"), str) else ""
+    sidecar_wins = bool(sidecar) and msg.get("role") in ("user", "assistant") and not isinstance(msg.get("content"), list)
     drop_reasoning_dup = isinstance(_rc := msg.get("reasoning_content"), str) and bool(_rc.strip())
     unpriced = unpriced_replay_fields()
     shadow: dict[str, Any] = {}

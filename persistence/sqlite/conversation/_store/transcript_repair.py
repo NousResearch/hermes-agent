@@ -13,8 +13,9 @@ from persistence.sqlite.conversation._store.identity import _fill_missing_tool_c
 from persistence.sqlite.conversation._store.messages import _loaded_view_content, _reasoning_json_text
 from persistence.sqlite.conversation._store.messages_sql import _MESSAGE_WRITE_COLUMNS
 from persistence.sqlite.conversation._store.rules import (
-    CANONICAL_ROW, DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, TOOL_WRITE_RETRY, _is_checkpoint_item,
+    CANONICAL_ROW, DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, TOOL_WRITE_RETRY,
 )
+from session_rules.checkpoints import has_compaction_checkpoint, without_checkpoints
 
 
 _NON_PAYLOAD_COLUMNS = frozenset(
@@ -106,8 +107,9 @@ def _active_uid_dedupe(
 ) -> dict[str, list[sqlite3.Row]]:
     """ACTIVE durable rows by uid among *messages*' restored, no-snapshot, no-``_row_id`` rows — the re-insert guard.
 
-    The flush marks ``RESTORED_FROM_STORE`` for known durable uids and retries of tool-batch rows it reserved
-    in this session. A copied uid alone is never proof, so a fresh identical message always inserts. A dict rebuilt
+    The flush marks ``RESTORED_FROM_STORE`` for known durable uids and retries of rows it reserved in
+    this session. A copied uid alone is never proof, so a fresh identical message
+    always inserts. A dict rebuilt
     from durable rows (crash/failed-turn history restore, session resume, a repaired sequence, any
     wire-crossing handoff) carries its durable ``message_uid`` — identity is restored on
     EVERY projection — but neither the persistence marker (underscore-prefixed, stripped before the
@@ -144,7 +146,7 @@ _RESTORE_MAY_OMIT = (
 def _retry_checkpoint_limits(
     messages: list[dict[str, Any]], durable: dict[str, list[sqlite3.Row]],
 ) -> dict[int, int]:
-    """Per unacknowledged tool-write retry (by ``id()``), the newest stored row id whose checkpoint a LATER retry
+    """Per unacknowledged reserved-write retry (by ``id()``), the newest stored row id whose checkpoint a LATER retry
     in *messages* still carries unchanged: proof that the lost commit pruned older checkpoints. Ordinary restores
     get no entry, so a checkpoint edit or two checkpoints kept by separate appends are compared exactly."""
     limits: dict[int, int] = {}
@@ -153,9 +155,10 @@ def _retry_checkpoint_limits(
         if not (isinstance(msg, dict) and msg.get(TOOL_WRITE_RETRY) is True and msg.get("role") == "assistant"):
             continue
         items = msg.get("codex_reasoning_items")
-        if not (isinstance(items, list) and any(_is_checkpoint_item(item) for item in items)):
+        if newest:
+            limits[id(msg)] = newest
+        if not has_compaction_checkpoint(items):
             continue
-        limits[id(msg)] = newest
         raw = _reasoning_json_text(items)
         for row in durable.get(message_uid_or_none(msg) or "", ()):
             if row["role"] == "assistant" and row["codex_reasoning_items"] == raw:
@@ -183,8 +186,9 @@ def _same_as_stored(
         items = msg.get("codex_reasoning_items")
         if (row["id"] < checkpoint_row_id and row["role"] == "assistant" and isinstance(items, list)
                 and serialized["codex_reasoning_items"] != row["codex_reasoning_items"]):
-            serialized["codex_reasoning_items"] = _reasoning_json_text(
-                [item for item in items if not _is_checkpoint_item(item)])
+            kept = without_checkpoints(items)
+            if kept is not None:
+                serialized["codex_reasoning_items"] = _reasoning_json_text(kept)
         for column, key in _RESTORE_MAY_OMIT:
             if not msg.get(key):
                 serialized[column] = row[column]

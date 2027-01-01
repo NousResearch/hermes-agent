@@ -19,7 +19,8 @@ export interface UtteranceStream {
   partial: () => string
   /** Partials only: never ends a turn early and never gives the final text. */
   preview: boolean
-  finish: (timeoutMs?: number) => Promise<null | string>
+  /** `sent`: the user ended the take by hand. */
+  finish: (timeoutMs?: number, sent?: boolean) => Promise<null | string>
   cancel: () => void
 }
 
@@ -83,14 +84,14 @@ export function startUtteranceStream({
     session = null
   }
 
-  const finalTranscript = async () => {
+  const finalTranscript = async (sent: boolean) => {
     const opened = await opening
 
     if (!opened) {
       return null
     }
 
-    return (await opened.stop()) || null
+    return (await opened.stop(sent)) || null
   }
 
   return {
@@ -103,7 +104,7 @@ export function startUtteranceStream({
     },
     partial: () => latest,
     preview,
-    finish: async (timeoutMs = STREAM_FINAL_TIMEOUT_MS) => {
+    finish: async (timeoutMs = STREAM_FINAL_TIMEOUT_MS, sent = false) => {
       if (cancelled || preview) {
         cancel()
 
@@ -116,7 +117,7 @@ export function startUtteranceStream({
         timer = window.setTimeout(() => resolve(null), timeoutMs)
       })
 
-      const result = await Promise.race([finalTranscript().catch(() => null), timeout])
+      const result = await Promise.race([finalTranscript(sent).catch(() => null), timeout])
       window.clearTimeout(timer)
 
       if (result === null) {

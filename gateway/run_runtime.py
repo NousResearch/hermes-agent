@@ -14,12 +14,15 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 import logging
+import os
 from pathlib import Path
 import sys
 import threading
 import uuid
 
-from hermes_cli.update_downgrade_guard import ROLLBACK_DOCS_URL
+from hermes_cli.gateway_start_refusal import record_start_refusal
+from hermes_cli.mcp_startup import interrupt_boot_mcp_discovery
+from hermes_cli.update_downgrade_guard import saved_state_way_back
 from session_rules.state_compat import IncompatibleSavedState
 
 logger = logging.getLogger(__name__)
@@ -39,6 +42,44 @@ def reserved_profile_homes(runner):
     return homes
 
 
+def _foreign_store(home, taken):
+    """Why *home* may not be served from the database its ``state.db`` names, else None. That may be a link to another
+    disk, but not to another profile's database, and not to a file one of the *taken* databases already is. Reads no
+    database: a refused one is never opened."""
+    from hermes_constants import get_default_hermes_root
+    from persistence_assembly import profile_scope, store_location
+    location = store_location(profile_scope(home=home))
+    if location is None or not os.path.isfile(location):
+        return None
+    root, hop = get_default_hermes_root().resolve(), Path(location)
+    for _ in range(40):  # the kernel's own limit on a chain of links
+        if not hop.is_symlink():
+            break
+        hop = hop.parent / hop.readlink()
+        folder = hop.parent.resolve()
+        if folder != home and (folder == root or folder.parent == root / 'profiles'):
+            return f'{location} is a link to {hop}, the database of another profile; give this profile a database of its own'
+    own = os.stat(location)
+    for other in taken:
+        with suppress(OSError):  # an unreadable database is its own profile's problem
+            if other is not None and os.path.samestat(own, os.stat(other)):
+                return (f'{location} is the same file as {other}, which another profile already uses; '
+                        'give this profile a database of its own')
+    return None
+
+
+def _refuse_foreign_store(runner, home):
+    from gateway.session_persistence import authority_persistence
+    from persistence_assembly import store_location
+
+    def taken():
+        for other in runner.session_authorities:
+            if (handle := authority_persistence(other)) is not None:
+                yield store_location(handle.scope)
+    if reason := _foreign_store(home, taken()):
+        raise RuntimeError(reason)
+
+
 async def _build_profile_authority(runner, name, home, *, register):
     """One profile's authority against its own ``state.db``; raises when that store is unusable."""
     from gateway.run import _profile_runtime_scope
@@ -47,15 +88,13 @@ async def _build_profile_authority(runner, name, home, *, register):
     instance_id = runner.session_runtime_descriptor['instance_id']
     # Each home's store resolves through the runner's scope-following handle cache, exactly
     # the handle every later scoped read of that profile uses (one writer per state.db).
+    await asyncio.to_thread(_refuse_foreign_store, runner, home)
     persistence = await asyncio.to_thread(open_profile_store, runner, home)
     with _profile_runtime_scope(home, hydrate_secrets=False):
         if persistence is None:
             raise RuntimeError(_store_open_failure(runner, home))
-        from persistence_assembly import open_persistence, store_location
-        location = store_location(persistence.scope)
-        owner = (persistence.scope.profile_dir if location is None
-                 else (await asyncio.to_thread(Path(location).resolve)).parent)
-        if owner != home:
+        from persistence_assembly import open_persistence
+        if persistence.scope.profile_dir != home:
             raise RuntimeError(f'session authority database does not belong to the reserved profile {home}')
         registry.add(home, None, name=name)
         # The authority reads and writes through its own reference on its store, held until it retires: the stop
@@ -79,12 +118,18 @@ async def _build_profile_authority(runner, name, home, *, register):
 
 
 def _warn_unreadable_saved_state(name, home, exc):
-    """The refusal holds until the store or the release changes, so a restart cannot clear it: name the way back.
-    An unreadable writer stamp blocks no feature, and every build with this check refuses it: only a restore helps."""
-    back = ("Go back to the release that wrote this saved state to finish or cancel that work, or restore"
-            if exc.verdict.blocking_features else "Restore")
-    logger.warning("Profile '%s' (%s) not started: %s. %s the state from before the update: %s",
-                   name, home, exc.verdict.reason, back, ROLLBACK_DOCS_URL)
+    """The refusal holds until the store or the release changes, so a restart cannot clear it: name the way back."""
+    logger.warning("Profile '%s' (%s) not started: %s. %s",
+                   name, home, exc.verdict.reason, saved_state_way_back(exc.verdict.blocking_features))
+
+
+def _record_refused_boot(homes, exc):
+    """Leave the launch store's refusal in every home this boot held: a client of any of them saw that profile's
+    gateway starting, and asks there why it went."""
+    detail = (f"this version of Hermes cannot use {homes[0][1] / 'state.db'}: {exc.verdict.reason}. "
+              f"{saved_state_way_back(exc.verdict.blocking_features)}")
+    for _name, home in homes:
+        record_start_refusal(home, exc.reason, detail)
 
 
 def open_profile_store(runner, home):
@@ -103,8 +148,16 @@ async def _prewarm_profile_stores(runner, homes):
     """Open every secondary's store concurrently off the loop before the authorities are built in
     order. A failed open is not reported here: the cache records it and the authority build that
     follows parks that profile with the recorded reason."""
-    await asyncio.gather(*(asyncio.to_thread(open_profile_store, runner, home) for _name, home in homes),
-                         return_exceptions=True)
+    def own_stores():
+        from persistence_assembly import profile_scope, store_location
+        own, taken = [], [store_location(profile_scope())]
+        for _name, home in homes:
+            if _foreign_store(home, taken) is None:
+                own.append(home)
+                taken.append(store_location(profile_scope(home=home)))
+        return own
+    await asyncio.gather(*(asyncio.to_thread(open_profile_store, runner, home)
+                           for home in await asyncio.to_thread(own_stores)), return_exceptions=True)
 
 
 def pin_launch_store():
@@ -222,8 +275,10 @@ async def initialize_gateway_runtime(runner):
         try:
             await _build_profile_authority(runner, name, home, register=index == 0)
         except Exception as exc:
-            if index == 0:
-                raise  # the launch profile's store is the process's own; nothing to park it behind
+            if index == 0:  # the launch profile's store is the process's own; nothing to park it behind
+                if isinstance(exc, IncompatibleSavedState):
+                    _record_refused_boot(homes, exc)
+                raise
             _park_reserved_profile(runner, name, home, exc)
     descriptor['authority_epoch'] = registry.launch.epoch
     descriptor['served_profiles'] = registry.served_profiles()
@@ -480,8 +535,10 @@ def stop_managed_turns(runner, reason=None):
 
 
 def interrupt_side_agents(runner, reason):
-    """Whole-runtime shutdown: interrupt every counted side agent (``session_runtime_workers``)."""
+    """Whole-runtime shutdown: interrupt every counted side agent (``session_runtime_workers``) and end
+    the waits of turns whose agent is not built yet."""
     from gateway.session_runtime_workers import interrupt_side_agents as interrupt
+    interrupt_boot_mcp_discovery()
     return interrupt(runner, reason)
 
 
@@ -524,6 +581,9 @@ async def _retire_profile_authority(authority, timeout=None, *, hand_off=False):
         logger.error('Profile %s hosted rooms did not stop; ownership retained', authority.profile_id)
     if not (workers_stopped and rooms_stopped):
         return False
+    # Lost-turn notices are sent beside recovery: let them finish (bounded) while the adapters are up.
+    from gateway.session_unattended_unknown import drain_lost_turn_notices
+    await drain_lost_turn_notices(authority)
     # Idle drains and receipt watchers wait on admissions this profile will no longer run.
     rest = _authority_tasks(authority)
     for task in rest:
@@ -543,6 +603,12 @@ async def _retire_profile_authority(authority, timeout=None, *, hand_off=False):
         if not waiter.done():
             waiter.set_exception(AuthorityRefusal('runtime_draining'))
     authority.waiters.clear()
+    # Nothing outside may keep the retired owner: its grace timers would do nothing, for minutes.
+    from gateway.session_controls import release_siblings_of
+    from gateway.session_viewer_close import cancel_orphan_close
+    for session_id in list(getattr(authority, 'orphan_closes', ())):
+        cancel_orphan_close(authority, session_id)
+    release_siblings_of(authority)
     reference, authority.store_reference = getattr(authority, 'store_reference', None), None
     if reference is not None:
         reference.close()
@@ -619,9 +685,8 @@ def _drop_retired_local_adapter(authority):
 def _recover_published_api_turns(runner, authority):
     """Boot recovers queued API turns when the launch API adapter is published
     (``recover_api_turns``); a profile served after that runs the same pass on its own store."""
-    from gateway.config import Platform
-    api = (getattr(runner, 'adapters', None) or {}).get(Platform.API_SERVER)
-    if api is not None:
+    from gateway.room_link_listener import api_adapters
+    for api in api_adapters(runner)[:1]:
         from gateway.session_api_turn import recover_authority_api_turns
         recover_authority_api_turns(api, authority)
 
@@ -738,8 +803,8 @@ async def recover_gateway_native_sessions(runner):
     return results
 
 
-def _native_recovery_bindings(runner, authority):
-    """An authority's queued rows and the live routes that can carry them.
+def _native_recovery_bindings(runner, authority, only=None):
+    """An authority's queued rows and the live routes that can carry them (*only*: those of one adapter).
 
     A store read per profile: the admission scan, the route list, one lineage walk per route
     (``logical_owner``) and the newest native admission that names the route's verified receiving
@@ -760,6 +825,9 @@ def _native_recovery_bindings(runner, authority):
                     for entry in runner.session_store.list_sessions() if entry.origin is not None
                     for owner in [authority.logical_owner(entry.session_id)] if owner in pending
                     for origin in [recovered_native_source(runner, authority, entry, owner)]]
+    if only is not None:
+        mine = {owner for owner, _, adapter in bindings if adapter is only}
+        pending, bindings = pending & mine, [binding for binding in bindings if binding[0] in mine]
     return pending, bindings
 
 
@@ -776,10 +844,10 @@ def _prime_recovered_egress(bindings):
             prime(MessageEvent(text='', source=origin))
 
 
-async def recover_profile_native_sessions(runner, authority):
-    """Bind one authority's queued native rows to the adapters connected now."""
+async def recover_profile_native_sessions(runner, authority, only=None):
+    """Bind one authority's queued native rows to the adapters connected now, or to *only* one of them."""
     from gateway.session_authorities import owner_scope
-    pending, bindings = await asyncio.to_thread(_native_recovery_bindings, runner, authority)
+    pending, bindings = await asyncio.to_thread(_native_recovery_bindings, runner, authority, only)
     from gateway.session_detached import recover_detached_sessions
     # Recovery still performs per-session validation reads; egress priming, live-session
     # publication and task creation stay on the owner loop, under the same scope as the scan.
@@ -809,12 +877,14 @@ def _start_detached_resumes(runner, authority):
                 schedule_unverified_checks(authority)
 
 
+SESSION_CAPABILITIES = ('session-authority-v1', 'durable-admission-v1', 'event-replay-v1')
+
+
 def publish_gateway_runtime_ready(runner):
     descriptor = runner.session_runtime_descriptor
     if runner.session_api.task.done() or not runner._running or runner._draining:
         raise RuntimeError('gateway stopped before session API readiness')
-    descriptor.update(state='ready', capabilities=[
-        'session-authority-v1', 'durable-admission-v1', 'event-replay-v1'])
+    descriptor.update(state='ready', capabilities=list(SESSION_CAPABILITIES))
     from gateway.session_hosted_service import start_ready_hosted_services
     start_ready_hosted_services(runner)
     for authority in _authorities(runner):
@@ -920,6 +990,10 @@ async def settle_gateway_runtime(runner, budget=None, reason=None):
         except TimeoutError:
             logger.warning('Profile %s still has live writers at shutdown; its admissions stay for recovery',
                            getattr(authority, 'profile_id', '?'))
+    # Lost-turn notices go out before the adapters are torn down, within what the budget has left.
+    from gateway.session_unattended_unknown import NOTICE_SHUTDOWN_GRACE_S, drain_lost_turn_notices
+    grace = max(0.0, min(NOTICE_SHUTDOWN_GRACE_S, deadline - asyncio.get_running_loop().time()))
+    await asyncio.gather(*(drain_lost_turn_notices(authority, grace) for authority in authorities))
     # Work settled above. ACP has no per-session destroy,
     # so the stop is the end of every ACP session nobody is viewing (#118216).
     for authority in _authorities(runner):

@@ -16,6 +16,11 @@ export const deOnboarding: TranslationOverrides['onboarding'] = {
   haveApiKey: 'Ich habe bereits einen API-Key',
   chooseLater: 'Ich wähle später einen Anbieter',
   recommended: 'Empfohlen',
+  otherProvider: {
+    title: provider => `${provider} kann gerade nicht verwendet werden`,
+    message: other => `${other} ist weiterhin verbunden. Wählen Sie eines der Modelle aus, um weiter zu chatten.`,
+    chooseModel: 'Modell auswählen'
+  },
   connected: 'Verbunden',
   featuredPitch: 'Ein Abo, 300+ Frontier-Modelle – die empfohlene Art, Hermes zu nutzen',
   fireworksPitch: 'Direkte Model-API – Fireworks-gehostete Frontier-Modelle',
@@ -83,6 +88,7 @@ export const deOnboarding: TranslationOverrides['onboarding'] = {
   pasteAuthCode: 'Autorisierungscode oder Callback-URL einfügen',
   reopenAuthPage: 'Autorisierungsseite erneut öffnen',
   waitingAuthorize: 'Warten auf Ihre Autorisierung…',
+  runOnMachine: machine => `Führen Sie ihn auf ${machine} aus, nicht auf diesem Computer.`,
   externalPending: provider =>
     `${provider} meldet sich über seine eigene CLI an. Führen Sie diesen Befehl in einem Terminal aus, kehren Sie dann zurück und wählen Sie „Ich habe mich angemeldet“:`,
   qwenOAuthDiscontinued:
@@ -92,6 +98,8 @@ export const deOnboarding: TranslationOverrides['onboarding'] = {
   reopenVerification: 'Verifikationsseite erneut öffnen',
   copy: 'Kopieren',
   defaultModel: 'Standardmodell',
+  defaultReadyDesc: 'Du kannst dein Standardmodell jetzt oder jederzeit im Eingabefeld ändern.',
+  defaultUnchangedDesc: 'Dein Standardmodell wurde nicht geändert. Neue Modelle sind im Modellwähler verfügbar.',
   freeTier: 'Free-Tier',
   pro: 'Pro',
   free: 'Kostenlos',

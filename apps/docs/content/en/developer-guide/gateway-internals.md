@@ -93,7 +93,23 @@ row is refused with `stale_generation`. Desktop shows such a row in the queue pa
 discard closes it with a Hermes notice (like a failed turn), so it is never merged into the
 follower's model request.
 
-A messaging user (Telegram, Discord, ...) whose session is paused this way is told, through
+A messaging user's own chat message (Telegram, Discord, Slack, WeChat, ...: a native envelope,
+not a hosted room dispatch) does not pause its chat. Its lost turn settles `interrupted` through
+the same fenced resolution (never re-run, with a transcript notice), the chat is told that the
+request was stopped, was not re-run, may have partly run, and that the conversation continues, and the messages
+queued behind it run. Startup recovery does this as soon as the chat's adapter is connected, so
+nobody has to write first; the drain does the same for a turn fenced while serving, and so does a
+redelivery of that same message arriving before recovery (`gateway/session_unattended_unknown.py`).
+The settlement uses `resolve_unknown(owner_settle=True)`: exactly one caller wins the transition
+(any concurrent one gets `stale_generation`) and only the winner tells the chat, on a tracked task
+bounded at 60 s so a slow send never holds up another chat's recovery (a retiring owner gives those
+sends 5 s before its adapters go, and logs any it cancels).
+Every such lost turn gets that one note, which says it may have partly run and asks the user to
+check before resending, even when its reply was already written before the crash: nothing infers
+that a lost turn finished. Turns that had settled before the crash keep their ordinary delivery. A redelivery
+re-reads the exact admission and generation before it would pause.
+
+A messaging user whose session is still paused this way (a lost Desktop, TUI or API turn on it) is told, through
 the adapter's ordinary reply path, that the conversation is paused and how to get it moving
 again (`/discard` the lost turn, or `/reset` to start a fresh conversation). Because only the user can lift this pause, a later message is
 told again once 15 minutes have passed since the last notice; messages in between are admitted
@@ -148,7 +164,8 @@ queued when a route, transport, or authorization is unavailable. Restoring that
 configuration permits recovery on a later startup.
 
 An interrupted started admission becomes `unknown` and pauses its session's FIFO;
-its followers do not automatically run. Legacy synthetic restart turns are excluded
+its followers do not automatically run, except behind a person's chat message or an automation
+delivery, which settle `interrupted` and let the followers run (see above). Legacy synthetic restart turns are excluded
 from sessions with canonical admission history, so they cannot race the durable
 queue or bypass an unknown pause. Completed inputs are not reinferred on restart.
 Under `gateway.multiplex_profiles` the bootstrap builds one session authority per
@@ -338,10 +355,10 @@ agent creation/import/activation, and agent rename/delete are not granted by
 this primary-agent credential. Native clients must not rewrite `all` to `current`
 or borrow the primary grant to hide a cross-agent failure.
 
-Creating an agent from native Desktop uses a separate, same-user
+Creating or importing an agent from native Desktop uses a separate, same-user
 `purpose: "native-profile-create"` grant carrying only `profiles:create`. It is
-accepted exclusively by `POST /api/profiles`; it does not authorize agent reads,
-import, activation, rename, deletion, or WebSocket access. The existing create
+accepted exclusively by `POST /api/profiles` and `POST /api/profiles/import` (which
+refuses a name that exists); it does not authorize agent reads, activation, rename, deletion, or WebSocket access. The existing create
 handler validates the name and clone options. Optional `soul` content is written
 inside the staged agent before publication, so creation does not need a follow-up
 write or a running new-agent gateway; `soul_set` confirms it was applied. Older
@@ -458,6 +475,9 @@ ordinary calls never reinstall a missing service based only on stored preference
 Clients (Desktop, `hermes chat`, the TUI) discover or start the agent's session
 runtime with `hermes gateway ensure --json --timeout 60`; the summary is in the
 [CLI reference](../reference/cli-commands.md#local-runtime-discovery-and-startup).
+On Linux and macOS a Desktop launch first asks the
+[local control socket](#local-control-socket-public-client-contract), and runs `ensure` only when
+that does not name a ready gateway running the installed commit.
 
 The timeout is a finite, positive total deadline in seconds (default `60`, enough for a
 cold daemon boot on a loaded host). An
@@ -471,6 +491,23 @@ the installer's own for the home whose gateway serves the agent (the multiplexer
 root for a served agent) and the interpreter they name no longer exists, as after
 a Microsoft Store update. The task and the Startup entry themselves
 are left unchanged. Ambiguous or inaccessible ownership fails closed.
+
+An older Hermes's gateway on the agent's own home is stopped the way `hermes gateway stop`
+does it, and the current one is started. One that is working is left alone: `ensure` answers
+`incompatible` with that reason, and replaces it on a later call. Releases before v0.23.0 cannot
+be asked, so `ensure` looks at the chat-turn count in `gateway_state.json`, the open rows in
+`cron/executions.db` and the clients connected to the gateway's own ports.
+
+A gateway from a release up to v2026.8.19 has no control socket. `ensure` recognises it by the
+records beside its lock and never stops it: an asynchronous `/v1/runs` run or a `/background` task
+shows nowhere outside that process. `ensure` answers `incompatible`, and `detail` names the command
+to run once its work is done: `hermes gateway stop`, `hermes gateway uninstall` when a login service
+runs it, or `hermes gateway migrate --multiplex` when it serves one named agent only.
+
+On macOS `ensure` also unloads the LaunchAgent job that installers before v2026.8.31 wrote
+(`gateway run --replace`) before it starts or replaces a gateway, because launchd would bring the
+older one back. The plist stays; the current version's `hermes gateway install --no-start-now`
+renews it.
 
 Before requesting a service start, `ensure` checks its canonical agent directory
 and execution account, not just its unit/task name. Linux uses the manager's
@@ -842,15 +879,13 @@ plugins/platforms/                  # plugin-packaged adapters (one dir each)
 ├── matrix/adapter.py       # Matrix via mautrix (optional E2EE)
 ├── mattermost/adapter.py   # Mattermost WebSocket API
 ├── email/adapter.py        # Email via IMAP/SMTP
-├── sms/adapter.py          # SMS via Twilio
-├── line/adapter.py         # LINE Messaging API
+├── line/adapter.py         # LINE Messaging API (canonical scoped-lock example)
 ├── teams/adapter.py        # Microsoft Teams
 ├── signal/adapter.py       # Signal via signal-cli HTTP daemon (SSE + JSON-RPC)
-├── irc/adapter.py          # IRC (canonical scoped-lock example)
 ├── bluebubbles/adapter.py  # Apple iMessage via BlueBubbles macOS server
-└── …                       # google_chat, ntfy, photon, raft, simplex, a2a, …
-                            # (feishu, weixin, qqbot, homeassistant, dingtalk,
-                            #  wecom, yuanbao ship as catalog plugins)
+└── …                       # google_chat, ntfy, photon, a2a, …
+                            # (feishu, sms, irc, weixin, qqbot, homeassistant, dingtalk, simplex,
+                            #  wecom, yuanbao, raft ship as catalog plugins)
 
 gateway/platforms/                  # core base + HTTP ingress adapters
 ├── base.py              # BasePlatformAdapter — shared logic for all platforms

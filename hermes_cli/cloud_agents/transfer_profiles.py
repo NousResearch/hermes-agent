@@ -23,7 +23,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from hermes_cli.cloud_agents.transfer import (
-    _POLL_FAILURES, _POLL_S, AgentDashboard, Progress, TransferError, _final, _retry, copy_archive, wait_reachable)
+    _POLL_FAILURES, _POLL_S, AgentDashboard, Progress, TransferError, _final, _HttpError, _retry, copy_archive,
+    wait_reachable)
 from hermes_cli.profile_transfer import LocalProfile, run_id_for, suggest_name, valid_name
 
 _DEFAULT = {"profile": "default"}
@@ -66,9 +67,20 @@ def cloud_names(dashboard: AgentDashboard) -> list[str]:
 
 def plan(profiles: Iterable[LocalProfile], taken: Iterable[str], renames: Optional[dict[str, str]] = None,
          host: Optional[str] = None) -> list[Choice]:
-    """Each profile with its *renames* entry, else its own name when free, else a suggestion."""
-    taken, renames = list(taken), renames or {}
-    return [Choice(p, renames.get(p.name) or suggest_name(p, taken, host)) for p in profiles]
+    """Each profile with its *renames* entry, else its own name when free, else a suggestion. Names
+    the batch already uses count as taken: renames and the free own names of the other profiles (so a
+    default agent shown as "Work" beside an agent ``work`` is not offered ``work`` too), then each
+    suggestion made before."""
+    profiles, taken, renames = list(profiles), list(taken), renames or {}
+    used = {name.casefold() for name in taken}
+    reserved = {p.name: renames.get(p.name) or (p.name if p.name != "default" and p.name not in used else "")
+                for p in profiles}
+    choices: list[Choice] = []
+    for p in profiles:
+        others = [name for owner, name in reserved.items() if owner != p.name and name]
+        name = renames.get(p.name) or suggest_name(p, [*taken, *others, *(c.name for c in choices)], host)
+        choices.append(Choice(p, name))
+    return choices
 
 
 def name_problem(choice: Choice, choices: list[Choice], taken: Iterable[str]) -> str:
@@ -176,5 +188,12 @@ def transfer(dashboard: AgentDashboard, name: str, choices: list[Choice], progre
 
 
 def undo(dashboard: AgentDashboard, action_id: str) -> dict[str, Any]:
-    """Remove exactly the agents the run *action_id* created on the cloud machine."""
-    return dashboard.call("POST", "/api/ops/transfer/profiles/undo", params=_DEFAULT, json={"action_id": action_id})
+    """Remove exactly the agents the run *action_id* created on the cloud machine. A run the machine
+    has no record of (a start that never arrived) added nothing: there is nothing to undo."""
+    try:
+        return dashboard.call("POST", "/api/ops/transfer/profiles/undo", params=_DEFAULT,
+                              json={"action_id": action_id})
+    except _HttpError as exc:
+        if exc.status == 404 and isinstance(exc.detail, dict) and exc.detail.get("code") == "unknown_action":
+            return {"ok": True, "removed": [], "failed": []}
+        raise

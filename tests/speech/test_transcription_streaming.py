@@ -58,6 +58,22 @@ def test_live_session_streams_partials_before_end_and_keeps_early_audio():
     assert partials[-1] == "w0 w1"
 
 
+def test_finalize_before_transcript_created_keeps_buffered_audio():
+    """A recording that ends before xAI is ready is still sent: it used to come back empty."""
+    received: list = []
+    server = _xai_like_server(received)
+    port = server.socket.getsockname()[1]
+
+    session = ts.XAIStreamingSession("k", f"http://127.0.0.1:{port}/v1", "grok-voice-transcribe-2.0", "en")
+    session.push_audio(b"\x01\x00" * 160)
+    session.end_audio()  # queued before the worker starts, so it is read before transcript.created
+    result = session.start().finalize(timeout=5)
+    server.shutdown()
+
+    assert result == {"success": True, "transcript": "w0", "provider": "xai"}
+    assert received == [b"\x01\x00" * 160]
+
+
 class _Session:
     def __init__(self, result):
         self.result, self.ended = result, False

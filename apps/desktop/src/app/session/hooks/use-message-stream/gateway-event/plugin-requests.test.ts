@@ -1,10 +1,20 @@
+import { JSON_RPC_REQUEST_ABANDONED } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
+import { pluginRequestScope } from '@/api/plugins'
 import { createPluginContext } from '@/contrib/plugin'
 import { abortPluginRequest } from '@/contrib/plugin-requests'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $activeGatewayProfile } from '@/store/profile'
 import { resetServerRequestsForTests } from '@/store/server-requests'
+import {
+  $selectedStoredSessionId,
+  $sessions,
+  forgetSessionOwnerHintsForSession,
+  setConnection,
+  setSessionOwnerHint
+} from '@/store/session'
 
 import type { ServerRequestContext } from './server-request-context'
 import { handleServerRequest } from './server-requests'
@@ -18,13 +28,13 @@ const deps = {
   upsertToolCall: () => undefined
 } as ServerRequestContext['deps']
 
-function deliver(method: string, params: Record<string, unknown>, activeSessionId: null | string) {
+function deliver(method: string, params: Record<string, unknown>, activeSessionId: null | string, profile = 'default') {
   const respond = vi.fn()
   const fail = vi.fn()
   const decline = vi.fn()
 
   const handled = handleServerRequest(
-    { decline, fail, id: 'srq-1', method, params, profile: 'default', respond },
+    { decline, fail, id: 'srq-1', method, params, profile, respond },
     deps,
     activeSessionId
   )
@@ -33,6 +43,11 @@ function deliver(method: string, params: Record<string, unknown>, activeSessionI
 }
 
 afterEach(() => {
+  $selectedStoredSessionId.set(null)
+  $sessions.set([])
+  setConnection(null)
+  forgetSessionOwnerHintsForSession('twin')
+  $activeGatewayProfile.set('default')
   $apiRequestScope.set({ connectionId: null, profile: null })
   resetServerRequestsForTests()
 })
@@ -199,10 +214,147 @@ describe('plugin.request routing', () => {
     const saving = ask('pen-canvas', 'canvas.save')
     await vi.waitFor(() => expect(signal).toBeDefined())
     expect(signal?.aborted).toBe(false)
-    $apiRequestScope.setKey('profile', 'work')
-    await settled(saving.respond, saving.decline)
+    $activeGatewayProfile.set('work')
+    await settled(saving.fail, saving.decline)
     expect(signal?.aborted).toBe(true)
-    expect(saving.respond).toHaveBeenCalledWith({ error: 'owner changed', ok: false })
+    expect(saving.fail).toHaveBeenCalledWith(JSON_RPC_REQUEST_ABANDONED, expect.any(String))
+    expect(saving.respond).not.toHaveBeenCalled()
+    disposers.forEach(dispose => dispose())
+  })
+
+  // `ctx.rest` goes to the agent of the chat in front, not to the window's own: work asked for by
+  // another agent's chat would read and write the wrong agent's data.
+  it('serves the agent of the chat in front and stops when another agent comes to the front', async () => {
+    const disposers: (() => void)[] = []
+    const pen = createPluginContext('pen-canvas', dispose => void disposers.push(dispose))
+    let signal: AbortSignal | undefined
+
+    pen.onRequest('canvas.run', request => {
+      if (!request.windowServesProfile) {
+        return request.decline()
+      }
+
+      signal = request.signal
+
+      return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new Error('owner changed'))))
+    })
+    $sessions.set([
+      { id: 'work-chat', profile: 'work' },
+      { id: 'home-chat', profile: 'default' }
+    ] as never)
+    $selectedStoredSessionId.set('work-chat')
+
+    const from = (chat: string, profile: string) =>
+      deliver('plugin.request', { name: 'canvas.run', payload: null, plugin: 'pen-canvas', session_id: chat }, chat, profile)
+
+    const background = from('home-chat', 'default')
+    await settled(background.respond, background.decline)
+    expect(background.decline).toHaveBeenCalledTimes(1)
+
+    const inFront = from('work-chat', 'work')
+    await vi.waitFor(() => expect(signal).toBeDefined())
+    $selectedStoredSessionId.set('home-chat')
+    await settled(inFront.fail, inFront.decline)
+    expect(signal?.aborted).toBe(true)
+    expect(inFront.respond).not.toHaveBeenCalled()
+    disposers.forEach(dispose => dispose())
+  })
+
+  // A chat moved to another machine keeps its id. The socket the request came on says whose copy asks.
+  const twin = (machine: string) => ({ connection_id: machine, id: 'twin', profile: 'work' })
+
+  const copies: [string, object[], string[]][] = [
+    ['local row first', [twin('local'), twin('studio')], []],
+    ['studio row first', [twin('studio'), twin('local')], []],
+    ['local row without a machine, last', [twin('studio'), { id: 'twin', profile: 'work' }], []],
+    ['local row without a machine, first', [{ id: 'twin', profile: 'work' }, twin('studio')], []],
+    ['local copy opened last', [twin('studio'), twin('local')], ['local']],
+    ['studio copy opened last', [twin('local'), twin('studio')], ['studio']],
+    ['both copies opened', [twin('local'), twin('studio')], ['local', 'studio']]
+  ]
+
+  it.each(copies)('two machines hold a chat with one id, %s: each copy is its own machine', async (_, rows, hints) => {
+    const disposers: (() => void)[] = []
+    const pen = createPluginContext('pen-canvas', dispose => void disposers.push(dispose))
+    pen.onRequest('canvas.run', request => (request.windowServesProfile ? 'served' : request.decline()))
+    setConnection({ connectionId: 'local', mode: 'local' } as never)
+    $apiRequestScope.set({ connectionId: 'local', profile: null })
+    $sessions.set([
+      ...rows,
+      { connection_id: 'local', id: 'here', profile: 'work' },
+      { connection_id: 'studio', id: 'there', profile: 'work' }
+    ] as never)
+    hints.forEach(connectionId => setSessionOwnerHint('twin', { connectionId, profile: 'work' }))
+
+    const served: Record<string, string[]> = {}
+
+    for (const front of ['here', 'there']) {
+      $selectedStoredSessionId.set(front)
+      served[front] = []
+
+      for (const machine of ['local', 'studio']) {
+        const request = { decline: vi.fn(), fail: vi.fn(), respond: vi.fn() }
+        const params = { name: 'canvas.run', payload: null, plugin: 'pen-canvas', session_id: 'twin' }
+        const wire = { connectionId: machine, id: `srq-${machine}`, method: 'plugin.request', params, profile: 'work' }
+        handleServerRequest({ ...request, ...wire }, deps, 'other')
+        await settled(request.respond, request.decline)
+        request.respond.mock.calls.length && served[front].push(machine)
+      }
+    }
+
+    expect(served).toEqual({ here: ['local'], there: ['studio'] })
+    disposers.forEach(dispose => dispose())
+  })
+
+  // The signal is advice: a handler may never look at it, and its next read reaches the new agent.
+  it('never sends what a handler that ignores the abort returns, and settles the request once', async () => {
+    const disposers: (() => void)[] = []
+    const pen = createPluginContext('pen-canvas', dispose => void disposers.push(dispose))
+    let release = () => {}
+    let finished = 0
+    pen.onRequest('canvas.run', async () => {
+      await new Promise<void>(resolve => (release = resolve))
+      finished += 1
+
+      return `data of ${pluginRequestScope().profile}`
+    })
+    $sessions.set([
+      { id: 'home-chat', profile: 'default' },
+      { id: 'work-chat', profile: 'work' }
+    ] as never)
+    $selectedStoredSessionId.set('home-chat')
+
+    const late = deliver(
+      'plugin.request',
+      { name: 'canvas.run', payload: null, plugin: 'pen-canvas', session_id: 'home-chat' },
+      'home-chat'
+    )
+
+    $selectedStoredSessionId.set('work-chat')
+    // Back in front before the handler ends: what it read in between may still be the other agent's.
+    $selectedStoredSessionId.set('home-chat')
+    $selectedStoredSessionId.set('work-chat')
+    release()
+    await vi.waitFor(() => expect(finished).toBe(1))
+    await new Promise(resolve => setTimeout(resolve))
+    expect(late.respond).not.toHaveBeenCalled()
+    // Not a decline: that would run it again in the next window.
+    expect(late.decline).not.toHaveBeenCalled()
+    expect(late.fail).toHaveBeenCalledTimes(1)
+
+    $selectedStoredSessionId.set('home-chat')
+
+    const inTime = deliver(
+      'plugin.request',
+      { name: 'canvas.run', payload: null, plugin: 'pen-canvas', session_id: 'home-chat' },
+      'home-chat'
+    )
+
+    release()
+    await settled(inTime.respond, inTime.decline)
+    $selectedStoredSessionId.set('work-chat')
+    expect(inTime.respond).toHaveBeenCalledWith({ ok: true, value: 'data of default' })
+    expect(inTime.fail).not.toHaveBeenCalled()
     disposers.forEach(dispose => dispose())
   })
 })

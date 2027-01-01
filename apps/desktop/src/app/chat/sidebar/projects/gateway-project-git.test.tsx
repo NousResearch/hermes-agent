@@ -45,7 +45,8 @@ function installBridge() {
       return { branches: [{ isDefault: true, isRemote: true, name: 'origin/main' }] }
     }
 
-    if (request.path === '/api/git/worktree/add') {
+    // A current gateway: it asks before `git init`, so it serves `/worktree/create`.
+    if (request.path === '/api/git/worktree/create') {
       const body = request.body as { branch: string }
 
       return { branch: body.branch, path: `/code/app/.worktrees/${body.branch}` }
@@ -103,7 +104,9 @@ describe("another gateway's project git", () => {
 
     await waitFor(() => expect($startWorkSessionRequest.get()).not.toBeNull())
 
-    const add = api.mock.calls.map(([request]) => request).find(request => request.path === '/api/git/worktree/add')
+    const add = api.mock.calls
+      .map(([request]) => request)
+      .find(request => request.path === '/api/git/worktree/create')
 
     expect(add).toMatchObject({ ...STUDIO, method: 'POST', body: { branch: 'my-work', path: '/code/app' } })
     expect(localGit.worktreeAdd).not.toHaveBeenCalled()

@@ -1,10 +1,10 @@
 name: getmattered
 title: GetMattered
 repo: https://github.com/getmattered/getmattered-mcp
-sha: 871894b44cde6bd4b442096726bee5ce90898bdf
+sha: e4c4271f22943f5de2943bf9232f814b3afc1141
 subdir: plugins/getmattered
-version: "1.21.7"
-description: "Find matched jobs and apply on the employer's own hiring system, with a resume tailored to each role. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — hosted connector with no local runtime code, binaries, hooks, environment variables, telemetry or self-updater; every tool call goes over HTTPS to the GetMattered MCP server (https://mcp.getmattered.com/mcp), which needs a GetMattered account signed in through the server's OAuth flow. Apply tools send the user's resume and application answers to the employer's hiring system, either automatically or after the user approves each one in a review queue; other tools send email replies and follow-ups to recruiters under the user's name, create a public link to the user's resume, and can turn on GetMattered's server-side Auto Apply. The package marks the server untrusted, so Hermes asks before any tool not annotated read-only and refuses them in unattended runs. The remote tool inventory is served at runtime and is not covered by the pinned sha."
+version: "1.28.0"
+description: "Find matched jobs and apply on the employer's own hiring system, with a resume tailored to each role. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — hosted connector with no local runtime code, binaries, hooks, environment variables, telemetry or self-updater; every tool call goes over HTTPS to the GetMattered MCP server (https://mcp.getmattered.com/mcp), which needs a GetMattered account signed in through the server's OAuth flow. Apply tools send the user's resume and application answers to the employer's hiring system, either automatically or after the user approves each one in a review queue; where that system needs an account, GetMattered creates it and reads the verification email; other tools send email replies and follow-ups to recruiters under the user's name, create a public link to the user's resume, and can turn on GetMattered's server-side Auto Apply. The package marks the server untrusted, so Hermes asks before any tool not annotated read-only and refuses them in unattended runs. The remote tool inventory is served at runtime and is not covered by the pinned sha. GetMattered’s AI providers, through OpenRouter, read your resume and job emails. Its hosted server records the calling model and missing-capability reports in PostHog."
 maintainer: GetMattered
 tier: community
 category: tools

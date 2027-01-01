@@ -1,7 +1,8 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { ArchiveSkillConfirmDialog } from '@/app/learning/archive-skill-confirm-dialog'
 import { CodeEditor, type CodeEditorApi } from '@/components/chat/code-editor'
+import { useDiscardQuestion } from '@/components/chat/discard-changes'
 import { Button } from '@/components/ui/button'
 import { Loader } from '@/components/ui/loader'
 import { editLearningNode, getLearningNode, type ProfileScope, profileScopeKey, setSkillEnabled } from '@/hermes'
@@ -71,7 +72,7 @@ function ScopedSkillsTab({
   const saving = useRef(false)
   const [busy, setBusy] = useState(false)
   const [editorLoading, setEditorLoading] = useState(false)
-  const [skillEditor, setSkillEditor] = useState<null | { name: string }>(null)
+  const [skillEditor, setSkillEditor] = useState<null | { name: string; original: string }>(null)
   const [skillDraft, setSkillDraft] = useState('')
   const [skillSaving, setSkillSaving] = useState(false)
   const [archiveTarget, setArchiveTarget] = useState<null | string>(null)
@@ -112,9 +113,11 @@ function ScopedSkillsTab({
         }
 
         const previous =
-          queryClient.getQueryData<SkillInfo[]>(skillsQueryKey(profile))?.find(skill => skill.name === row.name) ?? row
+          queryClient.getQueryData<SkillInfo[]>(skillsQueryKey(profile))?.find(skill => skill.name === row.name && !skill.revoked) ?? row
 
-        setSkills(current => current?.map(skill => (skill.name === row.name ? { ...skill, enabled } : skill)))
+        setSkills(current =>
+          current?.map(skill => (skill.name === row.name && !skill.revoked ? { ...skill, enabled } : skill))
+        )
 
         try {
           await setSkillEnabled(row.name, enabled, profile)
@@ -123,7 +126,9 @@ function ScopedSkillsTab({
           if (mounted.current) {
             setSkills(current =>
               current?.map(skill =>
-                skill.name === row.name && skill.enabled === enabled ? { ...skill, enabled: previous.enabled } : skill
+                skill.name === row.name && !skill.revoked && skill.enabled === enabled
+                  ? { ...skill, enabled: previous.enabled }
+                  : skill
               )
             )
           }
@@ -151,6 +156,16 @@ function ScopedSkillsTab({
   }
 
   const controlsDisabled = busy || installedPending || Boolean(installedError)
+
+  const enabledSwitch = (skill: SkillInfo) => (
+    <CatalogSwitch
+      aria-label={skill.name}
+      checked={skill.enabled}
+      disabled={controlsDisabled}
+      onCheckedChange={enabled => void applyEnabled([skill], enabled)}
+      size="xs"
+    />
+  )
 
   // Bulk always means the whole profile, never just a search/filter result.
   const bulkSwitch: ListStripMenuToggle = {
@@ -218,7 +233,7 @@ function ScopedSkillsTab({
         expandSkillPaneIfCollapsed()
       }
 
-      setSkillEditor({ name })
+      setSkillEditor({ name, original: node.content })
       setSkillDraft(node.content)
     } catch (err) {
       if (mounted.current && request === editorRequest.current) {
@@ -241,6 +256,14 @@ function ScopedSkillsTab({
     setEditorLoading(false)
     setSkillEditor(null)
   }, [])
+
+  const { askFirst, question, requestClose } = useDiscardQuestion({
+    active: skillEditor !== null,
+    editorApi,
+    isDirty: () => skillEditor !== null && skillDraft !== skillEditor.original,
+    label: `${skillEditor?.name}/SKILL.md`,
+    onDiscard: closeSkillEditor
+  })
 
   const saveSkillEdit = async () => {
     if (!skillEditor || saving.current) {
@@ -276,7 +299,7 @@ function ScopedSkillsTab({
       onRefresh()
     } catch (err) {
       if (mounted.current) {
-        notifyError(err, editor.name)
+        notifyError(err, editor.name, { durationMs: 0 })
       }
     } finally {
       saving.current = false
@@ -333,11 +356,17 @@ function ScopedSkillsTab({
             return false
           }
 
-          closeSkillEditor()
+          requestClose()
 
           return true
         }}
         onDetailExit={closeSkillEditor}
+        onDetailLeave={leave =>
+          askFirst(() => {
+            closeSkillEditor()
+            leave()
+          })
+        }
         onDrilldownChange={onDrilldownChange}
         onQueryChange={onQueryChange}
         profile={profile}
@@ -349,9 +378,10 @@ function ScopedSkillsTab({
               draft={skillDraft}
               mode="pane"
               name={skill.name}
-              onCancel={closeSkillEditor}
+              onCancel={requestClose}
               onChange={setSkillDraft}
               onSave={() => void saveSkillEdit()}
+              question={question}
               saving={skillSaving}
             />
           ) : null
@@ -378,19 +408,11 @@ function ScopedSkillsTab({
                   <Lock className="size-3.5" />
                 </span>
               )}
-              {agentControls && (
-                <CatalogSwitch
-                  aria-label={skill.name}
-                  checked={skill.enabled}
-                  disabled={controlsDisabled}
-                  onCheckedChange={enabled => void applyEnabled([skill], enabled)}
-                  size="xs"
-                />
-              )}
+              {agentControls && enabledSwitch(skill)}
             </span>
           )
         }}
-        renderInstalledDetail={(skill, inDialog) => {
+        renderInstalledDetail={(skill, inDialog, hub) => {
           const editing = skillEditor?.name === skill.name
 
           const inlineEditor =
@@ -401,9 +423,10 @@ function ScopedSkillsTab({
                 draft={skillDraft}
                 mode="inline"
                 name={skill.name}
-                onCancel={closeSkillEditor}
+                onCancel={requestClose}
                 onChange={setSkillDraft}
                 onSave={() => void saveSkillEdit()}
+                question={question}
                 saving={skillSaving}
               />
             ) : null
@@ -417,6 +440,7 @@ function ScopedSkillsTab({
                 editing={editing}
                 editLoading={editorLoading}
                 editor={inlineEditor}
+                hub={hub}
                 onArchive={() => {
                   if (!saving.current) {
                     setArchiveTarget(skill.name)
@@ -430,6 +454,7 @@ function ScopedSkillsTab({
             </>
           )
         }}
+        renderManagedToggle={agentControls ? enabledSwitch : undefined}
         skills={skills}
       />
       {archiveTarget && (
@@ -492,6 +517,8 @@ interface SkillEditorProps {
   onCancel: () => void
   onChange: (value: string) => void
   onSave: () => void
+  /** Rendered inside the editor so it stacks above the detail dialog around it. */
+  question: ReactNode
   saving: boolean
 }
 
@@ -504,6 +531,7 @@ function SkillEditor({
   onCancel,
   onChange,
   onSave,
+  question,
   saving
 }: SkillEditorProps) {
   const { t } = useI18n()
@@ -536,6 +564,7 @@ function SkillEditor({
         title={<span className="text-[0.68rem] font-normal text-muted-foreground/60">{title}</span>}
       >
         {editor}
+        {question}
       </DetailPane>
     )
   }
@@ -550,6 +579,7 @@ function SkillEditor({
         {saveButton}
       </div>
       <div className="h-[min(20rem,40vh)] min-h-48">{editor}</div>
+      {question}
     </section>
   )
 }

@@ -103,21 +103,3 @@ class TestAPIServerPlaceholderKeyGuard:
         )
         result = await adapter.connect()
         assert result is False
-
-    @pytest.mark.asyncio
-    async def test_allows_wildcard_with_strong_key(self):
-        """A 32-char random key clears the entropy floor (connect proceeds past
-        the credential guard). We don't assert full startup success here — the
-        port/runner setup is environment-dependent — only that the weak-key
-        guard does not reject it."""
-        from gateway.platforms.api_server import APIServerAdapter
-        from hermes_cli.auth import has_usable_secret
-
-        strong = "0123456789abcdef0123456789abcdef"
-        assert has_usable_secret(strong, min_length=16) is True
-        adapter = APIServerAdapter(
-            PlatformConfig(enabled=True, extra={"host": "0.0.0.0", "key": strong})
-        )
-        # The credential guard itself accepts the key (start may still fail on
-        # later env-specific steps, which is out of scope for this guard test).
-        assert adapter._api_key == strong

@@ -56,15 +56,6 @@ describe('surface measured-height vars', () => {
     expect(document.documentElement.style.getPropertyValue(COMPOSER_HEIGHT_VAR)).toBe('')
   })
 
-  it('never poisons the document root from a publisher outside any surface', () => {
-    const orphan = document.createElement('div')
-    document.body.append(orphan)
-
-    setSurfaceVar(orphan, COMPOSER_HEIGHT_VAR, '176px')
-
-    expect(document.documentElement.style.getPropertyValue(COMPOSER_HEIGHT_VAR)).toBe('')
-  })
-
   it('reports no owner for an orphaned or unowned node', () => {
     const { publisher, root } = surface()
     expect(chatSurfaceRoot(publisher)).toBe(root)

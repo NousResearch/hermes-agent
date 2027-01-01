@@ -144,6 +144,7 @@ def build_gateway_parser(
                "4 authorization/profile mismatch; 5 deadline; 6 draining/update-paused; "
                "7 inaccessible/conflicting supervisor. Pending startup is not readiness.")
     _flag(gateway_ensure, "--json", help="Emit one credential-free JSON result (default)")
+    _flag(gateway_ensure, "--no-replace", help="Start a missing gateway but never replace a running owner")
     gateway_ensure.add_argument("--timeout", default="60",
                                 help="Total startup deadline in seconds (default: 60)")
     gateway_ensure.set_defaults(func=cmd_gateway_ensure)
@@ -219,10 +220,15 @@ def build_gateway_parser(
 
     gateway_restart = gateway_subparsers.add_parser("restart", help="Restart gateway service")
     _add_system_flag(gateway_restart)
+    _flag(gateway_restart, "--listener-only", help=(
+        "Replace only the isolated Linux Webapp acceptor. Keep sessions, jobs and loaded code running."))
     _flag(gateway_restart, "--all",
         help="Kill ALL gateway processes across all profiles before restarting")
     _flag(gateway_restart, "--force", help=_FORCE_SERVED_PROFILE_HELP)
     _flag(gateway_restart, "-y", "--yes", "--interrupt", dest="interrupt", help=_INTERRUPT_HELP.format(verb="restart"))
+    _flag(gateway_restart, "--when-idle", help=(
+        "If the gateway is running live work, let it finish: the gateway keeps serving and restarts once it "
+        "is idle, instead of asking or refusing (not available on Windows)"))
     _flag(gateway_restart, "--detach", help=(
         "Without an installed service, start the replacement in the background (as `gateway ensure` "
         "does) instead of in this terminal; used by apps that run the restart as a short-lived client"))

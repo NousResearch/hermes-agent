@@ -58,9 +58,11 @@ export function clickDownloadLink(href: string, filename: string): void {
 }
 
 /** Save in-memory bytes as `filename`. Electron's default will-download
- *  behavior shows the OS save dialog, so this needs no dedicated IPC handler. */
-export function downloadBlob(blob: Blob, filename: string): void {
+ *  behavior shows the OS save dialog, so this needs no dedicated IPC handler.
+ *  `onStart` gets the address they are saved from, before the save begins. */
+export function downloadBlob(blob: Blob, filename: string, onStart?: (url: string) => void): void {
   const url = URL.createObjectURL(blob)
+  onStart?.(url)
   clickDownloadLink(url, filename)
   window.setTimeout(() => URL.revokeObjectURL(url), BLOB_URL_TTL_MS)
 }

@@ -40,8 +40,9 @@ export interface ConnectionScopeDescriptor {
   /** The SSH target (`user@host`) of an SSH connection. */
   remoteHost?: string
   remoteKind?: 'cloud' | 'ssh' | 'url'
-  /** The configured SSH destination of an SSH connection; `port` is absent for 22. */
-  ssh?: { port?: null | number }
+  /** The configured SSH destination of an SSH connection; `port` is absent for 22, and
+   *  `remoteProfile` names the one remote agent the connection is pinned to, if any. */
+  ssh?: { port?: null | number; remoteProfile?: null | string }
 }
 
 export interface ConnectionScopeOptions {
@@ -87,8 +88,10 @@ function connectionEndpoint(connection: ConnectionScopeDescriptor): string {
   const id = connection.connectionId?.trim()
   const target = sshTargetKey(connection)
 
-  if (connection.remoteKind === 'ssh' && id && target) {
-    return `ssh:${id}:${target}`
+  if (connection.remoteKind === 'ssh' && target) {
+    // A Settings or profile SSH route has no registry id unless it matches a
+    // registry row. Its tunnel port still rotates, so the agent it reaches keys it.
+    return `ssh:${id || ''}:${id ? target : sshAgentKey(connection)}`
   }
 
   return connection.baseUrl || 'remote'
@@ -111,6 +114,31 @@ export function sshTargetKey(connection: ConnectionScopeDescriptor | null | unde
   const port = connection?.ssh?.port
 
   return port && port !== 22 ? `${host}#${port}` : host
+}
+
+/**
+ * The agent an SSH connection reaches when no registry id names it: its target,
+ * plus the remote profile it is pinned to. Two connections to one host, each
+ * pinned to its own agent, both route as `default`, so only the pin tells them apart.
+ */
+export function sshAgentKey(connection: ConnectionScopeDescriptor | null | undefined): string {
+  const target = sshTargetKey(connection)
+  const pinned = connection?.ssh?.remoteProfile?.trim()
+
+  return target && pinned ? `${target}|${pinned}` : target
+}
+
+/**
+ * Where an SSH scope was saved while no registry id named the machine: a Settings route gets its id
+ * once the machine is saved, and what was kept until then moves along. Null for any other scope.
+ */
+function unnamedSshSuffix(
+  connection: ConnectionScopeDescriptor | null | undefined,
+  includeProfile: boolean
+): null | string {
+  return connection?.remoteKind === 'ssh' && connection.connectionId?.trim() && sshTargetKey(connection)
+    ? connectionScopeSuffix({ ...connection, connectionId: null }, includeProfile)
+    : null
 }
 
 interface ScopedEntry<T> {
@@ -142,6 +170,16 @@ export function activeConnectionScopeSuffix(): string {
   return activeSuffix
 }
 
+/** The gateway-wide suffix (no profile) the window is on: the scope pin-style atoms load from. */
+export function activeGatewayScopeSuffix(): string {
+  return activeGatewaySuffix
+}
+
+/** Whether `$atom`'s current write is a rescope loading the new scope's stored value (not an edit). */
+export function isLoadingScopedValue($atom: WritableAtom<unknown>): boolean {
+  return registry.some(entry => entry.$value === $atom && entry.applying)
+}
+
 /** Observe gateway-identity changes (fires BEFORE scoped atoms that
  *  follow the connection reload, so pin-sync bookkeeping can reset).
  *  Profile-only switches do not fire: pin state is gateway-wide. */
@@ -152,7 +190,8 @@ export function onConnectionScopeChange(listener: () => void): () => void {
 }
 
 function loadEntry<T>(entry: ScopedEntry<T>): T {
-  const raw = readKey(entry.key + suffixFor(entry))
+  const unnamed = unnamedSshSuffix(activeConnection, entry.includeProfile)
+  const raw = readKey(entry.key + suffixFor(entry)) ?? (unnamed && readKey(entry.key + unnamed))
 
   if (raw === null) {
     return entry.fallback
@@ -207,7 +246,13 @@ export function connectionScopedAtom<T>(
       return
     }
 
-    writeKey(entry.key + suffixFor(entry), entry.codec.encode(value))
+    const encoded = entry.codec.encode(value)
+    // Removing the key would let the next load fall back to the place used before the id, so a list
+    // the user cleared would return. Empty is stored there as a value of its own.
+    const cleared = encoded === null && Array.isArray(value) && value.length === 0
+    const hasEarlierPlace = unnamedSshSuffix(activeConnection, entry.includeProfile) !== null
+
+    writeKey(entry.key + suffixFor(entry), cleared && hasEarlierPlace ? '[]' : encoded)
   })
 
   return entry.$value

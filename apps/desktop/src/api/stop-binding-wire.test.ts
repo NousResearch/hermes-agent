@@ -296,7 +296,7 @@ test.each(['', 'work'])(
 
       expect(fixture.interrupts()).toEqual([
         { session_id: 's', ...route, execution_generation: 3, hold_queue: true },
-        { session_id: 's', ...route, execution_generation: 3 }
+        { session_id: 's', ...route, execution_generation: 3, hold_queue: false }
       ])
     } finally {
       await shut(client, fixture.server)
@@ -436,8 +436,8 @@ test("the app's transport retry of a Stop does not hold a queue the person resum
 
     // The buffered resend (on the Resume's attach) and the retry both leave the queue running.
     expect(fixture.interrupts()).toEqual([
-      { session_id: 's', execution_generation: 3 },
-      { session_id: 's', execution_generation: 3 }
+      { session_id: 's', execution_generation: 3, hold_queue: false },
+      { session_id: 's', execution_generation: 3, hold_queue: false }
     ])
   } finally {
     await shut(client, fixture.server)
@@ -523,7 +523,7 @@ test('a queue Resume releases the hold of a tile Stop still awaiting its route; 
     await client.request('session.interrupt', client.pinRoutedStop(userStop({ session_id: 's', hold_queue: true }), 'research'))
 
     expect(fixture.interrupts()).toEqual([
-      { ...route, execution_generation: 3 },
+      { ...route, execution_generation: 3, hold_queue: false },
       { ...route, execution_generation: 3, hold_queue: true }
     ])
   } finally {
@@ -552,8 +552,8 @@ test("a queue Resume releases the hold of an older Stop a second one displaced, 
     await barrier(client)
 
     expect(fixture.interrupts()).toEqual([
-      { session_id: 's', execution_generation: 3 },
-      { session_id: 's', execution_generation: 3 }
+      { session_id: 's', execution_generation: 3, hold_queue: false },
+      { session_id: 's', execution_generation: 3, hold_queue: false }
     ])
     await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('generation 3): accepted')))
   } finally {

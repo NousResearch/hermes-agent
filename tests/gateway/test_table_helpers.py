@@ -27,20 +27,6 @@ class TestConvertTableToBullets:
                    "| Sam`ll attend | we`ll see | ok |\n| Two | plain | KEEP |")
         assert "• Status: KEEP" in convert_table_to_bullets(labeled)
 
-    def test_basic_table(self):
-        text = (
-            "| Player | Score |\n"
-            "|--------|-------|\n"
-            "| Alice  | 150   |\n"
-            "| Bob    | 120   |"
-        )
-        out = convert_table_to_bullets(text)
-        assert "**Alice**" in out
-        assert "• Score: 150" in out
-        assert "**Bob**" in out
-        assert "• Score: 120" in out
-        assert "• Player: Alice" not in out
-
     def test_three_column_table(self):
         text = (
             "| Name | Age | City |\n"

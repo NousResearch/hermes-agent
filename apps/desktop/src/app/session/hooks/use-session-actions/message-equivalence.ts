@@ -14,8 +14,9 @@ import { persistedTurnsEquivalent } from './pending-turn-identity'
 //   attachmentRefs — composer-side metadata; already reconciled in reconcileResumeMessages
 //   serverRowSpan — backend rows the folded message covers; the older-page offset
 //                   accounting reads it, the transcript never paints it
-//   submissionId — a stored prompt's send id; hydration sets it with the compared rowId
 //   submissionIds — a batched prompt row's send ids; set with submissionId
+//   afterSummary, resumesTurn — read off a freshly loaded page to find where a turn ends; never painted
+//   slashSegments — set once with the row's text, which is compared
 //   resolvedError — paint-only (error-cards.ts derives it at render); never in session state
 //
 // If your new field affects what the user sees in the transcript, add it to
@@ -28,11 +29,17 @@ const _chatMessageFieldsExhaustive: {
 const COMPARED_FIELDS = [
   'replyTo',
   'rowId',
+  // A mid-turn bubble learns its send id only from the accepted reply: a refresh must not lose it.
+  'submissionId',
+  'messageUid',
   'persistedTurn',
   'durableComplete',
   'recovered',
+  'scheduledReport',
   'asyncResult',
   'asyncResultKind',
+  'legacyProcessNotice',
+  'processNotice',
   'pluginCard',
   'id',
   'role',
@@ -50,6 +57,7 @@ const COMPARED_FIELDS = [
   // The inline resend offer and its payload: a refresh that learns or loses it
   // changes whether the notice is actionable.
   'failedTurnRetry',
+  'runtimeFooter',
   'hidden',
   'branchGroupId',
   'interim',
@@ -62,6 +70,7 @@ const COMPARED_FIELDS = [
   // reads $messages), so a started queued turn must reach it.
   'queuedTurnStarted',
   'reactions',
+  'reactionRowId',
   'timestamp',
   'completedAt',
   // Turn wall-clock duration — stamps the visible "⏱ 38s" badge, so a change
@@ -69,7 +78,16 @@ const COMPARED_FIELDS = [
   'durationS'
 ] as const
 
-const IGNORED_FIELDS = ['attachmentRefs', 'parts', 'resolvedError', 'serverRowSpan', 'submissionId', 'submissionIds'] as const
+const IGNORED_FIELDS = [
+  'afterSummary',
+  'attachmentRefs',
+  'parts',
+  'resolvedError',
+  'resumesTurn',
+  'serverRowSpan',
+  'slashSegments',
+  'submissionIds'
+] as const
 
 // Compile-time check: every ChatMessagePart discriminant must be handled by
 // chatPartsEquivalent. If @assistant-ui adds a new part type, this fails tsc.
@@ -112,7 +130,7 @@ export function chatPartsEquivalent(aPart: ChatMessage['parts'][number], bPart: 
   }
 
   if (aPart.type === 'text' || aPart.type === 'reasoning') {
-    if (aPart.sourceRowId !== bPart.sourceRowId) {
+    if (aPart.sourceRowId !== bPart.sourceRowId || aPart.sourceMessageUid !== bPart.sourceMessageUid) {
       return false
     }
 
@@ -198,6 +216,10 @@ const replyTargetsDiffer = (a: ChatMessage, b: ChatMessage) =>
   (a.replyTo?.rowId ?? null) !== (b.replyTo?.rowId ?? null)
 
 const displayDescriptorsDiffer = (a: ChatMessage, b: ChatMessage) =>
+  a.runtimeFooter !== b.runtimeFooter ||
+  a.scheduledReport?.title !== b.scheduledReport?.title ||
+  a.scheduledReport?.body !== b.scheduledReport?.body ||
+  a.scheduledReport?.diagnostics !== b.scheduledReport?.diagnostics ||
   (a.errorSurface?.layer ?? null) !== (b.errorSurface?.layer ?? null) ||
   (a.errorSurface?.code ?? null) !== (b.errorSurface?.code ?? null) ||
   (a.errorSurface?.retryable ?? null) !== (b.errorSurface?.retryable ?? null) ||
@@ -212,6 +234,8 @@ export function chatMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean 
   if (
     a.id !== b.id ||
     a.rowId !== b.rowId ||
+    a.submissionId !== b.submissionId ||
+    a.messageUid !== b.messageUid ||
     !persistedTurnsEquivalent(a.persistedTurn, b.persistedTurn) ||
     a.role !== b.role ||
     a.durableComplete !== b.durableComplete ||
@@ -224,6 +248,7 @@ export function chatMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean 
     a.timestamp !== b.timestamp ||
     a.completedAt !== b.completedAt ||
     flagsDiffer(a, b) ||
+    a.reactionRowId !== b.reactionRowId ||
     !chatReactionsEquivalent(a.reactions, b.reactions)
   ) {
     return false

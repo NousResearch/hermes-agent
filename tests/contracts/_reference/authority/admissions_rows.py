@@ -12,7 +12,7 @@ import sqlite3
 from dataclasses import fields
 from typing import Any, Mapping
 
-from persistence.authority.admissions import AdmissionRecord, ClaimedAdmission
+from persistence.authority.admissions import AdmissionRecord, ClaimedAdmission, SteerTransfers
 from persistence.authority.vocabulary import STEERING, admission_fingerprint, retry_input
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, FenceStale, StaleFenceKind, UnknownExecution
@@ -109,7 +109,56 @@ def record(row: Mapping[str, Any]) -> AdmissionRecord:
         seq=row["seq"], admission_id=row["admission_id"], request_id=row["request_id"], principal_id=row["principal_id"],
         target_session_id=row["target_session_id"], payload=copy.deepcopy(row["payload"]), intent=row["intent"],
         status=row["status"], outcome=row.get("outcome"), owner_epoch=row.get("owner_epoch"), generation=row.get("generation"),
+        started_at=row.get("started_at"),
     )
+
+
+def _segments(authority: Mapping[str, Any], table: Mapping[str, dict[str, Any]], session_id: str, *, down: bool) -> list[str]:
+    """The conversation's rows around ``session_id``: its local receipt's lineage, and the compression chain up to its root or ``down`` to its tip."""
+    row = table.get(session_id)
+    owner = row["chat_id"] if row is not None and row["chat_id"] else session_id
+    lineage = (local_receipt(authority, owner) or {}).get("lineage")
+    ids = [session_id, *(lineage if isinstance(lineage, list) and session_id in (owner, *lineage) else ()), *([owner] if isinstance(lineage, list) and session_id in lineage else ())]
+    seen, frontier = set(), [session_id]
+    while frontier:
+        current = frontier.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        for child in table.values():
+            parent = table.get(child["parent_session_id"]) if child["parent_session_id"] else None
+            if (parent is None or parent["end_reason"] != "compression" or child["source"] == "tool"
+                    or parent["session_id"] in [child["model_config"].get(key) for key in ("_branched_from", "_delegate_from", "_reset_from")]):
+                continue
+            if down and parent["session_id"] == current:
+                frontier.append(child["session_id"])
+            elif not down and child["session_id"] == current:
+                frontier.append(parent["session_id"])
+    return list(dict.fromkeys([*ids, *seen]))
+
+
+def running_claim_started_at(authority: Mapping[str, Any], table: Mapping[str, dict[str, Any]], session_id: str) -> float | None:
+    """The start of the claim now running on the conversation ``session_id`` belongs to."""
+    targets = _segments(authority, table, session_id, down=False)
+    return min((row["started_at"] for row in authority["admissions"].values()
+                if row["status"] == "started" and row["target_session_id"] in targets and row.get("started_at") is not None), default=None)
+
+
+def sync_turn_clock(authority: Mapping[str, Any], scope_tables: Mapping[str, Any], session_id: str) -> None:
+    """An admission of ``session_id`` moved into or out of ``started``: its open rows read the running claim's start, or none."""
+    table = scope_tables.get("sessions", {})
+    started_at = running_claim_started_at(authority, table, session_id)
+    for sid in _segments(authority, table, session_id, down=True):
+        if sid in table and table[sid]["ended_at"] is None:
+            table[sid]["turn_started_at"] = started_at
+
+
+def reopen_row(authority: Mapping[str, Any], table: Mapping[str, dict[str, Any]], row: dict[str, Any]) -> None:
+    """Clear the row's end stamp: it reads the running claim's start, else an ended row gets no clock and an open one keeps its own."""
+    started_at = running_claim_started_at(authority, table, row["session_id"])
+    if started_at is not None or row["ended_at"] is not None:
+        row["turn_started_at"] = started_at
+    row.update(ended_at=None, end_reason=None)
 
 
 def claimed(row: Mapping[str, Any], mark: int, queued_owner_epoch: Any, batch: tuple[ClaimedAdmission, ...] = ()) -> ClaimedAdmission:
@@ -226,7 +275,7 @@ def requeue_transfer(authority: dict[str, Any], admission_id: Any, epoch: int, g
     return True
 
 
-def settle_transfers(authority: dict[str, Any], *, epoch: int, generation: Any, transfers: Mapping[str, bool] | None, outcome: str) -> None:
+def settle_transfers(authority: dict[str, Any], *, epoch: int, generation: Any, transfers: SteerTransfers | None, outcome: str) -> None:
     """Settle steering transfers: an undelivered one is requeued, a delivered one's outcome becomes ``steered`` when the turn completed, else ``interrupted``."""
     for admission_id, delivered in (transfers or {}).items():
         if not delivered:
@@ -235,6 +284,14 @@ def settle_transfers(authority: dict[str, Any], *, epoch: int, generation: Any, 
         row = authority["admissions"].get(_bound_id(admission_id))
         if row is not None and row["status"] == "terminal" and row["outcome"] == STEERING and row["owner_epoch"] == epoch and row["generation"] == generation:
             row["outcome"] = "steered" if outcome == "completed" else "interrupted"
+            if outcome != "completed":
+                authority["meta"][_evidence_key(row["admission_id"])] = (
+                    delivered if delivered in ("consumed", "needs_confirmation", "unknown") else "unknown")
+
+
+def _evidence_key(admission_id: str) -> tuple[str, str]:
+    """Meta key of an interrupted transfer's delivery evidence."""
+    return ("steer_evidence", admission_id)
 
 
 def now() -> float:

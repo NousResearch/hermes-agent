@@ -1,0 +1,21 @@
+name: telegram-reactions
+title: Telegram Reactions
+repo: https://github.com/sandstorm12/hermes-plugins
+sha: 401ee497b3ca908f376779ae2a18478421348cb1
+subdir: telegram-reactions
+description: >-
+  Telegram reactions, both ways, for a Hermes gateway on Telegram. Emoji the user
+  puts on a message reach the model as context at the start of the next turn (a header
+  and one line per pending reaction), tied to the user's message it most likely answers; a react_message tool
+  puts a reaction on the user's latest message (back=0) or an earlier one.
+  Disclosure — Reads TELEGRAM_BOT_TOKEN through Hermes; each react_message call sends one HTTPS setMessageReaction request to api.telegram.org. Stores profile, chat, topic and message IDs, up to 200 characters of recent user messages, and reaction history in local SQLite (per chat/topic: 500 message IDs, 100 excerpts, 200 reactions). Excerpts expire after 7 days and reactions after 14, cleaned up the next time the plugin runs. Pending emoji, message IDs and matching excerpts are sent to the configured model provider. In forum topics, reactions to the bot's own replies are ignored. No telemetry, shell commands, background processes or self-update.
+maintainer: sandstorm12
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/sandstorm12/hermes-plugins/blob/401ee497b3ca908f376779ae2a18478421348cb1/telegram-reactions/README.md
+version: "0.3.0"
+capabilities:
+  provides_tools: [react_message]
+  provides_hooks: [gateway_platform_event, post_gateway_admission, pre_llm_call]
+  requires_env: [TELEGRAM_BOT_TOKEN]

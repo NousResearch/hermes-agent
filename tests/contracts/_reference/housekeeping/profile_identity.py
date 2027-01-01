@@ -10,7 +10,9 @@ import dataclasses
 import time
 from typing import Any, Mapping, Optional
 
-from persistence.housekeeping.profile_identity import ProfileIdentityCollision, ProfilePurgeCounts, ProfileRekeyCounts, profile_namespace
+from persistence.housekeeping.profile_identity import (
+    ProfileIdentityCollision, ProfilePurgeCounts, ProfileRekeyCounts, profile_namespace, rehome_text,
+)
 
 from .._authority import authority_state
 from ..authority.bindings_lineage import RECEIPT_PREFIX, decode
@@ -42,6 +44,41 @@ def _rekeyed_receipt(raw: Any, old: str, new: str, old_ns: str, new_ns: str) -> 
         if isinstance(origin, dict) and origin.get("profile") == old:
             origin["profile"], changed = new, True
     return receipt if changed else None
+
+
+def _strings_replaced(value: Any, pairs: list[tuple[str, str]]) -> Any:
+    """*value* (a message's decoded content: text or structured parts) with each pair replaced in every string."""
+    if isinstance(value, str):
+        return rehome_text(value, pairs)
+    if isinstance(value, list):
+        return [_strings_replaced(item, pairs) for item in value]
+    if isinstance(value, dict):
+        return {key: _strings_replaced(item, pairs) for key, item in value.items()}
+    return value
+
+
+def _rebound_receipt(raw: Any, moved: list[tuple[str, str]]) -> Optional[dict[str, Any]]:
+    """*raw* with a frozen config credential reference of a departed home (``home`` and ``profile``) pointed at its new home, or None when nothing changed."""
+    import json
+
+    from gateway.session_policy_credentials import PREFIX
+    try:
+        receipt = copy.deepcopy(decode(raw))
+    except (TypeError, ValueError):
+        return None
+    policy = receipt.get("policy") if isinstance(receipt, dict) else None
+    ref = policy.get("config_secret_ref") if isinstance(policy, dict) else None
+    if not isinstance(ref, str) or not ref.startswith(PREFIX):
+        return None
+    try:
+        source = json.loads(ref[len(PREFIX):])
+    except ValueError:
+        return None
+    for old, new in moved:
+        if isinstance(source, dict) and source.get("home") == old and source.get("profile") == old:
+            policy["config_secret_ref"] = PREFIX + json.dumps(dict(source, home=new, profile=new), sort_keys=True)
+            return receipt
+    return None
 
 
 def _rekey_stored(table: dict[str, Any], keys: list[str], *names: str) -> int:
@@ -202,7 +239,7 @@ class InMemoryProfileIdentityRepository:
             row.update(state="abandoned", updated_at=now)
         return {"delivery_obligations": len(unfinished)}
 
-    def purge_profile(self, profile: str) -> ProfilePurgeCounts:
+    def purge_profile(self, profile: str, *, routes_only: bool = False) -> ProfilePurgeCounts:
         name = (profile or "").strip()
         if not name:
             return ProfilePurgeCounts()
@@ -212,27 +249,35 @@ class InMemoryProfileIdentityRepository:
             for key in [k for k in entries if k.startswith(ns)]:
                 del entries[key]
                 routed += 1
+        if routes_only:
+            return ProfilePurgeCounts(gateway_routing=routed, **self._purge_topics(name, ns))
         heartbeats = self._table("gateway_heartbeats")
         beats = [key for key, row in heartbeats.items() if row.get("profile") == name]
         for key in beats:
             del heartbeats[key]
         return ProfilePurgeCounts(gateway_routing=routed, gateway_heartbeats=len(beats), **self._purge_obligations(name, ns), **self._purge_topics(name, ns))
 
-    def rehome_paths(self, prefixes: Mapping[str, str]) -> int:
+    def rehome_paths(self, prefixes: Mapping[str, str], homes: Optional[Mapping[str, str]] = None) -> int:
         from tests.contracts._reference.conversation.transcript_store import transcripts_of
         pairs = [(old, new) for old, new in prefixes.items() if old and new and old != new]
+        moved = [(old, new) for old, new in (homes or {}).items() if old and new and old != new]
         changed = 0
         for transcript in transcripts_of(self._backend, self._backend.scope).values():
             for row in transcript.rows:
-                content = row.message.content
-                if not isinstance(content, str):
-                    continue
-                rewritten = content
-                for old, new in pairs:
-                    rewritten = rewritten.replace(old, new)
-                if rewritten != content:
-                    row.message = dataclasses.replace(row.message, content=rewritten)
+                message = row.message
+                rewritten = {"content": _strings_replaced(message.content, pairs),
+                             "api_content": _strings_replaced(message.api_content, pairs)}
+                rewritten = {name: value for name, value in rewritten.items() if value != getattr(message, name)}
+                if rewritten:
+                    row.message = dataclasses.replace(message, **rewritten)
                     changed += 1
+        if moved:
+            with authority_state(self._backend, self._backend.scope).transaction() as staged:
+                meta = staged.authority["meta"]
+                for key in [key for key in meta if isinstance(key, str) and key.startswith(RECEIPT_PREFIX)]:
+                    if (receipt := _rebound_receipt(meta[key], moved)) is not None:
+                        meta[key] = receipt
+                        changed += 1
         return changed
 
 

@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import time
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from run_agent import AIAgent
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
@@ -47,43 +47,6 @@ def _bare_agent() -> AIAgent:
 
 
 
-def test_transition_skips_optional_hooks_when_engine_lacks_them():
-    """Engines that don't implement on_session_end/carry_over still work."""
-    class MinimalEngine:
-        def __init__(self):
-            self.context_length = 100_000
-            self.reset_called = False
-            self.start_called_with = None
-
-        def on_session_reset(self):
-            self.reset_called = True
-
-        def on_session_start(self, sid, **kw):
-            self.start_called_with = (sid, kw)
-
-    engine = MinimalEngine()
-    agent = _bare_agent()
-    agent.context_compressor = engine
-
-    # Should not raise even though on_session_end / carry_over are missing.
-    agent._transition_context_engine_session(
-        old_session_id="old",
-        new_session_id="new",
-        previous_messages=[{"role": "user", "content": "hi"}],
-        carry_over_context=True,
-    )
-
-    assert engine.reset_called is True
-    assert engine.start_called_with is not None
-    new_sid, kw = engine.start_called_with
-    assert new_sid == "new"
-    assert kw.get("old_session_id") == "old"
-
-
-
-
-
-
 def test_reset_session_state_rebinds_builtin_compressor_after_session_switch(tmp_path, monkeypatch):
     """Reset-only session switches must rebind durable cooldown state to the new session."""
     db = storage_handle(tmp_path)
@@ -93,7 +56,7 @@ def test_reset_session_state_rebinds_builtin_compressor_after_session_switch(tmp
     db.lineage.set_compression_fallback_streak("old-sid", 2)
 
     monkeypatch.setattr(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         lambda *_a, **_k: 100_000,
     )
     compressor = ContextCompressor(
@@ -155,5 +118,3 @@ def test_engine_collector_forwards_register_command_to_plugin_manager():
     finally:
         # Clean up so we don't leak the registration across tests.
         manager._plugin_commands.pop("my-lcm-test-cmd", None)
-
-

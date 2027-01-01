@@ -134,7 +134,7 @@ def test_pooled_runner_executes_batches_records_durations_and_reports_failures(t
     )
     assert res.returncode == 1, res.stdout + res.stderr
     assert "test_planted_red_canary" in res.stdout and "canary-boom" in res.stdout, res.stdout
-    durations = json.loads((root / "test_durations.json").read_text(encoding="utf-8"))
+    durations = json.loads((root / "test_durations.json").read_text(encoding="utf-8-sig"))
     assert "tests/test_root_ok.py" in durations
     assert "tests/pkg/deep/test_deep_ok.py" in durations
     assert "tests/pkg/deep/test_deep_env_cleared.py" in durations, res.stdout

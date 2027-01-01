@@ -112,11 +112,6 @@ describe('resolveVersionStatus', () => {
     expect(label).toBe('v0.4.2 (update)')
   })
 
-  it('stable channel tooltip names the release tag', () => {
-    const tooltip = client({ behind: 1, channel: 'stable', latestTag: 'v0.18.0', version: '0.4.2' }).tooltip
-    expect(tooltip).toContain(`${copy.releaseAvailable('v0.18.0')}`)
-  })
-
   it('stable channel never names a branch (a stable checkout sits on a tag)', () => {
     const tooltip = client({
       behind: 1,

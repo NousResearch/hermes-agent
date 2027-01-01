@@ -81,8 +81,7 @@ async function classifyLocalTarget(rawTarget: string, from: FileOrigin, sessionI
 
 /** The preview pane reads through the chat's gateway, which does not have a file its agent put on
  *  this computer: that one opens in its own app. */
-const reachedPath = (target: LocalTargetState) =>
-  target?.type === 'file' && target.reached ? target.path : null
+const reachedPath = (target: LocalTargetState) => (target?.type === 'file' && target.reached ? target.path : null)
 
 export function PreviewAttachment({ target }: { target: string }) {
   const { t } = useI18n()
@@ -259,7 +258,10 @@ export function PreviewAttachment({ target }: { target: string }) {
       // Works in both modes: the Electron main process fetches the bytes
       // through the session's backend connection (local gateway or remote)
       // and prompts for a save location.
-      const result = await downloadGatewayMediaFile(withoutLineReference(target) ?? target, sessionId ? { sessionId } : undefined)
+      const result = await downloadGatewayMediaFile(
+        withoutLineReference(target) ?? target,
+        sessionId ? { sessionId } : undefined
+      )
 
       if (mountedRef.current && result.saved) {
         setDownloaded(true)

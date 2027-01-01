@@ -86,9 +86,7 @@ const BUILT_IN_TOOLS = [OVERVIEW_PANE_ID, ...TOOLS]
 
 // The chat's overview, items, browser tabs, and tool-panel plugin panes share one side panel.
 export const isTool = (paneId: string) =>
-  BUILT_IN_TOOLS.includes(paneId) ||
-  paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`) ||
-  isRegisteredToolPanelPane(paneId)
+  BUILT_IN_TOOLS.includes(paneId) || paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`) || isRegisteredToolPanelPane(paneId)
 
 /** True when a layout zone is the consolidated right-hand side panel (never workspace or sessions). */
 export const isSidePanelZone = (panes: readonly string[]) =>
@@ -206,9 +204,9 @@ export function keepsOwnSpot(tree: LayoutNode | null, paneId: string): boolean {
 
   return Boolean(
     zone &&
-      zone.id !== toolPanel(tree)?.id &&
-      !zone.panes.includes('sessions') &&
-      findGroupOfPane(tree, OVERVIEW_PANE_ID)
+    zone.id !== toolPanel(tree)?.id &&
+    !zone.panes.includes('sessions') &&
+    findGroupOfPane(tree, OVERVIEW_PANE_ID)
   )
 }
 
@@ -295,7 +293,9 @@ function replaceRowIn(node: LayoutNode, row: SplitNode, nextRow: SplitNode): Lay
     return nextRow
   }
 
-  return node.type === 'split' ? { ...node, children: node.children.map(child => replaceRowIn(child, row, nextRow)) } : node
+  return node.type === 'split'
+    ? { ...node, children: node.children.map(child => replaceRowIn(child, row, nextRow)) }
+    : node
 }
 
 /** Dock a block as ONE new column beside the ROW that holds the chat. The group-targeted
@@ -506,9 +506,7 @@ function gatherTools(paneId: string): void {
     return
   }
 
-  const panes = [
-    ...new Set([...(panel?.panes ?? []), ...trappedInSessions, OVERVIEW_PANE_ID, ...TOOLS, paneId])
-  ]
+  const panes = [...new Set([...(panel?.panes ?? []), ...trappedInSessions, OVERVIEW_PANE_ID, ...TOOLS, paneId])]
     .filter(id => panel?.panes.includes(id) || gatherable(id))
     .flatMap(id => (panel?.panes.includes(id) ? [id] : [id, ...dockedOn(tree, id)]))
   // Split the ROW holding the chat, never the group's own column: Basic/Focus
@@ -833,9 +831,7 @@ function showSidePanel(): void {
   // tab too; re-showing the side must bring it back rather than strand it mounted-but-hidden.
   const tree = $layoutTree.get()
   const panel = tree ? toolPanel(tree) : null
-  const pluginPanes = (panel?.panes ?? []).filter(
-    id => isRegisteredToolPanelPane(id) && $hiddenTreePanes.get().has(id)
-  )
+  const pluginPanes = (panel?.panes ?? []).filter(id => isRegisteredToolPanelPane(id) && $hiddenTreePanes.get().has(id))
 
   pluginPanes.forEach(restoreTreePane)
 
@@ -920,15 +916,13 @@ export function toggleDeveloperToolPanel(): boolean {
 /** Whether the Portal Overview tab is currently visible in the right side panel (or narrow sheet). */
 export const $overviewPaneVisible = computed(
   [$portalShell, $paneVisible(OVERVIEW_PANE_ID), $narrowViewport, $shownOverlayPane],
-  (portal, dockedVisible, narrow, shownPane) =>
-    portal && (narrow ? shownPane === OVERVIEW_PANE_ID : dockedVisible)
+  (portal, dockedVisible, narrow, shownPane) => portal && (narrow ? shownPane === OVERVIEW_PANE_ID : dockedVisible)
 )
 
 /** Key of the contribution currently displayed in the open Overview pane, or null when Overview is
  *  closed or showing the built-in single-agent view. */
-export const $activeOverviewKey = computed(
-  [$overviewPaneVisible, $activeOverviewContribution],
-  (open, active) => (open ? (active?.key ?? null) : null)
+export const $activeOverviewKey = computed([$overviewPaneVisible, $activeOverviewContribution], (open, active) =>
+  open ? (active?.key ?? null) : null
 )
 
 /** Focus a main-area pane in the layout tree and point Overview's active-content tracker at it. */

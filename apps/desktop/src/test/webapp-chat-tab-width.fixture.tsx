@@ -65,7 +65,10 @@ const chats = CHATS.slice(0, Number(query.get('chats') ?? 3)).map((title, index)
   uncloseable: false
 }))
 
-const extras = (query.get('extra') ?? '').split(',').filter(Boolean).map(name => ({ source: undefined, tabLead: undefined, ...EXTRAS[name]! }))
+const extras = (query.get('extra') ?? '')
+  .split(',')
+  .filter(Boolean)
+  .map(name => ({ source: undefined, tabLead: undefined, ...EXTRAS[name]! }))
 const tabs = [...chats, ...extras]
 const others = query.has('beside')
   ? [
@@ -95,7 +98,10 @@ setInterfaceMode(query.get('mode') === 'simple' ? 'simple' : 'advanced')
 setTabStripDefault('always')
 $shellChoice.set(true)
 $newSessionTabAction.set(() => undefined)
-const row = group(tabs.map(tab => tab.id), { active: query.get('front') ?? 'workspace', id: 'main-zone' })
+const row = group(
+  tabs.map(tab => tab.id),
+  { active: query.get('front') ?? 'workspace', id: 'main-zone' }
+)
 const beside = group(['session-tile:beside', 'preview-tile:beside'], { active: 'session-tile:beside', id: 'side-zone' })
 const place = query.get('beside')
 

@@ -20,7 +20,9 @@ const handle = vi.hoisted(() => ({ cancel: vi.fn(), recording: false, start: vi.
 
 vi.mock('./use-mic-recorder', () => ({ useMicRecorder: () => ({ handle, recording: handle.recording }) }))
 vi.mock('./use-voice-conversation', () => ({ useVoiceConversation: () => ({ end: vi.fn(), status: 'idle' }) }))
-vi.mock('./use-voice-live-conversation', () => ({ useVoiceLiveConversation: () => ({ cancelPending: vi.fn(), end: vi.fn(), status: 'idle' }) }))
+vi.mock('./use-voice-live-conversation', () => ({
+  useVoiceLiveConversation: () => ({ cancelPending: vi.fn(), end: vi.fn(), status: 'idle' })
+}))
 vi.mock('@/lib/stt-lease', () => ({ VOICE_INPUT_LEASE: 'voice', syncSttLease: vi.fn(async () => undefined) }))
 
 // The host's re-transcribe preview shows words while the take runs; the recorded clip is the text.
@@ -39,7 +41,8 @@ vi.mock('@/lib/voice-stream', () => ({
 vi.mock('@/store/notifications', async original => ({
   ...(await original<object>()),
   notify: (notice: Notice) => void rig.notices.push(notice),
-  notifyError: (_error: unknown, message: string, options: Notice = {}) => void rig.notices.push({ message, ...options })
+  notifyError: (_error: unknown, message: string, options: Notice = {}) =>
+    void rig.notices.push({ message, ...options })
 }))
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -202,24 +205,27 @@ it.each([
   expect(handle.stop).toHaveBeenCalledOnce()
 })
 
-it.each(['another chat', 'another page'])('words dictated before leaving for %s wait in the draft they were spoken in', async to => {
-  stashSessionDraft('chat-a', 'Hello,', [])
-  const transcript = Promise.withResolvers<string>()
-  const { hook, insertText } = dictation(() => transcript.promise)
-  await act(async () => hook.result.current.dictate())
+it.each(['another chat', 'another page'])(
+  'words dictated before leaving for %s wait in the draft they were spoken in',
+  async to => {
+    stashSessionDraft('chat-a', 'Hello,', [])
+    const transcript = Promise.withResolvers<string>()
+    const { hook, insertText } = dictation(() => transcript.promise)
+    await act(async () => hook.result.current.dictate())
 
-  if (to === 'another chat') {
-    hook.rerender({ sessionKey: 'chat-b' })
-  } else {
-    hook.unmount()
+    if (to === 'another chat') {
+      hook.rerender({ sessionKey: 'chat-b' })
+    } else {
+      hook.unmount()
+    }
+
+    expect(handle.stop).toHaveBeenCalledOnce()
+    await act(async () => transcript.resolve('book a table'))
+    await vi.waitFor(() => expect(takeSessionDraft('chat-a').text).toBe('Hello,\nbook a table'))
+    expect(takeSessionDraft('chat-b').text).toBe('')
+    expect(insertText).not.toHaveBeenCalled()
   }
-
-  expect(handle.stop).toHaveBeenCalledOnce()
-  await act(async () => transcript.resolve('book a table'))
-  await vi.waitFor(() => expect(takeSessionDraft('chat-a').text).toBe('Hello,\nbook a table'))
-  expect(takeSessionDraft('chat-b').text).toBe('')
-  expect(insertText).not.toHaveBeenCalled()
-})
+)
 
 const SEEN = 'book a table'
 const WHOLE = 'book a table for two'

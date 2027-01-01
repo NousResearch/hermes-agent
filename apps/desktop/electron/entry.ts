@@ -57,7 +57,9 @@ function configuredOzoneHint(root: string, env: NodeJS.ProcessEnv) {
     dropConfigHint(env)
   }
 
-  return readConfig(env.HERMES_MANAGED_DIR?.trim() || '/etc/hermes').ozonePlatformHint ?? readConfig(home).ozonePlatformHint
+  return (
+    readConfig(env.HERMES_MANAGED_DIR?.trim() || '/etc/hermes').ozonePlatformHint ?? readConfig(home).ozonePlatformHint
+  )
 }
 
 function configuredLaunch(env: NodeJS.ProcessEnv) {

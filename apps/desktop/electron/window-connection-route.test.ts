@@ -196,14 +196,18 @@ test('a rename re-points every window on the agent and tells all but the renamin
     routes.set(1, { connectionId: 'local', profile: 'worker' })
     routes.set(2, { profile: 'worker' })
     routes.set(3, { connectionId: 'studio', profile: 'worker' })
-    moveRenamedWindows(connectionId, { newName: 'analyst', oldName: 'worker' }, {
-      reconnectPrimary: () => log.push('reconnect'),
-      record: (window, route) => routes.set(window.id, route),
-      routes,
-      source: { id: 1 },
-      unscoped: connectionId === null ? null : 'local',
-      windows: [1, 2, 3].map(id => ({ id, send: () => log.push(`told ${id}`) }))
-    })
+    moveRenamedWindows(
+      connectionId,
+      { newName: 'analyst', oldName: 'worker' },
+      {
+        reconnectPrimary: () => log.push('reconnect'),
+        record: (window, route) => routes.set(window.id, route),
+        routes,
+        source: { id: 1 },
+        unscoped: connectionId === null ? null : 'local',
+        windows: [1, 2, 3].map(id => ({ id, send: () => log.push(`told ${id}`) }))
+      }
+    )
 
     return { log, profiles: [1, 2, 3].map(id => routes.get(id)?.profile) }
   }

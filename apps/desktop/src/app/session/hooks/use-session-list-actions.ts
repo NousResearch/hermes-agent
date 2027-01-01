@@ -89,6 +89,7 @@ import {
   reconcileCoveredSlicePage,
   recordListSliceRefreshCommit
 } from './session-list-refresh-coverage'
+import { refreshSessionsAs, takeRefreshMode } from './session-list-sync-mode'
 
 // The messaging slice asks for the platforms by name (`allMessagingSessionSourceIds`): any other
 // source, a custom `--source` included, is dropped on arrival and would only take a chat's place.
@@ -376,7 +377,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       return listAllProfileSessions(MESSAGING_SECTION_LIMIT, 1, 'exclude', 'recent', sessionProfile, {
         sources: allMessagingSessionSourceIds(),
         excludeSources: MESSAGING_EXCLUDED_SOURCES,
-        perConnection: true
+        perConnection: true,
+        sync: 'sync'
       })
     }
 
@@ -488,7 +490,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
         return listAllProfileSessions(loaded + SIDEBAR_SESSIONS_PAGE_SIZE, 1, 'exclude', 'recent', sessionProfile, {
           source: platform,
-          perConnection: true
+          perConnection: true,
+          sync: 'more'
         })
       }
 
@@ -585,6 +588,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
   const refreshSessions = useCallback(
     async (shouldPublish: () => boolean = () => true) => {
       const sessionProfile = sidebarFetchProfile(profileScope)
+      const sync = takeRefreshMode()
       // Failure maps are keyed by the backend name too (a remote alias fetches as the alias).
       const retryProfiles = sidebarRetryProfiles(profileScope)
 
@@ -660,10 +664,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             cronLimit: CRON_SECTION_LIMIT,
             messagingLimit: MESSAGING_SECTION_LIMIT,
             messagingSources: allMessagingSessionSourceIds(),
-            messagingExclude: MESSAGING_EXCLUDED_SOURCES
+            messagingExclude: MESSAGING_EXCLUDED_SOURCES,
+            sync
           })
 
-          return withAgentPages(answer, { owner, scope: sessionProfile })
+          return withAgentPages(answer, { owner, scope: sessionProfile, sync })
         }
 
         let activationEpoch = gatewayActivationEpoch()
@@ -933,7 +938,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       const growShared = () => {
         bumpSessionsLimit()
 
-        return refreshSessions()
+        return refreshSessionsAs('more', refreshSessions)
       }
 
       const own = agent && isOwnAgent(agent, getApiRequestConnection())
@@ -946,7 +951,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       const owner = getApiRequestConnection()
       const opened = $agentChatDepths.get()[agentSidebarKey(agent)]
       deepenAgent(agent, owner)
-      await refreshSessions()
+      await refreshSessionsAs('more', refreshSessions)
       const failure = agentChatPage($agentChatPages.get(), agent, owner)?.error
 
       if (failure && !own && refusesAgentRead(failure)) {
@@ -980,7 +985,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           unfilteredLimit.current ??= $sessionsLimit.get()
 
           if (raiseSessionsLimit(SIDEBAR_FILTERED_PAGE_SIZE)) {
-            void refreshSessions()
+            void refreshSessionsAs('more', refreshSessions)
           }
         } else if (unfilteredLimit.current !== null) {
           const restored = unfilteredLimit.current

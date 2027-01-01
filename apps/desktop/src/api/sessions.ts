@@ -25,6 +25,7 @@ import {
   type SessionMutationSnapshot,
   STALE_PRECONDITION_RETRIES
 } from '../../../shared/src/session-http-mutations'
+import { LIST_SYNC_PARAM, type ListSyncMode, listSyncQuery } from '../../electron/session-list-sync-mark'
 
 import {
   ambientOwnerConnectionId,
@@ -193,6 +194,8 @@ export interface SessionSourceFilter {
   perConnection?: boolean
   /** One-shot, kanban and tool runs too; the server leaves them out of an unfiltered list. */
   includeInternal?: boolean
+  /** Read through the window the transport holds for each backend (`electron/session-list-sync`). */
+  sync?: ListSyncMode
 }
 
 export async function listAllProfileSessions(
@@ -223,7 +226,7 @@ export async function listAllProfileSessions(
       : listProfileScoped(profile)),
     path:
       `/api/profiles/sessions?limit=${limit}&offset=${Math.max(0, offset)}&min_messages=${Math.max(0, minMessages)}` +
-      `&archived=${archived}&order=${order}&profile=${encodeURIComponent(profile)}${sourceParam}${sourcesParam}${excludeParam}${perConnectionParam}${internalParam}`,
+      `&archived=${archived}&order=${order}&profile=${encodeURIComponent(profile)}${sourceParam}${sourcesParam}${excludeParam}${perConnectionParam}${internalParam}${listSyncQuery(filter.sync)}`,
     timeoutMs: filter.connectionId ? OTHER_MACHINE_LIST_TIMEOUT_MS : SESSION_LIST_REQUEST_TIMEOUT_MS
   })
 
@@ -307,6 +310,7 @@ export interface SidebarSessionsRequest {
   /** The platforms to list; an older backend goes by `messagingExclude` alone. */
   messagingSources?: string[]
   messagingExclude: string[]
+  sync?: ListSyncMode
 }
 
 // The batched /sidebar endpoint shipped later than the per-slice route, so a
@@ -429,6 +433,10 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
 
   if (req.messagingSources?.length) {
     params.set('messaging_sources', req.messagingSources.join(','))
+  }
+
+  if (req.sync) {
+    params.set(LIST_SYNC_PARAM, req.sync)
   }
 
   let result: SidebarSessionsResponse

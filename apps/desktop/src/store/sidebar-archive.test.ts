@@ -228,8 +228,8 @@ describe('listEveryArchivedSession', () => {
     expect(sessions).toHaveLength(2 * PAGE_SIZE + 2)
     expect(sessions.filter(s => s.id === 'pin-x')).toHaveLength(1)
     expect(sessions.filter(s => s.archived).map(s => s.id)).toContain(`a-${2 * PAGE_SIZE}`)
-    expect(listAllProfileSessions).toHaveBeenNthCalledWith(2, PAGE_SIZE, 0, 'only', 'recent', 'all', {}, PAGE_SIZE)
-    expect(listAllProfileSessions).toHaveBeenNthCalledWith(3, PAGE_SIZE, 0, 'only', 'recent', 'all', {}, 2 * PAGE_SIZE)
+    expect(listAllProfileSessions).toHaveBeenNthCalledWith(2, PAGE_SIZE, 0, 'only', 'recent', 'all', { sync: 'sync' }, PAGE_SIZE)
+    expect(listAllProfileSessions).toHaveBeenNthCalledWith(3, PAGE_SIZE, 0, 'only', 'recent', 'all', { sync: 'sync' }, 2 * PAGE_SIZE)
   })
 
   it('loads every archived row when non-archived pins inflate each page', async () => {

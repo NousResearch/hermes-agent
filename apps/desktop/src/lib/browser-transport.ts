@@ -6,6 +6,9 @@ import { readWebappSession, webappSignInRequired } from '@/lib/browser-launch-se
 import { announceCloudSignIn, cloudSignInWording } from '@/lib/cloud-signin-refusal'
 import { type BrowserHostGlobals, hasBrowserHostBootstrap } from '@/lib/platform'
 
+import { createSessionListSync } from '../../electron/session-list-sync'
+import { wantsListSync } from '../../electron/session-list-sync-mark'
+
 export interface BrowserBootstrap {
   authRequired: boolean
   basePath: string
@@ -523,7 +526,28 @@ export function isMachineAsleep(error: unknown): boolean {
   }
 }
 
+const listSync = createSessionListSync()
+
 export async function browserApi<T>(
+  bootstrap: BrowserBootstrap,
+  request: HermesApiRequest,
+  options?: { signal?: AbortSignal }
+): Promise<T> {
+  if (wantsListSync(request.path) && (request.method || 'GET').toUpperCase() === 'GET') {
+    const scoped =
+      request.profile && request.path.startsWith('/api/sessions?') && !/[?&]profile=/.test(request.path)
+        ? `${request.path}&profile=${encodeURIComponent(request.profile)}`
+        : request.path
+
+    return listSync.serve(`${bootstrap.basePath}|${bootstrap.token}`, scoped, path =>
+      sendBrowserApi(bootstrap, { ...request, path }, options)
+    )
+  }
+
+  return sendBrowserApi<T>(bootstrap, request, options)
+}
+
+async function sendBrowserApi<T>(
   bootstrap: BrowserBootstrap,
   request: HermesApiRequest,
   options?: { signal?: AbortSignal }

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import type { BackendFetchOptions } from './api-transport'
 import { joinBackendApiUrl } from './backend-api-url'
 import { localFileJson, LocalFileUpload, sendLocalFile } from './local-file-upload'
@@ -8,6 +10,8 @@ import {
   isAllProfilesAggregateRequest,
   isAllProfilesSessionListRequest
 } from './profile-session-routing'
+import { createSessionListSync } from './session-list-sync'
+import { wantsListSync } from './session-list-sync-mark'
 
 export interface BackendJsonDescriptor {
   authMode?: string
@@ -64,6 +68,16 @@ async function checkPausedRoute(path: string, read: (path: string) => Promise<un
   }
 }
 
+/** One backend as one caller reaches it: another address or credential is another backend. A restarted gateway
+ *  at the same address keeps its windows; its tokens outlive the restart or come back as a reset. */
+function listSyncBackend(descriptor: any): string {
+  const endpoint = descriptor.gatewayEndpoint ?? {}
+  const who = JSON.stringify([descriptor.token ?? '', descriptor.authMode ?? '', descriptor.headers ?? {}])
+  const digest = createHash('sha256').update(who).digest('hex').slice(0, 16)
+
+  return [descriptor.baseUrl, descriptor.connectionId ?? '', endpoint.profile_id ?? '', digest].join('|')
+}
+
 /**
  * Shared REST transport for resolved backend descriptors. Attaches
  * `descriptor.headers` and (when present) `gatewayDescriptor` on every
@@ -71,6 +85,8 @@ async function checkPausedRoute(path: string, read: (path: string) => Promise<un
  * bearer and cookie legs of OAuth fallback (#112072).
  */
 export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
+  const listSync = createSessionListSync()
+
   async function fetchJsonForBackend(
     descriptor: any,
     path: string,
@@ -116,6 +132,10 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
           ? fetchAllProfilesSessionsPerProfile(path, profiles, readProfile)
           : fetchAllProfilesAggregatePerProfile(path, profiles, readProfile)
       }
+    }
+
+    if (wantsListSync(path) && (opts.method || 'GET').toUpperCase() === 'GET') {
+      return listSync.serve(listSyncBackend(descriptor), path, next => fetchJsonForBackend(descriptor, next, opts))
     }
 
     if (descriptor.authMode === 'oauth') {

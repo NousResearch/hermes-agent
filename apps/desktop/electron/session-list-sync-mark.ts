@@ -1,0 +1,22 @@
+/** The mark a renderer list read carries to the transport that holds its window (`session-list-sync`). */
+
+export const LIST_SYNC_PARAM = 'list_sync'
+/** `sync`: catch up, then read on to the depth asked. `more`: the same, and a list not held yet may continue
+ *  from a broader one that is. */
+export type ListSyncMode = 'more' | 'sync'
+
+export const listSyncQuery = (mode?: ListSyncMode): string => (mode ? `&${LIST_SYNC_PARAM}=${mode}` : '')
+
+export const wantsListSync = (path: unknown): path is string =>
+  typeof path === 'string' && path.includes(`${LIST_SYNC_PARAM}=`)
+
+/** Carry the mark of `from` onto params rebuilt from it. */
+export function carryListSync(from: URLSearchParams, to: URLSearchParams): URLSearchParams {
+  const mode = from.get(LIST_SYNC_PARAM)
+
+  if (mode) {
+    to.set(LIST_SYNC_PARAM, mode)
+  }
+
+  return to
+}

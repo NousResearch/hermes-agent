@@ -1,5 +1,6 @@
 import { mapWithConcurrency } from './map-with-concurrency'
 import type { RegistrySessionTotals } from './registry-session-merge'
+import { carryListSync } from './session-list-sync-mark'
 import { deriveProfilesTruncated } from './session-slice-assembly'
 
 export interface SessionListResponse {
@@ -312,7 +313,7 @@ export function buildSidebarSessionSliceParams(searchParams: URLSearchParams): S
   const profile = (searchParams.get('recents_profile') || 'all').trim() || 'all'
 
   const slice = (limitKey: string, defaultLimit: string, extra: Record<string, string>) =>
-    new URLSearchParams({
+    carryListSync(searchParams, new URLSearchParams({
       limit: searchParams.get(limitKey) || defaultLimit,
       offset: '0',
       min_messages: '1',
@@ -320,7 +321,7 @@ export function buildSidebarSessionSliceParams(searchParams: URLSearchParams): S
       order: 'recent',
       [ROWS_PER_CONNECTION_PARAM]: '1',
       ...extra
-    })
+    }))
 
   const recents = slice('recents_limit', '20', { profile })
   const recentsExclude = searchParams.get('recents_exclude')

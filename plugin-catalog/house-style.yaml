@@ -1,6 +1,6 @@
 name: house-style
 repo: https://github.com/Sahil-SS9/house-style
-sha: 0d47a9da7f889449b8c98214df6f33c12f22ec61
+sha: 5b0db598f00be1a0c474571a945c068988f0d671
 version: "0.4.0"
 description: >-
   Learns a project's house style from how you correct the agent's edits. Every
@@ -24,9 +24,11 @@ description: >-
   plugin-data/house-style; writes one marked section of the project context file, only
   after /house-style learn confirm, and never through a symlinked context file; calls
   your configured model once per /house-style learn and nothing else; no telemetry, no
-  subprocesses, no network beyond that model call. On a Docker or SSH backend nothing
-  is recorded, because Hermes does not yet let a post-tool hook read the files there.
-  On a chat platform the commands act on the profile's terminal.cwd.
+  subprocesses, no network beyond that model call. On a Docker backend the plugin cannot
+  read the files from its post-edit hook (Hermes 1.1.0; SSH not tested), so it saves no
+  contents there: it keeps a note of the file path, task id, time and error message, at
+  most 20 per project, so status can say what was not recorded. On a chat platform the
+  commands act on the profile's terminal.cwd.
 maintainer: Sahil-SS9
 tier: community
 category: tools

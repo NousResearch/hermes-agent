@@ -1,4 +1,6 @@
+import contextvars
 import logging
+import threading
 
 import pytest
 
@@ -100,6 +102,31 @@ def test_session_approval_does_not_cover_another_operation(gateway_session, othe
     assert len(seen) == 2
 
 
+def test_concurrent_requests_for_two_accounts_are_asked_separately(gateway_session):
+    """Both prompts read the same, so merging them would let one answer grant both accounts."""
+    asked, both_asked = [], threading.Event()
+
+    def notify(data):
+        asked.append(data["request_id"])
+        if len(asked) == 2:
+            both_asked.set()
+
+    approval.register_gateway_notify(SESSION_KEY, notify)
+    workers = [
+        threading.Thread(target=contextvars.copy_context().run,
+                         args=(CodexAppServerSession()._respond_elicitation, _tool_call(link_id=link)))
+        for link in ("link_work", "link_personal")
+    ]
+    for worker in workers:
+        worker.start()
+    try:
+        assert both_asked.wait(5)
+    finally:
+        approval.resolve_gateway_approval(SESSION_KEY, "deny", resolve_all=True)
+        for worker in workers:
+            worker.join(5)
+
+
 def test_retitled_tool_keeps_its_session_approval(gateway_session):
     choices, seen = gateway_session
     choices.append("session")
@@ -185,8 +212,12 @@ def test_unsupported_elicitation_is_declined():
     assert CodexAppServerSession()._respond_elicitation(_url_request())["action"] == "decline"
 
 
-@pytest.mark.parametrize("case", ["unsupported", "input-form", "user-deny"])
-def test_declined_elicitation_logs_server_and_reason_without_arguments(gateway_session, caplog, case):
+@pytest.mark.parametrize(("case", "reason"), [
+    ("unsupported", "not an MCP tool-call approval"),
+    ("input-form", "the form requests input"),
+    ("user-deny", "approval not granted"),
+])
+def test_declined_elicitation_logs_server_and_reason_without_arguments(gateway_session, caplog, case, reason):
     choices, _ = gateway_session
     request = _url_request() if case == "unsupported" else _tool_call()
     if case == "input-form":
@@ -198,5 +229,5 @@ def test_declined_elicitation_logs_server_and_reason_without_arguments(gateway_s
         assert CodexAppServerSession()._respond_elicitation(request)["action"] == "decline"
 
     [line] = [r.getMessage() for r in caplog.records if r.name == "agent.transports.codex_app_server_session"]
-    assert "codex_apps" in line
+    assert "codex_apps" in line and reason in line
     assert "Walk" not in line and "12:00" not in line

@@ -44,6 +44,7 @@ from agent.browser_page_backend import BrowserBackend, PageValue, is_page_value
 from agent.vault_store import normalize_origin
 from browser import session_cdp
 from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
+from utils.text import strip_tool_metadata_text
 
 if TYPE_CHECKING:
     from browser.supervisor import CDPSupervisor
@@ -476,7 +477,7 @@ def _bound_page_origin(task_id: str, meta: Any, probe_kind: str) -> _CheckedPage
     if page.origin not in allowed:
         return {"success": False, "error_type": "origin_mismatch",
                 "error": (f"Refused: current page origin ({page.origin}) does not match the vault item's bound "
-                          f"origin(s) ({', '.join(allowed)}). Vault fills only run on the exact origin(s) the "
+                          f"origin(s) ({strip_tool_metadata_text(', '.join(allowed))}). Vault fills only run on the exact origin(s) the "
                           "credential was saved for.")}
     return page
 
@@ -506,14 +507,15 @@ def browser_vault_list() -> str:
             errors.append({"backend": backend.name, "error": str(exc)[:200]})
             continue
         for meta in metas:
-            entry = {"handle": meta.id, "backend": backend.name, "label": meta.label, "kind": meta.kind,
-                     "origin": meta.origin, "available": meta.kind == "login" or bool(meta.origin)}
+            entry = {"handle": meta.id, "backend": backend.name, "label": strip_tool_metadata_text(meta.label), "kind": meta.kind,
+                     "origin": strip_tool_metadata_text(meta.origin) if meta.origin else meta.origin,
+                     "available": meta.kind == "login" or bool(meta.origin)}
             if len(meta.allowed_origins) > 1:
-                entry["allowed_origins"] = list(meta.allowed_origins)
+                entry["allowed_origins"] = [strip_tool_metadata_text(o) for o in meta.allowed_origins]
             if meta.has_otp or backend.needs_unlock:
                 entry["two_factor"] = "automatic" if meta.has_otp else "automatic if the manager stores a TOTP seed, else the user is asked"
             if meta.identifier:
-                entry["identifier"] = meta.identifier
+                entry["identifier"] = strip_tool_metadata_text(meta.identifier)
                 entry["identifier_type"] = meta.identifier_type
             items.append(entry)
     out: dict[str, Any] = {"success": True, "items": items}
@@ -1283,8 +1285,12 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
 def _login_next(meta: Any, *, identifier_filled: bool) -> str:
     """The next step after a login fill landed: submit, after typing the identifier when the fill
     found no single box for it (the password field is filled; the username box may still be empty)."""
-    first = ("Type the identifier into the username field if the form has one, then submit."
-             if meta.identifier and not identifier_filled else "Submit.")
+    first = "Submit."
+    if meta.identifier and not identifier_filled:
+        first = "Type the identifier into the username field if the form has one, then submit."
+        if strip_tool_metadata_text(meta.identifier) != meta.identifier:
+            first += (" The listing leaves out invisible characters saved in this identifier: if the site does not "
+                      "accept it as listed, ask the user to type the username.")
     return (first + " If the site then asks for a verification code, call browser_vault action=enter_code with "
             "this handle" + (" (a code will be generated automatically)." if meta.has_otp else "."))
 
@@ -1296,7 +1302,7 @@ def _confirm_payment_fill(label: str, origin: str) -> bool:
     from approval.prompt import request_elicitation_consent
 
     return request_elicitation_consent(
-        f"Fill payment card '{label}' on {origin}",
+        f"Fill payment card '{strip_tool_metadata_text(label)}' on {origin}",
         "The agent wants to enter your saved card details into this checkout page. The card number and "
         "CVC never enter the conversation. Approve only if you intend to pay here.",
         surface="vault-payment", title="Confirm payment card fill?") == "accept"

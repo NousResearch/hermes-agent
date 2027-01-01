@@ -59,7 +59,9 @@ _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # Scotland/Wales/England). goose strips those too; we preserve them — same rationale as keeping ZWJ inside
 # emoji sequences.
 _UNICODE_TAG_SUB_RE = re.compile(
-    r"(\U0001F3F4[\U000E0020-\U000E007E]+\U000E007F)"  # valid emoji tag seq (kept)
+    # England, Scotland, Wales: the flags every emoji font has. Any other run after a black flag is hidden text
+    # (approval.threat_patterns draws the same line).
+    r"(\U0001F3F4\U000E0067\U000E0062(?:\U000E0065\U000E006E\U000E0067|\U000E0073\U000E0063\U000E0074|\U000E0077\U000E006C\U000E0073)\U000E007F)"
     r"|[\U000E0000-\U000E007F]"                        # any other tag char (stripped)
 )
 

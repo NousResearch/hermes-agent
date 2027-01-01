@@ -36,6 +36,7 @@ from hermes_dir_acl import make_user_dir
 
 from hermes_constants import get_hermes_home
 from utils import atomic_write_bytes
+from utils.text import strip_tool_metadata_text
 
 logger = logging.getLogger(__name__)
 
@@ -209,6 +210,12 @@ def normalize_origin(url_or_origin: str) -> str:
     return f"{scheme}://{host}:{port}"
 
 
+def _keep_if_unedited(value: Any, stored: Any) -> Any:
+    """``stored`` when ``value`` is just how a listing shows it. An edit form sends back every field it was
+    given, and the listing leaves invisible characters out, so an untouched field must not replace the original."""
+    return stored if str(value).strip() == strip_tool_metadata_text(str(stored or "")).strip() else value
+
+
 @dataclass(frozen=True)
 class VaultItemMeta:
     """Metadata-only view of a vault item. Never contains secret values.
@@ -233,22 +240,24 @@ class VaultItemMeta:
     revision: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """The view a client shows. Names and sites come from shared or imported password-manager entries, so characters
+        that render as nothing or reorder the text are left out here; the stored entry keeps them."""
         out = {
             "id": self.id,
             "kind": self.kind,
-            "label": self.label,
-            "origin": self.origin,
+            "label": strip_tool_metadata_text(self.label),
+            "origin": strip_tool_metadata_text(self.origin) if self.origin else self.origin,
             "created_at": self.created_at,
         }
         if self.revision is not None:
             out["revision"] = self.revision
         if self.identifier is not None:
-            out["identifier"] = self.identifier
+            out["identifier"] = strip_tool_metadata_text(self.identifier)
             out["identifier_type"] = self.identifier_type
         if self.has_otp:
             out["has_otp"] = True
         if len(self.allowed_origins) > 1:
-            out["allowed_origins"] = list(self.allowed_origins)
+            out["allowed_origins"] = [strip_tool_metadata_text(o) for o in self.allowed_origins]
         return out
 
 
@@ -673,12 +682,12 @@ class VaultStore:
                     else:
                         merged.pop(key, None)
                 else:
-                    merged[key] = value
+                    merged[key] = _keep_if_unedited(value, rec.get(key)) if key == "identifier" else value
             fields = self._validated(
                 kind,
-                rec.get("label", "") if label is None else label,
+                rec.get("label", "") if label is None else _keep_if_unedited(label, rec.get("label", "")),
                 merged,
-                rec.get("origin") if origin is None else origin,
+                rec.get("origin") if origin is None else _keep_if_unedited(origin, rec.get("origin")),
             )
             updated = {**rec, **fields, "revision": revision + 1, "updated_at": datetime.now(UTC).isoformat()}
             items[index] = updated

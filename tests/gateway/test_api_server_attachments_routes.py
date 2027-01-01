@@ -314,7 +314,7 @@ async def test_files_upload_list_content_delete_then_404():
 async def test_files_upload_corrupt_index_is_storage_error():
     adapter = APIServerAdapter(PlatformConfig(enabled=True))
     async with TestClient(TestServer(_files_app(adapter))) as cli:
-        with patch.object(FilesStore, "upload", side_effect=ValueError("corrupt index")):
+        with patch.object(FilesStore, "upload_file", side_effect=ValueError("corrupt index")):
             resp = await cli.post("/v1/files", data=b"hello")
         assert resp.status == 500
         assert (await resp.json())["error"]["code"] == "storage_error"
@@ -329,3 +329,129 @@ async def test_files_oversized_upload_is_400(monkeypatch):
                               headers={"Content-Type": "text/plain"})
         assert resp.status == 400
         assert (await resp.json())["error"]["code"] == "file_too_large"
+
+
+def _store_root(home):
+    from pathlib import Path
+    return Path(home) / "files"
+
+
+def _assert_no_spool_leftovers(root):
+    if not root.exists():
+        return
+    assert [p for p in root.iterdir() if p.name.startswith(".upload.") or p.name.endswith(".tmp")] == []
+
+
+@pytest.mark.asyncio
+async def test_files_upload_spools_and_persists_valid_upload(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    async with TestClient(TestServer(_files_app(adapter))) as cli:
+        resp = await cli.post("/v1/files?filename=note.txt", data=b"hello spool",
+                              headers={"Content-Type": "text/plain"})
+        assert resp.status == 200
+        record = await resp.json()
+        assert record["filename"] == "note.txt"
+        assert record["size"] == len(b"hello spool")
+        resp = await cli.get(f"/v1/files/{record['id']}/content")
+        assert resp.status == 200
+        assert await resp.read() == b"hello spool"
+    root = _store_root(home)
+    assert sorted(p.name for p in root.iterdir()) == sorted([record["id"], "index.json"])
+    _assert_no_spool_leftovers(root)
+
+
+@pytest.mark.asyncio
+async def test_files_upload_spool_oversized_media_is_400_no_leftover(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _cap(monkeypatch, limit=10)
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    async with TestClient(TestServer(_files_app(adapter))) as cli:
+        resp = await cli.post("/v1/files?filename=big.txt", data=b"12345678901234567890",
+                              headers={"Content-Type": "text/plain"})
+        assert resp.status == 400
+        assert (await resp.json())["error"]["code"] == "file_too_large"
+    root = _store_root(home)
+    assert root.is_dir()
+    assert list(root.iterdir()) == []
+    _assert_no_spool_leftovers(root)
+
+
+@pytest.mark.asyncio
+async def test_files_upload_spool_oversized_body_is_413_no_leftover(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _cap(monkeypatch, limit=10_000_000)
+    monkeypatch.setattr(
+        "gateway.platforms.api_server_attachments.request_body_max_bytes", lambda: 10)
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    async with TestClient(TestServer(_files_app(adapter))) as cli:
+        resp = await cli.post("/v1/files?filename=big.txt", data=b"12345678901234567890",
+                              headers={"Content-Type": "text/plain"})
+        assert resp.status == 413
+        assert (await resp.json())["error"]["code"] == "body_too_large"
+    root = _store_root(home)
+    assert root.is_dir()
+    assert list(root.iterdir()) == []
+    _assert_no_spool_leftovers(root)
+
+
+class _FakeStream:
+    def __init__(self, chunks, error=None):
+        self._chunks = chunks
+        self._error = error
+
+    def iter_chunked(self, _size):
+        chunks, error = self._chunks, self._error
+
+        async def _gen():
+            for chunk in chunks:
+                yield chunk
+            if error is not None:
+                raise error
+
+        return _gen()
+
+
+class _FakeUploadRequest:
+    def __init__(self, stream, filename="early.txt"):
+        self.query = {"filename": filename}
+        self.headers = {"Content-Type": "text/plain"}
+        self.content = stream
+
+
+@pytest.mark.asyncio
+async def test_files_upload_spool_early_stream_termination_cleans_up(tmp_path, monkeypatch):
+    from gateway.platforms.api_server_files_routes import _handle_upload_file
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    request = _FakeUploadRequest(
+        _FakeStream([b"first chunk"], error=ConnectionResetError("client gone")))
+    resp = await _handle_upload_file(None, request)
+    assert resp.status == 500
+    assert json.loads(resp.text)["error"]["code"] == "storage_error"
+    root = _store_root(home)
+    assert root.is_dir()
+    assert list(root.iterdir()) == []
+    _assert_no_spool_leftovers(root)
+
+
+@pytest.mark.asyncio
+async def test_files_upload_spool_unlimited_mode_succeeds(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _cap(monkeypatch, limit=0)
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    payload = b"unlimited " * 100
+    async with TestClient(TestServer(_files_app(adapter))) as cli:
+        resp = await cli.post("/v1/files?filename=big.bin", data=payload,
+                              headers={"Content-Type": "application/octet-stream"})
+        assert resp.status == 200
+        record = await resp.json()
+        assert record["size"] == len(payload)
+        resp = await cli.get(f"/v1/files/{record['id']}/content")
+        assert await resp.read() == payload
+    _assert_no_spool_leftovers(_store_root(home))

@@ -128,6 +128,39 @@ def test_upload_permission_owner_only(store, tmp_path):
     assert stat.S_IMODE((root / "index.json").stat().st_mode) == 0o600
 
 
+def test_upload_file_records_prepared_temp_file(store, tmp_path):
+    data = b"spooled upload bytes"
+    spool = tmp_path / "incoming.bin"
+    spool.write_bytes(data)
+
+    record = store.upload_file(
+        spool, "prepared.txt", "text/plain",
+        size=len(data), sha256=hashlib.sha256(data).hexdigest(),
+    )
+
+    assert record["id"].startswith("file_")
+    assert record["filename"] == "prepared.txt"
+    assert record["mime_type"] == "text/plain"
+    assert record["size"] == len(data)
+    assert record["sha256"] == hashlib.sha256(data).hexdigest()
+    assert record["created_at"]
+    # Moved, not copied: the spool path is gone and the payload is persisted.
+    assert not spool.exists()
+    assert store.read(record["id"]) == data
+    assert any(entry["id"] == record["id"] for entry in store.list_files())
+
+
+def test_upload_file_default_mime_type_is_empty(store, tmp_path):
+    data = b"no mime"
+    spool = tmp_path / "incoming2.bin"
+    spool.write_bytes(data)
+    record = store.upload_file(
+        spool, "raw.bin", size=len(data), sha256=hashlib.sha256(data).hexdigest(),
+    )
+    assert record["mime_type"] == ""
+    assert store.read(record["id"]) == data
+
+
 def test_upload_succeeds_under_managed_install(store, monkeypatch):
     monkeypatch.setattr("hermes_cli.config.is_managed", lambda: True)
     record = store.upload(

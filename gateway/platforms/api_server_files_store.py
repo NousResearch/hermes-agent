@@ -50,33 +50,66 @@ def _write_index(root: Path, records: list[dict]) -> None:
 class FilesStore:
     def upload(self, data: bytes, filename: str, mime_type: str = "") -> dict:
         validate_inbound_media_size(len(data))
-        file_id = "file_" + secrets.token_hex(12)
-        record = {
-            "id": file_id,
-            "filename": filename,
-            "mime_type": mime_type,
-            "size": len(data),
-            "sha256": hashlib.sha256(data).hexdigest(),
-            "created_at": datetime.now(UTC).isoformat(),
-        }
-        with _LOCK:
-            root = _root()
-            records = _load_index(root)
-            _secure_media_cache_dir(root)
-            payload = root / file_id
+        root = _root()
+        _secure_media_cache_dir(root)
+        fd, tmp = tempfile.mkstemp(dir=root, prefix=".upload.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+            return self.upload_file(
+                Path(tmp), filename, mime_type,
+                size=len(data), sha256=hashlib.sha256(data).hexdigest(),
+            )
+        except BaseException:
             try:
-                fd = os.open(str(payload), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "wb") as handle:
-                    handle.write(data)
-                records.append(record)
-                _write_index(root, records)
-            except BaseException:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def upload_file(
+        self, tmp_path: Path, filename: str, mime_type: str = "",
+        *, size: int, sha256: str,
+    ) -> dict:
+        tmp_path = Path(tmp_path)
+        try:
+            validate_inbound_media_size(size)
+            file_id = "file_" + secrets.token_hex(12)
+            record = {
+                "id": file_id,
+                "filename": filename,
+                "mime_type": mime_type,
+                "size": size,
+                "sha256": sha256,
+                "created_at": datetime.now(UTC).isoformat(),
+            }
+            with _LOCK:
+                root = _root()
+                records = _load_index(root)
+                _secure_media_cache_dir(root)
+                payload = root / file_id
                 try:
-                    payload.unlink()
-                except OSError:
-                    pass
-                raise
-        return dict(record)
+                    os.replace(tmp_path, payload)
+                    try:
+                        os.chmod(payload, 0o600)
+                    except OSError:
+                        pass
+                    records.append(record)
+                    _write_index(root, records)
+                except BaseException:
+                    for path in (payload, tmp_path):
+                        try:
+                            path.unlink()
+                        except OSError:
+                            pass
+                    raise
+            return dict(record)
+        except BaseException:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+            raise
 
     def list_files(self) -> list[dict]:
         with _LOCK:

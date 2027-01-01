@@ -27,9 +27,9 @@ from urllib.parse import urlparse, parse_qs, urlunparse
 
 from agent.served_model import install_llm_response_hook
 from agent.compaction.persistence.locks import compression_call_clock
-from agent.local_prompt_progress import (
-    PromptReadingClock, current_prompt_reading_hook, prompt_progress, prompt_reading_hook, with_prompt_progress)
+from agent.local_prompt_progress import current_prompt_reading_hook, prompt_reading_hook, with_prompt_progress
 from agent import auxiliary_call_outcome, auxiliary_error_policy as aux_errors
+from agent.auxiliary_vision_fallback import VisionAttempt, claim_vision_candidate, is_vision_capability_failure
 from agent.error_classifier import (
     FailoverReason,
     UNSUPPORTED_PARAM_MARKERS,
@@ -41,7 +41,7 @@ from agent.auxiliary_custom_credentials import (
     fast_catalog_provider)
 from agent.errors import InvalidProviderResponseError
 from agent.opencode_affinity import layer_caller_headers
-from agent.auxiliary_fallback_recovery import entry_pins, reapply_repairs
+from agent.auxiliary_fallback_recovery import _skip_vision_sender, _zai_vision_plan_url, entry_pins, reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
 from agent.auxiliary_profile_gates import (
@@ -54,10 +54,12 @@ from agent.codex_headers import (
     codex_cloudflare_headers as _codex_cloudflare_headers,
     is_official_codex_base_url as _is_official_codex_base_url,
 )
-from agent.backend_identity import FailureScope, _failed_backend_skip, _fallback_lane, client_credential, credential_fingerprint, entry_credential
+from agent.backend_identity import (
+    BackendIdentity, FailureScope, _failed_backend_skip, _fallback_lane, client_credential, client_default_query, client_route_url, credential_fingerprint, entry_credential,
+)
 from agent.codex_runtime import _codex_event_has_content
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
-from agent.usage_pricing import has_chat_usage_counts, hoist_choice_usage
+from agent.usage_pricing import hoist_choice_usage
 from hermes_cli.timeouts import FloorTimeout
 
 # `openai.OpenAI` is imported lazily (~240 ms cold); `OpenAI` below is a proxy
@@ -1569,6 +1571,7 @@ class _AsyncAuxiliaryClientBase:
         self.chat = _ChatShim(_AsyncCompletionsAdapter(sync_wrapper.chat.completions, self._BIND_WORKER_HOOKS))
         self.api_key = sync_wrapper.api_key
         self.base_url = sync_wrapper.base_url
+        self._hermes_aux_wire_api = getattr(sync_wrapper, "_hermes_aux_wire_api", "chat_completions")
         if hasattr(sync_wrapper, "_real_client"):
             # Mirrored so evicting a poisoned sync entry also drops this async one, never reused closed (#23482).
             self._real_client = sync_wrapper._real_client
@@ -1576,6 +1579,8 @@ class _AsyncAuxiliaryClientBase:
 
 class CodexAuxiliaryClient:
     """OpenAI-client-compatible wrapper routing through the Codex Responses API (.api_key/.base_url for introspection)."""
+
+    _hermes_aux_wire_api = "codex_responses"
 
     def __init__(self, real_client: OpenAI, model: str):
         self._real_client = real_client
@@ -1728,6 +1733,8 @@ class _AnthropicCompletionsAdapter:
 class AnthropicAuxiliaryClient:
     """OpenAI-client-compatible wrapper over a native Anthropic client."""
 
+    _hermes_aux_wire_api = "anthropic_messages"
+
     def __init__(self, real_client: Any, model: str, api_key: str, base_url: str, is_oauth: bool = False):
         self._real_client = real_client
         self.chat = _ChatShim(_AnthropicCompletionsAdapter(real_client, model, is_oauth=is_oauth, base_url=base_url))
@@ -1790,6 +1797,8 @@ class _BedrockCompletionsAdapter:
 
 class BedrockAuxiliaryClient:
     """OpenAI-client-compatible wrapper over AWS Bedrock Converse API."""
+
+    _hermes_aux_wire_api = "bedrock_converse"
 
     def __init__(self, region: str, model: str):
         self._region = region
@@ -3108,12 +3117,11 @@ def _mark_provider_unhealthy(
 
 
 def _is_provider_unhealthy(label: str, base_url: Optional[str] = None, model: Optional[str] = None,
-                           credential: str = "") -> bool:
-    """True iff this provider endpoint (or that ``model`` on it) is unhealthy and unexpired; lazily evicts expired
-    entries. A known ``credential`` is healthy while only other accounts are held."""
+                           credential: str = "", *, resolving_vision: bool = False) -> bool:
+    """Before vision resolution an unknown login is subject only to global holds; check it again before sending."""
     if not label:
         return False
-    if model and _is_provider_unhealthy(label, base_url, credential=credential):
+    if model and _is_provider_unhealthy(label, base_url, credential=credential, resolving_vision=resolving_vision):
         return True
     key = _unhealthy_cache_key(label, base_url, model)
     expires_at = _aux_unhealthy_until.get(key)
@@ -3126,7 +3134,7 @@ def _is_provider_unhealthy(label: str, base_url: Optional[str] = None, model: Op
         _aux_unhealthy_accounts.pop(key, None)
         return False
     accounts = _aux_unhealthy_accounts.get(key)
-    return not (credential and accounts and max(accounts.get(credential, 0.0), accounts.get("", 0.0)) <= time.time())
+    return not ((credential or resolving_vision) and accounts and max(accounts.get(credential, 0.0), accounts.get("", 0.0)) <= time.time())
 
 
 def _log_skip_unhealthy(
@@ -3821,6 +3829,12 @@ def _plan_fallback_candidate(
     return destination, _fallback_request_kwargs(destination, **common), _rebuild
 
 
+def _aux_error_detail(task: Optional[str], error: Exception) -> str:
+    # Vision errors can echo image data or credentials. Keep the exception for
+    # classification and re-raising, but do not copy its body into diagnostics.
+    return type(error).__name__ if task == "vision" else str(error)
+
+
 def _quarantine_fallback_candidate(
     task: Optional[str], fb_label: str, fb_provider: str, fb_err: Exception, *,
     base_url: str = "", tag: str = "", reason: Optional[str] = None, model: Optional[str] = None,
@@ -3837,7 +3851,7 @@ def _quarantine_fallback_candidate(
         credential=credential)
     why = f"is out of capacity ({reason})" if reason else "has a stale/unrefreshable credential"
     logger.warning("Auxiliary %s%s: fallback candidate %s %s (%s) — skipping to next fallback",
-                   task or "call", tag, fb_label, why, fb_err)
+                   task or "call", tag, fb_label, why, _aux_error_detail(task, fb_err))
 
 
 def _candidate_classification_provider(fb_client: Any, fb_model: Optional[str], fb_label: str,
@@ -3965,11 +3979,10 @@ def _try_payment_fallback(
 
 def _try_main_agent_model_fallback(
     failed_provider: str, task: str | None = None, reason: str = "error",
-    failed_model: Optional[str] = None, failed_base_url: str = "", failure_scope: Any = None, failed_credential: str = "",
+    failed_model: Optional[str] = None, failed_base_url: str = "", failure_scope: Any = None, failed_credential: str = "", *,
+    failed_api: str = "", attempted_candidates: Optional[list[VisionAttempt]] = None,
 ) -> tuple[Optional[Any], Optional[str], str]:
-    """Last-resort fallback to the main agent provider + model after the configured chain is exhausted.
-    ``failed_model`` scoping per ``_failed_backend_skip``; same-URL custom endpoints serve many models,
-    so a hung aux model says nothing about the main model's health. Returns (client, model, label) or (None, None, "")."""
+    """Last-resort main model, respecting failure scope, vision capability and prior wire attempts."""
     main_provider = (_read_main_provider() or "").strip()
     main_model = (_read_main_model() or "").strip()
     if main_provider.lower() == "moa":
@@ -3982,35 +3995,64 @@ def _try_main_agent_model_fallback(
         return None, None, ""
     if task == "vision" and (
             main_provider in _PROVIDERS_WITHOUT_VISION or not _main_model_supports_vision(main_provider, main_model)):
-        # Same capability gate as the auto-route (_vision_main_provider_client): handing an image to a
-        # text-only main model turns a transient 429 into a guaranteed 400 (#108349).
+        # Match the auto-route's capability gate: a text-only model turns a 429 into a 400 (#108349).
         logger.info("Auxiliary vision: %s on %s — main agent provider %s accepts no image input, not falling back",
                     reason, failed_provider, main_provider)
         return None, None, ""
-    main_base_url = _custom_health_base_url(main_provider)
-    account = entry_credential({"provider": main_provider}, failed_provider)
-    if _failed_backend_skip(
-            failed_provider, failed_model, failed_base_url=failed_base_url, failed_credential=failed_credential,
-            failure_scope=failure_scope)(main_provider, main_model, main_base_url, account):
+    # Use the active main deployment. Never pair a session endpoint with a saved account's key.
+    options: dict[str, Any] = {}
+    if task == "vision" and _read_main_provider() == main_provider:
+        runtime = _normalize_main_runtime(None)
+        endpoint = runtime.get("base_url") if runtime else _read_main_base_url()
+        if endpoint:
+            key = _read_main_api_key_if_same_origin(endpoint)
+            if not key and _normalize_aux_provider(main_provider) != "custom":
+                # Never let a relay inherit the provider's pool or environment key.
+                default = builtin_pool_address(main_provider)
+                if not default and not runtime:
+                    # A named provider's key_env/pool requires the same path, not just the same host.
+                    from hermes_cli.route_identity import normalize_route_base_url
+                    from hermes_cli.runtime_provider import _get_named_custom_provider
+                    named = _get_named_custom_provider(main_provider, resolve_credentials=False)
+                    if not named or normalize_route_base_url(endpoint) != normalize_route_base_url(named.get("base_url")):
+                        return None, None, ""
+                elif not default or base_url_origin(endpoint) != base_url_origin(default):
+                    return None, None, ""
+            options = dict(explicit_base_url=endpoint, explicit_api_key=key or None,
+                           api_mode=runtime.get("api_mode") if runtime else _read_main_field("api_mode", readonly=True))
+            if (plan := _zai_vision_plan_url(main_provider, endpoint)) and base_url_origin(plan) == base_url_origin(endpoint):
+                options.update(explicit_base_url=plan, api_mode="chat_completions")
+    main_base_url = options.get("explicit_base_url") or _custom_health_base_url(main_provider)
+    account = credential_fingerprint(options.get("explicit_api_key")) or entry_credential(
+        {"provider": main_provider}, failed_provider)
+    skip = _failed_backend_skip(failed_provider, failed_model, failed_base_url=failed_base_url,
+                                failure_scope=failure_scope, failed_credential=failed_credential)
+    if not failed_api and skip(main_provider, main_model, main_base_url, account):
         return None, None, ""
-    if _is_provider_unhealthy(main_provider, main_base_url, main_model, account):
+    if _is_provider_unhealthy(main_provider, main_base_url, main_model, account, resolving_vision=task == "vision"):
         _log_skip_unhealthy(main_provider, task, base_url=main_base_url, model=main_model)
         return None, None, ""
     try:
-        client, resolved_model = resolve_provider_client(provider=main_provider, model=main_model)
+        client, resolved_model = resolve_provider_client(provider=main_provider, model=main_model, **options)
     except Exception:
         client, resolved_model = None, None
-    if client is None:
+    if client is None or _skip_vision_sender(skip, failed_api, main_provider, resolved_model or main_model, client, task):
         return None, None, ""
+    if attempted_candidates is not None:
+        url = client_route_url(client, main_base_url)
+        resolved_account = client_credential(client)
+        if not failed_api and skip(main_provider, resolved_model or main_model, url, resolved_account):
+            return None, None, ""
+        if not claim_vision_candidate(
+                attempted_candidates, BackendIdentity.build(main_provider, main_model, main_base_url),
+                BackendIdentity.build(main_provider, resolved_model or main_model, url, credential=resolved_account),
+                api_mode=getattr(client, "_hermes_aux_wire_api", "chat_completions")):
+            return None, None, ""
     label = f"main-agent({main_provider})"
     logger.info("Auxiliary %s: %s on %s — falling back to main agent model %s (%s)",
                 task or "call", reason, failed_provider, label, resolved_model or main_model)
     return client, resolved_model or main_model, label
 
-
-# Context-window screening for runtime fallback chains: the startup feasibility check filters
-# too-small aux models; runtime chains must too, or compression stops at a reachable-but-too-small
-# candidate. ``None`` (unknown) passes through.
 
 # ── Context-window screening for runtime fallback chains (issue #52392) ── When the runtime auxiliary
 # fallback chain selects a candidate that is reachable but has a context window smaller than the compression
@@ -4062,7 +4104,7 @@ def _context_too_small(
 
 def _try_configured_fallback_chain(
     task: str, failed_provider: str, reason: str = "error", failed_model: Optional[str] = None, *,
-    failed_base_url: str = "", failure_scope: Any = None, skip_lanes=(), failed_credential: str = "",
+    failed_base_url: str = "", failure_scope: Any = None, skip_lanes=(), failed_credential: str = "", failed_api: str = "",
 ) -> tuple[Optional[Any], Optional[str], str]:
     """Try auxiliary.<task>.fallback_chain entries in order (each needs ``provider``; model/base_url/api_key optional).
     ``failed_model`` scoping per ``_failed_backend_skip`` (sibling models on the same provider still run after a
@@ -4084,9 +4126,9 @@ def _try_configured_fallback_chain(
             continue
         fb_model_raw = str(entry.get("model", "")).strip()
         fb_base_url = _custom_health_base_url(fb_provider, entry.get("base_url"))
-        if skip(fb_provider, fb_model_raw, fb_base_url, entry_credential(entry, failed_provider)):
+        if not failed_api and skip(fb_provider, fb_model_raw, fb_base_url, entry_credential(entry, failed_provider)):
             continue
-        if _is_provider_unhealthy(fb_provider, fb_base_url, fb_model_raw, entry_credential(entry)):
+        if _is_provider_unhealthy(fb_provider, fb_base_url, fb_model_raw, entry_credential(entry), resolving_vision=task == "vision"):
             _log_skip_unhealthy(fb_provider, task, base_url=fb_base_url, model=fb_model_raw)
             tried.append(f"fallback_chain[{i}]({fb_provider}) (unhealthy)")
             continue
@@ -4097,6 +4139,8 @@ def _try_configured_fallback_chain(
         except Exception:
             fb_client, resolved_model = None, None
         if fb_client is not None and _fallback_lane(fb_client, resolved_model or fb_model, label) not in skip_lanes:
+            if _skip_vision_sender(skip, failed_api, fb_provider, resolved_model or fb_model, fb_client, task):
+                continue
             too_small = _context_too_small(
                 entry, fb_provider, resolved_model, min_ctx, task=task, label=label, name_model=True,
             ) if resolved_model else None
@@ -4171,15 +4215,21 @@ def _resolve_fallback_entry(entry: dict[str, Any]) -> tuple[Optional[Any], Optio
 def _try_main_fallback_chain(
     task: Optional[str], failed_provider: str = "", reason: str = "error", *,
     failed_model: Optional[str] = None, failed_base_url: str = "", failure_scope: Any = None, skip_lanes=(),
-    failed_credential: str = "",
+    failed_credential: str = "", failed_api: str = "",
+    attempted_candidates: Optional[list[VisionAttempt]] = None,
 ) -> tuple[Optional[Any], Optional[str], str]:
-    """Top-level main-agent fallback chain for a ``provider: auto`` auxiliary call: auto tasks honour the
-    user's main fallback policy before the built-in discovery chain; read via ``get_fallback_chain`` so
-    ``fallback_providers`` and legacy ``fallback_model`` keep the main agent's order."""
+    """Auto auxiliary tasks honour ``get_fallback_chain`` order before discovery or the main-model net."""
     try:
         from hermes_cli.config import load_config_readonly
-        from hermes_cli.fallback_config import get_fallback_chain
-        chain = get_fallback_chain(load_config_readonly())
+        from hermes_cli.fallback_config import _iter_fallback_entries, get_fallback_chain
+        config = load_config_readonly() or {}
+        if attempted_candidates is None:
+            chain = get_fallback_chain(config)
+        else:
+            # The generic chain collapses distinct APIs on the same host. Keep its
+            # order and validation, but deduplicate vision after wire resolution.
+            chain = [entry for key in ("fallback_providers", "fallback_model")
+                     for entry in _iter_fallback_entries(key, config.get(key))]
     except Exception as exc:
         logger.debug("Auxiliary %s: could not load main fallback chain: %s", task or "call", exc)
         return None, None, ""
@@ -4199,10 +4249,12 @@ def _try_main_fallback_chain(
         fb_norm = fb_provider.lower()
         label = f"fallback_providers[{i}]({fb_provider})"
         fb_base_url = _custom_health_base_url(fb_provider, entry.get("base_url"))
-        if fb_norm == "auto" or skip(fb_provider, fb_model, fb_base_url, entry_credential(entry, failed_provider)):
+        skip_url = str(entry.get("base_url") or fb_base_url) if attempted_candidates is not None else fb_base_url
+        if fb_norm == "auto" or (not failed_api and skip(
+                fb_provider, fb_model, skip_url, entry_credential(entry, failed_provider))):
             tried.append(f"{label} (skipped)")
             continue
-        if _is_provider_unhealthy(fb_norm, fb_base_url, fb_model, entry_credential(entry)):
+        if _is_provider_unhealthy(fb_norm, fb_base_url, fb_model, entry_credential(entry), resolving_vision=task == "vision"):
             _log_skip_unhealthy(fb_norm, task, base_url=fb_base_url, model=fb_model)
             tried.append(f"{label} (unhealthy)")
             continue
@@ -4212,12 +4264,33 @@ def _try_main_fallback_chain(
             logger.debug("Auxiliary %s: main fallback %s failed to resolve: %s", task or "call", label, exc)
             fb_client, resolved_model = None, None
         if fb_client is not None and _fallback_lane(fb_client, resolved_model or fb_model, fb_provider) not in skip_lanes:
+            if _skip_vision_sender(skip, failed_api, fb_provider, resolved_model or fb_model, fb_client, task):
+                continue
+            if task == "vision" and (
+                    fb_norm in _PROVIDERS_WITHOUT_VISION or not _candidate_model_supports_vision(
+                        fb_provider, resolved_model or fb_model, base_url=str(getattr(fb_client, "base_url", "") or ""),
+                        api_key=getattr(fb_client, "api_key", ""), configured_model=fb_model)):
+                logger.info("Auxiliary vision: skipping %s (no image input), continuing chain", label)
+                tried.append(f"{label} (no image input)")
+                continue
             too_small = _context_too_small(
                 entry, fb_provider, resolved_model or fb_model, min_ctx, task=task, label=label,
             )
             if too_small:
                 tried.append(too_small)
                 continue
+            if attempted_candidates is not None:
+                destination = _fallback_destination(task, fb_client, resolved_model or fb_model, fb_provider)
+                url = client_route_url(fb_client, destination.base_url)
+                resolved_identity = BackendIdentity.build(
+                    destination.provider, destination.model, url, credential=client_credential(fb_client))
+                configured_identity = BackendIdentity.build(fb_provider, fb_model, entry.get("base_url"))
+                if not failed_api and skip(destination.provider, destination.model, url, resolved_identity.credential):
+                    continue
+                if not claim_vision_candidate(
+                        attempted_candidates, configured_identity, resolved_identity,
+                        api_mode=getattr(fb_client, "_hermes_aux_wire_api", "chat_completions")):
+                    continue
             logger.info("Auxiliary %s: %s on %s — main fallback chain to %s (%s)",
                         task or "call", reason, failed_provider or "auto", label, resolved_model or fb_model)
             return fb_client, resolved_model or fb_model, fb_provider
@@ -4432,12 +4505,12 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     if _client_declares(sync_client, "HERMES_SKIP_ASYNC_WRAP"):
         return sync_client, model
     sync_base_url = str(sync_client.base_url)
-    # A key_cmd/Entra client keeps its credential in the SDK's per-request provider slot, not in
-    # ``.api_key`` (which stays ""); rebuilding from the snapshot alone ships NO Authorization
-    # header. Configured default_headers (a named entry's extra_headers) are likewise carried over,
-    # merged last exactly as the SDK merges them on the sync client. See #109595.
+    # Keep key_cmd/Entra's token provider and merge configured headers last (#109595).
+    # The SDK stores deployment selectors outside base_url.
     from agent.auxiliary_async_rebuild import async_api_key, configured_default_headers
     async_kwargs = {"api_key": async_api_key(sync_client), "base_url": sync_base_url}
+    if query := client_default_query(sync_client):
+        async_kwargs["default_query"] = query
     if base_url_host_matches(sync_base_url, "openrouter.ai"):
         headers = _apply_user_default_headers(build_or_headers(), sync_base_url)
     elif _is_official_codex_base_url(sync_base_url):
@@ -5210,6 +5283,41 @@ def get_text_auxiliary_client(task: str = "", *, main_runtime: Optional[dict[str
 _VISION_AUTO_PROVIDER_ORDER = ("openrouter", "nous", "deepinfra")
 
 
+def _candidate_model_supports_vision(
+    provider: str, model: Optional[str], *, base_url: str = "", api_key: Any = "",
+    configured_model: str = "",
+) -> bool:
+    """Screen by candidate overrides/catalog/local endpoint; unknown capability remains eligible."""
+    try:
+        from agent.image_routing import _probe_models_dev, _should_probe_ollama_vision, _supports_vision_override
+        from agent.model_metadata import query_ollama_supports_vision
+        from agent.models_dev import _explicit_model_override
+        from hermes_cli.config import load_config_readonly
+    except ImportError:
+        return True
+    try:
+        candidate_cfg = dict(load_config_readonly())
+        # Neither the active model's flag nor its provider belongs to this candidate.
+        candidate_cfg.pop("model", None)
+        # Config keys retain the user's spelling; normalization only owns the wire/probe model.
+        supports = _supports_vision_override(candidate_cfg, provider, configured_model or model or "")
+        if supports is None and configured_model and configured_model != model:
+            supports = _supports_vision_override(candidate_cfg, provider, model or "")
+        if supports is None and configured_model and configured_model != model:
+            explicit = _explicit_model_override(provider, configured_model, config=candidate_cfg) or {}
+            if "supports_vision" in explicit:
+                supports = bool(explicit["supports_vision"])
+        if supports is None and provider and model:
+            supports = _probe_models_dev(provider, model, candidate_cfg)
+        if supports is None and model and _should_probe_ollama_vision(provider, base_url, api_key=api_key):
+            # Use only the resolved candidate's endpoint and credential, never the active runtime's.
+            supports = query_ollama_supports_vision(model, base_url, api_key=api_key)
+    except Exception:  # health: allow BLE001 -- external candidate capability probes can fail in provider-specific ways; unknown stays eligible
+        logger.warning("Vision candidate capability probe failed; trying candidate")
+        return True
+    return True if supports is None else bool(supports)
+
+
 def _main_model_supports_vision(provider: str, model: Optional[str]) -> bool:
     """True when ``provider``/``model`` is known to accept image input; unknown capability → True (attempt the call)."""
     try:
@@ -5283,6 +5391,11 @@ def _finalize_vision_client(
     if sync_client is None:
         return resolved_provider, None, None
     final_model = resolved_model or default_model
+    # Auto may have checked a free default before applying the media override.
+    # Reject a paid substitution here, without starting another provider search.
+    if (resolved_provider == "openrouter" and final_model != default_model
+            and not _is_free_model(final_model) and _aux_openrouter_settings()[0]):
+        return resolved_provider, None, None
     if async_mode:
         async_client, async_model = _to_async_client(sync_client, final_model, is_vision=True)
         return resolved_provider, async_client, async_model
@@ -5320,8 +5433,9 @@ def _vision_main_provider_client(
     live_base, live_key, live_mode = runtime.get("base_url"), runtime.get("api_key") or None, runtime.get("api_mode")
     if not live_base and is_custom:
         live_base, live_key, live_mode = _resolve_custom_runtime()
-    if main_provider == "zai" and live_base and (h := base_url_hostname(live_base)) in ("api.z.ai", "open.bigmodel.cn") and urlparse(live_base).path.rstrip("/").endswith(("/anthropic", "/anthropic/v1")):
-        live_base, live_mode, resolved_api_mode = f"https://{h}/api/coding/paas/v4", "chat_completions", (None if resolved_api_mode == "anthropic_messages" else resolved_api_mode)  # the plan endpoint, as _to_openai_base_url
+    if plan := _zai_vision_plan_url(main_provider, live_base):
+        live_base, live_mode = plan, "chat_completions"
+        resolved_api_mode = None if resolved_api_mode == "anthropic_messages" else resolved_api_mode
     if not is_custom and live_key == "no-key-required" and live_base and (b := builtin_pool_address(main_provider)) and base_url_origin(live_base) == base_url_origin(b):
         live_key = None
     rpc_base_url, rpc_api_key = (live_base, live_key) if live_base else (None, None)
@@ -6834,7 +6948,7 @@ def _aggregate_chat_stream(
 ) -> Any:
     """Consume a chunk stream into a complete response; TimeoutError (phrased "timed out" so the
     classifier reads a timeout) past *total_ceiling* or the *no_progress* windows (#100501)."""
-    from agent.auxiliary_stream_watchdog import _close_chunk_stream, consume_chat_stream
+    from agent.auxiliary_stream_watchdog import _ChatStreamAccumulator, _close_chunk_stream, consume_chat_stream
     acc = _ChatStreamAccumulator(
         model=model, total_ceiling=total_ceiling, host_deadline=_current_aux_stream_deadline, clock=clock)
     try:
@@ -6844,161 +6958,18 @@ def _aggregate_chat_stream(
     return acc.finish()
 
 
-# Reasoning-detail fields whose non-empty text counts as forward progress.
-_REASONING_DETAIL_TEXT_FIELDS = ("summary", "thinking", "content", "text")
-
-
-class _ChatStreamAccumulator:
-    """Shared per-chunk accumulation so sync and async aggregation cannot drift."""
-
-    def __init__(self, model: str = "", total_ceiling: Optional[float] = None,
-                 host_deadline: float | Callable[[], float | None] | None = None, clock=None):
-        self._clock = clock or time.monotonic
-        self._started = self._clock()
-        # llama-server prompt reading doesn't count toward the ceiling (``local_prompt_progress``).
-        self._prompt_reading = PromptReadingClock(self._started, self._clock)
-        self._total_ceiling = total_ceiling
-        # Absolute instant the waiting host gives up, checked as well as (not instead of) the ceiling, which
-        # still bounds callers with no host deadline; unaffected by pre-construction dispatch/TTFT (#99692).
-        self._host_deadline = host_deadline
-        self.content_parts: list[str] = []
-        self.reasoning_parts: list[str] = []
-        self.reasoning_details: list[Any] = []
-        self.tool_calls_acc: dict[int, dict[str, Any]] = {}
-        self.finish_reason = self.usage = None
-        self.resp_id = ""
-        self.resp_model = model or ""
-
-    def _check_deadlines(self) -> None:
-        """Raise TimeoutError past the total ceiling or the host deadline; a host hard cancel (/stop, session
-        boundary) stops the stream at its next chunk instead of letting the daemon bill on to the deadline."""
-        if _aux_interrupt_cancel_requested():
-            raise AuxiliaryExplicitCancellation()
-        elapsed = self._clock() - self._started
-        if self._total_ceiling is not None and elapsed - self._prompt_reading.seconds >= self._total_ceiling:
-            raise TimeoutError(f"Auxiliary streamed call timed out after {self._total_ceiling:.0f}s "
-                               "total ceiling (stream still open but over budget)")
-        host_deadline = self._host_deadline() if callable(self._host_deadline) else self._host_deadline
-        if isinstance(host_deadline, (int, float)) and time.monotonic() >= host_deadline:
-            raise TimeoutError("Auxiliary streamed call timed out at the host compression "
-                               f"deadline after {elapsed:.0f}s "
-                               "(the caller already stopped waiting; streaming on would only "
-                               "pin its session lease)")
-
-    def _feed_reasoning_details(self, delta: Any) -> bool:
-        """Collect ``reasoning_details`` (OpenRouter-style thinking); True only when a detail
-        carries text, so structural/signed envelopes can't keep a stall alive."""
-        reasoning_details = getattr(delta, "reasoning_details", None)
-        if reasoning_details is None:
-            model_extra = getattr(delta, "model_extra", None)
-            if isinstance(model_extra, dict):
-                reasoning_details = model_extra.get("reasoning_details")
-        if not isinstance(reasoning_details, list):
-            return False
-        made_progress = False
-        for detail in reasoning_details:
-            self.reasoning_details.append(detail)
-            if isinstance(detail, dict) and any(
-                isinstance(detail.get(f), str) and detail[f] for f in _REASONING_DETAIL_TEXT_FIELDS):
-                made_progress = True
-        return made_progress
-
-    def _feed_tool_calls(self, delta: Any) -> bool:
-        """Merge tool-call fragments by index; True when any fragment carried data."""
-        made_progress = False
-        for tc in (getattr(delta, "tool_calls", None) or []):
-            idx = getattr(tc, "index", 0) or 0
-            acc = self.tool_calls_acc.setdefault(idx, {"id": "", "name": "", "arguments": []})
-            if getattr(tc, "id", None):
-                acc["id"] = tc.id
-                made_progress = True
-            fn = getattr(tc, "function", None)
-            if fn is not None:
-                if getattr(fn, "name", None):
-                    acc["name"] = fn.name
-                    made_progress = True
-                if getattr(fn, "arguments", None):
-                    acc["arguments"].append(fn.arguments)
-                    made_progress = True
-        return made_progress
-
-    def feed(self, chunk: Any) -> bool:
-        # Every frame records transport timing (TTFP); only a substantive payload ticks the
-        # forward-progress hook that keeps compression alive (and is reported as True).
-        _notify_aux_timing_response()
-        progress = prompt_progress(chunk)
-        # Count the reading before the deadline check it extends.
-        read_more = progress is not None and self._prompt_reading.tick(progress)
-        self._check_deadlines()
-        self.resp_id = getattr(chunk, "id", None) or self.resp_id
-        self.resp_model = getattr(chunk, "model", None) or self.resp_model
-        chunk_usage = getattr(hoist_choice_usage(chunk), "usage", None)
-        if chunk_usage and (self.usage is None or has_chat_usage_counts(chunk_usage)):  # {} never replaces counts
-            self.usage = chunk_usage
-        if progress is not None:
-            # llama-server is still reading the prompt: new tokens read keep the compression fence
-            # alive. It is no first token, so the stream watchdog keeps its pre-token patience: a
-            # busy server reports a batch every minute or more.
-            if read_more:
-                _notify_aux_progress()
-            return False
-        choices = getattr(chunk, "choices", None) or []
-        if not choices:
-            return False
-        choice = choices[0]
-        self.finish_reason = getattr(choice, "finish_reason", None) or self.finish_reason
-        delta = getattr(choice, "delta", None)
-        if delta is None:
-            return False
-        made_progress = False
-        from session_rules.turns import flatten_message_text
-        from agent.reasoning_carriers import route_google_thought
-        reasoning_piece = getattr(delta, "reasoning", None) or getattr(delta, "reasoning_content", None)
-        if reasoning_piece is None and isinstance(getattr(delta, "model_extra", None), dict):
-            reasoning_piece = delta.model_extra.get("reasoning") or delta.model_extra.get("reasoning_content")
-        # Vertex/Google OpenAI-compat flags thought summaries on ``content`` (#147482).
-        piece, reasoning_piece = route_google_thought(delta, getattr(delta, "content", None), flatten_message_text(reasoning_piece, sep=""))
-        if piece:
-            self.content_parts.append(piece)
-            made_progress = True
-        if reasoning_piece:
-            self.reasoning_parts.append(reasoning_piece)
-            made_progress = True
-        # Evaluate both unconditionally: they accumulate state, not just progress.
-        made_progress |= self._feed_reasoning_details(delta)
-        made_progress |= self._feed_tool_calls(delta)
-        if made_progress:
-            _notify_aux_progress()
-        return made_progress
-
-    def finish(self) -> Any:
-        tool_calls = None
-        if self.tool_calls_acc:
-            tool_calls = [
-                SimpleNamespace(id=acc["id"], type="function", function=SimpleNamespace(
-                    name=acc["name"], arguments="".join(acc["arguments"])))
-                for _idx, acc in sorted(self.tool_calls_acc.items())]
-        message = SimpleNamespace(
-            role="assistant", content="".join(self.content_parts), tool_calls=tool_calls,
-            reasoning="".join(self.reasoning_parts) or None,
-            reasoning_details=self.reasoning_details or None,
-        )
-        choice = SimpleNamespace(index=0, message=message, finish_reason=self.finish_reason or "stop")
-        return SimpleNamespace(id=self.resp_id, model=self.resp_model, object="chat.completion",
-                               choices=[choice], usage=self.usage)
-
 
 async def _aggregate_chat_stream_async(
     chunks: Any, *, model: str = "", total_ceiling: Optional[float] = None, clock=None
 ) -> Any:
     """Async mirror of :func:`_aggregate_chat_stream` (AsyncOpenAI streams need ``async for``)."""
+    from agent.auxiliary_stream_watchdog import _ChatStreamAccumulator, _close_chunk_stream
     acc = _ChatStreamAccumulator(
         model=model, total_ceiling=total_ceiling, host_deadline=_current_aux_stream_deadline, clock=clock)
     try:
         async for chunk in chunks:
             acc.feed(chunk)
     finally:
-        from agent.auxiliary_stream_watchdog import _close_chunk_stream
         pending = _close_chunk_stream(chunks, allow_aclose=True)
         if pending is not None:
             with contextlib.suppress(Exception):
@@ -7081,12 +7052,8 @@ def _resolve_call_client(
             model=resolved_model or model, base_url=resolved_base_url or base_url,
             api_key=resolved_api_key or api_key, async_mode=async_mode, main_runtime=main_runtime,
         )
-        if client is None and resolved_provider != "auto" and not resolved_base_url:
-            logger.warning("Vision provider %s unavailable, falling back to auto vision backends",
-                           resolved_provider)
-            effective_provider, client, final_model = resolve_vision_provider_client(
-                provider="auto", model=resolved_model, async_mode=async_mode,
-                main_runtime=main_runtime)
+        # Auto already walked its vision backends. A missing explicit client is not
+        # permission to send the image to another account.
         if client is not None:
             resolved_provider = effective_provider or resolved_provider
     else:
@@ -7139,6 +7106,7 @@ class _PreparedAuxRequest(NamedTuple):
     effective_timeout: float
     effective_extra_body: dict[str, Any]
     base_info: str
+    fallback_policy_is_auto: bool
 
 
 def _prepare_aux_request(
@@ -7154,6 +7122,12 @@ def _prepare_aux_request(
     back to the resolved base_url when the client exposes none."""
     resolved_provider, resolved_model, resolved_base_url, resolved_api_key, resolved_api_mode = _resolve_task_provider_model(
         task, provider, model, base_url, api_key)
+    # Vision resolution replaces the policy with a concrete backend. Keep the original
+    # policy for fallback eligibility, and the concrete identity for auth and requests.
+    fallback_policy_is_auto = _normalize_aux_provider(resolved_provider) == "auto"
+    if task == "vision" and route_info is not None:
+        for field in ("failed_model", "failure", "fallback_label"):
+            route_info.pop(field, None)
     if api_mode:
         resolved_api_mode = api_mode
     effective_extra_body = _get_task_extra_body(task)
@@ -7202,7 +7176,7 @@ def _prepare_aux_request(
     return _PreparedAuxRequest(
         client, final_model, kwargs, resolved_provider, request_provider, resolved_model,
         resolved_base_url, resolved_api_key, resolved_api_mode, effective_timeout,
-        effective_extra_body, base_info)
+        effective_extra_body, base_info, fallback_policy_is_auto)
 
 
 def _outcome(call: Callable[..., Any], *args: Any, **kwargs: Any) -> tuple[Any, Optional[Exception]]:
@@ -7363,7 +7337,7 @@ def _ladder_parameter_rungs(
         rungs.remove(hit)
         _matches, strip, message, remember = hit
         retry_kwargs = strip(kwargs)
-        logger.info("Auxiliary %s%s: %s: %s", task or "call", tag, message, first_err.error)
+        logger.info("Auxiliary %s%s: %s: %s", task or "call", tag, message, _aux_error_detail(task, first_err.error))
         rejection = first_err.error
         resp, first_err = yield from _rung(
             _LadderStep("call", (client, retry_kwargs)), _param_rung_accepts, route)
@@ -7518,34 +7492,44 @@ def _ladder_credential_rungs(
 
 def _next_fallback_after_quarantine(
     task: Optional[str], resolved_provider: str, is_auto: bool, route: _LadderRoute,
-    failed_model: Optional[str], failure_scope: Any, *, task_chain_only: bool = False, skip_lanes=(),
-    failed_credential: str = "",
+    failed_model: Optional[str], failure_scope: Any, *, task_chain_only: bool = False,
+    main_model_net: bool = False, skip_lanes=(), attempted_candidates: Optional[list[VisionAttempt]] = None,
+    failed_credential: str = "", failed_api: str = "",
 ) -> tuple[Optional[Any], Optional[str], str]:
-    """Next candidate after a fallback entry was quarantined mid-request (dead credential or a
-    capacity error): remaining configured entries (task chain, then main chain on auto) before the
-    discovery chain, past this walk's ``skip_lanes``. ``task_chain_only`` (explicit-provider auth error)
-    stops at the task chain — the user never opted that task into discovery or the main model."""
-    walk = dict(reason="fallback candidate unavailable", failed_base_url=route.base_info,
-                failure_scope=failure_scope, skip_lanes=skip_lanes)
-    chain: dict[str, Any] = {**walk, "failed_model": failed_model, "failed_credential": failed_credential}
+    """After quarantine, walk remaining configured lanes before discovery or the optional main-model net.
+    ``task_chain_only`` keeps explicit-provider auth failures inside the task's configured chain."""
+    walk: dict[str, Any] = dict(reason="fallback candidate unavailable", failed_base_url=route.base_info,
+                                failure_scope=failure_scope, skip_lanes=skip_lanes)
+    chain: dict[str, Any] = dict(walk, failed_model=failed_model, failed_credential=failed_credential,
+                                 failed_api=failed_api)
     fb = _try_configured_fallback_chain(task, resolved_provider or "auto", **chain)
     if task_chain_only:
         return fb
     if fb[0] is None and is_auto:
-        fb = _try_main_fallback_chain(task, resolved_provider or "auto", **chain)
-    if fb[0] is None:
+        fb = _try_main_fallback_chain(task, resolved_provider or "auto", attempted_candidates=attempted_candidates, **chain)
+    if fb[0] is None and main_model_net:
+        fb = _try_main_agent_model_fallback(
+            resolved_provider, task, failed_model=failed_model, failed_base_url=route.base_info,
+            failure_scope=failure_scope, failed_credential=failed_credential, failed_api=failed_api,
+            attempted_candidates=attempted_candidates)
+        if fb[0] is not None and _fallback_lane(*fb) in skip_lanes:
+            fb = None, None, ""
+    if fb[0] is None and task != "vision":  # discovery resolves text models, even after quarantine
         fb = _try_payment_fallback(resolved_provider, task, main_runtime=route.main_runtime, **walk)
     return fb
 
 
-def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, *, rung_spent: bool = False):
+def _ladder_provider_fallback(
+    failure: aux_errors.Failure, route: _LadderRoute, *, fallback_policy_is_auto: bool, rung_spent: bool = False,
+):
     """Last rung: other providers (per-task chain; then auto: main fallback chain + discovery
-    chain, explicit: main-agent-model net). Returns the response or None.
+    chain, auto vision: main fallback chain + main-agent-model net on capacity without the text
+    discovery chain, explicit: main-agent-model net). Returns the response or None.
     Every fallback label except auth bypasses the explicit-provider gate: the provider cannot serve
     this request regardless of user intent. An auth error from an explicit provider may only use the
     task's own configured fallback_chain; it never implies an unconfigured provider hop."""
     task, tag, resolved_provider, first_err = route.task, route.tag, route.resolved_provider, failure.error
-    is_auto = resolved_provider in {"auto", "", None}
+    is_auto = fallback_policy_is_auto
     reason = aux_errors.fallback_label(failure, rung_spent=rung_spent)
     is_capacity_error = reason not in (None, aux_errors.AUTH_ERROR)
     task_chain = _get_auxiliary_task_config(task).get("fallback_chain") if task else None
@@ -7571,11 +7555,11 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
         stalled = "Auxiliary chat stream" in str(first_err)
         logger.warning("Auxiliary %s%s: request to %s %s (raise auxiliary.%s.%s for slow or reasoning "
                        "models) on %s, trying fallback", task or "call", tag, route.base_info or resolved_provider,
-                       first_err if stalled else f"timed out after {route.timeout}s", task or "call",
+                       _aux_error_detail(task, first_err) if stalled else f"timed out after {route.timeout}s", task or "call",
                        "no_progress_timeout" if stalled else "timeout", resolved_provider)
     else:
         logger.info("Auxiliary %s%s: %s on %s (%s), trying fallback",
-                    task or "call", tag, reason, resolved_provider, first_err)
+                    task or "call", tag, reason, resolved_provider, _aux_error_detail(task, first_err))
     # Skip only the failed model for model-specific failures; 401/402 are provider-wide, so
     # auth keeps skipping the credential surface, while billing is scoped to the endpoint:
     # separate custom URLs can carry separate credentials (or no billing relationship at all).
@@ -7585,24 +7569,42 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
         if reason == "payment error" and _custom_health_base_url(resolved_provider, route.base_info)
         else None
     )
-    fb_client, fb_model, fb_label = _try_configured_fallback_chain(
-        task, resolved_provider or "auto", reason=reason, failed_model=_chain_failed_model,
-        failed_base_url=route.base_info, failure_scope=_chain_failure_scope,
-        failed_credential=failed_credential)
+    # Vision selectors may probe a cold catalog or local endpoint. Yield only
+    # selection to the async worker; sends and request state stay on the loop.
+    def select(selector, *args, **kwargs):
+        if route.async_mode and task == "vision":
+            return (yield _LadderStep("select_fallback", (functools.partial(selector, *args, **kwargs),)))
+        return selector(*args, **kwargs)
+
+    failed_api = ""
+    if task == "vision" and reason == "payment error" and failed_credential:
+        failed_api = "*"  # Compare the resolved account across all APIs, never an unknown default.
+    elif task == "vision" and _chain_failed_model:
+        sender = _failure_sender(route, failure)
+        failed_api = getattr(sender, "_hermes_aux_wire_api", "chat_completions")
+        route = route._replace(base_info=client_route_url(sender, route.base_info))
+    failed: dict[str, Any] = dict(failed_model=_chain_failed_model, failed_base_url=route.base_info,
+                                  failure_scope=_chain_failure_scope, failed_credential=failed_credential,
+                                  failed_api=failed_api)
+    fb_client, fb_model, fb_label = yield from select(
+        _try_configured_fallback_chain, task, resolved_provider or "auto", reason=reason, **failed)
+    auto_vision = is_auto and task == "vision"
+    attempted_candidates: Optional[list[VisionAttempt]] = [] if auto_vision else None
+    main_failed = dict(failed, attempted_candidates=attempted_candidates)
     if fb_client is None and is_auto:
-        fb_client, fb_model, fb_label = _try_main_fallback_chain(
-            task, resolved_provider or "auto", reason=reason, failed_model=_chain_failed_model,
-            failed_base_url=route.base_info, failure_scope=_chain_failure_scope,
-            failed_credential=failed_credential)
-        if fb_client is None:
+        fb_client, fb_model, fb_label = yield from select(
+            _try_main_fallback_chain, task, resolved_provider or "auto", reason=reason, **main_failed)
+        if fb_client is None and auto_vision and is_capacity_error:
+            # The main-model net must not quarantine a provider before its configured backups run.
+            fb_client, fb_model, fb_label = yield from select(
+                _try_main_agent_model_fallback, resolved_provider, task, reason=reason, **main_failed)
+        if fb_client is None and not auto_vision:  # discovery resolves text models
             fb_client, fb_model, fb_label = _try_payment_fallback(
                 resolved_provider, task, reason=reason, failed_base_url=route.base_info,
                 failure_scope=_chain_failure_scope, main_runtime=route.main_runtime)
     elif fb_client is None and not explicit_auth_with_task_chain:
-        fb_client, fb_model, fb_label = _try_main_agent_model_fallback(
-            resolved_provider, task, reason=reason, failed_model=_chain_failed_model,
-            failed_base_url=route.base_info, failure_scope=_chain_failure_scope,
-            failed_credential=failed_credential)
+        fb_client, fb_model, fb_label = yield from select(
+            _try_main_agent_model_fallback, resolved_provider, task, reason=reason, **failed)
     # Ordered walk (#106367): a candidate returning None was quarantined (dead credential, capacity error such as a 429),
     # so re-walking the CONFIGURED chains reaches the next entry, then discovery; selectors skip tried lanes (a moved
     # quarantine cannot hide later entries), a repeat lane ends it. Exhaustion raises the PRIMARY error: restore its route.
@@ -7613,18 +7615,45 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
         if lane in tried_lanes:
             break
         tried_lanes.add(lane)
-        _record_route_info(route.route_info, _fallback_provider_from_label(fb_label), fb_model)
-        fb_resp = yield _LadderStep("fallback", (fb_client, fb_model, fb_label))
+        provider = _fallback_provider_from_label(fb_label)
+        _record_route_info(route.route_info, provider, fb_model)
+        try:
+            fb_resp = yield _LadderStep("fallback", (fb_client, fb_model, fb_label))
+        except _ClassifiedAttempt as attempt:
+            # Auto vision never uses discovery. Only the main chain has a bare provider label.
+            capability_failure = attempt.failure
+            if (attempted_candidates is None or fb_label != provider
+                    or not is_vision_capability_failure(capability_failure) or _host_deadline_passed()):
+                raise capability_failure.error from None
+            # Refresh or rotation can move this attempt to a different account before the refusal.
+            sender = capability_failure.client or fb_client
+            sent = BackendIdentity.build(provider, capability_failure.verdict.model or fb_model,
+                                         client_route_url(sender), client_credential(sender))
+            attempted_candidates.append((sent, getattr(sender, "_hermes_aux_wire_api", "chat_completions")))
+            fb_client, fb_model, fb_label = yield from select(
+                _try_main_fallback_chain, task, resolved_provider, reason="vision capability mismatch",
+                skip_lanes=tried_lanes, **main_failed)
+            if fb_client is None and is_capacity_error:
+                fb_client, fb_model, fb_label = yield from select(
+                    _try_main_agent_model_fallback, resolved_provider, task, reason="vision capability mismatch",
+                    **main_failed)
+            if fb_client is None:
+                raise capability_failure.error from None
+            continue
         if fb_resp is not None:
             if route.route_info is not None:  # tell the caller its own route failed, not only where it landed
-                route.route_info.update(failed_model=route.final_model or "", failure=f"{reason}: {first_err}",
+                route.route_info.update(failed_model=route.final_model or "", failure=f"{reason}: {_aux_error_detail(task, first_err)}",
                                         fallback_label=fb_label)
             return fb_resp
         if _host_deadline_passed():  # the host stopped waiting: resolve, probe or send no further entry
             break
-        fb_client, fb_model, fb_label = _next_fallback_after_quarantine(
-            task, resolved_provider, is_auto, route, _chain_failed_model, _chain_failure_scope,
-            task_chain_only=explicit_auth_with_task_chain, skip_lanes=tried_lanes, failed_credential=failed_credential)
+        fb_client, fb_model, fb_label = yield from select(
+            _next_fallback_after_quarantine, task, resolved_provider, is_auto, route,
+            _chain_failed_model, _chain_failure_scope, failed_api=failed_api,
+            task_chain_only=explicit_auth_with_task_chain,
+            main_model_net=task == "vision" and (is_auto and is_capacity_error or reason in {
+                aux_errors.PAYMENT_ERROR, "connection error", "request timed out"}),
+            skip_lanes=tried_lanes, failed_credential=failed_credential, attempted_candidates=attempted_candidates)
     # All fallback layers exhausted: one user-visible warning (#26882), then the caller re-raises.
     logger.warning("Auxiliary %s%s: %s on %s and all fallbacks exhausted "
                    "(fallback_chain + main agent model). Raising the primary error.",
@@ -7639,7 +7668,8 @@ def _aux_recovery_ladder(
     async_mode: bool, base_info: str, resolved_provider: str, resolved_model: Optional[str],
     resolved_base_url: Optional[str], resolved_api_key: Optional[str],
     resolved_api_mode: Optional[str], final_model: Optional[str], max_tokens: Optional[int],
-    main_runtime: Optional[dict[str, Any]], route_info: Optional[dict[str, str]], fallback: bool = True,
+    main_runtime: Optional[dict[str, Any]], route_info: Optional[dict[str, str]],
+    fallback_policy_is_auto: bool, fallback: bool = True,
 ):
     """Ordered recovery rungs after the primary request failed (generator): parameter
     strips → Nous heal/refresh → credential refresh/pool rotation → provider fallback.
@@ -7671,7 +7701,8 @@ def _aux_recovery_ladder(
         resp, first_err = yield from _ladder_credential_rungs(first_err, route, kwargs, client_is_nous, repairs)
         if first_err is None:
             return resp
-    resp = (yield from _ladder_provider_fallback(first_err, route, rung_spent=bool(repairs))) if fallback else None
+    resp = (yield from _ladder_provider_fallback(
+        first_err, route, fallback_policy_is_auto=fallback_policy_is_auto, rung_spent=bool(repairs))) if fallback else None
     if resp is not None:
         return resp
     # Reached only when no fallback answered. Connection/timeout errors poison the cached client (closed
@@ -7839,7 +7870,7 @@ def _should_retry_same_provider(task: Optional[str], failure: aux_errors.Failure
         return False
     if _should_skip_same_provider_retry(task, failure):
         logger.info("Auxiliary %s%s: timeout on the critical path; "
-                    "skipping same-provider retry and falling back: %s", task, tag, failure.error)
+                    "skipping same-provider retry and falling back: %s", task, tag, _aux_error_detail(task, failure.error))
         return False
     return True
 
@@ -7875,7 +7906,8 @@ def _start_recovery_ladder(
         resolved_model=req.resolved_model, resolved_base_url=req.resolved_base_url,
         resolved_api_key=req.resolved_api_key, resolved_api_mode=req.resolved_api_mode,
         final_model=req.final_model, max_tokens=retry_kwargs["max_tokens"],
-        main_runtime=retry_kwargs["main_runtime"], route_info=route_info, fallback=fallback)
+        main_runtime=retry_kwargs["main_runtime"], route_info=route_info,
+        fallback_policy_is_auto=req.fallback_policy_is_auto, fallback=fallback)
 
 
 def _call_llm_impl(
@@ -7935,7 +7967,7 @@ def _call_llm_impl(
             _backoff = min(_TRANSIENT_RETRY_BACKOFF_BASE * (2.0 ** (_attempt - 1)), 8.0)
             logger.info("Auxiliary %s: transient transport error (attempt %d/%d); "
                         "retrying same provider after %.1fs before fallback: %s",
-                        task or "call", _attempt, _max_transient_retries, _backoff, failure.error)
+                        task or "call", _attempt, _max_transient_retries, _backoff, _aux_error_detail(task, failure.error))
             time.sleep(_backoff)
             if _host_deadline_passed():  # the host stopped waiting during the backoff: the ladder surfaces it
                 break
@@ -8087,13 +8119,16 @@ async def _async_call_llm_impl(
     # The async Codex adapter wraps the sync stream via to_thread: same TimeoutError here.
     if _should_retry_same_provider(task, failure, " (async)"):
         logger.info("Auxiliary %s (async): transient transport error; retrying "
-                    "once on the same provider before fallback: %s", task or "call", failure.error)
+                    "once on the same provider before fallback: %s", task or "call", _aux_error_detail(task, failure.error))
         resp, exc = await _aoutcome(_primary())
         if exc is None:
             return resp
         failure = _primary_failure(req, exc)
 
     async def _perform(step: _LadderStep) -> Any:
+        if step.kind == "select_fallback":
+            import asyncio
+            return await asyncio.to_thread(_bind_aux_worker_hooks(step.args[0], _capture_aux_cancel_check()))
         kind, args, kw = _ladder_step_call(step, req, retry_kwargs, candidate_kwargs)
         if kind == "call":
             import asyncio
@@ -8105,7 +8140,9 @@ async def _async_call_llm_impl(
         classify_as = _candidate_classification_provider(fb_client, fb_model, fb_label, task)
         pins = getattr(fb_client, "_hermes_fallback_pins", None)
         if not kw.get("refused"):  # a refused client already is the async one
+            destination = _fallback_destination(task, fb_client, fb_model, fb_label)
             fb_client, _ = _to_async_client(fb_client, fb_model or "", is_vision=(task == "vision"))
+            fb_client._hermes_fallback_destination = destination
         return await _call_fallback_candidate_async(
             fb_client, fb_model, fb_label, classify_as=classify_as, pins=pins, **kw)
     return await _drive_ladder_async(

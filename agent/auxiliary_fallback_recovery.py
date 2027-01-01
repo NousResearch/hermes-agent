@@ -11,7 +11,7 @@ import logging
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from agent import auxiliary_error_policy as aux_errors
-from agent.backend_identity import client_credential
+from agent.backend_identity import client_credential, client_route_url
 
 logger = logging.getLogger("agent.auxiliary_client")
 
@@ -86,6 +86,34 @@ def _spare_login_pool(route: Any, failure: aux_errors.Failure) -> tuple[str, str
         return "", ""
     login = client_login(sender)
     return (provider, login) if len(logins) > 1 and isinstance(login, str) and login in logins else ("", "")
+
+
+def _zai_vision_plan_url(provider: str, base_url: Optional[str]) -> Optional[str]:
+    """ZAI Messages rejects multimodal max_tokens (1210); the general endpoint bills separately."""
+    from urllib.parse import urlparse
+    from utils import base_url_hostname
+
+    if provider == "zai" and base_url and (host := base_url_hostname(base_url)) in ("api.z.ai", "open.bigmodel.cn"):
+        if urlparse(base_url).path.rstrip("/").endswith(("/anthropic", "/anthropic/v1")):
+            return f"https://{host}/api/coding/paas/v4"
+    return None
+
+
+def _skip_vision_sender(skip: Callable[..., bool], failed_api: str, provider: str, model: Optional[str],
+                        client: Any, task: Optional[str] = "vision") -> bool:
+    """Check the actual deployment and login after resolving a vision fallback's defaults."""
+    if task != "vision":
+        return False
+    from agent.auxiliary_client import _is_provider_unhealthy
+
+    api = getattr(client, "_hermes_aux_wire_api", "chat_completions")
+    url, account = client_route_url(client), client_credential(client)
+    if failed_api and failed_api in ("*", api) and skip(provider, model, url, account):
+        return True
+    # Quarantine keeps the configured URL. The SDK sends the same path for /v1?x and /v1/?x.
+    base, sep, query = url.partition("?")
+    urls = (url, f"{base}/?{query}") if sep and not base.endswith("/") else (url,)
+    return any(_is_provider_unhealthy(provider, candidate, model, account) for candidate in urls)
 
 
 def entry_pins(entry: Optional[dict[str, Any]]) -> tuple[str, bool]:
@@ -186,6 +214,13 @@ def candidate_ladder(
         repairs = (*repairs, *more)
     stale = aux_errors.auth_refresh(failure.verdict)
     reason = None if stale else aux_errors.fallback_label(failure, rung_spent=bool(repairs))
+    if task == "vision" and not stale and not refused:
+        # Only an unambiguous payment/quota response advances the task chain.
+        # A 400 image refusal mentioning credits must not trigger another send.
+        task_quota = (fb_label.startswith("fallback_chain[") and failure.verdict.status_code in {402, 429}
+                      and reason == aux_errors.PAYMENT_ERROR)
+        if not task_quota:
+            raise aux._ClassifiedAttempt(failure)
     if reason is None and not stale:
         raise failure.error
     aux._quarantine_fallback_candidate(

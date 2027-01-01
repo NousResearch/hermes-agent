@@ -152,10 +152,10 @@ class TestAuxProgress:
         assert "extra_body" not in stream_kwargs
 
     def test_progress_chunk_counts_as_forward_progress(self):
-        from agent import auxiliary_client as ac
+        from agent import auxiliary_stream_watchdog as watchdog
 
-        acc = ac._ChatStreamAccumulator(model="qwen")
-        with patch.object(ac, "_notify_aux_progress") as tick:
+        acc = watchdog._ChatStreamAccumulator(model="qwen")
+        with patch.object(watchdog, "_notify_aux_progress") as tick:
             # Keeps the compression fence alive without starting the watchdog's inter-token window.
             assert acc.feed(_progress_chunk(100)) is False
             tick.assert_called_once()

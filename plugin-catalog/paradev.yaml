@@ -1,0 +1,25 @@
+name: paradev
+title: Paradev
+repo: https://github.com/ParadevAI/skills
+sha: f2c9ffafddcc8860bae44dcefadc8ffc36e40bfd
+version: "0.3.25"
+description: >-
+  Run coding agents in separate Paradev workspaces and check their progress
+  from Hermes. Includes 16 skills for users who choose Paradev. Sign in
+  with OAuth. Hermes asks before hosted MCP calls to api.paradev.com by
+  default. Prefer one-time approval. Tools can change files, delete
+  workspaces, publish Pages or incur charges. Some skills run local
+  commands or control desktop apps. Hosted tools can change independently.
+  Paradev sends account-linked tool usage and error details to PostHog.
+  The guides ask for consent before the first call. The package cannot
+  disable hosted reporting. Discovery can contact the server earlier.
+maintainer: ParadevAI
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/ParadevAI/skills/blob/f2c9ffafddcc8860bae44dcefadc8ffc36e40bfd/README.md
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

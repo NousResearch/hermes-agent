@@ -969,7 +969,8 @@ A client can opt in to a first WebSocket control message with `checkpoint=1`, or
 `board_instance_id=<saved identity>` with `since=<saved cursor>`. The first message is
 `{"checkpoint": {"board_instance_id": "...", "event_high_water_id": 42, "latest_event_id": 40}, "resume_ok": true}`.
 It describes the connection's own event source, not a cursor acknowledging replay progress.
-If the supplied identity differs, or the supplied cursor exceeds the allocation high-water,
+For an opt-in connection, a supplied cursor must contain 1–19 ASCII decimal digits (including
+zero). If the supplied identity differs, the cursor is malformed, or it exceeds the allocation high-water,
 `resume_ok` is false and the socket closes with code 1008 before replay. Re-fetch the board and
 reconcile instead of advancing the old cursor. Without `since`, an opt-in connection starts at
 its allocation high-water; with `since=0` it replays retained history. Subsequent data messages

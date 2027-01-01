@@ -1828,15 +1828,17 @@ def set_orchestration_settings(payload: OrchestrationSettingsBody):
 _EVENT_POLL_SECONDS = 0.3
 
 
-def _since_param(ws: WebSocket) -> Optional[int]:
-    """None starts at the current tail; only explicit since replays retained history (including zero)."""
+def _since_param(ws: WebSocket, *, strict: bool) -> tuple[Optional[int], bool]:
+    """Return cursor and validity; legacy malformed cursors still mean omitted."""
     raw = ws.query_params.get("since")
-    if raw is None or not str(raw).strip():
-        return None
+    if raw is None:
+        return None, True
+    if strict and not re.fullmatch(r"[0-9]{1,19}", raw):
+        return None, False  # SQLite event IDs are signed 64-bit integers.
     try:
-        return max(0, int(raw))
+        return max(0, int(raw)), True
     except (TypeError, ValueError):
-        return None
+        return None, not strict
 
 
 def _ws_board(raw: Optional[str]) -> Optional[str]:
@@ -1956,16 +1958,15 @@ async def stream_events(ws: WebSocket):
         await ws.close(code=http_status.WS_1008_POLICY_VIOLATION)
         return
     tail = _EventTail(board)
-    since = _since_param(ws)
+    expected = ws.query_params.get("board_instance_id")
+    opted_in = expected is not None or ws.query_params.get("checkpoint") == "1"
+    since, valid = _since_param(ws, strict=opted_in)
     try:
-        # Capture the tail at accept, before the first wait, so an event that
-        # lands in that window is still delivered. A missing cursor must not
-        # mean 0 — that replays the whole history.
+        # Capture the tail before the first wait; omitted since is not zero.
         checkpoint = await tail.checkpoint()
         cursor = since if since is not None else checkpoint["latest_event_id"]
-        expected = ws.query_params.get("board_instance_id")
-        if expected is not None or ws.query_params.get("checkpoint") == "1":
-            resume_ok = (expected is None or expected == checkpoint["board_instance_id"]) and (
+        if opted_in:
+            resume_ok = valid and (expected is None or expected == checkpoint["board_instance_id"]) and (
                 since is None or since <= checkpoint["event_high_water_id"])
             await ws.send_json({"checkpoint": checkpoint, "resume_ok": resume_ok})
             if not resume_ok:

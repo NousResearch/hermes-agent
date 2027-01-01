@@ -133,6 +133,20 @@ def test_event_identity_backfilled_once_for_existing_db(tmp_path, monkeypatch):
         assert next_checkpoint["event_high_water_id"] > 250
 
 
+def test_event_identity_rotates_when_legacy_event_ids_are_reassigned(tmp_path, monkeypatch):
+    db_path = _setup_home(tmp_path, monkeypatch)
+    with kbc.connect_closing(db_path) as conn:
+        original = kbc.event_checkpoint(conn)
+    # Preserve the identity row but replace the event table with the legacy
+    # TEXT PK shape; the actual migration must invalidate that generation.
+    _make_legacy_db(db_path)
+    with kbc.connect_closing(db_path) as conn:
+        migrated = kbc.event_checkpoint(conn)
+        assert migrated["board_instance_id"] != original["board_instance_id"]
+        assert migrated["event_high_water_id"] == migrated["latest_event_id"] == 2
+        assert [r[0] for r in conn.execute("SELECT id FROM task_events ORDER BY id")] == [1, 2]
+
+
 def test_event_identity_racing_first_open(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 

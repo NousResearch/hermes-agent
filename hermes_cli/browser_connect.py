@@ -476,6 +476,16 @@ def _readable_dir(path: str | None) -> bool:
     return True
 
 
+def _browsers_having_profile_dir(pin: str | None, system: str | None) -> list[str]:
+    """Installed browsers whose user-data-dir holds the plain profile directory ``pin``, in table order."""
+    if not pin or pin in (".", "..") or set(pin) & set("/\\"):
+        return []  # no pin, or not a plain directory name: nothing to infer from
+    return [
+        b.key for b in _BROWSERS
+        if (src := real_profile_data_dir(b.key, system)) and os.path.isdir(os.path.join(src, pin))
+        and chromium_executable(b.key, system) is not None]  # a leftover dir of an uninstalled browser is no match
+
+
 def resolve_real_profile_browser(system: str | None = None, *,
                                  choice: RealProfileChoice | None = None) -> tuple[str | None, str | None]:
     """``(browser_key, error)`` for real-profile browsing, from ``choice`` (default: the saved settings).
@@ -487,14 +497,29 @@ def resolve_real_profile_browser(system: str | None = None, *,
     (to run the copy) — FAILS CLOSED. Silently falling back to the OS default would browse
     as a different identity than the one the user picked, which is exactly the
     wrong-principal bug the pin exists to prevent. Unset: the OS default, whose own
-    non-Chromium / pre-release-channel outcomes the caller reports.
+    non-Chromium / pre-release-channel outcomes the caller reports — unless a plain
+    ``browser.real_profile_pin`` names a directory only one INSTALLED browser has, which is
+    then the browser (a pin identifies a profile, not whichever browser the OS defaults to;
+    the OS default stays first whenever it is itself one of the browsers holding the pin).
+    A pin held by several installed browsers, the OS default not among them, FAILS CLOSED.
     """
     try:
-        override = (real_profile_choice() if choice is None else choice)[0]
+        read = real_profile_choice() if choice is None else choice
+        override, pin = read[0], read[1]
     except RealProfileSettingsUnreadable as e:
         return None, str(e)
     if override is None:
-        return detect_default_chromium(system), None
+        default = detect_default_chromium(system)
+        having_pin = _browsers_having_profile_dir(pin, system)
+        if default not in having_pin and len(having_pin) > 1:
+            return None, (
+                f"browser.real_profile_pin is set to '{pin}', which {len(having_pin)} installed browsers "
+                f"have ({', '.join(browser_label(key) for key in having_pin)}), and your system default is "
+                "not one of them. Set browser.real_profile_browser to the one you mean — or clear the pin "
+                "to use the default browser's last-used profile.")
+        if default not in having_pin and len(having_pin) == 1:
+            return having_pin[0], None
+        return default, None
     if override not in _BROWSER_BY_KEY:
         return None, (
             f"browser.real_profile_browser is set to '{override}', which is not a supported "

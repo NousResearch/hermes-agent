@@ -394,6 +394,16 @@ browser:
 `hermes browser profiles` lists what is installed, with each profile's directory
 and display name. Each Hermes profile has its own choice.
 
+With `real_profile_browser` empty, the system default browser is used — except when
+`real_profile_pin` names a directory that exactly one *installed* browser has (say
+`Profile 2` exists only under Chrome while Edge is the default): that browser is used,
+because the pin identifies a profile, not whichever browser the OS defaults to. When
+several installed browsers have that directory and the default is not one of them
+(`Default` under both Chrome and Edge, default Firefox), Hermes refuses to guess and asks
+you to set `real_profile_browser`. The default browser always wins when it is itself one
+of the browsers holding the pinned directory. `real_profile_browser`, when set, always
+takes precedence over this inference.
+
 A new choice applies the next time the agent opens a browser session: Hermes
 closes its own copy of the old profile, so a task still using it loses that
 browser, and deletes the copied logins once nothing uses them. Pinning the profile

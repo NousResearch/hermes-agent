@@ -538,6 +538,31 @@ def _resolve_job_reasoning_config(job: dict, cfg: dict, model: str) -> dict | No
     return resolve_reasoning_config(cfg if isinstance(cfg, dict) else {}, str(model))
 
 
+def _resolve_cron_max_turns(job: dict, cfg: dict) -> int:
+    """Effective turn budget for one cron run. A valid per-job ``max_turns`` pin beats
+    ``agent.max_turns`` / top-level ``max_turns``; explicit unlimited spellings (0, negative,
+    ``none``, ``unlimited``) stay unlimited. An empty or invalid stored job value is ignored with
+    a warning and falls back to the finite config cap instead of turning it into unlimited."""
+    from hermes_cli.config import resolve_turn_limit
+
+    job_raw = job.get("max_turns") if isinstance(job, dict) else None
+    if job_raw is not None:
+        job_limit = resolve_turn_limit(job_raw, default=None)
+        if job_limit is not None:
+            logger.info("Job '%s': using per-job max_turns %r", job.get("id", "?"), job_raw)
+            return job_limit
+        logger.warning(
+            "Job '%s': invalid stored max_turns %r — ignoring it and falling back to "
+            "config max_turns. Fix with `cronjob action=update job_id=%s max_turns=<positive int>` "
+            "(valid: positive int, or 0 / none / unlimited for no per-job cap).",
+            job.get("id", "?"), job_raw, job.get("id", "?"))
+    agent_cfg = cfg.get("agent") if isinstance(cfg, dict) else None
+    _mt = agent_cfg.get("max_turns") if isinstance(agent_cfg, dict) else None
+    if _mt is None and isinstance(cfg, dict):
+        _mt = cfg.get("max_turns")
+    return resolve_turn_limit(_mt)
+
+
 from cron.jobs import (
     _ensure_cron_dir, advance_next_runs, claim_dispatch, claim_job_for_fire, fire_claim_fence,
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
@@ -2291,11 +2316,7 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
     setup.prefill_messages = _load_prefill_messages(_cfg, job_id)
 
     # resolve_turn_limit() honors none/unlimited (sys.maxsize) and explicit 0 / null.
-    from hermes_cli.config import resolve_turn_limit as _resolve_turn_limit
-    _mt = _cfg.get("agent", {}).get("max_turns")
-    if _mt is None:
-        _mt = _cfg.get("max_turns")
-    setup.max_iterations = _resolve_turn_limit(_mt)
+    setup.max_iterations = _resolve_cron_max_turns(job, _cfg)
 
     # Runtime backstop (CWE-200/522): fail closed BEFORE resolution on a provider/base_url pair
     # that would ship a stored credential off-host; hand-written jobs bypass create-time checks.

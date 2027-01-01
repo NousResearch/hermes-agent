@@ -420,6 +420,7 @@ class CronJobCreate(BaseModel):
     # validation happen in cron.jobs.create_job via normalize_repeat_value — the shared
     # chokepoint with the CLI and update paths — so an unparseable value 400s there.
     repeat: Optional[int | str] = None
+    max_turns: Optional[int | str] = None
     skills: Optional[list[str]] = None
     model: Optional[str] = None
     provider: Optional[str] = None

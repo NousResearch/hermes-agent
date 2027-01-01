@@ -23,7 +23,7 @@ JOB_DEFINITION_FIELDS = frozenset({
     "name", "prompt", "skills", "skill", "model", "provider", "base_url",
     "script", "no_agent", "monitor_script", "monitor_url", "context_from",
     "schedule", "schedule_display", "deliver", "origin", "enabled_toolsets", TOOLSETS_DEFAULTED,
-    "workdir", "attach_to_session", "reasoning_effort", "failure_deliver",
+    "workdir", "attach_to_session", "reasoning_effort", "max_turns", "failure_deliver",
     "timezone", "grace_minutes", "jitter_seconds", "catch_up", "wrap_response",
 })
 

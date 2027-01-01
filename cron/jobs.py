@@ -1722,6 +1722,43 @@ def _normalize_reasoning_effort(value: Any) -> Optional[str]:
     return text
 
 
+def _normalize_job_max_turns(value: Any) -> Optional[int]:
+    """Validate a per-job agent turn budget at the storage choke point.
+
+    Returns None for unset (None, empty string, or 0 — the clear spelling), the positive int for
+    valid input, and raises ValueError for anything else so a typo never persists and then
+    surfaces later as an unexplained mid-run stop. Hand-edited explicit unlimited spellings
+    (0, negative, none/unlimited) stay valid at run time via scheduler resolution."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(
+            f"Invalid max_turns {value!r}: pass a positive integer (0 or empty clears the override).")
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            turns = int(text)
+        except ValueError:
+            try:
+                turns = int(float(text))
+            except ValueError:
+                raise ValueError(
+                    f"Invalid max_turns {value!r}: pass a positive integer (0 or empty clears the override).")
+    elif isinstance(value, (int, float)):
+        turns = int(value)
+    else:
+        raise ValueError(
+            f"Invalid max_turns {value!r}: pass a positive integer (0 or empty clears the override).")
+    if turns == 0:
+        return None
+    if turns < 0:
+        raise ValueError(
+            f"Invalid max_turns {turns}: pass a positive integer (0 or empty clears the override).")
+    return turns
+
+
 # Normalizers for create_job (all fields) / update_job (present fields). Invalid values raise BEFORE
 # storing.
 _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
@@ -1737,6 +1774,7 @@ _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "context_from": _normalize_context_from,
     "failure_deliver": _normalize_failure_deliver,
     "interpreter": _normalize_job_optional_text,
+    "max_turns": _normalize_job_max_turns,
     "timezone": jobs_time.normalize_timezone,
     "grace_minutes": jobs_time.normalize_grace_minutes,
     "jitter_seconds": jobs_time.normalize_jitter_seconds,
@@ -1751,6 +1789,7 @@ _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "monitor_url": _normalize_job_optional_text,
     "interpreter": _normalize_job_optional_text,
     "reasoning_effort": _normalize_reasoning_effort,
+    "max_turns": _normalize_job_max_turns,
     # ``0`` is a real grace value (never catch up), so this normalizer must never use an
     # ``in {None, "", False}`` test — ``0 == False`` would silently clear it.
     "timezone": jobs_time.normalize_timezone,
@@ -1804,6 +1843,7 @@ def create_job(
     monitor_script: Optional[str] = None,
     monitor_url: Optional[str] = None,
     reasoning_effort: Optional[str] = None,
+    max_turns: Optional[int] = None,
     failure_deliver: Optional[str] = None,
     catch_up: Optional[bool] = None,
     paused: bool = False,
@@ -1826,7 +1866,8 @@ def create_job(
     injected. workdir: absolute cwd for tools/scripts. monitor_script/monitor_url: cheap monitor
     source run FIRST each tick; unchanged output suppresses the agent run (mutually exclusive,
     incompatible with ``no_agent``). reasoning_effort: per-job pin; capability NOT validated.
-    interpreter: absolute/``~`` Python for ``.py`` script/monitor_script, validated at run time
+    max_turns: optional per-job agent turn budget overriding agent.max_turns for this job only;
+    positive int, 0/empty clears the override. interpreter: absolute/``~`` Python for ``.py`` script/monitor_script, validated at run time
     (a venv can be rebuilt or moved after creation). timezone: IANA key pinning the schedule's
     wall clock (None/'' = inherit the profile zone). grace_minutes: catch-up window override
     (0 = never catch up). jitter_seconds: each cron slot starts a fixed 0..N seconds late
@@ -1912,6 +1953,7 @@ def create_job(
     # jobs.
     for key, value in (
         ("attach_to_session", normalized_attach), ("reasoning_effort", normalized_reasoning_effort),
+        ("max_turns", f["max_turns"]),
         ("failure_deliver", f["failure_deliver"]), ("interpreter", f["interpreter"]),
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
         ("jitter_seconds", f["jitter_seconds"]), ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),

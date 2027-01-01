@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import itertools
 import logging
 import math
@@ -19,6 +18,7 @@ from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.auth import AuthError, _read_codex_tokens, resolve_codex_runtime_credentials
 from hermes_cli.auth_codex import _codex_pool_route_base_url
 from hermes_cli.runtime_provider import resolve_runtime_provider
+from hermes_constants import hermes_home_key
 from hermes_time import safe_strftime
 
 if TYPE_CHECKING:
@@ -687,7 +687,7 @@ def redeem_codex_reset_credit(
 # Each entry holds the sequence number of the request whose outcome set it: manual and
 # background reads overlap, and a late response must not undo a newer one's outcome.
 _USAGE_FORBIDDEN_S = 3600
-_forbidden_until: dict[tuple[str, bytes], tuple[int, float]] = {}
+_forbidden_until: dict[tuple[str, str], tuple[int, float]] = {}
 _forbidden_requests = itertools.count()
 _forbidden_inflight: set[int] = set()
 _forbidden_lock = threading.Lock()
@@ -706,19 +706,13 @@ def _usage_forbidden_deadline(response: httpx.Response, now: float) -> float:
     return now + _USAGE_FORBIDDEN_S
 
 
-def _anthropic_usage_key(token: str) -> tuple[str, bytes]:
-    from hermes_constants import hermes_home_key
-
-    return hermes_home_key(), hashlib.sha256(token.encode()).digest()
-
-
-def _anthropic_usage_forbidden(token: str) -> bool:
-    key = _anthropic_usage_key(token)
+def _anthropic_usage_paused_until(home: str, identity: str) -> float:
+    """Monotonic deadline shared by the HTTP guard and the inventory's dated reading."""
     with _forbidden_lock:
-        return _forbidden_until.get(key, (-1, 0.0))[1] > time.monotonic()
+        return _forbidden_until.get((home, identity), (-1, 0.0))[1]
 
 
-def _settle_usage_request(key: tuple[str, bytes], seq: int, deadline: Optional[float]) -> None:
+def _settle_usage_request(key: tuple[str, str], seq: int, deadline: Optional[float]) -> None:
     """Apply request *seq*'s outcome unless a newer request already settled *key*.
 
     ``deadline`` is None for an outcome that leaves the block as it is (a 401, 429 or transport
@@ -737,7 +731,9 @@ def _settle_usage_request(key: tuple[str, bytes], seq: int, deadline: Optional[f
 
 
 def _get_anthropic_usage_payload(token: str) -> dict:
-    key = _anthropic_usage_key(token)
+    from agent.account_usage_cache import _token_identity
+
+    key = (hermes_home_key(), _token_identity("anthropic", token))
     with _forbidden_lock:
         seq = next(_forbidden_requests)
         _forbidden_inflight.add(seq)
@@ -812,7 +808,7 @@ class _UsageAttempt:
 
         self.identity = _token_identity("anthropic", token)
         # Background reads skip a forbidden token; interactive /usage must always be able to retry.
-        if self.automatic and _anthropic_usage_forbidden(token):
+        if self.automatic and _anthropic_usage_paused_until(hermes_home_key(), self.identity) > time.monotonic():
             raise UsageCredentialUnavailable()
         return _get_anthropic_usage_payload(token)
 

@@ -81,7 +81,7 @@ def wire_last_known(last_known: Any) -> Optional[dict[str, Any]]:
     fetched_at = _aware(last_known.snapshot.fetched_at)
     return {"windows": windows, "as_of": fetched_at.isoformat(),
             "expires_at": (fetched_at + timedelta(seconds=LAST_KNOWN_MAX_AGE_S)).isoformat(),
-            "reason": last_known.reason, "retry_at": last_known.retry_at.isoformat()}
+            "reason": last_known.reason, "retry_at": last_known.retry_at.isoformat() if last_known.retry_at else None}
 
 
 def wire_model_shares(snapshot: Any) -> list[dict[str, Any]]:

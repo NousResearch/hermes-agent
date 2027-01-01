@@ -72,15 +72,15 @@ def _throttled() -> httpx.HTTPStatusError:
     return httpx.HTTPStatusError("429", request=request, response=response)
 
 
-def _refresh() -> None:
+def _refresh(provider="openrouter") -> None:
     cache._last_try.clear()
     getattr(cache, "_rate_limited_until", {}).clear()
-    for worker in cache.refresh_account_usage_async(["openrouter"]):
+    for worker in cache.refresh_account_usage_async([provider]):
         worker.join(10)
 
 
-def _row_usage():
-    row = {"slug": "openrouter", "name": "OpenRouter", "models": ["m"], "authenticated": True}
+def _row_usage(provider="openrouter"):
+    row = {"slug": provider, "name": provider, "models": ["m"], "authenticated": True}
     _apply_usage([row])
     return row.get("usage")
 
@@ -114,6 +114,38 @@ def test_throttled_refresh_shows_last_reading_with_its_age_and_retry_until_the_a
     cache._snapshots[key] = dataclasses.replace(
         old, fetched_at=old.fetched_at - timedelta(hours=6, minutes=1))
     assert _row_usage() is None
+
+
+@pytest.mark.parametrize("scope_refusal", [False, True])
+def test_anthropic_last_reading_respects_forbidden_pause(monkeypatch, tmp_path, scope_refusal):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("ANTHROPIC_TOKEN", "cc-inventory")
+    monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: None)
+    denied = False
+
+    def get(url, headers, *, timeout):
+        if denied:
+            error = {"details": {"error_code": "oauth_scope_insufficient"}} if scope_refusal else {}
+            httpx.Response(403, json={"error": error}, request=httpx.Request("GET", url)).raise_for_status()
+        return {"five_hour": {"utilization": 0.2}}
+
+    monkeypatch.setattr(account_usage, "_get_json", get)
+    _refresh("anthropic")
+    assert _row_usage("anthropic")["windows"][0]["used_percent"] == 20
+
+    denied = True
+    before = datetime.now(UTC)
+    _refresh("anthropic")
+    usage = _row_usage("anthropic")
+    assert usage["windows"] == []
+    last = usage["last_known"]
+    assert last["windows"][0]["used_percent"] == 20
+    assert last["reason"] == "failed"
+    if scope_refusal:
+        assert last["retry_at"] is None
+    else:
+        refusal = datetime.fromisoformat(last["retry_at"]) - timedelta(hours=1)
+        assert before <= refusal <= datetime.now(UTC)
 
 
 def test_switching_login_drops_the_prior_accounts_reading_at_once(monkeypatch, tmp_path):

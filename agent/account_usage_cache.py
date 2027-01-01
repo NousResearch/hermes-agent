@@ -16,6 +16,7 @@ providers without a discoverable credential (e.g. a self-managed plugin).
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from contextvars import copy_context
@@ -213,8 +214,8 @@ class LastKnownUsage:
 
     snapshot: AccountUsageSnapshot
     reason: Literal["throttled", "failed"]
-    # Wall clock of the next background refresh the cache will allow (rate-limit deadline included).
-    retry_at: datetime
+    # No scheduled retry when the credential lacks permission to read usage.
+    retry_at: Optional[datetime]
 
 
 def last_known_account_usage(provider: str, snapshot: Optional[AccountUsageSnapshot], *,
@@ -236,7 +237,13 @@ def last_known_account_usage(provider: str, snapshot: Optional[AccountUsageSnaps
         return None
     if age < 0 or age > LAST_KNOWN_MAX_AGE_S:
         return None
-    retry_at = datetime.now(UTC) + timedelta(seconds=max(0.0, retry_mono - time.monotonic()))
+    if key[1] == "anthropic":
+        from agent.account_usage import _anthropic_usage_paused_until
+
+        retry_mono = max(retry_mono, _anthropic_usage_paused_until(key[0], key[2]))
+    retry_at = None
+    if math.isfinite(retry_mono):
+        retry_at = datetime.now(UTC) + timedelta(seconds=max(0.0, retry_mono - time.monotonic()))
     return LastKnownUsage(snapshot, "throttled" if limited_until >= failed else "failed", retry_at)
 
 

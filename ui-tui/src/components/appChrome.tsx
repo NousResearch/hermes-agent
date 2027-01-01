@@ -698,8 +698,10 @@ export function StatusRule({
 
   // Whole-segment progressive disclosure for the tail: a segment renders only
   // if it fits in the space left after the pinned essentials, evaluated in
-  // descending priority order — bar, duration, compressions, voice, session
-  // count, bg, cost. Lower-priority segments drop first and nothing truncates
+  // descending priority order — bar, duration, idle/cache state, compressions,
+  // cache hit, latency, tps, voice, session count, bg, subagents, resume hint,
+  // tokens, dev cost. (Render order differs: tokens renders next to tps.)
+  // Lower-priority segments drop first and nothing truncates
   // mid-segment, so status/model/context are never crushed.
   const SEP = stringWidth(' │ ')
   let tailBudget = Math.max(0, leftWidth - essentialWidth)
@@ -752,12 +754,15 @@ export function StatusRule({
   const tpsValue = liveTpsShown ? liveTps : usage.avg_tps
   const tpsText = typeof tpsValue === 'number' ? `↓ ${Math.round(tpsValue)} ${liveTpsShown ? 'd/s' : 't/s'}` : ''
   const showTps = segs.tps && ok('tps') && !!tpsText && fits(SEP + stringWidth(tpsText))
-  // Session token totals, same convention as the classic CLI: ↑ input sent to
-  // the model, ↓ output it produced. Self-hides before the first billed turn.
-  const tokensIn = typeof usage.input === 'number' ? usage.input : 0
+  // Session token totals, same convention as the classic CLI: ↑ the whole prompt
+  // sent to the model (input + cache read + cache write = `usage.prompt`, the
+  // CLI's session_prompt_tokens — NOT the uncached `usage.input`, which would
+  // read near zero on a cached session), ↓ output it produced. Self-hides before
+  // the first billed turn. Its `fits()` runs last among the normal tail segments
+  // (below), so it is the first to drop when the bar is crowded.
+  const tokensIn = typeof usage.prompt === 'number' ? usage.prompt : 0
   const tokensOut = typeof usage.output === 'number' ? usage.output : 0
   const tokensText = tokensIn || tokensOut ? `↑ ${fmtTokens(tokensIn)} ↓ ${fmtTokens(tokensOut)}` : ''
-  const showTokens = segs.tokens && ok('tokens') && !!tokensText && fits(SEP + stringWidth(tokensText))
 
   const showVoice = segs.voice && ok('voice') && !!voiceLabel && fits(SEP + stringWidth(voiceLabel))
   const showSessionCount = !!sessionCountText && fits(SEP + stringWidth(sessionCountText))
@@ -777,6 +782,9 @@ export function StatusRule({
     subagentCount === 1 ? T.status.resumesWhenSubagentFinishes : T.status.resumesWhenSubagentsFinish(subagentCount)
 
   const showResumeHint = !busy && subagentCount > 0 && fits(SEP + stringWidth(resumeHintText))
+  // Lowest-priority normal segment: default-visible from 118 cols but budgeted after
+  // voice / session count / bg / subagents / resume hint, so it can never take their room.
+  const showTokens = segs.tokens && ok('tokens') && !!tokensText && fits(SEP + stringWidth(tokensText))
   // Dev-gated readout (HERMES_DEV_CREDITS), lowest priority,
   // so it consumes tail budget LAST and drops first on a narrow terminal.
   const showDevCredits = !!devCreditsText && fits(SEP + stringWidth(devCreditsText))

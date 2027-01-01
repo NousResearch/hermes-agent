@@ -289,13 +289,13 @@ describe('composer next-prompt suggestion', () => {
       finishTurn('turn-1')
       editor.focus()
       type(editor, 'NOW ')
-      const range = document.createRange()
+      const range = window.document.createRange()
 
       range.selectNodeContents(editor)
       range.collapse(false)
       window.getSelection()?.removeAllRanges()
       window.getSelection()?.addRange(range)
-      document.dispatchEvent(new Event('selectionchange'))
+      window.document.dispatchEvent(new Event('selectionchange'))
 
       await waitFor(() =>
         expect(container.querySelector('[data-slot="composer-history-ghost"]')?.textContent).toContain(

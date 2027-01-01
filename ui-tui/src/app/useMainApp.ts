@@ -1567,7 +1567,7 @@ export function useMainApp(gw: GatewayClient) {
       updateInput,
       voiceRecordKey
     }),
-    [cols, composerActions, composerState, empty, pagerPageSize, promptSuggestion, submit, updateInput, voiceRecordKey]
+    [cols, composerActions, composerState, empty, ghostApiRef, liveInputRef, pagerPageSize, promptSuggestion, submit, updateInput, voiceRecordKey]
   )
 
   // Pass current progress through unfrozen — streaming update throttling

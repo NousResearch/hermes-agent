@@ -81,7 +81,8 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import (
     MD_LINK_LABEL, ThreadParticipationTracker, authorization_ready, hash_for_log, unescape_md_link_label)
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
-from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
+from plugins.platforms.matrix.adapter_html import (
+    _counter_off_fence, _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html)
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.reactions.redaction import schedule_reaction_redaction
@@ -2917,7 +2918,7 @@ class MatrixAdapter(BasePlatformAdapter):
     def _markdown_to_html(self, text: str) -> str:
         """Markdown → org.matrix.custom.html via ``markdown`` when installed, else the regex fallback."""
         text = _pre_sanitize_matrix_markdown(text)
-        text, tex_store = _latex_to_tokens(text)
+        text, tex_store = _latex_to_tokens(_counter_off_fence(text))
         with suppress(ImportError):
             import markdown as _md
             md = _md.Markdown(extensions=["fenced_code", "tables", "nl2br", "sane_lists"])
@@ -3064,7 +3065,7 @@ def _standalone_payloads(message: str) -> list[dict[str, Any]]:
     for chunk in BasePlatformAdapter.truncate_message(message, MATRIX_MAX_MESSAGE_LENGTH_CEILING, _utf8_len):
         payload = {"msgtype": "m.text", "body": chunk}
         if _md is not None:
-            tokenized, tex_store = _latex_to_tokens(chunk)
+            tokenized, tex_store = _latex_to_tokens(_counter_off_fence(chunk))
             html = _md.markdown(tokenized, extensions=["fenced_code", "tables"])
             # Same allowlist as the adapter path: Markdown passes raw HTML and any link scheme through.
             html = _sanitize_matrix_html(re.sub(r"<h[1-6]>(.*?)</h[1-6]>", r"<strong>\1</strong>", html), tex_store)

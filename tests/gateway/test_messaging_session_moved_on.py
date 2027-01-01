@@ -128,3 +128,36 @@ async def test_a_compressed_messaging_conversation_deletes_by_its_listed_segment
 
     assert 'result' in deleted, deleted
     assert session_row(cold.authority.persistence, 'lane-tip') is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tip_source', ['telegram', 'desktop'])
+@pytest.mark.parametrize('opened', [False, True])
+async def test_a_compressed_messaging_conversation_is_marked_read_by_its_listed_segment(tmp_path, opened, tip_source):
+    """"Mark as read" names the segment the sidebar lists, whichever surface wrote it; it authorizes on the
+    lineage root and marks the whole conversation, instead of answering ``not_found`` (#161582)."""
+    from gateway.session_controls import AuthorityConnection
+    _compressed_lane(tmp_path, tip_source)
+    cold = await _cold(tmp_path)
+    store = cold.authority.persistence
+    await store.aio.sessions.set_read('lane-tip', read=False)
+    assert session_row(store, 'lane-tip')['last_read_at'] == 0, 'marked unread'
+    if opened:
+        cold.authority.authorize(cold.actor, _ref('lane-root'), 'session:read')
+    connection = AuthorityConnection(cold.authority, object(), {
+        'provider': 'local', 'user_id': 'viewer', 'profile_id': 'fixture', 'instance_id': 'cold',
+        'capabilities': ['session:read', 'session:control']})
+    row = session_row(store, 'lane-tip')
+
+    def edit(request_id, revision, payload):
+        return connection.dispatch({'id': 1, 'method': 'session.mutate', 'params': {
+            'session_id': 'lane-tip', 'request_id': request_id, 'operation': 'sidebar', 'payload': payload,
+            'expected_revision': revision, 'expected_generation': row['runtime_generation']}})
+    marked = await edit('read-tip', row['runtime_revision'], {'unread': False})
+
+    assert 'result' in marked, marked
+    assert session_row(store, 'lane-tip')['last_read_at'] > 0 and session_row(store, 'lane-root')['last_read_at'] > 0
+    stale = await edit('stale-pin', row['runtime_revision'], {'pinned': True})
+    assert stale['error']['data']['reason'] == 'revision_conflict', 'the requested segment keeps its revision check'
+    pinned = await edit('pin-tip', marked['result']['revision'], {'pinned': True})
+    assert 'result' in pinned and session_row(store, 'lane-tip')['pinned'], pinned

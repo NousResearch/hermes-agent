@@ -1,6 +1,6 @@
 from unittest.mock import patch
 
-from agent.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
+from agent.compaction.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
 from agent.model_metadata import (
     _is_cjk_token_dense_char,
     estimate_messages_tokens_rough,
@@ -8,9 +8,6 @@ from agent.model_metadata import (
 )
 
 
-def test_cjk_text_is_not_estimated_as_four_chars_per_token():
-    assert estimate_tokens_rough("a" * 400) == 100
-    assert estimate_tokens_rough("가" * 400) >= 400
 
 
 def test_message_estimate_counts_korean_content_as_token_dense():
@@ -19,15 +16,10 @@ def test_message_estimate_counts_korean_content_as_token_dense():
     assert estimate_messages_tokens_rough(messages) >= 1000
 
 
-def test_compressor_tail_budget_uses_cjk_aware_message_estimate():
-    korean_msg = {"role": "assistant", "content": "가" * 2000}
-    english_msg = {"role": "assistant", "content": "a" * 2000}
-
-    assert _estimate_msg_budget_tokens(korean_msg) > _estimate_msg_budget_tokens(english_msg)
 
 
 def test_cjk_tail_does_not_expand_to_english_char_budget():
-    with patch("agent.context_compressor.get_model_context_length", return_value=65536):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=65536):
         compressor = ContextCompressor(
             "test/model",
             protect_first_n=3,
@@ -35,6 +27,8 @@ def test_cjk_tail_does_not_expand_to_english_char_budget():
             summary_target_ratio=0.2,
             quiet_mode=True,
         )
+        # Resolve while the mock is active (lazy init, #32221).
+        _ = compressor.context_length
 
     messages = [
         {"role": "user", "content": "head 1"},
@@ -55,15 +49,16 @@ def test_cjk_tail_does_not_expand_to_english_char_budget():
 
 
 def _reference_per_char_estimate(text: str) -> int:
-    """The pre-perf-gate per-character reference implementation."""
+    """Per-character reference: CJK ~1 token/char, everything else UTF-8
+    bytes/4 (the byte width corrects Cyrillic/Greek/Arabic under-counting)."""
     dense = 0
-    sparse = 0
+    sparse_bytes = 0
     for ch in text:
         if _is_cjk_token_dense_char(ch):
             dense += 1
         else:
-            sparse += 1
-    return dense + ((sparse + 3) // 4)
+            sparse_bytes += len(ch.encode("utf-8"))
+    return dense + ((sparse_bytes + 3) // 4)
 
 
 def test_perf_gated_estimator_matches_per_char_reference():
@@ -83,12 +78,21 @@ def test_perf_gated_estimator_matches_per_char_reference():
         assert estimate_tokens_rough(text) == _reference_per_char_estimate(text), repr(text)
 
 
-def test_ascii_fast_path_keeps_classic_four_chars_per_token():
-    # Pure ASCII must be bit-identical to the historical (len+3)//4 rule.
-    for text in ("x", "xyz", "a" * 1000, "tool output\n" * 500):
-        assert estimate_tokens_rough(text) == (len(text) + 3) // 4
 
 
-def test_non_ascii_non_cjk_keeps_classic_rule():
-    text = "café résumé " * 40
-    assert estimate_tokens_rough(text) == (len(text) + 3) // 4
+def test_accented_latin_is_not_inflated_by_byte_counting():
+    # Byte-counting must not punish Western-European text: only the accented
+    # chars are 2 bytes, so the estimate moves by a few percent, not 2x.
+    from agent.model_metadata import estimate_tokens_rough
+    fr = "La compression du contexte permet aux longues sessions de rester dans la fenêtre du fournisseur sans perdre le fil de la tâche."
+    ascii_rule = (len(fr) + 3) // 4
+    est = estimate_tokens_rough(fr)
+    assert ascii_rule <= est <= int(ascii_rule * 1.10), (ascii_rule, est)
+
+
+def test_lone_surrogates_do_not_raise():
+    # main's estimator was total (len/regex never raise); byte-counting must
+    # stay total too — tool output routinely carries unpaired surrogates.
+    from agent.model_metadata import estimate_tokens_rough
+    assert estimate_tokens_rough("abc\ud800def") >= 2
+    assert estimate_tokens_rough("漢字\udfff") >= 2

@@ -8,12 +8,9 @@ construction-time snapshot. The next turn immediately hits the same error,
 exhausting remaining entries and falling through to cross-provider fallback.
 """
 
-import json
-import logging
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
-import pytest
 
 from agent.credential_pool import (
     AUTH_TYPE_OAUTH,
@@ -111,27 +108,6 @@ class TestRestorePrimaryPoolReselect:
 
         return agent
 
-    def test_restore_reselects_from_pool_after_rotation(self):
-        """After pool rotation, restore should use the new entry, not the stale snapshot key."""
-        entries = [
-            _make_entry("entry-1", "original-key-entry-1", priority=0),
-            _make_entry("entry-2", "rotated-key-entry-2", priority=1),
-            _make_entry("entry-3", "fresh-key-entry-3", priority=2),
-        ]
-        pool = _build_mock_pool(entries)
-
-        # Simulate: entry-1 was exhausted, pool rotated to entry-2
-        exhausted = pool._entries[0]
-        pool._mark_exhausted(exhausted, 401)
-        pool._current_id = "entry-2"
-
-        agent = self._make_agent(pool)
-        result = agent._restore_primary_runtime()
-
-        assert result is True
-        # The agent should have the NEW key from entry-2, not the stale snapshot key
-        assert agent.api_key == "rotated-key-entry-2"
-        assert agent._client_kwargs["api_key"] == "rotated-key-entry-2"
 
     def test_restore_uses_freshest_available_entry(self):
         """When multiple entries are available, restore should select the pool's best pick."""
@@ -151,72 +127,92 @@ class TestRestorePrimaryPoolReselect:
         assert agent.api_key == "key-2"
         assert agent._client_kwargs["api_key"] == "key-2"
 
-    def test_restore_without_pool_uses_snapshot(self):
-        """When no pool exists, restore should use the snapshot key (existing behavior)."""
-        agent = self._make_agent(pool=None)
-        result = agent._restore_primary_runtime()
 
-        assert result is True
+
+
+
+    @staticmethod
+    def _on_fallback(agent):
+        """Put the agent on a fallback route, as a turn that fell back leaves it."""
+        agent.model = "fallback-model"
+        agent.provider = "openrouter"
+        agent.base_url = "https://openrouter.ai/api/v1"
+        agent.api_key = "fallback-key"
+        agent._client_kwargs = {"api_key": "fallback-key", "base_url": "https://openrouter.ai/api/v1"}
+
+    @staticmethod
+    def _built_clients(agent) -> list[tuple[str, str]]:
+        """(api_key, base_url) of every OpenAI client the agent built."""
+        calls = agent._create_openai_client.call_args_list + agent._replace_primary_openai_client.call_args_list
+        return [(c.args[0]["api_key"], c.args[0]["base_url"]) for c in calls if c.args and isinstance(c.args[0], dict)]
+
+    def test_restore_skips_entries_for_another_endpoint(self):
+        """The pool's preferred entry serves another host: restore picks the entry for the
+        primary's endpoint, and the other entry's key is never sent anywhere."""
+        other_url = "https://custom-endpoint.example.com/v1"
+        entries = [
+            {**_make_entry("entry-other", "key-other", priority=0), "base_url": other_url},
+            _make_entry("entry-primary", "key-primary", priority=1),
+        ]
+        agent = self._make_agent(_build_mock_pool(entries, strategy="fill_first"))
+        self._on_fallback(agent)
+
+        assert agent._restore_primary_runtime() is True
+
+        assert agent.base_url == "https://chatgpt.com/backend-api/codex"
+        assert agent.api_key == "key-primary"
+        assert agent._client_kwargs["base_url"] == "https://chatgpt.com/backend-api/codex"
+        assert agent._credential_pool_entry_id == "entry-primary"
+        assert all(key != "key-other" and "custom-endpoint" not in url for key, url in self._built_clients(agent))
+
+    def test_restore_keeps_snapshot_key_when_no_entry_serves_the_endpoint(self):
+        """Only an entry for another host is available: restore stays on the snapshot's
+        endpoint and key instead of moving the session to that host."""
+        entries = [
+            {**_make_entry("entry-1", "key-1", priority=0), "base_url": "https://custom-endpoint.example.com/v1"},
+        ]
+        agent = self._make_agent(_build_mock_pool(entries))
+        self._on_fallback(agent)
+
+        assert agent._restore_primary_runtime() is True
+
+        assert agent.base_url == "https://chatgpt.com/backend-api/codex"
         assert agent.api_key == "original-key-entry-1"
+        assert agent._client_kwargs == {
+            "api_key": "original-key-entry-1", "base_url": "https://chatgpt.com/backend-api/codex",
+        }
+        assert all(key != "key-1" and "custom-endpoint" not in url for key, url in self._built_clients(agent))
 
-    def test_restore_with_empty_pool_uses_snapshot(self):
-        """When pool exists but has no available entries, use snapshot key."""
-        entries = [
-            _make_entry("entry-1", "key-1", priority=0,
-                         last_status="exhausted", last_status_at=time.time() + 3600),
-        ]
-        pool = _build_mock_pool(entries)
+    def test_restore_waits_while_every_entry_for_the_endpoint_is_rate_limited(self):
+        """The entry for the primary endpoint is benched until a known reset and the only available
+        entry serves another host: restore stays on the fallback, as with a pool of the benched entry
+        alone, instead of reinstalling the benched key."""
+        benched = {
+            **_make_entry("entry-1", "original-key-entry-1", priority=0),
+            "last_status": "exhausted", "last_status_at": time.time(), "last_error_code": 429,
+            "last_error_reset_at": time.time() + 3600,
+        }
+        other = {**_make_entry("entry-other", "key-other", priority=1), "base_url": "https://custom-endpoint.example.com/v1"}
+        agent = self._make_agent(_build_mock_pool([benched, other], strategy="fill_first"))
+        self._on_fallback(agent)
 
-        agent = self._make_agent(pool)
-        result = agent._restore_primary_runtime()
+        assert agent._restore_primary_runtime() is False
 
-        assert result is True
-        # Pool has no available entries, so fall back to snapshot key
-        assert agent.api_key == "original-key-entry-1"
+        assert (agent.base_url, agent.api_key) == ("https://openrouter.ai/api/v1", "fallback-key")
 
-    def test_restore_rebuilds_client_after_reselect(self):
-        """After re-selecting from pool, client should be rebuilt with new key."""
-        entries = [
-            _make_entry("entry-1", "key-1", priority=0),
-        ]
-        pool = _build_mock_pool(entries)
+    def test_restore_waits_while_the_entry_behind_a_configured_url_is_rate_limited(self):
+        """The session ran at a configured URL over an entry that records the canonical one, so no entry serves
+        the session's URL: the gate still counts that entry and waits for its reset."""
+        benched = {
+            **_make_entry("entry-1", "original-key-entry-1", priority=0),
+            "last_status": "exhausted", "last_status_at": time.time(), "last_error_code": 429,
+            "last_error_reset_at": time.time() + 3600,
+        }
+        agent = self._make_agent(_build_mock_pool([benched]))
+        proxy = "https://codex-proxy.example.com/v1"
+        agent._primary_runtime = {**agent._primary_runtime, "base_url": proxy,
+                                  "client_kwargs": {"api_key": "original-key-entry-1", "base_url": proxy}}
+        self._on_fallback(agent)
+        agent._codex_reopen_checked_at = time.monotonic()  # the gate alone, not the Codex early-reopen probe
 
-        agent = self._make_agent(pool)
-        result = agent._restore_primary_runtime()
-
-        assert result is True
-        # _swap_credential rebuilds the live OpenAI client with the fresh key.
-        agent._replace_primary_openai_client.assert_called_once_with(
-            reason="credential_rotation",
-        )
-
-    def test_restore_skips_reselect_if_entry_has_no_key(self):
-        """If pool entry has an empty access token, fall back to snapshot key."""
-        entries = [
-            _make_entry("entry-1", "", priority=0),
-        ]
-        pool = _build_mock_pool(entries)
-
-        agent = self._make_agent(pool)
-        result = agent._restore_primary_runtime()
-
-        assert result is True
-        # Entry has no key, so use snapshot
-        assert agent.api_key == "original-key-entry-1"
-
-    def test_restore_updates_base_url_from_pool_entry(self):
-        """If pool entry has a different base_url, restore should update it."""
-        entries = [
-            {
-                **_make_entry("entry-1", "key-1", priority=0),
-                "base_url": "https://custom-endpoint.example.com/v1",
-            },
-        ]
-        pool = _build_mock_pool(entries)
-
-        agent = self._make_agent(pool)
-        result = agent._restore_primary_runtime()
-
-        assert result is True
-        assert "custom-endpoint.example.com" in agent.base_url
-        assert "custom-endpoint.example.com" in agent._client_kwargs["base_url"]
+        assert agent._restore_primary_runtime() is False

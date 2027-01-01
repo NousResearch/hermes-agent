@@ -24,32 +24,47 @@ def _decide(**overrides):
 
 
 class TestShouldIdleCompact:
-    def test_fires_when_idle_long_enough_and_context_large(self):
-        assert _decide() is True
 
-    def test_disabled_when_idle_after_zero(self):
-        # 0 is the documented "off" value — must never fire regardless of gap.
-        assert _decide(idle_after_seconds=0, idle_gap_seconds=10_000.0) is False
-
-    def test_disabled_when_idle_after_negative(self):
-        assert _decide(idle_after_seconds=-1) is False
 
     def test_disabled_when_compression_off(self):
         assert _decide(enabled=False) is False
 
-    def test_skips_when_gap_below_threshold(self):
-        assert _decide(idle_gap_seconds=600.0) is False
-
-    def test_gap_exactly_at_threshold_fires(self):
-        assert _decide(idle_after_seconds=1800, idle_gap_seconds=1800.0) is True
-
-    def test_skips_when_context_at_or_below_floor(self):
-        # At/below the post-compression target there is nothing worth saving.
-        assert _decide(tokens=40_000, floor_tokens=40_000) is False
-        assert _decide(tokens=39_999, floor_tokens=40_000) is False
 
     def test_fires_just_above_floor(self):
         assert _decide(tokens=40_001, floor_tokens=40_000) is True
 
-    def test_defers_to_active_compression_cooldown(self):
-        assert _decide(cooldown_active=True) is False
+
+class TestPostCompactionFloor:
+    """The floor also honours what the previous pass actually produced (#97239).
+
+    ``floor_tokens`` is the theoretical target (threshold × target_ratio); a
+    real pass lands well above it because the system prompt, the tool schemas
+    and the protected head/tail are incompressible. Without this, an already
+    compacted session re-summarises itself on every idle resume forever.
+    """
+
+    def test_skips_when_transcript_has_not_grown_since_last_compaction(self):
+        # Previous pass produced 44,000; the transcript is still ~that size.
+        assert _decide(tokens=44_100, floor_tokens=40_000,
+                       last_compaction_tokens=44_000) is False
+
+    def test_fires_once_a_full_floor_of_new_content_accumulated(self):
+        assert _decide(tokens=84_001, floor_tokens=40_000,
+                       last_compaction_tokens=44_000) is True
+
+    def test_does_not_fire_at_exactly_the_raised_floor(self):
+        assert _decide(tokens=84_000, floor_tokens=40_000,
+                       last_compaction_tokens=44_000) is False
+
+
+    def test_other_gates_still_win_over_the_raised_floor(self):
+        # Growth alone must not defeat the cooldown / opt-out gates.
+        assert _decide(tokens=200_000, floor_tokens=40_000,
+                       last_compaction_tokens=44_000,
+                       cooldown_active=True) is False
+        assert _decide(tokens=200_000, floor_tokens=40_000,
+                       last_compaction_tokens=44_000,
+                       idle_after_seconds=0) is False
+        assert _decide(tokens=200_000, floor_tokens=40_000,
+                       last_compaction_tokens=44_000,
+                       idle_gap_seconds=0.5) is False

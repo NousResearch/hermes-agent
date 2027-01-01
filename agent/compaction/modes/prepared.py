@@ -964,7 +964,6 @@ class PreparedCompaction:
         def job() -> tuple[Any, ...]:
             from agent.compaction.attempt import summary_view
             from agent.compaction.modes.warm_fork import plan_warm_fork
-
             source = summary_view(working, compressor._drop_blank_echoes(messages), start, end)
             worker = _worker_copy(compressor)  # the gating scan mutated the planner
             turns = worker._scan_window_handoffs(source, start, end, source[start:end]).turns_to_summarize

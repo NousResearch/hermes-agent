@@ -1247,9 +1247,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             has_user_turn = self._transcript_has_real_user_turn(turns_to_summarize)
         messages = self._summary_request(turns_to_summarize, summary_budget, focus_topic, memory_context, has_user_turn)
         try:
-            content = warm_fork.run_for_summary(self, turns_to_summarize, summary_budget, focus_topic, memory_context, has_user_turn, prompt_started_at) if warm_fork is not None and has_user_turn else None
-            if not content:
-                content = self._call_summary_llm(messages, prompt_started_at, data_use_requirement(turns_to_summarize))
+            content = (warm_fork.run_for_summary(self, turns_to_summarize, summary_budget, focus_topic, memory_context, has_user_turn, prompt_started_at) if warm_fork is not None and has_user_turn else None) or self._call_summary_llm(messages, prompt_started_at, data_use_requirement(turns_to_summarize))
             summary = self._finished_summary(content, turns_to_summarize, summary_budget, lost_skills)
             self._validate_summary_user_provenance(summary, has_user_turn)
             # A detached stale attempt must not publish its late summary onto shared compressor state: the fallback

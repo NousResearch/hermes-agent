@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dialog'
 import { useI18n } from '@/i18n'
 import { AlertTriangle } from '@/lib/icons'
+import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 
 interface ConfirmDialogProps {
@@ -28,6 +29,10 @@ interface ConfirmDialogProps {
   doneLabel?: string
   cancelLabel?: string
   destructive?: boolean
+  /** Open on Cancel, and let Enter press the focused button, in the classic shell too. */
+  safeDefault?: boolean
+  /** Above boot, setup and crash screens too, for a question the whole app waits on. */
+  overEverything?: boolean
   /** Close as soon as onConfirm resolves — for optimistic actions that finish in the background. */
   dismissOnConfirm?: boolean
   /** A third, non-destructive way out, shown between Cancel and Confirm (e.g.
@@ -59,11 +64,13 @@ export function ConfirmDialog({
   cancelLabel,
   destructive = false,
   dismissOnConfirm = false,
+  overEverything = false,
+  safeDefault: safeInClassic = false,
   secondaryAction
 }: ConfirmDialogProps) {
   const { t } = useI18n()
   const portal = usePortalShell()
-  const safeDefault = portal && destructive
+  const safeDefault = safeInClassic || (portal && destructive)
   const confirmRef = useRef<HTMLButtonElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
   const closeTimerRef = useRef<null | number>(null)
@@ -146,10 +153,13 @@ export function ConfirmDialog({
   }
 
   return (
-    <Dialog onOpenChange={value => !value && !busy && onClose()} open={open}>
+    <Dialog isAppQuestion={overEverything} onOpenChange={value => !value && !busy && onClose()} open={open}>
       <DialogContent
-        className="max-w-md"
+        className={cn('max-w-md', overEverything && 'z-(--z-app-question)')}
         onKeyDown={event => {
+          // React events bubble through portals: a dialog behind this one must not act on its keys.
+          event.stopPropagation()
+
           // Enter/Space confirm regardless of which button holds focus
           // (preventDefault stops a focused Cancel from swallowing it).
           if ((event.key === 'Enter' || event.key === ' ') && !busy && !safeDefault) {
@@ -166,10 +176,11 @@ export function ConfirmDialog({
           const target = safeDefault ? cancelRef : confirmRef
           target.current?.focus()
         }}
+        overlayClassName={cn(overEverything && 'z-(--z-app-question)')}
         showCloseButton={!portal}
       >
         <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
+          <DialogTitle className={portal ? undefined : 'pr-6'}>{title}</DialogTitle>
           {/* pre-line: a backend-composed description keeps its paragraph
               breaks instead of collapsing into one run-on line (#112458). */}
           {description ? <DialogDescription className="whitespace-pre-line">{description}</DialogDescription> : null}
@@ -183,7 +194,7 @@ export function ConfirmDialog({
           </div>
         )}
 
-        <DialogFooter>
+        <DialogFooter className="flex-wrap">
           <Button
             disabled={busy}
             onClick={onClose}

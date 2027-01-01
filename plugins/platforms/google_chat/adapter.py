@@ -33,6 +33,7 @@ from gateway.platforms._shared import (
 
 from .attachment_notes import undelivered_attachment_note
 from .cards import card_spec_to_cards_v2, format_message as _format_message
+from .inbound_links import inbound_text
 
 
 def _adc_would_borrow_foreign_credentials() -> bool:
@@ -1063,7 +1064,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         if sender_email and space_name:
             self._last_sender_by_chat[space_name] = _sender_token_key(msg)
         chat_type = "dm" if space_type in {"DIRECT_MESSAGE", "DM"} else "group"
-        text = (msg.get("argumentText") or msg.get("text") or "").strip()
+        text = inbound_text(msg)
         # Slash command: emit MessageType.COMMAND with normalized text.
         slash = msg.get("slashCommand") or {}
         if slash:
@@ -1744,8 +1745,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
                 await self._create_message(chat_id, _thread_body(self.format_message(body), thread_id))
         except Exception as exc:
             logger.debug("[GoogleChat] attachment fallback notice send failed", exc_info=not _proxy_error(exc))
+            body = ""
         return SendResult(
-            success=False, error="google_chat: native attachment requires user OAuth — run /setup-files in chat")
+            success=False, error="google_chat: native attachment requires user OAuth — run /setup-files in chat",
+            raw_response={"failure_notice_sent" if notice in body else "caption_sent": True} if body else None)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         """Return {name, type, chat_id} for a space."""

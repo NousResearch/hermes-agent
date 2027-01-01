@@ -25,6 +25,7 @@ def _run(coro):
 # ---------------------------------------------------------------------------
 from plugins.platforms.telegram.adapter import TelegramAdapter
 from plugins.platforms.telegram.telegram_media import _file_url_to_path
+from gateway.telegram_identity import MovedMessageId
 
 
 class TestTelegramSendImageFile:
@@ -161,6 +162,29 @@ class TestTelegramSendImageFile:
         assert uploaded["payload"] == payload
         assert Path(uploaded["name"]) == gif_path
         adapter._bot.send_photo.assert_not_called()
+
+    def test_remote_gif_in_migrated_group_keeps_moved_message_id(self, adapter, tmp_path, monkeypatch):
+        """A remote GIF sent after a group becomes a supergroup keeps the chat its message id is in."""
+        home = tmp_path / "hermes-home"
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        old_chat_id, new_chat_id = -12345, -10012345
+        monkeypatch.setattr(
+            "plugins.platforms.telegram.telegram_chat_migration.migrated_chats",
+            lambda: {str(old_chat_id): new_chat_id},
+        )
+        adapter._bot.send_animation = AsyncMock(
+            return_value=MagicMock(message_id=73, chat_id=new_chat_id)
+        )
+
+        result = _run(adapter.send_animation(
+            chat_id=str(old_chat_id), animation_url="https://example.com/anim.gif"
+        ))
+
+        assert result.success is True
+        assert isinstance(result.message_id, MovedMessageId)
+        assert result.message_id == "73"
+        assert result.message_id.chat_id == str(new_chat_id)
 
     def test_quoted_file_url_gif_through_send_image_file(self, adapter, tmp_path):
         gif_path = (tmp_path / "direct.gif").resolve()

@@ -105,7 +105,9 @@ function turnPosition(messages: any[]): { marker: null | string; prompt: string;
   }
 
   const prompt = textOf(messages[lastUser].content)
-  const marker = MARKER_RE.exec(prompt)?.[0] ?? null
+  // A turn always carries its system prompt. A lone user message is an auxiliary question, which can
+  // quote the chat (the one asked before a background review), so its markers are not that turn's.
+  const marker = messages.length > 1 ? (MARKER_RE.exec(prompt)?.[0] ?? null) : null
   const step = messages.slice(lastUser + 1).filter(m => m?.role === 'assistant').length
 
   return { marker, prompt, step }

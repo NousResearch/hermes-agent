@@ -35,6 +35,8 @@ from typing import Any, Callable, Dict, Literal, Optional
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from agent.memory_provider import spawn_context_thread
+from speech.transcription.languages import single_language
+from speech.transcription.settings import openai_language_fields
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -199,6 +201,7 @@ class _WebSocketSession(StreamingSession):
     def _loop(self, ws: Any) -> dict[str, Any]:
         self._open(ws)
         ending_since: Optional[float] = None
+        ended = False
         while True:
             if self._cancelled.is_set():
                 return self._error("cancelled")
@@ -206,6 +209,11 @@ class _WebSocketSession(StreamingSession):
                 ending_since = self._drain_audio(ws)
             elif time.monotonic() - ending_since > _FINALIZE_TIMEOUT_S:
                 return self._error("provider never finalized the transcript")
+            if ending_since is not None and not ended and self._ready():
+                # Held audio goes out before the end signal; xAI holds it until transcript.created.
+                self._flush_backlog(ws)
+                self._end(ws)
+                ended = True
             try:
                 raw = ws.recv(timeout=0.02)
             except TimeoutError:
@@ -220,11 +228,10 @@ class _WebSocketSession(StreamingSession):
                 self._flush_backlog(ws)
 
     def _drain_audio(self, ws: Any) -> Optional[float]:
-        """Send queued audio; on end-of-audio send the provider's flush and return its time."""
+        """Send queued audio, or hold it until the provider is ready; on end-of-audio return its time."""
         while True:
             chunk = self._take_audio(block=False)
             if chunk is None:
-                self._end(ws)
                 return time.monotonic()
             if not chunk:
                 if self._audio.empty():
@@ -275,13 +282,7 @@ class OpenAIRealtimeSession(_WebSocketSession):
 
     def _open(self, ws: Any) -> None:
         super()._open(ws)
-        transcription: dict[str, Any] = {"model": self.model}
-        if self.language:
-            # gpt-live-transcribe takes a ``languages`` list and rejects the singular field.
-            if self.model == DEFAULT_OPENAI_STREAMING_MODEL:
-                transcription["languages"] = [self.language]
-            else:
-                transcription["language"] = self.language
+        transcription: dict[str, Any] = {"model": self.model, **openai_language_fields(self.model, self.language)}
         if self.prompt:
             transcription["prompt"] = self.prompt
         ws.send(json.dumps({"type": "session.update", "session": {"type": "transcription", "audio": {"input": {
@@ -327,8 +328,8 @@ class XAIStreamingSession(_WebSocketSession):
         parts = urlsplit(base_url.rstrip("/"))
         scheme = "wss" if parts.scheme == "https" else "ws"
         query = {"sample_rate": INPUT_RATE, "encoding": "pcm", "interim_results": "true", "model": model}
-        if language:
-            query["language"] = language
+        if code := single_language(language):
+            query["language"] = code
         self.url = urlunsplit((scheme, parts.netloc, f"{parts.path}/stt", urlencode(query), ""))
         self.headers = {"Authorization": f"Bearer {api_key}"}
         self._created = False
@@ -343,8 +344,6 @@ class XAIStreamingSession(_WebSocketSession):
         ws.send(chunk)
 
     def _end(self, ws: Any) -> None:
-        if not self._created:
-            self._backlog.clear()
         ws.send(json.dumps({"type": "audio.done"}))
 
     def _text(self) -> str:
@@ -384,8 +383,8 @@ class ElevenLabsRealtimeSession(_WebSocketSession):
         scheme = "wss" if parts.scheme == "https" else "ws"
         query = {"model_id": ELEVENLABS_REALTIME_MODEL, "audio_format": f"pcm_{INPUT_RATE}",
                  "commit_strategy": "vad"}
-        if language:
-            query["language_code"] = language
+        if code := single_language(language):
+            query["language_code"] = code
         self.url = urlunsplit((scheme, parts.netloc, f"{parts.path}/speech-to-text/realtime", urlencode(query), ""))
         self.headers = {"xi-api-key": api_key}
         self._committed: list[str] = []

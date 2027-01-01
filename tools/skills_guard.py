@@ -22,11 +22,12 @@ from itertools import accumulate
 from pathlib import Path
 from typing import List, Tuple
 
+from agent.redaction.url_display import mask_url_credentials
 from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, raise_provider_key_reads
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v20"
+SCANNER_VERSION = "skills-guard-v23"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -1038,40 +1039,48 @@ def _padded_code_findings(lines: list[str], rel_path: str) -> list[Finding]:
 
 
 # A script that unpacks a base64 payload and runs the result, in one expression
-# (`runInThisContext(inflateRawSync(Buffer.from(blob, 'base64')).toString())`) or through a variable. The scanner
-# cannot read what it runs, and the December 2026 registry campaign hid its loader exactly this way in thousands
-# of skills. The unpacked value itself must be what runs: bundles inflate data tables and call `new Function` too.
+# (`runInThisContext(inflateRawSync(Buffer.from(blob, 'base64')).toString())`) or through a variable, whole or as a
+# field of the JSON it holds. The scanner cannot read what it runs, and the December 2026 registry campaign hid its
+# loader exactly this way in thousands of skills. The unpacked value itself must be what runs: bundles inflate data
+# tables and call `new Function` too.
 _JS_SUFFIXES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ""}
 _JS_RUN = (r"(?:\brunIn(?:This|New)?Context|\bnew\s+(?:[\w$]+\.)?Script|\bnew\s+Function|(?<![.\w$\"'`])eval"
            r"|\._compile)\s*\(\s*")
-_JS_UNPACK = (r"(?:(?:[\w$]+\s*\.\s*)?(?:inflate|inflateRaw|gunzip|unzip|brotliDecompress)Sync\s*\(\s*)?"
+_JS_PARSE = r"JSON\s*\.\s*parse\s*\(\s*"
+_JS_UNPACK = (rf"(?:{_JS_PARSE})?"
+              r"(?:(?:[\w$]+\s*\.\s*)?(?:inflate|inflateRaw|gunzip|unzip|brotliDecompress)Sync\s*\(\s*)?"
               r"(?:Buffer\s*\.\s*from\s*\([^()]*['\"]base64['\"]|(?:[\w$]+\.)?atob\s*\()")
 _JS_RUNS_UNPACKED = re.compile(_JS_RUN + _JS_UNPACK)
-# Braces, a variable given the unpacked data, and a variable run as code: itself, not a slice of it, under a name
-# minifiers do not hand out again and again (`e`, `t`).
+# `.s`, `["s"]` or `[key]`. The bound keeps a broken `o[` from reading to the end of the line at every run call.
+_JS_FIELD = r"(?:\.\s*[A-Za-z_$][\w$]*|\[\s*(?:['\"][^'\"\n]{0,80}['\"]|[A-Za-z_$][\w$]{0,80})\s*\])"
+# Braces, a variable given the unpacked data (or the JSON parsed from such a variable), and a variable run as code:
+# itself or one field, not a slice of it.
 _JS_SCOPE_EVENTS = re.compile(
     # A brace in a string opens nothing. An unclosed string ends with its line, which also keeps this linear.
     r"\"(?:[^\"\\\n]|\\.)*\"?|'(?:[^'\\\n]|\\.)*'?"
-    rf"|(?P<brace>[{{}}])|(?<![\w$.])(?P<unpacked>[\w$]{{3,}})\s*=\s*{_JS_UNPACK}"
-    rf"|{_JS_RUN}(?P<run>[\w$]{{3,}})\s*(?:[,)]|\.toString\b)")
+    r"|(?P<brace>[{}])"
+    rf"|(?<![\w$.])(?P<unpacked>[\w$]+)\s*=\s*(?:{_JS_UNPACK}|{_JS_PARSE}(?=(?P<source>[\w$]{{3,}})))"
+    rf"|{_JS_RUN}(?P<run>[\w$]+)\s*(?:(?P<field>{_JS_FIELD}\s*[,)])|[,)]|\.toString\b)")
 
 
 def _runs_unpacked_variable(text: str) -> list[int]:
     """Offsets where a variable holding unpacked data runs as code, while the block that assigned it is still open:
-    an unrelated function's parameter of the same name is another value."""
-    hits, blocks, live = [], [[]], Counter()
+    an unrelated function's parameter of the same name is another value. Minifiers hand out 1-2 character names
+    again and again, so those count only for a field run directly in the block that assigned them."""
+    hits, blocks, live = [], [set()], Counter()
     for m in _JS_SCOPE_EVENTS.finditer(text):
-        if m["unpacked"]:
-            blocks[-1].append(m["unpacked"])
-            live[m["unpacked"]] += 1
-        elif m["run"]:
-            if live[m["run"]]:
+        if name := m["unpacked"]:
+            if name not in blocks[-1] and (m["source"] is None or live[m["source"]]):
+                blocks[-1].add(name)
+                live[name] += 1
+        elif name := m["run"]:
+            if live[name] if len(name) > 2 else m["field"] and name in blocks[-1]:
                 hits.append(m.start())
         elif m["brace"] == "{":
-            blocks.append([])
+            blocks.append(set())
         elif m["brace"]:
             live.subtract(blocks.pop())
-            blocks = blocks or [[]]
+            blocks = blocks or [set()]
     return hits
 
 
@@ -1266,7 +1275,7 @@ def _one_line(text: object) -> str:
 
 def format_scan_report(result: ScanResult) -> str:
     """Compact multi-line report for CLI/chat display; findings sorted critical → low."""
-    lines = [f"Scan: {_one_line(result.skill_name)} ({_one_line(result.source)}/{result.trust_level})  "
+    lines = [f"Scan: {_one_line(result.skill_name)} ({_one_line(mask_url_credentials(result.source))}/{result.trust_level})  "
              f"Verdict: {result.verdict.upper()}"]
     if result.findings:
         for f in sorted(result.findings, key=lambda f: _SEVERITY_ORDER.get(f.severity, 4)):

@@ -159,6 +159,9 @@ function filenameExtToken(path: string | undefined): string {
 const SHIKI_LANGUAGE_BY_EXTENSION: Record<string, string> = {
   astro: 'astro',
   bash: 'bash',
+  bash_aliases: 'bash',
+  bash_profile: 'bash',
+  bashrc: 'bash',
   c: 'c',
   cc: 'cpp',
   cfg: 'ini',
@@ -228,7 +231,10 @@ const SHIKI_LANGUAGE_BY_EXTENSION: Record<string, string> = {
   yaml: 'yaml',
   yml: 'yaml',
   zig: 'zig',
-  zsh: 'bash'
+  zprofile: 'bash',
+  zsh: 'bash',
+  zshenv: 'bash',
+  zshrc: 'bash'
 }
 
 // `.env.local`, `.env.production`, `.env-sample`: the last dot-segment names the

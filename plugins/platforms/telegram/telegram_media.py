@@ -14,6 +14,7 @@ from urllib.request import url2pathname
 
 from gateway.platforms.base import SendResult
 
+from plugins.platforms.telegram.telegram_chat_migration import sent_message_id
 from plugins.platforms.telegram.telegram_media_retry import unconfirmed_media_result
 from plugins.platforms.telegram.telegram_send_errors import _redact_telegram_error_text
 
@@ -98,7 +99,7 @@ async def _send_remote_animation(
         msg = await adapter._send_media(
             adapter._bot.send_animation, chat_id, reply_to, metadata, "animation",
             animation=animation_url, caption=adapter._caption_1024(caption))
-        return SendResult(success=True, message_id=str(msg.message_id))
+        return SendResult(success=True, message_id=sent_message_id(msg))
     except Exception as exc:
         recovered = await adapter._media_flood_recover(
             exc, chat_id,

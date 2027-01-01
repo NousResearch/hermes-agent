@@ -108,6 +108,32 @@ def test_cloud_agent_first_remote_read_completes_cold(tmp_path, expired, layout)
         assert not (home / "config.yaml").exists()
 
 
+NAMED_PROFILE_ON_ITS_OWN_LOGINS = """
+import json
+from hermes_cli.config import load_config
+from hermes_cli.login_inheritance import inherits_default_logins
+skin = load_config()["display"]["skin"]  # the first fetch refreshes the login that fetches it
+assert inherits_default_logins() is False
+print("RESULT=" + json.dumps(skin))
+"""
+
+
+def test_a_named_profile_fetches_the_config_that_says_it_uses_its_own_logins(tmp_path):
+    """``auth.inherit_default_logins`` is in the document the login fetches: resolving that login must
+    not need it, and the setting applies as soon as the document is loaded."""
+    home = tmp_path / ".hermes" / "profiles" / "work"
+    home.mkdir(parents=True)
+    with StubPlane() as plane:
+        plane.upper = {"display": {"skin": "ares"}, "auth": {"inherit_default_logins": False}}
+        (home / "auth.json").write_text(json.dumps(_auth_json(plane, expired=True)))
+        env = {k: v for k, v in os.environ.items() if k in {"PATH", "LANG", "TZ", "TMPDIR", "PYTHONHASHSEED"}}
+        env.update(HOME=str(tmp_path), HERMES_HOME=str(home), PYTHONPATH=str(REPO), PYTHONDONTWRITEBYTECODE="1",
+                   HERMES_CONFIG_BACKEND="remote", HERMES_CONFIG_REMOTE_URL=plane.url,
+                   HERMES_CONFIG_INSTANCE_ID=INSTANCE)
+        assert _value(_run([sys.executable, "-c", NAMED_PROFILE_ON_ITS_OWN_LOGINS], env)) == "ares"
+        assert plane.nous_refreshes == 1
+
+
 AUTH_IMPORT_READS_NO_CONFIG = """
 import sys
 import hermes_cli.config_backend as cb

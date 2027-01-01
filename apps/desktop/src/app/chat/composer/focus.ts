@@ -13,7 +13,7 @@
 import { isElementInHiddenPane, queryAllVisible, queryVisible } from '@/components/pane-shell/pane-visibility'
 import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { isEditableTarget, overlayHoldsFocusFrom } from '@/lib/keybinds/combo'
-import { subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
+import { composerForDestination, subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
 import { dataUrlToBlob } from '@/lib/preview-annotate/pack'
 import { newSessionDraftAnnouncedFor, pendingNewSessionDraftKey } from '@/store/composer'
 
@@ -58,9 +58,24 @@ interface InsertReplyDetail {
   token: number
 }
 
+export interface ReplaceDraftDetail {
+  /** Only replace when the live trimmed draft is empty or matches one of these prompts. */
+  allowedCurrent?: ReadonlySet<string>
+  claimed?: boolean
+  ok?: boolean
+  target: ComposerTarget
+  text: string
+}
+
 interface AttachImagesDetail {
   blobs: Blob[]
   target: ComposerTarget
+}
+
+interface AttachTextDetail {
+  handled: boolean
+  target: ComposerTarget
+  text: string
 }
 
 interface FilePasteDetail {
@@ -73,7 +88,9 @@ const FOCUS_EVENT = 'hermes:composer-focus'
 const FILE_PASTE_EVENT = 'hermes:composer-file-paste'
 const INSERT_EVENT = 'hermes:composer-insert'
 const INSERT_REPLY_EVENT = 'hermes:composer-insert-reply'
+const REPLACE_DRAFT_EVENT = 'hermes:composer-replace-draft'
 const ATTACH_IMAGES_EVENT = 'hermes:composer-attach-images'
+const ATTACH_TEXT_EVENT = 'hermes:composer-attach-text'
 const INSERT_REFS_EVENT = 'hermes:composer-insert-refs'
 const SUBMIT_EVENT = 'hermes:composer-submit'
 const VOICE_TOGGLE_EVENT = 'hermes:composer-voice-toggle'
@@ -103,6 +120,8 @@ interface SubmitDetail {
   /** `hidden` types the persisted user row so no bubble renders — the
    *  off-screen path for widget intents. Omit for normal visible sends. */
   displayKind?: 'hidden'
+  /** Set by the composer that took the request: for a hidden one, whether the chat accepted it. */
+  accepted?: boolean | Promise<boolean>
 }
 
 let activeTarget: ComposerTarget = 'main'
@@ -501,6 +520,27 @@ export const onComposerFocusRequest = (handler: (detail: FocusDetail) => void) =
 export const onComposerInsertRequest = (handler: (detail: InsertDetail) => void) =>
   subscribe<InsertDetail>(INSERT_EVENT, handler)
 
+/** Synchronously replace a visible target composer's draft and focus it at the end. When
+ *  `allowedCurrent` is given, refuses to overwrite non-empty text outside that set. */
+export const requestComposerReplaceDraft = (
+  text: string,
+  { allowedCurrent, target }: { allowedCurrent?: ReadonlySet<string>; target: ComposerTarget }
+): boolean => {
+  const trimmed = text.trim()
+
+  if (!trimmed) {
+    return false
+  }
+
+  const detail: ReplaceDraftDetail = { allowedCurrent, ok: false, target, text: trimmed }
+  dispatchNow<ReplaceDraftDetail>(REPLACE_DRAFT_EVENT, detail)
+
+  return detail.ok === true
+}
+
+export const onComposerReplaceDraftRequest = (handler: (detail: ReplaceDraftDetail) => void) =>
+  subscribe<ReplaceDraftDetail>(REPLACE_DRAFT_EVENT, handler)
+
 /** Attach image blobs to a composer's attachment set — the unfocused-paste
  *  path (paste-to-focus) hands clipboard images over here. The edit composer
  *  takes no attachments (its own paste path ignores images), so a request
@@ -516,6 +556,18 @@ export const requestComposerAttachImages = (
 
 export const onComposerAttachImagesRequest = (handler: (detail: AttachImagesDetail) => void) =>
   subscribe<AttachImagesDetail>(ATTACH_IMAGES_EVENT, handler)
+
+/** Hand long text to a composer as the attachment a long paste becomes. False when
+ *  no composer on the target takes it; the caller then inserts it as text. */
+export function requestComposerAttachText(text: string): boolean {
+  const detail: AttachTextDetail = { handled: false, target: resolveActive('insert'), text }
+  dispatchNow<AttachTextDetail>(ATTACH_TEXT_EVENT, detail)
+
+  return detail.handled
+}
+
+export const onComposerAttachTextRequest = (handler: (detail: AttachTextDetail) => void) =>
+  subscribe<AttachTextDetail>(ATTACH_TEXT_EVENT, handler)
 
 /** Pin the visible editor before a tab or session change can redirect the batch. */
 export function requestComposerFilePaste(
@@ -569,6 +621,8 @@ export interface DraftRequestDetail {
   token: number
   ids: string[]
   active?: boolean
+  /** The chat's own draft, also while the composer shows a queued message being edited. */
+  held?: boolean
   /** Set-draft payload; absent on read requests. */
   text?: string
   /** Stamped by the first owning surface so a second owner of the same id
@@ -650,14 +704,14 @@ if (typeof window !== 'undefined') {
  *  callers fall back to `takeSessionDraft` for the persisted copy. */
 export const requestComposerGetDraft = (
   ids: string[],
-  opts?: { active?: boolean }
+  opts?: { active?: boolean; held?: boolean }
 ): Promise<null | { text: null | string }> => {
   const cleaned = [...new Set(ids.map(id => id?.trim()).filter(Boolean))] as string[]
   const active = opts?.active === true
   const token = ++draftToken
 
   const promise =
-    cleaned.length || active ? requestDraftOnce('get', GET_DRAFT_EVENT, { active, ids: cleaned, token }) : null
+    cleaned.length || active ? requestDraftOnce('get', GET_DRAFT_EVENT, { active, held: opts?.held, ids: cleaned, token }) : null
 
   if (!promise) {
     return Promise.resolve(null)
@@ -670,13 +724,17 @@ export const requestComposerGetDraft = (
  *  re-renders through `renderComposerContents`, so `@`-ref / `/`-command
  *  tokens hydrate as chips exactly like official paste). Returns false when
  *  no mounted surface answers; never writes another session's composer. */
-export const requestComposerSetDraft = (ids: string[], text: string, opts?: { active?: boolean }): Promise<boolean> => {
+export const requestComposerSetDraft = (
+  ids: string[],
+  text: string,
+  opts?: { active?: boolean; held?: boolean }
+): Promise<boolean> => {
   const cleaned = [...new Set(ids.map(id => id?.trim()).filter(Boolean))] as string[]
   const active = opts?.active === true
   const token = ++draftToken
 
   const promise =
-    cleaned.length || active ? requestDraftOnce('set', SET_DRAFT_EVENT, { active, ids: cleaned, text, token }) : null
+    cleaned.length || active ? requestDraftOnce('set', SET_DRAFT_EVENT, { active, held: opts?.held, ids: cleaned, text, token }) : null
 
   return promise ? promise.then(reply => reply?.ok === true) : Promise.resolve(false)
 }
@@ -690,7 +748,7 @@ export const requestComposerSetDraft = (ids: string[], text: string, opts?: { ac
  *  answers with the live text; `write` replaces the draft and reports success. */
 export const onComposerDraftRequests = (
   address: { getIds: () => string[]; isActive: () => boolean },
-  handlers: { read: () => null | string; write: (text: string) => boolean }
+  handlers: { read: (held?: boolean) => null | string; write: (text: string, held?: boolean) => boolean }
 ) => {
   if (typeof window === 'undefined') {
     return () => undefined
@@ -731,11 +789,11 @@ export const onComposerDraftRequests = (
     if (e.type === GET_DRAFT_EVENT) {
       window.dispatchEvent(
         new CustomEvent<DraftReplyDetail>(DRAFT_REPLY_EVENT, {
-          detail: { text: handlers.read(), token: e.detail.token }
+          detail: { text: handlers.read(e.detail.held), token: e.detail.token }
         })
       )
     } else if (e.type === SET_DRAFT_EVENT) {
-      const ok = handlers.write(e.detail.text ?? '')
+      const ok = handlers.write(e.detail.text ?? '', e.detail.held)
 
       window.dispatchEvent(
         new CustomEvent<DraftReplyDetail>(DRAFT_REPLY_EVENT, { detail: { ok, token: e.detail.token } })
@@ -751,6 +809,13 @@ export const onComposerDraftRequests = (
     window.removeEventListener(SET_DRAFT_EVENT, listener)
   }
 }
+
+let submitOutcome: boolean | Promise<boolean> = true
+
+/** Whether a chat took the request {@link requestComposerSubmit} just handed over. False when the
+ * composer refused it (the chat still loading, read-only or changing backend). A refused visible
+ * request waits in the queue; a hidden one shows nowhere, so its sender has to ask. */
+export const composerSubmitOutcome = (): boolean | Promise<boolean> => submitOutcome
 
 /** Submit a prompt through a composer as if the user typed + sent it. Lets
  * external panels (e.g. the review pane's "let the agent ship it" button) hand
@@ -779,30 +844,31 @@ export const requestComposerSubmit = (
     return false
   }
 
-  dispatchNow<SubmitDetail>(SUBMIT_EVENT, {
+  const detail: SubmitDetail = {
     surfaceId,
     target: resolvedTarget,
     text: trimmed,
     ...(displayKind ? { displayKind } : {})
-  })
+  }
+
+  dispatchNow<SubmitDetail>(SUBMIT_EVENT, detail)
+  submitOutcome = detail.accepted ?? false
 
   return true
 }
 
 // A popped-out Browser is a separate renderer, so its Comment Mode cannot use
 // this file's window-local CustomEvent bus directly. The source renderer pins
-// an exact target + surface id before opening the pop-out; accept the batch only
-// while that exact surface is still visible. Never fall through to `active`.
+// the exact chat before opening the pop-out; accept the batch only while that chat
+// is on screen, in whichever pane. Never fall through to `active`.
 subscribePreviewAnnotateHandoff(async request => {
   if (request.destination.kind !== 'composer') {
     return null
   }
 
-  const { surfaceId, target } = request.destination
-  const typedTarget = target as ComposerTarget
-  const surface = queryVisible<HTMLElement>(`[data-composer-target="${cssEscape(typedTarget)}"]`)
+  const typedTarget = composerForDestination(request.destination) as ComposerTarget | null
 
-  if (!surface || surface.dataset.composerSurfaceId !== surfaceId) {
+  if (!typedTarget) {
     return { error: 'The original chat composer is no longer visible.', ok: false }
   }
 
@@ -843,9 +909,7 @@ const visibleModelMenuSurfaces = (): HTMLElement[] =>
     ? []
     : queryAllVisible<HTMLElement>('[data-composer-target]').filter(el => !el.closest('[data-route-covered]'))
 
-/** The chat surface inside the zone the pointer is over, if any. Mirrors the
- *  tab verbs' hover-first targeting (`tabTargetGroupId`, #74447): the model
- *  hotkey lands in the pane you're pointing at without clicking into it first.
+/** The chat surface inside the zone the pointer is over, if any.
  *  Hidden keep-alive tabs and route-covered surfaces are skipped. */
 const composerTargetInHoveredZone = (surfaces: readonly HTMLElement[]): ComposerTarget | null => {
   const zone = $hoveredTreeGroup.get()
@@ -860,8 +924,8 @@ const composerTargetInHoveredZone = (surfaces: readonly HTMLElement[]): Composer
 }
 
 /** Toggle ONE composer's model menu — the `composer.modelPicker` hotkey.
- *  Targets the pane under the pointer first (the tab-verb convention), then
- *  the active visible composer. Returns false when no visible chat surface is
+ *  Targets the chat in use, never another one the pointer rests on; only when
+ *  that chat is off screen does the pointer pick one. Returns false when no visible chat surface is
  *  on screen (settings, library, profiles…), so the caller can fall back to the
  *  full model-picker dialog instead of dispatching into a hidden pill. The
  *  hotkey passes `now`: the next key is already meant for the menu's search. */
@@ -872,7 +936,6 @@ export const requestModelMenuToggle = ({ now = false } = {}): boolean => {
     return false
   }
 
-  const hovered = composerTargetInHoveredZone(surfaces)
   const active = resolveActive('modelMenu')
   const activeVisible = surfaces.some(el => el.dataset.composerTarget === active)
   const fallback = (surfaces[0]?.dataset.composerTarget as ComposerTarget | undefined) ?? active
@@ -880,7 +943,7 @@ export const requestModelMenuToggle = ({ now = false } = {}): boolean => {
   const send = now ? dispatchNow : dispatch
 
   send<{ target: ComposerTarget }>(MODEL_MENU_EVENT, {
-    target: hovered ?? (activeVisible ? active : fallback)
+    target: activeVisible ? active : (composerTargetInHoveredZone(surfaces) ?? fallback)
   })
 
   return true
@@ -980,6 +1043,11 @@ export const focusComposerInput = (el: HTMLElement | null) => {
   window.requestAnimationFrame(retry)
   window.setTimeout(retry, 0)
 }
+
+/** *target* is a chat's message box. The editor of an earlier message shares its input slot, not its root. */
+export const isMessageBoxInput = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  Boolean(target.closest(`[data-slot="composer-root"] [data-slot="${RICH_INPUT_SLOT}"]`))
 
 /** Take focus off a composer editor on purpose (another surface takes the keyboard): retries queued by
  *  an earlier {@link focusComposerInput} must not hand it back. */

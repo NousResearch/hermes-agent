@@ -18,6 +18,10 @@ def _codex_agent(**over):
         _base_url_hostname="chatgpt.com",
         _base_url_lower="https://chatgpt.com/backend-api/codex",
         codex_responses_native_compaction=True,
+        _native_compaction_rejected=False,
+        codex_responses_compact_threshold=None,
+        runtime_capabilities=None,
+        capabilities={},
         compression_enabled=True,
         _codex_reasoning_replay_enabled=True,
         context_compressor=SimpleNamespace(threshold_tokens=765_000),
@@ -100,7 +104,7 @@ def test_context_breakdown_counts_only_a_replayable_checkpoint_and_preserves_the
 
 def test_checkpoint_invalidates_the_pre_compaction_meter_until_usage_arrives():
     from agent.compaction.ui.display import context_usage_fields
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     comp = ContextCompressor(model="fixture", config_context_length=100_000, quiet_mode=True)
     agent = _codex_agent(context_compressor=comp)

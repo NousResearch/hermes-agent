@@ -4,12 +4,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.auxiliary_error_policy import benches_provider, same_key_retry
 from agent.error_classifier import (
     ClassifiedError,
     FailoverReason,
     PROVIDER_STREAM_NON_JSON_ERROR_CODE,
     classify_api_error,
     is_reasoning_field_rejection,
+    names_quota_exhaustion,
     _extract_status_code,
 )
 from tests.hermes_cli.anon_portal import make_jwt
@@ -370,6 +372,29 @@ class TestClassifyApiError:
         result = classify_api_error(e, provider="anthropic", model="claude-opus-5")
         assert result.reason == FailoverReason.rate_limit
         assert result.retryable is True
+
+    @pytest.mark.parametrize("body, waits", [
+        # A per-minute token or request throttle typed as a quota error.
+        ({"message": "429 tpm exhausted\ntpm exhausted (type=quota_exceeded_error param=8)",
+          "type": "quota_exceeded_error", "param": 8}, True),
+        ({"message": "rpm quota exceeded for this key", "type": "quota_exceeded"}, True),
+        # A spent plan or balance that only quotes its per-minute allowance.
+        ({"message": "Your plan quota is exhausted; the plan TPM is 1000", "type": "quota_exceeded_error"}, False),
+        ({"message": "Insufficient credits. Plan limits: 20 RPM", "type": "quota_exceeded"}, False),
+        ({"message": "tpm exhausted", "code": "insufficient_quota"}, False),
+    ])
+    def test_429_naming_a_spent_minute_window_waits_and_a_spent_plan_stops(self, body, waits):
+        """Billing benches the key and ends the turn; a per-minute window reopens in seconds.
+        Port of can1357/oh-my-pi#13256, with its account-quota counterexample."""
+        body = {"error": body}
+        error = MockAPIError(f"Error code: 429 - {body}", status_code=429, body=body)
+        result = classify_api_error(error, provider="openai", model="gpt-5.5")
+        assert (result.reason, result.retryable) == (
+            (FailoverReason.rate_limit, True) if waits else (FailoverReason.billing, False))
+        if waits:  # the key pool sizes its bench from the same wording: seconds, not the hour of a spent plan
+            assert not names_quota_exhaustion(str(error))
+        # Background calls (titles, summaries) read it as a rate limit, not as a spent account that benches the provider.
+        assert (same_key_retry(result), benches_provider(result)) == (waits, not waits)
 
     def test_alibaba_rate_increased_too_quickly(self):
         """Alibaba/DashScope returns a unique throttling message.
@@ -1138,6 +1163,54 @@ class TestAdversarialEdgeCases:
         result = classify_api_error(e, provider="openrouter")
         assert result.reason == FailoverReason.rate_limit
 
+    def test_400_subscription_sharing_usage_limit_is_rate_limit(self):
+        """A relay forwards ChatGPT's subscription quota wall verbatim as HTTP 400 (#181661). The
+        body names a usage limit and a reset hint ("try again after their usage limit resets"), the
+        shape 402/429 already split into rate_limit: back off and retry, do not abort."""
+        message = (
+            "chatgpt/gpt-5: model — streaming upstream error: invalid_request_error: The ChatGPT "
+            "user has reached their Subscription Sharing usage limit. Ask the user to try again "
+            "after their usage limit resets or use an API key instead. (HTTP 400)"
+        )
+        body = {"error": {"message": message, "type": "invalid_request_error", "code": "bad_request"}}
+        result = classify_api_error(
+            MockAPIError(f"Error code: 400 - {body}", status_code=400, body=body),
+            provider="custom", model="balanced", base_url="http://127.0.0.1:20128/v1",
+        )
+        assert result.reason == FailoverReason.rate_limit
+        assert result.retryable is True
+        assert result.should_rotate_credential is True
+        assert result.should_fallback is True
+
+    def test_400_reset_less_usage_limit_stays_format_error(self):
+        """Negative control: usage-limit wording without any reset/retry signal is not a quota
+        wall a wait clears, so a 400 still aborts as format_error instead of rotating."""
+        body = {"error": {"message": "Your account has reached its usage limit.", "code": "bad_request"}}
+        result = classify_api_error(
+            MockAPIError(f"Error code: 400 - {body}", status_code=400, body=body),
+            provider="custom", model="balanced",
+        )
+        assert result.reason == FailoverReason.format_error
+        assert result.retryable is False
+
+    def test_400_usage_limit_phrase_does_not_sweep_request_validation(self):
+        """Negative control: a recognized request-validation 400 (``unknown_parameter``) keeps its format_error
+        abort even when the body also carries usage-limit wording and a Retry-After header: the request shape is
+        decided before the quota split, so no transient signal makes a malformed field name retryable (#181661)."""
+        body = {"error": {
+            "message": "unknown_parameter: 'usage_limit_window' is not a field; the account has "
+                       "reached its usage limit.",
+            "type": "invalid_request_error", "param": "usage_limit_window", "code": "unknown_parameter",
+        }}
+        result = classify_api_error(
+            MockAPIError(f"Error code: 400 - {body}", status_code=400, body=body,
+                         headers={"Retry-After": "30"}),
+            provider="custom", model="balanced",
+        )
+        assert result.reason == FailoverReason.format_error
+        assert result.retryable is False
+        assert result.should_rotate_credential is False
+
 
     def test_400_anthropic_extra_usage_exhausted(self):
         """Anthropic returns 400 with 'out of extra usage' when the user's
@@ -1617,13 +1690,29 @@ class TestThrottleVsOverflowDisambiguation:
 class TestExpandedOverflowPatterns:
     """New provider overflow wordings route into compression recovery."""
 
-    def test_maximum_allowed_input_length_is_overflow(self):
-        # Together/Fireworks-style wording — matched no pattern before.
-        e = Exception(
-            "Input length 131393 exceeds the maximum allowed input length "
-            "of 131040 tokens."
+    @pytest.mark.parametrize("msg", [
+        "Input length 131393 exceeds the maximum allowed input length of 131040 tokens.",  # Together/Fireworks
+        "Input exceeds the context limit (1048568 tokens). Please shorten the input.",  # BytePlus Ark (kilocode#15479)
+    ])
+    def test_provider_overflow_wording_is_overflow(self, msg):
+        result = classify_api_error(MockAPIError(msg, status_code=400), provider="custom", model="m")
+        assert result.reason == FailoverReason.context_overflow
+        assert result.should_compress is True
+
+    def test_zai_prompt_too_long_400_is_overflow(self):
+        # Z.AI/GLM: 400 `{"code":"1261","message":"Prompt too long"}` — no "is", so only the
+        # Anthropic "prompt is too long" pattern existed and the 400 fell through to the
+        # non-retryable format-error verdict, ending the turn instead of compacting
+        # (port of earendil-works/pi 0e283203c).
+        import httpx
+        import openai
+
+        body = {"error": {"code": "1261", "message": "Prompt too long"}}
+        response = httpx.Response(
+            400, json=body, request=httpx.Request("POST", "https://api.z.ai/api/paas/v4/chat/completions"),
         )
-        result = classify_api_error(e, provider="together", model="m")
+        e = openai.APIStatusError("Prompt too long", response=response, body=body)
+        result = classify_api_error(e, provider="zai", model="glm-5", base_url="https://api.z.ai/api/paas/v4")
         assert result.reason == FailoverReason.context_overflow
         assert result.should_compress is True
 
@@ -1646,6 +1735,16 @@ class TestExpandedOverflowPatterns:
         )
         result = classify_api_error(e, provider="openrouter", model="m")
         assert result.reason == FailoverReason.context_overflow
+
+    @pytest.mark.parametrize("msg", [
+        "max_completion_tokens (200000) exceeds the context limit (131072)",
+        "The requested output exceeds the context limit of this model",
+    ])
+    def test_output_limit_complaint_does_not_compact(self, msg):
+        # Only the input can be shortened: compacting for these would throw history away for nothing.
+        result = classify_api_error(MockAPIError(msg, status_code=400), provider="custom", model="m")
+        assert result.reason == FailoverReason.format_error
+        assert result.should_compress is False
 
 
 class TestServerInjectedParameterRejection:

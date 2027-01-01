@@ -101,6 +101,7 @@ import { useI18n } from "@/i18n";
 import type { Translations } from "@/i18n/types";
 import { PluginPage, PluginSlot, usePlugins } from "@/plugins";
 import type { PluginManifest } from "@/plugins";
+import { partitionPluginRoutes } from "@/plugins/overrides";
 import { useTheme } from "@/themes";
 import { isDashboardEmbeddedChatEnabled } from "@/lib/dashboard-flags";
 import { latchChatActivation } from "@/lib/chat-activation";
@@ -312,16 +313,7 @@ function buildRoutes(
   path: string;
   element: ReactNode;
 }> {
-  const byOverride = new Map<string, PluginManifest>();
-  const addons: PluginManifest[] = [];
-
-  for (const m of manifests) {
-    if (m.tab.override) {
-      byOverride.set(m.tab.override, m);
-    } else {
-      addons.push(m);
-    }
-  }
+  const { byOverride, addons } = partitionPluginRoutes(manifests);
 
   const routes: Array<{
     key: string;

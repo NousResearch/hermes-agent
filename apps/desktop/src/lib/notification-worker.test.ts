@@ -13,18 +13,28 @@ const SCOPE = 'https://hermes.example/hermes/'
 const TAB_QUERY = 'hermes:tab-query'
 
 class FakeWindowClient {
+  focusError: Error | null = null
   focused = 0
+  /** WindowClient.id: one per client, as the browser reports it. */
+  id: string
   messages: unknown[] = []
-  queries = 0
+  /** The notifier id this tab answers when the worker asks for the id its notifications carry; null never answers. */
+  notifierId: null | string
+  queries: number
+  url: string
 
-  /** *id*: what the tab answers when the worker asks for the id its notifications carry; null never answers. */
-  constructor(
-    public url: string,
-    public id: null | string = null,
-    public clientId: string = ''
-  ) {}
+  constructor(url: string, notifierId: null | string = null, id = '') {
+    this.queries = 0
+    this.url = url
+    this.notifierId = notifierId
+    this.id = id
+  }
 
   async focus() {
+    if (this.focusError) {
+      throw this.focusError
+    }
+
     this.focused += 1
 
     return this
@@ -34,8 +44,8 @@ class FakeWindowClient {
     if ((message as { type?: unknown }).type === TAB_QUERY) {
       this.queries += 1
 
-      if (this.id !== null) {
-        ports[0]?.postMessage(this.id)
+      if (this.notifierId !== null) {
+        ports[0]?.postMessage(this.notifierId)
       }
 
       return
@@ -129,7 +139,7 @@ async function startWorker(windows: FakeWindowClient[], indexedDB?: ReturnType<t
   const listeners = new Map<string, Listener>()
 
   const clients = {
-    get: vi.fn(async (id: string) => windows.find(w => w.clientId === id)),
+    get: vi.fn(async (id: string) => windows.find(w => w.id === id)),
     matchAll: vi.fn(async () => windows),
     openWindow: vi.fn(async (_url: string) => null)
   }
@@ -257,7 +267,7 @@ describe('notification worker', () => {
     const worker = await startWorker([other, frozen, third])
 
     await worker.click({ focusSessionId: 'stored-1', profile: 'research', tab: 'tab-a' })
-    frozen.id = 'tab-d'
+    frozen.notifierId = 'tab-d'
     await worker.click({ focusSessionId: 'stored-2', profile: 'research', tab: 'tab-a' })
 
     expect(worker.clients.openWindow.mock.calls).toEqual([
@@ -522,6 +532,95 @@ describe('notification worker', () => {
     expect([remainingLocal.focused, remainingLocal.messages]).toEqual([0, []])
   })
 
+  it('still answers a click whose originating tab vanished between lookup and focus', async () => {
+    // clients.get() still hands back the originating tab, but the browser has already destroyed it:
+    // without a catch, the rejection escapes notificationclick's waitUntil.
+    const vanished = new FakeWindowClient(SCOPE, null, 'client-origin')
+    vanished.focusError = new TypeError('The client was destroyed.')
+    const reloaded = new FakeWindowClient(SCOPE, 'tab-origin', 'client-reloaded')
+    const worker = await startWorker([reloaded])
+    worker.clients.get.mockResolvedValue(vanished)
+
+    await worker.click({ clientId: 'client-origin', focusSessionId: 'alpha', profile: 'owned', tab: 'tab-origin' })
+
+    expect(vanished.messages).toEqual([{ sessionId: 'alpha', type: 'hermes:focus-session' }])
+    expect([reloaded.focused, reloaded.messages]).toEqual([1, [{ sessionId: 'alpha', type: 'hermes:focus-session' }]])
+    expect(worker.clients.openWindow).not.toHaveBeenCalled()
+  })
+
+  it('opens the captured owner URL when the tab it selected vanished before focus and no tab remains', async () => {
+    const vanished = new FakeWindowClient(SCOPE, null, 'client-origin')
+    vanished.focusError = new TypeError('The client was destroyed.')
+    const worker = await startWorker([])
+    worker.clients.get.mockResolvedValue(vanished)
+
+    await worker.click({ clientId: 'client-origin', focusSessionId: 'alpha', profile: 'owned', tab: 'tab-origin' })
+
+    expect(worker.clients.openWindow).toHaveBeenCalledWith(`${SCOPE}?profile=owned#/alpha`)
+  })
+
+  it('keeps the click promise settled when the browser refuses the fallback window', async () => {
+    const worker = await startWorker([])
+    worker.clients.openWindow.mockRejectedValue(new TypeError('The user denied permission.'))
+
+    await worker.click({ clientId: 'gone', focusSessionId: 'alpha', profile: 'owned' })
+
+    expect(worker.clients.openWindow).toHaveBeenCalledWith(`${SCOPE}?profile=owned#/alpha`)
+  })
+
+  it('posts the focus request only once to a tab that refuses focus across every lookup', async () => {
+    // The same live WindowClient answers the captured id, the recorded notifier and the id query.
+    const dead = new FakeWindowClient(SCOPE, 'tab-origin', 'client-origin')
+    dead.focusError = new TypeError('The client was destroyed.')
+    const worker = await startWorker([dead])
+    await worker.postFrom({ id: 'client-origin' }, { tab: 'tab-origin', type: 'hermes:client-id' })
+
+    await worker.click({ clientId: 'client-origin', focusSessionId: 'alpha', profile: 'owned', tab: 'tab-origin' })
+
+    expect(dead.messages).toEqual([{ sessionId: 'alpha', type: 'hermes:focus-session' }])
+    expect(worker.clients.openWindow).toHaveBeenCalledWith(`${SCOPE}?profile=owned#/alpha`)
+  })
+
+  it('falls back from a dead recorded notifier tab to the live tab answering the same id', async () => {
+    const dead = new FakeWindowClient(SCOPE, 'tab-origin', 'client-origin')
+    dead.focusError = new TypeError('The client was destroyed.')
+    const reloaded = new FakeWindowClient(SCOPE, 'tab-origin', 'client-reloaded')
+    const worker = await startWorker([reloaded])
+    worker.clients.get.mockImplementation(async (id: string) => (id === 'client-origin' ? dead : undefined))
+    await worker.postFrom({ id: 'client-origin' }, { tab: 'tab-origin', type: 'hermes:client-id' })
+
+    await worker.click({ clientId: 'client-origin', focusSessionId: 'alpha', profile: 'owned', tab: 'tab-origin' })
+
+    expect(dead.messages).toHaveLength(1)
+    expect([reloaded.focused, reloaded.messages]).toEqual([1, [{ sessionId: 'alpha', type: 'hermes:focus-session' }]])
+    expect(worker.clients.openWindow).not.toHaveBeenCalled()
+  })
+
+  it('opens the captured owner URL when the only tab answering the notifier id refuses focus', async () => {
+    const dead = new FakeWindowClient(SCOPE, 'tab-origin', 'client-dead')
+    dead.focusError = new TypeError('The client was destroyed.')
+    const worker = await startWorker([dead])
+
+    await worker.click({ focusSessionId: 'alpha', profile: 'owned', tab: 'tab-origin' })
+
+    expect(dead.messages).toEqual([{ sessionId: 'alpha', type: 'hermes:focus-session' }])
+    expect(worker.clients.openWindow).toHaveBeenCalledWith(`${SCOPE}?profile=owned#/alpha`)
+  })
+
+  it('focuses the next remaining Webapp tab for a session-less alert when the selected tab refuses focus', async () => {
+    const dead = new FakeWindowClient(SCOPE, 'tab-a', 'client-a')
+    dead.focusError = new TypeError('The client was destroyed.')
+    const live = new FakeWindowClient(SCOPE, 'tab-b', 'client-b')
+    const worker = await startWorker([dead, live])
+    worker.clients.get.mockImplementation(async (id: string) => (id === 'client-a' ? dead : undefined))
+
+    await worker.click({ clientId: 'client-a', profile: 'default', tab: 'tab-missing' })
+
+    expect([dead.focused, dead.messages]).toEqual([0, []])
+    expect([live.focused, live.messages]).toEqual([1, []])
+    expect(worker.clients.openWindow).not.toHaveBeenCalled()
+  })
+
   it('still focuses a remaining Webapp tab for a session-less notification after the notifying tab closed', async () => {
     const remaining = new FakeWindowClient(SCOPE, 'tab-b', 'client-b')
     const worker = await startWorker([remaining])
@@ -543,7 +642,7 @@ describe('notification worker', () => {
 
     const active = {
       postMessage: (data: unknown, ports: readonly MessagePort[] = []) =>
-        worker.postFrom({ id: origin.clientId }, data, ports)
+        worker.postFrom({ id: origin.id }, data, ports)
     }
     const registration = {
       active,

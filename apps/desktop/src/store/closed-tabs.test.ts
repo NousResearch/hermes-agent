@@ -11,6 +11,7 @@ const tilePane = (id: string) => `session-tile:${id}`
 describe('⌘⇧T reopens closed side/tool panes in LIFO order with chat tiles', () => {
   beforeEach(() => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     vi.resetModules()
   })
 

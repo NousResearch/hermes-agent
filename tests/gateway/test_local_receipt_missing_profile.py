@@ -109,3 +109,61 @@ async def test_secondary_receipt_restores_without_losing_its_owner(tmp_path, mon
                 close_stores_under(owner.persistence.scope.profile_dir)
         for _, home in homes:
             process_ownership.release(home)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('route', ['legacy_main', 'other_profile'])
+async def test_secondary_owner_deletes_an_unopenable_chat_by_its_receipt_route(tmp_path, monkeypatch, route):
+    """#155582: a served secondary's unopenable chat is deletable by the principal its receipt names when the receipt's
+    route is this profile's, including the unpromoted ``agent:main:local:`` route its standalone build wrote
+    (``_promote_legacy_local_route``); a route of another profile's namespace keeps the refusal."""
+    from gateway import run
+    from gateway.run import _profile_runtime_scope
+    from gateway.run_runtime import initialize_gateway_runtime
+    from gateway.runtime_ownership import process_ownership
+    from gateway.session_contract import SessionActor
+    from gateway.session_local import create_local_session
+    from gateway.session_mutations import mutate_session, retire_live_sessions
+    from persistence.core.errors import AuthorityRefusal
+
+    monkeypatch.setattr(run, '_load_gateway_config', lambda: {'platform_toolsets': {'cli': []}})
+    root, homes = _reserve_homes(tmp_path, monkeypatch, names=('alpha',))
+    process_ownership.reserve([home for _, home in homes])
+    runner = None
+    try:
+        runner = _runner(root, homes)
+        await initialize_gateway_runtime(runner)
+        home = homes[1][1]
+        authority = runner.session_authorities.for_home(home)
+        actor = SessionActor('owner', authority.profile_id,
+                          frozenset({'session:create', 'session:read', 'session:control'}), 'socket')
+        with _profile_runtime_scope(home, {}):
+            ref = create_local_session(authority, actor, {'request_id': 'old-desktop', 'source': 'gui',
+                'cwd': str(tmp_path), 'model': 'frozen', 'toolsets': []})
+        retire_live_sessions(authority, [ref.session_id])
+        receipt = _receipt(authority.persistence, ref.session_id)
+        receipt.pop('policy')  # unopenable: nothing restores it, so delete is its way out
+        if route == 'legacy_main':
+            _legacy_main(receipt, root)
+        else:
+            receipt['route'] = receipt['route'].replace('agent:alpha:', 'agent:beta:')
+        raw_holder(authority.persistence)._execute_write(lambda conn: conn.execute(
+            'UPDATE state_meta SET value=? WHERE key=?', (json.dumps(receipt), policy_key(ref.session_id))))
+
+        def delete():
+            return mutate_session(authority, actor, ref, {
+                'session_id': ref.session_id, 'request_id': 'delete', 'expected_generation': 0, 'operation': 'delete',
+                'expected_revision': authority.persistence.sessions.get(ref.session_id).runtime_revision, 'payload': {}})
+        with _profile_runtime_scope(home, {}):
+            if route == 'other_profile':
+                with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
+                    await delete()
+                assert authority.persistence.sessions.get(ref.session_id) is not None
+                return
+            assert (await delete())['deleted_ids'] == [ref.session_id]
+        assert authority.persistence.sessions.get(ref.session_id) is None
+    finally:
+        for owner in getattr(runner, 'session_authorities', ()):
+            close_stores_under(owner.persistence.scope.profile_dir)
+        for _, home in homes:
+            process_ownership.release(home)

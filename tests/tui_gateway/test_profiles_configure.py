@@ -97,3 +97,21 @@ def test_configure_under_ignore_user_config_writes_nothing(profile_dir, monkeypa
     assert "--ignore-user-config" in resp["error"]["message"]
     assert not (profile_dir / "SOUL.md").exists()
     assert (profile_dir / "config.yaml").read_text(encoding="utf-8") == before
+
+
+def test_describe_reports_an_unreadable_soul_instead_of_an_empty_one(profile_dir, monkeypatch):
+    """An editor that is handed ``""`` for a file nobody could read saves that emptiness over it."""
+    soul = profile_dir / "SOUL.md"
+    soul.write_text("# Persona", encoding="utf-8")
+    read_text = Path.read_text
+
+    def refuse(self, *args, **kwargs):
+        if self == soul:
+            raise PermissionError(13, "Permission denied")
+        return read_text(self, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "read_text", refuse)
+        resp = server._methods["profiles.describe"](1, {"name": "bot"})
+    assert "Could not read SOUL.md" in resp["error"]["message"]
+    assert _call("profiles.describe", {})["soul"] == "# Persona"

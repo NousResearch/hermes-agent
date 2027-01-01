@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ClientSessionState } from '@/app/types'
 import { chatMessageText, textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { noteSentSubmission } from '@/store/sent-submissions'
 
 import { renderMessageStream } from './test-harness'
 
@@ -590,5 +591,102 @@ describe('peer client user messages on an open Desktop session', () => {
 
     expect(h.state().messages.find(m => m.id === 'user-desk')?.rowId).toBeUndefined()
     expect(hydrate).toHaveBeenCalledTimes(1)
+  })
+
+  // Stored order is start order. `acked`: the send's receipt already bound its stored row.
+  it.each([{ acked: false }, { acked: true }])(
+    'draws a turn another window ran first above the message sent from here (acked: $acked)',
+    ({ acked }) => {
+      const states = seededState([
+        { id: '1-user', role: 'user', rowId: 1, parts: [textPart('U1')] },
+        { id: '2-assistant', role: 'assistant', rowId: 2, parts: [textPart('A1')] },
+        { id: 'user-mine', submissionId: 'mine', role: 'user', parts: [textPart('U3')], ...(acked && { rowId: 5 }) }
+      ])
+
+      states.set(SID, { ...states.get(SID)!, awaitingResponse: true, busy: true })
+      noteSentSubmission('mine')
+
+      const h = renderMessageStream(SID, { states })
+      const shown = () => h.state().messages.map(message => chatMessageText(message))
+
+      const receipt = (user: number, submission: string) => ({
+        complete: true,
+        final_assistant_row_id: user + 1,
+        row_ids: [user, user + 1],
+        submission_id: submission,
+        user_row_id: user,
+        user_row_ids: [user]
+      })
+
+      h.handleEvent({
+        session_id: SID,
+        type: 'message.start',
+        payload: { turn_id: 'turn-theirs', user_submission_id: 'theirs', user_text: 'U2' }
+      })
+      expect(shown()).toEqual(['U1', 'A1', 'U2', 'U3'])
+
+      h.handleEvent({ session_id: SID, type: 'message.interim', payload: { text: 'A2 so far' } })
+      expect(shown()).toEqual(['U1', 'A1', 'U2', 'A2 so far', 'U3'])
+
+      h.handleEvent({
+        session_id: SID,
+        type: 'message.complete',
+        payload: { text: 'A2', persisted_turn: receipt(3, 'theirs') }
+      })
+      expect(shown()).toEqual(['U1', 'A1', 'U2', 'A2', 'U3'])
+
+      h.handleEvent({
+        session_id: SID,
+        type: 'message.start',
+        payload: { turn_id: 'turn-mine', user_submission_id: 'mine', user_text: 'U3' }
+      })
+      h.handleEvent({
+        session_id: SID,
+        type: 'message.complete',
+        payload: { text: 'A3', persisted_turn: receipt(5, 'mine') }
+      })
+
+      expect(shown()).toEqual(['U1', 'A1', 'U2', 'A2', 'U3', 'A3'])
+      expect(h.state().messages.find(message => message.id === 'user-theirs')?.rowId).toBe(3)
+      expect(h.state().messages.find(message => message.id === 'user-mine')?.rowId).toBe(5)
+    }
+  )
+
+  // A window that missed a turn can read it from stored history before the missed events are read back.
+  it('draws a missed turn once when stored history already shows it', () => {
+    const h = renderMessageStream(SID, {
+      states: seededState([
+        { id: 'row-3', role: 'user', rowId: 3, submissionId: 'theirs', parts: [textPart('U2')] },
+        { id: 'row-4', role: 'assistant', rowId: 4, parts: [textPart('A2')] },
+        { id: 'user-mine', role: 'user', submissionId: 'mine', parts: [textPart('U3')] }
+      ])
+    })
+
+    h.states.set(SID, { ...h.state(), awaitingResponse: true, busy: true })
+    noteSentSubmission('mine')
+
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.start',
+      payload: { turn_id: 'turn-theirs', user_submission_id: 'theirs', user_text: 'U2' }
+    })
+    h.handleEvent({ session_id: SID, type: 'message.delta', payload: { text: 'A2' } })
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.complete',
+      payload: {
+        text: 'A2',
+        persisted_turn: {
+          complete: true,
+          final_assistant_row_id: 4,
+          row_ids: [3, 4],
+          submission_id: 'theirs',
+          user_row_id: 3,
+          user_row_ids: [3]
+        }
+      }
+    })
+
+    expect(h.state().messages.map(message => message.id)).toEqual(['row-3', 'row-4', 'user-mine'])
   })
 })

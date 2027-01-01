@@ -10,4 +10,7 @@ it.each(['en', 'ja'])('formats relative times in the selected %s locale', locale
       expect(relativeTime(count * size, 0, locale)).toBe(format.format(count, unit))
     }
   }
+
+  // Rounds up to a full unit: never "60 min. ago".
+  expect(relativeTime(-59.6 * MINUTE, 0, locale)).toBe(format.format(-1, 'hour'))
 })

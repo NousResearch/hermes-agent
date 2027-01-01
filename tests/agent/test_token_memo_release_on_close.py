@@ -50,8 +50,8 @@ def test_compression_evicts_the_bodies_the_summary_replaced(tmp_path, monkeypatc
     import os
     from unittest.mock import MagicMock, patch
 
-    from agent import conversation_compression
-    from agent.conversation_compression import CompressionCommitFence
+    from agent.compaction import conversation_compression
+    from agent.compaction.conversation_compression import CompressionCommitFence
     from tests.fixtures.storage_seed import seed_session
 
     db = storage_handle(tmp_path)

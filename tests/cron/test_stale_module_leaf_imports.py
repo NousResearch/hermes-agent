@@ -7,8 +7,23 @@ These tests model the field failure directly: a foundational module remains in
 
 from __future__ import annotations
 
-import logging
+import importlib
+import sys
 from types import SimpleNamespace
+
+import session_rules.turns
+
+
+def test_fresh_tool_executor_ignores_stale_turns(monkeypatch):
+    # Model a CLI that cached session_rules.turns at prewarm, then loads the tool executor from the
+    # updated files on its first tool call: the executor must not ask the stale module for new names.
+    monkeypatch.delattr(session_rules.turns, "tool_call_name", raising=False)
+    monkeypatch.delitem(sys.modules, "agent.tool_executor", raising=False)
+
+    tool_executor = importlib.import_module("agent.tool_executor")
+
+    assert tool_executor.tool_call_name({"function": {"name": "read_file"}}) == "read_file"
+
 
 def test_primary_client_ignores_stale_auxiliary_router(monkeypatch):
     from agent import agent_runtime_helpers, auxiliary_client
@@ -27,11 +42,6 @@ def test_primary_client_ignores_stale_auxiliary_router(monkeypatch):
     from agent import process_bootstrap
 
     monkeypatch.setattr(process_bootstrap, "OpenAI", fake_openai)
-    monkeypatch.setattr(
-        agent_runtime_helpers,
-        "_ra",
-        lambda: SimpleNamespace(logger=logging.getLogger(__name__)),
-    )
     agent = SimpleNamespace(
         provider="openai-codex",
         _build_keepalive_http_client=lambda *_args, **_kwargs: None,

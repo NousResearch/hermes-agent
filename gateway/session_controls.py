@@ -285,6 +285,7 @@ _HANDLER_MODULES = (
     'hello', 'llm_oneshot', 'teammate_waits', 'images', 'complete_path', 'prune', 'prompt_history', 'usage',
     'active_list', 'viewer_automation', 'reactions', 'clarify_lock', 'connections', 'handoff', 'control_actions',
     'onboarding', 'stored_reads', 'inbox', 'worktrees', 'setup', 'detached_workers',
+    'mcp_apps',
 )
 
 

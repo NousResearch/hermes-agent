@@ -21,7 +21,8 @@ logger = logging.getLogger(__name__)
 
 
 def turn_view_session(owner):
-    live = owner[0].sessions.get(owner[1]) if owner is not None else None
+    sessions = getattr(owner[0], 'sessions', None) if owner is not None else None
+    live = sessions.get(owner[1]) if sessions else None
     return app_host.view_session(getattr(live, 'mcp_view_key', ''))
 
 

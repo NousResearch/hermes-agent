@@ -49,6 +49,12 @@ def _seen(result: subprocess.CompletedProcess) -> tuple[int, str, str]:
     return result.returncode, stdout, result.stderr
 
 
+# What bash itself reports for these four depends on its version: the 3.2 macOS still ships gives
+# a syntax error under ``eval`` status 1 where current bash gives 2, and drops a backslash that
+# ends the command. They are compared with the same shell's plain ``eval``, not with the table.
+_VARIES_BY_BASH = ("echo 'unbalanced", 'echo "unbalanced', "echo $(echo unclosed", "echo hi \\")
+
+
 @pytest.mark.parametrize(
     ("command", "exit_code", "stdout"),
     [
@@ -69,6 +75,9 @@ def _seen(result: subprocess.CompletedProcess) -> tuple[int, str, str]:
 def test_capturing_pipestatus_changes_nothing_the_model_sees(command, exit_code, stdout):
     """The capture is side data: the shell's own ``$?`` and output, no wrapper text."""
     seen_code, seen_stdout, seen_stderr = _seen(_run_result(command))
+    if command in _VARIES_BY_BASH:
+        plain = subprocess.run(["bash", "-c", 'eval "$1"', "bash", command], capture_output=True, text=True, check=False)
+        exit_code, stdout = plain.returncode, plain.stdout
 
     assert (seen_code, seen_stdout) == (exit_code, stdout)
     assert "__hermes" not in seen_stderr

@@ -31,6 +31,19 @@ sleep() { return 1; }
 '''
 
 
+# The runners have bash 5; macOS still ships bash 3.2, which has no mapfile. Only the
+# `mapfile -t NAME` form the workflows use, and only where the builtin is missing.
+_MAPFILE_SHIM = r'''
+mapfile() {
+  [[ "$1" == -t && $# -eq 2 ]] || { echo "mapfile shim: only -t NAME is supported" >&2; return 2; }
+  local _mapfile_line
+  eval "$2=()"
+  while IFS= read -r _mapfile_line || [[ -n "$_mapfile_line" ]]; do eval "$2+=(\"\$_mapfile_line\")"; done
+}
+'''
+_MAPFILE_WHERE_MISSING = "if ! type mapfile >/dev/null 2>&1; then" + _MAPFILE_SHIM + "fi\n"
+
+
 # Workflows use Blacksmith's drop-in checkout (same inputs, cached on its runners;
 # it also works on the remaining GitHub-hosted jobs); a few still use actions/checkout.
 CHECKOUT_ACTIONS = ("actions/checkout@", "useblacksmith/checkout@")
@@ -92,15 +105,23 @@ def _execute(step: dict, ctx: dict, cwd: Path | None, *, receipt: bool) -> tuple
         # Steps call git too. Linux reaches it through os.defpath; on Windows the bash found
         # first may be Git's usr\bin (no git.exe), so git's own dir rides along like bash's.
         git = locate_command("git").command[0]
+        interpreter_dirs = _interpreter_dirs(root)
+        step_env = {k: gha.to_string(gha.render(v, ctx)) for k, v in step.get("env", {}).items()}
+        if "PATH" in step_env:
+            # A step that brings its own PATH still finds the replay's python and python3,
+            # after its own entries: a Mac has no `python` anywhere else.
+            step_env["PATH"] = os.pathsep.join((step_env["PATH"], *interpreter_dirs))
         env = {
-            "PATH": os.pathsep.join((*_interpreter_dirs(root), os.defpath, str(Path(bash).parent),
+            "PATH": os.pathsep.join((*interpreter_dirs, os.defpath, str(Path(bash).parent),
                                      str(Path(git).parent))),
             "HOME": directory, "RUNNER_TEMP": directory, "GITHUB_OUTPUT": str(output),
             "REPLAY_PYTHON": sys.executable, "REPLAY_CALLS": str(calls),
-            **{k: gha.to_string(gha.render(v, ctx)) for k, v in step.get("env", {}).items()},
+            **step_env,
         }
+        rendered = gha.render(step["run"], ctx)
         script = root / "step.sh"
-        script.write_text((_RECEIPTS if receipt else "") + gha.render(step["run"], ctx), encoding="utf-8")
+        script.write_text((_MAPFILE_WHERE_MISSING if "mapfile" in rendered else "")
+                          + (_RECEIPTS if receipt else "") + rendered, encoding="utf-8")
         # Files, not pipes: on Windows a timed-out run() kills bash and then calls communicate()
         # with no timeout, which blocks for good while any descendant (Git's bash.exe launcher
         # spawns usr/bin/bash.exe) still holds the pipe; the test file then died at the runner's

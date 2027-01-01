@@ -48,6 +48,7 @@ export function openPluginWorkspace(id: string, options: PluginWorkspaceOptions)
     area: 'panes',
     data: {
       approvalScope: options.approvalScope,
+      conversation: options.conversation,
       dock:
         options.dock ??
         (inToolPanel ? { pane: OVERVIEW_PANE_ID, pos: 'center' } : { pane: 'workspace', pos: 'center' }),

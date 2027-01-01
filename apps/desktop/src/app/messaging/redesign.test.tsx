@@ -648,3 +648,47 @@ describe('Messaging redesign install dedupe', () => {
     expect(screen.getAllByRole('button', { name: 'Install' })).toHaveLength(1)
   })
 })
+
+// A plugin that did not load could not say which credentials it needs, so it arrives `configured: false`.
+describe.each([null, 'ana'])('a messaging plugin that cannot load (agent %s)', agent => {
+  const broken = {
+    enabled: true,
+    error_code: 'plugin_load_failed',
+    error_message: 'from the server',
+    gateway_running: false,
+    id: 'brokenchat',
+    missing_module: 'an_sdk_that_is_gone',
+    name: 'Broken Chat',
+    state: 'fatal'
+  }
+
+  const show = async (patch: Partial<MessagingPlatformInfo>, sheet = '') => {
+    $settingsScopeOverride.set(agent)
+    getMessagingPlatforms.mockResolvedValue({
+      available: [],
+      platforms: [platform({ ...broken, ...patch }), platform({ id: 'matrix', name: 'Matrix' })]
+    })
+    await renderMessaging(`/connections?tab=messaging${sheet}`)
+    await screen.findByText('Matrix', { selector: '.conn-app-name' })
+  }
+
+  it('is one of the set-up channels, in error, in the list and the sheet', async () => {
+    await show({}, '&platform=brokenchat')
+
+    const row = rowFor('Broken Chat')
+    expect((row.closest('section') as HTMLElement).querySelector('h2')?.textContent).toBe('Set up')
+    expect(row.querySelector('.msg-chip')?.getAttribute('data-tone')).toBe('danger')
+    const sheet = within(screen.getByRole('dialog', { name: 'Broken Chat' }))
+    expect(sheet.getByText(/Python package an_sdk_that_is_gone/)).toBeTruthy()
+    expect(sheet.queryByText('Needs setup')).toBeNull()
+    expect(sheet.queryByText(/to connect\.$/)).toBeNull() // starting the gateway would not help
+  })
+
+  it('shows what the running gateway reports, or nothing wrong when it is off', async () => {
+    await show({ configured: true, error_code: null, gateway_running: true, missing_module: null, state: 'connected' })
+    expect(within(rowFor('Broken Chat')).getByText('Connected')).toBeTruthy()
+    cleanup()
+    await show({ enabled: false, error_code: null, missing_module: null, state: 'disabled' })
+    expect(rowFor('Broken Chat').querySelector('.msg-chip')).toBeNull()
+  })
+})

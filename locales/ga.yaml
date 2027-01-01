@@ -869,6 +869,9 @@ gateway:
     compressing_history: "⏳ Tá stair an chomhrá fós á comhbhrú. Níor próiseáladh an teachtaireacht seo. Seol arís í i gceann tamaill, le do thoil."
     another_turn_running: "⏳ Tá seal eile fós ag rith ar an seisiún seo. Chun an traschríbhinn a chosaint, níor próiseáladh an teachtaireacht seo. Fan go gcríochnóidh an seal gníomhach, ansin seol arís í."
     setup_timeout: "⏳ Chuaigh socrú an tseala i bhfostú gan aon ghníomhaíocht ón ngníomhaire agus cuireadh ar ceal é. Seol do theachtaireacht arís, le do thoil."
+    still_starting: "⏳ Tá Hermes fós ag tosú. Tá do theachtaireacht ag fanacht agus rithfidh sí uaithi féin a luaithe is féidir."
+    still_starting_retry: "Tá Hermes fós ag tosú. Bain triail eile as i gceann nóiméid."
+    result_late: "⏳ Níor tháinig an toradh cúlra fós. Tá do theachtaireacht á rith anois."
     setup_waiting: "⏳ Tá an seal seo fós ag tosú ({minutes} nóim, gan ghníomhaíocht ón ngníomhaire fós). Tá do theachtaireacht sa scuaine. Úsáid /stop chun é agus gach rud sa scuaine a chur ar ceal."
     behavior_queue_short: "cuirtear i scuaine don chéad seal eile"
     behavior_queue_long: "Cuirfear teachtaireachtaí i scuaine don chéad seal eile fad a bhíonn Hermes gnóthach."
@@ -1055,6 +1058,7 @@ gateway:
     none_to_clear: "Níl aon fhospriocanna le glanadh."
     added: "✓ Cuireadh fosprioc {index} leis: {text}"
   loop:
+    paused_chat_too_long: "⏸ Lúb curtha ar sos — tá an comhrá seo rófhada dá mhúnla. Athraigh go múnla le fuinneog chomhthéacs níos mó nó bain triail as /compress, ansin úsáid /loop resume chun leanúint ar aghaidh, nó /loop stop chun deireadh a chur leis."
     unavailable: "Níl lúba ar fáil."
     no_session: "Níl lúba ar fáil (gan seisiún gníomhach)."
     goal_defers_note: "\nNóta: tá /goal gníomhach ag stiúradh an tseisiúin seo — cuirtear dúiseachtaí lúibe siar go dtí go gcríochnóidh an sprioc, go gcuirfear ar sos í, nó go bpáirceálfar í."
@@ -3050,6 +3054,7 @@ cli:
       already_in_flight: "Tá an seisiún á thabhairt ar láimh cheana féin. Fan go socróidh sé, ansin bain triail eile as."
       queued: "Tabhairt ar láimh '{title}' → {platform} curtha i scuaine (baile: {home})."
       waiting: "Ag fanacht leis an gateway é a phiocadh suas..."
+      waiting_login: "Ag fanacht le {platform} logáil isteach..."
       config_load_failed: "Níorbh fhéidir cumraíocht an gateway a lódáil: {error}"
       unknown_platform: "Ardán anaithnid '{platform}'."
       platform_not_enabled: "Níl an t-ardán '{platform}' cumraithe/cumasaithe sa gateway."
@@ -4169,3 +4174,7 @@ commands:
   platforms_messaging_only: "Oibríonn `/platforms {action}` ar oiriúnaitheoir geata atá ag rith: seol é ó chomhrá teachtaireachtaí."
   backup_usage: "Úsáid: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — pictiúir staide de chumraíocht Hermes\n/backup export [profile] [-o output.tar.gz] — easpórtáil próifíl go cartlann inroinnte\n/backup import <archive.tar.gz> [--name <name>] — iompórtáil cartlann próifíle roinnte mar phróifíl nua"
   reload_usage: "Úsáid: /reload <mcp|skills>\n/reload mcp — Athlódáil freastalaithe MCP ón gcumraíocht\n/reload skills — Athscan ~/.hermes/skills/ do scileanna nuashuiteáilte nó bainte"
+local_models:
+  engine_in_use: "Tá Hermes eile ar an ríomhaire seo ag rith an mhúnla áitiúil, mar sin ní féidir an t-inneall a nuashonrú anois. Dún an Hermes sin (teirminéal, mar shampla) agus bain triail eile as."
+  restart_failed: "Níorbh fhéidir an freastalaí áitiúil a thosú arís. Cas air é sna múnlaí áitiúla."
+  stop_failed: "Níorbh fhéidir an freastalaí áitiúil a stopadh. Cuir deireadh leis an bpróiseas llama-server agus bain triail eile as."

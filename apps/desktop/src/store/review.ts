@@ -8,7 +8,7 @@ import { desktopFsCacheKey, type DesktopFsSessionScope, desktopGitRoot } from '@
 import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
 import { hostHas } from '@/lib/host-capabilities'
 import { requestOneShot } from '@/lib/oneshot'
-import { isUnderPath } from '@/lib/path-compare'
+import { cleanPath, comparisonPath, isUnderPath } from '@/lib/path-compare'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { modeBound } from '@/store/interface-mode'
 
@@ -30,7 +30,8 @@ import {
   toReviewTurnFiles,
   turnFilesForRepo,
   turnFilesToReviewFiles,
-  type TurnRepoDiscovery
+  type TurnRepoDiscovery,
+  withoutDotSegments
 } from './review-helpers'
 import { $activeSessionId, $busy, $connection, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { sessionWorkspaceCwd } from './session-cwd'
@@ -185,6 +186,26 @@ export const $reviewMaxChurn = computed($reviewFiles, files =>
 export const $reviewSelectedPath = persistentAtom<null | string>(SELECTED_KEY, null, Codecs.nullableText)
 export const $reviewDiff = atom<null | string>(null)
 export const $reviewDiffLoading = atom(false)
+
+/** Why there is no diff: the gateway refused the file (it lies outside the folder it may show, or is not to be
+ *  shown at all), or the read failed. Never the gateway's own text: it can name paths. */
+export type ReviewDiffProblem = 'failed' | 'outside' | 'refused'
+export const $reviewDiffProblem = atom<null | ReviewDiffProblem>(null)
+
+// Both transports reject with "<status>: <body>"; Electron's IPC puts its own prefix before it.
+function reviewDiffProblem(error: unknown): ReviewDiffProblem {
+  const refusal = /^(?:Error invoking remote method '[^']+': Error: )?403:(.*)/s.exec(
+    error instanceof Error ? error.message : String(error)
+  )
+
+  return !refusal ? 'failed' : /\boutside\b/i.test(refusal[1]) ? 'outside' : 'refused'
+}
+
+// Files a gateway refused, until it shows them again: no later view may show the change recorded in one.
+const refusedFiles = new Map<string, ReviewDiffProblem>()
+// One key per file: Git lists `src/a.ts` where a captured edit may keep `src/./a.ts`.
+const refusalKey = (root: null | string, path: string) =>
+  `${currentGatewayKey()}\0${comparisonPath(withoutDotSegments(cleanPath(resolvePathAgainstBase(path, root))))}`
 
 // Ship state: gh availability + this branch's PR, and a busy flag for the
 // commit/push/PR action bar (disables buttons + shows progress).
@@ -410,11 +431,13 @@ function selectTurnDiffEntry(
   repoRoot: null | string
 ): void {
   const matched = matchTurnFile(turnFiles, file.path, repoRoot)
+  const refusal = refusedFiles.get(refusalKey(repoRoot, file.path)) ?? null
 
   reviewSelectionSeq += 1
   $reviewSelectedPath.set(file.path)
-  $reviewDiff.set(matched?.diff ?? '')
-  $reviewDiffFromTurn.set(true)
+  $reviewDiffProblem.set(refusal)
+  $reviewDiff.set((!refusal && matched?.diff) || '')
+  $reviewDiffFromTurn.set(!refusal)
   $reviewDiffLoading.set(false)
 }
 
@@ -455,10 +478,10 @@ function reconcileSelection(files: readonly HermesReviewFile[], selectionSeq: nu
 
   if (selected && !selectedFile) {
     clearReviewSelection()
-  } else if (selectedFile) {
+  } else if (selectedFile && [null, 'failed'].includes($reviewDiffProblem.get())) {
     // A loaded diff is re-read in place: the file may have been rewritten since, and line comments
-    // re-check their anchors against what is on screen.
-    void selectReviewFile(selectedFile, { quiet: $reviewDiff.get() !== null })
+    // re-check their anchors against what is on screen. A refused file stays as it is.
+    void selectReviewFile(selectedFile, { quiet: $reviewDiff.get() !== null && $reviewDiffProblem.get() === null })
   }
 }
 
@@ -682,6 +705,7 @@ export async function selectReviewFile(file: HermesReviewFile, { quiet = false }
   const seq = (reviewSelectionSeq += 1)
   $reviewSelectedPath.set(file.path)
   $reviewDiffFromTurn.set(false)
+  $reviewDiffProblem.set(null)
 
   const intentCwd = repoCwd()
   const ctx = reviewCtx()
@@ -697,11 +721,24 @@ export async function selectReviewFile(file: HermesReviewFile, { quiet = false }
     return
   }
 
+  const showTurnDiff = (): void => {
+    const match = matchTurnFile(
+      turnFilesForRepo($reviewTurnFiles.get(), $reviewTurnRoots.get(), ctx.cwd),
+      file.path,
+      ctx.cwd
+    )
+
+    $reviewDiff.set(match?.diff ?? '')
+    $reviewDiffFromTurn.set(Boolean(match?.diff))
+  }
+
+  const refusal = refusalKey(ctx.cwd, file.path)
   $reviewDiffLoading.set(!quiet)
 
   try {
     const { scope, baseRef } = reviewReadParams()
     const diff = await ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged)
+    refusedFiles.delete(refusal)
 
     if (!ownsSelection()) {
       return
@@ -711,24 +748,31 @@ export async function selectReviewFile(file: HermesReviewFile, { quiet = false }
       $reviewDiff.set(diff)
       $reviewDiffFromTurn.set(false)
     } else {
-      const turnMatch = matchTurnFile(
-        turnFilesForRepo($reviewTurnFiles.get(), $reviewTurnRoots.get(), ctx.cwd),
-        file.path,
-        ctx.cwd
-      )
+      showTurnDiff()
+    }
+  } catch (error) {
+    const read = reviewDiffProblem(error)
 
-      if (turnMatch?.diff) {
-        $reviewDiff.set(turnMatch.diff)
-        $reviewDiffFromTurn.set(true)
+    if (read !== 'failed') {
+      refusedFiles.set(refusal, read)
+    }
+
+    if (ownsSelection()) {
+      const problem = refusedFiles.get(refusal) ?? read
+
+      if (quiet && problem === 'failed') {
+        return // the diff on screen stays
+      }
+
+      $reviewDiffProblem.set(problem)
+
+      // A refused file stays hidden, the change this chat recorded in it included.
+      if (problem === 'failed') {
+        showTurnDiff()
       } else {
         $reviewDiff.set('')
         $reviewDiffFromTurn.set(false)
       }
-    }
-  } catch {
-    if (ownsSelection() && !quiet) {
-      $reviewDiff.set('')
-      $reviewDiffFromTurn.set(false)
     }
   } finally {
     if (ownsSelection()) {

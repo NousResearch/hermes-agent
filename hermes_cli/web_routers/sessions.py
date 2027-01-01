@@ -969,7 +969,9 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
     from agent.compaction.ui.display import project_compaction_message_for_display
+    from cron.bot_chat_provenance import declare_delivered_reports
     from session_rules.bot_chat_cron import cron_notice_view
+    from session_rules.reply_media import auto_media_lines
     from session_rules.typed_ask import typed_ask_view
     from session_rules.turns import (
         describe_skill_invocation, is_compaction_summary_message, is_compression_continuation_marker,
@@ -994,7 +996,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     from session_rules.voice_transcripts import without_voice_transcript
 
     projected_messages = []
-    for message in messages:
+    for message in declare_delivered_reports(messages, home):
         message = _with_tool_call_labels(without_voice_transcript(message))  # model-only speech stays off display
         # Unwrap compaction before cutting the image turn's injected context, while the
         # original parts are still available.
@@ -1034,6 +1036,8 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
         # A pre_llm_call veto stores a placeholder; the transcript shows what the user typed.
         if message.get("role") == "user" and (typed := withheld_prompt_text(message)) is not None:
             message = {**message, "display_content": typed}
+        if (media := auto_media_lines(message)) and isinstance(message.get("content"), str):
+            message = {**message, "display_content": message["content"] + media}
         if not is_compaction_summary_message(message):
             projected_messages.append(message)
             continue

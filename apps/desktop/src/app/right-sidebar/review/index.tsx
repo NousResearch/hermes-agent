@@ -20,6 +20,7 @@ import {
   $reviewDiff,
   $reviewDiffFromTurn,
   $reviewDiffLoading,
+  $reviewDiffProblem,
   $reviewFallbackMode,
   $reviewFiles,
   $reviewIsRepo,
@@ -198,6 +199,7 @@ function ReviewSelectedDiff({
   const { t } = useI18n()
   const c = t.statusStack.coding
   const interactiveLines = useReviewCommentLines(selectedFile.path)
+  const problem = useStore($reviewDiffProblem)
 
   return (
     <div className={cn('flex flex-col border-t border-(--ui-stroke-secondary)', diffSize)} data-slot="review-diff">
@@ -257,6 +259,11 @@ function ReviewSelectedDiff({
             path={selectedFile.path}
             virtualized
           />
+        ) : problem ? (
+          <div className="px-3 py-6 text-center text-[0.7rem] text-(--ui-text-secondary)" role="alert">
+            <p className="font-medium">{t.rightSidebar.previewUnavailable}</p>
+            <p className="mt-1 wrap-anywhere">{c.noDiffBecause[problem]}</p>
+          </div>
         ) : (
           <div className="py-6 text-center text-[0.66rem] text-muted-foreground/60">{c.noDiff}</div>
         )}
@@ -285,7 +292,6 @@ export function ReviewPane() {
   const hasFiles = files.length > 0
   const showGitChrome = loading || isRepo
   const showHeader = showGitChrome || fallbackMode
-  const showTurnDiffBadge = fallbackMode || diffFromTurn
   const showTreeSkeleton = useDelayedTrue(loading && !hasFiles)
   const showDiffSkeleton = useDelayedTrue(diffLoading)
 
@@ -329,7 +335,7 @@ export function ReviewPane() {
           diffSize={diffSize}
           selectedFile={selectedFile}
           showDiffSkeleton={showDiffSkeleton}
-          showTurnDiffBadge={showTurnDiffBadge}
+          showTurnDiffBadge={diffFromTurn}
         />
       )}
 

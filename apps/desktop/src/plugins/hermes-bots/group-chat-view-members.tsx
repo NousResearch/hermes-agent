@@ -43,6 +43,7 @@ import {
 } from './data'
 import { $groupChats, GROUP_CHAT_MAX_MEMBERS, updateGroupChat } from './group-chat'
 import type { GroupChatRoom } from './group-chat'
+import { sharedGroupName } from './group-chat-identity'
 import { stickyGroupEngine } from './group-engine'
 import {
   botGroups,
@@ -50,7 +51,8 @@ import {
   groupChatMemberBots,
   groupMemberKey,
   groupMembershipPatch,
-  groupSessionMemberKey
+  groupSessionMemberKey,
+  isSeatedByName
 } from './group-membership'
 import { harvestStrandedGroupReply } from './group-turns'
 import { botsText, useBots } from './i18n'
@@ -174,7 +176,7 @@ async function undoMembershipWrites(group: string, applied: AppliedWrite[]): Pro
   const stuck: AppliedWrite[] = []
 
   for (const write of [...applied].reverse()) {
-    const undo = (meta: BotMeta | null | undefined) => groupMembershipPatch(meta, group, !write.enabled)
+    const undo = (meta: BotMeta | null | undefined) => groupMembershipPatch(meta, group, !write.enabled, write.bot)
     const result = await saveBotMeta(write.bot, undo(botRosterMeta(write.bot, $botMeta.get())), undo)
 
     // A write that never reached its machine left nothing there to undo.
@@ -194,13 +196,13 @@ async function reconcileStuckWrites(group: string, previous: RosterRow[], stuck:
 
   for (const write of stuck) {
     const server = await readBotMetaFromServer(write.bot)
-    const groups = server ? botGroups(server) : botGroups(groupMembershipPatch(botRosterMeta(write.bot, $botMeta.get()), group, write.enabled))
+    const groups = server ? botGroups(server) : botGroups(groupMembershipPatch(botRosterMeta(write.bot, $botMeta.get()), group, write.enabled, write.bot))
     await setLocalBotMeta(write.bot, { group: groups[0] || null, groups })
 
     const key = botRosterKey(write.bot)
     seats = seats.filter(member => botRosterKey(member) !== key)
 
-    if (groups.includes(group)) {
+    if (groups.includes(sharedGroupName(group, $groupChats.get()[group]))) {
       seats = [...seats, write.bot]
     }
   }
@@ -221,7 +223,7 @@ async function writeMembershipChanges(group: string, writes: MembershipWrite[], 
   const applied: AppliedWrite[] = []
 
   for (const write of ordered) {
-    const patch = groupMembershipPatch(botRosterMeta(write.bot, $botMeta.get()), group, write.enabled)
+    const patch = groupMembershipPatch(botRosterMeta(write.bot, $botMeta.get()), group, write.enabled, write.bot)
     const { serverOutcome } = await saveBotMeta(write.bot, patch)
     applied.push({ ...write, outcome: serverOutcome })
 
@@ -271,7 +273,7 @@ async function saveGroupChatMembers(group: string, selected: RosterRow[]) {
   for (const bot of $lastRoster.get()) {
     const enabled = selectedKeys.has(botRosterKey(bot))
 
-    if (botGroups(botRosterMeta(bot, meta)).includes(group) !== enabled) {
+    if (isSeatedByName(group, bot, botRosterMeta(bot, meta)) !== enabled) {
       writes.push({ bot, enabled })
     }
   }

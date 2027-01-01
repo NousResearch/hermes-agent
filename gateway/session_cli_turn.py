@@ -150,8 +150,11 @@ def one_turn_runtime(override, model, runtime_kwargs, config):
     sentence when the target cannot be resolved; the caller fails the turn with it."""
     from hermes_cli.config import get_compatible_custom_providers
     from hermes_cli.model_switch import switch_model
+    from hermes_cli.providers import managed_local_identity
     result = switch_model(
-        raw_input=override['model'], current_provider=runtime_kwargs.get('provider') or '',
+        raw_input=override['model'], current_provider=managed_local_identity(
+            runtime_kwargs.get('provider') or '', runtime_kwargs.get('base_url') or '',
+            runtime_kwargs.get('requested_provider')),
         current_model=model or '', current_base_url=runtime_kwargs.get('base_url') or '',
         current_api_key=runtime_kwargs.get('api_key') or '', is_global=False,
         explicit_provider=override.get('provider', ''), user_providers=(config or {}).get('providers'),

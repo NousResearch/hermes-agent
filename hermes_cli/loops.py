@@ -1361,7 +1361,7 @@ def _fire_now_output(mgr: LoopManager) -> dict[str, Any]:
         return {"output": "No active loop — /loop again restarts the last loop.", "created": False}
     out = f"⚡ Firing now — cadence re-anchors from this wakeup ({state.cadence_label()})."
     if held_for > 60:  # a pending --later/--delay hold is consumed by firing early
-        wait = format_interval(held_for)
+        wait = format_interval(int(round(held_for / 60.0) * 60))  # whole minutes: "30m", not "29m54s"
         out += (f"\n⚠ The scheduled wake (in {wait}) is replaced — rearm with --later {wait} "
                 f"if you meant to keep it.")
     return {"output": out, "created": False}

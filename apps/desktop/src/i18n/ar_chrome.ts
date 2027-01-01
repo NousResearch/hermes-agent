@@ -427,6 +427,10 @@ export const arChrome = {
       editModels: 'تحرير النماذج',
       followDefault: 'استخدام الافتراضي من الإعدادات',
       refreshModels: 'تحديث النماذج',
+      refreshModelsUpdated: 'تم تحديث قائمة النماذج.',
+      refreshModelsUnchanged: 'لا تغييرات في قائمة النماذج.',
+      refreshModelsFailed: 'تعذّر تحديث قائمة النماذج.',
+      refreshModelsUnreachable: (names: string) => `تعذّر الوصول إلى: ${names}`,
       favorites: 'المفضلة',
       addFavorite: 'إضافة إلى المفضلة',
       removeFavorite: 'إزالة من المفضلة',
@@ -662,6 +666,10 @@ export const arChrome = {
     terminalGatewayNoShellBody:
       'لا توفر هذه البوابة وصولاً إلى الصدفة، لذا لا يمكن إعادة فتح هذه الطرفية. أغلق علامة التبويب هذه.',
     terminalGatewayTooOldBody: 'إصدار Hermes على هذه البوابة قديم جدًا ولا يدعم الطرفيات البعيدة. حدّث Hermes هناك، ثم افتح طرفية جديدة.',
+    terminalGatewayUnsupportedSurfaceBody:
+      'يعمل Hermes هناك كلوحة تحكم بلا طرفيات. شغّل على ذلك الحاسوب `hermes gateway migrate --backends --apply`، ثم افتح طرفية جديدة.',
+    terminalGatewayNoTerminalBody:
+      'لم يفتح هذا العنوان طرفية ولم يذكر السبب: قد لا يوفّر طرفيات، أو قد يكون Hermes هناك قديمًا جدًا. تحقّق من العنوان وحدّث Hermes هناك.',
     terminalGatewayUnresolvedBody: 'تعذّر على Desktop تحميل البوابات المحفوظة، لذا لا يمكن فتح هذه الطرفية بعد. ستُفتح بمجرد تحميلها.',
     terminalPasteRefused: 'حظر المتصفح اللصق. اضغط Shift+Insert، أو اسمح باللصق في إعدادات المتصفح ثم حاول مرة أخرى.',
     terminalDisconnectedBody: 'انقطع اتصال الطرفية. اضغط Enter لبدء صدفة جديدة؛ يُحفظ سجل التمرير.',

@@ -272,7 +272,9 @@ def _sync_agent_compression_with_config(sid: str, session: dict) -> None:
 def _apply_pending_model_switch(sid: str, session: dict) -> None:
     """Apply a model switch queued (``session["pending_model_switch"]``) while a turn was running. Runs on
     the TURN thread at turn start — nothing in flight — so the in-place swap (client rebuild) is safe. A
-    failed switch keeps the current model and never blocks the turn.
+    failed switch keeps the current model and does not block the turn, except one to the local model: the
+    message was typed for it, so the turn stops (``LocalRuntimeUnavailableError``) instead of going to the
+    previous model, whether the switch failed or still needs a confirmation, and the pick stays queued.
 
     A dropped pick is a warning notice, not an ``error``: clients paint ``error`` as a failed turn
     (Desktop's red retry card under the user's message) while this turn runs normally on the old model.
@@ -281,8 +283,12 @@ def _apply_pending_model_switch(sid: str, session: dict) -> None:
     if not pending or session.get("agent") is None:
         return
     model = pending.get("display_model") or pending["raw"]
+    from hermes_cli.runtime_provider_custom import LocalPickPendingError, LocalRuntimeUnavailableError
+    local = _moves_to_local(session, pending["raw"])  # ty: ignore[unresolved-reference]  # server globals
+    reason = ""
     try:
-        result = _apply_model_switch(sid, session, pending["raw"], confirm_expensive_model=bool(pending.get("confirm_expensive_model")))
+        result = _apply_model_switch(sid, session, pending["raw"], confirm_expensive_model=bool(pending.get("confirm_expensive_model")),
+                                     queued=pending)
         # Honour the expensive-model confirm: drop the switch rather than spend on a model the user
         # never confirmed.
         if not result.get("confirm_required"):
@@ -293,9 +299,17 @@ def _apply_pending_model_switch(sid: str, session: dict) -> None:
         # One line: the TUI status bar truncates and the Desktop toast collapses newlines. The full
         # guard text comes back in the confirm prompt when the user picks it again.
         text = f"Stayed on {current}: switching to {model} needs confirmation. Pick it again to confirm."
+        reason = detail.split("\n", 1)[0]
+    except LocalRuntimeUnavailableError:
+        session.setdefault("pending_model_switch", pending)
+        raise
     except Exception as e:
+        reason = str(e)
         logger.warning("Queued model switch to %s failed for session %s: %s", model, sid, e)
         text = f"Could not switch model: {e}"
+    if local:
+        session.setdefault("pending_model_switch", pending)
+        raise LocalPickPendingError(reason)
     _emit("notification.show", sid, {
         "text": text.rstrip(), "level": "warn", "kind": "ttl", "ttl_ms": 12000,
         "key": "model_switch.dropped", "id": "model_switch.dropped"})

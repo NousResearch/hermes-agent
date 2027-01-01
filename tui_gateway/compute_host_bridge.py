@@ -311,9 +311,12 @@ def _apply_compute_host_metadata_mirror(session: dict, frame: dict | None) -> No
         session["_metadata_mirror_updated_at"] = time.time()
 
 
-def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict, *,
-                               sent_switch: dict | None = None, queued_batch: list[dict] | None = None,
+def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict,
+                               sent_switch: dict | None = None, *, queued_batch: list[dict] | None = None,
                                staged: dict[str, list[str]] | None = None) -> None:
+    # A rejected batch never ran. Otherwise retire the sent pick before the next turn can start.
+    if frame.get("type") == "turn.end" and not frame.get("queue_rejected"):
+        _drop_replaced_pick(session, sent_switch)  # ty: ignore[unresolved-reference]  # server globals
     with session["history_lock"]:
         _compute_host_adopt_frame_meta(session, frame)
         if frame.get("queue_rejected"):
@@ -323,8 +326,6 @@ def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict, *
                     session[key] = paths + list(session.get(key) or ())
                 newer = [session.get("queued_prompt"), *(session.get("queued_prompts") or [])]
                 _ac_set_queue(session, [*queued_batch, *(e for e in newer if e)])  # ty: ignore[unresolved-reference]  # server globals
-        elif frame.get("type") == "turn.end" and session.get("pending_model_switch") is sent_switch:
-            session.pop("pending_model_switch", None)
         session.pop("_turn_claim", None)
         session["running"] = False
         session["last_active"] = time.time()
@@ -401,6 +402,8 @@ def _submit_prompt_to_compute_host(
             _on_compute_host_turn_done(rid, sid, session, done, sent_switch=frame["pending_model_switch"],
                                        queued_batch=queued_batch, staged=staged)
 
+    # The user's Stop takes the same lock (_interrupt_session_turn): a claim it cancelled is never sent, and a
+    # Stop after the send reaches the child behind this frame, where it cancels the starting turn.
     with _compute_host_dispatch_lock(session):
         with session["history_lock"], _sessions_lock:  # ty: ignore[unresolved-reference]  # server globals
             if session.get("_turn_claim") is not claim:

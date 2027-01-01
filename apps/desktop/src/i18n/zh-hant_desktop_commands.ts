@@ -42,5 +42,7 @@ export const zhHantDesktopCommands = {
     '/import 會在閘道主機上安裝設定檔，而閘道主機不是這台電腦。請在該主機上執行 `hermes profile import <archive>`。',
   timestampsUsage: '用法：/timestamps [on|off|status]',
   timestampsOn: '時間戳記：開（僅此視窗；在 config.yaml 中設定 display.timestamps 以保留）',
-  timestampsOff: '時間戳記：關（僅此視窗；在 config.yaml 中設定 display.timestamps 以保留）'
+  timestampsOff: '時間戳記：關（僅此視窗；在 config.yaml 中設定 display.timestamps 以保留）',
+  voiceChat: (button: string, shortcuts: string) =>
+    `要開始語音聊天，請點擊空白訊息框末端的「${button}」，或使用「設定 → ${shortcuts}」中的語音快捷鍵。`
 }

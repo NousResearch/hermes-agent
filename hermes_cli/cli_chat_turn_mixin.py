@@ -900,6 +900,8 @@ class CLIChatTurnMixin:
         if result.get("unsaved"):
             self._unsaved_reply = (self.session_id, result["unsaved"])
             warning = warning or result.get("warning")
+        if result.get("compression_exhausted"):  # the chat stays; the gateway says when it paused its /loop
+            warning = warning or result.get("warning")
         if warning:
             _cprint(f"\n⚠ {warning}")
         if result.get("steer_notice"):  # a recovered queued correction a stalled turn had taken

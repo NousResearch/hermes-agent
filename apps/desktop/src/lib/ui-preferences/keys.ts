@@ -41,6 +41,11 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.agentsGroupedByWorkspace',
   // Agents hidden from the chat list; each entry names its connection and profile.
   'hermes.desktop.hiddenSidebarAgents.v1',
+  // Hand-made order of the redesigned sidebar: machines, agents, their projects and the user's sections.
+  'hermes.desktop.portalSidebar.agentOrderByMachine.v1',
+  'hermes.desktop.portalSidebar.machineOrder.v1',
+  'hermes.desktop.portalSidebar.projectOrderByAgent.v1',
+  'hermes.desktop.portalSidebar.sectionOrder.v1',
   'hermes.desktop.profileColors',
   'hermes.desktop.profileOrder',
   'hermes.desktop.profileRailVisible',
@@ -113,7 +118,12 @@ const SHARED_PREFIXES: readonly string[] = ['hermes.desktop.sidebar.gatewayGroup
 
 /** Became shared after browsers had joined the store with values of their own, so a store that lacks
  *  one never received it. Its atom must store its empty value: removing the key would bring a value back. */
-export const LATE_SHARED_KEYS: readonly string[] = ['hermes.desktop.hiddenSidebarAgents.v1']
+export const LATE_SHARED_KEYS: readonly string[] = [
+  'hermes.desktop.hiddenSidebarAgents.v1',
+  'hermes.desktop.portalSidebar.agentOrderByMachine.v1',
+  'hermes.desktop.portalSidebar.machineOrder.v1',
+  'hermes.desktop.portalSidebar.projectOrderByAgent.v1'
+]
 
 export function isSharedPreferenceKey(key: string): boolean {
   return SHARED_KEYS.has(key) || SHARED_PREFIXES.some(prefix => key.startsWith(prefix))

@@ -1903,6 +1903,7 @@ export {
   type PortalAgentAvatarConfig,
   setPortalAgentAvatar
 } from '@/store/portal-agent-avatar'
+export { $portalSectionOrder, persistSectionOrder, sortSections } from '@/store/portal-agent-order'
 export { openPreview } from '@/store/preview'
 export { defaultAgentDisplayName, setProfileColor } from '@/store/profile'
 /** Reports a mounted view of a gateway-run group chat, so its bots' preview requests find this window. */

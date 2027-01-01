@@ -143,7 +143,7 @@ export default {
     setPluginCtx(ctx)
     // The user's own roster sections. Read once at register; every mutation
     // writes through.
-    loadBotSections()
+    const stopSectionOrder = loadBotSections()
     const disposeLocales = ctx.i18n.register(BOTS_LOCALES, { redesign: BOTS_REDESIGN_WORDING })
     setGroupChatSyncDisposed(false)
     startFaceClock()
@@ -160,6 +160,7 @@ export default {
       ctx.onDispose(stopFaceClock)
       ctx.onDispose(stopBotRelay)
       ctx.onDispose(stopScreenAutoRaise)
+      ctx.onDispose(stopSectionOrder)
     }
 
     // @-mention autocomplete: typing "@rese…" in ANY composer offers the

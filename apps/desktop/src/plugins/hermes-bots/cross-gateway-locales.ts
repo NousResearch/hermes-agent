@@ -24,10 +24,22 @@ export interface CrossGatewayGroupMessages {
   memberSaveFailed: (connection: string, bot: string) => string
   /** Save stopped, and putting back a change already made on a member's machine did not land. */
   memberRollbackFailed: (connection: string, bot: string) => string
+  /** Asked before sending while an agent's machine is not certain. */
+  seatAsk: (name: string) => string
+  seatHint: (name: string, machines: string) => string
+  seatChoose: string
+  seatSkip: (name: string) => string
+  /** Beside that agent in Manage members. */
+  seatConfirm: string
 }
 
 export const CROSS_GATEWAY_GROUP_LOCALES = {
   en: {
+    seatAsk: name => `Which machine is ${name} on?`,
+    seatHint: (name, machines) => `Your message is not sent yet. Hermes cannot tell whether this is still the machine ${name} was on. Connected now: ${machines}.`,
+    seatChoose: 'Choose machine',
+    seatSkip: name => `Send without ${name}`,
+    seatConfirm: 'Not certain. Tick it if this is the right machine.',
     runsOn: (owner, local = false) => local
       ? `Runs on this device. It answers only while this computer is on; you can close this window.`
       : `Runs on ${owner}, including when this window is closed.`,
@@ -48,6 +60,11 @@ export const CROSS_GATEWAY_GROUP_LOCALES = {
       `Members not saved, and the change already made for ${bot} on ${connection} could not be undone: ${connection} may still have it. The group chat shows what ${connection} last reported; reconnect it and check the members.`
   },
   ja: {
+    seatAsk: name => `${name} はどのマシンにいますか？`,
+    seatHint: (name, machines) => `メッセージはまだ送信されていません。${name} がこれまでいたマシンと同じかどうか、Hermes には判断できません。現在接続中：${machines}。`,
+    seatChoose: 'マシンを選択',
+    seatSkip: name => `${name} なしで送信`,
+    seatConfirm: '確認できていません。このマシンで正しければ選択してください。',
     runsOn: (owner, local = false) => local
       ? `このデバイスで動作します。応答するのはこのコンピューターの電源が入っている間だけです。このウィンドウは閉じてもかまいません。`
       : `このウィンドウを閉じていても ${owner} で動作します。`,
@@ -68,6 +85,11 @@ export const CROSS_GATEWAY_GROUP_LOCALES = {
       `メンバーを保存できませんでした。${connection} 上の ${bot} にすでに加えた変更を元に戻せませんでした。${connection} には変更が残っている可能性があります。グループチャットには ${connection} が最後に報告した状態を表示しています。再接続してメンバーを確認してください。`
   },
   zh: {
+    seatAsk: name => `${name} 在哪台机器上？`,
+    seatHint: (name, machines) => `消息尚未发送。Hermes 无法确定这是否仍是 ${name} 之前所在的机器。当前已连接：${machines}。`,
+    seatChoose: '选择机器',
+    seatSkip: name => `不发给 ${name}，直接发送`,
+    seatConfirm: '尚未确认。如果就是这台机器，请勾选。',
     runsOn: (owner, local = false) => local
       ? `在此设备上运行。只有这台电脑开机时才会回复；你可以关闭此窗口。`
       : `在 ${owner} 上运行，即使此窗口已关闭。`,
@@ -88,6 +110,11 @@ export const CROSS_GATEWAY_GROUP_LOCALES = {
       `成员未保存，且已对 ${connection} 上的 ${bot} 做出的更改无法撤销：${connection} 可能仍保留该更改。群聊显示的是 ${connection} 最后报告的状态；请重新连接并检查成员。`
   },
   'zh-hant': {
+    seatAsk: name => `${name} 在哪台機器上？`,
+    seatHint: (name, machines) => `訊息尚未傳送。Hermes 無法確定這是否仍是 ${name} 之前所在的機器。目前已連線：${machines}。`,
+    seatChoose: '選擇機器',
+    seatSkip: name => `不傳給 ${name}，直接傳送`,
+    seatConfirm: '尚未確認。如果就是這台機器，請勾選。',
     runsOn: (owner, local = false) => local
       ? `在此裝置上執行。只有這台電腦開機時才會回覆；你可以關閉此視窗。`
       : `在 ${owner} 上執行，即使此視窗已關閉。`,
@@ -108,6 +135,11 @@ export const CROSS_GATEWAY_GROUP_LOCALES = {
       `成員未儲存，且已對 ${connection} 上的 ${bot} 做出的變更無法復原：${connection} 可能仍保留該變更。群組聊天顯示的是 ${connection} 最後回報的狀態；請重新連線並檢查成員。`
   },
   ar: {
+    seatAsk: name => `على أي جهاز يوجد ${name}؟`,
+    seatHint: (name, machines) => `لم تُرسل رسالتك بعد. لا يستطيع Hermes معرفة ما إذا كان هذا لا يزال الجهاز الذي كان عليه ${name}. المتصل الآن: ${machines}.`,
+    seatChoose: 'اختيار الجهاز',
+    seatSkip: name => `الإرسال دون ${name}`,
+    seatConfirm: 'غير مؤكد. حدّده إذا كان هذا هو الجهاز الصحيح.',
     runsOn: (owner, local = false) => local
       ? `تعمل على هذا الجهاز. لا تصل الردود إلا أثناء تشغيل هذا الكمبيوتر، ويمكنك إغلاق هذه النافذة.`
       : `تعمل على ${owner} حتى عند إغلاق هذه النافذة.`,
@@ -128,6 +160,11 @@ export const CROSS_GATEWAY_GROUP_LOCALES = {
       `لم تُحفظ قائمة الأعضاء، وتعذّر التراجع عن التغيير الذي أُجري بالفعل لـ ${bot} على ${connection}: قد يظل التغيير موجودًا على ${connection}. تعرض محادثة المجموعة آخر ما أبلغ عنه ${connection}؛ أعد الاتصال به وتحقق من الأعضاء.`
   },
   ru: {
+    seatAsk: name => `На каком компьютере находится ${name}?`,
+    seatHint: (name, machines) => `Сообщение ещё не отправлено. Hermes не может определить, тот ли это компьютер, на котором раньше работал ${name}. Сейчас подключены: ${machines}.`,
+    seatChoose: 'Выбрать компьютер',
+    seatSkip: name => `Отправить без ${name}`,
+    seatConfirm: 'Не подтверждено. Отметьте, если это нужный компьютер.',
     runsOn: (owner, local = false) => local
       ? `Работает на этом устройстве. Ответы приходят, только пока этот компьютер включён; это окно можно закрыть.`
       : `Работает на ${owner}, даже когда это окно закрыто.`,
@@ -148,6 +185,11 @@ export const CROSS_GATEWAY_GROUP_LOCALES = {
       `Участники не сохранены, и уже внесённое изменение для ${bot} на ${connection} не удалось отменить: на ${connection} оно может остаться. Групповой чат показывает последнее, что сообщил ${connection}; переподключитесь и проверьте участников.`
   },
   fr: {
+    seatAsk: name => `Sur quelle machine se trouve ${name} ?`,
+    seatHint: (name, machines) => `Votre message n’est pas encore envoyé. Hermes ne peut pas savoir si c’est toujours la machine où se trouvait ${name}. Connectées en ce moment : ${machines}.`,
+    seatChoose: 'Choisir la machine',
+    seatSkip: name => `Envoyer sans ${name}`,
+    seatConfirm: 'Non confirmé. Cochez si c’est la bonne machine.',
     runsOn: (owner, local = false) => local
       ? `Fonctionne sur cet appareil. Les réponses n’arrivent que lorsque cet ordinateur est allumé ; vous pouvez fermer cette fenêtre.`
       : `Fonctionne sur ${owner}, même lorsque cette fenêtre est fermée.`,
@@ -168,6 +210,11 @@ export const CROSS_GATEWAY_GROUP_LOCALES = {
       `Membres non enregistrés, et la modification déjà faite pour ${bot} sur ${connection} n’a pas pu être annulée : ${connection} l’a peut-être encore. La discussion de groupe affiche le dernier état signalé par ${connection} ; reconnectez-le et vérifiez les membres.`
   },
   de: {
+    seatAsk: name => `Auf welchem Computer ist ${name}?`,
+    seatHint: (name, machines) => `Deine Nachricht ist noch nicht gesendet. Hermes kann nicht erkennen, ob das noch der Computer ist, auf dem ${name} war. Jetzt verbunden: ${machines}.`,
+    seatChoose: 'Computer wählen',
+    seatSkip: name => `Ohne ${name} senden`,
+    seatConfirm: 'Nicht sicher. Ankreuzen, wenn das der richtige Computer ist.',
     runsOn: (owner, local = false) => local
       ? `Läuft auf diesem Gerät. Antworten kommen nur, solange dieser Computer eingeschaltet ist; dieses Fenster können Sie schließen.`
       : `Läuft auf ${owner}, auch wenn dieses Fenster geschlossen ist.`,
@@ -188,6 +235,11 @@ export const CROSS_GATEWAY_GROUP_LOCALES = {
       `Mitglieder nicht gespeichert, und die bereits vorgenommene Änderung für ${bot} auf ${connection} ließ sich nicht rückgängig machen: ${connection} hat sie möglicherweise noch. Der Gruppenchat zeigt den zuletzt von ${connection} gemeldeten Stand; verbinde es neu und prüfe die Mitglieder.`
   },
   es: {
+    seatAsk: name => `¿En qué equipo está ${name}?`,
+    seatHint: (name, machines) => `Tu mensaje aún no se ha enviado. Hermes no puede saber si este sigue siendo el equipo en el que estaba ${name}. Conectados ahora: ${machines}.`,
+    seatChoose: 'Elegir equipo',
+    seatSkip: name => `Enviar sin ${name}`,
+    seatConfirm: 'Sin confirmar. Márcalo si es el equipo correcto.',
     runsOn: (owner, local = false) => local
       ? `Funciona en este dispositivo. Solo responde mientras este equipo está encendido; puedes cerrar esta ventana.`
       : `Funciona en ${owner}, incluso cuando esta ventana está cerrada.`,

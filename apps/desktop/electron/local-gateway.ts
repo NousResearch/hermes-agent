@@ -39,7 +39,7 @@ export function runGatewayEnsure(
   return new Promise((resolve, reject) => {
     // The gateway this starts outlives a dev session and Desktop reaches it without an Origin
     // (main-process HTTP, Origin-stripped socket dials): it never trusts the dev renderer.
-    const { HERMES_DESKTOP_DEV_SERVER: _devServer, ...env } = mountFreeEnv({ ...parentEnv, HERMES_HOME: home, ...backend.env }, backend.command, execPath)
+    const { HERMES_DESKTOP_DEV_SERVER: _devServer, ...env } = mountFreeEnv({ ...parentEnv, HERMES_HOME: home, HERMES_GATEWAY_EARLY_ATTACH: '1', ...backend.env }, backend.command, execPath)
     // shell: true hands cmd.exe one command line it cuts at the first unquoted space,
     // so an install under `C:\Users\John Doe\...` must arrive quoted (#74064).
     const child = spawn(windowsShellCommand(backend.command, Boolean(backend.shell)), backend.args, hiddenWindowsChildOptions({ cwd, env, shell: backend.shell, stdio: ['ignore', 'pipe', 'pipe'] }))
@@ -247,6 +247,12 @@ function isRestartWait(payload: Record<string, any>): boolean {
   return payload.state === 'draining' && payload.reason_code === RESTART_WAIT_REASON && Boolean(payload.endpoint)
 }
 
+/** A gateway of this very Hermes that serves local clients while its chat platforms are still logging in
+ *  (gateway/early_attach.py). An older Hermes never answers this. */
+function isEarlyAttach(payload: Record<string, any>): boolean {
+  return payload.state === 'starting' && payload.reason_code === 'early_attach' && Boolean(payload.endpoint)
+}
+
 /** Re-ensure while a stale-owner restart runs, without waiting for it to finish (#139041): the first
  *  answer that is no longer the stale owner wins — its restart wait (attach to answer a parked
  *  prompt), or a replacement. Once the restart client exits, whatever answers next is final. */
@@ -263,7 +269,7 @@ async function reensureDuringRestart(
     const result = await run()
     const payload = parseGatewayEnsureOutput(result)
     const restartWait = isRestartWait(payload)
-    const replaced = payload.state === 'ready' && payload.endpoint?.instance_id !== staleInstance
+    const replaced = (payload.state === 'ready' || isEarlyAttach(payload)) && payload.endpoint?.instance_id !== staleInstance
     const refused = payload.reason_code === SAVED_STATE_REFUSED // another ensure only starts it again
 
     if (last || restartWait || replaced || refused) {return { result, payload }}
@@ -306,7 +312,7 @@ export async function ensureLocalGateway(
   // the owner exits reaches its replacement.
   const restartWait = isRestartWait(payload)
 
-  if (!restartWait && (result.code !== 0 || payload.state !== 'ready')) {
+  if (!restartWait && !isEarlyAttach(payload) && (result.code !== 0 || payload.state !== 'ready')) {
     // A refused replacement (another install's or a newer Hermes's gateway) names its remedy in
     // `detail`; a start that died carries its own output there. Either beats a pointer elsewhere.
     const detail = typeof payload.detail === 'string' && payload.detail.trim() ? ` ${payload.detail.trim().split(/\r?\n/)[0]}.` : ''
@@ -589,13 +595,13 @@ export const GATEWAY_TICKET_PURPOSES = ['interactive', 'native-http', 'native-pr
 
 export type GatewayTicketPurpose = (typeof GATEWAY_TICKET_PURPOSES)[number]
 
-/** The native grant a REST request needs. Creating a profile and renaming/deleting the one a path
- *  names are registry operations with grants of their own; every other route is `native-http`. */
+/** The native grant a REST request needs. Creating a profile (blank or from an imported archive) and
+ *  renaming/deleting the one a path names are registry operations with grants of their own; every other route is `native-http`. */
 export function nativeGrantPurpose(url: string, method = 'GET'): GatewayTicketPurpose {
   const verb = method.toUpperCase()
   const pathname = new URL(url).pathname.replace(/\/+$/, '')
 
-  if (verb === 'POST' && pathname === '/api/profiles') {return 'native-profile-create'}
+  if (verb === 'POST' && (pathname === '/api/profiles' || pathname === '/api/profiles/import')) {return 'native-profile-create'}
   const suffix = profileRouteSuffix(pathname)
 
   // Method-aware: PATCH/DELETE of `/api/profiles/active|import|sessions` is the profile of that name.
@@ -853,7 +859,9 @@ export async function mintLocalGatewayTicket(endpoint: GatewayEndpoint, purpose:
   return new Promise((resolve, reject) => {
     const socket = net.createConnection(socketPath)
     let buffer = ''
-    const deadline = setTimeout(() => socket.destroy(new Error('Gateway ticket deadline')), 5000)
+    // A busy gateway (still starting, a loaded machine) answers late, and giving up on it runs its whole
+    // start again (#170866). The window's own limit allows for this wait: src/lib/with-timeout.ts.
+    const deadline = setTimeout(() => socket.destroy(new Error('Gateway ticket deadline')), 10_000)
     socket.on('error', () => reject(new Error('Gateway ticket bootstrap failed')))
     socket.on('close', () => { clearTimeout(deadline); reject(new Error('Gateway ticket connection closed')) })
     socket.on('connect', () => socket.write(JSON.stringify({ protocol: 1, id: 1, verb: 'session-ticket', params: { profile_id: home, instance_id: endpoint.instance_id, purpose, ...ticketScope(purpose) } }) + '\n'))

@@ -18,11 +18,12 @@ import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
-import { ChevronRight, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
+import { ChevronRight, GitBranch, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { isGitRepoPath, openWorktreeDialog } from '@/store/coding-status'
 import { confirm } from '@/store/confirm'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
@@ -64,6 +65,7 @@ import {
   setPortalProjectAgentsSynced,
   setPortalProjectAppearanceSynced
 } from '@/store/portal-projects-sync'
+import type { AgentProfileRoute } from '@/store/profile'
 import {
   $activeProjectId,
   copyPath,
@@ -101,6 +103,13 @@ const DRAGGING = 'opacity-60'
 
 const DEFAULT_PROJECT_ICON = 'folder'
 
+/** Draws one open project's chats. A search or filter (`searching`) lists every match. */
+export type RenderProjectChats = (
+  sessions: SessionInfo[],
+  worktreeTags: PortalWorktreeTags | undefined,
+  fold: { hasMore: boolean; loadingMore: boolean; onLoadOlder: () => void; projectId: string; searching: boolean }
+) => ReactNode
+
 interface ProjectRowProps {
   agent: SimplifiedAgent
   allAgentSessionIds: readonly string[]
@@ -123,7 +132,7 @@ interface ProjectRowProps {
   /** Create the project's New chat as its own tab when main already holds a chat (classic's
    *  rule); a ⌘/⌃-click always stacks (HADESK-437). */
   onNewSessionSplit?: NewSessionSplitHandler
-  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
+  renderChats: RenderProjectChats
   /** Reorder state/handlers; absent for a lone project and while the row renames. */
   dragging?: boolean
   dropHover?: boolean
@@ -255,11 +264,7 @@ function PortalProjectMenuItems({
         </>
       )}
       <kit.Separator />
-      <kit.Item
-        className="text-destructive focus:text-destructive"
-        onSelect={onRequestDelete}
-        variant="destructive"
-      >
+      <kit.Item className="text-destructive focus:text-destructive" onSelect={onRequestDelete} variant="destructive">
         <Trash2 aria-hidden className="size-3.5" />
         {copy.deleteProject}
       </kit.Item>
@@ -309,6 +314,93 @@ interface ProjectRowHeaderProps {
   rowTooltip: string
   sharedLabel?: string
   truncated: boolean
+}
+
+/** Keyed by folder and owner so a stale probe cannot reveal another row's action. */
+function ProjectWorktreeButton({
+  foreign,
+  repoPath,
+  sessionOwner
+}: {
+  foreign: boolean
+  repoPath: string
+  sessionOwner: AgentProfileRoute
+}) {
+  const { t } = useI18n()
+  const [isRepo, setIsRepo] = useState(false)
+  const { connectionId, profile, targetProfile } = sessionOwner
+  useEffect(() => {
+    let current = true
+    const owner = foreign ? { connectionId, profile: targetProfile ?? profile } : undefined
+    void isGitRepoPath(repoPath, owner).then(valid => {
+      if (current) {
+        setIsRepo(valid)
+      }
+    })
+    return () => {
+      current = false
+    }
+  }, [connectionId, foreign, profile, repoPath, targetProfile])
+
+  if (!isRepo) {
+    return null
+  }
+
+  const label = t.sidebar.projects.newWorktreeTitle
+  return (
+    <Tip label={label}>
+      <Button
+        aria-label={label}
+        className="portal-project-action-btn portal-project-worktree"
+        onClick={event => {
+          event.stopPropagation()
+          const owner = foreign ? { connectionId, profile: targetProfile ?? profile } : undefined
+          void openWorktreeDialog({ owner, repoPath, sessionOwner })
+        }}
+        size="icon-xs"
+        type="button"
+        variant="ghost"
+      >
+        <GitBranch aria-hidden />
+      </Button>
+    </Tip>
+  )
+}
+
+/** New worktree on a project's row: the new chat goes to the row's agent, Git runs on the machine holding the folder. */
+function ProjectWorktreeAction({
+  agent,
+  owner,
+  ownerReady,
+  repoPath
+}: {
+  agent: SimplifiedAgent
+  owner: AgentSidebarOwner
+  ownerReady: boolean
+  repoPath: string
+}) {
+  const here = activeGatewayConnectionId() ?? 'local'
+
+  const sessionOwner: AgentProfileRoute = {
+    connectionId: owner.connectionId ?? here,
+    profile: agent.profile,
+    ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
+  }
+
+  const foreign = sessionOwner.connectionId !== here
+
+  if (foreign && !ownerReady) {
+    return null
+  }
+
+  return (
+    <ProjectWorktreeButton
+      foreign={foreign}
+      key={JSON.stringify([repoPath, here, sessionOwner])}
+      repoPath={repoPath}
+      sessionOwner={sessionOwner}
+    />
+  )
 }
 
 /** The project's name row: an inline rename field or the disclosure button. */
@@ -426,32 +518,30 @@ function ProjectRowHeader({
     >
       <Codicon aria-hidden className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
       {truncated || project.path ? (
-        <Tip label={rowTooltip} placement="row">
+        // Above the row: beside the name it would cover the row's own New chat and menu buttons.
+        <Tip label={rowTooltip} placement="row" side="top">
           {labelSpan}
         </Tip>
       ) : (
         labelSpan
       )}
-      {sharedLabel ? (
-        <Tip label={sharedLabel} placement="row">
-          <span
-            aria-label={sharedLabel}
-            className="portal-project-shared"
-            data-slot="portal-project-shared"
-            role="img"
-          >
-            <Codicon aria-hidden name="organization" size="0.75rem" />
-            <span aria-hidden>{project.agents?.length}</span>
-          </span>
-        </Tip>
-      ) : null}
-      <PortalCollapsedRollup
-        align="end"
-        className="portal-collapsed-rollup--project"
-        slotKey={`project:${project.id}`}
-        summary={collapsedLive.summary}
-      />
-      <span className="portal-project-count">{count}</span>
+      <span className="portal-project-meta">
+        {sharedLabel ? (
+          <Tip label={sharedLabel} placement="row" side="top">
+            <span aria-label={sharedLabel} className="portal-project-shared" data-slot="portal-project-shared" role="img">
+              <Codicon aria-hidden name="organization" size="0.75rem" />
+              <span aria-hidden>{project.agents?.length}</span>
+            </span>
+          </Tip>
+        ) : null}
+        <PortalCollapsedRollup
+          align="end"
+          className="portal-collapsed-rollup--project"
+          slotKey={`project:${project.id}`}
+          summary={collapsedLive.summary}
+        />
+        <span className="portal-project-count">{count}</span>
+      </span>
       <ChevronRight aria-hidden className="portal-project-chevron" />
     </button>
   )
@@ -468,7 +558,9 @@ interface ProjectChatsProps {
   onLoadOlder?: () => void
   onStartChat: (event?: { ctrlKey?: boolean; metaKey?: boolean }) => void
   open: boolean
-  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
+  projectId: string
+  renderChats: RenderProjectChats
+  searching: boolean
   sessions: SessionInfo[]
   worktreeTags?: PortalWorktreeTags
 }
@@ -485,7 +577,9 @@ function ProjectChats({
   onLoadOlder,
   onStartChat,
   open,
+  projectId,
   renderChats,
+  searching,
   sessions,
   worktreeTags
 }: ProjectChatsProps) {
@@ -518,8 +612,14 @@ function ProjectChats({
       )}
       {sessions.length > 0 ? (
         <>
-          {renderChats(sessions, worktreeTags)}
-          {hasMore && onLoadOlder && (
+          {renderChats(sessions, worktreeTags, {
+            hasMore,
+            loadingMore,
+            onLoadOlder: () => onLoadOlder?.(),
+            projectId,
+            searching
+          })}
+          {searching && hasMore && onLoadOlder && (
             <button
               className="portal-session-more w-full justify-start"
               data-slot="portal-project-load-older"
@@ -627,6 +727,8 @@ function PortalProjectRow({
     Boolean(owner.connectionId && ids.has(owner.connectionId))
   )
 
+  // The row's actions show on hover or focus: only then is its folder worth a Git probe.
+  const [engaged, setEngaged] = useState(false)
   useEffect(() => {
     if (open && !project.backend && !searching && gatewayOpen && !ownerConnecting) {
       void fetchLocalPortalProjectSessions(owner, project.id)
@@ -776,6 +878,8 @@ function PortalProjectRow({
           data-slot="portal-project-item"
           draggable={Boolean(onDragStart) && !renaming}
           onContextMenu={renaming ? undefined : event => event.stopPropagation()}
+          onFocus={() => setEngaged(true)}
+          onPointerEnter={() => setEngaged(true)}
           {...dragHandlers}
         >
           <ProjectRowHeader
@@ -812,12 +916,19 @@ function PortalProjectRow({
                   <Plus aria-hidden />
                 </Button>
               </Tip>
+              {engaged && project.path && (
+                <ProjectWorktreeAction
+                  agent={agent}
+                  owner={owner}
+                  ownerReady={gatewayOpen && !ownerConnecting}
+                  repoPath={project.path}
+                />
+              )}
               <PortalProjectMenu {...menuProps} />
             </div>
           )}
         </div>
       </ActionsContextMenu>
-
 
       <ProjectChats
         hasDraftHere={hasDraftHere}
@@ -830,7 +941,9 @@ function PortalProjectRow({
         onLoadOlder={onLoadOlder}
         onStartChat={startChatInProject}
         open={open}
+        projectId={project.id}
         renderChats={renderChats}
+        searching={searching}
         sessions={sessions}
         worktreeTags={worktreeTags}
       />
@@ -899,7 +1012,7 @@ export interface PortalAgentProjectsProps {
   projectLoadingMore?: ReadonlyMap<string, boolean>
   sessionsByProject: ReadonlyMap<string, SessionInfo[]>
   searching: boolean
-  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
+  renderChats: RenderProjectChats
 }
 
 /** A search or status filter opens every matching project; a click on one still collapses (and
@@ -960,9 +1073,7 @@ export function PortalAgentProjects({
   const isImporting = useStoreSelector($portalProjectImporting, importing => Boolean(importing[ownerKey]))
   const showsAdvancedChrome = useStore($showsAdvancedChrome)
   const projectTrees = useStoreSelector($portalProjectTrees, trees => trees[ownerKey])
-  const ownerProjectTree = Object.values(projectTrees ?? {}).map(
-    snapshot => snapshot.node
-  )
+  const ownerProjectTree = Object.values(projectTrees ?? {}).map(snapshot => snapshot.node)
   const copy = usePortalProjectsCopy()
   const resultsView = useResultsViewCollapse(searching)
   const [dragProject, setDragProject] = useState<null | string>(null)
@@ -1137,9 +1248,20 @@ export function PortalAgentProjects({
             }}
             onMove={order.onMove}
             onNewSessionSplit={onNewSessionSplit}
-            onToggleOpen={() =>
-              searching ? resultsView.toggle(project.id) : setPortalProjectExpanded(project.id, !open)
-            }
+            onToggleOpen={() => {
+              if (searching) {
+                resultsView.toggle(project.id)
+
+                return
+              }
+
+              setPortalProjectExpanded(project.id, !open)
+
+              // Opening a folder again is the user's retry of a load that failed.
+              if (!open && project.backend && projectFailed?.get(project.id)) {
+                void fetchPortalProjectSessions(owner, project.id, { force: true })
+              }
+            }}
             open={open}
             owner={owner}
             project={project}

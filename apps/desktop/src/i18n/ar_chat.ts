@@ -67,6 +67,8 @@ export const arChat = {
     voiceAccessNextNous: 'المكالمة التالية: رصيد Nous (يُحتسب بالثانية)',
     voiceAccessNextNone: 'المكالمة التالية: غير متاحة بعد.',
     voiceAccessNextPinned: 'المكالمة التالية: غير متاحة مع هذا الاختيار. سجّل الدخول أو اختر خيارًا آخر أعلاه.',
+    voiceAccessVoiceChatGptOnly: 'يعمل هذا الصوت فقط مع تسجيل الدخول عبر ChatGPT، لذا تستخدم المكالمات الصوت الافتراضي.',
+    voiceAccessVoiceIgnored: 'هذا الصوت غير متاح مع تسجيل الدخول عبر ChatGPT، لذا تستخدم المكالمات صوت ChatGPT الافتراضي.',
     voiceEngineGeminiLiveShort: 'Gemini Live',
     voiceEngine: 'محرك المحادثة الصوتية',
     voiceEngineChained: 'تحويل الكلام إلى نص + صوت Hermes',
@@ -150,7 +152,7 @@ export const arChat = {
       '/hatch': 'إنشاء حيوان أليف جديد',
       '/learn': 'تعلم مهارة قابلة لإعادة الاستخدام من المجلدات أو الروابط أو المحادثة أو الملاحظات',
       '/init': 'فحص المستودع لإنشاء تعليمات AGENTS.md أو تحديثها',
-      '/suggestions': 'مراجعة عمليات الأتمتة المقترحة وقبولها أو رفضها',
+      '/suggestions': 'مراجعة عمليات الأتمتة المقترحة',
       '/blueprint': 'إعداد أتمتة من قالب مخطط',
       '/browser': 'إدارة متصفح الوكيل [connect|disconnect|status]',
       '/palette': 'فتح لوحة الأوامر',
@@ -176,6 +178,9 @@ export const arChat = {
     urlHintPre: 'سيقرأ Hermes الرابط ضمن السياق.',
     attach: 'إرفاق',
     queued: count => `${count} في الطابور`,
+    queuedOffline: count => `${count} في قائمة الانتظار — بانتظار إعادة الاتصال`,
+    queueUnconfirmedNote: 'ربما نُفّذت بالفعل. راجع المحادثة قبل إرسالها مجددًا.',
+    queueNotSentNote: 'تعذّر إرسالها. أرسلها مرة أخرى.',
     queuedAutomatic: count => `${count} تلقائي`,
     queueAutomaticNote: 'تلقائي، ليس منك',
     attachmentOnly: 'إرفاق فقط',
@@ -211,6 +216,7 @@ export const arChat = {
     removeAttachment: label => `إزالة ${label}`,
     dictating: 'جار الإملاء',
     preparingAudio: 'جار تجهيز الصوت',
+    tapToHearReply: 'انقر لسماع الرد',
     speakingResponse: 'جار قراءة الرد',
     readingAloud: 'جار القراءة بصوت عال',
     themeSuggestions: 'اقتراحات سمات سطح المكتب',
@@ -249,6 +255,7 @@ export const arChat = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `تأخرت تحديثات الوكلاء الفرعيين · ${seconds} ث`,
     hideStack: 'إخفاء لوحة الحالة',
     showStack: 'إظهار لوحة الحالة',
     agents: 'الوكلاء',
@@ -362,6 +369,8 @@ export const arChat = {
       continuationQueued: 'تم استئناف الهدف — المتابعة في قائمة الانتظار حتى انتهاء الدور الحالي',
       continuationBusy: 'تم استئناف الهدف — الجلسة مشغولة، أوقف الرد الحالي أولاً (زر الإيقاف أو Esc) للمتابعة',
       controlUnavailable: msg => `عناصر تحكم الجلسة غير متاحة: ${msg}`,
+      mustUsePlatform: platform => `هذه محادثة على ${platform}. نفّذ هذا الإجراء من ${platform}.`,
+      cannotControl: 'لا يمكن التحكم في هذه المحادثة من هنا.',
       dismissError: 'تجاهل الخطأ',
       add: 'إضافة'
     },
@@ -385,11 +394,21 @@ export const arChat = {
       revert: 'تراجع',
       revertAll: 'التراجع عن الكل',
       revertConfirm: 'هل تريد تجاهل التغييرات على هذا الملف واستعادته إلى الحالة المُودعة؟ لا يمكن التراجع عن هذا.',
+      revertFolderConfirm: 'هذا المجلد جديد بالكامل. هل تريد حذفه مع كل محتوياته؟ لا يمكن التراجع عن هذا.',
       revertAllConfirm: 'هل تريد تجاهل كل التغييرات واستعادة الملفات إلى الحالة المُودعة؟ لا يمكن التراجع عن هذا.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `عدد التغييرات التي سيتم تجاهلها: ${count}${newFolders > 0 ? `، بما فيها مجلدات جديدة بكل محتوياتها: ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `يتم عرض ${shown} من أصل ${total} من التغييرات. تشمل الإجراءات الجماعية والإيداع أيضًا التغييرات غير المعروضة.`,
       staged: 'مُدرَج',
       noChanges: 'لا توجد تغييرات',
       notRepo: 'ليس مستودع git',
       noDiff: 'لا يوجد فرق لعرضه',
+      noDiffBecause: {
+        failed: 'تعذّر تحميل التغييرات.',
+        outside: 'يقع هذا الملف خارج المجلد المسموح بعرضه هنا.',
+        refused: 'هذا الملف محمي ولا يمكن عرضه هنا.'
+      },
       scopeUncommitted: 'غير مُودَع',
       scopeBranch: 'فرع',
       scopeLastTurn: 'آخر دور',
@@ -495,6 +514,8 @@ export const arChat = {
     regenerateFailed: 'فشلت إعادة التوليد',
     editFailed: 'فشل التحرير',
     editTurnUnavailable: 'هذه الجولة لم تعد في سجل الخادم (ربما أزيلت بالضغط).',
+    rewindTargetUnknown:
+      'لم يعثر Hermes على هذه الرسالة في المحادثة المحفوظة، لذلك لم يتغير شيء. حاول مرة أخرى بعد قليل.',
     resumeFailed: 'فشل الاستئناف',
     readOnlyTranscriptTitle: 'فُتحت للقراءة فقط',
     readOnlyTranscriptBody:

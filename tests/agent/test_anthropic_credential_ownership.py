@@ -109,7 +109,7 @@ def test_pool_swap_moves_the_compression_route_off_the_revoked_token(home):
         sent.append(kwargs["main_runtime"]["api_key"])
         raise RuntimeError("stop after dispatch")
 
-    with patch("agent.context_compressor.call_llm", side_effect=_call_llm), pytest.raises(RuntimeError):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=_call_llm), pytest.raises(RuntimeError):
         agent.context_compressor._call_summary_llm([{"role": "system", "content": "s"},
                                                     {"role": "user", "content": "u"}], time.monotonic())
     assert sent == [NEW]

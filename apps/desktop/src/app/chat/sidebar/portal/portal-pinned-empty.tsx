@@ -4,6 +4,7 @@ import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 const copy = {
+  cs: ['Připněte si chaty, které používáte nejčastěji.', 'Přetáhněte sem chat a připněte ho.'],
   en: ['Pin your go-to chats.', 'Drop a chat here to pin it.'],
   de: ['Wichtige Chats anpinnen.', 'Chat hierher ziehen zum Anpinnen.'],
   es: ['Fija tus chats habituales.', 'Arrastra un chat aquí para fijarlo.'],

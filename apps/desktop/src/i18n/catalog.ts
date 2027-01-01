@@ -2,11 +2,11 @@ import { en } from './en'
 import { createLazyLocaleStore, type LazyLocaleLoaders } from './lazy-store'
 import type { BundledLocale, Translations } from './types'
 
-/** Every locale whose base catalog the app ships. English is in the boot graph; the other eight
+/** Every locale whose base catalog the app ships. English is in the boot graph; the others
  *  are code-split chunks that `loadBundledCatalog` pulls in when `display.language` names them.
  *  Language packs (`backend`, plugins) are NOT here: `./registry` layers those over a bundled
  *  catalog, or over English for a pack-only id. */
-export const BUNDLED_LOCALES = ['en', 'zh', 'zh-hant', 'ja', 'ar', 'ru', 'fr', 'de', 'es'] as const
+export const BUNDLED_LOCALES = ['en', 'zh', 'zh-hant', 'ja', 'ar', 'ru', 'fr', 'de', 'es', 'cs'] as const
 
 /** English: always in memory, the catalog every other locale falls back to while its own loads. */
 export const EN_CATALOG: Translations = en
@@ -15,6 +15,7 @@ export const EN_CATALOG: Translations = en
  *  fetches `fr` alone and an English boot fetches none of them. */
 const LOADERS: LazyLocaleLoaders<Translations> = {
   ar: load => load(() => import('./ar')).then(module => module.ar),
+  cs: load => load(() => import('./cs')).then(module => module.cs),
   de: load => load(() => import('./de')).then(module => module.de),
   es: load => load(() => import('./es')).then(module => module.es),
   fr: load => load(() => import('./fr')).then(module => module.fr),

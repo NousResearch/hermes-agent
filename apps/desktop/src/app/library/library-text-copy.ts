@@ -201,7 +201,30 @@ const ar: LibraryTextCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, LibraryTextCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const cs: LibraryTextCopy = {
+  title: 'V obsahu souborů',
+  start: n =>
+    `Prohledat ${n} ${n === 1 ? 'textový soubor' : n >= 2 && n <= 4 ? 'textové soubory' : 'textových souborů'}`,
+  hint: 'Prohledají se textové soubory v knihovně. Nic se nezmění.',
+  stop: 'Zastavit',
+  again: 'Hledat znovu',
+  running: 'Hledám v obsahu souborů…',
+  progress: (done, total) => `${done} z ${total}`,
+  done: n => `Počet prohledaných textových souborů: ${n}.`,
+  none: (phrase, n) =>
+    `Výraz „${phrase}“ se v ${n} ${n === 1 ? 'prohledaném textovém souboru' : 'prohledaných textových souborech'} nenašel.`,
+  stopped: (done, total) => `Hledání zastaveno. Prohledáno ${done} z ${total} ${total === 1 ? 'souboru' : 'souborů'}.`,
+  limited: n =>
+    `Pro omezení rozsahu hledání jsme vynechali ${n} ${n === 1 ? 'starší soubor' : n >= 2 && n <= 4 ? 'starší soubory' : 'starších souborů'}.`,
+  problems: n => `Neúplně prohledané soubory: ${n}`,
+  reasons: {
+    network: 'soubor je na sdíleném síťovém disku, proto se neotevřel',
+    partial: 'soubor je příliš velký, prohledala se jen první část',
+    unreadable: 'soubor se nepodařilo přečíst jako text'
+  }
+}
+
+const COPY: Record<BundledLocale, LibraryTextCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, cs }
 
 export const libraryTextCopy = redesignCopy('libraryText', COPY)
 

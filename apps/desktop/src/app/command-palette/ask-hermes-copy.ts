@@ -78,6 +78,13 @@ const copy: Record<BundledLocale, AskHermesCopy> = {
     notSent: 'لم يُرسل سؤالك.',
     keptInChat: 'لم يُرسل سؤالك. ما زال في مربع الرسالة.',
     notOpened: 'تعذّر فتح المحادثة الجديدة. لم يُرسل أي شيء.'
+  },
+  cs: {
+    row: text => `Zeptat se Hermesu: „${text}“`,
+    waiting: 'Hermes se ještě připojuje. Jakmile bude připravený, otázka se odešle.',
+    notSent: 'Otázka se neodeslala.',
+    keptInChat: 'Otázka se neodeslala. Čeká v poli pro zprávu.',
+    notOpened: 'Nový chat se nepodařilo otevřít. Nic se neodeslalo.'
   }
 }
 

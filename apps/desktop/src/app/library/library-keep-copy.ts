@@ -365,7 +365,42 @@ const ar: LibraryKeepCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, LibraryKeepCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const cs: LibraryKeepCopy = {
+  menu: 'Uložené',
+  views: { all: 'Všechny položky', favorites: 'Oblíbené', recent: 'Nedávno otevřené', hidden: 'Skryté' },
+  collections: 'Kolekce',
+  newCollection: 'Nová kolekce…',
+  savedSearches: 'Uložená hledání',
+  saveSearch: 'Uložit toto hledání',
+  removeSearch: 'Odebrat toto uložené hledání',
+  organize: 'Uspořádat',
+  favorite: 'Oblíbená položka',
+  addFavorite: 'Přidat do oblíbených',
+  removeFavorite: 'Odebrat z oblíbených',
+  hide: 'Skrýt v knihovně',
+  unhide: 'Znovu zobrazit v knihovně',
+  rename: 'Přejmenovat',
+  renameCollection: 'Přejmenovat kolekci',
+  collectionName: 'Název',
+  nameTaken: 'Kolekci s tímto názvem už máte.',
+  hiddenNotice: item => `Položka „${item}“ je skrytá. Soubor se nezměnil.`,
+  deletedNotice: collection => `Kolekce „${collection}“ byla smazána. Žádné soubory se nezměnily.`,
+  undo: 'Vrátit zpět',
+  saveFailed: 'Změnu se nepodařilo uložit. Úložiště prohlížeče je možná plné.',
+  missing: count =>
+    count === 1
+      ? `Nezobrazuje se ${count} obrázek. Je uložený jen v chatu, který už není mezi nedávnými.`
+      : `${count >= 2 && count <= 4 ? `Nezobrazují se ${count} obrázky` : `Nezobrazuje se ${count} obrázků`}. Jsou uložené jen v chatech, které už nejsou mezi nedávnými.`,
+  empty: {
+    favorites: { title: 'Zatím nic v oblíbených', description: 'Položku přidáte do oblíbených z její nabídky.' },
+    recent: { title: 'Zatím jste nic neotevřeli', description: 'Zde se zobrazí položky, které otevřete v knihovně.' },
+    hidden: { title: 'Nic není skryté', description: 'Skryté položky tu zůstanou, dokud je znovu nezobrazíte.' },
+    collection: { title: 'Tato kolekce je prázdná', description: 'Položku do ní přidáte z nabídky dané položky.' },
+    allHidden: { title: 'Vše je skryté', description: 'Položky znovu zobrazíte v nabídce Uložené → Skryté.' }
+  }
+}
+
+const COPY: Record<BundledLocale, LibraryKeepCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, cs }
 
 export const libraryKeepCopy = redesignCopy('libraryKeep', COPY)
 

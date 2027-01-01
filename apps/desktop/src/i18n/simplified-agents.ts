@@ -40,6 +40,37 @@ export interface SimplifiedAgentsCopy {
 }
 
 export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> = {
+  cs: {
+    title: 'Přepracované rozhraní',
+    description: 'Používat novou navigaci, postranní panel a rozvržení chatu. Vypnutím obnovíte klasické rozhraní.',
+    chats: 'Chaty',
+    agents: 'Agenti',
+    settings: 'Nastavení agenta',
+    library: 'Knihovna',
+    hideChats: 'Skrýt chaty',
+    showChats: 'Ukázat chaty',
+    hidePanel: 'Skrýt panel',
+    showPanel: 'Ukázat panel',
+    noChats: 'Zatím žádné chaty',
+    chatCount: n => (n === 1 ? '1 chat' : `${n} ${n >= 2 && n <= 4 ? 'chaty' : 'chatů'}`),
+    chatCountAtLeast: n => `${n}+ chatů`,
+    showAllChats: n => `Zobrazit vše (${n})`,
+    showMoreChats: 'Zobrazit více',
+    switchBackToClassic: 'Přepnout zpět na klasické',
+    showFewerChats: 'Zobrazit méně',
+    clearSearchToCollapse: 'Vymazáním hledání chaty sbalíte',
+    feedbackTitle: 'Proč přecházíte zpět? (nepovinné)',
+    feedbackPlaceholder: 'Vyberte důvod',
+    feedbackThanks: 'Díky za zpětnou vazbu.',
+    feedbackReasons: {
+      missing_chats: 'Nemohu najít své chaty',
+      hard_to_navigate: 'Hůř se v tom orientovalo',
+      missing_features: 'Chyběla funkce, kterou potřebuji',
+      prefer_classic: 'Raději mám klasické rozhraní',
+      performance: 'Bylo to pomalé nebo rozbité',
+      other: 'Něco jiného'
+    }
+  },
   en: {
     title: 'Redesigned interface',
     description: 'Use the new navigation, sidebar, and chat layout. Turn off to restore the classic interface.',

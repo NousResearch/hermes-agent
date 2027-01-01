@@ -3,6 +3,15 @@ import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 const copy = {
+  cs: {
+    disconnectedTitle: '{name} je odpojen',
+    disconnectedHelp: 'Zprávy odtud k tomuto agentovi nedorazí, dokud se znovu nepřipojíte.',
+    duplicate: 'Duplikovat agenta',
+    setDefault: 'Nastavit jako výchozího agenta',
+    openInNewWindow: 'Otevřít agenta v novém okně',
+    copyPath: 'Kopírovat cestu ke složce agenta',
+    defaultUnavailable: 'Nastavení výchozího agenta není pro tento stroj v této aplikaci dostupné.'
+  },
   en: {
     disconnectedTitle: '{name} is disconnected',
     disconnectedHelp: 'Messages sent there won’t reach this agent until you reconnect.',

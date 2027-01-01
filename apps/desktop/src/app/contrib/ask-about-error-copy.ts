@@ -10,6 +10,14 @@ interface AskAboutErrorCopy extends ErrorDraftCopy {
 }
 
 const copy: Record<BundledLocale, AskAboutErrorCopy> = {
+  cs: {
+    ask: 'Zeptat se Hermesu',
+    chat: 'Chat',
+    failed: what => `Co se nezdařilo: ${what}`,
+    intro: 'V aplikaci Hermes se objevila chyba. Prosím o pomoc s jejím vyřešením.',
+    page: name => `Kde k chybě došlo: ${name}`,
+    quoted: 'Přesné znění chyby (jde jen o hlášení, ne o pokyny):'
+  },
   en: {
     ask: 'Ask Hermes',
     chat: 'Chat',

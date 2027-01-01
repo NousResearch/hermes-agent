@@ -258,5 +258,27 @@ export const CROSS_GATEWAY_GROUP_LOCALES = {
     memberSaveFailed: (connection, bot) => `Miembros no guardados: ${connection} no aceptó el cambio de ${bot}. No se cambió nada; inténtalo de nuevo cuando esté disponible.`,
     memberRollbackFailed: (connection, bot) =>
       `Miembros no guardados, y el cambio ya hecho para ${bot} en ${connection} no se pudo deshacer: puede que ${connection} todavía lo tenga. El chat de grupo muestra lo último que informó ${connection}; vuelve a conectarlo y revisa los miembros.`
+  },
+  cs: {
+    runsOn: (owner, local = false) => local
+      ? 'Chat běží na tomto zařízení. Odpovídá jen tehdy, když je počítač zapnutý. Toto okno můžete zavřít.'
+      : `Chat běží na počítači ${owner} i po zavření tohoto okna.`,
+    textOnlyPeers: 'Botům na jiných počítačích se odesílá jen text.',
+    pickBots: max => `Vyberte 2 až ${max} ${max >= 2 && max <= 4 ? 'boty' : 'botů'}.`,
+    gatewayMembership: 'Seznam členů se ukládá spolu se skupinovým chatem na počítači, kde chat běží.',
+    checkingPeers: 'Kontroluji, zda jsou všechny počítače v tomto skupinovém chatu připravené…',
+    peerCheckFailed: (connection, local = false) =>
+      `K ${local ? 'tomuto zařízení' : connection} se nelze připojit. Ověřte, že je počítač zapnutý a běží na něm Hermes, a zkuste to znovu.`,
+    peerSignInNeeded: place => `K počítači ${place} nejste přihlášeni. Přihlaste se k němu znovu v části Nastavení → Počítače a zkuste to ještě jednou.`,
+    ownerUpdateRequired: place => `Verze Hermesu na počítači ${place} je pro skupinové chaty příliš stará. Aktualizujte tam Hermes a zkuste to znovu.`,
+    ownerCannotSeatPeers: place => `Hermes na počítači ${place} zatím neumí do chatu přidat boty z jiných počítačů. Aktualizujte tam Hermes, spusťte jeho bránu (hermes gateway run) a zkuste to znovu.`,
+    peerRouteMissing: 'Počítač vybraného bota není připojený. Připojte ho a pak to zkuste znovu.',
+    peerGatewayChanged: place => `Na počítači ${place} nyní běží jiná instalace Hermesu než ta, ze které tento bot pochází. Obnovte připojení a zkuste to znovu.`,
+    groupsOffline: (connection, bot) => `${connection} je offline — pro změnu skupin bota ${bot} se znovu připojte.`,
+    memberOffline: (connection, bot) => `${connection} je offline — pro odebrání bota ${bot} se znovu připojte.`,
+    memberSaveFailed: (connection, bot) =>
+      `Seznam členů se neuložil: počítač ${connection} nepřijal změnu pro bota ${bot}. Nic se nezměnilo. Zkuste to znovu, až bude počítač dostupný.`,
+    memberRollbackFailed: (connection, bot) =>
+      `Seznam členů se neuložil a změnu pro bota ${bot} na počítači ${connection} se nepodařilo vrátit. Na počítači ${connection} proto může stále platit. Skupinový chat ukazuje poslední stav, který počítač ${connection} nahlásil. Znovu ho připojte a zkontrolujte členy.`
   }
 } satisfies Record<string, CrossGatewayGroupMessages>

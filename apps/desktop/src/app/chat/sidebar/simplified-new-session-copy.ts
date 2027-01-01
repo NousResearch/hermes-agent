@@ -3,6 +3,11 @@ import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 const copy = {
+  cs: {
+    newSessionIn: 'Nový chat v',
+    blank: 'Začít prázdný chat',
+    blankHint: 'Použije výchozího agenta na tomto stroji.'
+  },
   en: {
     newSessionIn: 'New chat in',
     blank: 'Start blank chat',

@@ -20,6 +20,21 @@ interface AgentDirectoryCopy {
 }
 
 const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
+  cs: {
+    providersMeta: 'Každý agent má vlastní klíče a koncové body. Agenta vyberte v nastavení.',
+    addSection: 'Přidat sekci',
+    chat: 'Zahájit chat',
+    chatWith: agent => `Zahájit chat s agentem ${agent}`,
+    importAgent: 'Importovat agenta ze souboru…',
+    createAgent: 'Vytvořit agenta',
+    sectionDialog: {
+      title: 'Přidat sekci',
+      name: 'Název sekce',
+      create: 'Vytvořit sekci',
+      helper:
+        'Uspořádejte agenty pod nadpis, například Klienti. Až ji vytvoříte, přesuňte sem agenta pomocí jeho nabídky.'
+    }
+  },
   en: {
     providersMeta: 'Each agent has its own keys and custom endpoints. Choose the agent in Settings.',
     addSection: 'Add section',

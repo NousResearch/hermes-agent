@@ -54,6 +54,63 @@ export interface SettingsHomeCopy {
 }
 
 const COPY: Record<BundledLocale, SettingsHomeCopy> = {
+  cs: {
+    description: {
+      firstVisit: 'Jak má Hermes fungovat pro vás a pro agenta, kterého právě používáte.',
+      dismissed:
+        'Většina nastavení zde platí pro všechny vaše agenty. Sekce pojmenovaná podle agenta platí jen pro něj.'
+    },
+    agentSettingsLink: 'Přejít do nastavení agenta',
+    banner: {
+      title: 'Většina nastavení zde platí pro všechny agenty',
+      body: 'Každý agent má také vlastní nastavení: svůj model AI, pokyny, nástroje a kdy se vás má nejdřív zeptat. Změňte je na stránce agenta.',
+      dismiss: 'Rozumím',
+      agentSettings: 'Přejít do nastavení agenta'
+    },
+    sections: {
+      account: {
+        title: 'Váš účet a data',
+        description: 'Kdo je přihlášen, váš tarif, co jste využili a vaše minulé chaty.'
+      },
+      agent: {
+        title: agent => `Nastavení agenta ${agent}`,
+        description: 'Tato nastavení platí jen pro tohoto agenta. Ostatním agentům zůstane jejich vlastní nastavení.'
+      },
+      models: {
+        title: 'Modely',
+        description: 'Zvolte hlavní model, záložní modely, subagenty a klíče poskytovatelů.'
+      },
+      look: { title: 'Vzhled a dojem', description: 'Jak Hermes vypadá a jak na sebe upozorňuje.' },
+      computers: { title: 'Vaše počítače', description: 'Kde běží vaši agenti a zda tam Hermes běží správně.' },
+      help: {
+        title: 'Nápověda a pokročilé',
+        description: 'Aktualizace, návody a volby pro pokročilé. Většina lidí pokročilé nastavení nikdy nepotřebuje.'
+      }
+    },
+    modelsRowLabel: 'Modely a záložní varianty',
+    rows: {
+      billing: 'Váš účet Nous, tarif a fakturace',
+      usage: 'Kolik AI jste spotřebovali, podle modelu a podle agenta',
+      chat: 'Osobnost, časové pásmo, bloky uvažování a přílohy',
+      voice: 'Hlasové hovory, hlasový vstup a čtení odpovědí nahlas',
+      safety: 'Kdy se agent nejdřív zeptá, jak dlouho čeká, kontrolní body a soukromé webové adresy',
+      memory: 'Co si agent pamatuje, kolik si toho pamatuje a jak pracuje s dlouhými chaty',
+      browser: 'Uložená přihlášení, používání vlastního prohlížeče a soukromé webové adresy',
+      sessions: 'Spravujte archivované chaty a nastavte výchozí složku pro nové chaty',
+      models: 'Hlavní model, řetězec záložních modelů, delegování na subagenty a pomocné modely',
+      backup: 'Zálohujte nastavení nebo je přeneste na jiný počítač',
+      providers: 'Spravujte účty a klíče API, které aktivní agent používá pro přístup k modelům AI.',
+      appearance: 'Světlý nebo tmavý režim, velikost textu, jazyk a pozadí',
+      notifications: 'Upozornění, když vás Hermes potřebuje, a jeho zvuky',
+      keybinds: 'Klávesy pro běžné akce a jak je změnit',
+      gateway: 'Počítače, na kterých běží vaši agenti, a připojení dalších',
+      system: 'Ověřte, že Hermes na tomto počítači běží správně, a řešte problémy',
+      about: 'Vaše verze a jak získat tu nejnovější',
+      documentation: 'Návody a odpovědi na webu Hermes',
+      plugins: 'Stránky nastavení přidané nainstalovanými pluginy',
+      advanced: 'Spouštění, limity, import a export a další technické volby'
+    }
+  },
   en: {
     description: {
       firstVisit: 'How Hermes works for you, and for the agent you are using.',

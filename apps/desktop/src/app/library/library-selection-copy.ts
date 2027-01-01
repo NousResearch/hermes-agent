@@ -185,7 +185,27 @@ const ar: LibrarySelectionCopy = {
   zipEmpty: 'تعذّرت قراءة أي من العناصر المحددة'
 }
 
-const COPY: Record<BundledLocale, LibrarySelectionCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const cs: LibrarySelectionCopy = {
+  select: name => `Vybrat ${name}`,
+  toolbar: 'Vybrané položky',
+  selected: count => `Vybráno: ${count}`,
+  download: 'Stáhnout',
+  downloadZip: 'Stáhnout ZIP',
+  zipping: (done, total) => `Připravuji ${done} z ${total}`,
+  ask: 'Zeptat se v novém chatu',
+  continueChat: 'Pokračovat v chatu',
+  clear: 'Zrušit výběr',
+  filesOnly: 'Obrázky můžete stáhnout, ale ke konceptu lze přiložit jen soubory.',
+  attached: count =>
+    `Přílohy konceptu: ${count} ${count === 1 ? 'soubor' : count >= 2 && count <= 4 ? 'soubory' : 'souborů'}. Dokud zprávu neodešlete, nic se nepošle.`,
+  mixedOwners: 'Soubory patří různým počítačům nebo profilům. Vyberte soubory z jednoho počítače a profilu.',
+  zipReady: count =>
+    `Archiv ZIP obsahuje ${count} ${count === 1 ? 'soubor' : count >= 2 && count <= 4 ? 'soubory' : 'souborů'}.`,
+  zipLeftOut: names => `V archivu ZIP chybí: ${names}. Stáhněte je jednotlivě.`,
+  zipEmpty: 'Nepodařilo se přečíst žádnou z vybraných položek'
+}
+
+const COPY: Record<BundledLocale, LibrarySelectionCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, cs }
 
 export const librarySelectionCopy = redesignCopy('librarySelection', COPY)
 

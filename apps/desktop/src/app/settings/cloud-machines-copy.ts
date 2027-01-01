@@ -916,7 +916,94 @@ const ar: CloudMachinesCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, CloudMachinesCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, CloudMachinesCopy> = { cs: {
+    title: 'Hermes Cloud',
+    desc: 'Stroje, které váš účet Nous provozuje na Hermes Cloud. Každý z nich se zde i se svými agenty uloží, jakmile je připraven.',
+    editorSignedIn:
+      'Vaše stroje Hermes Cloud se ukládají automaticky a na této stránce jsou uvedeny pod položkou Hermes Cloud.',
+    accountProvider: 'Vlastní přihlášení tohoto Hermese do Nous',
+    accountMenu: team => `Možnosti účtu: ${team}`,
+    refresh: 'Obnovit',
+    refreshFailed: 'Nepodařilo se obnovit stroje Hermes Cloud',
+    providerSignOutHint: 'Toto je účet, který Hermes používá pro modely. Odhlaste jej v nastavení Model.',
+    loading: 'Načítání strojů Hermes Cloud',
+    loadFailed: 'Nepodařilo se načíst vaše účty Hermes Cloud.',
+    tooOld:
+      'Tento Hermes je příliš starý na to, aby vypsal vaše stroje Cloud. Aktualizujte jej, abyste je zde viděli.',
+    noGateway: 'Hermes Cloud potřebuje běžící Hermes na tomto počítači, ale ten neodpověděl.',
+    retry: 'Zkusit znovu',
+    noMachines: 'V tomto týmu zatím nejsou žádné stroje.',
+    listStale: error => `Seznam se nepodařilo obnovit (${error}). Zobrazuje se poslední seznam.`,
+    status: { running: 'Běží', sleeping: 'Spí', starting: 'Spouští se', stopped: 'Zastaveno', error: 'Chyba' },
+    health: { degraded: 'Omezený provoz', unhealthy: 'Nezdravý' },
+    saved: 'Uloženo',
+    missing: 'Už není v tomto týmu',
+    start: 'Spustit',
+    startFailed: 'Stroj se nepodařilo spustit',
+    disconnect: 'Odpojit',
+    disconnected: 'Odpojeno',
+    disconnectFailed: 'Stroj se nepodařilo odpojit',
+    disconnectConfirmTitle: 'Odpojit stroj',
+    disconnectConfirmDesc: (label, active) =>
+      `„${label}“ bude odpojen od této aplikace a toto okno se přepne zpět na Toto zařízení. Hermes ho už automaticky nepřidá a kdykoli jej zde můžete znovu připojit. Váš účet Nous zůstane přihlášený.`,
+    disconnectHandSavedDesc: (label, active) =>
+      `„${label}“ bude odebrán z této aplikace a toto okno se přepne zpět na Toto zařízení. Váš účet Nous zůstane přihlášený.`,
+    reconnect: 'Znovu připojit',
+    reconnectFailed: 'Stroj se nepodařilo znovu připojit',
+    signInAgain: 'Přihlásit se znovu',
+    scopeRequiredHint:
+      'Toto přihlášení vzniklo před zavedením přístupu k Hermes Cloud. Přihlaste se znovu do Nous (nastavení Poskytovatelé nebo `hermes auth add nous`), abyste mohli otevírat stroje z tohoto účtu.',
+    signInNous: 'Přihlásit se do Nous',
+    waking: label => `Probouzí se ${label}… může to trvat až minutu.`,
+    rowTeam: team => `Hermes Cloud · ${team}`,
+    removeAutoDesc: (label, team) =>
+      `„${label}“ bude odpojen od této aplikace a Hermes ho při výpisu strojů účtu ${team} už automaticky nepřidá. Znovu jej můžete připojit kdykoli z Hermes Cloud.`,
+    removeAutoLegacyDesc: (label, team) =>
+      `„${label}“ je z této aplikace odebrán, ale Hermes ho při příštím výpisu strojů účtu ${team} znovu přidá.`,
+    page: {
+      savedTitle: 'Uložené stroje Cloud',
+      savedDesc: 'Stroje, které jste uložili ručně. Použijte některý z nich, aniž byste změnili výchozí.',
+      useMachine: 'Použít stroj',
+      active: 'Aktivní v tomto okně',
+      thisDevice: 'Toto zařízení',
+      thisDeviceDesc: 'Stroj, který právě používáte. Není uložen jako připojení.',
+      signInDesc:
+        'Přihlaste Hermese do Nous (nastavení Poskytovatelé nebo `hermes auth add nous`) a všechny stroje na tomto účtu se objeví zde.'
+    },
+    errors: {
+      account_deletion_pending:
+        'Váš účet Nous je naplánován ke smazání. Obnovte jej na Nous Portal, abyste mohli spouštět stroje.',
+      agent_manage_forbidden:
+        'Tento stroj vidíte, ale nemůžete jej spustit. Požádejte jeho vlastníka nebo správce týmu.',
+      agent_not_found: 'Tento stroj už v tomto týmu není. Obnovte seznam.',
+      busy: 'Tento stroj právě provádí jinou změnu. Zkuste to za několik sekund.',
+      forbidden: 'Váš účet nemůže v tomto týmu spravovat stroje Hermes Cloud. Požádejte správce týmu o přístup.',
+      insufficient_balance: min =>
+        min === null
+          ? 'Na spuštění počítače nemáte dostatek kreditu. Doplňte ho na portálu Nous a zkuste to znovu.'
+          : `Ke spuštění počítače potřebujete alespoň ${usd('cs', min)}. Doplňte kredit na portálu Nous a zkuste to znovu.`,
+      insufficient_scope:
+        'Toto přihlášení nemůže spouštět stroje. Přihlaste se znovu do Nous (nastavení Poskytovatelé nebo `hermes auth add nous`) a zkuste to znovu.',
+      internal_error: 'V Hermes Cloud došlo k chybě. Zkuste to znovu.',
+      invalid_agent_id: 'Hermes Cloud tento stroj nezná. Obnovte seznam.',
+      migration_in_progress: 'Tento stroj se právě přesouvá. Zkuste to za několik minut.',
+      not_connectable: 'Tento stroj zatím není připraven k připojení. Obnovte seznam, až se dokončí jeho spouštění.',
+      not_startable: 'Tento stroj nelze v jeho aktuálním stavu spustit. Obnovte seznam a uvidíte, v jakém je stavu.',
+      org_access_denied: 'K tomuto týmu už nemáte přístup. Přihlaste se znovu do Nous účtem, který do něj patří.',
+      org_not_found: 'Tento tým na Hermes Cloud už neexistuje.',
+      org_selection_required: 'Toto přihlášení není vázáno na jeden tým. Přihlaste se znovu do Nous a vyberte tým.',
+      owner_left_team: 'Vlastník tohoto stroje opustil tým, takže jej nelze spustit. Požádejte správce týmu.',
+      portal_error: 'Při spouštění tohoto stroje došlo na Nous Portal k chybě. Zkuste to znovu.',
+      portal_signin_required:
+        'Vaše přihlášení do Nous vypršelo. Přihlaste se znovu (nastavení Poskytovatelé nebo `hermes auth add nous`).',
+      portal_unreachable: 'Nepodařilo se spojit s Nous Portal. Zkontrolujte připojení a zkuste to znovu.',
+      rate_limited: 'Příliš mnoho požadavků na Hermes Cloud. Chvíli počkejte a zkuste to znovu.',
+      temporarily_unavailable: 'Hermes Cloud je dočasně nedostupný. Zkuste to za chvíli znovu.',
+      unknown: 'Něco se pokazilo. Zkuste to znovu.',
+      unknown_account: 'Tento stroj patří k účtu Nous, ke kterému už Hermes není přihlášen. Obnovte seznam.'
+    }
+  },
+  en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const cloudMachinesCopy = redesignCopy('cloudMachines', COPY)
 

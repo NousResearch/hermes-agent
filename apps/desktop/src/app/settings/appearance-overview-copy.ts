@@ -17,6 +17,20 @@ interface AppearanceOverviewCopy {
 }
 
 const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
+  cs: {
+    intro: 'Zvolte, jak má Hermes vypadat. Základy najdete níže, vše ostatní v Rozšířeném.',
+    reading: 'Čtení a zobrazení',
+    size: 'Velikost textu',
+    sizeDescription: 'Mění velikost textu chatu a vstupního pole.',
+    defaultBadge: 'Výchozí',
+    languageDescription: 'Jazyk rozhraní. Chaty zůstávají v jazyce, ve kterém píšete.',
+    tips: 'Tipy a prohlídky',
+    tipsDescription: 'Občasné nápovědy, když se učíte s aplikací. Vypne se po 30 dnech.',
+    artwork: 'Grafika na pozadí',
+    artworkDescription: 'Vybarví pozadí za aplikací uměleckým motivem. Vypnuto ponechá prosté pozadí s jeho zrnem.',
+    artworkDisabledNote: 'Grafika na pozadí je dostupná jen ve výchozím motivu Portal.',
+    switchToPortal: 'Přepnout na Portal'
+  },
   en: {
     intro: 'Choose how Hermes looks. Every appearance setting is on this page.',
     reading: 'Reading & display',

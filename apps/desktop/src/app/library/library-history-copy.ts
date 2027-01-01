@@ -113,7 +113,19 @@ const ar: LibraryHistoryCopy = {
   retry: 'إعادة المحاولة'
 }
 
-const COPY: Record<BundledLocale, LibraryHistoryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const cs: LibraryHistoryCopy = {
+  covered: chats => `Zobrazuji položky z ${chats} ${chats === 1 ? 'chatu' : 'chatů'}`,
+  coveredAll: chats => `Zobrazuji položky ze všech chatů (${chats})`,
+  older: 'Prohledat starší chaty',
+  listing: 'Hledám starší chaty',
+  progress: (done, total) => `Načítám starší chaty: ${done} z ${total}`,
+  listFailed: 'Starší chaty se nepodařilo načíst',
+  unread: chats =>
+    `Nepodařilo se přečíst ${chats} ${chats === 1 ? 'chat' : chats >= 2 && chats <= 4 ? 'chaty' : 'chatů'}`,
+  retry: 'Zkusit znovu'
+}
+
+const COPY: Record<BundledLocale, LibraryHistoryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, cs }
 
 export const libraryHistoryCopy = redesignCopy('libraryHistory', COPY)
 

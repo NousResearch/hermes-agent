@@ -24,6 +24,27 @@ interface Copy {
 }
 
 const copy: Record<BundledLocale, Copy> = {
+  cs: {
+    welcome: 'Vítejte v Hermes Agent',
+    intro: 'Vytvořte si účet Nous nebo se přihlaste ke stávajícímu.',
+    other: 'Další způsoby použití Hermes',
+    selfHosted: 'Připojit k agentovi s vlastním hostingem',
+    remoteTitle: 'Připojit ke stávající instanci Hermes',
+    remoteHelp: 'Zadejte adresu instance Hermes, kterou už provozujete.',
+    gateway: 'URL brány Hermes',
+    choose: 'Vyberte své agenty',
+    search: 'Hledat agenty',
+    noResults: 'Vašemu hledání neodpovídají žádní agenti.',
+    selected: count => `Vybráno: ${count}`,
+    signedIn: 'Přihlášeno k',
+    personal: 'Osobní účet',
+    switchAccount: 'Přepnout účet',
+    signInAnother: 'Přihlásit se k jinému účtu',
+    choosePersonal: 'V prohlížeči vyberte svůj osobní účet.',
+    emptyHelp: 'Otevřete Nous Portal a nastavte pro tento účet cloudového agenta.',
+    returnHelp: 'Po nastavení agenta na portálu obnovte seznam zde.',
+    refreshList: 'Obnovit seznam agentů'
+  },
   en: {
     welcome: 'Welcome to Hermes Agent',
     intro: 'Create a Nous account or sign in to an existing one.',

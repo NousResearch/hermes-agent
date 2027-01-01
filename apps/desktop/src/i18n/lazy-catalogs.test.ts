@@ -101,6 +101,18 @@ describe('lazy bundled catalogs', () => {
     expect(registry.$appLocaleVersion.get()).toBe(before + 1)
   })
 
+  it('loads Czech on demand for the classic and redesigned shells', async () => {
+    const { catalog, redesign, registry } = await isolatedI18n()
+
+    expect(catalog.isBundledLocale('cs')).toBe(true)
+    expect(catalog.bundledCatalog('cs')).toBeUndefined()
+    expect(redesign.isRedesignOverlayLoaded('cs')).toBe(false)
+    expect(registry.resolveTranslations('cs', 'redesign').sidebar.sessions).toBe('Chats')
+
+    await vi.waitFor(() => expect(registry.resolveTranslations('cs', 'redesign').sidebar.sessions).toBe('Chaty'))
+    expect(registry.resolveTranslations('cs', 'classic').sidebar.sessions).toBe('Relace')
+  })
+
   it('retries a failed catalog chunk once, then lands it with a single bump', async () => {
     chunks.failBase = true
 

@@ -694,7 +694,76 @@ const ar: LibraryCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, LibraryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const cs: LibraryCopy = {
+  browse: {
+    grouped: 'Po skupinách',
+    list: 'Seznam',
+    grid: 'Mřížka',
+    oldest: 'Od nejstarších',
+    anyDate: 'Kdykoli',
+    day: 'Posledních 24 hodin',
+    week: 'Posledních 7 dní',
+    month: 'Posledních 30 dní',
+    agents: 'Všichni agenti',
+    machines: 'Všechny počítače',
+    chats: 'Všechny chaty'
+  },
+  summary: (items, time) =>
+    `${items} ${items === 1 ? 'položka' : items >= 2 && items <= 4 ? 'položky' : 'položek'}${time ? ` · Aktualizováno ${time}` : ''}`,
+  tabs: { all: 'Vše', image: 'Obrázky', file: 'Soubory', link: 'Odkazy' },
+  search: { all: 'Hledat v knihovně', image: 'Hledat obrázky', file: 'Hledat soubory', link: 'Hledat odkazy' },
+  refresh: 'Obnovit',
+  refreshing: 'Obnovuje se',
+  viewAll: 'Zobrazit vše',
+  columns: { name: 'Název', location: 'Umístění', path: 'Cesta', url: 'URL', chat: 'Chat', actions: 'Akce' },
+  range: (start, end, total, tab) =>
+    `${{ all: 'Položky', image: 'Obrázky', file: 'Soubory', link: 'Odkazy' }[tab]}: ${start}–${end} z ${total}`,
+  pages: 'Strany',
+  page: page => `Strana ${page}`,
+  previousPage: 'Předchozí stránka',
+  nextPage: 'Další stránka',
+  position: (index, total) => `${index} z ${total}`,
+  previousImage: 'Předchozí obrázek',
+  nextImage: 'Další obrázek',
+  meta: { chat: 'Chat', created: 'Vytvořeno', path: 'Cesta' },
+  copyPath: 'Kopírovat cestu',
+  copyUrl: 'Kopírovat adresu URL',
+  openFile: 'Otevřít soubor',
+  openLink: 'Otevřít odkaz',
+  itemActions: name => `Akce pro položku ${name}`,
+  download: 'Stáhnout',
+  openChat: 'Otevřít chat',
+  close: 'Zavřít',
+  zoomIn: 'Přiblížit',
+  zoomOut: 'Oddálit',
+  fit: 'Přizpůsobit',
+  enlarge: 'Otevřít v plné velikosti',
+  imageSource: (type, chat, when) => `${type} · Z „${chat}“ · ${when}`,
+  thumbnails: 'Obrázky',
+  emptyTitle: 'Zatím je tu prázdno',
+  emptyDescription: 'Obrázky, soubory a odkazy z nedávných chatů se zobrazí tady.',
+  noMatchesTitle: 'Žádné shody',
+  noMatchesDescription: query => `Nic tu neodpovídá „${query}“.`,
+  errorTitle: 'Knihovnu se nepodařilo načíst',
+  errorDescription: 'Chaty se nepodařilo zkontrolovat. Co se našlo dřív, je tu pořád.',
+  retry: 'Zkusit znovu',
+  loading: 'Načítání knihovny',
+  imageUnavailable: 'Obrázek není k dispozici',
+  attach: {
+    action: 'Přiložit ke konceptu',
+    attached: name => `Soubor ${name} je přiložený ke konceptu. Dokud zprávu neodešlete, nic se nepošle.`,
+    otherOwner: profile => `Tento soubor patří profilu ${profile}. Pokud ho chcete přiložit, přepněte na tento profil.`,
+    changedTitle: 'Soubor se změnil',
+    changedBody: name =>
+      `Soubor ${name} se od tohoto chatu mohl změnit. Přiloží se jeho aktuální verze, ne ta, která je tu uvedená.`,
+    confirm: 'Přiložit aktuální verzi',
+    failed: 'Soubor se nepodařilo přiložit',
+    sendChanged: names =>
+      `Po přiložení došlo ke změně: ${names}. Chcete-li odeslat aktuální verzi, každý změněný soubor odeberte a znovu přiložte.`
+  }
+}
+
+const COPY: Record<BundledLocale, LibraryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, cs }
 
 export const libraryCopy = redesignCopy('library', COPY)
 

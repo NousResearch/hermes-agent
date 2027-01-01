@@ -33,6 +33,34 @@ const en = {
 type VoiceKindsCopy = typeof en
 
 const copy = {
+  cs: {
+    autoOption: 'Automaticky: živý hlas, jakmile je připraven',
+    chatOption: 'Hlasový chat (ne živý hlas)',
+    callLive: (engine: string) => `Tlačítko volání spustí živý hlas přes ${engine}.`,
+    callChat: 'Tlačítko volání spustí hlasový chat (ne živý hlas).',
+    callNotReady: (engine: string) =>
+      `Tlačítko volání je nastaveno na ${engine}, což zatím není připraveno, proto volání použijí hlasový chat.`,
+    howToLive:
+      'Živý hlas zatím není nastaven. Chcete-li volat živě, připravte jeden z motorů níže. Předplatné Nous pokrývá hlasový chat, ne živý hlas.',
+    ready: 'Připraveno',
+    readyNous: 'Připraveno: přihlášeni k Nous',
+    notReady: 'Není nastaveno',
+    needsSignInOrKey: (account: string, vendor: string) => `Vyžaduje přihlášení k ${account} nebo klíč API ${vendor}`,
+    needsNousOrSignInOrKey: (account: string, vendor: string) =>
+      `Potřebuje: přihlášení Nous, přihlášení ${account} nebo API klíč ${vendor}`,
+    needsKey: (vendor: string) => `Vyžaduje klíč API: ${vendor}`,
+    menuLive: (engine: string) => `Volání použijí živý hlas (${engine})`,
+    menuChat: 'Volání použijí hlasový chat (ne živý hlas)',
+    menuLiveHint: 'Živý hlas vyžaduje přihlášení k ChatGPT nebo klíč API OpenAI, xAI či Gemini',
+    autoOrder:
+      'Automatická volba vyzkouší postupně GPT-Live, Grok Voice a Gemini Live. Pokud není připravena žádná z těchto služeb, hlasový chat přepíše vaši řeč a přečte odpovědi nahlas. Služby živého hlasu předávají úlohy Hermesu.',
+    billingOrder:
+      'Pokud hovor nelze uskutečnit přes účet, ke kterému jste přihlášeni, Hermes ve výchozím nastavení vyzkouší váš klíč API a poté kredity Nous (jen pro GPT-Live).',
+    elevenTerms:
+      'Klíč API ElevenLabs a kredity z tarifu (0,08 USD/min plus tokeny modelu). Automatická volba tuto službu nikdy nepoužije.',
+    gptTerms: (nous: boolean) =>
+      `${nous ? 'Placený účet Nous (kredity se účtují po sekundách), přihlášení' : 'Přihlášení'} k ChatGPT nebo klíč API OpenAI (0,05 USD/min za hlas)`
+  },
   en,
   fr: {
     autoOrder: 'Auto essaie GPT-Live, Grok Voice puis Gemini Live. Sinon, Voice Chat transcrit vos paroles et lit les réponses. Les voix en direct confient les tâches à Hermes.',

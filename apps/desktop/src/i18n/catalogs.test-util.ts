@@ -7,6 +7,7 @@
 
 import { ar } from './ar'
 import { BUNDLED_LOCALES, loadBundledCatalog } from './catalog'
+import { cs } from './cs'
 import { de } from './de'
 import { en } from './en'
 import { es } from './es'
@@ -14,6 +15,7 @@ import { fr } from './fr'
 import { ja } from './ja'
 import { loadRedesignOverlay } from './redesign'
 import { arRedesign } from './redesign/ar'
+import { csRedesign } from './redesign/cs'
 import { deRedesign } from './redesign/de'
 import { enRedesign } from './redesign/en'
 import { esRedesign } from './redesign/es'
@@ -37,7 +39,8 @@ export const TEST_CATALOGS: Record<BundledLocale, Translations> = {
   ru,
   fr,
   de,
-  es
+  es,
+  cs
 }
 
 export const TEST_REDESIGN_OVERLAYS: Record<BundledLocale, RedesignOverlay> = {
@@ -49,7 +52,8 @@ export const TEST_REDESIGN_OVERLAYS: Record<BundledLocale, RedesignOverlay> = {
   ru: ruRedesign,
   fr: frRedesign,
   de: deRedesign,
-  es: esRedesign
+  es: esRedesign,
+  cs: csRedesign
 }
 
 /** Fill the runtime caches, so `resolveTranslations` answers in the target locale synchronously.

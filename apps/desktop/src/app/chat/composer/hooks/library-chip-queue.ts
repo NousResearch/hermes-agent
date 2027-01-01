@@ -16,6 +16,11 @@ const COPY: Record<BundledLocale, LibraryQueueCopy> = {
     body: names =>
       `${names} came from the Library and is checked right before sending, so it can't wait in the queue. Your draft is kept: send it once the chat is free.`
   },
+  cs: {
+    title: 'Zprávu nelze zařadit do fronty',
+    body: names =>
+      `Přílohy z knihovny je nutné zkontrolovat těsně před odesláním: ${names}. Proto zpráva nemůže čekat ve frontě. Koncept zůstal uložený. Odešlete ho, až bude chat volný.`
+  },
   fr: {
     title: 'Non mis en file',
     body: names =>

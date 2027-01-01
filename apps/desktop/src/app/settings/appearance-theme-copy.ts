@@ -14,6 +14,16 @@ export interface AppearanceThemeCopy {
 }
 
 const COPY: Record<BundledLocale, AppearanceThemeCopy> = {
+  cs: {
+    colorMode: ['Barevný režim', 'Použijte světlé nebo tmavé barvy, nebo se řiďte nastavením systému.'],
+    accent: ['Akcent', 'Nastaví barvu zvýraznění a vybraných ovládacích prvků.'],
+    sidebarView: 'Zobrazení postranního panelu',
+    sidebarViews: {
+      cards: ['Výchozí', 'Prostorné karty, ideální, když na jednom zařízení provozujete několik agentů.'],
+      slim: ['Kompaktní', 'Štíhlejší řádky, které přesto nechávají dost místa na oddech.'],
+      rows: ['Velmi kompaktní', 'Maximální hustota, aby se na obrazovku vešlo co nejvíce chatů.']
+    }
+  },
   en: {
     colorMode: ['Color mode', 'Use light or dark colors, or follow your system setting.'],
     accent: ['Accent', 'Set the color for highlights and selected controls.'],

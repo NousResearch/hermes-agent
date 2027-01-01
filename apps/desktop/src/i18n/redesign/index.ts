@@ -9,7 +9,7 @@
  * the redesign's English rather than classic's. Keys the locale translates take only its own
  * overlay.
  *
- * English is in the boot graph; the other eight overlays are code-split and arrive with their base
+ * English is in the boot graph; the other overlays are code-split and arrive with their base
  * catalog through `loadRedesignOverlay` (`./registry` starts the load and re-resolves when it lands).
  */
 
@@ -26,6 +26,7 @@ export type { RedesignOverlay } from './types'
 
 const LOADERS: LazyLocaleLoaders<RedesignOverlay> = {
   ar: load => load(() => import('./ar')).then(module => module.arRedesign),
+  cs: load => load(() => import('./cs')).then(module => module.csRedesign),
   de: load => load(() => import('./de')).then(module => module.deRedesign),
   es: load => load(() => import('./es')).then(module => module.esRedesign),
   fr: load => load(() => import('./fr')).then(module => module.frRedesign),

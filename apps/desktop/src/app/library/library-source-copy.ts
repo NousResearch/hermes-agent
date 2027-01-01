@@ -203,7 +203,27 @@ const ar: LibrarySourceCopy = {
   tool: tool => `أُنشئ باستخدام ${tool}`
 }
 
-const COPY: Record<BundledLocale, LibrarySourceCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const cs: LibrarySourceCopy = {
+  details: 'Podrobnosti',
+  request: 'Vaše zadání',
+  reply: 'Odpověď',
+  together: 'Vytvořeno společně',
+  alone: 'Z tohoto zadání už nic dalšího nevzniklo.',
+  noRequest: 'Tato položka nevznikla na základě vaší zprávy.',
+  reuse: 'Použít zadání v novém chatu',
+  reuseHint: 'Otevře se koncept, který můžete upravit. Nic se neodešle.',
+  reuseNoFiles: 'Původní přílohy se nepřidají.',
+  goToMessage: 'Přejít na zprávu',
+  jumpFailed: 'Zprávu se nepodařilo najít. Chat zůstal otevřený na původním místě.',
+  loading: 'Načítám podrobnosti',
+  failed: 'Původní chat se nepodařilo přečíst.',
+  missing: 'Tato položka už v původním chatu není.',
+  detailsOf: name => `Podrobnosti o položce ${name}`,
+  from: (chat, when) => `Z chatu „${chat}“ · ${when}`,
+  tool: tool => `Vytvořeno nástrojem ${tool}`
+}
+
+const COPY: Record<BundledLocale, LibrarySourceCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, cs }
 
 export const librarySourceCopy = redesignCopy('librarySource', COPY)
 

@@ -194,7 +194,31 @@ const ar: LibraryPreviewCopy = {
   compared: (left, right) => `${left} مقارنةً بـ ${right}`
 }
 
-const COPY: Record<BundledLocale, LibraryPreviewCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const cs: LibraryPreviewCopy = {
+  previousFile: 'Předchozí soubor',
+  nextFile: 'Další soubor',
+  rendered: 'Náhled',
+  source: 'Zdroj',
+  openFile: 'Otevřít soubor',
+  noPreview: 'Náhled tohoto souboru zde není k dispozici.',
+  cannotPlay: 'Tento soubor zde nelze přehrát.',
+  truncated: 'Zobrazuje se jen začátek souboru.',
+  rowsShown: rows =>
+    rows === 1
+      ? `Zobrazuje se jen ${rows}. řádek.`
+      : rows >= 2 && rows <= 4
+        ? `Zobrazují se jen první ${rows} řádky.`
+        : `Zobrazuje se jen prvních ${rows} řádků.`,
+  pane: 'Náhled',
+  beside: 'Zobrazit vedle seznamu',
+  fullPage: 'Zobrazit na celé stránce',
+  compare: 'Porovnat',
+  stopComparing: 'Ukončit porovnávání',
+  swapImages: 'Prohodit obrázky',
+  compared: (left, right) => `Porovnání obrázků: ${left} a ${right}`
+}
+
+const COPY: Record<BundledLocale, LibraryPreviewCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, cs }
 
 export const libraryPreviewCopy = redesignCopy('libraryPreview', COPY)
 

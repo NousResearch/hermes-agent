@@ -10,7 +10,7 @@ import { directTtsConfig, type DirectTtsConfig } from '@/lib/voice-client-direct
 import { openClientDirectSpeechSession } from '@/lib/voice-direct-speech'
 import { sharedSpeechContext, soundAllowed, speechElement, waitForSound } from '@/lib/voice-sound-gate'
 import { clearVoiceSpeechFailure, reportVoiceSpeechFailure } from '@/lib/voice-speech-failure'
-import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
+import { localTicketWaitMs, RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import {
   $voicePlayback,
   setVoicePlaybackState,
@@ -34,6 +34,7 @@ let currentAudio: HTMLAudioElement | null = null
 // its audio resurfaces on a later turn (#91991). Draining the whole set keeps
 // stopVoicePlayback() deterministic no matter how playbacks overlap.
 const liveStops = new Set<() => void>()
+const liveDismissals = new Set<() => void>()
 let sequence = 0
 // Talk-over silence (voice-barge-in): the mic heard the user over the reply before the barge-in
 // confirmed. Every live output mutes at once, and one that starts meanwhile (the next sentence)
@@ -283,6 +284,12 @@ export function isVoiceReplyAudible(): boolean {
   return isVoicePlaybackSounding() && !silenced
 }
 
+/** The Stop button: unlike other stops, it also drops a client-direct reply that has made no sound yet. */
+export function dismissVoicePlayback() {
+  liveDismissals.forEach(dismiss => dismiss())
+  stopVoicePlayback()
+}
+
 export function stopVoicePlayback() {
   inFlight = null
   sequence += 1
@@ -378,7 +385,7 @@ export async function resolveSpeakStreamUrl(owner?: OwnerScope): Promise<null | 
 
     const wsUrl = await withTimeout(
       resolveGatewayWsUrl(wsDeps, conn),
-      RECONNECT_ATTEMPT_TIMEOUT_MS,
+      RECONNECT_ATTEMPT_TIMEOUT_MS + localTicketWaitMs(conn),
       `Timed out re-minting the gateway WebSocket URL for profile "${profile}"`
     )
 
@@ -435,9 +442,14 @@ function openDirectSession(tts: DirectTtsConfig, options: VoicePlaybackOptions):
       firstAudible(options)
     },
     track: stop => {
+      const dismiss = () => stop(true)
       liveStops.add(stop)
+      liveDismissals.add(dismiss)
 
-      return () => liveStops.delete(stop)
+      return () => {
+        liveStops.delete(stop)
+        liveDismissals.delete(dismiss)
+      }
     }
   })
 }

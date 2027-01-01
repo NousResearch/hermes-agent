@@ -406,6 +406,47 @@ test('warm session.activate forwards omit_messages onto canonical session.resume
   expect(snapshot.message_count).toBe(140)
 })
 
+// A refused turn control reports the owner's generation, but that is not the client's cache: only a
+// mutation's fence, a `message.start` or a snapshot moves `execution_generation`. Adopting the
+// refusal would make the next Stop present a generation no event announced.
+test('a refused turn control keeps the cached generation until a turn frame advances it', () => {
+  const protocol = new CanonicalDesktopProtocol()
+
+  protocol.result('session.resume', { session_id: 's' }, { session_id: 's', revision: 4, execution_generation: 7 })
+  protocol.event({ type: 'approval.request', session_id: 's', payload: { prompt_id: 'p', kind: 'approval', execution_generation: 7 } })
+
+  const click = (verb: string) => verb === 'approval.respond'
+    ? protocol.prepare(verb, { session_id: 's', prompt_id: 'p', choice: 'once' })
+    : protocol.prepare(verb, { session_id: 's', ...(verb === 'session.interrupt' ? {} : { text: 'correction' }) })
+  const refused = { data: { reason: 'stale_generation', field: 'execution_generation', execution_generation: 8 } }
+
+  for (const verb of ['session.interrupt', 'session.steer', 'session.redirect', 'approval.respond']) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const params = click(verb)
+
+      expect(params.execution_generation).toBe(7)
+      protocol.failure(params, refused)
+      expect(protocol.executionGeneration('s')).toBe(7)
+    }
+  }
+
+  // The claimed successor's own frame is what moves the fence.
+  protocol.event({ type: 'message.start', session_id: 's', payload: { execution_generation: 8 } })
+  expect(click('session.interrupt').execution_generation).toBe(8)
+})
+
+test('a refused session edit still adopts the fences the owner named', () => {
+  const protocol = new CanonicalDesktopProtocol()
+
+  protocol.result('session.resume', { session_id: 's' }, { session_id: 's', revision: 4, execution_generation: 7 })
+  const edit = protocol.prepare('session.title', { session_id: 's', title: 'renamed' })
+
+  protocol.failure(edit, { data: { reason: 'stale_generation', field: 'execution_generation', revision: 5, execution_generation: 8 } })
+
+  expect(protocol.executionGeneration('s')).toBe(8)
+  expect(protocol.prepare('session.compress', { session_id: 's' })).toMatchObject({ expected_revision: 5, expected_generation: 8 })
+})
+
 test("a voice-only chat's title rides the rename with its voice_chat flag", () => {
   const protocol = new CanonicalDesktopProtocol()
   protocol.result('session.resume', { session_id: 's' }, { session_id: 's', revision: 2 })

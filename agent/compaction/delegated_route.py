@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     from agent.compaction.conversation_compression import _Request
 
 logger = logging.getLogger("agent.compaction.conversation_compression")
+_turn_context_logger = logging.getLogger("agent.turn_context")
 
 
 def _maybe_route_delegated_compaction(req: _Request, messages: list) -> Optional[tuple[list, str]]:
@@ -43,3 +44,42 @@ def _maybe_route_delegated_compaction(req: _Request, messages: list) -> Optional
         )
         return req.unchanged(messages)
     return None
+
+
+def _codex_native_auto_compaction(agent: Any) -> bool:
+    """Codex app-server threads are compacted by the codex agent itself; Hermes only
+    initiates compaction in "hermes" mode."""
+    from agent.compaction.route_plan import codex_app_server_owns_compaction
+    from agent.compaction.turn.admission import compaction_config
+
+    return codex_app_server_owns_compaction(agent.api_mode, compaction_config(agent).codex_app_server_auto_compaction)
+
+
+def _delegated_runtime_skips_auto_compaction(agent: Any) -> bool:
+    """True when the active delegated runtime owns its own compaction so Hermes must not
+    initiate preflight auto-compaction."""
+    from agent.delegated_runtime import delegated_runtime_for_agent
+
+    spec = delegated_runtime_for_agent(agent)
+    if spec is None:
+        return False
+    if spec.api_mode == "codex_app_server":
+        return _codex_native_auto_compaction(agent)
+    return not spec.supports_hermes_compaction
+
+
+def _log_delegated_preflight_skip(agent: Any) -> None:
+    """Log why Hermes skipped preflight auto-compaction for a delegated runtime."""
+    delegated_mode = getattr(agent, "api_mode", None)
+    if delegated_mode == "codex_app_server":
+        _turn_context_logger.info(
+            "Skipping Hermes preflight compression for codex app-server "
+            "(mode=%s); Hermes will not start thread compaction here.",
+            getattr(agent, "codex_app_server_auto_compaction", "native"),
+        )
+        return
+    _turn_context_logger.info(
+        "Skipping Hermes preflight compression for delegated runtime %s; "
+        "Hermes will not start thread compaction here.",
+        delegated_mode,
+    )

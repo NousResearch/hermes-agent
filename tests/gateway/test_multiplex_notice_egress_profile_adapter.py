@@ -97,7 +97,7 @@ async def test_loop_wakeup_from_secondary_route_fires_through_its_own_bot(monkey
             return {}
 
     monkeypatch.setattr(loops, "LoopManager", _Mgr)
-    monkeypatch.setattr(loops, "goal_blocks_loop_tick", lambda sid: False)
+    monkeypatch.setattr(loops, "goal_blocks_loop_tick", lambda sid, **_kwargs: False)
     r = _runner()
     r.config.multiplex_profiles = True  # secondary profiles are served only by a multiplexing gateway
     r._running = True
@@ -148,7 +148,7 @@ async def test_routed_loop_wakeup_answers_through_the_bot_that_received_the_chat
             return {}
 
     monkeypatch.setattr(loops, "LoopManager", _Mgr)
-    monkeypatch.setattr(loops, "goal_blocks_loop_tick", lambda sid: False)
+    monkeypatch.setattr(loops, "goal_blocks_loop_tick", lambda sid, **_kwargs: False)
     from gateway.profile_routing import parse_profile_routes
 
     r = _runner()

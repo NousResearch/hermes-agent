@@ -39,7 +39,7 @@ While a loop stands, every surface keeps it in view with a live countdown to the
 |---|---|
 | Classic CLI | A row in the live-work dock above the prompt: `↻ loop · every 5m · 2 runs · next in 4m · <prompt>` (minute steps, seconds in the last minute; `running now` during a wakeup; the pause reason when paused). Collapsed with Ctrl+R it shrinks to `↻ loop next in 4m`. |
 | TUI | The same row under the goal bar. |
-| Desktop | The loop card above the composer: `Loop active · 2 runs · next 00:04:12`, counting every second. |
+| Desktop | The loop card above the composer: `Loop active · 2 runs · next 00:04:12`, counting every second. Pause (or Resume) and Stop are buttons on the card. |
 
 Loop a slash command just as easily:
 
@@ -120,6 +120,7 @@ A real user message always wins over both — a wakeup never interrupts a runnin
 - **A wakeup is a normal user-role turn.** No system-prompt mutation, no toolset swap — prompt caching stays intact. In the messaging gateway a wakeup is not a reply to the message that set the loop, so its output is posted to the chat/topic without quoting that message.
 - **Survives `/resume` and compression.** Loop state persists per session and migrates across context-compression boundaries, same as `/goal`.
 - **One loop per session.** Setting a new `/loop` replaces the old one. Run several loops by running several sessions (or use cron for a fleet of schedules).
+- **A chat that stays although it no longer fits its model pauses its loop**, with one notice, instead of failing on every run: a chat in the desktop app or a terminal, or a messaging chat you switched to a model that is too small for it. Switch to a model with a bigger context window or try `/compress`, then use `/loop resume`.
 - **Interrupting a wakeup turn (Ctrl+C) pauses the loop** — recoverable with `/loop resume`, so cancel actually means cancel.
 - **Token cost scales with cadence.** Every tick is a full agent turn. Match the interval to how often the state actually changes; prefer self-pacing for idle waits.
 

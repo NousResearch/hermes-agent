@@ -528,10 +528,14 @@ def _goal_followup_after_turn(
         goal_followup = recovery_prompt or None
     except Exception as _goal_recovery_exc:
         _hook_failure("goal compression recovery", _goal_recovery_exc)
-    if compression_exhausted or not _is_successful_goal_turn(result, status, raw):
+    from hermes_cli.goals.no_reply import ended_without_reply, failed_turn_reason
+    failure = failed_turn_reason(result)
+    if compression_exhausted or not (failure or _is_successful_goal_turn(result, status, raw)):
         return goal_followup
     try:
-        if session.get("session_key") and (goal_mgr := _active_goal_manager(session, judging=True)) is not None:
+        if session.get("session_key") and (goal_mgr := _active_goal_manager(session, judging=not failure)) is not None:
+            if failure and goal_mgr.state.created_at > (_turn_started_at(session) or float("inf")):  # ty: ignore[unresolved-reference]
+                return goal_followup  # set while this turn ran: the failure is not the new goal's
             from hermes_cli.goals import count_active_delegations, judge_on_agent_route
             # The internal queue projection also travels through the isolated compute host.
             if isinstance(user_message, tuple):
@@ -541,10 +545,9 @@ def _goal_followup_after_turn(
             user_message = _coerce_message_text(user_message, image_urls=False)  # ty: ignore[unresolved-reference]
             # Live subagents hold the goal; background processes are never a goal input (CLI/gateway rule).
             with judge_on_agent_route(session.get("agent")), goal_mgr.unless_replaced():
-                from hermes_cli.goals.no_reply import ended_without_reply
                 no_reply = goal_mgr.is_active() and ended_without_reply(result)
                 decision = goal_mgr.evaluate_after_turn(
-                    "" if no_reply else raw, user_initiated=bool(user_message), user_message=user_message,
+                    "" if no_reply or failure else raw, failure=failure, user_initiated=bool(user_message), user_message=user_message,
                     active_delegations=count_active_delegations(getattr(session.get("agent"), "session_id", None)))
                 if goal_mgr.superseded:
                     decision = goal_mgr.continue_after_edit(decision) or decision
@@ -885,8 +888,15 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
         # the sync would see "agent model != config model" and clobber the once-override back to the config
         # model before the turn runs (#29923 review defect). Any config.yaml change is adopted on the NEXT
         # turn, after the finally-restore below.
-        _apply_pending_model_switch(sid, session)
-        _sync_agent_model_with_config(sid, session)
+        from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
+        try:
+            _apply_pending_model_switch(sid, session)
+            _sync_agent_model_with_config(sid, session)
+        except LocalRuntimeUnavailableError as exc:
+            # Held back for the local model: a model picked later must not read it in the history either.
+            if (row_id := _message_row_id(session.get("_submit_user_row") or {})) is not None:  # ty: ignore[unresolved-reference]
+                _retain_refused_turn(session["agent"], {"refused_turn_boundary_row_id": row_id}, str(exc))
+            raise
         _sync_agent_compression_with_config(sid, session)
     _sync_agent_fallback_with_config(sid, session)  # chain added after the chat opened reaches this turn
     _sync_bot_capabilities(sid, session)  # Bot Chat: adopt Settings->Capabilities edits
@@ -1184,7 +1194,7 @@ def _compression_count(agent) -> int | None:
     return engine_outcome(agent_engine(agent)).compression_count
 
 
-def _retain_refused_turn(agent, result: dict) -> None:
+def _retain_refused_turn(agent, result: dict, notice: str = "") -> None:
     """Take the refused turn out of the agent's durable model transcript, keeping it for display."""
     from agent.agent_init_session import agent_interface
     from agent.turn_failure_copy import CONTENT_REFUSED_NOTICE
@@ -1193,9 +1203,9 @@ def _retain_refused_turn(agent, result: dict) -> None:
         return
     try:
         store.messages.retain_refused_turn_for_display(
-            sid, notice=CONTENT_REFUSED_NOTICE, boundary_row_id=result.get("refused_turn_boundary_row_id"))
+            sid, notice=notice or CONTENT_REFUSED_NOTICE, boundary_row_id=result.get("refused_turn_boundary_row_id"))
     except Exception:  # best-effort: a refusal must never crash turn teardown
-        logger.warning("content-policy refusal: could not retain the refused turn for %s", sid, exc_info=True)
+        logger.warning("could not retain the refused turn for %s", sid, exc_info=True)
 
 
 def _pause_mark(session: dict, status: str) -> dict:

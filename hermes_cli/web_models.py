@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator, model_validator
 
@@ -241,6 +241,12 @@ class GitPrListBody(BaseModel):
 class SessionPrScanBody(BaseModel):
     ids: list[str] = []
 
+
+class SessionLocateBody(BaseModel):
+    # Refused past the caps, never cut short: an id left out would read as looked for.
+    ids: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(max_length=200)
+    rows: bool = False
+
 class GitCommitBody(BaseModel):
     path: str
     message: str
@@ -253,6 +259,7 @@ class GitWorktreeAddBody(BaseModel):
     base: Optional[str] = None
     existingBranch: Optional[str] = None
     ignoreDiskSpace: bool = False  # create it even when the disk is below worktree_min_free_gb
+    initGit: StrictBool = False  # the user agreed to make a non-empty non-Git folder a repo
 
 class GitWorktreeRemoveBody(BaseModel):
     path: str
@@ -285,6 +292,8 @@ class DebugShareRequest(BaseModel):
 
 class TTSSpeakRequest(BaseModel):
     text: str
+    # A browser that cannot decode Ogg (Safari on iOS before 18.4 and macOS before 15.4) says so and gets MP3.
+    plays_ogg: bool = True
 
 class VoiceLiveSessionRequest(BaseModel):
     """POST /api/audio/voice-live/session: open a session on one live voice engine.
@@ -444,6 +453,8 @@ class MCPServerCreate(BaseModel):
     auth: Optional[str] = None  # "none" | "oauth" | "header" | None
     # One-time provisioning input; persisted only to the profile's .env.
     bearer_token: Optional[SecretStr] = None
+    enabled: bool = True  # False saves the entry without starting it until the user turns it on
+    sampling: bool = True  # False saves the entry without the server's use of the user's model
     profile: Optional[str] = None
 
 class MCPServersReplace(BaseModel):
@@ -563,6 +574,53 @@ class ProfileCreate(BaseModel):
     # Installed async via `hermes -p <name> skills install` (skills_hub.SKILLS_DIR is import-time-bound,
     # so HERMES_HOME can't redirect it); PIDs go back for the UI to poll.
     hub_skills: list[str] = []
+
+class ProfileCatalogInstall(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    name: str
+    display_name: Optional[str] = None
+    expected_version: Optional[str] = None
+    expected_sha: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+    use_model_key: bool = False  # copy the selected model's key to this one agent
+
+    @field_validator("use_model_key", mode="before")
+    @classmethod
+    def _only_true(cls, value: Any) -> bool:
+        return value is True  # never read a copy of a key into "true" or 1
+
+    @field_validator("display_name")
+    @classmethod
+    def _display_name(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        title = value.strip()
+        if not value.isprintable() or not 1 <= len(title) <= 64:
+            raise ValueError("Use 1 to 64 printable characters on one line for the display name.")
+        return title
+
+
+class ProfileCatalogSetup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    name: str
+    plugin: str = Field(min_length=1)
+    ref: str = Field(pattern=r"^[0-9a-f]{40}$")
+    phase: Literal["prepare", "verify", "approve"]
+    outcome: Literal["done", "declined", "failed", "uncertain", "restart_required"] = "done"
+    expected_token: Optional[str] = Field(default=None, pattern=r"\S")
+    capabilities: Optional[list[str]] = None
+    installed_ref: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+
+
+class ProfileCatalogUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    name: str
+    expected_token: str = Field(pattern=r"\S")
+    keep_running: list[str] = []  # changed routines the user chose to leave on
+    accept_source: bool = False  # a yes to the repository the agent now comes from
+
 
 class ProfileRename(BaseModel):
     new_name: str

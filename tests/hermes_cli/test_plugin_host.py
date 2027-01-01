@@ -17,6 +17,35 @@ from tests.hermes_cli.plugin_host_support import (
 )
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc/self/io read counters")
+def test_large_host_reply_does_not_read_one_byte_at_a_time(tmp_path, monkeypatch):
+    """Count reads, not elapsed time: a raw pipe's readline issues a syscall per byte."""
+    from pathlib import Path
+
+    def reads():
+        try:
+            counters = Path("/proc/self/io").read_text().splitlines()
+        except OSError:
+            pytest.skip("process I/O counters unavailable")
+        return next(int(line.split()[1]) for line in counters if line.startswith("syscr:"))
+
+    package = """
+def register(ctx):
+    ctx.register_hook('post_api_request', lambda **kw: 'x' * 262144)
+"""
+    _home_with_plugins(tmp_path, monkeypatch, {"observer": package})
+    manager = PluginManager()
+    try:
+        manager.discover_and_load()
+        before = reads()
+        assert manager.invoke_hook("post_api_request") == ["x" * 262144]
+        # Allow unrelated reads in the process and small pipe capacities.
+        assert reads() - before < 8192
+    finally:
+        manager.unload()
+        manager._plugin_host().shutdown()
+
+
 def test_post_api_hook_survives_non_record_model_dumps(tmp_path, monkeypatch):
     from pydantic import BaseModel, RootModel
 

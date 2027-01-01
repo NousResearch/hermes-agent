@@ -24,6 +24,7 @@ import enum
 import functools
 import importlib
 import inspect
+import io
 import itertools
 import json
 import logging
@@ -474,7 +475,13 @@ class Channel:
     def _read_loop(self) -> None:
         reason = f"{self._name} channel closed"
         try:
-            for line in iter(self._reader.readline, b""):
+            # Raw subprocess pipes otherwise make one read syscall per byte of JSON.
+            # Keep the buffer local: close() must close the raw pipe without waiting
+            # for a blocked readline's lock before the host can be killed.
+            reader = self._reader
+            if isinstance(reader, io.FileIO):
+                reader = io.BufferedReader(reader, buffer_size=64 * 1024)
+            for line in iter(reader.readline, b""):
                 if not line.strip():
                     continue
                 try:

@@ -1,6 +1,7 @@
 """Plugin routes on a running API server, provider package identity, and in-process computer-use drivers."""
 
 import asyncio
+import json
 import os
 import sys
 
@@ -15,6 +16,7 @@ from gateway.platform_adapter import RouteRequest, RouteResponse
 from gateway.platforms.api_server import APIServerAdapter
 from gateway.platforms.plugin import ApiRoute, install_plugin_route_dispatcher
 from hermes_cli import plugins
+from hermes_cli.auth_oauth_grants import strip_cloned_single_use_oauth_grants
 from plugins.computer_use import load_computer_use_provider
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
@@ -311,6 +313,54 @@ def test_provider_packages_with_similar_names_all_stay_registered(tmp_path, monk
         config.write_text("plugins:\n  enabled: []\n", encoding="utf-8")
         providers.refresh_bound_home()
         assert [name for name in packages.values() if providers.get_provider_profile(name) is None] == ["companion"]
+
+
+@pytest.mark.parametrize("isolation", ["in_process", "host"])
+def test_a_broken_provider_package_keeps_its_error_beside_a_same_named_healthy_one(tmp_path, monkeypatch, isolation):
+    """Regression for #174746: two plugins each ship a package directory called ``route``. Cloning a profile
+    drops one-time OAuth grants while a package that may own them failed to load, so that error must last."""
+    home, clone = tmp_path / "home", tmp_path / "clone"
+    for plugin, source in (("kit", "raise RuntimeError('kit is broken')\n"), ("other", _PROVIDER.format(name="healthy"))):
+        route = home / "plugins" / plugin / "route"
+        route.mkdir(parents=True)
+        (route.parent / "plugin.yaml").write_text(
+            f"name: {plugin}\nversion: 1.0.0\nprovides_model_providers: [route]\n", encoding="utf-8")
+        (route.parent / "__init__.py").write_text("from hermes_sdk import Plugin\nplugin = Plugin()\n", encoding="utf-8")
+        (route / "plugin.yaml").write_text(f"name: {plugin}-cloud\nkind: model-provider\n", encoding="utf-8")
+        (route / "__init__.py").write_text(source, encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    config = f"plugins:\n  enabled: [other, kit]\n  isolation: {isolation}\n"
+    (home / "config.yaml").write_text(config, encoding="utf-8")
+    os.utime(home / "plugins", (1e9, 1e9))  # installed long ago, so no second scan records the error again
+    clone.mkdir()
+
+    def dropped_grants() -> list[str]:
+        row = {"id": "x", "auth_type": "oauth", "source": "device_code", "access_token": "tok-TEST",
+               "refresh_token": "tok-TEST-refresh"}
+        (clone / "auth.json").write_text(json.dumps({"credential_pool": {"kit-cloud": [row]}}), encoding="utf-8")
+        return strip_cloned_single_use_oauth_grants(clone, home)["pool"]
+
+    manager = plugins.get_plugin_manager()
+    try:
+        with isolated_provider_registry():
+            assert providers.get_provider_profile("healthy") is not None
+            assert dropped_grants() == ["kit-cloud"]
+            assert "kit is broken" in providers.plugin_load_error("kit/route")
+            assert providers.plugin_load_error("other/route") == ""
+
+            # A switched-off plugin has nothing left to fail.
+            (home / "config.yaml").write_text(config.replace(", kit", ""), encoding="utf-8")
+            providers.refresh_bound_home()
+            assert providers.plugin_load_errors() == {} and dropped_grants() == []
+
+            (home / "plugins/kit/route/__init__.py").write_text(_PROVIDER.format(name="repaired"), encoding="utf-8")
+            (home / "config.yaml").write_text(config, encoding="utf-8")
+            providers.refresh_bound_home()
+            assert providers.get_provider_profile("repaired") is not None and providers.plugin_load_errors() == {}
+    finally:
+        manager.unload()
+        if host := manager._running_plugin_host():
+            host.shutdown()
 
 
 _DRIVER = """

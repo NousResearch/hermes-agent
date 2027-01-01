@@ -243,8 +243,16 @@ def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
 def _clear_incomplete(layer, base_name: str, plugin_dir: Path) -> None:
     """The live tree's missing code is back unchanged: only what its own import recorded still holds."""
     if base_name in layer.incomplete:
-        layer.errors.pop(plugin_dir.name, None)
-        layer.errors.update(layer.publications[base_name].errors)
+        _record_refusal(layer, base_name, layer.publications[base_name].errors.get(plugin_dir.name))
+
+
+def _record_refusal(layer, base_name: str, refused: str | None) -> None:
+    """A served package's load error: only what its own import refused. A hosted plugin can load with one of
+    its profiles refused (plugins.isolation: host)."""
+    if refused:
+        layer.errors[base_name] = refused
+    else:
+        layer.errors.pop(base_name, None)
 
 
 # Versioned module name (per home, plugin and tree) -> (set when its import finished, importing thread).
@@ -270,7 +278,7 @@ def _import_and_publish(layer, plugin_dir: Path, source: str, base_name: str, mo
         # what that import registered.
         staging = completed[1]
         _publish(layer, base_name, tree, staging)
-        layer.errors.pop(plugin_dir.name, None)
+        layer.errors.pop(base_name, None)
         return
     staging = P._HomeLayer()
     token = P._REGISTRATION_TARGET.set(staging)
@@ -287,11 +295,7 @@ def _import_and_publish(layer, plugin_dir: Path, source: str, base_name: str, mo
         if module_name in sys.modules:
             _completed[module_name] = (sys.modules[module_name], staging)
         _publish(layer, base_name, tree, staging)
-        # A hosted plugin can load with one of its profiles refused (plugins.isolation: host): that reason stays.
-        if refused := staging.errors.get(plugin_dir.name):
-            layer.errors[plugin_dir.name] = refused
-        else:
-            layer.errors.pop(plugin_dir.name, None)
+        _record_refusal(layer, base_name, staging.errors.get(plugin_dir.name))
         if live is not None:
             logger.info("Provider plugin %s changed on disk; new sessions use the updated version",
                         plugin_dir.name)
@@ -302,7 +306,7 @@ def _import_and_publish(layer, plugin_dir: Path, source: str, base_name: str, mo
     for name in [m for m in sys.modules if m.startswith(prefix)]:
         del sys.modules[name]
     if error := staging.errors.get(plugin_dir.name):
-        layer.errors[plugin_dir.name] = error
+        layer.errors[base_name] = error
 
 
 def forget_home(home_digest: str) -> None:

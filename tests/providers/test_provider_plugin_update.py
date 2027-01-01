@@ -316,7 +316,7 @@ def test_a_companion_package_without_code_does_not_mark_a_provider_plugin_of_the
     assert get_provider_profile("demo-provider") is not None and plugin_load_errors() == {}
     (plugin / "__init__.py").unlink()  # now nothing complete carries the name
     _forced_sweep()
-    assert "__init__.py is missing" in plugin_load_errors()[plugin.name]
+    assert "__init__.py is missing" in "".join(plugin_load_errors().values())
 
 
 @_FOLDERS
@@ -331,7 +331,7 @@ def test_only_the_folder_that_provides_a_provider_keeps_it_serving_without_its_c
     (working / "__init__.py").unlink()  # half-written: this folder does count
     _forced_sweep()
     assert get_provider_profile("demo-provider") is live
-    assert str(working / "__init__.py") in plugin_load_errors()["demo-provider"]
+    assert str(working / "__init__.py") in "".join(plugin_load_errors().values())
 
     shutil.rmtree(working)  # removed: the leftover never provided it, so it does not keep it serving
     _forced_sweep()
@@ -485,6 +485,6 @@ def test_a_recalled_plugin_is_withdrawn_even_when_its_code_is_missing(plugin, mo
     _write(plugin, 1)
     assert providers.get_provider_profile("demo-provider") is not None
     (plugin / "__init__.py").unlink()
-    monkeypatch.setattr(providers, "_plugin_recalled", lambda _dir: True)
+    monkeypatch.setattr(providers, "_plugin_recalled", lambda _dir, _base_name: True)
     _forced_sweep()
     assert providers.get_provider_profile("demo-provider") is None

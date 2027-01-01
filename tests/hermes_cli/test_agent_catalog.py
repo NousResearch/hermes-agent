@@ -6,6 +6,7 @@ import os
 import time
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -895,55 +896,131 @@ def test_add_finds_a_plugin_only_the_live_catalog_knows(
         marketplace.install_agent("news", "third")
 
 
-@pytest.mark.parametrize(
-    "declared, published, removed, fetches, accepted",
-    [
-        (["charts"], ["charts"], [], 0, True),
-        (["charts", "newer"], ["charts", "newer"], [], 1, True),
-        (["newer", "newest"], ["charts"], [], 1, False),
-        (["newer"], ["newer"], ["newer"], 1, False),
-        (["charts", "newer"], ["charts", "newer"], ["charts"], 1, False),
-    ],
-    ids=["all-known", "published-since", "still-unknown", "recalled", "earlier-recalled"],
-)
-def test_add_refreshes_a_fresh_copy_once_for_an_unknown_plugin(
-    distribution, charts, monkeypatch, declared, published, removed, fetches, accepted
-):
+@pytest.fixture
+def published(distribution, charts, tmp_path, monkeypatch):
+    """A saved plugin catalog two minutes old, and a host that counts download attempts."""
     from hermes_cli import plugin_catalog
 
+    (tmp_path / "home").mkdir()
+    monkeypatch.setattr(plugin_catalog, "_live_fetch_failed_until", 0.0)
+    monkeypatch.setattr(
+        plugin_catalog, "_early_refresh_failed_until", 0.0, raising=False
+    )
     listed = json.loads((charts / "charts.yaml").read_text())
 
-    def feed(names, gone=()):
+    def feed(names, removed=(), moved=()):
         entries = [
-            {**listed, "name": n, "repo": f"https://example.org/{n}"} for n in names
+            {
+                **listed,
+                "name": n,
+                "repo": f"https://example.org/{'moved' if n in moved else n}",
+            }
+            for n in names
         ]
-        return json.dumps(
-            {"entries": entries, "removed": [{"name": n} for n in gone]}
-        ).encode()
+        return json.dumps({"entries": entries, "removed": list(removed)}).encode()
 
-    manifest = distribution / "distribution.yaml"
-    data = json.loads(manifest.read_text())
-    data["plugins"] = [{"name": n} for n in declared]
-    manifest.write_text(json.dumps(data))
-    cache = plugin_catalog._live_cache_path()
-    cache.parent.mkdir(parents=True)
-    cache.write_bytes(feed(["charts"]))
-    monkeypatch.setattr(plugin_catalog, "_live_fetch_failed_until", 0.0)
-    _serve(monkeypatch, "identity", feed(published, removed))
-    serve, asked = httpx.stream, []
-    monkeypatch.setattr(
-        httpx, "stream", lambda *a, **kw: asked.append(a) or serve(*a, **kw)
-    )
-    entry = catalog.lookup_entry("news", live=False)
-    assert entry is not None and asked == []
+    def save(names):
+        cache = plugin_catalog._live_cache_path()
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_bytes(feed(names))
+        saved = time.time() - 120
+        os.utime(cache, (saved, saved))
+
+    asked = []
+
+    def serve(*args, **kwargs):
+        _serve(monkeypatch, "identity", feed(*args, **kwargs))
+        answer = httpx.stream
+        monkeypatch.setattr(
+            httpx, "stream", lambda *a, **kw: asked.append(a) or answer(*a, **kw)
+        )
+
+    def offline():
+        def refuse(*args, **kwargs):
+            asked.append(args)
+            raise httpx.ConnectError("offline")
+
+        monkeypatch.setattr(httpx, "stream", refuse)
+
+    entries = []
+
+    def read(*declared):
+        manifest = distribution / "distribution.yaml"
+        data = json.loads(manifest.read_text())
+        data["plugins"] = [{"name": n} for n in declared]
+        manifest.write_text(json.dumps(data))
+        entries[:] = entries or [catalog.lookup_entry("news", live=False)]
+        assert entries[0] is not None
+        return catalog.read_market_package(distribution, entries[0])
+
+    return SimpleNamespace(save=save, serve=serve, offline=offline, read=read, asked=asked)
+
+
+@pytest.mark.parametrize(
+    "declared, host, fetches, accepted",
+    [
+        (["charts"], (["charts"],), 0, True),
+        (["charts", "newer"], (["charts", "newer"],), 1, True),
+        (["newer", "newest"], (["charts"],), 1, False),
+        (["newer"], (["newer"], [{"name": "newer"}]), 1, False),
+        (["charts", "newer"], (["charts", "newer"], [{"name": "charts"}]), 1, False),
+        (["saved", "newer"], (["newer"],), 1, False),
+        (
+            ["saved", "newer"],
+            (["saved", "newer"], [{"name": "gone", "repo": "https://example.org/moved"}], ["saved"]),
+            1,
+            False,
+        ),
+    ],
+    ids=[
+        "all-known",
+        "published-since",
+        "still-unknown",
+        "recalled",
+        "earlier-recalled",
+        "earlier-dropped",
+        "earlier-moved",
+    ],
+)
+def test_add_refreshes_a_fresh_copy_once_for_an_unknown_plugin(
+    published, declared, host, fetches, accepted
+):
+    published.save(["charts", "saved"])
+    published.serve(*host)
     if accepted:
-        package = catalog.read_market_package(distribution, entry)
+        package = published.read(*declared)
         assert [p.name for p in package.plugins] == declared
         assert all(p.title == "Charts" for p in package.plugins)
     else:
+        for _ in range(2):  # the second read reuses the copy just downloaded
+            with pytest.raises(ValueError, match="not in the reviewed catalog"):
+                published.read(*declared)
+    assert len(published.asked) == fetches
+
+
+def test_add_agrees_with_setup_on_a_plugin_dropped_from_the_published_catalog(published):
+    from hermes_cli.web_routers.market_setup import _plugins
+
+    published.save(["other"])  # charts is still in the local folder
+    published.serve(["other"])
+    [row] = _plugins([{"name": "charts", "required": True}], "default", catalog_only=True)
+    assert row.status == "not_found"
+    with pytest.raises(ValueError, match="not in the reviewed catalog"):
+        published.read("charts")
+
+
+@pytest.mark.parametrize("saved", [False, True], ids=["no-cache", "fresh-cache"])
+def test_add_waits_after_a_failed_catalog_download(published, saved):
+    if saved:
+        published.save(["charts"])
+    published.offline()
+    attempts = []
+    for _ in range(2):
+        published.asked.clear()
         with pytest.raises(ValueError, match="not in the reviewed catalog"):
-            catalog.read_market_package(distribution, entry)
-    assert len(asked) == fetches
+            published.read("newer")
+        attempts.append(len(published.asked))
+    assert attempts == [2, 0]
 
 
 def test_read_market_package_uses_live_plugin_removals(distribution, monkeypatch):

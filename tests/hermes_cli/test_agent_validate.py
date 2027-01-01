@@ -11,6 +11,7 @@ import zlib
 from pathlib import Path
 
 import hermes_yaml as yaml
+import httpx
 import pytest
 
 from hermes_cli import agent_files, agent_validate, plugin_catalog
@@ -22,6 +23,7 @@ from tests.hermes_cli.test_validate_agent_catalog import ENTRY
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = ROOT / "apps/docs/agent-marketplace-example"
 PIN = "b" * 40
+LOAD_CACHED = plugin_catalog.load_catalog_cached
 
 
 @pytest.fixture
@@ -34,7 +36,6 @@ def package(tmp_path, monkeypatch):
     (plugins / "accent-picker.yaml").write_text(yaml.safe_dump(listing))
     monkeypatch.setattr(plugin_catalog, "get_catalog_dir", lambda: plugins)
     monkeypatch.setattr(plugin_catalog, "load_catalog_cached", list)
-    monkeypatch.setattr(plugin_catalog, "fetch_live_catalog", lambda **kw: None)
     root = tmp_path / "palette-notes"
     shutil.copytree(EXAMPLE / "palette-notes", root)
     return root
@@ -525,6 +526,40 @@ def test_an_unlisted_plugin_fails_validation(package):
     failed, _ = _failed(package, listing)
     assert "nowhere" in failed["plugins"]
     assert "not in the reviewed catalog" in failed["listing matches package"]
+
+
+@pytest.mark.parametrize("state", ["unpublished", "unlisted", "removed"])
+def test_validation_judges_plugins_by_this_checkout_without_a_download(package, monkeypatch, state):
+    plugins = plugin_catalog.get_catalog_dir()
+    if state == "unlisted":
+        (plugins / "accent-picker.yaml").unlink()
+    elif state == "removed":
+        (plugins / "removed.yaml").write_text("removed: [{name: accent-picker}]")
+    _git(package, "init", "-q")
+    _git(package, "add", "-A")
+    _git(package, "commit", "-qm", "x")
+    listing = _listing(package, _git(package, "rev-parse", "HEAD"))
+    asked = []
+
+    def refuse(*args, **kwargs):
+        asked.append(args)
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "stream", refuse)
+    monkeypatch.setattr(plugin_catalog, "_live_fetch_failed_until", 0.0)
+    monkeypatch.setattr(plugin_catalog, "load_catalog_cached", LOAD_CACHED)
+    cache = plugin_catalog._live_cache_path()
+    cache.parent.mkdir(parents=True)
+    other = {"name": "other", "sha": PIN, "repo": "https://github.com/o/other"}
+    cache.write_text(json.dumps({"entries": [other], "removed": []}))
+    failed, _ = _failed(package, listing)
+    if state == "unpublished":
+        assert failed == {}
+    else:
+        assert "accent-picker" in failed["plugins"]
+    cache.unlink()  # with no saved copy a live read would download one
+    _failed(package, listing)
+    assert asked == []
 
 
 def test_a_reserved_name_fails(package):

@@ -409,7 +409,8 @@ def _check_listing(
         report.add("listing matches package", False, detail)
         return
     try:
-        agent_catalog.read_market_package(root, entry)  # what an install runs on this commit
+        # What an install runs on this commit. A plugin added beside the agent is not published yet.
+        agent_catalog.read_market_package(root, entry, live=False)
     except (OSError, ValueError) as exc:
         report.add("listing matches package", False, _reason(exc))
         return

@@ -136,7 +136,7 @@ it.each([
   save({ ...left, connections: left.connections.filter(row => row.id !== 'local') })
   await settle()
   expect(window.location.hash).toBe(hash)
-  expect(vi.mocked(reloadWithoutLaunchRoute).mock.calls).toHaveLength(mode === 'remote' ? 1 : 0)
+  expect(vi.mocked(restartInPlace).mock.calls).toEqual(mode === 'remote' ? [[null, 'default']] : [])
   expect(vi.mocked(restartOnConnection).mock.calls).toEqual(mode === 'remote' ? [] : [['a']])
 })
 

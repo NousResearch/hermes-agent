@@ -87,13 +87,15 @@ function isGone(registry: DesktopConnectionsRegistry | null): boolean {
   return Boolean(id && registry && !registry.connections.some(row => row.id === id))
 }
 
-/** The window is on its own remote that was never saved, such as one named in the environment. */
+/** The window is on a remote that was never saved: one named in the environment or for a single profile. */
 function onUnsavedRemote(): boolean {
+  const { connectionId, profile } = activeGatewayRoute()
+
   return (
-    !activeGatewayConnectionId() &&
+    !connectionId &&
     !$opening.get() &&
     !$pendingConnectionId.get() &&
-    dialedGatewayModeFor(null, primaryGatewayProfile()) === 'remote'
+    (dialedGatewayModeFor(null, profile) ?? dialedGatewayModeFor(null, primaryGatewayProfile())) === 'remote'
   )
 }
 
@@ -136,8 +138,8 @@ export function followSavedGateways(): () => void {
         stop()
 
         if (onUnsavedRemote()) {
-          // Only the local agent can have gone. A launch opens that remote again.
-          reloadWithoutLaunchRoute()
+          // Only the local agent can have gone.
+          restartInPlace(null, activeGatewayRoute().profile)
         } else {
           restartOnSaved(registry, isGone(registry) ? undefined : (activeGatewayConnectionId() ?? undefined))
         }

@@ -413,9 +413,11 @@ On macOS, the Dock icon hides only when no ordinary Hermes window remains visibl
 
 #### Start with Windows
 
-Enable **Settings → Appearance → Window layout → Start with Windows** to open Hermes when you sign in. The setting is off by default and applies only to this device. With **Minimize to tray** on, Hermes starts in the tray without opening a window; click the tray icon to show it. Otherwise it opens its window as usual.
+**Start with Windows** is available only in non-MSIX Windows builds, such as the source-built `win-unpacked` app. The setting does not appear in any MSIX install, including both Microsoft Store and `.appinstaller` installs.
 
-Hermes also appears under **Startup apps** in Task Manager and Windows Settings. Turning it off there turns the setting off too. Microsoft Store installs do not offer this setting. It is separate from starting the gateway at sign-in with `hermes gateway install --start-on-login`.
+In a supported build, enable **Settings → Appearance → Window layout → Start with Windows** to open Hermes when you sign in. The setting is off by default and applies only to this device. With **Minimize to tray** on, Hermes starts in the tray without opening a window; click the tray icon to show it. Otherwise it opens its window as usual.
+
+Hermes also appears under **Startup apps** in Task Manager and Windows Settings. Turning it off there turns the setting off too. It is separate from starting the gateway at sign-in with `hermes gateway install --start-on-login`.
 
 ### Terminal
 

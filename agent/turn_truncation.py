@@ -22,6 +22,7 @@ from agent.message_metadata import append_message
 from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.post_fallback_transition import FallbackResume, PostFallbackTransition, activate_fallback_transition
 from agent.repetition_guard import is_repetition_dominated
+from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import content_policy_copy, provider_label_for, site_copy, stamp_failure
 from agent.route_verdicts import count_failed_route_attempt
@@ -845,6 +846,7 @@ def handle_content_policy_refusal(
         label=provider_label_for(agent.provider),
         summary=_refusal_text or "the model returned no explanation",
     )
+    _reset_read_dedup_caches(effective_task_id)  # the refused turn leaves the history, and what it read with it
     agent._cleanup_task_resources(effective_task_id)
     # Do not persist the refused turn. A safety refusal is deterministic for the unchanged
     # conversation (the filter judges the whole thread), so a durable refused turn re-trips the

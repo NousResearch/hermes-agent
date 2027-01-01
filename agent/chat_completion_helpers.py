@@ -2205,7 +2205,7 @@ def cleanup_task_resources(agent, task_id: str) -> None:
         return defer_browser_cleanup(task_id, headed=is_headed_mode())
 
     for label, skip, skip_what, cleanup in (
-        ("VM", is_persistent_env, "cleanup_vm for persistent env", lambda: cleanup_vm(task_id)),
+        ("VM", is_persistent_env, "cleanup_vm for persistent env", lambda: cleanup_vm(task_id, **({"keep_write_baselines": True} if task_id == getattr(agent, "session_id", None) else {}))),
         ("browser", lambda _tid: _defer_browser(), "browser kept until idle", lambda: cleanup_browser(task_id)),
     ):
         try:

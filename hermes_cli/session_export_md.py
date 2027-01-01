@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from hermes_cli.timefmt import coerce_epoch
+from session_rules.session_files import session_file_stem
 
 EXPORTER_VERSION = "hermes sessions export (md/qmd) v1"
 _SHA_LINE_RE = re.compile(r"- SHA256 of exported body: `([0-9a-f]{64})`")
@@ -142,7 +143,7 @@ def safe_session_filename(session: dict[str, Any], *, fmt: str = "md") -> str:
     _check_fmt(fmt)
     title = str(session.get("title") or "session")
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", title).strip(".-_").lower() or "session"
-    return f"{_session_id(session)}-{slug[:60]}.{fmt}"
+    return f"{session_file_stem(_session_id(session))}-{slug[:60]}.{fmt}"
 
 
 def file_sha256(path: Path | str) -> str:
@@ -190,7 +191,16 @@ def redact_session_data(session: dict[str, Any]) -> dict[str, Any]:
             # Keys are strings too — a credential-shaped key (a misbehaving
             # JSON emitter writing {"sk-...": value}) must not pass through
             # verbatim when the user asked for --redact (review on #90361).
-            return {_clean(k) if isinstance(k, str) else k: _clean(v) for k, v in value.items()}
+            out: dict[Any, Any] = {}
+            for key, item in value.items():
+                masked = _clean(key) if isinstance(key, str) else key
+                # Two keys can mask to the same text ("***"): number the later ones so no
+                # entry is silently dropped; the suffix carries no secret bytes.
+                unique, n = masked, 2
+                while unique in out:
+                    unique, n = f"{masked}#{n}", n + 1
+                out[unique] = _clean(item)
+            return out
         return value
 
     return _clean(session)

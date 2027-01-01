@@ -4,7 +4,7 @@ notification mode, rich-message fast-path, albums and fallbacks. Wired as the pl
 ``standalone_sender_fn``; core reaches it only through the platform registry.
 
 ``_media_caption_split``, the media extension sets and the result/redaction helpers are small local
-copies of ``tools.send_message_senders``' (private core names a plugin may not import)."""
+copies of ``gateway.outbound.senders``' (private core names a plugin may not import)."""
 
 import asyncio
 import contextlib
@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 from agent.redact import redact_sensitive_text
 from plugins.platforms.telegram.rich_code_regions import strip_code
+from plugins.platforms.telegram.telegram_chat_migration import sent_message_id
 from plugins.platforms.telegram.telegram_send_errors import SAME_REQUEST_ATTEMPTS, is_entity_parse_error
 from pm import install_hint
 
@@ -129,8 +130,9 @@ def _telegram_bot(token, extra=None):
     from gateway.platforms.base import describe_proxy_error, resolve_proxy_url, safe_proxy_url_for_log
     proxy = None
     extra = extra or {}
+    from plugins.platforms.telegram.telegram_network import bot_api_urls
     base_url = extra.get("base_url")
-    urls = {"base_url": base_url, "base_file_url": extra.get("base_file_url") or base_url} if base_url else {}
+    urls = bot_api_urls(extra)
     try:
         from telegram.request import HTTPXRequest
         from plugins.platforms.telegram.telegram_network import build_ptb_requests, proxy_target_hosts, telegram_verify
@@ -421,7 +423,7 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
         for chunk in chunks:
             last_msg = await _telegram_send_text_chunk(
                 bot, int_chat_id, chunk, send_parse_mode, _has_html, text_kwargs, outcome=outcome)
-            outcome.landed(getattr(last_msg, "message_id", None))
+            outcome.landed(sent_message_id(last_msg) if getattr(last_msg, "message_id", None) else None)
         if album := _telegram_album_paths(media_files, force_document, _tg_caption):
             result = await send_album_standalone(bot, extra or {}, chat_id, album, thread_id=thread_id, notify=notify)
             detail = result.raw_response or {}
@@ -457,7 +459,7 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
                 last_msg = _record_media_failure(e, media_path, warnings, last_msg)
         if last_msg is None:
             return {"error": _NO_DELIVERABLE, **({"warnings": warnings} if warnings else {})}
-        return _success(chat_id, warnings, **({"message_id": str(last_msg.message_id)}
+        return _success(chat_id, warnings, **({"message_id": sent_message_id(last_msg)}
                                               if last_msg.message_id is not None else {}),
                         **outcome.split_fields())
     except ImportError:

@@ -4,19 +4,23 @@ Covers:
 - PKCE pair generation (S256 challenge)
 - _minimax_request_user_code happy path and state-mismatch error
 - _minimax_poll_token: pending→success flow, error status, timeout
-- _refresh_minimax_oauth_state: skip when not expired, update on success,
+- _refresh_minimax_oauth_state: update on success,
   re-login required on invalid_grant
 - resolve_minimax_oauth_runtime_credentials: error when not logged in
 """
 from __future__ import annotations
 
 import base64
+import contextlib
+import errno
 import hashlib
 import json
+import tempfile
 import threading
 import time
+from pathlib import Path
 import urllib.parse
-from datetime import datetime, timezone, UTC
+from datetime import datetime, UTC
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -26,11 +30,9 @@ from hermes_cli.auth import (
     MINIMAX_OAUTH_CLIENT_ID,
     MINIMAX_OAUTH_GLOBAL_BASE,
     MINIMAX_OAUTH_GLOBAL_INFERENCE,
-    MINIMAX_OAUTH_REFRESH_SKEW_SECONDS,
     _minimax_pkce_pair,
     _minimax_request_user_code,
     _minimax_resolve_token_expiry_unix,
-    _refresh_minimax_oauth_state,
     resolve_minimax_oauth_runtime_credentials,
     get_minimax_oauth_auth_status,
     get_auth_status,
@@ -141,6 +143,35 @@ def test_request_user_code_state_mismatch_raises():
     assert exc_info.value.code == "state_mismatch"
     assert "CSRF" in str(exc_info.value) or "mismatch" in str(exc_info.value).lower()
 
+@pytest.mark.parametrize(("returned", "shown"), [
+    # The stale host MiniMax still returns redirects to its marketing page (#19337).
+    ("https://www.minimax.io/oauth-authorize?user_code=ABC-123&client=Hermes",
+     "https://platform.minimax.io/oauth-authorize?user_code=ABC-123&client=Hermes"),
+    ("https://WWW.minimax.io/oauth-authorize/?user_code=ABC-123",
+     "https://platform.minimax.io/oauth-authorize/?user_code=ABC-123"),
+    # Controls: every other URL is shown as returned.
+    ("https://platform.minimax.io/oauth-authorize?user_code=ABC-123",
+     "https://platform.minimax.io/oauth-authorize?user_code=ABC-123"),
+    ("https://www.minimax.io/account?user_code=ABC-123", "https://www.minimax.io/account?user_code=ABC-123"),
+    ("https://minimax.io/verify", "https://minimax.io/verify"),
+    ("https://www.minimaxi.com/oauth-authorize?user_code=ABC-123",
+     "https://www.minimaxi.com/oauth-authorize?user_code=ABC-123"),
+])
+def test_request_user_code_shows_the_live_approval_page(returned, shown):
+    import httpx
+
+    def _portal(request):
+        return httpx.Response(200, json={
+            "user_code": "ABC-123", "verification_uri": returned,
+            "expired_in": int(time.time() * 1000) + 300_000, "state": "s"})
+
+    with httpx.Client(transport=httpx.MockTransport(_portal)) as client:
+        result = _minimax_request_user_code(
+            client, portal_base_url=MINIMAX_OAUTH_GLOBAL_BASE, client_id=MINIMAX_OAUTH_CLIENT_ID,
+            code_challenge="challenge", state="s")
+    assert result["verification_uri"] == shown
+
+
 # ---------------------------------------------------------------------------
 # 4. test_request_user_code_non_200_raises
 # ---------------------------------------------------------------------------
@@ -156,25 +187,6 @@ def test_request_user_code_state_mismatch_raises():
 # ---------------------------------------------------------------------------
 # 7. test_poll_token_timeout_raises
 # ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# 8. test_refresh_skip_when_not_expired
-# ---------------------------------------------------------------------------
-
-def test_refresh_skip_when_not_expired():
-    """When token is far from expiry, refresh should return the same state."""
-    state = {
-        "access_token": "old-access",
-        "refresh_token": "refresh-token",
-        "portal_base_url": MINIMAX_OAUTH_GLOBAL_BASE,
-        "client_id": MINIMAX_OAUTH_CLIENT_ID,
-        "inference_base_url": MINIMAX_OAUTH_GLOBAL_INFERENCE,
-        "expires_at": _future_iso(3600),  # 1 hour in the future
-    }
-
-    result = _refresh_minimax_oauth_state(state)
-    assert result["access_token"] == "old-access"
-    assert result is state  # Same object returned (no refresh)
 
 # ---------------------------------------------------------------------------
 # 9. test_refresh_updates_access_token
@@ -215,7 +227,7 @@ def test_resolve_credentials_quarantines_dead_tokens_on_terminal_refresh_failure
     def _capture_save(s, **_kwargs):
         saved_states.append(dict(s))
 
-    def _terminal_refresh(_state):
+    def _terminal_refresh(_state, **_kwargs):
         raise AuthError(
             "invalid_grant",
             provider="minimax-oauth",
@@ -223,7 +235,7 @@ def test_resolve_credentials_quarantines_dead_tokens_on_terminal_refresh_failure
             relogin_required=True,
         )
 
-    with patch("hermes_cli.auth.get_provider_auth_state", return_value=stale_state), \
+    with patch("hermes_cli.auth._load_provider_state_with_source", return_value=(stale_state, None)), \
          patch("hermes_cli.auth._refresh_minimax_oauth_state", side_effect=_terminal_refresh), \
          patch("hermes_cli.auth._minimax_save_auth_state", side_effect=_capture_save):
         with pytest.raises(AuthError) as exc_info:
@@ -318,50 +330,13 @@ def test_token_provider_returns_current_access_token_when_fresh():
 
     provider = build_minimax_oauth_token_provider()
 
-    with patch("hermes_cli.auth.get_provider_auth_state", return_value=state), \
+    with patch("hermes_cli.auth._load_provider_state_with_source", return_value=(state, None)), \
          patch("httpx.Client") as mock_client_class:
         token = provider()
         # No network call should happen — token is fresh.
         mock_client_class.assert_not_called()
 
     assert token == "still-fresh"
-
-def test_token_provider_refreshes_when_near_expiry():
-    """When token is within the skew window, callable mints a fresh one."""
-    from hermes_cli.auth import build_minimax_oauth_token_provider
-
-    state = {
-        "access_token": "about-to-die",
-        "refresh_token": "rt",
-        "portal_base_url": MINIMAX_OAUTH_GLOBAL_BASE,
-        "client_id": MINIMAX_OAUTH_CLIENT_ID,
-        "inference_base_url": MINIMAX_OAUTH_GLOBAL_INFERENCE,
-        "expires_at": _future_iso(MINIMAX_OAUTH_REFRESH_SKEW_SECONDS - 1),
-    }
-
-    refreshed_body = {
-        "status": "success",
-        "access_token": "fresh-bearer",
-        "refresh_token": "rt2",
-        "expired_in": 900,
-    }
-    mock_resp = _make_httpx_response(200, refreshed_body)
-
-    provider = build_minimax_oauth_token_provider()
-
-    with patch("hermes_cli.auth.get_provider_auth_state", return_value=state), \
-         patch("httpx.Client") as mock_client_class, \
-         patch("hermes_cli.auth._minimax_save_auth_state"):
-        mock_instance = MagicMock()
-        mock_instance.__enter__ = MagicMock(return_value=mock_instance)
-        mock_instance.__exit__ = MagicMock(return_value=False)
-        mock_instance.post.return_value = mock_resp
-        mock_instance.send.return_value = mock_resp
-        mock_client_class.return_value = mock_instance
-
-        token = provider()
-
-    assert token == "fresh-bearer"
 
 def test_token_provider_raises_not_logged_in_when_state_missing():
     """No state in auth.json → AuthError(not_logged_in, relogin_required=True)."""
@@ -397,7 +372,7 @@ def test_token_provider_quarantines_state_on_terminal_refresh():
     saved_states: list[dict] = []
 
     provider = build_minimax_oauth_token_provider()
-    with patch("hermes_cli.auth.get_provider_auth_state", return_value=state), \
+    with patch("hermes_cli.auth._load_provider_state_with_source", return_value=(state, None)), \
          patch("httpx.Client") as mock_client_class, \
          patch(
              "hermes_cli.auth._minimax_save_auth_state",
@@ -433,7 +408,7 @@ def test_resolve_returns_callable_when_as_token_provider_true():
         "expires_at": _future_iso(3600),
     }
 
-    with patch("hermes_cli.auth.get_provider_auth_state", return_value=state):
+    with patch("hermes_cli.auth._load_provider_state_with_source", return_value=(state, None)):
         creds = resolve_minimax_oauth_runtime_credentials(as_token_provider=True)
 
     assert callable(creds["api_key"])
@@ -707,3 +682,157 @@ def test_minimax_oauth_login_sets_active_provider(tmp_path, monkeypatch):
     final = json.loads((tmp_path / "auth.json").read_text(encoding="utf-8"))
     assert final["active_provider"] == "minimax-oauth"
     assert final["providers"]["minimax-oauth"]["access_token"] == "tok"
+
+
+@pytest.fixture
+def shared_minimax_grant(tmp_path, monkeypatch):
+    """The root's near-expiry MiniMax login, read by two profiles with no login of their own."""
+    root = tmp_path / ".hermes"
+    profiles = [root / "profiles" / name for name in ("work", "home")]
+    for profile in profiles:
+        profile.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    _minimax_state(root, expires_in=30, refresh_token="r1")
+    portal = _RotatingPortal().start()
+    store = json.loads((root / "auth.json").read_text(encoding="utf-8"))
+    store["providers"]["minimax-oauth"]["portal_base_url"] = portal.url
+    (root / "auth.json").write_text(json.dumps(store), encoding="utf-8")
+    yield root, profiles, portal
+    portal.stop()
+
+
+@contextlib.contextmanager
+def _as_profile(home: Path):
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    token = set_hermes_home_override(str(home))
+    try:
+        yield
+    finally:
+        reset_hermes_home_override(token)
+
+
+def _token_in(home: Path) -> str:
+    from hermes_cli.auth import build_minimax_oauth_token_provider
+
+    with _as_profile(home):
+        return build_minimax_oauth_token_provider()()
+
+
+def _saved_minimax(home: Path) -> dict:
+    path = home / "auth.json"
+    store = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return (store.get("providers") or {}).get("minimax-oauth") or {}
+
+
+def test_profiles_sharing_the_root_grant_refresh_it_once_in_the_root(shared_minimax_grant):
+    """Two profiles refreshing the root's login at once spend its single-use token once, and the
+    new pair is saved in the root, so the root and both profiles stay signed in."""
+    root, profiles, portal = shared_minimax_grant
+    barrier = threading.Barrier(2, timeout=30)
+    results: dict = {}
+
+    def _call(home: Path) -> None:
+        barrier.wait()
+        try:
+            results[home.name] = _token_in(home)
+        except Exception as exc:
+            results[home.name] = repr(exc)
+
+    threads = [threading.Thread(target=_call, args=(home,)) for home in profiles]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+
+    assert results == {"work": "tok-r2", "home": "tok-r2"}
+    assert portal.refresh_calls == ["r1"]
+    saved = _saved_minimax(root)
+    assert (saved["access_token"], saved["refresh_token"]) == ("tok-r2", "r2")
+    assert [_saved_minimax(p) for p in profiles] == [{}, {}]
+
+
+def test_a_refresh_is_saved_where_the_grant_was_read_even_if_a_later_lookup_misses(shared_minimax_grant, monkeypatch):
+    """The store is decided once, before the single-use token is spent: a root lookup that comes back
+    empty after the request must not divert the new pair to the profile."""
+    from hermes_cli import auth
+
+    root, profiles, portal = shared_minimax_grant
+    load_root = auth._load_global_auth_store
+    monkeypatch.setattr(auth, "_load_global_auth_store", lambda: {} if portal.refresh_calls else load_root())
+
+    assert _token_in(profiles[0]) == "tok-r2"
+    assert _saved_minimax(root)["refresh_token"] == "r2"
+    assert _saved_minimax(profiles[0]) == {}
+
+
+def test_a_refresh_that_cannot_be_saved_does_not_spend_the_token(shared_minimax_grant, monkeypatch):
+    """No room for the new pair in the root: the refresh fails before the request, so the login still
+    works once the store can be written again."""
+    root, profiles, portal = shared_minimax_grant
+    mkstemp = tempfile.mkstemp
+
+    def _root_is_full(*args, **kwargs):
+        if Path(kwargs.get("dir") or "") == root:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return mkstemp(*args, **kwargs)
+
+    with monkeypatch.context() as full:
+        full.setattr(tempfile, "mkstemp", _root_is_full)
+        with pytest.raises(OSError, match="No space left"):
+            _token_in(profiles[0])
+
+    assert portal.refresh_calls == []
+    assert _saved_minimax(profiles[0]) == {}
+    assert _token_in(profiles[0]) == "tok-r2"
+
+
+def test_a_fresh_shared_token_needs_no_lock_on_the_root(shared_minimax_grant, monkeypatch):
+    """A profile that can read the root's store but not create its lock file keeps using a token that
+    needs no refresh; one that needs a refresh still takes the lock first."""
+    from hermes_cli import auth
+
+    root, profiles, portal = shared_minimax_grant
+    open_lock_file = auth.open_lock_file
+
+    def _root_lock_refused(lock_path, mode):
+        if lock_path.parent == root:
+            raise PermissionError(errno.EACCES, "Permission denied", str(lock_path))
+        return open_lock_file(lock_path, mode)
+
+    monkeypatch.setattr(auth, "open_lock_file", _root_lock_refused)
+    with pytest.raises(PermissionError):
+        _token_in(profiles[0])
+    assert portal.refresh_calls == []
+
+    _minimax_state(root, expires_in=900)
+    assert _token_in(profiles[0]) == "tok1"
+    with _as_profile(profiles[0]):
+        assert resolve_minimax_oauth_runtime_credentials()["api_key"] == "tok1"
+
+
+def test_a_dead_shared_grant_is_cleared_in_the_root(shared_minimax_grant):
+    """A refused refresh clears the root's dead pair instead of saving a cleared copy in the
+    profile, which would hide the root's next sign-in from that profile."""
+    root, profiles, portal = shared_minimax_grant
+    portal._current_refresh = "r9"
+
+    with pytest.raises(AuthError):
+        _token_in(profiles[0])
+
+    assert "refresh_token" not in _saved_minimax(root)
+    assert _saved_minimax(root)["last_auth_error"]["relogin_required"] is True
+    assert _saved_minimax(profiles[0]) == {}
+
+
+def test_a_profile_drops_its_copy_of_a_removed_root_login(shared_minimax_grant):
+    """Once the root signs out, a profile that saved a pool row from that login stops offering it."""
+    from agent.credential_pool import load_pool
+
+    root, profiles, _portal = shared_minimax_grant
+    with _as_profile(profiles[0]):
+        assert [e.access_token for e in load_pool("minimax-oauth").entries()] == ["tok1"]
+        (root / "auth.json").write_text(json.dumps({"version": 1, "providers": {}}), encoding="utf-8")
+        assert load_pool("minimax-oauth").entries() == []

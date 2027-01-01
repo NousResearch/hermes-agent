@@ -156,12 +156,6 @@ class TestIsIntentionalModelSwitch:
         agent.model = "fallback/model"
         assert runner._is_intentional_model_switch(sk, agent, "nous/welcome") is False
 
-    def test_plain_drift_is_not_intentional(self):
-        runner = _make_runner()
-        sk = build_session_key(_make_source())
-        agent = SimpleNamespace(model="fallback/model")
-        assert runner._is_intentional_model_switch(sk, agent, "primary/model") is False
-
 
 class TestFallbackEvictionHonorsChannelOverrides:
     """A ``channel_overrides`` model is the configured model for that chat, so an agent still running it

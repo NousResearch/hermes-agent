@@ -13,6 +13,77 @@ import time
 OWNER_RELEASE_WAIT_SECONDS = 60.0
 
 
+def delete_incomplete_message(canon: str, profile_dir: Path | None) -> str | None:
+    """The one refusal every surface gives for a profile whose delete did not finish
+    (``named_profile_delete_incomplete``), else None."""
+    from hermes_constants import named_profile_delete_incomplete
+    if profile_dir is None or not named_profile_delete_incomplete(profile_dir):
+        return None
+    return (f"Deletion of profile '{canon}' did not finish: {profile_dir} still holds its files. "
+            f"Keep it with `hermes profile rename {canon} <new-name>`, or finish deleting it with "
+            f"`hermes profile delete {canon}`.")
+
+
+def unfinished_deletes() -> list[tuple[str, Path]]:
+    """``(name, dir)`` per profile whose delete did not finish: hidden from ``list_profiles`` (it
+    is tombstoned), but its files are still there, so no profile listing may hide it."""
+    from hermes_cli.profiles import _iter_named_profile_dirs
+    return [(d.name, d) for d in _iter_named_profile_dirs(incomplete_only=True)]
+
+
+def delete_failed_error(canon: str, profile_dir: Path, error: Exception) -> RuntimeError:
+    """A delete whose rmtree was refused or failed; names the state it left and how to finish."""
+    # delete_profile recorded the delete as incomplete before its rmtree, so files it left (even with
+    # their identity files already gone) are never mistaken for a shell re-made after a finished delete.
+    left = delete_incomplete_message(canon, profile_dir)
+    return RuntimeError(f"Could not remove profile directory {profile_dir}: {error}" + (f". {left}" if left else ""))
+
+
+def release_held_by_this_process(profile_dir: Path) -> None:
+    """Let go of what this process (the Desktop's serve) holds of a profile about to be removed."""
+    # The Desktop serve process routes its agent/errors logs for every profile through one
+    # QueueListener. On Windows those ConcurrentRotatingFileHandler instances retain their
+    # ``.__*.lock`` files until explicitly closed, so rmtree otherwise fails with WinError 32.
+    with contextlib.suppress(Exception):
+        from hermes_logging import release_profile_log_handlers
+        _released_logs = release_profile_log_handlers(profile_dir)
+        if _released_logs:
+            print(f"✓ Released {_released_logs} profile log handler(s) held by this process")
+
+    # The profile's plugin host (``plugins.isolation: host``) runs with the profile home as its
+    # working directory, so on Windows the final rmdir fails with WinError 32 while it runs (#159497).
+    with contextlib.suppress(Exception):
+        from hermes_cli.plugins import shutdown_plugin_host_for_home
+        if shutdown_plugin_host_for_home(profile_dir):
+            print("✓ Stopped this profile's plugin host")
+
+    # And everything else this process remembers of it: plugins, their modules, parsed files.
+    with contextlib.suppress(Exception):
+        import home_retirement
+        home_retirement.retire(profile_dir)
+        home_retirement.release_soon(profile_dir)
+
+
+def record_delete_finished(profile_dir: Path) -> None:
+    """After a successful rmtree: a plain delete, so a shell a stale writer re-makes is replaceable.
+    Rewrites the existing record only (no ``O_CREAT``): a same-name create in another process may already
+    have cleared it, and recreating it would tombstone the new profile. Any other failure leaves the record
+    ``incomplete``: a shell a stale writer re-makes then lists as delete incomplete, so say how to finish."""
+    from hermes_constants import TOMBSTONE_DELETED, profile_tombstone_path
+    try:
+        fd = os.open(profile_tombstone_path(profile_dir), os.O_WRONLY | os.O_TRUNC)
+        try:
+            os.write(fd, TOMBSTONE_DELETED)
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        pass  # cleared by a same-name create: the name is that profile's now
+    except OSError as e:
+        print(f"⚠ Could not record the delete of {profile_dir} as finished: {e}. If "
+              f"'{profile_dir.name}' later lists as delete incomplete, finish it with "
+              f"`hermes profile delete {profile_dir.name}`.")
+
+
 def wait_profile_unowned(profile_dir: Path, *, timeout: float | None = None) -> bool:
     """True once no gateway runtime holds ``profile_dir``'s ``gateway.lock`` (taken and released
     through ``exclusive_maintenance``); False when it is still held after ``timeout`` seconds."""
@@ -58,7 +129,7 @@ def _rmtree_make_writable(func, path, exc):
     if isinstance(exc, tuple):
         exc = exc[1]
     if not isinstance(exc, PermissionError):
-        raise
+        raise exc
     for target in (path, os.path.dirname(path)):  # parent needed for unlink/rmdir
         if target:
             with contextlib.suppress(OSError):

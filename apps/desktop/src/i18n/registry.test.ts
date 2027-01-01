@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from './catalog'
+import { TEST_CATALOGS } from './catalogs.test-util'
 import {
   isLocale,
   isSupportedLocaleValue,
@@ -34,8 +34,8 @@ describe('registerAppLocale', () => {
     const pl = resolveTranslations('pl')
 
     expect(pl.common.save).toBe('Zapisz')
-    expect(pl.common.cancel).toBe(TRANSLATIONS.en.common.cancel)
-    expect(pl.language.label).toBe(TRANSLATIONS.en.language.label)
+    expect(pl.common.cancel).toBe(TEST_CATALOGS.en.common.cancel)
+    expect(pl.language.label).toBe(TEST_CATALOGS.en.language.label)
   })
 
   it('wraps a pack string over a function-valued English entry into a positional formatter', () => {
@@ -59,7 +59,7 @@ describe('registerAppLocale', () => {
     const actions = resolveTranslations('pl').keybinds.actions
 
     expect(actions['session.new']).toBe('Nowa sesja')
-    expect(actions['nav.settings']).toBe(TRANSLATIONS.en.keybinds.actions['nav.settings'])
+    expect(actions['nav.settings']).toBe(TEST_CATALOGS.en.keybinds.actions['nav.settings'])
   })
 
   it('layers a pack over the bundled catalog for a bundled id, not over English', () => {
@@ -68,8 +68,8 @@ describe('registerAppLocale', () => {
     const de = resolveTranslations('de')
 
     expect(de.common.save).toBe('Sichern')
-    expect(de.common.cancel).toBe(TRANSLATIONS.de.common.cancel)
-    expect(de.common.cancel).not.toBe(TRANSLATIONS.en.common.cancel)
+    expect(de.common.cancel).toBe(TEST_CATALOGS.de.common.cancel)
+    expect(de.common.cancel).not.toBe(TEST_CATALOGS.en.common.cancel)
   })
 
   it('lets a later source win per key and drops exactly its own layer on dispose', () => {
@@ -94,7 +94,7 @@ describe('registerAppLocale', () => {
 
     disposeBackend()
     expect(isRegisteredLocale('pl')).toBe(false)
-    expect(resolveTranslations('pl').common.save).toBe(TRANSLATIONS.en.common.save)
+    expect(resolveTranslations('pl').common.save).toBe(TEST_CATALOGS.en.common.save)
   })
 
   it('bumps the version on every change so translators re-resolve, and memoizes between', () => {
@@ -135,6 +135,24 @@ describe('registerAppLocale', () => {
     unregisterAppLocaleSource('plugin:x')
     expect(isRegisteredLocale('pl')).toBe(false)
   })
+
+  it('leaves the version alone when a swap re-registers what the source holds', () => {
+    const pack = [{ id: 'ko', endonym: '한국어', translations: { 'common.save': '저장' } }]
+    replaceAppLocaleSource('backend', pack)
+
+    const before = $appLocaleVersion.get()
+    replaceAppLocaleSource('backend', structuredClone(pack))
+    expect($appLocaleVersion.get()).toBe(before)
+
+    // A later layer now wins for ko: re-registering moves the backend back on top.
+    registerAppLocale('ko', { translations: { common: { save: 'x' } } }, 'plugin:y')
+    replaceAppLocaleSource('backend', structuredClone(pack))
+    expect($appLocaleVersion.get()).toBe(before + 2)
+    expect(resolveTranslations('ko').common.save).toBe('저장')
+
+    replaceAppLocaleSource('backend', [{ id: 'ko', endonym: '한국어', translations: { 'common.save': '保存' } }])
+    expect($appLocaleVersion.get()).toBe(before + 3)
+  })
 })
 
 describe('languages + registry', () => {
@@ -160,7 +178,7 @@ describe('languages + registry', () => {
     const options = languageOptions()
     const ids = options.map(option => option.id)
 
-    expect(ids.slice(0, 9)).toEqual(Object.keys(TRANSLATIONS))
+    expect(ids.slice(0, 9)).toEqual(Object.keys(TEST_CATALOGS))
     expect(ids.slice(9)).toEqual(['he', 'pl'])
     expect(options.find(option => option.id === 'pl')).toMatchObject({
       endonym: 'Polski',
@@ -180,7 +198,7 @@ describe('translateNow', () => {
 
     expect(translateNow('common.save')).toBe('Keep')
     expect(translateNow('connectorsPage.searchPlaceholder', 2)).toBe(
-      TRANSLATIONS.en.connectorsPage.searchPlaceholder(2)
+      TEST_CATALOGS.en.connectorsPage.searchPlaceholder(2)
     )
   })
 })

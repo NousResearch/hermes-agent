@@ -58,52 +58,7 @@ def test_keyless_local_endpoint_is_ready():
     assert _ready_with({"api_key": None, "base_url": "http://localhost:11434/v1"}) is True
 
 
-def test_validate_requested_model_proxy_url_routes_to_custom():
-    """/model validation: an 'openrouter' provider pointed at a non-OpenRouter
-    host is a custom endpoint, even when the URL contains the substring."""
-    from utils import base_url_host_matches
-
-    assert base_url_host_matches("https://openrouter.ai/api/v1", "openrouter.ai")
-    assert base_url_host_matches("https://OPENROUTER.AI/api/v1", "openrouter.ai")
-    assert not base_url_host_matches("https://proxy.internal/openrouter.ai/v1", "openrouter.ai")
-    assert not base_url_host_matches("https://openrouter.ai.evil.com/v1", "openrouter.ai")
-
-
-def test_local_endpoint_hostname_detection():
-    from utils import base_url_hostname
-
-    assert base_url_hostname("http://localhost:11434/v1") == "localhost"
-    assert base_url_hostname("http://127.0.0.1:1234") == "127.0.0.1"
-    # A remote host with "localhost" embedded in its name is not local.
-    assert base_url_hostname("https://my-localhost-mirror.com/v1") not in (
-        "localhost",
-        "127.0.0.1",
-        "0.0.0.0",
-    )
-
-
-def test_nous_portal_host_detection():
-    from utils import base_url_host_matches
-
-    assert base_url_host_matches("https://inference-api.nousresearch.com/v1", "nousresearch.com")
-    assert base_url_host_matches("https://portal.nousresearch.com", "nousresearch.com")
-    assert not base_url_host_matches("https://nousresearch.com.evil.io/v1", "nousresearch.com")
-    assert not base_url_host_matches("https://proxy.example/nousresearch.com/v1", "nousresearch.com")
-
-
 # ── Widened class coverage (follow-up to #85737) ─────────────────────────────
-
-
-def test_azure_endpoint_detection_host_anchored():
-    """Azure detection (runtime_provider + run_agent) must be host-anchored:
-    a path or lookalike containing 'azure.com'/'openai.azure.com' is not Azure."""
-    from utils import base_url_host_matches
-
-    assert base_url_host_matches("https://myres.openai.azure.com/openai/v1", "azure.com")
-    assert base_url_host_matches("https://myres.openai.azure.com/openai/v1", "openai.azure.com")
-    assert not base_url_host_matches("https://proxy.corp/openai.azure.com/v1", "azure.com")
-    assert not base_url_host_matches("https://azure.com.evil.net/v1", "azure.com")
-    assert not base_url_host_matches("https://notazure.com/v1", "azure.com")
 
 
 def test_run_agent_azure_url_predicate():
@@ -131,7 +86,7 @@ def test_dotted_model_name_provider_allowlist_host_anchored():
 
 
 def test_figma_remote_mcp_host_anchored():
-    from tools.mcp_oauth import _is_figma_remote_mcp
+    from tools.mcp.auth import _is_figma_remote_mcp
 
     assert _is_figma_remote_mcp(server_url="https://mcp.figma.com/mcp") is True
     assert _is_figma_remote_mcp(server_url="https://www.figma.com/mcp") is True

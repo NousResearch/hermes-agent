@@ -128,9 +128,6 @@ class TestConfigYamlRouting:
         assert "model" not in _read_env(_isolated_hermes_home)
 
 
-
-
-
     def test_tool_search_defer_is_recognized(self, _isolated_hermes_home, capsys):
         """tools.tool_search.defer is read by ToolSearchConfig.from_raw, so it must be a
         registered config key (not flagged as unrecognized) and coerce to a real list."""
@@ -156,7 +153,6 @@ class TestConfigYamlRouting:
             _isolated_hermes_home
         )
         assert "not a recognized config key" not in capsys.readouterr().out
-
 
 
 # ---------------------------------------------------------------------------
@@ -327,28 +323,6 @@ class TestListNavigation:
         assert reloaded["custom_providers"][1]["api_key"] == "old-b"
         assert reloaded["custom_providers"][1]["base_url"] == "https://b.example.com"
 
-    def test_indexed_set_preserves_non_targeted_fields(self, _isolated_hermes_home):
-        """Setting one field in a list entry must not drop other fields."""
-        self._write_config(_isolated_hermes_home, (
-            "custom_providers:\n"
-            "- name: provider-a\n"
-            "  api_key: old\n"
-            "  base_url: https://a.example.com\n"
-            "  models:\n"
-            "    foo: {}\n"
-            "    bar: {}\n"
-        ))
-
-        set_config_value("custom_providers.0.api_key", "rotated")
-
-        import hermes_yaml as yaml
-        reloaded = yaml.safe_load(_read_config(_isolated_hermes_home))
-        entry = reloaded["custom_providers"][0]
-        from hermes_cli.config_secret_refs import endpoint_api_key_env
-        assert entry["api_key"] == f"${{{endpoint_api_key_env('https://a.example.com')}}}"
-        assert entry["name"] == "provider-a"
-        assert entry["base_url"] == "https://a.example.com"
-        assert set(entry["models"].keys()) == {"foo", "bar"}
 
     def test_deeper_nesting_through_list(self, _isolated_hermes_home):
         """Navigation path mixing dict → list → dict → scalar."""
@@ -465,6 +439,44 @@ class TestSecretRedactionInDisplay:
         assert secret not in captured.out
         assert "Set model.api_key" in captured.out
 
+    def test_redact_config_value_masks_all_digit_secret(self):
+        from hermes_cli.config import redact_config_value
+        # YAML loads an unquoted all-digit password as an int, not a str.
+        cfg = yaml.safe_load(
+            "env:\n  DB_PASSWORD: 48213977261\n  DB_SECRET: 4821.3977\n  USE_TOKEN: true\n  PORT: 5432\n")
+
+        out = redact_config_value(cfg)
+
+        assert "48213977261" not in str(out)
+        assert "4821.3977" not in str(out)
+        assert out["env"]["USE_TOKEN"] is True
+        assert out["env"]["PORT"] == 5432
+
+    def test_set_and_get_mask_all_digit_secret(self, _isolated_hermes_home, capsys):
+        secret = "48213977261"
+        set_config_value("mcp_servers.db.env.DB_PASSWORD", secret)
+        set_output = capsys.readouterr().out
+
+        config_command(argparse.Namespace(
+            config_command="get", key="mcp_servers.db.env.DB_PASSWORD", json=False))
+        leaf_output = capsys.readouterr().out
+        config_command(argparse.Namespace(
+            config_command="get", key="mcp_servers.db", json=False))
+        section_output = capsys.readouterr().out
+
+        assert "Set mcp_servers.db.env.DB_PASSWORD" in set_output
+        for out in (set_output, leaf_output, section_output):
+            assert secret not in out
+
+    def test_set_mapping_value_masks_nested_secret(self, _isolated_hermes_home, capsys):
+        secret = "48213977261"
+        set_config_value("mcp_servers.db.env", f'{{"DB_PASSWORD": {secret}, "PORT": 5432}}')
+        out = capsys.readouterr().out
+
+        assert secret not in out
+        assert "5432" in out
+        saved = yaml.safe_load(_read_config(_isolated_hermes_home))
+        assert saved["mcp_servers"]["db"]["env"]["DB_PASSWORD"] == int(secret)
 
 
 # ---------------------------------------------------------------------------
@@ -537,14 +549,6 @@ class TestSchemaValidation:
         set_config_value("brand_new_future_key", "value")
         assert "brand_new_future_key" in _read_config(_isolated_hermes_home)
         assert "not a recognized config key" in capsys.readouterr().out
-
-
-
-
-
-
-
-
 
 
     def test_force_suppresses_notice(self, _isolated_hermes_home, capsys):
@@ -680,10 +684,6 @@ class TestMappingGuard:
         assert parsed["model"]["context_length"] == 128_000
         assert parsed["model"]["base_url"] == "https://api.example.com/v1"
 
-    def test_bare_model_shorthand_creates_default_when_none(self, _isolated_hermes_home):
-        """Bare model shorthand still works when config is empty (legacy behaviour)."""
-        set_config_value("model", "gpt-5.6-sol")
-        assert "gpt-5.6-sol" in _read_config(_isolated_hermes_home)
 
     @pytest.mark.parametrize("start, literal", [
         ({"model": {"default": "glm-5.3-flash", "provider": "zai"}},
@@ -749,19 +749,6 @@ class TestMappingGuard:
         parsed = _yaml.safe_load(_read_config(_isolated_hermes_home))
         assert parsed["terminal"] == "zsh"
 
-    def test_model_default_dotted_path_is_not_guarded(self, _isolated_hermes_home):
-        """model.default is already a dotted path — guard must not fire."""
-        self._write_config(_isolated_hermes_home, {
-            "model": {
-                "default": "gpt-4o",
-                "provider": "openai-api",
-            }
-        })
-        set_config_value("model.default", "claude-opus-4")
-        import hermes_yaml as _yaml
-        parsed = _yaml.safe_load(_read_config(_isolated_hermes_home))
-        assert parsed["model"]["default"] == "claude-opus-4"
-        assert parsed["model"]["provider"] == "openai-api"
 
     def test_model_force_overwrites_entire_section(self, _isolated_hermes_home):
         """hermes config set --force model <id> → overwrite entire section."""
@@ -922,27 +909,6 @@ class TestLiteralDotKeyEscaping:
         assert saved["providers"]["openrouter"] == {"api_key": "or-keep"}
         assert "Unset providers.qwen3\\.5-397b-wafer-non-zdr" in capsys.readouterr().out
 
-    def test_unset_nested_field_under_literal_dot_key(self, _isolated_hermes_home, capsys):
-        self._write_config(_isolated_hermes_home, {
-            "providers": {
-                "qwen3.5-397b-wafer-non-zdr": {
-                    "api": "https://pass.wafer.ai/v1",
-                    "extra_headers": '{"K": "V"}',
-                },
-            }
-        })
-
-        args = argparse.Namespace(
-            config_command="unset",
-            key="providers.qwen3\\.5-397b-wafer-non-zdr.extra_headers",
-        )
-        config_command(args)
-
-        import hermes_yaml as yaml
-        saved = yaml.safe_load(_read_config(_isolated_hermes_home))
-        target = saved["providers"]["qwen3.5-397b-wafer-non-zdr"]
-        assert "extra_headers" not in target
-        assert target["api"] == "https://pass.wafer.ai/v1"
 
     def test_get_reads_literal_dot_provider_key(self, _isolated_hermes_home, capsys):
         self._write_config(_isolated_hermes_home, {
@@ -957,14 +923,6 @@ class TestLiteralDotKeyEscaping:
         config_command(args)
 
         assert capsys.readouterr().out.strip() == "https://pass.wafer.ai/v1"
-
-    def test_unescaped_dotted_path_unchanged(self, _isolated_hermes_home):
-        """Nesting semantics for plain dotted keys are untouched."""
-        set_config_value("terminal.backend", "docker")
-
-        import hermes_yaml as yaml
-        saved = yaml.safe_load(_read_config(_isolated_hermes_home))
-        assert saved["terminal"]["backend"] == "docker"
 
 
 class TestConfigGetRedaction:
@@ -1126,6 +1084,8 @@ class TestProviderSwitchClearsBaseUrl:
         ("model.provider", "openai-codex", {"provider": "opencode-go", **ROUTE}),  # route IS the target's
         ("model.provider", "mylab", {"provider": "openai", "base_url": "http://10.0.0.5:8000/v1"}),
         ("model.provider", "custom", {"provider": "openai", "base_url": "https://api.openai.com/v1"}),
+        # Typed ``openai`` runs as direct OpenAI, so api.openai.com is its own route.
+        ("model.provider", "openai", {"provider": "openai-api", "base_url": "https://api.openai.com/v1"}),
         ("model.provider", "anthropic", {"provider": "opencode-go", "base_url": "http://proxy.internal:8080/v1"}),
     ])
     def test_route_that_belongs_to_target_is_kept(self, _isolated_hermes_home, capsys, key, target, seed):

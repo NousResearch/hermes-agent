@@ -187,12 +187,16 @@ const KIND_OF_ENDING: Record<string, ArtifactKind> = Object.fromEntries([
     .map(ending => [ending, 'document'])
 ])
 
+/** An earlier Library called every file that is not a picture `file`: what it saved is classed by its ending. */
+const savedKind = (kind: ArtifactKind, value: unknown): ArtifactKind =>
+  (kind === 'file' && KIND_OF_ENDING[/\.([a-z0-9]+)$/i.exec(textOf(value))?.[1]?.toLowerCase() ?? '']) || kind
+
 function decodeRecord(raw: unknown): KeptRecord | null {
   if (!isRaw(raw) || !isText(raw.connectionId) || !isRaw(raw.item)) {
     return null
   }
 
-  const { href, id, kind, label, onUserDevice, profile, sessionId, sessionTitle, timestamp, value } = raw.item
+  const { href, id, kind, label, messageId, onUserDevice, profile, sessionId, sessionTitle, timestamp, value } = raw.item
   // A value too large to store is kept as a marker: the chat it names is still deleted later.
   const omitted = raw.valueOmitted === true
 
@@ -205,21 +209,20 @@ function decodeRecord(raw: unknown): KeptRecord | null {
     return null
   }
 
-  // An earlier Library called every file that is not a picture `file`: what it saved is classed by its ending.
-  const ending = kind === 'file' && isText(value) ? (/\.([a-z0-9]+)$/i.exec(value)?.[1]?.toLowerCase() ?? '') : ''
-
   return {
     connectionId: raw.connectionId,
     item: {
       href: isText(href) ? href : '',
       id,
-      kind: KIND_OF_ENDING[ending] ?? (kind as ArtifactKind),
+      kind: savedKind(kind as ArtifactKind, value),
       label,
       profile: isText(profile) ? profile : 'default',
       sessionId,
       sessionTitle: typeof sessionTitle === 'string' ? sessionTitle : '',
       timestamp,
       value: isText(value) ? value : '',
+      // The row that made it: Details finds the request by it once the chat is no longer listed.
+      ...(Number.isFinite(messageId) ? { messageId } : {}),
       ...(onUserDevice === true ? { onUserDevice: true } : {})
     } as ArtifactRecord,
     ...(omitted ? { valueOmitted: true as const } : {})

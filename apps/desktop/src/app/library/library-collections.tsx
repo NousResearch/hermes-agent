@@ -8,9 +8,8 @@ import { PixelIcon } from '@/components/ui/pixel-icon'
 import { Tip } from '@/components/ui/tooltip'
 import { useSeenOnce } from '@/hooks/use-seen-once'
 import { useI18n } from '@/i18n'
-import { desktopFsCacheKey, readDesktopFileText } from '@/lib/desktop-fs'
+import { desktopFsCacheKey } from '@/lib/desktop-fs'
 import {
-  filePathFromMediaPath,
   type MediaReadIntent,
   mediaStreamUrl,
   resolveMediaDisplaySrc,
@@ -24,7 +23,7 @@ import { $widthClass } from '../redesign/breakpoints'
 import { PageCard } from '../redesign/page-section'
 
 import { ItemSourceButton } from './item-source-button'
-import { chatOfItem, downloadItem, filePathHere, itemOwner, readItemFile } from './library-actions'
+import { chatOfItem, downloadItem, filePathHere, itemOwner } from './library-actions'
 import { canAttachLibraryItem } from './library-attach'
 import { useLibraryCopy } from './library-copy'
 import { readImageOnce } from './library-image-reads'
@@ -32,7 +31,7 @@ import { KeepItemMenu } from './library-keep'
 import { useLibraryKeepCopy } from './library-keep-copy'
 import { LibraryRowMenu } from './library-row-menu'
 import { LibrarySelectBox, useLibraryDrag } from './library-selection'
-import { isTextFileItem } from './library-text-search'
+import { isTextFileItem, readItemText } from './library-text-search'
 import { ShowItemInFolder } from './show-item-in-folder'
 
 export const formatItemTime = (timestamp: number) => fmtDayTime.format(new Date(timestamp))
@@ -255,16 +254,11 @@ function TextThumb({ chat, className, item }: ThumbProps) {
     }
 
     let live = true
-    const { connectionId, profile, sessionId } = place
-    const path = filePathFromMediaPath(place.value)
-    const owner = connectionId || profile ? { connectionId, profile } : undefined
 
+    // The same read as the preview's, so the card shows the file the preview opens: on this computer
+    // when the copy is here, else on the machine of its chat.
     const read = () =>
-      filePathHere(path, place)
-        .then(here =>
-          here ? readDesktopFileText(here) : readItemFile(path, { owner, sessionId }, readDesktopFileText)
-        )
-        .then(file => (file.binary ? '' : file.text.slice(0, SNIPPET_CHARS).trim()))
+      readItemText(item, chat).then(file => (file.binary ? '' : file.text.slice(0, SNIPPET_CHARS).trim()))
 
     readImageOnce(`text:${place.key}`, read).then(
       snippet => live && setText(snippet),
@@ -274,11 +268,19 @@ function TextThumb({ chat, className, item }: ThumbProps) {
     return () => {
       live = false
     }
+    // `place` holds everything of the item and chat a read follows; a refresh rebuilds both objects.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [near, place])
 
   return (
     <span className={className} data-slot="library-thumb" data-text={text ? '' : undefined} ref={ref}>
-      {text ? <span className="library-thumb-text">{text}</span> : text === '' && <TypeTile item={item} />}
+      {text ? (
+        <span aria-hidden className="library-thumb-text">
+          {text}
+        </span>
+      ) : (
+        text === '' && <TypeTile item={item} />
+      )}
     </span>
   )
 }

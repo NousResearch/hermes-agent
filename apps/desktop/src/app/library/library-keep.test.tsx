@@ -243,7 +243,15 @@ it('keeps an older saved item previewable when its chat left the index', async (
   cleanup()
   _resetLibraryKeepForTests()
 
-  const pdf = { ...oldSaved, href: '/out/old.pdf', id: 'gone:/out/old.pdf', kind: 'file', label: 'old.pdf', value: '/out/old.pdf' }
+  const pdf = {
+    ...oldSaved,
+    href: '/out/old.pdf',
+    id: 'gone:/out/old.pdf',
+    kind: 'file',
+    label: 'old.pdf',
+    messageId: 7,
+    value: '/out/old.pdf'
+  }
   const key = keepKey('local', pdf as unknown as typeof oldSaved)
 
   window.localStorage.setItem(
@@ -257,6 +265,7 @@ it('keeps an older saved item previewable when its chat left the index', async (
   expect(screen.getByRole('tab', { name: /^Documents/ })).toBeTruthy()
   expect(screen.queryByRole('tab', { name: /^Other/ })).toBeNull()
   expect(Object.keys($libraryKeep.get().local.favorites)).toEqual([key])
+  expect($libraryKeep.get().local.records[key]!.item).toMatchObject({ kind: 'document', messageId: 7 })
 })
 
 it('remembers each item stepped through in the preview', async () => {

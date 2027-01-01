@@ -42,7 +42,7 @@ export function usePageFrame(kind: PageFrameKind): PageFrame {
     agent: { panel: t.simplifiedAgents.agents, breadcrumb: true, leading: true, tabs: 'segmented', hero: 'tide' },
     agents: { title: t.profiles.title, description: copy.agentsDescription },
     capabilities: { title: 'Hermes Market', tabs: true },
-    library: { title: t.simplifiedAgents.library, description: copy.libraryDescription, tabs: true },
+    library: { title: t.simplifiedAgents.library, description: t.pageDescriptions.library, tabs: true },
     messaging: { title: t.sidebar.nav.messaging, description: copy.messagingDescription },
     page: {},
     schedules: { description: copy.schedulesDescription, panel: t.cron.title, title: t.cron.title },

@@ -106,7 +106,7 @@ async function readHere(path: string) {
 
 /** The text of the file, read as its preview reads it: on this machine when the copy is here, else
  * through the machine and chat it belongs to, and again at a sandbox file's own path on this disk. */
-async function readItemText(item: ArtifactRecord, chat: IndexedChat | undefined) {
+export async function readItemText(item: ArtifactRecord, chat: IndexedChat | undefined) {
   const path = filePathFromMediaPath(item.value)
   const here = await filePathHere(path, itemOrigin(item, chat))
   // `itemOwner` drops the `local` id its save bridge has no use for; a read needs it, or a window

@@ -1639,15 +1639,16 @@ export function newBrowserTab() {
   selectRightRailTab(id)
 }
 
-/** A link's "Open in in-app browser": a NEW Browser tab, like a browser's
- *  "Open link in new tab". A plain click and every agent open still navigate
- *  the Browser you are looking at (`browserTabFor`) so tool calls never stack
- *  tabs, but picking the menu row is asking for another one: it used to
- *  replace the page already open. The fresh tab is the active Browser, so the
- *  open lands in it. */
+/** A link's "Open in in-app browser": a NEW Browser tab that the open lands in, where a plain click and every agent
+ *  open navigate the Browser in front (`browserTabFor`). A hosted artifact has a tab of its own, so none is made. */
 export function openUrlInNewBrowserTab(url: string, label: string, target?: PreviewTarget) {
-  newBrowserTab()
-  openPreview({ kind: 'url', source: url, ...target, label, url })
+  const asked: PreviewTarget = { kind: 'url', source: url, ...target, label, url }
+
+  if (!hostedArtifactTarget(asked)) {
+    newBrowserTab()
+  }
+
+  openPreview(asked)
 }
 
 /** Pin or unpin a preview tab. Pinned tabs render in EVERY session — the

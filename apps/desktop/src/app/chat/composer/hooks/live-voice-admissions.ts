@@ -5,7 +5,13 @@ import { observeCanonicalAdmissions } from '@/api/canonical-protocol'
 import type { GatewayRequester } from '@/app/contrib/types'
 import type { ClientSessionState } from '@/app/types'
 import { type ChatMessage, chatMessageText, collectUnspokenTurnSpeech, lastTextPartText } from '@/lib/chat-messages'
-import { assistantTurnKey, markAssistantIdSpoken, resolveSpokenReply, spokenUid, unspokenParts } from '@/lib/spoken-reply'
+import {
+  assistantTurnKey,
+  markAssistantIdSpoken,
+  resolveSpokenReply,
+  spokenUid,
+  unspokenParts
+} from '@/lib/spoken-reply'
 import { requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionStates, knownOwnerForSession } from '@/store/session-states'
 
@@ -232,7 +238,11 @@ export function useLiveVoiceAdmissions(
 
   const send = (deliver: (submissionId: string) => Promise<boolean | void>) => sendForAdmission(deliver, sessionId)
 
-  const requestOn = (route: AdmissionRoute | undefined, admissionId: string, method: 'prompt.cancel' | 'prompt.receipt') =>
+  const requestOn = (
+    route: AdmissionRoute | undefined,
+    admissionId: string,
+    method: 'prompt.cancel' | 'prompt.receipt'
+  ) =>
     requestGateway && route
       ? requestForSessionProfile<unknown>(route.owner, (rpc, params) => requestGateway(rpc, params), method, {
           admission_id: admissionId,
@@ -240,7 +250,8 @@ export function useLiveVoiceAdmissions(
         })
       : undefined
 
-  const cancelAdmission = (admissionId: string, route?: AdmissionRoute) => requestOn(route, admissionId, 'prompt.cancel')
+  const cancelAdmission = (admissionId: string, route?: AdmissionRoute) =>
+    requestOn(route, admissionId, 'prompt.cancel')
 
   /** The owner's receipt status of `admissionId`, null when it cannot be read. */
   const admissionStatus = async (admissionId: string, route?: AdmissionRoute): Promise<null | string> => {
@@ -300,10 +311,15 @@ export function voiceReplyReaders(
   const turnSpeech = (answerOnly: boolean, turn?: TurnWindow) => {
     const all = messages()
 
-    return collectUnspokenTurnSpeech(inTurnWindow(all, turn), resolveSpokenReply(sessionId, all)?.id ?? null, continuesTurn, {
-      answerOnly,
-      turnRunning: !turn?.through && turnRunning()
-    })
+    return collectUnspokenTurnSpeech(
+      inTurnWindow(all, turn),
+      resolveSpokenReply(sessionId, all)?.id ?? null,
+      continuesTurn,
+      {
+        answerOnly,
+        turnRunning: !turn?.through && turnRunning()
+      }
+    )
   }
 
   const pendingTurnResponse = (turn?: TurnWindow) => turnSpeech(false, turn)

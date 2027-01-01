@@ -113,8 +113,18 @@ test('probe fails when the gateway accepts then immediately closes (auth rejecte
 const authAdvice = /credential|auth|firewall|rejected/i
 
 test.each([
-  { code: 4513, reason: 'gateway_unavailable: dial_failed', message: /sign-in accepted, but that machine could not reach this agent's gateway/i, omit: authAdvice },
-  { code: 4514, reason: 'gateway_lost', message: /sign-in accepted, but that machine lost its connection/i, omit: authAdvice },
+  {
+    code: 4513,
+    reason: 'gateway_unavailable: dial_failed',
+    message: /sign-in accepted, but that machine could not reach this agent's gateway/i,
+    omit: authAdvice
+  },
+  {
+    code: 4514,
+    reason: 'gateway_lost',
+    message: /sign-in accepted, but that machine lost its connection/i,
+    omit: authAdvice
+  },
   { code: 4403, reason: 'forbidden', message: /credential rejected.*firewall/i, omit: /sign-in accepted/i }
 ])('connection test distinguishes relay and credential failures ($code)', async ({ code, reason, message, omit }) => {
   const { FakeWs, instances } = makeFakeWs()
@@ -140,7 +150,10 @@ test('a long relay reason still leaves the explanation short enough for a notice
 
   try {
     const pending = checkGatewayWebSocket('ws://host/api/ws', {})
-    instances[0].emit('close', { code: 4513, reason: 'gateway_unavailable: gateway_incompatible:session_authority_unavailable' })
+    instances[0].emit('close', {
+      code: 4513,
+      reason: 'gateway_unavailable: gateway_incompatible:session_authority_unavailable'
+    })
     await assert.rejects(pending, (error: Error) => {
       assert.match(error.message, /^Sign-in accepted, .*code 4513: gateway_unavailable: gateway_incompatible/)
       assert.ok(error.message.length <= 180, `${error.message.length} characters`)

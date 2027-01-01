@@ -28,7 +28,13 @@ import { NEW_CHAT_ROUTE } from '../routes'
 import { ClosedErrorCard } from './closed-error-card'
 import { closedErrorCopy } from './closed-error-copy'
 import { useDiscoveryCopy } from './discovery-copy'
-import { EditorialTrayCard, notificationTray, TrayItemClearContext, TrayItemReadContext, TrayTipContext } from './tray-items'
+import {
+  EditorialTrayCard,
+  notificationTray,
+  TrayItemClearContext,
+  TrayItemReadContext,
+  TrayTipContext
+} from './tray-items'
 
 /** The header ×'s tooltip, in the one-open-tip ledger the tray shares with its cards. */
 const CLOSE_TRAY_TIP = 'close-tray'
@@ -149,11 +155,7 @@ export function NotificationBell() {
   // The introduction stays one click away even after its row is cleared: the way back must never
   // leave this button. A returning user gets the rename splash, a newcomer the first-time one; the
   // two are mutually exclusive, so whichever the ledger can reopen is the one this opens.
-  const openIntroduction = renameReopenable
-    ? reopenRenameSplash
-    : firstTimeReopenable
-      ? reopenFirstTimeSplash
-      : null
+  const openIntroduction = renameReopenable ? reopenRenameSplash : firstTimeReopenable ? reopenFirstTimeSplash : null
 
   const groups = (['app-updates', 'from-hermes'] as const).flatMap(section => {
     const native = listed.filter(item => item.section === section)

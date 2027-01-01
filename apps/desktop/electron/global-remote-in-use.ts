@@ -65,7 +65,12 @@ interface PrimaryRemoteDeps extends Omit<GlobalRemoteSources, 'envUrl'> {
 }
 
 /** The questions main.ts asks about a remote primary, each answered from the live state. */
-export function createPrimaryRemoteChecks({ envUrl, pendingRemote, primaryHasRemoteOverride, ...sources }: PrimaryRemoteDeps) {
+export function createPrimaryRemoteChecks({
+  envUrl,
+  pendingRemote,
+  primaryHasRemoteOverride,
+  ...sources
+}: PrimaryRemoteDeps) {
   const globalRemote = () => globalRemoteInUse({ ...sources, envUrl: envUrl() })
 
   const leftOn = (primary: RunningPrimary) => primaryLeftOnRemote(primary, primaryHasRemoteOverride)

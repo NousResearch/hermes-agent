@@ -40,7 +40,14 @@ function held(routeToken = { current: 'new-route' }) {
     { getRouteToken: () => routeToken.current, selectedStoredSessionIdRef, pendingCreatedStoredSessionIdRef }
   )
 
-  return { navigate, onComposerScopeAssigned, releaseCreatingSessionGuard, routeToken, selectedStoredSessionIdRef, settle: settle! }
+  return {
+    navigate,
+    onComposerScopeAssigned,
+    releaseCreatingSessionGuard,
+    routeToken,
+    selectedStoredSessionIdRef,
+    settle: settle!
+  }
 }
 
 it('publishes the held view when route and selection still name the created chat', () => {

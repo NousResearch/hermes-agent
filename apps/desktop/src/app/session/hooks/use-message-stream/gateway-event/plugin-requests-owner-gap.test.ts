@@ -68,7 +68,9 @@ function start(chat = 'chat') {
 async function finish(request: ReturnType<typeof start>) {
   release()
   await vi.waitFor(() =>
-    expect(request.respond.mock.calls.length + request.decline.mock.calls.length + request.fail.mock.calls.length).toBe(1)
+    expect(request.respond.mock.calls.length + request.decline.mock.calls.length + request.fail.mock.calls.length).toBe(
+      1
+    )
   )
 
   return request.respond.mock.lastCall?.[0] ?? request.fail.mock.lastCall?.[0]
@@ -213,9 +215,21 @@ describe('a plugin request while nothing names the chat in front', () => {
     ['another chat comes to the front', () => $selectedStoredSessionId.set('home'), 'local/default'],
     ['a draft comes to the front', () => $selectedStoredSessionId.set(null), 'local/default'],
     ['the new row names another agent', () => $sessions.set([row('chat', 'ops')]), 'local/ops'],
-    ['the new row names another machine', () => $sessions.set([row('chat', 'work', { connection_id: 'studio' })]), 'studio/work'],
-    ['a hint names another agent', () => setSessionOwnerHint('chat', { connectionId: 'local', profile: 'ops' }), 'local/ops'],
-    ['requests move to another machine', () => $apiRequestScope.set({ connectionId: 'studio', profile: null }), 'studio/default'],
+    [
+      'the new row names another machine',
+      () => $sessions.set([row('chat', 'work', { connection_id: 'studio' })]),
+      'studio/work'
+    ],
+    [
+      'a hint names another agent',
+      () => setSessionOwnerHint('chat', { connectionId: 'local', profile: 'ops' }),
+      'local/ops'
+    ],
+    [
+      'requests move to another machine',
+      () => $apiRequestScope.set({ connectionId: 'studio', profile: null }),
+      'studio/default'
+    ],
     [
       'its agent is deleted or renamed',
       () => $profilesByConnection.set(new Map([['local', [{ name: 'default' }, { name: 'job' }] as never]])),

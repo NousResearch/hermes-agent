@@ -1,7 +1,7 @@
 name: counterparts-memory
 title: Counterparts
 repo: https://github.com/counterparts-ai/counterparts-hermes
-sha: b9e4c7f3a1090cfa29d47fd2c6a70c9acc5cf909
+sha: 556d903c396bd24cb398c8452e9524992266cc86
 subdir: counterparts-memory
 version: "0.1.0"
 description: Counterparts memory provider — long-term memory the AI writes itself, in its own words,
@@ -9,7 +9,7 @@ description: Counterparts memory provider — long-term memory the AI writes its
   open, what is due), looks up matches on each message, and the model saves with remember and hands
   back with session_end; unused memories fade. No account, no key, no sign-in. Disclosure — the
   provider starts the local Counterparts MCP server as a subprocess (npm package counterparts, pinned
-  to 0.4.17; an installed copy on PATH of that version or later is used instead); if it is not
+  to 0.4.18; an installed copy on PATH of 0.4.17 or later is used instead); if it is not
   installed, the first session downloads that one version with npx or bun x; memory is stored in
   ~/.counterparts (or the folder chosen in `hermes memory setup`) and is shared with other local
   Counterparts clients on the machine, such as Claude Code; nothing is sent to a hosted service and

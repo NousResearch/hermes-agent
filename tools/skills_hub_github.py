@@ -343,8 +343,15 @@ class GitHubSource(SkillSource):
             # update check would otherwise see "same revision" and never re-fetch the gap (#101454).
             revision = (pinned_ref or tree[0]) if complete else ""
         else:
+            listed_dirs: set[str] = set()
             for rel_path in referenced:
-                self._add_support_file(repo, _skill_file_path(skill_dir, rel_path), rel_path, files, rel_path)
+                self._add_support_file(
+                    repo, _skill_file_path(skill_dir, rel_path), rel_path, files, rel_path, listed_dirs=listed_dirs)
+            # Without a tree a linked support DIRECTORY can only be fetched as a Contents listing, which
+            # _fetch_file_bytes refuses; installing without it would ship a skill missing those files.
+            if listed_dirs:
+                logger.warning("Skill links a support directory and the repo tree is unavailable: %s", identifier)
+                return None
             revision = ""
         url = (f"https://github.com/{repo}/tree/{revision}" + (f"/{skill_path}" if skill_path else "")
                if revision else f"https://github.com/{repo}/{skill_path}")
@@ -610,8 +617,11 @@ class GitHubSource(SkillSource):
         except UnicodeDecodeError:
             return None
 
-    def _fetch_file_bytes(self, repo: str, path: str, ref: Optional[str] = None) -> Optional[bytes]:
-        """Fetch exact file bytes. ``ref`` pins to a tree SHA (see ``fetch`` on
+    def _fetch_file_bytes(
+        self, repo: str, path: str, ref: Optional[str] = None, listed_dirs: Optional[set[str]] = None,
+    ) -> Optional[bytes]:
+        """Fetch exact file bytes; a path that is a directory is a miss, recorded in ``listed_dirs``
+        when the caller passes one. ``ref`` pins to a tree SHA (see ``fetch`` on
         the TOCTOU); None keeps the legacy unpinned behavior. A pinned file comes from
         raw.githubusercontent.com first: the same bytes at the same commit, outside the REST rate
         limit. Through the Contents API every file in a skill folder cost one call, so an anonymous
@@ -633,7 +643,16 @@ class GitHubSource(SkillSource):
             f"{_API}/{repo}/contents/{quote(path, safe='/')}", params={"ref": ref} if ref else None,
             headers={**self.auth.get_headers(), "Accept": "application/vnd.github.v3.raw"},
         )
-        return resp.content if resp is not None and resp.status_code == 200 else None
+        if resp is None or resp.status_code != 200:
+            return None
+        # A directory ignores the raw Accept header and answers with its JSON listing; a file (even
+        # a .json one) comes back as application/vnd.github.v3.raw. Never hand a listing back as bytes.
+        content_type = resp.headers.get("content-type")
+        if isinstance(content_type, str) and content_type.startswith("application/json"):
+            if listed_dirs is not None:
+                listed_dirs.add(path)
+            return None
+        return resp.content
 
     def _get_skillsh_groupings(self, repo: str) -> Optional[dict[str, str]]:
         """Repo-root ``skills.sh.json`` groupings flattened to ``{skill_name: title}``. ``skills.sh.json``

@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
+import tools.skills_hub as hub
 from tools.skills_hub_github import GitHubAuth, GitHubSource
 
 
@@ -52,3 +53,55 @@ def test_unreachable_raw_host_falls_back_to_the_api_and_is_tried_once(monkeypatc
     source = GitHubSource(auth)
     assert [source._fetch_file_bytes("o/r", f"s/{i}.md", ref="c" * 40) for i in range(3)] == [b"body"] * 3
     assert hosts == ["raw.githubusercontent.com"] + ["api.github.com"] * 3
+
+
+def test_tree_less_fetch_rejects_a_linked_directory_but_keeps_json_files(monkeypatch):
+    """Without a repo tree each linked path is fetched through the Contents API. A directory answers
+    with an ``application/json`` listing, which must reject the fetch; a real ``.json`` support file
+    answers raw and is kept, whatever its content looks like."""
+    md = "---\nname: demo\ndescription: demo\n---\n\nSee `references/clues/` and `references/data.json`.\n"
+    raw_ct = {"content-type": "application/vnd.github.v3.raw; charset=utf-8"}
+    listing = (200, b'[{"name": "a.md", "type": "file"}]', {"content-type": "application/json; charset=utf-8"})
+    data_json = (200, b'[{"type": "object"}]', raw_ct)
+
+    def serve(routes):
+        def fake_get(self, url, **_kw):
+            status, body, headers = routes[url.rsplit("/contents/", 1)[1]]
+            return httpx.Response(status, content=body, headers=headers)
+        return fake_get
+
+    monkeypatch.setattr(hub, "_skills_hub_http_get", lambda *a, **k: httpx.Response(404))
+    source = GitHubSource(auth=MagicMock(spec=GitHubAuth))
+    monkeypatch.setattr(source, "_get_repo_tree", lambda _repo: None)
+    monkeypatch.setattr(source, "_fetch_file_content", lambda *a, **k: md)
+    monkeypatch.setattr(GitHubSource, "_github_get", serve({
+        "skills/demo/references/clues": listing, "skills/demo/references/data.json": data_json}))
+    assert source.fetch("owner/repo/skills/demo") is None
+
+    # The same source (update checks reuse one) must not carry that verdict to a later fetch of the
+    # same paths, whether the path is then gone or a file.
+    monkeypatch.setattr(GitHubSource, "_github_get", serve({
+        "skills/demo/references/clues": (404, b"{}", {"content-type": "application/json; charset=utf-8"}),
+        "skills/demo/references/data.json": data_json}))
+    assert set(source.fetch("owner/repo/skills/demo").files) == {"SKILL.md", "references/data.json"}
+    monkeypatch.setattr(GitHubSource, "_github_get", serve({
+        "skills/demo/references/clues": (200, b"# a file here", raw_ct),
+        "skills/demo/references/data.json": data_json}))
+    assert source.fetch("owner/repo/skills/demo").files["references/clues"] == b"# a file here"
+
+    md_json_only = md.replace("`references/clues/` and ", "")
+    source = GitHubSource(auth=MagicMock(spec=GitHubAuth))
+    monkeypatch.setattr(source, "_get_repo_tree", lambda _repo: None)
+    monkeypatch.setattr(source, "_fetch_file_content", lambda *a, **k: md_json_only)
+    bundle = source.fetch("owner/repo/skills/demo")
+    assert bundle is not None and bundle.files["references/data.json"] == b'[{"type": "object"}]'
+
+
+def test_directory_path_is_not_read_as_a_skill_document(monkeypatch):
+    """``inspect`` and ``fetch`` read SKILL.md through the same byte fetch: a path that is a directory is a miss."""
+    listing = httpx.Response(
+        200, content=b'[{"name": "SKILL.md", "path": "demo/SKILL.md", "type": "file"}]',
+        headers={"content-type": "application/json; charset=utf-8"})
+    monkeypatch.setattr(GitHubSource, "_github_get", lambda self, url, **_kw: listing)
+    source = GitHubSource(auth=MagicMock(spec=GitHubAuth))
+    assert source._fetch_file_content("owner/repo", "demo") is None

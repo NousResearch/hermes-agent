@@ -1445,6 +1445,8 @@ def _mask_network_path_userinfo(m) -> str:
 
 def _redact_phone(m):
     phone = m.group(1)
+    if m.string[m.start() - 1:m.start()] in (")", "]", "}") and len(phone) - 1 <= 9:  # arithmetic (#176905)
+        return m.group(0)
     keep = 2 if len(phone) <= 8 else 4
     return phone[:keep] + "****" + phone[-keep:]
 

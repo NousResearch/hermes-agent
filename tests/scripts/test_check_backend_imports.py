@@ -228,6 +228,20 @@ def test_other_databases_and_door_calls_pass(tmp_path, source):
     assert result.returncode == 0, result.stdout
 
 
+@pytest.mark.parametrize(("sql", "blocked"), [
+    ("SELECT (SELECT seq FROM sqlite_sequence WHERE name = 'task_events')", False),
+    ("SELECT (SELECT seq FROM sqlite_sequence WHERE name = 'sessions')", True),
+    ("SELECT seq FROM sqlite_sequence", True),
+    ("SELECT (SELECT seq FROM sqlite_sequence WHERE name = 'task_events' OR name = 'sessions')", True),
+    ("SELECT (SELECT seq FROM sqlite_sequence WHERE name = 'task_events') FROM sessions", True),
+    ("UPDATE sqlite_sequence SET seq = 1 WHERE name = 'task_events'", True),
+])
+def test_scoped_sequence_read_respects_storage_boundary(sql, blocked):
+    source = f"def read(conn):\n    return conn.execute({sql!r})\n"
+    findings = guard.state_db_access_lines(source, guard.state_db_tables(REPO))
+    assert bool(findings) is blocked
+
+
 def test_evidence_is_judged_per_function(tmp_path):
     _write(tmp_path, {"hermes_cli/probe.py": (
         "import sqlite3\n"

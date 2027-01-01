@@ -215,6 +215,43 @@ describe('which agent ends up in front', () => {
     expect(store.gatewayActivationEpoch()).toBe(settled + 2)
   })
 
+  it.each([
+    ['still names the previous profile', { profile: 'research' }],
+    ['has only a legacy scope', { registryScoped: false }],
+    ['has no explicit machine id', { connectionId: undefined }]
+  ] as const)('resolves the registry descriptor again when it %s', async (_label, stale) => {
+    setConnection({ ...descriptor(LOCAL), ...stale })
+    const lookup = vi.spyOn(window.hermesDesktop!, 'getConnectionFor')
+
+    await ensureGatewayAgent(...LOCAL)
+
+    expect(lookup).toHaveBeenCalledWith({ connectionId: 'local', profile: 'default' })
+    expect($connection.get()).toMatchObject({ connectionId: 'local', profile: 'default', registryScoped: true })
+  })
+
+  it.each(['local', 'remote'] as const)('reopens a chat on the same shared %s socket without a swap', async mode => {
+    const connectionId = mode === 'local' ? 'local' : 'homelab'
+    store.setPrimaryGatewayConnectionId(connectionId, mode)
+    const lookup = vi.spyOn(window.hermesDesktop!, 'getConnectionFor').mockImplementation(async route => ({
+      ...descriptor([connectionId, route.profile ?? 'default']),
+      sharedPrimary: mode === 'local',
+      sharedRemote: mode === 'remote'
+    }))
+    await ensureGatewayAgent(connectionId, 'research')
+    expect(store.isActivePrimary()).toBe(true)
+    expect(store.activeGatewayProfileKey()).toBe('default')
+    expect($connection.get()).toMatchObject({ connectionId, profile: 'research' })
+    lookup.mockClear()
+    const settled = store.gatewayActivationEpoch()
+    const published = $connection.get()
+
+    await ensureGatewayAgent(connectionId, 'research')
+
+    expect(lookup).not.toHaveBeenCalled()
+    expect(store.gatewayActivationEpoch()).toBe(settled)
+    expect($connection.get()).toBe(published)
+  })
+
   it('keeps the clicked chat when an earlier Retry connects late', async () => {
     const { end } = await play([['retry', HOMELAB], ['click', LOCAL], ['open', 'oldest']], true)
 

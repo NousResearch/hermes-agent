@@ -480,7 +480,7 @@ describe('ensureGatewayAgent commit hook (beforeActivate) — the Sessions switc
 describe('opening another chat of the agent already in front', () => {
   const inFront = async () => {
     getConnectionFor.mockImplementation(async ({ connectionId, profile }) =>
-      agentConn({ connectionId: connectionId ?? undefined, profile: profile ?? undefined })
+      agentConn({ connectionId: connectionId ?? undefined, profile: profile ?? undefined, registryScoped: true })
     )
     $gateway.set({ connectionState: 'open', id: 'live-socket' })
     await ensureGatewayAgent('homelab', 'research')
@@ -507,7 +507,12 @@ describe('opening another chat of the agent already in front', () => {
     ['the same name on another machine', () => {}, 'office', 'research'],
     ['a dropped socket', () => $gateway.set({ connectionState: 'closed', id: 'live-socket' }), 'homelab', 'research'],
     ['a route that moved underneath', () => (frontConnectionId = 'office'), 'homelab', 'research'],
-    ['a descriptor of another machine', () => $connection.set(agentConn({ connectionId: 'office' })), 'homelab', 'research'],
+    [
+      'a descriptor of another machine',
+      () => $connection.set(agentConn({ connectionId: 'office', registryScoped: true })),
+      'homelab',
+      'research'
+    ],
     ['a profile pointer left behind', () => $activeGatewayProfile.set('writer'), 'homelab', 'research']
   ])('still activates for %s', async (_case, change, connectionId, profile) => {
     await inFront()

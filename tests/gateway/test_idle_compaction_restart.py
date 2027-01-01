@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.compaction.turn_context_compaction import idle_reference_timestamp
+from agent.compaction.turn.preflight_flow import idle_reference_timestamp
 from gateway.config import GatewayConfig
 from gateway.run_watchers_idle import idle_admitted
 from gateway.session import SessionStore
@@ -51,10 +51,10 @@ def _reference_agent(authority, sid):
     return agent
 
 
-def _create(authority, path, request_id='restart-test', *, source='gui', history=BIG_HISTORY):
+def _create(authority, path, request_id='restart-test', *, source='gui', history=BIG_HISTORY, model='m'):
     actor = AuthorityConnection(authority, object(), {'user_id': 'owner'}).actor
     ref = create_local_session(authority, actor, {
-        'request_id': request_id, 'source': source, 'cwd': str(path), 'model': 'm', 'toolsets': [],
+        'request_id': request_id, 'source': source, 'cwd': str(path), 'model': model, 'toolsets': [],
     })
     seed_messages(authority.persistence, ref.session_id, *history)
     return ref.session_id
@@ -76,11 +76,11 @@ def local_profile(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def probe(monkeypatch):
     # Exercise the real manual pipeline without a provider, real agent or model call.
-    from agent.compaction import conversation_compression_manual
+    from agent.compaction.modes import manual
     from gateway.run import GatewayRunner
 
     log = SimpleNamespace(built=[], closed=[], calls=[], modes={}, during_build=None,
-                          compress_now=conversation_compression_manual.compress_now)
+                          compress_now=manual.compress_now)
 
     def runtime(*, source, session_key):
         mode = log.modes.get(source.chat_id, 'chat_completions')
@@ -104,7 +104,7 @@ def probe(monkeypatch):
     monkeypatch.setattr(GatewayRunner, '_resolve_session_reasoning_config', staticmethod(lambda **kw: None))
     monkeypatch.setattr(GatewayRunner, '_build_manual_compression_agent', staticmethod(build))
     monkeypatch.setattr(GatewayRunner, '_cleanup_agent_resources_off_loop', staticmethod(cleanup))
-    monkeypatch.setattr(conversation_compression_manual, 'compress_now', record)
+    monkeypatch.setattr(manual, 'compress_now', record)
     return log
 
 
@@ -294,7 +294,8 @@ async def test_rejected_candidates_cannot_starve_a_later_chat(tmp_path, probe, k
             await _scan(restored.runner)
         assert probe.calls == [(large, 'idle')]
         assert restored.idle_recovery.attempts == 1
-        if kind not in ('native', 'protected'):
+        assert probe.closed == probe.built
+        if kind in ('codex', 'missing'):
             assert probe.built == [large]
         for sid in skipped:
             _assert_unmarked(restored.persistence, sid)
@@ -376,7 +377,7 @@ async def test_not_due_does_not_reopen_the_route_every_tick(tmp_path, monkeypatc
 @pytest.mark.asyncio
 @pytest.mark.parametrize('trigger', ['cache_expiry', None, 'idle'])
 async def test_in_place_summary_is_not_a_new_user_turn(tmp_path, monkeypatch, probe, trigger):
-    from agent.compaction import conversation_compression_manual as manual
+    from agent.compaction.modes import manual
     from persistence.conversation.messages import NewMessage
 
     first = await _boot(tmp_path, 'before')
@@ -599,7 +600,7 @@ async def test_restored_carry_over_does_not_buy_a_second_summary(tmp_path, probe
 
 @pytest.mark.asyncio
 async def test_recovered_summary_survives_another_restart(tmp_path, probe, monkeypatch, caplog):
-    from agent.compaction import conversation_compression_manual as manual
+    from agent.compaction.modes import manual
     from persistence.conversation.messages import NewMessage
 
     first = await _boot(tmp_path, 'before')
@@ -784,5 +785,63 @@ async def test_visibility_change_cancels_recovery(tmp_path, probe, flag, when, c
         assert restored.idle_recovery.attempts == 0
         _assert_unmarked(store, sid)
         assert 'Cache-expiry compaction failed' not in caplog.text
+    finally:
+        restored.persistence.close()
+
+
+@pytest.mark.asyncio
+async def test_large_default_context_pin_does_not_reject_small_session_model(tmp_path, probe, monkeypatch):
+    from agent.agent_init import _scope_context_length_to_default_runtime
+    from agent.compaction.context_compressor import ContextCompressor
+    from gateway import run
+    from gateway.run import GatewayRunner
+
+    config = {
+        'model': {'default': 'large-default-model', 'context_length': 1_000_000},
+        'platform_toolsets': {'cli': []},
+        'compression': {'enabled': True, 'idle_compact_after_seconds': 120},
+    }
+    monkeypatch.setattr(run, '_load_gateway_config', lambda *args: config)
+
+    first = await _boot(tmp_path, 'before')
+    try:
+        default_sid = _create(first, tmp_path, 'default-chat', history=_history(300), model='large-default-model')
+        small_sid = _create(first, tmp_path, 'small-chat', history=_history(600), model='small-session-model')
+    finally:
+        first.persistence.close()
+
+    restored = await _boot(tmp_path, 'after')
+    try:
+        built_models = []
+
+        def resolve_policy_runtime(*, source, session_key):
+            policy = policy_for_source(restored.runner, source)
+            assert policy is not None
+            return policy.model, {'api_key': object(), 'api_mode': 'chat_completions'}
+
+        async def build_for_model(target, model, kwargs):
+            probe.built.append(target)
+            built_models.append((target, model))
+            scoped_pin = _scope_context_length_to_default_runtime(
+                SimpleNamespace(model=model, provider='openai', base_url=None),
+                config, config['model'], [], config['model']['context_length'], None,
+            )
+            window = scoped_pin if scoped_pin is not None else 8_192
+            agent = _idle_agent(target, idle_after=0)
+            agent.context_compressor = ContextCompressor(model=model, config_context_length=window, quiet_mode=True)
+            return agent
+
+        monkeypatch.setattr(GatewayRunner, '_resolve_session_agent_runtime', staticmethod(resolve_policy_runtime))
+        monkeypatch.setattr(GatewayRunner, '_build_manual_compression_agent', staticmethod(build_for_model))
+
+        for _ in range(3):
+            await _scan(restored.runner)
+
+        assert built_models == [(default_sid, 'large-default-model'), (small_sid, 'small-session-model')]
+        assert probe.closed == [default_sid, small_sid]
+        assert probe.calls == [(small_sid, 'idle')]
+        assert restored.idle_recovery.attempts == 1
+        _assert_unmarked(restored.persistence, default_sid)
+        assert restored.persistence.state_meta.get('gateway.idle.v1.' + small_sid)
     finally:
         restored.persistence.close()

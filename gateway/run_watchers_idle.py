@@ -233,29 +233,11 @@ def add_recovered(runner, jobs, due, slots, capacity) -> None:
 
 
 def _user_at(history):
-    from agent.context_compressor import is_user_originated_turn
-    from agent.compaction.turn_context_compaction import idle_reference_timestamp
+    from agent.compaction.context_compressor import is_user_originated_turn
+    from agent.compaction.turn.preflight_flow import idle_reference_timestamp
 
     user = idle_reference_timestamp([m for m in history if is_user_originated_turn(m)], None)
     return user if user and math.isfinite(user) else None
-
-
-def _worth_building(history, config) -> bool:
-    """Cheap transcript-only lower bar, not a substitute for the actual model's admission."""
-    from agent.model_metadata import estimate_messages_tokens_rough
-
-    cfg = config.get('compression') or {}
-    # Never probe a provider to resolve an unknown window. Use a small window for the
-    # coarse rejection, lowered further when the user configured a smaller token cap.
-    model = config.get('model')
-    window = model.get('context_length') if isinstance(model, dict) else None
-    if isinstance(window, int) and window > 0:
-        estimate = window * float(cfg.get('threshold', 0.50))
-    else:
-        estimate = 4096
-    cap = min(estimate, int(cfg.get('threshold_tokens') or estimate))
-    floor = cap * max(0.1, min(0.8, float(cfg.get('target_ratio', 0.2))))
-    return estimate_messages_tokens_rough(history) > floor
 
 
 @dataclass
@@ -288,7 +270,7 @@ class RecoveredIdle:
                 and not has_buffered_input(runner, key))
 
     def _ready(self, history, agent=None) -> bool:
-        from agent.compaction.turn_context_compaction import idle_reference_timestamp
+        from agent.compaction.turn.preflight_flow import idle_reference_timestamp
         from gateway.session_policy import policy_for_source, profile_config
 
         owner, item = self.authority, self.item
@@ -311,8 +293,7 @@ class RecoveredIdle:
             user = _user_at(history)
             summary = idle_reference_timestamp([m for m in history if m.get('_compressed_summary')], None)
             return bool(user and (not summary or user > summary)
-                        and unattempted_user(store.state_meta.get(IDLE_ATTEMPT_PREFIX + self.session_id), user)
-                        and _worth_building(history, config))
+                        and unattempted_user(store.state_meta.get(IDLE_ATTEMPT_PREFIX + self.session_id), user))
         except AuthorityRefusal:
             return False
 

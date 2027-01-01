@@ -276,6 +276,35 @@ def test_narrowed_totals_cover_profiles_put_off(client, homes):
     assert body["has_more"] and body["profile_totals"] == {"default": 3, "worker": 3}
 
 
+def test_narrowed_totals_include_quiet_profiles_at_limit(client, homes):
+    for name, home in homes.items():
+        with store(home) as s:
+            chat(s, name, 1, "telegram")
+            chat(s, f"{name}-other", 2)
+    token = get(client, MANY, cursor_paging=1)["changes_token"]
+    with store(homes["default"]) as s:
+        s.sessions.set_title("default", "edit")
+    body = get(client, MANY, since=token, source="telegram", narrow_cursor=1, with_totals=1, limit=1)
+    assert not body["has_more"] and ids(body["sessions"]) == ["default"]
+    assert body["profile_totals"] == {"default": 1, "worker": 1}
+
+
+def test_sidebar_archived_pin_does_not_change_total_on_rename(client, homes):
+    with store(homes["default"]) as s:
+        chat(s, "pin", 1, "telegram", pinned=True, archived=True)
+    with store(homes["worker"]) as s:
+        chat(s, "live", 2, "telegram")
+    ask = {"messaging_sources": "telegram"}
+    first = get(client, SIDE, cursor_paging=1, **ask)
+    with store(homes["default"]) as s:
+        s.sessions.set_title("pin", "renamed")
+    delta = get(client, SIDE, since=first["changes_token"], **ask)["messaging"]
+    fresh = get(client, SIDE, cursor_paging=1, **ask)["messaging"]
+    assert sorted(ids(fresh["sessions"])) == ["live", "pin"]
+    assert ids(delta["sessions"]) == ["pin"]
+    assert first["messaging"]["total"] == delta["total"] == fresh["total"] == 1
+
+
 # ── journal ──
 
 def test_claim_with_a_null_revision(homes):

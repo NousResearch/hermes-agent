@@ -378,11 +378,9 @@ def _follow(targets, seen: dict[str, _Seen], limit: int, queries: Callable, take
             if held.mark is None:
                 return _Reset
             if budget <= 0:
-                if store.sessions.session_change_mark() != held.mark:
-                    if later is not None:
-                        later(name, store, home)
-                    return _Later
-                return []
+                if later is not None:
+                    later(name, store, home)
+                return [] if store.sessions.session_change_mark() == held.mark else _Later
             wanted, subagents = queries(home)
             if held.subagents != subagents:
                 return _Reset
@@ -545,9 +543,9 @@ def _sidebar_first(store, ask: _SidebarAsk, home) -> dict:
     reads = {k: _read(store, codec.listing_query(**filters[k]), ask.caps[k], _Place(), first=True,
                       count=False, full=False) for k in _SLICES}
     messaging = reads["messaging"]
-    shown = len(messaging.rows) + len(messaging.pins)
-    return {"seen": seen, "reads": reads, "usage": _usage(store, filters["recents"]),
-            "messaging_total": shown if shown < ask.caps["messaging"] else _session_count(store, **filters["messaging"])}
+    # Archived pins ride along outside the counted window, just as on a changes read.
+    total = _session_count(store, **filters["messaging"]) if messaging.more else len(messaging.rows)
+    return {"seen": seen, "reads": reads, "usage": _usage(store, filters["recents"]), "messaging_total": total}
 
 
 def _sidebar_cached(ask: _SidebarAsk, name, home, db_path, errors):

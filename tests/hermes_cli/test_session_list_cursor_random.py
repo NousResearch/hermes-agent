@@ -6,7 +6,7 @@ import pytest
 
 from persistence.conversation.messages import NewMessage
 from tests.fixtures.session_list_cursor import (
-    BASE, MANY, ONE, SIDE, compress, follow, get, imported, keyed, make_client, make_homes, merge, pairs, store, walk,
+    BASE, MANY, ONE, SIDE, compress, follow, get, imported, keyed, make_client, make_homes, merge, pairs, store, totals, walk,
 )
 
 
@@ -94,7 +94,7 @@ def test_random_walks_and_changes_match_a_fresh_read(client, homes, seed, path, 
     state = []
     for ask in asks:
         body = fresh(client, path, ask)
-        state.append([ask, keyed(body), body["changes_token"]])
+        state.append([ask, keyed(body), body["changes_token"], totals(body)])
     for _ in range(5):
         ask = rng.choice(asks)
         want = pairs(fresh(client, path, ask)["sessions"])
@@ -102,11 +102,16 @@ def test_random_walks_and_changes_match_a_fresh_read(client, homes, seed, path, 
         assert sorted(got) == sorted(want), ask
         for _ in range(4):
             world.step()
+        if path == MANY:
+            ask = rng.choice(asks)
+            body = get(client, MANY, since=state[0][2], narrow_cursor=1, with_totals=1, limit=rng.choice([1, 2]), **ask)
+            assert body["profile_totals"] == totals(fresh(client, path, ask)), ask
         for entry in state:
-            ask, held, token = entry
+            ask, held, token, counts = entry
             rest = {k: v for k, v in ask.items() if k != "order"}
-            entry[2] = follow(client, path, token, held, limit=rng.choice([1, 3, 50]), **rest)
-            assert held == keyed(fresh(client, path, ask)), ask
+            entry[2] = follow(client, path, token, held, counts, limit=rng.choice([1, 3, 50]), **rest)
+            now = fresh(client, path, ask)
+            assert held == keyed(now) and counts == totals(now), ask
 
 
 @pytest.mark.parametrize("seed", [6, 7])
@@ -115,9 +120,14 @@ def test_random_sidebar_changes_match_a_fresh_read(client, homes, seed):
     world = World(homes, rng)
     ask = {"recents_exclude": "telegram", "messaging_sources": "telegram", "sort_keys": 1}
     big = {"recents_limit": 200, "messaging_limit": 200}
+    for home in homes.values():
+        with store(home) as s:
+            s.sessions.set_pinned("c5", True)
+            s.sessions.set_archived("c5", True)
     first = get(client, SIDE, cursor_paging=1, **ask, **big)
     held = {part: keyed(first[part]) for part in ("recents", "messaging")}
     token, total = first["changes_token"], first["messaging"]["total"]
+    counts, usage = dict(first["messaging"]["profile_totals"]), dict(first["recents"]["profiles_usage"])
     for _ in range(5):
         for _ in range(5):
             world.step()
@@ -126,8 +136,11 @@ def test_random_sidebar_changes_match_a_fresh_read(client, homes, seed):
             for part, rows in held.items():
                 merge(rows, body[part])
             token, total = body["next_token"], body["messaging"].get("total", total)
+            counts.update(body["messaging"].get("profile_totals", {}))
+            usage.update(body["recents"].get("profiles_usage", {}))
             if not body["has_more"]:
                 break
         now = get(client, SIDE, cursor_paging=1, **ask, **big)
         assert held == {part: keyed(now[part]) for part in held}
-        assert total == now["messaging"]["total"]
+        assert total == now["messaging"]["total"] == get(client, SIDE, cursor_paging=1, messaging_limit=1, **ask)["messaging"]["total"]
+        assert counts == now["messaging"]["profile_totals"] and usage == now["recents"]["profiles_usage"]

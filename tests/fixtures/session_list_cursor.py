@@ -146,11 +146,19 @@ def merge(held, body, profile=None):
         held[at] = value
 
 
-def follow(client, path, token, held, **params):
+def totals(body):
+    return dict(body["profile_totals"]) if "profile_totals" in body else {"": body["total"]}
+
+
+def follow(client, path, token, held, counts=None, **params):
+    if counts is not None:
+        params["with_totals"] = 1
     while True:
         body = get(client, CHANGES[path], since=token, sort_keys=1, **params)
         assert body["reset"] is False
         merge(held, body, "default")
+        if counts is not None and ("profile_totals" in body or "total" in body):
+            counts.update(totals(body))
         token = body["next_token"]
         if not body["has_more"]:
             return token

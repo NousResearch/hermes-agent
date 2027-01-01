@@ -44,7 +44,7 @@ function cleanupName(base: string): string {
 function packageBasename(spec: string): string {
   // uvx-style version pins ("pkg==1.0"), then npm-style ("pkg@latest",
   // "@scope/pkg@1.2.3" — the scope's leading @ is at index 0 and survives).
-  let bare = spec.split('==')[0]
+  let bare = spec.replace(/^(?:jsr|npm):/, '').split('==')[0]
   const at = bare.lastIndexOf('@')
 
   if (at > 0) {
@@ -130,11 +130,13 @@ const STDIO_LAUNCHERS: Record<string, RegExp> = {
   bun: /^(?:x \S|(?:run )?\S+\.[cm]?[jt]s )/,
   deno: /^run /,
   pnpm: /^dlx /,
-  py: /^(?:-\S+ )*(?:-m (?!(?:build|ensurepip|pip|pytest|venv) )\S|\S+\.py )/,
-  uv: /^(?:--directory \S+ |--project \S+ )*(?:run|tool run) (?!(?:pytest|ruff) )/
+  py: /^(?:-\S+ )*(?:-m \S|\S+\.py )/,
+  uv: /^(?:--directory \S+ |--project \S+ )*(?:run|tool run) /
 }
 
 STDIO_LAUNCHERS.python = STDIO_LAUNCHERS.python3 = STDIO_LAUNCHERS.py
+
+const SETUP_WORDS = /(?:^|[ /\\])(?:build|ensurepip|install|pip|pytest|ruff|setup\.py|venv) /
 
 // "C:\\Python312\\python.exe" → "python", "npx.cmd" → "npx".
 const programName = (command: string): string =>
@@ -149,8 +151,9 @@ function unwrapCmd(tokens: string[]): string[] {
 
 function startsServer(tokens: string[]): boolean {
   const program = tokens.length > 0 ? programName(tokens[0]) : ''
+  const rest = `${tokens.slice(1).join(' ')} `
 
-  return STDIO_COMMANDS.has(program) || STDIO_LAUNCHERS[program]?.test(`${tokens.slice(1).join(' ')} `) === true
+  return STDIO_COMMANDS.has(program) || (STDIO_LAUNCHERS[program]?.test(rest) === true && !SETUP_WORDS.test(rest))
 }
 
 // docker flags that consume the following token (so the image isn't mistaken
@@ -229,10 +232,10 @@ function inferCommandName(rawCommand: string, rawArgs: string[]): string {
   return command
 }
 
-function fromCommandLine(tokens: string[]): McpImportEntry | null {
+function fromCommandLine(tokens: string[], guess: boolean): McpImportEntry | null {
   const command = tokens[0]
 
-  if (!startsServer(unwrapCmd(tokens))) {
+  if (!(guess ? startsServer(unwrapCmd(tokens)) : STDIO_COMMANDS.has(command))) {
     return null
   }
 
@@ -536,7 +539,7 @@ function fromJson(text: string): McpImportEntry[] | null {
   return out
 }
 
-function parseLine(line: string): McpImportEntry[] | null {
+function parseLine(line: string, guess: boolean): McpImportEntry[] | null {
   if (URL_RE.test(line)) {
     return [{ config: { url: line }, name: nameFromUrl(line) }]
   }
@@ -559,7 +562,7 @@ function parseLine(line: string): McpImportEntry[] | null {
     return entry ? [entry] : null
   }
 
-  const entry = fromCommandLine(tokens)
+  const entry = fromCommandLine(tokens, guess)
 
   return entry ? [entry] : null
 }
@@ -589,22 +592,21 @@ export function parseMcpImport(text: string): McpImportEntry[] | null {
 
   // Command / URL territory: fold shell line continuations, then parse each
   // remaining line independently (a README block can list several commands).
-  const folded = trimmed.replace(/\\\r?\n/g, ' ')
-  const results: McpImportEntry[] = []
+  const lines = trimmed
+    .replace(/\\\r?\n/g, ' ')
+    .split('\n')
+    .map(line => line.trim())
+    .filter(Boolean)
 
-  for (const line of folded.split('\n')) {
-    const clean = line.trim()
+  // A general launcher's line is a guess, so one counts only when no line is certain: the form takes the
+  // first entry, and a setup step must not win over the server written below it.
+  for (const guess of [false, true]) {
+    const results = lines.flatMap(line => parseLine(line, guess) ?? [])
 
-    if (!clean) {
-      continue
-    }
-
-    const entries = parseLine(clean)
-
-    if (entries) {
-      results.push(...entries)
+    if (results.length > 0) {
+      return results
     }
   }
 
-  return results.length > 0 ? results : null
+  return null
 }

@@ -83,7 +83,8 @@ describe('parseMcpImport', () => {
       ['uv --directory /srv/app run --with mcp weather-mcp', 'weather'],
       ['uv tool run mcp-server-fetch', 'fetch'],
       ['pnpm dlx @scope/server-memory', 'memory'],
-      ['bun x mcp-server-time', 'time']
+      ['bun x mcp-server-time', 'time'],
+      ['deno run -A jsr:@scope/mcp-weather', 'weather']
     ])('reads %s as it was written', (line, name) => {
       const [command, ...args] = line.split(' ')
 
@@ -95,6 +96,15 @@ describe('parseMcpImport', () => {
 
       expect(parseMcpImport(setup.join('\n'))).toBeNull()
       expect(parseMcpImport([...setup, 'python -m mcp_server_git'].join('\n'))?.map(entry => entry.name)).toEqual(['git'])
+    })
+
+    it('never lets a setup step win over the server written below it', () => {
+      const setup = ['python -m playwright install chromium', 'python setup.py install', 'uv run pip install -r requirements.txt', 'python seed.py']
+
+      expect(parseMcpImport([...setup, 'claude mcp add playwright -- npx -y @playwright/mcp@latest'].join('\n'))).toEqual([
+        { config: { args: ['-y', '@playwright/mcp@latest'], command: 'npx' }, name: 'playwright' }
+      ])
+      expect(parseMcpImport([...setup.slice(0, 3), 'python -m mcp_server_git'].join('\n'))?.map(entry => entry.name)).toEqual(['git'])
     })
 
     it('honors quoted arguments', () => {

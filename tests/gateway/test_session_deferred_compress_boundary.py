@@ -60,3 +60,32 @@ async def test_queued_compress_runs_before_the_next_message(tmp_path, monkeypatc
         assert await asyncio.wait_for(waiter, 10) == 'done B'
         await asyncio.wait_for(live.task, 5)
     assert ran == ['A', 'deferred-compress:C', 'B']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('refusals, outcome, tries', [
+    (['revision_conflict'], 'compacted', 2),  # a rename or automatic title landed during the summary
+    (['session_busy'] * 99, 'failed', 3),     # a worker never lets go: reported, not left pending
+])
+async def test_queued_compress_always_ends_in_an_outcome(tmp_path, monkeypatch, refusals, outcome, tries):
+    from gateway import session_deferred_compress as deferred
+    db, authority = _authority(tmp_path, monkeypatch)
+    monkeypatch.setattr(deferred, '_BUSY_RETRY_S', 0)
+    monkeypatch.setattr(deferred, '_BUSY_RETRIES', 2)
+    live, calls, frames, left = authority.sessions['s'], [], [], list(refusals)
+
+    async def mutate(*_args, **_kwargs):
+        calls.append(1)
+        if left:
+            raise AuthorityRefusal(left.pop(0))
+        return {'status': 'compressed', 'summary': {'headline': 'Compressed: 4 → 2 messages'}}
+    monkeypatch.setattr(session_mutations, '_mutate_session', mutate)
+    monkeypatch.setattr(live.event_stream, 'publish', lambda sid, payload, event_type: frames.append((event_type, payload)))
+    live.deferred_compress = {'actor': ACTOR, 'ref': REF, 'owner': REF, 'request_id': 'C',
+                              'payload': {'focus': 'dates'}, 'compactions': 0}
+    with db:
+        await deferred.apply_deferred_compress(authority, REF, live)
+    assert live.deferred_compress is None and len(calls) == tries
+    assert frames[-1][1]['outcome'] == outcome
+    usage = [payload['usage']['context_used'] for kind, payload in frames if kind == 'session.usage']
+    assert usage == ([0] if outcome == 'compacted' else [])  # the meter clears without waiting for a turn

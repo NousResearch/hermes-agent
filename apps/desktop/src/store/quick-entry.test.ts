@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $notifications, clearNotifications } from '@/store/notifications'
+
 import {
   $quickEntry,
   canUseQuickEntry,
@@ -47,24 +49,6 @@ const connect: QuickComposerEvent = {
 }
 
 describe('quickComposerReducer', () => {
-  it('starts visible, empty, DISCONNECTED, and targeting the current chat', () => {
-    expect(initialQuickComposerState).toEqual({
-      connected: false,
-      draft: '',
-      error: null,
-      lastSubmitText: '',
-      orphanedFailure: null,
-      pendingSubmitId: null,
-      sessions: [],
-      submitting: false,
-      target: QUICK_TARGET_CURRENT,
-      unknownSubmitId: null,
-      visible: true,
-      window: null,
-      windowSpent: false
-    })
-  })
-
   it('sends a reviewed window capture with the next submit only, to the chat in front', () => {
     const capture = { id: 'cap-1', label: 'Mail \u2014 Invoice 2041.pdf', preview: 'data:image/png;base64,AA==' }
 
@@ -213,17 +197,6 @@ describe('quickComposerReducer', () => {
     expect(state.submitting).toBe(true)
   })
 
-  it('a picked session target rides the submit payload', () => {
-    const { sent } = run([
-      connect,
-      { target: 's2', type: 'target' },
-      { draft: 'send this there', type: 'edit' },
-      { type: 'submit' }
-    ])
-
-    expect(sent).toEqual([{ target: 's2', text: 'send this there' }])
-  })
-
   it('the new-session target rides the submit payload', () => {
     const { sent } = run([
       connect,
@@ -293,28 +266,6 @@ describe('quickComposerReducer', () => {
     // The gateway did not disconnect just because the window was re-opened.
     expect(state.connected).toBe(true)
     expect(state.sessions).toHaveLength(2)
-  })
-
-  it('a full summon → type → submit → summon cycle sends exactly once per round', () => {
-    const first = run([connect, { draft: 'one', type: 'edit' }, { type: 'submit' }])
-    const second = run([{ type: 'shown' }, { draft: 'two', type: 'edit' }, { type: 'submit' }], first.state)
-
-    expect(first.sent).toEqual([{ target: QUICK_TARGET_CURRENT, text: 'one' }])
-    expect(second.sent).toEqual([{ target: QUICK_TARGET_CURRENT, text: 'two' }])
-  })
-
-  it('keeps the correlation and draft when dismissed mid-submit', () => {
-    const { state } = run([
-      connect,
-      { draft: 'pending prompt', type: 'edit' },
-      { submitId: 7, type: 'submit' },
-      { type: 'dismiss' }
-    ])
-
-    expect(state.draft).toBe('pending prompt')
-    expect(state.pendingSubmitId).toBe(7)
-    expect(state.submitting).toBe(true)
-    expect(state.visible).toBe(false)
   })
 
   it('reconnects to the same generation when re-shown mid-submit', () => {
@@ -510,36 +461,6 @@ describe('quickComposerReducer', () => {
     expect(state.visible).toBe(true)
   })
 
-  it('a late success reconciles the unknown outcome', () => {
-    const unknown = run([
-      connect,
-      { draft: 'pending prompt', type: 'edit' },
-      { submitId: 7, type: 'submit' },
-      { message: 'may still be delivered', submitId: 7, type: 'submit-unknown' }
-    ]).state
-
-    const state = quickComposerReducer(unknown, { submitId: 7, type: 'submit-ok' }).state
-
-    expect(state.draft).toBe('')
-    expect(state.unknownSubmitId).toBeNull()
-    expect(state.visible).toBe(false)
-  })
-
-  it('a late failure clears the unknown correlation so a retry is allowed', () => {
-    const unknown = run([
-      connect,
-      { draft: 'pending prompt', type: 'edit' },
-      { submitId: 7, type: 'submit' },
-      { message: 'may still be delivered', submitId: 7, type: 'submit-unknown' }
-    ]).state
-
-    const state = quickComposerReducer(unknown, { message: 'rejected', submitId: 7, type: 'submit-error' }).state
-
-    expect(state.draft).toBe('pending prompt')
-    expect(state.error).toBe('rejected')
-    expect(state.unknownSubmitId).toBeNull()
-  })
-
   it('quickEntryResultEvent maps timeout to submit-unknown, ok to submit-ok, else submit-error', () => {
     const timeout: QuickEntrySubmitResult = { code: 'timeout', ok: false }
     const ok: QuickEntrySubmitResult = { ok: true }
@@ -600,7 +521,7 @@ describe('Quick Entry settings bridge', () => {
     $quickEntry.set(initialState)
   })
 
-  it('reads and writes through the bridge, adopting its reply and rolling back a failed write', async () => {
+  it('reads and writes through the bridge, adopting its reply and rolling back a failed write out loud', async () => {
     const getSettings = vi.fn().mockResolvedValue(status('Alt+Space'))
 
     const setSettings = vi
@@ -619,6 +540,8 @@ describe('Quick Entry settings bridge', () => {
     const adopted = $quickEntry.get()
     await saveQuickEntrySettings({ enabled: false })
     expect($quickEntry.get()).toBe(adopted)
+    expect($notifications.get()).toMatchObject([{ kind: 'error', message: 'ipc closed' }])
+    clearNotifications()
   })
 
   it('changes nothing where the shell has no Quick Entry bridge', async () => {

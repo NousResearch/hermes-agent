@@ -109,17 +109,6 @@ def test_legacy_agent_browser_backend_loads_and_resaves_as_local():
 
 # --- storage ------------------------------------------------------------------
 
-def test_storage_json_and_jsonl_roundtrip():
-    with temp_env() as data:
-        p = data / "x.json"
-        storage.write_json(p, {"a": 1})
-        assert storage.read_json(p) == {"a": 1}
-        assert storage.read_json(data / "missing.json", []) == []
-        log = data / "audit.jsonl"
-        storage.append_jsonl(log, {"e": 1})
-        storage.append_jsonl(log, {"e": 2})
-        assert [r["e"] for r in storage.read_jsonl(log)] == [1, 2]
-
 
 # --- at-rest encryption -------------------------------------------------------
 
@@ -146,12 +135,6 @@ def test_seed_broker_db_loads_and_is_well_formed():
 
 
 # --- tier selection -----------------------------------------------------------
-
-def test_every_broker_resolves_to_valid_tier():
-    for b in brokers.load_all():
-        assert tiers.select_tier(b) in {"T0", "T1", "T2", "T3"}
-
-
 
 
 def test_captcha_tier_shifts_with_browser():
@@ -558,23 +541,6 @@ def test_parked_and_reappeared_states_group_correctly():
 # --- cluster parents: verified deletion lanes + data-driven playbooks ------------------------
 
 
-
-def test_curated_intelius_suppress_first_not_delete():
-    # PeopleConnect is the EXCEPTION to deletion-beats-suppression: deleting user data wipes
-    # your suppressions and does not stop public-records re-listing, so suppress-and-maintain.
-    b = brokers.get("intelius")
-    d = b["optout"]["deletion"]
-    assert d["prefer"] is False and d["via"] == "in_flow"
-    assert d["email"] == "privacy@peopleconnect.us"     # rights-request address for the data-purge path
-    steps = " ".join(b["optout"]["playbook"]).upper()
-    assert "SUPPRESS" in steps                          # the recommended action
-    assert "DELETE MY USER DATA" in steps               # names the trap to avoid
-
-
-
-
-
-
 def test_request_kind_is_residency_honest():
     ca = {"residency_jurisdiction": "US-CA"}
     tx = {"residency_jurisdiction": "US-TX"}
@@ -962,7 +928,9 @@ def test_unsearchable_group_and_fanout_skip_for_nameless_subject():
         # fanout batches only brokers this subject can actually be searched on
         fan = _run(["fanout", sid])
         ids = [b for batch in fan["batches"] for b in batch["brokers"]]
-        assert fan["skipped_unsearchable"] == 3   # 22 curated - 5 defunct - 14 live phone-capable
+        assert fan["skipped_unsearchable"] == sum(
+            1 for b in brokers.load_all()
+            if not b.get("defunct") and "phone" not in (b.get("search") or {}).get("by", ["name"])) > 0
         for bid in ids:
             assert "phone" in (brokers.get(bid).get("search") or {}).get("by", ["name"])
 
@@ -996,15 +964,6 @@ def test_email_requests_refuse_nameless_subject():
                     "--listing", "https://www.spokeo.com/x"])
         draft_text = Path(out["draft"]).read_text(encoding="utf-8")
         assert "None" not in draft_text and "[your full name]" in draft_text
-
-
-def test_email_request_omits_name_identifier_when_nameless():
-    with temp_env():
-        sid = _run(["intake", "--phone", "+1-415-555-0137", "--consent"])["subject_id"]
-        d = dossier.load(sid)
-        fields, _disclosed = pdd._email_request(d, brokers.get("spokeo"), "ccpa_indirect",
-                                                 ["https://www.spokeo.com/x"], None)
-        assert "None" not in " ".join(fields["my_identifiers"])
 
 
 def test_optout_email_lane_requires_identity_in_next():

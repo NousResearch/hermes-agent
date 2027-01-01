@@ -15,6 +15,7 @@ import socket
 from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
+from types import ModuleType
 from typing import Optional
 
 from hermes_cli.home_data_layout import (
@@ -60,8 +61,12 @@ def _hermes_dirs() -> list[Path]:
 
 def _profile_homes() -> list[Path]:
     """Resolved ``<root>/profiles/<name>`` homes, active or not."""
+    from agent.read_deny_index import resolve_below
     with suppress(OSError):
-        return _resolve_each(p for p in (_hermes_root_path() / "profiles").iterdir() if p.is_dir())
+        profiles = _hermes_root_path() / "profiles"
+        names = [p.name for p in profiles.iterdir() if p.is_dir()]
+        base = os.path.realpath(profiles)
+        return [Path(resolve_below(base, name)) for name in names]
     return []
 
 
@@ -96,6 +101,20 @@ def deny_path_under(resolved: str | Path, base: str | Path) -> bool:
     return target == root or target.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def stores_near(stores: tuple[set[str], list[str], list[str]], base: str) -> tuple[set[str], list[str], list[str]]:
+    """*stores* without the directories that can match no direct child of *base* (a resolved directory):
+    a child is in or under a store only when *base* is, or when the store itself lies below *base*. For
+    an entry whose realpath is ``base/name`` only; a link's can be anywhere and needs all of *stores*."""
+    def related(store: str, folded_base: str) -> bool:
+        return (folded_base == store or folded_base.startswith(store.rstrip(os.sep) + os.sep)
+                or store.startswith(folded_base.rstrip(os.sep) + os.sep))
+
+    files, dirs, anchored = stores
+    base_key, base_folded = deny_key(base), base.casefold()
+    return (files, [d for d in dirs if related(deny_key(d), base_key)],
+            [store for store in anchored if related(store, base_folded)])
+
+
 _PSEUDO_FILESYSTEM_WRITE_ROOTS = ("/dev", "/proc", "/sys")
 # Ordinary tmpfs scratch under /dev that programs legitimately write files into.
 _DEV_SCRATCH_ROOT = "/dev/shm"
@@ -115,14 +134,16 @@ def is_pseudo_filesystem_write_path(path: str) -> bool:
 
 
 def _is_under(resolved: str | Path, base: str | Path) -> bool:
-    """True when ``resolved`` equals ``base`` or lies below it (both already resolved);
-    ``Path`` inputs use ``relative_to`` (platform semantics), ``str`` a realpath prefix test."""
-    if isinstance(resolved, Path):
-        try:
-            return resolved.relative_to(base) is not None
-        except ValueError:
+    """True when ``resolved`` equals ``base`` or lies below it (stdlib-only for python -S bootstrap)."""
+    try:
+        path_str, root_str = os.fspath(resolved), os.fspath(base)
+        if not path_str or not root_str:
             return False
-    return resolved == base or resolved.startswith(str(base) + os.sep)
+        target = Path(os.path.normpath(path_str))
+        root = Path(os.path.normpath(root_str))
+        return ".." not in target.relative_to(root).parts
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
 
 
 def _resolve_target(path: str) -> Optional[Path]:
@@ -286,13 +307,21 @@ def get_nt_namespace_error(path: str, *, verb: str = "Access") -> Optional[str]:
 
 def build_write_denied_paths(home: str) -> set[str]:
     """Return exact sensitive paths that must never be written."""
+    return {*_home_write_denied_files(home), *_hermes_write_denied_files(_credential_store_dirs())}
+
+
+def _home_write_denied_files(home: str) -> list[str]:
+    from agent.read_deny_index import resolve_below
     # ``~/.ssh/config`` is deliberately NOT hard-denied: no key bytes, and editing
     # it is routine. It can carry ProxyCommand / Match exec, so it goes through the
     # approval gate instead (_approval_paths_by_key).
-    home_files = (
-        (".ssh", "authorized_keys"), (".ssh", "id_rsa"), (".ssh", "id_ed25519"),
-        *((name,) for name in HOME_CREDENTIAL_FILES),
-    )
+    base = os.path.realpath(home)
+    return [resolve_below(base, name) for name in (
+        ".ssh/authorized_keys", ".ssh/id_rsa", ".ssh/id_ed25519", *HOME_CREDENTIAL_FILES)]
+
+
+def _hermes_write_denied_files(stores: list[Path]) -> list[str]:
+    from agent.read_deny_index import resolve_below
     # Secret material under HERMES_HOME, on the active profile, every sibling profile
     # and the global root: overwriting the root .env leaks credentials across every profile that
     # inherits it, and the root Anthropic PKCE store is still read by default /
@@ -308,12 +337,8 @@ def build_write_denied_paths(home: str) -> set[str]:
         os.path.join("auth", "google_oauth.json"), *GOOGLE_WORKSPACE_CREDENTIAL_FILES,
         *SECRET_CACHE_STORES, PROXY_TOKEN_FILE,
     )
-    paths = [
-        *(os.path.join(home, *f) for f in home_files),
-        *(str(base / f) for base in _credential_store_dirs() for f in hermes_files),
-        "/etc/sudoers", "/etc/passwd", "/etc/shadow",
-    ]
-    return {os.path.realpath(p) for p in paths}
+    return [*(resolve_below(str(base), f) for base in stores for f in hermes_files),
+            *map(os.path.realpath, ("/etc/sudoers", "/etc/passwd", "/etc/shadow"))]
 
 
 # Home-root single-file credential stores. Also hidden by the dashboard Files API (hermes_cli.web_routers.files);
@@ -322,7 +347,10 @@ HOME_CREDENTIAL_FILES = (".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".g
 
 # Home-relative credential directories (POSIX paths). Also dropped from profile exports (hermes_cli.profiles)
 # and hidden by the dashboard Files API.
-HOME_CREDENTIAL_DIRS = (".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".config/gh", ".config/gcloud")
+HOME_CREDENTIAL_DIRS = (
+    ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".codex", ".config/gh", ".config/gcloud",
+    # On Windows gcloud, the GitHub CLI and Gpg4win keep theirs under %APPDATA%, not ~/.config or ~/.gnupg.
+    "AppData/Roaming/gcloud", "AppData/Roaming/GitHub CLI", "AppData/Roaming/gnupg")
 
 
 # Basename globs (matched case-folded) that name credential material wherever it sits. Outbound uploads
@@ -374,11 +402,11 @@ def resolved_home_credential_stores() -> tuple[set[str], list[str]]:
 
 def build_write_denied_prefixes(home: str) -> list[str]:
     """Return sensitive directory prefixes that must never be written."""
-    paths = [
-        *(os.path.join(home, *d.split("/")) for d in HOME_CREDENTIAL_DIRS),
-        "/etc/sudoers.d", "/etc/systemd",
-    ]
-    return [os.path.realpath(p) + os.sep for p in paths]
+    from agent.read_deny_index import resolve_below
+    base = os.path.realpath(home)
+    paths = [*(resolve_below(base, d) for d in HOME_CREDENTIAL_DIRS),
+             *map(os.path.realpath, ("/etc/sudoers.d", "/etc/systemd"))]
+    return [p + os.sep for p in paths]
 
 
 def get_safe_write_roots() -> set[str]:
@@ -403,8 +431,10 @@ def _approval_paths_by_key(home: str) -> dict[str, str]:
     files run at login. Interactive file tools prompt; callers without a human channel fail closed.
     Each class has its own key so an approve-always answer for ``~/.ssh/config`` never authorizes
     ``~/.bashrc`` (or vice versa)."""
-    paths = {os.path.realpath(os.path.join(home, ".ssh", "config")): "ssh_config_write"}
-    paths.update({os.path.realpath(os.path.join(home, name)): "shell_rc_write" for name in SHELL_RC_FILES})
+    from agent.read_deny_index import resolve_below
+    base = os.path.realpath(home)
+    paths = {resolve_below(base, ".ssh/config"): "ssh_config_write"}
+    paths.update({resolve_below(base, name): "shell_rc_write" for name in SHELL_RC_FILES})
     return paths
 
 
@@ -449,19 +479,22 @@ def _classify_resolved_write_denial(homes: set[str], resolved: str) -> Optional[
     # and reaches the approval prompt. Shell rc files need no exemption, and granting one would let
     # ``~/.bashrc`` -> ``~/.ssh/authorized_keys`` turn the credential deny into a shell_rc_write
     # prompt. The protected-subpath and HERMES_WRITE_SAFE_ROOT checks below still apply.
+    from agent.read_deny_index import resolve_below
     key = deny_key(resolved)
-    ssh_configs = {deny_key(os.path.realpath(os.path.join(home, ".ssh", "config"))) for home in homes}
-    if key not in ssh_configs and any(
-        key in map(deny_key, build_write_denied_paths(home))
-        or any(key.startswith(deny_key(prefix)) for prefix in build_write_denied_prefixes(home))
-        for home in homes
+    ssh_configs = {deny_key(resolve_below(os.path.realpath(home), ".ssh/config")) for home in homes}
+    stores = _credential_store_dirs()  # once per verdict: every agent's home is resolved here
+    if key not in ssh_configs and (
+        key in map(deny_key, _hermes_write_denied_files(stores))
+        or any(key in map(deny_key, _home_write_denied_files(home))
+               or any(key.startswith(deny_key(prefix)) for prefix in build_write_denied_prefixes(home))
+               for home in homes)
     ):
         return "credential"
 
-    for base in _credential_store_dirs():
+    for base in stores:
         for sub in HERMES_PROTECTED_SUBPATHS:
             with suppress(Exception):
-                if deny_path_under(resolved, os.path.realpath(os.path.join(str(base), *sub.split("/")))):
+                if deny_path_under(resolved, resolve_below(str(base), sub)):
                     return "credential"
 
     safe_roots = get_safe_write_roots()
@@ -517,6 +550,9 @@ def write_approval_key(path: str) -> Optional[str]:
 _BLOCKED_PROJECT_ENV_BASENAMES: set[str] = {
     ".env", ".env.local", ".env.development", ".env.production", ".env.test", ".env.staging", ".envrc",
 }
+# Copies of a ``.env`` hold the same secrets: ``.env.bak*`` (hermes_cli.post_update writes ``.env.bak-<stamp>``)
+# and the Docker image's ``.env.pre-docker-migrate.<stamp>`` (scripts/docker_config_migrate.py).
+_ENV_COPY_RE = re.compile(r"\.env\.(?:bak.*|pre-docker-migrate\..+)", re.DOTALL)
 
 _DID_SUFFIX = (
     " (Defense-in-depth — not a security boundary; the terminal tool can still bypass.)"
@@ -573,19 +609,20 @@ _BLOCKED_PROC_SUFFIXES = (
     "/mem", "/auxv", "/pagemap")
 
 
-def is_blocked_device_path(path: str) -> bool:
+def is_blocked_device_path(path: str, *, pathmod: ModuleType = os.path) -> bool:
     """True for a concrete device/fd/proc path that can hang reads or leak process state.
 
-    Path-only (no I/O, no ``~`` expansion): callers pass an expanded path. POSIX spellings only, so
-    after ``normpath`` a Windows path never matches."""
-    normalized = os.path.normpath(path)
+    Path-only (no I/O, no ``~`` expansion): callers pass an expanded path. The list holds POSIX
+    spellings, and Windows' ``normpath`` turns ``/dev/zero`` into ``\\dev\\zero``, so the result is compared with
+    ``/``: a container the Windows host drives has these files. A path with a drive never matches."""
+    normalized = pathmod.normpath(path).replace(pathmod.sep, "/")
     if normalized in _BLOCKED_DEVICE_PATHS:
         return True
     return normalized.startswith("/proc/") and normalized.endswith(_BLOCKED_PROC_SUFFIXES)
 
 
 def is_project_env_basename(name: str) -> bool:
-    """True if ``name`` is a secret-bearing project env filename.
+    """True if ``name`` is a secret-bearing project env filename or a backup copy of ``.env``.
 
     Shared by the read guard (:func:`get_read_block_error`, which blocks reading
     these anywhere on disk) and the media-delivery denylist
@@ -593,7 +630,8 @@ def is_project_env_basename(name: str) -> bool:
     exfil side can't drift from the read side. Case-insensitive basename match, by full Unicode case folding:
     ``.lower()`` keeps ``ſ``, which APFS folds to ``s``, so ``.env.ſtaging`` opens ``.env.staging``.
     """
-    return name.casefold() in _BLOCKED_PROJECT_ENV_BASENAMES
+    folded = name.casefold()
+    return folded in _BLOCKED_PROJECT_ENV_BASENAMES or _ENV_COPY_RE.fullmatch(folded) is not None
 
 
 def get_read_block_error(path: str) -> Optional[str]:
@@ -603,56 +641,17 @@ def get_read_block_error(path: str) -> Optional[str]:
     ``/proc/<pid>/environ``; the literal path and the one it resolves to), internal skill-hub
     caches (prompt-injection carriers), credential stores under HERMES_HOME, every profile home and
     the global root (exact files, plus anything under ``mcp-tokens/``, ``browser-profile/``,
-    ``vault/`` and ``webapp/``), and project-local ``.env`` files anywhere on disk (``.env.example`` is the documented-shape substitute).
+    ``vault/`` and ``webapp/``), and project-local ``.env`` files and their backup copies anywhere on disk (``.env.example`` is the documented-shape substitute).
 
     Callers that resolve relative paths against a non-process cwd (e.g.
     ``TERMINAL_CWD``) MUST pass an absolute path: ``resolve()`` here anchors at
     the process cwd, so a relative ``"auth.json"`` would miss the denylist.
+
+    The denylist is resolved for this call. To check a list of paths, resolve it once with
+    ``agent.read_deny_index``.
     """
-    # NT/device-namespace check runs on the RAW string, before resolve():
-    # on Windows, resolving \??\UNC\host\share (or \\?\UNC\, GLOBALROOT)
-    # already triggers outbound SMB auth — the NTLM leak happens before any
-    # resolved-path denylist could fire. Namespace prefixes also bypass
-    # normal path normalization, defeating prefix-comparison denylists.
-    nt_error = get_nt_namespace_error(path, verb="Read")
-    if nt_error:
-        return nt_error
-    from terminal_backends.hosted_scope import sandbox_lexical_path
-    local = local_drive_spelling(path)
-    lexical = sandbox_lexical_path(local)
-    resolved = Path(lexical) if lexical is not None else Path(local).expanduser().resolve()
-    hermes_dirs = _credential_store_dirs()
-    reason = None
-    if is_blocked_device_path(os.path.expanduser(local)) or is_blocked_device_path(str(resolved)):
-        reason = (
-            "is a device or process file: reading it can hang or leak process state "
-            "(environment, command line, memory layout)." + _DID_SUFFIX
-        )
-    elif any(deny_path_under(resolved, hd / "skills" / ".hub") for hd in hermes_dirs):
-        reason = (
-            "is an internal Hermes cache file and cannot be read directly to prevent "
-            "prompt injection. Use the skills_list or skill_view tools instead."
-        )
-    elif any(deny_key(resolved) in map(deny_key, _resolve_each(hd / name for hd in hermes_dirs))
-             for name in _CREDENTIAL_FILE_NAMES):
-        reason = (
-            "is a Hermes credential store and cannot be read directly. Provider tools "
-            "consume these credentials through internal channels." + _DID_SUFFIX
-        )
-    else:
-        for subdir, dir_msg, file_msg in _READ_DENIED_DIRS:
-            for blocked_dir in _resolve_each(hd / subdir for hd in hermes_dirs):
-                if deny_path_under(resolved, blocked_dir):
-                    reason = (dir_msg if deny_key(resolved) == deny_key(blocked_dir) else file_msg) + _DID_SUFFIX
-                    break
-            if reason:
-                break
-        if reason is None and is_project_env_basename(resolved.name):
-            reason = (
-                "is a secret-bearing environment file and cannot be read to prevent credential "
-                "leakage. If you need to check the file structure, read .env.example instead." + _DID_SUFFIX
-            )
-    return f"Access denied: {path} {reason}" if reason else None
+    from agent.read_deny_index import read_block_error
+    return read_block_error(path)
 
 
 def raise_if_read_blocked(path: str) -> None:

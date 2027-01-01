@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional, Tuple
 
+from tools.image_generation_catalog import DEFAULT_MODEL, FAL_MODELS, current_model_id
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
 
 FAL, KREA, PORTAL = "fal", "krea", "portal"
@@ -25,7 +26,6 @@ FAL, KREA, PORTAL = "fal", "krea", "portal"
 # gateway the free tool pool funds); Krea 2 goes through its native gateway, never FAL or the
 # Portal. Only cross-id duplicates live here — identical ids collapse by key.
 _PORTAL_DUPLICATE_OF = {
-    "openai/gpt-image-2": "fal-ai/gpt-image-2",
     "google/gemini-3-pro-image": "fal-ai/nano-banana-pro",
     "google/gemini-3.1-flash-image": "fal-ai/nano-banana-2",
     "google/gemini-3.1-flash-lite-image": "google/nano-banana-2-lite",
@@ -41,9 +41,8 @@ _FAL_KREA_PREFIX = "fal-ai/krea/"
 def managed_backend_for_model(model_id: Optional[str]) -> str:
     """Gateway that serves ``model_id`` under the managed selection (unset → FAL default)."""
     from plugins.image_gen.krea import KREA_MODEL_IDS
-    from tools.image_generation_catalog import FAL_MODELS
 
-    candidate = model_id.strip() if isinstance(model_id, str) else ""
+    candidate = current_model_id(model_id)
     if not candidate or candidate in FAL_MODELS:
         return FAL
     if candidate in KREA_MODEL_IDS:
@@ -86,8 +85,6 @@ def managed_image_catalog(
     that are not another entry in disguise. Every row carries ``backend`` so callers can hide
     the gateways an account is not entitled to.
     """
-    from tools.image_generation_catalog import DEFAULT_MODEL, FAL_MODELS
-
     catalog: dict[str, dict[str, Any]] = {
         mid: {**meta, "backend": FAL} for mid, meta in FAL_MODELS.items()
         if not mid.startswith(_FAL_KREA_PREFIX)}
@@ -97,7 +94,7 @@ def managed_image_catalog(
     if include_portal:
         for row in _plugin_rows("nous"):
             mid = row["id"]
-            if mid in catalog or _PORTAL_DUPLICATE_OF.get(mid) in catalog:
+            if current_model_id(mid) in catalog or _PORTAL_DUPLICATE_OF.get(mid) in catalog:
                 continue
             catalog[mid] = {**row, "backend": PORTAL}
     return catalog, DEFAULT_MODEL

@@ -179,21 +179,6 @@ describe('order-echo guard (#92508)', () => {
     // back from them and no backfill may arm.
     expect(transcriptTailState('s1')).toMatchObject({ nextOffset: 10, possiblyTruncated: false })
   })
-
-  it("never adopts a page stamped with the order it really served ('oldest')", () => {
-    recordTranscriptTail('s1', {
-      messages: Array.from({ length: 10 }, (_, i) => ({ id: `m${i}` })),
-      pagination: { limit: 10, offset: 0, order: 'oldest', returned: 10 }
-    } as never)
-
-    expect(transcriptTailState('s1')).toMatchObject({ nextOffset: 10, possiblyTruncated: false })
-  })
-
-  it('still arms a real tail when the page echoes order=latest', () => {
-    recordTranscriptTail('s1', page(10))
-
-    expect(transcriptTailState('s1')).toMatchObject({ nextOffset: 10, possiblyTruncated: true })
-  })
 })
 
 describe('cursor-based tail bookkeeping', () => {

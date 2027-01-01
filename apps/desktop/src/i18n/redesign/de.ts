@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const deRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      'Dieser Posteingang zeigt Ergebnisse, die die Routinen dieses Agenten hierher senden. Die Zustellungseinstellungen und letzten Läufe einer Routine finden Sie unter Routinen.',
+      'Dieser Posteingang zeigt Ergebnisse, die die Routinen hierher senden. Die Zustellungseinstellungen und letzten Läufe einer Routine finden Sie unter Routinen.',
     newResultsTitle: (count: number) => `${count} neue Routine-Ergebnisse`
   },
   sharedMetrics: {
@@ -315,6 +315,11 @@ export const deRedesign: RedesignOverlay = {
       webappHostTitle: 'Hermes-Rechner',
       envOverrideTitle: 'Diese Verbindung wurde durch den Start von Hermes festgelegt.'
     },
+    providers: {
+      openDefaultProfile: 'Konten des Standardagenten öffnen',
+      removeInherited: (provider, command) =>
+        `${provider} ist über den Standardagenten angemeldet – trennen Sie die Verbindung dort. \`${command}\` gibt diesem Agenten einen eigenen Login.`
+    },
     profileScope: {
       editsProfile: profile => `Änderungen auf dieser Seite gelten für den Agenten „${profile}“.`
     },
@@ -414,12 +419,12 @@ export const deRedesign: RedesignOverlay = {
       },
       browserRealProfile: {
         description:
-          'Kopiert die Anmeldungen und Cookies Ihres Standardbrowsers in einen verwalteten Schnappschuss, mit dem der Agent browst, und meldet auch den In-App-Browser damit an. Ihr Live-Profil wird nie direkt geöffnet. Gilt für neue Chats.',
-        enabledMessage: 'Neue Chats browsen mit einem Schnappschuss Ihres Standard-Browserprofils.',
+          'Kopiert die Anmeldungen und Cookies Ihres Browsers in einen verwalteten Schnappschuss, mit dem der Agent browst, und meldet auch den In-App-Browser damit an. Ihr Live-Profil wird nie direkt geöffnet. Gilt für neue Chats.',
+        enabledMessage: 'Neue Chats browsen mit einem Schnappschuss Ihres Browserprofils.',
         disabledMessage:
           'Der Profil-Schnappschuss wird gelöscht und der In-App-Browser davon abgemeldet; neue Chats verwenden einen sauberen Browser.',
         prompt: {
-          body: 'Lassen Sie den Agenten mit einem Schnappschuss Ihres Standard-Browserprofils browsen, damit Websites bereits angemeldet öffnen, für den Agenten und im In-App-Browser.'
+          body: 'Lassen Sie den Agenten mit einem Schnappschuss Ihres Browserprofils browsen, damit Websites bereits angemeldet öffnen, für den Agenten und im In-App-Browser.'
         }
       }
     }
@@ -507,6 +512,11 @@ export const deRedesign: RedesignOverlay = {
     sharedListenerUrl: 'Erreichbar unter',
     hintGatewayStopped: 'Starten Sie Hermes über die Statusleiste, um die Verbindung herzustellen.',
     gatewayStopped: 'Messaging gestoppt',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `Dieses Plugin benötigt das Python-Paket ${module}, das nicht installiert ist. Aktualisieren oder installieren Sie das Plugin neu und starten Sie dann Hermes neu.`,
+      pluginNotLoaded: 'Dieses Plugin konnte nicht geladen werden. Die Ursache steht in den Hermes-Logs.'
+    },
     restartToApply: 'Diese Änderung wird nach einem Hermes-Neustart wirksam.',
     restartToReconnect: 'Neue Zugangsdaten werden nach einem Hermes-Neustart wirksam.',
     appliedLive: 'Ohne Neustart von Hermes angewendet.',
@@ -694,6 +704,8 @@ export const deRedesign: RedesignOverlay = {
       showAllCount: (count: number) => `Alle ${count} Chats anzeigen`
     },
     row: {
+      pinFailed: 'Chat konnte nicht angepinnt werden',
+      unpinFailed: 'Chat konnte nicht gelöst werden',
       ownedByProfile: profile => `Agent: ${profile}`,
       copyIdFailed: 'Chat-ID konnte nicht kopiert werden',
       sessionActions: 'Chat-Aktionen',
@@ -721,7 +733,7 @@ export const deRedesign: RedesignOverlay = {
       '/export': 'Einen Agenten (Einstellungen, Skills, Theme) als teilbares Archiv exportieren',
       '/import': 'Ein geteiltes Agentenarchiv als neuen Agenten importieren',
       '/profile': 'Aktiven Agenten wechseln',
-      '/suggestions': 'Vorgeschlagene Routinen prüfen (annehmen/verwerfen)',
+      '/suggestions': 'Vorgeschlagene Routinen prüfen',
       '/blueprint': 'Eine Routine aus einer Blueprint-Vorlage einrichten',
       '/platform': 'Eine fehlerhafte Messaging-Plattform pausieren, fortsetzen oder auflisten',
       '/clear': 'neuen Chat starten',
@@ -878,6 +890,9 @@ export const deRedesign: RedesignOverlay = {
       timedOutSystemLine:
         'Die Freigabe ist abgelaufen — der Befehl wurde nicht ausgeführt. Bitten Sie den Agenten, es erneut zu versuchen, oder erhöhen Sie das Limit unter Einstellungen → Sicherheit → Freigabe-Timeout.',
       allowSession: 'Für diesen Chat erlauben',
+      spoken: {
+        allowedSession: target => `Für diesen Chat erlaubt: ${target}`
+      },
       alwaysDescription: pattern =>
         `Dies fügt das Muster „${pattern}“ Ihrer dauerhaften Zulassungsliste hinzu (~/.hermes/config.yaml). Der Agent fragt bei solchen Befehlen nicht mehr nach – weder in diesem noch in zukünftigen Chats.`
     },
@@ -892,6 +907,21 @@ export const deRedesign: RedesignOverlay = {
       reloadFailed: 'Server gespeichert, aber das Neuladen der MCP-Tools schlug fehl — sie laden im nächsten Chat'
     },
     tool: {
+      cronRow: {
+        running: 'Richtet eine Routine ein',
+        leftOutUnnamed: 'Routine ausgelassen',
+        done: {
+          create: name => `„${name}“ eingerichtet`,
+          remove: name => `„${name}“ gelöscht`
+        },
+        unnamed: {
+          create: 'Routine eingerichtet',
+          update: 'Routine aktualisiert',
+          remove: 'Routine gelöscht',
+          pause: 'Routine pausiert',
+          resume: 'Routine fortgesetzt'
+        }
+      },
       titles: {
         cronjob: {
           done: 'Routine',
@@ -945,7 +975,8 @@ export const deRedesign: RedesignOverlay = {
     cwdStagedMessage: 'Starten Sie das Desktop-Backend neu, um cwd-Änderungen auf diesen aktiven Chat anzuwenden.',
     sessionExported: 'Chat exportiert',
     sessionExportFailed: 'Chat konnte nicht exportiert werden',
-    sessionOpenFailed: 'Dieser Chat konnte nicht geöffnet werden'
+    sessionOpenFailed: 'Dieser Chat konnte nicht geöffnet werden',
+    sessionReconnectFailed: 'Dieser Chat konnte nicht neu verbunden werden'
   },
   tips: {
     items: {

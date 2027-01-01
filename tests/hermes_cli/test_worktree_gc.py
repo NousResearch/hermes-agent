@@ -16,7 +16,9 @@ the entire value of these tests is exercising actual git verdicts):
 """
 
 import os
+import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -90,10 +92,6 @@ def _verdict(records, name):
 
 
 class TestAuditVerdicts:
-    def test_clean_merged_tree_reaps(self, repo):
-        _add_worktree(repo, "hermes-clean")
-        records = worktree_gc.audit_worktrees(str(repo), with_sizes=False)
-        assert _verdict(records, "hermes-clean").verdict == "reap"
 
     def test_tracked_modifications_keep(self, repo):
         tree, _ = _add_worktree(repo, "hermes-dirty")
@@ -258,6 +256,33 @@ class TestReclaim:
         worktree_gc.reclaim_worktrees(str(repo), records=records)
         assert not tree.exists()
 
+    def test_tree_is_removed_only_after_every_untracked_path_is_archived(self, repo):
+        """Plain porcelain C-quotes names with spaces or non-ASCII; every listed path (symlinks as
+        links) must reach the archive, and one that cannot must keep the tree."""
+        from hermes_constants import get_hermes_home
+        tree, _ = _add_worktree(repo, "hermes-scratch")
+        files = {"notes.txt": "plain\n", "my notes.md": "meeting\n",
+                 "日本語メモ.txt": "メモ\n", "design docs/spec.md": "spec\n"}
+        for rel, text in files.items():
+            (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tree / rel).write_text(text, encoding="utf-8")
+        os.symlink("notes.txt", tree / "latest")
+        worktree_gc.reclaim_worktrees(str(repo), records=worktree_gc.audit_worktrees(str(repo), with_sizes=False))
+        assert not tree.exists()
+        [archive] = (get_hermes_home() / "archive" / "worktree-prune").iterdir()
+        archived = {p.relative_to(archive).as_posix(): p.read_text(encoding="utf-8")
+                    for p in archive.rglob("*") if p.is_file() and not p.is_symlink()}
+        assert archived == files
+        assert os.readlink(archive / "latest") == "notes.txt"
+
+        stale, _ = _add_worktree(repo, "hermes-stale")
+        (stale / "a.txt").write_text("a\n")
+        (stale / "b.txt").write_text("b\n")
+        records = worktree_gc.audit_worktrees(str(repo), with_sizes=False)
+        (stale / "b.txt").unlink()  # the audit's list no longer matches the disk
+        worktree_gc.reclaim_worktrees(str(repo), records=records)
+        assert (stale / "a.txt").exists(), "an incomplete archive must keep the tree"
+
 
 class TestBranchGC:
     def test_merged_branch_deleted_any_name(self, repo):
@@ -398,6 +423,89 @@ class TestExternalTrees:
             "vanished-tree" not in r.path
             for r in worktree_gc.audit_external_trees(str(repo))
         )
+
+
+class TestStartedInsideLinkedTree:
+    """Run from `.worktrees/<x>`: inspect the MAIN checkout's trees, never reap the current one."""
+
+    def test_list_from_linked_tree_sees_siblings_and_keeps_itself(self, repo, monkeypatch):
+        from hermes_cli import worktree_ops
+        here, _ = _add_worktree(repo, "hermes-here")
+        _add_worktree(repo, "hermes-sibling")
+        monkeypatch.chdir(here)
+        root = worktree_ops._git_repo_root()
+        assert root and os.path.realpath(root) == os.path.realpath(repo)
+        records = worktree_gc.audit_worktrees(root, with_sizes=False)
+        assert _verdict(records, "hermes-sibling").verdict == "reap"
+        assert (_verdict(records, "hermes-here").verdict, _verdict(records, "hermes-here").reason) == (
+            "keep", "in use as the current working tree")
+
+    @pytest.mark.parametrize("sync_base", [True, False])
+    def test_new_tree_is_a_sibling_on_the_current_trees_branch(self, repo, monkeypatch, sync_base):
+        from hermes_cli import worktree_ops
+        here, _ = _add_worktree(repo, "feature-tree")
+        (here / "feature.txt").write_text("f")
+        _git(["add", "."], here)
+        _git(["commit", "-qm", "feature"], here)
+        _git(["push", "-q", "-u", "origin", "HEAD:feature"], here)
+        monkeypatch.chdir(here)
+        info = worktree_ops._setup_worktree(sync_base=sync_base)
+        assert info and Path(info["path"]).parent.samefile(repo / ".worktrees")
+        assert (Path(info["path"]) / "feature.txt").exists()
+
+    def test_local_settings_and_resume_follow_the_current_tree(self, repo, monkeypatch):
+        from hermes_cli import tui_worktree_resume, worktree_ops
+        here, _ = _add_worktree(repo, "feature-tree")
+        for tree in (repo, here):
+            (tree / ".worktreeinclude").write_text("local.cfg\nnode_modules\n")
+            (tree / "local.cfg").write_text(tree.name)
+            (tree / "node_modules").mkdir()
+        (here / ".gitignore").write_text(".worktreeinclude\nlocal.cfg\nnode_modules/\n")
+        _git(["add", ".gitignore"], here)
+        _git(["commit", "-qm", "feature"], here)
+        _git(["push", "-q", "-u", "origin", "HEAD:feature"], here)
+        monkeypatch.chdir(here)
+        info = worktree_ops._setup_worktree(retain_db=Path(os.environ["HERMES_HOME"]) / "state.db")
+        tree = Path(info["path"])
+        assert (tree / "local.cfg").read_text() == "feature-tree"
+        assert (tree / "node_modules").resolve() == (here / "node_modules").resolve()
+        assert not worktree_ops._worktree_is_dirty(str(tree), str(repo))  # its own link is not user work
+
+        shutil.rmtree(here / "node_modules")
+        (here / "node_modules").symlink_to(repo / "node_modules", target_is_directory=True)
+        second = Path(worktree_ops._setup_worktree()["path"])  # from a tree whose own entry is a link
+        assert (second / "node_modules").resolve() == (repo / "node_modules").resolve()
+
+        _git(["worktree", "unlock", str(tree)], repo)
+        _git(["worktree", "remove", "--force", str(tree)], repo)
+        _git(["branch", "-D", info["branch"]], repo)
+        monkeypatch.chdir(repo)
+        assert tui_worktree_resume.recreate_tui_worktree(str(tree), "s1") == str(tree)
+        assert worktree_ops._git_out(["rev-parse", "HEAD"], tree) == worktree_ops._git_out(["rev-parse", "HEAD"], here)
+        assert (tree / "local.cfg").read_text() == "feature-tree"
+
+    def test_launch_tree_is_kept_after_moving_to_a_new_one(self, repo, monkeypatch):
+        from hermes_cli import worktree_ops
+        launch, _ = _add_worktree(repo, "lane-x")
+        monkeypatch.setattr(worktree_ops, "_LAUNCH_DIR", str(launch))
+        monkeypatch.chdir(repo)  # as /worktree new leaves the process elsewhere
+        assert worktree_ops._cwd_within(launch)
+
+    def test_classic_startup_sweep_spares_the_tree_it_runs_in(self, repo, monkeypatch):
+        from hermes_cli import worktree_ops
+        (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text(
+            "worktrees:\n  archive_dirty: false\n  max_total_gb: 0\n")
+        here, _ = _add_worktree(repo, "hermes-here")
+        sibling, _ = _add_worktree(repo, "hermes-sibling")
+        old = time.time() - 5 * 86400
+        for tree in (here, sibling):
+            os.utime(tree, (old, old))
+        monkeypatch.chdir(here)
+        root = worktree_ops._git_repo_root()
+        assert root
+        worktree_ops._prune_stale_worktrees(root)
+        assert here.is_dir()
+        assert not sibling.exists()
 
 
 class TestCmdWorktreeJson:

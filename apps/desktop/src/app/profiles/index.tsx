@@ -1,8 +1,10 @@
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type RefObject, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { CodeEditor } from '@/components/chat/code-editor'
+import { CodeEditor, type CodeEditorApi } from '@/components/chat/code-editor'
+import { useDiscardQuestion } from '@/components/chat/discard-changes'
+import { DiskChangedNotice } from '@/components/chat/disk-changed-notice'
 import { PageLoader } from '@/components/page-loader'
 import { Button } from '@/components/ui/button'
 import { ProfileGlyph } from '@/components/ui/profile-glyph'
@@ -12,8 +14,9 @@ import { displayPath } from '@/lib/display-path'
 import { AlertTriangle, Save } from '@/lib/icons'
 import { lazyView } from '@/lib/lazy-view'
 import { resolveProfileColor } from '@/lib/profile-color'
+import { saveProfileSoul } from '@/lib/save-profile-soul'
 import { normalize } from '@/lib/text'
-import { notify, notifyError } from '@/store/notifications'
+import { notify, notifyError, readableError } from '@/store/notifications'
 import { $profileColors, profileLabel, refreshProfiles } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -110,19 +113,40 @@ function ProfileManager({ onClose }: ProfilesViewProps) {
     )
   }, [profiles, query])
 
+  const editorApi = useRef<CodeEditorApi | null>(null)
+  const soulDirty = useRef(false)
+  const [discards, setDiscards] = useState(0)
+
+  const { askFirst, question, requestClose } = useDiscardQuestion({
+    active: selected !== null,
+    editorApi,
+    isDirty: () => soulDirty.current,
+    label: 'SOUL.md',
+    onDiscard: onClose
+  })
+
+  // A rename gives the open profile a new name, and with it a new editor.
+  const startRename = (profile: ProfileInfo) => {
+    if (profile.is_default || profile.name !== selected?.name) {
+      setPendingRename(profile)
+    } else {
+      askFirst(() => {
+        setDiscards(count => count + 1)
+        setPendingRename(profile)
+      })
+    }
+  }
+
   // The shared Create/Rename dialogs own the createProfile / renameProfile /
   // updateProfileSoul calls; the panel just selects the resulting profile and
   // re-pulls the list.
-  const selectAndRefresh = useCallback(
-    async (name: string) => {
-      setSelectedName(name)
-      await refresh()
-    },
-    [refresh]
-  )
+  const selectAndRefresh = async (name: string) => {
+    askFirst(() => setSelectedName(name))
+    await refresh()
+  }
 
   return (
-    <Panel closeLabel={p.close} hideClose onClose={onClose}>
+    <Panel closeLabel={p.close} hideClose onClose={requestClose}>
       {!profiles ? (
         <PageLoader label={p.loading} />
       ) : profiles.length === 0 ? (
@@ -158,9 +182,9 @@ function ProfileManager({ onClose }: ProfilesViewProps) {
                     profile.is_default
                       ? // Renaming the default profile sets a presentation-only
                         // display name (the canonical id stays "default").
-                        [{ icon: 'edit', label: p.renameMenu, onSelect: () => setPendingRename(profile) }]
+                        [{ icon: 'edit', label: p.renameMenu, onSelect: () => startRename(profile) }]
                       : [
-                          { icon: 'edit', label: p.renameMenu, onSelect: () => setPendingRename(profile) },
+                          { icon: 'edit', label: p.renameMenu, onSelect: () => startRename(profile) },
                           {
                             icon: 'trash',
                             label: t.common.delete,
@@ -169,7 +193,11 @@ function ProfileManager({ onClose }: ProfilesViewProps) {
                           }
                         ]
                   }
-                  onSelect={() => setSelectedName(profile.name)}
+                  onSelect={() => {
+                    if (profile.name !== selected?.name) {
+                      askFirst(() => setSelectedName(profile.name))
+                    }
+                  }}
                   profile={profile}
                 />
               ))}
@@ -178,7 +206,12 @@ function ProfileManager({ onClose }: ProfilesViewProps) {
             </PanelList>
 
             {selected ? (
-              <ProfileDetail key={selected.name} profile={selected} />
+              <ProfileDetail
+                dirtyRef={soulDirty}
+                editorApi={editorApi}
+                key={`${selected.name}:${discards}`}
+                profile={selected}
+              />
             ) : (
               <PanelEmpty description={p.selectPrompt} icon="account" />
             )}
@@ -190,7 +223,8 @@ function ProfileManager({ onClose }: ProfilesViewProps) {
         currentName={pendingRename?.name ?? ''}
         isDefault={pendingRename?.is_default ?? false}
         onClose={() => setPendingRename(null)}
-        onRenamed={selectAndRefresh}
+        // The default agent only gets a display name: the open editor stays as it is.
+        onRenamed={name => (pendingRename?.is_default ? refresh() : selectAndRefresh(name))}
         open={pendingRename !== null}
       />
 
@@ -204,12 +238,14 @@ function ProfileManager({ onClose }: ProfilesViewProps) {
       <DeleteProfileDialog
         onClose={() => setPendingDelete(null)}
         onDeleted={async () => {
-          setSelectedName(null)
+          // Deleting another agent leaves the open one, and its unsaved text, alone.
+          setSelectedName(current => (current === pendingDelete?.name ? null : current))
           await refresh()
         }}
         open={pendingDelete !== null}
         profile={pendingDelete}
       />
+      {question}
     </Panel>
   )
 }
@@ -247,7 +283,13 @@ function ProfileRow({
   )
 }
 
-function ProfileDetail({ profile }: { profile: ProfileInfo }) {
+interface SoulEditorRefs {
+  /** Whether SOUL.md holds unsaved text, for the page around it to ask before leaving. */
+  dirtyRef: RefObject<boolean>
+  editorApi: RefObject<CodeEditorApi | null>
+}
+
+function ProfileDetail({ profile, ...refs }: SoulEditorRefs & { profile: ProfileInfo }) {
   const { t } = useI18n()
   const p = t.profiles
 
@@ -286,12 +328,12 @@ function ProfileDetail({ profile }: { profile: ProfileInfo }) {
         />
       </header>
 
-      <SoulEditor profileName={profile.name} />
+      <SoulEditor profileName={profile.name} {...refs} />
     </PanelDetail>
   )
 }
 
-function SoulEditor({ profileName }: { profileName: string }) {
+function SoulEditor({ dirtyRef, editorApi, profileName }: SoulEditorRefs & { profileName: string }) {
   const { t } = useI18n()
   const p = t.profiles
   const [content, setContent] = useState('')
@@ -300,46 +342,66 @@ function SoulEditor({ profileName }: { profileName: string }) {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<null | string>(null)
-  const requestRef = useRef<string>(profileName)
+  const [conflict, setConflict] = useState(false)
+  const [reload, setReload] = useState(0)
+  // A failed read leaves no editor: an empty one could be saved over the
+  // SOUL.md we could not read. Retry re-runs the read.
+  const [loadFailed, setLoadFailed] = useState(false)
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
-    requestRef.current = profileName
+    // Set when a newer read starts: a late answer must not replace what is on screen.
+    let cancelled = false
     setLoading(true)
     setError(null)
+    setLoadFailed(false)
     setContent('')
     setOriginal('')
     setMissing(false)
+    setConflict(false)
 
     void (async () => {
       try {
         const soul = await getProfileSoul(profileName)
 
-        if (requestRef.current === profileName) {
+        if (!cancelled) {
           setContent(soul.content)
           setOriginal(soul.content)
           setMissing(soul.exists === false)
         }
       } catch (err) {
-        if (requestRef.current === profileName) {
-          setError(err instanceof Error ? err.message : p.failedLoadSoul)
+        if (!cancelled) {
+          setLoadFailed(true)
+          setError(readableError(err, p.failedLoadSoul).message)
         }
       } finally {
-        if (requestRef.current === profileName) {
+        if (!cancelled) {
           setLoading(false)
         }
       }
     })()
-  }, [p, profileName])
+
+    return () => {
+      cancelled = true
+    }
+  }, [p, profileName, reload])
 
   const dirty = content !== original
+  dirtyRef.current = dirty
 
-  async function handleSave() {
+  async function handleSave(overwrite = false) {
     setSaving(true)
     setError(null)
+    setConflict(false)
 
     try {
-      await updateProfileSoul(profileName, content)
+      if (overwrite) {
+        await updateProfileSoul(profileName, content)
+      } else if ((await saveProfileSoul(profileName, content, original)) === 'conflict') {
+        setConflict(true)
+
+        return
+      }
+
       setOriginal(content)
       setMissing(false)
       notify({ kind: 'success', title: p.soulSaved, message: profileName })
@@ -360,11 +422,20 @@ function SoulEditor({ profileName }: { profileName: string }) {
         {dirty && <span className="text-[0.65rem] text-muted-foreground">{p.unsavedChanges}</span>}
       </div>
 
+      {conflict && (
+        <DiskChangedNotice
+          className="rounded"
+          onDiscard={() => setReload(value => value + 1)}
+          onOverwrite={() => void handleSave(true)}
+        />
+      )}
+
       {loading ? (
         <PageLoader className="min-h-44" label={p.loadingSoul} />
-      ) : (
+      ) : loadFailed ? null : (
         <div className="min-h-48">
           <CodeEditor
+            apiRef={editorApi}
             filePath="SOUL.md"
             framed
             initialValue={content}
@@ -378,12 +449,17 @@ function SoulEditor({ profileName }: { profileName: string }) {
       {error && (
         <div className="flex items-start gap-2 rounded bg-destructive/10 px-3 py-2 text-xs text-destructive">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-          <span>{error}</span>
+          <span className="flex-1">{error}</span>
+          {loadFailed && (
+            <Button onClick={() => setReload(value => value + 1)} size="xs" variant="ghost">
+              {t.common.retry}
+            </Button>
+          )}
         </div>
       )}
 
       <div className="flex justify-end">
-        <Button disabled={!dirty || saving || loading} onClick={() => void handleSave()} size="sm">
+        <Button disabled={!dirty || saving || loading || loadFailed} onClick={() => void handleSave()} size="sm">
           <Save />
           {saving ? p.saving : p.saveSoul}
         </Button>

@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 
-import { reasoningSnippet } from './message-parts'
+import { createReasoningReader, reasoningSnippet } from './message-parts'
 
 const words = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `word${from + i}`).join(' ')
 
@@ -59,5 +59,31 @@ it('segments only a small window of a long line', () => {
 
   expect(segment).toHaveBeenCalled()
   expect(Math.max(...segment.mock.calls.map(([input]) => String(input).length))).toBeLessThanOrEqual(200)
+  segment.mockRestore()
+})
+
+// Every mounted group's selectors run on every thread store update. In a long chat scrolled back to
+// its start that is hundreds of groups, so an update that changed none of their text must not clean
+// and clip it again.
+it('summarises a group again only when its text changes', () => {
+  const segment = vi.spyOn(Intl.Segmenter.prototype, 'segment')
+  const read = createReasoningReader()
+  const group = (text: string) => [{ type: 'tool-call' }, { text, type: 'reasoning' }]
+
+  const first = read(group(words(0, 90)), 0, 1).snippet(false)
+  const made = segment.mock.calls.length
+  expect(made).toBeGreaterThan(0)
+
+  // The runtime hands out new part objects for unchanged text.
+  for (let update = 0; update < 50; update++) {
+    expect(read(group(words(0, 90)), 0, 1).snippet(false)).toBe(first)
+  }
+
+  expect(segment.mock.calls.length).toBe(made)
+
+  expect(read(group(words(0, 90)), 0, 1).snippet(true).endsWith('word89')).toBe(true)
+  expect(read(group(words(0, 120)), 0, 1).snippet(true).endsWith('word119')).toBe(true)
+  expect(read(group('<think></think>'), 0, 1).readable).toBe(false)
+  expect(read(group(words(5, 90)), 0, 0).readable).toBe(false)
   segment.mockRestore()
 })

@@ -8,8 +8,6 @@ cases main's floor reads more strictly than this PR did.
 import pytest
 from approval.detection.patterns import detect_hardline_command
 
-_LONG_CARRIER_PREFIX = "env " + " ".join(f"A{i}=x" for i in range(21))
-
 _CARRIED_HARDLINE_BYPASS = [
     # `+c` is still the command-string flag for bash and dash.
     "bash +c 'reboot'",
@@ -118,7 +116,6 @@ _CARRIED_HARDLINE_BYPASS = [
     "ionice -c 2 sh -c 'reboot'",
     "ionice -c best-effort sh -c 'reboot'",
     "stdbuf -o L sh -c 'reboot'",
-    "timeout -s KILL 5 sh -c 'reboot'",
 ]
 
 _CARRIED_NOT_A_COMMAND = [

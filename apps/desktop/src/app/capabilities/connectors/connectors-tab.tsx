@@ -17,6 +17,7 @@ import { AddServerDialog } from './add-dialog'
 import { AgentConnectors } from './agent-connectors'
 import { ConnectorsDirectory } from './connectors-directory'
 import { $abandonedConnects } from './data/account-operations'
+import { useCatalogOffline } from './data/catalog-offline'
 import { claimRouteLink } from './data/deep-link'
 import { useHostedActions } from './data/hosted-actions'
 import { joinLocalServers } from './data/join'
@@ -26,14 +27,15 @@ import { seedLocalServers, startConnectorPersistence, storeLocalServers } from '
 import { prefetchConnectorTools, usePrefetchConnectedTools } from './data/prefetch'
 import { startProviderAppSignIn, useProviderApps } from './data/provider-apps'
 import { useHostedConnectors, usePluginServers } from './data/queries'
-import { asConnectorError } from './data/rpc'
+import { asConnectorError, connectorAccounts, connectorOwner } from './data/rpc'
 import {
   cardKey,
   deriveCards,
   EMPTY_CONNECTORS_FILTER,
   forgetAbandoned,
   hostedCardKey,
-  localServerName
+  localServerName,
+  showSwitching
 } from './derive'
 import { DisconnectConfirm, type Disconnecting } from './disconnect-confirm'
 import { HostedConnectorDialog, type PendingRename } from './hosted-dialog'
@@ -114,8 +116,8 @@ export function ConnectorsTab({
   const lastKnownServers = useMemo(() => seedLocalServers(profile), [profile])
 
   const servers = useMemo(
-    () => [...(mcp.configLoading ? lastKnownServers : local), ...pluginServers],
-    [lastKnownServers, local, mcp.configLoading, pluginServers]
+    () => showSwitching([...(mcp.configLoading ? lastKnownServers : local), ...pluginServers], mcp.switching),
+    [lastKnownServers, local, mcp.configLoading, mcp.switching, pluginServers]
   )
 
   useEffect(() => {
@@ -186,6 +188,7 @@ export function ConnectorsTab({
   const busyKey = busySlug === null ? null : hostedCardKey(busySlug)
 
   const loading = (hosted.phase === 'loading' || mcp.configLoading) && cards.length === 0
+  const offline = useCatalogOffline(providerApps.owner)
   const notices = <HostedNotice hasGuest={freeTier?.has_guest === true} phase={hosted.phase} />
 
   const onServerToggle = agentControls
@@ -198,10 +201,21 @@ export function ConnectorsTab({
 
   // Every removal, one account or the whole app, signs out exactly the accounts the user confirmed, checked
   // against a fresh read on each try: a retry neither resends one already gone nor reaches one added since.
-  const removeConfirmed = (card: ConnectorCardModel, connectionIds: readonly string[]): Promise<WriteOutcome> =>
-    connectionIds.length === 0
-      ? Promise.resolve({ error: asConnectorError(new Error(copy.page.disconnectNoAccount)), ok: false })
-      : disconnectConfirmed(card.slug, connectionIds, () => readFreshAccounts(profile), remover.disconnect)
+  // The read and every sign-out go to the machine the click happened on, even if the window moves mid-way.
+  const removeConfirmed = (card: ConnectorCardModel, connectionIds: readonly string[]): Promise<WriteOutcome> => {
+    if (connectionIds.length === 0) {
+      return Promise.resolve({ error: asConnectorError(new Error(copy.page.disconnectNoAccount)), ok: false })
+    }
+
+    const owner = connectorOwner(profile)
+
+    return disconnectConfirmed(
+      card.slug,
+      connectionIds,
+      () => readFreshAccounts(profile, () => connectorAccounts(owner)),
+      connectionId => remover.disconnect(connectionId, owner)
+    )
+  }
 
   const { pathname, search } = useLocation()
 
@@ -269,9 +283,9 @@ export function ConnectorsTab({
           cards={cards}
           controller={mcp}
           hosted={hosted}
-          hostedFailed={hosted.phase === 'failed'}
-          loading={loading}
+          loading={hosted.phase === 'loading' || mcp.configLoading || providerApps.pending}
           notices={notices}
+          offline={offline}
           onAddServer={() => setAddOpen(true)}
           onCloseCard={() => setOpenKey(null)}
           onConnect={(card, alias) =>

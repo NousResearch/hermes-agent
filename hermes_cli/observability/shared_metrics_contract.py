@@ -24,6 +24,7 @@ from .shared_metrics_desktop_contract import (
     DESKTOP_ACTION_IDS, DESKTOP_ACTION_USE_MARK, DESKTOP_ACTION_USE_METRIC, DESKTOP_ACTION_VIAS,
     DESKTOP_BUTTON_ACTION_IDS, DESKTOP_KEYBIND_ACTION_IDS, desktop_connection_dimension_values,
 )
+from .shared_metrics_experiments import EXPERIMENT_SNAPSHOT_DIMENSIONS, ROUTINE_OFFER_EVENTS, ROUTINE_OFFER_METRIC
 from .shared_metrics_group_chats import GROUP_CHAT_SNAPSHOT_FIELDS
 from .shared_metrics.route import MODEL_ATTEMPT_MARK, MODEL_ATTEMPT_METRIC, PROVIDER_KINDS, ROUTE_CLASSES, model_call_fields
 from .shared_metrics_busy import BUSY_ARRIVAL_DISPOSITIONS, BUSY_ARRIVAL_METRIC, BUSY_PEAK_FIELD, BUSY_WAIT_BUCKETS
@@ -186,7 +187,7 @@ RETIRED_TOOL_NAMES = frozenset({
     "spotify_queue", "spotify_search", "yb_query_group_info", "yb_query_group_members", "yb_search_sticker",
     "yb_send_dm", "yb_send_sticker", "feishu_doc_read", "feishu_drive_add_comment",
     "feishu_drive_list_comment_replies", "feishu_drive_list_comments", "feishu_drive_reply_comment"})
-RETIRED_TOOLSET_NAMES = frozenset({"feishu_doc", "feishu_drive", "hermes-dingtalk", "hermes-feishu", "hermes-qqbot",
+RETIRED_TOOLSET_NAMES = frozenset({"feishu_doc", "feishu_drive", "hermes-dingtalk", "hermes-feishu", "hermes-qqbot", "hermes-sms",
                                    "hermes-wecom", "hermes-wecom-callback", "hermes-weixin", "hermes-yuanbao", "setup",
                                    "spotify", "start_chat", "yuanbao"})
 _LIVE_TOOL_NAMES = BUILTIN_TOOL_NAMES | BRIDGE_TOOL_NAMES | {"connector", "mcp", "plugin", "unknown"}
@@ -247,7 +248,7 @@ TTFT_BUCKETS = frozenset({
 COMPRESSION_TRIGGERS = frozenset({"auto", "manual", "other", "overflow"})
 COMPRESSION_OUTCOMES = frozenset({"failed", "skipped", "success"})
 # Why an attempt was skipped or failed: the attempt log's own ``failure_class`` names
-# (agent/conversation_compression*.py, agent/context_compressor.py). Skips are attempts that ended
+# (agent/compaction/conversation_compression.py, agent/compaction/, agent/compaction/context_compressor.py). Skips are attempts that ended
 # before anything could fail (another path held the lock, nothing summarizable so no model call, the
 # user stopped it, a newer attempt replaced it). ``exception:<Type>`` / ``rollback:<Type>`` keep only
 # their prefix; any other value reads ``other``, a failure with no class ``unknown``.
@@ -361,7 +362,7 @@ STARTUP_SURFACES = frozenset({"cli", "desktop_attach", "gateway_boot", "serve_bo
 STARTUP_LATENCY_BUCKETS = frozenset({
     "lt_500ms", "500ms_to_1s", "1s_to_2s", "2s_to_5s", "5s_to_10s", "gte_10s",
 })
-RELEASE_CHANNELS = frozenset({"dev", "main", "stable", "unknown"})
+RELEASE_CHANNELS = frozenset({"canary", "dev", "main", "stable", "unknown"})
 VERSION_AGE_BUCKETS = frozenset({"lt_7d", "7d_to_30d", "30d_to_90d", "gte_90d", "unknown"})
 BEHIND_BUCKETS = COUNT_BUCKETS | {"unknown"}
 RAM_BUCKETS = frozenset({
@@ -522,7 +523,9 @@ UPDATE_FAILURE_CLASSES = frozenset({
     "os_error",              # the run ended on an OSError (disk full, permission, file in use)
     "restart_failed",        # the gateway restart failed, or a skipped restart left the fleet owing one
     "subprocess_failed",     # a subprocess error (CalledProcessError, TimeoutExpired) reached the boundary
-    "unknown",               # the reporter sent no reason (Desktop packaged updaters)
+    "unknown",               # the reporter sent no reason (Desktop packaged updaters without a class)
+    # Desktop packaged updaters only (apps/desktop/electron/updater/update-failure.ts):
+    "background_work_running", "canceled", "closed_before_install", "install_not_applied", "read_only_location", "store_refused",
     "disk_full",             # out of disk space (ENOSPC, or no room to stage the ZIP)
     "local_changes_parked",  # committed, but the user's stashed changes could not be re-applied (partial)
     "permission_denied",     # the run ended on a PermissionError
@@ -545,15 +548,16 @@ UPDATE_STOP_CLASSES = frozenset({
     "git_index_locked",       # git refused: another git process's .git/index.lock exists
     "git_timeout",            # a network git call hit the updater's time limit
     "head_moved",             # a ref moved during the update; HEAD is not the selected commit
+    "incompatible_saved_state",  # a profile's state.db declares features the target cannot read
     "local_changes_blocked",  # local changes git could not stash, or a dirty tree the ZIP will not overwrite
-    "lock_held",              # (see above)
-    "managed_install",        # (see above): HERMES_MANAGED installs refuse before any receipt
+    "lock_held", "managed_install",  # (see above): HERMES_MANAGED installs refuse before any receipt
     "merge_conflict",         # local commits on a custom branch conflict with upstream
     "not_git_checkout",       # the install is not a git checkout (non-Windows)
     "old_version_handoff",    # an older updater's hand-off to this version could not finish
     "parked_branch_blocked",  # the checkout is parked on another branch that is unsafe to switch
     "permission_denied",      # (see above): git could not write a file it needs (e.g. index.lock's directory)
     "stash_restore_rejected",  # re-applied local changes broke Hermes; the update stopped
+    "state_compat_unverified",  # target release or profile state.db could not be inspected
     "syntax_rollback",        # the pulled code failed the syntax check and was rolled back
     "target_syntax_error",    # the target failed the syntax check before anything moved
     "target_unresolved",      # the fetched target ref did not resolve to a commit
@@ -929,6 +933,7 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str] | _CatalogValues |
         "skill_count_bucket": SIZE_BUCKETS, "terminal_backend": TERMINAL_BACKENDS,
         **_INSTALL_V4_SNAPSHOT_DIMENSIONS, **PREPARED_COMPACTION_SNAPSHOT_DIMENSIONS,
         **dict.fromkeys(GROUP_CHAT_SNAPSHOT_FIELDS, SIZE_BUCKETS), "hosting": HOSTINGS,
+        **EXPERIMENT_SNAPSHOT_DIMENSIONS,
     },
     SESSION_METRIC: {
         "active_duration_bucket": SESSION_DURATION_BUCKETS, "entrypoint": TASK_ENTRYPOINTS,
@@ -1081,6 +1086,7 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str] | _CatalogValues |
     },
     # ---- end iuf c2 ----
     # ---- v4 connectors ----
+    ROUTINE_OFFER_METRIC: {"event": ROUTINE_OFFER_EVENTS, "execution_surface": EXECUTION_SURFACES},
     TOOL_SEARCH_METRIC: {"hits_bucket": COUNT_BUCKETS, "outcome": TOOL_SEARCH_OUTCOMES, "scope": TOOL_SEARCH_SCOPES},
     TOOL_BATCH_METRIC: {"connector_share": CONNECTOR_SHARES, "size_bucket": COUNT_BUCKETS},
     CONNECTOR_CHAIN_METRIC: {
@@ -1182,6 +1188,10 @@ _LEGACY_METRIC_FIELDS: dict[str, tuple[frozenset[str], ...]] = {
 _LEGACY_METRIC_FIELDS[INSTALL_SNAPSHOT_METRIC] = (*(s - {*GROUP_CHAT_SNAPSHOT_FIELDS, "hosting"} for s in (
     *_LEGACY_METRIC_FIELDS[INSTALL_SNAPSHOT_METRIC], _METRIC_FIELDS[INSTALL_SNAPSHOT_METRIC])),
     _METRIC_FIELDS[INSTALL_SNAPSHOT_METRIC] - set(GROUP_CHAT_SNAPSHOT_FIELDS))
+# Every shape above also exists as recorded before the feature-test fields.
+_LEGACY_METRIC_FIELDS[INSTALL_SNAPSHOT_METRIC] += tuple(
+    s - set(EXPERIMENT_SNAPSHOT_DIMENSIONS)
+    for s in (*_LEGACY_METRIC_FIELDS[INSTALL_SNAPSHOT_METRIC], _METRIC_FIELDS[INSTALL_SNAPSHOT_METRIC]))
 # ---- v5 engagement ----
 _LEGACY_METRIC_FIELDS[SESSION_METRIC] = (_METRIC_FIELDS[SESSION_METRIC] - set(SESSION_VOLUME_DIMENSIONS),)
 # ---- end v5 engagement ----
@@ -1251,7 +1261,7 @@ _DECISION_MARK_METRICS = {
     # ---- iuf c2 ----
     INSTALL_RUN_MARK: INSTALL_RUN_METRIC,
     # ---- end iuf c2 ----
-    TOOL_SEARCH_MARK: TOOL_SEARCH_METRIC, TOOL_BATCH_MARK: TOOL_BATCH_METRIC,
+    ROUTINE_OFFER_METRIC: ROUTINE_OFFER_METRIC, TOOL_SEARCH_MARK: TOOL_SEARCH_METRIC, TOOL_BATCH_MARK: TOOL_BATCH_METRIC,
     CONNECTOR_CHAIN_MARK: CONNECTOR_CHAIN_METRIC, PREPARED_COMPACTION_MARK: PREPARED_COMPACTION_METRIC,
     BUSY_ARRIVAL_METRIC: BUSY_ARRIVAL_METRIC,  # busy-wait: the gateway marks under the metric's own name
     TASK_RECONCILIATION_MARK: TASK_RECONCILIATION_METRIC,
@@ -1669,8 +1679,7 @@ def task_entrypoint(kwargs: dict[str, Any], surface: str | None = None) -> str:
 
 
 def task_terminal_fields(
-    kwargs: dict[str, Any], *, duration_ms: int, model_call_count: int, tool_call_count: int,
-    retry_count: int,
+    kwargs: dict[str, Any], *, duration_ms: int, model_call_count: int, tool_call_count: int, retry_count: int,
 ) -> dict[str, str]:
     """Build the bounded terminal payload for one task scope."""
     outcome, end_reason, termination = task_terminal_state(kwargs)
@@ -1711,33 +1720,35 @@ def task_failure_class(kwargs: dict[str, Any], outcome: str | None = None) -> st
         return failure_reason
     if failure_reason in _LOCAL_FAILURE_CLASSES:
         return _LOCAL_FAILURE_CLASSES[failure_reason]
-    reason = _norm(kwargs.get("turn_exit_reason"))
-    return next(
-        (label for prefix, label in _EXIT_REASON_FAILURE_CLASSES if reason.startswith(prefix)),
-        "other",
-    )
+    code, _ = _exit_reason_parts(kwargs.get("turn_exit_reason"))
+    return next((label for prefix, label in _EXIT_REASON_FAILURE_CLASSES if code.startswith(prefix)), "other")
+
+
+def _exit_reason_parts(reason: Any) -> tuple[str, str]:
+    # Split ``code(detail)``; detail may hold raw exception text, so only code classifies a turn.
+    code, _, detail = _norm(reason).partition("(")
+    return code.strip(), detail.removesuffix(")").strip()
 
 
 def task_terminal_state(kwargs: dict[str, Any]) -> tuple[str, str, str]:
-    """Map Hermes terminal state to bounded (outcome, end_reason, termination)."""
-    reason = _norm(kwargs.get("turn_exit_reason"))
-    if kwargs.get("interrupted") or "interrupt" in reason or "cancel" in reason:
-        return "cancelled", "user_cancelled", "user_cancelled"
-    if "timeout" in reason or "timed_out" in reason:
+    """Map terminal state to bounded (outcome, end_reason, termination). Only a system stop's detail names an issuer."""
+    code, detail = _exit_reason_parts(kwargs.get("turn_exit_reason"))
+    if kwargs.get("interrupted") or "interrupt" in code or "cancel" in code:
+        stopped_by = "system_aborted" if code.startswith("interrupted_") and detail else "user_cancelled"
+        return "cancelled", stopped_by, stopped_by
+    if "timeout" in code or "timed_out" in code:
         return "timed_out", "timed_out", "timed_out"
-    if "max_iterations" in reason or "budget_exhausted" in reason:
+    if "max_iterations" in code or "budget_exhausted" in code:
         return "failed", "iteration_limit", "system_aborted"
-    if "approval" in reason and ("denied" in reason or "rejected" in reason):
+    if "approval" in code and ("denied" in code or "rejected" in code):
         return "failed", "approval_denied", "none"
-    if "guardrail" in reason:
+    if "guardrail" in code:
         return "failed", "guardrail_blocked", "system_aborted"
-    if reason == "system_aborted":
+    if code == "system_aborted":
         return "failed", "system_aborted", "system_aborted"
     if kwargs.get("completed") is True:
         return "success", "completed", "none"
-    if kwargs.get("failed") is True or (reason and reason != "unknown"):
-        return "failed", "failed", "none"
-    return "unknown", "unknown", "unknown"
+    return ("failed", "failed", "none") if kwargs.get("failed") is True or (code and code != "unknown") else ("unknown", "unknown", "unknown")
 
 
 # (exclusive upper bound, label) — ascending; the trailing label catches the rest.
@@ -1807,9 +1818,7 @@ def tool_outcome(kwargs: dict[str, Any]) -> str:
 
 
 _APPROVAL_CHOICES = {
-    **dict.fromkeys(
-        ("always", "approve", "approved", "once", "session", "smart_approve"), "approved"
-    ),
+    **dict.fromkeys(("always", "approve", "approved", "once", "session", "smart_approve"), "approved"),
     **dict.fromkeys(("deny", "denied", "smart_deny"), "denied"),
     **dict.fromkeys(("timed_out", "timeout"), "timed_out"),
     "cancelled": "cancelled",  # prompt withdrawn / undeliverable / unanswered — not a user decision

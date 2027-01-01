@@ -55,9 +55,12 @@ Every refusal above asks by home (:func:`run_elsewhere_for_home`, or :func:`home
 where it is asked at every value read), and a marker covers the directory its profile's home is,
 whatever path or name leads there: a link to the home from anywhere, a second name among the
 profiles that is a link to it, and the directory's own name when the marked name is itself the
-link. A marker does not follow a home that a profile command renames or copies (``hermes profile
-rename``, ``create --clone-from``), nor a link that leads out of the Hermes root to a directory a
-process is then started in by hand: that process's root is the directory itself.
+link. A marker does not follow a home that is renamed or copied, so ``hermes profile rename`` and
+the clone options of ``hermes profile create`` refuse a marked home
+(:func:`require_home_may_move`). Nor does it follow a link that leads out of the Hermes root to a
+directory a process is then started in by hand: that process's root is the directory itself.
+A marker also outlives its profile: deleting the profile leaves it, and it then covers whatever
+home takes the name, so a rename to a marked name is refused too (:func:`require_rename_allowed`).
 
 The plugin keeps this folder from the backend it runs elsewhere. A process that is denied the
 folder (permission error) is therefore that backend, not the host, and refuses nothing: it keeps
@@ -72,6 +75,7 @@ import json
 import logging
 import os
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -143,6 +147,16 @@ class ProfileRunsElsewhere(RuntimeError):
     def __init__(self, entry: RunElsewhere):
         super().__init__(entry.message())
         self.entry = entry
+
+
+class ProfileMoveRefused(ProfileRunsElsewhere, ValueError):
+    """Raised when this host is asked to rename or clone a profile a plugin runs elsewhere. A
+    ``ValueError`` too: that is what the callers of both commands report as a refused request, also
+    over the wire to a client that predates this class."""
+
+    def __init__(self, entry: RunElsewhere, action: str):
+        super().__init__(entry)
+        self.args = (f"Cannot {action}; nothing was changed. {entry.message()}",)
 
 
 def run_elsewhere_dir(root: str | Path | None = None) -> Path:
@@ -388,6 +402,32 @@ def keys_note_for_this_home() -> str | None:
     return None if entry is None else entry.keys_note()
 
 
+def profiles_run_by_plugin(names: Collection[str], home: str | Path, *, whole_root: bool) -> list[str]:
+    """The marked profiles, sorted, whose marker names a plugin known as one of *names*.
+
+    With *whole_root*, or when *home* is the default profile's, every profile of *home*'s root is
+    asked about; else every marker that covers *home*, as :func:`run_elsewhere_for_home` reads it
+    but not only the first: under a name its path carries, or another name of the same root that
+    leads to the same directory. A marker that cannot be read names no plugin, so it is no
+    plugin's here, and it hides no other marker.
+    """
+    home = Path(os.path.expanduser(home))
+    readings = _home_readings(home)
+    target = _home_target(str(home))
+    marked: set[str] = set()
+    for root in {root for _profile, root in readings}:
+        folder = run_elsewhere_dir(root)
+        for name in _read_folder(folder).names:
+            if not (whole_root or ("default", root) in readings or (name, root) in readings):
+                other = str(root) if name == "default" else os.path.join(root, "profiles", name)
+                if not _is_directory(target) or _home_target(other) != target:
+                    continue
+            plugin = _read_entry(folder, name).plugin
+            if plugin is not None and plugin.strip() in names:
+                marked.add(name)
+    return sorted(marked)
+
+
 def without_profiles_run_elsewhere(profiles: list[tuple[str, Path]]) -> list[tuple[str, Path]]:
     """*profiles* (``(name, home)`` pairs of this process's root) minus the marked ones. Each is
     asked by its home (:func:`home_runs_elsewhere`), not by its name, so a second name that leads
@@ -408,6 +448,23 @@ def require_home_runs_here(home: str | Path | None = None) -> None:
     entry = run_elsewhere_for_home(home)
     if entry is not None:
         raise ProfileRunsElsewhere(entry)
+
+
+def require_home_may_move(home: str | Path, action: str) -> None:
+    """Raise :class:`ProfileMoveRefused` when *home* belongs to a profile a plugin runs elsewhere.
+    *action* (what the message says cannot be done: a rename, a clone) would leave the marker
+    behind: this host would then run the renamed home or the copy, and load the env files the
+    backend elsewhere wrote."""
+    entry = run_elsewhere_for_home(home)
+    if entry is not None:
+        raise ProfileMoveRefused(entry, action)
+
+
+def require_rename_allowed(old_home: Path, new_home: Path) -> None:
+    """:func:`require_home_may_move` for both names of a rename. A marker on the new name would
+    cover the renamed home: this host would stop running it, and would refuse to rename it back."""
+    require_home_may_move(old_home, "rename this profile")
+    require_home_may_move(new_home, f"rename a profile to '{new_home.name}'")
 
 
 def run_elsewhere_refusal(home: str | Path | None = None) -> str | None:

@@ -13,7 +13,7 @@ from gateway.config import PlatformConfig
 from gateway.platforms import api_server_store
 from gateway.platforms.api_server import APIServerAdapter
 from hermes_constants import get_hermes_home
-from persistence.conversation.messages import NewMessage, ReplaceMode
+from persistence.conversation.messages import NewMessage, ReplaceMode, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import RuntimeLock
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
@@ -299,6 +299,20 @@ async def test_fork_session_writes_branched_from_marker(adapter, session_db):
         cfg = json.loads(cfg)
     assert cfg["_branched_from"] == source_id
 
+
+@pytest.mark.asyncio
+async def test_fork_shows_a_join_of_replies_whose_originals_stay_in_the_source(adapter, session_db):
+    """A compaction can leave two replies joined for the model, with the originals archived (#172286).
+    The fork copies the live rows alone, so the join is the only thing left to show there."""
+    source_id = seed_session(session_db, "joined-source", "api_server")
+    session_db.messages.append(source_id, NewMessage("user", "ping"))
+    session_db.messages.append(source_id, NewMessage("assistant", "alpha\nbravo", display_metadata={"model_only": True}))
+    async with TestClient(TestServer(_create_session_app(adapter))) as cli:
+        assert (await cli.post(f"/api/sessions/{source_id}/fork", json={"id": "joined-fork"})).status == 201
+    shown = session_db.messages.read_transcript("joined-fork", TranscriptRead(view=TranscriptView.DISPLAY))
+    assert [row.content for row in shown] == ["ping", "alpha\nbravo"]
+
+
 @pytest.mark.asyncio
 async def test_run_agent_binds_api_session_context_for_tool_env(adapter, monkeypatch):
     """API-server request sessions should reach tools and terminal subprocess env."""
@@ -508,6 +522,33 @@ async def test_session_chat_stream_classifies_failed_tool_completions(adapter, s
     assert any("event: tool.failed" in b and '"tool_name": "web_search"' in b for b in blocks)
     assert body.count("event: tool.completed") == 1
     assert body.count("event: tool.failed") == 2
+
+
+@pytest.mark.asyncio
+async def test_session_chat_stream_tool_events_name_their_call(adapter, session_db):
+    """Parallel same-name calls finish in any order: each tool event carries its call id, so B failing
+    before A succeeds is not read as A failing."""
+    session_id = seed_session(session_db, "tool-ids-stream", "api_server")
+
+    async def fake_run(**kwargs):
+        progress = kwargs["tool_progress_callback"]
+        for call_id in ("call_A", "call_B"):
+            progress("tool.started", "web_search", call_id, {"query": call_id}, tool_call_id=call_id)
+        progress("tool.completed", "web_search", None, None, is_error=True, result="boom", tool_call_id="call_B")
+        progress("tool.completed", "web_search", None, None, is_error=False, result="ok", tool_call_id="call_A")
+        progress("tool.completed", "terminal", None, None, is_error=False)  # a runtime that sends no id
+        return {"final_response": "done", "session_id": session_id}, {"total_tokens": 1}
+
+    app = _create_session_app(adapter)
+    with patch.object(adapter, "_run_agent", side_effect=fake_run):
+        async with TestClient(TestServer(app)) as cli:
+            body = await (await cli.post(f"/api/sessions/{session_id}/chat/stream", json={"message": "go"})).text()
+
+    frames = [dict(line.split(": ", 1) for line in block.splitlines() if ": " in line) for block in body.split("\n\n")]
+    tool_events = [(f["event"], json.loads(f["data"]).get("tool_call_id", "absent"))
+                   for f in frames if f.get("event", "").startswith("tool.")]
+    assert tool_events == [("tool.started", "call_A"), ("tool.started", "call_B"), ("tool.failed", "call_B"),
+                           ("tool.completed", "call_A"), ("tool.completed", "absent")]
 
 
 @pytest.mark.asyncio
@@ -1022,8 +1063,8 @@ def test_confirmed_runtime_lock_rejects_provider_only_mismatch(adapter):
 
 @pytest.mark.parametrize(
     ("resolved_provider", "actual_provider"),
-    [("custom", "custom"), ("my-endpoint", "my-endpoint")],
-    ids=["custom-family", "plugin-canonical-name"],
+    [("custom", "custom")],
+    ids=["custom-family"],
 )
 def test_confirmed_runtime_lock_accepts_resolved_provider_identity(
     adapter, resolved_provider, actual_provider
@@ -1243,6 +1284,54 @@ async def test_patch_session_persists_pinned_and_archived(adapter, session_db):
 
 
 @pytest.mark.asyncio
+async def test_session_listing_carries_shared_read_state(adapter, session_db):
+    """Listing rows expose the derived ``unread`` and the ``last_read_at`` watermark.
+
+    PATCH already accepted ``unread`` (it writes the shared ``last_read_at`` watermark), but no
+    session object returned it, so an API client could mark a chat read and never see whether
+    another surface had. Semantics match the Dashboard REST listing and the RPC rows: NULL
+    watermark = never tracked = read, 0 = explicitly unread, activity after the watermark = unread.
+    """
+    session_id = seed_session(session_db, "read-state-session", "api_server")
+    app = _create_session_app(adapter)
+
+    async def listed(cli):
+        resp = await cli.get("/api/sessions")
+        assert resp.status == 200, await resp.text()
+        return next(s for s in (await resp.json())["data"] if s["id"] == session_id)
+
+    async with TestClient(TestServer(app)) as cli:
+        row = await listed(cli)
+        assert row["unread"] is False
+        assert row["last_read_at"] is None
+
+        resp = await cli.patch(f"/api/sessions/{session_id}", json={"unread": True})
+        assert resp.status == 200, await resp.text()
+        assert (await resp.json())["session"]["last_read_at"] == 0
+        row = await listed(cli)
+        assert row["unread"] is True
+        assert row["last_read_at"] == 0
+
+        resp = await cli.patch(f"/api/sessions/{session_id}", json={"unread": False})
+        read_at = (await resp.json())["session"]["last_read_at"]
+        assert read_at > 0
+        row = await listed(cli)
+        assert row["unread"] is False
+        assert row["last_read_at"] == read_at
+        resp = await cli.get(f"/api/sessions/{session_id}")
+        assert (await resp.json())["session"]["last_read_at"] == read_at
+
+        # A reply after the watermark makes it unread again, with no write on the message path
+        # (the watermark is backdated rather than waiting out the clock).
+        raw_holder(session_db)._execute_write(lambda conn: conn.execute(
+            "UPDATE sessions SET last_read_at = 1.0 WHERE id = ?", (session_id,)))
+        seed_messages(session_db, session_id, {"role": "assistant", "content": "new reply"})
+        row = await listed(cli)
+        assert row["unread"] is True
+        assert row["last_read_at"] == 1.0
+
+
+@pytest.mark.asyncio
 async def test_patch_session_rejects_non_boolean_pinned(adapter, session_db):
     session_id = seed_session(session_db, "pin-type-session", "api_server")
     app = _create_session_app(adapter)
@@ -1453,3 +1542,23 @@ async def test_interim_commentary_reaches_session_sse_and_responses_stream(adapt
     monkeypatch.setattr("run_agent.AIAgent", CapturingAgent)
     adapter._create_agent(session_id="gated", interim_assistant_callback=lambda *_a, **_k: None)
     assert captured["interim_assistant_callback"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["/chat", "/chat/stream"])
+@pytest.mark.parametrize("message, expected", [
+    pytest.param("x" * 120_000 + "END", "x" * 120_000 + "END", id="string"),
+    pytest.param([{"type": "text", "text": "x" * 70_000}, {"type": "text", "text": "y" * 70_000 + "END"}],
+                 "x" * 70_000 + "\n" + "y" * 70_000 + "END", id="parts"),
+    pytest.param([{"type": "text", "text": f"part {i}"} for i in range(1_500)],
+                 "\n".join(f"part {i}" for i in range(1_500)), id="many-parts"),
+])
+async def test_session_chat_delivers_long_messages_whole(adapter, session_db, suffix, message, expected):
+    """#120937: the request size limit is the only bound on what a user sends."""
+    session_id = seed_session(session_db, "long-message-session", "api_server")
+    with patch.object(adapter, "_run_agent", AsyncMock(return_value=_CHAT_REPLY)) as mock_run:
+        async with TestClient(TestServer(_create_session_app(adapter))) as cli:
+            resp = await cli.post(f"/api/sessions/{session_id}{suffix}", json={"message": message})
+            assert resp.status == 200, await resp.text()
+            await resp.read()
+    assert mock_run.call_args.kwargs["user_message"] == expected

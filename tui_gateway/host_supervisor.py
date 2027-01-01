@@ -21,6 +21,7 @@ from typing import Any
 
 from hermes_constants import get_hermes_home
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli._subprocess_compat import pid_exists_stdlib
 from hermes_platform.resolver.git import inspect_git
 from terminal_backends.local import hermes_subprocess_env
 
@@ -107,13 +108,7 @@ def _call_logged(cb: Callable[[dict], None], frame: dict, failure: str) -> None:
 
 
 def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except Exception as exc:
-        return isinstance(exc, PermissionError)
+    return pid > 0 and pid_exists_stdlib(pid)
 
 
 def _signal_pid(pid: int, sig: int, label: str) -> bool:
@@ -256,10 +251,12 @@ class HostSupervisor:
             raise
         return request_id
 
-    def interrupt(self, sid: str, *, request_id: str | None = None) -> None:
+    def interrupt(self, sid: str, *, request_id: str | None = None, stop: bool = True) -> None:
+        """``stop``: the user's Stop, which advanced the parent's queue generation; False for a busy correction,
+        which only interrupts the live turn (the child neither cancels a starting turn nor advances its own)."""
         self.start()
         self._send_frame(
-            {"type": "interrupt", "sid": sid, "request_id": request_id or uuid.uuid4().hex})
+            {"type": "interrupt", "sid": sid, "request_id": request_id or uuid.uuid4().hex, "stop": stop})
 
     def has_pending_turn(self, sid: str) -> bool:
         """True when a host completion callback is still registered for ``sid``.

@@ -41,11 +41,14 @@ async def _connect_relay(runner: Any) -> None:
 
 
 async def apply_claim(runner: Any) -> None:
+    """Match signed-in startup in place. Cover new services in test_pool_claim_lifecycle.py."""
     from gateway.run import _reload_runtime_env_preserving_config_authority
+    from hermes_cli.cloud_agents import machines
     from hermes_cli.pool_claim import claim_marker
 
     await asyncio.to_thread(_reload_runtime_env_preserving_config_authority)
     await _swap_cron_scheduler(runner)
     runner._start_owner_watchers()
     claim_marker().touch(mode=0o600, exist_ok=False)
+    machines.start_discovery("cloud-list-after-claim")
     runner._retain_background_task(asyncio.create_task(_connect_relay(runner), name="pool-claim-relay"))

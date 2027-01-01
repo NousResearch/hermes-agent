@@ -1,6 +1,7 @@
 import { translateNow } from '@/i18n'
 import { surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
 import { modelOptionsQueryKey, releaseCatalogPick } from '@/lib/model-options'
+import { notifyModelSwitchError } from '@/lib/model-switch-error'
 import { releaseQueuedLaunchPick } from '@/store/composer-queued-pick'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
@@ -50,13 +51,27 @@ function queuedPickScope(ownSource: boolean, event: GatewayEventContext['event']
   return event.connectionId ? composerScopeForOwner(event.connectionId, event.profile ?? '') : null
 }
 
+function handleEffortRefusal(ctx: GatewayEventContext): boolean {
+  const update = ctx.payload as Record<string, unknown> | undefined
+
+  if ((ctx.event.type as string) !== 'session.updated' || update?.operation !== 'reasoning' || update.status !== 'refused') {
+    return false
+  }
+
+  if (ctx.sessionId && ctx.fromActiveSource()) {
+    notifyError(new Error(String(update.detail ?? update.reason ?? 'refused')), translateNow('settings.model.reasoning'))
+  }
+
+  return true
+}
+
 export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, fromActiveSource } = ctx
   const update = payload as Record<string, unknown> | undefined
 
   // Receipt broadcasts are not in the generated event map; the dispatch fence passes them through.
   if ((event.type as string) !== 'session.updated' || update?.operation !== 'model' || !sessionId) {
-    return false
+    return handleEffortRefusal(ctx)
   }
 
   // Another profile's session can share this id (imports): its outcome is not this composer's.
@@ -80,7 +95,8 @@ export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
     }
 
     invalidate()
-    notifyError(new Error(String(update.reason ?? 'refused')), translateNow('desktop.modelSwitchFailed'))
+    const error = Object.assign(new Error(String(update.reason ?? 'refused')), { data: update })
+    notifyModelSwitchError(error, translateNow('desktop.modelSwitchFailed'), { connectionId: event.connectionId, profile })
 
     return true
   }
@@ -95,6 +111,7 @@ export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
 
     void surfaceModelSwitchConfirm({
       confirmMessage: typeof update.confirm_message === 'string' ? update.confirm_message : undefined,
+      owner: { connectionId, profile },
       failureMessage: translateNow('desktop.modelSwitchFailed'),
       // A newer pick replaced this one while the dialog was open: confirming it would undo that pick.
       isStale: () => $currentModel.get() !== before.model || $currentProvider.get() !== before.provider,

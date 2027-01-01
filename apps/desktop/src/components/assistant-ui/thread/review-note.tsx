@@ -1,12 +1,20 @@
 import './review-note.css'
 
 import { MessagePrimitive, useAuiState } from '@assistant-ui/react'
+import { useStore } from '@nanostores/react'
 import { type CSSProperties, type FC, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
 import { SCAFFOLD_LABEL_CLASS } from '@/components/chat/scaffold-row'
+import { Button } from '@/components/ui/button'
 import { ToolIcon } from '@/components/ui/tool-icon'
+import { useI18n } from '@/i18n'
 import { claimReviewEntrance, REVIEW_ENTRANCE_DURATION_MS, settleReviewEntrance } from '@/lib/review-entrance'
 import { cn } from '@/lib/utils'
+import { openPendingMemoryDialog } from '@/store/pending-memory'
+import { $activeGatewayProfile } from '@/store/profile'
+import { profileScopeForSessionOwner } from '@/store/session-request-router'
+import { knownOwnerForSession } from '@/store/session-states'
 
 import { drawerAnimationsPaused, useDrawerMotionInstant } from '../tool/drawer'
 
@@ -85,6 +93,13 @@ export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail }) => {
   const messageId = useAuiState(s => s.message.id)
   const instant = useDrawerMotionInstant()
   const titleRef = useRef<HTMLSpanElement>(null)
+  const { t } = useI18n()
+  const storedId = useStore(useSessionView().$storedId)
+  // The review note is the pivot from a background write to its review queue;
+  // the queue belongs to the chat's own profile, not the ambient window one.
+  const memoryReview = /\/memory\s+pending\b/i.test(detail)
+  const openMemoryReview = () =>
+    openPendingMemoryDialog(profileScopeForSessionOwner(knownOwnerForSession(storedId)) ?? $activeGatewayProfile.get())
 
   // Claimed once per mount. The claim is idempotent within the entrance's
   // timeline, so a StrictMode double render or a quick remount resumes the
@@ -145,24 +160,27 @@ export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail }) => {
       <span className="tool-memory-legendary-glyph review-entrance-glyph flex h-(--conversation-line-height) w-3.5 shrink-0 items-center justify-center">
         <ToolIcon className="text-(--tool-memory-legendary-icon)" name="brain" size="0.875rem" />
       </span>
-      <span
-        className={cn(
-          SCAFFOLD_LABEL_CLASS,
-          'tool-memory-legendary-title review-entrance-title shrink-0 text-transparent'
-        )}
-        ref={titleRef}
-      >
-        {label}
-      </span>
-      {detail && (
+      {/* One run of text: a long detail goes on under its title, not in a column beside it. */}
+      <span className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 wrap-anywhere')}>
         <span
-          className={cn(
-            SCAFFOLD_LABEL_CLASS,
-            'tool-memory-legendary-meta review-entrance-detail min-w-0 wrap-anywhere'
-          )}
+          className="tool-memory-legendary-title review-entrance-title me-0.5 inline-block max-w-full text-transparent"
+          ref={titleRef}
         >
-          {detail}
+          {label}
         </span>
+        {/* A real space, so that a copied note keeps the two apart. */}
+        {detail && <> <span className="tool-memory-legendary-meta review-entrance-detail">{detail}</span></>}
+      </span>
+      {memoryReview && (
+        <Button
+          className="shrink-0 self-center"
+          onClick={openMemoryReview}
+          size="inline"
+          type="button"
+          variant="link"
+        >
+          {t.settings.memoryLayers.pendingMemory.reviewChanges}
+        </Button>
       )}
       {playing && offset !== null && <ReviewSparkles offset={offset} titleRef={titleRef} />}
     </MessagePrimitive.Root>

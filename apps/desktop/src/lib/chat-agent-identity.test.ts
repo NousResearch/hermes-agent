@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { DesktopAgentRoster } from '@/global'
 
-import { resolveChatAgent } from './chat-agent-identity'
+import { agentNameWithMachine, resolveChatAgent } from './chat-agent-identity'
 
 const LOCAL_DEFAULT = {
   display_name: 'Hermes',
@@ -52,8 +52,8 @@ const CHAT = {
 describe('resolveChatAgent', () => {
   it('names the machine that owns the chat when two gateways share the “default” profile', () => {
     const agent = resolveChatAgent({
-      activeConnectionId: 'alpha',
       profiles: [LOCAL_DEFAULT],
+      profilesConnectionId: 'alpha',
       roster: ROSTER,
       sessionId: 'remote-chat',
       sessions: [CHAT]
@@ -62,15 +62,57 @@ describe('resolveChatAgent', () => {
     expect(agent).toEqual({ connectionId: 'beta', profile: 'default', title: 'Beta Hermes' })
   })
 
+  it('shows the general name, not the other machine’s, while a local agent is still unknown', () => {
+    const agent = resolveChatAgent({
+      profiles: [],
+      profilesConnectionId: 'alpha',
+      roster: { ...ROSTER, agents: ROSTER.agents.slice(1), sources: [] },
+      sessionId: 'local-chat',
+      sessions: [{ id: 'local-chat', message_count: 1, profile: 'default', title: 'Local notes' } as never]
+    })
+
+    expect(agent?.title).toBe('Hermes')
+  })
+
   it('keeps the active gateway’s profile label for a local chat', () => {
     const agent = resolveChatAgent({
-      activeConnectionId: 'alpha',
       profiles: [LOCAL_DEFAULT],
+      profilesConnectionId: 'alpha',
       roster: ROSTER,
       sessionId: 'local-chat',
       sessions: [{ id: 'local-chat', message_count: 1, profile: 'default', title: 'Local notes' } as never]
     })
 
     expect(agent).toEqual({ connectionId: null, profile: 'default', title: 'Hermes' })
+  })
+})
+
+describe('agentNameWithMachine', () => {
+  const nameOf = (profile: object, label: string, connectionId = 'alpha', ownerLabel?: string) =>
+    agentNameWithMachine({
+      activeConnectionId: 'alpha',
+      browserHost: 'planner',
+      connectionId,
+      ownerLabel,
+      profile: 'default',
+      profiles: [{ ...LOCAL_DEFAULT, ...profile }],
+      registry: null,
+      roster: { ...ROSTER, sources: [{ connectionId, kind: 'local', label, reachable: true }] }
+    })
+
+  it('puts the machine after the agent, once', () => {
+    // An untitled default agent's display name IS the machine's.
+    expect(nameOf({ display_name: 'Spark', display_name_from_machine: true }, 'Spark')).toBe('Hermes (Spark)')
+    expect(nameOf({ display_name: 'Marco' }, 'Spark')).toBe('Marco (Spark)')
+    expect(nameOf({}, 'Spark', 'beta')).toBe('Beta Hermes (Spark)')
+  })
+
+  it('prefers the name Bot Mode published, unless that is only the machine', () => {
+    expect(nameOf({}, 'Spark', 'beta', 'Research Assistant')).toBe('Research Assistant (Spark)')
+    expect(nameOf({ display_name_from_machine: true }, 'Spark', 'alpha', 'Spark')).toBe('Hermes (Spark)')
+  })
+
+  it.each(['This device', '127.0.0.1:9119', 'planner'])('leaves out %s, which is no name', label => {
+    expect(nameOf({ display_name: 'Marco' }, label)).toBe('Marco')
   })
 })

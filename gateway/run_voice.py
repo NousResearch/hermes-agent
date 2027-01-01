@@ -24,6 +24,7 @@ from gateway.platforms.base import build_auto_tts_output_path
 from gateway.platforms.base_auto_tts import report_voice_reply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
+from gateway.session_context import scoped_session_platform
 from gateway.voice_realtime.calls import GrokVoiceCalls
 from gateway.voice_realtime.mixin import GatewayVoiceRealtimeMixin, _voice_controller_key
 
@@ -477,9 +478,12 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             guild = client.get_guild(guild_id) if client else None
             source.role_authorized = guild is not None and adapter._role_grants(
                 str(user_id), guild=guild, is_dm=False) is True
-        if not self._is_user_authorized_for_source(source):
+        if not await self._authorize_source_prepared(source):  # ty: ignore[missing-attribute]  # waits for a cold/reloading scope (#152902)
             logger.debug("Unauthorized voice input from user %d, ignoring", user_id)
             return
+        if adapter._voice_text_channels.get(guild_id) != text_ch_id:  # /voice join moved it during that wait
+            return await self._handle_voice_channel_input(
+                guild_id, user_id, transcript, consult=consult, adapter=adapter)
         binding = (getattr(adapter, "_owner_profile", None), guild_id, text_ch_id)
         if not consult and self._is_duplicate_voice_transcript(binding, user_id, transcript):
             logger.info("Suppressing duplicate voice transcript for guild=%s user=%s (%d chars)",
@@ -633,8 +637,10 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             # Platforms whose native voice bubbles require Ogg/Opus (OPUS_VOICE_PLATFORMS) get an
             # explicit .ogg path; the TTS tool's container repair guarantees real Ogg/Opus bytes.
             audio_path = build_auto_tts_output_path(event.source.platform)
-            raw = await asyncio.to_thread(text_to_speech_tool, text=tts_text,
-                                          output_path=audio_path)
+            # An .ogg name alone does not make it Opus: the tool also needs the platform, cleared with the turn.
+            with scoped_session_platform(event.source.platform.value):
+                raw = await asyncio.to_thread(text_to_speech_tool, text=tts_text,
+                                              output_path=audio_path)
             try:
                 result = json.loads(raw)
             except (json.JSONDecodeError, TypeError):

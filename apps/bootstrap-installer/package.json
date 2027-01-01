@@ -24,31 +24,31 @@
   "dependencies": {
     "@nanostores/react": "1.1.0",
     "@tailwindcss/typography": "0.5.20",
-    "@tailwindcss/vite": "4.3.3",
-    "@tauri-apps/api": "2.12.2",
-    "@tauri-apps/plugin-dialog": "2.8.1",
-    "@tauri-apps/plugin-opener": "2.7.0",
+    "@tailwindcss/vite": "4.3.5",
+    "@tauri-apps/api": "2.13.0",
+    "@tauri-apps/plugin-dialog": "2.9.0",
+    "@tauri-apps/plugin-opener": "2.7.3",
     "@tauri-apps/plugin-process": "2.4.0",
-    "@tauri-apps/plugin-shell": "2.4.1",
+    "@tauri-apps/plugin-shell": "2.6.0",
     "@vscode/codicons": "0.0.45",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
-    "katex": "0.19.0",
+    "katex": "0.19.1",
     "lucide-react": "0.577.0",
     "nanostores": "1.4.2",
-    "radix-ui": "1.7.0",
-    "react": "19.3.0",
-    "react-dom": "19.3.0",
-    "tailwind-merge": "3.7.0",
-    "tailwindcss": "4.3.3",
-    "tw-shimmer": "0.4.13"
+    "radix-ui": "1.8.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwind-merge": "3.7.3",
+    "tailwindcss": "4.3.5",
+    "tw-shimmer": "0.4.14"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "2.12.1",
-    "@types/react": "19.3.0",
+    "@tauri-apps/cli": "2.13.0",
+    "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.0.3",
+    "@vitejs/plugin-react": "6.3.1",
     "typescript": "6.0.3",
-    "vite": "8.3.7"
+    "vite": "8.4.1"
   }
 }

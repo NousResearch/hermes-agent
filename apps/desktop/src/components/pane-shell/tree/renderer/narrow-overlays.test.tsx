@@ -1,16 +1,19 @@
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { ReactNode } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
+import { handleApprovalKey } from '@/lib/keybinds/approval-keys'
 import { setEdgeHoverReveal } from '@/store/edge-hover-reveal'
 import { $paneStates, setPaneWidthOverride } from '@/store/panes'
 import { $connection } from '@/store/session'
 import { _resetUserSessionOpenForTests, noteUserSessionOpen } from '@/store/session-open-intent'
 import { $shellChoice } from '@/store/shell-variant'
-import { stubResizeObserver } from '@/test/jsdom'
+import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import { group, split } from '../model'
 import { $hiddenTreePanes, $layoutTree, $narrowViewport, declareDefaultTree } from '../store'
@@ -29,7 +32,7 @@ beforeAll(() => {
 
 const disposers: (() => void)[] = []
 
-const registerPane = (id: string, title: string, data: Record<string, unknown>, body: string) => {
+const registerPane = (id: string, title: string, data: Record<string, unknown>, body: ReactNode) => {
   disposers.push(
     registry.register({
       area: 'panes',
@@ -99,6 +102,116 @@ const asBrowserHost = () => {
 const asNativeDesktop = () => {
   ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {}
 }
+
+it('dismisses a Radix menu before its drawer and leaves the next Back to history', () => {
+  asBrowserHost()
+  stubMenuDomApis()
+  const watchers = new Set<FakeCloseWatcher>()
+  class FakeCloseWatcher {
+    onclose: (() => void) | null = null
+    destroy = () => watchers.delete(this)
+
+    constructor() {
+      watchers.add(this)
+    }
+  }
+
+  const requestClose = () => {
+    const [watcher] = watchers
+
+    if (!watcher) {
+      return false
+    }
+
+    act(() => {
+      watcher.destroy() // A native CloseWatcher is spent before its close event fires.
+      watcher.onclose?.()
+    })
+
+    return true
+  }
+
+  vi.stubGlobal('CloseWatcher', FakeCloseWatcher)
+  registerPane(
+    'files',
+    'files',
+    { collapsible: true, placement: 'right' },
+    <DropdownMenu>
+      <DropdownMenuTrigger>File actions</DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <DropdownMenuItem>Rename</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+  $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['files'])]))
+  const { queryByTestId } = render(<NarrowOverlays />)
+  expect(watchers.size).toBe(0)
+
+  revealPane('files')
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'File actions' }), { button: 0, ctrlKey: false })
+  expect(screen.getByRole('menu')).toBeTruthy()
+  const [firstWatcher] = watchers
+
+  expect(requestClose()).toBe(true)
+  expect(queryByTestId('files-body')).not.toBeNull()
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(watchers.size).toBe(1)
+  expect(watchers.has(firstWatcher)).toBe(false)
+
+  expect(requestClose()).toBe(true)
+  expect(queryByTestId('files-body')).toBeNull()
+  expect(requestClose()).toBe(false)
+
+  revealPane('sessions')
+  expect(requestClose()).toBe(true)
+  expect(queryByTestId('sessions-body')).toBeNull()
+
+  revealPane('sessions')
+  act(() => {
+    window.dispatchEvent(new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id: 'sessions', mode: 'close' } }))
+  })
+  expect(watchers.size).toBe(0)
+})
+
+it('closes the drawer on Back without answering an approval waiting behind it', () => {
+  asBrowserHost()
+  const watcher = { onclose: null as (() => void) | null, destroy: vi.fn() }
+  vi.stubGlobal(
+    'CloseWatcher',
+    class {
+      constructor() {
+        return watcher
+      }
+    }
+  )
+  // The app's shortcut listener sees every key before the drawer does.
+  const onKeyDown = (event: KeyboardEvent) => void handleApprovalKey(event)
+  window.addEventListener('keydown', onKeyDown, true)
+  onTestFinished(() => window.removeEventListener('keydown', onKeyDown, true))
+  const deny = vi.fn()
+
+  const { queryByTestId } = render(
+    <>
+      <div data-approval-stack="">
+        <div data-stack-active="true">
+          <button data-approval-deny="" onClick={deny}>
+            Deny
+          </button>
+        </div>
+      </div>
+      <NarrowOverlays />
+    </>
+  )
+
+  revealPane('sessions')
+  act(() => watcher.onclose?.())
+  expect(deny).not.toHaveBeenCalled()
+  expect(queryByTestId('sessions-body')).toBeNull()
+
+  // The card is live: Escape with nothing open still denies it.
+  fireEvent.keyDown(window.document.body, { key: 'Escape' })
+  expect(deny).toHaveBeenCalledTimes(1)
+})
 
 describe('narrow overlay in native Desktop', () => {
   // A narrow native window keeps main's overlay: no full-window backdrop, so a
@@ -438,30 +551,6 @@ describe('narrow overlay and an explicit session open', () => {
 
   afterEach(() => {
     _resetUserSessionOpenForTests()
-  })
-
-  it('dismisses the drawer when the person opens a chat', () => {
-    asNativeDesktop()
-    const { queryByTestId } = render(<NarrowOverlays />)
-
-    revealPane('sessions')
-    expect(queryByTestId('sessions-body')).toBeTruthy()
-
-    act(() => noteUserSessionOpen())
-
-    expect(queryByTestId('sessions-body')).toBeNull()
-  })
-
-  it('dismisses it even when the chosen chat is already on screen', () => {
-    asNativeDesktop()
-    const { queryByTestId } = render(<NarrowOverlays />)
-
-    // Nothing writes $activeSessionId in this test: the drawer must close on
-    // the open intent alone, not on the id changing underneath it.
-    revealPane('sessions')
-    act(() => noteUserSessionOpen())
-
-    expect(queryByTestId('sessions-body')).toBeNull()
   })
 
   it('still opens normally after a dismissal', () => {

@@ -1,14 +1,24 @@
 """Classic terminal presentation of authority events and fenced controls."""
 import asyncio
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import logging
 import sys
 import uuid
 
 from agent.turn_lineage import launched_by_hermes_turn
-from hermes_cli.gateway_client import GatewayClientError
+from hermes_cli.gateway_client import DISCONNECTED, NOT_SENT, GatewayClientError, cli_reply_surface
+from utils.text import TerminalText, terminal_text
 
 logger = logging.getLogger(__name__)
+
+
+def client_error_text(exc):
+    """Show an ``unsupported_command`` detail; every other client error keeps its own text."""
+    data = getattr(exc, "data", None)
+    detail = data.get("detail") if isinstance(data, dict) else None
+    if str(exc) == "unsupported_command" and isinstance(detail, str) and detail.strip():
+        return detail
+    return exc
 
 
 _PREVIEW_CHARS = 80
@@ -89,6 +99,25 @@ def lost_admission(snapshot, admission_id):
     return lost
 
 
+
+def approval_answer(prompt, answer):
+    """`/approve <id> <choice> [1,3]`. A batched schedule card (one that lists ``jobs``) is answered
+    with the jobs kept: the listed subset, else every job it showed. The gateway refuses an allow of
+    a job list that names none."""
+    choice, _, picked = answer.strip().partition(" ")
+    jobs = [job["index"] for job in prompt.get("jobs") or ()]
+    if not jobs or choice == "deny":
+        return {"choice": choice}
+    if not picked.strip():
+        return {"choice": choice, "include": jobs}
+    try:
+        include = [int(part) for part in picked.replace(" ", "").split(",") if part]
+    except ValueError:
+        raise GatewayClientError(f"Pick jobs by number, e.g. /approve {prompt['prompt_id']} {choice} 1,3") from None
+    if not include or set(include) - set(jobs):
+        raise GatewayClientError(f"This card lists jobs {', '.join(map(str, jobs))}")
+    return {"choice": choice, "include": include}
+
 class GatewayChatView:
     def __init__(self, client, snapshot, *, quiet=False, emitter=None, usage_file=None, resumed=False,
                  program_resume=False, resume_flags=()):
@@ -114,6 +143,7 @@ class GatewayChatView:
         self.finite_admission = None
         self._finite_events = []
         self.streams = {}
+        self.shown = {}  # admission -> the TerminalText its deltas went through
         self.completions = {}
         # ``gateway_replay_gap``: admission -> the reply segment shown when a gap cut it; own unsettled turns.
         self.cut, self.mine, self.gaps, self._attaching = {}, {}, 0, asyncio.Lock()
@@ -144,10 +174,16 @@ class GatewayChatView:
 
     def show_prompt(self, prompt):
         print(f"\n{prompt.get('description') or prompt.get('question') or 'Approval required'}", file=sys.stderr)
-        if prompt.get("command"):
+        # A schedule card's ``command`` is the gate's synthetic ``<cronjob_manage> (...)`` label: the
+        # description above already is the job.
+        if prompt.get("command") and prompt.get("approval_kind") not in ("schedule", "schedule_edit", "spend"):
             print(prompt["command"], file=sys.stderr)
+        for job in prompt.get("jobs") or ():
+            print(f"  {job['index']}. {job.get('summary') or job.get('name')}", file=sys.stderr)
         command = "/approve" if prompt["kind"] == "approval" else "/answer"
-        print(f"{command} {prompt['prompt_id']} <{'|'.join(prompt.get('choices', [])) or 'answer'}>", file=sys.stderr)
+        subset = " [1,3 to keep only those jobs]" if prompt.get("jobs") else ""
+        print(f"{command} {prompt['prompt_id']} <{'|'.join(prompt.get('choices', [])) or 'answer'}>{subset}",
+              file=sys.stderr)
 
     async def render(self):
         while True:
@@ -276,21 +312,25 @@ class GatewayChatView:
             handler(admission, payload)
 
     def _session_info(self, admission, payload):
+        if payload.get("model"):
+            self.model = str(payload["model"]).split("/")[-1]
         self.pending = payload.get("pending", self.pending)
         self.generation = payload.get("execution_generation", self.generation)
 
     def _notice(self, admission, payload):
         # The owner already applied display.warning_notifications; it publishes only what shows.
         if not self.quiet and str(payload.get("text") or "").strip():
-            print(str(payload["text"]).strip(), file=sys.stderr, flush=True)
+            print(terminal_text(str(payload["text"]).strip(), sys.stderr), file=sys.stderr, flush=True)
 
     def _tool_start(self, admission, payload):
         # Deltas before a tool call are interim commentary the final reply does not repeat;
         # close that segment so `_complete` measures only the final's own stream.
         if admission in self.cut:
             self.cut[admission] = ""
-        if self.streams.pop(admission, None) and not self.quiet:
-            print(flush=True)
+        # Held text is still owed after a replay gap moved the segment out of ``streams``.
+        held = self.shown.pop(admission, TerminalText()).feed("", final=True)
+        if (self.streams.pop(admission, None) and not self.quiet) or held:
+            print(held, flush=True)
         if self.emitter is not None:
             self.emitter.on_tool_progress("tool.started", payload.get("tool_name"), None, payload.get("args"),
                                           tool_call_id=payload.get("tool_call_id") or None)
@@ -299,7 +339,7 @@ class GatewayChatView:
             from agent.display import build_tool_preview, get_tool_emoji
             name = payload.get("tool_name") or payload.get("name") or "tool"
             preview = build_tool_preview(name, payload.get("args") or {}, max_len=0)
-            print(f"{get_tool_emoji(name)} {name}{f': {preview}' if preview else ''}", flush=True)
+            print(terminal_text(f"{get_tool_emoji(name)} {name}{f': {preview}' if preview else ''}"), flush=True)
 
     def _tool_complete(self, admission, payload):
         if self.emitter is not None:
@@ -318,29 +358,57 @@ class GatewayChatView:
             # No flush: under the live composer, patch_stdout line-buffers this so a redraw
             # (a resize mid-stream) never interleaves with a half-written line. Complete lines
             # still appear as they stream; the last one lands with `_complete`.
-            print(text, end="")
+            print(self.shown.setdefault(admission, TerminalText()).feed(text), end="")
+
+    def _drain_held(self):
+        """The view stops following its turns: show the reply text a terminal still holds back, once."""
+        held = [text for shown in self.shown.values() if (text := shown.feed("", final=True))]
+        self.shown.clear()
+        for text in held:
+            print(text, flush=True)
+
+    @contextmanager
+    def _draining_held(self):
+        """However the chat ends (/quit, a lost connection, closed input), held text precedes its last message."""
+        try:
+            yield
+        finally:
+            self._drain_held()
+
+    def _print_error(self, exc):
+        from storage_user_copy import disk_full_notice, says_disk_full
+        if str(exc) in (DISCONNECTED, NOT_SENT):  # the chat ends right after this line
+            self._drain_held()
+        lost = "Your message was not sent."
+        print(f"Error: {disk_full_notice(lost) if says_disk_full(exc) else client_error_text(exc)}", file=sys.stderr)
 
     def _complete(self, admission, payload):
         text = payload.get("text") or payload.get("content") or ""
         streamed, cut = self.streams.pop(admission, ""), self.cut.pop(admission, None)
         self.mine.pop(admission, None)
+        shown = self.shown.pop(admission, None) or TerminalText()
         if cut is not None:
             from hermes_cli.gateway_replay_gap import owed_reply
             payload = {**payload, "replay_gap": True}
-            if not self.quiet and text:
-                print(owed_reply(cut, text), flush=True)
+            owed = owed_reply(cut, text)
+            if text and not text.endswith(owed):  # another reply, not the rest of this one: it finishes nothing
+                owed = shown.feed("", final=True) + terminal_text(owed)
+            else:
+                owed = shown.feed(owed if text else "", final=True)
+            if not self.quiet and (text or owed):  # without text only a terminal's held-back text is owed
+                print(owed, flush=True)
         elif not self.quiet:
             # The final's deltas carry the agent's segment break (leading blank lines after a
             # tool call) that the settled text has trimmed; a match modulo that edge whitespace
             # is the same reply already on screen.
             if not streamed:
-                print(text, flush=True)
+                print(terminal_text(text), flush=True)
             elif text.startswith(streamed):
-                print(text[len(streamed):], flush=True)
+                print(shown.feed(text[len(streamed):], final=True), flush=True)
             elif text.strip() == streamed.strip():
-                print(flush=True)
+                print(shown.feed("", final=True), flush=True)
             else:
-                print("\n" + text, flush=True)
+                print(shown.feed("", final=True) + "\n" + terminal_text(text), flush=True)
         # A turn the owner's restart/stop interrupted names that cause (#134889 F1), and a reply a full
         # disk left unsaved says so; other message.complete warnings stay Ink/Desktop-only as before.
         warning = payload.get("warning")
@@ -367,7 +435,7 @@ class GatewayChatView:
         sid, gaps = self.session_id, self.gaps
         receipt = await self.client.rpc("prompt.submit", session_id=self.session_id,
                                         input_id=uuid.uuid4().hex, text=text,
-                                        **({"finite": True} if self.finite else {}),
+                                        **({"finite": True} if self.finite else cli_reply_surface(self.client)),
                                         **({"unattended": True} if self.finite and self.unattended else {}),
                                         **({"hermes_launched": True} if self.finite and launched_by_hermes_turn() else {}))
         if (receipt or {}).get("voice_stopped") is True:
@@ -403,7 +471,7 @@ class GatewayChatView:
                 raise GatewayClientError("No matching pending control; resume to refresh")
             await self.client.rpc(expected + ".respond", session_id=self.session_id,
                 execution_generation=prompt["execution_generation"], prompt_id=prompt_id,
-                **({"choice": answer} if expected == "approval" else {"answer": answer}))
+                **(approval_answer(prompt, answer) if expected == "approval" else {"answer": answer}))
             return True
         if command == "/discard":
             snapshot = await self.client.rpc("session.resume", session_id=self.session_id)
@@ -499,6 +567,8 @@ class GatewayChatView:
 
     async def adopt(self, snapshot):
         """Attach this view to another session's snapshot (a branch, /new)."""
+        if snapshot['stored_session_id'] != self.session_id:  # /model and /compress stay on a running turn
+            self._drain_held()
         self.session_id = snapshot['stored_session_id']
         self.generation = snapshot['execution_generation']
         self.prompts = {p['prompt_id']: p for p in snapshot.get('prompts', [])}
@@ -663,7 +733,7 @@ class GatewayChatView:
                                                      "replay_gap": bool(terminal.get("replay_gap"))},
                                                     session_id=self.session_id, exit_code=exit_code)
                 self._report_silent_interrupt(text, result)
-                print(text, flush=True)
+                print(terminal_text(text), flush=True)
                 self._report_no_reply(exit_code)
                 # Same stderr exit contract as the legacy -Q path: automation wrappers read the
                 # durable id from this line, and it names the physical row (a compaction may have
@@ -681,7 +751,7 @@ class GatewayChatView:
             prompt_symbol = get_active_prompt_symbol("❯ ")
             self._composer = prompt if sys.stdin.isatty() else None
             self._resync_program_resume_on_sigcont()
-            with patch_stdout():
+            with patch_stdout(), self._draining_held():
                 while not self.failure:
                     self._sync_program_resume()  # a finished turn may have saved the session
                     try:
@@ -704,9 +774,7 @@ class GatewayChatView:
                         self._program_resume.keep()
                         return 0
                     except GatewayClientError as exc:
-                        from storage_user_copy import disk_full_notice, says_disk_full
-                        lost = "Your message was not sent."
-                        print(f"Error: {disk_full_notice(lost) if says_disk_full(exc) else exc}", file=sys.stderr)
+                        self._print_error(exc)
                 raise self.failure
         finally:
             renderer.cancel()

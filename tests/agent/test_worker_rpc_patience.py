@@ -21,6 +21,7 @@ from persistence_assembly import transcript_write_patience_s
 
 class _Link:
     def __init__(self):
+        self.attachment = None  # an owner without attachments (no detached worker)
         self.reader = types.SimpleNamespace(is_alive=lambda: True)
         self.ws = types.SimpleNamespace(close=lambda: None)
         self.timeouts = []

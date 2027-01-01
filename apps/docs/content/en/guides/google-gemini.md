@@ -277,6 +277,7 @@ The `hermes model` picker shows Gemini models maintained in Hermes' provider reg
 | Model | ID | Notes |
 |---|---|---|
 | Gemini 4 Neon | `gemini-4-neon` | Gemini 4 model with 1M context window, 64K single-request output (long decode up to 1M), and an `xhigh` thinking level. Paid tier only |
+| Gemini Helium | `gemini-helium` | 1M context window, `minimal` through `xhigh` thinking levels (default `high`), temporary alias `gemini-4-helium` |
 | Gemini 4 Hydrogen | `gemini-4-hydrogen` | Fast Gemini 4 model for everyday coding and agentic work; same window and long decode as Argon, plus an `xhigh` thinking level. Free and paid tiers |
 | Gemini 4 Carbon | `gemini-4-carbon` | Strongest reasoning model; spends more thinking per turn than Argon, with the same window, long decode and price. Paid tier only |
 | Gemini 4 Argon | `gemini-4-argon` | Flagship reasoning model; shared 1M input+output window, long decode up to 1M output tokens |
@@ -311,6 +312,8 @@ On a `Gemini API key`, Gemini 4 Argon and Gemini 4 Carbon always think; Hermes m
 | `max`, `ultra` | `high` | 1,048,576 tokens minus the input (long decode) |
 
 Gemini 4 Hydrogen and Gemini 4 Neon have a fourth level, `xhigh`: on Hydrogen and Neon, Hermes sends `xhigh` for the `xhigh`, `max` and `ultra` efforts, with the same output budgets as above. Google's default level for Hydrogen and Neon is `high`.
+
+Gemini Helium (`gemini-helium`, temporary alias `gemini-4-helium`) supports five levels: `minimal`, `low`, `medium`, `high` (Google's default), and `xhigh`. Unlike Argon, Carbon, Hydrogen, and Neon (which reject `minimal` and stay at `low`), Hermes maps `none` and `minimal` to `minimal` (with thoughts hidden for `none`) and sends `xhigh` for `xhigh`, `max`, and `ultra`.
 
 Without long decode a single request stops at 65,536 output tokens when streaming (32,768 non-streaming), thinking included. With `xhigh` or `max`, Hermes raises `maxOutputTokens` and, when a request reaches the per-request cap with budget left (`finishReason: CONTINUATION`), resends the same request with Google's `continuationToken` until the model finishes. The hops are joined into one reply.
 
@@ -347,6 +350,8 @@ Useful evaluation IDs include:
 | Gemma 4 26B A4B IT | `gemma-4-26b-a4b-it` | Smaller active-parameter variant when available |
 
 These models are best treated as evaluation options on Gemini API keys. Google's Gemma API pricing is free-tier-only and the usage caps are low compared with production Gemini models, so sustained Hermes agent use should normally move to a paid Gemini model, a self-hosted deployment, or another provider with appropriate quota.
+
+Gemma 4 thinks by default and accepts only two thinking levels. Hermes maps `/reasoning none`, `minimal`, `low` and `medium` to `minimal`, which spends no thought tokens, and `high` and above to `high`.
 
 To use a Gemma model that is hidden from the picker, set it directly:
 

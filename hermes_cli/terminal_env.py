@@ -27,6 +27,7 @@ TERMINAL_CONFIG_ENV_MAP: dict[str, str] = {
             "modal_mode", "degraded_mode", "cwd", "temp_dir", "timeout", "lifetime_seconds",
             "docker_image", "docker_forward_env", "modal_image",
             "daytona_image", "vercel_runtime", "vercel_image", "ssh_host", "ssh_user", "ssh_port", "ssh_key",
+            "ssh_sync_files", "ssh_passthrough_env",
             "container_cpu", "container_memory", "container_disk", "container_persistent",
             "docker_volumes", "docker_env", "docker_mount_cwd_to_workspace", "docker_network",
             "docker_extra_args", "docker_shm_size", "docker_run_as_host_user", "docker_snap_compat",
@@ -211,6 +212,40 @@ def apply_legacy_sudo_password(
         target["SUDO_PASSWORD"] = val_str
 
 
+# A claim exists only in a single-session CLI process, for a folder on this host (local backend): the folder
+# its session chose (``-w``, ``/worktree new``, ``/resume``, ``--in``). ``terminal.cwd`` is the launch default:
+# every bridge and .env load runs as it always has, then this writer puts the claimed folder back.
+_SESSION_CWD_CLAIM: Optional[str] = None
+
+
+def local_backend_active() -> bool:
+    return (os.environ.get("TERMINAL_ENV") or "local") == "local"
+
+
+def claim_session_cwd(path: str) -> None:
+    """Publish *path* as ``TERMINAL_CWD``; claim it while the backend is local and no gateway runner lives here.
+    Any other backend keeps main's plain write, so the next bridge restores its configured folder."""
+    global _SESSION_CWD_CLAIM
+    import sys
+    os.environ["TERMINAL_CWD"] = path
+    if (local_backend_active()
+            and getattr(sys.modules.get("gateway.run"), "_gateway_runner_ref", lambda: None)() is None):
+        _SESSION_CWD_CLAIM = path
+
+
+def reapply_session_cwd_claim(target: MutableMapping[str, str], *, staged_process_env: bool = False) -> None:
+    """Put the claimed folder back into *target* while its backend is local; a backend switch drops the claim.
+    Only this process's own environment: ``os.environ``, or (*staged_process_env*) a copy about to be published
+    into it (``reload_env``). Any other mapping, e.g. another profile's child env, is left as main leaves it."""
+    global _SESSION_CWD_CLAIM
+    if _SESSION_CWD_CLAIM is None or (target is not os.environ and not staged_process_env):
+        return
+    if (target.get("TERMINAL_ENV") or "local") != "local":
+        _SESSION_CWD_CLAIM = None  # the new backend takes its own configured folder
+    elif target.get("TERMINAL_CWD") != _SESSION_CWD_CLAIM:
+        target["TERMINAL_CWD"] = _SESSION_CWD_CLAIM
+
+
 def apply_terminal_env(
     *,
     target: MutableMapping[str, str],
@@ -218,7 +253,8 @@ def apply_terminal_env(
     default_terminal: Optional[Mapping[str, Any]] = None,
     should_override: bool = True,
 ) -> ResolvedTerminalEnv:
-    """Resolve and write ``TERMINAL_*`` + ``TERMINAL_DOCKER_IMAGE_PINNED`` into *target*."""
+    """Resolve and write ``TERMINAL_*`` + ``TERMINAL_DOCKER_IMAGE_PINNED`` into *target*, then the session's
+    claimed folder (:func:`claim_session_cwd`)."""
     resolved = resolve_terminal_env(
         raw_terminal=raw_terminal,
         default_terminal=default_terminal,
@@ -230,4 +266,5 @@ def apply_terminal_env(
     for env_var, value in resolved.values.items():
         if resolved.sources.get(env_var) != "env":
             target[env_var] = value
+    reapply_session_cwd_claim(target)
     return resolved

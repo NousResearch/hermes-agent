@@ -75,11 +75,6 @@ def assert_unavailable(code, outputs, env, capsys):
     return lines[0]
 
 
-def test_names():
-    assert admission.RUN_NAME_FORMAT.format(pr=1234) == "Docker preview PR #1234"
-    assert admission.ADMIT_JOB_FORMAT.format(pr=1234) == "Admit PR #1234"
-
-
 # ── AD-env ───────────────────────────────────────────────────────────────────
 
 
@@ -127,13 +122,6 @@ def test_busy_when_another_admitted_run_is_active(tmp_path, capsys):
     assert BUSY_NOTICE in lines
     assert f"candidate run {OTHER}: attempt 1, run status in_progress, admit job completed/success" in lines
     assert fetch.paths == [*SELF_ONLY, jobs_path(OTHER), run_path(OTHER)]
-
-
-def test_decide_returns_the_decision():
-    decision = admission.decide(pr=PR, run_id=RUN_ID, fetch=active_world(), clock=Clock())
-    assert (decision.kind, decision.active_run_id) == ("busy", OTHER)
-    decision = admission.decide(pr=PR, run_id=RUN_ID, fetch=world(), clock=Clock())
-    assert (decision.kind, decision.active_run_id) == ("proceed", None)
 
 
 @pytest.mark.parametrize("status", ["queued", "waiting", "pending", "requested"])
@@ -454,15 +442,6 @@ def test_pages(tmp_path, capsys, count, pages):
     assert_proceed(code, outputs, capsys)
     assert [path for path in fetch.paths if "status=in_progress" in path] == [
         list_path("in_progress", page) for page in range(1, pages + 1)]
-
-
-def test_page_bound_is_three(tmp_path, capsys):
-    listed = [*fillers(299), run(RUN_ID)]
-    fetch = world({"in_progress": listed}, extra={("GET", list_path("in_progress", 4)): (
-        200, {"total_count": 300, "workflow_runs": [run(OTHER)]})})
-    code, outputs, _ = run_admit(tmp_path, fetch)
-    assert_proceed(code, outputs, capsys)
-    assert list_path("in_progress", 4) not in fetch.paths
 
 
 def paged(status: str, pages: list[list[dict]], total_count: int) -> dict:

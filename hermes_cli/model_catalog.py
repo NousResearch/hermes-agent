@@ -26,15 +26,16 @@ from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CATALOG_URL = (
-    "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json")
-# The docs site sits behind Vercel, which occasionally 403s non-browser clients (bot
-# challenge); the raw GitHub copy is the same manifest and is not bot-gated.
+# deploy-site.yml mirrors the docs feed here (CDN77 over R2) after every Pages deploy.
+DEFAULT_CATALOG_URL = "https://hermes-assets.nousresearch.com/api/model-catalog.json"
+# The docs URL is the same bytes; the docs site sits behind Vercel, which occasionally 403s
+# non-browser clients (bot challenge), and the raw GitHub copies are not bot-gated.
 # Order matters: the manifest lives in the docs app's public tree, so its raw
-# path is preferred; the legacy website/static path stays second because
+# path is preferred; the legacy website/static path stays last because
 # released clients fetch it and a web redirect cannot repair a raw path.
 # scripts/build_model_catalog.py keeps the two byte-identical.
 DEFAULT_CATALOG_FALLBACK_URLS: tuple[str, ...] = (
+    "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json",
     "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/apps/docs/public/api/model-catalog.json",
     "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/website/static/api/model-catalog.json",
 )
@@ -43,7 +44,7 @@ DEFAULT_TTL_MINUTES = 20
 DEFAULT_TTL_HOURS = DEFAULT_TTL_MINUTES / 60.0
 DEFAULT_FETCH_TIMEOUT = 8.0
 # After a failed fetch the same URL is not retried in this process for this long: an offline user
-# would otherwise wait out the timeout (primary + 2 fallback URLs, ~24 s) on every cold picker build,
+# would otherwise wait out the timeout (primary + 3 fallback URLs, ~32 s) on every cold picker build,
 # or start another background attempt on every stale open. Same window as the models.dev registry's
 # failure backoff.
 FETCH_RETRY_DELAY_SECONDS = 300.0
@@ -378,7 +379,8 @@ def get_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
     if not force_refresh and copy is not None:
         disk_fresh = _is_fresh(cfg["url"], ttl_seconds, copy)
         cached = _in_process_catalog()
-        if disk_fresh and cached is not None and copy.mtime == _catalog_cache_source_mtime:
+        # The body too: two writes within one tick of the file clock carry the same mtime.
+        if disk_fresh and cached is not None and copy.mtime == _catalog_cache_source_mtime and copy.body == cached:
             return cached
         if not disk_fresh:
             # Stale-while-revalidate: serve the expired disk copy now and revalidate off-thread so the
@@ -420,8 +422,9 @@ def refresh_catalogs() -> bool:
     """The explicit refresh behind ``/model --refresh``, ``hermes model --refresh`` and ``model.options
     {refresh: true}``: drop every cached provider list and fetch backoff, then revalidate the manifest
     now (a 304 still counts as fresh). Blocking."""
-    from hermes_cli.models import clear_provider_models_cache
+    from hermes_cli.models import _probe_neg_cache, clear_provider_models_cache
     clear_provider_models_cache()
+    _probe_neg_cache.clear()  # also ask servers again that timed out a moment ago
     return bool(get_catalog(force_refresh=True))
 
 

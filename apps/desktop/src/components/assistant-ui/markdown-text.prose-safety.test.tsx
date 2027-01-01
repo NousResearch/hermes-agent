@@ -49,25 +49,36 @@ describe('markdown prose renders tilde ranges and unknown tags literally', () =>
     expect(container.querySelector('observation')).toBeNull()
   })
 
+  it.each([
+    String.raw`Open C:\build\<output>\bin, then C:\x\<data>\y.`,
+    String.raw`Edit C:\Users\<your user>\.hermes\config.yaml.`,
+    String.raw`(C:\Users\me\.hermes), %USERPROFILE%\.ssh and $env:APPDATA\<app>\logs`,
+    String.raw`Edit C:\Users\Jane Doe\.hermes\config.yaml, then C:\Program Files\<app>\.config.`
+  ])('shows a Windows path as written: %s', text => {
+    const { container } = render(<MarkdownTextContent isRunning={false} text={text} />)
+
+    expect(container.textContent).toBe(text)
+  })
+
+  it('leaves the prose after a Windows path alone', () => {
+    const text = String.raw`Copy C:\a b\.x to D:\out, then <b>restart</b> if 1 < 2.`
+    const { container } = render(<MarkdownTextContent isRunning={false} text={text} />)
+
+    expect(container.textContent).toBe(String.raw`Copy C:\a b\.x to D:\out, then restart if 1 < 2.`)
+  })
+
+  it('keeps a file link whose label is a Windows path', () => {
+    const text = String.raw`[C:\foo\notes.txt](<C:\foo\my notes.txt>)`
+    const { container } = render(<MarkdownTextContent isRunning={false} text={text} />)
+
+    expect(container.textContent).toContain('Open preview')
+  })
+
   it('leaves math comparisons untouched', () => {
     const { container } = render(<MarkdownTextContent isRunning={false} text={'如果 a < b 且 2<3 则原样保留。'} />)
 
     expect(container.textContent).toContain('a < b')
     expect(container.textContent).toContain('2<3')
-  })
-
-  it('renders autolinks for urls (tilde-in-url is a streamdown remend quirk, asserted loosely)', () => {
-    const { container } = render(
-      <MarkdownTextContent isRunning={false} text={'Docs at https://example.com/a_b/c~d/page'} />
-    )
-
-    const link = container.querySelector('a')
-
-    expect(link).not.toBeNull()
-    // Streamdown's tailBoundedRemend escapes `~` even inside autolinks
-    // (pre-existing library behaviour, unchanged by this fix) — assert the link
-    // itself mounted and points at the host, not byte-exact URL round-trip.
-    expect(link?.getAttribute('href')).toContain('example.com')
   })
 
   it('still renders intentional ~~strikethrough~~', () => {

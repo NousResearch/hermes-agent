@@ -8,10 +8,13 @@ import { closeTarget, keepOpener, openedFrom, type TabOpener } from '@/lib/tab-o
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { notifyError } from '@/store/notifications'
 import { $currentCwd } from '@/store/session'
+import { $focusedSessionIsTile } from '@/store/session-focus'
+import { $focusedWorkspaceCwd } from '@/store/session-states'
 
 import { setTerminalTakeover } from '../store'
 
 import { seedAgentTerminalCommand } from './agent-terminal-stream'
+import { releaseTerminalFocus } from './focus-hold'
 import { forgetRemoteTerminalApi, terminalApiFor } from './remote-terminal-api'
 import type { TerminalGateway } from './terminal-gateway'
 
@@ -121,7 +124,7 @@ export interface TerminalEntry {
    *  session/project state — the only thing they inherit is this initial cwd
    *  (the project root if opened in one, else the backend's default). Switching
    *  sessions never moves or recreates a terminal; at most it re-SELECTS a tab
-   *  already pointed at the session's cwd (see the $currentCwd listener). */
+   *  already pointed at the session's cwd (see the $frontChatCwd listener). */
   cwd: string
   /** Last observed working directory of the live shell (tracked via the PTY
    *  cwd probe / OSC 7). Used to reopen the tab where the user last `cd`'d
@@ -309,11 +312,24 @@ let $defaultGateway: ReadableAtom<TerminalGateway | undefined> = atom(undefined)
 
 let unbindDefaultGateway = () => {}
 
-/** Append a fresh terminal and focus it. Captures the current cwd once (its only
+/** Folder of the chat in FRONT. `$currentCwd` alone is the first tab's; a tab whose own folder is
+ *  unknown gets none (the shell starts in home), never the first tab's. */
+const $frontChatCwd = computed(
+  [$focusedWorkspaceCwd, $focusedSessionIsTile, $currentCwd],
+  (front, isTile, main) => front || (isTile ? '' : main)
+)
+
+/** Append a fresh terminal and focus it. Captures the front chat's cwd once (its only
  *  tie to session/project state) and the gateway: an explicit one, else the one
  *  picked in Sessions now, so a failed first start can never retry elsewhere.
  *  Returns the id. */
-export function createTerminal(cwd: string = $currentCwd.get(), gateway?: TerminalGateway): string {
+export function createTerminal(cwd?: string, gateway?: TerminalGateway): string {
+  releaseTerminalFocus()
+
+  return addTerminal(cwd, gateway)
+}
+
+function addTerminal(cwd: string = $frontChatCwd.get(), gateway?: TerminalGateway): string {
   const id = newId()
   const owner = gateway ?? $defaultGateway.get()
   $terminals.set([...$terminals.get(), { id, title: 'Terminal', auto: true, cwd, kind: 'user', ...owner }])
@@ -406,6 +422,7 @@ export function ensureAgentTerminal(procId: string, title: string): string | nul
 /** Open + focus an agent process's tab (the status-stack link), recreating it if
  *  the user had closed it. Opens the pane. */
 export function openAgentTerminal(procId: string, title: string): void {
+  releaseTerminalFocus()
   surfacedProcs.add(procId)
   seedAgentTerminalCommand(procId, title)
   const id = findByProc(procId)?.id
@@ -426,11 +443,13 @@ export function openAgentTerminal(procId: string, title: string): void {
  *  second, unrelated user shell just because the pane became visible. */
 export function ensureTerminal(): void {
   if ($terminals.get().length === 0) {
-    createTerminal()
+    addTerminal()
   }
 }
 
 export function selectTerminal(id: string): void {
+  releaseTerminalFocus()
+
   if ($terminals.get().some(term => term.id === id)) {
     $activeTerminalId.set(id)
   }
@@ -467,7 +486,7 @@ export function bindTerminalDefaultGateway(source: ReadableAtom<TerminalGateway 
   unbindDefaultGateway = source.listen(gateway => {
     if (gateway?.connectionId !== host) {
       host = gateway?.connectionId
-      followSessionCwd($currentCwd.get())
+      followSessionCwd($frontChatCwd.get())
     }
   })
 }
@@ -500,10 +519,11 @@ function followSessionCwd(cwd: string) {
   }
 }
 
-$currentCwd.listen(followSessionCwd)
+$frontChatCwd.listen(followSessionCwd)
 
 /** Move the active tab by `direction` (+1 next / -1 prev), wrapping around. */
 export function cycleTerminal(direction: 1 | -1): void {
+  releaseTerminalFocus()
   const list = $terminals.get()
 
   if (list.length < 2) {
@@ -568,11 +588,15 @@ export function removeExitedTerminal(id: string): void {
 
 /** Close the read-only agent tab mirroring a background process. The agent
  *  drives this via the desktop-gated `close_terminal` tool → `terminal.close`.
- *  The process is NOT killed — only the view is dropped; `surfacedProcs` keeps
- *  it from auto-resurfacing, and the status-stack row can reopen it on demand.
- *  No-op when no such tab exists. */
+ *  The process is NOT killed — only the view is dropped. The close is recorded
+ *  BEFORE the lookup so it also sticks for a process that had no tab yet (a job
+ *  that started while the pane was hidden): otherwise the next reveal would
+ *  create the tab the agent already asked to close. `surfacedProcs` holds that
+ *  drop until the status-stack row explicitly reopens the process on demand. */
 export function closeAgentTerminalByProc(procId: string): boolean {
-  const term = $terminals.get().find(t => t.kind === 'agent' && t.procId === procId)
+  // Remember the close even when no tab exists (returns false below).
+  surfacedProcs.add(procId)
+  const term = findByProc(procId)
 
   if (!term) {
     return false

@@ -56,6 +56,9 @@ export interface HermesCloudRuntimeDeps {
   localGatewayDescriptor?: () => Promise<Parameters<typeof gatewayInstanceKey>[0]>
   /** The local gateway started on demand, for a Cloud row's own dial (cloud-gateway-machines.ts). */
   startLocalGateway?: () => LocalGatewayCall
+  /** A roster enumeration deferred a Cloud row while its listing was in flight and that listing
+   *  then confirmed the machine awake: the renderer re-enumerates instead of waiting for focus. */
+  onDeferredRosterReady?: () => void
   readRegistry: () => { connections?: Array<Record<string, unknown>> }
   log: (line: string) => void
 }
@@ -144,6 +147,7 @@ export function createHermesCloudRuntime(deps: HermesCloudRuntimeDeps) {
       return link && { ...link, connectionId: String(row?.id ?? '') }
     },
     normalizeBaseUrl: deps.normalizeUrl,
+    ...(deps.onDeferredRosterReady && { onDeferredRosterReady: deps.onDeferredRosterReady }),
     log: deps.log
   })
 

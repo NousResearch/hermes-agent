@@ -4,11 +4,47 @@ import uuid
 from hermes_cli.gateway_client import COMPRESS_RPC_TIMEOUT, GatewayClientError
 
 
+# The owner's definitive answers to a ``session.mutate``: it committed nothing and never will for
+# this tuple, so the retained identity is dropped and the surface shows the refusal as the answer.
+DEFINITIVE_REFUSALS = frozenset({'invalid_params', 'revision_conflict', 'stale_generation', 'session_busy',
+                                 'unknown_execution', 'permission_denied', 'model_resolution_failed',
+                                 'provider_reauth_required', 'nothing_to_compress', 'unsupported_compress_options',
+                                 'compression_failed'})
+
+
 class PreparedMutations:
-    def __init__(self):
+    def __init__(self, timeouts=None):
+        """``timeouts``: operation -> answer budget (seconds) where this surface's default is too short."""
         self.pending = {}
+        self.latest_pick = {}  # (session, setting) -> the newest (operation, payload) that writes it
+        # A compression answers after its summary + commit; the default budget would report
+        # a timeout while the owner (which shields the mutation) still commits it.
+        self.timeouts = {'compress': COMPRESS_RPC_TIMEOUT, **(timeouts or {})}
 
     async def apply(self, client, session_id, operation, payload, *, confirm=None):
+        """``_apply_once``, plus a value pick's retry at fresh fences.
+
+        A model or reasoning pick refused because another write moved the session between its fence
+        read and its write (``revision_conflict`` / ``stale_generation``) wrote nothing, and setting the
+        same value again is harmless, unlike a CAS edit of shared metadata: re-read the fences and send
+        it again, as Desktop and the gateway's own setting commands do. An editor sending its model and
+        effort back to back otherwise had the first one refused every time. A pick the user has since replaced
+        (low, then high) keeps its refusal, or it would land over the newer one."""
+        # Only here, not per attempt: a retry must not drop what a newer control has pending since.
+        self.retire(session_id, keep=_key(session_id, operation, payload))
+        pick = (operation, payload)
+        slots = [(session_id, setting) for setting in _VALUE_PICKS
+                 if setting == operation or operation in _VALUE_PICKS and setting in payload]
+        self.latest_pick.update(dict.fromkeys(slots, pick))
+        for attempt in range(_FENCE_ATTEMPTS):
+            try:
+                return await self._apply_once(client, session_id, operation, payload, confirm=confirm)
+            except GatewayClientError as exc:
+                if (operation not in _VALUE_PICKS or str(exc) not in _FENCE_REFUSALS
+                        or attempt == _FENCE_ATTEMPTS - 1 or any(self.latest_pick[slot] != pick for slot in slots)):
+                    raise
+
+    async def _apply_once(self, client, session_id, operation, payload, *, confirm=None):
         """The owner's answer for this prepared mutation (retained across ambiguous replies).
 
         A guarded model target answers ``status: confirmation_required`` and writes nothing.
@@ -24,7 +60,6 @@ class PreparedMutations:
         retry re-presents the original target instead of re-deriving one from an already-rewound
         transcript. Metadata edits (``rename``) carry no generation fence, as on Ink/Desktop."""
         key = _key(session_id, operation, payload)
-        self.retire(session_id, keep=key)
         if key not in self.pending:
             snapshot = await client.rpc('session.resume', session_id=session_id)
             body = payload(snapshot) if callable(payload) else json.loads(key[2])
@@ -36,18 +71,13 @@ class PreparedMutations:
         entry = self.pending[key]
         while 'result' not in entry:
             try:
-                # A compression answers after its summary + commit; the default budget would report
-                # a timeout while the owner (which shields the mutation) still commits it.
-                budget = {'_timeout': COMPRESS_RPC_TIMEOUT} if operation == 'compress' else {}
+                budget = {'_timeout': self.timeouts[operation]} if operation in self.timeouts else {}
                 entry['result'] = await client.rpc('session.mutate', **budget, **entry['params'])
             except GatewayClientError as exc:
                 # A disconnect is not a definitive authority refusal. Preserve
                 # the tuple; never refresh its preconditions behind the user.
-                if str(exc) in {'invalid_params', 'revision_conflict', 'stale_generation',
-                                'session_busy', 'unknown_execution', 'permission_denied',
-                                'model_resolution_failed', 'nothing_to_compress',
-                                'unsupported_compress_options', 'compression_failed'}:
-                    self.pending.pop(key)
+                if str(exc) in DEFINITIVE_REFUSALS:
+                    self._forget(key, entry)
                 raise
             refusal = entry['result']
             if refusal.get('status') != 'confirmation_required':
@@ -55,19 +85,25 @@ class PreparedMutations:
             # The owner wrote nothing (no receipt): the same tuple may be re-sent with the token.
             del entry['result']
             if confirm is None or 'confirm' in entry['params']['payload']:
-                self.pending.pop(key)
+                self._forget(key, entry)
                 raise GatewayClientError(model_refusal_text(refusal, confirmed=confirm is not None))
             try:
                 accepted = await confirm(refusal)
             except BaseException:
-                self.pending.pop(key)
+                self._forget(key, entry)
                 raise
             if not accepted:
-                self.pending.pop(key)
+                self._forget(key, entry)
                 return {'status': 'cancelled', 'session_id': session_id, 'operation': operation}
             entry['params'] = {**entry['params'], 'request_id': uuid.uuid4().hex,
                                'payload': {**entry['params']['payload'], 'confirm': refusal['confirm']}}
         return entry['result']
+
+    def _forget(self, key, entry):
+        """Drop *entry* unless another control on this session already retired or replaced it: an
+        editor's model and effort picks overlap on one ``PreparedMutations``."""
+        if self.pending.get(key) is entry:
+            del self.pending[key]
 
     def acknowledge(self, session_id, operation, payload):
         self.pending.pop(_key(session_id, operation, payload), None)
@@ -81,6 +117,11 @@ class PreparedMutations:
 
 
 _METADATA = frozenset({'rename'})
+# Picks whose retry re-applies the same value (Desktop ``retryableFence``); the attempt budget is the
+# gateway setting commands' (``gateway/session_setting_commands.py``).
+_VALUE_PICKS = frozenset({'model', 'reasoning'})
+_FENCE_REFUSALS = frozenset({'revision_conflict', 'stale_generation'})
+_FENCE_ATTEMPTS = 3
 
 
 def _key(session_id, operation, payload):
@@ -107,7 +148,7 @@ def compress_payload(arg):
     flag and ``here [N]`` a boundary instead of becoming a focus topic; ``--aggressive`` has no
     canonical implementation and is refused before anything reaches the authority.
     """
-    from agent.conversation_compression_manual import AGGRESSIVE_UNSUPPORTED, parse_compress_args
+    from agent.compaction.modes.manual import AGGRESSIVE_UNSUPPORTED, parse_compress_args
     request = parse_compress_args(arg)
     if request.aggressive:
         raise GatewayClientError(AGGRESSIVE_UNSUPPORTED)

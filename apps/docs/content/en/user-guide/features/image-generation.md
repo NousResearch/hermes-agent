@@ -1,6 +1,6 @@
 ---
 title: Image Generation
-description: Generate images via FAL.ai — models including FLUX 2, GPT Image (1.5 & 2), Nano Banana Pro, Nano Banana 3, Ideogram, Recraft V4 Pro, Krea 2, and more, selectable via `hermes tools`.
+description: Generate images via FAL.ai — models including FLUX 2, GPT Image 2, Nano Banana Pro, Nano Banana 3, Ideogram, Recraft V4 Pro, Krea 2, and more, selectable via `hermes tools`.
 sidebar_label: Image Generation
 sidebar_position: 6
 ---
@@ -18,8 +18,7 @@ Hermes Agent generates images from text prompts via FAL.ai. The models below are
 | `fal-ai/z-image/turbo` | ~2s | Bilingual EN/CN, 6B params | $0.005/MP |
 | `fal-ai/nano-banana-pro` | ~8s | Gemini 3 Pro, reasoning depth, text rendering | $0.15/image (1K) |
 | `google/nano-banana-3` | ~20s | Gemini's newest image model, precise multi-image edits | ~$0.05/image (1K) |
-| `fal-ai/gpt-image-1.5` | ~15s | Prompt adherence | $0.034/image |
-| `fal-ai/gpt-image-2` | ~20s | SOTA text rendering + CJK, world-aware photorealism | $0.04–0.06/image |
+| `openai/gpt-image-2` | ~20s | SOTA text rendering + CJK, world-aware photorealism | $0.04–0.06/image |
 | `fal-ai/ideogram/v3` | ~5s | Best typography | $0.03–0.09/image |
 | `fal-ai/recraft/v4/pro/text-to-image` | ~8s | Design, brand systems, production-ready | $0.25/image |
 | `fal-ai/qwen-image` | ~12s | LLM-based, complex text | $0.02/MP |
@@ -105,7 +104,11 @@ image_gen:
 
 ### GPT-Image Quality
 
-The `fal-ai/gpt-image-1.5` and `fal-ai/gpt-image-2` request quality is pinned to `medium` (~$0.034–$0.06/image at 1024×1024). We don't expose the `low` / `high` tiers as a user-facing option so that Nous Portal billing stays predictable across all users — the cost spread between tiers is 3–22×. If you want a cheaper option, pick Klein 9B or Z-Image Turbo; if you want higher quality, use Nano Banana Pro or Recraft V4 Pro.
+On FAL, `openai/gpt-image-2` uses `medium` quality (~$0.04–$0.06/image at 1024×1024) to keep billing predictable. For a cheaper option, pick Klein 9B or Z-Image Turbo.
+
+Saved FAL selections of `fal-ai/gpt-image-1.5` (retired) and `fal-ai/gpt-image-2` (renamed) both run on `openai/gpt-image-2`. No config change is needed.
+
+On OpenRouter, `openai/gpt-image-1-mini` now selects `openai/gpt-image-2.5-flare`, which supports `background: transparent` on the Image API.
 
 ### Nano Banana 3 Settings
 
@@ -177,9 +180,9 @@ pages. Direct FAL requires a funded `FAL_KEY`; managed-gateway availability
 depends on that gateway's endpoint allowlist and is not implied by FAL availability.
 Existing provider and model defaults are unchanged.
 
-## OpenAI API: GPT Image 2.5
+## OpenAI API: GPT Image 2.5 and 2.6
 
-The **OpenAI** provider supports GPT Image 2.5 Flare (fast everyday creation)
+The **OpenAI** provider supports GPT Image 2.5 and 2.6 Flare (fast everyday creation)
 and Sunburst (precision generation and editing), using `OPENAI_API_KEY`.
 Select them through `hermes tools` → Image Generation → OpenAI, or set:
 
@@ -188,24 +191,32 @@ hermes config set image_gen.provider openai
 hermes config set image_gen.openai.model gpt-image-2.5-flare
 ```
 
-`gpt-image-2.5-flare` and `gpt-image-2.5-sunburst` use automatic quality.
-Append `-low`, `-medium`, `-high`, `-xhigh`, or `-max` to select a fixed quality,
-for example `gpt-image-2.5-sunburst-high`. Both support generation and editing
-with up to 16 reference images. Existing GPT Image 2 selections and the
-`gpt-image-2-medium` default are unchanged.
+`gpt-image-2.5-flare`, `gpt-image-2.5-sunburst`, `gpt-image-2.6-flare` and
+`gpt-image-2.6-sunburst` use automatic quality. Append `-low`, `-medium`, `-high`,
+`-xhigh`, or `-max` to select a fixed quality, for example
+`gpt-image-2.6-sunburst-high`. All four support generation and editing with up
+to 16 reference images. Hermes requests raster PNG output from 2.6; its SVG, animated GIF and `complexity` options are not exposed.
 
-This is paid API usage, separate from a ChatGPT/Codex subscription. Both models
+OpenAI retires `gpt-image-2` on February 10, 2027 and recommends 2.6 Sunburst or
+Flare instead ([deprecations](https://developers.openai.com/api/docs/deprecations)).
+The `gpt-image-2-medium` default is unchanged until then. Once OpenAI refuses
+`gpt-image-2`, Hermes makes the image with 2.6 Flare at the same quality, so no
+settings change is needed. Pick a 2.6 tier to move early.
+
+This is paid API usage, separate from a ChatGPT/Codex subscription. All four models
 cost $5 per million text-input tokens, $8 per million image-input tokens, and
 $30 per million image-output tokens (cached input rates are $1.25 and $2,
 respectively). Per-image cost varies with usage; the GPT Image 2 calculator
 does not estimate 2.5 token consumption. See the official
 [Flare](https://developers.openai.com/api/docs/models/gpt-image-2.5-flare) and
-[Sunburst](https://developers.openai.com/api/docs/models/gpt-image-2.5-sunburst) docs.
+[Sunburst](https://developers.openai.com/api/docs/models/gpt-image-2.5-sunburst) docs, and
+[2.6 Flare](https://developers.openai.com/api/docs/models/gpt-image-2.6-flare) /
+[2.6 Sunburst](https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst).
 
-The **OpenAI (Codex auth)** provider does not offer 2.5. The Codex backend
+The **OpenAI (Codex auth)** provider does not offer 2.5 or 2.6. The Codex backend
 accepts any `model` value (including nonexistent ids) and generates with its
 own server-managed engine, so a "selected" Flare or Sunburst tier would be a
-label with no effect. Pick the direct OpenAI API provider or FAL for 2.5.
+label with no effect. Pick the direct OpenAI API provider or FAL for those.
 
 ### Custom OpenAI-compatible image endpoint
 
@@ -306,15 +317,15 @@ Two inputs drive the edit:
 | Backend | Image-to-image | Reference cap | How |
 |---|---|---|---|
 | **FAL.ai** (edit-capable models below) | ✓ | up to 16 (per model) | routes to the model's `/edit` endpoint; on the Nous Tool Gateway (paid plans) local files are uploaded to FAL's CDN at full size (see the note below), otherwise they are embedded in the request and downscaled to fit 3.5 MB in total |
-| **OpenAI** (GPT Image 2 / 2.5 Flare / Sunburst) | ✓ | up to 16 | `images.edit()` |
-| **xAI** (Grok Imagine) | ✓ | 1 | `/v1/images/edits` (`grok-imagine-image-quality`) |
+| **OpenAI** (GPT Image 2 / 2.5 & 2.6 Flare / Sunburst) | ✓ | up to 16 | `images.edit()` |
+| **xAI** (Grok Imagine) | ✓ | up to 4 (5 source images in total) | `/v1/images/edits` (`grok-imagine-image-quality`) |
 | **Krea** (`Krea 3`) | ✓ | up to 4 | instruction-following edit of the pictures given (`image_urls`); local files are embedded in the request, up to 3 MB in total |
 | **Krea** (`Krea 2`) | ✓ | up to 10 | reference-guided generation (`image_style_references`); local files are embedded in the request, up to 3 MB in total |
 | **OpenAI (Codex auth)** | ✓ | up to 16 | `POST /backend-api/codex/images/edits` with inline `images[]` data URLs (remote URLs are fetched client-side) |
 | **OpenRouter** (Image API models) | ✓ | up to 14–16 (per model) | `input_references` on `POST /images/generations`; chat-served models use `image_url` content parts (up to 3) |
 
 FAL models with an editing endpoint: `flux-2/klein/9b`, `flux-2-pro`,
-`nano-banana-pro`, `gpt-image-1.5`, `gpt-image-2`, `ideogram/v3`, and
+`nano-banana-pro`, `gpt-image-2`, `ideogram/v3`, and
 `qwen-image`, plus GPT Image 2.5 Flare and Sunburst above. Pure text-to-image FAL models (`z-image/turbo`, `recraft`,
 `krea/*`) reject image inputs with a clear error pointing you at an
 edit-capable model.
@@ -348,11 +359,11 @@ calls the tool.
 
 Every model accepts the same three aspect ratios from the agent's perspective. Internally, each model's native size spec is filled in automatically:
 
-| Agent input | image_size (flux/z-image/qwen/recraft/ideogram) | aspect_ratio (nano-banana-pro) | image_size (gpt-image-1.5) | image_size (gpt-image-2) |
-|---|---|---|---|---|
-| `landscape` | `landscape_16_9` | `16:9` | `1536x1024` | `landscape_4_3` (1024×768) |
-| `square` | `square_hd` | `1:1` | `1024x1024` | `square_hd` (1024×1024) |
-| `portrait` | `portrait_16_9` | `9:16` | `1024x1536` | `portrait_4_3` (768×1024) |
+| Agent input | image_size (flux/z-image/qwen/recraft/ideogram) | aspect_ratio (nano-banana-pro) | image_size (gpt-image-2) |
+|---|---|---|---|
+| `landscape` | `landscape_16_9` | `16:9` | `landscape_4_3` (1024×768) |
+| `square` | `square_hd` | `1:1` | `square_hd` (1024×1024) |
+| `portrait` | `portrait_16_9` | `9:16` | `portrait_4_3` (768×1024) |
 
 GPT Image 2 maps to 4:3 presets rather than 16:9 because its minimum pixel count is 655,360 — the `landscape_16_9` preset (1024×576 = 589,824) would be rejected.
 

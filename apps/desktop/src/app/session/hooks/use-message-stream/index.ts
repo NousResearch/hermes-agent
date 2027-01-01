@@ -1307,10 +1307,7 @@ export function useMessageStream({
           message.pending ? { ...message, pending: false } : message
         )
         nextMessages = bindReceiptUserRows(sealOpenToolParts(nextMessages), persistedTurn)
-
-        if (!completionError) {
-          nextMessages = withoutRedrawnReply(nextMessages, state.turnAnchorId, persistedTurn)
-        }
+        nextMessages = withoutRedrawnReply(nextMessages, state.turnAnchorId, persistedTurn)
 
         const hasInlineError = nextMessages.some(
           (m, index) => index > lastUserIndex && m.role === 'assistant' && m.error && !m.hidden

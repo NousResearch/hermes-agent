@@ -105,7 +105,8 @@ export function bindReceiptUserRows(messages: ChatMessage[], receipt: PersistedT
 /**
  * Missed events are read back after the fact, so a turn can be replayed into a transcript that already shows
  * it from stored history. Its receipt names the stored reply: when a row at or above the turn's start
- * (*turnAnchorId*) carries it, what the replay drew below is a second copy.
+ * (*turnAnchorId*) carries it, what the replay drew below is a second copy. A failure card
+ * stays: the stored row may not carry the error.
  */
 export function withoutRedrawnReply(
   messages: ChatMessage[],
@@ -122,7 +123,10 @@ export function withoutRedrawnReply(
   return stored
     ? messages.filter(
         (message, index) =>
-          index <= anchor || message.role !== 'assistant' || (message.rowId !== undefined && message.rowId !== finalRow)
+          index <= anchor ||
+          message.role !== 'assistant' ||
+          Boolean(message.error) ||
+          (message.rowId !== undefined && message.rowId !== finalRow)
       )
     : messages
 }

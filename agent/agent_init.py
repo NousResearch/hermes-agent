@@ -46,7 +46,7 @@ from agent.think_scrubber import StreamingThinkScrubber
 from agent.tool_guardrails import ToolCallGuardrailConfig, ToolCallGuardrailController
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
 from hermes_cli.model_normalize import startup_model
-from hermes_cli.route_identity import normalize_route_base_url, provider_bound_base_url
+from hermes_cli.route_identity import normalize_route_base_url, pin_holds_for_sibling, provider_bound_base_url
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
@@ -1482,9 +1482,8 @@ def _scope_context_length_to_default_runtime(
 ) -> Optional[int]:
     """Return ``model.context_length`` only if it describes the active runtime.
 
-    It describes the configured default model; a ``--model`` launch has already replaced
-    ``agent.model``, so carrying the default's window into that runtime is stale. Live
-    switch/fallback paths already clear it — direct-start stays consistent with them.
+    It describes the configured default model, whose window is stale for another ``agent.model``
+    unless that is a sibling on the same route with the same window (``pin_holds_for_sibling``).
     """
     from hermes_cli.model_switch_providers import expand_default_alias
     if (_expanded := expand_default_alias(_agent_cfg)) is not _agent_cfg:
@@ -1510,13 +1509,12 @@ def _scope_context_length_to_default_runtime(
         agent.provider, already_normalized=True,
     )
     _model_mismatch = bool(_configured_default_runtime_model) and _configured_default_runtime_model != _active_runtime_model
-    if _model_mismatch or _route_mismatch:
+    if _route_mismatch or (_model_mismatch and not pin_holds_for_sibling(
+            _config_context_length, _configured_default_runtime_model, _active_runtime_model, agent.base_url, agent.provider, _agent_cfg)):
         logger.debug(
             "Ignoring model.context_length=%s for startup runtime %s at %s "
             "(configured default is %s at %s)",
-            _config_context_length,
-            agent.model,
-            _active_base_url or agent.provider,
+            _config_context_length, agent.model, _active_base_url or agent.provider,
             _configured_default_model,
             _configured_base_url or _model_cfg.get("provider"),
         )

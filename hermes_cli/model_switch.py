@@ -885,14 +885,15 @@ def effective_context_pin(
     config_context_length: int | None, model: str, provider: str, base_url: str = "",
     configured_model: str | None = None, configured_provider: str | None = None,
     configured_base_url: str | None = None) -> int | None:
-    """The ``model.context_length`` pin that still applies to ``model`` on this route, or None when the
-    route changed from the configured one (the pin belongs to that model). Fail-closed: None on error."""
+    """The ``model.context_length`` pin that still applies to ``model`` on this route, or None when it does
+    not (``should_clear_context_pin``). Fail-closed: None on error."""
     if config_context_length is None or not (configured_model or configured_provider or configured_base_url):
         return config_context_length
     try:
         from hermes_cli.route_identity import should_clear_context_pin
         clear = should_clear_context_pin(
-            configured_model, model, configured_base_url, base_url, configured_provider, provider)
+            configured_model, model, configured_base_url, base_url, configured_provider, provider,
+            config_context_length)
     except Exception:  # any route-identity failure drops the pin, as resolve_display_context_length always did
         logger.debug("context pin route check failed for %s", model, exc_info=True)
         return None

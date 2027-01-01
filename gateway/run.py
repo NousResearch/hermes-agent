@@ -2126,10 +2126,10 @@ def _resolve_gateway_model_context(
     from agent.model_metadata import get_model_context_length
     resolved_model = model or _resolve_gateway_model()
     config_context_length = provider = base_url = api_key = custom_providers = None
-    configured_model = configured_provider = configured_base_url = None
+    configured_model = configured_provider = configured_base_url = data = None
 
     def _read_config() -> None:
-        nonlocal config_context_length, provider, base_url, custom_providers
+        nonlocal config_context_length, provider, base_url, custom_providers, data
         nonlocal configured_model, configured_provider, configured_base_url
         from hermes_cli.model_switch_providers import expand_default_alias
         data = expand_default_alias(_load_gateway_config())
@@ -2167,8 +2167,8 @@ def _resolve_gateway_model_context(
     def _pin_still_applies() -> bool:
         # Drop a configured context_length pin when the effective route no longer matches (or on error).
         from hermes_cli.route_identity import should_clear_context_pin
-        return not should_clear_context_pin(
-            configured_model, resolved_model, configured_base_url, base_url, configured_provider, provider)
+        return not should_clear_context_pin(configured_model, resolved_model, configured_base_url, base_url,
+                                            configured_provider, provider, config_context_length, data)
 
     def _custom_ctx() -> Optional[int]:
         from hermes_cli.config import get_custom_provider_context_length

@@ -201,6 +201,8 @@ def test_atomic_yaml_write_restores_owner_on_real_symlink_target(
 
     chown_calls: list[tuple[Path, int, int]] = []
     monkeypatch.setattr("utils.files.preserve_file_owner", lambda _path: (123, 456))
+    # Force the path fallback; never give the staged file to a real numeric uid in root CI.
+    monkeypatch.delattr("utils.files.os.fchown")
     monkeypatch.setattr(
         "utils.files.os.chown",
         lambda path, uid, gid: chown_calls.append((Path(path), uid, gid)),
@@ -226,6 +228,8 @@ def test_atomic_roundtrip_yaml_save_restores_owner(
 
     chown_calls: list[tuple[Path, int, int]] = []
     monkeypatch.setattr("utils.files.preserve_file_owner", lambda _path: (345, 678))
+    # Force the path fallback; never give the staged file to a real numeric uid in root CI.
+    monkeypatch.delattr("utils.files.os.fchown")
     monkeypatch.setattr(
         "utils.files.os.chown",
         lambda path, uid, gid: chown_calls.append((Path(path), uid, gid)),

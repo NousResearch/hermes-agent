@@ -42,8 +42,8 @@ from hermes_constants import (
     apply_secure_dir_policy, get_managed_system)
 # Re-export from hermes_constants — canonical definition lives there.
 from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_only_env_key, get_process_hermes_home
-from utils import atomic_replace, atomic_write_text, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
-from utils.files import read_regular_text
+from utils import fast_safe_load, file_cache_version, file_signature
+from utils.files import atomic_write_text, read_regular_text
 from hermes_cli.config_set_scalars import _legacy_boolean_word, _looks_structured_value, is_plugin_text, parse_setting_text
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_env_refs import (
@@ -2178,29 +2178,15 @@ def _env_write_lock(env_path: Path):
 
 
 def _write_env_lines(env_path: Path, lines: list, *, preserve_mode: bool, newline: Optional[str] = None) -> None:
-    """Atomically replace ``.env`` without changing an existing file's owner.
+    """Keep the existing owner even when tightening permissions to 0600.
 
-    ``preserve_mode=False`` still preserves ownership during the swap, then
-    tightens permissions to 0600.  New files are always secured.  ``newline``
-    keeps the text stream's line-ending contract: ``None`` translates ``\n``
-    to ``os.linesep`` (the default ``open()`` behavior), ``""``/``"\n"`` keep
-    the lines' own endings, any other value replaces ``\n`` with it.
+    ``preserve_mode`` retains e.g. a Docker mount's 0640; new files are always
+    private. ``newline=""`` keeps multiline assignments' own line endings.
     """
-    existed = env_path.exists()
-    content = "".join(lines)
-    if newline == "" or newline == "\n":
-        pass
-    elif newline is None:
-        if os.linesep != "\n":
-            content = content.replace("\n", os.linesep)
-    else:
-        content = content.replace("\n", newline)
     atomic_write_text(
-        env_path,
-        content,
-        preserve_mode=preserve_mode and existed,
-        preserve_owner=existed,
-        create_mode=0o600,
+        env_path, "".join(lines), tmp_prefix=".env_", newline=newline,
+        preserve_owner=True, preserve_mode=preserve_mode,
+        mode=None if preserve_mode else 0o600, create_mode=0o600,
     )
 
 

@@ -1,4 +1,4 @@
-"""``.env`` rewrites preserve an existing owner and publish the secure mode."""
+"""``.env`` rewrites keep incomplete content private and preserve the original owner."""
 
 from __future__ import annotations
 
@@ -8,107 +8,111 @@ from pathlib import Path
 
 import pytest
 
+import utils.files as files
 from hermes_cli import config
-import utils.files as utils_files
-
 
 pytestmark = pytest.mark.platforms("posix")
 
 
-def test_env_rewrite_publishes_secure_mode_and_preserves_owner(
-    tmp_path: Path, monkeypatch,
+@pytest.mark.parametrize("preserve_mode", [True, False])
+def test_new_env_is_private(tmp_path: Path, monkeypatch, preserve_mode: bool) -> None:
+    target = tmp_path / ".env"
+    monkeypatch.setattr(files.os, "fchown", lambda *_: pytest.fail("no owner to restore"))
+    monkeypatch.setattr(files.os, "chown", lambda *_: pytest.fail("no owner to restore"))
+    config._write_env_lines(target, ["KEY=new\n"], preserve_mode=preserve_mode)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+@pytest.fixture
+def partial_writes(monkeypatch):
+    """Flush part of the actual .env write; leave the rest buffered until the writer flushes."""
+    real_fdopen = os.fdopen
+    partial = []
+
+    def observe_open(fd, *args, **kwargs):
+        stream = real_fdopen(fd, *args, **kwargs)
+        write = stream.write
+
+        def write_in_parts(text):
+            count = write(text[:2])
+            stream.flush()
+            partial.append(os.fstat(fd))
+            return count + write(text[2:])
+
+        monkeypatch.setattr(stream, "write", write_in_parts)
+        return stream
+
+    monkeypatch.setattr(files.os, "fdopen", observe_open)
+    return partial
+
+
+@pytest.mark.parametrize("preserve_mode, failure", [
+    (False, None), (True, None), (True, "fchmod"), (True, "fchown"), (True, "both_chowns"),
+])
+def test_env_metadata_during_write_and_at_publication(
+    tmp_path: Path, monkeypatch, partial_writes, preserve_mode: bool, failure: str | None,
 ) -> None:
-    env_path = tmp_path / ".env"
-    env_path.write_text("OLD=1\n", encoding="utf-8")
-    os.chmod(env_path, 0o644)
+    target = tmp_path / ".env"
+    target.write_bytes(b"KEY=old\n")
+    target.chmod(0o640)
+    payload = b"KEY=new\n"
+    expected_mode = 0o640 if preserve_mode else 0o600
+    owner = (os.geteuid() + 1, os.getegid() + 1)
+    deferred_owner = failure in ("fchown", "both_chowns")
+    real_fchmod, real_replace = os.fchmod, files.atomic_replace
+    # Track simulated ownership by inode: a call on the wrong descriptor must not pass.
+    owners = {}
+    events = []
 
-    chowns = []
-    # A distinct simulated owner proves the rewrite restores the existing file's
-    # owner instead of just retaining the writer's own identity.
-    monkeypatch.setattr(utils_files, "preserve_file_owner", lambda _p: (1234, 5678))
-    monkeypatch.setattr(utils_files.os, "fchown", lambda fd, uid, gid: chowns.append((uid, gid)))
+    def fchown(fd, uid, gid):
+        staged = os.fstat(fd)
+        assert staged.st_size == len(payload)
+        assert stat.S_IMODE(staged.st_mode) == 0o600
+        if deferred_owner:
+            raise PermissionError("cannot set owner by fd")
+        owners[staged.st_ino] = (uid, gid)
 
-    config._write_env_lines(env_path, ["NEW=2\n"], preserve_mode=False)
-
-    rewritten = env_path.stat()
-    assert env_path.read_text(encoding="utf-8") == "NEW=2\n"
-    assert rewritten.st_mode & 0o777 == 0o600
-    assert chowns == [(1234, 5678)]
-
-    os.chmod(env_path, 0o640)
-    config._write_env_lines(env_path, ["NEW=3\n"], preserve_mode=True)
-    assert env_path.stat().st_mode & 0o777 == 0o640
-
-    new_path = tmp_path / "new.env"
-    config._write_env_lines(new_path, ["TOKEN=x\n"], preserve_mode=True)
-    assert new_path.stat().st_mode & 0o777 == 0o600
-
-
-def test_incomplete_content_stays_private_and_metadata_lands_before_replace(
-    tmp_path: Path, monkeypatch,
-) -> None:
-    """The temp stays 0600 while writing; owner/mode are on it at replacement."""
-    target = tmp_path / "config.yaml"
-    target.write_text("old\n", encoding="utf-8")
-    os.chmod(target, 0o640)
-
-    events: list[tuple] = []
-    modes_during_write: list[int] = []
-
-    monkeypatch.setattr(utils_files, "preserve_file_owner", lambda _p: (1234, 5678))
-    monkeypatch.setattr(
-        utils_files.os, "fchown", lambda fd, uid, gid: events.append(("fchown", uid, gid))
-    )
-    real_fchmod = os.fchmod
-
-    def spying_fchmod(fd: int, mode: int) -> None:
-        events.append(("fchmod", mode))
+    def fchmod(fd, mode):
+        assert owners[os.fstat(fd).st_ino] == owner
+        if failure == "fchmod":
+            raise OSError("cannot set mode by fd")
         real_fchmod(fd, mode)
 
-    monkeypatch.setattr(utils_files.os, "fchmod", spying_fchmod)
-    real_replace = utils_files.atomic_replace
+    def replace(tmp, dst):
+        assert Path(dst) == target and target.read_bytes() == b"KEY=old\n"
+        staged = Path(tmp).stat()
+        partial, = partial_writes
+        assert partial.st_ino == staged.st_ino and partial.st_size == 2
+        assert stat.S_IMODE(partial.st_mode) == 0o600
+        assert Path(tmp).read_bytes() == payload
+        assert owners.get(staged.st_ino) == (None if deferred_owner else owner)
+        assert stat.S_IMODE(staged.st_mode) == (0o600 if failure else expected_mode)
+        result = real_replace(tmp, dst)
+        events.append("published")
+        return result
 
-    def spying_replace(tmp, dst):
-        events.append(("replace", stat.S_IMODE(os.stat(tmp).st_mode)))
-        return real_replace(tmp, dst)
+    def chown(path, uid, gid):
+        assert deferred_owner and events == ["published"]
+        assert Path(path) == target and target.read_bytes() == payload
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
+        events.append("chown")
+        if failure == "both_chowns":
+            raise PermissionError("cannot restore owner by path either")
+        owners[target.stat().st_ino] = (uid, gid)
 
-    monkeypatch.setattr(utils_files, "atomic_replace", spying_replace)
+    monkeypatch.setattr(files, "preserve_file_owner", lambda path: owner if path == target else None)
+    monkeypatch.setattr(files.os, "fchown", fchown)
+    monkeypatch.setattr(files.os, "fchmod", fchmod)
+    monkeypatch.setattr(files.os, "chown", chown)
+    monkeypatch.setattr(files, "atomic_replace", replace)
 
-    def writer(f) -> None:
-        modes_during_write.append(stat.S_IMODE(os.fstat(f.fileno()).st_mode))
-        f.write("new\n")
-        modes_during_write.append(stat.S_IMODE(os.fstat(f.fileno()).st_mode))
+    config._write_env_lines(target, ["KEY=new\n"], preserve_mode=preserve_mode)
 
-    utils_files._atomic_write(target, writer, prefix=".tmp_", mode=0o640, preserve_owner=True)
-
-    assert modes_during_write == [0o600, 0o600]  # never readable at the final mode while incomplete
-    assert events == [("fchown", 1234, 5678), ("fchmod", 0o640), ("replace", 0o640)]
-    assert stat.S_IMODE(target.stat().st_mode) == 0o640
-
-
-def test_metadata_is_restored_after_replace_when_descriptor_calls_are_unavailable(
-    tmp_path: Path, monkeypatch,
-) -> None:
-    """Windows/no-fchown fallback: the staged file is fixed up after publication."""
-    target = tmp_path / "config.yaml"
-    target.write_text("old\n", encoding="utf-8")
-    os.chmod(target, 0o640)
-
-    chown_calls: list[tuple] = []
-
-    monkeypatch.setattr(utils_files, "preserve_file_owner", lambda _p: (1234, 5678))
-
-    def unavailable(*_args, **_kwargs):
-        raise OSError("descriptor metadata call unavailable")
-
-    monkeypatch.setattr(utils_files.os, "fchown", unavailable)
-    monkeypatch.setattr(utils_files.os, "fchmod", unavailable)
-    monkeypatch.setattr(
-        utils_files.os, "chown", lambda path, uid, gid: chown_calls.append((Path(path), uid, gid))
-    )
-
-    utils_files.atomic_write_text(target, "new\n", preserve_mode=True)
-
-    assert target.read_text(encoding="utf-8") == "new\n"
-    assert stat.S_IMODE(target.stat().st_mode) == 0o640
-    assert chown_calls == [(target, 1234, 5678)]
+    assert events == (["published", "chown"] if deferred_owner else ["published"])
+    final = target.stat()
+    assert target.read_bytes() == payload
+    if failure == "both_chowns":
+        assert stat.S_IMODE(final.st_mode) == 0o600  # never grant access to the wrong group
+    else:
+        assert owners[final.st_ino] == owner
+        assert stat.S_IMODE(final.st_mode) == expected_mode

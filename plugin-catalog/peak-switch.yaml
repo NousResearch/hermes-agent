@@ -1,0 +1,20 @@
+name: peak-switch
+repo: https://github.com/rahimovfiruz/hermes-peak-switch
+sha: df789a6da99927676178b8d518531465e7b9849f
+title: Peak Switch
+description: "Moves DeepSeek work off its peak hours, whichever provider serves it, to a model on any connected provider: main chat, subagents, auxiliary tasks, fallback models and Mixture of Agents presets, with an editable schedule, pause and force, reasoning levels and statistics. Desktop page with tabs, statusbar quick controls and a /peak command. Disclosure: auxiliary switching (on by default), fallback and MoA entries, the subagent backend, reasoning levels and a peak model on another provider or wire change config.yaml (model.*, auxiliary.*, fallback_*, moa, delegation.backend) and restore it; requests and task content go to the provider you pick; reads the public OpenCode Go model list (no key, nothing sent) when that provider is connected; a background thread checks the clock every 30 seconds; keeps counts, its change journal and the values to restore in plugin state; uses three internal Hermes imports; no telemetry, shell commands or self-update."
+maintainer: rahimovfiruz
+tier: community
+category: models
+version: "3.0.0"
+requires_hermes: ">=0.22.5"
+docs_url: https://github.com/rahimovfiruz/hermes-peak-switch#readme
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - post_api_request
+    - post_auxiliary_call
+  provides_middleware:
+    - llm_request
+  requires_env: []

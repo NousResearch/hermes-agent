@@ -10,7 +10,10 @@ is promoted, spawned, or killed.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -22,6 +25,7 @@ from gateway.kanban_watchers_common import _to_thread_process_service
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli.kanban_owner_recovery import owner_reclaim_blocked
 from hermes_cli.plugins import get_plugin_manager
 
 
@@ -58,6 +62,34 @@ def _running_task(conn, title: str, pid: int) -> str:
 
 def _status(conn, tid: str) -> str:
     return conn.execute("SELECT status FROM tasks WHERE id=?", (tid,)).fetchone()["status"]
+
+
+def _unresolved_owner_receipt(conn, tid: str, ledger: Path) -> None:
+    """Record a real ``owner_admitted`` receipt whose admission ledger cannot be read.
+
+    A receipt the reclaim gate reads as ``unknown``: an attempt that may still be executing,
+    while the worker pid recorded for the run is already dead.
+    """
+    run_id = conn.execute("SELECT current_run_id FROM tasks WHERE id=?", (tid,)).fetchone()[0]
+    conn.execute(
+        "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, ?, ?, ?, ?)",
+        (tid, run_id, "owner_admitted", json.dumps({
+            "db": str(ledger), "session_id": "sess-1", "pid": os.getpid(),
+            "request_id": f'kanban:["default","{tid}",1]',
+        }), int(time.time())),
+    )
+    conn.commit()
+
+
+def _orphaned_running_task(conn, title: str) -> str:
+    """A ``running`` card with no claim bookkeeping at all (``reconcile_orphaned_running``'s shape)."""
+    tid = kb.create_task(conn, title=title, assignee="w")
+    conn.execute(
+        "UPDATE tasks SET status = 'running', claim_lock = NULL, claim_expires = NULL, "
+        "worker_pid = NULL WHERE id = ?", (tid,),
+    )
+    conn.commit()
+    return tid
 
 
 @pytest.mark.platforms("posix")
@@ -235,3 +267,35 @@ def test_paused_watcher_tick_sweeps_but_never_dispatches(kanban_home, monkeypatc
     asyncio.run(asyncio.wait_for(runner._kanban_dispatcher_watcher(), timeout=10))
 
     assert calls == ["paused_reclaim"]
+
+
+def test_paused_sweep_reconciles_orphaned_running_only_when_enabled(kanban_home):
+    """``reconcile_orphans`` gates the orphan sweep: off, a claim-less ``running`` card is untouched."""
+    with kbc.connect() as conn:
+        orphan = _orphaned_running_task(conn, "lost its claim bookkeeping")
+
+    assert _dispatcher(reconcile_orphans=False).paused_reclaim_for_board("default") == []
+    with kbc.connect() as conn:
+        assert _status(conn, orphan) == "running"
+
+    assert _dispatcher(reconcile_orphans=True).paused_reclaim_for_board("default") == [orphan]
+    with kbc.connect() as conn:
+        assert _status(conn, orphan) == "ready"
+
+
+@pytest.mark.platforms("posix")
+def test_paused_sweep_holds_a_card_whose_owner_receipt_is_unresolved(kanban_home, tmp_path):
+    """A dead worker behind an ambiguous owner admission stays ``running`` during the pause."""
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    ledger = tmp_path / "absent-owner-ledger.db"
+    with kbc.connect() as conn:
+        tid = _running_task(conn, "dead worker, unresolved owner attempt", dead.pid)
+        _unresolved_owner_receipt(conn, tid, ledger)
+        # Premise: the real gate, unmocked, holds this card for the crash sweep too.
+        assert owner_reclaim_blocked(conn, tid, crash_sweep=True) is True
+
+    estop.engage(reason="test")
+    assert _dispatcher().paused_reclaim_for_board("default") == []
+    with kbc.connect() as conn:
+        assert _status(conn, tid) == "running"

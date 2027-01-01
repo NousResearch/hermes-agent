@@ -1,10 +1,18 @@
 """Completion checks for the native Anthropic Messages stream (``_StreamingCall._call_anthropic``)."""
 
 import logging
+import sys
 
 from agent.errors import EmptyStreamError
 
 logger = logging.getLogger(__name__)
+
+
+def anthropic_connection_error_types() -> tuple:
+    # An Anthropic error instance implies the SDK is already imported; never import
+    # (or lazy-install) it from inside an error handler.
+    anthropic = sys.modules.get("anthropic")
+    return (anthropic.APIConnectionError,) if anthropic is not None else ()
 
 
 def check_anthropic_message(message, *, tool_drop: bool = True):

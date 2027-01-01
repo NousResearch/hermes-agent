@@ -17,6 +17,7 @@ class _ToolCallAccumulator:
         # Live stream only (Relay's accumulator replays observed chunks and must not raise).
         self._abort_degenerate_args = abort_degenerate_args
         self._ws_watch: dict[int, ToolArgsWhitespaceWatch] = {}
+        self.latest: tuple[int, str, str] = (0, "", "")  # the last delta's (slot, tool name, argument text)
         self.acc: dict = {}
         self._notified: set = set()
         self._last_id_at_idx: dict = {}      # raw_index -> last seen non-empty id
@@ -103,6 +104,7 @@ class _ToolCallAccumulator:
         if tc_id:
             entry["id"] = tc_id
         tc_function = getattr(tc_delta, "function", None)
+        args = None
         if tc_function:
             if getattr(tc_function, "name", None):
                 # Assignment, not +=: names arrive complete and some providers (MiniMax via
@@ -124,6 +126,7 @@ class _ToolCallAccumulator:
             from agent.chat_completion_helpers import _dump_if_model
             entry["extra_content"] = _dump_if_model(extra)
         name = entry["function"]["name"]
+        self.latest = (idx, name, args or "")
         if name and idx not in self._notified:
             self._notified.add(idx)
             return name

@@ -206,6 +206,8 @@ export type GatewayEventPayload = {
   args?: unknown
   arguments?: unknown
   context?: string
+  /** tool.generating: what the call being written is about. Absent until known, and on older gateways. */
+  detail?: string | null
   input?: unknown
   labels?: ToolLabel[]
   preview?: string

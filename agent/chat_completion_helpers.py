@@ -15,7 +15,6 @@ import logging
 import math
 import os
 import re
-import sys
 import threading
 import time
 import hermes_time
@@ -61,6 +60,8 @@ from agent.repetition_guard import PROVIDER_REPETITION_FINISH_REASONS, RunawaySt
 from agent.stream_single_writer import carry_shown_text, claim_stream_writer, stream_writer_is_current, stream_writer_superseded
 from agent.codex_persistent_turn import apply_codex_persistent_turn, iteration_summary_request, request_reasoning
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
+from agent.chat_completion_helpers_anthropic import anthropic_connection_error_types
+from agent.tool_draft_detail import ToolDraftDetails
 from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal, note_replayed_tool
 from agent.turn_surface_tools import request_tools
 from agent.turn_tool_validation import fallback_call_id
@@ -2307,13 +2308,6 @@ def _wait_stream_retry_backoff(agent, delay: float, cancelled=None) -> None:
         time.sleep(min(0.1, remaining))
 
 
-def _anthropic_connection_error_types() -> tuple:
-    # An Anthropic error instance implies the SDK is already imported; never import
-    # (or lazy-install) it from inside an error handler.
-    anthropic = sys.modules.get("anthropic")
-    return (anthropic.APIConnectionError,) if anthropic is not None else ()
-
-
 def _is_sse_connection_error(exc: BaseException) -> bool:
     from openai import APIError as _APIError
     if not isinstance(exc, _APIError) or getattr(exc, "status_code", None):
@@ -2484,7 +2478,7 @@ class _BedrockStream:
             try:
                 streamed_response = stream_converse_with_callbacks({"stream": stream},
                     on_text_delta=self._after_first(agent._fire_stream_delta) if agent.stream_delta_callback or agent._has_stream_consumers() else None,
-                    on_tool_start=self._after_first(agent._fire_tool_gen_started),
+                    on_tool_start=self._after_first(agent._fire_tool_gen_started), on_tool_input=ToolDraftDetails(agent).feed,
                     on_reasoning_delta=self._after_first(agent._fire_reasoning_delta) if wants_reasoning else None,
                     on_interrupt_check=lambda: self.ended or agent._interrupt_requested, on_event=_stamp_event)
             except EmptyStreamError:
@@ -2917,6 +2911,7 @@ class _StreamingCall(StreamingWaitMonitor):
         pending_text_parts: list[str] = []
         from agent.chat_completion_helpers_tool_calls import _ToolCallAccumulator
         tool_calls = _ToolCallAccumulator(abort_degenerate_args=True)
+        draft_details = ToolDraftDetails(self.agent)
         tool_calls_acc = tool_calls.acc
         from agent.reasoning_carriers import StreamCarriers, route_google_thought
         carriers = StreamCarriers()
@@ -3080,6 +3075,7 @@ class _StreamingCall(StreamingWaitMonitor):
                         # Lets the stub-builder warn if streaming dies before the args
                         # complete instead of silently discarding the action.
                         self.result["partial_tool_names"].append(name)
+                    draft_details.feed(*tool_calls.latest)
 
         if runaway:
             _close_half_read_stream("runaway_stream_close_failed")
@@ -3272,7 +3268,7 @@ class _StreamingCall(StreamingWaitMonitor):
 
         from agent import relay_llm
         from agent.anthropic_adapter import normalize_stream_usage, sanitize_anthropic_kwargs, stream_timeout_kwargs
-        accumulator = relay_llm.AnthropicStreamAccumulator()
+        accumulator, draft_details = relay_llm.AnthropicStreamAccumulator(), ToolDraftDetails(self.agent)
 
         def _open_anthropic_stream(next_api_kwargs: dict[str, Any]):
             final_kwargs = {**stream_timeout_kwargs(self.agent, self._stream_stale_timeout), **next_api_kwargs}
@@ -3331,6 +3327,7 @@ class _StreamingCall(StreamingWaitMonitor):
                         if thinking_watch.feed(delta.thinking):
                             runaway = "reasoning"
                             break
+                draft_details.observe_anthropic(event)
             raw_stream = _stream_context["stream"]
             if not self.agent._interrupt_requested and raw_stream is not None and not runaway:
                 if not saw_message_stop:
@@ -3461,7 +3458,7 @@ class _StreamingCall(StreamingWaitMonitor):
         # anthropic.APIConnectionError: the Anthropic SDK wraps connect/read drops
         # (incl. stale-kill aborts) in its own type, not httpx's. A refused TLS certificate is no drop: it is refused again.
         _is_conn_err = isinstance(e, (_httpx.ConnectError, _httpx.ReadError, _httpx.RemoteProtocolError, ConnectionError,
-                                      *_anthropic_connection_error_types())) and not is_cert_verify_failure(e)
+                                      *anthropic_connection_error_types())) and not is_cert_verify_failure(e)
         _is_stream_parse_err = self.agent._is_provider_stream_parse_error(e)
         _is_empty_stream = isinstance(e, EmptyStreamError)
         _is_sse_conn_err = not _is_timeout and not _is_conn_err and _is_sse_connection_error(e)

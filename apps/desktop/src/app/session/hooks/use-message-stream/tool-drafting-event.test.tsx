@@ -3,6 +3,7 @@ import { act, cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
+import { toolDraftingLabel } from '@/components/assistant-ui/tool/run-summary'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $draftingToolSessions } from '@/store/tool-drafting'
 
@@ -47,6 +48,19 @@ describe('drafting-tool label lifecycle', () => {
     emit('tool.generating', { name: 'write_file' })
 
     expect(draftedTool()).toBe('write_file')
+  })
+
+  it('adds what the call is about without restarting the wait, and drops it for the next call', () => {
+    mountStream()
+    emit('tool.generating', { name: 'write_file' })
+    const { since } = $draftingToolSessions.get()[SID]!
+
+    emit('tool.generating', { detail: 'report.md', name: 'write_file' })
+    expect($draftingToolSessions.get()[SID]).toEqual({ detail: 'report.md', name: 'write_file', since })
+    expect(toolDraftingLabel('write_file', 'report.md')).toBe('Preparing edit… report.md')
+
+    emit('tool.generating', { name: 'write_file' })
+    expect($draftingToolSessions.get()[SID]?.detail).toBeUndefined()
   })
 
   // The label used to be retired only by the events that mean "this tool ran".

@@ -10,6 +10,8 @@ const keyFor = (sessionId: string | null | undefined): string => sessionId ?? ''
 export interface DraftingTool {
   /** When the reply holding the call ended. The call now starts within moments, or never will. */
   closedAt?: number
+  /** What the call is about (a file, a command), once the model has written that much of it. */
+  detail?: null | string
   name: string
   since: number
 }
@@ -25,7 +27,7 @@ export function sessionDraftingTool(sessionId: null | string) {
   return computed($draftingToolSessions, sessions => sessions[keyFor(sessionId)] ?? null)
 }
 
-export function setSessionDraftingTool(sessionId: string | null | undefined, name: string): void {
+export function setSessionDraftingTool(sessionId: string | null | undefined, name: string, detail?: null | string): void {
   const key = keyFor(sessionId)
   const sessions = $draftingToolSessions.get()
 
@@ -43,12 +45,16 @@ export function setSessionDraftingTool(sessionId: string | null | undefined, nam
 
   // Re-announcing the same tool keeps the original timestamp, so the elapsed
   // count reads as one continuous wait rather than restarting. After its reply
-  // closed it is a new call, not the same one.
-  if (sessions[key]?.name === name && sessions[key].closedAt === undefined) {
+  // closed it is a new call, not the same one. A bare announcement after a detail
+  // is the next call of the same tool: the old detail is not its own.
+  const current = sessions[key]
+  const same = current?.name === name && current.closedAt === undefined
+
+  if (same && current.detail === detail) {
     return
   }
 
-  $draftingToolSessions.set({ ...sessions, [key]: { name, since: Date.now() } })
+  $draftingToolSessions.set({ ...sessions, [key]: { detail, name, since: same ? current.since : Date.now() } })
 }
 
 /** The reply that holds the draft has ended: its call is about to start, or was thrown away. */

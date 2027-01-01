@@ -63,6 +63,9 @@ def wire_cron_session_events(agent, execution, config):
     def tool_generating(name):
         publish('tool.generating', {'name': str(name or '')})
 
+    def tool_generating_detail(name, detail):
+        publish('tool.generating', {'name': name, 'detail': detail})
+
     delta.onlooker = True  # ty: ignore[missing-attribute]  # read by ``_has_stream_consumers``
     running = weakref.ref(agent)  # the session outlives the run
 
@@ -76,6 +79,7 @@ def wire_cron_session_events(agent, execution, config):
         agent.tool_start_callback = tool_start
         agent.tool_complete_callback = tool_complete
         agent.tool_gen_callback = tool_generating
+        agent.tool_gen_detail_callback = tool_generating_detail
         agent.stream_delta_callback = delta
 
     live.on_viewer = join

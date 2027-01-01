@@ -528,9 +528,10 @@ event("tool.complete", ToolCompletePayload, doc="A tool call finished: parsed re
 
 
 class ToolGeneratingPayload(Payload):
-    """``agent_callbacks`` tool_gen_callback."""
+    """Sent when a call opens, and once more with ``detail`` when its short argument is complete."""
 
     name: str
+    detail: str | None = None  # what the call is about, as the finished row previews it; a file by its name
 
 
 event("tool.generating", ToolGeneratingPayload, doc="The model is emitting a tool call's arguments.")

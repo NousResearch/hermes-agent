@@ -599,6 +599,15 @@ class StreamDeliveryMixin:
         note_first_output(self, "tool")
         self._call_quietly(self.tool_gen_callback, tool_name)
 
+    tool_gen_detail_callback: Callable[[str, str], object] | None = None
+
+    def _fire_tool_gen_detail(self, tool_name: str, detail: str) -> None:
+        """The call being written is now known to be about ``detail`` (a file, a goal). At most once per call."""
+        if self._stream_writer_superseded():
+            self._note_dropped_stream_writer("_fire_tool_gen_detail")
+            return
+        self._call_quietly(self.tool_gen_detail_callback, tool_name, detail)
+
     def _has_stream_consumers(self) -> bool:
         """Return True if any streaming consumer is registered. An ``onlooker`` display (a viewer of a scheduled
         run) is not one: it sees the text as it arrives and must not change how the request is made."""

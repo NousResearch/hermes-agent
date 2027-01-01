@@ -54492,11 +54492,23 @@
       },
       "ToolGeneratingPayload": {
         "additionalProperties": false,
-        "description": "``agent_callbacks`` tool_gen_callback.",
+        "description": "Sent when a call opens, and once more with ``detail`` when its short argument is complete.",
         "properties": {
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detail"
           }
         },
         "required": [

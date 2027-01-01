@@ -192,7 +192,7 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
 
   if (event.type === 'tool.generating') {
     // Announced while the model is still emitting the call's JSON, so it
-    // carries a name and nothing else — no id, no args. Materializing a row
+    // carries a name and maybe a short detail — no id, no args. Materializing a row
     // from it strands an argless placeholder whenever the bubble is sealed
     // before the real `tool.start` arrives, because the two can no longer be
     // reconciled across the boundary. It's a status, so say it as one.
@@ -204,7 +204,7 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
       return true
     }
 
-    setSessionDraftingTool(sessionId, typeof payload?.name === 'string' ? payload.name : '')
+    setSessionDraftingTool(sessionId, typeof payload?.name === 'string' ? payload.name : '', payload?.detail)
 
     if (isActiveEvent) {
       setPetActivity({ reasoning: false, toolRunning: true })

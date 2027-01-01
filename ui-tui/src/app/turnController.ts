@@ -964,7 +964,14 @@ class TurnController {
   }
 
   recordReasoningDelta(text: string, force = false) {
-    if (this.interrupted || (!force && !getUiState().showReasoning)) {
+    if (this.interrupted) {
+      return
+    }
+
+    // The model moved on: a call it was writing was dropped.
+    this.pruneTransient()
+
+    if (!force && !getUiState().showReasoning) {
       return
     }
 

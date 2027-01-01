@@ -2,6 +2,7 @@
   "title": "blockchain",
   "pages": [
     "blockchain-evm",
+    "blockchain-graph-advocate",
     "blockchain-hyperliquid",
     "blockchain-solana"
   ]

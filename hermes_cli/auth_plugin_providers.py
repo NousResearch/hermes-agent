@@ -428,7 +428,7 @@ def get_plugin_oauth_auth_status(provider_id: str) -> dict[str, Any]:
         return {"logged_in": False}
     from agent.credential_pool import STATUS_DEAD, load_pool
 
-    entries = [e for e in load_pool(provider_id).entries() if (e.access_token or e.agent_key or "").strip()]
+    entries = [e for e in load_pool(provider_id).candidates() if (e.access_token or e.agent_key or "").strip()]
     live = [e for e in entries if not _pool_entry_expired(e)]
     refreshable = ([e for e in entries if e.refresh_token and e.last_status != STATUS_DEAD]
                    if not live and plugin_refresh_hook(provider_id) else [])

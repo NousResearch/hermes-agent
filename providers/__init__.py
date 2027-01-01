@@ -65,6 +65,7 @@ _ALIASES: dict[str, str] = {}
 _SOURCES: dict[str, str] = {}
 _current_source: str | None = None
 _BUNDLED: dict[str, ProviderProfile] = {}
+_BUNDLED_FOLDERS: dict[str, str] = {}  # bundled profile name -> the folder of the package that registered it
 _PROVIDER_LIST_CACHE: list[ProviderProfile] | None = None
 # Bumped by every registration (process-wide or per-home layer): memos over the registry key on it.
 _REGISTRY_GENERATION = 0
@@ -248,6 +249,27 @@ def user_provider_package(name: str) -> Path | None:
     if package is None or contested or _has_manifest(package.parent / "model-providers" / package.name):
         return None
     return package
+
+
+def publisher_folder(name: str) -> str | None:
+    """The folder that identifies the package whose profile Hermes runs for *name* in the bound home.
+
+    ``<plugin>/<folder>`` for a package inside a plugin, and the target's name for a linked folder. When several
+    packages publish *name*, it is the one that is live. Empty for a publisher without a plugin folder (a pip entry
+    point); None when nothing publishes *name*."""
+    if not _discovered:
+        _discover_providers()
+    layer, _, key = _bound_home_layer()
+    if not _discovery_active():
+        _home_layer()
+    canonical = layer.aliases.get(name) or _ALIASES.get(name, name)  # as ``get_provider_profile`` resolves it
+    base = layer.owner.get(canonical, "")
+    if (package := layer.packages.get(base)) is not None:
+        folder = package.resolve()
+        return folder.name if base == _user_module_name(package.name, key) else f"{folder.parent.name}/{folder.name}"
+    if _SOURCES.get(canonical) == "bundled" and canonical not in layer.registry:
+        return _BUNDLED_FOLDERS.get(canonical, "")
+    return "" if canonical in layer.registry or canonical in _REGISTRY else None
 
 
 # ``has_named_custom_provider`` walks the provider registry (``_shadowed_by_builtin`` →
@@ -1163,6 +1185,7 @@ def _discover_bundled_providers() -> None:
     try:
         for child in _bundled_plugin_dirs():
             _import_plugin_dir(child, "bundled")
+            _BUNDLED_FOLDERS.update({name: child.name for name in _BUNDLED.keys() - _BUNDLED_FOLDERS.keys()})
     finally:
         _BUNDLED_IMPORT.reset(token)
 

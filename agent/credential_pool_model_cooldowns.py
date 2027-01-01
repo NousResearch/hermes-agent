@@ -89,7 +89,7 @@ def _idle_sibling(pool: Any, failed: Any, model: Optional[str], base_url: Option
         and (e.auth_type != AUTH_TYPE_OAUTH or (e.access_token or "").strip())
         and not claude_code_row_off(pool.provider, e)
         and credential_pool_entry_serves_endpoint(e, base_url)
-        for e in pool.entries())
+        for e in pool.candidates())
 
 
 def _reset_outlasts_live_wait(error_context: Optional[dict[str, Any]]) -> bool:
@@ -354,10 +354,12 @@ class CredentialPoolModelCooldownMixin:
         they're left out. Read-only: never clears or persists a cooldown.
         """
         from agent.credential_pool import STATUS_DEAD, _exhausted_until
+        from agent.credential_pool_selection import rows_for_publisher
 
         now = time.time()
         with self._lock:
-            live = [entry for entry in self._entries if entry.last_status != STATUS_DEAD]
+            rows = rows_for_publisher(self.provider, self._entries)  # ty: ignore[missing-attribute]
+            live = [entry for entry in rows if entry.last_status != STATUS_DEAD]
             sole = len(live) <= 1
             benched = {entry.id: until for entry in live
                        if (until := _exhausted_until(entry, sole_credential=sole)) and until > now}

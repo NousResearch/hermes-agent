@@ -74,7 +74,8 @@ export function handlePromptSuggestionKey(
   setInput: (text: string) => void,
   liveDraft = '',
   renderedDraft = '',
-  cursorAtEnd = true
+  cursorAtEnd = true,
+  canPaintSuffix?: (draft: string, suffix: string) => boolean
 ): boolean {
   if (!suggestion) {
     return false
@@ -83,6 +84,11 @@ export function handlePromptSuggestionKey(
   const suffix = promptSuggestionSuffix(renderedDraft + suggestion, liveDraft)
 
   if (!suffix) {
+    return false
+  }
+
+  // On a non-empty draft, only act when the inline suffix is actually painted at the live caret.
+  if (liveDraft.length > 0 && canPaintSuffix && !canPaintSuffix(liveDraft, suffix)) {
     return false
   }
 

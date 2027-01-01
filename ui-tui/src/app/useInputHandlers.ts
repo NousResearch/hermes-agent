@@ -278,21 +278,27 @@ function tabCompletion({ liveInputRef, state }: Pick<InputHandlerContext['compos
  * Esc backtrack. True when the key was consumed. */
 function handleLeadKeys(
   key: Key,
-  composer: Pick<InputHandlerContext['composer'], 'liveInputRef' | 'suggestion'>,
+  composer: Pick<InputHandlerContext['composer'], 'ghostApiRef' | 'liveInputRef' | 'suggestion'>,
   o: Parameters<typeof handleEscBacktrack>[0]
 ): boolean {
   const suggestion = o.isVoiceKey ? null : composer.suggestion
   const liveDraft = composer.liveInputRef?.current ?? o.cState.input
+  const ghostApi = composer.ghostApiRef?.current ?? null
+
+  if (ghostApi?.isSubmitPending()) {
+    return false
+  }
 
   return (
     handlePromptSuggestionKey(
       key,
       suggestion,
       o.cState.completions.length > 0,
-      o.cActions.setInput,
+      ghostApi ? ghostApi.acceptText : o.cActions.setInput,
       liveDraft,
       o.cState.input,
-      liveDraft.length === 0
+      ghostApi ? ghostApi.isCaretAtEnd() : liveDraft.length === 0,
+      ghostApi ? ghostApi.canPaintSuffix : undefined
     ) || handleEscBacktrack(o)
   )
 }

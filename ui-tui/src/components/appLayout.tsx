@@ -567,6 +567,7 @@ const ComposerPane = memo(function ComposerPane({
                   color={ui.theme.color.text}
                   columns={inputColumns}
                   cursorSnapshotRef={cursorSnapshotRef}
+                  ghostApiRef={composer.ghostApiRef}
                   ghostSuffix={inlineSuggestionSuffix(composer.input, voicePartial, composer.suggestion)}
                   liveValueRef={composer.liveInputRef}
                   mouseApiRef={inputMouseRef}

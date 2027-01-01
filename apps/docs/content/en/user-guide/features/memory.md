@@ -401,7 +401,20 @@ If `config.yaml` can't be read or parsed and there is no last good copy of it, w
 when the file may turn the gate on, until you fix the file (`hermes config check`). The same holds
 for `skills.write_approval`. A value set in the administrator's managed config applies either way.
 
-> To turn memory off entirely (not just gate it), set both `memory_enabled: false` and `user_profile_enabled: false`. When both built-in stores are disabled, the built-in `memory` tool is automatically hidden.
+> Set both `memory_enabled: false` and `user_profile_enabled: false` to disable the built-in memory tool and automatic built-in note injection.
+
+Set `memory.local_review_targets` to keep explicit local `/memory approve` available for approved targets without enabling built-in tools or prompt injection. The permission is the authenticated host owner: it covers that owner's local CLI, Desktop, TUI, and Webapp/dashboard gateway session commands, while the messaging-platform `/memory` command keeps using the built-in store flags. For example, `local_review_targets: [user]` permits the owner to apply a pending write to `USER.md` in the active profile. An empty list disables local approval targets. The default, `null`, follows the built-in store flags.
+
+A standalone memory plugin stages a note for that review through the published plugin API:
+
+```python
+from approval.write_approval import MEMORY, stage_write
+
+stage_write(MEMORY, {"action": "add", "target": "user", "content": "..."},
+            summary="Save a note about the user", origin="foreground")
+```
+
+The payload uses the `memory` tool's single-write (`action` `add`/`patch`/`remove`, `target`, `content`, `old_text`) or `batch` shape. A `patch` or `remove` must carry the `matched_entry` the reviewer saw, or approval refuses it. The built-in `memory` tool remains the only built-in producer and still refuses a target its store flags disable.
 
 Review staged writes from the CLI or any messaging platform:
 

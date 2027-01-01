@@ -378,6 +378,13 @@
       "entries": [
         "agent.estop:check_paused"
       ]
+    },
+    {
+      "source": "user-guide/features/memory.md § memory.local_review_targets (a plugin stages a note for local owner review)",
+      "entries": [
+        "approval.write_approval:stage_write",
+        "approval.write_approval:MEMORY"
+      ]
     }
   ]
 }

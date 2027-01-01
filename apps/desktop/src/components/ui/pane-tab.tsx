@@ -213,7 +213,7 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
         // Mask the content beneath the close button instead of painting over it.
         // Geometry stays fixed; the same fade works on solid and glass surfaces.
         <span
-          className="pointer-events-none absolute inset-y-0 end-0 flex items-stretch opacity-0 transition-opacity group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 group-data-touched/tab:pointer-events-auto group-data-touched/tab:opacity-100"
+          className="pointer-events-none absolute inset-y-0 right-0 flex items-stretch opacity-0 transition-opacity group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 group-data-touched/tab:pointer-events-auto group-data-touched/tab:opacity-100"
           data-slot="pane-tab-close"
         >
           <button

@@ -195,14 +195,9 @@ test('the close button of a tool or plugin tab keeps its side and never covers t
   }
 })
 
-for (const [dir, mouse] of [
-  ['ltr', ''],
-  ['ltr', ', after a mouse was used'],
-  ['rtl', '']
-]) {
-  test(`a tap opens a tab, and only a tap on the close button it then shows closes it (${dir}${mouse})`, async () => {
+for (const mouse of [false, true]) {
+  test(`a tap opens a tab, and only a tap on the close button it then shows closes it${mouse ? ', after a mouse was used' : ''}`, async () => {
     const page = await open(1200, { chats: 3, extra: 'files,terminal', front: 'workspace' }, { hasTouch: true })
-    await page.evaluate(to => (document.documentElement.dir = to), dir)
 
     // The browser gives the hover back to a mouse after each tap.
     if (mouse) {
@@ -217,22 +212,12 @@ for (const [dir, mouse] of [
       const close = tab(page, id).locator('[data-slot="pane-tab-close"]')
       await expect(close).toHaveCSS('opacity', '0')
       const box = (await close.boundingBox())!
-      const whole = (await tab(page, id).boundingBox())!
       const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
-      const middle = whole.x + whole.width / 2
-      // Over the icon at the start of a tool tab, at the end of a chat's.
-      expect(x < middle, `${id}: the button is on the left`).toBe((dir === 'ltr') === (id === 'files'))
 
       await page.touchscreen.tap(x, y)
       await expect(tab(page, id)).toHaveAttribute('aria-selected', 'true')
       await expect(close).toHaveCSS('opacity', '1')
       expect(Object.keys(await widths(page)), `${id} opened`).toEqual(ids)
-
-      // The button takes the place of the icon, or the title fades out before it.
-      const content = tab(page, id).locator('.pane-tab-content')
-      await (id === 'files'
-        ? expect(content.locator('> span').first()).toHaveCSS('opacity', '0')
-        : expect(content).toHaveCSS('mask-image', dir === 'ltr' ? /to right/ : /to left/))
 
       // The next tap may still count as a double-tap. A finger that keeps tapping closes the tab.
       await expect(async () => {

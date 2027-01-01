@@ -173,6 +173,7 @@ def _choose(user_config: dict[str, Any], family: str, key: str, capabilities: tu
     """Write the selection as `hermes tools` does, dropping the old flag that would outrank it. Refused when
     Hermes would still run something else."""
     from hermes_cli.config_effective import _effective
+    from tools.tool_backend_helpers import drop_overriding_gateway_flag
     from utils import is_truthy_value
 
     spec = _FAMILIES[family]
@@ -180,7 +181,7 @@ def _choose(user_config: dict[str, Any], family: str, key: str, capabilities: tu
     before = section if isinstance(section, dict) else {}
     after = {**before, spec.selection: key}
     if family != "delegation":
-        after.pop("use_gateway", None)
+        drop_overriding_gateway_flag(after)
         _refuse_pinned(before, after, spec.section)
         # Judged as Hermes will read it, `${VAR}`s expanded and pins applied; the file keeps what the user wrote.
         effective = _effective({spec.section: after}).get(spec.section)

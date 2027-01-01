@@ -43,8 +43,9 @@ from agent.credential_pool_errors import (
 from agent.credential_pool_model_cooldowns import (
     CredentialPoolModelCooldownMixin,
     model_cooldown_until,
+    model_hold_is_local,
 )
-from agent.credential_pool_refresh_failure import mark_refresh_failed
+from agent.credential_pool_refresh_failure import REFRESH_UNAVAILABLE_REASON, mark_refresh_failed
 from agent.credential_pool_plugin import (
     apply_plugin_refresh_result,
     plugin_row_is_expiring,
@@ -56,6 +57,7 @@ from agent.credential_pool_selection import (
     _serving,
     active_exhaustion,
     borrowed_pool_root,
+    eligible_pool_entries,
     persisted_row,
     sole_credential,
 )
@@ -389,16 +391,28 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         with self._lock:
             return bool(self._usable_rows())
 
-    def has_available(self, *, model: Optional[str] = None) -> bool:
-        """True if at least one entry is not currently in exhaustion cooldown.
+    def has_available(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> bool:
+        """True if at least one entry is not currently in exhaustion cooldown (with ``endpoint_url``: one serving it).
 
-        ``_available_entries`` is not read-only (it prunes aged-out DEAD
-        manual entries and persists), so it must run under ``self._lock``
-        like every other caller or a probe can race a concurrent rotation.
+        ``endpoint_url`` strictly filters, matching ``select()``: an endpoint no entry serves is not
+        available, never "every entry". ``_available_entries`` is not read-only (it prunes aged-out
+        DEAD manual entries and persists), so it must run under ``self._lock`` like every other
+        caller or a probe can race a concurrent rotation.
         """
         with self._lock:
             available, _pending = self._available_entries(model=model, new_selection=True)
-            return bool(available)
+            return bool(_serving(available, endpoint_url))
+
+    def has_available_now(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> bool:
+        """Read-only ``has_available``: the selector's predicate on hydrated rows, never pruning or persisting.
+
+        ``endpoint_url`` strictly filters (no all-endpoints fallback), for callers that must not
+        mutate the pool — a worker receipt's route check.
+        """
+        with self._lock:
+            available = eligible_pool_entries(self._usable_rows(), model=model)
+            return any(not claude_code_row_off(self.provider, entry)
+                       for entry in _serving(available, endpoint_url))
 
     def lift_reopened_cooldowns(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> bool:
         """Clear cooldowns that have elapsed or (Codex) reopened early, then report availability (with ``endpoint_url``:
@@ -413,38 +427,74 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 available, _pending = self._available_entries(clear_expired=True, model=model)
         return bool(_serving(available, endpoint_url))
 
-    def next_available_at(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> Optional[float]:
+    def next_available_at(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,
+                          recorded_only: bool = False) -> Optional[float]:
         """Earliest epoch time (seconds) any entry (with ``endpoint_url``: any entry serving it, if one does) re-enters rotation.
 
         ``None`` when an entry is available now, or when no exhausted entry carries a usable recovery time (empty pool,
         or only ``STATUS_DEAD`` entries). Callers must treat ``None`` as "no wait information".
-        Runs under ``self._lock`` for the same reason as ``has_available``.
+        ``recorded_only`` is a read-only snapshot for a specific route: no resync, endpoint fallback
+        or local retry time. A local retry time is reported as ``None``: see
+        :meth:`next_available_deadline` to tell it apart from no data at all.
         """
+        first, local = self._next_available(
+            model=model, endpoint_url=endpoint_url, read_only=recorded_only)
+        return None if recorded_only and local else first
+
+    def next_available_deadline(self, *, model: Optional[str] = None,
+                                endpoint_url: Optional[str] = None) -> tuple[Optional[float], bool]:
+        """``(deadline, is_local)`` for a durable receipt: the earliest epoch a route entry re-enters
+        rotation, and whether it is a local retry estimate rather than a recorded provider reset.
+
+        Route-scoped and read-only like ``next_available_at(recorded_only=True)``, but a local retry
+        time is returned instead of hidden so a receipt can tell it from "no pool information".
+        ``(None, False)`` when an entry is available now or no entry carries a deadline.
+        """
+        return self._next_available(model=model, endpoint_url=endpoint_url, read_only=True)
+
+    def _next_available(self, *, model: Optional[str], endpoint_url: Optional[str],
+                        read_only: bool) -> tuple[Optional[float], bool]:
         with self._lock:
-            endpoint_url = _endpoint_scope(self._usable_rows(), endpoint_url)
-            available, _pending = self._available_entries(model=model, new_selection=True)
-            if _serving(available, endpoint_url):
-                return None
+            if not read_only:
+                endpoint_url = _endpoint_scope(self._usable_rows(), endpoint_url)
+                available, _pending = self._available_entries(model=model, new_selection=True)
+                if _serving(available, endpoint_url):
+                    return None, False
+            rows = self._usable_rows()
             # Mirror _available_entries: a sole credential's transient throttle cools down in seconds, and the fallback
             # restore gate must not wait an hour for a 60s cooldown.
-            sole_credential = self._is_sole_credential()
-            candidates = [
-                until
-                for until in (
-                    _exhausted_until(entry, sole_credential=sole_credential)
-                    for entry in _serving(self._usable_rows(), endpoint_url)
-                    if entry.last_status == STATUS_EXHAUSTED
-                )
-                if until is not None
-            ]
-            candidates.extend(
-                until
-                for entry in _serving(self._usable_rows(), endpoint_url)
-                if entry.last_status != STATUS_DEAD
-                for until in (model_cooldown_until(entry, model),)
-                if until is not None
-            )
-            return min(candidates) if candidates else None
+            sole = sole_credential(rows)
+            now = time.time()
+            candidates = []
+            for entry in _serving(rows, endpoint_url):
+                if entry.last_status == STATUS_DEAD or claude_code_row_off(self.provider, entry):
+                    continue
+                if entry.auth_type == AUTH_TYPE_API_KEY and not entry.runtime_api_key:
+                    continue
+                if entry.auth_type == AUTH_TYPE_OAUTH and not (entry.access_token or '').strip():
+                    continue
+                # Every hold on one credential must elapse before it serves: its own later account
+                # and model deadline, then the earliest such deadline across the route's entries.
+                account = _exhausted_until(entry, sole_credential=sole) or 0
+                scoped = model_cooldown_until(entry, model) or 0
+                until = max(account, scoped)
+                if until <= now:
+                    return None, False
+                # Rank before filtering: a local timer winning the race doesn't justify
+                # waiting until some other credential's later window.
+                if account >= scoped:
+                    # ``mark_refresh_failed`` records a synthetic 30s timer as a reset time; it is
+                    # this process's retry, not a credential the provider reported.
+                    local = (until != _parse_absolute_timestamp(entry.last_error_reset_at)
+                             or entry.last_error_reason == REFRESH_UNAVAILABLE_REASON)
+                elif model:
+                    local = not (entry.model_cooldown_provider_dated or {}).get(model, False)
+                else:
+                    local = model_hold_is_local(entry, until)
+                candidates.append((until, local))
+            if not candidates:
+                return None, False
+            return min(candidates)
 
     def entries(self) -> list[PooledCredential]:
         with self._lock:
@@ -620,7 +670,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             entry, persist=not changed_owner, id=new_id,
             claude_owner=creds["_owner"], extra=extra,
             access_token=creds["accessToken"], refresh_token=creds.get("refreshToken") or None,
-            expires_at_ms=creds["expiresAt"], model_cooldowns=None, model_cooldown_kinds=None, **_CLEAR_STATUS,
+            expires_at_ms=creds["expiresAt"], model_cooldowns=None, model_cooldown_kinds=None,
+            model_cooldown_provider_dated=None, **_CLEAR_STATUS,
         )
 
     def _sync_anthropic_entry_from_credentials_file(
@@ -1390,7 +1441,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return None
         if not cleared or cleared <= (entry.last_status_at or 0.0):
             return None
-        return {"status_cleared_at": cleared, **{f: row.get(f) or None for f in ("model_cooldowns", "model_cooldown_kinds")}}
+        return {"status_cleared_at": cleared, **{f: row.get(f) or None for f in (
+            "model_cooldowns", "model_cooldown_kinds", "model_cooldown_provider_dated")}}
 
     def _resync_stale_entry(self, entry: PooledCredential, *, new_selection: bool = False) -> PooledCredential:
         """Re-read an exhausted/DEAD singleton-seeded entry from its token authority.

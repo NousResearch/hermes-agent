@@ -185,15 +185,8 @@ def _chromium_missing_hint() -> str:
 
 
 def _resolve_executable() -> Optional[str]:
-    from hermes_cli.browser_runtime import chromium_executable
-    exe = chromium_executable()
-    if not exe:
-        return None
-    if os.path.isfile(exe):
-        return exe
-    from hermes_platform.resolver import locate_command
-    found = locate_command(exe).command  # a bare command name pinned in browser.executable_path
-    return found[0] if found else None
+    from hermes_cli.browser_runtime import resolved_chromium_executable
+    return resolved_chromium_executable()
 
 
 def _explicit_executable_configured(chromium_executable) -> bool:
@@ -201,20 +194,37 @@ def _explicit_executable_configured(chromium_executable) -> bool:
     return chromium_executable(allow_override=True) != chromium_executable(allow_override=False)
 
 
-def _maybe_autoinstall_chromium() -> bool:
-    """One-shot ``pm.ensure("chromium")`` (a failed ~170 MB download must not retry per call). Docker
-    supplies the binary, Termux has no PM Chromium, and an explicit executable is the user's choice."""
-    global _autoinstall_attempted
-    if _autoinstall_attempted:
+def chromium_installs_on_first_use() -> bool:
+    """Whether the next launch without a Chromium would download PM's. Read-only."""
+    if _autoinstall_attempted or not _chromium_autoinstall_allowed():
         return False
-    _autoinstall_attempted = True
+    from pm import is_installed
+    # An entry PM still records without its executable is damage, which a lazy install does not repair.
+    return not is_installed("chromium")
+
+
+def _chromium_autoinstall_allowed() -> bool:
+    """Docker supplies the binary, Termux and musl have no PM Chromium, and an explicit executable is
+    the user's choice."""
     from hermes_cli.browser_runtime import chromium_executable
     from hermes_constants import is_termux
     if running_in_docker() or is_termux() or _explicit_executable_configured(chromium_executable):
         return False
-    from pm import InstallError, ensure, lazy_installs_allowed
-    if not lazy_installs_allowed():
+    from pm import current_target, get_package, lazy_installs_allowed
+    return get_package("chromium").missing_reason(current_target()) is None and lazy_installs_allowed()
+
+
+def _maybe_autoinstall_chromium() -> bool:
+    """One-shot ``pm.ensure("chromium")`` (a failed ~170 MB download must not retry per call)."""
+    global _autoinstall_attempted
+    # Only an eligible launch spends the attempt: another profile in this process may be allowed to download.
+    if _autoinstall_attempted or not _chromium_autoinstall_allowed():
         return False
+    with _lock:
+        if _autoinstall_attempted:
+            return False
+        _autoinstall_attempted = True
+    from pm import InstallError, ensure
     logger.info("browser: installing PM's pinned Chromium")
     try:
         ensure("chromium")

@@ -1,5 +1,6 @@
 import type { BrowserWindow, WebContents } from 'electron'
 
+import { isAskingIn } from './app-question'
 import { browserNavOwner } from './browser-nav-gesture'
 import { isHardReloadChord } from './preview-guest-escape'
 import { commandFocusedGuest } from './preview-guest-offscreen'
@@ -72,7 +73,7 @@ function claimHardReload(window: BrowserWindow): void {
 
     event.preventDefault()
 
-    if (!input.isAutoRepeat) {
+    if (!input.isAutoRepeat && !isAskingIn(window.webContents)) {
       const { webContents } = window
       const requestId = requestPreviewNav(window, 'hard-reload')
       setTimeout(() => notePreviewNavClaim(webContents, requestId, false), HARD_RELOAD_ANSWER_MS)
@@ -129,7 +130,7 @@ export function notePreviewNavClaim(sender: WebContents, requestId: number, clai
 export function installBrowserNavGestures(window: BrowserWindow, host: BrowserNavHost): void {
   claimHardReload(window)
   window.on('swipe', (_event, direction) => {
-    if (direction !== 'left' && direction !== 'right') {
+    if ((direction !== 'left' && direction !== 'right') || isAskingIn(window.webContents)) {
       return
     }
 
@@ -148,6 +149,12 @@ export function installBrowserNavGestures(window: BrowserWindow, host: BrowserNa
 
   window.on('app-command', (event, command) => {
     if (command !== 'browser-backward' && command !== 'browser-forward') {
+      return
+    }
+
+    if (isAskingIn(window.webContents)) {
+      event.preventDefault()
+
       return
     }
 

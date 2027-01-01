@@ -454,6 +454,8 @@ export interface MessagingPlatformInfo {
   /** Served secondary under a multiplexed gateway: the /p/<profile>/ URL on the shared listener
    *  the client (or vendor console) must call. Null for standalone and default-profile platforms. */
   ingress_url?: null | string
+  /** With `error_code: 'plugin_load_failed'`: the Python package the plugin did not find, when that is the cause. */
+  missing_module?: null | string
   name: string
   /** Team Gateway's shared bot carries this platform: setup links a chat account to it. */
   relay_fronted?: boolean
@@ -654,6 +656,8 @@ export interface PaginatedSessions {
   /** Saved gateways this all-profiles answer holds no rows from (not connected, or their read
    *  failed): their known rows are kept, not dropped. Set by the native app's main process. */
   uncovered_connections?: string[]
+  /** By covered connection: the agents it was asked for and could not read. Read it through `agentReads`. */
+  unread_agents?: Record<string, string[]>
   /** Each machine's own `profile_totals`, by connection id, when the answer spans machines. */
   agent_totals?: Record<string, Record<string, number>>
 }
@@ -1282,6 +1286,8 @@ export interface ProfilesResponse {
   profiles: ProfileInfo[]
   /** Absent on older backends. */
   unfinished_deletes?: UnfinishedProfileDelete[]
+  /** This gateway answers `POST /api/profiles/sessions/locate`. Absent on older backends. */
+  locate_sessions?: boolean
 }
 
 export interface SkillInfo extends Partial<CatalogManagedInstallation> {
@@ -1295,6 +1301,11 @@ export interface SkillInfo extends Partial<CatalogManagedInstallation> {
   /** 'agent' = learned/local (editable), 'bundled' = ships with Hermes, 'hub' = installed,
    * 'external' = mounted from skills.external_dirs (externally authored, still editable). */
   provenance?: 'agent' | 'bundled' | 'external' | 'hub' | 'provider'
+  /** The skill's folder on its machine. Absent on older backends. */
+  path?: string
+  /** The name a hub install is recorded under (its folder), which update and removal act on; null for any
+   *  other skill. Absent on older backends. */
+  hub_name?: string | null
   /** User lock: the AGENT may not change this skill (the user still can). Absent on older backends. */
   locked?: boolean
   /** Set when the installed skill is on the revocation list and cannot load. */

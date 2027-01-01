@@ -300,6 +300,11 @@ session, `hermes computer-use doctor`, the permissions status check and
 `/Applications` copy is needed, and a different-version one there is not
 used.
 
+With the cursor overlay off (the macOS default), Hermes asks the shared
+driver to skip its own “Set up Cua Driver” window, which can freeze
+on “All set.” macOS still prompts for missing permissions in System Settings,
+and the driver still waits for both grants.
+
 Each MCP transport owns a private lifecycle session inside its runtime. A
 public session name is only a label for cursor identity and session-scoped
 state. It does not select, share, or keep a runtime alive. Turning `/yolo` off,

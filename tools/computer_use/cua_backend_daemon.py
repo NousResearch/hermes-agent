@@ -253,7 +253,11 @@ def _start_standard_daemon(driver_cmd: Optional[str]) -> tuple[bool, str]:
     serve_args = _driver._mcp_args_with_overlay_flag(["serve"], driver_cmd=driver_cmd)
     if (remaining := left()) <= 0:
         return False, f"checking {app_path} used up its {_STANDARD_DAEMON_START_TIMEOUT_SECONDS:.0f}s start budget"
-    launched = _cb()._run_quiet(["/usr/bin/open", "-n", "-g", "-a", app_path, "--args", *serve_args],
+    # With --no-overlay, cua-driver 0.82.1 joins its worker after setup instead of running AppKit.
+    # The guide's final orderOut: can then leave a frozen “All set” panel. Keep the TCC gate and
+    # System Settings prompts, but tell LaunchServices not to show the driver's own guide window.
+    panel_env = ["--env", "CUA_DRIVER_RS_PERMISSIONS_PANEL=0"] if "--no-overlay" in serve_args else []
+    launched = _cb()._run_quiet(["/usr/bin/open", "-n", "-g", "-a", app_path, *panel_env, "--args", *serve_args],
                                 timeout=remaining, env=env, swallow=_QUIET_ERRORS)
     if launched is None or launched.returncode != 0:
         reason = (getattr(launched, "stderr", "") or "").strip() or "open failed"

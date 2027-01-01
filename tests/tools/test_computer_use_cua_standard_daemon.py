@@ -53,7 +53,7 @@ def _pinned_driver(tmp_path) -> tuple[str, str]:
 @pytest.fixture
 def mac(monkeypatch):
     monkeypatch.setattr(cua_backend_daemon, "_validate_cua_driver_app_signature", lambda app, timeout: None)
-    monkeypatch.setattr(cua_backend_daemon._driver, "_mcp_args_with_overlay_flag", lambda args, driver_cmd="": list(args))
+    monkeypatch.setattr(cua_backend_daemon._driver, "_cua_driver_supports_no_overlay", lambda cmd: True)
     monkeypatch.setattr(cua_backend_daemon.time, "sleep", lambda s: None)
 
     def install(fake: _FakeDriver) -> _FakeDriver:
@@ -64,13 +64,20 @@ def mac(monkeypatch):
 
 
 @pytest.mark.platforms("macos")
-def test_starts_the_daemon_from_the_pinned_bundle_not_applications(mac, tmp_path):
+@pytest.mark.parametrize("no_overlay", [True, False])
+def test_starts_the_daemon_from_the_pinned_bundle_not_applications(mac, monkeypatch, tmp_path, no_overlay):
+    """Without the AppKit overlay loop, suppress only the guide window, never the permission gate."""
     driver, app = _pinned_driver(tmp_path)
     fake = mac(_FakeDriver(running=False))
+    monkeypatch.setattr(cua_backend, "_cua_no_overlay", lambda: no_overlay)
 
     assert cua_backend_daemon.ensure_standard_daemon_from_pinned_app(driver) is True
 
-    assert fake.opens() == [["/usr/bin/open", "-n", "-g", "-a", app, "--args", "serve"]]
+    launch = ["/usr/bin/open", "-n", "-g", "-a", app]
+    if no_overlay:
+        launch += ["--env", "CUA_DRIVER_RS_PERMISSIONS_PANEL=0"]
+    serve = ["serve", "--no-overlay"] if no_overlay else ["serve"]
+    assert fake.opens() == [[*launch, "--args", *serve]]
     assert not any("/Applications/CuaDriver.app" in " ".join(c) for c in fake.calls)
 
 

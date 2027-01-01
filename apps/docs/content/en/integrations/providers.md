@@ -1544,6 +1544,49 @@ You can also select named custom providers from the interactive `hermes model` m
 
 ---
 
+#### One profile, two inference hosts
+
+If a workstation runs Hermes and a second machine only runs a model server, there is no need to create another Hermes profile or copy its session database. Keep Hermes on the workstation, and configure a named provider for each inference endpoint. This is different from connecting Desktop to a second Hermes gateway: the agent, tools, sessions and memory still belong to the original profile; only model inference is routed to the selected server.
+
+For example, both hosts can expose the same model ID but allocate different context windows:
+
+```yaml
+providers:
+  workstation:
+    api: http://127.0.0.1:8090/v1
+    key_env: WORKSTATION_LLM_KEY
+    transport: chat_completions
+    default_model: my-local-model
+    models:
+      my-local-model:
+        context_length: 131072
+  compute:
+    api: https://compute.example.invalid/v1
+    key_env: COMPUTE_LLM_KEY
+    transport: chat_completions
+    default_model: my-local-model
+    models:
+      my-local-model:
+        context_length: 65536
+
+model:
+  provider: custom:workstation
+  default: my-local-model
+```
+
+Replace the example endpoint, model IDs and context lengths with the servers' actual values. Set each key in the Hermes process environment or the profile's `.env`; don't commit keys to the configuration. Use a private, authenticated network route to the remote inference server. The remote server receives the model inputs, including conversation text and any tool results included in the request.
+
+Choose the provider explicitly, even when the model IDs are identical:
+
+```text
+/model custom:compute:my-local-model
+/model custom:workstation:my-local-model
+```
+
+The per-provider model entries describe each server's configured window, not the maximum supported by the model weights. An existing conversation may need compression when moving to a smaller window; start a new session if you want to avoid compressing the current conversation. The selected provider can become the saved default; check the active provider and context after switching. A provider switch does not itself set up automatic load balancing or delegation. A separate [Desktop gateway connection](../user-guide/multi-connection-desktop.md) is useful when you actually want to use a different Hermes instance.
+
+---
+
 ### Cookbook: Together AI, Groq, Perplexity
 
 The cloud providers listed in [Other Compatible Providers](#other-compatible-providers) all speak OpenAI's REST dialect, so they wire up the same way under the `providers:` dict. Three worked recipes follow. Each drops into `~/.hermes/config.yaml` and the matching API key goes in `~/.hermes/.env`.

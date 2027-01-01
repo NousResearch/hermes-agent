@@ -354,7 +354,11 @@ const TranscriptPane = memo(function TranscriptPane({
       )}
 
       {!nativeMode && (
-        <TranscriptFindScroller offsets={transcript.virtualHistory.offsets} scrollRef={transcript.scrollRef} />
+        <TranscriptFindScroller
+          count={transcript.historyItems.length}
+          offsets={transcript.virtualHistory.offsets}
+          scrollRef={transcript.scrollRef}
+        />
       )}
     </>
   )

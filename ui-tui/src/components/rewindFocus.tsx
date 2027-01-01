@@ -4,6 +4,7 @@ import { type RefObject, useEffect, useRef } from 'react'
 
 import { $backtrackPrime, $pendingRewind } from '../app/backtrackStore.js'
 import { $rewindFocus, $rewindScrollRestore, rewindFocusIndex } from '../app/rewindFocusStore.js'
+import { upperBound } from '../hooks/useVirtualHistory/geometry.js'
 import { useT } from '../i18n/useT.js'
 import type { Msg } from '../types.js'
 
@@ -16,6 +17,7 @@ export function RewindFocusScroller({ messages, offsets, scrollRef }: RewindFocu
   return (
     <FocusRowScroller
       active={Boolean(focus)}
+      count={messages.length}
       offsets={offsets}
       restore={takeRewindRestore}
       row={rewindFocusIndex(messages, focus)}
@@ -32,17 +34,18 @@ const takeRewindRestore = () => {
   return restore
 }
 
-/** Scroll so transcript `row` sits a few lines below the viewport top while `active`; the position
- *  from when it became active is remembered and returned to on close when `restore()` says so. */
-export function FocusRowScroller({ active, offsets, restore, row, scrollRef }: FocusRowScrollerProps) {
+/** Scroll so transcript `row` sits a few lines below the viewport top while `active`; the place on
+ *  screen when it became active is remembered and returned to on close when `restore()` says so. */
+export function FocusRowScroller({ active, count, offsets, restore, row, scrollRef }: FocusRowScrollerProps) {
   const top = row >= 0 ? offsets[row] : undefined
-  const origin = useRef<null | { sticky: boolean; top: number }>(null)
+  const origin = useRef<null | { at: RowPlace; sticky: boolean }>(null)
+  const aim = useRef<null | { intent: number; row: number; width: number }>(null)
 
   useEffect(() => {
     const scroll = scrollRef.current
 
     if (active && !origin.current && scroll) {
-      origin.current = { sticky: scroll.isSticky(), top: scroll.getScrollTop() }
+      origin.current = { at: rowPlaceAt(offsets, count, scroll.getScrollTop()), sticky: scroll.isSticky() }
     }
 
     if (!active && origin.current) {
@@ -51,18 +54,62 @@ export function FocusRowScroller({ active, offsets, restore, row, scrollRef }: F
       origin.current = null
 
       if (restore()) {
-        back.sticky ? scroll?.scrollToBottom() : scroll?.scrollTo(back.top)
+        back.sticky ? scroll?.scrollToBottom() : scroll?.scrollTo(rowPlaceTop(offsets, count, back.at))
       }
     }
-  }, [active, restore, scrollRef])
+  }, [active, count, offsets, restore, scrollRef])
 
   useEffect(() => {
-    if (top !== undefined) {
-      scrollRef.current?.scrollTo(Math.max(0, top - 2))
+    const scroll = scrollRef.current
+
+    if (top === undefined || !scroll) {
+      aim.current = null
+
+      return
     }
-  }, [scrollRef, top])
+
+    // Same row, new offset: rows above it were measured, so aim again. Not after the reader scrolled
+    // away, and not across a width change, where a scroll request would end the transcript's own hold
+    // on the reading place (ReadingPlaceKeeper) while the rows are still being measured.
+    if (aim.current?.row === row) {
+      const { intent, width } = aim.current
+
+      if (scroll.getScrollIntent() !== intent || scroll.getViewportWidth() !== width) {
+        aim.current = { intent: -1, row, width }
+
+        return
+      }
+    }
+
+    scroll.scrollTo(Math.max(0, top - 2))
+    aim.current = { intent: scroll.getScrollIntent(), row, width: scroll.getViewportWidth() }
+  }, [row, scrollRef, top])
 
   return null
+}
+
+/** A viewport top as `line` rows into transcript row `row` of `height` rows, so it survives a reflow.
+ *  `row === count` is the reply still streaming below the last row. */
+interface RowPlace {
+  height: number
+  line: number
+  row: number
+}
+
+const rowHeight = (offsets: ArrayLike<number>, count: number, row: number) =>
+  row < count ? (offsets[row + 1] ?? 0) - (offsets[row] ?? 0) : 0
+
+function rowPlaceAt(offsets: ArrayLike<number>, count: number, top: number): RowPlace {
+  const row = Math.max(0, upperBound(offsets, top, count + 1) - 1)
+
+  return { height: rowHeight(offsets, count, row), line: top - (offsets[row] ?? 0), row }
+}
+
+function rowPlaceTop(offsets: ArrayLike<number>, count: number, { height, line, row }: RowPlace) {
+  const now = rowHeight(offsets, count, row)
+  const into = height > 0 && now > 0 ? Math.min(now - 1, Math.round((line / height) * now)) : line
+
+  return (offsets[row] ?? 0) + into
 }
 
 /** The focused row's index in `messages`, -1 when not browsing (drawn in reverse video). */
@@ -86,6 +133,8 @@ export function useBacktrackHint(): null | string {
 
 interface FocusRowScrollerProps {
   active: boolean
+  /** Transcript rows; `offsets` has one more entry, the end of the last row. */
+  count: number
   offsets: ArrayLike<number>
   restore: () => boolean
   row: number

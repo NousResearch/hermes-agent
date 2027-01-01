@@ -85,12 +85,13 @@ const takeFindRestore = () => {
 }
 
 /** Keeps the `/find` match in view (the transcript side of `TranscriptFind`). */
-export function TranscriptFindScroller({ offsets, scrollRef }: TranscriptFindScrollerProps) {
+export function TranscriptFindScroller({ count, offsets, scrollRef }: TranscriptFindScrollerProps) {
   const focus = useStore($findFocus)
 
   return (
     <FocusRowScroller
       active={focus !== null}
+      count={count}
       offsets={offsets}
       restore={takeFindRestore}
       row={focus ?? -1}
@@ -110,6 +111,7 @@ interface TranscriptFindProps {
 }
 
 interface TranscriptFindScrollerProps {
+  count: number
   offsets: ArrayLike<number>
   scrollRef: RefObject<null | ScrollBoxHandle>
 }

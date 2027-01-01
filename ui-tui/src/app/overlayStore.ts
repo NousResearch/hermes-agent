@@ -202,6 +202,7 @@ export const resetFlowOverlays = () =>
     ambient: $overlayState.get().ambient,
     connection: $overlayState.get().connection,
     connectors: $overlayState.get().connectors,
+    find: $overlayState.get().find,
     mail: $overlayState.get().mail,
     widget: $overlayState.get().widget,
     journey: $overlayState.get().journey,

@@ -233,6 +233,22 @@ const VOICE_SECTION_OF = new Map([
   ['nous', 'openai']
 ])
 
+function liveFieldVisible(
+  engine: string,
+  config: HermesConfigRecord,
+  autoMode: VoiceFieldOptions['live'],
+  liveEngineCards: boolean
+): boolean {
+  // Portal keeps every live editor mounted for deep links and edits during a status refresh.
+  if (liveEngineCards && isLiveEngineMode(engine)) {
+    return true
+  }
+
+  const mode = normalize(getNested(config, 'voice.voice_chat_mode')).replace('_', '-')
+
+  return (!mode || mode === 'auto' ? autoMode : mode) === engine
+}
+
 export function voiceFieldVisible(
   key: string,
   config: HermesConfigRecord,
@@ -248,17 +264,7 @@ export function voiceFieldVisible(
   const live = /^voice\.([^.]+_live)\./.exec(key)
 
   if (live) {
-    const engine = live[1].replace('_', '-')
-
-    // Keep these editors mounted for deep links and edits while the status refreshes.
-    if (liveEngineCards && isLiveEngineMode(engine)) {
-      return true
-    }
-
-    const mode = normalize(getNested(config, 'voice.voice_chat_mode')).replace('_', '-')
-    const effective = !mode || mode === 'auto' ? options?.live : mode
-
-    return effective === engine
+    return liveFieldVisible(live[1].replace('_', '-'), config, options?.live, liveEngineCards)
   }
 
   const match = /^(tts|stt)\.([^.]+)\./.exec(key)

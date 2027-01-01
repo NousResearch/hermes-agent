@@ -82,11 +82,13 @@ def test_live_running_record_is_not_reclaimed(tmp_path, monkeypatch):
     own_id = update_receipt._current.get().data["update_id"]
     for path in (tmp_path / "logs/update_receipts").glob("*.json"):
         data = json.loads(path.read_text())
-        from hermes_cli.process_identity import _process_create_time
+        from hermes_cli.process_identity import _process_create_time, _verified_boot_start
 
         parent_time = _process_create_time(os.getppid())
+        parent_boot = _verified_boot_start(os.getppid(), parent_time)
         data.update(pid=os.getppid(), writer_pid=os.getppid(),
-                    pid_create_time=parent_time, writer_create_time=parent_time)
+                    pid_create_time=parent_time, writer_create_time=parent_time,
+                    pid_boot_start=parent_boot, writer_boot_start=parent_boot)
         path.write_text(json.dumps(data))
     assert update_receipt.reconcile_interrupted_runs() == []
     (archived,) = (tmp_path / "logs/update_receipts").glob(f"update_*_{own_id}.json")
@@ -133,11 +135,19 @@ def test_failed_config_migration_is_owed_and_later_maintenance_runs(tmp_path, mo
 
     calls = []
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from hermes_cli import update_windows_acl
+    monkeypatch.setattr(update_windows_acl, "repair_windows_home_acl", lambda: calls.append("repair_windows_home_acl"))
     for name in ("_verify_and_restore_state_dbs_post_update", "_invalidate_live_plugin_catalog_caches",
                  "_print_bundled_skills_sync_report", "_sync_profiles_after_update"):
         monkeypatch.setattr(maint, name, lambda name=name: calls.append(name))
     monkeypatch.setattr("hermes_cli.gitlock.fetch_full_commit_graph", lambda *a, **kw: False)
     monkeypatch.setattr("hermes_cli.model_catalog.seed_cache_from_checkout", lambda root: False)
+
+    def broken_graph_refresh(root):
+        calls.append(("commit_graph", root))
+        raise OSError("fork failed")  # a refresh that cannot start must not fail or owe anything
+
+    monkeypatch.setattr("hermes_cli.git_commit_graph.spawn_commit_graph_refresh", broken_graph_refresh)
 
     def broken_migration(**kwargs):
         raise SystemExit(1)  # a migration helper that exits must not fail the committed update
@@ -151,6 +161,8 @@ def test_failed_config_migration_is_owed_and_later_maintenance_runs(tmp_path, mo
         assume_yes=True, gateway_mode=False, pre_update_snapshot_id=None,
         had_desktop_app_before_update=False, pre_update_version=None, followups=owed) is True
     assert [step for step, _ in owed] == ["config_migration"]
+    assert calls[0] == "repair_windows_home_acl"
+    assert ("commit_graph", update_cmd._m().PROJECT_ROOT) in calls
     assert calls[-2:] == ["verdict", "notices"]
     assert "⚠ Update follow-up 'config_migration'" in capsys.readouterr().out
     update_receipt.finalize_update_receipt("success")

@@ -38,6 +38,7 @@ import os
 import sys
 import tempfile
 import threading
+from typing import Any
 import time
 import traceback
 
@@ -131,7 +132,6 @@ class _OAStream:
 def patched_create(self, *a, **kw):
     msgs = kw.get("messages") or []
     import re as _re
-    first = msgs[0] if msgs else {}
     sysm = next((m for m in msgs if m.get("role") == "system"), None)
     nonsys = [m for m in msgs if m.get("role") != "system"]
     f0 = nonsys[0] if nonsys else {}
@@ -164,7 +164,7 @@ else:
 if API_MODE == "chat_completions": Completions.create = patched_create
 
 import agent.prompt_caching as _pc
-_pc.effective_cache_ttl = lambda ttl, *, model="", provider="": ARGS.ttl  # the probe pins the TTL; user config must not leak in
+_pc.effective_cache_ttl = lambda ttl, *, model="", provider="", auto=False: ARGS.ttl  # the probe pins the TTL; user config must not leak in
 from run_agent import AIAgent
 import itertools
 def creds():
@@ -193,7 +193,7 @@ TASK = (f"You are testing a tool loop. In {WORKDIR} there are part0.txt..part5.t
 def worker(w):
     TLS.worker = w
     try:
-        extra = dict(providers_allowed=[ARGS.pin], provider_sort=None) if (ARGS.pin and PROVIDER == "openrouter") else {}
+        extra: dict[str, Any] = dict(providers_allowed=[ARGS.pin], provider_sort=None) if (ARGS.pin and PROVIDER == "openrouter") else {}
         a = AIAgent(api_key=CRED["api_key"], base_url=CRED["base_url"], provider=CRED["provider"], **extra,
                     api_mode=API_MODE, model=MODEL, session_id=f"cacheprobe-{PROVIDER}-{ARGS.wire or API_MODE}-{N}-{w}",
                     platform="cli", quiet_mode=True, skip_context_files=True, skip_memory=True, save_trajectories=False,

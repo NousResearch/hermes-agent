@@ -31,6 +31,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from gateway.platforms.helpers import MD_LINK_LABEL, unescape_md_link_label
+
 # Slack Block Kit hard limits (https://docs.slack.dev/reference/block-kit/blocks)
 MAX_BLOCKS = 50
 MAX_SECTION_TEXT = 3000
@@ -48,7 +50,8 @@ Block = dict[str, Any]
 
 _HR_RE = re.compile(r"^\s{0,3}([-*_])(?:\s*\1){2,}\s*$")
 _HEADER_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
-_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+# No backtick after a backtick run: "```pip install x```" alone on a line is inline code, not an opener.
+_FENCE_RE = re.compile(r"^\s*(`{3,}(?![^`]*`)|~{3,})(.*)$")
 _ORDERED_RE = re.compile(r"^(\s*)(\d+)[.)]\s+(.*)$")
 _BULLET_RE = re.compile(r"^(\s*)[-*+]\s+(.*)$")
 _QUOTE_RE = re.compile(r"^\s{0,3}>\s?(.*)$")
@@ -74,15 +77,47 @@ def _indent_level(spaces: str) -> int:
 
 # Order matters: code first (opaque), then links, then emphasis.
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
-_LINK_RE = re.compile(r"(?<!!)\[([^\]]+)\]\(([^()\s]+(?:\([^()]*\)[^()\s]*)*)\)")
+_LINK_RE = re.compile(r"(?<!!)\[(" + MD_LINK_LABEL + r")\]\(([^()\s]+(?:\([^()]*\)[^()\s]*)*)\)")
 # Slack mrkdwn autolink: <scheme:target> or <scheme:target|label>.
-# Mentions (<@U…>, <#C…>, <!here>) have no scheme: and stay as text.
 _SLACK_LINK_RE = re.compile(
     r"<([a-zA-Z][a-zA-Z0-9+.\-]*:[^>|]+)(?:\|([^>]+))?>"
+)
+# Slack mention tokens carry no scheme: <@U…> (user), <#C…> (channel, with an
+# optional |name label), <!subteam^S…> (usergroup) and <!here|!channel|!everyone>
+# (broadcast). rich_text does not interpret mrkdwn, so these must become
+# user/channel/broadcast/usergroup elements — as plain text Slack renders the
+# token literally.
+_SLACK_MENTION_RE = re.compile(
+    r"<(@[A-Z0-9]+|#[A-Z0-9]+|!subteam\^[A-Z0-9]+|!(?:here|channel|everyone))(?:\|[^>]*)?>"
 )
 _BOLD_RE = re.compile(r"(?:\*\*|__)(.+?)(?:\*\*|__)")
 _ITALIC_RE = re.compile(r"(?<![\*_])(?:\*|_)(?![\*_\s])(.+?)(?<![\*_\s])(?:\*|_)(?![\*_])")
 _STRIKE_RE = re.compile(r"~~(.+?)~~")
+# rich_text ``text`` elements are literal: a ``:tada:`` shortcode that mrkdwn would render
+# stays as colons unless emitted as an ``emoji`` element. Needs a letter and a non-word
+# boundary on both sides so ``10:30:45`` and ``pkg:mod:fn`` are left alone.
+# URLs and code spans match first so a ``:id:`` inside them stays literal.
+_EMOJI_SHORTCODE_RE = re.compile(
+    r"https?://\S+|(?<!`)(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)"
+    r"|(?<![\w:]):(?P<name>(?:(?=[a-z0-9_+-]*[a-z])[a-z0-9_+-]+|[+-]1)(?:::skin-tone-[2-6])?):(?![\w:])")
+_EMOJI_PLACEHOLDER_RE = re.compile(r"\x00E(\d+)\x00")
+
+
+def _mention_element(body: str) -> Optional[dict[str, Any]]:
+    """Map a Slack mention token body (without the angle brackets) to a rich_text element.
+
+    ``@U…`` -> user, ``#C…`` -> channel, ``!subteam^S…`` -> usergroup,
+    ``!here``/``!channel``/``!everyone`` -> broadcast.
+    Returns None for anything else, so the caller can emit the raw token as text."""
+    if body.startswith("@"):
+        return {"type": "user", "user_id": body[1:]}
+    if body.startswith("#"):
+        return {"type": "channel", "channel_id": body[1:]}
+    if body.startswith("!subteam^"):
+        return {"type": "usergroup", "usergroup_id": body[len("!subteam^"):]}
+    if body.startswith("!"):
+        return {"type": "broadcast", "range": body[1:]}
+    return None
 
 
 def _inline_elements(text: str) -> list[dict[str, Any]]:
@@ -91,13 +126,42 @@ def _inline_elements(text: str) -> list[dict[str, Any]]:
     Unmatched markup is emitted verbatim as plain text, so this never loses characters."""
     elements: list[dict[str, Any]] = []
 
-    def emit_text(s: str, style: Optional[dict[str, bool]] = None) -> None:
+    # Shortcodes are stashed behind placeholders before any other pass: the italic regex
+    # would otherwise claim ``_check_`` inside ``:white_check_mark:``. Link text gets the
+    # literal back; everything else emits an ``emoji`` element.
+    emoji_names: list[str] = []
+
+    def _stash_emoji(m: re.Match[str]) -> str:
+        if not m["name"]:
+            return m.group(0)
+        emoji_names.append(m["name"])
+        return f"\x00E{len(emoji_names) - 1}\x00"
+
+    text = _EMOJI_SHORTCODE_RE.sub(_stash_emoji, text)
+
+    def _literal(s: str) -> str:
+        return _EMOJI_PLACEHOLDER_RE.sub(lambda m: f":{emoji_names[int(m.group(1))]}:", s)
+
+    def _emit_literal(s: str, style: Optional[dict[str, bool]]) -> None:
         if not s:
             return
         el: dict[str, Any] = {"type": "text", "text": s}
         if style:
             el["style"] = style
         elements.append(el)
+
+    def emit_text(s: str, style: Optional[dict[str, bool]] = None) -> None:
+        if not s:
+            return
+        if style and style.get("code"):
+            _emit_literal(_literal(s), style)
+            return
+        pos = 0
+        for m in _EMOJI_PLACEHOLDER_RE.finditer(s):
+            _emit_literal(s[pos : m.start()], style)
+            elements.append({"type": "emoji", "name": emoji_names[int(m.group(1))]})
+            pos = m.end()
+        _emit_literal(s[pos:], style)
 
     # Tokenize by the highest-priority markers first using a single scan.
     # We recursively split on code, then links, then emphasis to keep spans
@@ -111,7 +175,7 @@ def _inline_elements(text: str) -> list[dict[str, Any]]:
             pos = m.end()
         _walk_links(s[pos:], style)
     def _emit_link(url: str, text: str, style: dict[str, bool]) -> None:
-        link_el: dict[str, Any] = {"type": "link", "url": url, "text": text}
+        link_el: dict[str, Any] = {"type": "link", "url": _literal(url), "text": _literal(text)}
         if style:
             link_el["style"] = dict(style)
         elements.append(link_el)
@@ -120,13 +184,16 @@ def _inline_elements(text: str) -> list[dict[str, Any]]:
         pos = 0
         for m in _LINK_RE.finditer(s):
             _walk_slack_links(s[pos : m.start()], style)
-            _emit_link(m.group(2), m.group(1), style)
+            _emit_link(m.group(2), unescape_md_link_label(m.group(1)), style)
             pos = m.end()
         _walk_slack_links(s[pos:], style)
 
     def _walk_slack_links(s: str, style: dict[str, bool]) -> None:
         # rich_text does not interpret mrkdwn. Agents often emit <url|label>
         # (works in section/mrkdwn; was literal in lists/quotes/table cells).
+        # Mention labels are dropped from the element anyway; strip them first
+        # so a label like |dev_ops_alerts is not split by the italic regex.
+        s = _SLACK_MENTION_RE.sub(lambda m: f"<{m.group(1)}>", s)
         pos = 0
         for m in _SLACK_LINK_RE.finditer(s):
             _walk_emphasis(s[pos : m.start()], style)
@@ -147,9 +214,21 @@ def _inline_elements(text: str) -> list[dict[str, Any]]:
                 _walk_emphasis(m.group(1), inner_style)
                 _walk_emphasis(s[m.end() :], style)
                 return
-        emit_text(s, dict(style) if style else None)
+        # Base case: split on mention tokens at the leaf so emphasis spans
+        # wrapping a mention are kept intact, while mentions themselves
+        # remain unstyled (Slack rejects styled mention elements).
+        pos = 0
+        for m in _SLACK_MENTION_RE.finditer(s):
+            emit_text(s[pos : m.start()], dict(style) if style else None)
+            element = _mention_element(m.group(1))
+            if element is not None:
+                elements.append(element)
+            else:
+                emit_text(m.group(0), dict(style) if style else None)
+            pos = m.end()
+        emit_text(s[pos:], dict(style) if style else None)
     walk(text, {})
-    return elements or [{"type": "text", "text": text}]
+    return elements or [{"type": "text", "text": _literal(text)}]
 
 
 # ----------------------------------------------------------------------------
@@ -217,7 +296,7 @@ def _list_block(items: list[tuple[int, bool, str]]) -> Block:
     cur_key: Optional[tuple[int, bool]] = None
     for indent, ordered, text in items:
         key = (indent, ordered)
-        if key != cur_key:
+        if cur is None or key != cur_key:
             cur = {
                 "type": "rich_text_list", "style": "ordered" if ordered else "bullet",
                 "indent": indent, "elements": []}

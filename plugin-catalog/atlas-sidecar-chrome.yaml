@@ -1,0 +1,215 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Atlas Omnia
+name: atlas-sidecar-chrome
+title: "Sidecar for Chrome"
+repo: https://github.com/AtlasOmnia/sidecar-chrome
+subdir: plugins/atlas-sidecar-chrome
+docs_url: https://github.com/AtlasOmnia/sidecar-chrome/tree/e45c6eab5a167a9ea115ff340d7c70e22a612074#readme
+sha: "e45c6eab5a167a9ea115ff340d7c70e22a612074"
+version: "0.4.6.2"
+description: >-
+  Sidecar for Chrome by Atlas Omnia — your Hermes agent works in your own signed-in Chrome,
+  with chat, action approvals and settings in Chrome's side panel. 48 chrome_* tools
+  (toolset sidecar-chrome) read pages, find controls, navigate, click, type, take
+  screenshots, manage the agent's own tabs and upload files from approved folders;
+  chrome_ready checks readiness for cron jobs, and draft-only chrome_mail_* tools work
+  in Outlook on the web and never send. No page-JavaScript evaluation tool and no
+  debugger permission. Setup: install by catalog name (hermes plugins install
+  atlas-sidecar-chrome), which installs this pinned commit; the README's Git-URL command
+  is an alternative that installs the repository's current default branch instead.
+  Hermes installs only the plugin, which must load inside the Hermes gateway
+  (plugins.isolation: in_process). For this source revision build the companion extension
+  with scripts/package_extension.py or load its extension/ directory directly. The older
+  published 0.4.6.2 ZIP does not contain the new always-confirm download-open behavior.
+  The manifest version is unchanged; identify source builds by revision and checksum.
+  Published releases remain at https://github.com/AtlasOmnia/sidecar-chrome/releases
+  (unsigned, no attestation; checksums show integrity, not publisher identity). Load unpacked in
+  chrome://extensions (Developer mode, Chrome 140+; no Web Store, no automatic update),
+  then run /sidecar-chrome pair and enter the code in the side panel. Panel chat is
+  optional and needs the same profile's loopback API server and its API_SERVER_KEY
+  (optional secret, not asked for at install).
+  Disclosure — inside the gateway the plugin runs one authenticated HTTP/WebSocket broker
+  on 127.0.0.1:8670 (setting broker_port) from plugin load until the last attached profile
+  unloads or Hermes exits; one broker serves every profile of that gateway. Broker and
+  extension authenticate each other with keys derived at pairing; panel chat bodies are
+  encrypted. Panel chats are forwarded to the loopback Hermes API server (setting
+  api_server_port, default 8642) with API_SERVER_KEY, read through Hermes's
+  profile-scoped secret lookup, kept in memory and never sent to Chrome or logged; the key
+  is sent only after the plugin verifies that the API listener belongs to the same gateway,
+  which reads private gateway runtime objects and turns chat off if they are missing.
+  For the optional local-model-only mail policy the plugin reads the profile's config.yaml
+  model routes and the manifests of plugins installed in that profile, and sends each
+  route's name and endpoint URL (no keys) and a 16-hex-digit prefix of config.yaml's
+  SHA-256 to the extension with every command; /sidecar-chrome doctor also reads the
+  profile's cron/jobs.json. Local state: pairing.json (every pairing's key and pending
+  codes in clear, owner-only) under <hermes root>/sidecar-chrome/, per-profile command
+  keys and fallback screenshots (pruned on save to the 20 newest, none older than 24
+  hours) in the profile's sidecar-chrome/ folder; on Windows all of it lives under
+  %LOCALAPPDATA%\Atlas Omnia\Sidecar for Chrome\ with a protected ACL. Secrets are not
+  written where private permissions cannot be verified. Any program running as your OS
+  user can read this state. The extension has broad permissions (<all_urls>, scripting,
+  tabs, downloads, downloads.open, clipboardRead/Write, notifications) and acts as your
+  signed-in account. Ordinary reads generally do not prompt; user-tab sharing warnings still ask; Ask for risky actions is the
+  default and YOLO removes ordinary action and cross-site read-to-write prompts.
+  Downloaded-file opens always require fresh target-bound approval, even in YOLO; site
+  grants and unattended runs cannot approve them. OS handlers may execute code outside
+  Chrome; approval is not a sandbox or a file-content integrity check. Field redaction is heuristic and
+  screenshot pixels are not redacted. Page content, screenshots and chat go to your
+  configured model provider and Hermes history. Cron jobs act only on granted sites and
+  the profile's own agent tabs by default and fail with needs_approval instead of waiting
+  for a person. A pre_tool_call hook limits panel chats to the chrome_* tools plus skill
+  and tool discovery; it is a hook, not a Hermes per-run boundary, and external-agent
+  runtimes bypass it. A pre_llm_call hook adds fixed Sidecar usage guidance to the first
+  turn of cron runs whose prompt mentions the browser. The plugin starts no processes,
+  runs no shell commands, makes no third-party network calls and has no telemetry or
+  self-updater. Read the pinned README, SECURITY.md, docs/safety.md and docs/privacy.md
+  before granting access. Apache-2.0; the extension includes MPL-2.0 Public Suffix List
+  data. Not affiliated with or endorsed by Google or Nous Research; Google Chrome is a
+  trademark of Google LLC.
+maintainer: AtlasOmnia
+tier: community
+category: tools
+requires_hermes: ">=0.23.1"
+readme: true
+screenshots:
+  - https://raw.githubusercontent.com/AtlasOmnia/sidecar-chrome/e45c6eab5a167a9ea115ff340d7c70e22a612074/docs/images/sidecar-chrome-teaser.png
+platforms: [macos, windows]  # Linux and WSL forwarding untested; plugin unit CI also runs on Ubuntu
+known_issues:
+  - >-
+    Hermes installs only the plugin. The companion extension is a manual unpacked install
+    built from this pinned source for the new download-open policy. The published
+    0.4.6.2 ZIP is older and does not require download-open approval in YOLO (unsigned, no attestation); enterprise
+    policy can block unpacked extensions, and there is no automatic update. After updating
+    the unpacked files, Reload it in chrome://extensions; pairings and grants normally
+    remain, earlier agent-tab provenance does not (use fresh tabs).
+  - >-
+    The broker runs only inside the Hermes gateway with plugins.isolation: in_process;
+    CLI-only sessions do not host it, and a second gateway process needs another port.
+    One broker serves every profile of its gateway, and the first profile to load picks
+    the port. A gateway restart voids unused pairing codes.
+  - >-
+    Panel chat tool limit: a pre_tool_call hook allows panel chats only the chrome_*
+    tools plus skill and tool discovery. This is not a Hermes-enforced per-run boundary:
+    external-agent runtimes run their own tools outside Hermes hooks, and automatic
+    provider memory is outside it. Chats from other Hermes surfaces and cron jobs keep the
+    profile's full tools. On plugin disable or reload, unload asks the panel-chat runs it
+    knows to stop within a 10-second budget; Hermes removes the hook when unload returns,
+    so a run not confirmed stopped can continue with the profile's full tools.
+  - >-
+    Approvals are Sidecar's own, in the side panel: ordinary reads are not prompted in
+    either Ask mode. YOLO skips ordinary action and cross-site read-to-write prompts;
+    user-tab sharing warnings still ask, and every downloaded-file open needs fresh
+    approval. Site grants never approve an open. Site grants bound unattended
+    work but are not an origin sandbox for attended chat. The cross-site read-to-write
+    guard sees browser tool calls only, not data leaving through other Hermes tools, the
+    same site, other sessions or profiles. Field redaction is heuristic; screenshot pixels
+    are not redacted. No automatic rollback of browser effects and no protection against
+    every prompt injection.
+  - >-
+    Pairing residual (protocol 3.3): a program listening on the selected port while you
+    enter a code receives one pairing request and can test guesses offline at 600,000
+    PBKDF2 iterations each over a 60-bit code; a broker start voids pending codes. Keep a
+    used code secret: the pairing key derives from it. pairing.json holds every pairing's
+    key in clear (owner-only), and programs running as the same OS user can read it and
+    every profile's command key.
+  - >-
+    Panel chat forwarding verifies the API listener through private gateway runtime
+    objects (the gateway runner reference, API-server adapter site and its sockets); if a
+    Hermes release changes them, panel chat turns off and the key is not sent, while the
+    browser tools keep working. Model-route checks for the optional local-model-only mail
+    policy were traced against Hermes 0.23.5; doctor warns on other versions.
+    Confirmed at upstream 4bb614c8a4af8cb9b08652aaf089b98efa3cbf69: removal of the private
+    provider resolver table leaves affected model routes unknown; local-model-only mail
+    content is refused and route/cron diagnostics are incomplete. This pre-existing
+    compatibility limitation is not fixed by replacing PyYAML. Current-main compatibility
+    is not claimed; public credential-free runtime lookups are requested upstream.
+  - >-
+    Mail lanes: the Outlook on the web adapter depends on the site's UI and supports only
+    its read and draft operations; drafts are never sent by the lane, but opening compose
+    can already create a server-side draft. Attachment success is finished-chip and
+    saved-draft UI evidence, not server-side byte equality; never retry an uncertain
+    upload automatically.
+  - >-
+    Agent tabs: about five per profile workspace with a separate ten-own-tab ceiling;
+    tabs you used or that cannot be verified are refused for unattended work and never
+    closed automatically, so you free capacity yourself. Chrome can still raise an agent
+    window (for example a Leave site? prompt); this is not a no-focus guarantee.
+    Address-bar typing is not covered by the used-tab guard. Chrome internal, store and
+    protected pages cannot be controlled.
+  - >-
+    Evidence for this source candidate: YAML readers use real hermes_yaml.safe_load;
+    22 no-PyYAML tests at b52fd3e pass with real 0.23.1, 0.23.5 and snapshot 4bb614c parsers.
+    Download-open enforcement and copy at 460adc4 have independent inert-Chrome review: 1114
+    extension and 63 panel tests pass; deterministic package/source parity is verified.
+    Python at efb79a3 on Hermes 0.23.5: 543 passed, 16 Windows-only skips, 227 subtests.
+    No native OS handler or new live Chrome acceptance is claimed for these fixes.
+    Historical 0.4.6.2 release evidence (not a receipt for this changed source): local
+    suites on macOS: Python 3.11 and 3.13 each 522 passed, 23 skipped; extension
+    1069/1069, side panel 58/58. Historical release CI: unit on macOS, Ubuntu
+    and Windows with Python 3.11 and 3.13, plus release binding. The 0.4.6 code was also
+    tested with Hermes importable (528 passed, 16 skipped, including a differential test
+    against Hermes's provider resolvers: 0 mismatches). No live Chrome or real-site run was
+    made for any 0.4.6 release. Earlier live runs: Chrome for Testing on macOS and Windows
+    11 up to the R20 build (before 0.1.1), one branded Google Chrome trial with a real
+    model on macOS (R20), and a real Outlook on the web draft-with-attachment run on the
+    0.4.5 extension. docs/testing.md records no Chrome for Testing acceptance run after
+    R20: the script client, approved-folder uploads, chrome_ready, the mail tools and the
+    model-route policy were added later and rest on unit and fixture tests plus the
+    targeted live and real-site runs the CHANGELOG describes. Live tests do not cover
+    every tool or control; Linux and WSL forwarding are untested.
+capabilities:
+  provides_tools:
+    - chrome_tabs_list
+    - chrome_tabs_query
+    - chrome_tabs_activate
+    - chrome_tabs_create
+    - chrome_tabs_close
+    - chrome_tabs_reload
+    - chrome_windows_list
+    - chrome_windows_focus
+    - chrome_navigate
+    - chrome_screenshot
+    - chrome_dom_snapshot
+    - chrome_accessibility_snapshot
+    - chrome_find_element
+    - chrome_click
+    - chrome_click_by_text
+    - chrome_click_at
+    - chrome_type
+    - chrome_type_into_field
+    - chrome_keypress
+    - chrome_wait_for_selector
+    - chrome_selection_get
+    - chrome_selection_set
+    - chrome_clipboard_read_text
+    - chrome_clipboard_write_text
+    - chrome_clipboard_paste_text
+    - chrome_upload_file
+    - chrome_downloads_list
+    - chrome_downloads_wait
+    - chrome_downloads_cancel
+    - chrome_downloads_open
+    - chrome_visual_cursor_move
+    - chrome_visual_highlight_element
+    - chrome_visual_highlight_rect
+    - chrome_visual_clear
+    - chrome_frames_list
+    - chrome_ready
+    - chrome_mail_open_tab
+    - chrome_mail_close_tab
+    - chrome_mail_ready
+    - chrome_mail_list
+    - chrome_mail_search
+    - chrome_mail_open
+    - chrome_mail_draft_new
+    - chrome_mail_draft_reply
+    - chrome_mail_draft_update
+    - chrome_mail_draft_save
+    - chrome_mail_draft_attach
+    - chrome_mail_draft_readback
+  provides_hooks: [pre_tool_call, pre_llm_call]
+  provides_middleware: []
+  # API_SERVER_KEY is optional (panel chat only): plugin.yaml declares it as config_schema secret
+  # api_server_key with required: false, read through agent.secret_scope.get_secret. The browser
+  # tools need no key, so nothing is asked for at install.
+  requires_env: []

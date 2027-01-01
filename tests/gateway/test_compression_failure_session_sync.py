@@ -1,3 +1,10 @@
+"""Shared fake-agent harness for ``GatewayRunner._run_agent`` turns that compress and then fail.
+
+The behaviours this file used to test (a failed turn still syncs the compression session split; failure
+metadata survives) are covered zero-mock by
+``tests/agent/compaction/test_compaction_r3_gateway_properties/test_codex_and_failure_sync.py``; the helpers
+stay because ``test_runner_compressed_receipt`` imports them."""
+
 import asyncio
 import sys
 import threading
@@ -25,6 +32,14 @@ class _SessionStore:
 
     def _save(self):
         self.save_calls += 1
+
+    def adopt_compression_child(self, session_key, parent_session_id, child_session_id):
+        entry = self._entries.get(session_key)
+        if entry is None or entry.session_id != parent_session_id:
+            return False
+        entry.session_id = child_session_id
+        self._save()
+        return True
 
     def _record_gateway_session_peer(self, session_id, session_key, source):
         # #55300 records the child's gateway peer metadata after a compression
@@ -100,8 +115,6 @@ def _runner(session_store):
     runner._agent_cache = {}
     runner._agent_cache_lock = threading.Lock()
     runner._running_agents = {}
-    runner._running_agents_ts = {}
-    runner._session_run_generation = {}
     runner._session_model_overrides = {}
     runner._pending_model_notes = {}
     runner._pending_skills_reload_notes = {}
@@ -117,7 +130,7 @@ def _runner(session_store):
         {"provider": "openai-codex", "api_mode": "codex_responses", "base_url": "https://chatgpt.com/backend-api/codex", "api_key": "token"},
     )
     runner._resolve_session_reasoning_config = lambda **_kwargs: None
-    runner._resolve_turn_agent_config = lambda message, model, runtime: {"model": model, "runtime": runtime}
+    runner._resolve_turn_agent_config = lambda message, model, runtime, **kw: {"model": model, "runtime": runtime}
     runner._load_service_tier = lambda: None
     runner._agent_config_signature = lambda *_args, **_kwargs: ("sig",)
     runner._extract_cache_busting_config = lambda _config: ()
@@ -136,9 +149,9 @@ def _install_compression_failure_agent(monkeypatch, agent_cls=_CompressionThenFa
     monkeypatch.setattr(gateway_run, "_load_gateway_config", dict)
     monkeypatch.setattr("gateway.stream_consumer.GatewayStreamConsumer", _StreamConsumer)
 
-    from hermes_cli import tools_config
+    from tools import toolsets
 
-    monkeypatch.setattr(tools_config, "_get_platform_tools", lambda *_args, **_kwargs: {"core"})
+    monkeypatch.setattr(toolsets, "_get_platform_tools", lambda *_args, **_kwargs: {"core"})
 
 
 def _run_compression_failure_turn(runner, source, *, run_generation=None):
@@ -153,133 +166,6 @@ def _run_compression_failure_turn(runner, source, *, run_generation=None):
                 session_key=SESSION_KEY,
                 run_generation=run_generation,
             ),
-            timeout=2,
+            timeout=30,  # a hang guard: the first turn in a cold worker pays the runner's imports
         )
     )
-
-
-def test_failed_turn_still_syncs_compression_session_split(monkeypatch):
-    _install_compression_failure_agent(monkeypatch)
-
-    session_store = _SessionStore()
-    runner = _runner(session_store)
-    source = SessionSource(platform=Platform.TELEGRAM, chat_id="12345", chat_type="dm", user_id="user-1")
-
-    result = _run_compression_failure_turn(runner, source)
-
-    assert result["failed"] is True
-    assert result["session_id"] == "session-after-compression"
-    assert result["history_offset"] == 0
-    assert session_store.entry.session_id == "session-after-compression"
-    assert session_store.save_calls == 1
-    # #55300: the child's gateway peer metadata is recorded on the persist path.
-    assert session_store.peer_records == [
-        ("session-after-compression", SESSION_KEY, source)
-    ]
-    runner._sync_telegram_topic_binding.assert_called_once_with(
-        source, session_store.entry, reason="agent-run-compression"
-    )
-
-
-class _RateLimitFailureAgent(_CompressionThenFailureAgent):
-    def run_conversation(self, user_message, conversation_history=None, task_id=None, **_kwargs):
-        return {
-            "final_response": "API call failed after 3 retries: 429 Too Many Requests",
-            "failed": True,
-            "completed": False,
-            "error": "429 Too Many Requests",
-            "failure_reason": "rate_limit",
-            "messages": [
-                *(conversation_history or []),
-                {"role": "user", "content": user_message},
-            ],
-            "api_calls": 3,
-        }
-
-
-class _EmptyRateLimitFailureAgent(_CompressionThenFailureAgent):
-    def run_conversation(self, user_message, conversation_history=None, task_id=None, **_kwargs):
-        return {
-            "final_response": "",
-            "failed": True,
-            "completed": False,
-            "error": "429 Too Many Requests",
-            "failure_reason": "rate_limit",
-            "messages": [
-                *(conversation_history or []),
-                {"role": "user", "content": user_message},
-            ],
-            "api_calls": 3,
-        }
-
-
-def test_empty_rate_limit_response_preserves_failure_metadata(monkeypatch):
-    """Sibling of the non-empty path (#64686): the empty-response return
-    branch in _run_agent must also forward failure_reason, or downstream
-    consumers lose the structured reason exactly when the run produced no
-    text at all."""
-    _install_compression_failure_agent(monkeypatch, _EmptyRateLimitFailureAgent)
-
-    session_store = _SessionStore()
-    runner = _runner(session_store)
-    source = SessionSource(
-        platform=Platform.TELEGRAM,
-        chat_id="12345",
-        chat_type="dm",
-        user_id="user-1",
-    )
-
-    result = _run_compression_failure_turn(runner, source)
-
-    assert result["failed"] is True
-    assert result["failure_reason"] == "rate_limit"
-    assert result["completed"] is False
-
-class _ProviderSwitchAgent(_CompressionThenFailureAgent):
-    created_providers = []
-    second_turn_history = None
-
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.provider = kwargs.get("provider")
-        self.base_url = kwargs.get("base_url")
-        self.api_key = kwargs.get("api_key")
-        self.api_mode = kwargs.get("api_mode")
-        type(self).created_providers.append(self.provider)
-
-    def run_conversation(
-        self, user_message, conversation_history=None, task_id=None, **_kwargs
-    ):
-        history = list(conversation_history or [])
-
-        if self.provider == "provider-a":
-            return {
-                "final_response": (
-                    "API call failed after 3 retries: 429 Too Many Requests"
-                ),
-                "failed": True,
-                "completed": False,
-                "error": "429 Too Many Requests",
-                "failure_reason": "rate_limit",
-                "messages": [
-                    *history,
-                    {"role": "user", "content": user_message},
-                ],
-                "api_calls": 3,
-            }
-
-        type(self).second_turn_history = history
-        response = "Provider B completed the next turn"
-        return {
-            "final_response": response,
-            "failed": False,
-            "completed": True,
-            "messages": [
-                *history,
-                {"role": "user", "content": user_message},
-                {"role": "assistant", "content": response},
-            ],
-            "api_calls": 1,
-        }
-
-

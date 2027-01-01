@@ -1,10 +1,14 @@
 // Stage the waiter outside the package and await its old-version snapshot.
 // A failed handshake cancels our child instead of leaving a delayed relaunch.
 
-import { type ChildProcess, spawn as nodeSpawn } from 'node:child_process'
+import { type ChildProcess, execFile, spawn as nodeSpawn } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+
+import { wrapHandoffForDetachedConsole } from '../updater-process'
+
+import { copyScriptBytes } from './script-copy'
 
 export const RELAUNCH_WAITER_SCRIPT = 'update-relaunch-waiter.ps1'
 
@@ -18,6 +22,15 @@ export function relaunchWaiterScript(resourcesPath: string): string {
 }
 
 export const RELAUNCH_WAITER_READY_FILENAME = 'ready.txt'
+
+/**
+ * Shared by the app (via hermes_cli.windows_package_update_gateways) and the waiter it starts, named
+ * by the quitting app's pid so two installs updating at once never share one. Not the waiter's stage
+ * dir: cancelling the waiter deletes that before a failed update's restore reads the record.
+ */
+export function packageGatewayPauseRecord(ownerPid: number): string {
+  return path.join(os.tmpdir(), `hermes-package-update-gateways-${ownerPid}.json`)
+}
 export const DEFAULT_RELAUNCH_WAITER_TIMEOUT_SECONDS = 900
 export const DEFAULT_RELAUNCH_WAITER_HANDSHAKE_MS = 10_000
 
@@ -40,6 +53,12 @@ export interface RelaunchWaiterOptions {
   /** Absolute path to the waiter script shipped in the app's resources. */
   scriptPath: string
   timeoutSeconds?: number
+  /** Pre-staged MSIX package full name for zero-WAN registration after parent exit. */
+  stagedPackageFullName?: string
+  /** Downloaded .appinstaller descriptor to open if staged registration fails. */
+  fallbackInstallerFile?: string
+  /** Where the quitting app records the gateways it paused (`packageGatewayPauseRecord`). */
+  gatewayPauseRecord?: string
 }
 
 export interface WaiterStaging {
@@ -51,11 +70,13 @@ export interface WaiterStaging {
 export type SpawnWaiter = (
   command: string,
   args: string[],
-  opts: { detached: boolean; stdio: 'ignore'; windowsHide: boolean; cwd: string }
+  opts: { detached: boolean; stdio: 'ignore'; windowsHide: boolean; cwd: string; env: NodeJS.ProcessEnv }
 ) => ChildProcess
 
 export interface RelaunchWaiterDeps {
   spawn?: SpawnWaiter
+  /** Stop the owned wrapper and its waiter before releasing the staging directory. */
+  kill?: (child: ChildProcess) => void | Promise<void>
   /** Handshake deadline in ms (tests shrink this). */
   handshakeTimeoutMs?: number
   /** Poll interval for the ready file (tests shrink this). */
@@ -107,26 +128,20 @@ export function waiterLogTail(
   return `${file}:\n${lines.length ? lines.join('\n') : 'no lines from this attempt'}`
 }
 
-/** Pure: the exact argv the waiter is spawned with. */
-export function buildRelaunchWaiterArgs(options: RelaunchWaiterOptions, readyFile: string): string[] {
-  return [
-    '-NoProfile',
-    '-NonInteractive',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-File',
-    options.scriptPath,
-    '-ProcessId',
-    String(options.processId),
-    '-ProcessStartTimeMs',
-    String(options.processStartTimeMs),
-    '-IdentityName',
-    options.identityName,
-    '-ReadyFile',
-    readyFile,
-    '-TimeoutSeconds',
-    String(options.timeoutSeconds ?? DEFAULT_RELAUNCH_WAITER_TIMEOUT_SECONDS)
-  ]
+export function buildRelaunchWaiterArgs(
+  options: RelaunchWaiterOptions,
+  readyFile: string
+): Record<string, string | number> {
+  return {
+    ProcessId: options.processId,
+    ProcessStartTimeMs: options.processStartTimeMs,
+    IdentityName: options.identityName,
+    ReadyFile: readyFile,
+    TimeoutSeconds: options.timeoutSeconds ?? DEFAULT_RELAUNCH_WAITER_TIMEOUT_SECONDS,
+    ...(options.stagedPackageFullName ? { StagedPackageFullName: options.stagedPackageFullName } : {}),
+    ...(options.fallbackInstallerFile ? { FallbackInstallerFile: options.fallbackInstallerFile } : {}),
+    ...(options.gatewayPauseRecord ? { GatewayPauseRecord: options.gatewayPauseRecord } : {})
+  }
 }
 
 /** Stage outside the package so its replacement does not invalidate the waiter. */
@@ -148,7 +163,7 @@ async function stageRelaunchWaiter(
   const readyFile = path.join(stageDir, RELAUNCH_WAITER_READY_FILENAME)
 
   try {
-    await fs.promises.copyFile(options.scriptPath, scriptPath)
+    await copyScriptBytes(options.scriptPath, scriptPath)
   } catch (error) {
     log(`[updates] relaunch waiter: cannot copy ${options.scriptPath} to ${scriptPath}: ${errorText(error)}`)
 
@@ -188,11 +203,25 @@ export async function startRelaunchWaiter(
   let child: ChildProcess
 
   try {
-    child = spawn(
-      POWERSHELL_PATH,
-      buildRelaunchWaiterArgs({ ...options, scriptPath: staging.scriptPath }, staging.readyFile),
-      { detached: true, stdio: 'ignore', windowsHide: true, cwd: staging.stageDir }
+    // PowerShell 5.1 exits before executing -File under DETACHED_PROCESS.
+    // cmd owns a hidden console that PowerShell shares, stays alive as the
+    // cancellation root and returns the script's exit code.
+    // The PowerShell grandchild survives Electron's libuv job being closed.
+    const wrapped = wrapHandoffForDetachedConsole(
+      staging.scriptPath,
+      buildRelaunchWaiterArgs(options, staging.readyFile),
+      // Don't pin the package or the stage dir the waiter deletes.
+      os.tmpdir(),
+      process.env
     )
+
+    child = spawn(wrapped.command, wrapped.args, {
+      detached: wrapped.detached,
+      stdio: 'ignore',
+      windowsHide: true,
+      cwd: wrapped.cwd,
+      env: wrapped.env
+    })
   } catch (error) {
     log(`[updates] relaunch waiter: spawning ${POWERSHELL_PATH} threw: ${errorText(error)}`)
 
@@ -223,7 +252,18 @@ export async function startRelaunchWaiter(
     cancellation ??= (async () => {
       if (!closed) {
         if (child.pid !== undefined) {
-          child.kill()
+          if (deps.kill) {
+            await deps.kill(child)
+          } else {
+            await new Promise<void>((resolve, reject) => {
+              execFile(
+                path.win32.resolve(POWERSHELL_PATH, '../../../taskkill.exe'),
+                ['/PID', String(child.pid), '/T', '/F'],
+                { windowsHide: true, timeout: cancelTimeoutMs },
+                error => (error ? reject(error) : resolve())
+              )
+            })
+          }
         }
 
         let timeout: ReturnType<typeof setTimeout> | undefined
@@ -315,12 +355,18 @@ export async function startRelaunchWaiter(
   return { cancel }
 }
 
+export interface UpdateRelaunchWaiterExtra {
+  stagedPackageFullName?: string
+  fallbackInstallerFile?: string
+}
+
 /** The MSIX update paths all hand off to this waiter; `log` is where a failed start explains itself. */
 export function startUpdateRelaunchWaiter(
   identityName: string,
   resourcesPath: string,
   log: (message: string) => void,
-  timeoutSeconds?: number
+  timeoutSeconds?: number,
+  extra?: UpdateRelaunchWaiterExtra
 ): Promise<RelaunchWaiterHandle | undefined> {
   return startRelaunchWaiter(
     {
@@ -328,7 +374,10 @@ export function startUpdateRelaunchWaiter(
       processStartTimeMs: Math.round(Date.now() - process.uptime() * 1000),
       identityName,
       scriptPath: relaunchWaiterScript(resourcesPath),
-      timeoutSeconds
+      timeoutSeconds,
+      stagedPackageFullName: extra?.stagedPackageFullName,
+      fallbackInstallerFile: extra?.fallbackInstallerFile,
+      gatewayPauseRecord: packageGatewayPauseRecord(process.pid)
     },
     { log }
   )

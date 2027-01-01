@@ -19,9 +19,9 @@ from unittest.mock import patch
 
 import pytest
 
-import tools.approval as approval_module
-from tools import approval_context
-from tools.approval import check_all_command_guards, check_execute_code_guard
+import approval.gate as approval_module
+from approval import context as approval_context
+from approval.gate import check_all_command_guards, check_execute_code_guard
 from tools.terminal_tool import set_approval_callback
 
 
@@ -46,7 +46,6 @@ def _clean_approval_env(monkeypatch):
     )
     approval_module._session_approved.clear()
     approval_module._permanent_approved.clear()
-    approval_module._pending.clear()
     # The consecutive-denial breaker is process-global; a tally left behind by
     # another test would leak its escalated addendum into these assertions.
     approval_module._denial_tally.clear()
@@ -246,6 +245,7 @@ print("EXEC_ASK=" + repr(os.environ.get("HERMES_EXEC_ASK")))
                 "HERMES_HOME": str(hermes_home),
             },
             timeout=60,
+            check=False,
         )
         assert proc.returncode == 0, proc.stderr
         assert "EXEC_ASK=None" in proc.stdout, proc.stdout + proc.stderr

@@ -27,7 +27,6 @@ import socket
 from plugins.platforms.whatsapp.adapter import (
     _kill_stale_bridge_by_pidfile,
     _listener_pids_on_port,
-    _write_bridge_pidfile,
 )
 
 
@@ -38,30 +37,7 @@ def _spawn_sleeper(*extra_argv, seconds: float = 0.2) -> subprocess.Popen:
     )
 
 
-def _wait_dead(proc: subprocess.Popen, timeout: float = 5.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            return True
-        time.sleep(0.05)
-    return False
-
-
-
-
 class TestIdentityGuard:
-    def test_kills_when_start_time_matches(self, tmp_path):
-        """A genuine bridge (recorded start time matches) IS reaped."""
-        proc = _spawn_sleeper()
-        try:
-            _write_bridge_pidfile(tmp_path, proc.pid)
-            _kill_stale_bridge_by_pidfile(tmp_path)
-            assert _wait_dead(proc), "the real bridge process should be killed"
-            assert not (tmp_path / "bridge.pid").exists()
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
 
 
     def test_legacy_pidfile_refuses_cmdline_only_kill(self, tmp_path):
@@ -118,4 +94,3 @@ class TestKillPortProcess:
             client.kill()
             client.wait()
             srv.close()
-

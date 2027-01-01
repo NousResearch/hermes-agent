@@ -7,7 +7,6 @@ import shutil
 import subprocess
 import sys
 from tools import tool_backend_helpers
-from hermes_cli import nous_subscription
 
 logger = logging.getLogger("hermes_cli.setup")
 
@@ -116,7 +115,15 @@ _TTS_PROVIDER_CHOICES = [
     ("neutts", "NeuTTS (local on-device, free, ~300MB model download)"),
     ("kittentts", "KittenTTS (local on-device, free, lightweight ~25-80MB ONNX)")]
 # Short label = menu label minus its parenthetical ("Edge TTS", "Mistral Voxtral TTS", ...).
-_TTS_PROVIDER_LABELS = {key: label.split(" (")[0] for key, label in _TTS_PROVIDER_CHOICES}
+_TTS_PROVIDER_LABELS = {
+    **{key: label.split(" (")[0] for key, label in _TTS_PROVIDER_CHOICES},
+    tool_backend_helpers.NOUS_MANAGED_PROVIDER: "Nous Subscription"}
+_EDGE_VOICE_CHOICES = [
+    ("en-US-AriaNeural", "English (US) — Aria"),
+    ("zh-CN-XiaoxiaoNeural", "Chinese (Simplified) — Xiaoxiao"),
+    ("zh-TW-HsiaoChenNeural", "Chinese (Traditional) — HsiaoChen"),
+    ("zh-HK-HiuMaanNeural", "Chinese (Hong Kong) — HiuMaan"),
+]
 # provider -> (env vars that satisfy it, env var to save, prompt, success line, pre-prompt hint)
 _TTS_API_KEY_PROVIDERS = {
     "elevenlabs": (("ELEVENLABS_API_KEY",), "ELEVENLABS_API_KEY", "ElevenLabs API key",
@@ -233,7 +240,10 @@ def _tts_xai_step(config: dict) -> str:
 
 def _setup_tts_provider(config: dict):
     """Interactive TTS provider selection with install flow for local engines."""
+    from hermes_cli import nous_subscription
     current_provider = config.get("tts", {}).get("provider", "edge")
+    if nous_subscription._uses_gateway(config.get("tts")):  # a true legacy flag runs the managed voice
+        current_provider = tool_backend_helpers.NOUS_MANAGED_PROVIDER
     current_label = _TTS_PROVIDER_LABELS.get(current_provider, current_provider)
     print()
     _setup.print_header("Text-to-Speech Provider (optional)")
@@ -249,18 +259,35 @@ def _setup_tts_provider(config: dict):
         return
     selected = options[idx][0]
     if selected == "nous-openai":
-        selected = "openai"
+        selected = tool_backend_helpers.NOUS_MANAGED_PROVIDER
         _setup.print_info("OpenAI TTS will use the managed Nous gateway and bill to your subscription.")
-        if _setup.get_env_value("VOICE_TOOLS_OPENAI_KEY") or _setup.get_env_value("OPENAI_API_KEY"):
-            _setup.print_warning("Direct OpenAI credentials are still configured and may take precedence "
-                                 "until removed from ~/.hermes/.env.")
     elif selected in _TTS_LOCAL_PROVIDERS:
         selected = _tts_local_install_step(selected)
     elif selected in _TTS_API_KEY_PROVIDERS:
         selected = _tts_api_key_step(selected)
     elif selected == "xai":
         selected = _tts_xai_step(config)
-    config.setdefault("tts", {})["provider"] = selected
+    if selected == "edge":
+        edge_config = config.setdefault("tts", {}).setdefault("edge", {})
+        current_voice = edge_config.get("voice", "en-US-AriaNeural")
+        voices = list(_EDGE_VOICE_CHOICES)
+        if current_voice not in {voice for voice, _ in voices}:
+            voices.insert(0, (current_voice, f"Current voice — {current_voice}"))
+        voice_labels = [label for _, label in voices] + ["Other voice (enter voice ID)"]
+        current_idx = next(i for i, (voice, _) in enumerate(voices) if voice == current_voice)
+        # The curses picker clears the screen, so pass the hint as its description too; the
+        # numbered fallback ignores description and relies on the printed line.
+        hint = "Choose a voice matching the language you want to speak."
+        _setup.print_info(hint)
+        voice_idx = _setup.prompt_choice("Select Edge TTS voice:", voice_labels, current_idx, description=hint)
+        if voice_idx == len(voices):
+            voice = (_setup.prompt("Edge TTS voice ID", default=current_voice) or "").strip()
+            edge_config["voice"] = voice or current_voice
+        else:
+            edge_config["voice"] = voices[voice_idx][0]
+    tts_config = config.setdefault("tts", {})
+    tts_config["provider"] = selected
+    tool_backend_helpers.drop_overriding_gateway_flag(tts_config)
     _setup.save_config(config)
     _setup.print_success(f"TTS provider set to: {_TTS_PROVIDER_LABELS.get(selected, selected)}")
 

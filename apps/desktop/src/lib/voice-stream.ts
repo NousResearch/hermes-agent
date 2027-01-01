@@ -1,3 +1,4 @@
+import { openGatewaySocket } from '@/api/canonical-protocol'
 import type { ResolvedOwner } from '@/hermes'
 import { resolveSiblingWsUrl } from '@/lib/sibling-ws-url'
 
@@ -12,23 +13,39 @@ import { resolveSiblingWsUrl } from '@/lib/sibling-ws-url'
  *
  * Any failure (older backend, provider without a live wire, socket drop) resolves to `null` or
  * rejects stop(); the caller then transcribes its recorded blob exactly as before.
+ *
+ * `preview` opens the host's re-transcribe preview (`?mode=preview`, speech/transcription/preview.py)
+ * for a provider with no live wire: its partials are display-only, and `stop()` resolves '' at once
+ * so the caller always transcribes the recorded blob, exactly as without a preview. The host
+ * re-reads at most `PREVIEW_MAX_AUDIO_S` per run and starts a fresh window past it, so the whole
+ * take streams and its words keep coming however long it runs.
  */
 
 export interface DictationStreamSession {
   /** Feed one PCM chunk (s16le mono at the announced rate). No-op once settled. */
   pushAudio: (chunk: ArrayBuffer) => void
-  /** End the recording; resolves with the final transcript ('' = heard nothing). */
-  stop: () => Promise<string>
+  /** End the recording; resolves with the final transcript ('' = heard nothing). `sent`: the user ended it
+   *  by hand, so the host keeps its words even when it hears no speech. */
+  stop: (sent?: boolean) => Promise<string>
   /** Abort without a transcript (cancel / unmount). */
   cancel: () => void
+  /** Partials only: the final text is always the recorded clip's. */
+  preview?: boolean
 }
 
 const OPEN_TIMEOUT_MS = 5_000
+/** speech/transcription/preview.py `PREVIEW_MAX_AUDIO_S`: the longest window one preview run reads. */
+export const PREVIEW_MAX_AUDIO_S = 30
+
+/** `conversation` asks the host to gate the wire by voice.streaming_stt instead of stt.streaming. */
+export type LiveSttPurpose = 'conversation' | 'dictation'
 
 export async function openDictationStream(
   owner: ResolvedOwner,
   sampleRate: number,
-  onPartial?: (text: string) => void
+  onPartial?: (text: string) => void,
+  purpose: LiveSttPurpose = 'dictation',
+  preview = false
 ): Promise<DictationStreamSession | null> {
   let url: URL
 
@@ -43,7 +60,15 @@ export async function openDictationStream(
     url.searchParams.set('profile', owner.profile)
   }
 
-  const ws = new WebSocket(url.toString())
+  if (purpose === 'conversation') {
+    url.searchParams.set('purpose', purpose)
+  }
+
+  if (preview) {
+    url.searchParams.set('mode', 'preview')
+  }
+
+  const ws = openGatewaySocket(url.toString())
   ws.binaryType = 'arraybuffer'
 
   let settled = false
@@ -68,8 +93,11 @@ export async function openDictationStream(
   }
 
   ws.onmessage = event => {
-    let message: { message?: string; text?: string; transcript?: string; type?: string }
+    if (settled) {
+      return
+    }
 
+    let message: { message?: string; text?: string; transcript?: string; type?: string }
     try {
       message = JSON.parse(String(event.data)) as typeof message
     } catch {
@@ -111,14 +139,27 @@ export async function openDictationStream(
 
   ws.send(JSON.stringify({ sample_rate: sampleRate }))
 
+  const cancel = () => {
+    settled = true
+    pending = null
+    ws.close()
+  }
+
   return {
     pushAudio: chunk => {
       if (!settled && ws.readyState === WebSocket.OPEN) {
         ws.send(chunk)
       }
     },
-    stop: () =>
-      new Promise<string>((resolve, reject) => {
+    preview,
+    stop: (sent = false) => {
+      if (preview) {
+        cancel()
+
+        return Promise.resolve('')
+      }
+
+      return new Promise<string>((resolve, reject) => {
         if (settled) {
           reject(failure ?? new Error('live transcription already ended'))
 
@@ -126,12 +167,9 @@ export async function openDictationStream(
         }
 
         pending = { reject, resolve }
-        ws.send(JSON.stringify({ eos: true }))
-      }),
-    cancel: () => {
-      settled = true
-      pending = null
-      ws.close()
-    }
+        ws.send(JSON.stringify(sent ? { eos: true, sent } : { eos: true }))
+      })
+    },
+    cancel
   }
 }

@@ -15,6 +15,9 @@ import {
   parseRosterKey,
   saveSelectedRosterBot
 } from './bot-state'
+import { $canonicalRoomLive } from './canonical-group-details'
+import { bindGatewayGroupRoom, useGatewayGroupRooms } from './canonical-group-registry'
+import { CanonicalGroupRow } from './canonical-group-row'
 /**
  * The Bots pane itself: the roster's selection reconciliation, the
  * workspace-ownership reads its lifecycle keys off, and the pane that lists
@@ -29,19 +32,23 @@ import {
   annotateBotSource,
   botRosterKey,
   botSourceStatus,
+  ROSTER_POLL_VISIBLE_MS,
+  ROSTER_SESSION_CHANGE_DEBOUNCE_MS,
+  ROSTER_SESSION_CHANGE_GAP_MS,
+  rosterWindowIsViewed,
   sourceByConnection,
   useRoster
 } from './data'
 import { $groupChats, $groupChatWorkspace, $groupClarify, $groupNeedsYou } from './group-chat'
 import { GroupChatWorkspace, openGroupChat } from './group-chat-view'
 import { groupChatMemberBots } from './group-membership'
-import { $groupMainTabsRev, shouldRenderGroupChatInPane } from './group-panes'
+import { $groupMainTabsRev, groupOpenOrigin, shouldRenderGroupChatInPane } from './group-panes'
 import { $activeGroupMemberKeys } from './group-presence'
 import { $showHiddenBots, isBotHidden } from './hidden-bots'
 import { useBots } from './i18n'
 import { $activityToasts } from './roster-actions'
 import { renderRosterContent } from './roster-pane-content'
-import { deriveRosterPresentation, deriveRosterRows, sortRosterBots } from './roster-pane-derivation'
+import { deriveRosterPresentation, deriveRosterRows, type RosterGroupRow, sortRosterBots } from './roster-pane-derivation'
 import { renderRosterDialogs } from './roster-pane-dialogs'
 import { RosterGroupRowView } from './roster-pane-groups'
 import { $lastSources, usePublishRosterSnapshot } from './roster-pane-lifecycle'
@@ -228,10 +235,110 @@ function useReconcileRosterOwner(
   }, [data, error, selectionHydrated, roster, sourceSnapshot, allMeta])
 }
 
+function useRosterWindowViewed(): boolean {
+  const [windowViewed, setWindowViewed] = useState(rosterWindowIsViewed)
+
+  useEffect(() => {
+    const sync = () => setWindowViewed(rosterWindowIsViewed())
+
+    window.addEventListener('focus', sync)
+    window.addEventListener('blur', sync)
+    document.addEventListener('visibilitychange', sync)
+    sync()
+
+    return () => {
+      window.removeEventListener('focus', sync)
+      window.removeEventListener('blur', sync)
+      document.removeEventListener('visibilitychange', sync)
+    }
+  }, [])
+
+  return windowViewed
+}
+
+function useRosterSessionChangeRefetch(
+  active: boolean,
+  refetch: (options?: { cancelRefetch?: boolean }) => Promise<unknown>
+) {
+  useEffect(() => {
+    if (!active || typeof host.onEvent !== 'function') {
+      return
+    }
+
+    let lastAt = 0
+    let timer: null | ReturnType<typeof setTimeout> = null
+    const off = host.onEvent('sessions.changed', () => {
+      if (timer !== null) {
+        return
+      }
+
+      const since = Date.now() - lastAt
+      const delay =
+        since >= ROSTER_SESSION_CHANGE_GAP_MS ? ROSTER_SESSION_CHANGE_DEBOUNCE_MS : ROSTER_SESSION_CHANGE_GAP_MS - since
+
+      timer = setTimeout(() => {
+        timer = null
+        lastAt = Date.now()
+        void refetch({ cancelRefetch: false })
+      }, delay)
+    })
+
+    return () => {
+      off?.()
+
+      if (timer !== null) {
+        clearTimeout(timer)
+      }
+    }
+  }, [active, refetch])
+}
+
+function useRosterWakeAndOpenRefetch(gatewayUp: boolean, paneVisible: boolean, refetch: () => Promise<unknown>) {
+  useEffect(() => {
+    if (gatewayUp && paneVisible) {
+      void refetch()
+    }
+  }, [gatewayUp, paneVisible, refetch])
+
+  useEffect(() => {
+    if (!gatewayUp || !paneVisible || typeof window === 'undefined') {
+      return
+    }
+
+    const onFocus = () => {
+      if (rosterWindowIsViewed()) {
+        void refetch()
+      }
+    }
+
+    window.addEventListener('focus', onFocus)
+    const stopResume = window.hermesDesktop?.onPowerResume?.(() => {
+      void refetch()
+    })
+
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      stopResume?.()
+    }
+  }, [gatewayUp, paneVisible, refetch])
+}
+
+function useRosterActive(paneVisible: boolean): { active: boolean; pollMs: false | number } {
+  const windowViewed = useRosterWindowViewed()
+  const active = paneVisible && windowViewed
+
+  return { active, pollMs: active ? ROSTER_POLL_VISIBLE_MS : false }
+}
+
 export function BotsPane() {
   const { t } = useI18n()
   const b = useBots()
-  const { data, error, isLoading, refetch } = useRoster()
+  const paneVisible = useValue($botsPaneVisible)
+  const { active, pollMs } = useRosterActive(paneVisible)
+  const { data, error, isLoading, refetch } = useRoster({ pollMs })
+  // Activity notifications come from this roster, so they need it fresh while the user is elsewhere too.
+  const activityToasts = useValue($activityToasts)
+  useRosterSessionChangeRefetch(active || activityToasts, refetch)
   const gatewayState = useValue(host.state.gateway)
   const gatewayUp = gatewayState === 'open'
 
@@ -260,7 +367,6 @@ export function BotsPane() {
   const [gatewayFilter, setGatewayFilter] = useState('all')
   const [collapsedRosterSections, setCollapsedRosterSections] = useState<Set<string>>(() => new Set())
   const hiddenSectionRef = useRef<null | HTMLDivElement>(null)
-  const activityToasts = useValue($activityToasts)
   const groupChatName = useValue($groupChatWorkspace)
   // Main-tab ownership is a module Map; this rev subscription makes the
   // shouldRenderGroupChatInPane gate below reactive to tab open/close
@@ -270,18 +376,16 @@ export function BotsPane() {
   const groupNeedsYou = useValue($groupNeedsYou)
   const groupClarify = useValue($groupClarify)
   const groupRooms = useValue($groupChats)
+  const gatewayRooms = useGatewayGroupRooms()
+  const gatewayRoomLive = useValue($canonicalRoomLive)
   const rememberedSources = useValue($lastSources)
   const rosterHydrated = useValue($rosterHydrated)
   const selectionHydrated = useValue($selectedRosterHydrated)
   const selectedRosterKey = useValue($selectedRosterKey)
 
-  // The socket opening (boot, SSH reconnect, sleep/wake) is the signal to
-  // retry immediately instead of waiting out the poll interval.
-  useEffect(() => {
-    if (gatewayUp) {
-      void refetch()
-    }
-  }, [gatewayUp, refetch])
+  // The socket opening (boot, SSH reconnect), opening/revealing the Bots pane,
+  // or waking from sleep refreshes immediately instead of waiting out the poll.
+  useRosterWakeAndOpenRefetch(gatewayUp, paneVisible, refetch)
   const allMeta = useValue($botMeta)
 
   // Resilience (@wesleysimplicio, #13): a failed refresh must not erase a
@@ -311,7 +415,7 @@ export function BotsPane() {
   // React Query can briefly report neither loading nor data while the plugin
   // and the persisted connection registry hydrate. Keep that transition in a
   // neutral loading state instead of flashing the first-run "No bots" copy.
-  const initialRosterLoading = !data && !error && roster.length === 0
+  const rosterDiscoveryPending = (!data || data.fleetPending === true) && !error
 
   const groupKeys = useValue($activeGroupMemberKeys)
 
@@ -347,6 +451,8 @@ export function BotsPane() {
     activityFilter,
     rowKindFilter,
     groupRooms,
+    gatewayRooms,
+    gatewayRoomLive,
     activeRosterKeys,
     gatewayOptions,
     activityOf,
@@ -412,15 +518,15 @@ export function BotsPane() {
   useReconcileRosterOwner(data, error, selectionHydrated, roster, sourceSnapshot, allMeta)
 
   const staleNotice =
-    error && !live && roster.length
+    error && !live && (roster.length || gatewayRooms.length)
       ? 'Roster refresh failed — showing the last good list.' +
         (gatewayUp ? '' : ' Waiting for the gateway to reconnect…')
       : null
 
-  const groupChatMembers = groupChatName ? groupChatMemberBots(groupChatName, roster, allMeta) : []
+  const groupChatMembers = groupChatName ? groupChatMemberBots(groupChatName, roster, allMeta, groupRooms) : []
 
   if (shouldRenderGroupChatInPane(groupChatName) && groupChatMembers.length) {
-    return <GroupChatWorkspace group={groupChatName} members={groupChatMembers} />
+    return <GroupChatWorkspace group={groupChatName} members={groupChatMembers} origin={groupOpenOrigin(groupChatName)} />
   }
 
   const renderBotRow = (bot: RosterRow, keyPrefix = '') => (
@@ -435,7 +541,17 @@ export function BotsPane() {
     />
   )
 
-  const renderGroupRow = (row: { members: GroupMember[]; name: string }) => (
+  // Move up / down reorders Desktop rooms; gateway rooms keep recency order.
+  const desktopGroupRows = sortedGroupRows.filter(row => !row.gateway)
+
+  const renderGroupRow = ({ gateway, ...row }: RosterGroupRow) => gateway ? (
+    <CanonicalGroupRow
+      active={groupChatName === gateway.key}
+      key={gateway.key}
+      onOpen={() => openGroupChat(bindGatewayGroupRoom(gateway), 'key')}
+      room={gateway}
+    />
+  ) : (
     <RosterGroupRowView
       active={groupChatName === row.name}
       b={b}
@@ -447,8 +563,8 @@ export function BotsPane() {
       members={row.members}
       onDisband={setDeletingGroup}
       onNewSection={target => setSectionDialog({ group: target, mode: 'create' })}
-      onOpen={openGroupChat}
-      sortedGroupRows={sortedGroupRows}
+      onOpen={group => openGroupChat(group, 'name')}
+      sortedGroupRows={desktopGroupRows}
     />
   )
 
@@ -496,8 +612,9 @@ export function BotsPane() {
         b,
         staleNotice,
         isLoading,
-        initialRosterLoading,
-        roster,
+        rosterDiscoveryPending,
+        loadingLabel: t.common.loading,
+        listedCount: roster.length + gatewayRooms.length,
         error,
         gatewayUp,
         refetch,

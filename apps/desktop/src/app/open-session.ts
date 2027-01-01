@@ -4,8 +4,8 @@
  * already a tile (or the main tab) is JUMPED TO instead of yanked into main.
  *
  * Intents:
- *   - `in-place` (sidebar click / Enter) — focus existing tile/main if on
- *     screen; else load into main (same as the left sessions sidebar).
+ *   - `in-place` — focus existing tile/main if on screen; else load into main.
+ *   - `sidebar` — like `in-place`, but target the last focused Portal chat split.
  *   - `stack` (⌘K, notifications — anything that opens a chat from outside the
  *     workspace) — like `tab`, but may spend main or an open blank draft tab
  *     when either is empty.
@@ -15,24 +15,50 @@
  *     the bridge has no session-window support.
  */
 import type { WorkspaceMode } from '@/contrib/types'
-import { $activeSessionId, $selectedStoredSessionId, markSessionRead, requestSessionResume } from '@/store/session'
-import type { SessionProfileRoute } from '@/store/session-request-router'
+import { clearStaleBrowserProfileSearch, sessionRouteOwnerForWindow } from '@/lib/browser-session-url'
+import { primaryConnectionForProfile } from '@/store/gateway-shared-route'
+import type { ClosedPageChat } from '@/store/preview-closed-page'
+import { normalizeProfileKey } from '@/store/profile'
 import {
+  $activeSessionId,
+  $selectedStoredSessionId,
+  markSessionRead,
+  ownerLookupSessionRows,
+  requestSessionResume,
+  sessionMatchesStoredId,
+  sessionOwnerRouteFromRow
+} from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
+import { noteUserSessionOpen } from '@/store/session-open-intent'
+import { canOpenSessionOwner } from '@/store/session-owner-open'
+import {
+  isSessionOwnerRoute,
+  type SessionOwnerScope,
+  type SessionProfileRoute
+} from '@/store/session-request-router'
+import { ownsClosed, sessionRowForOwner } from '@/store/session-row-owner'
+import {
+  $botChatScopes,
   focusedSessionNeedsRoute,
   focusedSessionWorkspaceScope,
   focusOpenSession,
   frontMainIfSelected,
+  knownOwnerForSession,
   openSessionTile,
   reuseBlankDraftTile,
   setSessionTileWorkspaceScope
 } from '@/store/session-states'
+import { focusSidebarSession } from '@/store/session-states/chat-splits'
+import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { canOpenSessionWindow, openSessionInNewWindow } from '@/store/windows'
+import type { SessionInfo } from '@/types/hermes'
 
 import { $workspaceIsPage, sessionRoute } from './routes'
+import { noteSessionVisit } from './shell/session-history'
 
 export type OpenSessionIntent = 'in-place' | 'main' | 'stack' | 'tab' | 'window'
 
-export type OpenSessionNavigate = (to: string, options?: { replace?: boolean }) => void
+export type OpenSessionNavigate = (to: string, options?: { replace?: boolean; state?: unknown }) => void
 
 export interface OpenSessionWorkspaceScope {
   ownerRoute?: SessionProfileRoute
@@ -77,17 +103,53 @@ export function openSessionIntentFromModifiers(
   return base
 }
 
+/** Positively another agent (or the same name on another machine) than `route`; an unknown owner is not. */
+function ownedElsewhere(owner: SessionOwnerScope, route: SessionProfileRoute): boolean {
+  if (!owner) {
+    return false
+  }
+
+  const exact = isSessionOwnerRoute(owner)
+  const profile = normalizeProfileKey(exact ? owner.profile : owner)
+  const connectionId = exact ? owner.connectionId : primaryConnectionForProfile(profile)
+
+  return (
+    ![route.profile, route.targetProfile ?? route.profile].some(name => normalizeProfileKey(name) === profile) ||
+    Boolean(connectionId && connectionId !== route.connectionId)
+  )
+}
+
 /** Every door that opens a saved chat from a picker-like surface (the /resume
  * overlay, ⌘K session search, an artifact's "open chat") preserves the
  * workspace of the tab the user acted from. `intent` is the caller's unmodified
  * meaning (`in-place` for the overlay and artifacts, `stack` for ⌘K, or the
  * ⌘/⇧⌘ modifier result); a Bot-scoped `in-place` becomes `stack` so the chat
- * lands in the Bot tab instead of the Sessions main. */
+ * lands in the Bot tab instead of the Sessions main. A chat of ANOTHER agent
+ * never takes the Bot tab's owner: it opens as its own agent's, like a sidebar
+ * click. `session` is the picked row, for a list the stores do not hold. */
 export function openSessionFromPicker(
   storedSessionId: string,
   navigate: OpenSessionNavigate,
-  intent: OpenSessionIntent = 'in-place'
+  intent: OpenSessionIntent = 'in-place',
+  session?: SessionInfo
 ): void {
+  const workspaceScope = focusedSessionWorkspaceScope()
+
+  if (workspaceScope.workspaceMode === 'bots' && workspaceScope.ownerRoute) {
+    const row = session ?? ownerLookupSessionRows().find(entry => sessionMatchesStoredId(entry, storedSessionId))
+    const ownerRoute = sessionOwnerRouteFromRow(row)
+    const owner = ownerRoute ?? (row?.profile?.trim() || knownOwnerForSession(storedSessionId))
+
+    if (ownedElsewhere(owner, workspaceScope.ownerRoute)) {
+      const route = isSessionOwnerRoute(owner) ? owner : undefined
+
+      requestSessionResume(storedSessionId, route)
+      openSession(storedSessionId, navigate, intent, { ownerRoute: route, workspaceMode: 'sessions' })
+
+      return
+    }
+  }
+
   // A picker click is an EXPLICIT reselect, even when the row is the chat this
   // window already shows (#62045): openSession's in-place path would see the
   // active session on screen, front it (a visual no-op), and never queue a
@@ -100,7 +162,6 @@ export function openSessionFromPicker(
   // surface and re-focuses the composer through its normal path).
   requestSessionResume(storedSessionId)
 
-  const workspaceScope = focusedSessionWorkspaceScope()
   const resolved = workspaceScope.workspaceMode === 'bots' && intent === 'in-place' ? 'stack' : intent
 
   openSession(storedSessionId, navigate, resolved, workspaceScope)
@@ -108,15 +169,95 @@ export function openSessionFromPicker(
 
 /**
  * @param navigate Required for `in-place` (route into main when not on screen).
- *   `tab` / `window` ignore it — pass a no-op when you don't have a router handle.
+ *   `tab` / `window` route nothing themselves, and their state-only visit entry
+ *   is recorded through the window's live router navigator
+ *   (`useSessionHistoryReplay`), so a caller outside the router may pass a no-op.
  */
+function navigateToMainSession(
+  storedSessionId: string,
+  navigate: OpenSessionNavigate,
+  ownerRoute: SessionProfileRoute | undefined,
+  needsRoute: boolean,
+  syncUrl: boolean
+): void {
+  if (needsRoute) {
+    navigate(sessionRoute(storedSessionId, sessionRouteOwnerForWindow(ownerRoute)))
+  }
+
+  if (syncUrl) {
+    clearStaleBrowserProfileSearch(ownerRoute)
+  }
+}
+
+/** Promote a closed tile into main while carrying its owning route into the URL
+ *  and clearing any stale top-level `?profile=` query parameter. */
+export function promoteSessionToMain(
+  storedSessionId: string,
+  navigate: OpenSessionNavigate,
+  ownerRoute?: SessionProfileRoute
+): void {
+  navigateToMainSession(storedSessionId, navigate, ownerRoute, true, true)
+}
+
+/** ⌘⇧T on a page of a chat that is not in front: that chat comes first, as from the sidebar. Its
+ *  agent's pages show only beside the main chat, so an agent out of view takes main. */
+export function openChatOfClosedPage(page: ClosedPageChat, navigate: OpenSessionNavigate): boolean {
+  const { chat, inView, machine: connectionId, profile, targetProfile = profile } = page
+  const known = knownOwnerForSession(chat)
+
+  // Another agent or machine may have a chat with the same id.
+  const ownerRoute =
+    isSessionOwnerRoute(known) && ownsClosed(known, page)
+      ? known
+      : connectionId
+        ? { connectionId, profile, targetProfile }
+        : sessionOwnerRouteFromRow(sessionRowForOwner(chat, { profile, targetProfile }))
+
+  if (!canOpenSessionOwner(chat, ownerRoute)) {
+    return false
+  }
+
+  const botScope = $botChatScopes.get()[chat]
+  const isOwnScope = botScope && (!botScope.ownerRoute || ownsClosed(botScope.ownerRoute, page))
+
+  requestSessionResume(chat, ownerRoute)
+  openSession(
+    chat,
+    navigate,
+    inView ? 'in-place' : 'main',
+    isOwnScope ? { ...botScope, ownerRoute: botScope.ownerRoute ?? ownerRoute } : { ownerRoute, workspaceMode: 'sessions' }
+  )
+
+  return true
+}
+
 export function openSession(
   storedSessionId: string,
   navigate: OpenSessionNavigate,
-  intent: OpenSessionIntent = 'in-place',
+  intent: OpenSessionIntent | 'sidebar' = 'in-place',
   workspaceScope: OpenSessionWorkspaceScope = { workspaceMode: 'sessions' }
 ): void {
   if (!storedSessionId) {
+    return
+  }
+
+  const popOut = intent === 'window' && canOpenSessionWindow()
+
+  // A separate window has its own caches, so an open same-ID twin here is no
+  // conflict. The redesign's cross-profile list must not touch that twin's row
+  // or tile either. Classic marks the row read here first, as main does.
+  if (popOut) {
+    if (!$sessionListSpansProfiles.get()) {
+      markSessionRead(storedSessionId)
+      setSessionTileWorkspaceScope(storedSessionId, workspaceScope)
+    }
+
+    void openSessionInNewWindow(storedSessionId, { ownerRoute: workspaceScope.ownerRoute })
+
+    return
+  }
+
+  if (!canOpenSessionOwner(storedSessionId, workspaceScope.ownerRoute)) {
     return
   }
 
@@ -126,26 +267,25 @@ export function openSession(
   // at focusOpenSession and never clear its unread dot.
   markSessionRead(storedSessionId)
   setSessionTileWorkspaceScope(storedSessionId, workspaceScope)
+
   const botWorkspaceScope = workspaceScope.workspaceMode === 'bots' ? workspaceScope : undefined
 
-  let resolved: OpenSessionIntent = intent
+  // No pop-out support → treat like a new tab.
+  let resolved = intent === 'window' ? 'tab' : intent
 
-  if (resolved === 'window') {
-    if (canOpenSessionWindow()) {
-      void openSessionInNewWindow(storedSessionId)
+  // A chat opened in this window: the launch restore must not close it.
+  noteUserSessionOpen()
 
-      return
-    }
-
-    // No pop-out support → treat like a new tab.
-    resolved = 'tab'
-  }
+  // A tab focus does not change the route, so it leaves no entry of its own.
+  // Capture the chat the window was working in: only an open that moves that
+  // focus is a visit worth recording (`noteSessionVisit` skips a re-select).
+  const focusBefore = $focusedStoredSessionId.get()
 
   if (resolved === 'main') {
     // Canonical relationship chats explicitly own the main workspace. Route
     // even when the session is already open as a tile; resumeSession removes
     // that redundant tile when the main surface binds.
-    navigate(sessionRoute(storedSessionId))
+    navigateToMainSession(storedSessionId, navigate, workspaceScope.ownerRoute, true, true)
 
     return
   }
@@ -175,9 +315,15 @@ export function openSession(
     const focused = focusOpenSession(storedSessionId, workspaceScope)
 
     if (focused) {
-      if (focusedSessionNeedsRoute(focused, $workspaceIsPage.get())) {
-        navigate(sessionRoute(storedSessionId))
-      }
+      noteSessionVisit(navigate, storedSessionId, workspaceScope, { before: focusBefore, focused })
+
+      navigateToMainSession(
+        storedSessionId,
+        navigate,
+        workspaceScope.ownerRoute,
+        focusedSessionNeedsRoute(focused, $workspaceIsPage.get()),
+        focused === 'main'
+      )
 
       return
     }
@@ -187,33 +333,35 @@ export function openSession(
     // stacking a second blank one beside it.
     if (
       spendBlankDraft &&
-      (botWorkspaceScope
-        ? reuseBlankDraftTile(storedSessionId, botWorkspaceScope)
-        : reuseBlankDraftTile(storedSessionId))
+      reuseBlankDraftTile(storedSessionId, workspaceScope)
     ) {
+      noteSessionVisit(navigate, storedSessionId, workspaceScope, { before: focusBefore, focused: 'tile' })
+
       return
     }
 
-    if (botWorkspaceScope) {
-      openSessionTile(storedSessionId, 'center', undefined, undefined, botWorkspaceScope)
-    } else {
-      openSessionTile(storedSessionId, 'center')
-    }
+    openSessionTile(storedSessionId, 'center', undefined, undefined, workspaceScope)
 
     focusOpenSession(storedSessionId, workspaceScope)
+    noteSessionVisit(navigate, storedSessionId, workspaceScope, { before: focusBefore, focused: 'tile' })
 
     return
   }
 
-  // Already on screen (open tile, or the main session)? Jump to its tab;
-  // otherwise load it into main. From a full page (artifacts, skills, …) a
-  // `'main'` hit still has to route back: fronting the workspace tab alone
-  // leaves the page showing.
-  const focused = focusOpenSession(storedSessionId, workspaceScope)
+  // Jump to an existing chat before spending a split. A main hit still has to
+  // route back from a full page: fronting the workspace alone leaves the page showing.
+  const focus = intent === 'sidebar' ? focusSidebarSession : focusOpenSession
+  const focused = focus(storedSessionId, workspaceScope)
 
-  if (focusedSessionNeedsRoute(focused, $workspaceIsPage.get())) {
-    navigate(sessionRoute(storedSessionId))
-  }
+  noteSessionVisit(navigate, storedSessionId, workspaceScope, { before: focusBefore, focused })
+
+  navigateToMainSession(
+    storedSessionId,
+    navigate,
+    workspaceScope.ownerRoute,
+    focusedSessionNeedsRoute(focused, $workspaceIsPage.get()),
+    !focused || focused === 'main'
+  )
 
   // The target may also be the chat MAIN already holds — a Bot Mode roster
   // click whose owner lost its tile (closing main promoted a neighbour tile

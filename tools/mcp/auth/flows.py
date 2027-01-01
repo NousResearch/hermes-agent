@@ -328,6 +328,19 @@ def _raise_if_non_interactive(lead: str) -> None:
         )
 
 
+def user_can_sign_in() -> bool:
+    """Whether someone can approve a sign-in now: in this terminal, or through an app's sign-in page."""
+    return get_dashboard_oauth_flow() is not None or _is_interactive()
+
+
+def require_user_for_sign_in() -> None:
+    """Raise ``OAuthNonInteractiveError`` when nobody can approve a sign-in."""
+    if not user_can_sign_in():
+        _raise_if_non_interactive(
+            "MCP OAuth requires browser authorization but no interactive session is available "
+            "(non-interactive/background context).")
+
+
 def force_interactive_oauth():
     """Treat the context as interactive despite no TTY (GUI-driven auth: the user IS present, just not
     on stdin). Crosses the MCP event-loop thread like ``suppress_interactive_oauth``.
@@ -607,9 +620,7 @@ def _make_redirect_handler(port: int, redirect_uri: str | None = None, redirect_
             _listen_before_redirect(port)
             await dashboard_flow.publish_authorization_url(authorization_url)
             return
-        _raise_if_non_interactive(
-            "MCP OAuth requires browser authorization but no interactive session is available (non-interactive/background context)."
-        )
+        require_user_for_sign_in()
         _listen_before_redirect(port)
         _announce_authorization_url(authorization_url, port, redirect_uri, redirect_host)
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
+import time
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -15,7 +16,7 @@ from tests.tools.mcp.fixtures import reset_mcp_state
 from tests.tools.mcp.test_mcp_oauth_metadata_origin import _MetadataElsewhereServer
 from tools.mcp.auth import HermesTokenStorage
 from tools.mcp.auth.coordinator import get_manager, staged_sign_in
-from tools.mcp.auth.flows import OAuthNonInteractiveError
+from tools.mcp.auth.flows import OAuthNonInteractiveError, _make_redirect_handler
 
 pytest.importorskip("mcp.client.auth.oauth2")
 from mcp.shared.auth import OAuthToken
@@ -301,3 +302,45 @@ def test_issuer_changes_apply_only_to_the_sign_in_they_were_decided_for(srv, cha
     held = asyncio.run(storage.get_tokens())
     storage.stamp_issuer(AS2, held) if change == "stamp_issuer" else storage.strip_refresh_token(held)
     assert storage.snapshot() != before
+
+
+def test_renewal_after_another_login_uses_the_client_of_that_login(srv) -> None:
+    """A server refuses a refresh token that another client presents (#181223)."""
+    srv.refresh_tokens, srv.configured_client, srv.current = True, False, f"{AS1}/"
+    srv.connect()
+    srv.expire_tokens()
+    held = srv.managed_provider()
+    asyncio.run(held._initialize())
+    login = threading.Thread(target=srv.new_login, args=(AS1,))
+    login.start()
+    login.join()
+    srv.connect(held)  # picks up the new login's tokens
+    srv.save_access_token("at-old", -60)
+    held.context.token_expiry_time = time.time() - 1
+    srv.connect(held)
+    assert srv.refreshes == [(AS1, "rt-new")]
+    assert srv.token_posts[-1][1] == "new-client"
+
+
+def test_refused_client_without_a_user_keeps_the_sign_in_and_registers_nothing(srv, monkeypatch) -> None:
+    srv.signed_in("server_recorded", False)
+    srv.connect(srv.provider())  # its metadata is current again
+    srv.expire_tokens()
+    stored, held, posts, answer = srv.storage.snapshot(), srv.provider(), [], srv._handle
+
+    def refusing(request):
+        if request.method == "POST":
+            posts.append(urlsplit(str(request.url)).path)
+            return srv.httpx2.Response(400, json={"error": "invalid_client"})
+        return answer(request)
+
+    held.context.redirect_handler = _make_redirect_handler(0)
+    monkeypatch.setattr("tools.mcp.auth.flows._stdin_is_console", lambda: False)
+    monkeypatch.setattr(srv, "_handle", refusing)
+    for _retry in range(2):
+        with pytest.raises(OAuthNonInteractiveError):
+            srv.connect(held)
+    assert posts == ["/token", "/token"]
+    assert srv.storage.snapshot() == stored
+    monkeypatch.setattr(srv, "_handle", answer)
+    srv.connect(held)

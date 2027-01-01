@@ -1129,7 +1129,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         try:
             candidate = await self._hermes_rotated_candidate()
             if candidate is not None:
-                if not self._hermes_install_disk_pair(candidate):
+                if not await self._hermes_install_disk_pair(candidate):
                     raise _RefreshCompletedByPeer
                 if self._hermes_live_ttl() and self.context.is_token_valid():
                     raise _RefreshCompletedByPeer
@@ -1194,13 +1194,24 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             return None
         return stored
 
-    def _hermes_install_disk_pair(self, tokens) -> bool:
-        """Publish a disk pair to the context and re-run issuer binding on it.
+    async def _hermes_install_disk_pair(self, tokens) -> bool:
+        """Publish a disk pair to the context, with the client it was issued to, and re-run issuer binding.
+
+        Another sign-in registers a client of its own, and a server refuses its refresh token from any other
+        client with ``invalid_client`` (#181223).
 
         Returns False when the enforcer strips the refresh token (the pair was
         minted by a different issuer): there is nothing left to refresh with,
         and each caller decides what that means for its own flow.
         """
+        storage = self._hermes_storage()
+        if storage is not None:
+            with storage.holding(tokens) as unchanged:
+                client = await storage.get_client_info() if unchanged else None
+            if client is not None:
+                self.context.client_info = client
+                if not storage.loaded_client_configured:
+                    self._hermes_configured_client_refused = True
         self.context.current_tokens = tokens
         self.context.update_token_expiry(tokens)
         enforce_refresh_token_issuer(self.context)
@@ -1340,14 +1351,16 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         # to be installed to be tested; a losing probe must leave the context
         # exactly as it found it.
         previous_tokens, previous_expiry = self.context.current_tokens, self.context.token_expiry_time
+        previous_client = self.context.client_info
         if (
-            self._hermes_install_disk_pair(candidate)
+            await self._hermes_install_disk_pair(candidate)
             and self._hermes_live_ttl()
             and self.context.is_token_valid()
         ):
             return True
         self.context.current_tokens = previous_tokens
         self.context.token_expiry_time = previous_expiry
+        self.context.client_info = previous_client
         return False
 
 
@@ -1547,6 +1560,15 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             ):
                 return
             storage = self._hermes_storage()
+            self._initialized = False
+            refused = getattr(self.context.client_info, "client_id", None)
+            stored = (_auth_storage._cached_client_info(storage) or {}).get("client_id")
+            # Only a sign-in replaces a registration. Without a user the files stay, so the next attempt uses
+            # the same pair; files of another sign-in are not the refused ones.
+            if not _auth_flows.user_can_sign_in() or (stored and refused and stored != refused):
+                logger.warning("MCP OAuth '%s': the authorization server refused client %s (invalid_client); "
+                               "keeping the stored sign-in", self._hermes_server_name, refused)
+                return
             cimd_url = getattr(self.context, "client_metadata_url", None)
             if cimd_url and getattr(self.context.client_info, "client_id", None) == cimd_url:
                 logger.warning(
@@ -1561,7 +1583,6 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             if storage is not None:
                 storage.poison_client_registration()
             self.context.client_info = None
-            self._initialized = False
         except Exception as exc:
             self._log_nonfatal("invalid_client detection", exc)
 
@@ -1673,7 +1694,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         such call (#163259)."""
         if _TOOL_CALL_REJECTIONS.get() is None or (needed := insufficient_scope(response)) is None:
             return False
-        if _auth_flows.get_dashboard_oauth_flow() is None and not _is_interactive():
+        if not _auth_flows.user_can_sign_in():
             return True
         tokens = self.context.current_tokens
         if tokens is None or not self.context.is_token_valid():
@@ -1705,6 +1726,10 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     stamp_configured_headers(outgoing, self._hermes_forward_headers, self.context.server_url)
                     try:
                         await self._maybe_reject_fabricated_registration(outgoing)
+                        if self.context.client_info is None and outgoing.method == "POST":
+                            # The SDK's registration. Nobody could approve that client, and saving it would
+                            # leave the stored refresh token with a client it was not issued to (#181223).
+                            _auth_flows.require_user_for_sign_in()
                     except Exception:
                         await inner.aclose()
                         raise

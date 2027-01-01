@@ -39,6 +39,7 @@ class MovingAuthServer:
                                HTTPError=httpx2.HTTPError, Request=httpx2.Request,
                                TimeoutException=httpx2.TimeoutException)
         monkeypatch.setattr("tools.mcp.connection.sdk_httpx", lambda: mock)
+        monkeypatch.setattr("tools.mcp.auth.flows._stdin_is_console", lambda: True)  # ``provider`` plays the user
 
     def _transport(self):
         return self.httpx2.MockTransport(self._handle)

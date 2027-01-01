@@ -214,3 +214,43 @@ def test_tui_gateway_registers_hermes_mail_contracts() -> None:
     assert len(scoped) == 2
     assert "hermes_mail.status" in fake_server._LONG_HANDLERS
     assert "hermes_mail.control" in fake_server._LONG_HANDLERS
+
+
+def test_a_catch_all_404_html_page_reads_as_mail_not_deployed() -> None:
+    with pytest.raises(HermesMailApiError) as exc_info:
+        _control({"kind": "status"}, lambda *_a, **_kw: _FakeResponse(404, ValueError("<html>")))
+    assert exc_info.value.code == "not_enabled"
+    assert exc_info.value.status == 404
+    assert "not available on this Portal deployment yet" in str(exc_info.value)
+
+
+def test_a_legible_404_keeps_the_routes_own_code() -> None:
+    with pytest.raises(HermesMailApiError) as exc_info:
+        _control(
+            {"kind": "get_thread"},
+            lambda *_a, **_kw: _FakeResponse(404, {"code": "thread_not_found", "error": "No such thread."}),
+        )
+    assert exc_info.value.code == "thread_not_found"
+
+
+def test_a_write_hitting_the_missing_route_is_a_definite_failure_not_an_unknown_outcome() -> None:
+    with pytest.raises(HermesMailApiError) as exc_info:
+        _control(COMPOSE, lambda *_a, **_kw: _FakeResponse(404, ValueError("<html>")))
+    assert exc_info.value.code == "not_enabled"
+
+
+def test_the_gateway_reports_the_missing_route_as_unavailable(monkeypatch) -> None:
+    from tools import hermes_mail_native
+    from tui_gateway import methods_hermes_mail
+
+    def raises(*_args, **_kwargs):
+        raise hermes_mail_native.HermesMailApiError(
+            "not_enabled", hermes_mail_native.HERMES_MAIL_NOT_ENABLED, status=404
+        )
+
+    monkeypatch.setattr(hermes_mail_native, "hermes_mail_control", raises)
+    monkeypatch.setattr(methods_hermes_mail, "_ok", lambda rid, reply: (rid, reply), raising=False)
+    rid, reply = methods_hermes_mail._run_control("r1", {"kind": "status"})
+    assert rid == "r1"
+    assert reply["available"] is False
+    assert reply["error_code"] == "not_enabled"

@@ -42,6 +42,13 @@ AGENT_REFUSAL = (
     "Only a person can do this in Hermes Mail, and this command was started by a Hermes agent. "
     "Run `hermes mail` in your own terminal or open Mail in Hermes Desktop."
 )
+# A 404 whose body is not JSON is the Portal's catch-all not-found page rather than a typed
+# refusal: the /api/v1/hermes-mail/* route family is not registered in the deployed build yet.
+# Nothing the client can do fixes that, so report it as unavailable-for-now, not as a fault.
+HERMES_MAIL_NOT_ENABLED = (
+    "Hermes Mail is not available on this Portal deployment yet. "
+    "It starts working once the Portal ships the Hermes Mail routes; nothing is wrong with your account."
+)
 
 
 class HermesMailError(RuntimeError):
@@ -160,6 +167,9 @@ def hermes_mail_control(
             code = str(payload.get("code") or payload.get("error") or f"http_{status}")
             message = str(payload.get("error") or payload.get("error_description") or f"Hermes Mail returned HTTP {status}.")
             raise HermesMailApiError(code, message, status=status)
+        if status == 404:
+            # An unparsed 404 body is the catch-all page, not a missing resource or a typed refusal.
+            raise HermesMailApiError("not_enabled", HERMES_MAIL_NOT_ENABLED, status=status)
         raise HermesMailApiError(f"http_{status}", f"Hermes Mail returned HTTP {status}.", status=status)
 
     if not isinstance(payload, dict):

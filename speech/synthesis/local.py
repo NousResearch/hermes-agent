@@ -135,7 +135,7 @@ def _load_piper_voice_for_config(tts_config: dict[str, Any]) -> tuple[Any, dict[
     return _tts_cache_get_or_load(_piper_voice_cache, cache_key, _load_piper_voice), piper_config
 
 
-_PIPER_ADVANCED_KNOBS = ("length_scale", "noise_scale", "noise_w_scale", "volume", "normalize_audio", "speaker_id")
+_PIPER_ADVANCED_KNOBS = ("length_scale", "noise_scale", "noise_w_scale", "volume", "normalize_audio", "speaker_id", "sentence_silence")
 
 
 def _generate_piper_tts(text: str, output_path: str, tts_config: dict[str, Any]) -> str:
@@ -150,13 +150,25 @@ def _generate_piper_tts(text: str, output_path: str, tts_config: dict[str, Any])
     if any(k in piper_config for k in _PIPER_ADVANCED_KNOBS):
         try:
             from piper import SynthesisConfig  # type: ignore
-            syn_config = SynthesisConfig(
-                length_scale=float(piper_config.get("length_scale", 1.0)),
-                noise_scale=float(piper_config.get("noise_scale", 0.667)),
-                noise_w_scale=float(piper_config.get("noise_w_scale", 0.8)),
-                volume=float(piper_config.get("volume", 1.0)),
-                normalize_audio=bool(piper_config.get("normalize_audio", True)),
-                speaker_id=speaker_id)
+            syn_kwargs: dict[str, Any] = {
+                "length_scale": float(piper_config.get("length_scale", 1.0)),
+                "noise_scale": float(piper_config.get("noise_scale", 0.667)),
+                "noise_w_scale": float(piper_config.get("noise_w_scale", 0.8)),
+                "volume": float(piper_config.get("volume", 1.0)),
+                "normalize_audio": bool(piper_config.get("normalize_audio", True)),
+                "speaker_id": speaker_id,
+            }
+            # sentence_silence (seconds of silence between sentences) only exists in
+            # piper-tts >= 1.9; pass it only when configured so older versions never see it.
+            if "sentence_silence" in piper_config:
+                syn_kwargs["sentence_silence"] = float(piper_config["sentence_silence"])
+            try:
+                syn_config = SynthesisConfig(**syn_kwargs)
+            except TypeError:
+                # piper-tts < 1.9 rejects the sentence_silence kwarg; drop it and continue.
+                syn_kwargs.pop("sentence_silence", None)
+                syn_config = SynthesisConfig(**syn_kwargs)
+                logger.warning("[Piper] sentence_silence requires piper-tts >= 1.9 — knob ignored")
         except ImportError:
             logger.warning("[Piper] SynthesisConfig not available in this piper-tts version — advanced knobs ignored")
     wav_path = _wav_sidecar_path(output_path)

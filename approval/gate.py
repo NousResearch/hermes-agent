@@ -1436,7 +1436,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             return denied
         if choice is not None:
             if choice == "deny":
-                _record_denial(session_key)
+                # No _record_denial(), as for the CLI and gateway denials below: no guardian verdict.
                 return deny(spec.transport_denied, "denied")
             return grant(choice)
 

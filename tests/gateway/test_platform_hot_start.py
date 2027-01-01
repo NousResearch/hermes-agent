@@ -943,7 +943,7 @@ def test_an_unreadable_config_keeps_the_running_platforms_until_it_is_fixed(tmp_
     proc, _desc = start_daemon(mux)
     try:
         wait_until(lambda: _accepts(first), timeout=15, interval=0.1, what="webhook listening")
-        config.write_text("platforms: [\n", encoding="utf-8")
+        _save(config, "platforms: [\n")
         for _ in range(2):  # a second ask about the same broken file warns no more
             answer = _reconcile(root)
             assert answer["applied"] is False and answer["reason"] == "config_unreadable", (answer, tail(mux))
@@ -951,7 +951,7 @@ def test_an_unreadable_config_keeps_the_running_platforms_until_it_is_fixed(tmp_
             assert "config.yaml cannot be read" in answer["error"]
         assert _accepts(first), tail(mux)
 
-        config.write_text(_webhook_yaml(second), encoding="utf-8")
+        _save(config, _webhook_yaml(second))
         answer = _reconcile(root)
         assert answer["applied"] is True and answer["restarted"] == ["webhook"], (answer, tail(mux))
         wait_until(lambda: _accepts(second) and not _accepts(first), timeout=10, interval=0.1,
@@ -1023,11 +1023,11 @@ def test_an_unreadable_named_profile_config_keeps_its_platforms(tmp_path):
     try:
         first = _reconcile(root, {"home": str(named)})
         assert first["platforms"].get("line") == "connected", (first, tail(mux))
-        (named / "config.yaml").write_text("platforms: [\n", encoding="utf-8")
+        _save(named / "config.yaml", "platforms: [\n")
         answer = _reconcile(root, {"home": str(named)})
         assert answer["applied"] is False and answer["reason"] == "config_unreadable", (answer, tail(mux))
         assert answer["stopped"] == [] and answer["platforms"].get("line") == "connected", (answer, tail(mux))
-        (named / "config.yaml").write_text(good, encoding="utf-8")
+        _save(named / "config.yaml", good)
         answer = _reconcile(root, {"home": str(named)})
         assert answer["applied"] is True and answer["changed"] is False, (answer, tail(mux))
         assert answer["platforms"].get("line") == "connected", (answer, tail(mux))

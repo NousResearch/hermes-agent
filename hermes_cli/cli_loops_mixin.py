@@ -1010,10 +1010,11 @@ class CLILoopsMixin:
         # empty stream): judging would say "continue" and trip the parse-failure backstop.
         # A failed turn (a refused one: its folder is gone) or a cut-off one has no answer of its own, so
         # the judge would grade the previous reply or a fragment and burn the whole budget.
-        # A turn the model ended with no reply goes to the manager as "": it pauses the goal and says so.
+        # A turn the model ended with no reply, or that failed, goes to the manager as "": it pauses the goal and says so.
         no_reply = getattr(self, "_last_turn_no_reply", False) and mgr.is_active()
+        failure = getattr(self, "_last_turn_failure", "") if mgr.is_active() else ""
         last_response = "" if no_reply or getattr(self, "_last_turn_failed", False) else self._last_assistant_response_text()
-        if not last_response.strip() and not no_reply:
+        if not last_response.strip() and not no_reply and not failure:
             if verify_at and not mgr.is_active():
                 _print_decision_message(mgr.abandon_blocker_verify(verify_at=verify_at))
             return
@@ -1026,7 +1027,7 @@ class CLILoopsMixin:
         decision = mgr.evaluate_after_turn(
             last_response, user_initiated=bool(user_message), user_message=user_message, verify_at=verify_at,
             active_delegations=count_active_delegations(getattr(getattr(self, "agent", None), "session_id", None)),
-            count_reply_misses=False)
+            count_reply_misses=False, failure=failure)
         _print_decision_message(decision)
         if decision.get("should_continue"):
             prompt = decision.get("continuation_prompt")

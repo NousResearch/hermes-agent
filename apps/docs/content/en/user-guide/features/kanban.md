@@ -619,7 +619,10 @@ therefore exits non-zero: `1` for an ordinary failure, `75`
 (`EX_TEMPFAIL`) when the provider was rate-limited, overloaded, returning
 5xx or timing out, or the account hit a billing/quota wall — the dispatcher records that run as `rate_limited` and
 requeues the task without counting a failure, so a quota window is never
-booked as a protocol violation — and `78` (`EX_CONFIG`) when the provider
+booked as a protocol violation — `74` (`EX_IOERR`) when the gateway stayed
+silent and never answered the worker, which counts no failure as long as the
+gateway had not accepted the card yet, up to six times in a row (the next one
+counts as a failure, so a card on a dead gateway ends up `blocked`) — and `78` (`EX_CONFIG`) when the provider
 rejected something a retry cannot fix: the agent's credential (401/403,
 revoked or invalid key), the model (404 / model not found) or the TLS chain.
 That **terminal provider error** trips the circuit breaker on the first

@@ -206,6 +206,17 @@ def handle_api_error(
         )
         return _verdict("break") if stopped is None else _verdict("return", stopped)
 
+    # Every fallback on a connection failure starts here or later (the eager one after two attempts):
+    # a machine that is itself offline cannot reach the backup either, so wait for the network first.
+    if retry_count >= min(2, max_retries) and agent._has_pending_fallback():
+        from agent.turn_recovery_autorecover import wait_for_network
+        held = wait_for_network(
+            agent, api_error, classified, _retry, messages=messages,
+            conversation_history=conversation_history, api_call_count=api_call_count, before_fallback=True)
+        if held is not None:
+            retry_count = 0 if held["action"] == "continue" else retry_count
+            return _verdict(held["action"], held.get("result"))
+
     _ce = route_classified_error(
         agent, api_error, classified, _retry, error_msg=error_msg, error_context=error_context,
         recovered_with_pool=recovered_with_pool, base_url=_base, model=_model, messages=messages,

@@ -24,6 +24,7 @@ from hermes_cli.gateway_start_refusal import record_start_refusal
 from hermes_cli.mcp_startup import interrupt_boot_mcp_discovery
 from hermes_cli.update_downgrade_guard import saved_state_way_back
 from session_rules.state_compat import IncompatibleSavedState
+from persistence import DeletedWalGeneration
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +169,8 @@ def pin_launch_store():
     from persistence_assembly import open_persistence, profile_scope
     try:
         return open_persistence(profile_scope(), eager=True)
+    except DeletedWalGeneration:
+        raise
     except Exception:
         logger.debug('launch state.db prewarm failed; the store open reports it', exc_info=True)
         return None
@@ -200,7 +203,8 @@ def _park_reserved_profile(runner, name, home, exc):
     logger.error("[MULTIPLEX] Profile '%s' not served: its session store is unusable (%s): %s",
                  name, home, exc)
     release_profile_home(runner, home)
-    park_profile(runner, name, f'session store unusable: {exc}')
+    reason = f'{type(exc).__name__}: {exc}' if isinstance(exc, DeletedWalGeneration) else str(exc)
+    park_profile(runner, name, f'session store unusable: {reason}')
 
 
 def park_profile(runner, name, reason):

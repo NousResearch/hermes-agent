@@ -115,6 +115,59 @@ async def test_a_refused_boot_leaves_its_reason_in_every_home_it_held(tmp_path, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.platforms("linux")
+async def test_deleted_wal_secondary_is_parked_without_interrupting_healthy_profiles(
+    tmp_path, monkeypatch
+):
+    """The real gateway constructor and authority bootstrap must keep unrelated stores usable."""
+    from gateway.runtime_ownership import process_ownership
+    from persistence_assembly import close_stores_under
+    from tests.gateway.test_session_authorities_multiplex import _reserve_homes, _runner
+
+    root, named = _reserve_homes(tmp_path, monkeypatch, names=("broken", "healthy"))
+    homes = [home for _name, home in named]
+    bad = homes[1]
+    writer = sqlite3.connect(bad / "state.db")
+    runner = None
+    process_ownership.reserve(homes)
+    try:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("CREATE TABLE held(value TEXT)")
+        writer.execute("INSERT INTO held VALUES ('preserve this generation')")
+        writer.commit()
+        wal = bad / "state.db-wal"
+        assert wal.stat().st_size > 0
+        wal.unlink()
+        runner = _runner(root, named)
+        await run_runtime.initialize_gateway_runtime(runner)
+        assert run_runtime.profile_parked(runner, "broken")
+        assert (
+            "DeletedWalGeneration"
+            in runner.session_runtime_descriptor["parked_profiles"]["broken"]
+        )
+        assert runner.session_authorities.for_home(bad) is None
+        for home in (root, homes[2]):
+            authority = runner.session_authorities.for_home(home)
+            assert authority is not None
+            assert authority.persistence.health.probe().status == "ok"
+        assert not wal.exists()
+        assert (
+            writer.execute("SELECT value FROM held").fetchone()[0]
+            == "preserve this generation"
+        )
+    finally:
+        if runner is not None:
+            runner.session_store.close_all_db_handles()
+            runner.close_all_session_db_handles()
+        for home in homes:
+            close_stores_under(home)
+            process_ownership.release(home)
+        writer.close()
+
+
+
+@pytest.mark.asyncio
 async def test_a_served_profile_that_is_refused_is_parked_not_a_refused_start(tmp_path, monkeypatch):
     runner, homes, boot_refused = await _boot_with_refused(1, tmp_path, monkeypatch)
     assert not boot_refused and run_runtime.profile_parked(runner, "work")

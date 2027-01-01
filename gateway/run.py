@@ -54,6 +54,7 @@ from gateway.response_filters import storage_failure_reply
 from gateway.run_resume_evidence import unanswered_tool_calls_record
 from hermes_cli.fallback_config import pre_agent_fallback_notice
 from gateway.turn_executor import drain_workers
+from gateway.session_persistence import _is_non_cacheable_store_error
 
 # Per-session AIAgent cache bounds (agents are heavy); see _enforce_agent_cache_cap/_session_housekeeping_watcher.
 _AGENT_CACHE_MAX_SIZE = 128
@@ -3121,20 +3122,18 @@ class GatewayRunner(
         self._init_registries_and_clocks()
 
     def _open_session_db_for_active_scope(self, raise_on_error: bool = False) -> Any:
-        """Storage interface handle for the active profile scope, resolved per access (not in ``__init__``)
-        since the scope follows the context-local HERMES_HOME; one handle cached per profile. Construction
-        failure enters bounded backoff; ``raise_on_error=True`` (priming) propagates it.
+        """Storage interface handle resolved per access, not at construction, for the active profile scope.
+        Transient opens back off; priming propagates them. A deleted WAL generation is never availability.
 
         Same per-profile cache as ``SessionStore._open_persistence_for_active_scope`` (#88532): the scope
         resolves at call time through the context-local HERMES_HOME override installed by
         ``_profile_runtime_scope``, so resolving per access — instead of once in ``__init__`` — is what lets
         /resume, /title, /history and session search on a multiplexed gateway read the *serving profile's*
         store rather than the root one.
-        One handle is cached per profile scope, so its identity is stable per profile (callers compare and
-        stash it) and two profiles never share a handle. A construction failure enters bounded backoff; one
-        caller retries after the deadline while concurrent callers continue to see the unavailable fallback.
-        ``raise_on_error=True`` (construction-time priming) propagates the failure after recording that
-        recoverable state so ``__init__`` can record ``_session_db_init_error`` for the #88235 broadcast.
+        Handles are stable per profile and never shared across profiles. Transient failures enter bounded
+        backoff; one caller retries after the deadline while concurrent callers use the unavailable fallback.
+        Priming propagates transient failures after recording them for the #88235 broadcast. A deleted WAL
+        generation always propagates unchanged, without entering that recoverable state.
         """
         from gateway.session_db_recovery import RecoverableHandleCache
         from persistence_assembly import open_persistence, profile_scope
@@ -3167,7 +3166,8 @@ class GatewayRunner(
             self._session_db_init_error = None
             logger.info("SQLite session store recovered")
 
-        return cache.get(scope.profile_dir, _open, raise_on_error=raise_on_error, on_recovered=_recovered)
+        return cache.get(scope.profile_dir, _open, raise_on_error=raise_on_error, on_recovered=_recovered,
+                         non_cacheable=_is_non_cacheable_store_error)
 
     @property
     def _session_db(self) -> Any:

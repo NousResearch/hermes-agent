@@ -472,6 +472,7 @@ def _render_final_assistant_content(text: str, mode: str = "render"):
     """Render final assistant content as markdown, stripped text, or raw text."""
     from cli import _preserve_windows_dot_segments_for_markdown, _rich_text_from_ansi, _strip_markdown_syntax, _terminal_columns, realign_markdown_tables
     from agent.markdown_tables import mark_line_breaks
+    from hermes_cli.cli_modern_layout import keep_nested_documents_whole
     from rich.markdown import Markdown
 
     # 1 border cell each side + margin so resize races don't push a borderline table into soft-wrap.
@@ -479,7 +480,7 @@ def _render_final_assistant_content(text: str, mode: str = "render"):
 
     normalized_mode = str(mode or "render").strip().lower()
     if normalized_mode != "raw":
-        text = math_as_unicode(text or "")
+        text = math_as_unicode(keep_nested_documents_whole(text or ""))
     if normalized_mode == "strip":
         # Strip first (inline markdown changes cell width), then re-align padding.
         return _RichText(_strip_markdown_syntax(mark_line_breaks(text or ""), realign_width=panel_width))

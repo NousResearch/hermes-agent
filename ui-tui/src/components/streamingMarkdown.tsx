@@ -33,13 +33,14 @@ import { memo, useRef } from 'react'
 
 import type { Theme } from '../theme.js'
 
-import { FENCE_CLOSE_RE, FENCE_RE, Md } from './markdown.js'
+import { FENCE_RE, isDocumentLabel, Md } from './markdown.js'
 
 export interface StreamScanState {
   /** Settled top-level block strings, in order. Append-only. */
   blocks: string[]
-  /** The unclosed ``` / ~~~ fence at the scan position: its marker character and length. */
-  fence: null | { char: string; len: number }
+  /** The unclosed ``` / ~~~ fence at the scan position: its marker character and length, and how many
+   *  blocks deep a markdown document is, counting itself (0 for any other block). */
+  fence: null | { char: string; depth: number; len: number }
   /** Non-null inside an unclosed display-math block at the scan position. */
   mathOpener: '$$' | '\\[' | null
   /** Prefix whose complete lines have been scanned (kept as text so the reset
@@ -57,28 +58,41 @@ export const createScanState = (): StreamScanState => ({
   settledLen: 0
 })
 
-// Fold one complete line into the fence/math state. Fences follow <Md>'s own
-// rule (FENCE_RE / FENCE_CLOSE_RE): only a bare marker of the opener's character,
-// at least as long, closes it, so the ``` lines of a ````-fenced markdown example
-// stay code instead of splitting a block mid-fence. `$$` / `\[` open display math
+// The fence state after one complete line. Fences follow <Md>'s own rule (FENCE_RE):
+// only a bare marker of the opener's character, at least as long, closes it, so the
+// ``` lines of a ````-fenced markdown example stay code instead of splitting a block
+// mid-fence. A markdown document whose blocks use its own fence is followed by depth,
+// because its closer may not have arrived yet: a labeled fence opens a block inside
+// it, and the next bare one closes that block.
+const fenceAfter = (fence: StreamScanState['fence'], line: string): StreamScanState['fence'] => {
+  const [, run = '', info = ''] = line.match(FENCE_RE) ?? []
+
+  if (!fence) {
+    return run ? { char: run[0]!, depth: isDocumentLabel(info) ? 1 : 0, len: run.length } : null
+  }
+
+  const { char, depth, len } = fence
+
+  if (run[0] !== char || run.length < len) {
+    return fence
+  }
+
+  if (!info.trim()) {
+    return depth > 1 ? { ...fence, depth: depth - 1 } : null
+  }
+
+  return depth && run.length === len ? { ...fence, depth: depth + 1 } : fence
+}
+
+// Fold one complete line into the fence/math state. `$$` / `\[` open display math
 // unless the line also closes it; closers count only against a pending opener;
 // math inside an open code fence is inert.
 const applyLine = (state: StreamScanState, line: string) => {
-  if (state.fence) {
-    const close = line.match(FENCE_CLOSE_RE)?.[1]
+  const inFence = state.fence !== null
 
-    if (close && close[0] === state.fence.char && close.length >= state.fence.len) {
-      state.fence = null
-    }
+  state.fence = fenceAfter(state.fence, line)
 
-    return
-  }
-
-  const open = line.match(FENCE_RE)?.[1]
-
-  if (open) {
-    state.fence = { char: open[0]!, len: open.length }
-
+  if (inFence || state.fence) {
     return
   }
 

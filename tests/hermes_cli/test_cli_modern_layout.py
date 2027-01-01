@@ -269,21 +269,22 @@ _PARAGRAPH = ("The factory conveyor moves each job from the research bay to the 
               "to the listing bay, where a verifier checks every artifact before the gate opens.")
 
 
-def _run_wrapped_turn(monkeypatch, width: int, *, wrap: bool, modern: bool = True) -> list[str]:
+def _run_wrapped_turn(monkeypatch, width: int, *, wrap: bool, modern: bool = True,
+                      text: str = _PARAGRAPH, markdown: str = "raw") -> list[str]:
     from cli import HermesCLI
     import cli as climod
 
     cli = HermesCLI.__new__(HermesCLI)
     cli._modern_layout, cli._answer_wrap_word = modern, wrap
     cli.show_reasoning, cli.reasoning_full = False, False
-    cli.final_response_markdown, cli.show_timestamps = "raw", False
+    cli.final_response_markdown, cli.show_timestamps = markdown, False
     cli._reset_stream_state()
     emitted: list[str] = []
     monkeypatch.setattr(climod, "_cprint", lambda s: emitted.append(_plain(s)))
     monkeypatch.setattr(climod, "_terminal_width_for_streaming", lambda: width)
     if not modern:
         monkeypatch.setattr(HermesCLI, "_scrollback_box_width", lambda self: width)
-    cli._stream_delta(_PARAGRAPH + "\n")
+    cli._stream_delta(text + "\n")
     cli._flush_stream()
     # Keep only the answer prose: drop the block framing (bars, box edges, the "☤ Hermes" label).
     rows = [line for row in emitted for line in row.split("\n")]
@@ -305,6 +306,24 @@ def test_default_config_wraps_the_streamed_answer_between_words(monkeypatch, mod
     monkeypatch.undo()
     opted_out = answer_wrap_from_config({"answer_wrap": "terminal"})
     assert _run_wrapped_turn(monkeypatch, 40, wrap=opted_out, modern=modern) == [_PARAGRAPH]
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_chat_after_a_readme_with_code_blocks_is_prose_again(monkeypatch, streaming):
+    """A ```markdown document whose own blocks use ``` ends at its last fence: up to there it prints
+    as written for copying, and the chat after it is cleaned and wrapped, in the stream and at once."""
+    from hermes_cli.cli_modern_layout import wrap_answer_rows
+
+    document = ["# Set **up**", "```bash", "pip install dist/*.whl", "```", "- " + _PARAGRAPH, "```python",
+                "import __tool__", "```", "MIT"]
+    answer = "\n".join(["```markdown", *document, "```", "", "**So** " + _PARAGRAPH])
+    if streaming:
+        rows = _run_wrapped_turn(monkeypatch, 40, wrap=True, text=answer, markdown="strip")
+    else:
+        rows = [row for row in wrap_answer_rows(answer, 40, strip=True) if row]
+    assert rows[:len(document) + 1] == ["markdown", *document]
+    assert all(len(row) <= 40 for row in rows[len(document) + 1:]), rows
+    assert " ".join(rows[len(document) + 1:]) == "So " + _PARAGRAPH
 
 
 def test_code_tables_and_wide_tokens_are_never_rewrapped():

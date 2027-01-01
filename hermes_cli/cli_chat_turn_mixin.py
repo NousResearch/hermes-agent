@@ -1071,11 +1071,12 @@ def print_reply_box(cli, response, *, mode=None):
         _word = getattr(cli, "_answer_wrap_word", False)
         if _word and mode in ("raw", "strip"):
             from cli import _terminal_width_for_streaming
-            from hermes_cli.cli_modern_layout import wrap_answer_rows
+            from hermes_cli.cli_modern_layout import keep_nested_documents_whole, wrap_answer_rows
             from agent.markdown_tables import mark_line_breaks
             from hermes_cli.cli_render import math_as_unicode
             _strip = mode == "strip"
-            _text = "\n".join(wrap_answer_rows(mark_line_breaks(math_as_unicode(response)) if _strip else response, _terminal_width_for_streaming(), strip=_strip))
+            _source = mark_line_breaks(math_as_unicode(keep_nested_documents_whole(response))) if _strip else response
+            _text = "\n".join(wrap_answer_rows(_source, _terminal_width_for_streaming(), strip=_strip))
             ChatConsole().print(_render_final_assistant_content(_text, mode="raw"),
                                 style=_resp_text, soft_wrap=True)
         else:

@@ -6,7 +6,7 @@ import React from 'react'
 import { describe, expect, it } from 'vitest'
 
 import { Md } from '../components/markdown.js'
-import { advanceScan, createScanState, findStableBoundary } from '../components/streamingMarkdown.js'
+import { advanceScan, createScanState, findStableBoundary, StreamingMd } from '../components/streamingMarkdown.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 const BEL = String.fromCharCode(7)
@@ -370,4 +370,21 @@ describe('StreamingMd rendering equivalence', () => {
       expect(state.fence).toBeNull()
     }
   })
+})
+
+// The README a user asks for holds code blocks of its own, all fenced with the same three backticks.
+it('chat after a markdown document with code blocks is prose, while streaming and settled', () => {
+  const block = (language: string, code: string) => `\`\`\`${language}\n${code}\n\`\`\``
+  const readme = `# Tool\n\n${block('bash', 'npm i')}\n\n## Usage\n\n${block('python', 'import tool')}\n\nMIT`
+  const text = `Here:\n\n${block('markdown', readme)}\n\nWant **more**?\n\n${block('sh', 'make')}\n\nDone **now**.\n`
+
+  for (const View of [Md, StreamingMd]) {
+    const rows = renderPlain(React.createElement(View, { t: DEFAULT_THEME, text }))
+
+    expect(rows).toContain('Want more?')
+    expect(rows).toContain('Done now.')
+    expect(rows.filter(row => row.startsWith('  ─ '))).toEqual(
+      expect.arrayContaining(['  ─ bash', '  ─ python', '  ─ sh'])
+    )
+  }
 })

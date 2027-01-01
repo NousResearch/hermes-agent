@@ -62,9 +62,10 @@ async def test_unknown_signature_pin_fails_closed():
 # Each supported header family, correctly signed with the route secret, and the families each pin admits.
 _FAMILY_HEADERS = {
     "v2": _v2_headers, "standard": _standard_headers, "linear": lambda: {"Linear-Signature": _mac(BODY)},
-    "github": lambda: {"X-Hub-Signature-256": "sha256=" + _mac(BODY)}, "gitlab": lambda: {"X-Gitlab-Token": SECRET}}
+    "github": lambda: {"X-Hub-Signature-256": "sha256=" + _mac(BODY)}, "gitlab": lambda: {"X-Gitlab-Token": SECRET},
+    "bearer": lambda: {"Authorization": "Bearer " + SECRET}}
 _PIN_ADMITS = {"generic": {"v2", "standard"}, "github": {"github"}, "gitlab": {"gitlab", "standard"},
-               "linear": {"linear"}}
+               "linear": {"linear"}, "bearer": {"bearer"}}
 
 
 @pytest.mark.parametrize("family", sorted(_FAMILY_HEADERS))
@@ -73,3 +74,10 @@ _PIN_ADMITS = {"generic": {"v2", "standard"}, "github": {"github"}, "gitlab": {"
 async def test_each_pin_admits_only_its_own_families(pin, family):
     expected = 202 if family in _PIN_ADMITS[pin] else 404
     assert await _post(_adapter({"signature": pin}), _FAMILY_HEADERS[family](), f"{pin}-{family}") == expected
+
+
+@pytest.mark.parametrize("family", sorted(_FAMILY_HEADERS))
+@pytest.mark.asyncio
+async def test_unpinned_route_admits_legacy_signatures_but_rejects_bearer(family):
+    expected = 404 if family == "bearer" else 202
+    assert await _post(_adapter({}), _FAMILY_HEADERS[family](), f"unpinned-{family}") == expected

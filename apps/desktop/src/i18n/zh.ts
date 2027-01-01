@@ -3091,6 +3091,8 @@ export const zhOverrides = {
     createdSecretHint: '请立即复制密钥 —— 它只显示一次。',
     webhookUrl: 'Webhook URL',
     secretOnce: '密钥（仅显示一次）',
+    bearerHeader: 'Bearer 认证请求头',
+    bearerHeaderHint: '请使用 TLS。被截获的令牌可能会被重放。',
     done: '完成',
     fieldName: '名称',
     fieldNamePlaceholder: '例如 github-push',
@@ -3108,7 +3110,8 @@ export const zhOverrides = {
       generic: '通用（带时间戳）',
       github: 'GitHub',
       gitlab: 'GitLab',
-      linear: 'Linear'
+      linear: 'Linear',
+      bearer: 'Bearer 令牌（无重放保护）'
     },
     fieldPrompt: '提示词',
     fieldPromptPlaceholder: '此 Webhook 触发时给智能体的说明（可选）',

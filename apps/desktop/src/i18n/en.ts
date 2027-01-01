@@ -3068,6 +3068,8 @@ export const en: Translations = {
     createdSecretHint: 'Copy the secret now — it is only shown once.',
     webhookUrl: 'Webhook URL',
     secretOnce: 'Secret (shown once)',
+    bearerHeader: 'Bearer auth header',
+    bearerHeaderHint: 'Use TLS. A captured token can be replayed.',
     done: 'Done',
     fieldName: 'Name',
     fieldNamePlaceholder: 'e.g. github-push',
@@ -3085,7 +3087,8 @@ export const en: Translations = {
       generic: 'Generic (timestamped)',
       github: 'GitHub',
       gitlab: 'GitLab',
-      linear: 'Linear'
+      linear: 'Linear',
+      bearer: 'Bearer token (no replay protection)'
     },
     fieldPrompt: 'Prompt',
     fieldPromptPlaceholder: 'Instructions for the agent when this webhook fires (optional)',

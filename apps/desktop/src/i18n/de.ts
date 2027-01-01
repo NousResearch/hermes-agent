@@ -3615,6 +3615,8 @@ export const deOverrides = {
     createdSecretHint: 'Kopieren Sie das Secret jetzt – es wird nur einmal angezeigt.',
     webhookUrl: 'Webhook-URL',
     secretOnce: 'Secret (nur einmal angezeigt)',
+    bearerHeader: 'Bearer-Authentifizierungsheader',
+    bearerHeaderHint: 'TLS verwenden. Ein abgefangenes Token kann erneut abgespielt werden.',
     done: 'Fertig',
     fieldName: 'Name',
     fieldNamePlaceholder: 'z. B. github-push',
@@ -3632,7 +3634,8 @@ export const deOverrides = {
       generic: 'Generisch (mit Zeitstempel)',
       github: 'GitHub',
       gitlab: 'GitLab',
-      linear: 'Linear'
+      linear: 'Linear',
+      bearer: 'Bearer-Token (kein Replay-Schutz)'
     },
     fieldPrompt: 'Prompt',
     fieldPromptPlaceholder: 'Anweisungen für den Agenten, wenn dieser Webhook ausgelöst wird (optional)',

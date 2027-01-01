@@ -251,6 +251,13 @@ export const arOverrides = {
       signIn: 'تسجيل الدخول',
       notNow: 'ليس الآن'
     }
+  },
+  webhooks: {
+    bearerHeader: 'ترويسة مصادقة Bearer',
+    bearerHeaderHint: 'استخدم TLS. يمكن إعادة استخدام الرمز إذا تم اعتراضه.',
+    signatureOptions: {
+      bearer: 'رمز Bearer (دون حماية من إعادة الإرسال)'
+    }
   }
 } satisfies TranslationOverrides
 

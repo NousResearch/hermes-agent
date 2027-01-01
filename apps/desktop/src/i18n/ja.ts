@@ -4676,6 +4676,13 @@ export const jaOverrides = {
       signIn: 'サインイン',
       notNow: '今はしない'
     }
+  },
+  webhooks: {
+    bearerHeader: 'Bearer 認証ヘッダー',
+    bearerHeaderHint: 'TLS を使用してください。漏洩したトークンはリプレイされる可能性があります。',
+    signatureOptions: {
+      bearer: 'Bearer トークン（リプレイ保護なし）'
+    }
   }
 } satisfies TranslationOverrides
 

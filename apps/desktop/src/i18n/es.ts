@@ -3605,6 +3605,8 @@ export const esOverrides = {
     createdSecretHint: 'Copia el secreto ahora; solo se muestra una vez.',
     webhookUrl: 'URL del webhook',
     secretOnce: 'Secreto (se muestra una vez)',
+    bearerHeader: 'Encabezado de autenticación Bearer',
+    bearerHeaderHint: 'Usa TLS. Un token capturado puede repetirse.',
     done: 'Listo',
     fieldName: 'Nombre',
     fieldNamePlaceholder: 'p. ej., github-push',
@@ -3622,7 +3624,8 @@ export const esOverrides = {
       generic: 'Genérica (con marca de tiempo)',
       github: 'GitHub',
       gitlab: 'GitLab',
-      linear: 'Linear'
+      linear: 'Linear',
+      bearer: 'Token Bearer (sin protección contra repetición)'
     },
     fieldPrompt: 'Prompt',
     fieldPromptPlaceholder: 'Instrucciones para el agente cuando se active este webhook (opcional)',

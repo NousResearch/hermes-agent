@@ -175,5 +175,34 @@ describe('WebhooksView signature pin', () => {
         'alpha'
       )
     )
+    expect(screen.queryByText(/^Bearer auth header$/i)).toBeNull()
+  })
+
+  it('offers bearer token pin and shows the copyable authorization header once on create', async () => {
+    mocks.createWebhook.mockResolvedValue({
+      secret: 'bearer-once-secret',
+      signature: 'bearer',
+      url: 'https://alpha.example/bearer'
+    })
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: /new subscription/i }))
+    fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: 'karakeep-hook' } })
+    fireEvent.click(screen.getByRole('combobox', { name: /^signature$/i }))
+    fireEvent.click(screen.getByRole('option', { name: /bearer token/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^create$/i }))
+
+    await waitFor(() =>
+      expect(mocks.createWebhook).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'karakeep-hook', signature: 'bearer' }),
+        'alpha'
+      )
+    )
+
+    expect(await screen.findByText('Authorization: Bearer bearer-once-secret')).toBeTruthy()
+    expect(screen.getByText(/Use TLS\. A captured token can be replayed\./i)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /^done$/i }))
+    await waitFor(() => expect(screen.queryByText('Authorization: Bearer bearer-once-secret')).toBeNull())
   })
 })

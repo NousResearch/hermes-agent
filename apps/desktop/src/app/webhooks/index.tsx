@@ -56,10 +56,11 @@ import {
 import { ListRow } from '../settings/primitives'
 
 const DELIVER_OPTIONS: readonly string[] = ['log', 'telegram', 'discord', 'slack', 'email', 'github_comment']
-const SIGNATURE_OPTIONS: readonly WebhookSignature[] = ['generic', 'github', 'gitlab', 'linear']
+const SIGNATURE_OPTIONS: readonly WebhookSignature[] = ['generic', 'github', 'gitlab', 'linear', 'bearer']
 
 interface CreatedWebhook {
   secret: string
+  signature: WebhookSignature
   url: string
 }
 
@@ -300,7 +301,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
       }
 
       notify({ kind: 'success', message: w.created })
-      setCreated({ secret: res.secret, url: res.url })
+      setCreated({ secret: res.secret, signature: res.signature ?? signature, url: res.url })
       resetForm()
       void reload(true)
     } catch (err) {
@@ -516,6 +517,14 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
             <div className="grid gap-2">
               <ListRow action={<CopyValueRow copyLabel={w.copy} value={created.url} />} title={w.webhookUrl} wide />
               <ListRow action={<CopyValueRow copyLabel={w.copy} value={created.secret} />} title={w.secretOnce} wide />
+              {created.signature === 'bearer' && (
+                <ListRow
+                  action={<CopyValueRow copyLabel={w.copy} value={`Authorization: Bearer ${created.secret}`} />}
+                  description={w.bearerHeaderHint}
+                  title={w.bearerHeader}
+                  wide
+                />
+              )}
               <DialogFooter>
                 <Button onClick={closeCreate} size="sm">
                   {w.done}

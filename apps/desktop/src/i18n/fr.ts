@@ -3620,6 +3620,8 @@ export const frOverrides = {
     createdSecretHint: "Copiez le secret maintenant — il n'est affiché qu'une fois.",
     webhookUrl: 'URL du webhook',
     secretOnce: 'Secret (affiché une fois)',
+    bearerHeader: "En-tête d'authentification Bearer",
+    bearerHeaderHint: 'Utilisez TLS. Un jeton intercepté peut être rejoué.',
     done: 'Terminé',
     fieldName: 'Nom',
     fieldNamePlaceholder: 'ex. github-push',
@@ -3637,7 +3639,8 @@ export const frOverrides = {
       generic: 'Générique (horodatée)',
       github: 'GitHub',
       gitlab: 'GitLab',
-      linear: 'Linear'
+      linear: 'Linear',
+      bearer: 'Jeton Bearer (sans protection anti-rejeu)'
     },
     fieldPrompt: 'Invite',
     fieldPromptPlaceholder: "Instructions pour l'agent quand ce webhook se déclenche (facultatif)",

@@ -11,7 +11,13 @@ import {
   LOCAL_SESSION_SOURCE_IDS,
   normalizeSessionSource
 } from '@/lib/session-source'
-import { $agentChatDepths, $agentChatPages, agentChatPage, isOwnAgent, setAgentChatPages } from '@/store/agent-chat-pages'
+import {
+  $agentChatDepths,
+  $agentChatPages,
+  agentChatPage,
+  isOwnAgent,
+  setAgentChatPages
+} from '@/store/agent-chat-pages'
 import { agentReads } from '@/store/agent-reads'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'

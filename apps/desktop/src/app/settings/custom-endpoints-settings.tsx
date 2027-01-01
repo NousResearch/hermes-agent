@@ -325,14 +325,18 @@ function RedesignCustomEndpoints({
                 <label className="flex items-center gap-2">
                   <Checkbox
                     checked={form.makeDefault}
-                    onCheckedChange={checked => onFormChange(current => ({ ...current, makeDefault: checked === true }))}
+                    onCheckedChange={checked =>
+                      onFormChange(current => ({ ...current, makeDefault: checked === true }))
+                    }
                   />
                   {ce.fields.useNewChats}
                 </label>
                 <label className="flex items-center gap-2">
                   <Checkbox
                     checked={form.discoverModels}
-                    onCheckedChange={checked => onFormChange(current => ({ ...current, discoverModels: checked === true }))}
+                    onCheckedChange={checked =>
+                      onFormChange(current => ({ ...current, discoverModels: checked === true }))
+                    }
                   />
                   {ce.fields.discoverModels}
                 </label>
@@ -361,11 +365,7 @@ function RedesignCustomEndpoints({
   )
 }
 
-export function CustomEndpointsSettings({
-  header,
-  onConfigSaved,
-  onMainModelChanged
-}: CustomEndpointsSettingsProps) {
+export function CustomEndpointsSettings({ header, onConfigSaved, onMainModelChanged }: CustomEndpointsSettingsProps) {
   const { t } = useI18n()
   const redesign = usePortalShell()
   const ce = t.settings.customEndpoints

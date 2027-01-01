@@ -374,7 +374,9 @@ describe('persistent pooled usage (account_usage_policy display_mode: persistent
       const chip = await screen.findByText('74.6% remaining')
       fireEvent.click(chip)
       expect(await screen.findByText('25.4% used')).toBeTruthy()
-      const popover = screen.getByText('25.4% used').closest<HTMLElement>('[role="dialog"][data-model-picker-portal="true"]')!
+      const popover = screen
+        .getByText('25.4% used')
+        .closest<HTMLElement>('[role="dialog"][data-model-picker-portal="true"]')!
       expect(popover.className).toContain('pointer-events-auto')
       expect(within(popover).getByText('Share of usage by model')).toBeTruthy()
       expect(within(popover).getByText('60.0%')).toBeTruthy()
@@ -672,7 +674,9 @@ describe('a remembered picker filter (#169504)', () => {
 
         const applied = (now: typeof chosen, set: ReturnType<typeof use> = {}) => {
           const provider =
-            set.providerId === undefined && !rows(now.providerId, false, usable, favorite).length ? null : now.providerId
+            set.providerId === undefined && !rows(now.providerId, false, usable, favorite).length
+              ? null
+              : now.providerId
 
           const starred =
             now.favoritesOnly && (set.favoritesOnly !== undefined || rows(provider, true, usable, favorite).length > 0)
@@ -721,8 +725,17 @@ describe('a remembered picker filter (#169504)', () => {
 
 it.each(['click', 'keyboard'])('replaces expired models and favorites with a sign-in action via %s', async input => {
   $favoriteModels.set([favoriteModelKey('google-ai-ultra', 'gemini-3.1-pro')])
-  getGlobalModelOptions.mockResolvedValue({ providers: [{ models: ['gemini-3.1-pro'], name: 'Google AI Ultra plan',
-    reauth_email: 'test@gmail.com', reauth_required: true, slug: 'google-ai-ultra' }] })
+  getGlobalModelOptions.mockResolvedValue({
+    providers: [
+      {
+        models: ['gemini-3.1-pro'],
+        name: 'Google AI Ultra plan',
+        reauth_email: 'test@gmail.com',
+        reauth_required: true,
+        slug: 'google-ai-ultra'
+      }
+    ]
+  })
   const select = renderMenu()
   const action = await screen.findByRole('menuitem', { name: /Session expired.*Sign in again/ })
   expect(action.textContent).toContain('test@gmail.com')

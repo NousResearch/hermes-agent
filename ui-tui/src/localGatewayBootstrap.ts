@@ -56,7 +56,10 @@ export const savePromptsLocally = (prompts: string[]): Promise<void> =>
     const { options, script } = helper()
 
     const child = spawn(resolvePython(), [script, '--save-prompts'], {
-      ...options, detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true
+      ...options,
+      detached: true,
+      stdio: ['pipe', 'ignore', 'ignore'],
+      windowsHide: true
     })
 
     child.on('error', fail)
@@ -68,10 +71,11 @@ export const savePromptsLocally = (prompts: string[]): Promise<void> =>
 export const bootstrapLocalGateway = async (start: boolean, recover = false): Promise<GatewayConnection> => {
   const { options, script } = helper()
 
-  const { stdout } = await promisify(execFile)(resolvePython(),
+  const { stdout } = await promisify(execFile)(
+    resolvePython(),
     [script, ...(start ? ['--start'] : recover ? ['--recover'] : [])],
-    { ...options,
-      timeout: BOOTSTRAP_ENSURE_DEADLINE_MS + BOOTSTRAP_HELPER_GRACE_MS, maxBuffer: 1024 * 1024 })
+    { ...options, timeout: BOOTSTRAP_ENSURE_DEADLINE_MS + BOOTSTRAP_HELPER_GRACE_MS, maxBuffer: 1024 * 1024 }
+  )
 
   return JSON.parse(stdout) as GatewayConnection
 }

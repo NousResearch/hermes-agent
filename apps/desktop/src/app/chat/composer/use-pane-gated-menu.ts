@@ -26,7 +26,10 @@ import { useComposerVisible } from './visibility'
  *
  * `shut` keeps the menu closed for a reason of its own, the same way.
  */
-export function usePaneGatedMenu({ keepsKeyboard = false, shut = false }: { keepsKeyboard?: boolean; shut?: boolean } = {}) {
+export function usePaneGatedMenu({
+  keepsKeyboard = false,
+  shut = false
+}: { keepsKeyboard?: boolean; shut?: boolean } = {}) {
   const paneVisible = useComposerVisible()
   const [open, setOpenState] = useState(false)
   const usable = paneVisible && !shut

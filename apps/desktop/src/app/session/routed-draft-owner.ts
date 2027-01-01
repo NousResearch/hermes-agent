@@ -39,7 +39,8 @@ function matchesOwner(
 
   return (
     route.connectionId === owner.connectionId &&
-    normalizeProfileKey(route.targetProfile ?? route.profile) === normalizeProfileKey(owner.targetProfile ?? owner.profile)
+    normalizeProfileKey(route.targetProfile ?? route.profile) ===
+      normalizeProfileKey(owner.targetProfile ?? owner.profile)
   )
 }
 
@@ -71,10 +72,7 @@ export interface AdoptRoutedNewChatOwnerOptions {
   preserveFailureRetry?: boolean
 }
 
-export function adoptRoutedNewChatOwner(
-  owner: DraftOwner,
-  options?: AdoptRoutedNewChatOwnerOptions
-): void {
+export function adoptRoutedNewChatOwner(owner: DraftOwner, options?: AdoptRoutedNewChatOwnerOptions): void {
   const preserveFailureRetry = options?.preserveFailureRetry ?? false
   const commitPick = preserveFailureRetry ? null : beginProfilePick()
   const captured = preserveFailureRetry

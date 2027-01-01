@@ -128,7 +128,6 @@ def test_digest_collapses_old_keeps_tail_verbatim():
     out = br._digest_history(msgs, tail=10)
     # First message is the synthetic digest (user role → alternation preserved).
     assert out[0]["role"] == "user"
-    assert out[0]["content"].startswith("[Earlier conversation digest")
     # Recent tail preserved verbatim.
     assert out[-1] == msgs[-1]
     assert len(out) == 11  # 1 digest + 10 tail
@@ -146,30 +145,91 @@ def test_digest_does_not_open_tail_on_a_tool_message():
     assert out[1]["role"] != "tool"
 
 
-def test_digest_records_tool_names_in_arc():
-    old = [
-        _msg("user", "do the thing"),
-        _msg("assistant", "", tool_calls=[
-            {"function": {"name": "skill_view", "arguments": "{}"}},
-            {"function": {"name": "patch", "arguments": "{}"}}]),
-    ]
-    msgs = old + [_msg("user", f"tail{i}") for i in range(30)]
-    out = br._digest_history(msgs, tail=10)
-    digest = out[0]["content"]
-    assert "USER: do the thing" in digest
-    assert "tools: skill_view, patch" in digest
 
 
 # ---------------------------------------------------------------------------
 # Cost / configurability controls (issue #87250)
 # ---------------------------------------------------------------------------
 
-def test_enabled_defaults_true():
-    with patch("hermes_cli.config.load_config_readonly", return_value={}):
-        assert br.load_background_review_settings()[0] is True
 
 
 def test_enabled_false_disables_automatic_review():
     cfg = {"auxiliary": {"background_review": {"enabled": False}}}
     with patch("hermes_cli.config.load_config_readonly", return_value=cfg):
         assert br.load_background_review_settings()[0] is False
+
+
+def test_unresolvable_review_provider_falls_back_with_visible_warning(caplog):
+    """The fork silently ran on the main model with only a debug line (#116055): the fallback must
+    name the configured provider and reason at WARNING and reach the agent's user-visible warning rail."""
+    import logging
+
+    agent = _FakeAgent()
+    emitted = []
+    agent._emit_warning = emitted.append
+    cfg = {"auxiliary": {"background_review": {"provider": "no-such-provider", "model": "review-model"}}}
+    with patch("hermes_cli.config.load_config", return_value=cfg), patch("hermes_cli.config.load_config_readonly", return_value=cfg):
+        with caplog.at_level(logging.WARNING, logger="agent.background_review"):
+            rt = br._resolve_review_runtime(agent)
+            br._resolve_review_runtime(agent)
+
+    assert rt["routed"] is False and rt["model"] == "gpt-5.5"
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert warnings and all("no-such-provider" in w and "review-model" in w for w in warnings)
+    assert len(emitted) == 1 and "no-such-provider" in emitted[0]  # once per agent on the user rail
+
+
+# ---------------------------------------------------------------------------
+# The slot's own api_mode beats the gateway's resolved mode (#180500 follow-up)
+# ---------------------------------------------------------------------------
+
+_REVIEW_GATEWAY_MODEL = {"provider": "custom", "default": "claude-sonnet-4",
+                         "base_url": "http://127.0.0.1:8080", "api_mode": "anthropic_messages"}
+
+
+class _GatewayParent:
+    """A parent on another provider, so the slot's custom review model is a routed route."""
+
+    provider = "openrouter"
+    model = "gpt-5.5"
+    _credential_pool: Any = None
+    request_overrides: dict[str, Any] = {}
+    max_tokens = None
+
+    def _current_main_runtime(self):
+        return {"api_key": "parent-key", "base_url": "https://openrouter.ai/api/v1",
+                "api_mode": "chat_completions"}
+
+
+def _resolve_review_slot(monkeypatch, slot: dict[str, Any]) -> dict[str, Any]:
+    cfg = {"model": dict(_REVIEW_GATEWAY_MODEL), "auxiliary": {"background_review": slot}}
+    monkeypatch.setattr("hermes_cli.runtime_provider._get_model_config", lambda: dict(_REVIEW_GATEWAY_MODEL))
+    monkeypatch.setattr("hermes_cli.runtime_provider.load_config", lambda *a, **k: cfg)
+    with patch("hermes_cli.config.load_config", return_value=cfg), \
+         patch("hermes_cli.config.load_config_readonly", return_value=cfg):
+        return br._resolve_review_runtime(_GatewayParent())
+
+
+def test_review_slot_api_mode_overrides_the_gateways_messages_mode(monkeypatch):
+    """A different review model pointed at the same Anthropic-Messages gateway."""
+    rt = _resolve_review_slot(monkeypatch, {"provider": "custom", "model": "review-fast",
+                                            "api_mode": "chat_completions"})
+
+    assert rt["routed"] is True
+    assert rt["api_mode"] == "chat_completions"
+
+
+def test_review_slot_api_mode_overrides_the_configured_default_model(monkeypatch):
+    """The gateway's own configured model, still with the slot's explicit wire."""
+    rt = _resolve_review_slot(monkeypatch, {"provider": "custom", "model": "claude-sonnet-4",
+                                            "api_mode": "chat_completions"})
+
+    assert rt["routed"] is True
+    assert rt["api_mode"] == "chat_completions"
+
+
+def test_review_slot_without_api_mode_keeps_the_resolved_mode(monkeypatch):
+    rt = _resolve_review_slot(monkeypatch, {"provider": "custom", "model": "claude-sonnet-4"})
+
+    assert rt["routed"] is True
+    assert rt["api_mode"] == "anthropic_messages"

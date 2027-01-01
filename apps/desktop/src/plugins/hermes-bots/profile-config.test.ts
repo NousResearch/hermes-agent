@@ -56,7 +56,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
     GlyphSpinner: () => null,
     host: hostMock,
     Input: () => null,
-    McpTab: undefined,
+    ConnectorsTab: undefined,
     queryClient: { invalidateQueries: invalidateMock },
     ScrollArea: () => null,
     Select: () => null,
@@ -64,7 +64,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
     SelectItem: () => null,
     SelectTrigger: () => null,
     SelectValue: () => null,
-    SkillsView: undefined,
+    CapabilitiesView: undefined,
     surfaceModelSwitchConfirm: confirmMock,
     Textarea: () => null,
     ToolsetConfigPanel: undefined,
@@ -228,5 +228,27 @@ describe('a guarded model switch (#95293)', () => {
     expect(routed).toHaveLength(1)
     expect(confirmMock).not.toHaveBeenCalled()
     expect(result).toMatchObject({ applied: { model: true }, ok: true })
+  })
+})
+
+describe('saving a toolset pin', () => {
+  const toolsets = [
+    { enabled: true, name: 'web' },
+    { enabled: false, name: 'homeassistant' }
+  ]
+
+  it('sends the rows it displayed, so only a shown-and-unchecked plugin reads as an opt-out', async () => {
+    await applyAdvancedConfig(bot, {
+      ...emptyAdvancedState(),
+      dirtyToolsets: true,
+      takesOfferedToolsets: true,
+      toolsets
+    })
+    expect(routed[0].params).toMatchObject({ enabled_toolsets: ['web'], offered_toolsets: ['web', 'homeassistant'] })
+
+    routed.length = 0
+    // An older gateway forbids the unknown key: omit it there.
+    await applyAdvancedConfig(bot, { ...emptyAdvancedState(), dirtyToolsets: true, toolsets })
+    expect(routed[0].params).not.toHaveProperty('offered_toolsets')
   })
 })

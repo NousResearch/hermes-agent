@@ -13,6 +13,7 @@ import { notifyError } from '@/store/notifications'
 import type { HermesConfigRecord } from '@/types/hermes'
 
 import { hermesConfigCacheWriter, useHermesConfigRecord } from '../hooks/use-config-record'
+import { useAutosaveTimer } from '../hooks/use-save-on-leave'
 
 import { ConfigField } from './config-field'
 import { SECTIONS } from './constants'
@@ -53,7 +54,7 @@ export function VoiceProviderFields({
 }) {
   const { t } = useI18n()
   const keys = useMemo(() => voiceProviderKeys(section, providerKey), [section, providerKey])
-  const { data: loadedConfig } = useHermesConfigRecord(profile)
+  const { data: loadedConfig, writeScope } = useHermesConfigRecord(profile)
   // Parents pass `profile` as a fresh object literal each render; keying the
   // writer and the autosave effect on its identity would re-arm the 550ms
   // timer on every unrelated re-render. Key on the scope string instead
@@ -79,7 +80,7 @@ export function VoiceProviderFields({
   const [baseline, setBaseline] = useState<HermesConfigRecord | null>(null)
   const seeded = useRef(false)
 
-  // eslint-disable-next-line no-restricted-syntax -- one-shot config seed flag, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot config seed flag, not an atom mirror
   useEffect(() => {
     if (loadedConfig && !seeded.current) {
       seeded.current = true
@@ -89,6 +90,7 @@ export function VoiceProviderFields({
   }, [loadedConfig])
 
   const saveVersionRef = useRef(0)
+  const armAutosave = useAutosaveTimer()
   const [saveVersion, setSaveVersion] = useState(0)
 
   useEffect(() => {
@@ -96,18 +98,16 @@ export function VoiceProviderFields({
       return
     }
 
-    const timeout = window.setTimeout(() => {
-      void saveHermesConfigRecord(diffConfig(baseline ?? {}, config), profile)
+    return armAutosave(() => {
+      void saveHermesConfigRecord(diffConfig(baseline ?? {}, config), writeScope ?? profile)
         .then(() => {
           setBaseline(config)
           writeConfigCache(config)
         })
-        .catch(err => notifyError(err, t.settings.config.autosaveFailed))
+        .catch(err => notifyError(err, t.settings.config.autosaveFailed, { durationMs: 0 }))
     }, 550)
-
-    return () => window.clearTimeout(timeout)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- copy is stable; `profile` is keyed by scopeKey; avoid re-scheduling autosave on locale change
-  }, [config, scopeKey, saveVersion, writeConfigCache])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- copy is stable; `profile`/`baseline` are keyed by scopeKey; avoid re-scheduling autosave on locale change
+  }, [config, scopeKey, saveVersion, writeConfigCache, writeScope])
 
   // ElevenLabs cloned/library voices from the live account, when available —
   // mirrors the Settings → Voice dynamic voice list.

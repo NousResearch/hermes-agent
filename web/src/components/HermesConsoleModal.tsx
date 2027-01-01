@@ -12,9 +12,14 @@ import { useModalBehavior } from "@/hooks/useModalBehavior";
 import { useProfileScope } from "@/contexts/useProfileScope";
 import { api } from "@/lib/api";
 import { maybeReloadForLoopbackWsAuthFailure } from "@/lib/dashboard-auth-reload";
+import {
+  refitWhenTerminalFontLoads,
+  TERMINAL_FONT_FAMILY,
+} from "@/lib/terminal-font-refit";
 import { cn, themedBody } from "@/lib/utils";
 import { useTheme } from "@/themes";
 import { errorMessage } from "@/lib/api-error";
+import { typeMacOptionPunctuation } from "@/lib/pty-keyboard-shortcuts";
 
 type ConsoleFrame =
   | {
@@ -351,8 +356,7 @@ export function HermesConsoleModal({ open, onClose }: HermesConsoleModalProps) {
     const term = new XtermTerminal({
       allowProposedApi: true,
       cursorBlink: true,
-      fontFamily:
-        "'JetBrains Mono', 'Cascadia Mono', 'Fira Code', 'MesloLGS NF', 'Source Code Pro', Menlo, Consolas, 'DejaVu Sans Mono', monospace",
+      fontFamily: TERMINAL_FONT_FAMILY,
       fontSize: 13,
       lineHeight: 1.25,
       letterSpacing: 0,
@@ -374,6 +378,9 @@ export function HermesConsoleModal({ open, onClose }: HermesConsoleModalProps) {
     term.open(host);
     term.focus();
 
+    const isMac = /Mac/i.test(navigator.platform);
+    term.attachCustomKeyEventHandler((ev) => !typeMacOptionPunctuation(term, ev, isMac));
+
     const fitTerminal = () => {
       if (!host.isConnected || host.clientWidth <= 0 || host.clientHeight <= 0) {
         return;
@@ -394,6 +401,7 @@ export function HermesConsoleModal({ open, onClose }: HermesConsoleModalProps) {
     const ro = new ResizeObserver(scheduleFit);
     ro.observe(host);
     scheduleFit();
+    const stopFontRefit = refitWhenTerminalFontLoads(term, fitTerminal);
 
     const dataDisposable = term.onData(handleInputData);
     setConnectionState("connecting");
@@ -462,6 +470,7 @@ export function HermesConsoleModal({ open, onClose }: HermesConsoleModalProps) {
       dataDisposable.dispose();
       ro.disconnect();
       if (resizeFrame) cancelAnimationFrame(resizeFrame);
+      stopFontRefit();
       wsRef.current?.close();
       wsRef.current = null;
       term.dispose();

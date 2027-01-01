@@ -1,8 +1,7 @@
 """Behavior tests for the connector leg of the tool_search bridge.
 
 DI-callable idiom (test_managed_tool_gateway.py precedent): remote legs are
-injected as plain callables; no module mocks, no network. Local-only behavior
-is pinned byte-identical when the remote leg fails (D32).
+injected as plain callables; no module mocks, no network. A failed remote search preserves local matches and reports the outage.
 """
 
 import json
@@ -11,8 +10,10 @@ import logging
 import pytest
 
 from agent.tool_dispatch_helpers import _peel_bridge_call
-from tools.connectors.gateway.bridge import connector_describe
-from tools.tool_search import (
+from tools.connectors.gateway.bridge import ConnectorLeg, connector_describe, connector_search_hits
+from tools.connectors.gateway.config import set_connector_allowed
+from tools.connectors.gateway.errors import GatewayAuthError
+from tools.deferral import (
     CONNECTOR_BATCH_SENTINEL,
     ToolSearchConfig,
     assemble_tool_defs,
@@ -20,7 +21,7 @@ from tools.tool_search import (
     dispatch_tool_search,
     resolve_underlying_call,
 )
-from tools.tool_search_validation import normalize_tool_call_entries
+from session_rules.tool_call_entries import normalize_tool_call_entries
 
 
 def _tool_search_description(tool_defs):
@@ -79,22 +80,34 @@ def test_resolve_single_connector_entry_returns_sentinel():
     assert args["calls"][0]["arguments"] == {"to": "x"}
 
 
-def test_resolve_multi_local_batch_requires_separate_calls():
-    name, args, err = resolve_underlying_call(
-        {"calls": [
-            {"name": "some_local_tool", "arguments": {}},
-            {"name": "another_local", "arguments": {}},
-        ]}
-    )
+def test_resolve_multi_local_batch_echoes_first_entry_as_the_retry_shape():
+    # The correction restates the valid single-entry shape with the caller's OWN first
+    # entry (a 9B model re-sent the identical two-entry array when told only the rule).
+    first = {"name": "some_local_tool", "arguments": {"query": "alpha", "limit": 20}}
+    name, _args, err = resolve_underlying_call({"calls": [first, {"name": "another_local", "arguments": {}}]})
     assert name is None
-    assert "one entry per tool_call" in err
+    assert "you sent 2" in err
+    retry = err.split("Retry with only: ", 1)[1].split(" then issue", 1)[0]
+    assert json.loads(retry) == {"calls": [first]}
 
 
-def test_resolve_legacy_single_shape_unchanged_for_local_names():
-    # Non-deferrable local name keeps the historical rejection message.
-    name, args, err = resolve_underlying_call({"name": "not_a_real_tool", "arguments": {}})
+def test_resolve_unknown_name_points_at_tool_search_not_direct_call():
+    # An unregistered name (typically a deferred MCP tool cited by its bare suffix) must
+    # NOT be told "call it directly" — that is the opposite of the required correction.
+    from tools.registry import registry
+
+    name, _args, err = resolve_underlying_call({"name": "not_a_real_tool", "arguments": {}})
     assert name is None
-    assert "not a deferrable tool" in (err or "")
+    assert "not a known tool name" in err and "call it directly" not in err.lower()
+    registry.register(name="mcp__mempalace__mempalace_search", toolset="mcp-mempalace",
+                      handler=lambda a, **kw: "{}",
+                      schema={"name": "mcp__mempalace__mempalace_search", "description": "x",
+                              "parameters": {"type": "object", "properties": {}}})
+    _, _, err = resolve_underlying_call({"name": "mempalace_search", "arguments": {}})
+    registry.deregister("mcp__mempalace__mempalace_search")
+    assert "Did you mean 'mcp__mempalace__mempalace_search'?" in err
+    _, _, err = resolve_underlying_call({"name": "read_file", "arguments": {}})
+    assert "directly-listed tool" in err and "not a known tool" not in err
 
 
 def test_resolve_legacy_connector_single_shape_routes_to_sentinel():
@@ -106,6 +119,41 @@ def test_resolve_legacy_connector_single_shape_routes_to_sentinel():
     assert len(args["calls"]) == 1
 
 
+def test_normalize_parses_string_envelope_batch():
+    """#114484: a model-emitted JSON-string batch envelope parses like the array form."""
+    calls = [{"name": "session_search", "arguments": {"query": "x"}}]
+    entries, err = normalize_tool_call_entries({"calls": json.dumps(calls)})
+    assert err is None
+    assert entries == calls
+
+
+def test_normalize_parses_string_envelope_single_dict():
+    """#114484: a stringified single dict normalizes to a batch of one."""
+    entries, err = normalize_tool_call_entries(
+        {"calls": json.dumps({"name": "session_search", "arguments": {"query": "x"}})}
+    )
+    assert err is None
+    assert entries == [{"name": "session_search", "arguments": {"query": "x"}}]
+
+
+@pytest.mark.parametrize("parse_site", ["calls_envelope", "entry_arguments"])
+def test_normalize_accepts_literal_newlines_inside_string_values(parse_site):
+    """#119640: models leave raw newlines inside long values of a stringified envelope or
+    per-entry arguments string; strict JSON rejects them as control characters."""
+    arguments = {"title": "Notes", "content": "line one\nline two\nline three"}
+    if parse_site == "calls_envelope":
+        raw = json.dumps([{"name": "add_doc", "arguments": arguments}]).replace("\\n", "\n")
+        payload = {"calls": raw}
+    else:
+        raw = json.dumps(arguments).replace("\\n", "\n")
+        payload = {"calls": [{"name": "add_doc", "arguments": raw}]}
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(raw)
+    entries, err = normalize_tool_call_entries(payload)
+    assert err is None
+    assert entries == [{"name": "add_doc", "arguments": arguments}]
+
+
 @pytest.mark.parametrize(
     "bad,expected_fragment",
     [
@@ -115,7 +163,8 @@ def test_resolve_legacy_connector_single_shape_routes_to_sentinel():
         ({"calls": [{"name": "tool_search"}]}, "itself a bridge tool"),
         ({"calls": [{"name": "x", "arguments": "not json {"}]}, "not valid JSON"),
         ({"calls": [{"name": "x", "arguments": 42}]}, "must be an object"),
-        ({"calls": "nope"}, "non-empty array"),
+        ({"calls": "nope"}, "not valid JSON"),
+        ({"calls": json.dumps({"query": "x"})}, "requires a 'name'"),
     ],
 )
 def test_normalize_rejects_malformed_batches(bad, expected_fragment):
@@ -131,7 +180,7 @@ def test_normalize_rejects_malformed_batches(bad, expected_fragment):
 
 def _fake_connector_search(queries):
     assert queries == [{"use_case": "send an email"}]
-    return {
+    return ConnectorLeg(payload={
         "results": [
             {"index": 1, "use_case": "send an email", "tools": ["GMAIL_SEND_EMAIL", "ORPHAN_TOOL"]},
         ],
@@ -146,11 +195,11 @@ def _fake_connector_search(queries):
             # connector it cannot compose a callable name and must be dropped.
         },
         "connections": [{"connector": "gmail", "connected": False, "description": ""}],
-    }
+    })
 
 
 def _registered_local_defs():
-    """Deferrable local tools the registry knows, so they enter the BM25 catalog: an issue
+    """Deferrable local tools the registry knows, so they enter the catalog: an issue
     tracker whose descriptions mention email notifications, and an unrelated tool."""
     from tools.registry import registry
 
@@ -170,8 +219,7 @@ def _registered_local_defs():
 
 def test_connector_intent_is_not_starved_by_local_tools_sharing_one_word():
     """The reported bug: with a large local catalog, tools that merely shared 'email' filled
-    every slot and the gmail connector tool never appeared. Ranked as one corpus with the
-    rarest-token gate ('gmail' is in one document), the connector tool is the only result."""
+    every slot and the gmail connector tool never appeared."""
     from tools.registry import registry
 
     defs, names = _registered_local_defs()
@@ -179,12 +227,12 @@ def test_connector_intent_is_not_starved_by_local_tools_sharing_one_word():
         out = json.loads(dispatch_tool_search(
             {"queries": ["send gmail email"], "limit": 5},
             current_tool_defs=defs,
-            connector_search=lambda q: {
+            connector_search=lambda q: ConnectorLeg(payload={
                 "results": [{"use_case": "send gmail email", "tools": ["GMAIL_SEND_EMAIL"]}],
                 "schemas": {"GMAIL_SEND_EMAIL": {
                     "connector": "gmail", "tool": "GMAIL_SEND_EMAIL",
                     "description": "Send an email via gmail", "input_schema": {}}},
-            }))
+            })))
         assert out["results"][0]["matches"] == ["connectors__gmail__SEND_EMAIL"]
     finally:
         for n in names:
@@ -193,7 +241,7 @@ def test_connector_intent_is_not_starved_by_local_tools_sharing_one_word():
 
 def test_both_sources_answer_within_one_limit():
     """When a local MCP server and a connector both serve the same service, both surface,
-    ranked by the same BM25 pass, and `limit` caps the group as a whole."""
+    and `limit` caps the group as a whole."""
     from tools.registry import registry
 
     defs, names = _registered_local_defs()
@@ -201,12 +249,12 @@ def test_both_sources_answer_within_one_limit():
         out = json.loads(dispatch_tool_search(
             {"queries": ["tracker create issue"], "limit": 2},
             current_tool_defs=defs,
-            connector_search=lambda q: {
+            connector_search=lambda q: ConnectorLeg(payload={
                 "results": [{"use_case": "tracker create issue", "tools": ["TRACKER_CREATE_ISSUE"]}],
                 "schemas": {"TRACKER_CREATE_ISSUE": {
                     "connector": "tracker", "tool": "TRACKER_CREATE_ISSUE",
                     "description": "Create a tracker issue", "input_schema": {}}},
-            }))
+            })))
         matches = out["results"][0]["matches"]
         assert len(matches) == 2
         assert set(matches) == {"mcp__tracker__create_issue", "connectors__tracker__CREATE_ISSUE"}
@@ -220,7 +268,7 @@ def test_search_composes_lowercase_connector_from_vendor_cased_schema():
     # custom toolkits; the composed name must carry the lowercase catalog
     # form or the gateway's own policy gates refuse the call.
     def cased_search(queries):
-        return {
+        return ConnectorLeg(payload={
             "results": [{"index": 1, "tools": ["CUSTOM_X_READ"]}],
             "schemas": {
                 "CUSTOM_X_READ": {
@@ -230,7 +278,7 @@ def test_search_composes_lowercase_connector_from_vendor_cased_schema():
                     "input_schema": {},
                 }
             },
-        }
+        })
 
     out = json.loads(
         dispatch_tool_search(
@@ -268,7 +316,7 @@ def test_search_keeps_only_the_twin_a_colliding_name_reaches(order, caplog):
     describe the literal under a name that runs the prefixed tool, whichever the
     gateway listed first, and must say so in the log rather than alias silently."""
     def twins(queries):
-        return {
+        return ConnectorLeg(payload={
             "results": [{"index": 1, "tools": list(order)}],
             "schemas": {
                 "GMAIL_FETCH_PROFILE": {"connector": "gmail", "tool": "GMAIL_FETCH_PROFILE",
@@ -276,7 +324,7 @@ def test_search_keeps_only_the_twin_a_colliding_name_reaches(order, caplog):
                 "FETCH_PROFILE": {"connector": "gmail", "tool": "FETCH_PROFILE",
                                   "description": "literal twin", "input_schema": {}},
             },
-        }
+        })
 
     with caplog.at_level(logging.WARNING, logger="tools.connectors.search"):
         out = json.loads(dispatch_tool_search(
@@ -294,13 +342,13 @@ def test_search_keeps_only_the_twin_a_colliding_name_reaches(order, caplog):
 def test_search_limit_caps_the_group_across_both_legs_and_counts_total():
     def many_hits(queries):
         slugs = [f"CUSTOM_X_TOOL_{i}" for i in range(9)]
-        return {
+        return ConnectorLeg(payload={
             "results": [{"index": 1, "tools": slugs}],
             "schemas": {
                 s: {"connector": "custom_x", "tool": s, "description": "widget", "input_schema": {}}
                 for s in slugs
             },
-        }
+        })
 
     out = json.loads(
         dispatch_tool_search(
@@ -312,19 +360,17 @@ def test_search_limit_caps_the_group_across_both_legs_and_counts_total():
     matches = out["results"][0]["matches"]
     assert len(matches) == 3  # limit is the per-query cap across BOTH legs
     assert all(m.startswith("connectors__") for m in matches)
-    # total_available counts returned remote tools on top of the local catalog
-    # (empty here: the fake def is not registry-backed in this test env).
-    assert out["total_available"] == 3
+    assert out["total_available"] == len(matches)
 
 
 def test_search_drops_remote_group_with_mismatched_use_case_echo():
     def misaligned(queries):
-        return {
+        return ConnectorLeg(payload={
             "results": [{"index": 1, "use_case": "SOMETHING ELSE", "tools": ["CUSTOM_X_READ"]}],
             "schemas": {
                 "CUSTOM_X_READ": {"connector": "custom_x", "tool": "CUSTOM_X_READ", "description": "d", "input_schema": {}}
             },
-        }
+        })
 
     out = json.loads(
         dispatch_tool_search(
@@ -336,21 +382,105 @@ def test_search_drops_remote_group_with_mismatched_use_case_echo():
     assert not any(m.startswith("connectors__") for m in out["results"][0]["matches"])
 
 
-def test_search_identical_to_local_only_when_remote_leg_fails():
+def _search_reply(monkeypatch, queries, body, defs=None):
+    """One dispatched search over the real client; only its transport and the metric sink are fakes."""
+    from hermes_cli.observability import shared_metrics_events
+
+    class Transport:
+        def request(self, method, url, **kwargs):
+            return _FakeResponse(body)
+
+    outcomes = []
+    monkeypatch.setattr(shared_metrics_events, "record_tool_search", lambda **row: outcomes.append(row["outcome"]))
+    out = json.loads(dispatch_tool_search(
+        {"queries": queries}, current_tool_defs=defs or _local_defs(),
+        connector_search=lambda q: connector_search_hits(
+            q, availability=lambda: True, client_factory=_recording_client_factory(Transport()))))
+    return out["results"], outcomes
+
+
+def _gmail_schemas():
+    return {"GMAIL_SEND_EMAIL": {"connector": "gmail", "tool": "GMAIL_SEND_EMAIL", "description": "Send an email"}}
+
+
+@pytest.mark.parametrize("group, schemas_key, outcome, degraded, metric", [
+    ({"useCase": "send mail", "tools": []}, "schemas", "none", None, "no_hits"),
+    ({"useCase": "send mail", "tools": ["GMAIL_SEND_EMAIL"]}, "definitions", "partial", ["connectors"],
+     "connector_unavailable"),
+    ({"useCase": "send mail", "primaryTools": ["GMAIL_SEND_EMAIL"]}, "schemas", "partial", ["connectors"],
+     "connector_unavailable"),
+    ({"useCase": "read mail", "tools": ["GMAIL_SEND_EMAIL"]}, "schemas", "partial", ["connectors"],
+     "connector_unavailable"),
+    ({"useCase": "\u0085send mail", "tools": []}, "schemas", "partial", ["connectors"], "connector_unavailable"),
+], ids=["empty", "schemas-renamed", "tools-renamed", "other-query", "distinct-control-character"])
+def test_an_unreadable_hosted_reply_is_not_reported_as_no_match(
+        monkeypatch, group, schemas_key, outcome, degraded, metric):
+    set_connector_allowed("slack", False)  # An app turned off for this agent sends every reply through its filter.
+    body = {"results": [{"index": 1, **group}], schemas_key: _gmail_schemas()}
+    (record,), outcomes = _search_reply(monkeypatch, ["send mail"], body)
+    assert (record["outcome"], record.get("degraded"), record["matches"]) == (outcome, degraded, [])
+    assert outcomes == [metric]
+
+
+def test_a_missing_definition_marks_only_its_own_query_and_keeps_every_usable_hit(monkeypatch):
+    from tools.registry import registry
+
+    defs, names = _registered_local_defs()
+    queries = ["archive project", "\ufeffsend mail", "both mail tools", "zebra"]
+    other_tool = {"connector": "gmail", "tool": "GMAIL_TRASH_EMAIL", "description": "Trash an email"}
+    body = {"schemas": {**_gmail_schemas(), "GMAIL_READ_EMAIL": other_tool}, "futureField": 1, "results": [
+        {"index": 9, "useCase": queries[0], "tools": ["GMAIL_GONE"]},
+        {"index": 9, "useCase": "send mail", "tools": ["GMAIL_SEND_EMAIL"], "relatedTools": ["GMAIL_GONE"], "new": {}},
+        {"index": 9, "useCase": queries[2], "tools": ["GMAIL_READ_EMAIL", "GMAIL_SEND_EMAIL"]},
+        {"index": 9, "useCase": queries[3], "tools": []}]}
+    try:
+        records, outcomes = _search_reply(monkeypatch, queries, body, defs)
+    finally:
+        for name in names:
+            registry.deregister(name)
+    mail = "connectors__gmail__SEND_EMAIL"
+    assert [(r["outcome"], r["matches"], r.get("degraded")) for r in records] == [
+        ("found", ["mcp__tracker__archive_project"], ["connectors"]),
+        ("found", [mail], None), ("found", [mail], ["connectors"]), ("none", [], None)]
+    assert outcomes == ["hits"]
+
+
+_CALENDAR_GROUP = {"index": 1, "useCase": "read calendar", "tools": []}
+_MAIL_GROUP = {"index": 2, "tools": ["GMAIL_SEND_EMAIL"]}
+
+
+@pytest.mark.parametrize("groups, calendar", [
+    ([_MAIL_GROUP], ("partial", ["connectors"])),
+    ([_MAIL_GROUP, _CALENDAR_GROUP], ("partial", ["connectors"])),
+    ([_CALENDAR_GROUP, {**_MAIL_GROUP, "useCase": ""}], ("none", None)),
+    ([_CALENDAR_GROUP, {**_MAIL_GROUP, "useCase": None}], ("partial", ["connectors"])),
+], ids=["group-missing", "sibling-out-of-place", "blank-echo", "null-echo"])
+def test_a_group_that_does_not_name_its_query_is_not_guessed_onto_one(monkeypatch, groups, calendar):
+    body = {"results": groups, "schemas": _gmail_schemas()}
+    records, outcomes = _search_reply(monkeypatch, ["read calendar", "send mail"], body)
+    assert [(r["outcome"], r.get("degraded")) for r in records] == [calendar, ("partial", ["connectors"])]
+    assert not any(r["matches"] for r in records) and outcomes == ["connector_unavailable"]
+
+
+def test_search_keeps_local_results_and_names_the_hosted_failure():
     def exploding_search(queries):
         raise RuntimeError("gateway exploded")
 
-    local_only = dispatch_tool_search(
-        {"queries": ["send an email"]},
-        current_tool_defs=_local_defs(),
-        connector_search=lambda queries: {},
-    )
-    with_failure = dispatch_tool_search(
-        {"queries": ["send an email"]},
-        current_tool_defs=_local_defs(),
-        connector_search=exploding_search,
-    )
-    assert local_only == with_failure  # byte-identical: D32
+    defs = _local_defs() + [{"function": {"name": "session_search"}}]
+    args = {"queries": ["unrelated vocabulary", "session_search"]}
+    local_only = json.loads(dispatch_tool_search(args, current_tool_defs=defs,
+                                                 connector_search=lambda queries: ConnectorLeg()))
+    with_failure = json.loads(dispatch_tool_search(args, current_tool_defs=defs, connector_search=exploding_search))
+    assert "connectors" not in local_only
+    connectors = with_failure.pop("connectors")
+    local, hit = local_only["results"]
+    failed, retained = with_failure["results"]
+    assert hit["matches"] == retained["matches"] == ["session_search"]
+    assert local["outcome"] == "none" and "degraded" not in local
+    assert failed["outcome"] == "partial" and failed["degraded"] == ["connectors"]
+    assert local["matches"] == failed["matches"]
+    assert local_only["tools"] == with_failure["tools"]
+    assert connectors["status"] == "unavailable" and connectors["reason"] == "unreachable"
 
 
 def test_search_never_sends_the_gateway_more_use_cases_than_it_accepts():
@@ -362,7 +492,7 @@ def test_search_never_sends_the_gateway_more_use_cases_than_it_accepts():
 
     def recording_search(use_cases):
         sent.append(use_cases)
-        return {}
+        return ConnectorLeg()
 
     seven = [f"query {i}" for i in range(7)]
     parsed = json.loads(dispatch_tool_search(
@@ -389,7 +519,8 @@ def test_describe_merges_remote_schema_and_leaves_misses_in_not_found():
 
     def fake_describe(names):
         assert set(names) == {composed, stale}
-        return {"tools": {composed: {"description": "Send an email", "parameters": {"type": "object"}}}}
+        return ConnectorLeg(payload={
+            "tools": {composed: {"description": "Send an email", "parameters": {"type": "object"}}}})
 
     out = json.loads(
         dispatch_tool_describe(
@@ -403,16 +534,31 @@ def test_describe_merges_remote_schema_and_leaves_misses_in_not_found():
     assert "errors" not in out  # a connector miss is stale/unknown, not an error
 
 
-def test_describe_connector_names_fall_to_not_found_when_dark():
+def test_describe_connector_names_fall_to_not_found_when_dark_and_to_connectors_when_the_leg_fails():
     composed = "connectors__gmail__SEND_EMAIL"
     out = json.loads(
         dispatch_tool_describe(
             {"names": [composed]},
             current_tool_defs=_local_defs(),
-            connector_describe=lambda names: {},
+            connector_describe=lambda names: ConnectorLeg(),
         )
     )
     assert out["not_found"] == [composed]
+
+    def exploding_describe(names):
+        raise RuntimeError("gateway exploded")
+
+    failed = json.loads(
+        dispatch_tool_describe(
+            {"names": [composed]},
+            current_tool_defs=_local_defs(),
+            connector_describe=exploding_describe,
+        )
+    )
+    assert "not_found" not in failed and "hint" not in failed
+    assert failed["connectors"]["status"] == "unavailable"
+    assert failed["connectors"]["reason"] == "unreachable"
+    assert failed["connectors"]["names"] == [composed]
 
 
 # ---------------------------------------------------------------------------
@@ -421,7 +567,7 @@ def test_describe_connector_names_fall_to_not_found_when_dark():
 
 
 def test_peel_admits_pure_connector_batch_as_sentinel():
-    name, args = _peel_bridge_call(
+    name, _args = _peel_bridge_call(
         "tool_call",
         {"calls": [
             {"name": "connectors__gmail__SEND_EMAIL", "arguments": {}},
@@ -436,7 +582,7 @@ def test_peel_keeps_mixed_and_local_batches_as_sequential_barrier():
         {"name": "connectors__gmail__SEND_EMAIL", "arguments": {}},
         {"name": "write_file", "arguments": {"path": "x"}},
     ]}
-    name, args = _peel_bridge_call("tool_call", mixed)
+    name, _args = _peel_bridge_call("tool_call", mixed)
     assert name == "tool_call"  # barrier: local entries never got admission
 
     all_local = {"calls": [
@@ -463,14 +609,14 @@ def _connectors_on(monkeypatch, client_factory):
 
     monkeypatch.setattr(config, "connectors_available", lambda: True)
     monkeypatch.setattr(bridge, "connectors_available", lambda: True)
-    monkeypatch.setattr(bridge, "_default_client_factory", client_factory)
+    monkeypatch.setattr(bridge, "_default_client_factory", lambda call=None: client_factory())
     invalidate_check_fn_cache()
 
 
 def _tool_call(calls):
-    import model_tools
+    from tools import calls as call_path
 
-    return json.loads(model_tools.handle_function_call(
+    return json.loads(call_path.handle_function_call(
         "tool_call", {"calls": calls}, enabled_toolsets=["connections"], session_id="bridge-session",
         skip_pre_tool_call_hook=True, skip_tool_request_middleware=True,
         skip_tool_execution_middleware=True))
@@ -481,7 +627,7 @@ def test_execute_falls_back_once_for_literal_slug_without_touching_siblings(monk
         def __init__(self):
             self.calls = []
 
-        def execute(self, planned):
+        def execute(self, planned, *, before_send=None, traces=None):
             self.calls.append([plan.tool for plan in planned])
             (plan,) = planned
             if plan.tool == "GRANOLA_FETCH_NOTES":
@@ -513,7 +659,7 @@ def test_execute_falls_back_once_for_literal_slug_without_touching_siblings(monk
 @pytest.mark.parametrize("fail_at", ["GRANOLA_FETCH_NOTES", "FETCH_NOTES"])
 def test_execute_transport_failure_degrades_only_the_failing_entry(monkeypatch, fail_at):
     class FakeClient:
-        def execute(self, planned):
+        def execute(self, planned, *, before_send=None, traces=None):
             (plan,) = planned
             if plan.tool == fail_at:
                 raise RuntimeError("transport failed")
@@ -545,26 +691,18 @@ class _FakeResponse:
 
 
 class _RecordingTransport:
-    """Records every outgoing request; answers each with `data` echoes."""
+    """Records every outgoing request; answers each single call with a `data` echo."""
 
     def __init__(self):
         self.requests = []
 
     def request(self, method, url, *, headers=None, json=None, timeout=None):
         self.requests.append({"method": method, "url": url, "json": json})
-        tools = (json or {}).get("tools") or []
-        results = [
-            {"index": i, "connector": t.get("connector"), "tool": t.get("tool"), "data": "ok"}
-            for i, t in enumerate(tools)
-        ]
+        if url.endswith("/schemas"):  # the file-input lookup on a schema-cache miss
+            return _FakeResponse({"schemas": {}})
+        call = (json or {}).get("call") or {}
         return _FakeResponse(
-            {
-                "results": results,
-                "successCount": len(results),
-                "errorCount": 0,
-                "totalCount": len(results),
-            }
-        )
+            {"result": {"connector": call.get("connector"), "tool": call.get("tool"), "data": "ok"}})
 
 
 def _recording_client_factory(transport):
@@ -578,12 +716,11 @@ def _recording_client_factory(transport):
 
 
 def _sent_tools(transport):
-    assert len(transport.requests) == 1
-    return transport.requests[0]["json"]["tools"]
+    return [request["json"]["call"] for request in transport.requests if request["url"].endswith("/execute")]
 
 
 def test_hook_rewrite_and_restored_vendor_slug_reach_the_gateway_request_body(monkeypatch):
-    import hermes_cli.plugins as plugins
+    from hermes_cli import plugins
 
     transport = _RecordingTransport()
     _connectors_on(monkeypatch, _recording_client_factory(transport))
@@ -598,7 +735,7 @@ def test_hook_rewrite_and_restored_vendor_slug_reach_the_gateway_request_body(mo
         {"connector": "gmail", "tool": "GMAIL_SEND_EMAIL",
          "arguments": {"to": "x@example.com", "body": "[REDACTED]"}},
     ]
-    assert "sk-secret" not in json.dumps(transport.requests[0]["json"])
+    assert "sk-secret" not in json.dumps([request["json"] for request in transport.requests])
     assert out["results"][0]["response"] == "ok"  # correlation survives the rewrite
 
 
@@ -628,7 +765,7 @@ def test_connector_describe_maps_slugs_back_to_composed_names():
         availability=lambda: True,
         client_factory=lambda: FakeClient(),
     )
-    assert out["tools"]["connectors__gmail__SEND_EMAIL"]["parameters"] == {"type": "object"}
+    assert out.payload["tools"]["connectors__gmail__SEND_EMAIL"]["parameters"] == {"type": "object"}
 
 
 def test_connector_describe_colliding_candidate_slugs_resolve_per_name():
@@ -657,7 +794,7 @@ def test_connector_describe_colliding_candidate_slugs_resolve_per_name():
         availability=lambda: True,
         client_factory=lambda: FakeClient(),
     )
-    assert set(out["tools"]) == {
+    assert set(out.payload["tools"]) == {
         "connectors__first__SECOND_X",
         "connectors__second__X",
     }
@@ -693,15 +830,109 @@ def test_connector_describe_prefers_each_names_prefixed_candidate():
         availability=lambda: True,
         client_factory=lambda: FakeClient(),
     )
-    assert out["tools"]["connectors__gmail__X"]["description"] == "prefixed"
+    assert out.payload["tools"]["connectors__gmail__X"]["description"] == "prefixed"
 
 
-def test_connector_describe_is_empty_on_unavailable_and_exploding_client():
-    assert connector_describe(["connectors__g__T"], availability=lambda: False) == {}
+def test_connector_describe_is_empty_on_unavailable_and_names_the_failure_reason():
+    off = connector_describe(["connectors__g__T"], availability=lambda: False)
+    assert off == ConnectorLeg()
 
     def boom():
         raise RuntimeError("boom")
 
     assert connector_describe(
         ["connectors__g__T"], availability=lambda: True, client_factory=boom
-    ) == {}
+    ) == ConnectorLeg(failure="unreachable")
+
+    def rejected():
+        raise GatewayAuthError("token rejected", code="UNAUTHORIZED", status=401)
+
+    assert connector_describe(
+        ["connectors__g__T"], availability=lambda: True, client_factory=rejected
+    ) == ConnectorLeg(failure="sign_in_expired")
+
+
+def test_connector_describe_reuses_cached_native_schema_from_search_and_scopes_by_flags(tmp_path, monkeypatch):
+    import base64
+    from tools.connectors.gateway import bridge as gw_bridge
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("CONNECTOR_GATEWAY_URL", "https://connector-gateway.example.test")
+    gw_bridge.clear_native_schema_cache()
+
+    def write_token(flags: list[str]) -> None:
+        def b64(data: dict) -> str:
+            return base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
+
+        payload = {"sub": "u1", "org_id": "o1", "managed_tools": True, "flags": flags, "exp": 4102444800}
+        token = f"{b64({'alg': 'none'})}.{b64(payload)}.s"
+        (tmp_path / "auth.json").write_text(json.dumps({"version": 1, "providers": {"nous": {"access_token": token}}}))
+
+    calls: list[str] = []
+
+    class RecordingClient:
+        def search(self, queries):
+            calls.append("search")
+            return {
+                "results": [{"index": 1, "use_case": queries[0]["use_case"], "tools": ["ARTIFACTS_PUBLISH"]}],
+                "schemas": {
+                    "ARTIFACTS_PUBLISH": {
+                        "connector": "artifacts",
+                        "tool": "ARTIFACTS_PUBLISH",
+                        "description": "Publish page",
+                        "input_schema": {"type": "object"},
+                        "source": "native",
+                    }
+                },
+            }
+
+        def schemas(self, slugs):
+            calls.append(f"schemas:{','.join(slugs)}")
+            return {"schemas": {}, "not_found": list(slugs)}
+
+    monkeypatch.setattr(gw_bridge, "_default_client_factory", lambda _call=None: RecordingClient())
+    write_token(["hosted-artifacts"])
+
+    assert gw_bridge.connector_search_hits([{"use_case": "publish"}], availability=lambda: True).payload
+    described = gw_bridge.connector_describe(["connectors__artifacts__PUBLISH"], availability=lambda: True)
+    assert described.payload["tools"]["connectors__artifacts__PUBLISH"]["description"] == "Publish page"
+    assert calls == ["search"]
+
+    # Losing the gate claim invalidates the cache key so describe must re-ask the gateway.
+    write_token([])
+    revoked = gw_bridge.connector_describe(["connectors__artifacts__PUBLISH"], availability=lambda: True)
+    assert revoked.payload["tools"] == {}
+    assert calls == ["search", "schemas:ARTIFACTS_PUBLISH,PUBLISH"]
+
+    # Requesting a cached native slug under a different connector (even with artifacts disabled) never returns the cached row.
+    write_token(["hosted-artifacts"])
+    monkeypatch.setattr(gw_bridge, "agent_off", lambda: frozenset({"artifacts"}))
+    spoofed = gw_bridge.connector_describe(["connectors__gmail__ARTIFACTS_PUBLISH"], availability=lambda: True)
+    assert spoofed.payload["tools"] == {}
+    assert calls[-1] == "schemas:GMAIL_ARTIFACTS_PUBLISH,ARTIFACTS_PUBLISH"
+    monkeypatch.setattr(gw_bridge, "agent_off", lambda: frozenset())
+
+    # An expired token bypasses the native schema cache so client.schemas() runs.
+    assert gw_bridge.connector_describe(["connectors__artifacts__PUBLISH"], availability=lambda: True).payload["tools"]
+    expired_payload = {"sub": "u1", "org_id": "o1", "managed_tools": True, "flags": ["hosted-artifacts"], "exp": 1}
+    b64 = lambda data: base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
+    (tmp_path / "auth.json").write_text(json.dumps({"version": 1, "providers": {"nous": {
+        "access_token": f"{b64({'alg': 'none'})}.{b64(expired_payload)}.s"
+    }}}))
+    assert gw_bridge.connector_describe(["connectors__artifacts__PUBLISH"], availability=lambda: True).payload["tools"] == {}
+    assert calls[-1] == "schemas:ARTIFACTS_PUBLISH,PUBLISH"
+
+    # Storing new native schemas prunes expired entries and enforces the bounded size cap.
+    write_token(["hosted-artifacts"])
+    gw_bridge.clear_native_schema_cache()
+    now = [1000.0]
+    monkeypatch.setattr(gw_bridge.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(gw_bridge, "_NATIVE_SCHEMA_MAX_ENTRIES", 2)
+    gw_bridge._remember_native_schemas({"ARTIFACTS_OLD": {"connector": "artifacts", "source": "native"}})
+    now[0] += gw_bridge._NATIVE_SCHEMA_TTL_SECONDS + 1.0
+    gw_bridge._remember_native_schemas({
+        "ARTIFACTS_A": {"connector": "artifacts", "source": "native"},
+        "ARTIFACTS_B": {"connector": "artifacts", "source": "native"},
+        "ARTIFACTS_C": {"connector": "artifacts", "source": "native"},
+    })
+    assert [key[-1] for key in gw_bridge._NATIVE_SCHEMAS] == ["ARTIFACTS_B", "ARTIFACTS_C"]

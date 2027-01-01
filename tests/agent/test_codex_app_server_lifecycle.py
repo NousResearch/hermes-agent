@@ -39,8 +39,8 @@ def test_agent_close_releases_codex_app_server_session(monkeypatch):
     codex_session = _FakeCodexSession()
     agent._codex_session = codex_session
 
-    monkeypatch.setattr("run_agent.cleanup_vm", lambda _task_id: None)
-    monkeypatch.setattr("run_agent.cleanup_browser", lambda _task_id: None)
+    monkeypatch.setattr("agent.client_lifecycle.cleanup_vm", lambda _task_id: None)
+    monkeypatch.setattr("agent.client_lifecycle.cleanup_browser", lambda _task_id: None)
 
     agent.close()
     agent.close()
@@ -61,8 +61,8 @@ def test_close_clears_reference_even_when_session_close_raises(monkeypatch):
     codex_session = _FakeCodexSession(raises=True)
     agent._codex_session = codex_session
 
-    monkeypatch.setattr("run_agent.cleanup_vm", lambda _task_id: None)
-    monkeypatch.setattr("run_agent.cleanup_browser", lambda _task_id: None)
+    monkeypatch.setattr("agent.client_lifecycle.cleanup_vm", lambda _task_id: None)
+    monkeypatch.setattr("agent.client_lifecycle.cleanup_browser", lambda _task_id: None)
 
     agent.close()
 
@@ -74,9 +74,25 @@ def test_close_without_codex_session_is_a_noop(monkeypatch):
     """Non-Codex sessions (the common case) must be unaffected."""
     agent = _bare_agent("test-no-codex")
 
-    monkeypatch.setattr("run_agent.cleanup_vm", lambda _task_id: None)
-    monkeypatch.setattr("run_agent.cleanup_browser", lambda _task_id: None)
+    monkeypatch.setattr("agent.client_lifecycle.cleanup_vm", lambda _task_id: None)
+    monkeypatch.setattr("agent.client_lifecycle.cleanup_browser", lambda _task_id: None)
 
     agent.close()
 
     assert getattr(agent, "_codex_session", None) is None
+
+
+def test_release_clients_releases_codex_app_server_session():
+    """Gateway cache eviction (#72548, #66671) pops the agent and soft-releases it via release_clients();
+    a rebuilt agent spawns its own app-server child, so the evicted one must be closed here too — and
+    repeated release/close must not re-close it."""
+    agent = _bare_agent("test-codex-evict")
+    codex_session = _FakeCodexSession(raises=True)
+    agent._codex_session = codex_session
+    agent._session_messages = []
+
+    agent.release_clients()
+    agent.release_clients()
+
+    assert codex_session.close_calls == 1
+    assert agent._codex_session is None

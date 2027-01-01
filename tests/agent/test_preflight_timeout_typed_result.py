@@ -19,8 +19,8 @@ def test_turn_start_preflight_timeout_returns_typed_result_not_exception():
     from run_agent import AIAgent
 
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(
@@ -40,6 +40,8 @@ def test_turn_start_preflight_timeout_returns_typed_result_not_exception():
     agent.context_compressor.protect_first_n = 0
     agent.context_compressor.protect_last_n = 0
     agent.context_compressor.threshold_tokens = 1
+    # The typed result is the over-window outcome; a request that fits its window is sent uncompressed.
+    agent.context_compressor._resolved_context_length = 1
     agent.context_compressor.should_compress = MagicMock(return_value=True)
     agent.context_compressor.should_defer_preflight_to_real_usage = MagicMock(
         return_value=False
@@ -49,7 +51,7 @@ def test_turn_start_preflight_timeout_returns_typed_result_not_exception():
     )
 
     def _timed_out(messages, _system_message, **_kwargs):
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             mark_context_compression_timed_out,
             reset_context_compression_timeout_outcome,
         )

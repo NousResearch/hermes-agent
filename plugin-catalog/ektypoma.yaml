@@ -1,0 +1,27 @@
+# DRAFT ONLY. Materialize with finalize_catalog.py after the exact candidate is public.
+name: ektypoma
+title: Ektypoma for Hermes
+repo: https://github.com/ousiaresearch/nous-branding
+subdir: plugin
+sha: "2ebc4156796ae867dd0ecb4e9151816a6d50755a"
+description: "An opt-in Hermes Desktop image workbench by Ousia Research: 14 print-inspired style lanes and four variants, exact aspect-ratio checks, and local D30, ASCII and Braille exports. Uses your Hermes profile's image generation route."
+maintainer: ousiaresearch
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+version: "2.3.2"
+readme: true
+image: https://raw.githubusercontent.com/ousiaresearch/nous-branding/2ebc4156796ae867dd0ecb4e9151816a6d50755a/plugin/docs/media/marketplace-cover.jpg
+screenshots:
+  - https://raw.githubusercontent.com/ousiaresearch/nous-branding/2ebc4156796ae867dd0ecb4e9151816a6d50755a/plugin/docs/media/cedar-workbench.png
+  - https://raw.githubusercontent.com/ousiaresearch/nous-branding/2ebc4156796ae867dd0ecb4e9151816a6d50755a/plugin/docs/media/braille-workbench.png
+  - https://raw.githubusercontent.com/ousiaresearch/nous-branding/2ebc4156796ae867dd0ecb4e9151816a6d50755a/plugin/docs/media/ratio-mismatch.png
+known_issues:
+  - "Hermes may send the same brief to FAL after an eligible managed Krea refusal if gateway fallback is enabled. Ektypoma makes one gateway request per click and does not retry."
+  - "The selected image provider may ignore an aspect-ratio request. The plugin rejects mismatches without fitting them or automatically retrying; the original call may still use credits."
+  - "Requires a Desktop/Webapp and gateway pair with connection-qualified image.generate for the selected profile. Tested in the Linux-hosted Webapp; separate native Electron smoke tests are not yet reported."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

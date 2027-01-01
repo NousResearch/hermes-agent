@@ -85,11 +85,15 @@ function installDelegate(): void {
   setSessionTileDelegate({
     archiveSession: vi.fn(async () => undefined),
     branchSession: vi.fn(async () => undefined),
+    branchSessionAtMessage: vi.fn(async () => true),
     deleteSession: vi.fn(async () => undefined),
     executeSlash: vi.fn(async () => undefined),
     interruptSession: vi.fn(async () => undefined),
     resumeTile: vi.fn(async () => RUNTIME_ID),
-    submitToSession: vi.fn(async () => undefined),
+    submitToSession: vi.fn(async () => ({
+      runtimeSessionId: RUNTIME_ID,
+      storedSessionId: null
+    })),
     updateSession
   })
 }
@@ -133,7 +137,7 @@ describe('session tile attachment occurrence ownership', () => {
     const original = makeAttachment()
     const attach = deferred<{ attached: boolean; path: string }>()
 
-    requestGateway.mockImplementation(async (method: string) => {
+    requestGateway.mockImplementation(async (method: string, params: Record<string, unknown>) => {
       if (method === 'image.attach_bytes') {
         return attach.promise
       }
@@ -142,7 +146,7 @@ describe('session tile attachment occurrence ownership', () => {
         throw new Error('submit failed after staging')
       }
 
-      return {}
+      return method === 'prompt.submit' ? { admission_id: params.submission_id, status: 'started' } : {}
     })
 
     scope.attachments.add(original)
@@ -179,7 +183,7 @@ describe('session tile attachment occurrence ownership', () => {
     const replacement = makeAttachment()
     const attach = deferred<{ attached: boolean; path: string }>()
 
-    requestGateway.mockImplementation(async (method: string) => {
+    requestGateway.mockImplementation(async (method: string, params: Record<string, unknown>) => {
       if (method === 'image.attach_bytes') {
         return attach.promise
       }
@@ -188,7 +192,7 @@ describe('session tile attachment occurrence ownership', () => {
         throw new Error('submit failed after staging')
       }
 
-      return {}
+      return method === 'prompt.submit' ? { admission_id: params.submission_id, status: 'started' } : {}
     })
 
     scope.attachments.add(original)
@@ -221,12 +225,12 @@ describe('session tile attachment occurrence ownership', () => {
     const replacement = makeAttachment()
     const attach = deferred<{ attached: boolean; path: string }>()
 
-    requestGateway.mockImplementation(async (method: string) => {
+    requestGateway.mockImplementation(async (method: string, params: Record<string, unknown>) => {
       if (method === 'image.attach_bytes') {
         return attach.promise
       }
 
-      return {}
+      return method === 'prompt.submit' ? { admission_id: params.submission_id, status: 'started' } : {}
     })
 
     scope.attachments.add(original)
@@ -258,12 +262,14 @@ describe('session tile attachment occurrence ownership', () => {
     const replacement = makeUrlAttachment('new')
     const submit = deferred<Record<string, never>>()
 
-    requestGateway.mockImplementation(async (method: string) => {
+    requestGateway.mockImplementation(async (method: string, params: Record<string, unknown>) => {
       if (method === 'prompt.submit') {
-        return submit.promise
+        await submit.promise
+
+        return { admission_id: params.submission_id, status: 'started' }
       }
 
-      return {}
+      return method === 'prompt.submit' ? { admission_id: params.submission_id, status: 'started' } : {}
     })
 
     scope.attachments.add(original)
@@ -295,7 +301,7 @@ describe('session tile attachment occurrence ownership', () => {
     const scope = createScope()
     const original = makeFileAttachment()
 
-    requestGateway.mockImplementation(async (method: string) => {
+    requestGateway.mockImplementation(async (method: string, params: Record<string, unknown>) => {
       if (method === 'file.attach') {
         return {
           attached: true,
@@ -304,7 +310,7 @@ describe('session tile attachment occurrence ownership', () => {
         }
       }
 
-      return {}
+      return method === 'prompt.submit' ? { admission_id: params.submission_id, status: 'started' } : {}
     })
 
     scope.attachments.add(original)
@@ -318,5 +324,57 @@ describe('session tile attachment occurrence ownership', () => {
     })
 
     expect(scope.attachments.$attachments.get()).toEqual([])
+  })
+
+  it("stages a Library file's own bytes into the split, and keeps the draft when it changed mid-read", async () => {
+    const scope = createScope()
+    const api = vi.fn()
+    const stamps = ['v1', 'v2', 'v1', 'v1']
+
+    const chip: ComposerAttachment = {
+      detail: './notes.md',
+      id: 'file:notes',
+      kind: 'file',
+      label: 'notes.md',
+      libraryRevision: { owner: { connectionId: 'local', profile: 'default' }, sessionId: 'source-chat', stamp: 'v1' },
+      refText: '@file:./notes.md'
+    }
+
+    api.mockImplementation(async ({ path }: { path: string }) =>
+      path.startsWith('/api/fs/stat') ? { stamp: stamps.shift() } : { dataUrl: FULL_SOURCE }
+    )
+    Object.assign(window.hermesDesktop!, { api })
+    $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+    requestGateway.mockImplementation(async (method: string, params: Record<string, unknown>) =>
+      method === 'file.attach'
+        ? { attached: true, ref_text: '@file:attachments/notes.md' }
+        : { admission_id: params.submission_id, status: 'started' }
+    )
+    scope.attachments.add(chip)
+
+    const { result } = renderHook(() =>
+      useSessionTileActions({ requestGateway, runtimeId: RUNTIME_ID, scope, storedSessionId: STORED_ID })
+    )
+
+    await act(async () => {
+      await expect(result.current.submitText('read this')).resolves.toBe(false)
+    })
+    expect(requestGateway).not.toHaveBeenCalled()
+    expect(scope.attachments.$attachments.get()).toMatchObject([{ label: 'notes.md' }])
+
+    await act(async () => {
+      await expect(result.current.submitText('read this')).resolves.toBe(true)
+    })
+    expect(api.mock.calls.map(([request]) => request.path)).toContain(
+      '/api/fs/read-data-url?path=.%2Fnotes.md&session_id=source-chat'
+    )
+    expect(requestGateway).toHaveBeenCalledWith('file.attach', {
+      data_url: FULL_SOURCE,
+      name: 'notes.md',
+      session_id: RUNTIME_ID
+    })
+    expect(requestGateway.mock.calls.find(([method]) => method === 'prompt.submit')?.[1].text).toBe(
+      '@file:attachments/notes.md\n\nread this'
+    )
   })
 })

@@ -1,12 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+// @vitest-environment jsdom
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Enforced dock invariants: a pane whose dock hint carries `enforce: true`
 // (Bot Mode's Bots pane) re-homes onto its center anchor at EVERY boot's
 // first adoption pass — persisted layouts otherwise pin the stale stacked
 // arrangement forever, because adoption only ever places panes MISSING from
-// the tree. Unlike the retired one-time heal, nothing exempts the pane: not
-// a previously burned heal token, not $userPlacedPanes. The invariant is
-// boot-scoped, so an intra-session drag sticks until the next launch.
+// the tree. Unlike the retired one-time heal, nothing exempts a pane of the
+// sessions strip: not a previously burned heal token, not $userPlacedPanes.
+// The invariant is boot-scoped, so an intra-session drag sticks until the
+// next launch. A tab docked anywhere else is the user's once dragged.
 
 const TREE_KEY = 'hermes.desktop.layoutTree.v2'
 const USER_PLACED_KEY = 'hermes.desktop.userPlacedPanes.v1'
@@ -35,8 +37,18 @@ const stackedTree = {
 }
 
 describe('enforced dock (stacked Bots pane → sessions-zone tab, every boot)', () => {
+  beforeAll(async () => {
+    // Transform the store graph outside the first test's deadline. Each boot
+    // still loads a fresh instance after beforeEach resets the module cache.
+    await import('@/components/pane-shell/tree/store')
+    vi.resetModules()
+  })
+
   beforeEach(() => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
+    // Pins the classic shell, whose layout keeps the keys asserted here.
+    window.localStorage.setItem('hermes.desktop.agentShell.v1', 'false')
     vi.resetModules()
   })
 
@@ -213,6 +225,44 @@ describe('enforced dock (stacked Bots pane → sessions-zone tab, every boot)', 
     // again. The active tab is NOT stolen mid-boot.
     expect(group.panes).toEqual(['sessions', 'hermes-bots:pane'])
     expect(tree.tabStripVisibleForGroup(group)).toBe(true)
+  })
+
+  it('leaves a side panel tab where the user dragged it, on the next registration and the next launch', async () => {
+    const side = {
+      children: [
+        { active: 'sessions', id: 'g-side-sessions', panes: ['sessions', 'hermes-bots:pane'], type: 'group' },
+        { active: 'workspace', id: 'g-side-main', panes: ['workspace'], type: 'group' },
+        { active: 'files', id: 'g-side-files', panes: ['files'], type: 'group' }
+      ],
+      id: 'root',
+      orientation: 'row',
+      type: 'split',
+      weights: [1, 3, 1]
+    }
+
+    const boot = async (initial: object) => {
+      const app = await setupTree(initial)
+
+      const register = (id: string, data: object) =>
+        app.registry.register({ area: 'panes', data, id, render: () => null, title: id })
+
+      register('files', { placement: 'right' })
+      app.tree.watchContributedPanes()
+      // A plugin just installed: it is adopted beside its anchor while the app runs.
+      register('notes', { dock: { enforce: true, pane: 'files', pos: 'center' }, placement: 'right' })
+
+      return { ...app, register, zone: () => app.model.findGroupOfPane(app.tree.$layoutTree.get()!, 'notes')!.panes }
+    }
+
+    const first = await boot(side)
+    expect(first.zone()).toEqual(['files', 'notes'])
+    first.tree.moveTreePane('notes', { groupId: 'g-side-main', pos: 'center' })
+    first.register('browser', { placement: 'right' })
+    expect(first.zone()).toEqual(['workspace', 'notes'])
+
+    const saved = JSON.parse(window.localStorage.getItem(TREE_KEY)!) as object
+    vi.resetModules()
+    expect((await boot(saved)).zone()).toEqual(['workspace', 'notes'])
   })
 
   it('re-homes an edge-enforced pane stranded in the sessions tab strip', async () => {

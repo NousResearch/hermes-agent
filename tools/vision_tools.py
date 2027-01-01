@@ -18,6 +18,11 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, NamedTuple, Optional
 from urllib.parse import urlparse
 import httpx
+from agent.gemini_model_family import gemini_uses_thinking_level
+from agent.image_replay import retain_tool_image
+from agent.subagent_lifecycle import get_active_subagent_parent
+from agent.vision_message_prep import _provider_model_key
+from hermes_dir_acl import make_user_dir
 
 # ``agent.auxiliary_client`` costs ~50 ms cold; only the handlers need it. Both names stay
 # module attributes so tests can patch ``tools.vision_tools.async_call_llm`` (truthy-skip: mocks win).
@@ -33,17 +38,33 @@ def _load_auxiliary_client() -> None:
         extract_content_or_reasoning = extract_content_or_reasoning or _aux.extract_content_or_reasoning
 
 
+from agent.message_sanitization import normalize_finish_reason
 from hermes_constants import get_hermes_dir
+from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.debug_helpers import DebugSession
 from tools.website_policy import check_website_access
+from tools.vision_tools_history_budget import (
+    native_turn_duplicate as _native_turn_duplicate,
+    record_embed as _record_embed,
+    release_embed as _release_embed,
+    repeat_refusal as _repeat_refusal,
+    resolve_repeat_cap as _resolve_repeat_cap,
+    resolve_embed_target_bytes as _resolve_embed_target_bytes,
+)
 from tools.vision_tools_image_prep import (
     _VISION_MAX_VALIDATED_AGGREGATE_PIXELS,
     _VISION_MAX_VALIDATED_FRAME_COUNT,
     _crop_image_region,
+    _detect_image_mime_type_from_bytes,
     _determine_mime_type,
     _image_exceeds_dimension,
     _normalize_to_supported_image,
     _validate_raster_image_decodable)
+from tools.vision_tools_video_prep import (
+    analyze_video_via_hosted_read,
+    analyze_video_via_sampled_media,
+    is_codex_video_unsupported_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +105,7 @@ _VISION_MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
 # CPU-burst cap: a turn can fan out dozens of vision_analyze calls (base64 encode + Pillow
 # resize each) that would saturate every core and starve the shared event loop. Only the CPU
 # burst is capped (LLM calls stay concurrent), on a dedicated executor sized to usable cores.
-# Must be a threading primitive — each call runs via model_tools._run_async on a PER-THREAD
+# Must be a threading primitive — each call runs via tools.context.run_async on a PER-THREAD
 # loop, so an asyncio semaphore cannot coordinate; the default executor is shared with the
 # gateway/web server and is deliberately NOT used.
 def _detect_host_cpus() -> int:
@@ -112,7 +133,8 @@ async def _run_encode_on_cpu_executor(fn, *args, **kwargs):
     """Run a sync encode/resize callable on the bounded vision CPU executor (never the LLM call)."""
     import functools
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(_vision_cpu_executor, functools.partial(fn, *args, **kwargs))
+    from agent.memory_provider import ctx_bound
+    return await loop.run_in_executor(_vision_cpu_executor, ctx_bound(functools.partial(fn, *args, **kwargs)))
 
 
 async def _validate_image_url_async(url: str) -> bool:
@@ -120,7 +142,7 @@ async def _validate_image_url_async(url: str) -> bool:
     off the event loop."""
     if not (isinstance(url, str) and url.startswith(("http://", "https://")) and urlparse(url).netloc):
         return False
-    from tools.url_safety import async_is_safe_url
+    from utils.url_safety import async_is_safe_url
     return await async_is_safe_url(url)
 
 
@@ -141,10 +163,107 @@ _DOWNLOAD_USER_AGENT = (
 )
 
 
+def _managed_install() -> bool:
+    """True when a package manager (NixOS) owns this install's modes.
+
+    Mirrors the check ``hermes_cli.config._secure_dir`` makes internally, read
+    here so the *creation* mode honours the same carve-out as reconciliation.
+    Import is local and failure means "not managed": an unimportable config
+    module is the single-user source-install case, where 0700 is correct.
+    """
+    try:
+        from hermes_cli.config import is_managed
+
+        return bool(is_managed())
+    except Exception:  # pragma: no cover - defensive
+        return False
+
+
+def _secure_cache_dir(new_subpath: str, old_name: str) -> Path:
+    """Resolve a Hermes media-cache dir, creating it owner-only (0700).
+
+    A downloaded image or video is as sensitive as whatever the user pointed
+    the agent at — a private attachment, an internal screenshot, a document
+    scan. Created with a bare ``mkdir(parents=True, exist_ok=True)`` these
+    inherited the umask and landed 0755, readable by every other local
+    account. ``HERMES_HOME`` is 0700 by default so default-config exposure is
+    narrow; the concrete scenario is the documented ``HERMES_HOME_MODE=0701``
+    hatch (letting nginx/caddy traverse to a served subdirectory), where a
+    0755 child really is world-readable.
+
+    The mode is passed to ``mkdir`` so it is set *at creation*, leaving no
+    window where the directory sits world-readable before a follow-up chmod.
+    Policy is then reconciled through ``hermes_cli.config._secure_dir`` — the
+    house helper — rather than a hand-rolled chmod, which is what keeps this
+    correct off a single-user desktop: managed/NixOS installs are skipped,
+    ``HERMES_HOME_MODE`` stays honoured, and ``HERMES_UID``/``HERMES_GID``
+    ownership is applied so a root-created dir does not lock out uid-mapped
+    Docker workers (#34107).
+
+    The managed/NixOS carve-out applies to **creation as well as
+    reconciliation**. ``cache/vision`` and ``cache/video`` are not among the
+    directories the NixOS module's ``systemd.tmpfiles`` rules pre-create, so
+    they are made lazily at runtime; a hardcoded 0700 here would be the only
+    thing setting their mode and would silently override a design that pins
+    ``stateDir/.hermes`` to ``2770`` and runs the gateway with ``UMask =
+    "0007"`` so "interactive users in the hermes group can read/write"
+    gateway-created state. On such a host the gateway and a hostUsers CLI
+    share one ``$HERMES_HOME``, so a 0700 cache created by whichever ran
+    first makes vision fail with EACCES for the other. Skipping the explicit
+    mode there lets the inherited setgid + umask land 2770, matching
+    ``ensure_hermes_home``'s managed branch and its ``logs/curator``
+    lazy-mkdir precedent.
+
+    Running it unconditionally also heals a directory an older Hermes left at
+    0755. That retroactive tighten is safe *here* because this is
+    Hermes-private scratch that the same user re-reads in the same call —
+    there is no user-shared content to strand. Note ``parents=True`` applies
+    the mode to the leaf only, so an intermediate ``cache/`` keeps its default
+    mode; it is shared with other subsystems and holds only directory names.
+    """
+    cache_dir = get_hermes_dir(new_subpath, old_name)
+    if _managed_install():
+        # Managed mode: the NixOS-configured umask/setgid owns the mode, and
+        # _secure_dir would no-op here anyway.
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        return cache_dir
+    # mode= is honored only for the leaf and is not further masked by umask
+    # for the bits we care about; _secure_dir reconciles anything unusual.
+    make_user_dir(cache_dir, parents=True, exist_ok=True, mode=0o700)
+    try:
+        from hermes_cli.config import _secure_dir
+
+        _secure_dir(cache_dir)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("vision: cache dir chmod skipped: %s", exc)
+    return cache_dir
+
+
+def _write_private_bytes(path: Path, data: bytes) -> None:
+    """Write ``data`` to ``path`` with owner-only (0600) permissions.
+
+    ``Path.write_bytes`` lands 0644 under a default umask. The enclosing cache
+    dir is 0700, so this matters only under ``HERMES_HOME_MODE=0701`` — but
+    ``tools.computer_use.tool`` already writes private captures into this
+    very directory, and one directory with two file-mode conventions is the
+    kind of inconsistency that rots. POSIX mode bits are advisory on Windows
+    (``os.chmod`` there only toggles the read-only flag), so on an ``os.open``
+    failure this degrades to a plain write rather than failing the download.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    try:
+        fd = os.open(str(path), flags, 0o600)
+    except OSError:
+        path.write_bytes(data)
+        return
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+
+
 async def _ssrf_redirect_guard(response):
     """Re-validate each redirect target (a public URL 302ing to 169.254.169.254 would otherwise
     bypass the pre-flight check). Async because httpx.AsyncClient awaits hooks."""
-    from tools.url_safety import async_is_safe_url, redirect_target_from_response
+    from utils.url_safety import async_is_safe_url, redirect_target_from_response
     redirect_url = redirect_target_from_response(response)
     if redirect_url and not await async_is_safe_url(redirect_url):
         raise ValueError(f"Blocked redirect to private/internal address: {redirect_url}")
@@ -156,7 +275,7 @@ async def _download_media(
     """SSRF-safe streaming download with exponential backoff (2s/4s/8s). ``retry_all=False`` (images)
     retries only :func:`_is_retryable_download_error` errors — a 404/403 never succeeds on retry."""
     from utils import atomic_replace
-    from tools.url_safety import create_ssrf_safe_async_client
+    from utils.url_safety import create_ssrf_safe_async_client
     destination.parent.mkdir(parents=True, exist_ok=True)
     last_error = None
     for attempt in range(max_retries):
@@ -239,9 +358,14 @@ async def _download_image(image_url: str, destination: Path, max_retries: int = 
 
 
 def _image_to_base64_data_url(image_path: Path, mime_type: Optional[str] = None) -> str:
-    """``data:<mime>;base64,...`` for a file (MIME from extension when not given)."""
-    mime = mime_type or _determine_mime_type(image_path)
-    return f"data:{mime};base64,{base64.b64encode(image_path.read_bytes()).decode('ascii')}"
+    """``data:<mime>;base64,...`` for a file. Magic bytes win over ``mime_type`` and the extension.
+
+    Callers pass a hint (the screenshot paths hardcode ``image/png``) that can be wrong for the file
+    on disk; Anthropic 400s a JPEG labelled ``image/png`` and the label is replayed every later turn.
+    """
+    raw = image_path.read_bytes()
+    mime = _detect_image_mime_type_from_bytes(raw) or mime_type or _determine_mime_type(image_path)
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
 
 # Absolute hard ceiling for vision payloads (20 MB): no major provider accepts more.
@@ -252,10 +376,10 @@ _MAX_BASE64_BYTES = 20 * 1024 * 1024
 # downsamples to a 1568px long edge anyway, so pixels past that cost wire bytes for no fidelity.
 # The 20 MB hard ceiling / Anthropic 5 MB reject-cap still apply as safety nets; those are one-shot viewing
 # limits, not history-reuse sizes. A 4 MB / 7900px embed was observed at ~400K chars and ~100–260K billed
-# tokens per image (#92699), so we size for model reading instead: 256 KB keeps a 1568px screenshot cheap
-# enough to ride the session (PNGs that exceed it are downscaled further by the byte-budget ladder), well
-# under every provider's per-image limit.
-_EMBED_TARGET_BYTES = 256 * 1024
+# tokens per image (#92699), so we size for model reading instead: the byte budget is
+# ``vision.embed_target_bytes`` (default 256 KB, see vision_tools_history_budget) — it keeps a 1568px
+# screenshot cheap enough to ride the session (PNGs that exceed it are downscaled further by the
+# byte-budget ladder), well under every provider's per-image limit.
 _EMBED_MAX_DIMENSION = 1568
 
 # Target when auto-resizing after a provider size rejection (retry once).
@@ -301,15 +425,36 @@ def _import_pillow_for_resize():
         from PIL import Image
     except ImportError:
         try:
-            from tools.lazy_deps import ensure as _ensure_dep
-            # prompt=False: never raise a blocking input() prompt mid-session. Under the interactive CLI
-            # prompt_toolkit owns stdin, so a bare input() deadlocks the terminal (#40490). The install is
-            # already gated by security.allow_lazy_installs, so reaching here is opt-in.
-            _ensure_dep("tool.vision", prompt=False)
+            # pm-era wiring: never raise a blocking input() prompt mid-session. Under the
+            # interactive CLI prompt_toolkit owns stdin, so a bare input() deadlocks the
+            # terminal (#40490). The install is already gated by security.allow_lazy_installs,
+            # so reaching here is opt-in.
+            from pm import ensure_import
+
+            ensure_import("vision")
             from PIL import Image
         except Exception:
             return None
     return Image
+
+
+def _flatten_transparency(img):
+    """Lay a transparent image on the plain backdrop its visible pixels stand out from most.
+
+    A bare ``convert("RGB")`` shows the colour stored under transparent pixels, usually black, so a
+    dark logo becomes black on black; a fixed white backdrop does the same to a white logo. Content
+    that is both dark and light gets mid-grey.
+    """
+    rgba = img.convert("RGBA")
+    alpha = rgba.getchannel("A")
+    cutoff = alpha.getextrema()[1] // 4  # relative, so a picture that is faint all over still counts
+    tones = rgba.convert("L").histogram(alpha.point(lambda a: 255 if a > cutoff else 0))
+    # White first: it wins a tie, and matches how most viewers show a document.
+    shade = min((255, 0, 128), key=lambda s: sum(tones[max(s - 48, 0):s + 49]))
+    flat = rgba.convert("RGB")
+    flat.paste((shade,) * 3, (0, 0, *flat.size))
+    flat.paste(rgba, mask=alpha)
+    return flat
 
 
 def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
@@ -361,7 +506,9 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
         return _raw()
 
     # JPEG cannot encode alpha/palette modes (force_jpeg routes PNGs here).
-    if not is_png and img.mode not in {"RGB", "L"}:
+    if not is_png and img.has_transparency_data:
+        img = _flatten_transparency(img)
+    elif not is_png and img.mode not in {"RGB", "L"}:
         img = img.convert("RGB")
     quality_steps = (None,) if is_png else (85, 70, 50)
     orig_dims = prev_dims = (img.width, img.height)
@@ -405,13 +552,22 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
 # tool-result envelope (the agent loop unwraps it into an OpenAI-style content list on the
 # `tool` role); no aux LLM, no information loss. Providers whose tool results accept image
 # content: Anthropic Messages (and aggregators proxying Claude — assume support), OpenAI
-# Chat/Responses. Gemini is gated on model: only 3.x supports multimodal functionResponse.
+# Chat/Responses. Gemini is gated on model: only 3 and later take images in a functionResponse.
 _TOOL_RESULT_MEDIA_PROVIDERS = frozenset({
     "openrouter", "nous", "vertex", "bedrock", "anthropic-vertex", "google-vertex",
     "anthropic", "claude", "anthropic-direct",
     "openai", "openai-chat", "openai-codex", "azure-openai",
 })
-_GEMINI_PROVIDERS = frozenset({"google", "gemini", "google-gemini", "google-vertex-gemini"})
+_GEMINI_PROVIDERS = frozenset({"google", "gemini", "google-gemini", "google-vertex-gemini", "google-ai-ultra"})
+
+
+def _gemini_drops_tool_media(provider: str, model: str) -> bool:
+    """Hard veto: Google's own API refuses images in a tool result before Gemini 3, so the adapter leaves
+    them out without an error. The catalog calls those models vision-capable (user images do work), and
+    that must not send a picture the model never gets (#179047)."""
+    p, m = (provider if isinstance(provider, str) else ""), (model if isinstance(model, str) else "")
+    # The same split the adapter makes: Gemini 3+, the unversioned newer ids and the ``-latest`` aliases.
+    return p.strip().lower() in _GEMINI_PROVIDERS and not gemini_uses_thinking_level(m)
 
 
 def _profile_rejects_tool_media(provider: str, model: str = "") -> bool:
@@ -439,8 +595,7 @@ def _supports_media_in_tool_results(provider: str, model: str) -> bool:
     if p in _TOOL_RESULT_MEDIA_PROVIDERS:
         return True
     if p in _GEMINI_PROVIDERS:
-        m = model.strip().lower() if isinstance(model, str) else ""
-        return any(tag in m for tag in ("gemini-3", "gemini-pro-3", "gemini-flash-3"))
+        return not _gemini_drops_tool_media(p, model)
     try:
         from providers import get_provider_profile
         profile = get_provider_profile(p)
@@ -449,38 +604,62 @@ def _supports_media_in_tool_results(provider: str, model: str) -> bool:
         return False
 
 
+def _accepts_tool_result_images(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> bool:
+    """One gate for both native lanes — the ``vision_analyze`` fast path and the ``computer_use`` capture route
+    (#115248): the profile's ``supports_vision_tool_messages=False`` and Gemini 2.x vetoes first, then either the provider's tool
+    results are known to carry media or the per-model capability lookup (config override → catalog incl. the
+    profile's ``model_capabilities`` → local probes) attests the model as vision-capable."""
+    if _profile_rejects_tool_media(provider, model) or _gemini_drops_tool_media(provider, model):
+        return False
+    if _supports_media_in_tool_results(provider, model):
+        return True
+    from agent.image_routing import _lookup_supports_vision
+    return _lookup_supports_vision(provider, model, cfg) is True
+
+
+def _native_tool_result_images(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> bool:
+    """THE gate for every tool that can hand the main model pixels (``vision_analyze``, browser and
+    ``computer_use`` screenshots, MCP ``ImageContent``): image routing resolves to ``native``
+    (``agent.image_input_mode``, an explicit ``auxiliary.vision`` backend, the catalog) AND the
+    route accepts images inside tool results. One predicate, so the lane never depends on which
+    tool produced the image."""
+    from agent.image_routing import decide_image_input_mode
+    return decide_image_input_mode(provider, model, cfg) == "native" and _accepts_tool_result_images(provider, model, cfg)
+
+
 def _should_use_native_vision_fast_path() -> bool:
-    """True when image routing resolves to ``native`` AND the provider accepts images in tool
-    results, or the user set the ``model.supports_vision`` override (escape hatch for
-    custom/local providers). Any failure → False."""
+    """:func:`_native_tool_result_images` for the active main model; any failure → False."""
     try:
         from agent.auxiliary_client import _read_main_provider, _read_main_model
-        from agent.image_routing import decide_image_input_mode, _lookup_supports_vision
         from hermes_cli.config import load_config
-        provider = _read_main_provider()
-        model = _read_main_model()
-        cfg = load_config()
-        if decide_image_input_mode(provider, model, cfg) != "native":
-            return False
-        # The profile veto applies ahead of the capability lookup too: a
-        # model marked vision-capable by models.dev / custom_providers must
-        # not re-open the multimodal-envelope route the profile rejects.
-        if _profile_rejects_tool_media(provider, model):
-            return False
-        return (
-            _supports_media_in_tool_results(provider, model)
-            or _lookup_supports_vision(provider, model, cfg) is True)
+        return _native_tool_result_images(_read_main_provider(), _read_main_model(), load_config())
     except Exception as exc:
         logger.debug("Native vision fast-path check failed: %s", exc)
         return False
 
 
+def _tool_images_refused() -> bool:
+    """The agent running this call already saw its model refuse images in tool results. Message prep would strip
+    the pixels and leave "image loaded" text, so the call takes the text path up front. Keyed on the agent's
+    current route (a fallback changes it mid-turn). Only for a running call: tool availability and
+    descriptions are shared between chats and must not depend on one chat's refusal."""
+    agent = get_active_subagent_parent()
+    rejected = getattr(agent, "_no_list_tool_content_models", None)
+    return bool(rejected) and _provider_model_key(agent) in rejected
+
+
+def _native_vision_for_this_call() -> bool:
+    return not _tool_images_refused() and _should_use_native_vision_fast_path()
+
+
 def _build_native_vision_tool_result(
     image_url: str, question: str, image_data_url: str, image_size_bytes: int,
-    scale_note: Optional[str] = None,
-) -> Dict[str, Any]:
+    scale_note: Optional[str] = None, replay_hint: Optional[str] = None,
+) -> dict[str, Any]:
     """Multimodal tool-result envelope. The text part is intentionally minimal (the model already
-    has the question); ``text_summary`` is the fallback for providers without multimodal tool results."""
+    has the question); ``text_summary`` is the fallback for providers without multimodal tool results.
+    ``replay_hint`` names the retained copy (``agent.image_replay.retain_tool_image``) so a turn rebuilt
+    from the session DB sends the same image again."""
     text_part = (
         "Image loaded into your context — you can see it natively now. "
         "Use your built-in vision to answer the user.")
@@ -488,6 +667,8 @@ def _build_native_vision_tool_result(
         text_part += f"\n\nQuestion: {question.strip()}"
     if scale_note:
         text_part += f"\n\nNote: {scale_note}"
+    if replay_hint:
+        text_part += f"\n\n{replay_hint}"
     return {
         "_multimodal": True,
         "content": [
@@ -511,6 +692,10 @@ class _ImagePrepError(ValueError):
     """Raised by :func:`_prepare_image`; the message is user-facing."""
 
 
+class _ImageSourceError(_ImagePrepError):
+    """Resolution failed before decoding or calling the provider."""
+
+
 class _PreparedImage(NamedTuple):
     """Temp image ready to encode; ``path`` is owned by the caller (delete it)."""
     path: Path
@@ -527,14 +712,17 @@ async def _prepare_image(
     into immutable history would 400 on every resume. The crop runs BEFORE any downscale so the
     region keeps the full resolution budget. On error no temp file is left."""
     from tools.image_source import ImageResolutionError, ResolveContext, resolve_image_source
+    from tools.context import host_feature_enabled
+    if not host_feature_enabled("media_processing"):
+        # Hosted: decoding, conversion and the temp file would all happen on this host.
+        raise _ImagePrepError("Image processing is not available to a hosted agent.")
     try:
         resolved = await resolve_image_source(image_url, ResolveContext(task_id=task_id))
     except ImageResolutionError as exc:
-        raise _ImagePrepError(str(exc)) from exc
-    temp_dir = get_hermes_dir("cache/vision", "temp_vision_images")
-    temp_dir.mkdir(parents=True, exist_ok=True)
+        raise _ImageSourceError(str(exc)) from exc
+    temp_dir = _secure_cache_dir("cache/vision", "temp_vision_images")
     path = temp_dir / f"temp_image_{uuid.uuid4()}.img"
-    await asyncio.to_thread(path.write_bytes, resolved.data)
+    await asyncio.to_thread(_write_private_bytes, path, resolved.data)
     mime, size_bytes, crop_offset = resolved.mime, len(resolved.data), {}
     try:
         normalized_path, mime, norm_err = await asyncio.to_thread(_normalize_to_supported_image, path, mime)
@@ -566,8 +754,8 @@ async def _prepare_image(
 def _too_large_message(image_data_url: str) -> str:
     return (
         f"Image too large for vision API: base64 payload is {len(image_data_url) / (1024 * 1024):.1f} MB "
-        f"(limit {_MAX_BASE64_BYTES / (1024 * 1024):.0f} MB) even after resizing. Install Pillow "
-        f"(`pip install Pillow`) for better auto-resize, or compress the image manually.")
+        f"(limit {_MAX_BASE64_BYTES / (1024 * 1024):.0f} MB) even after resizing. Run `hermes pm repair` "
+        f"to restore Pillow for auto-resize, or compress the image manually.")
 
 
 async def _resize_prepared(prepared: _PreparedImage, scale_info: dict, **kwargs) -> str:
@@ -584,9 +772,18 @@ async def _vision_analyze_native(
     or a JSON error string (the normal tool-result contract) on failure."""
     if not isinstance(image_url, str) or not image_url.strip():
         return tool_error("image_url is required", success=False)
+    already_native = _native_turn_duplicate(image_url, region)
+    if already_native is not None:
+        return already_native
+    # A cap > 0 RESERVES the slot here (atomic check-and-count); released below if no embed happens.
+    refusal = _repeat_refusal(image_url)
+    if refusal is not None:
+        return refusal
+    reserved = _resolve_repeat_cap() > 0
     prepared: Optional[_PreparedImage] = None
+    embedded = False
     try:
-        from tools.interrupt import is_interrupted
+        from tools.context import is_interrupted
         if is_interrupted():
             return tool_error("Interrupted", success=False)
         try:
@@ -601,23 +798,32 @@ async def _vision_analyze_native(
         # Anthropic still rejects >5 MB / >8000px with a non-retryable 400, but those are one-shot viewing
         # limits — history embeds are sized smaller so repeated vision_analyze turns don't blow the context
         # (#92699).
+        embed_target_bytes = _resolve_embed_target_bytes()
         _over_dims = await _run_encode_on_cpu_executor(
             _image_exceeds_dimension, prepared.path, _EMBED_MAX_DIMENSION)
-        if len(image_data_url) > _EMBED_TARGET_BYTES or _over_dims:
+        if len(image_data_url) > embed_target_bytes or _over_dims:
             image_data_url = await _resize_prepared(
                 prepared, _scale_info,
-                max_base64_bytes=_EMBED_TARGET_BYTES, max_dimension=_EMBED_MAX_DIMENSION, force_jpeg=True)
+                max_base64_bytes=embed_target_bytes, max_dimension=_EMBED_MAX_DIMENSION, force_jpeg=True)
             # Reject rather than embed a session-wedging payload.
             if len(image_data_url) > _MAX_BASE64_BYTES:
                 return tool_error(_too_large_message(image_data_url), success=False)
+        # The embed rides every later request; turns rebuilt from the session DB re-attach this copy.
+        image_data_url, replay_hint = await asyncio.to_thread(retain_tool_image, image_data_url)
+        embedded = True
+        if not reserved:
+            _record_embed(image_url)
         return _build_native_vision_tool_result(
             image_url=image_url, question=question, image_data_url=image_data_url,
             image_size_bytes=prepared.size_bytes,
-            scale_note=_build_scale_note(_scale_info or None, prepared.crop_offset or None))
+            scale_note=_build_scale_note(_scale_info or None, prepared.crop_offset or None),
+            replay_hint=replay_hint)
     except Exception as exc:
         logger.warning("Native vision fast path failed: %s", exc)
         return tool_error(f"Native vision failed: {exc}", success=False)
     finally:
+        if reserved and not embedded:
+            _release_embed(image_url)
         # Only delete temp files we created — never user-provided paths.
         if prepared is not None:
             _unlink_quietly(prepared.path)
@@ -687,6 +893,12 @@ def _debug_call_data(kind: str, source: str, user_prompt: str, model) -> dict:
         "error": None, "success": False, "analysis_length": 0, "model_used": model, f"{kind}_size_bytes": 0}
 
 
+_LENGTH_CUT_NOTE = (
+    "\n\n[Incomplete: the vision model hit its output limit (finish_reason=length) before "
+    "finishing, so the analysis above is cut off. Ask a narrower question, or crop an image "
+    "with `region`, to get the rest.]")
+
+
 async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
     """Aux vision LLM analysis text, retrying once on empty content (reasoning-only response).
     ``response``: an already-made first call (the image path handles size-error retries itself)."""
@@ -694,10 +906,22 @@ async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
     if response is None:
         response = await async_call_llm(**call_kwargs)
     analysis = extract_content_or_reasoning(response)
-    if not analysis:
+    if not analysis or not analysis.strip():
         logger.warning(empty_log)
-        analysis = extract_content_or_reasoning(await async_call_llm(**call_kwargs))
-    return analysis
+        response = await async_call_llm(**call_kwargs)
+        analysis = extract_content_or_reasoning(response)
+    choices = getattr(response, "choices", None) or [None]
+    cut = normalize_finish_reason(getattr(choices[0], "finish_reason", None)) == "length"
+    if cut:
+        logger.warning("Vision LLM stopped at its output limit (finish_reason=length)")
+    if not analysis or not analysis.strip():
+        if cut:  # hidden reasoning can spend the whole budget: name the limit, not an "empty response"
+            raise RuntimeError(
+                "the vision model hit its output limit (finish_reason=length) before writing any visible "
+                "text. Ask a narrower question")
+        return ""
+    # A reply cut at the output limit reads like a finished one: say so, keep the partial text.
+    return analysis + _LENGTH_CUT_NOTE if cut else analysis
 
 
 async def _run_analysis(
@@ -721,22 +945,25 @@ async def _run_analysis(
         return json.dumps(result, indent=2, ensure_ascii=False)
 
     try:
-        from tools.interrupt import is_interrupted
+        from tools.context import is_interrupted
         if is_interrupted():
             return tool_error("Interrupted", success=False)
         logger.info("Analyzing %s: %s", kind, source[:60])
-        logger.info("User prompt: %s", user_prompt[:100])
+        # INFO+ lines reach `hermes debug share` uploads: the prompt text stays at DEBUG.
+        logger.info("User prompt: %d characters", len(user_prompt))
+        logger.debug("User prompt text: %s", user_prompt[:100])
         analysis, scale_note = await stage(user_prompt, debug_call_data, temp_paths)
         analysis_length = len(analysis) if analysis else 0
         logger.info("%s analysis completed (%s characters)", kind.capitalize(), analysis_length)
-        analysis = analysis or f"There was a problem with the request and the {kind} could not be analyzed."
+        if not analysis:  # nothing was described: a failure, never filler text under ``success: true``
+            raise RuntimeError("the vision model returned an empty response")
         result = {"success": True, "analysis": f"[{scale_note}] {analysis}" if scale_note else analysis}
         if scale_note:
             result["scale_note"] = scale_note
         debug_call_data.update(success=True, analysis_length=analysis_length)
         return finish(result)
     except Exception as e:
-        error_msg = f"Error analyzing {kind}: {str(e)}"
+        error_msg = f"Error analyzing {kind}: {e!s}"
         logger.error("%s", error_msg, exc_info=True)
         err_str = str(e).lower()
         template = next(
@@ -744,7 +971,12 @@ async def _run_analysis(
             f"There was a problem with the request and the {kind} could not be analyzed. Error: {{e}}")
         analysis = template.format(e=e, model=model)
         debug_call_data["error"] = error_msg
-        return finish({"success": False, "error": error_msg, "analysis": analysis})
+        failure = {"success": False, "error": error_msg, "analysis": analysis}
+        # A provider failure after a successful read does not invalidate the image path.
+        if (isinstance(e, _ImageSourceError) and os.path.isabs(source)
+                and not to_agent_visible_cache_path(source, host_spill=True)):
+            failure["source_unavailable"] = True
+        return finish(failure)
     finally:
         for path in temp_paths:
             if path and path.exists():
@@ -756,7 +988,7 @@ async def _run_analysis(
 
 
 async def vision_analyze_tool(
-    image_url: str, user_prompt: str, model: str = None,
+    image_url: str, user_prompt: str, model: str | None = None,
     task_id: Optional[str] = None, region: Optional[list] = None) -> str:
     """Describe an image (URL, local path, data: URL) with the auxiliary vision LLM. ``user_prompt``
     is pre-formatted by the caller. Temp images live under $HERMES_HOME/cache/vision/."""
@@ -809,14 +1041,15 @@ def check_video_requirements() -> bool:
     # No blanket except: a resolver crash must reach the registry, which logs it with a
     # traceback; a swallowed exception reads as "no vision backend configured" (#87950).
     with aux_probe_mode():
-        return any(
-            resolve_vision_provider_client(**kw)[1] is not None for kw in ({}, {"provider": "auto"})
+        return (
+            resolve_vision_provider_client()[1] is not None
+            or resolve_vision_provider_client(provider="auto")[1] is not None
         )
 
 
 def check_vision_requirements() -> bool:
-    """Image gate (``vision_analyze``, ``browser_vision``): an aux vision client OR the native fast
-    path. Both handlers attach pixels straight to a vision-capable main model, so a main model on a
+    """Image gate (``vision_analyze``): an aux vision client OR the native fast
+    path. The handler attaches pixels straight to a vision-capable main model, so a main model on a
     provider the aux resolver does not know (OAuth, local vLLM) must not hide a working tool (#47149).
     ``video_analyze`` keeps the aux-only gate — its handler has no native path.
     """
@@ -880,12 +1113,12 @@ def _configured_aux_model(sections: tuple, env_vars: tuple) -> Optional[str]:
     return next((v for v in (os.getenv(e, "").strip() for e in env_vars) if v), None)
 
 
-async def _handle_vision_analyze(args: Dict[str, Any], **kw: Any) -> str:
+async def _handle_vision_analyze(args: dict[str, Any], **kw: Any) -> str:
     image_url, question, region = args.get("image_url", ""), args.get("question", ""), args.get("region")
     task_id = kw.get("task_id")
     # No concurrency gate around the whole analysis — the CPU burst is bounded inside the
     # encode/resize step, so multi-image fan-out keeps full request concurrency.
-    if _should_use_native_vision_fast_path():
+    if _native_vision_for_this_call():
         logger.info("vision_analyze: native fast path")
         return await _vision_analyze_native(image_url, question, task_id=task_id, region=region)
 
@@ -904,7 +1137,8 @@ registry.register(
     handler=_handle_vision_analyze,
     check_fn=check_vision_requirements,
     is_async=True,
-    emoji="👁️")
+    emoji="👁️",
+    self_checked_args=("question",))  # the native-image route loads the image without one
 
 
 # --- video_analyze --------------------------------------------------------
@@ -941,10 +1175,14 @@ async def _materialize_video(video_url: str, task_id: Optional[str], temp_paths:
     """Local video path for a terminal-backend path, local file, or HTTP(S) URL. Only files created
     here are appended to ``temp_paths`` — never user-provided paths. Terminal-backend reads use the
     shared media resolver with ``permitted=("video",)`` — the exact pipeline vision_analyze uses
-    (media-cache host reads, bounded in-sandbox exec-read, credential-read guard, 50MB cap)."""
+    (media-cache host reads, bounded in-sandbox exec-read, credential-read guard, ingest cap)."""
     from tools.image_source import (
-        ImageResolutionError, ResolveContext, _is_local_terminal_backend, resolve_image_source,
+        ImageResolutionError, ResolveContext, _is_local_terminal_backend, local_source_spelling,
+        resolve_image_source,
     )
+    from tools.context import host_feature_enabled
+    if not host_feature_enabled("media_processing"):
+        raise ValueError("Video processing is not available to a hosted agent.")  # it would cache here
     source = video_url.removeprefix("file://")
     local_path = Path(os.path.expanduser(source))
     lowered = (video_url or "").strip().lower()
@@ -959,12 +1197,13 @@ async def _materialize_video(video_url: str, task_id: Optional[str], temp_paths:
                 video_url, ResolveContext(task_id=task_id), permitted=("video",))
         except ImageResolutionError as exc:
             raise ValueError(f"Could not read video from terminal backend: {exc}") from exc
-        temp_dir = get_hermes_dir("cache/video", "temp_video_files")
-        temp_dir.mkdir(parents=True, exist_ok=True)
+        temp_dir = _secure_cache_dir("cache/video", "temp_video_files")
         path = temp_dir / f"terminal_video_{uuid.uuid4()}{suffix}"
-        path.write_bytes(resolved.data)
+        _write_private_bytes(path, resolved.data)
         temp_paths.append(path)
         return path
+    if path_like:
+        local_path = Path(await asyncio.to_thread(local_source_spelling, str(local_path)))
     if local_path.is_file():
         from agent.file_safety import raise_if_read_blocked
         raise_if_read_blocked(str(local_path))
@@ -974,7 +1213,13 @@ async def _materialize_video(video_url: str, task_id: Optional[str], temp_paths:
         blocked = check_website_access(video_url)
         if blocked:
             raise PermissionError(blocked["message"])
-        path = get_hermes_dir("cache/video", "temp_video_files") / f"temp_video_{uuid.uuid4()}.mp4"
+        # Hardened here rather than inside _download_media: that helper takes
+        # a caller-supplied destination (tools/image_source.py hands its
+        # sibling a /tmp NamedTemporaryFile it owns the mode of), and
+        # chmod-ing an arbitrary caller's parent to 0700 would be a
+        # destructive side effect on a path Hermes does not own.
+        temp_dir = _secure_cache_dir("cache/video", "temp_video_files")
+        path = temp_dir / f"temp_video_{uuid.uuid4()}.mp4"
         temp_paths.append(path)
         # Video downloads retry every failure class (legacy behavior).
         await _download_media(
@@ -985,7 +1230,7 @@ async def _materialize_video(video_url: str, task_id: Optional[str], temp_paths:
 
 
 async def video_analyze_tool(
-    video_url: str, user_prompt: str, model: str = None, task_id: Optional[str] = None) -> str:
+    video_url: str, user_prompt: str, model: str | None = None, task_id: Optional[str] = None) -> str:
     """Analyze a video via multimodal LLM. Returns JSON {success, analysis}."""
     async def stage(prompt: str, debug_call_data: dict, temp_paths: list) -> tuple:
         temp_video_path = await _materialize_video(video_url, task_id, temp_paths)
@@ -997,6 +1242,8 @@ async def video_analyze_tool(
             raise ValueError(_unsupported_video_format(temp_video_path.suffix))
         if video_size_bytes > _VIDEO_SIZE_WARN_BYTES:
             logger.warning("Video is %.1f MB — may be slow or rejected", video_size_mb)
+        if hosted := await analyze_video_via_hosted_read(temp_video_path, prompt, model):
+            return hosted, None
         video_data_url = _video_to_base64_data_url(temp_video_path, mime_type=detected_mime)
         if len(video_data_url) > _MAX_VIDEO_BASE64_BYTES:
             raise ValueError(
@@ -1006,7 +1253,14 @@ async def video_analyze_tool(
         debug_call_data["video_size_bytes"] = video_size_bytes
         messages = _media_messages(prompt, "video_url", video_data_url)
         call_kwargs = _aux_call_kwargs(messages, model, 180.0, min_timeout=180.0)
-        analysis = await _call_vision_llm(call_kwargs, "Empty video response, retrying once")
+        try:
+            analysis = await _call_vision_llm(call_kwargs, "Empty video response, retrying once")
+        except Exception as exc:
+            if not is_codex_video_unsupported_error(exc):
+                raise
+            return await analyze_video_via_sampled_media(
+                temp_video_path, prompt, model, _call_vision_llm, _aux_call_kwargs,
+            )
         return analysis, None
     return await _run_analysis("video", video_url, user_prompt, model, stage)
 
@@ -1037,7 +1291,7 @@ VIDEO_ANALYZE_SCHEMA = {
 }
 
 
-def _handle_video_analyze(args: Dict[str, Any], **kw: Any) -> Awaitable[str]:
+def _handle_video_analyze(args: dict[str, Any], **kw: Any) -> Awaitable[str]:
     video_url, question = args.get("video_url", ""), args.get("question", "")
     full_prompt = (
         "Fully describe and explain everything happening in this video, "
@@ -1054,14 +1308,5 @@ registry.register(
     handler=_handle_video_analyze,
     check_fn=check_video_requirements,
     is_async=True,
-    emoji="🎬")
-
-
-# ---- BEGIN PLUGIN-COMPAT (revert-scheduled; see COMPAT_MANIFEST.md) ----
-# Names external plugins imported from this module before the Sep 2026 decomposition.
-# Internal code MUST NOT use these (scripts/check_compat_pointers.py fails CI if it does).
-# The whole block is removed by reverting the commit that added it.
-import contextlib  # noqa: F401,E402
-import sys  # noqa: F401,E402
-import threading  # noqa: F401,E402
-# ---- END PLUGIN-COMPAT ----
+    emoji="🎬",
+    self_checked_args=("question",))

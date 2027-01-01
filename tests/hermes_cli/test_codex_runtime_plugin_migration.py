@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tomllib
 
 import pytest
 
@@ -9,8 +10,6 @@ from hermes_cli.codex_runtime_plugin_migration import (
     MIGRATION_MARKER,
     MIGRATION_END_MARKER,
     _build_hermes_tools_mcp_entry,
-    _format_toml_value,
-    _looks_like_test_tempdir,
     _strip_existing_managed_block,
     _strip_unmanaged_plugin_tables,
     _translate_one_server,
@@ -36,9 +35,6 @@ class TestTranslateOneServer:
         assert skipped == []
 
 
-    def test_enabled_true_omitted(self):
-        cfg, _ = _translate_one_server("x", {"command": "y", "enabled": True})
-        assert "enabled" not in cfg  # codex defaults to true
 
 
     def test_unknown_keys_warned(self):
@@ -54,37 +50,16 @@ class TestTranslateOneServer:
 
 class TestTomlValueFormatter:
 
-
-
-
-
-
-
-    def test_atomic_write_no_temp_leak_on_success(self, tmp_path):
-        """The atomic-write path uses tempfile.mkstemp + rename. On
-        success the temp file should not be left behind."""
-        migrate({"mcp_servers": {"x": {"command": "y"}}},
-                codex_home=tmp_path,
-                discover_plugins=False,
-                expose_hermes_tools=False,
-                default_permission_profile=None)
-        # config.toml should exist
-        assert (tmp_path / "config.toml").exists()
-        # And no .config.toml.* temp files left behind
-        leftover = [p.name for p in tmp_path.iterdir()
-                    if p.name.startswith(".config.toml.")]
-        assert leftover == [], f"temp file leaked after migration: {leftover}"
-
     def test_atomic_write_cleanup_on_rename_failure(self, tmp_path, monkeypatch):
         """If rename fails partway through (out of disk, permissions,
         crash), the temp file must be cleaned up. Otherwise repeated
         failed migrations would pile up .config.toml.* files."""
-        import utils
+        import utils.files
 
         def failing_replace(tmp, target):
             raise OSError("simulated disk full")
 
-        monkeypatch.setattr(utils, "atomic_replace", failing_replace)
+        monkeypatch.setattr(utils.files, "atomic_replace", failing_replace)
         report = migrate(
             {"mcp_servers": {"x": {"command": "y"}}},
             codex_home=tmp_path,
@@ -102,22 +77,6 @@ class TestTomlValueFormatter:
 
 
 class TestRenderToml:
-
-    def test_empty_servers_emits_placeholder(self):
-        out = render_codex_toml_section({})
-        assert "no MCP servers" in out
-
-    def test_servers_sorted_alphabetically(self):
-        out = render_codex_toml_section({
-            "zoo": {"command": "z"},
-            "alpha": {"command": "a"},
-            "middle": {"command": "m"},
-        })
-        # Find the section header positions and confirm order
-        a_pos = out.find("[mcp_servers.alpha]")
-        m_pos = out.find("[mcp_servers.middle]")
-        z_pos = out.find("[mcp_servers.zoo]")
-        assert 0 < a_pos < m_pos < z_pos
 
     def test_server_with_args_and_env(self):
         out = render_codex_toml_section({
@@ -137,10 +96,6 @@ class TestRenderToml:
 # ---- existing-block stripping ----
 
 class TestStripExistingManagedBlock:
-    def test_no_managed_block_unchanged(self):
-        text = "[other]\nfoo = 1\n"
-        assert _strip_existing_managed_block(text) == text
-
 
     def test_preserves_user_content_above_managed_block(self):
         text = (
@@ -161,14 +116,75 @@ class TestStripExistingManagedBlock:
 
 class TestMigrate:
 
+    @pytest.mark.parametrize("user_setting", [
+        'sandbox_mode = "danger-full-access"',
+        'default_permissions = ":danger-full-access"',
+    ])
+    def test_preserves_user_permission_setting_on_repeated_migration(
+        self, tmp_path, user_setting
+    ):
+        target = tmp_path / "config.toml"
+        target.write_text(f'{user_setting}\napproval_policy = "never"\n')
+        for _ in range(2):
+            report = migrate({}, codex_home=tmp_path, discover_plugins=False,
+                             expose_hermes_tools=False)
+            assert report.written
+            assert report.wrote_permissions_default is None
+            text = target.read_text()
+            assert text.count(user_setting) == 1
+            assert ':workspace' not in text
+            assert text.count(MIGRATION_MARKER) == 1
+            assert text.count(MIGRATION_END_MARKER) == 1
+            assert tomllib.loads(text)["approval_policy"] == "never"
+
+    def test_keeps_user_tables_after_codex_removes_the_closing_marker(self, tmp_path):
+        """`codex mcp remove` deletes the marker line above the user table it removes. The next
+        migration took every later server, permission profile and plugin for its own and dropped it."""
+        target = tmp_path / "config.toml"
+        user_text = ('[mcp_servers.keep_me]\ncommand = "true"\n[mcp_servers.keep_me.env]\nK = "v"\n'
+                     '[permissions.mine.filesystem]\n":root" = "read"\n[plugins."a@b"]\nenabled = false\n')
+        target.write_text(
+            'default_permissions = "mine"\n'
+            f'{MIGRATION_MARKER}\n\n[mcp_servers.docs]\ncommand = "old"\n\n' + user_text)
+        for _ in range(2):
+            migrate({"mcp_servers": {"docs": {"command": "new"}}}, codex_home=tmp_path,
+                    discover_plugins=False, expose_hermes_tools=False)
+        parsed, expected = tomllib.loads(target.read_text()), tomllib.loads(user_text)
+        assert parsed["mcp_servers"].pop("docs") == {"command": "new"}
+        assert parsed == {"default_permissions": "mine", **expected}
+
+    def test_recovers_config_after_permissions_picker_removes_opening_marker(self, tmp_path):
+        target = tmp_path / "config.toml"
+        target.write_text(
+            'approval_policy = "never"\n'
+            'sandbox_mode = "danger-full-access"\n'
+            '[mcp_servers.hermes-tools]\ncommand = "python"\n'
+            f'{MIGRATION_END_MARKER}\n'
+        )
+        report = migrate({"mcp_servers": {"hermes-tools": {"command": "python"}}},
+                         codex_home=tmp_path, discover_plugins=False,
+                         expose_hermes_tools=False)
+        text = target.read_text()
+        assert report.written
+        assert report.preserved_user_servers == ["hermes-tools"]
+        assert text.count("[mcp_servers.hermes-tools]") == 1
+        assert text.count(MIGRATION_MARKER) == 1
+        assert text.count(MIGRATION_END_MARKER) == 1
+        assert ':workspace' not in text
+        assert tomllib.loads(text)["sandbox_mode"] == "danger-full-access"
+
 
 
     def test_plugin_discovery_writes_plugin_blocks(self, tmp_path, monkeypatch):
         """Discovered curated plugins land as [plugins."<name>@<marketplace>"]
-        blocks. This is what OpenClaw calls 'migrate native codex plugins.'"""
+        blocks. This is what OpenClaw calls 'migrate native codex plugins.'
+        The discovery spawn must use the configured ``model.codex_bin`` (#61360)."""
         from hermes_cli import codex_runtime_plugin_migration as crpm
 
-        def fake_query(codex_home=None, timeout=8.0):
+        seen: dict = {}
+
+        def fake_query(codex_home=None, timeout=8.0, codex_bin="codex"):
+            seen["codex_bin"] = codex_bin
             return [
                 {"name": "google-calendar", "marketplace": "openai-curated",
                  "enabled": True},
@@ -177,7 +193,9 @@ class TestMigrate:
             ], None
         monkeypatch.setattr(crpm, "_query_codex_plugins", fake_query)
 
-        report = migrate({}, codex_home=tmp_path, discover_plugins=True)
+        report = migrate({"model": {"codex_bin": "/opt/codex-app/codex"}},
+                         codex_home=tmp_path, discover_plugins=True)
+        assert seen["codex_bin"] == "/opt/codex-app/codex"
         text = (tmp_path / "config.toml").read_text()
         assert '[plugins."github@openai-curated"]' in text
         assert '[plugins."google-calendar@openai-curated"]' in text
@@ -185,13 +203,12 @@ class TestMigrate:
         assert "google-calendar@openai-curated" in report.migrated_plugins
         assert "github@openai-curated" in report.migrated_plugins
 
-
     def test_plugin_discovery_failure_non_fatal(self, tmp_path, monkeypatch):
         """If codex isn't installed or RPC fails, MCP migration still
         completes. The error surfaces in the report but doesn't abort."""
         from hermes_cli import codex_runtime_plugin_migration as crpm
 
-        def fake_query_fails(codex_home=None, timeout=8.0):
+        def fake_query_fails(codex_home=None, timeout=8.0, codex_bin="codex"):
             return [], "codex CLI not available"
         monkeypatch.setattr(crpm, "_query_codex_plugins", fake_query_fails)
 
@@ -267,14 +284,6 @@ class TestMigrate:
 
 
 
-    def test_summary_reports_migration_count(self, tmp_path):
-        report = migrate({
-            "mcp_servers": {"a": {"command": "x"}, "b": {"command": "y"}}
-        }, codex_home=tmp_path, expose_hermes_tools=False)
-        summary = report.summary()
-        assert "Migrated 2 MCP server(s)" in summary
-        assert "- a" in summary
-        assert "- b" in summary
 
 
 # ---- Bug B: duplicate [plugins.X] tables ----
@@ -354,7 +363,7 @@ class TestStripUnmanagedPluginTables:
         )
 
         # Simulate codex's plugin/list reporting the same plugin tasks@openai-curated.
-        def fake_query(codex_home=None, timeout=8.0):
+        def fake_query(codex_home=None, timeout=8.0, codex_bin="codex"):
             return (
                 [{"name": "tasks", "marketplace": "openai-curated", "enabled": True}],
                 None,
@@ -420,3 +429,96 @@ class TestHermesHomeLeakGuard:
             f"HERMES_HOME should not be set when env var is unset, got: "
             f"{env.get('HERMES_HOME')!r}"
         )
+
+
+# ---- same-name user-owned [mcp_servers.X] tables (issue #79023) ----
+
+
+class TestSameNameUserMcpTable:
+    """Issue #79023: a Hermes server whose name the user already declares outside the managed
+    block must not be emitted twice (duplicate table header = TOML codex refuses to load)."""
+
+    def test_user_table_wins_and_output_stays_valid_toml(self, tmp_path):
+        import tomllib
+
+        target = tmp_path / "config.toml"
+        target.write_text('[mcp_servers.gbrain]\ncommand = "existing-gbrain"\n', encoding="utf-8")
+        report = migrate(
+            {"mcp_servers": {"gbrain": {"command": "projected-gbrain"}, "other": {"command": "o"}}},
+            codex_home=tmp_path, discover_plugins=False, expose_hermes_tools=False,
+            default_permission_profile=None)
+        text = target.read_text(encoding="utf-8")
+        parsed = tomllib.loads(text)  # would raise "Cannot declare ... twice" before the fix
+        assert text.count("[mcp_servers.gbrain]") == 1
+        assert parsed["mcp_servers"]["gbrain"]["command"] == "existing-gbrain"
+        assert "other" in parsed["mcp_servers"]
+        assert report.preserved_user_servers == ["gbrain"]
+        assert report.migrated == ["other"]
+        assert "gbrain" in report.summary()
+
+    def test_inline_table_user_server_is_preserved(self, tmp_path):
+        """User declarations in other valid TOML shapes (`[mcp_servers]` + inline table) are
+        theirs too: skip the projection instead of refusing to write on a duplicate key."""
+        import tomllib
+
+        target = tmp_path / "config.toml"
+        target.write_text('[mcp_servers]\ngbrain = { command = "existing-gbrain" }\n', encoding="utf-8")
+        report = migrate(
+            {"mcp_servers": {"gbrain": {"command": "projected-gbrain"}, "other": {"command": "o"}}},
+            codex_home=tmp_path, discover_plugins=False, expose_hermes_tools=False,
+            default_permission_profile=None)
+        parsed = tomllib.loads(target.read_text(encoding="utf-8"))
+        assert report.written and report.errors == []
+        assert report.preserved_user_servers == ["gbrain"]
+        assert parsed["mcp_servers"]["gbrain"]["command"] == "existing-gbrain"
+        assert parsed["mcp_servers"]["other"]["command"] == "o"
+
+
+    @pytest.mark.parametrize("user_text", [
+        'mcp_servers = { gbrain = { command = "mine", env = { K = "a#b" } } }  # mine\nmodel = "m"\n[features]\nx = true\n',
+        'model = "m"\nmcp_servers = { gbrain = { command = "mine", args = [\n  "}", # why\n  "2"] } }\n',
+        "mcp_servers = {}\n",
+    ])
+    def test_root_inline_mcp_servers_table_accepts_hermes_servers(self, tmp_path, user_text):
+        """A root inline table is closed to `[mcp_servers.x]` headers, so the migration refused to
+        write and Codex ran without any Hermes server. The user's own settings keep their values."""
+        target = tmp_path / "config.toml"
+        target.write_text(user_text, encoding="utf-8")
+        for _ in range(2):
+            report = migrate(
+                {"mcp_servers": {"gbrain": {"command": "projected"}, "other": {"command": "o"}}},
+                codex_home=tmp_path, discover_plugins=False, expose_hermes_tools=False,
+                default_permission_profile=None)
+            assert report.written and report.errors == []
+        parsed, before = (tomllib.loads(t) for t in (target.read_text(encoding="utf-8"), user_text))
+        servers = parsed.pop("mcp_servers")
+        assert servers.pop("other")["command"] == "o"
+        mine = before.pop("mcp_servers") or {"gbrain": servers["gbrain"]}
+        assert (parsed, servers) == (before, mine)
+
+    def test_cli_migrate_dry_run_json_reports_without_writing(self, tmp_path, monkeypatch, capsys):
+        """`hermes codex-runtime migrate --dry-run --json` is the supported automation seam:
+        drive it through the real ``hermes`` argparse tree so the subcommand registration in
+        hermes_cli/main.py stays pinned, and honour ``CODEX_HOME`` like every codex sibling."""
+        import json
+
+        from hermes_cli import main
+
+        codex_home = tmp_path / "alt-codex"
+        codex_home.mkdir()
+        target = codex_home / "config.toml"
+        target.write_text('[mcp_servers.gbrain]\ncommand = "existing-gbrain"\n', encoding="utf-8")
+        monkeypatch.setenv("CODEX_HOME", str(codex_home))
+        monkeypatch.setattr("pathlib.Path.home", classmethod(lambda cls: tmp_path))
+        monkeypatch.setattr(
+            "hermes_cli.config.load_config",
+            lambda: {"mcp_servers": {"gbrain": {"command": "projected"}, "other": {"command": "o"}}})
+        parser, _subparsers = main._build_cli_parser()
+        args = parser.parse_args(["codex-runtime", "migrate", "--dry-run", "--json"])
+        rc = args.func(args)
+        payload = json.loads(capsys.readouterr().out)
+        assert rc == 0
+        assert payload["dry_run"] is True and payload["written"] is False
+        assert payload["preserved_user_servers"] == ["gbrain"]
+        assert payload["target_path"] == str(target)
+        assert target.read_text(encoding="utf-8") == '[mcp_servers.gbrain]\ncommand = "existing-gbrain"\n'

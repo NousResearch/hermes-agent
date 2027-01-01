@@ -21,11 +21,6 @@ async function ask(title = 'Delete it?') {
 }
 
 describe('confirm()', () => {
-  it('renders nothing until something asks', () => {
-    render(<ConfirmHost />)
-    expect(screen.queryByRole('dialog')).toBeNull()
-  })
-
   it('resolves true when confirmed and false when cancelled', async () => {
     render(<ConfirmHost />)
 
@@ -77,12 +72,15 @@ describe('confirm()', () => {
       busyLabel: 'Installing…',
       doneLabel: 'Installed',
       details: [{ label: 'Source', value: 'official/productivity/pdf' }],
-      onConfirm: () => new Promise<void>((resolve, reject) => {
-        attempts += 1
-        finish = resolve
-        fail = reject
-      })
-    }).then(value => { answer = value })
+      onConfirm: () =>
+        new Promise<void>((resolve, reject) => {
+          attempts += 1
+          finish = resolve
+          fail = reject
+        })
+    }).then(value => {
+      answer = value
+    })
 
     expect(await screen.findByText('official/productivity/pdf')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Install' }))

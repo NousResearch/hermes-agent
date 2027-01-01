@@ -9,8 +9,10 @@ import { describe, expect, it } from 'vitest'
 import { searchResultToSession } from './search-result-to-session'
 
 describe('searchResultToSession', () => {
-  it('uses the backend-provided title for the synthesized row', () => {
+  it('uses the backend-provided title, cwd and recency', () => {
     const s = searchResultToSession({
+      cwd: '/workspaces/project',
+      last_active: 1753450300,
       lineage_root: 'root-1',
       model: 'deepseek-v4-flash',
       role: 'tool',
@@ -23,6 +25,8 @@ describe('searchResultToSession', () => {
 
     expect(s.title).toBe('Fact-checking PR review comments')
     expect(s.id).toBe('20260725_132')
+    expect(s.cwd).toBe('/workspaces/project')
+    expect(s.last_active).toBe(1753450300)
   })
 
   it('keeps the FTS snippet as the preview with markers stripped', () => {
@@ -82,5 +86,6 @@ describe('searchResultToSession', () => {
     })
 
     expect(s.archived).toBe(false)
+    expect(s.cwd).toBeNull()
   })
 })

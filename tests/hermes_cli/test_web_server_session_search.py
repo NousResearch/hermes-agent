@@ -319,6 +319,23 @@ def test_deep_lineage_search_resolves_tip_from_matched_id(monkeypatch):
     assert row["lineage_root"] == "s000"
 
 
+def test_desktop_session_search_uses_compression_tip_cwd():
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    with open_persistence(profile_scope()) as store:
+        seed_session(store, "root", "cli", cwd="/workspaces/root")
+        seed_messages(store, "root", {"role": "user", "content": "compressedcwdneedle"})
+        store.sessions.end("root", "compression")
+        seed_session(store, "tip", "cli", parent_session_id="root", cwd="/workspaces/tip")
+
+    response = asyncio.run(_rt_sessions.search_sessions(q="compressedcwdneedle", limit=1))
+
+    [row] = response["results"]
+    assert row["session_id"] == "tip"
+    assert row["cwd"] == "/workspaces/tip"
+
+
 def test_search_sessions_returns_empty_for_uninitialized_profile_store(monkeypatch, tmp_path):
     """A profile that has never had a chat has no state.db yet; search returns [] instead of 503."""
     from hermes_cli import web_server_sessions

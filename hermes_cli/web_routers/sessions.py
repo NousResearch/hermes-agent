@@ -587,6 +587,7 @@ async def search_sessions(
                         "source": row.source,
                         "created_source": row.created_source,
                         "model": row.model,
+                        "cwd": row.cwd,
                         "title": row.title,
                         "started_at": row.started_at,
                         "ended_at": row.ended_at,

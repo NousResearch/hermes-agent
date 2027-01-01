@@ -209,7 +209,14 @@ Standard OpenAI Chat Completions format. Stateless — the full conversation is 
 }
 ```
 
-Uploaded files (`file` / `input_file` / `file_id`) and non-image `data:` URLs return `400 unsupported_content_type`.
+**File attachments:** user messages may send `file` parts carrying inline bytes or a previously uploaded file:
+
+```json
+{"type": "file", "file": {"file_data": "<base64 or base64 data: URL>", "filename": "note.txt"}}
+{"type": "file", "file": {"file_id": "file_...", "filename": "note.txt"}}
+```
+
+To upload a file, send its raw bytes as the request body to `POST /v1/files?filename=<name>` — not `multipart/form-data`. The `Content-Type` header supplies the stored MIME type (default `application/octet-stream`), and the response is an OpenAI `FileObject` whose `id` is the `file_id` to reference. `file_id` values resolve only within the profile that received the upload: an unknown id, or an id from another profile, returns `404 file_not_found`. File attachments are accepted on user messages only, and `image_url` data URLs must be base64 `data:image/...`; other `data:` URLs are accepted in `file_data`. The default media cap is 128 MiB (`gateway.max_inbound_media_bytes`); larger uploads and attachments are rejected.
 
 **Streaming** (`"stream": true`): Returns Server-Sent Events (SSE) with token-by-token response chunks. For **Chat Completions**, the stream uses standard `chat.completion.chunk` events plus Hermes' custom `hermes.tool.progress` event for tool-start UX. For **Responses**, the stream uses OpenAI Responses event types such as `response.created`, `response.output_text.delta`, `response.output_item.added`, `response.output_item.done`, and `response.completed`.
 
@@ -277,7 +284,7 @@ With `"stream": true`, mid-turn assistant commentary (the `openai-codex` backend
 }
 ```
 
-Uploaded files (`input_file` / `file_id`) and non-image `data:` URLs return `400 unsupported_content_type`.
+**File attachments:** user messages may send `input_file` parts with `file_data` (base64 or base64 `data:` URL), `file_url` (`https://` only — `http://` is rejected), or `file_id`, plus an optional `filename`; `input_image` parts take an `image_url` (http(s) URL or base64 `data:image/...`) or a `file_id`. Uploads and `file_id` resolution work as described for Chat Completions: raw bytes to `POST /v1/files?filename=<name>`, per-profile resolution, and `404 file_not_found` for unknown or other-profile ids. File attachments are accepted on user messages only, and the default 128 MiB media cap (`gateway.max_inbound_media_bytes`) applies.
 
 #### Multi-turn with previous_response_id
 
@@ -991,7 +998,7 @@ In Open WebUI, add each as a separate connection. The model dropdown shows `alic
 
 - **Message size** — a request body may be up to 10 MB. A message inside an accepted request reaches the agent whole, never cut.
 - **Response storage** — stored responses (for `previous_response_id`) are persisted in SQLite and survive gateway restarts. Max 100 stored responses (LRU eviction).
-- **No file upload** — inline images are supported on both `/v1/chat/completions` and `/v1/responses`, but uploaded files (`file`, `input_file`, `file_id`) and non-image document inputs are not supported through the API.
+- **File uploads** — upload raw bytes (not multipart) to `POST /v1/files?filename=<name>` and reference the returned `id` as `file_id` from `file` / `input_file` / `input_image` parts on user messages in `/v1/chat/completions`, `/v1/responses`, and session chat. `file_id` values are resolved per profile — an unknown id or one from another profile returns `404 file_not_found`. Inline `data:` base64 and `https://` URL forms are accepted where the route's attachment parts support them, subject to the default 128 MiB media cap (`gateway.max_inbound_media_bytes`).
 - **Simple OpenAI clients still see an alias** — `/v1/models` advertises the
   stable Hermes alias (`hermes-agent` or the active agent name). Richer
   clients can send explicit `provider` / `model_options` overrides on requests.

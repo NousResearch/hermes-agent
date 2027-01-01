@@ -268,7 +268,9 @@ Public imports from `hermes_sdk` and its submodules.
 [`ResumeTransport`](./platform.md#resume-transport), [`RouteHandler`](./platform.md#route-handler),
 [`RouteRequest`](./platform.md#route-request), [`RouteResponse`](./platform.md#route-response),
 [`SendPolicy`](./platform.md#send-policy), [`TypingTransport`](./platform.md#typing-transport),
-[`VoiceTransport`](./platform.md#voice-transport), [`button_data`](./platform.md#button_data),
+[`VoiceTransport`](./platform.md#voice-transport),
+[`WebhookRequest`](./platform.md#webhook-request), [`WebhookSpec`](./platform.md#webhook-spec),
+[`WebhookTransport`](./platform.md#webhook-transport), [`button_data`](./platform.md#button_data),
 [`is_silent`](./platform.md#is_silent), [`strip_silence_marker`](./platform.md#strip_silence_marker)
 
 ## [Provider interfaces](./providers.md)

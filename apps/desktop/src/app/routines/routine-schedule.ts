@@ -348,12 +348,12 @@ export function capitalized(text: string, locale: string): string {
 }
 
 export function formatDuration(seconds: number, locale: string): string {
+  // Round before picking the unit: 59.6 s is "1 min", 3,599 s is "1 hr", never "60 sec" / "60 min".
+  const total = Math.max(1, Math.round(seconds))
+  const minutes = Math.round(total / 60)
+
   const [value, unit] =
-    seconds < 60
-      ? [Math.max(1, Math.round(seconds)), 'second']
-      : seconds < 3600
-        ? [Math.round(seconds / 60), 'minute']
-        : [Math.round(seconds / 360) / 10, 'hour']
+    total < 60 ? [total, 'second'] : minutes < 60 ? [minutes, 'minute'] : [Math.round(total / 360) / 10, 'hour']
 
   return new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'narrow' }).format(value)
 }

@@ -414,7 +414,7 @@ class TestVoiceBargeCaptureSubmit:
         wav = tmp_path / "barge.wav"
         wav.write_bytes(b"RIFF")
         restarted = threading.Event()
-        cli._voice_start_recording = lambda: restarted.set()
+        cli._voice_start_recording = lambda _call: restarted.set()
 
         monkeypatch.setattr(
             "speech.voice.mode.transcribe_recording",
@@ -439,7 +439,7 @@ class TestVoiceBargeCaptureSubmit:
         wav = tmp_path / "barge.wav"
         wav.write_bytes(b"RIFF")
         restarted = threading.Event()
-        cli._voice_start_recording = lambda: restarted.set()
+        cli._voice_start_recording = lambda _call: restarted.set()
 
         monkeypatch.setattr(
             "speech.voice.mode.transcribe_recording",

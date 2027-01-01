@@ -216,7 +216,14 @@ describe('which agent ends up in front', () => {
   })
 
   it('keeps the clicked chat when an earlier Retry connects late', async () => {
-    const { end } = await play([['retry', HOMELAB], ['click', LOCAL], ['open', 'oldest']], true)
+    const { end } = await play(
+      [
+        ['retry', HOMELAB],
+        ['click', LOCAL],
+        ['open', 'oldest']
+      ],
+      true
+    )
 
     expect(end).toEqual(front(LOCAL))
   })

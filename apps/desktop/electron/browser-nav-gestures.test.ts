@@ -128,7 +128,11 @@ describe('Cmd+Shift+R with the focus in the app window', () => {
     )
 
     const answer = (claimed: boolean) =>
-      notePreviewNavClaim(target.webContents as unknown as WebContents, target.webContents.send.mock.calls[0]?.[2] as number, claimed)
+      notePreviewNavClaim(
+        target.webContents as unknown as WebContents,
+        target.webContents.send.mock.calls[0]?.[2] as number,
+        claimed
+      )
 
     return { answer, preventDefault, ...target.webContents }
   }

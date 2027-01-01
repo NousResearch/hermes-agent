@@ -76,11 +76,7 @@ import { useHiddenAgentCopy } from '../hidden-agent-copy'
 import { mainChatOwner, mainChatOwnerStores } from '../provisional-chats'
 import { SimplifiedBotChatRow, useAgentBotChat, useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedGatewayHeader } from '../simplified-gateway-header'
-import {
-  newChatOpensNewTab,
-  newSessionSplitTarget,
-  startSimplifiedAgentSession
-} from '../simplified-new-session-model'
+import { newChatOpensNewTab, newSessionSplitTarget, startSimplifiedAgentSession } from '../simplified-new-session-model'
 import { sessionRowKey } from '../simplified-session-identity'
 import {
   agentKey,
@@ -132,7 +128,9 @@ interface PortalAgentGroupsProps {
  *  shows a spinner: a slow gateway must not read as a dead click (a repeat click joins the pending
  *  tab, never a twin). */
 function AgentNewChatButton({ agent, ...props }: ComponentProps<typeof Button> & { agent: SimplifiedAgent }) {
-  const creating = useStoreSelector($pendingNewSessionTabs, tabs => tabs.has(newSessionTabKey(newSessionSplitTarget(agent))))
+  const creating = useStoreSelector($pendingNewSessionTabs, tabs =>
+    tabs.has(newSessionTabKey(newSessionSplitTarget(agent)))
+  )
 
   // `props` carries the Tip trigger's handlers and ref (asChild).
   return (
@@ -286,7 +284,11 @@ function useAgentCardRollup(agent: SimplifiedAgent, open: boolean, collapsedSess
   const c = useHiddenAgentCopy()
   const botChat = useAgentBotChat(agent)
   const { summary, workingAttr } = useCollapsedLiveSummary(open, collapsedSessions, botChat)
-  const look = { align: 'start', className: 'portal-collapsed-rollup--agent', slotKey: `agent:${agentKey(agent)}` } as const
+  const look = {
+    align: 'start',
+    className: 'portal-collapsed-rollup--agent',
+    slotKey: `agent:${agentKey(agent)}`
+  } as const
 
   if (!summary.dominant && botChat.state === 'unread') {
     const line = <RollupLine {...look} segments={[{ text: c.unread, tone: 'muted' }]} state="unread" />
@@ -303,271 +305,281 @@ function useAgentCardRollup(agent: SimplifiedAgent, open: boolean, collapsedSess
 
 /** The agent's own row: tile, name, menus, New chat and disclosure. The list above it renders for
  *  every chat that starts, moves or ends; this draws again only when its own agent changes. */
-const AgentCardHeading = memo(function AgentCardHeading({
-  agent,
-  chats,
-  collapsedSessions,
-  deviceOpen,
-  dragging,
-  dragOver,
-  forcedOpen,
-  hidden,
-  listed,
-  movable,
-  moveDownDisabled,
-  moveUpDisabled,
-  open,
-  pending,
-  projectCount,
-  reveal,
-  selected,
-  splittable,
-  verbs
-}: AgentCardHeadingProps) {
-  const { t } = useI18n()
-  const c = useHiddenAgentCopy()
-  const caretRef = useCaretFlip(open)
-  const outlineRef = useAgentOutline(selected, deviceOpen)
-  const headingRef = useRevealWhenSelected<HTMLDivElement>(reveal)
-  const connectionHydrating = useStoreSelector($hydratingSecondaryConnections, connections =>
-    Boolean(agent.connectionId && connections.has(agent.connectionId))
-  )
-  const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${agent.label}`
-  const hydrating = chats.value === 0 && !chats.more && connectionHydrating
-  const rollup = useAgentCardRollup(agent, open, collapsedSessions)
+const AgentCardHeading = memo(
+  function AgentCardHeading({
+    agent,
+    chats,
+    collapsedSessions,
+    deviceOpen,
+    dragging,
+    dragOver,
+    forcedOpen,
+    hidden,
+    listed,
+    movable,
+    moveDownDisabled,
+    moveUpDisabled,
+    open,
+    pending,
+    projectCount,
+    reveal,
+    selected,
+    splittable,
+    verbs
+  }: AgentCardHeadingProps) {
+    const { t } = useI18n()
+    const c = useHiddenAgentCopy()
+    const caretRef = useCaretFlip(open)
+    const outlineRef = useAgentOutline(selected, deviceOpen)
+    const headingRef = useRevealWhenSelected<HTMLDivElement>(reveal)
+    const connectionHydrating = useStoreSelector($hydratingSecondaryConnections, connections =>
+      Boolean(agent.connectionId && connections.has(agent.connectionId))
+    )
+    const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${agent.label}`
+    const hydrating = chats.value === 0 && !chats.more && connectionHydrating
+    const rollup = useAgentCardRollup(agent, open, collapsedSessions)
 
-  const chatSummary = chats.more
-    ? t.simplifiedAgents.chatCountAtLeast(chats.value)
-    : chats.value
-      ? t.simplifiedAgents.chatCount(chats.value)
-      : hydrating
-        ? t.common.loading
-        : t.simplifiedAgents.noChats
-  const summary =
-    projectCount > 0 ? `${projectCount === 1 ? '1 project' : `${projectCount} projects`} · ${chatSummary}` : chatSummary
-  const bareCount = useCondensedChatCount(chats)
-  const headerItems = useContributions(SIDEBAR_PROFILE_GROUP_HEADER_AREA)
-  // The disclosure is offered only when folding would hide something: chats or plugin chrome.
-  const foldable = listed || headerItems.length > 0
+    const chatSummary = chats.more
+      ? t.simplifiedAgents.chatCountAtLeast(chats.value)
+      : chats.value
+        ? t.simplifiedAgents.chatCount(chats.value)
+        : hydrating
+          ? t.common.loading
+          : t.simplifiedAgents.noChats
+    const summary =
+      projectCount > 0
+        ? `${projectCount === 1 ? '1 project' : `${projectCount} projects`} · ${chatSummary}`
+        : chatSummary
+    const bareCount = useCondensedChatCount(chats)
+    const headerItems = useContributions(SIDEBAR_PROFILE_GROUP_HEADER_AREA)
+    // The disclosure is offered only when folding would hide something: chats or plugin chrome.
+    const foldable = listed || headerItems.length > 0
 
-  return (
-    <PortalAgentContextMenu
-      agent={agent}
-      hidden={hidden}
-      moveDownDisabled={moveDownDisabled}
-      moveUpDisabled={moveUpDisabled}
-      onMove={movable ? verbs.onMove : undefined}
-      onNewChat={() => verbs.onNewChat()}
-      onOpen={verbs.onOpen}
-      pending={pending}
-    >
-      <div
-        className={cn('portal-agent-heading', DROP_TARGET, dragging && DRAGGING)}
-        data-active-agent={selected ? '' : undefined}
-        data-drop-hover={dragOver ? 'true' : undefined}
-        data-slot="agent-heading"
-        data-working={rollup.workingAttr}
-        draggable
-        onContextMenu={event => event.stopPropagation()}
-        onDragEnd={verbs.onDragEnd}
-        onDragLeave={verbs.onDragLeave}
-        onDragOver={verbs.onDragOver}
-        onDragStart={verbs.onDragStart}
-        onDrop={verbs.onDrop}
-        onPointerDownCapture={verbs.onPointerDownCapture}
-        ref={headingRef}
+    return (
+      <PortalAgentContextMenu
+        agent={agent}
+        hidden={hidden}
+        moveDownDisabled={moveDownDisabled}
+        moveUpDisabled={moveUpDisabled}
+        onMove={movable ? verbs.onMove : undefined}
+        onNewChat={() => verbs.onNewChat()}
+        onOpen={verbs.onOpen}
+        pending={pending}
       >
-        <svg aria-hidden="true" className="portal-agent-outline">
-          <rect pathLength={1} ref={outlineRef} rx={9} ry={9} />
-        </svg>
-        <SimplifiedBotChatRow
-          agent={agent}
-          ariaLabel={rollup.spoken ? `${agent.label}, ${rollup.spoken}` : undefined}
-          count={bareCount}
-          fallbackSummary={summary}
-          summary={rollup.line}
-        />
-        <PortalAgentMenu
-          agent={agent}
-          hidden={hidden}
-          moveDownDisabled={moveDownDisabled}
-          moveUpDisabled={moveUpDisabled}
-          onMove={movable ? verbs.onMove : undefined}
-          onNewChat={() => verbs.onNewChat()}
-          onOpen={verbs.onOpen}
-          pending={pending}
-        />
-        <Tip label={c.newChat}>
-          <AgentNewChatButton
+        <div
+          className={cn('portal-agent-heading', DROP_TARGET, dragging && DRAGGING)}
+          data-active-agent={selected ? '' : undefined}
+          data-drop-hover={dragOver ? 'true' : undefined}
+          data-slot="agent-heading"
+          data-working={rollup.workingAttr}
+          draggable
+          onContextMenu={event => event.stopPropagation()}
+          onDragEnd={verbs.onDragEnd}
+          onDragLeave={verbs.onDragLeave}
+          onDragOver={verbs.onDragOver}
+          onDragStart={verbs.onDragStart}
+          onDrop={verbs.onDrop}
+          onPointerDownCapture={verbs.onPointerDownCapture}
+          ref={headingRef}
+        >
+          <svg aria-hidden="true" className="portal-agent-outline">
+            <rect pathLength={1} ref={outlineRef} rx={9} ry={9} />
+          </svg>
+          <SimplifiedBotChatRow
             agent={agent}
-            aria-label={`${c.newChat}: ${agent.label}`}
-            onClick={verbs.onNewChat}
-            onPointerDown={splittable ? verbs.onNewChatDrag : undefined}
+            ariaLabel={rollup.spoken ? `${agent.label}, ${rollup.spoken}` : undefined}
+            count={bareCount}
+            fallbackSummary={summary}
+            summary={rollup.line}
           />
-        </Tip>
-        {foldable && (
-          <SearchHeldTip held={forcedOpen} label={toggleLabel} reason={t.simplifiedAgents.clearSearchToCollapse}>
-            {reasonId => (
-              <Button
-                aria-describedby={reasonId}
-                aria-expanded={open}
-                aria-label={toggleLabel}
-                className="portal-agent-collapse"
-                disabled={forcedOpen}
-                onClick={() => {
-                  recordIaAction(open ? 'ia.section.agent_collapsed' : 'ia.section.agent_expanded')
-                  verbs.onToggle()
-                }}
-                size="icon-xs"
-                variant="ghost"
-              >
-                <span className="portal-caret-flip" ref={caretRef}>
-                  <ChevronDown aria-hidden />
-                </span>
-              </Button>
-            )}
-          </SearchHeldTip>
-        )}
-      </div>
-    </PortalAgentContextMenu>
-  )
-}, samePropsBy<AgentCardHeadingProps>({ agent: sameShallow, chats: sameShallow, collapsedSessions: sameList }))
+          <PortalAgentMenu
+            agent={agent}
+            hidden={hidden}
+            moveDownDisabled={moveDownDisabled}
+            moveUpDisabled={moveUpDisabled}
+            onMove={movable ? verbs.onMove : undefined}
+            onNewChat={() => verbs.onNewChat()}
+            onOpen={verbs.onOpen}
+            pending={pending}
+          />
+          <Tip label={c.newChat}>
+            <AgentNewChatButton
+              agent={agent}
+              aria-label={`${c.newChat}: ${agent.label}`}
+              onClick={verbs.onNewChat}
+              onPointerDown={splittable ? verbs.onNewChatDrag : undefined}
+            />
+          </Tip>
+          {foldable && (
+            <SearchHeldTip held={forcedOpen} label={toggleLabel} reason={t.simplifiedAgents.clearSearchToCollapse}>
+              {reasonId => (
+                <Button
+                  aria-describedby={reasonId}
+                  aria-expanded={open}
+                  aria-label={toggleLabel}
+                  className="portal-agent-collapse"
+                  disabled={forcedOpen}
+                  onClick={() => {
+                    recordIaAction(open ? 'ia.section.agent_collapsed' : 'ia.section.agent_expanded')
+                    verbs.onToggle()
+                  }}
+                  size="icon-xs"
+                  variant="ghost"
+                >
+                  <span className="portal-caret-flip" ref={caretRef}>
+                    <ChevronDown aria-hidden />
+                  </span>
+                </Button>
+              )}
+            </SearchHeldTip>
+          )}
+        </div>
+      </PortalAgentContextMenu>
+    )
+  },
+  samePropsBy<AgentCardHeadingProps>({ agent: sameShallow, chats: sameShallow, collapsedSessions: sameList })
+)
 
 /** An agent block inside its machine (1250:37611): colour tile, name over a second line, then the
  *  menu and a new chat (hover/focus affordances) and the disclosure, with its chats underneath.
  *  The list above it renders for every answer of every agent (projects, counts, chats); a card whose
  *  own values are the same must not draw again, or N agents answering cost N x N cards. */
-const AgentCard = memo(function AgentCard({
-  agent,
-  open,
-  deviceOpen,
-  forcedOpen,
-  hidden,
-  chats,
-  projectCount,
-  listed,
-  collapsedSessions,
-  dragging,
-  dragOver,
-  run,
-  pending,
-  reveal,
-  selected,
-  screen,
-  splittable,
-  verbs: list,
-  children
-}: AgentCardProps) {
-  const key = agentKey(agent)
-  const index = run.keys.indexOf(key)
-  const startNewChat = (event?: { ctrlKey?: boolean; metaKey?: boolean }) => {
-    clearPendingPortalProjectNewChat()
-    recordAction('session.new', 'click')
-    recordIaAction('ia.new_session.agent_row')
+const AgentCard = memo(
+  function AgentCard({
+    agent,
+    open,
+    deviceOpen,
+    forcedOpen,
+    hidden,
+    chats,
+    projectCount,
+    listed,
+    collapsedSessions,
+    dragging,
+    dragOver,
+    run,
+    pending,
+    reveal,
+    selected,
+    screen,
+    splittable,
+    verbs: list,
+    children
+  }: AgentCardProps) {
+    const key = agentKey(agent)
+    const index = run.keys.indexOf(key)
+    const startNewChat = (event?: { ctrlKey?: boolean; metaKey?: boolean }) => {
+      clearPendingPortalProjectNewChat()
+      recordAction('session.new', 'click')
+      recordIaAction('ia.new_session.agent_row')
 
-    // Classic's rule: once main holds a chat, the card's "+" stacks a fresh tab
-    // instead of replacing it; ⌘/⌃-click always stacks (HADESK-437).
-    if (newChatOpensNewTab(event) && splittable) {
-      list.onNewSessionSplit('center', newSessionSplitTarget(agent))
+      // Classic's rule: once main holds a chat, the card's "+" stacks a fresh tab
+      // instead of replacing it; ⌘/⌃-click always stacks (HADESK-437).
+      if (newChatOpensNewTab(event) && splittable) {
+        list.onNewSessionSplit('center', newSessionSplitTarget(agent))
 
-      return
+        return
+      }
+
+      startSimplifiedAgentSession(agent)
     }
 
-    startSimplifiedAgentSession(agent)
-  }
+    const verbs = useRowHandlers<AgentHeadingVerbs>({
+      onDragEnd: list.onDragEnd,
+      onDragLeave: event => list.onDragLeave(key, event),
+      onDragOver: event => list.onDragOver(key, run, event),
+      onDragStart: event => list.onDragStart(key, run, event),
+      onDrop: event => list.onDrop(key, run, event),
+      onMove: delta => {
+        const keys = [...run.keys]
+        const next = moveAgentOrder(run.machineKey, keys, key, delta)
 
-  const verbs = useRowHandlers<AgentHeadingVerbs>({
-    onDragEnd: list.onDragEnd,
-    onDragLeave: event => list.onDragLeave(key, event),
-    onDragOver: event => list.onDragOver(key, run, event),
-    onDragStart: event => list.onDragStart(key, run, event),
-    onDrop: event => list.onDrop(key, run, event),
-    onMove: delta => {
-      const keys = [...run.keys]
-      const next = moveAgentOrder(run.machineKey, keys, key, delta)
+        if (next !== keys) {
+          persistAgentOrder(run.machineKey, keys, next)
+        }
+      },
+      onNewChat: startNewChat,
+      // Agent's New chat is a drag source too (HADESK-418): drop it on a chat zone's
+      // strip/edge/center to create that agent's chat exactly there. The drag session owns the
+      // gesture — a sub-threshold release stays the click above, and an engaged drag suppresses that
+      // click so it never double-creates. The create callback clears the armed project itself (the
+      // suppressed click can't).
+      onNewChatDrag: event => {
+        const target = newSessionSplitTarget(agent)
 
-      if (next !== keys) {
-        persistAgentOrder(run.machineKey, keys, next)
-      }
-    },
-    onNewChat: startNewChat,
-    // Agent's New chat is a drag source too (HADESK-418): drop it on a chat zone's
-    // strip/edge/center to create that agent's chat exactly there. The drag session owns the
-    // gesture — a sub-threshold release stays the click above, and an engaged drag suppresses that
-    // click so it never double-creates. The create callback clears the armed project itself (the
-    // suppressed click can't).
-    onNewChatDrag: event => {
-      const target = newSessionSplitTarget(agent)
+        startNewSessionDrag(
+          placement => {
+            clearPendingPortalProjectNewChat()
+            list.onNewSessionSplit(placement.dir, {
+              anchor: placement.anchor,
+              before: placement.before,
+              ...target
+            })
+          },
+          event,
+          { label: agent.label, ...target }
+        )
+      },
+      onOpen: () => list.onOpenAgent(agent),
+      onPointerDownCapture: event => {
+        pressOrigins.set(event.currentTarget, event.target as Element)
+      },
+      onToggle: () => list.onToggle(key, open)
+    })
 
-      startNewSessionDrag(
-        placement => {
-          clearPendingPortalProjectNewChat()
-          list.onNewSessionSplit(placement.dir, {
-            anchor: placement.anchor,
-            before: placement.before,
-            ...target
-          })
-        },
-        event,
-        { label: agent.label, ...target }
-      )
-    },
-    onOpen: () => list.onOpenAgent(agent),
-    onPointerDownCapture: event => {
-      pressOrigins.set(event.currentTarget, event.target as Element)
-    },
-    onToggle: () => list.onToggle(key, open)
-  })
-
-  return (
-    <div
-      aria-current={selected ? 'true' : undefined}
-      aria-label={qualifiedAgentLabel(agent.label, agent.gateway)}
-      data-slot="agent-group"
-      role="group"
-    >
-      <AgentCardHeading
-        agent={agent}
-        chats={chats}
-        collapsedSessions={collapsedSessions}
-        deviceOpen={deviceOpen}
-        dragging={dragging}
-        dragOver={dragOver}
-        forcedOpen={forcedOpen}
-        hidden={hidden}
-        listed={listed}
-        movable={run.keys.length > 1}
-        moveDownDisabled={index >= run.keys.length - 1}
-        moveUpDisabled={index <= 0}
-        open={open}
-        pending={pending}
-        projectCount={projectCount}
-        reveal={reveal}
-        selected={selected}
-        splittable={splittable}
-        verbs={verbs}
-      />
-      <PortalDisclosure
-        className="portal-agent-body-clip"
-        open={open}
-        ownerSelector=".portal-agent-collapse"
+    return (
+      <div
+        aria-current={selected ? 'true' : undefined}
+        aria-label={qualifiedAgentLabel(agent.label, agent.gateway)}
+        data-slot="agent-group"
+        role="group"
       >
-        {() => (
-          <>
-            <ProfileGroupHeaderSlot
-              className="portal-agent-header-slot"
-              connectionId={agent.connectionId}
-              profile={agent.profile}
-            />
-            {/* Each row reads its agent's screen once: only for the machine the list was read from. */}
-            {screen && <AgentScreenRow agent={agent} />}
-            {children}
-          </>
-        )}
-      </PortalDisclosure>
-    </div>
-  )
-}, samePropsBy<AgentCardProps>({ agent: sameShallow, chats: sameShallow, children: sameNode, collapsedSessions: sameList, run: sameRun }))
+        <AgentCardHeading
+          agent={agent}
+          chats={chats}
+          collapsedSessions={collapsedSessions}
+          deviceOpen={deviceOpen}
+          dragging={dragging}
+          dragOver={dragOver}
+          forcedOpen={forcedOpen}
+          hidden={hidden}
+          listed={listed}
+          movable={run.keys.length > 1}
+          moveDownDisabled={index >= run.keys.length - 1}
+          moveUpDisabled={index <= 0}
+          open={open}
+          pending={pending}
+          projectCount={projectCount}
+          reveal={reveal}
+          selected={selected}
+          splittable={splittable}
+          verbs={verbs}
+        />
+        <PortalDisclosure className="portal-agent-body-clip" open={open} ownerSelector=".portal-agent-collapse">
+          {() => (
+            <>
+              <ProfileGroupHeaderSlot
+                className="portal-agent-header-slot"
+                connectionId={agent.connectionId}
+                profile={agent.profile}
+              />
+              {/* Each row reads its agent's screen once: only for the machine the list was read from. */}
+              {screen && <AgentScreenRow agent={agent} />}
+              {children}
+            </>
+          )}
+        </PortalDisclosure>
+      </div>
+    )
+  },
+  samePropsBy<AgentCardProps>({
+    agent: sameShallow,
+    chats: sameShallow,
+    children: sameNode,
+    collapsedSessions: sameList,
+    run: sameRun
+  })
+)
 
 /** The one listed agent the chat on screen belongs to. Two rows can stand for the same backend agent; the one the chat was opened under is lit. */
 function viewedAgentRow(input: {
@@ -577,8 +589,7 @@ function viewedAgentRow(input: {
   viewedOwner: NonNullable<SessionOwnerScope>
 }): string {
   const { viewedOwner } = input
-  const viewedProfile =
-    typeof viewedOwner === 'string' ? viewedOwner : viewedOwner.targetProfile || viewedOwner.profile
+  const viewedProfile = typeof viewedOwner === 'string' ? viewedOwner : viewedOwner.targetProfile || viewedOwner.profile
 
   const viewedConnection =
     typeof viewedOwner === 'object' ? viewedOwner.connectionId : (input.activeConnection ?? input.owner)
@@ -840,8 +851,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const machineKeys = orderedGroups
     .filter(
       ([, entry]) =>
-        entry.agents.length > 0 ||
-        (!query && (entry.total === 0 || (Boolean(props.filtering) && entry.visible > 0)))
+        entry.agents.length > 0 || (!query && (entry.total === 0 || (Boolean(props.filtering) && entry.visible > 0)))
     )
     .map(([key]) => key)
   const shownMachines = new Set(machineKeys)
@@ -882,7 +892,11 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
 
       // The card's own verbs are not a drag handle (nor the arrow's slot, which takes the press while a
       // search holds the arrow disabled).
-      if (target.closest('.portal-agent-menu-trigger, .portal-agent-new, .portal-agent-collapse, .portal-agent-collapse-hold')) {
+      if (
+        target.closest(
+          '.portal-agent-menu-trigger, .portal-agent-new, .portal-agent-collapse, .portal-agent-collapse-hold'
+        )
+      ) {
         event.preventDefault()
 
         return
@@ -989,8 +1003,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
             onToggle={query ? undefined : () => props.onToggle(id, open)}
             open={open}
           />
-          {open &&
-            block.rows.map(agent => renderCard(agent, runOf(agent), deviceOpen))}
+          {open && block.rows.map(agent => renderCard(agent, runOf(agent), deviceOpen))}
         </div>
       )
     })
@@ -1137,11 +1150,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                 onToggle={query ? undefined : () => props.onToggle(gatewayId, open)}
                 open={open}
               />
-              <PortalDisclosure
-                className="portal-machine-agents-clip"
-                open={open}
-                ownerSelector=".portal-machine-row"
-              >
+              <PortalDisclosure className="portal-machine-agents-clip" open={open} ownerSelector=".portal-machine-row">
                 {() => (
                   <div className="portal-machine-agents">
                     {group.length > 0 ? (

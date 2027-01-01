@@ -71,7 +71,8 @@ it.each([
     stdout: Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 20 }) as any
   })
 
-  const sent = () => request.mock.calls.flatMap(([method, params]) => (method === 'prompt.submit' ? [params?.text?.trim()] : []))
+  const sent = () =>
+    request.mock.calls.flatMap(([method, params]) => (method === 'prompt.submit' ? [params?.text?.trim()] : []))
 
   try {
     submission.submitLiteral(query)

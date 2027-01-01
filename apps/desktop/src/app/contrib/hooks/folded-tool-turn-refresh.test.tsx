@@ -195,7 +195,8 @@ const LATER: SessionMessage[] = [
   { id: 10, role: 'assistant', content: 'Done.', timestamp: 10 }
 ]
 
-const withFinal = (final: Partial<SessionMessage>) => durableTurn.map(row => (row.id === 8 ? { ...row, ...final } : row))
+const withFinal = (final: Partial<SessionMessage>) =>
+  durableTurn.map(row => (row.id === 8 ? { ...row, ...final } : row))
 
 it.each([
   ['the same history', durableTurn, -1],

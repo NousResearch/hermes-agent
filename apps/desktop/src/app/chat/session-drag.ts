@@ -61,12 +61,7 @@ import { $pinnedSessionIds, pinSession } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { requestFreshSession } from '@/store/profile'
 import { moveSessionToProject, projectIdForCwd } from '@/store/projects'
-import {
-  $selectedStoredSessionId,
-  $sessions,
-  sessionMatchesStoredId,
-  sessionPinId
-} from '@/store/session'
+import { $selectedStoredSessionId, $sessions, sessionMatchesStoredId, sessionPinId } from '@/store/session'
 import { unpinSessionDurable } from '@/store/session-pin-sync'
 import { sessionRowForOwner } from '@/store/session-row-owner'
 import {
@@ -140,7 +135,10 @@ function snapshotSurfaces(): SurfaceSnapshot[] {
 /** Main's own tab was dropped on a strip or an edge: move its pane there. The chat loaded in main
  *  never opens as a tile, so the tile path below ignored the drop (#170416). A Bot Chat does open
  *  as one, so only its reorder within main's own strip lands here. */
-function moveMainTab(storedSessionId: string, split: { anchor: string; before?: null | string; pos: TileDock }): boolean {
+function moveMainTab(
+  storedSessionId: string,
+  split: { anchor: string; before?: null | string; pos: TileDock }
+): boolean {
   const tree = $layoutTree.get()
   const target = tree ? findGroupOfPane(tree, split.anchor) : null
   const reorder = split.pos === 'center' && target?.panes.includes('workspace')

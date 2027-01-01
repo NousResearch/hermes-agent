@@ -261,6 +261,7 @@ class ContextCompressor(
     _compression_working_attempt_generation: Optional[int] = None
     _compression_cancelled_check: Any = None
     _compression_cancelled_check_owner: Optional[int] = None
+    _compression_stall_timeout_record: Optional[tuple[int, str, str]] = None
 
     @property
     def name(self) -> str:
@@ -294,8 +295,7 @@ class ContextCompressor(
             "target_ratio=%.0f%% tail_budget=%d provider=%s base_url=%s",
             self.model, self._resolved_context_length, self.threshold_tokens,
             self.threshold_percent * 100, self.summary_target_ratio * 100,
-            self.tail_token_budget,
-            self.provider or "none", self.base_url or "none",
+            self.tail_token_budget, self.provider or "none", self.base_url or "none",
         )
 
     def _resolve_context_length(self) -> int:

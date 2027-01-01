@@ -21,13 +21,7 @@ import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 import { AppContextMenu } from '../../context-menu/app-context-menu'
 import { $contextMenu } from '../../context-menu/store'
 import { openSession } from '../../open-session'
-import {
-  navigateToWorkspacePage,
-  ROUTES_AREA,
-  sessionRoute,
-  SIDEBAR_NAV_AREA,
-  syncWorkspaceRoute
-} from '../../routes'
+import { navigateToWorkspacePage, ROUTES_AREA, sessionRoute, SIDEBAR_NAV_AREA, syncWorkspaceRoute } from '../../routes'
 import { SESSION_VISIT_STATE_KEY, useSessionHistoryReplay } from '../../shell/session-history'
 
 import { SimplifiedGlobalNav } from './simplified-global-nav'
@@ -143,8 +137,11 @@ it('right-clicking a rail destination opens no menu, not even the app-wide one',
 })
 
 const railLabels = () =>
-  [...screen.getByRole('navigation').querySelectorAll('[data-slot="rail-core"] button, [data-slot="rail-plugins"] button, .portal-rail-foot button')]
-    .map(button => button.getAttribute('aria-label'))
+  [
+    ...screen
+      .getByRole('navigation')
+      .querySelectorAll('[data-slot="rail-core"] button, [data-slot="rail-plugins"] button, .portal-rail-foot button')
+  ].map(button => button.getAttribute('aria-label'))
 
 it('applies nav preferences to the rail’s core destinations as classic does to its nav rows', () => {
   const dispose = registry.registerMany([
@@ -175,7 +172,6 @@ it('applies nav preferences to the rail’s core destinations as classic does to
       // Connections and Hermes Market both host setup surfaces; Hermes Market is never hidden.
       'Connections',
       'Hermes Market',
-      'Mail',
       en.commandCenter.settings
     ])
     act(dispose)
@@ -185,7 +181,6 @@ it('applies nav preferences to the rail’s core destinations as classic does to
       'Connections',
       'Hermes Market',
       en.simplifiedAgents.library,
-      'Mail',
       en.cron.title,
       en.commandCenter.settings
     ])
@@ -240,8 +235,18 @@ it('separates plugin destinations behind a horizontal divider and scrollable plu
   cleanup()
 
   const dispose = registry.registerMany([
-    { area: SIDEBAR_NAV_AREA, id: 'p:board', source: 'plugin:p', data: { codicon: 'project', label: 'Board', path: '/board' } },
-    { area: SIDEBAR_NAV_AREA, id: 'p:notes', source: 'plugin:p', data: { codicon: 'note', label: 'Notes', path: '/notes' } }
+    {
+      area: SIDEBAR_NAV_AREA,
+      id: 'p:board',
+      source: 'plugin:p',
+      data: { codicon: 'project', label: 'Board', path: '/board' }
+    },
+    {
+      area: SIDEBAR_NAV_AREA,
+      id: 'p:notes',
+      source: 'plugin:p',
+      data: { codicon: 'note', label: 'Notes', path: '/notes' }
+    }
   ])
 
   try {
@@ -253,7 +258,11 @@ it('separates plugin destinations behind a horizontal divider and scrollable plu
     expect(core).toBeTruthy()
     expect(plugins).toBeTruthy()
     expect(within(core!).queryByRole('button', { name: 'Board' })).toBeNull()
-    expect(within(plugins!).getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['Board', 'Notes'])
+    expect(
+      within(plugins!)
+        .getAllByRole('button')
+        .map(b => b.getAttribute('aria-label'))
+    ).toEqual(['Board', 'Notes'])
     expect(core!.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(divider.compareDocumentPosition(plugins!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   } finally {
@@ -326,10 +335,17 @@ function seedChat(tree: LayoutNode, tiles: SessionTile[] = []) {
   $layoutTree.set(tree)
 }
 
-const tileTab = (extra: Partial<SessionTile> = {}): SessionTile => ({ runtimeId: 'ideation-runtime', storedSessionId: 'ideation', ...extra })
+const tileTab = (extra: Partial<SessionTile> = {}): SessionTile => ({
+  runtimeId: 'ideation-runtime',
+  storedSessionId: 'ideation',
+  ...extra
+})
 
 const splitChat = (tile: SessionTile = tileTab()) =>
-  split('row', [group(['workspace'], { id: 'primary' }), group([`session-tile:${tile.storedSessionId}`], { id: 'side' })])
+  split('row', [
+    group(['workspace'], { id: 'primary' }),
+    group([`session-tile:${tile.storedSessionId}`], { id: 'side' })
+  ])
 
 const stackedChat = () =>
   group(['workspace', 'session-tile:ideation'], { active: 'session-tile:ideation', id: 'main-zone' })

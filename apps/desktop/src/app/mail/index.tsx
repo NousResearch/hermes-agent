@@ -11,6 +11,7 @@ import { ErrorBanner, ErrorState } from '@/components/ui/error-state'
 import { writeClipboardText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { requestGatewayForAgent } from '@/store/gateway'
+import { setMailAvailableFromStatus } from '@/store/mail'
 import { notify, notifyError } from '@/store/notifications'
 
 import { PageHeader } from '../redesign/page-header'
@@ -240,13 +241,17 @@ async function requestMail(
 ): Promise<MailRpcResult> {
   const isStatus = action.kind === 'status'
   try {
-    return await requestGatewayForAgent<MailRpcResult>(
+    const res = await requestGatewayForAgent<MailRpcResult>(
       connectionId,
       profile,
       isStatus ? 'hermes_mail.status' : 'hermes_mail.control',
       isStatus ? {} : { action },
       MAIL_RPC_TIMEOUT_MS
     )
+    if (isStatus) {
+      setMailAvailableFromStatus(res, `${connectionId ?? 'local'}:${profile}`)
+    }
+    return res
   } catch (err) {
     return {
       available: true,

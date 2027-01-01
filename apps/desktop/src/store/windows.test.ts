@@ -329,5 +329,8 @@ describe('reloadWithoutLaunchRoute', () => {
     restartInPlace('b', 'work')
     expect(pinned.reload).toHaveBeenCalledOnce()
     expect(pinned.replace).not.toHaveBeenCalled()
+
+    const moved = restart(href, () => restartInPlace('b', 'home'), { ...route, profile: 'home' })
+    expect(String(moved.replace.mock.calls[0]?.[0])).toBe('file:///app/index.html?peer=1&restarted=1#/c')
   })
 })

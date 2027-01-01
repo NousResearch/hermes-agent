@@ -191,9 +191,9 @@ export const reloadWithoutLaunchRoute = (): void => restartWindow(null)
 export const restartOnConnection = (connectionId: string, profile = 'default'): void =>
   restartWindow(connectionId, profile)
 
-/** Reload this window where it is, keeping a profile pin to that gateway. */
+/** Reload this window where it is, keeping a profile pin to that gateway and profile. */
 export function restartInPlace(connectionId: string, profile: string): void {
-  if (isProfilePinnedWindow() && windowConnectionOverride() === connectionId) {
+  if (isProfilePinnedWindow() && windowConnectionOverride() === connectionId && windowProfileOverride() === profile) {
     window.location.reload()
   } else {
     restartWindow(connectionId, profile)

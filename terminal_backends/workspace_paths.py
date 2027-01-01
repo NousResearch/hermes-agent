@@ -9,6 +9,7 @@ edits to the agent process cwd, e.g. the main repo during a worktree session).
 import logging
 import os
 import posixpath
+import re
 import sys
 import time
 from pathlib import Path, PurePosixPath
@@ -24,6 +25,8 @@ logger = logging.getLogger(__name__)
 _TERMINAL_CWD_SENTINELS = frozenset({"", ".", "./", "auto", "cwd"})
 # Backend name inferred from the live environment's class name (first match wins).
 _ENV_CLASS_NAME_HINTS = ("local", "ssh", "docker", "modal", "daytona")
+# ``D:\x`` or ``D:/x``; ``D:x`` is relative to that drive's own cwd, which the remote shell does not track.
+_DRIVE_ABSOLUTE = re.compile(r"([A-Za-z]):[\\/]")
 # Container task id -> monotonic time of the last failed environment bring-up in path resolution (an SSH
 # home, or a plugin sandbox's ``~`` home).
 _SSH_HOME_RETRY_AFTER = 30.0
@@ -296,15 +299,32 @@ def _ssh_remote_home(task_id: str) -> str | None:
     return home if isinstance(home, str) and posixpath.isabs(home) else None
 
 
+def _ssh_drive_path(text: str, task_id: str) -> str | None:
+    """A drive-absolute *text* (``D:\\x``) as the Windows SSH target's bash names it (``/d/x``), else None. On a
+    target without drives it is an ordinary relative name."""
+    match = _DRIVE_ABSOLUTE.match(text)
+    if match is None:
+        return None
+    probe = getattr(_live_or_started_env(task_id), "remote_drive_mount", None)
+    mount = probe() if probe else None
+    if mount is None:
+        return None
+    # Normalized from the drive's root, so ``..`` stops there as it does on Windows.
+    rest = posixpath.normpath("/" + text[match.end():].replace("\\", "/").lstrip("/"))
+    return f"{mount}/{match[1].lower()}{rest}"
+
+
 def _resolve_ssh_path(filepath: str, task_id: str) -> PurePosixPath:
     """Resolve *filepath* in the SSH target's namespace, never via the Hermes host
     (``Path.resolve()`` and ``get_subprocess_home()`` both name host directories).
 
     ``~`` becomes the remote home once the live environment has detected it, so the
     result is absolute and the write guards see the real target. Before that it stays
-    ``~``-prefixed for the remote shell; ``~user`` always does.
+    ``~``-prefixed for the remote shell; ``~user`` always does. A Windows target's
+    drive path becomes the POSIX path its bash uses.
     """
     text = str(filepath or "").strip()
+    text = _ssh_drive_path(text, task_id) or text
     if not text.startswith("~") and not posixpath.isabs(text):
         text = posixpath.join(_ssh_remote_anchor(task_id), text)
     if text == "~" or text.startswith("~/"):
@@ -397,6 +417,8 @@ def _resolve_entry_for_task(filepath: str, task_id: str = "default") -> Path | P
     """``_resolve_path_for_task`` for an operation on the directory entry itself (delete,
     rename): the parent is resolved, but a symlink in the last component is kept, since
     resolving it aims the operation at the file the link points to."""
+    if _terminal_env_type_for_task(task_id) == "ssh":
+        filepath = _ssh_drive_path(filepath, task_id) or filepath
     parent, name = split_entry(filepath)
     if name in ("", ".", "..") or (not parent and name.startswith("~")):
         return _resolve_path_for_task(filepath, task_id)
@@ -413,7 +435,7 @@ def _path_resolution_warning(filepath: str, resolved: Path | PurePosixPath, task
         if _device_route(task_id) is not None:
             return None  # resolved against the device task's own directory, its only workspace
         if _terminal_env_type_for_task(task_id) == "ssh":
-            if filepath.startswith("~") or posixpath.isabs(filepath):
+            if filepath.startswith("~") or posixpath.isabs(filepath) or _ssh_drive_path(filepath, task_id):
                 return None
             root = _resolve_ssh_path(".", task_id)
         else:

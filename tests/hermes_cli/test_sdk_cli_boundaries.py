@@ -147,7 +147,7 @@ def test_absolute_path_operand_uses_the_invoking_cli_directory(tmp_path, mode):
         cwd=caller,
         env={**os.environ, "HERMES_HOME": str(profile), "HERMES_BUNDLED_PLUGINS": str(empty),
              "PYTHONPATH": str(Path(main.__file__).resolve().parents[1])},
-        capture_output=True, text=True, timeout=60,
+        capture_output=True, text=True, timeout=60, check=False,
     )
     assert child.returncode == 0, child.stderr
     cwd, args, text = ast.literal_eval(child.stdout.strip())

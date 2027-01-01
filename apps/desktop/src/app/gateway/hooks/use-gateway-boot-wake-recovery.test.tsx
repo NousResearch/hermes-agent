@@ -1023,6 +1023,71 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect($gatewayState.get()).toBe('open')
   })
 
+  it('never closes a newly activated socket when the previous route’s forced revalidation lands late', async () => {
+    const scoutConn = {
+      ...secondaryConn,
+      connectionId: 'scout-remote',
+      profile: 'scout',
+      wsUrl: 'wss://scout.example.com/api/ws?token=s'
+    }
+    const scoutWsUrl = deferred<string>()
+    const desktop = fakeDesktop()
+    desktop.getConnectionFor.mockImplementation(async (request?: { profile?: string }) =>
+      request?.profile === 'scout' ? scoutConn : secondaryConn
+    )
+    desktop.getGatewayWsUrlFor.mockImplementation(async (request?: { profile?: string }) =>
+      request?.profile === 'scout' ? scoutWsUrl.promise : secondaryConn.wsUrl
+    )
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+
+    render(<Harness />)
+    await flushAsync()
+
+    await act(async () => {
+      const selected = ensureGatewayForAgent(secondaryConn.connectionId, secondaryConn.profile)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await selected).toBe(true)
+    })
+    const coderSocket = FakeWebSocket.instances.at(-1)!
+    expect(coderSocket.url).toBe(secondaryConn.wsUrl)
+    expect(coderSocket.readyState).toBe(FakeWebSocket.OPEN)
+
+    // Picking the scout agent moves the activation epoch NOW; the active socket
+    // only follows when that dial finishes.
+    let switching!: Promise<boolean>
+    await act(async () => {
+      switching = ensureGatewayForAgent(scoutConn.connectionId, scoutConn.profile)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    const revalidated = deferred<{ ok: boolean; rebuilt: boolean }>()
+    desktop.revalidateConnection.mockReturnValue(revalidated.promise)
+    let reconnect!: Promise<void>
+    await act(async () => {
+      reconnect = reconnectGateway({ forceRevalidate: true }).catch(() => undefined)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(desktop.revalidateConnection).toHaveBeenCalled()
+
+    // The switch lands while the previous route's revalidation is still pending.
+    await act(async () => {
+      scoutWsUrl.resolve(scoutConn.wsUrl)
+      await vi.advanceTimersByTimeAsync(0)
+      await switching
+    })
+    const scoutSocket = FakeWebSocket.instances.at(-1)!
+    expect(scoutSocket.url).toBe(scoutConn.wsUrl)
+    expect(scoutSocket.readyState).toBe(FakeWebSocket.OPEN)
+
+    await act(async () => {
+      revalidated.resolve({ ok: true, rebuilt: true })
+      await vi.advanceTimersByTimeAsync(0)
+      await reconnect
+    })
+
+    expect(scoutSocket.readyState).toBe(FakeWebSocket.OPEN)
+  })
+
   it('recovers a token-rotated remote descriptor on cron auth recovery and stops before cron refresh when sign-in is required', async () => {
     const { recoverCronAuth, refreshCronJobs } = await import('@/app/cron/cron-actions')
     const { isCronAuthError } = await import('@/store/cron')

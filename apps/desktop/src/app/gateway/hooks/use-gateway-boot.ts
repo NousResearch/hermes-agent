@@ -51,14 +51,12 @@ import { primaryWireSource, recordConnectionWire } from '@/store/connection-wire
 import { noteBackendDrop, noteBackendExited } from '@/store/desktop-metrics'
 import {
   $gateway,
-  activeGateway,
   activeGatewayConnectionId,
   closeLegacySecondaryGateways,
   closeSecondaryGateways,
   configureGatewayRegistry,
   dispatchPrimaryServerRequest,
   disposeSecondariesForConnection,
-  ensureActiveGatewayOpen,
   ensureGatewayForProfile,
   gatewayActivationEpoch,
   isActivePrimary,
@@ -142,6 +140,7 @@ import { isMainWindow, isPeerInstanceWindow, isRestartedWindow, relayedWindowOwn
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 
+import { redialActiveSecondaryRoute } from './active-route-reconnect'
 import * as cloudPrimary from './cloud-primary'
 import { followMachineSignIn } from './follow-machine-sign-in'
 import { noteOpening } from './follow-saved-gateways'
@@ -1377,29 +1376,11 @@ export function useGatewayBoot({
       // Explicit recovery targets the route the user is viewing, not every
       // warm profile. A responsive ping does not prove delivery is unstuck.
       if (!isActivePrimary()) {
-        if (options?.forceRevalidate) {
-          const epoch = gatewayActivationEpoch()
-          await withTimeout(
-            revalidateGatewayDescriptor(desktop.revalidateConnection, {
-              connectionId: activeGatewayConnectionId(),
-              force: true,
-              primary: false
-            }),
-            RECONNECT_ATTEMPT_TIMEOUT_MS,
-            'Timed out revalidating the gateway connection'
-          ).catch(() => undefined)
-
-          // The user switched machines while we waited: never close the newly selected socket.
-          if (cancelled || $gatewaySwitching.get() || gatewayActivationEpoch() !== epoch) {
-            return
-          }
-        }
-
-        activeGateway()?.close('manual reconnect: active route revalidated')
-
-        if (!(await ensureActiveGatewayOpen({ explicit: true }))) {
-          throw new Error('Hermes gateway is not connected')
-        }
+        await redialActiveSecondaryRoute({
+          forceRevalidate: options?.forceRevalidate === true,
+          isCancelled: () => cancelled,
+          revalidate: desktop.revalidateConnection
+        })
 
         return
       }
@@ -1473,7 +1454,9 @@ export function useGatewayBoot({
         'manual'
       )
     }
-    const offGatewayReconnect = registerGatewayReconnect(reconnectActive)
+    // The serving socket, not the epoch: a switch bumps the epoch before the
+    // socket moves, and a re-selection bumps it without moving the socket.
+    const offGatewayReconnect = registerGatewayReconnect(reconnectActive, () => $gateway.get())
 
     const primaryEdit = createPrimaryEditRedial({
       canRedial: () => bootCompleted && isActivePrimary() && !$gatewaySwitching.get(),

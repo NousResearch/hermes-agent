@@ -187,6 +187,65 @@ describe('gateway reconnect controller', () => {
     await before
   })
 
+  it('dials the route applied mid-switch instead of the socket it replaced', async () => {
+    const socketA = {}
+    const socketB = {}
+    let serving: unknown = socketA
+    const first = deferred()
+    const dialled: unknown[] = []
+    const handler = vi.fn(() => {
+      dialled.push(serving)
+
+      return dialled.length === 1 ? first.promise : undefined
+    })
+    disposers.push(registerGatewayReconnect(handler, () => serving))
+
+    const epoch = $gatewayActivationEpoch.get()
+    const beforeSwitch = reconnectGateway()
+    await Promise.resolve()
+
+    // The switch is requested here: the epoch moves, the serving socket does not.
+    $gatewayActivationEpoch.set(epoch + 1)
+    expect(reconnectGateway()).toBe(beforeSwitch)
+
+    // applyActive() finally swaps the active socket.
+    serving = socketB
+    const afterSwitch = reconnectGateway()
+    await Promise.resolve()
+
+    expect(dialled).toEqual([socketA, socketB])
+
+    first.reject(new Error('socket A dial failed'))
+
+    await expect(beforeSwitch).rejects.toThrow('socket A dial failed')
+    await expect(afterSwitch).resolves.toBeUndefined()
+  })
+
+  it('keeps one dial while the socket already serving is re-selected', async () => {
+    const socket = {}
+    const first = deferred()
+    const handler = vi.fn(() => first.promise)
+    disposers.push(registerGatewayReconnect(handler, () => socket))
+
+    const epoch = $gatewayActivationEpoch.get()
+    const dial = reconnectGateway()
+    await Promise.resolve()
+
+    // Re-selecting the route in force (or a switch away that never applies)
+    // bumps the epoch while this same socket keeps serving.
+    $gatewayActivationEpoch.set(epoch + 1)
+    expect(reconnectGateway()).toBe(dial)
+
+    const queued = reconnectGateway({ forceRevalidate: true })
+    await Promise.resolve()
+    expect(handler).toHaveBeenCalledTimes(1)
+
+    first.resolve()
+    await expect(queued).resolves.toBeUndefined()
+    expect(handler).toHaveBeenCalledTimes(2)
+    await dial
+  })
+
   it('registers and disposes primary gateway recovery per gateway instance', async () => {
     const gatewayA = {} as HermesGateway
     const gatewayB = {} as HermesGateway

@@ -28,6 +28,7 @@ import { isNewerSameBaseCanary, sameBaseCanaryFloorVersion } from './canary-vers
 import type { ChannelTarget } from './channel'
 import { verifyChannelDownload } from './channel-native'
 import { channelPublicBase } from './channel-protocol'
+import { failStalledDownloads } from './download-stall'
 import { MacStrategy, type MacStrategyDeps, prepareMacInstall } from './mac'
 import { previousMacBlockMap, stageMacBlockMap } from './mac-blockmap'
 
@@ -295,6 +296,7 @@ export function createMacStrategy(
     })
   }
 
+  failStalledDownloads(updater)
   updater.autoDownload = false
   updater.autoInstallOnAppQuit = false
   updater.autoRunAppAfterInstall = true

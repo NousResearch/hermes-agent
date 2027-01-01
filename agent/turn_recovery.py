@@ -1465,7 +1465,7 @@ def reset_hint(api_error: Exception) -> str:
     models (#26889): a per-minute throttle and a 13-minute plan window look identical without it."""
     from agent.agent_runtime_helpers import extract_api_error_context
     from agent.credential_pool import _parse_absolute_timestamp
-    from agent.usage_pricing import format_duration_compact
+    from hermes_cli.duration_format import format_duration_compact
     reset_at = extract_api_error_context(api_error).get("reset_at")
     if reset_at is None:
         return ""

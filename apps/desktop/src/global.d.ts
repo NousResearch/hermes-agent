@@ -2,6 +2,7 @@ import type { GatewayWsUrlResult } from '@hermes/shared'
 import type { HermesSkin } from '@hermes/shared/skin'
 import type { TranslucencyState } from '@hermes/shared/translucency'
 
+import type { AppQuestionEvent, AppQuestionReply } from '../electron/app-question'
 import type { ChallengeOutcome } from '../electron/challenge-window'
 import type { CloudMachinesBridge } from '../electron/cloud-machines-types'
 import type { ScreenshotApi } from '../electron/command-screenshot-types'
@@ -113,6 +114,8 @@ declare global {
       // re-dialing a dead remote forever. No-op for local backends (they
       // self-heal via the child 'exit' handler). `rebuilt` is true when a stale
       // remote cache was dropped.
+      /** Let the next connect to this saved SSH machine start its stopped gateway. Absent in the Webapp. */
+      startSshGateway?: (connectionId: string) => Promise<void>
       revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) => Promise<{ ok: boolean; rebuilt: boolean }>
       getGatewayWsUrl: (
         profile?: null | string,
@@ -507,6 +510,9 @@ declare global {
       watchDirectory?: (dir: string) => Promise<HermesPreviewWatch>
       stopPreviewFileWatch: (id: string) => Promise<boolean>
       setActiveWork?: (payload: HermesActiveWork) => void
+      /** Quitting, closing or updating would lose something (electron/app-question.ts). */
+      onAppQuestion?: (callback: (question: AppQuestionEvent) => void) => () => void
+      replyToAppQuestion?: (id: number, reply: AppQuestionReply) => void
       /** Bounded functional stream deadlines; does not enable hidden-window painting. */
       scheduleStreamWorkWake?: (token: string, delayMs: number | null) => void
       onStreamWorkWake?: (callback: (token: string) => void) => () => void
@@ -1079,9 +1085,10 @@ export interface HermesTerminalSession {
   id: string
   shell: string
   /** No shell was started: the tab's gateway was removed (`missing`), has no
-   *  shell transport (`no-shell`), or runs a Hermes that predates remote host
-   *  terminals (`too-old`). */
-  unavailable?: 'missing' | 'no-shell' | 'too-old' | 'unresolved'
+   *  shell transport (`no-shell`), runs a Hermes that predates remote host
+   *  terminals (`too-old`), uses a surface that disables them
+   *  (`unsupported-surface`), or refused without saying which (`no-terminal`). */
+  unavailable?: 'missing' | 'no-shell' | 'no-terminal' | 'too-old' | 'unresolved' | 'unsupported-surface'
   /** Server-owned process and replay; do not restore renderer scrollback. */
   persistent?: boolean
 }

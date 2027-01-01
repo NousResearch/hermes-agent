@@ -567,3 +567,144 @@ async def test_a_run_session_that_cannot_be_closed_never_stops_the_settlement(ow
         assert await settle_unattended_unknown(owner, SessionRef(owner.profile_id, first)) is True
     assert not store.admissions.list(session_id=first)
     assert 'was not closed' in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_stored_markdown_previews_list_as_plain_text_and_notices_stay_verbatim(owner, tmp_path):
+    """Results filed before previews were cleaned hold collapsed Markdown cut at 280 characters."""
+    from cron.inbox import INBOX_MARKER, PREVIEW_CHARS
+    from cron.scheduler_failure_copy import generic_failure_notice
+    from gateway.session_inbox import list_items
+    sid = _filed_run(owner, tmp_path)
+
+    async def listed(preview, **marker):
+        owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
+            'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0, 'preview': preview, **marker}})
+        return (await list_items(_connection(owner), None, {}))['items'][0]['preview']
+
+    assert await listed('## Summary **3 pull requests** need you: - **Retry** ([#412](https://e.com/412)) is ready') == (
+        'Summary 3 pull requests need you: Retry (#412) is ready')
+    lead = 'All quiet. ' * 24
+    assert await listed((lead + '**Next steps are listed below**')[:PREVIEW_CHARS]) == lead + 'Next steps are'[:14]
+    assert await listed('Pass **kw** on', preview_plain=True) == 'Pass **kw** on'  # cleaned when filed: never twice
+    notice = generic_failure_notice('standup', 'job-1', 'Operation interrupted')
+    assert await listed(notice) == notice
+
+
+@pytest.mark.asyncio
+async def test_a_continued_failure_previews_its_reply_as_plain_text(owner, tmp_path, monkeypatch):
+    from cron.inbox import INBOX_MARKER
+    from cron.scheduler_failure_copy import generic_failure_notice
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    import gateway.session_policy_refresh as refresh
+    from persistence.conversation.messages import NewMessage
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+    sid = _filed_run(owner, tmp_path)
+    owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
+        'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0,
+        'preview': generic_failure_notice('standup', 'job-1', 'Operation interrupted')}})
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+    owner.persistence.messages.append(sid, NewMessage(role='assistant', content='**Report** sent.', timestamp=4e9))
+    assert (await list_items(_connection(owner), None, {}))['items'][0]['preview'] == 'Report sent.'
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_is_marked_by_its_outcome_until_the_user_replies(owner, tmp_path, monkeypatch):
+    """The mark reads the stored outcome, never the text; a reply ends it, whatever later turns do."""
+    from agent.turn_failure_copy import FAILED_TURN_NOTICE
+    from cron.inbox import INBOX_MARKER
+    from cron.scheduler_failure_copy import generic_failure_notice
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    import gateway.session_policy_refresh as refresh
+    from persistence.conversation.messages import NewMessage
+    from tui_gateway.contracts.canonical import InboxListResult
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+    sid = _filed_run(owner, tmp_path)
+    notice = generic_failure_notice('standup', 'job-1', 'Operation interrupted')
+
+    async def failed():
+        listed = await list_items(_connection(owner), None, {})
+        InboxListResult.model_validate(listed)
+        return listed['items'][0].get('failed')
+
+    async def filed(preview, **marker):
+        owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
+            'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0, 'preview': preview, **marker}})
+        return await failed()
+
+    assert await filed('⚠️ Cron audit completed: 3 schedules overlap. All jobs ran successfully.') is None
+    assert await filed(notice) is None  # filed before the outcome was stored
+    assert await filed(notice, failed=True) is True
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+    assert await failed() is None
+    owner.persistence.messages.append(sid, NewMessage(role='user', content='again', timestamp=4e9))
+    owner.persistence.messages.append(sid, NewMessage(
+        role='assistant', content=FAILED_TURN_NOTICE, timestamp=4e9, display_kind='failed_turn'))
+    assert await failed() is None
+
+
+@pytest.mark.asyncio
+async def test_a_compressed_failed_run_keeps_its_mark(owner, tmp_path):
+    from cron.inbox import INBOX_MARKER
+    from gateway.session_inbox import list_items
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    sid = _filed_run(owner, tmp_path, ended=False)
+    owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
+        'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0, 'preview': 'It broke', 'failed': True}})
+    owner.persistence.lineage.publish_compression_child(
+        sid, CompressionChild(session_id=f'{sid}-tip', source='local'),
+        [NewMessage(role='user', content='summary', timestamp=4e9)], require_compression_lease=False)
+    items = (await list_items(_connection(owner), None, {}))['items']
+    assert [(item['session_id'], item['failed']) for item in items] == [(f'{sid}-tip', True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('compressed', [False, True])
+async def test_an_archived_run_leaves_the_inbox_until_it_is_restored(owner, tmp_path, monkeypatch, compressed):
+    """The user's own archive takes a run out of the list, the unread count and the bounded window; the
+    idle sweep's does not, or a result nobody saw would vanish. A compressed run is archived by its tip."""
+    from cron.inbox import INBOX_MARKER
+    from gateway import session_inbox
+    from persistence import SessionId
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+    store, sid, newer = owner.persistence, _filed_run(owner, tmp_path), 'newer'
+    store.sessions.create(NewSession(session_id=SessionId(newer), source='cron', model_config={
+        INBOX_MARKER: {'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 2.0, 'preview': 'Newer'}}))
+    if compressed:
+        store.lineage.publish_compression_child(
+            SessionId(newer), CompressionChild(session_id=SessionId('newer-2'), source='cron'),
+            [NewMessage.from_live({'role': 'user', 'content': 'standup'})], require_compression_lease=False)
+        newer = 'newer-2'
+    store.sessions.set_read(SessionId(newer), False)
+    monkeypatch.setattr(session_inbox, 'LIST_MAX', 1)  # the window: an archived run must not fill it
+
+    async def listed():
+        reply = await session_inbox.list_items(_connection(owner), None, {'limit': 1})
+        assert reply['archive'] is True
+        return [item['session_id'] for item in reply['items']], reply['unread_count']
+
+    store.maintenance.auto_archive_lineage(SessionId(newer))
+    assert await listed() == ([newer], 1)
+    store.sessions.set_archived(SessionId(newer), True)
+    assert await listed() == ([sid], 1)
+    store.sessions.set_archived(SessionId(newer), False)
+    assert await listed() == ([newer], 1)
+
+
+def test_leaving_out_archived_runs_keeps_the_marker_index(owner):
+    from cron.inbox import INBOX_MARKER
+    from tests.fixtures.storage_holder import raw_holder
+    queries = []
+    with raw_holder(owner.persistence)._read_ctx() as conn:
+        conn.set_trace_callback(queries.append)
+        try:
+            owner.persistence.sessions.recent_model_config_key_ids(INBOX_MARKER, 200)
+        finally:
+            conn.set_trace_callback(None)
+        plan = [row[3] for row in conn.execute(f'EXPLAIN QUERY PLAN {queries[-1]}')]
+    assert plan == ['SCAN sessions USING INDEX idx_sessions_model_config_key_live']

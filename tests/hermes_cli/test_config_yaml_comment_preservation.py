@@ -144,3 +144,29 @@ class TestStaticGuard:
         with patch.object(guard, "ROOT", tmp_path):
             problems = guard.scan_file(bad)
         assert [p.split(":")[1] for p in problems] == ["4", "6"], problems
+
+
+def test_plugin_selection_keeps_notes_and_the_next_banner(home):
+    """``hermes plugins enable/disable`` and the update that parks a plugin and takes it back publish through
+    PM: the lists stay above the next section's banner and a listed plugin keeps its own note."""
+    from pm.plugin_eviction import PluginEviction
+    from pm.publication import PluginSelection
+
+    banner = "\n# === Approvals ===\napprovals:"
+    path = home / "config.yaml"
+    tree = home / "plugins" / "beta"
+    tree.mkdir(parents=True)
+    (tree / "plugin.yaml").write_text("name: beta\n", encoding="utf-8")
+    beta = (home / "plugins", "beta", tree)
+
+    def publish(text):
+        path.write_text(text, encoding="utf-8")
+        assert text.index("# kept for the demo account") < text.index(banner) and banner in text
+        return _assert_preserved(path)["plugins"]
+
+    path.write_text(COMMENTED.replace("\napprovals:", banner), encoding="utf-8")
+    both = {"enabled": ["alpha", "beta"], "disabled": []}
+    assert publish(PluginSelection({"home": str(home), **both}).proposed.decode()) == both
+    parked = publish(PluginEviction([beta], {tree.resolve(): "does not fit"}, configs=()).edits[0][2].decode())
+    assert (parked["enabled"], parked["disabled"]) == (["alpha"], ["beta"])
+    assert publish(PluginEviction([], {}, [beta], configs=()).edits[0][2].decode()) == both

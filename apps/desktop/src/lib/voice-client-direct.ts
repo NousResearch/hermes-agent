@@ -1,6 +1,7 @@
 import { hermesApiAs, type OwnerScope, ownerScoped, type ResolvedOwner } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, hermesApi } from '@/hermes'
 import { unlessNobodySpoke } from '@/lib/voice-speech-check'
+import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 
 /**
  * Client-direct voice: call the active profile's STT/TTS providers straight
@@ -349,7 +350,7 @@ export function isSttSilenceHallucination(
   }
 
   // A configured `voice.stop_phrases` entry, matched like the relay's `is_voice_stop_phrase`.
-  if (filter.keep?.includes(cleaned.replace(/^[.,!?;:\s"']+|[.,!?;:\s"']+$/g, ''))) {
+  if (filter.keep && isVoiceStopCommand(transcript, { mode: 'custom', phrases: filter.keep })) {
     return false
   }
 
@@ -367,6 +368,27 @@ export function isSttSilenceHallucination(
   }
 }
 
+/** The renderer can lose its route to a provider the gateway can still reach. The gateway
+ *  can also transcode a rejected recording (speech/transcription/cloud.py). */
+export class DirectSttError extends Error {
+  readonly reason: 'network' | 'timeout' | number
+
+  constructor(reason: 'network' | 'timeout' | number, message: string) {
+    super(message)
+    this.reason = reason
+  }
+
+  get canRelay(): boolean {
+    return (
+      this.reason === 'network' ||
+      this.reason === 'timeout' ||
+      this.reason >= 500 ||
+      this.reason === 415 ||
+      (this.reason === 400 && /invalid file|unsupported (?:audio|file|format)|corrupted audio/i.test(this.message))
+    )
+  }
+}
+
 /**
  * `fetch` with the STT deadline. A slow or wedged endpoint otherwise keeps the
  * dictation UI in "transcribing" forever — the browser applies no timeout of
@@ -376,21 +398,32 @@ async function sttFetch(stt: DirectSttConfig, url: string, init: RequestInit): P
   const seconds = sttTimeoutSeconds(stt)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), seconds * 1000)
+  let response: Response | undefined
 
   try {
-    const response = await fetch(url, { ...init, signal: controller.signal })
+    response = await fetch(url, { ...init, signal: controller.signal })
     // Headers alone do not finish a transcription. Keep the same deadline while
     // reading success AND error bodies, and let read failures reach the caller.
     const body = await response.text()
 
     if (!response.ok) {
-      throw new Error(`${sttLabel(stt)} STT error (HTTP ${response.status}): ${providerErrorBody(body)}`)
+      throw new DirectSttError(
+        response.status,
+        `${sttLabel(stt)} STT error (HTTP ${response.status}): ${providerErrorBody(body)}`
+      )
     }
 
     return body
   } catch (error) {
     if (controller.signal.aborted) {
-      throw new Error(`Transcription timed out after ${seconds}s (${sttLabel(stt)} did not answer)`)
+      throw new DirectSttError(
+        response && !response.ok ? response.status : 'timeout',
+        `Transcription timed out after ${seconds}s (${sttLabel(stt)} did not answer)`
+      )
+    }
+
+    if (!response || (response.ok && error instanceof TypeError)) {
+      throw new DirectSttError('network', `Could not reach ${sttLabel(stt)} for transcription`)
     }
 
     throw error
@@ -428,9 +461,8 @@ function xaiSttForm(audio: Blob, stt: DirectSttConfig): FormData {
 /**
  * Transcribe provider-direct. Returns the transcript ('' = silence), or null
  * when the profile's provider isn't client-callable — the caller relays.
- * Provider REJECTIONS throw: the configured provider said no, and silently
- * re-running the same request through the gateway would just fail again
- * slower and hide the real error. `owner` pins the provider config to the
+ * A failed request throws so the recording owner can decide whether to relay.
+ * `owner` pins the provider config to the
  * recording's owner (resolved when the mic opened); omitted → the active scope.
  * `handsFree`: an open-mic take; '' when the owner's machine hears no speech in it.
  */

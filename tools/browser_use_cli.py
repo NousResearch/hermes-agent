@@ -1127,6 +1127,22 @@ def _own_conversation_tab(env: dict, conversation: Optional[str]) -> None:
         env["BH_OWNER"] = hashlib.sha256(conversation.encode()).hexdigest()[:20]
 
 
+def _dispatch_pinned(task_id: Optional[str], session_cache_key: str, bot_desktop_browser: bool, dispatch):
+    """Run ``dispatch`` under a pin for the task AND its session-cache key: a 180 s run outlives the idle
+    timeout, and the supervisor must not be reaped between the CLI finishing and ``_record_driven_tab``.
+    Named sessions records live under their own key (``bu-named-<session>``), which ``owner_task_id`` cannot
+    map to the task, so that key is pinned as well."""
+    pin_keys = tuple(dict.fromkeys((task_id or "default", session_cache_key)))
+    with contextlib.ExitStack() as pin:
+        for pin_key in pin_keys:
+            pin.enter_context(session_lifecycle.pin_session_activity(pin_key))
+        if bot_desktop_browser:
+            # health: allow PLC0415 -- only the Bot Desktop fenced route needs the session module here
+            from browser.session import run_fenced
+            return run_fenced({"features": {"local": True}}, dispatch)
+        return dispatch()
+
+
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False, conversation: Optional[str] = None):
     """Run Python code through the browser-use CLI, and return its output. ``conversation`` (default
@@ -1251,11 +1267,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             release_driven_daemon(daemon)
             harness_lease.release(lease)
 
-    if bot_desktop_browser:
-        from browser.session import run_fenced
-        dispatched = run_fenced({"features": {"local": True}}, dispatch)
-    else:
-        dispatched = dispatch()
+    # The command and the driven-tab record live under one pin (task + session-cache key).
+    dispatched = _dispatch_pinned(task_id, session_cache_key, bot_desktop_browser, dispatch)
     _reload_if_republished(env, generation)
     _own_harness_daemon(env)
     if "proc" not in dispatched:

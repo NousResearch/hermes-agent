@@ -1291,6 +1291,18 @@ Where `ctx.state.data_dir` kept this plugin's files, for moving them to `data_di
 Services.legacy_data_dir: Path
 ```
 
+### Services.shared_data_dir [#services-shared-data-dir]
+
+One folder for this plugin across every profile of the install. Not created.
+
+Only for data that is the same in all profiles, such as one install-wide key. Processes of several
+profiles can write here at once, so lock or replace files atomically. Raises `PermissionError`
+unless the plugin is bundled with Hermes or installed from its catalog at tier verified or official.
+
+```python
+Services.shared_data_dir: Path
+```
+
 ### Services.curated_memory [#services-curated-memory]
 
 Text of the serving profile's curated memory file, read-only. Empty when missing or unreadable.
@@ -1502,6 +1514,31 @@ runs the usual cleanup and `hooks.session.deleted` subscribers after the delete.
 SessionReader.delete(session_id: str) -> tuple[str, ...]
 ```
 
+### SessionReader.record_delivery [#session-reader-record-delivery]
+
+Save a delivered notice as a new session holding one assistant message, and return it.
+
+For a notification channel that keeps a transcript per delivery: send a preview, and link the
+full text by `session_id`. Skip it when the message names a session already
+(`Outbound.metadata["session_id"]`). Hermes picks the ID (`<platform>_delivery_<hex>`) and the
+source: your platform, or `cron` when `scheduled`. A title is cut to 80 characters and numbered
+when taken. `platform` is needed only by a plugin that registered several.
+
+The gateway serving the profile writes it, so this works from its process, `hermes send` and
+standalone cron alike. It can wait several seconds: in async code, call it from a thread.
+
+Raises `PermissionError` unless the plugin is bundled or a verified or official catalog install
+and registered the platform, `ValueError` for empty text or text over 1 MiB, and
+`SessionStoreError` when no gateway serves the profile, its store failed, or the save is
+unconfirmed. The message says whether the delivery was not saved, was saved but could not be
+read back, or is unconfirmed. Repeat the call only when it was not saved.
+
+```python
+SessionReader.record_delivery(text: str, *, title: str | None = None, scheduled: bool = False, platform: str | None = None) -> SessionInfo
+```
+
+See [`SessionInfo`](./services.md#session-info).
+
 ## SessionService [#session-service]
 
 The session a call serves: its identity, workspace and chat.
@@ -1655,6 +1692,23 @@ Clients showing this session now, one per connection. Empty in a delegated child
 
 ```python
 SessionService.viewers: tuple[ClientPresence, ...]
+```
+
+See [`ClientPresence`](./services.md#client-presence).
+
+### SessionService.active_clients [#session-service-active-clients]
+
+Every client connected to this gateway now, whichever session or profile it shows.
+
+Tells whether the user is active anywhere. Each entry has only `kind`, `idle_seconds`, `basis`
+and `can_alert`: `name` and `connection_id` stay empty. Empty in a delegated child and outside a
+gateway.
+
+Raises `PermissionError` unless the plugin is bundled with Hermes or installed from the Hermes
+plugin catalog at tier verified or official.
+
+```python
+SessionService.active_clients: tuple[ClientPresence, ...]
 ```
 
 See [`ClientPresence`](./services.md#client-presence).
@@ -1907,7 +1961,7 @@ ClientInfo(name: str | None = None, version: str | None = None, kind: str | None
 
 ## ClientPresence [#client-presence]
 
-One client connection showing the calling session. Reported by the client, not verified.
+One live client connection. Reported by the client, not verified.
 
 `from hermes_sdk.services import ClientPresence`
 

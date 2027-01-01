@@ -334,6 +334,11 @@ data: {
 `'top' | 'bottom' | 'left' | 'right' | 'center'`. Declare a `width`/`height` so
 the pane doesn't claim half the zone.
 
+`data.tabLead` draws an icon in front of the tab's name (for example
+`tabLead: () => jsx(Codicon, { name: 'note', size: '0.8125rem' })`). On hover the close
+button takes the icon's place, as it does on Files and Terminal. A pane without
+`tabLead` gets a generic plugin icon in the redesigned app.
+
 Closing the only pane contributed by a plugin disables that plugin, which can
 be re-enabled from **Capabilities → Plugins**. When a plugin contributes multiple
 panes, closing one dismisses only that pane and leaves the plugin's other panes,
@@ -813,6 +818,8 @@ conversations, submits, ref chips, the model menu, screenshots, approval keys an
 to that chat.
 `holds()` tells whether the user's last click or focus was inside the surface. Work that settles later, such as a transcript, should move focus back only while it holds. `useSurfaceDictation` runs the composer's own recorder and transcription. Without `onTranscriptAndSend`, the strip's ↑ lands the words through `onTranscript`. Render `DictationStrip`
 whenever its `status` is not `idle` so the open mic stays visible.
+Call its `takeBackSend()` from your Escape handler: after ↑, words still being written down then go to
+`onTranscript` instead of being sent. It returns false when there was nothing to take back.
 
 For your own key handlers, `OVERLAY_SURFACE_SELECTOR` is the selector the app uses to stand down
 while a dialog, menu, listbox or popper layer is open, `isEditableTarget` tells a text field from
@@ -1368,9 +1375,10 @@ persists (typed `hidden`) so resume and the session DB keep the full record.
 Prompts are trimmed, capped at 500 chars (`window.hermes.maxLength`), and
 throttled to one per second per frame. Nothing is truncated or dropped
 silently: `send()` returns a Promise that resolves `{ ok: true }` once the
-prompt reaches the chat's composer, or `{ ok: false, error }` where `error` is
+chat has taken the prompt, or `{ ok: false, error }` where `error` is
 `too_long` (with `maxLength`), `throttled` (with `retryAfterMs`), `invalid`,
-`no_user_activity`, or `undelivered` (no visible composer took it). Check it
+`no_user_activity`, or `undelivered` (the chat did not take it: it is still loading, read-only, or a
+scheduled job that is still running). Check it
 before showing a widget as saved. A prompt is taken only within a few seconds
 of a click or key press by the person using the app, and resolves
 `no_user_activity` otherwise. Send from the handler of the click itself: a
@@ -1643,7 +1651,7 @@ busy flag.
 host.notify({ kind, message, title?, detail?, action?, durationMs? })  // toast; returns id. An error or warning without a
                                           // button closes after a while and is kept in Notifications; durationMs: 0 keeps it up
 host.notifyError(error, fallbackMessage)                   // toast an error
-ctx.os.notify({ title, body?, silent?, icon?, activate?, onActivate?, actions? })
+ctx.os.notify({ title, body?, tag?, silent?, icon?, activate?, onActivate?, actions? })
                                            // native OS notification (attributed to your plugin)
 ctx.os.openExternal(url)                   // OS default handler (browser, mail, spotify:) → Promise<boolean>
 ctx.os.revealPath(path)                    // reveal in Finder / Explorer → Promise<boolean>

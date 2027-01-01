@@ -58,7 +58,8 @@ _RETRY_DELAYS_BY_CAUSE: dict[str, tuple[int, ...]] = {
 
 # Persisted on the job while a retry cycle is active: {"attempt": <1-based count of
 # retries already scheduled>, "at": <ISO instant of the pending retry>, "expr": <the cron
-# expression it was planned under>, "cause": <which transient class parked it>}. Cleared
+# expression it was planned under>, "cause": <which transient class parked it>, "natural": <the
+# schedule's own next instant it was pulled ahead of>}. Cleared
 # by any run that gets past the transient gate.
 STATE_KEY = "unreachable_retry"
 
@@ -208,6 +209,41 @@ def clear_state(job: dict[str, Any]) -> None:
     job.pop(STATE_KEY, None)
 
 
+def parked_key(job: dict[str, Any]) -> Optional[str]:
+    """The field that holds the parked re-run's instant (``RESTORE_KEY`` while a run-now is queued),
+    or None when the schedule no longer stands on it."""
+    at = (job.get(STATE_KEY) or {}).get("at")
+    key = extra_fire.RESTORE_KEY if extra_fire.queued(job) else "next_run_at"
+    return key if at and at == job.get(key) else None
+
+
+def drop_retry(job: dict[str, Any]) -> None:
+    """A manual run succeeded while a re-run was parked: the report is in, so the slot goes back to
+    the occurrence the re-run was pulled ahead of. (A cron-expression slot would re-anchor by itself;
+    an interval has no lattice to notice.)"""
+    if key := parked_key(job):
+        from cron.jobs import compute_next_run
+
+        natural = job[STATE_KEY].get("natural") or compute_next_run(
+            job["schedule"], _hermes_now().isoformat(), timezone=job.get("timezone"))
+        job[key] = natural or job[key]
+
+
+def keep_retry(job: dict[str, Any], now: str, slot: str) -> bool:
+    """A manual run failed while a re-run was parked: the re-run stays. One that came due during that
+    run (*slot*, pending when it started) found the job busy and was taken off the schedule: it is due now."""
+    from cron.jobs import _already_due
+
+    if parked_key(job):
+        return True
+    state = job.get(STATE_KEY) or {}
+    if (state.get("at") != slot or extra_fire.queued(job) or not _already_due(slot) or _already_due(state.get("natural"))
+            or not _ladder_applies(job)):
+        return False
+    state["at"] = job["next_run_at"] = now
+    return True
+
+
 def is_retry_fire(job: dict[str, Any], next_run: str) -> bool:
     """True for the exact ladder instant parked by ``plan_retry`` (off the cron lattice).
 
@@ -256,7 +292,7 @@ def plan_retry(job: dict[str, Any], *, cause: Any = MODEL_UNREACHABLE_CAUSE) -> 
     retry_at = retry_dt.isoformat()
     job[STATE_KEY] = {
         "attempt": attempt + 1, "at": retry_at,
-        "expr": job["schedule"].get("expr"), "cause": cause,
+        "expr": job["schedule"].get("expr"), "cause": cause, "natural": job.get("next_run_at"),
     }
     job["next_run_at"] = retry_at
     if job.get("state") != "paused":

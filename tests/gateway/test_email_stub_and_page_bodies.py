@@ -28,9 +28,14 @@ def test_stub_gains_the_html_text_and_a_typed_reply_does_not(stub, shown, typed)
     body = _extract_text_body(_alternative(stub, shown + NEWS))
     assert body.startswith(stub) and body.endswith(NEWS_TEXT)
 
+    # The quoted mail is another person's: its text must never follow the reply as if the sender had written it.
     words = typed.partition("\n")[0]
-    quoted = f"<div>{words}</div><blockquote>{shown}{NEWS}</blockquote>"
-    assert _extract_text_body(_alternative(typed, quoted)) == typed
+    history = f'{NEWS}<a href="{URL}">View online</a>'
+    for quoted in (f"<blockquote>{history}</blockquote>", f'<div id="divRplyFwdMsg"><hr>From: Pat</div>{history}',
+                   f'<div style="border:none;border-top:solid #E1E1E1 1.0pt">Von: Pat</div>{history}',
+                   f"<div>Am 28.12.2026 um 10:00 schrieb Pat:</div><div>{history}</div>"):
+        for plain in (typed, f"{typed}\n\n> {NEWS_TEXT[:54]}\n> View online <{URL}>", stub):
+            assert _extract_text_body(_alternative(plain, f"<p>{words}</p>{quoted}")) == plain
 
 
 @pytest.mark.parametrize("subtype", ["plain", "html"])

@@ -1,7 +1,7 @@
 ---
 name: answer-me-with-html
 description: One-page HTML explainer answers, upstream-kept.
-version: 0.4.11
+version: 0.6.6
 author: QingYunA
 license: MIT
 platforms: [linux, macos, windows]
@@ -38,16 +38,16 @@ user's question (English, Chinese, Japanese and more).
 
 ## Prerequisites
 
-- Node.js 20+ on `PATH`. `scripts/am.mjs` is a single pre-built file (~350 KB)
+- Node.js 20+ on `PATH`. `scripts/am.mjs` is a single pre-built file (~1.3 MB)
   with no `npm install`; a render takes well under a second.
 - The upstream `SKILL.md` invokes the CLI through another harness's
   skill-directory variable (`node "${…_SKILL_DIR}/scripts/am.mjs"`); in
   Hermes substitute the absolute path of the installed skill directory (the
   SKILL.md says so for other agents). Pages land in
   `~/.answer-me-with-html/pages/` by default (`AM_HOME` overrides).
-- On its first run, then weekly, the CLI spawns a detached child that fetches
-  `package.json` from the upstream GitHub repo to print a new-version hint; it
-  never downloads or installs anything. Disable with `am config set
+- At most once a day, the CLI fetches `package.json` and `highlights.json`
+  from the upstream GitHub repo to print a new-version hint; it never installs
+  anything. Disable with `am config set
   update_check false`, or `AM_NO_UPDATE_CHECK=1` / `CI=1` in the parent
   environment. The hint names other harnesses' update commands; in Hermes the
   equivalent is `hermes skills update answer-me-with-html`.
@@ -59,7 +59,7 @@ user's question (English, Chinese, Japanese and more).
 - Optional for `am video`: narration via ElevenLabs when `ELEVENLABS_API_KEY`
   is already exported, a local OpenAI-compatible speech server (`AM_TTS_URL`),
   or system TTS; `--voice off` for a silent video.
-- Installs pull ~2 files (~370 KB) from GitHub; the fetch is pinned to one
+- Installs pull ~6 files (~1.4 MB) from GitHub; the fetch is pinned to one
   tree SHA, recorded in the bundle metadata.
 
 ## When to prefer it

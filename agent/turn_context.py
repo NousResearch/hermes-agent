@@ -608,15 +608,23 @@ def _compression_warrants_another_preflight_pass(
 
 
 def _should_run_preflight_estimate(
-    messages: list[dict[str, Any]], protect_first_n: int, protect_last_n: int, threshold_tokens: int
+    messages: list[dict[str, Any]], protect_first_n: int, protect_last_n: int, threshold_tokens: int,
+    real_prompt_tokens: int = 0,
 ) -> bool:
     """Cheap gate for the (expensive) full preflight estimate: message count exceeds the
-    protected ranges OR a rough char-based estimate crosses the threshold (few-but-huge
-    case). The estimator undercounts by design (omits system/tools) so one large base64
-    image is not mistaken for ~250K tokens."""
+    protected ranges, OR a rough char-based estimate crosses the threshold (few-but-huge
+    case), OR the provider's own count for the last request already crossed it. The
+    estimator undercounts by design (omits system/tools) so one large base64 image is not
+    mistaken for ~250K tokens, which leaves a short transcript whose system prompt and tool
+    schemas carry the request over the threshold invisible to both other arms (#181570).
+    ``real_prompt_tokens`` is ``ContextCompressor.last_real_prompt_tokens``: a non-int
+    (a mock, a stub engine's ``None``) is no reading, and the arm can only open the gate."""
+    is_count = isinstance(real_prompt_tokens, int) and not isinstance(real_prompt_tokens, bool)
+    measured = real_prompt_tokens if is_count else 0
     return (
         len(messages) > protect_first_n + protect_last_n + 1
         or estimate_messages_tokens_rough(messages) >= threshold_tokens
+        or measured >= threshold_tokens
     )
 
 

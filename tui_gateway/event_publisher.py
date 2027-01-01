@@ -26,13 +26,15 @@ _log = logging.getLogger(__name__)
 
 _DRAIN_STOP = object()
 _QUEUE_MAX = 256
+_CLOSE_JOIN_TIMEOUT = 3.0  # seconds a close waits for the send thread before writing it off
 
 
 class WsPublisherTransport:
-    __slots__ = ("_dead", "_lock", "_q", "_url", "_worker", "_ws")
+    __slots__ = ("_closed", "_dead", "_lock", "_q", "_url", "_worker", "_ws")
 
     def __init__(self, url: str, *, connect_timeout: float = 2.0) -> None:
         self._url = url
+        self._closed = False
         self._lock = threading.Lock()
         self._ws: Any = None
         self._dead = ws_connect is None
@@ -62,25 +64,17 @@ class WsPublisherTransport:
         while True:
             item = self._q.get()
             if item is _DRAIN_STOP:
-                return
+                break
             if not isinstance(item, str) or self._ws is None:
                 continue
-            ws = None
             try:
                 with self._lock:
-                    ws = self._ws
-                    if ws is not None:
-                        ws.send(item)  # type: ignore[union-attr]
+                    if self._ws is not None:
+                        self._ws.send(item)  # type: ignore[union-attr]
             except Exception as exc:
                 _log.debug("event publisher write failed: %s", exc)
-                with self._lock:
-                    self._dead = True
-                    ws = self._ws or ws
-                    self._ws = None
-                if ws is not None:
-                    with contextlib.suppress(Exception):
-                        ws.close()  # type: ignore[union-attr]
-                return
+                break
+        self._close_socket()
 
     def write(self, obj: dict) -> bool:
         if self._dead or self._ws is None or self._worker is None:
@@ -92,17 +86,28 @@ class WsPublisherTransport:
             return False
 
     def close(self) -> None:
-        self._dead = True
+        if self._closed:
+            return
+        self._closed = self._dead = True
         w = self._worker
         if w is not None and w.is_alive():
             # Best-effort: if the queue is wedged, the daemon thread dies with the process.
             with contextlib.suppress(queue.Full):
                 self._q.put_nowait(_DRAIN_STOP)
-            w.join(timeout=3.0)
+            w.join(timeout=_CLOSE_JOIN_TIMEOUT)
+            if w.is_alive():
+                # A wedged send still owns the lock and the socket; it tears both down itself as
+                # soon as the send returns, so a close never waits past the sentinel grace.
+                return
         self._worker = None
-        if self._ws is None:
-            return
-        with contextlib.suppress(Exception), self._lock:
-            if self._ws is not None:
-                self._ws.close()  # type: ignore[union-attr]
-        self._ws = None
+        self._close_socket()
+
+    def _close_socket(self) -> None:
+        """Close the socket the send thread handed over; only it ever holds the lock, so once it is
+        gone (or was never started) nothing can hold it and this cannot block."""
+        with self._lock:
+            self._dead = True
+            ws, self._ws = self._ws, None
+        if ws is not None:
+            with contextlib.suppress(Exception):
+                ws.close()  # type: ignore[union-attr]

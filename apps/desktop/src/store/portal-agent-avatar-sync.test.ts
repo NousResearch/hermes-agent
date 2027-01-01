@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { mirrorOrbAppearanceToPortal } from '@/plugins/hermes-bots/data'
@@ -253,10 +254,15 @@ describe('portal agent appearance sync', () => {
 
   it.each([
     { delayed: 'profiles.list', photoEdit: {}, expectedImage: PHOTO },
-    { delayed: 'profiles.get_asset', photoEdit: { image: null }, expectedImage: null }
+    { delayed: 'profiles.get_asset', photoEdit: { image: null }, expectedImage: null },
+    { delayed: 'profiles.get_asset', photoEdit: { image: null }, expectedImage: null, cleared: true }
   ])(
     'keeps a Bot Mode orb edit made while a background $delayed is pending',
-    async ({ delayed, photoEdit, expectedImage }) => {
+    async ({ cleared = false, delayed, photoEdit, expectedImage }) => {
+      if (cleared) {
+        setPortalAgentAvatar('writer', { image: null }, 'conn-a')
+      }
+
       const requested = Promise.withResolvers<void>()
       const release = Promise.withResolvers<void>()
       rows.push({ name: 'reader', ui_meta: { 'hermes-bots': { shape: 'orb:42' } } })
@@ -357,6 +363,8 @@ describe('portal agent appearance sync', () => {
       photoAtRelease = $portalAgentPhotos.get()['solo-conn:writer']
     })
     gatewayRequest.mockRejectedValueOnce(new Error('offline'))
+    await syncBackgroundProfileAvatars('solo-conn', 'writer')
+    gatewayRequest.mockResolvedValueOnce({ profiles: rows }).mockRejectedValueOnce(new Error('offline'))
 
     await syncBackgroundProfileAvatars('solo-conn', 'writer')
     await syncBackgroundProfileAvatars('solo-conn', 'writer')
@@ -365,5 +373,28 @@ describe('portal agent appearance sync', () => {
 
     expect(photoAtRelease).toBe(PHOTO)
     expect(calls.filter(call => call.method === 'profiles.list')).toHaveLength(1)
+  })
+
+  it('does not reread a machine whose gateway refused to return a photo', async () => {
+    gatewayRequest
+      .mockResolvedValueOnce({ profiles: rows })
+      .mockRejectedValueOnce(new JsonRpcGatewayError('unreadable', { code: 5066 }))
+
+    await syncBackgroundProfileAvatars('refused-conn', 'writer')
+    await syncBackgroundProfileAvatars('refused-conn', 'writer')
+
+    expect(calls).toEqual([])
+  })
+
+  it('reads the serving machine in the background without writing shared profile colors', async () => {
+    rows.push({ name: 'reader' })
+    $profileColors.set({ reader: '#00f279' })
+    await syncAllProfileAvatarsFromGateway({ background: true, connectionId: 'local', profile: 'default' })
+
+    expect($portalAgentAvatars.get().writer?.color).toBe('#6d28d9')
+    expect($profileColors.get()).toEqual({ reader: '#00f279' })
+
+    await syncAllProfileAvatarsFromGateway({ connectionId: 'local', profile: 'default' })
+    expect($profileColors.get()).toEqual({ reader: '#00f279', writer: '#6d28d9' })
   })
 })

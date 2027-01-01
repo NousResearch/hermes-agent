@@ -9,6 +9,8 @@
  * from a real uploaded photo.
  */
 
+import { JsonRpcGatewayError } from '@hermes/shared'
+
 import { requestGatewayForAgent, requestGatewayForProfile, retainGatewayForAgent } from '@/store/gateway'
 import { isKeptRoute } from '@/store/gateway-kept-routes'
 import { isPrimaryRegistryRoute } from '@/store/gateway-shared-route'
@@ -20,6 +22,8 @@ import {
   isSafeAvatarDataUrl,
   parseOrbShape,
   portalAgentAvatarKey,
+  portalPhotoClock,
+  portalPhotoWrittenSince,
   type ResolvedPortalAgentAvatar,
   resolvePortalAgentAvatar,
   setPortalAgentAvatar
@@ -150,7 +154,8 @@ async function fetchServerAvatarPhoto(
   profile: string,
   row: ProfilesListRow,
   meta: Record<string, unknown>,
-  localImage: null | string
+  localImage: null | string,
+  onFailure?: () => void
 ): Promise<null | string | undefined> {
   if (!row.has_avatar && meta.imageKind === 'shape') {
     return null
@@ -179,8 +184,11 @@ async function fetchServerAvatarPhoto(
     if (asset?.found && isSafeAvatarDataUrl(asset.data) && !isBackfilledAvatarPng(asset.data)) {
       return asset.data
     }
-  } catch {
+  } catch (error) {
     /* older gateway: the orb is still a correct fallback */
+    if (!(error instanceof JsonRpcGatewayError)) {
+      onFailure?.()
+    }
   }
 
   return undefined
@@ -189,9 +197,45 @@ async function fetchServerAvatarPhoto(
 const allAvatarsSyncInFlight = new Map<string, Promise<void>>()
 const syncedConnections = new Set<string>()
 
-interface AppearanceSnapshot {
+interface BackgroundRead {
   avatars: ReturnType<typeof $portalAgentAvatars.get>
   photos: ReturnType<typeof $portalAgentPhotos.get>
+  photoClock: number
+  failed: boolean
+  onFailure: () => void
+}
+
+function startBackgroundRead(): BackgroundRead {
+  const read: BackgroundRead = {
+    avatars: $portalAgentAvatars.get(),
+    photos: $portalAgentPhotos.get(),
+    photoClock: portalPhotoClock(),
+    failed: false,
+    onFailure: () => {
+      read.failed = true
+    }
+  }
+
+  return read
+}
+
+// Bot Mode bypasses the settings write epoch, so drop each field edited while the read was in flight.
+function dropEditedFields(patch: PortalAgentAppearancePatch, initial: BackgroundRead, key: string): void {
+  const before = initial.avatars[key]
+  const current = $portalAgentAvatars.get()[key]
+
+  if (before?.color !== current?.color) {
+    delete patch.color
+  }
+
+  if (before?.index !== current?.index || before?.inverted !== current?.inverted) {
+    delete patch.index
+    delete patch.inverted
+  }
+
+  if (initial.photos[key] !== $portalAgentPhotos.get()[key] || portalPhotoWrittenSince(key, initial.photoClock)) {
+    delete patch.image
+  }
 }
 
 async function applyServerRowToLocal(
@@ -200,7 +244,7 @@ async function applyServerRowToLocal(
   startEpoch: number,
   /** The source that supplied the row; asset reads ride it while the cache stays under `owner`. */
   fetchOwner: PortalAgentOwner = owner,
-  initial?: AppearanceSnapshot
+  initial?: BackgroundRead
 ): Promise<void> {
   const profile = ownerProfile(owner)
   const connectionId = ownerConnection(owner)
@@ -219,37 +263,37 @@ async function applyServerRowToLocal(
     connectionId
   )
 
-  // Bot Mode bypasses the settings write epoch. Check the color at both writes,
-  // since an edit can land during either the list or the asset request.
-  const before = initial?.avatars[key]
-  const canApplyColor = () => 'color' in meta && (!initial || before?.color === $portalAgentAvatars.get()[key]?.color)
-  const nextColor = typeof meta.color === 'string' && meta.color.trim() ? meta.color.trim() : null
+  const patch: PortalAgentAppearancePatch = {}
 
-  if ((!connectionId || connectionId === 'local') && canApplyColor()) {
-    setProfileColor(profile, nextColor)
+  if ('color' in meta) {
+    const nextColor = typeof meta.color === 'string' && meta.color.trim() ? meta.color.trim() : null
+    patch.color = nextColor
+
+    // Profile colors are shared across browsers, so only the foreground sync writes them.
+    if (!initial && (!connectionId || connectionId === 'local')) {
+      setProfileColor(profile, nextColor)
+    }
   }
 
-  const nextPhoto = await fetchServerAvatarPhoto(fetchOwner, profile, row, meta, local.image)
+  const orb = parseOrbShape(typeof meta.shape === 'string' ? meta.shape : null)
+
+  if (orb) {
+    patch.index = orb.index
+    patch.inverted = orb.inverted
+  }
+
+  const nextPhoto = await fetchServerAvatarPhoto(fetchOwner, profile, row, meta, local.image, initial?.onFailure)
+
+  if (nextPhoto !== undefined) {
+    patch.image = nextPhoto
+  }
 
   if ((appearanceWriteEpoch.get(key) ?? 0) !== startEpoch) {
     return
   }
 
-  const patch: PortalAgentAppearancePatch = {}
-  const current = $portalAgentAvatars.get()[key]
-  const orb = parseOrbShape(typeof meta.shape === 'string' ? meta.shape : null)
-
-  if (canApplyColor()) {
-    patch.color = nextColor
-  }
-
-  if (orb && (!initial || (before?.index === current?.index && before?.inverted === current?.inverted))) {
-    patch.index = orb.index
-    patch.inverted = orb.inverted
-  }
-
-  if (nextPhoto !== undefined && (!initial || initial.photos[key] === $portalAgentPhotos.get()[key])) {
-    patch.image = nextPhoto
+  if (initial) {
+    dropEditedFields(patch, initial, key)
   }
 
   if (Object.keys(patch).length > 0) {
@@ -303,9 +347,7 @@ export function syncAllProfileAvatarsFromGateway(options?: {
     // Snapshot before the read: a profile edited while this list is in flight
     // must not be overwritten by the row that read started with (#167888).
     const startEpochs = new Map(appearanceWriteEpoch)
-    const initial = options?.background
-      ? { avatars: $portalAgentAvatars.get(), photos: $portalAgentPhotos.get() }
-      : undefined
+    const initial = options?.background ? startBackgroundRead() : undefined
 
     try {
       result = await requestOnOwner<ProfilesListResult>(owner, 'profiles.list', {
@@ -317,7 +359,6 @@ export function syncAllProfileAvatarsFromGateway(options?: {
 
     const profiles = Array.isArray(result?.profiles) ? result.profiles : []
     const tasks: Array<Promise<void>> = []
-    syncedConnections.add(flightKey)
 
     for (const row of profiles) {
       const name = typeof row?.name === 'string' ? row.name.trim() : ''
@@ -335,6 +376,10 @@ export function syncAllProfileAvatarsFromGateway(options?: {
     }
 
     await Promise.allSettled(tasks)
+
+    if (!initial?.failed) {
+      syncedConnections.add(flightKey)
+    }
   })().finally(() => {
     if (allAvatarsSyncInFlight.get(flightKey) === flight) {
       allAvatarsSyncInFlight.delete(flightKey)

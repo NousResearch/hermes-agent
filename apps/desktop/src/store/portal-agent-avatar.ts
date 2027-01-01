@@ -163,7 +163,15 @@ function dropPortalAvatarKey(key: string): void {
   }
 }
 
+const photoWrites = new Map<string, number>()
+let photoClock = 0
+
+export const portalPhotoClock = (): number => photoClock
+export const portalPhotoWrittenSince = (key: string, clock: number): boolean => (photoWrites.get(key) ?? 0) > clock
+
 function setPortalPhotoKey(key: string, image: null | string | undefined): void {
+  photoClock += 1
+  photoWrites.set(key, photoClock)
   const photos = $portalAgentPhotos.get()
   const nextPhoto = isSafeAvatarDataUrl(image) ? image : null
 

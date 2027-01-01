@@ -352,7 +352,8 @@ export const en: ConnectionsCopy = {
   page: {
     appsTab: 'Apps',
     emptyTitle: 'No apps available yet',
-    subtitle: 'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
+    subtitle:
+      'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
     title: 'Connections'
   },
   provider: {
@@ -385,7 +386,8 @@ export const en: ConnectionsCopy = {
     addAnotherAccount: '+ Add another account',
     availableLocalSubtitle: "When off, this agent stops seeing the server's tools. It stays installed and configured.",
     availableLocalTitle: 'Available to this agent',
-    availableSubtitle: "When off, this agent stops seeing and using the app's tools. The account stays connected and other agents keep it.",
+    availableSubtitle:
+      "When off, this agent stops seeing and using the app's tools. The account stays connected and other agents keep it.",
     availableToAgents: 'Available to this agent',
     cancelConnection: 'Cancel connection',
     changeAfterConnect: 'You can change these after you connect.',

@@ -192,14 +192,22 @@ describe('installBrowserTabTitle', () => {
   })
 
   it.each([
-    ['its route names the agent twice', { ownerRoute: { connectionId: 'mini', profile: 'mini-w', targetProfile: 'w' } }],
+    [
+      'its route names the agent twice',
+      { ownerRoute: { connectionId: 'mini', profile: 'mini-w', targetProfile: 'w' } }
+    ],
     ['only its key names the agent', {}]
   ])('keeps the name of a hidden Bot Chat opened by address when %s', (_case, owner) => {
     document.documentElement.dataset.hermesDesktopHost = 'browser'
     const connectionId = 'ownerRoute' in owner ? 'mini' : 'local'
     setWorkspaceOwnerLabel(`bot:${connectionId}::mini-w`, 'Research Assistant')
     $botChatScopes.set({
-      b1: { ...owner, workspaceMode: 'bots', workspaceOwnerKey: `bot:${connectionId}::mini-w`, workspaceTabTitle: 'Bot Chat' }
+      b1: {
+        ...owner,
+        workspaceMode: 'bots',
+        workspaceOwnerKey: `bot:${connectionId}::mini-w`,
+        workspaceTabTitle: 'Bot Chat'
+      }
     })
     $selectedStoredSessionId.set('b1')
     requestSessionResume('b1', { connectionId, profile: 'mini-w' })
@@ -271,7 +279,12 @@ describe('installBrowserTabTitle', () => {
     })
 
     /** `shown` is the copy on screen; Bot Mode remembers the same id as `botOf`'s own chat. */
-    const show = (source: keyof typeof LISTS, titles: Record<string, null | string>, shown: null | string, botOf: string) => {
+    const show = (
+      source: keyof typeof LISTS,
+      titles: Record<string, null | string>,
+      shown: null | string,
+      botOf: string
+    ) => {
       document.documentElement.dataset.hermesDesktopHost = 'browser'
       LISTS[source].set(
         Object.entries(titles).map(([profile, title]) =>

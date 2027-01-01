@@ -10,7 +10,8 @@ export const deNotices = {
   },
   previewDraft: {
     discardTitle: 'Nicht gespeicherte Änderungen verwerfen?',
-    discardBody: label => `${label} enthält Änderungen, die noch nicht gespeichert sind. Verwerfen lässt sich nicht rückgängig machen.`,
+    discardBody: label =>
+      `${label} enthält Änderungen, die noch nicht gespeichert sind. Verwerfen lässt sich nicht rückgängig machen.`,
     discardConfirm: 'Änderungen verwerfen'
   },
   butterbar: {
@@ -48,7 +49,8 @@ export const deNotices = {
     body: time =>
       (time ? `Ihr kostenloses Kontingent wird um ${time} zurückgesetzt. ` : '') +
       'Tarife ab 20 US-Dollar im Monat enthalten ein Kontingent für alle Modelle. Hermes arbeitet in der Cloud weiter, auch wenn Ihr Computer ausgeschaltet ist.',
-    status: time => (time ? `Gratis-Kontingent aufgebraucht · Zurücksetzung um ${time}` : 'Gratis-Kontingent aufgebraucht'),
+    status: time =>
+      time ? `Gratis-Kontingent aufgebraucht · Zurücksetzung um ${time}` : 'Gratis-Kontingent aufgebraucht',
     viewPlans: 'Tarife ansehen',
     sendWhenResets: 'Nach dem Zurücksetzen senden',
     sendsAt: time => `Wird um ${time} gesendet`,
@@ -65,5 +67,11 @@ export const deNotices = {
   }
 } satisfies Pick<
   TranslationOverrides,
-  'remoteDisplayBanner' | 'previewDraft' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'billingBlock' | 'freePlanLimit'
+  | 'remoteDisplayBanner'
+  | 'previewDraft'
+  | 'butterbar'
+  | 'promptNotices'
+  | 'keepAwakeOffer'
+  | 'billingBlock'
+  | 'freePlanLimit'
 >

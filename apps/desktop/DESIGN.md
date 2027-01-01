@@ -1897,7 +1897,14 @@ trigger within 300ms opens instantly. The cooldown starts on close, so a
 hover a second later waits again. Once triggered, entrance has no animation.
 Exit fades over 100ms and moves 0.125rem toward the anchor; reduced motion
 disables the exit animation. `OverflowTip` stays on its own longer delay
-(list titles must not trail while scanning). Bubbles use a 0.25rem radius.
+(list titles must not trail while scanning), and the global nav resize edge
+always waits its 200ms, warm page or not; once either has opened, it warms the
+page like any other tip. Radix counts an open request as warm before
+`onOpenChange` can refuse it, and a refused open never cools down, so the page
+stays warm until some other tip really opens and closes. Never refuse one: a
+controlled tip that times its own hover passes `ownerOpens`, so Radix never asks
+to open it and each change of `open` still warms or cools the page. Bubbles use a
+0.25rem radius.
 
 **Tooltip placement.** Choose intent through `placement`: `control` above (default), `toolbar` below, `row` to the right, and `left-rail` / `right-rail` inward. Explicit `side` and `align` override the preference. Radix flips and shifts for collisions, keeps the arrow attached, and hides detached triggers. Controls and toolbars use their owning pane as a boundary; row descriptions and rails may extend into the window. Use `boundary="viewport"` for an intentional escape. For clipped text inside a row, pass `rowSelector` to `OverflowTip` so the tooltip opens beside the whole row and leaves the row's own buttons uncovered. Short labels size to content; descriptions wrap within 24rem and the available space, in one rounded bubble.
 

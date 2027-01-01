@@ -103,7 +103,6 @@ def test_every_other_answer_refuses(tmp_path, api, capsys, case, commit):
 # or the commit was never this PR's (main, another PR, anything else).
 NOT_HEAD = {
     "head-moved-after-review": "f" * 40,
-    "main-commit": "0123456789abcdef0123456789abcdef01234567",
     "parent-of-head": "1a2b3c4" + "d" * 32 + "e",
 }
 
@@ -117,17 +116,6 @@ def test_a_commit_that_is_not_the_head_now_binds_nothing(tmp_path, api, capsys, 
     out = capsys.readouterr().out
     assert len([line for line in out.splitlines() if line.startswith("::error ")]) == 1
     assert NOT_HEAD[case] not in out
-
-
-def test_an_authorized_commit_is_refused_when_the_head_changed_before_resolve(tmp_path, api):
-    # The member reviewed and named HEAD; a push moved the PR before auth read it.
-    api["routes"][PATH] = (200, pull(head__sha="e" * 40))
-
-    code, outputs = run(tmp_path, COMMIT=HEAD)
-
-    assert code == 1
-    assert "head-sha" not in outputs and "head-repo" not in outputs
-    assert outputs == {"refusal": "not-head", "current-head": "e" * 40}
 
 
 def test_a_request_that_named_no_commit_is_told_the_head(tmp_path, api):

@@ -1,11 +1,11 @@
 import { atom, computed, type WritableAtom } from 'nanostores'
 
 import { allPaneIds, type LayoutNode } from '@/components/pane-shell/tree/model'
-import { $hiddenTreePanes, $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
+import { $collapsedTreeSides, $hiddenTreePanes, $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes, setPaneRouteCollapsed } from '@/components/pane-shell/tree/store-route-collapse'
 import { persistentAtom } from '@/lib/persisted'
 import { $fileBrowserOpen } from '@/store/layout'
-import { $overviewOpen } from '@/store/overview-pane'
+import { $overviewOpen, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { currentSessionId } from '@/store/preview-ownership'
 import { $reviewOpen } from '@/store/review'
 import { $focusedStoredSessionId, TILE_PANE_PREFIX } from '@/store/session-focus'
@@ -14,7 +14,13 @@ import { registerToolOpenState } from '@/store/tool-panel-panes'
 
 import { $terminalTakeover } from '../right-sidebar/store'
 
-import { evacuateToolsFromSessions, isTool, moveHiddenPanel } from './developer-tool-panel'
+import {
+  evacuateToolsFromSessions,
+  hideDeveloperToolPanel,
+  isTool,
+  moveHiddenPanel,
+  pinnedSidebarPage
+} from './developer-tool-panel'
 /**
  * The redesign's right-hand panel belongs to the chat on screen (design review 2026-11-17): no page
  * shows it, and every chat comes back to the panel it had.
@@ -182,6 +188,8 @@ export function bindChatToolPanels(): () => void {
   const apply = (tools: readonly ChatTool[]) => {
     lastTools = [...tools]
     applying = true
+    // The user pinned it to see it beside every chat, whatever tools the next one has open.
+    const pinnedPage = pinnedSidebarPage()
 
     try {
       evacuateToolsFromSessions()
@@ -190,6 +198,24 @@ export function bindChatToolPanels(): () => void {
         if (TOOL_STORES[tool].get() !== tools.includes(tool)) {
           TOOL_STORES[tool].set(tools.includes(tool))
         }
+      }
+
+      // Nothing open: a plugin's tab holds the panel on screen no more than its tools do.
+      if (tools.length === 0 && !pinnedPage?.inPanel) {
+        hideDeveloperToolPanel(OVERVIEW_PANE_ID)
+      }
+
+      if (pinnedPage) {
+        // Closing Files folds the whole side, and the page stands in it. That listener is still queued behind
+        // the chat change this runs in, so unfold right after it, before anything paints.
+        queueMicrotask(() => {
+          const folded = $collapsedTreeSides.get()
+
+          // Not `setTreeSideCollapsed`: that also brings back panes the user closed on that side.
+          if (pinnedPage.side && folded.has(pinnedPage.side)) {
+            $collapsedTreeSides.set(new Set([...folded].filter(side => side !== pinnedPage.side)))
+          }
+        })
       }
     } finally {
       applying = false

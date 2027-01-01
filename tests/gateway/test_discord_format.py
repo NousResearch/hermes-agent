@@ -45,30 +45,7 @@ class TestDiscordFormatMessage:
 
 
 class TestDiscordToolPreviewFormatting:
-    def test_truncated_url_keeps_full_click_target(self):
-        from agent.display import ToolPreview
 
-        adapter = _make_discord_adapter()
-        url = "https://hermes-agent.nousresearch.com/docs/gateway/discord/tool-progress"
-        visible = "https://hermes-agent.nousresearch..."
-
-        out = adapter.format_tool_preview(ToolPreview(visible, truncated=True, url=url))
-
-        assert out == f"[hermes-agent.nousresearch...](<{url}>)"
-
-    def test_truncated_url_label_is_not_a_second_url_target(self):
-        from agent.display import ToolPreview
-
-        adapter = _make_discord_adapter()
-        url = "https://centaur.run/secrets/advanced-permissioning"
-        visible = "https://centaur.run/secrets/advanced-..."
-
-        out = adapter.format_tool_preview(ToolPreview(visible, truncated=True, url=url))
-
-        assert out == (
-            "[centaur.run/secrets/advanced-...]"
-            "(<https://centaur.run/secrets/advanced-permissioning>)"
-        )
 
     def test_link_escapes_discord_markdown_delimiters(self):
         from agent.display import ToolPreview

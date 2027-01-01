@@ -323,11 +323,9 @@ def test_callback_presence_decides_the_card_path_on_tui():
 
 def test_second_connect_while_an_operation_is_open_is_refused():
     gw = GatewayFake()
-    operation = live.open_new([("gmail", "connector", "connect")], "s1") if hasattr(live, "open_new") else None
-    if operation is None:
-        from tools.connectors import operation as op
-        operation = op.ConnectionOperation([op.Target("gmail", "connector", "connect")], session_key="s1")
-        live.open(operation)
+    from tools.connectors import operation as op
+    operation = op.ConnectionOperation([op.Target("gmail", "connector", "connect")], session_key="s1")
+    live.open(operation)
     out = _run({"action": "connect", "connectors": ["notion"]}, gw, callback=_desktop_callback())
     assert "already open" in out["error"] and operation.op_id in out["error"]
     assert gw.mints == []

@@ -11,7 +11,7 @@ export interface DisconnectConnectionOptions {
   onRegistry?: (registry: DesktopConnectionsRegistry) => void
 }
 
-function clearRemovedDraftBinding(connectionId: string): void {
+export function clearRemovedDraftBinding(connectionId: string): void {
   const route = $newChatRoute.get()
   const source = $newChatConnectionId.get()
 
@@ -52,7 +52,8 @@ export async function disconnectSavedConnection(
   setConnectionsRegistry(result.registry)
   options.onRegistry?.(result.registry)
 
-  if (wasActive && connectionId !== LOCAL_CONNECTION_ID) {
+  // Light has no agent of its own to come back to: followSavedGateways restarts its windows elsewhere.
+  if (wasActive && connectionId !== LOCAL_CONNECTION_ID && !window.hermesDesktop.remoteOnlyBackend) {
     await selectConnection(LOCAL_CONNECTION_ID, { preserveRoute: true })
   }
 

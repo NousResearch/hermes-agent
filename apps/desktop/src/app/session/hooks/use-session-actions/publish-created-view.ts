@@ -1,3 +1,4 @@
+import { $adoptingDraftId } from '@/store/preview-ownership'
 import type { AgentProfileRoute } from '@/store/profile'
 import {
   setActiveSessionId,
@@ -85,7 +86,8 @@ export function publishCreatedSessionView(view: CreatedSessionView): void {
   createOverrides?.onRuntimeCreated?.(created.session_id, stored)
 
   if (stored) {
-    adoptNewSessionDraft(stored)
+    $adoptingDraftId.set(stored)
+    adoptNewSessionDraft(stored, capturedRoute)
     createOverrides?.onComposerScopeAssigned?.(stored)
 
     try {
@@ -102,6 +104,7 @@ export function publishCreatedSessionView(view: CreatedSessionView): void {
   setNewChatWorkspaceTarget(undefined)
   setActiveSessionId(created.session_id)
   setSelectedStoredSessionId(stored)
+  $adoptingDraftId.set(null)
   setSessionStartedAt(runtimeStartedAt)
   const createdOwner = runtimeOwner(capturedRoute, view.capturedProfile)
   const runtimeInfo = applyRuntimeInfo(created.info, { owner: createdOwner })

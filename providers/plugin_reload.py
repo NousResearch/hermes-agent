@@ -179,10 +179,12 @@ def _snapshot(plugin_dir: Path, module_name: str) -> Path:
 
 
 def tree_fingerprint(plugin_dir: Path) -> str:
-    """Digest of the plugin's Python files and manifest (path, size, mtime): it moves whenever an update
-    rewrites them, however the plugin was installed."""
+    """Digest of the plugin's Python files and manifest (path, size, mtime) and of the folder that holds it: it
+    moves whenever an update rewrites them, however the plugin was installed. ``plugins/x`` and
+    ``plugins/model-providers/x`` load under one name, so a copy or move that keeps the times is still another tree.
+    The home in front is left out: a linked profile's changes when the link is renamed."""
     walk_root = long_root(plugin_dir)
-    entries = []
+    entries = ["/".join(plugin_dir.parts[-2:])]
     for root, dirs, files in os.walk(walk_root):
         dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
         for name in sorted(files):
@@ -216,6 +218,7 @@ def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
     with _in_flight_lock:  # guards the table only; never held across an import or a wait
         live = layer.trees.get(base_name)
         if live is not None and live[0] == fingerprint:
+            _clear_incomplete(layer, base_name, plugin_dir)
             return  # read under the table lock: an importer publishes before it leaves the table
         in_flight = _in_flight.get(module_name)
         if in_flight is None:
@@ -237,6 +240,13 @@ def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
         done.set()
 
 
+def _clear_incomplete(layer, base_name: str, plugin_dir: Path) -> None:
+    """The live tree's missing code is back unchanged: only what its own import recorded still holds."""
+    if base_name in layer.incomplete:
+        layer.errors.pop(plugin_dir.name, None)
+        layer.errors.update(layer.publications[base_name].errors)
+
+
 # Versioned module name (per home, plugin and tree) -> (set when its import finished, importing thread).
 _in_flight: dict[str, tuple[threading.Event, int]] = {}
 _in_flight_lock = threading.Lock()
@@ -252,13 +262,14 @@ def _import_and_publish(layer, plugin_dir: Path, source: str, base_name: str, mo
                         fingerprint: str, live: tuple[str, str] | None) -> None:
     import providers as P
 
+    tree = fingerprint, module_name
     completed = _completed.get(module_name)
     if completed is not None and sys.modules.get(module_name) is completed[0]:
         # This exact tree imported completely before and its package is still loaded (A, then B, then A's
         # bytes and mtimes restored): importing it again would be a no-op that registers nothing, so publish
         # what that import registered.
         staging = completed[1]
-        _publish(layer, base_name, module_name, fingerprint, staging, replacing=live is not None)
+        _publish(layer, base_name, tree, staging)
         layer.errors.pop(plugin_dir.name, None)
         return
     staging = P._HomeLayer()
@@ -275,7 +286,7 @@ def _import_and_publish(layer, plugin_dir: Path, source: str, base_name: str, mo
     if module_name in sys.modules or module_name in staging.hosted:
         if module_name in sys.modules:
             _completed[module_name] = (sys.modules[module_name], staging)
-        _publish(layer, base_name, module_name, fingerprint, staging, replacing=live is not None)
+        _publish(layer, base_name, tree, staging)
         # A hosted plugin can load with one of its profiles refused (plugins.isolation: host): that reason stays.
         if refused := staging.errors.get(plugin_dir.name):
             layer.errors[plugin_dir.name] = refused
@@ -286,6 +297,7 @@ def _import_and_publish(layer, plugin_dir: Path, source: str, base_name: str, mo
                         plugin_dir.name)
         return
     # A failed import leaves the previous version serving; drop what it half-loaded so a retry is clean.
+    layer.published_names.pop(module_name, None)
     prefix = module_name + "."
     for name in [m for m in sys.modules if m.startswith(prefix)]:
         del sys.modules[name]
@@ -293,7 +305,24 @@ def _import_and_publish(layer, plugin_dir: Path, source: str, base_name: str, mo
         layer.errors[plugin_dir.name] = error
 
 
-def _publish(layer, base_name: str, module_name: str, fingerprint: str, staging, *, replacing: bool) -> None:
+def forget_home(home_digest: str) -> None:
+    """Drop the packages of a home that is gone, imported and completed; its layer goes with them."""
+    prefix = f"_hermes_user_provider_{home_digest}_"
+    for name in [m for m in list(sys.modules) if m.startswith(prefix)]:
+        sys.modules.pop(name, None)
+    for name in [m for m in list(_completed) if m.startswith(prefix)]:
+        _completed.pop(name, None)
+
+
+def withdraw(layer, base_name: str) -> None:
+    """Disabling is an empty publication, not a failed import. Forget the tree so it can return unchanged."""
+    import providers as P
+
+    if base_name in layer.trees:
+        _publish(layer, base_name, None, P._HomeLayer())
+
+
+def _publish(layer, base_name: str, tree: tuple[str, str] | None, staging) -> None:
     """Swap *base_name*'s registrations in *layer* for *staging*'s. Lookups take no lock, so a name kept by the
     new release is overwritten in place and the alias table is replaced whole: a reader sees the old entry or
     the new one, never neither. A first import keeps the scan's last-writer-wins order; a reload never takes a
@@ -301,22 +330,49 @@ def _publish(layer, base_name: str, module_name: str, fingerprint: str, staging,
     import providers as P
 
     with P._HOME_LAYERS_LOCK:
+        live = layer.trees.get(base_name)
         previous = {n for n, owner in layer.owner.items() if owner == base_name}
+        if tree is None:
+            layer.publications.pop(base_name, None)
+        else:
+            layer.publications[base_name] = staging
+            # Compared with pool names, which fold case. A tree with a refused profile did not load whole.
+            if staging.errors:
+                layer.published_names.pop(tree[1], None)
+            else:
+                layer.published_names[tree[1]] = frozenset(
+                    name.strip().lower() for name in (*staging.registry, *staging.aliases))
+        taken = set()
         for name, profile in staging.registry.items():
-            if replacing and layer.owner.get(name, base_name) != base_name:
+            if live is not None and layer.owner.get(name, base_name) != base_name:
                 continue
+            if layer.owner.get(name, base_name) != base_name:
+                taken.add(name)
             layer.registry[name] = profile
             layer.owner[name] = base_name
-        # The plugin's aliases go with its registrations: one the new release dropped stops resolving.
-        aliases = {a: t for a, t in layer.aliases.items() if t not in previous}
+        # Aliases go with their owner's registrations: one the new release dropped, or one whose name another
+        # plugin took over, stops resolving.
+        aliases = {a: t for a, t in layer.aliases.items() if t not in previous | taken}
         aliases.update({a: t for a, t in staging.aliases.items() if layer.owner.get(t) == base_name})
-        layer.aliases = aliases
         for name in previous - staging.registry.keys():
-            layer.registry.pop(name, None)
-            del layer.owner[name]
-        live = layer.trees.get(base_name)
+            # Unchanged packages skip import, so restore the most recent surviving publisher here.
+            for owner, publication in reversed(layer.publications.items()):
+                if name in publication.registry:
+                    layer.registry[name] = publication.registry[name]
+                    layer.owner[name] = owner
+                    for alias, target in publication.aliases.items():
+                        if target == name:
+                            aliases.setdefault(alias, name)
+                    break
+            else:
+                layer.registry.pop(name, None)
+                del layer.owner[name]
+        layer.aliases = aliases
         if live is not None:
             layer.hosted.discard(live[1])
-        layer.hosted.update(staging.hosted)
-        layer.trees[base_name] = (fingerprint, module_name)
+        if tree is None:
+            layer.trees.pop(base_name, None)
+        else:
+            layer.hosted.update(staging.hosted)
+            layer.trees[base_name] = tree
         P._REGISTRY_GENERATION += 1

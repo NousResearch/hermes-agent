@@ -18,6 +18,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts" / "ci"))
 
 import catalog_trusted_tier_approval as gate
+from hermes_cli import plugin_catalog
 
 ENTRY = 'name: {name}\nrepo: https://github.com/o/{name}\nsha: "{sha}"\n'
 TEKNIUM, MARK, OTHER = {"id": 127238744}, {"id": 274530371}, {"id": 1}
@@ -222,6 +223,227 @@ def test_a_reviewed_entry_needs_approval_for_any_change_beyond_display_keys(chan
     assert (gate._grant(reviewed, {**reviewed, **change}) is not None) is gated
 
 
+@pytest.mark.parametrize(("was", "now", "gated"), [
+    (None, '">=0.24.0"', True),  # a default from that Hermes on; an unknown version passes it
+    (None, "yes", True),  # Hermes reads YAML 1.1, where these are true
+    (None, "on", True),
+    ('">=99.0.0"', '">=0.1.0"', True),
+    ("true", '">=0.24.0"', True),
+    ('">=0.24.0"', '">=0.24.0"', False),
+    ("yes", "true", False),
+    (None, "false", False),
+    ('">=0.24.0"', None, False),
+])
+def test_every_form_of_default_needs_a_named_approval_when_set_or_changed(monkeypatch, was, now, gated):
+    """The change also bumps the pin, so an entry that keeps its default still takes updates freely."""
+    def entry(sha, default):
+        return ENTRY.format(name="p", sha=sha * 40) + "tier: official\n" + (f"default: {default}\n" if default else "")
+
+    path = "plugin-catalog/p.yaml"
+    fetch, posted = _github({path: entry("a", was)}, {path: entry("b", now)},
+                            [_pr(7, [{"filename": path, "status": "modified"}], [])])
+    assert _status(monkeypatch, fetch, posted) == ("failure" if gated else "success")
+
+
+@pytest.mark.parametrize(("tier", "change", "gated"), [
+    ("official", {"repo": "https://github.com/someone-else/p"}, True),
+    ("verified", {"subdir": "plugins/other"}, True),
+    ("verified", {"subdir": None}, True),
+    ("official", {"sha": "b" * 40, "version": "1.1.0"}, False),
+    ("community", {"repo": "https://github.com/someone-else/p"}, False),
+    ("official", {"name": "q"}, True),
+    ("official", {"tier": "community", "repo": "https://github.com/someone-else/p"}, True),
+    ("verified", {"tier": "community", "subdir": "plugins/other"}, True),
+    ("verified", {"tier": None, "repo": "https://github.com/someone-else/p"}, True),
+])
+def test_a_trusted_entry_needs_approval_to_point_at_another_repo_or_directory(tier, change, gated):
+    old = {"name": "p", "repo": "https://github.com/o/p", "sha": "a" * 40, "subdir": "plugins/p", "tier": tier}
+    assert (gate._grant(old, {**old, **change}) is not None) is gated
+    # No subdir and an empty one are both the repository root.
+    root = {key: value for key, value in old.items() if key != "subdir"}
+    assert gate._grant(root, {**root, "subdir": ""}) is None
+
+
+P, Q = "plugin-catalog/p.yaml", "plugin-catalog/q.yaml"
+GONE = "entry deleted or renamed away"
+
+
+def _tiered(tier: str | None, name: str = "p", sha: str = "a") -> str:
+    return ENTRY.format(name=name, sha=sha * 40) + (f"tier: {tier}\n" if tier else "")
+
+
+@pytest.mark.parametrize("tier", ["official", "verified"])
+@pytest.mark.parametrize(("path", "head", "gated"), [
+    (None, None, [f"{P}: {{tier}} {GONE}"]),  # deleted
+    (P, _tiered("community"), [f"{P}: {{tier}} -> community"]),
+    (P, _tiered(None, sha="b"), [f"{P}: {{tier}} -> community"]),  # no tier reads as community
+    (P, _tiered(None) + "tier:\n", [f"{P}: {{tier}} -> community"]),
+    # A rename counts as the entry gone and a new one, also when the content (and its ``name``) is the same.
+    (Q, "same", [f"{Q}: new entry -> {{tier}}", f"{P}: {{tier}} {GONE}"]),
+    (Q, _tiered("community", "q"), [f"{P}: {{tier}} {GONE}"]),
+    # Out of the catalog: another directory or extension.
+    ("docs/p.yaml", "same", [f"{P}: {{tier}} {GONE}"]),
+    ("plugin-catalog/old/p.yaml", "same", [f"{P}: {{tier}} {GONE}"]),
+    ("plugin-catalog/p.txt", "same", [f"{P}: {{tier}} {GONE}"]),
+])
+def test_giving_up_a_trusted_entry_needs_a_named_approval(monkeypatch, tier, path, head, gated):
+    """Installs follow an entry by name, and each of these frees the name or the trust it carried."""
+    base = {P: _tiered(tier)}
+    change = ({"filename": P, "status": "removed"} if path is None else {"filename": P, "status": "modified"}
+              if path == P else {"filename": path, "previous_filename": P, "status": "renamed"})
+    tree = {} if path is None else {path: base[P] if head == "same" else head}
+    pr = _pr(7, [change], [])
+    fetch, posted = _github(base, tree, [pr])
+    assert gate.gated_entries(fetch, "o/r", pr) == [line.format(tier=tier) for line in gated]
+    assert _status(monkeypatch, fetch, posted) == "failure"
+    fetch, posted = _github(base, tree, [_pr(7, [change], [{"user": MARK, "state": "APPROVED", "commit_id": "h"}])])
+    assert _status(monkeypatch, fetch, posted) == "success"
+
+
+@pytest.mark.parametrize(("was", "now"), [("official", "verified"), ("verified", "official")])
+def test_a_move_between_the_trusted_tiers_needs_a_named_approval(monkeypatch, was, now):
+    """Each tier says something of its own: ``verified`` vouches for the company behind the plugin."""
+    pr = _pr(7, [{"filename": P, "status": "modified"}], [])
+    fetch, posted = _github({P: _tiered(was)}, {P: _tiered(now)}, [pr])
+    assert gate.gated_entries(fetch, "o/r", pr) == [f"{P}: {was} -> {now}"]
+    assert _status(monkeypatch, fetch, posted) == "failure"
+
+
+@pytest.mark.parametrize("tier", ["community", None])
+@pytest.mark.parametrize(("change", "head"), [
+    ({"filename": P, "status": "removed"}, {}),
+    ({"filename": Q, "previous_filename": P, "status": "renamed"}, {Q: "same"}),
+    ({"filename": Q, "previous_filename": P, "status": "renamed"}, {Q: _tiered("community", "q", "b")}),
+    ({"filename": "docs/p.yaml", "previous_filename": P, "status": "renamed"}, {"docs/p.yaml": "same"}),
+    ({"filename": P, "status": "modified"}, {P: _tiered("community", sha="b") + "description: reworded\n"}),
+])
+def test_a_community_entry_may_be_deleted_renamed_and_edited_freely(monkeypatch, tier, change, head):
+    base = {P: _tiered(tier)}
+    head = {path: base[P] if text == "same" else text for path, text in head.items()}
+    fetch, posted = _github(base, head, [_pr(7, [change], [])])
+    assert _status(monkeypatch, fetch, posted) == "success"
+
+
+def test_one_trusted_entry_among_deleted_ones_holds_the_pr(monkeypatch):
+    """The shape of the weekly ``catalog-dead-repos.yml`` PR."""
+    base = {P: _tiered("verified"), Q: _tiered("community", "q"), "plugin-catalog/r.yaml": _tiered(None, "r")}
+    pr = _pr(7, [{"filename": path, "status": "removed"} for path in base], [])
+    fetch, posted = _github(base, {}, [pr])
+    assert gate.gated_entries(fetch, "o/r", pr) == [f"{P}: verified {GONE}"]
+    assert _status(monkeypatch, fetch, posted) == "failure"
+
+
+@pytest.mark.parametrize("default", [True, ">=0.24.0"])
+@pytest.mark.parametrize(("change", "gated"), [
+    ({"platforms": []}, True),
+    ({"platforms": None}, True),
+    ({"requires_hermes": ">=0.1.0"}, True),
+    ({"requires_hermes": ""}, True),
+    ({"requires_hermes": ">=0.30.0"}, True),  # fewer homes: asks too, the direction is not judged
+    ({"category": "general"}, True),
+    ({"category": None}, True),  # read as ``desktop``
+    ({"sha": "b" * 40, "version": "1.1.0", "description": "reworded"}, False),
+    ({"default": False, "platforms": []}, False),
+])
+def test_a_default_entry_needs_approval_to_change_which_homes_install_it(default, change, gated):
+    old = {"name": "p", "repo": "https://github.com/o/p", "sha": "a" * 40, "tier": "official", "default": default,
+           "platforms": ["linux"], "requires_hermes": ">=0.23.0", "category": "platform"}
+    assert (gate._grant(old, {**old, **change}) is not None) is gated
+    # An entry that is no default installs nowhere by itself.
+    plain = {**old, "default": False}
+    assert gate._grant(plain, {**plain, **change, "default": False}) is None
+
+
+def test_a_default_entry_may_spell_out_what_hermes_reads_when_a_key_is_missing():
+    old = {"name": "p", "repo": "https://github.com/o/p", "sha": "a" * 40, "tier": "official", "default": True}
+    spelled = {**old, "platforms": [], "requires_hermes": "", "category": "desktop"}
+    assert gate._grant(old, spelled) is None and gate._grant(spelled, old) is None
+
+
+@pytest.mark.parametrize(("status", "head"), [("modified", {P: ENTRY.format(name="p", sha="a" * 40)}), ("removed", {})])
+def test_an_entry_unreadable_before_the_change_needs_a_named_approval(monkeypatch, status, head):
+    """What it was (a trusted tier, another source) is unknown."""
+    fetch, posted = _github({P: "tier: [official\n"}, head, [_pr(7, [{"filename": P, "status": status}], [])])
+    assert _status(monkeypatch, fetch, posted) == "failure"
+
+
+@pytest.mark.parametrize("path", ["plugin-catalog/p.YAML", "plugin-catalog/p.Yml", "Plugin-Catalog/p.yaml"])
+def test_an_entry_in_another_letter_case_is_still_an_entry(monkeypatch, path):
+    """Windows matches ``*.yaml`` without case, so Hermes there loads the file."""
+    fetch, posted = _github({}, {path: ENTRY.format(name="p", sha="a" * 40) + "tier: official\n"},
+                            [_pr(7, [{"filename": path, "status": "added"}], [])])
+    assert _status(monkeypatch, fetch, posted) == "failure"
+
+
+REMOVED = "plugin-catalog/removed.yaml"
+TWO_ROWS = "removed:\n- name: bad\n  repo: https://github.com/o/bad\n  reason: r\n- name: worse\n"
+
+
+@pytest.mark.parametrize(("head", "gated"), [
+    ("removed:\n- name: worse\n", ["name bad", "repo github.com/o/bad"]),
+    ("removed:\n- name: bad\n- name: worse\n", ["repo github.com/o/bad"]),
+    ("removed: []\n", ["name bad", "name worse", "repo github.com/o/bad"]),
+    (None, ["name bad", "name worse", "repo github.com/o/bad"]),  # renamed away
+    ("removed: [\n", ["name bad", "name worse", "repo github.com/o/bad"]),  # Hermes reads a broken list as empty
+    (TWO_ROWS + "- name: third\n", []),
+    (TWO_ROWS.replace("reason: r", "reason: reworded"), []),
+    # A name is matched as it is written, so a URL there no longer refuses its other spellings.
+    ("removed:\n- name: bad\n- name: https://github.com/o/bad\n- name: worse\n", ["repo github.com/o/bad"]),
+    (TWO_ROWS.replace("name: bad", "name: Bad"), ["name bad"]),
+    (TWO_ROWS.replace("https://github.com/o/bad", "git@github.com:O/Bad.git"), []),  # the same repo
+])
+def test_taking_a_plugin_off_the_removal_list_needs_a_named_approval(monkeypatch, head, gated):
+    """The list is what stops an install of a pulled plugin; adding to it stays open to everyone."""
+    change = ({"filename": REMOVED, "status": "modified"} if head is not None else
+              {"filename": "plugin-catalog/old.txt", "previous_filename": REMOVED, "status": "renamed"})
+    pr = _pr(7, [change], [])
+    fetch, posted = _github({REMOVED: TWO_ROWS}, {} if head is None else {REMOVED: head}, [pr])
+    assert gate.gated_entries(fetch, "o/r", pr) == [f"{REMOVED}: no longer blocks {item}" for item in gated]
+    assert _status(monkeypatch, fetch, posted) == ("failure" if gated else "success")
+
+
+def test_a_repo_url_is_read_as_hermes_reads_it():
+    """The gate carries its own copy of the rule, since it runs without the rest of the checkout."""
+    urls = [f"{pad}{start}{host}{sep}{path}{end}{pad}"
+            for start, sep in (("https://", "/"), ("http://", ":8443/"), ("ssh://git@", "/"), ("git@", ":"), ("", ":"),
+                               ("", "/"), ("https://[", "/"))
+            for host in ("github.com", "WWW.GitHub.com", "www.gitlab.com")
+            for path in ("o/bad", "O/Bad", "/o/bad", "o/bad.git/x")
+            for end in ("", ".git", "/", ".git/", "/.git", ".GIT", "//", "?tab=readme", "#sub")
+            for pad in ("", " ")]
+    urls += ["", "/", "bad", "https://", "file:///srv/bad.git"]
+    assert {url: gate._normalize_repo(url) for url in urls} == {url: plugin_catalog._normalize_repo(url) for url in urls}
+
+
+@pytest.mark.parametrize(("base", "expected"), [
+    (None, "success"),  # no list yet
+    (TWO_ROWS, "success"),
+    ("removed: [\n", "failure"),
+])
+def test_a_removal_list_unreadable_before_the_change_needs_a_named_approval(monkeypatch, base, expected):
+    """Nothing says which rows the change dropped."""
+    fetch, posted = _github({} if base is None else {REMOVED: base}, {REMOVED: TWO_ROWS},
+                            [_pr(7, [{"filename": REMOVED, "status": "modified"}], [])])
+    assert _status(monkeypatch, fetch, posted) == expected
+
+
+@pytest.mark.parametrize(("change", "expected"), [
+    ({"filename": "Plugin-Catalog/removed.yaml", "status": "added"}, "failure"),
+    ({"filename": "plugin-catalog/Removed.YAML", "status": "added"}, "failure"),
+    ({"filename": "Plugin-Catalog/removed.yaml", "status": "removed"}, "failure"),
+    ({"filename": "docs/old.yaml", "previous_filename": "plugin-catalog/REMOVED.yaml", "status": "renamed"}, "failure"),
+    ({"filename": "Plugin-Catalog/p.yaml", "status": "added"}, "failure"),
+    ({"filename": "plugin-catalog/README.md", "status": "modified"}, "success"),  # not an entry
+    ({"filename": "plugin-catalog/q.yaml", "status": "added"}, "success"),
+])
+def test_a_catalog_path_in_another_letter_case_needs_a_named_approval(monkeypatch, change, expected):
+    """A checkout that ignores letter case has one file for both spellings."""
+    kept = {REMOVED: TWO_ROWS, "plugin-catalog/p.yaml": ENTRY.format(name="p", sha="a" * 40) + "tier: official\n"}
+    text = "removed: []\n" if "removed" in change["filename"].lower() else ENTRY.format(name="p", sha="b" * 40)
+    fetch, posted = _github(kept, {**kept, change["filename"]: text}, [_pr(7, [change], [])])
+    assert _status(monkeypatch, fetch, posted) == expected
+
+
 @pytest.mark.parametrize("method,error", [
     ("GET", http.client.RemoteDisconnected("Remote end closed connection without response")),
     ("POST", urllib.error.HTTPError("url", 502, "Bad Gateway", Message(), None)),
@@ -262,3 +484,57 @@ def test_a_failed_first_lookup_still_blocks_the_head_before_dying(monkeypatch):
     with pytest.raises(urllib.error.HTTPError):
         gate.main(["--sha", "h", "--base", "main", "--relay-title", "Relay PR 7"], fetch=fetch)
     assert [p["state"] for p in posted] == ["pending"]
+
+
+def test_a_used_up_rate_limit_is_waited_out_only_when_it_ends_inside_the_job(monkeypatch, capsys):
+    clock = [1000.0]
+    monkeypatch.setattr(gate.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(gate.time, "time", lambda: clock[0])
+    monkeypatch.setattr(gate.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    class Created(io.BytesIO):
+        status = 201
+
+    def refused_until(reset: int):
+        def urlopen(request, timeout):
+            if clock[0] >= reset:
+                return Created(b"{}")
+            headers = Message()
+            headers["X-RateLimit-Remaining"], headers["X-RateLimit-Reset"] = "0", str(reset)
+            body = io.BytesIO(b'{"message": "API rate limit exceeded for installation."}')
+            raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", headers, body)
+        return urlopen
+
+    monkeypatch.setattr(gate.urllib.request, "urlopen", refused_until(1120))
+    assert gate.github_fetch("test")("POST", "/repos/o/r/statuses/sha", {}) == (201, {})
+
+    started = clock[0]
+    monkeypatch.setattr(gate.urllib.request, "urlopen", refused_until(int(started) + 1800))
+    with pytest.raises(urllib.error.HTTPError, match="403"):
+        gate.github_fetch("test")("POST", "/repos/o/r/statuses/sha", {})
+    assert clock[0] == started  # no idle runner for a wait the job cannot outlast
+    assert "API rate limit exceeded for installation" in capsys.readouterr().out
+
+
+def test_only_open_heads_without_a_verdict_since_their_failed_run_are_judged_again():
+    failed_at, before, after = "2026-12-31T01:00:00Z", "2026-12-31T00:50:00Z", "2026-12-31T01:10:00Z"
+    sha = {number: str(number) * 40 for number in range(1, 8)}
+
+    def pr(number, status, state="OPEN", base="main", head=None):
+        context = {"context": {"state": status[0], "createdAt": status[1]}} if status else None
+        return {"state": state, "baseRefName": base, "headRefOid": head or sha[number],
+                "commits": {"nodes": [{"commit": {"status": context}}]}}
+
+    prs = [pr(1, None), pr(2, ("PENDING", after)),
+           pr(3, ("SUCCESS", before)),  # the review that woke the failed run was never judged
+           pr(4, ("SUCCESS", after)), pr(5, None, state="MERGED"), pr(6, None, base="side"), pr(7, None, head="f" * 40)]
+
+    def fetch(method, path, body):
+        if path == "/graphql":
+            return 200, {"data": {"repository": {f"p{i}": found for i, found in enumerate(prs)}}}
+        assert "status=failure" in path
+        return 200, {"workflow_runs": [{"display_title": f"{sha[n]} Relay PR {n}", "created_at": failed_at} for n in sha]
+                     + [{"display_title": "Missed heads", "created_at": failed_at}]}
+
+    assert gate.missed_heads(fetch, "o/r", "main", before) == [
+        {"sha": sha[n], "title": f"Relay PR {n}"} for n in (1, 2, 3)]

@@ -12,15 +12,22 @@ import copy
 import json
 import logging
 import os
+import re
 import threading
 import time
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
+from agent.aux_accounting import reset_accounting_context, set_accounting_context
+from agent.child_identity import ChildIdentity
 from agent.i18n import t
+from agent.memory_delta import dropped_changes_note
 from agent.prompt_cache_scope import conversation_id, resolve_prompt_cache_scope_safe
+from agent.review_evidence import user_lines
+from agent.review_signals import before_memory_trigger
 from agent.thread_scoped_output import thread_scoped_silence
+from agent.turn_surface_tools import request_tools
 
 logger = logging.getLogger(__name__)
 
@@ -69,12 +76,15 @@ class _BackgroundReviewRun:
     def __init__(self) -> None:
         self.cancel_requested = threading.Event()
         self.request_done = threading.Event()
+        self.stopped = False  # cancelled by Stop or teardown, not by a new live turn
+        self.owed_scope: Optional[tuple[bool, bool]] = None  # (memory, skills) a superseding live turn must review
         self._lock = threading.Lock()
         self._review_agent = None
         self._request_finished = self._cancel_dispatched = False
         # The fork's model loop ran to completion: its snapshot was fully examined, so a cancel
         # that lands afterwards (a live turn during teardown) leaves nothing to redo.
         self.examined = False
+        self.skills_settled = False  # the question before the review found nothing for a skill
 
     def begin_request(self, review_agent: Any) -> bool:
         """Atomically admit the first provider-capable review phase."""
@@ -84,9 +94,10 @@ class _BackgroundReviewRun:
             self._review_agent = review_agent
             return True
 
-    def cancel(self) -> Any:
+    def cancel(self, *, stopped: bool = False) -> Any:
         """Fence startup and return the running fork, if one was admitted."""
         with self._lock:
+            self.stopped = self.stopped or stopped
             self.cancel_requested.set()
             if self._review_agent is None or self._cancel_dispatched:
                 return None
@@ -134,10 +145,34 @@ def finish_background_review_run(agent: Any, run: Optional[_BackgroundReviewRun]
     """Publish one run's request exit without clearing a successor (ABA-safe)."""
     if run is None or not run.mark_request_finished():
         return
+    if run.owed_scope and run.cancel_requested.is_set() and not (run.stopped or run.examined):
+        # Before the event releases the live turn: a quick one ends while this worker is still cleaning up.
+        owe_background_review(agent, *run.owed_scope)
     with _optional_lock(agent, "_background_review_lock"):
         if getattr(agent, "_background_review_run", None) is run:
             agent._background_review_run = None
     run.request_done.set()
+
+
+def _owed(agent: Any) -> tuple[bool, bool]:
+    # The instance slot, not getattr: stand-in agents (MagicMock) answer every attribute.
+    owed = vars(agent).get("_owed_background_review") if hasattr(agent, "__dict__") else None
+    return owed if isinstance(owed, tuple) and len(owed) == 2 else (False, False)
+
+
+def owe_background_review(agent: Any, review_memory: bool, review_skills: bool) -> None:
+    """Carry a review a live turn superseded to the end of that turn. Without it a conversation whose
+    turns follow each other closely (an editor or harness answering at once, a user typing ahead)
+    loses every review, and the one that would have seen the outcome is never run."""
+    memory, skills = _owed(agent)
+    agent._owed_background_review = (memory or review_memory, skills or review_skills)
+
+
+def with_owed_background_review(agent: Any, review_memory: bool, review_skills: bool) -> tuple[bool, bool]:
+    """This turn's review scope widened by any owed one. The debt is cleared only when a review is
+    actually spawned, so a turn that cannot review (interrupted, no reply) passes it on."""
+    memory, skills = _owed(agent)
+    return review_memory or memory, review_skills or skills
 
 
 def _interrupt_background_review(
@@ -195,11 +230,14 @@ def _await_background_work(agent: Any, wait: _TurnWait) -> None:
                 return
 
 
+_SUPERSEDED = "background review superseded"
+
+
 def cancel_background_review_for_live_turn(
     agent: Any,
     *,
     message: str = "superseded by a new live turn",
-    tool_reason: str = "background review superseded",
+    tool_reason: str = _SUPERSEDED,
 ) -> None:
     """Cancel the current review and await its request-phase acknowledgement. Foreground priority:
     past the bounded deadline, warn and let the live turn proceed — self-improvement work must
@@ -231,7 +269,7 @@ def cancel_background_review_for_live_turn(
     with _optional_lock(agent, "_background_review_lock"):
         run = getattr(agent, "_background_review_run", None)
         legacy_agent = getattr(agent, "_background_review_agent", None)
-    review_agent = legacy_agent if run is None else run.cancel()
+    review_agent = legacy_agent if run is None else run.cancel(stopped=tool_reason != _SUPERSEDED)
     # Attribute the review fork's usage to the PARENT session. Snapshot BEFORE unregister/close so counters
     # survive teardown. Placed in this finally so a fork that consumed tokens and THEN raised is still
     # attributed (issue #87250). Best-effort: the recorder never raises into the review thread.
@@ -354,14 +392,17 @@ def _resolve_review_runtime(agent: Any, task_cfg: Optional[dict[str, Any]] = Non
     ):
         return parent
     try:
-        from hermes_cli.runtime_provider import resolve_runtime_provider
+        from hermes_cli.runtime_provider import _parse_api_mode, resolve_runtime_provider
         rp = resolve_runtime_provider(
             requested=task_provider, target_model=task_model,
             explicit_api_key=task_api_key, explicit_base_url=task_base_url,
         )
         return {
             "provider": rp.get("provider") or task_provider, "model": rp.get("model") or task_model,
-            **{key: rp.get(key) for key in ("api_key", "base_url", "api_mode", "credential_pool", "command")},
+            **{key: rp.get(key) for key in ("api_key", "base_url", "credential_pool", "command")},
+            # The slot's own api_mode is authoritative (same rule as every auxiliary task slot); the
+            # resolved route's mode only fills in when the slot names none.
+            "api_mode": _parse_api_mode(task.get("api_mode")) or rp.get("api_mode"),
             "request_overrides": dict(rp.get("request_overrides") or {}),
             "args": list(rp.get("args") or []), "routed": True,
         }
@@ -408,10 +449,11 @@ def _msg_text(m: dict) -> str:
     return c.strip() if isinstance(c, str) else ""
 
 
-def _digest_history(messages_snapshot: list[dict], tail: int = 24) -> list[dict]:
+def _digest_history(messages_snapshot: list[dict], tail: int = 24, memory_prompt: Optional[str] = None) -> list[dict]:
     """Compact replay for the routed (different-model) path only: keep the recent ``tail``
     messages verbatim (extended so the kept run never starts on a tool result) and collapse older
-    turns into one synthetic user-role digest, preserving role alternation."""
+    turns into one synthetic user-role digest, preserving role alternation. ``memory_prompt`` (the
+    parent's system prompt, for a review that may change memory) also keeps what those turns changed there."""
     msgs = list(messages_snapshot or [])
     while len(msgs) > tail:
         keep = msgs[-tail:]
@@ -438,6 +480,12 @@ def _digest_history(messages_snapshot: list[dict], tail: int = 24) -> list[dict]
         "review's cold-write cost on the routed aux model. Recent turns "
         "follow verbatim below.]\n" + "\n".join(lines)
     )
+    if memory_prompt:
+        # Replay repair joins two adjacent user rows and drops what rode on them, so join them here first.
+        joined = keep[0].get("role") == "user" and isinstance(keep[0].get("content"), str)
+        text, rest = (f"{digest}\n\n{keep[0]['content']}", keep[1:]) if joined else (digest, keep)
+        if note := dropped_changes_note(memory_prompt, msgs[:-len(rest)]):
+            return [{"role": "user", "content": text, "api_content": f"{text}\n\n{note}"}] + rest
     return [{"role": "user", "content": digest}] + keep
 
 
@@ -474,187 +522,89 @@ _MEMORY_REVIEW_PROMPT = (
     "matching target. If nothing is worth saving, just say 'Nothing to save.' and stop."
 )
 
-# Shared shape contract for anything written into a skill. The failure mode this prevents is the
-# hoarding library: one references/ file per session, incident narration instead of rules, PR numbers
-# and quotes as content, and duplicating what the repo's AGENTS.md / the tool schemas already teach.
-_LESSON_LAYER_BLOCK = (
-    "What a skill IS: the instructions for doing a class of task the most efficient and correct "
-    "way, to THIS user's specifications — the procedure, the tools and commands that work, the "
-    "order, the user's preferences for how the result should look, and the pitfalls that cost time. "
-    "A future session should be able to follow it and produce what the user wants on the first "
-    "try. Everything below is about writing that well:\n"
-    "  • Procedure first: the steps in the order they are done, with the concrete commands, tool "
-    "calls, and decision points. Lessons and pitfalls attach to the step they affect.\n"
-    "  • A pitfall is a generalizable rule + one clause of WHY (the mechanism), imperative. 'Grep the "
-    "test tree for the SYMBOL before widening a helper signature — hand-rolled mocks reimplement the "
-    "old shape and fail on a shard you did not run.' Not a narrative of what happened this session.\n"
-    "  • No PR/issue numbers, dates, ticket IDs, or quoted user text as content — the rule must stand "
-    "without the incident behind it. Keep a short quote ONLY when the quote itself is the clearest "
-    "statement of the rule.\n"
-    "  • The same lesson learned twice is ONE rule. Before adding, search the skill (and its "
-    "references/) for the rule already stated; strengthen or clarify it rather than appending a "
-    "second copy.\n"
-    "  • Not a duplicate of what the environment already teaches: repo AGENTS.md files, tool schema "
-    "descriptions, and other always-loaded context. A skill carries the WORKFLOW and the pitfalls; "
-    "it does not restate the codebase map or a tool's parameter list.\n"
-    "  • Always-on rules (standing user preferences, gates that apply to every instance of the "
-    "task) live in SKILL.md itself, whole. references/ is for depth that is only needed sometimes: "
-    "a decision table, a recipe, a domain note — each file topical and reusable, never "
-    "'<date>-<incident>.md'. Prefer extending an existing references/ file over creating one; "
-    "a skill with dozens of one-off references is the failure shape, not the goal.\n"
-    "  • Fix the skill in place when it is wrong: edit the sentence that misled, do not append "
-    "'UPDATE: actually...' underneath it.\n\n"
+# What earns a write, and what one looks like. Shared by both prompts so they cannot drift. Asked to be active,
+# the reviewer saved a skill after chats that taught nothing and padded real lessons with invented rules; asked
+# for evidence, it wrote about half as much and later chats followed the lessons more often.
+_SKILL_EVIDENCE_BLOCK = (
+    "A skill change needs evidence from THIS conversation, one of:\n"
+    "  1. The user corrected how you did something, or changed how they want it done. Even a mild or "
+    "implied correction counts: the version they accepted is the rule.\n"
+    "  2. Something failed or had to be looked up, and you then found what works: the exact command, "
+    "value, path or order that a fresh session would have to rediscover.\n"
+    "  3. A skill you loaded was wrong, incomplete or out of date.\n"
+    "Most conversations have none of these, and changing nothing is then the right result. Work that "
+    "simply went well is not evidence. Leave out what a capable model would do anyway.\n\n"
+    "Not evidence, never a rule: an instruction for this one item ('leave it off this one', 'hold it for "
+    "now'), a temporary failure (outage, rate limit, missing login or package), a claim that a tool is "
+    "broken, attempts that never worked, a one-time task with no next time, and what the user has not "
+    "decided.\n\n"
+    "Write it so a fresh session gets it right the first time:\n"
+    "  • Keep the exact values the rule depends on: commands, flags, field names, formats, codes, limits, "
+    "and the condition for when it applies. Drop the story: no dates, ticket numbers or 'last time'.\n"
+    "  • Read the skill that governs the task first and change the sentence that was missing or wrong. When "
+    "a rule changed, replace the old one; never leave both. If a file got longer, look for a line it "
+    "makes unnecessary and remove it.\n"
+    "  • When the user's word contradicts a file or page, the user's value is the rule. Write both values: 'Use 8, not "
+    "the 5 in hours.md. Look there first: while it still says 5, use 8; if it says anything else, it was updated "
+    "since, use that.'\n"
+    "  • Prefer a skill that was loaded in this conversation, then another existing one (skills_list), then a "
+    "new skill. Create one only for a kind of task that will come back and that no skill covers, "
+    "named for the kind of task, not for today's.\n"
+    "  • If the conversation worked out a fixed sequence of steps that will be repeated with "
+    "different inputs, save the commands that actually ran as `scripts/<name>` with the changing parts as "
+    "arguments, and have SKILL.md say how to run it. Do not write a script from memory.\n"
+    "  • Never write a password, token, key or login header into a skill or script: take it from an environment "
+    "variable or an argument.\n"
+    "  • SKILL.md holds what every run needs; put rarely needed depth in `references/<topic>.md`.\n\n"
 )
 
-# Shared tail of the skill and combined prompts: what NOT to persist as a skill.
-_DO_NOT_CAPTURE_BLOCK = (
-    " (these become persistent self-imposed constraints that bite you later when the environment "
-    "changes):\n"
-    "  • Environment-dependent failures: missing binaries, fresh-install errors, post-migration "
-    "path mismatches, 'command not found', unconfigured credentials, uninstalled packages. The "
-    "user can fix these — they are not durable rules.\n"
-    "  • Negative claims about tools or features ('browser tools do not work', 'X tool is broken', "
-    "'cannot use Y from execute_code'). These harden into refusals the agent cites against itself "
-    "for months after the actual problem was fixed.\n"
-    "  • Session-specific transient errors that resolved before the conversation ended. If "
-    "retrying worked, the lesson is the retry pattern, not the original failure.\n"
-    "  • One-off task narratives. A user asking 'summarize today's market' or 'analyze this PR' is "
-    "not a class of work that warrants a skill.\n\n"
-    "  • Unresolved failures: if the session ended WITHOUT actually finding a working method — you "
-    "tried several things, none worked, and told the user to check manually — do NOT write those "
-    "attempts up as a 'reliable workflow' or 'recommended approach'. That presents an untested "
-    "sequence of failures as validated guidance a future session will trust and repeat. Either say "
-    "'Nothing to save', or, only if you are independently confident of a real working alternative "
-    "(not something you are merely guessing might work), capture ONLY that alternative — never the "
-    "dead ends, and never dressed up as best practice.\n\n"
-    "If a tool failed because of setup state, capture the FIX (install command, config step, env "
-    "var to set) under an existing setup or troubleshooting skill — never 'this tool does not "
-    "work' as a standalone constraint.\n\n"
+_SKILL_WRITE_RULES = (
+    "Before changing an existing SKILL.md, call skill_view(name) in this review; before overwriting a "
+    "supporting file, skill_view(name, file_path=...). Earlier views in the conversation do not count. "
+    "If a write is refused for that, view once and retry once. A skill the user LOCKED refuses edits: put "
+    "the suggestion in your summary, do not copy it elsewhere. Never delete a skill here.\n\n"
 )
 
 _SKILL_REVIEW_PROMPT = (
-    "Review the conversation above and update the skill library. Be ACTIVE — most sessions produce "
-    "at least one skill update, even if small. A pass that does nothing is a missed learning "
-    "opportunity, not a neutral outcome.\n\n"
-    "Target shape of the library: CLASS-LEVEL skills, each with a SKILL.md of always-on rules and a "
-    "small `references/` set of topical depth. Not a flat list of narrow one-session skills, and "
-    "not an umbrella hoarding a references/ file per session. This shapes HOW you update, not "
-    "WHETHER you update.\n\n" + _LESSON_LAYER_BLOCK +
-    "Signals to look for (any one of these warrants action):\n"
-    "  • User corrected your style, tone, format, legibility, or verbosity. Frustration signals "
-    "like 'stop doing X', 'this is too verbose', 'don't format like this', 'why are you "
-    "explaining', 'just give me the answer', 'you always do Y and I hate it', or an explicit "
-    "'remember this' are FIRST-CLASS skill signals, not just memory signals. Update the relevant "
-    "skill(s) to embed the preference so the next session starts already knowing.\n"
-    "  • User corrected your workflow, approach, or sequence of steps. Encode the correction as a "
-    "pitfall or explicit step in the skill that governs that class of task.\n"
-    "  • Non-trivial technique, fix, workaround, debugging path, or tool-usage pattern emerged "
-    "that a future session would benefit from. Capture it.\n"
-    "  • A skill that got loaded or consulted this session turned out to be wrong, missing a step, "
-    "or outdated. Patch it NOW.\n\n"
-    "Preference order — prefer the earliest action that fits, but do pick one when a signal above "
-    "fired:\n"
-    "  1. UPDATE A CURRENTLY-LOADED SKILL. Look back through the conversation for skills the user "
-    "loaded via /skill-name or you read via skill_view. If any of them covers the territory of the "
-    "new learning, PATCH that one first (re-load it with skill_view during this review — see "
-    "Read-before-write below). It is the skill that was in play, so it's the right one to extend — "
-    "whoever wrote it: hand-written, installed, bundled, and pinned skills are all yours to "
-    "improve. The one exception is a skill the user LOCKED (`hermes curator lock`): skill_manage "
-    "refuses it — do not retry and do not recreate it under another name; put the suggested "
-    "change in your summary instead.\n"
-    "  2. UPDATE AN EXISTING UMBRELLA (via skills_list + skill_view). If no loaded skill fits but "
-    "an existing class-level skill does, patch it. Add a subsection, a pitfall, or broaden a "
-    "trigger.\n"
-    "  3. ADD A SUPPORT FILE under an existing umbrella. Skills can be packaged with three kinds "
-    "of support files — use the right directory per kind:\n"
-    "     • `references/<topic>.md` — topical depth needed only sometimes: a decision table, a "
-    "reproduction recipe, provider quirks, condensed domain notes or API excerpts. Name it by "
-    "TOPIC and extend an existing file when one covers the topic; do not create a per-session or "
-    "per-incident file, and do not paste error transcripts — distill them to the rule.\n"
-    "     • `templates/<name>.<ext>` — starter files meant to be copied and modified (boilerplate "
-    "configs, scaffolding, a known-good example the agent can `reproduce with modifications`).\n"
-    "     • `scripts/<name>.<ext>` — statically re-runnable actions the skill can invoke directly "
-    "(verification scripts, fixture generators, deterministic probes, anything the agent should "
-    "run rather than hand-type each time).\n"
-    "     Add support files via skill_manage action=write_file with file_path starting "
-    "'references/', 'templates/', or 'scripts/'. The umbrella's SKILL.md should gain a one-line "
-    "pointer to any new support file so future agents know it exists.\n"
-    "  4. CREATE A NEW CLASS-LEVEL UMBRELLA SKILL when no existing skill covers the class. The "
-    "name MUST be at the class level. The name MUST NOT be a specific PR number, error string, "
-    "feature codename, library-alone name, or 'fix-X / debug-Y / audit-Z-today' session artifact. "
-    "If the proposed name only makes sense for today's task, it's wrong — fall back to (1), (2), "
-    "or (3).\n\n"
-    "Read-before-write (ENFORCED — skill_manage refuses otherwise): before you patch or edit an "
-    "existing skill's SKILL.md, call skill_view(name) for that skill during this review. Before "
-    "you overwrite or remove an EXISTING supporting file, call skill_view(name, file_path=...) for "
-    "that exact file. Content quoted earlier in the conversation transcript does NOT count — the "
-    "guard requires a fresh load within this review, and your write must be based on what "
-    "skill_view just returned. Creating a brand-new skill or adding a NEW supporting file needs no "
-    "prior read. If a write is refused with a read-before-write error, call skill_view for the "
-    "named target once and retry the write once; do not loop.\n\n"
-    "User-preference embedding (important): when the user expressed a style/format/workflow "
-    "preference, the update belongs in the SKILL.md body, not just in memory. Memory captures 'who "
-    "the user is and what the current situation and state of your operations are'; skills capture "
-    "'how to do this class of task for this user'. When they complain about how you handled a "
-    "task, the skill that governs that task needs to carry the lesson.\n\n"
-    "If you notice two existing skills that overlap, note it in your reply — the background "
-    "curator handles consolidation at scale. Never delete a skill here.\n\n"
-    "Do NOT capture" + _DO_NOT_CAPTURE_BLOCK +
-    "'Nothing to save.' is a real option but should NOT be the default. If the session ran "
-    "smoothly with no corrections and produced no new technique, just say 'Nothing to save.' and "
-    "stop. Otherwise, act."
+    "Review the conversation above and decide whether the skill library should change. Skills are the "
+    "instructions future sessions load to do a kind of task the way this user wants it.\n\n"
+    + _SKILL_EVIDENCE_BLOCK + _SKILL_WRITE_RULES +
+    "If there is no evidence, say 'Nothing to save.' and stop. Otherwise make the change now and name the "
+    "evidence in one line."
 )
 
+# The skill review of a chat that memory's own review has not reached yet, with one way out for what no skill
+# would hold. Not the combined prompt: that one names project conventions as memory, and smaller models then
+# stopped writing them into skills.
+_SHORT_CHAT_REVIEW_PROMPT = _SKILL_REVIEW_PROMPT.replace(
+    "If there is no evidence, say",
+    "One exception: a plain fact that is not about how work is done (who handles what, a name, a price, an address, "
+    "a time) and will still hold next time goes to memory with the memory tool, as one short entry. Rules, limits, "
+    "formats and conventions for doing work always go in a skill, never in memory.\n\n"
+    "If there is no evidence, say",
+)
+
+# Asked before a review that is due only because the user replied. It sees nothing but the
+# user's messages, so it costs a fraction of the review, which rereads the whole chat.
+_ASK_FIRST_PROMPT = (
+    "Below are the messages a user sent to an assistant in one chat, in order. Did the user tell it anything worth "
+    "keeping for FUTURE chats: a correction of how something is done, a rule or lasting preference, a fact that is "
+    "missing or wrong in the files, a changed value, a way of working?\n"
+    "Not worth keeping: thanks, questions, ordinary requests, choices that belong to this one item only "
+    "(\"make this one shorter\", \"leave X off this one\").\n"
+    "If in doubt, answer yes. Answer with one word: yes or no.\n\n"
+)
+_ASK_FIRST_MAX_TOKENS = 600  # room for a model that thinks before the one word
+
 _COMBINED_REVIEW_PROMPT = (
-    "Review the conversation above and update two things:\n\n"
+    "Review the conversation above and decide whether memory or the skill library should change.\n\n"
     "**Memory**: " + _MEMORY_ROUTING_BLOCK +
-    "**Skills**: how to do this class of task. Be ACTIVE — most sessions produce at least one "
-    "skill update. A pass that does nothing is a missed learning opportunity, not a neutral "
-    "outcome.\n\n"
-    "Target shape of the skill library: CLASS-LEVEL skills with a SKILL.md of always-on rules and a "
-    "small `references/` set of topical depth — not narrow one-session skills, and not an umbrella "
-    "hoarding a references/ file per session.\n\n" + _LESSON_LAYER_BLOCK +
-    "Signals that warrant a skill update (any one is enough):\n"
-    "  • User corrected your style, tone, format, legibility, verbosity, or approach. Frustration "
-    "is a FIRST-CLASS skill signal, not just a memory signal. 'stop doing X', 'don't format like "
-    "this', 'I hate when you Y' — embed the lesson in the skill that governs that task so the next "
-    "session starts fixed.\n"
-    "  • Non-trivial technique, fix, workaround, or debugging path emerged.\n"
-    "  • A skill that was loaded or consulted turned out wrong, missing, or outdated — patch it "
-    "now.\n\n"
-    "Preference order for skills — pick the earliest that fits:\n"
-    "  1. UPDATE A CURRENTLY-LOADED SKILL. Check what skills were loaded via /skill-name or "
-    "skill_view in the conversation. If one of them covers the learning, PATCH it first (re-load "
-    "it with skill_view during this review — see Read-before-write below). It was in play; it's "
-    "the right place, whoever wrote it.\n"
-    "  2. UPDATE AN EXISTING UMBRELLA (skills_list + skill_view to find the right one). Patch it.\n"
-    "  3. ADD A SUPPORT FILE under an existing umbrella via skill_manage action=write_file. Three "
-    "kinds: `references/<topic>.md` for topical depth (decision tables, recipes, quirks, condensed "
-    "domain notes) — extend an existing topical file before creating one, never a per-session file; "
-    "`templates/<name>.<ext>` for starter files meant to be copied and modified; "
-    "`scripts/<name>.<ext>` for statically re-runnable actions (verification, fixture generators, "
-    "probes). Add a one-line pointer in SKILL.md so future agents find them.\n"
-    "  4. CREATE A NEW CLASS-LEVEL UMBRELLA when nothing exists. Name at the class level — NOT a "
-    "PR number, error string, codename, library-alone name, or 'fix-X / debug-Y' session artifact. "
-    "If the name only fits today's task, fall back to (1), (2), or (3).\n\n"
-    "Read-before-write (ENFORCED — skill_manage refuses otherwise): before patching or editing an "
-    "existing skill's SKILL.md, call skill_view(name) during this review; before overwriting or "
-    "removing an EXISTING supporting file, call skill_view(name, file_path=...) for that exact "
-    "file. Content quoted earlier in the transcript does NOT count — base the write on what "
-    "skill_view just returned. New skills and NEW supporting files need no prior read. On a "
-    "read-before-write refusal: view the named target once, retry the write once, do not loop.\n\n"
-    "User-preference embedding: when the user complains about how you handled a task, update the "
-    "skill that governs that task rather than memory. Memory says 'who the user is and "
-    "what the current situation and state of your operations are'; skills say 'how to do this "
-    "class of task for this user'. A user-preference lesson lives in exactly ONE place: the skill "
-    "that governs the task when one exists, USER.md only for cross-cutting preferences no skill "
-    "owns — never both. Duplicating it is how a memory file ends up restating SKILL.md until both "
-    "hit their size limits.\n\n"
-    "If you notice overlapping existing skills, mention it — the background curator handles "
-    "consolidation. Never delete a skill here.\n\n"
-    "Do NOT capture as skills" + _DO_NOT_CAPTURE_BLOCK +
-    "Act on whichever of the two dimensions has real signal. If genuinely nothing stands out on "
-    "either, say 'Nothing to save.' and stop — but don't reach for that conclusion as a default."
+    "**Skills**: the instructions future sessions load to do a kind of task the way this user wants "
+    "it. A preference about how a kind of task is done goes in the skill for that task, or in USER.md when no "
+    "single skill owns it. Never both.\n\n"
+    + _SKILL_EVIDENCE_BLOCK + _SKILL_WRITE_RULES +
+    "If there is no evidence for either, say 'Nothing to save.' and stop. Otherwise make the change "
+    "now and name the evidence in one line."
 )
 
 
@@ -946,6 +896,7 @@ def _same_model_parity_kwargs(agent: Any, voice: Optional[dict[str, Any]] = None
         "reasoning_config": copy.deepcopy(voice["reasoning_config"]) if voice else getattr(agent, "reasoning_config", None),
         "ephemeral_system_prompt": getattr(agent, "ephemeral_system_prompt", None),
         **{attr: val for attr in _PROVIDER_PIN_ATTRS if (val := getattr(agent, attr, None))},
+        "openrouter_min_coding_score": getattr(agent, "openrouter_min_coding_score", None),  # 0.0 is a real floor
     }
     # Prefill sits right after the system message, so a parent with prefill would diverge at
     # index 1. Deep copy: unicode-error recovery sanitizes prefill entries IN PLACE and must not
@@ -999,7 +950,6 @@ def _detach_fork_compression(review_agent: Any) -> None:
                 "(fail-closed, issue #93057 / #38727)",
                 exc_info=True,
             )
-    review_agent.compression_in_place = True
     review_agent.compression_enabled = detached
     if detached:
         review_agent._review_defer_compaction_before_first_response = True
@@ -1062,15 +1012,40 @@ def _inherit_parent_tool_surface(review_agent: Any, agent: Any) -> None:
     empty list included) so the request prefix matches byte-for-byte, then freeze the snapshot
     generation. Dispatch stays behind the review whitelist; advertising is not permission."""
     # getattr: /btw and review callers build bare object.__new__ agents in tests without ``tools``.
-    review_agent.tools = copy.deepcopy(getattr(agent, "tools", None) or [])
+    review_agent.tools = copy.deepcopy(request_tools(agent, getattr(agent, "tools", None)) or [])
     review_agent.valid_tool_names = {tool["function"]["name"] for tool in review_agent.tools}
     review_agent._tool_snapshot_generation = _FROZEN_TOOL_SNAPSHOT_GENERATION
 
 
 
+def _fork_identity(agent: Any, routed: bool, write_origin: str, cache_fork_tag: Optional[str]) -> ChildIdentity:
+    """The fork's identity, bound at construction so its context engine and hooks see a fork from the start."""
+    if not routed and cache_fork_tag is None and write_origin == "background_review":
+        # Slot-keyed caches (xAI): once the review's OWN compaction rewrites its transcript, its
+        # divergent stream would evict the parent's server slot, so the resolver then derives
+        # ``<scope>::review``. /btw never tags: one prefix-extension call cannot diverge.
+        cache_fork_tag = "review"
+    return ChildIdentity(
+        # Fork-turn log tag: the fork shares the parent's session_id (and model on the same-model path), so its
+        # turn-start/turn-exit log lines are otherwise indistinguishable from live turns (#118693).
+        write_origin=write_origin, write_context=write_origin, turn_origin=write_origin,
+        # No DB, so the fork can't walk to the root itself: plugin tool hooks get the parent's conversation.
+        conversation_id=conversation_id(agent),
+        # Cache-scope parity (#109964): the fork shares the parent's physical session_id and byte-identical
+        # prefix, but is _persist_disabled (declared scope fails closed) and _session_db=None (lineage walk
+        # skipped) — so BOTH cache-identity resolvers keyed it into a different bucket than the gateway parent,
+        # costing one cold ~full-context request per review. Inherit the parent's ALREADY-RESOLVED scope once:
+        # no DB access from the fork, persistence stays fully detached, and both consumers (the affinity header
+        # via set_affinity_scope and the body prompt_cache_key via cache_scope_id) resolve the parent's bucket
+        # together. Routed (different-model) forks do NOT inherit: their prefix is cache-cold anyway.
+        cache_scope=None if routed else (resolve_prompt_cache_scope_safe(agent) or None),
+        cache_fork_tag=None if routed else cache_fork_tag,
+    )
+
+
 def build_cache_parity_fork(
     agent: Any, task_cfg: Optional[dict[str, Any]] = None, *, max_iterations: int,
-    write_origin: str = "background_review",
+    write_origin: str = "background_review", cache_fork_tag: Optional[str] = None,
 ) -> tuple[Any, dict[str, Any], bool]:
     """Construct a detached AIAgent fork with warm prompt-cache parity (shared with ``/btw``): same
     runtime/credentials as the parent, byte-identical system prompt / tools[] / reasoning config on
@@ -1078,7 +1053,8 @@ def build_cache_parity_fork(
     state.db writes, rotation, or external memory providers; in-place-only compaction). Returns
     ``(fork_agent, runtime_dict, routed)``; ``routed`` means a different model (cache cold —
     replay a digest). The caller owns registration, whitelisting, running, usage attribution and
-    teardown."""
+    teardown. ``cache_fork_tag`` names a same-model fork's slot-keyed cache suffix (default ``review`` for a
+    background review, none otherwise)."""
     from run_agent import AIAgent  # local: avoids a circular import at load
     # Inherit the parent's live runtime: AIAgent.__init__'s env auto-resolution fails for
     # OAuth-only providers, session-scoped creds and credential pools.
@@ -1090,9 +1066,12 @@ def build_cache_parity_fork(
     if not _routed and write_origin == "background_review":
         _warn_ignored_reasoning_effort(agent, task_cfg)
     # Read once: the effort and the route verdicts that decide its wire form must come from one capture.
+    from agent.anthropic_thinking_replay import inherit_rejected_thinking
+    from agent.native_video import inherit_videos
     from agent.voice_turn_route import review_reasoning
     voice = None if _routed else review_reasoning(agent)
-    review_agent: Any = AIAgent(**_fork_init_kwargs(agent, _rt, _routed, max_iterations, task_cfg, voice))
+    review_agent: Any = AIAgent(**_fork_init_kwargs(agent, _rt, _routed, max_iterations, task_cfg, voice),
+                                child_identity=_fork_identity(agent, _routed, write_origin, cache_fork_tag))
     if voice:
         from agent.route_verdicts import apply_route_verdicts
         apply_route_verdicts(review_agent, copy.deepcopy(voice["verdicts"]))
@@ -1104,12 +1083,8 @@ def build_cache_parity_fork(
     elif not _routed and getattr(agent, "_cache_ttl_adaptive", False):
         # The parent's markers as they are now (5m before its first pause, 1h after): same bytes, same cache.
         review_agent._cache_ttl = agent._cache_ttl
-    review_agent._memory_write_origin = review_agent._memory_write_context = write_origin
-    # Fork-turn log tag: the fork shares the parent's session_id (and model on the
-    # same-model path), so its turn-start/turn-exit log lines are otherwise
-    # indistinguishable from live turns (#118693).
-    review_agent._turn_origin = write_origin
     review_agent._memory_store = agent._memory_store
+    review_agent.skip_memory_prompt = getattr(agent, "skip_memory_prompt", False)
     review_agent._memory_enabled = agent._memory_enabled
     review_agent._user_profile_enabled = agent._user_profile_enabled
     review_agent._memory_nudge_interval = review_agent._skill_nudge_interval = 0
@@ -1123,8 +1098,9 @@ def build_cache_parity_fork(
     review_agent._end_session_on_close = False
     review_agent._session_db = review_agent.persistence = None
     review_agent.session_id = agent.session_id
-    # No DB, so the fork can't walk to the root itself: plugin tool hooks get the parent's conversation.
-    review_agent._inherited_conversation_id = conversation_id(agent)
+    # Routed or not, the fork replays the parent's rows: the signed blocks the parent retired or had refused stay
+    # out (a copy), and the request's own route decides whether any suppression applies.
+    inherit_rejected_thinking(review_agent, agent)
     # Same model only: share the warm cached system prompt (~26% cost cut; a rebuilt prompt misses
     # the byte-exact prefix key) and pin session_start so any re-render (compression, plugin
     # hooks) stays byte-identical.
@@ -1142,25 +1118,9 @@ def build_cache_parity_fork(
         # the fork does not rebuild the tier and place a breakpoint the parent never sent.
         review_agent._static_rebuild_failed_for = getattr(agent, "_static_rebuild_failed_for", None)
         review_agent.session_start = agent.session_start
-        # Cache-scope parity (#109964): the fork shares the parent's physical session_id and
-        # byte-identical prefix, but is _persist_disabled (declared scope fails closed) and
-        # _session_db=None (lineage walk skipped) — so BOTH cache-identity resolvers keyed it
-        # into a different bucket than the gateway parent, costing one cold ~full-context
-        # request per review. Inherit the parent's ALREADY-RESOLVED scope once, here: no DB
-        # access from the fork, persistence stays fully detached, and both consumers (the
-        # affinity header via set_affinity_scope and the body prompt_cache_key via
-        # cache_scope_id) resolve the parent's bucket together. Routed (different-model)
-        # forks do NOT inherit: their prefix is cache-cold anyway.
-        inherited_scope = resolve_prompt_cache_scope_safe(agent)
-        if inherited_scope:
-            review_agent._inherited_cache_scope = inherited_scope
-        # Slot-keyed caches (xAI): once the review's OWN compaction rewrites its transcript, its
-        # divergent stream would evict the parent's server slot, so the resolver then derives
-        # ``<scope>::review``. /btw never tags: one prefix-extension call cannot diverge.
-        if write_origin == "background_review":
-            review_agent._prompt_cache_fork_tag = "review"
-        # Same reason for the Portal ``conversation=`` tag: with no DB the fork's own
-        # _conversation_root_id() falls back to the parent's PHYSICAL id, so after a compression
+        inherit_videos(review_agent, agent)
+        # Same reason as the inherited cache scope (_fork_identity), for the Portal ``conversation=`` tag: with no
+        # DB the fork's own _conversation_root_id() falls back to the parent's PHYSICAL id, so after a compression
         # rotation the review's usage was attributed to a different conversation than its parent.
         review_agent._cached_conversation_root = agent._conversation_root_id()
         _inherit_parent_tool_surface(review_agent, agent)
@@ -1334,9 +1294,11 @@ def _media_kind_of(mime: str) -> Optional[str]:
     return next((kind for kind in _NATIVE_MEDIA_KINDS if (mime or "").lower().startswith(f"{kind}/")), None)
 
 
-def _review_media_modes(provider: str, model: str, api_mode: str, requested_provider: str) -> dict[str, str]:
-    """``{kind: "native"|"text"}`` for a review fork on this route — the decision a turn on the same
-    route gets (``agent/image_routing.py``, ``agent/media_input.py``). Fails closed to ``text``."""
+def _review_media_modes(
+    provider: str, model: str, api_mode: str, requested_provider: str, base_url: str = "",
+) -> dict[str, str]:
+    """``{kind: "native"|"text"}`` for a fork on this route and endpoint, matching the turn's own
+    decision (``agent/image_routing.py``, ``agent/media_input.py``). Fails closed to ``text``."""
     modes = dict.fromkeys(_NATIVE_MEDIA_KINDS, "text")
     if api_mode == "codex_app_server":
         return modes
@@ -1345,10 +1307,11 @@ def _review_media_modes(provider: str, model: str, api_mode: str, requested_prov
         from agent.media_input import decide_media_input_mode
         from hermes_cli.config import load_config
         cfg = load_config()
-        modes["image"] = decide_image_input_mode(provider, model, cfg, requested_provider=requested_provider)
+        modes["image"] = decide_image_input_mode(
+            provider, model, cfg, requested_provider=requested_provider, base_url=base_url or None)
         for kind in ("audio", "video"):
             modes[kind] = decide_media_input_mode(kind, provider, model, cfg, requested_provider=requested_provider,
-                                                  api_mode=api_mode)
+                                                  api_mode=api_mode, base_url=base_url or None)
     except Exception:
         logger.debug("review fork media routing decision failed; treating media as unsupported", exc_info=True)
     return modes
@@ -1364,7 +1327,8 @@ def check_review_media(agent: Any, media: list[tuple[str, str]], task_cfg: Optio
         return
     rt = _resolve_review_runtime(agent, task_cfg)
     requested = "" if rt.get("routed") else (getattr(agent, "requested_provider", "") or "")
-    modes = _review_media_modes(rt.get("provider") or "", rt.get("model") or "", rt.get("api_mode") or "", requested)
+    modes = _review_media_modes(
+        rt.get("provider") or "", rt.get("model") or "", rt.get("api_mode") or "", requested, rt.get("base_url") or "")
     _refuse_missing(rt, kinds, modes)
 
 
@@ -1435,7 +1399,8 @@ def prepare_review_media(agent: Any, media: list[tuple[str, str]],
         return PreparedReviewMedia(media or [], [], "")
     rt = _resolve_review_runtime(agent, task_cfg)
     requested = "" if rt.get("routed") else (getattr(agent, "requested_provider", "") or "")
-    modes = _review_media_modes(rt.get("provider") or "", rt.get("model") or "", rt.get("api_mode") or "", requested)
+    modes = _review_media_modes(
+        rt.get("provider") or "", rt.get("model") or "", rt.get("api_mode") or "", requested, rt.get("base_url") or "")
     _refuse_missing(rt, kinds, modes)
     return _prepare_media_parts(list(media), modes)
 
@@ -1447,9 +1412,10 @@ def _review_user_message(review_agent: Any, text: str, media: Optional[list[tupl
     if not isinstance(media, PreparedReviewMedia):
         if not media or not any(_media_kind_of(mime) for _p, mime in media):
             return text
-        modes = _review_media_modes(getattr(review_agent, "provider", "") or "", getattr(review_agent, "model", "") or "",
-                                    getattr(review_agent, "api_mode", "") or "",
-                                    getattr(review_agent, "requested_provider", "") or "")
+        modes = _review_media_modes(
+            getattr(review_agent, "provider", "") or "", getattr(review_agent, "model", "") or "",
+            getattr(review_agent, "api_mode", "") or "", getattr(review_agent, "requested_provider", "") or "",
+            getattr(review_agent, "base_url", "") or "")
         media = _prepare_media_parts(list(media), modes)
     if not media.parts:
         return text
@@ -1470,8 +1436,8 @@ def _run_review_fork(
         agent, task_cfg, max_iterations=_REVIEW_MAX_ITERATIONS)
     st.review_agent._review_attended = explicit
     skip_skills = not explicit and _plugin_skips_skill_review(agent, st.review_agent, _routed, review_memory)
-    if skip_skills and not review_memory:
-        # Skill-only automatic review vetoed: no provider request is ever made.
+    if skip_skills and (not review_memory or prompt is _SHORT_CHAT_REVIEW_PROMPT):
+        # Skill-only automatic review vetoed (memory only joined a short chat's): no provider request is ever made.
         logger.info("Background skill review skipped by a pre_background_review plugin hook (model %s/%s)",
                     getattr(st.review_agent, "provider", None), getattr(st.review_agent, "model", None))
         _release_fork_clients(st.review_agent)
@@ -1520,7 +1486,10 @@ def _run_review_fork(
                     "management tools. Other tools will be denied "
                     "at runtime — do not attempt them." + prompt_extra
                 ), media),
-                conversation_history=_digest_history(messages_snapshot) if _routed else messages_snapshot,
+                conversation_history=_digest_history(
+                    messages_snapshot,
+                    memory_prompt=getattr(agent, "_cached_system_prompt", None) if review_memory else None,
+                ) if _routed else messages_snapshot,
             )
             if review_run is not None and isinstance(result, dict) and result.get("completed"):
                 review_run.examined = True
@@ -1532,6 +1501,10 @@ def _run_review_fork(
         if st.review_agent is not None:
             st.review_usage.update(_snapshot_review_usage(st.review_agent))
             _record_review_usage_to_parent(agent, st.review_usage, store=st.store)
+        if review_run is not None and st.review_usage.get("api_calls"):
+            # It got a model reply and may have written: owing it again could repeat the edit, and a fast
+            # conversation would pay for a new partial review every turn.
+            review_run.owed_scope = None
         # Publish completion as soon as the provider-capable phase has returned or startup
         # cancellation has fenced it out (unregister + finish are identity-scoped and idempotent).
         _track_review_fork(agent, st.review_agent, register=False)
@@ -1539,6 +1512,54 @@ def _run_review_fork(
     st.review_messages = list(getattr(st.review_agent, "_session_messages", []))
     _release_fork_clients(st.review_agent)
     st.review_agent = None
+
+
+def _user_taught_nothing(
+    agent: Any, messages_snapshot: list[dict], task_cfg: Optional[dict[str, Any]],
+    review_run: Optional[_BackgroundReviewRun], store: Any,
+) -> bool:
+    """One small call on the review's own route: did the user's messages hold nothing to keep? Any answer but a
+    no, an error or a cancel reads as False."""
+    from agent.auxiliary_client import AuxiliaryExplicitCancellation, aux_interrupt_protection, call_llm
+    from agent.chat_completion_helpers import _provider_preferences_for_agent
+    from agent.message_metadata import data_use_requirement
+
+    said, rt = user_lines(messages_snapshot), _resolve_review_runtime(agent, task_cfg)
+    if not said or not rt["base_url"]:  # without its endpoint the call could resolve to another provider
+        return False
+    # Limits the user set for their requests (OpenRouter's data_collection, extra headers) reach the review, not this call.
+    if rt["request_overrides"] or (not rt["routed"] and _provider_preferences_for_agent(agent)):
+        return False
+    accounting = set_accounting_context(agent._session_db, agent.session_id, persistence=store)
+    try:
+        with aux_interrupt_protection(cancel_event=review_run.cancel_requested if review_run else None):
+            response = call_llm(
+                task="background_review", **{key: rt[key] for key in ("provider", "model", "base_url", "api_key", "api_mode")},
+                main_runtime=agent._current_main_runtime(), messages=[{"role": "user", "content": _ASK_FIRST_PROMPT + said}],
+                temperature=0, max_tokens=_ASK_FIRST_MAX_TOKENS, data_use=data_use_requirement(messages_snapshot),
+                fallback=False)
+        answer = agent._strip_think_blocks(response.choices[0].message.content or "")
+        return re.fullmatch(r"\W*no\W*", answer, re.IGNORECASE) is not None  # not "nothing" or "not sure"
+    except (Exception, AuxiliaryExplicitCancellation) as exc:  # health: allow BLE001 -- a failed question never costs a review
+        logger.info("Question before the background review got no answer: %s", exc)
+        return False
+    finally:
+        reset_accounting_context(accounting)
+
+
+def _prompt_after_asking(
+    agent: Any, messages_snapshot: list[dict], prompt: str, task_cfg: Optional[dict[str, Any]],
+    review_run: Optional[_BackgroundReviewRun], store: Any, review_memory: bool,
+) -> Optional[str]:
+    """What is left to review once the user's messages were looked at: ``prompt``, only memory's own due review, or None."""
+    if not _user_taught_nothing(agent, messages_snapshot, task_cfg, review_run, store):
+        return None if review_run and review_run.cancel_requested.is_set() else prompt
+    logger.info("Background skill review skipped: the user's messages hold nothing to keep")
+    memory_due = review_memory and not before_memory_trigger(agent)  # else it only joined the skill review
+    if review_run:
+        review_run.skills_settled, review_run.examined = True, not memory_due
+        review_run.owed_scope = review_run.owed_scope and (memory_due, False)
+    return getattr(agent, "_MEMORY_REVIEW_PROMPT", _MEMORY_REVIEW_PROMPT) if memory_due else None
 
 
 def _publish_review_summary(agent: Any, actions: list[str]) -> None:
@@ -1553,6 +1574,7 @@ def _run_review_in_thread(
     agent: Any, messages_snapshot: list[dict], prompt: str,
     task_cfg: Optional[dict[str, Any]] = None, review_run: Optional[_BackgroundReviewRun] = None,
     review_memory: bool = False, explicit: bool = False, media: Optional[list[tuple[str, str]]] = None,
+    ask_first: bool = False,
 ) -> None:
     """Daemon-thread worker: build the fork, run the prompt, surface the action summary via
     ``agent._safe_print`` / ``background_review_callback``. ``review_run`` (from
@@ -1595,8 +1617,15 @@ def _run_review_in_thread(
         # to devnull and leaves all other threads on the real streams.
         from tools.skills_tool import bind_turn_secret_capture
         with thread_scoped_silence(), bind_turn_secret_capture(_bg_review_skip_secret):
+            if ask_first:
+                left = _prompt_after_asking(agent, messages_snapshot, prompt, task_cfg, review_run, st.store, review_memory)
+                if left is None:
+                    return
+                prompt = left
             _run_review_fork(agent, messages_snapshot, prompt, task_cfg, review_run, st, review_memory, explicit,
                              media=media)
+        # Muting controls delivery, not the outcome recorded in the completion log.
+        mode = str(getattr(agent, "memory_notifications", "on") or "on").lower()
         # A buggy/legacy tool response shape must NOT take down the whole review (the outer
         # except would discard every action the fork DID complete), so coerce to an empty list.
         try:
@@ -1610,8 +1639,7 @@ def _run_review_in_thread(
             # empty actions list so the partial valid actions from earlier in the messages are returned
             # instead.
             actions = summarize_background_review_actions(
-                st.review_messages, messages_snapshot,
-                notification_mode=getattr(agent, "memory_notifications", "on"),
+                st.review_messages, messages_snapshot, notification_mode="on" if mode == "off" else mode,
             )
         except Exception as e:
             logger.warning(
@@ -1622,7 +1650,7 @@ def _run_review_in_thread(
             )
             actions = []
         _log_review_completion(st.review_usage, _classify_review_result(actions))
-        if actions:
+        if actions and mode != "off":
             _publish_review_summary(agent, actions)
     except Exception as e:
         logger.warning("Background memory/skill review failed: %s", e)
@@ -1656,7 +1684,7 @@ def spawn_background_review_thread(
     agent: Any, messages_snapshot: list[dict], review_memory: bool = False,
     review_skills: bool = False, focus: Optional[str] = None,
     task_cfg: Optional[dict[str, Any]] = None, review_run: Optional[_BackgroundReviewRun] = None,
-    explicit: bool = False, media: Optional[list[tuple[str, str]]] = None,
+    explicit: bool = False, media: Optional[list[tuple[str, str]]] = None, ask_first: bool = False,
 ):
     """Return ``(target, prompt)``; the caller builds the ``threading.Thread`` so test patches of
     ``run_agent.threading.Thread`` keep working. ``focus`` (``/refine [instructions]``) is appended
@@ -1664,12 +1692,16 @@ def spawn_background_review_thread(
     ``auxiliary.background_review`` block; when omitted it is read once here. ``explicit``
     (/refine) propagates to the fork's write origin so user-requested reviews keep the full
     memory operation set. ``media`` (/refine evidence, ``(path, mime)`` pairs) rides the fork's
-    request as native parts; callers check it first with :func:`check_review_media`."""
+    request as native parts; callers check it first with :func:`check_review_media`.
+    ``ask_first``: a small model call may find that there is nothing to review (:func:`_prompt_after_asking`)."""
     if task_cfg is None:
         task_cfg = _background_review_task_config()
     # Per-agent overrides (agent._MEMORY_REVIEW_PROMPT etc.) keep working.
     name = _PROMPT_NAME_BY_SCOPE[(review_memory, review_skills)]
     prompt = getattr(agent, name, globals()[name])
+    if prompt is _COMBINED_REVIEW_PROMPT and not (explicit or focus) and before_memory_trigger(agent):
+        skill_prompt = getattr(agent, "_SKILL_REVIEW_PROMPT", _SKILL_REVIEW_PROMPT)
+        prompt = _SHORT_CHAT_REVIEW_PROMPT if skill_prompt is _SKILL_REVIEW_PROMPT else skill_prompt
     if focus := (focus or "").strip():
         prompt = (
             f"{prompt}\n\nThe user explicitly requested this review with the following "
@@ -1678,6 +1710,8 @@ def spawn_background_review_thread(
 
     def _target() -> None:  # resolves _run_review_in_thread at call time (tests patch it)
         kwargs = {"media": _media_arg(media)} if media else {}  # (tests patch with the historical signature)
+        if ask_first:
+            kwargs["ask_first"] = True
         _run_review_in_thread(
             agent, messages_snapshot, prompt, task_cfg=task_cfg, review_run=review_run,
             review_memory=review_memory, explicit=explicit, **kwargs)

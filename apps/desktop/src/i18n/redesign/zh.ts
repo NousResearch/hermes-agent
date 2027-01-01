@@ -3,7 +3,7 @@ import type { RedesignOverlay } from './types'
 // Simplified Chinese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const zhRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: '此收件箱显示此智能体的例行任务发送到这里的结果。可在“例行任务”中查看例行任务的投递设置和最近运行。',
+    emptyDesc: '此收件箱显示例行任务发送到这里的结果。可在“例行任务”中查看例行任务的投递设置和最近运行。',
     newResultsTitle: (count: number) => `${count} 条新的例行任务结果`
   },
   sharedMetrics: {
@@ -300,6 +300,11 @@ export const zhRedesign: RedesignOverlay = {
       incompleteToken: '切换到远程前，请输入远程 URL 和对话 token。',
       incompleteTokenTest: '测试前，请输入远程 URL 和对话 token。'
     },
+    providers: {
+      openDefaultProfile: '打开默认智能体的账号',
+      removeInherited: (provider, command) =>
+        `${provider} 的登录保存在默认智能体中，请在那里断开连接。运行 \`${command}\` 可为本智能体单独登录。`
+    },
     profileScope: {
       editsProfile: profile => `此页面的更改将应用于智能体“${profile}”。`
     },
@@ -351,11 +356,11 @@ export const zhRedesign: RedesignOverlay = {
     toolsets: {
       browserRealProfile: {
         description:
-          '将默认浏览器的登录信息和 Cookie 复制到托管快照中，智能体使用该快照进行浏览，应用内浏览器也会用它们登录。绝不会直接打开你的真实配置文件。将应用于新对话。',
+          '将你浏览器的登录信息和 Cookie 复制到托管快照中，智能体使用该快照进行浏览，应用内浏览器也会用它们登录。绝不会直接打开你的真实配置文件。将应用于新对话。',
         prompt: {
-          body: '让智能体使用默认浏览器配置文件的快照进行浏览，无论是智能体自身还是应用内浏览器标签页，网站打开时即已登录。'
+          body: '让智能体使用你浏览器配置文件的快照进行浏览，无论是智能体自身还是应用内浏览器标签页，网站打开时即已登录。'
         },
-        enabledMessage: '新对话将使用默认浏览器配置文件的快照进行浏览。',
+        enabledMessage: '新对话将使用你浏览器配置文件的快照进行浏览。',
         disabledMessage: '配置文件快照将被删除，应用内浏览器也会退出这些登录；新对话使用干净的浏览器。'
       },
       modelSelectedMessage: model => `${model} 将应用于新对话。`,
@@ -504,6 +509,11 @@ export const zhRedesign: RedesignOverlay = {
     sharedListenerUrl: '可通过以下地址访问',
     hintGatewayStopped: '在状态栏启动 Hermes 以建立连接。',
     gatewayStopped: '消息服务已停止',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `此插件需要 Python 包 ${module}，但尚未安装。请更新或重新安装插件，然后重启 Hermes。`,
+      pluginNotLoaded: '无法加载此插件。原因请查看 Hermes 日志。'
+    },
     restartToApply: '此更改将在 Hermes 重启后生效。',
     restartToReconnect: '新凭据将在 Hermes 重启后生效。',
     appliedLive: '已应用，无需重启 Hermes。',
@@ -672,6 +682,8 @@ export const zhRedesign: RedesignOverlay = {
       showAllCount: count => `显示全部 ${count} 个对话`
     },
     row: {
+      pinFailed: '无法置顶对话',
+      unpinFailed: '无法取消置顶对话',
       ownedByProfile: profile => `智能体：${profile}`,
       copyIdFailed: '无法复制对话 ID',
       sessionActions: '对话操作',
@@ -892,6 +904,9 @@ export const zhRedesign: RedesignOverlay = {
       },
       gatewayDisconnected: '机器未连接',
       allowSession: '允许本对话',
+      spoken: {
+        allowedSession: target => `本对话已允许：${target}`
+      },
       alwaysDescription: pattern =>
         `这会将“${pattern}”模式加入永久允许列表 (~/.hermes/config.yaml)。智能体对类似命令将不再询问，包括当前对话和未来对话。`
     },
@@ -907,6 +922,21 @@ export const zhRedesign: RedesignOverlay = {
       reloadFailed: '服务器已保存，但重新加载 MCP 工具失败 — 将在下个对话加载'
     },
     tool: {
+      cronRow: {
+        running: '正在设置例行任务',
+        leftOutUnnamed: '未选择例行任务',
+        done: {
+          create: name => `已设置“${name}”`,
+          remove: name => `已删除“${name}”`
+        },
+        unnamed: {
+          create: '例行任务已设置',
+          update: '例行任务已更新',
+          remove: '例行任务已删除',
+          pause: '例行任务已暂停',
+          resume: '例行任务已恢复'
+        }
+      },
       titles: {
         cronjob: {
           done: '例行任务',

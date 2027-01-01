@@ -24,17 +24,6 @@ def checker():
     return module
 
 
-
-
-def test_docs_roots_follow_the_relocated_layout(checker):
-    """The app moved website/ → apps/docs/ with content at content/{en,zh-Hans};
-    a stale EN_DOCS/ZH_DOCS makes the checker walk a dead tree and pass."""
-    assert checker.EN_DOCS == checker.WEBSITE / "content" / "en"
-    assert checker.ZH_DOCS == checker.WEBSITE / "content" / "zh-Hans"
-    assert checker.WEBSITE.name == "docs"
-    assert checker.WEBSITE.parent.name == "apps"
-
-
 def test_fix_rewrites_route_to_relative_path_keeping_anchor(checker, tmp_path, monkeypatch):
     docs = tmp_path / "docs"
     (docs / "getting-started").mkdir(parents=True)

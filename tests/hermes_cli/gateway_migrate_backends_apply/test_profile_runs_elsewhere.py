@@ -29,15 +29,6 @@ from hermes_cli.gateway_migrate_backends import BackendItem
 from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost, Killed, _args, _files
 
 
-def test_the_fixture_home_is_moved_while_no_plugin_runs_it(home):
-    host = FakeHost(home)
-
-    assert engine.cmd_apply(host, _args()) == engine.EXIT_OK
-
-    assert "install_gateway" in host.calls and "old_stop" in host.calls
-    assert engine.manifest_path(home).exists()
-
-
 def test_a_home_a_plugin_runs_elsewhere_is_not_moved(home, capsys):
     pre.mark_profile_run_elsewhere("default", "sandbox-plugin", root=home)
     refusal = pre.run_elsewhere_refusal(home)

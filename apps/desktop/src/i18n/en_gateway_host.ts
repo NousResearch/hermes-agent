@@ -7,6 +7,8 @@ export const enGatewayHost: GatewayHostTranslations = {
   webappHostTitle: 'Hermes host',
   webappHostDesc:
     'The Webapp always runs on the Hermes host that serves it. The saved connections below are this machine\'s list, shared with the Hermes Desktop app; other gateways are reached through this host.',
+  useTokenInstead: 'Use a session token instead',
+  signInInstead: 'Sign in instead',
   webappOauthPaste: {
     title: 'Finish signing in',
     description:
@@ -53,6 +55,9 @@ export const enGatewayHost: GatewayHostTranslations = {
     modeLanDetail: url => `Devices on your Wi-Fi open ${url}. Use it only on a network you trust.`,
     lanUnencrypted: 'The connection is not encrypted: others on this network could read what you send and receive.',
     noLan: 'This computer has no network address other devices can reach.',
+    lanMovedTitle: 'Address changed',
+    lanMoved: origin =>
+      `Sign-in is still registered for ${origin}, an address this computer no longer has, so other devices can't sign in. Choose Stop, then Start, to register the new address.`,
     modePublic: 'My own URL',
     modePublicDetail: port =>
       `An HTTPS address you already run, such as Tailscale Serve or a tunnel, forwarding to http://127.0.0.1:${port}.`,

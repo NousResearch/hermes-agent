@@ -1,0 +1,19 @@
+name: nophish
+title: nophi.sh
+repo: https://github.com/nophi-sh/nophish-mcp
+sha: "1394701e43fade49ce888219b6a2bf3b5f5c2a50"
+subdir: hermes
+version: "1.0.0"
+description: "nophi.sh's hosted MCP server for phishing simulations and security awareness training for small and mid-sized companies (Streamable HTTP at https://app.nophi.sh/mcp, OAuth sign-in with your nophi.sh account through `hermes mcp login nophish`, no keys in config): check a domain's SPF, DKIM and DMARC records and analyse pasted email headers without an account; after sign-in, read the security score and campaign results, manage people, templates and landing pages, draft and launch phishing simulations, assign courses and review the emails employees reported. Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure — hosted-only connector with no local code; every tool call goes to app.nophi.sh, and account tools read or change data in the nophi.sh organization you sign in to, including employee names, email addresses and simulation results, which also reach your model. It can send simulated phishing emails to your organization's people, turn on automatic campaigns, create imitation sign-in pages, and send course enrollment and reminder emails. nophi.sh says simulations only go to addresses on your organization's verified domains; Hermes does not check this. The package marks the server untrusted, so Hermes asks before each tool call. Use it only for an organization you are authorized to test. Hermes stores and refreshes the OAuth token. The tools are served by the remote server and can change without a plugin update."
+maintainer: nophi.sh
+tier: community
+category: tools
+docs_url: https://github.com/nophi-sh/nophish-mcp/tree/main/hermes#readme
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

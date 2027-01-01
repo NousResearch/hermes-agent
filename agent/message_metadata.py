@@ -8,11 +8,13 @@ from contextvars import ContextVar
 from time import time as wall_time
 from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeVar
 
+from session_rules.reply_media import REPLY_DISPLAY_KEYS
 from session_rules.turns import (
     ABSORBED_MESSAGE_UIDS, INFLIGHT_TASK_RESTATEMENT, MERGED_DURABLE_ROWS, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, MESSAGE_UID,
-    RETIRED_DURABLE_ROWS, TOOL_CALL_UIDS, TURN_TOKEN, TYPED_ASK, UNNAMED_DURABLE_ROWS, WITHHELD_PROMPT,
+    RETIRED_DURABLE_ROWS, TOOL_CALL_UID, TOOL_CALL_UIDS, TURN_TOKEN, TYPED_ASK, UNNAMED_DURABLE_ROWS, WITHHELD_PROMPT,
     _display_metadata_str, index_tool_call_uids, resolve_tool_call_uid, stamp_message_uid, withheld_prompt_text,
 )
+from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 
 
 # These fields describe Hermes' durable record and timeline display, not
@@ -25,13 +27,13 @@ from session_rules.turns import (
 DB_ROW_SNAPSHOT = "_db_row_snapshot"
 CANONICAL_ROW = "_canonical_row"
 # Set on a batch row, never a live dict, for a known durable UID or a retry of a locally reserved
-# tool-batch UID. The writer still checks the active row and payload; a copied UID proves nothing.
+# UID. The writer still checks the active row and payload; a copied UID proves nothing.
 RESTORED_FROM_STORE = "_restored_from_store"
-# Set beside it, on a batch row only, while the reserved tool-batch write it retries is unacknowledged.
+# Set beside it, on a batch row only, while the reserved write it retries is unacknowledged (any batch:
+# the name predates tool-free reservations and stays, being the store's wire key).
 TOOL_WRITE_RETRY = "_tool_write_retry"
 REPAIR_BOOKKEEPING_FIELDS = frozenset({DB_ROW_SNAPSHOT, CANONICAL_ROW, RESTORED_FROM_STORE, TOOL_WRITE_RETRY})
 
-TOOL_CALL_UID = "_tool_call_uid"
 # The producing turn's token on a row the agent appends during that turn (in memory only): a flush collects the uid
 # of a row into ``_current_turn_uids`` only when it carries the current turn's token, never by position or text.
 _CURRENT_TURN_TOKEN: ContextVar[Optional[str]] = ContextVar("hermes_current_turn_token", default=None)
@@ -48,6 +50,9 @@ PERSISTENCE_ONLY_MESSAGE_FIELDS = frozenset(
 
 # Connector data-use requirement on a tool message; persisted inside ``display_metadata``, never sent to a model.
 DATA_USE = "data_use"
+# Request-local recall ownership (memory_context.recall_spans): set on a request's own copy of a row whose provenance
+# attests the recall it injected, carried by merged_user_copy, read by native retention; never sent, never priced.
+RECALL_SPANS = "_recall_spans"
 
 
 def _set_display_metadata_key(message: MutableMapping[str, Any], key: str, value: Any) -> None:
@@ -59,6 +64,22 @@ def _set_display_metadata_key(message: MutableMapping[str, Any], key: str, value
 def data_use_requirement(messages: Any) -> frozenset[str]:
     """The union of ``data_use`` over *messages*: what the model receiving them must guarantee."""
     return frozenset(r for m in messages or () if isinstance(m, Mapping) for r in m.get(DATA_USE) or ())
+
+
+def merged_user_copy(first: dict, second: dict, content: Any) -> dict:
+    """Keep both rows' request requirements without changing the stored history."""
+    merged = {**first, "content": content}
+    if second.get("_delegated_brief"):
+        merged["_delegated_brief"] = True
+    if second.get(DATA_USE):
+        merged[DATA_USE] = sorted(data_use_requirement((first, second)))
+    if RECALL_SPANS in first or RECALL_SPANS in second:
+        from agent.memory_context import merged_recall_spans
+
+        merged.pop(RECALL_SPANS, None)  # only the spans this request minted carry over (a foreign value never does)
+        if spans := merged_recall_spans(first, second, content):
+            merged[RECALL_SPANS] = spans
+    return merged
 
 
 def without_data_use(messages: list) -> list:
@@ -152,7 +173,7 @@ def drop_request_reasoning_tokens(messages: Any) -> None:
 # Replay carriers the preflight estimate prices at 0, exactly as the compaction tail walk does (opaque signatures,
 # duplicate reasoning copies, ordered sidecars); a mismatch between the two estimates loops compaction.
 _UNPRICED_CORE_FIELDS = frozenset({"_anthropic_content_blocks", "reasoning_details", "extra_content",
-                                   "bedrock_content_blocks", DATA_USE, REQUEST_REASONING_TOKENS})
+                                   "bedrock_content_blocks", DATA_USE, REQUEST_REASONING_TOKENS, RECALL_SPANS})
 
 
 def unpriced_replay_fields() -> frozenset[str]:
@@ -219,11 +240,26 @@ def typed_ask_fields(msg: Mapping[str, Any]) -> Optional[dict]:
 
 def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
-    multimodal turn's flattened injected context back)."""
+    multimodal turn's flattened injected context back), a live-voice row's spoken transcript,
+    which in-agent compaction reads (session_rules/voice_transcripts.py::user_row_content), and what a
+    reply is shown with (session_rules/reply_media.py), which a compaction writes onto the row's new copy."""
     fields = scaffolding_replay_fields(msg)
     if (typed := typed_ask_text(msg)) is not None:
         fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
+    metadata = msg.get("display_metadata")
+    if isinstance(metadata, dict) and isinstance(spoken := metadata.get(VOICE_TRANSCRIPT_METADATA_KEY), str):
+        fields["display_metadata"] = {**fields.get("display_metadata", {}), VOICE_TRANSCRIPT_METADATA_KEY: spoken}
+    if msg.get("role") == "assistant" and isinstance(metadata, dict) and (
+            shown := {key: metadata[key] for key in REPLY_DISPLAY_KEYS if metadata.get(key)}):
+        fields["display_metadata"] = {**fields.get("display_metadata", {}), **shown}
     return fields
+
+
+def replayed_display_fields(msg: Mapping[str, Any]) -> dict:
+    """``replay_metadata_fields`` plus the row's own display marks. A compaction writes the replayed view back,
+    so a hidden reply or a background notice must still say so there; no request ever carries these fields."""
+    marks = {key: msg[key] for key in ("display_kind", "display_metadata") if msg.get(key)}
+    return {**replay_metadata_fields(msg), **marks}
 
 
 def is_compaction_scaffolding(msg: Mapping[str, Any]) -> bool:
@@ -268,22 +304,36 @@ def tool_call_uid_from_history(messages: list[dict], tool_index: int, owners: di
     from session_rules.turns import tool_result_id_variants
 
     result_variants = set(tool_result_id_variants(tool_call_id))
-    for prior_index in range(tool_index - 1, -1, -1):  # no messages[:i] copy: this runs per flushed result
+    tool_row = messages[tool_index] if isinstance(messages[tool_index], dict) else {}
+    tool_name = tool_row.get("tool_name") or tool_row.get("name")
+    prior_index = tool_index - 1
+    while prior_index >= 0:
         prior = messages[prior_index]
         if not isinstance(prior, dict):
+            prior_index -= 1
             continue
         if prior.get("role") == "user":
             return None  # a tool result never pairs across a user turn
         if prior.get("role") != "assistant":
+            prior_index -= 1
             continue
-        if (entry := owners.get(id(prior))) is None:
+        # Collect the full contiguous assistant run ending at prior_index so separate-row and
+        # folded-row representations resolve identically.
+        run_start = prior_index
+        while run_start > 0 and isinstance(messages[run_start - 1], dict) and messages[run_start - 1].get("role") == "assistant":
+            run_start -= 1
+        cache_key = id(messages[run_start]) if run_start == prior_index else (id(messages[run_start]), id(prior))
+        if (entry := owners.get(cache_key)) is None:
             index: dict = {}
-            entry = owners[id(prior)] = (index_tool_call_uids(index, prior), index)
+            named_acc: set = set()
+            for idx_o, offset in enumerate(range(run_start, prior_index + 1)):
+                named_acc.update(index_tool_call_uids(index, messages[offset], extend=(idx_o > 0)))
+            entry = owners[cache_key] = (frozenset(named_acc), index)
         named, index = entry
         if result_variants.isdisjoint(named):
+            prior_index = run_start - 1
             continue
-        # The nearest assistant naming this id owns the result: its uid, or none if it has no map (legacy).
-        return resolve_tool_call_uid(index, tool_call_id)
+        return resolve_tool_call_uid(index, tool_call_id, tool_name=tool_name)
     return None
 
 _Message = TypeVar("_Message", bound=MutableMapping[str, Any])

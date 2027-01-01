@@ -6,7 +6,22 @@
     "composite": true,
     "noEmit": false
   },
-  "files": ["electron/backend-discovery.ts"],
-  "include": ["e2e", "playwright.config.ts", "../../tests-js/scripts", "../../tests/install/e2e-assets/desktop-smoke.ts"],
+  "files": [
+    "electron/backend-discovery.ts",
+    "src/lib/preview-secret.ts",
+    "src/lib/preview-act/act-in-page.ts",
+    "src/lib/preview-act/aim.ts",
+    "src/lib/preview-act/click-only.ts",
+    "src/lib/preview-act/dropdown.ts",
+    "src/lib/preview-act/identity.ts",
+    "src/lib/preview-act/naming.ts",
+    "src/lib/preview-act/page-text.ts",
+    "src/lib/preview-act/sight.ts",
+    "src/lib/preview-act/spots.ts",
+    "src/lib/preview-act/targets.ts",
+    "src/lib/preview-act/types.ts",
+    "src/lib/preview-act/visibility.ts"
+  ],
+  "include": ["e2e", "../../tests-js/scripts", "../../tests/install/e2e-assets/desktop-smoke.ts"],
   "exclude": ["src", "electron"]
 }

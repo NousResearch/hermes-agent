@@ -408,6 +408,7 @@ class SessionLifecycleMixin(SessionStoreHost):
             if not entry.active_turn_token:
                 return False
             if _is_live_turn_marker(entry, epoch_now, max_age_seconds):
+                entry.resume_turn_started_at = entry.active_turn_started_at
                 if entry.resume_pending:
                     # A drain-timeout marker is more specific; keep it.
                     if entry.last_resume_marked_at is None:
@@ -443,6 +444,7 @@ class SessionLifecycleMixin(SessionStoreHost):
             entry.resume_pending = True
             entry.resume_reason = reason
             entry.last_resume_marked_at = _now()
+            entry.resume_turn_started_at = entry.active_turn_started_at
         return self._update_entry(session_key, _apply)
 
     def clear_resume_pending(self, session_key: str) -> bool:

@@ -2,7 +2,7 @@
  * Whether the composer predicts what you are about to type.
  *
  * On by default: typing the start of a prompt sent before shows the rest as
- * dim ghost text (right arrow / End takes it), and an empty composer shows the
+ * dim ghost text (Tab / right arrow / End takes it), and an empty composer shows the
  * gateway's next-message suggestion as its placeholder. Off paints neither,
  * leaving those keys to the editor and skipping the history fetch, so the
  * composer stays quiet while the user types.

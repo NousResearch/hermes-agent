@@ -161,6 +161,35 @@ def test_a_new_child_row_alone_is_a_full_refresh(small):
     assert small.poll() == {**FULL, "seq": 1}
 
 
+
+def test_new_subagent_child_row_stays_delta_and_does_not_move_project_tree(small):
+    small.write(
+        "INSERT INTO sessions(id, source, parent_session_id, started_at, last_activity_at) "
+        "VALUES ('sub1', 'subagent', 's1', 6, 6)"
+    )
+    assert small.poll() == {
+        "profile": "default", "seq": 1, "full_refresh": False, "tree_changed": False, "session_ids": ["sub1"],
+    }
+    small.write("DELETE FROM sessions WHERE id = 'sub1'")
+    assert small.poll() == {
+        "profile": "default", "seq": 2, "full_refresh": False, "tree_changed": False, "deleted_ids": ["sub1"],
+    }
+
+
+def test_top_level_tool_and_branched_tool_still_refresh_project_tree(small):
+    small.write(
+        "INSERT INTO sessions(id, source, started_at, last_activity_at) "
+        "VALUES ('toolroot', 'tool', 7, 7)"
+    )
+    assert small.poll() == {
+        "profile": "default", "seq": 1, "full_refresh": False, "tree_changed": True, "session_ids": ["toolroot"],
+    }
+    small.write(
+        "INSERT INTO sessions(id, source, parent_session_id, model_config, started_at, last_activity_at) "
+        "VALUES ('toolbranch', 'tool', 'toolroot', '{\"_branched_from\":\"toolroot\"}', 8, 8)"
+    )
+    assert small.poll() == {**FULL, "seq": 2}
+
 def test_activity_ties_are_broken_by_newest_start(tmp_path):
     # Every row shares one activity stamp; start times are shuffled against insertion order.
     starts = (3, 9, 1, 7, 5, 0, 8, 2, 6, 4)

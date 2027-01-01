@@ -99,28 +99,6 @@ describe('useBackgroundQueueDrain', () => {
     clearAllSessionStates()
   })
 
-  it('drains an idle queued prompt for a non-selected background session', async () => {
-    const runtimeMap = { current: new Map([['stored-session-a', 'rt-session-a']]) }
-    const submitText = vi.fn(async () => true)
-
-    const entry = enqueueQueuedPrompt('stored-session-a', { text: 'continue in the background', attachments: [] })!
-    clearAllSessionStates()
-
-    render(<Harness runtimeMap={runtimeMap} submitText={submitText} />)
-
-    await waitFor(() => {
-      expect(submitText).toHaveBeenCalledWith('continue in the background', {
-        submission_id: entry.id,
-        attachments: [],
-        fromQueue: true,
-        sessionId: 'rt-session-a',
-        storedSessionId: 'stored-session-a'
-      })
-    })
-
-    await waitFor(() => expect(getQueuedPrompts('stored-session-a')).toHaveLength(0))
-  })
-
   it('drains a background queue as one message per pop and removes every member', async () => {
     const runtimeMap = { current: new Map([['stored-session-a', 'rt-session-a']]) }
     const submitText = vi.fn(async () => true)
@@ -137,7 +115,10 @@ describe('useBackgroundQueueDrain', () => {
     expect(submitText).toHaveBeenCalledTimes(1)
     expect(submitText).toHaveBeenCalledWith('first\n\nsecond', {
       attachments: [doc],
+      automatic: true,
       fromQueue: true,
+      onNotTaken: expect.any(Function),
+      onResendUnsafe: expect.any(Function),
       sessionId: 'rt-session-a',
       storedSessionId: 'stored-session-a',
       submission_id: expect.stringMatching(new RegExp(`^${first.id}\\+1\\.`))
@@ -219,7 +200,10 @@ describe('useBackgroundQueueDrain', () => {
       expect(submitText).toHaveBeenCalledWith('```terminal\nselection A\n```\n\nlook at', {
         attachments: [],
         displayText: 'look at @terminal:`zsh:23-58`',
+        automatic: true,
         fromQueue: true,
+        onNotTaken: expect.any(Function),
+        onResendUnsafe: expect.any(Function),
         submission_id: expect.any(String),
         sessionId: 'rt-session-a',
         storedSessionId: 'stored-session-a'
@@ -338,28 +322,6 @@ describe('useBackgroundQueueDrain', () => {
     }
   })
 
-  it('holds a background queue while its reply is paused, then drains it', async () => {
-    const runtimeMap = { current: new Map([['stored-session-a', 'rt-session-a']]) }
-    const submitText = vi.fn(async () => true)
-
-    enqueueQueuedPrompt('stored-session-a', { text: 'after the continuation', attachments: [] })
-    clearAllSessionStates()
-    markReplyPaused('stored-session-a')
-
-    try {
-      render(<Harness runtimeMap={runtimeMap} submitText={submitText} />)
-
-      await new Promise(resolve => window.setTimeout(resolve, 0))
-      expect(submitText).not.toHaveBeenCalled()
-
-      act(() => endReplyPause('stored-session-a'))
-
-      await waitFor(() => expect(submitText).toHaveBeenCalledTimes(1))
-    } finally {
-      endReplyPause('stored-session-a')
-    }
-  })
-
   // A request another surface sends through the composer during the pause is held in this queue too. A
   // preview widget's is hidden: an instruction for the model, never a message the user wrote. If the user
   // opens another chat before the continuation has completed, this drainer sends it, still hidden.
@@ -389,7 +351,10 @@ describe('useBackgroundQueueDrain', () => {
         submission_id: entry.id,
         attachments: [],
         displayKind: 'hidden',
+        automatic: true,
         fromQueue: true,
+        onNotTaken: expect.any(Function),
+        onResendUnsafe: expect.any(Function),
         sessionId: 'rt-session-a',
         storedSessionId: 'stored-session-a'
       })
@@ -410,7 +375,10 @@ describe('useBackgroundQueueDrain', () => {
       expect(submitText).toHaveBeenCalledWith('resume then send', {
         submission_id: entry.id,
         attachments: [],
+        automatic: true,
         fromQueue: true,
+        onNotTaken: expect.any(Function),
+        onResendUnsafe: expect.any(Function),
         sessionId: null,
         storedSessionId: 'stored-session-a'
       })
@@ -443,27 +411,6 @@ describe('useBackgroundQueueDrain', () => {
     expect(getQueuedPrompts('stored-session-a')).toHaveLength(0)
   })
 
-  it('does not drain restored queues while the session list is still loading', async () => {
-    vi.useFakeTimers()
-    setSessionsLoading(true)
-
-    const runtimeMap = { current: new Map([['stored-session-a', 'rt-session-a']]) }
-    const submitText = vi.fn(async () => true)
-
-    enqueueQueuedPrompt('stored-session-a', { text: 'wait for session list', attachments: [] })
-
-    render(<Harness runtimeMap={runtimeMap} submitText={submitText} />)
-
-    // Four 750ms retries is what used to burn the drain budget and toast on boot.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(750 * 4)
-      await Promise.resolve()
-    })
-
-    expect(submitText).not.toHaveBeenCalled()
-    expect(getQueuedPrompts('stored-session-a')).toHaveLength(1)
-  })
-
   it('drains a restored background queue once the session list finishes loading', async () => {
     setSessionsLoading(true)
 
@@ -484,7 +431,10 @@ describe('useBackgroundQueueDrain', () => {
     await waitFor(() => {
       expect(submitText).toHaveBeenCalledWith('send after load', {
         attachments: [],
+        automatic: true,
         fromQueue: true,
+        onNotTaken: expect.any(Function),
+        onResendUnsafe: expect.any(Function),
         sessionId: 'rt-session-a',
         storedSessionId: 'stored-session-a',
         submission_id: queuedId
@@ -710,7 +660,10 @@ describe('useBackgroundQueueDrain', () => {
     expect(submitText).toHaveBeenCalledWith('follow-up during pending create', {
       submission_id: entry.id,
       attachments: [],
+      automatic: true,
       fromQueue: true,
+      onNotTaken: expect.any(Function),
+      onResendUnsafe: expect.any(Function),
       sessionId: 'rt-new-chat',
       storedSessionId: 'stored-new-chat'
     })

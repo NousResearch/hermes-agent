@@ -20,7 +20,7 @@ from unittest.mock import patch
 
 
 
-import agent.context_compressor as cc_mod
+import agent.compaction.context_compressor as cc_mod
 from agent.gemini_model_family import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
 
 

@@ -120,6 +120,28 @@ def test_a_collection_under_a_lock_the_release_takes_releases_the_handle_once_it
     assert out == "True False"
 
 
+def test_an_unstarted_title_thread_collected_under_a_store_lock_releases_its_store_later(tmp_path):
+    out = _run_bounded(tmp_path, """
+        from agent.title_generator import _title_thread
+        gc.disable()
+        scope = persistence_assembly.profile_scope(home=path.parent)
+        handle = persistence_assembly.open_persistence(scope, eager=True)
+        owner = Owner(_title_thread(print, persistence=handle))
+        handle.close()  # the turn is over: the thread's own reference is the last one
+        del owner
+        before = persistence_assembly._shared[scope.hermes_home_key][1], open_here()
+
+        def collect_under_the_lock():
+            with lockguard._LOCK:
+                gc.collect()
+
+        within_deadline(collect_under_the_lock)
+        released(lambda: not open_here())
+        print(before, open_here())
+    """)
+    assert out == "(1, True) False"
+
+
 @pytest.mark.platforms("posix")
 def test_a_collection_inside_the_replacement_open_releases_the_retired_store(tmp_path):
     out = _run_bounded(tmp_path, """
@@ -242,8 +264,8 @@ def test_a_reaper_that_fails_to_start_leaves_no_handle_behind(tmp_path, monkeypa
         def start(self):
             raise RuntimeError("can't start new thread")
 
-    monkeypatch.setattr(hermes_state, "_reaper", None)
-    monkeypatch.setattr(hermes_state, "_ReaperThread", Unstartable)
+    monkeypatch.setattr(persistence_assembly, "_reaper", None)
+    monkeypatch.setattr(persistence_assembly, "_ReaperThread", Unstartable)
     scope = profile_scope(home=tmp_path)
     anchor = open_persistence(scope, eager=True)
     try:
@@ -273,11 +295,11 @@ def test_a_stand_in_opened_again_after_close_and_dropped_releases_the_new_handle
 def test_a_release_that_raises_leaves_the_reaper_releasing_the_next_handle():
     from contextlib import ExitStack
 
-    hermes_state._ensure_reaper()
+    persistence_assembly.ensure_collected_reaper()
     failing, later, released = ExitStack(), ExitStack(), threading.Event()
     failing.callback(lambda: 1 / 0)
     later.callback(released.set)
-    hermes_state._collected_stacks.put(failing)
-    hermes_state._collected_stacks.put(later)
+    persistence_assembly._collected.put(failing)
+    persistence_assembly._collected.put(later)
     wait_until(released.is_set, timeout=DEADLINE_S, what="the handle queued after a failed release")
-    assert hermes_state._reaper.is_alive()
+    assert persistence_assembly._reaper.is_alive()

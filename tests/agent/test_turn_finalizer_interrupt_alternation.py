@@ -87,14 +87,15 @@ class _StubAgent:
         self.persisted_messages = [dict(m) for m in messages]
 
     # --- harmless no-ops ------------------------------------------------
+    def _fire_turn_finishing(self):
+        pass
+
     def _emit_status(self, *a, **k):
         pass
 
     def _safe_print(self, *a, **k):
         pass
 
-    def _file_mutation_verifier_enabled(self):
-        return False
 
     def _turn_completion_explainer_enabled(self):
         return False

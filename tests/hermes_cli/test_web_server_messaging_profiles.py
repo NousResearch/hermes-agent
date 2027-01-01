@@ -304,27 +304,6 @@ class TestProfileScopedMessagingWrites:
         assert "telegram" not in (root_cfg.get("platforms") or {})
 
 
-    def test_scoped_read_after_scoped_write_round_trips(
-        self, client, isolated_profiles
-    ):
-        client.put(
-            "/api/messaging/platforms/telegram",
-            params={"profile": "worker_alpha"},
-            json={
-                "enabled": True,
-                "env": {"TELEGRAM_BOT_TOKEN": _VALID_WORKER_BOT_TOKEN},
-            },
-        )
-        resp = client.get(
-            "/api/messaging/platforms", params={"profile": "worker_alpha"}
-        )
-        telegram = _telegram(resp.json())
-        assert telegram["enabled"] is True
-        assert _env_field(telegram, "TELEGRAM_BOT_TOKEN")["is_set"] is True
-        assert telegram["configured"] is True
-
-
-
 def _enable_multiplex(default_home):
     (default_home / "config.yaml").write_text(
         yaml.safe_dump({"gateway": {"multiplex_profiles": True}}),

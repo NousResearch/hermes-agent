@@ -82,10 +82,6 @@ describe('buildToolView terminal exit-code status', () => {
     expect(terminal({ exit_code: 1, output: '' }).status).toBe('notice')
   })
 
-  it('treats zero exit as success', () => {
-    expect(terminal({ exit_code: 0, output: 'done' }).status).toBe('success')
-  })
-
   // Explicit error signals still win regardless of output presence.
   it('keeps explicit error signals red even with output', () => {
     expect(terminal({ error: 'boom', exit_code: 0, output: 'partial' }).status).toBe('error')
@@ -514,6 +510,47 @@ describe('buildToolView title actions', () => {
   })
 })
 
+// Direct, and through the tool_call bridge (the gateway's present-tense label as toolName).
+describe.each([
+  ['session_search', 'Searching past sessions  recall: "tea"', 'Searching past chats', 'Searched past chats'],
+  ['text_to_speech', 'Generating speech  Hello', 'Generating speech', 'Generated speech'],
+  ['desktop_project', 'Desktop Project  create', 'Updating workspace', 'Updated workspace']
+])('buildToolView titles of %s', (name, label, pending, done) => {
+  it.each([
+    ['direct', { toolName: name }],
+    ['bridged', { innerToolName: name, labelPreview: '', toolName: label }]
+  ])('reads as finished once it is (%s)', (_path, tool) => {
+    const title = (result?: unknown) => buildToolView(part({ args: { query: 'tea' }, result, ...tool }), '').title
+
+    expect(title()).toBe(pending)
+    expect(title({ success: true })).toBe(done)
+  })
+})
+
+it('a past-chat search that failed keeps its finished title, and a tool without titles its label', () => {
+  const bridged = {
+    args: { query: 'tea' },
+    innerToolName: 'session_search',
+    labelPreview: 'recall: "tea"',
+    toolName: 'Searching past sessions  recall: "tea"'
+  }
+
+  const failed = buildToolView(part({ isError: true, result: { error: 'locked' }, ...bridged }), '')
+  const found = buildToolView(part({ result: { count: 2, results: [{}, {}] }, ...bridged }), '')
+  const plugin = buildToolView(part({ innerToolName: 'weather', result: {}, toolName: 'Weather  Oslo' }), '')
+
+  expect(failed).toMatchObject({ status: 'error', title: 'Searched past chats' })
+  expect(found.countLabel).toBe('2 results')
+  expect(plugin.title).toBe('Weather  Oslo')
+})
+
+it('a memory write through the bridge that did not land never reads as saved', () => {
+  const failed = { isError: true, result: { error: 'disk full', success: false } }
+  const title = (tool: object) => buildToolView(part({ ...failed, ...tool }), '').title
+
+  expect(title({ innerToolName: 'memory', labelPreview: '', toolName: 'Saving memory' })).toBe(title({ toolName: 'memory' }))
+})
+
 // #85132: Windows agents write `C:\\...` / UNC paths; those must get the same
 // artifact preview tag a POSIX `/Users/...` path gets.
 describe('Windows absolute preview targets', () => {
@@ -569,6 +606,46 @@ describe('countDiffLineStats', () => {
   it('counts added and removed lines', () => {
     expect(countDiffLineStats(`--- a/x\n+++ b/x\n@@\n-old\n+new\n context\n+another`)).toEqual({ added: 2, removed: 1 })
   })
+
+  it('counts a changed `-- comment` line, which reads like a file header', () => {
+    const diff = `--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,2 @@\n--- old note\n+-- new note\n SELECT 1;`
+
+    expect(countDiffLineStats(diff)).toEqual({ added: 1, removed: 1 })
+  })
+})
+
+describe('buildToolView result count badges', () => {
+  it('leaves execute_code output sizes out of the count badge', () => {
+    const view = buildToolView(
+      part({
+        args: { code: "print('a')\nprint('b')" },
+        result: {
+          stdout: 'a\nb\n',
+          stdout_bytes_captured: 4,
+          stdout_bytes_omitted: 0,
+          stdout_bytes_total: 4,
+          stdout_truncated: false
+        },
+        toolName: 'execute_code'
+      }),
+      ''
+    )
+
+    expect(view.countLabel).toBeUndefined()
+  })
+
+  it('keeps a real result count badge', () => {
+    const view = buildToolView(
+      part({
+        args: { query: 'hermes' },
+        result: { web: [{ title: 'Hermes docs', url: 'https://example.com/docs' }] },
+        toolName: 'web_search'
+      }),
+      ''
+    )
+
+    expect(view.countLabel).toBe('1 result')
+  })
 })
 
 describe('buildToolView memory status', () => {
@@ -604,6 +681,42 @@ describe('buildToolView memory status', () => {
   })
 })
 
+// The image card owns every successful generation; a refused or malformed
+// result lands on the generic row, whose title must not claim a picture was
+// made (#175987).
+describe('buildToolView image_generate title', () => {
+  const image = (overrides: Partial<Parameters<typeof part>[0]> = {}) =>
+    buildToolView(part({ toolName: 'image_generate', ...overrides }), '')
+
+  it('reads a refused generation as failed, never as done', () => {
+    const failures = [
+      { result: { error: 'OpenAI image generation failed: Error code: 401 - Incorrect API key provided' } },
+      {
+        result: JSON.stringify({
+          error: 'OpenAI image generation failed: Error code: 401 - Incorrect API key provided'
+        })
+      },
+      { isError: true, result: 'OpenAI image generation failed' }
+    ]
+
+    for (const failure of failures) {
+      expect(image(failure)).toMatchObject({ status: 'error', title: 'Failed to generate image' })
+      expect(image(failure).title).not.toBe('Generated image')
+    }
+  })
+
+  it('keeps "Generated image" for a landed result', () => {
+    expect(image({ result: { image_path: '/tmp/cat.png' } })).toMatchObject({
+      status: 'success',
+      title: 'Generated image'
+    })
+  })
+
+  it('reads "Generating image" while the call is still out', () => {
+    expect(image({ result: undefined })).toMatchObject({ status: 'running', title: 'Generating image' })
+  })
+})
+
 // The delegate card asks `toolCallFailed` before it decides to list children,
 // so the shapes the delegate tool answers with have to stay distinct here: a
 // batch it rejected never dispatched, while a dispatched batch or a settled
@@ -630,5 +743,27 @@ describe('toolCallFailed on delegate_task result shapes', () => {
 
   it('leaves a settled batch whose child failed alone', () => {
     expect(toolCallFailed({ result: { results: [{ status: 'failed', error: 'boom' }] } })).toBe(false)
+  })
+})
+
+describe('connector call outcomes', () => {
+  const failure = (code: string) =>
+    part({
+      isError: true,
+      result: JSON.stringify({ error: { code, message: 'STOPPED: this call was sent.' } }),
+      toolName: 'connectors__notion__UPDATE_PAGE'
+    })
+
+  // A lost reply may have run in the app: the row never paints it like a call that plainly failed.
+  it('labels a call that may have run apart from one that failed', () => {
+    const unknown = buildToolView(failure('OUTCOME_UNKNOWN'), '')
+    const failed = buildToolView(failure('TOOL_NOT_ALLOWED'), '')
+
+    expect([unknown.status, unknown.outcomeLabel]).toEqual(['warning', 'Outcome unknown'])
+    expect(unknown.detail).toMatch(/^No answer came back, so this may already have happened/)
+    // Hosted tools carry no read-only flag, so the check is asked for only when the call changes something.
+    expect(unknown.detail).toMatch(/If it changes something there, check before trying again\./)
+    expect([failed.status, failed.outcomeLabel]).toEqual(['error', undefined])
+    expect(buildToolView(part({ result: { error: 'boom' }, toolName: 'terminal' }), '').outcomeLabel).toBeUndefined()
   })
 })

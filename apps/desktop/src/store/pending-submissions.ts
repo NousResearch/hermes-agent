@@ -3,6 +3,7 @@ import type { CanonicalDetachedHold } from '@hermes/shared'
 import type { SessionRuntimeInfo } from '@/types/hermes'
 
 import { noteListedSubmissions } from './admitted-submissions'
+import type { ComposerAttachment } from './composer'
 import {
   getQueuedPrompts,
   type QueuedPromptEntry,
@@ -25,12 +26,35 @@ interface PendingSubmission {
   text: string
   displayText?: string
   status?: string
+  /** The socket closed before the submit reply. Read the owner once, without assuming admission. */
+  unconfirmed?: boolean
   detachedHold?: QueuedPromptEntry['detachedHold']
   /** Where in the session's event order the owner last listed this admission as pending. */
   seen?: PendingSnapshotFence
   /** The snapshot's queued-row controls; carried to the card only, never journaled. */
   controls?: string[]
+  /** The snapshot's `automation` flag; carried to the card only, never journaled. */
+  automatic?: boolean
+  /** When this record was last tracked or retired (ms); a record nothing waits on expires by it. */
+  at?: number
+  sentAttachments?: SentAttachment[]
 }
+
+/** A sent file as its queued card shows it. No picture data: the card reads the saved file, so a
+ *  record stays small however many sends fail. */
+export type SentAttachment = Pick<ComposerAttachment, 'id' | 'kind' | 'label' | 'path'>
+
+/** The owner's listing carries only text, so its card keeps what this Desktop sent with it. For
+ *  showing only: `attachments` is what an edit loads as chips and a local drain sends. */
+interface OwnerQueueCard extends QueuedPromptEntry {
+  sentAttachments?: SentAttachment[]
+}
+
+export const sentCardAttachments = (entry: QueuedPromptEntry): SentAttachment[] =>
+  (entry as OwnerQueueCard).sentAttachments ?? []
+
+export const toSentAttachments = (attachments: ComposerAttachment[]): SentAttachment[] | undefined =>
+  attachments.length ? attachments.map(({ id, kind, label, path }) => ({ id, kind, label, path })) : undefined
 
 /** A canonical pending snapshot's place in its session's event order: the replay epoch and the
  *  event sequence it reflects (a live `session.info` frame's own seq, or a resume snapshot's
@@ -41,6 +65,8 @@ export interface PendingSnapshotFence {
 }
 
 const entryKey = (session: string, id: string) => `${ENTRY_PREFIX}${JSON.stringify([session, id])}`
+// What every entryKey of one session starts with, so a read picks its keys without parsing the rest.
+const sessionPrefix = (session: string) => `${ENTRY_PREFIX}${JSON.stringify([session]).slice(0, -1)},`
 
 const parse = <T>(raw: null | string, fallback: T): T => {
   try {
@@ -54,32 +80,85 @@ const parse = <T>(raw: null | string, fallback: T): T => {
 export function readPendingSubmissions(session: string): Record<string, PendingSubmission> {
   const entries: Record<string, PendingSubmission> = { ...parse(submissionJournal.read(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session] }
 
+  const prefix = sessionPrefix(session)
+
   for (const key of submissionJournal.keys()) {
-    if (!key?.startsWith(ENTRY_PREFIX)) { continue }
-    const [owner, id] = parse(key.slice(ENTRY_PREFIX.length), [] as unknown[])
+    if (!key.startsWith(prefix)) { continue }
+    const [, id] = parse(key.slice(ENTRY_PREFIX.length), [] as unknown[])
     const entry = parse<null | PendingSubmission>(submissionJournal.read(key), null)
 
-    if (owner === session && typeof id === 'string' && entry) { entries[id] = entry }
+    if (typeof id === 'string' && entry) { entries[id] = entry }
   }
 
   return entries
 }
 
-/** Sessions the journal still holds an unsettled admission for (queued, started or unknown when
- *  last observed): the ones whose owner may have moved on while no window was watching. */
+// The owner still holds (or may still hold) this admission; only its snapshots settle it.
+const isUnsettled = (entry: null | PendingSubmission | undefined) => Boolean(entry?.status && entry.status !== 'retired')
+
+// A retired record only stops a late snapshot from repainting its card, and a never-listed one only
+// lends its text to a first listing. Both matter for minutes; a day covers a sleeping laptop.
+const SETTLED_MAX_AGE_MS = 24 * 60 * 60 * 1000
+const SWEEP_INTERVAL_MS = 60 * 60 * 1000
+// When a sweep first met settled records that carry no time. Only older builds wrote those, so one
+// time serves them all, and the sweep never rewrites a record another window may be updating.
+const UNTIMED_SINCE_KEY = 'hermes.desktop.pendingSubmissionsUntimedSince.v1'
+let sweptAt = -Infinity
+
+/** Drop records nothing waits on any more, in every chat: without this each send left one behind
+ *  for good. At most hourly, so a window left open for weeks stays bounded too. */
+function sweepSettledSubmissions(now = Date.now()): void {
+  // A clock set back makes the last sweep look like the future: sweep again instead of waiting.
+  if (now >= sweptAt && now - sweptAt < SWEEP_INTERVAL_MS) { return }
+  sweptAt = now
+  const stored = parse<null | number>(submissionJournal.read(UNTIMED_SINCE_KEY), null)
+  const untimedSince = stored !== null && stored <= now ? stored : now
+  let untimedLeft = false
+
+  for (const key of submissionJournal.keys()) {
+    // An unsaved value is this window's own; another window may have saved a newer one on disk.
+    if (!key.startsWith(ENTRY_PREFIX) || submissionJournal.needsMirror(key)) { continue }
+    const entry = parse<null | PendingSubmission>(submissionJournal.read(key), null)
+
+    // `terminal`: the owner answered that this send was already admitted; no turn follows it.
+    if (isUnsettled(entry) && entry?.status !== 'terminal') { continue }
+
+    if (now - (entry?.at ?? untimedSince) > SETTLED_MAX_AGE_MS) { submissionJournal.write(key, null) }
+    else if (entry?.at === undefined) { untimedLeft = true }
+  }
+
+  const since = untimedLeft ? untimedSince : null
+
+  // Also retry a time a full store refused, or every launch would start the day again.
+  if (since !== stored || submissionJournal.needsMirror(UNTIMED_SINCE_KEY)) {
+    submissionJournal.write(UNTIMED_SINCE_KEY, since === null ? null : String(since))
+  }
+}
+
+/** Forget every record of deleted chats: their text must not outlive the chat. */
+export function dropPendingSubmissions(sessions: readonly (null | string | undefined)[]): void {
+  const deleted = sessions.filter((id): id is string => Boolean(id))
+
+  for (const session of deleted) {
+    persistEntries(session, readPendingSubmissions(session), {})
+  }
+}
+
+const needsResume = (entry: null | PendingSubmission) => entry?.unconfirmed || isUnsettled(entry)
+
+/** Sessions with an unsettled admission or a lost submit receipt. */
 export function journaledPendingSessions(): string[] {
   const sessions = new Set<string>()
-  const unsettled = (entry: null | PendingSubmission | undefined) => Boolean(entry?.status && entry.status !== 'retired')
 
   for (const [session, entries] of Object.entries(parse(submissionJournal.read(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>))) {
-    if (Object.values(entries ?? {}).some(unsettled)) { sessions.add(session) }
+    if (Object.values(entries ?? {}).some(needsResume)) { sessions.add(session) }
   }
 
   for (const key of submissionJournal.keys()) {
     if (!key?.startsWith(ENTRY_PREFIX)) { continue }
     const [owner] = parse(key.slice(ENTRY_PREFIX.length), [] as unknown[])
 
-    if (typeof owner === 'string' && unsettled(parse<null | PendingSubmission>(submissionJournal.read(key), null))) { sessions.add(owner) }
+    if (typeof owner === 'string' && needsResume(parse<null | PendingSubmission>(submissionJournal.read(key), null))) { sessions.add(owner) }
   }
 
   return [...sessions]
@@ -188,7 +267,7 @@ export function trackPendingSubmission(storedId: string, entry: PendingSubmissio
     adoptedLineages.add(lineage)
   }
 
-  const merged = mergeReceipt(readPendingSubmission(key, entry.id), entry)
+  const merged = mergeReceipt(readPendingSubmission(key, entry.id), { ...entry, at: Date.now() })
   submissionJournal.write(entryKey(key, entry.id), JSON.stringify(merged))
 }
 
@@ -255,6 +334,7 @@ function collectReceipts(value: RawReceipts, known: Record<string, PendingSubmis
       text: typeof raw.user === 'string' ? raw.user : (known[id]?.text ?? ''),
       status: stale ? known[id].status : raw.status,
       detachedHold: stale ? known[id].detachedHold : checkWindow(raw.detached_hold, known[id]),
+      automatic: raw.automation,
       ...(Array.isArray(raw.controls) ? { controls: raw.controls.filter((c: unknown) => typeof c === 'string') } : {})
     })
   }
@@ -275,11 +355,11 @@ function projectQueue(
   receipts: Map<string, PendingSubmission>,
   admissionByInput: Map<string, string>,
   stillPending: Set<string>
-): QueuedPromptEntry[] {
+): OwnerQueueCard[] {
   // The owner lists its admissions in FIFO order: a card it lists is shown in that order, so an
   // admission back in its queue place (a steer that never reached the turn) is not shown last.
   const order = new Map([...receipts.keys()].map((id, index) => [id, index]))
-  const next: QueuedPromptEntry[] = []
+  const next: OwnerQueueCard[] = []
 
   for (const entry of current) {
     const submissionId = queuedSubmissionId(entry)
@@ -287,7 +367,8 @@ function projectQueue(
 
     if (receipt) {
       if (receipt.status !== 'started') {
-        next.push({ ...entry, id: receipt.id, serverStatus: receipt.status, serverControls: receipt.controls, detachedHold: receipt.detachedHold })
+        next.push({ ...entry, id: receipt.id, serverStatus: receipt.status, serverControls: receipt.controls, automatic: receipt.automatic, detachedHold: receipt.detachedHold,
+          ...(receipt.sentAttachments && { sentAttachments: receipt.sentAttachments }) })
       }
 
       receipts.delete(receipt.id)
@@ -306,7 +387,9 @@ function projectQueue(
         queuedAt: Date.now(),
         detachedHold: receipt.detachedHold,
         serverStatus: receipt.status,
-        serverControls: receipt.controls
+        serverControls: receipt.controls,
+        automatic: receipt.automatic,
+        ...(receipt.sentAttachments && { sentAttachments: receipt.sentAttachments })
       })
     }
   }
@@ -327,13 +410,31 @@ function inOwnerOrder(entries: QueuedPromptEntry[], order: Map<string, number>):
   return next
 }
 
+/** Give each listed admission the files journaled with its input, before that input's own record
+ *  retires. Every listing tries again: another window can list it before that record reaches it. */
+function adoptSentAttachments(known: Record<string, PendingSubmission>, value: RawReceipts): void {
+  for (const raw of value) {
+    const sentAttachments = known[raw?.input_id]?.sentAttachments
+    const id = raw?.admission_id
+
+    if (sentAttachments && typeof id === 'string' && known[id]?.status !== 'retired') {
+      known[id] = { ...(known[id] ?? { id, text: '' }), sentAttachments }
+    }
+  }
+}
+
 function updateKnownReceipts(known: Record<string, PendingSubmission>, value: RawReceipts, fence?: PendingSnapshotFence): void {
   // Only observed server records may be retired by their later absence. The retirement is kept
   // (text dropped) so a stale snapshot that still lists the admission cannot resurrect its card.
   for (const [id, entry] of Object.entries(known)) {
+    // An unconfirmed send missing from the first snapshot might never have arrived. Leave
+    // its id available for a user retry instead of retiring it like an observed admission.
+    if (entry.unconfirmed) {
+      known[id] = { ...entry, unconfirmed: undefined }
+    }
     if (entry.status && entry.status !== 'retired' && !value.some(raw => raw?.admission_id === id) &&
         !predates(fence, entry.seen)) {
-      known[id] = { id, text: '', status: 'retired' }
+      known[id] = { id, text: '', status: 'retired', at: Date.now() }
     }
   }
 
@@ -377,11 +478,13 @@ export function reconcilePendingSubmissions(
   // Project onto the key the queue panel reads: only snapshots projected there can retire a card
   // shown there. Receipts journaled under the tip before the lineage was known move along.
   const key = journalKey(storedId)
+  sweepSettledSubmissions()
   adoptJournal(storedId, key)
   noteListedSubmissions(key, value.flatMap(raw => (typeof raw?.input_id === 'string' ? [raw.input_id] : [])))
 
   const before = readPendingSubmissions(key)
   const known = { ...before }
+  adoptSentAttachments(known, value)
   const { receipts, admissionByInput } = collectReceipts(value, known, fence)
 
   const stillPending = new Set(Object.values(known).filter(entry =>

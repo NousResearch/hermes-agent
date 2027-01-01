@@ -17,7 +17,12 @@ from agent.turn_explainers import TurnExplainersMixin
 from session_rules.display_kinds import (
     INTERNAL_NOTIFICATION_DISPLAY_KIND,
     MACHINERY_DISPLAY_KINDS,
+    NOTICE_PRESENTATION,
+    NOTICE_PRODUCERS,
+    PRESENTATION_KEY,
     PRODUCER_NOTICE_DISPLAY_KINDS,
+    USER_PRESENTATION,
+    identity_producer,
 )
 
 # Exact whole-response markers meaning "the agent intentionally chose not to
@@ -263,6 +268,18 @@ def _is_damaged_silent_marker(text: str) -> bool:
     return truncated or _within_one_edit(letters, _SILENT_LETTERS)
 
 
+def is_silent_task_result(result: Any, response: Any) -> bool:
+    """A finished background turn's answer that is only a marker or opens with the bracketed tag
+    (``[SILENT] nothing new``). The tag must open the text as written: quoted, in a code span, or later in
+    a sentence it is content. An unfinished, failed, partial or interrupted turn is never silent."""
+    if not isinstance(response, str) or not isinstance(result, dict) or result.get("completed") is not True:
+        return False
+    if any(result.get(key) for key in ("failed", "partial", "interrupted", "error")):
+        return False
+    text = _canonical_silence_candidate(response)
+    return text in LIVE_GATEWAY_SILENT_MARKERS or text.startswith(_BRACKETED_SILENCE_MARKERS)
+
+
 def is_autonomous_silence_response(response: Any) -> bool:
     """Loose silence matcher for autonomous lanes (cron, webhook).
 
@@ -335,8 +352,25 @@ def _producer_card(event: Any) -> dict:
     text = metadata.get("display_text")
     if (getattr(event, "internal", False) and metadata.get("display_kind") in PRODUCER_NOTICE_DISPLAY_KINDS
             and isinstance(text, str) and text.strip()):
-        return {"display_text": text}
+        return {"display_text": text, **({"work_succeeded": True} if metadata.get("completion_succeeded") is True else {})}
     return {}
+
+
+def _presentation(event: Any) -> dict:
+    """The presentation of a generic ``internal_notification`` row: ``notice`` only when its producer
+    declared a background result, through what survives the admission rebuild: the turn origin it
+    named (``TURN_ORIGINS``), its admission identity (``NOTICE_PRODUCERS``), or a Bot Chat delivery's
+    stored ``presentation`` (cron). Every other internal event (API ingress, a peer DM, a plugin's
+    message, a goal, a webhook) runs a person's words: ``user``, so a missed producer never hides them."""
+    if display_kind_for_event(event) != INTERNAL_NOTIFICATION_DISPLAY_KIND:
+        return {}
+    declared = (getattr(event, "metadata", None) or {}).get(PRESENTATION_KEY)
+    turn_origin = getattr(event, "turn_origin", None)
+    origin = turn_origin() if callable(turn_origin) else None
+    if declared is None and ((isinstance(origin, str) and origin)
+                             or identity_producer(getattr(event, "message_id", None)) in NOTICE_PRODUCERS):
+        declared = NOTICE_PRESENTATION
+    return {PRESENTATION_KEY: NOTICE_PRESENTATION if declared == NOTICE_PRESENTATION else USER_PRESENTATION}
 
 
 def display_metadata_for_event(event: Any) -> dict:
@@ -345,7 +379,7 @@ def display_metadata_for_event(event: Any) -> dict:
     from gateway.session_display import admission_display
     display = admission_display(event)
     preview = display.get("title_preview")
-    return {**_producer_card(event), **({"title_preview": preview} if preview else {}),
+    return {**_producer_card(event), **_presentation(event), **({"title_preview": preview} if preview else {}),
             **({"reply_to": display["reply_to"]} if display.get("reply_to") else {})}
 
 

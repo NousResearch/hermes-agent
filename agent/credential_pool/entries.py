@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 import uuid
 from dataclasses import dataclass, field, fields
 from typing import Any, Optional
@@ -14,6 +15,8 @@ from agent.credential_pool_errors import (
 )
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from hermes_cli.auth import _decode_jwt_claims
+from hermes_cli.nous_auth.stored_url import usable_inference_url
+from utils.text import sanitize_display_text
 
 # --- Status and type constants ---
 
@@ -24,6 +27,8 @@ STATUS_EXHAUSTED = "exhausted"
 # rotation unconditionally and only clear when an explicit write-side sync
 # (e.g. ``_save_codex_tokens`` after a fresh device-code login) rewrites tokens.
 STATUS_DEAD = "dead"
+# ``failure_reason`` of a DEAD row that was signed out on request: kept until it is reinstated or removed.
+EXPLICIT_SIGN_OUT = "explicit_sign_out"
 
 # OAuth error reasons that mean the credential is permanently invalid
 # server-side (OpenAI Codex, Anthropic, xAI, Google OAuth, RFC 6749/6750/7009).
@@ -106,7 +111,7 @@ CUSTOM_POOL_PREFIX = "custom:"
 _EXTRA_KEYS = frozenset({
     "token_type", "scope", "client_id", "portal_base_url", "obtained_at",
     "expires_in", "agent_key_id", "agent_key_expires_in", "agent_key_reused",
-    "agent_key_obtained_at", "tls", "secret_source", "secret_fingerprint",
+    "agent_key_obtained_at", "tls", "secret_source", "secret_fingerprint", "claude_owner_fp",
     # Nous guest identity (``auth_method: anonymous``): the anon_ credential is the refresh material.
     "auth_method", "account_tier", "anon_token", "user_id", "org_id",
     # Classified failure semantics for the last exhaustion (agent/error_classifier.py).
@@ -176,7 +181,15 @@ class PooledCredential:
     # kind ("entitlement" | "window"), recorded so it is never guessed from the time left (#156399).
     model_cooldowns: Optional[dict[str, float]] = None
     model_cooldown_kinds: Optional[dict[str, str]] = None
+    # Whether each model cooldown's deadline came from the provider (a reset timestamp or Retry-After).
+    # Only those are recorded resets; a local backoff timer, and a legacy row that carries no source,
+    # must not be promoted to a provider window (#179999).
+    model_cooldown_provider_dated: Optional[dict[str, bool]] = None
     extra: dict[str, Any] = field(default_factory=dict)
+    # Runtime binding for the borrowed login. Never copy account IDs into auth.json.
+    claude_owner: Optional[tuple[str, str]] = field(default=None, repr=False)
+    # What auth.json keeps while ``base_url`` is only a fallback ("" for no address); None: ``base_url`` itself.
+    saved_base_url: Optional[str] = field(default=None, repr=False)
 
     def __post_init__(self):
         if self.extra is None:
@@ -214,11 +227,15 @@ class PooledCredential:
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for field_def in fields(self):
-            if field_def.name in {"provider", "extra"}:
+            if field_def.name in {"provider", "extra", "claude_owner", "saved_base_url"}:
                 continue
             value = getattr(self, field_def.name)
             if value is not None or field_def.name in _CLEAR_STATUS:
                 result[field_def.name] = value
+        if self.saved_base_url is not None:
+            result.pop("base_url", None)
+            if self.saved_base_url:
+                result["base_url"] = self.saved_base_url
         for k, v in self.extra.items():
             if v is not None:
                 result[k] = v
@@ -247,7 +264,9 @@ class PooledCredential:
     @property
     def runtime_base_url(self) -> Optional[str]:
         if self.provider == "nous":
-            return self.inference_base_url or self.base_url
+            guest = {"auth_method": getattr(self, "auth_method", None)}
+            return (usable_inference_url({**guest, "inference_base_url": self.inference_base_url})
+                    or usable_inference_url({**guest, "inference_base_url": self.base_url}) or None)
         if self.provider in ("openai-codex", "openrouter", "xai-oauth"):
             # Rows keep the canonical URL; the profile's route override (HERMES_CODEX_BASE_URL, a regional
             # OpenRouter model.base_url) wins for every reader: first pick AND a 401/429 rotation (_swap_credential).
@@ -256,12 +275,20 @@ class PooledCredential:
         return self.base_url
 
 
+_MAX_TOKEN_LABEL_LEN = 120
+
+
 def label_from_token(token: str, fallback: str) -> str:
+    """The account name a login token carries, else ``fallback``. The claim is the issuer's text and is printed
+    in credential lists, so it is kept to one line without control, invisible or text-direction characters."""
     claims = _decode_jwt_claims(token)
     for key in ("email", "preferred_username", "upn"):
         value = claims.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+        if isinstance(value, str):
+            label = "".join(c for c in sanitize_display_text(value) if c.isspace() or unicodedata.category(c)[0] != "C")
+            label = " ".join(label.split())
+            if label:
+                return label[:_MAX_TOKEN_LABEL_LEN]
     return fallback
 
 
@@ -306,6 +333,16 @@ def _next_priority(entries: list[PooledCredential]) -> int:
 def _is_manual_source(source: str) -> bool:
     normalized = (source or "").strip().lower()
     return normalized == SOURCE_MANUAL or normalized.startswith(f"{SOURCE_MANUAL}:")
+
+
+def _signed_out_on_request(entry: PooledCredential) -> bool:
+    """A login its owner paused, which can be reinstated, rather than one whose grant failed."""
+    return entry.last_status == STATUS_DEAD and entry.failure_reason == EXPLICIT_SIGN_OUT
+
+
+def _prunable_manual_login(entry: PooledCredential) -> bool:
+    return (_is_manual_source(entry.source) and not _signed_out_on_request(entry)
+            and not auth_mod.pool_is_per_profile(entry.provider))
 
 
 def _exhausted_ttl(

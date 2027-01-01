@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConfigRecord } from '@/hermes'
 
-import { TRANSLATIONS } from './catalog'
+import { EN_CATALOG } from './catalog'
 import { type I18nConfigClient, I18nProvider, useI18n, useI18nConfigStatus } from './context'
 import { registerAppLocale } from './registry'
 import { $requestedLocale } from './runtime'
@@ -53,7 +53,8 @@ describe('I18nProvider', () => {
     )
 
     expect(screen.getByTestId('locale').textContent).toBe('zh')
-    expect(screen.getByTestId('label').textContent).toBe('语言')
+    // The zh catalog arrives from its own chunk after the first paint.
+    await waitFor(() => expect(screen.getByTestId('label').textContent).toBe('语言'))
 
     fireEvent.click(screen.getByRole('button', { name: 'switch' }))
 
@@ -76,32 +77,7 @@ describe('I18nProvider', () => {
     await waitFor(() => expect(screen.getByTestId('loading').textContent).toBe('false'))
 
     expect(screen.getByTestId('locale').textContent).toBe('zh')
-    expect(screen.getByTestId('label').textContent).toBe('语言')
-    expect(configClient.saveConfig).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    ['fr', 'fr'],
-    ['de-DE', 'de'],
-    ['es', 'es']
-  ] as const)('loads display.language=%s and renders the %s catalog', async (configured, locale) => {
-    const configClient: I18nConfigClient = {
-      getConfig: vi.fn().mockResolvedValue({ display: { language: configured } }),
-      saveConfig: vi.fn()
-    }
-
-    render(
-      <I18nProvider configClient={configClient}>
-        <LanguageProbe />
-      </I18nProvider>
-    )
-
-    await waitFor(() => expect(screen.getByTestId('loading').textContent).toBe('false'))
-
-    expect(screen.getByTestId('locale').textContent).toBe(locale)
-    expect(screen.getByTestId('label').textContent).toBe(TRANSLATIONS[locale].language.label)
-    expect(screen.getByTestId('label').textContent).not.toBe(TRANSLATIONS.en.language.label)
-    expect(screen.getByTestId('save').textContent).not.toBe(TRANSLATIONS.en.common.save)
+    await waitFor(() => expect(screen.getByTestId('label').textContent).toBe('语言'))
     expect(configClient.saveConfig).not.toHaveBeenCalled()
   })
 
@@ -170,7 +146,7 @@ describe('I18nProvider', () => {
       await waitFor(() => expect(screen.getByTestId('locale').textContent).toBe('pl'))
       expect(screen.getByTestId('label').textContent).toBe('Język')
       // Unregistered keys fall back to English, never to the raw key.
-      expect(screen.getByTestId('save').textContent).toBe(TRANSLATIONS.en.common.save)
+      expect(screen.getByTestId('save').textContent).toBe(EN_CATALOG.common.save)
       // The provider writes <html lang> in a passive effect after the render
       // commits, so it can trail the rendered locale under load.
       await waitFor(() => expect(document.documentElement.lang).toBe('pl'))

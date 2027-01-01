@@ -7,7 +7,7 @@ import pytest
 
 import hermes_yaml as yaml
 from agent.runtime_scope import bind_profile_scope
-from hermes_cli import profile_provision, setup, tools_config
+from hermes_cli import profile_provision, setup, setup_quick, tools_config
 from hermes_cli.cli_voice_mixin import CLIVoiceMixin
 from hermes_cli.config import DEFAULT_CONFIG, load_config, migrate_config, save_config
 from speech.transcription import transcriber
@@ -196,6 +196,52 @@ def _disable_web():
 def _pin_web():
     from tui_gateway.methods_profiles import _save_toolset_pin
     _save_toolset_pin(load_config(), ["web"], save_config)
+
+
+def _run_agent_setup():
+    setup.run_setup_wizard(Namespace(section="agent"))
+
+
+def _save_settings(client):
+    form = client.get("/api/config").json()
+    assert form["stt"]["local"]["model"] == "tinyasr"
+    form["stt"]["language"] = "de"
+    assert client.put("/api/config", json={"config": form}).status_code == 200
+
+
+@pytest.mark.parametrize("save", [_run_agent_setup, _disable_web, _pin_web, None],
+                         ids=["setup", "tools", "toolset-pin", "settings"])
+@pytest.mark.parametrize("provider", [{}, {"provider": "local"}], ids=["auto", "local"])
+def test_unrelated_save_preserves_whisper_fallback_until_migration(root, monkeypatch, client, provider, save):
+    _write(root, {"_config_version": 59, "stt": {**provider, "local": {"model": "base"}}})
+    monkeypatch.setattr(setup, "is_interactive_stdin", lambda: True)
+    monkeypatch.setattr(setup, "prompt", lambda question, default=None: default or "")
+    monkeypatch.delenv("HERMES_LOCAL_STT_COMMAND", raising=False)
+    monkeypatch.setattr(transcriber, "_HAS_FASTER_WHISPER", True)
+    monkeypatch.setattr(transcriber, "_HAS_OPENAI", True)
+    monkeypatch.setattr(transcriber, "_nous_stt_ready", lambda: True)
+    monkeypatch.setattr(transcriber, "_has_local_command", lambda: False)
+    monkeypatch.setattr(transcriber.tinyasr, "engine_path", lambda: None)
+    monkeypatch.setattr(transcriber.tinyasr, "installable", lambda: False)
+    assert transcriber._action_provider(transcriber._load_stt_config()) == "local"
+
+    save() if save else _save_settings(client)
+
+    assert transcriber._action_provider(transcriber._load_stt_config()) == "local"
+    assert _read(root)["_config_version"] == 59
+    monkeypatch.setattr(transcriber.tinyasr, "installable", lambda: True)
+    assert transcriber._load_stt_config()["local"]["model"] == "tinyasr"
+
+
+def test_quick_setup_does_not_stamp_the_seeded_whisper_as_a_choice(root, engine, monkeypatch):
+    _write(root, _doc({"_config_version": 59}))
+    monkeypatch.setattr(setup, "prompt_checklist", lambda *_a, **_k: [])
+    monkeypatch.setattr("hermes_cli.config.get_missing_config_fields", lambda: [{"key": "x", "default": 1}])
+
+    setup_quick._run_quick_setup(load_config(), root)
+
+    assert _read(root)["_config_version"] == CURRENT
+    assert engine(root) == "tinyasr"
 
 
 @pytest.mark.parametrize("change", [_disable_web, _pin_web])

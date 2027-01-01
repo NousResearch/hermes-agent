@@ -56,7 +56,7 @@ class TestGenerateTitle:
         ref = "@file:/home/u/.hermes/attachments/pasted_content_2026-09-18_14-09-43-735_d0ee85.txt"
         preview = "Quarterly incident analysis for the database cluster"
         for footer in (f"\n\n--- Context Warnings ---\n- {ref}: path is outside the allowed workspace",
-                       "\n\n--- Attached Context ---\n\n### file: pasted_content.txt\n" + preview):
+                       f"\n\n--- Attached Context ---\n\n📄 {ref} (9 tokens)\n```text\n{preview}\n```"):
             title_input = build_title_input(ref + footer, preview)
 
             assert title_input.startswith(preview)
@@ -72,7 +72,9 @@ class TestGenerateTitle:
 
         assert is_titleable_user_message(msg) is False
         assert derive_title(msg) is None
-        assert derive_title(msg + "\n\n--- Attached Context ---\n(file content)") is None
+        assert derive_title(
+            msg + "\n\n--- Attached Context ---\n\n📄 @file:report.pdf (9 tokens)\n```text\n(file content)\n```"
+        ) is None
         # Backtick-quoted (space-bearing) paths and @folder: refs too.
         assert is_titleable_user_message("@file:`my file.txt`") is False
         assert is_titleable_user_message("@folder:/some/dir") is False

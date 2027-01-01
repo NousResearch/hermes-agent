@@ -21,7 +21,7 @@ _ATTACHED_FOOTER = (
     "\n\n--- Attached Context ---\n\n"
     "📄 @file:pasted_content.txt (9 tokens)\n"
     "```text\nThanks for choosing Google Cloud\n```\n\n"
-    "🔗 @url:https://github.com/example/repo (210 tokens)\n"
+    "🌐 @url:https://github.com/example/repo (210 tokens)\n"
     "Made with ❤️ by humans.txt\n"
 )
 _WARNINGS_FOOTER = (
@@ -116,3 +116,56 @@ class TestStripContextFooters:
         from agent.context_references import strip_context_footers
 
         assert strip_context_footers("thanks" + _ATTACHED_FOOTER) == "thanks"
+
+    def test_quoted_marker_example_survives(self):
+        """A header quoted in a code fence — or a bare prose mention — is not a producer footer
+        (the desktop makes the same distinction in chat-messages.test.ts)."""
+        from agent.context_references import strip_context_footers
+
+        for example in (
+            "Example:\n```text\n--- Attached Context ---\n```\nKeep this line.",
+            "Example:\n~~~\n--- Context Warnings ---\n~~~\nKeep this line.",
+            "--- Attached Context ---\nKeep this line.",
+            "The log says --- Context Warnings --- but nothing followed it",
+        ):
+            assert strip_context_footers(example) == example
+            # …and a real footer appended below it is still stripped, keeping the example + typed text.
+            assert strip_context_footers(example + _ATTACHED_FOOTER) == example
+        # A quoted marker followed by typed words keeps those words intact.
+        quoted_then_typed = "Example:\n```text\n--- Attached Context ---\n```\nKeep this. thanks" + _ATTACHED_FOOTER
+        assert strip_context_footers(quoted_then_typed) == "Example:\n```text\n--- Attached Context ---\n```\nKeep this. thanks"
+        # A footer-shaped block quoted mid-text: the typed words after it survive the strip.
+        quoted_block = (
+            "From my log:\n\n--- Attached Context ---\n\n📄 @file:fake.py (1 tokens)\n"
+            "```python\nquoted\n```\n\nWhy did that appear?" + _WARNINGS_FOOTER
+        )
+        assert strip_context_footers(quoted_block) == "From my log:\n\nWhy did that appear?"
+
+    def test_content_after_a_footer_is_preserved(self):
+        """Merged user rows can carry a follow-up turn (or @image persistence lines) after a footer."""
+        from agent.context_references import strip_context_footers
+
+        fenced_footer = (
+            "\n\n--- Attached Context ---\n\n"
+            "📄 @file:notes.md (9 tokens)\n```markdown\nhidden\n```"
+        )
+        assert strip_context_footers("attach it" + fenced_footer + "\n\nand run the tests") == "attach it\n\nand run the tests"
+        assert strip_context_footers("attach it" + _ATTACHED_FOOTER + "\n\n@image:C:/tmp/shot.png") == (
+            "attach it\n@image:C:/tmp/shot.png"
+        )
+
+
+def test_quoted_marker_followed_by_typed_thanks_fires():
+    """Literal '--- Attached Context ---' in typed prose never shields the typed affection after it."""
+    agent, fired = _agent()
+    _emit_reaction(agent, "Example:\n```text\n--- Attached Context ---\n```\nthanks")
+    assert fired == [VIBE]
+    agent, fired = _agent()
+    _emit_reaction(agent, "From my log:\n\n--- Attached Context ---\n\n📄 @file:fake.py (1 tokens)\n```python\nquoted\n```\n\nthanks")
+    assert fired == [VIBE]
+
+
+def test_quoted_marker_alone_does_not_fire():
+    agent, fired = _agent()
+    _emit_reaction(agent, "Example:\n```text\n--- Attached Context ---\n```\nKeep this line.")
+    assert fired == []

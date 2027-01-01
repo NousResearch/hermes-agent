@@ -558,6 +558,10 @@ def test_safe_directory_git_config_probes_hide_console_window(monkeypatch):
         return _Completed(stdout="", returncode=1)
 
     _subprocess_compat._safe_directory_cache.clear()
+    # The macOS xcode-select probe would otherwise fail _git_usable before any
+    # git config child spawns; pin availability so the hide-flags contract is
+    # what is under test (stubbing the probe itself is the production path).
+    monkeypatch.setattr(_subprocess_compat, "_git_usable", lambda env: True)
     monkeypatch.setattr(_subprocess_compat, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
     monkeypatch.setattr(_subprocess_compat.subprocess, "run", fake_run)
 
@@ -727,6 +731,7 @@ def test_plugin_host_ensure_started_hides_console_window(monkeypatch, tmp_path):
     host._proc = None
     host._channel = None
     host._releases = []
+    host._held = {}
     host._launcher = lambda own: ([], {})
     host._env = lambda own, templates, launcher: {}
 

@@ -53,6 +53,21 @@ it('names the pages with something unsaved, also in a frame, and lets one go tha
   }
 })
 
+it('keeps a page that reported unsaved text even if a sibling frame times out', async () => {
+  vi.useFakeTimers()
+
+  try {
+    const slow = () => new Promise<never>(() => undefined)
+    const form = page('Form', yes, slow).guest
+    const plain = page('Plain', no, slow).guest
+    const unsaved = unsavedAmong([form, plain])
+    await vi.advanceTimersByTimeAsync(UNSAVED_ANSWER_MS)
+    expect((await unsaved).map(guest => guest.getTitle())).toEqual(['Form'])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 function browserWindow(answer: () => Promise<unknown>) {
   const { guest, owner } = page('Form', answer)
   let closed = false
@@ -181,6 +196,39 @@ it.each([
     expect(closed).toBe(closes)
   }
 )
+
+it('keeps a docked form open for Stay when another frame times out', async () => {
+  vi.useFakeTimers()
+
+  try {
+    const form = page('Form', yes, () => new Promise<never>(() => undefined)).guest
+    const showMessageBox = vi.fn(async () => ({ response: 0 }))
+    let closed = false
+    const win = Object.assign(new EventEmitter(), {
+      close: () => {
+        const event = { defaultPrevented: false, preventDefault: () => (event.defaultPrevented = true) }
+        win.emit('close', event)
+        closed ||= !event.defaultPrevented
+      },
+      isDestroyed: () => closed,
+      isMinimized: () => false,
+      isVisible: () => true,
+      webContents: {}
+    })
+
+    guardDockedPages(
+      win as unknown as BrowserWindow,
+      () => false,
+      { showMessageBox } as never,
+      () => [form]
+    )
+    win.close()
+    await vi.advanceTimersByTimeAsync(UNSAVED_ANSWER_MS)
+    expect([closed, showMessageBox.mock.calls.length]).toEqual([false, 1])
+  } finally {
+    vi.useRealTimers()
+  }
+})
 
 it('asks about the pages again after the user kept the window for its unsaved files', async () => {
   const guests = [page('Report', yes).guest]

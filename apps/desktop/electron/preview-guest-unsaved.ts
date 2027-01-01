@@ -29,15 +29,19 @@ const ASK_FRAME = `(() => {
 })()`
 
 async function hasUnsaved(guest: WebContents): Promise<boolean> {
-  const { promise: late, resolve } = Promise.withResolvers<boolean>()
+  const { promise: verdict, resolve } = Promise.withResolvers<boolean>()
   const timer = setTimeout(() => resolve(false), UNSAVED_ANSWER_MS)
 
   try {
     const frames = guest.isDestroyed() || guest.isCrashed() ? [] : guest.mainFrame.framesInSubtree
-    const answers = frames.map(async frame => (await frame.executeJavaScript(ASK_FRAME)) === true)
-    const any = Promise.all(answers.map(answer => answer.catch(() => false))).then(all => all.includes(true))
+    // One frame can already have asked to stay while another never answers.
+    const answers = frames.map(async frame => {
+      if ((await frame.executeJavaScript(ASK_FRAME)) === true) {
+        resolve(true)
+      }
+    })
 
-    return await Promise.race([any, late])
+    return await Promise.race([verdict, Promise.allSettled(answers).then(() => false)])
   } catch {
     return false
   } finally {

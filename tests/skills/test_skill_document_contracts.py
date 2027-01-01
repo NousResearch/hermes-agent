@@ -17,6 +17,7 @@ ACTUAL = "optional-skills/devops/actual-setup"
 DARWINIAN = "optional-skills/research/darwinian-evolver"
 OSS_FORENSICS = "optional-skills/security/oss-forensics"
 CLAUDE_CODE = "skills/autonomous-ai-agents/claude-code"
+AGENT_CLIS = "optional-skills/autonomous-ai-agents"
 
 
 def _document(skill):
@@ -42,6 +43,10 @@ def test_required_references_are_present_and_routed(skill, references):
     (CLAUDE_CODE, ("it is not a filesystem, network or credential sandbox", "sandbox runtime",
                    "`bypassPermissions` is the same bypass as `--dangerously-skip-permissions`"),
      ("throwaway worktree",)),
+    # The same rule for the optional agent CLIs that can approve their own actions.
+    (f"{AGENT_CLIS}/antigravity-cli", ("--mode accept-edits", "network or credential sandbox"),
+     (r"command=\"agy [^\n]*--dangerously-skip-permissions",)),
+    (f"{AGENT_CLIS}/openhands", ("approve every action", "container or VM"), ()),
 ])
 def test_document_obligations(skill, required, forbidden):
     _, body = _document(skill)

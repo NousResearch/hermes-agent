@@ -395,6 +395,58 @@ def test_hash_persists_across_scheduler_restart(hermes_env, monkeypatch):
     assert observed["agent_runs"] == 1  # still suppressed after restart
 
 
+def test_a_change_survives_runs_that_never_reached_the_model(hermes_env, monkeypatch):
+    """The source already counts the change as seen, and may not show it again. Every run until the
+    model answers still gets it, plus whatever changed meanwhile, and then nobody gets it twice."""
+    from cron.jobs import get_job
+    from cron.scheduler import run_job
+
+    job = _make_monitor_job(hermes_env, "echo 'state A'\n")
+    observed: dict = {}
+    _install_agent_stubs(monkeypatch, observed)
+    run_job(job)
+
+    agent = sys.modules["run_agent"].AIAgent
+    answer = agent.run_conversation
+
+    def unreachable(self, prompt, *_a, **_kw):
+        answer(self, prompt)
+        return {"failed": True, "completed": False, "failure_reason": "overloaded", "error": "HTTP 503", "messages": []}
+
+    def fire():
+        fired = get_job(job["id"])
+        return run_job(fired)[0], observed["prompts"][-1]
+
+    monkeypatch.setattr(agent, "run_conversation", unreachable)
+    _write_script(hermes_env, "mon.sh", "echo 'state B'\n")
+    assert fire()[0] is False
+    ok, prompt = fire()
+    assert not ok and "+state B" in prompt
+    _write_script(hermes_env, "mon.sh", "echo 'state C'\n")
+    monkeypatch.setattr(agent, "run_conversation", answer)
+    ok, prompt = fire()
+    assert ok and prompt.index("+state B") < prompt.index("+state C")
+    runs = observed["agent_runs"]
+    assert fire()[0] and observed["agent_runs"] == runs
+
+
+def test_a_change_no_run_can_report_is_given_up_with_a_notice(hermes_env, monkeypatch):
+    """The held change is bounded like the re-run ladder, and only its last failure is announced."""
+    from cron import unreachable_retry as ur
+    from cron.jobs import get_job
+    from cron.monitor import check_monitor
+
+    job_id = _make_monitor_job(hermes_env, "echo 'state A'\n")["id"]
+    flagged = []
+    for _ in range(len(ur.RETRY_DELAYS_SECONDS) + 1):
+        run = get_job(job_id)
+        assert check_monitor(run).changed
+        flagged.append(ur.flag_transient_retry_failure(
+            run, ur.failed_turn_error({"error": "HTTP 503", "failure_reason": "overloaded"})))
+    assert flagged == [ur.MODEL_UNREACHABLE_CAUSE] * len(ur.RETRY_DELAYS_SECONDS) + [None]
+    assert not check_monitor(get_job(job_id)).changed
+
+
 def test_monitor_script_failure_is_error_not_change(hermes_env, monkeypatch):
     from cron.jobs import get_job
     from cron.scheduler import run_job

@@ -35,6 +35,7 @@ from typing import Any, Dict, Optional
 
 from cron import extra_fire
 from cron.constants import is_recurring
+from cron.monitor import hold_change, job_has_monitor
 from hermes_time import now as _hermes_now
 
 logger = logging.getLogger("cron.scheduler")
@@ -127,21 +128,27 @@ def flag_transient_retry_failure(
 
     * a pre-run ``script`` already ran and may have consumed its trigger (a deleted
       readiness file): the re-run sees ``wakeAgent: false`` and records an empty success;
-    * a ``monitor_script``/``monitor_url`` source stored the changed output's hash before
-      the agent ran (``cron/monitor.py``): the re-run sees no change and stays silent;
     * a manual run-now (``extra_fire``) or a run scoped by a one-fire ``manual_run_prompt``:
       completion consumes that prompt and keeps the pending slot, so a re-run would move
-      the slot and run the base prompt instead."""
-    if (job.get("script") or job.get("monitor_script") or job.get("monitor_url")
-            or job.get("manual_run_prompt") or extra_fire.is_extra(job)):
+      the slot and run the base prompt instead.
+
+    A monitor job's source already counts the change as seen, so the change is held for the job's next
+    run (``cron/monitor.py``), re-run or scheduled, a failed run-now's too. One that can no longer be
+    held is not re-run: the re-run would see no change and stay silent."""
+    if job.get("script"):
         return None
     if is_model_unreachable_failure(exc, agent):
-        job["_model_unreachable"] = True
-        return MODEL_UNREACHABLE_CAUSE
-    if is_session_storage_busy_failure(result):
-        job["_session_storage_busy"] = True
-        return STORAGE_BUSY_CAUSE
-    return None
+        cause, flag = MODEL_UNREACHABLE_CAUSE, "_model_unreachable"
+    elif is_session_storage_busy_failure(result):
+        cause, flag = STORAGE_BUSY_CAUSE, "_session_storage_busy"
+    else:
+        return None
+    if job_has_monitor(job) and not (retry_enabled() and hold_change(job, len(_retry_delays(cause)))):
+        return None
+    if job.get("manual_run_prompt") or extra_fire.is_extra(job):
+        return None
+    job[flag] = True
+    return cause
 
 
 def _normalize_cause(cause: Any) -> str:

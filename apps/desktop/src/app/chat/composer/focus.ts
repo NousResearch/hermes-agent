@@ -110,6 +110,8 @@ interface SubmitDetail {
   /** `hidden` types the persisted user row so no bubble renders — the
    *  off-screen path for widget intents. Omit for normal visible sends. */
   displayKind?: 'hidden'
+  /** Set by the composer that took the request: for a hidden one, whether the chat accepted it. */
+  accepted?: boolean | Promise<boolean>
 }
 
 let activeTarget: ComposerTarget = 'main'
@@ -777,6 +779,13 @@ export const onComposerDraftRequests = (
   }
 }
 
+let submitOutcome: boolean | Promise<boolean> = true
+
+/** Whether a chat took the request {@link requestComposerSubmit} just handed over. False when the
+ * composer refused it (the chat still loading, read-only or changing backend). A refused visible
+ * request waits in the queue; a hidden one shows nowhere, so its sender has to ask. */
+export const composerSubmitOutcome = (): boolean | Promise<boolean> => submitOutcome
+
 /** Submit a prompt through a composer as if the user typed + sent it. Lets
  * external panels (e.g. the review pane's "let the agent ship it" button) hand
  * the agent a task without the user round-tripping through the input. */
@@ -804,12 +813,15 @@ export const requestComposerSubmit = (
     return false
   }
 
-  dispatchNow<SubmitDetail>(SUBMIT_EVENT, {
+  const detail: SubmitDetail = {
     surfaceId,
     target: resolvedTarget,
     text: trimmed,
     ...(displayKind ? { displayKind } : {})
-  })
+  }
+
+  dispatchNow<SubmitDetail>(SUBMIT_EVENT, detail)
+  submitOutcome = detail.accepted ?? false
 
   return true
 }

@@ -1,10 +1,13 @@
-"""In-place edits of the Hermes policy/credential files: `cd`-relative operands and program text.
+"""In-place edits of the Hermes policy/credential files: operand resolution and option grammar.
 
 The gate's rows for `sed -i` / `perl -i` / `ruby -i` searched the whole command for a protected path.
 That missed `cd ~/.hermes && sed -i s/a/b/ config.yaml` — the operand is a bare relative word after
 the `cd`, so an agent could rewrite its own approvals.mode/command_allowlist with no prompt — and it
 prompted on `sed -i 's|~/.hermes/config.yaml|x|' README.md`, where the path is the replacement
 program's text, and on `~/.hermes/config.yaml.bak`, a backup sibling (#181667).
+
+Each group below is one class the word walk has to read instead of the text: option clusters, long
+options, a redirected program argument, expansion suffixes, the `cd` scope, and an `ssh` payload.
 """
 
 import pytest
@@ -12,6 +15,11 @@ import pytest
 from approval.detection.patterns import _approval_key_aliases, detect_dangerous_command
 
 DESCRIPTION = "in-place edit of Hermes config/env"
+
+
+def _hit(command: str) -> str | None:
+    """The description a command is gated under, or None (the gate reports the description as key)."""
+    return detect_dangerous_command(command)[2]
 
 
 @pytest.mark.parametrize("command", [
@@ -32,10 +40,9 @@ DESCRIPTION = "in-place edit of Hermes config/env"
     'sed -i s/a/b/ "~/.hermes/config.yaml${u:+\\ }"',
 ])
 def test_in_place_edit_of_the_hermes_config_env_prompts(command):
-    dangerous, key, description = detect_dangerous_command(command)
-    assert dangerous is True, command
-    # The one description the whole class reports, so a stored approval keeps covering every spelling.
-    assert key == description == DESCRIPTION, command
+    # The one description the whole class reports, so a stored approval covers every spelling.
+    assert _hit(command) == DESCRIPTION, command
+    assert detect_dangerous_command(command)[0] is True, command
 
 
 @pytest.mark.parametrize("command", [
@@ -49,17 +56,123 @@ def test_in_place_edit_of_the_hermes_config_env_prompts(command):
     # A bare relative operand with no tracked `cd` is not the Hermes home; neither is a `cd` elsewhere.
     "sed -i 's/a/b/' config.yaml",
     "cd /tmp && sed -i 's/a/b/' config.yaml",
-    "cd ~/.hermes | sed -i 's/a/b/' config.yaml",
     "cd ~/.hermes && sed -n 's/a/b/p' config.yaml",
     "cd ~/.hermes && sed -i 's/a/b/' notes.txt",
 ])
 def test_siblings_program_text_and_untracked_operands_stay_clean(command):
-    dangerous, _key, _description = detect_dangerous_command(command)
-    assert dangerous is False, command
+    assert _hit(command) is None, command
 
 
-def test_the_folded_sed_long_flag_and_perl_ruby_rows_keep_their_approval_keys():
+@pytest.mark.parametrize("command", [
+    # `-i` takes the rest of its token as a backup suffix, so `-ie`/`-iE` are not `-e`/`-E` flags and
+    # the file operand after them stays a file operand.
+    "sed -ie ~/.hermes/config.yaml",
+    "sed -iE ~/.hermes/config.yaml",
+    "sed -i.bak ~/.hermes/config.yaml",
+    # `-f./fix.sed` is an attached value: the path after it is the file, not the -f operand.
+    "sed -i -f./fix.sed ~/.hermes/config.yaml",
+    # A value-bearing short option ends its cluster instead of being read as more flags.
+    "perl -i -Mfeature -e 's/a/b/' ~/.hermes/.env",
+    "perl -i -Ilib -e 's/a/b/' ~/.hermes/.env",
+    "perl -i -0 -pe 's/a/b/' ~/.hermes/.env",
+    "ruby -i -Ilib -e 'gsub(/a/, \"b\")' ~/.hermes/.env",
+    "ruby -i -rjson -e 'gsub(/a/, \"b\")' ~/.hermes/.env",
+    # ruby's -E is an encoding with a value, not an eval flag.
+    "ruby -E utf-8 -i -e 'gsub(/a/, \"b\")' ~/.hermes/.env",
+])
+def test_short_option_clusters_name_the_program_correctly(command):
+    assert _hit(command) == DESCRIPTION, command
+
+
+@pytest.mark.parametrize("command", [
+    # GNU getopt_long resolves any unambiguous prefix of --in-place; sed has no other --i option.
+    "sed --in 's/a/b/' ~/.hermes/config.yaml",
+    "sed --in=.bak 's/a/b/' ~/.hermes/config.yaml",
+    "sed --in-place=.bak 's/a/b/' ~/.hermes/config.yaml",
+    # An empty attached `--expression=` value must not eat the file operand.
+    "sed -i --expression= ~/.hermes/config.yaml",
+    "sed -i --expression='' ~/.hermes/config.yaml",
+])
+def test_long_option_forms_are_read_by_grammar(command):
+    assert _hit(command) == DESCRIPTION, command
+
+
+@pytest.mark.parametrize("command", [
+    # The normalizer deletes `''`, leaving the program argument empty and the path as its value.
+    "sed -i -e '' ~/.hermes/config.yaml",
+    "sed -i --expression '' ~/.hermes/config.yaml",
+    "perl -i -e '' ~/.hermes/.env",
+    "ruby -i -e '' ~/.hermes/.env",
+])
+def test_a_redirected_program_argument_still_names_the_file(command):
+    assert _hit(command) == DESCRIPTION, command
+
+
+@pytest.mark.parametrize("command", [
+    "sed -i 's/a/b/' '~/.hermes/config.yaml*'",      # a glob over the policy file
+    "sed -i 's/a/b/' '~/.hermes/.env?'",
+    'sed -i s/a/b/ "$HERMES_HOME/config.yaml${u}"',  # the home spelling, expanded in its last name
+    'sed -i s/a/b/ "$HOME/.hermes/.env${u:-x}"',
+])
+def test_an_expansion_or_glob_suffix_still_names_the_file(command):
+    assert _hit(command) == DESCRIPTION, command
+
+
+@pytest.mark.parametrize("command", [
+    "cd ~/.hermes && (sed -i 's/a/b/' config.yaml)",
+    # A subshell's own `cd` does not undo the parent's.
+    "cd ~/.hermes && (cd /tmp) && sed -i 's/a/b/' config.yaml",
+    # `||` runs its right side only when the `cd` failed, so the success path kept the directory.
+    "cd ~/.hermes || exit 1; sed -i 's/a/b/' config.yaml",
+    # The redirection's target is not the directory.
+    "cd 2>/dev/null ~/.hermes && sed -i 's/a/b/' config.yaml",
+    # An assignment/redirect between the two commands does not hide the `cd`.
+    "cd ~/.hermes && LC_ALL=C sed -i 's/a/b/' config.yaml",
+    "cd ~/.hermes; </dev/null sed -i 's/a/b/' config.yaml",
+])
+def test_the_cd_reaches_the_editor_through_its_operators(command):
+    assert _hit(command) == DESCRIPTION, command
+
+
+@pytest.mark.parametrize("command", [
+    # A subshell's `cd` stays inside it.
+    "(cd ~/.hermes && ls) && sed -i 's/a/b/' config.yaml",
+    # A `cd` in a pipeline runs in another process, as does one the pipeline feeds.
+    "cd ~/.hermes | FOO=1 echo hi && sed -i 's/a/b/' config.yaml",
+    "ls | cd ~/.hermes && sed -i 's/a/b/' config.yaml",
+    # `cd -` goes to an unknown directory, so the tracked one is no longer valid.
+    "cd /tmp; cd ~/.hermes; cd -; sed -i 's/a/b/' config.yaml",
+])
+def test_a_cd_that_did_not_reach_this_shell_is_not_tracked(command):
+    assert _hit(command) is None, command
+
+
+@pytest.mark.parametrize("command", [
+    "ssh workstation 'sed -i s/a/b/ ~/.hermes/config.yaml'",
+    "ssh box 'cd ~/.hermes && sed -i s/a/b/ config.yaml'",
+    "ssh -p 22 box \"cd ~/.hermes && sed -i s/a/b/ config.yaml\"",
+    "ssh -i ./key -o StrictHostKeyChecking=no box 'sed -i s/a/b/ ~/.hermes/.env'",
+    "ssh -t box 'sudo sed -i s/a/b/ ~/.hermes/.env'",
+    "ssh box sed -i s/a/b/ ~/.hermes/config.yaml",
+])
+def test_an_ssh_payload_is_read_as_the_remote_command(command):
+    assert _hit(command) == DESCRIPTION, command
+
+
+@pytest.mark.parametrize("command", [
+    "ssh box 'cat ~/.hermes/config.yaml'",
+    "ssh box 'sed -i s/a/b/ /tmp/notes.txt'",
+    "ssh box 'sed -i s|~/.hermes/config.yaml|x| README.md'",
+])
+def test_benign_ssh_payloads_stay_clean(command):
+    assert _hit(command) is None, command
+
+
+def test_the_folded_rows_keep_their_approval_keys():
     """Approvals saved for the sed --in-place / perl -i / ruby -i rows still cover the one rule."""
     aliases = _approval_key_aliases(DESCRIPTION)
     assert "in-place edit of Hermes config/env (long flag)" in aliases
     assert "in-place edit of Hermes config/env (perl/ruby)" in aliases
+    # The regex-derived keys those rows carried before the descriptions became keys.
+    assert r"sed\s+--in-place" in aliases
+    assert r"(?:perl|ruby)" in aliases

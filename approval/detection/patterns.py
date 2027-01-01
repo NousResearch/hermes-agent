@@ -986,10 +986,12 @@ SMART_MANUAL_ONLY_DESCRIPTIONS = frozenset({OSASCRIPT_RISKY_DESCRIPTION, OSASCRI
 _REMOVED_PATTERN_KEY_ALIASES = {
     "script execution via -e/-c flag": "(python[23]?|perl|ruby|node)\\s+-[ec]\\s+",
     "script execution via heredoc": "(python[23]?|perl|ruby|node)\\s+<<",
-    # The sed --in-place and perl/ruby rows folded into that one matcher; an approval saved under
-    # either description still covers the surviving rule.
+    # The sed --in-place and perl/ruby rows folded into that one matcher; an approval stored under
+    # either description, or under the regex-derived key those rows had, still covers it.
     "in-place edit of Hermes config/env (long flag)": IN_PLACE_HERMES_EDIT_DESCRIPTION,
     "in-place edit of Hermes config/env (perl/ruby)": IN_PLACE_HERMES_EDIT_DESCRIPTION,
+    r"sed\s+--in-place": IN_PLACE_HERMES_EDIT_DESCRIPTION,
+    r"(?:perl|ruby)": IN_PLACE_HERMES_EDIT_DESCRIPTION,
 }
 # description <-> legacy regex-derived key (the old approval key, kept for backwards compatibility
 # with stored allowlist/session entries), both ways.

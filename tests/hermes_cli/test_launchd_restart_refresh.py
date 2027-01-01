@@ -18,11 +18,16 @@ kickstart.
 
 from __future__ import annotations
 
+import os
+import plistlib
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
 
 import hermes_cli.gateway as gateway_cli
+from tests.waiting import wait_until
 
 
 @pytest.fixture
@@ -66,7 +71,7 @@ def test_stale_plist_is_refreshed_before_any_kickstart(monkeypatch, launchd_seam
     """The update-restart path must repair the definition, not revive a stale one."""
     refreshed = []
     monkeypatch.setattr(
-        gateway_cli, "refresh_launchd_plist_if_needed", lambda: refreshed.append(1) or True
+        gateway_cli, "refresh_launchd_plist_if_needed", lambda **_kw: refreshed.append(1) or True
     )
     # Even when the kickstart later wedges (TimeoutExpired escapes to the
     # caller, exactly as on the broken host), the refresh must already have
@@ -84,7 +89,7 @@ def test_failed_refresh_routes_to_bounded_bootstrap_not_the_90s_kickstart(monkey
 
     The bootstrap path (30s timeouts, loud failure) is the bounded revival.
     """
-    monkeypatch.setattr(gateway_cli, "refresh_launchd_plist_if_needed", lambda: False)
+    monkeypatch.setattr(gateway_cli, "refresh_launchd_plist_if_needed", lambda **_kw: False)
 
     gateway_cli.launchd_restart()
 
@@ -94,3 +99,62 @@ def test_failed_refresh_routes_to_bounded_bootstrap_not_the_90s_kickstart(monkey
     )
     bootstraps = [c for c in launchd_seam if c[:2] == ["launchctl", "bootstrap"]]
     assert bootstraps, "the bounded bootstrap revival must run instead"
+
+
+_BUSY_GATEWAY = """
+import os, pathlib, signal, sys, time
+log = pathlib.Path(sys.argv[1])
+def note(word):
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(word + "\\n")
+def finish_then_exit(*_):
+    time.sleep(6)
+    note("finished")
+    os._exit(0)
+def cut_off(*_):
+    note("cut off")
+    os._exit(0)
+signal.signal(signal.SIGUSR1, finish_then_exit)
+signal.signal(signal.SIGTERM, cut_off)
+log.with_suffix(".pid").write_text(str(os.getpid()), encoding="utf-8")
+note("started")
+while True:
+    time.sleep(0.2)
+"""
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.live_system_guard_bypass  # signals only the launchd job this test loads under its own label
+def test_restart_over_a_changed_plist_lets_the_busy_gateway_finish(monkeypatch, tmp_path):
+    """Real launchd: an update that changes the plist reloads it after the gateway's own exit,
+    never by booting out a gateway that is still finishing its work."""
+    label = f"ai.hermes.restart-probe.{os.getpid()}"
+    script, log, plist = tmp_path / "gw.py", tmp_path / "gw.log", tmp_path / f"{label}.plist"
+    script.write_text(_BUSY_GATEWAY, encoding="utf-8")
+    definition = {"Label": label, "ProgramArguments": [sys.executable, str(script), str(log)],
+                  "RunAtLoad": True, "KeepAlive": True}
+    plist.write_bytes(plistlib.dumps(definition))
+    pid = lambda: int(log.with_suffix(".pid").read_text(encoding="utf-8"))
+    monkeypatch.setattr(gateway_cli, "_resolved_launchd_domain", None)
+    monkeypatch.setattr(gateway_cli, "get_launchd_label", lambda: label)
+    monkeypatch.setattr(gateway_cli, "get_launchd_plist_path", lambda: plist)
+    monkeypatch.setattr(gateway_cli, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(gateway_cli, "_prepare_service_launcher", lambda: None)
+    monkeypatch.setattr(gateway_cli, "generate_launchd_plist",
+                        lambda: plistlib.dumps({**definition, "ProcessType": "Interactive"}).decode())
+    monkeypatch.setattr("hermes_cli.gateway_service_owner.refuse_service_write", lambda *_a, **_kw: False)
+    monkeypatch.setattr("gateway.status.get_running_pid", pid)
+    # `/update` from a chat: the updater runs inside the gateway it restarts.
+    monkeypatch.setattr(gateway_cli, "_is_pid_ancestor_of_current_process", lambda _pid: True)
+    target = f"{gateway_cli._launchd_domain()}/{label}"
+    run = lambda *args: subprocess.run(["launchctl", *args], capture_output=True, text=True, encoding="utf-8",
+                                       check=False, stdin=subprocess.DEVNULL)
+    loaded = run("bootstrap", target.rpartition("/")[0], str(plist))
+    try:
+        wait_until(lambda: log.exists() and "started" in log.read_text(encoding="utf-8"), timeout=30,
+                   what=f"launchd to start the probe: {loaded.stderr}")
+        gateway_cli.launchd_restart()
+        wait_until(lambda: "spawn type = interactive" in run("print", target).stdout, timeout=60)
+        assert log.read_text(encoding="utf-8").split("\n")[:2] == ["started", "finished"]
+    finally:
+        run("bootout", target)

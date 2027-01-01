@@ -534,11 +534,12 @@ def launchd_plist_is_current() -> bool:
 
 
 def _spawn_deferred_launchd_reload(
-    *, domain: str, label: str, target: str, plist_path: Path, gateway_pid: int
+    *, domain: str, label: str, target: str, plist_path: Path, gateway_pid: int, after_exit: bool = False
 ) -> bool:
     """Hand the bootout/bootstrap cycle to a transient ``launchctl submit`` job; True if spawned. The
     helper waits for the OLD gateway to exit (bootstrap during drain fails EIO), then retries bootstrap
-    until ``launchctl list`` shows a positive PID or the drain budget elapses."""
+    until ``launchctl list`` shows a positive PID or the drain budget elapses. *after_exit*: the caller
+    asks the gateway to restart once idle, so the bootout waits for that exit instead of cutting work off."""
     reload_log_path = _launchd_reload_log_path()
     with contextlib.suppress(OSError):
         reload_log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -555,8 +556,8 @@ def _spawn_deferred_launchd_reload(
     # Unique per reload so concurrent/repeated reloads never collide.
     submit_label = f"{label}.reload.{os.getpid()}.{int(time.time())}"
     reload_script = (
-        f"sleep 2; "
-        f"launchctl bootout {q_target} 2>/dev/null; "
+        (f"while kill -0 {gateway_pid} 2>/dev/null; do sleep 1; done; " if after_exit else "sleep 2; ")
+        + f"launchctl bootout {q_target} 2>/dev/null; "
         # Wait for the OLD gateway to exit: bootout only SIGTERMs and every bootstrap during the drain fails EIO.
         f"_wait_deadline=$(($(date +%s) + {_reload_budget})); "
         f"while kill -0 {gateway_pid} 2>/dev/null; do   if [ $(date +%s) -ge $_wait_deadline ]; then "
@@ -652,9 +653,9 @@ def refresh_unloaded_launchd_plist() -> bool:
     return True
 
 
-def refresh_launchd_plist_if_needed() -> bool:
+def refresh_launchd_plist_if_needed(*, after_exit: bool = False) -> bool:
     """Rewrite the installed plist when the generated one differs, then bootout/bootstrap so launchd
-    re-reads it immediately."""
+    re-reads it: immediately, or with *after_exit* once the running gateway has exited by itself."""
     if not _rewrite_stale_launchd_plist():
         return False
     plist_path = _gw().get_launchd_plist_path()
@@ -676,7 +677,8 @@ def refresh_launchd_plist_if_needed() -> bool:
         gateway_pid is not None
         and hasattr(os, "setsid")  # POSIX-only; launchd is macOS so always true here
     ) and _spawn_deferred_launchd_reload(
-        domain=domain, label=label, target=target, plist_path=plist_path, gateway_pid=gateway_pid
+        domain=domain, label=label, target=target, plist_path=plist_path, gateway_pid=gateway_pid,
+        after_exit=after_exit,
     ):
         print(
             "↻ Updated gateway launchd service definition; reload deferred to "
@@ -924,7 +926,8 @@ def launchd_restart() -> int | None:
     # kickstart below would hang on the same wall — go straight to the
     # bootout/bootstrap-retry path, which is bounded and reports its own
     # failure instead of stalling the update for 90s.
-    refresh_ok = _gw().refresh_launchd_plist_if_needed()
+    # A running gateway is asked below to restart once idle; the reload waits for that exit.
+    refresh_ok = _gw().refresh_launchd_plist_if_needed(after_exit=True)
     from gateway.status import get_process_start_time, get_running_pid
     try:
         pid = get_running_pid()

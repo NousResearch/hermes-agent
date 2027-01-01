@@ -3,6 +3,7 @@ import type { CanonicalDetachedHold } from '@hermes/shared'
 import type { SessionRuntimeInfo } from '@/types/hermes'
 
 import { noteListedSubmissions } from './admitted-submissions'
+import type { ComposerAttachment } from './composer'
 import {
   getQueuedPrompts,
   type QueuedPromptEntry,
@@ -36,7 +37,24 @@ interface PendingSubmission {
   automatic?: boolean
   /** When this record was last tracked or retired (ms); a record nothing waits on expires by it. */
   at?: number
+  sentAttachments?: SentAttachment[]
 }
+
+/** A sent file as its queued card shows it. No picture data: the card reads the saved file, so a
+ *  record stays small however many sends fail. */
+export type SentAttachment = Pick<ComposerAttachment, 'id' | 'kind' | 'label' | 'path'>
+
+/** The owner's listing carries only text, so its card keeps what this Desktop sent with it. For
+ *  showing only: `attachments` is what an edit loads as chips and a local drain sends. */
+interface OwnerQueueCard extends QueuedPromptEntry {
+  sentAttachments?: SentAttachment[]
+}
+
+export const sentCardAttachments = (entry: QueuedPromptEntry): SentAttachment[] =>
+  (entry as OwnerQueueCard).sentAttachments ?? []
+
+export const toSentAttachments = (attachments: ComposerAttachment[]): SentAttachment[] | undefined =>
+  attachments.length ? attachments.map(({ id, kind, label, path }) => ({ id, kind, label, path })) : undefined
 
 /** A canonical pending snapshot's place in its session's event order: the replay epoch and the
  *  event sequence it reflects (a live `session.info` frame's own seq, or a resume snapshot's
@@ -337,11 +355,11 @@ function projectQueue(
   receipts: Map<string, PendingSubmission>,
   admissionByInput: Map<string, string>,
   stillPending: Set<string>
-): QueuedPromptEntry[] {
+): OwnerQueueCard[] {
   // The owner lists its admissions in FIFO order: a card it lists is shown in that order, so an
   // admission back in its queue place (a steer that never reached the turn) is not shown last.
   const order = new Map([...receipts.keys()].map((id, index) => [id, index]))
-  const next: QueuedPromptEntry[] = []
+  const next: OwnerQueueCard[] = []
 
   for (const entry of current) {
     const submissionId = queuedSubmissionId(entry)
@@ -349,7 +367,8 @@ function projectQueue(
 
     if (receipt) {
       if (receipt.status !== 'started') {
-        next.push({ ...entry, id: receipt.id, serverStatus: receipt.status, serverControls: receipt.controls, automatic: receipt.automatic, detachedHold: receipt.detachedHold })
+        next.push({ ...entry, id: receipt.id, serverStatus: receipt.status, serverControls: receipt.controls, automatic: receipt.automatic, detachedHold: receipt.detachedHold,
+          ...(receipt.sentAttachments && { sentAttachments: receipt.sentAttachments }) })
       }
 
       receipts.delete(receipt.id)
@@ -369,7 +388,8 @@ function projectQueue(
         detachedHold: receipt.detachedHold,
         serverStatus: receipt.status,
         serverControls: receipt.controls,
-        automatic: receipt.automatic
+        automatic: receipt.automatic,
+        ...(receipt.sentAttachments && { sentAttachments: receipt.sentAttachments })
       })
     }
   }
@@ -388,6 +408,19 @@ function inOwnerOrder(entries: QueuedPromptEntry[], order: Map<string, number>):
   })
 
   return next
+}
+
+/** Give each listed admission the files journaled with its input, before that input's own record
+ *  retires. Every listing tries again: another window can list it before that record reaches it. */
+function adoptSentAttachments(known: Record<string, PendingSubmission>, value: RawReceipts): void {
+  for (const raw of value) {
+    const sentAttachments = known[raw?.input_id]?.sentAttachments
+    const id = raw?.admission_id
+
+    if (sentAttachments && typeof id === 'string' && known[id]?.status !== 'retired') {
+      known[id] = { ...(known[id] ?? { id, text: '' }), sentAttachments }
+    }
+  }
 }
 
 function updateKnownReceipts(known: Record<string, PendingSubmission>, value: RawReceipts, fence?: PendingSnapshotFence): void {
@@ -451,6 +484,7 @@ export function reconcilePendingSubmissions(
 
   const before = readPendingSubmissions(key)
   const known = { ...before }
+  adoptSentAttachments(known, value)
   const { receipts, admissionByInput } = collectReceipts(value, known, fence)
 
   const stillPending = new Set(Object.values(known).filter(entry =>

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The tab verbs (⌘1…⌘9, ⌃Tab, ⌘W / ⌘T) target the zone under the POINTER when
-// there is one, so hovering a pane and hitting ⌘2 lands there without clicking
-// in first. Pointer off the panes falls back to the last interacted zone.
+// The tab verbs (⌘1…⌘9, ⌃Tab, ⌘W / ⌘T) target the panel under the POINTER when
+// there is one, so hovering it and hitting ⌘2 lands there without clicking in
+// first. Between two chats the one in use wins: the pointer never closes or
+// switches a chat the user is not typing in.
 
 describe('hovered zone retargets the tab verbs', () => {
   beforeEach(() => {
@@ -47,21 +48,20 @@ describe('hovered zone retargets the tab verbs', () => {
     return { activeOf, model, tree }
   }
 
-  it('⌘2 switches the HOVERED zone even while the other one holds focus', async () => {
+  it('⌘2 stays in the chat in use while the pointer rests on another chat', async () => {
     const { activeOf, tree } = await setup()
 
     tree.noteActiveTreeGroup('grp-main')
     tree.noteHoveredTreeGroup('grp-side')
 
     expect(tree.activateTreeTabSlot(2)).toBeTruthy()
-    expect(activeOf('grp-side')).toBe('session-tile:c')
-    // The focused zone is untouched — the pointer won the target, not both.
-    expect(activeOf('grp-main')).toBe('workspace')
-
-    // Same key, pointer moved: the other zone's slot 2.
-    tree.noteHoveredTreeGroup('grp-main')
-    expect(tree.activateTreeTabSlot(2)).toBeTruthy()
     expect(activeOf('grp-main')).toBe('session-tile:a')
+    expect(activeOf('grp-side')).toBe('session-tile:b')
+
+    // Clicked into: now the other chat's slot 2.
+    tree.noteActiveTreeGroup('grp-side')
+    expect(tree.activateTreeTabSlot(2)).toBeTruthy()
+    expect(activeOf('grp-side')).toBe('session-tile:c')
   })
 
   it('pointer off every zone falls back to the focused one', async () => {
@@ -76,11 +76,11 @@ describe('hovered zone retargets the tab verbs', () => {
     expect(activeOf('grp-main')).toBe('workspace')
   })
 
-  it('⌃Tab and the ⌘T / ⌘W family follow the same hovered zone', async () => {
+  it('⌃Tab and the ⌘T / ⌘W family stay in the chat in use too', async () => {
     const { activeOf, model, tree } = await setup()
 
-    tree.noteActiveTreeGroup('grp-main')
-    tree.noteHoveredTreeGroup('grp-side')
+    tree.noteActiveTreeGroup('grp-side')
+    tree.noteHoveredTreeGroup('grp-main')
 
     expect(tree.cycleTreeTabInFocusedZone(1)).toBeTruthy()
     expect(activeOf('grp-side')).toBe('session-tile:c')

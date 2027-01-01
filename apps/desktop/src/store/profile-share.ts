@@ -195,7 +195,9 @@ export async function runExportProfileFlow(
   const download = window.hermesDesktop?.profile?.downloadArchive
 
   if (!download) {
-    notifyError(new Error(translateNow('profiles.exportNeedsHost', target)), translateNow('profiles.failedExport'))
+    notifyError(new Error(translateNow('profiles.exportNeedsHost', target)), translateNow('profiles.failedExport'), {
+      durationMs: 0
+    })
 
     return null
   }
@@ -223,7 +225,8 @@ export async function runExportProfileFlow(
   } catch (error) {
     notifyError(
       isUnsupportedDownloadRouteError(error) ? new Error(translateNow('profiles.exportNeedsHost', target)) : error,
-      translateNow('profiles.failedExport')
+      translateNow('profiles.failedExport'),
+      { durationMs: 0 }
     )
 
     return null
@@ -272,7 +275,7 @@ export async function runImportProfileFlow(): Promise<null | string> {
 
     return name
   } catch (error) {
-    notifyError(error, translateNow('profiles.failedImport'))
+    notifyError(error, translateNow('profiles.failedImport'), { durationMs: 0 })
 
     return null
   }

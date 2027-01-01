@@ -14,7 +14,7 @@ import {
   loadAgentPlugins,
   type PluginCapabilityConsent
 } from '@/store/agent-plugins'
-import { notify } from '@/store/notifications'
+import { type NotificationInput, notify } from '@/store/notifications'
 import type { PluginInstallRequest } from '@/store/plugin-install-request'
 
 export type ProbeResult = Awaited<ReturnType<NonNullable<NonNullable<Window['hermesDesktop']>['probePluginRepo']>>> &
@@ -113,6 +113,10 @@ export function reviewedCapabilityConsent(probe: ProbeResult): PluginCapabilityC
 export interface InstallDeps {
   copy: InstallModalCopy
   navigate: (to: string) => void
+  /** A host offering inline credential setup can take over just this reminder. Its click goes straight to
+   *  `navigate`, which must reach the owner the plugin was installed for: such a host may be gone by then
+   *  (its `onMachine` false), and the open machine's messaging catalog is not that owner's. */
+  onMissingEnv?: (notice: NotificationInput) => void
   /** Whether the machine the user clicked Install on is still the connected one: once they switch, no later
    *  step (the desktop half, the inventory refresh) reaches the new machine. */
   onMachine: () => boolean
@@ -143,7 +147,7 @@ export type InstallOutcome =
   | { canForce?: boolean; error: string; status: 'failed' }
   | { error: string; status: 'partial' }
   | { error: string; status: 'stale' }
-  | { status: 'done' }
+  | { status: 'done'; restartRequired?: true }
   | { status: 'needsConfirm' }
   | { status: 'uncertain' }
 
@@ -167,11 +171,13 @@ function installOutcome(m: InstallModalCopy, live: AgentPluginLiveNow, nextChat:
   ]
 }
 
+const keysPageFor = (key: string) => `/settings?tab=keys&key=${encodeURIComponent(key)}`
+
 /** Where a missing key can be entered: a messaging platform's own sheet when the key belongs to one (Tools
  *  & Keys leaves messaging keys out of its list, so its deep link finds no card there), else that page's
  *  credential card. The catalog is read on click: an unreadable one keeps the keys page. */
 async function missingKeyPage(key: string, profile: string): Promise<string> {
-  const keysPage = `/settings?tab=keys&key=${encodeURIComponent(key)}`
+  const keysPage = keysPageFor(key)
 
   try {
     const { platforms } = await getMessagingPlatforms(profile)
@@ -194,13 +200,20 @@ function notifyAgentFollowUps(
   const firstVar = result.missingEnv?.[0]
 
   if (firstVar) {
-    notify({
+    const remind = deps.onMissingEnv ?? notify
+    remind({
       kind: 'warning',
       message: deps.copy.missingEnv(name, result.missingEnv!.join(', ')),
       // Deep-link straight to the credential card instead of leaving the user to hunt through Settings.
       action: {
         label: deps.copy.missingEnvAction,
         onClick: async () => {
+          if (deps.onMissingEnv) {
+            deps.navigate(keysPageFor(firstVar))
+
+            return
+          }
+
           if (!deps.onMachine()) {
             return
           }
@@ -219,7 +232,7 @@ function notifyAgentFollowUps(
   }
 
   for (const warning of result.warnings ?? []) {
-    notify({ kind: 'warning', message: warning })
+    notify({ kind: 'warning', durationMs: 0, message: warning })
   }
 }
 
@@ -455,7 +468,7 @@ export async function runPluginInstall(plan: InstallPlan, unguarded: InstallDeps
   }
 
   if (agentResult?.ok && skipsDesktopHalf(plan.request, plan.probe)) {
-    notify({ kind: 'warning', message: deps.copy.desktopUnavailable })
+    notify({ kind: 'warning', durationMs: 0, message: deps.copy.desktopUnavailable })
   }
 
   if (report.errors.length > 0) {
@@ -465,9 +478,9 @@ export async function runPluginInstall(plan: InstallPlan, unguarded: InstallDeps
   // Open chats of the profile already have the plugin's MCP tools and skills; say which servers did not connect.
   if (agentResult?.ok && plan.enable) {
     for (const server of agentResult.live.mcpServers.filter(s => !s.connected)) {
-      notify({ kind: 'warning', message: deps.copy.serverNotConnected(server.name, server.error || '') })
+      notify({ kind: 'warning', durationMs: 0, message: deps.copy.serverNotConnected(server.name, server.error || '') })
     }
   }
 
-  return { status: 'done' }
+  return agentResult?.restartRequired ? { status: 'done', restartRequired: true } : { status: 'done' }
 }

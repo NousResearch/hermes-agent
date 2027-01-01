@@ -338,7 +338,7 @@ class GatewayTurnPersistenceMixin:
             return footer, response
         if source.platform == Platform.LOCAL:
             row_id = (agent_result.get("persisted_turn") or {}).get("final_assistant_row_id")
-            if row_id is None or not await self.async_session_store.set_reply_footer(session_id, row_id, footer):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if row_id is None or not await self.async_session_store.set_reply_display(session_id, row_id, {"runtime_footer": footer}):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 return "", response
             from gateway.session_results import execution_result
             captured = (execution_result.get() or {}).get("result")
@@ -354,6 +354,10 @@ class GatewayTurnPersistenceMixin:
             **hook_ctx, "response": (response or "")[:500], "model": agent_result.get("model", ""),
             "provider": agent_result.get("provider", ""),
         })
+
+        from gateway.early_attach import logging_in
+        if logging_in(self):  # they need the bots: the start runs them after the logins
+            return
 
         # Pending process watchers (check_interval on background processes)
         try:
@@ -473,16 +477,28 @@ class GatewayTurnPersistenceMixin:
                 "session intact; the next message retries normally.",
                 session_entry.session_id if session_entry else "?",
             )
-        elif agent_result.get("compression_exhausted") and self._keeps_exhausted_session(source, event):
+        elif agent_result.get("compression_exhausted") and await self._keeps_exhausted_session(
+                source, event, session_key, agent_result.get("exhausted_route")):
             # Never announce a reset that did not happen: a detached conversation's app viewer gets the
-            # start-fresh guidance a failed overflow turn gives, a local turn's own failure copy already
-            # says how to go on.
+            # start-fresh guidance a failed overflow turn gives, any other turn's own failure copy
+            # already says how to go on.
             logger.info("Keeping session %s after compression exhaustion.",
                         session_entry.session_id if session_entry else "?")
             from gateway.run import _context_overflow_reply
             guidance = _context_overflow_reply() if detached_route_of(source) else ""
             if guidance not in (response or ""):
                 response = f"{response}\n\n{guidance}" if response else guidance
+            if session_entry and await self._pause_exhausted_wakes(session_entry.session_id):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                from gateway.session_results import execution_result
+                notice, captured = t("gateway.loop.paused_chat_too_long"), (execution_result.get() or {}).get("result")
+                if isinstance(captured, dict) and captured.get("local_viewer"):  # Desktop, TUI and CLI print it beside the error
+                    captured["warning"] = "\n\n".join(filter(None, (captured.get("warning"), notice)))
+                else:
+                    response = f"{response}\n\n{notice}" if response else notice
+            if session_entry and source.platform not in (Platform.LOCAL, Platform.API_SERVER) and not detached_route_of(source):
+                # No reset drops the failed request here: left open, it would be merged into the next one.
+                await self._hmwa_close_failed_turn(
+                    session_entry.session_id, self._hmwa_failed_turn_notice(agent_result), agent_result)
         elif agent_result.get("compression_exhausted") and session_entry and session_key:
             if not self._hmwa_defer_exhaustion_reset(session_entry, session_key, source):
                 session_entry = await self._hmwa_rotate_exhausted_session(session_entry, session_key, source, event)
@@ -494,8 +510,7 @@ class GatewayTurnPersistenceMixin:
                 response = (response or "") + t("gateway.session.auto_reset_context_exhausted")
         return response, session_entry
 
-    @staticmethod
-    def _keeps_exhausted_session(source, event) -> bool:
+    async def _keeps_exhausted_session(self, source, event, session_key, failed_route) -> bool:
         """Whether a turn that exhausted compression leaves its conversation in place.
 
         An API caller addresses its conversation by id and every API door re-validates that binding
@@ -504,10 +519,14 @@ class GatewayTurnPersistenceMixin:
         (gateway/session_detached.py). A local chat (Desktop, TUI, CLI) is one its user can carry on with
         a bigger model, /compress or /new; a reset emptied it under them and dropped its project
         (#173654, #172717). A bot's DM (``bot:`` identity) lands in a Bot Chat nobody may be watching,
-        so that turn still resets."""
+        so that turn still resets. A messaging chat stays only when a person's switch to *failed_route*
+        is what made it too big (gateway/model_switch_mark.py): switching back carries on with it."""
         if getattr(source, "platform", None) == Platform.LOCAL and not detached_route_of(source):
             return not str(getattr(event, "message_id", None) or "").startswith("bot:")
-        return getattr(source, "platform", None) == Platform.API_SERVER or bool(detached_route_of(source))
+        if getattr(source, "platform", None) == Platform.API_SERVER or detached_route_of(source):
+            return True
+        from gateway.model_switch_mark import switch_unanswered
+        return await asyncio.to_thread(switch_unanswered, self, session_key, failed_route)
 
     def _hmwa_replay_exhausted_request(self, event, agent_result, session_entry, session_key, source):
         """Re-run the request whose turn exhausted the context on the fresh session, once (#137565).
@@ -782,7 +801,11 @@ class GatewayTurnPersistenceMixin:
                     await store.append_to_transcript(sid, _user_row, skip_db=agent_persisted)
                 # Close the failed turn: a user-only tail lets alternation repair merge this request
                 # into an unrelated future message and replay stale side effects (#107070).
-                await self._hmwa_close_failed_turn(sid, self._hmwa_failed_turn_notice(agent_result), agent_result)
+                # A message held back for the local model is for no other: a model picked later must not read it.
+                owner = (_user_row.get("display_metadata") or {}).get("gateway_input_owner")
+                if not (agent_result.get("held_for_local") and owner
+                        and await self._hmwa_show_only(sid, owner, agent_result["error"])):
+                    await self._hmwa_close_failed_turn(sid, self._hmwa_failed_turn_notice(agent_result), agent_result)
             else:
                 # Only the NEW messages: history_offset (what the agent saw), not len(history), which
                 # counts session_meta entries stripped before the agent saw them.

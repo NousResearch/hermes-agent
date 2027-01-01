@@ -17,15 +17,21 @@ export const frPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInSubmit: 'Se connecter',
   siteSignInPopup: 'La demande vient de la fenêtre ouverte par cette page.',
   leaveTitle: 'Quitter cette page ?',
+  commentsAdded: (count, chat) =>
+    count === 1 ? `Commentaire ajouté à « ${chat} »` : `${count} commentaires ajoutés à « ${chat} »`,
   leaveAsk: {
     back: 'Revenir en arrière peut faire perdre ce que vous avez saisi sur cette page.',
+    chat: 'Supprimer ce chat ferme sa page, ce qui peut faire perdre ce que vous y avez saisi.',
     close: 'Fermer cet onglet peut faire perdre ce que vous avez saisi sur cette page.',
     forward: 'Avancer peut faire perdre ce que vous avez saisi sur cette page.',
+    move: 'La page se recharge dans l’autre fenêtre, ce qui peut faire perdre ce que vous y avez saisi.',
     open: address => `Ouvrir ${address} peut faire perdre ce que vous avez saisi sur cette page.`,
     reload: 'Recharger peut faire perdre ce que vous avez saisi sur cette page.'
   },
   leaveConfirm: 'Quitter',
   leaveGone: 'La page où vous alliez n’est plus dans l’historique de cet onglet. Vous êtes toujours sur la même page.',
+  printPart: 'Cette page n’imprime qu’une partie d’elle-même, ce que Hermes ne peut pas faire. Ouvrez-la dans votre navigateur pour l’imprimer.',
+  printFailed: 'Impossible d’imprimer cette page',
   leaveStay: 'Rester',
   permissionAsk: {
     camera: 'Ce site veut utiliser votre caméra.',
@@ -75,6 +81,8 @@ export const frPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   resetZoom: (percent: number) => `Réinitialiser le zoom (${percent} %)`,
   goBack: 'Retour',
   goForward: 'Suivant',
+  expand: 'Remplir l’espace de travail',
+  restoreSize: 'Rétablir la taille',
   reload: 'Recharger la page',
   address: 'Adresse',
   addressPlaceholder: 'Rechercher ou saisir une adresse',

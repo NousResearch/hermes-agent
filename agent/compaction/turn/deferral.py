@@ -3,8 +3,11 @@
 A request over the model window cannot be sent while something else is summarising the same chat: session hygiene the
 turn was released from, a prepare-ahead pass of this very turn, or another process. Ending the turn there asks the user
 to send the message again, and loses the run of a turn nobody follows up (cron, #178242). The holder is bounded by its
-own time limit, so the turn waits it out. The next request's own compaction pass then adopts what the holder saved
-(``release_to_committed_history``), splices the finished summary, or, when the holder saved nothing, summarises itself.
+own time limit, so the turn waits it out (``wait_out_running_compaction``). A provider-rejected request's overflow pass
+waits in place and runs again (``turn_overflow``), so the request it rejected is never re-sent uncompacted; that pass
+adopts what the holder saved (``release_to_committed_history``), splices the finished summary, or, when the holder saved
+nothing, summarises itself. A turn that still ended deferred (the preflight gate, an exhausted overflow wait) runs its
+next iteration once the holder is gone (``resume_after_compaction``), whose own compaction pass does the same.
 """
 
 from __future__ import annotations
@@ -12,6 +15,8 @@ from __future__ import annotations
 import logging
 import time
 from typing import Any
+
+from agent.iteration_budget import take_back_iteration
 
 logger = logging.getLogger(__name__)
 
@@ -32,38 +37,21 @@ def _other_compaction_runs(agent: Any, store: Any) -> bool:
     return store is not None and store.coordination.get_compression_lock_holder(session_id=agent.session_id) is not None
 
 
-def _take_back_iteration(agent: Any, state: Any) -> None:
-    """The next iteration makes the call this one got no answer for: undo what ``begin_iteration`` took, or a wait on
-    the last allowed call ends in the iteration-limit wrap-up. A refused unsent request has its charge back already."""
-    calls, was_grace = state._iteration_start
-    state.api_call_count = agent._api_call_count = calls
-    if state._iteration_budget_charged:
-        agent.iteration_budget.refund()
-        state._iteration_budget_charged = False
-    elif was_grace:
-        agent._budget_grace_call = True
-
-
-def resume_after_compaction(agent: Any, state: Any, result: dict[str, Any]) -> bool:
-    """True when the turn that ended with *result* should run its next iteration instead: it deferred to another
-    path's compaction, and that one has finished (or the user pressed Stop, which the iteration start handles)."""
-    guard = state.turn_compaction_guard
-    if result.get("compression_deferred_reason") in (None, "transient_block") or guard.waits >= _MAX_WAITS:
-        return False
-    guard.waits += 1
+def wait_out_running_compaction(agent: Any) -> bool:
+    """Block until no other path compacts *agent*'s session. True once it has finished or the user pressed Stop
+    (the caller checks); False when nothing shows its end (no store, an unreadable lock) or it outran the host's
+    compaction time limit."""
     from agent.agent_init_session import agent_interface
     from agent.compaction.conversation_compression import (
         COMPACTION_STATUS, _emit_compaction_done, resolve_context_compression_timeouts,
     )
     from agent.compaction.persistence.locks import _CompressionActivityHeartbeat
-    from agent.turn_api_call import stop_thinking_spinner
     from agent.turn_interrupt_exit import is_interrupt_requested
     from persistence.core.errors import PersistenceError
 
     store = agent_interface(agent)
     if store is None and not _other_compaction_runs(agent, None):
         return False  # a lost lock with no store to read it from: nothing shows when its holder ends
-    state.thinking_spinner = stop_thinking_spinner(agent, state.thinking_spinner)
     started = time.monotonic()
     deadline = started + resolve_context_compression_timeouts()[1]
     agent._emit_status(COMPACTION_STATUS)
@@ -82,9 +70,25 @@ def resume_after_compaction(agent: Any, state: Any, result: dict[str, Any]) -> b
     finally:
         heartbeat.stop("finished waiting for the running compaction")
     _emit_compaction_done(agent)
-    _take_back_iteration(agent, state)
-    logger.info("turn resumed after waiting %.1fs for another compaction (session=%s)",
-                time.monotonic() - started, agent.session_id)
+    logger.info("waited %.1fs for another compaction (session=%s)", time.monotonic() - started, agent.session_id)
+    return True
+
+
+def resume_after_compaction(agent: Any, state: Any, result: dict[str, Any]) -> bool:
+    """True when the turn that ended with *result* should run its next iteration instead: it deferred to another
+    path's compaction, and that one has finished (or the user pressed Stop, which the iteration start handles)."""
+    from agent.turn_api_call import stop_thinking_spinner
+
+    guard = state.turn_compaction_guard
+    if result.get("compression_deferred_reason") in (None, "transient_block") or guard.waits >= _MAX_WAITS:
+        return False
+    guard.waits += 1
+    state.thinking_spinner = stop_thinking_spinner(agent, state.thinking_spinner)
+    if not wait_out_running_compaction(agent):
+        return False
+    # The next iteration makes the call this one got no answer for (a refused unsent request has its charge back).
+    state.api_call_count = take_back_iteration(agent, state._iteration_start, state._iteration_budget_charged)
+    state._iteration_budget_charged = False
     return True
 
 

@@ -1,0 +1,33 @@
+name: competitor-watch
+version: "1.0.0"
+description: "See what changed in a competitor’s pricing or product since you last checked."
+author: Mark (unsupportedpastels), Hermes Agent
+license: MIT
+connectors:
+  - slug: slack
+    name: "Slack"
+    description: "Share price changes and launches with a channel you choose."
+    required: false
+marketplace:
+  title: Competitor Watch
+  category: research
+  toolsets: [web, file, memory, session_search, skills, cronjob, clarify]
+  job: "I compare the same offers over time and link to the old and new terms when something changes."
+  not_my_job: "I use public pages and material you share. I won’t go behind a login or pass off a rumor as a launch."
+  instructions: >-
+    Name a competitor or share a pricing page. I’ll check what’s on offer today
+    and show you the old and new terms when something changes.
+  starters:
+    - label: "Start my watchlist"
+      prompt: "Help me pick one competitor and show me what its entry plan costs today."
+    - label: "Check a price cut"
+      prompt: "A plan went from $15 billed monthly to $12 a month billed annually. Is that a price cut?"
+    - label: "Check a launch"
+      prompt: "Help me check whether a feature I saw announced is available on the free plan yet."
+  playbooks:
+    - name: competitor-watch
+      title: "Compare offers"
+      description: "Check prices and features on the same terms."
+  routines:
+    - id: weekly-diff
+      description: "See which prices, plan limits or launches changed this week."

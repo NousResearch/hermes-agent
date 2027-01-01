@@ -5040,6 +5040,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
 
   /** The one-line description under each page's H1 (HADESK-387). */
   pageDescriptions: {
+    inbox: string
     library: string
     agent: string
     providers: string

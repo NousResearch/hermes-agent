@@ -3300,6 +3300,7 @@ export const zhOverrides = {
     },
     deliveryLabels: {
       local: '此桌面',
+      inbox: '收件箱',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -4367,6 +4368,7 @@ export const zhOverrides = {
   onboarding: zhOnboarding,
 
   pageDescriptions: {
+    inbox: '你的智能体发来的结果，最新的在最前面。',
     library: '你的智能体生成或保存的图片、文件和链接，都集中在这里。',
     agent: '这个智能体可以做什么、知道什么，以及何时自主工作。',
     providers: '此智能体所依赖的 AI 服务。使用账号登录或添加密钥。',

@@ -2442,6 +2442,7 @@ export const jaOverrides = {
     },
     deliveryLabels: {
       local: 'このデスクトップ',
+      inbox: '受信トレイ',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -4657,6 +4658,7 @@ export const jaOverrides = {
     }
   },
   pageDescriptions: {
+    inbox: 'エージェントから届いた結果を新しい順に表示します。',
     library: 'エージェントが作成または保存した画像・ファイル・リンクを、ひとつの場所にまとめます。',
     agent: 'このエージェントにできること、知っていること、そして自律的に動くタイミング。',
     providers: 'このエージェントが利用する AI サービスです。アカウントでサインインするか、キーを追加してください。',

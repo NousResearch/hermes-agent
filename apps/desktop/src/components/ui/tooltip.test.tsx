@@ -1,7 +1,9 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { RootTooltipProvider, suppressNonKeyboardFocusOpen, Tip } from './tooltip'
+import { middleClickHandlers } from '@/lib/middle-click'
+
+import { suppressNonKeyboardFocusOpen, Tip, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './tooltip'
 
 // Radix opens tooltips on ANY trigger focus; menus/dialogs restore focus to
 // their trigger on close, which left tips stuck open after a mouse pick (e.g.
@@ -74,104 +76,137 @@ describe('suppressNonKeyboardFocusOpen', () => {
   })
 })
 
-// A disabled Tip refuses Radix's open, and Radix's provider counts the request as an open before the
-// refusal: the page stayed warm, and tips opened with no delay, until some other tip opened and closed.
-describe('a disabled Tip and the shared warm window', () => {
-  // These tests are about delays, so they own the clock: a busy runner eats a real 100ms margin.
-  beforeEach(() => void vi.useFakeTimers())
-  afterEach(() => {
-    cleanup()
-    vi.useRealTimers()
+// The tip is portaled out of the row's DOM, but React still bubbles its
+// synthetic events through the tree that opened it. A floating label must not
+// become a second hit area for the row underneath: clicking it resumes nothing,
+// and a middle gesture only counts when BOTH ends land on the row itself.
+describe('portaled tooltip content activation', () => {
+  afterEach(cleanup)
+
+  function Row({ onAction, onRow }: { onAction: () => void; onRow: () => void }) {
+    return (
+      <div data-testid="row" onClick={onRow} {...middleClickHandlers(onRow)}>
+        <Tip
+          hoverable
+          label={
+            <>
+              Floating <button onClick={onAction}>copy</button> path
+            </>
+          }
+          open
+        >
+          <button>row title</button>
+        </Tip>
+      </div>
+    )
+  }
+
+  const setup = (handlers: { onAction: () => void; onRow: () => void }) => {
+    render(<Row {...handlers} />)
+
+    return { row: screen.getByTestId('row'), tip: screen.getByRole('tooltip') }
+  }
+
+  it('does not activate the row when the floating label is clicked', () => {
+    const onRow = vi.fn()
+    const { tip } = setup({ onAction: vi.fn(), onRow })
+
+    fireEvent.click(tip)
+
+    expect(onRow).not.toHaveBeenCalled()
   })
 
-  const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms))
+  it('runs a caller-supplied TooltipContent onClick without bubbling to the parent row', () => {
+    const onRow = vi.fn()
+    const onContentClick = vi.fn()
 
-  function renderPair() {
     render(
-      <RootTooltipProvider>
-        <Tip disabled label="Hidden">
-          <button type="button">Hidden</button>
-        </Tip>
-        <Tip label="Plain">
-          <button type="button">Plain</button>
-        </Tip>
-      </RootTooltipProvider>
+      <TooltipProvider>
+        <div onClick={onRow}>
+          <Tooltip open>
+            <TooltipTrigger asChild>
+              <span>Row label</span>
+            </TooltipTrigger>
+            <TooltipContent onClick={onContentClick}>Floating tip</TooltipContent>
+          </Tooltip>
+        </div>
+      </TooltipProvider>
     )
 
-    return screen.getByRole('button', { name: 'Hidden' })
-  }
+    fireEvent.click(screen.getByText('Floating tip'))
 
-  function expectPlainTipWaitsItsDelay() {
-    fireEvent.pointerMove(screen.getByRole('button', { name: 'Plain' }), { pointerType: 'mouse' })
-
-    expect(screen.queryByRole('tooltip')).toBeNull()
-    wait(200)
-    expect(screen.getByRole('tooltip').textContent).toContain('Plain')
-  }
-
-  it('leaves the page cold after a hover that outlasts the open delay', () => {
-    const hidden = renderPair()
-
-    fireEvent.pointerMove(hidden, { pointerType: 'mouse' })
-    wait(300)
-
-    expect(screen.queryByRole('tooltip')).toBeNull()
-
-    fireEvent.pointerLeave(hidden, { pointerType: 'mouse' })
-    expectPlainTipWaitsItsDelay()
+    expect(onContentClick).toHaveBeenCalledTimes(1)
+    expect(onRow).not.toHaveBeenCalled()
   })
 
-  it('leaves the page cold after keyboard focus', () => {
-    const hidden = renderPair()
-    const native = hidden.matches.bind(hidden)
+  it('lets native document and window listeners see presses and releases on a hoverable tip', () => {
+    const onRow = vi.fn()
+    const onWindowMouseUp = vi.fn()
+    const onWindowPointerUp = vi.fn()
+    const onDocPointerDown = vi.fn()
 
-    // jsdom never matches `:focus-visible`; state the focus ring a Tab paints in Chromium.
-    Object.defineProperty(hidden, 'matches', {
-      configurable: true,
-      value: (selector: string) => selector === ':focus-visible' || native(selector)
-    })
-    fireEvent.keyDown(hidden, { key: 'Tab' })
-    act(() => hidden.focus())
+    window.addEventListener('mouseup', onWindowMouseUp)
+    window.addEventListener('pointerup', onWindowPointerUp)
+    window.document.addEventListener('pointerdown', onDocPointerDown)
 
-    expect(screen.queryByRole('tooltip')).toBeNull()
+    try {
+      const { tip } = setup({ onAction: vi.fn(), onRow })
 
-    act(() => hidden.blur())
-    expectPlainTipWaitsItsDelay()
+      fireEvent.pointerDown(tip)
+      fireEvent.pointerUp(tip)
+      fireEvent.mouseUp(tip)
+
+      expect(onRow).not.toHaveBeenCalled()
+      expect(onDocPointerDown).toHaveBeenCalledTimes(1)
+      expect(onWindowPointerUp).toHaveBeenCalledTimes(1)
+      expect(onWindowMouseUp).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener('mouseup', onWindowMouseUp)
+      window.removeEventListener('pointerup', onWindowPointerUp)
+      window.document.removeEventListener('pointerdown', onDocPointerDown)
+    }
   })
 
-  it('closes for good and cools the page when it is disabled with its tip open', () => {
-    const pair = (disabled: boolean) => (
-      <RootTooltipProvider>
-        <Tip disabled={disabled} label="Toggled">
-          <button type="button">Toggled</button>
-        </Tip>
-        <Tip label="Plain">
-          <button type="button">Plain</button>
-        </Tip>
-      </RootTooltipProvider>
-    )
+  it('does not leave middle-click armed when a press on the row releases on the tip and a later press starts outside', () => {
+    const onRow = vi.fn()
+    const { row, tip } = setup({ onAction: vi.fn(), onRow })
 
-    const { rerender } = render(pair(false))
-    const toggled = screen.getByRole('button', { name: 'Toggled' })
+    // Press on row, release over tip (skips row pointerup).
+    fireEvent.pointerDown(row, { button: 1 })
+    fireEvent.pointerUp(tip, { button: 1 })
+    expect(onRow).not.toHaveBeenCalled()
 
-    fireEvent.pointerMove(toggled, { pointerType: 'mouse' })
-    wait(200)
-    expect(screen.getByRole('tooltip').textContent).toContain('Toggled')
-
-    rerender(pair(true))
-    expect(screen.queryByRole('tooltip')).toBeNull()
-    fireEvent.pointerLeave(toggled, { pointerType: 'mouse' })
-    // It really opened, so the page is warm for the 300ms cooldown.
-    wait(400)
-    expectPlainTipWaitsItsDelay()
-
-    fireEvent.pointerLeave(screen.getByRole('button', { name: 'Plain' }), { pointerType: 'mouse' })
-    rerender(pair(false))
-    expect(screen.queryByRole('tooltip')).toBeNull()
+    // Later press on document body (empty space), release over row -> must NOT fire.
+    fireEvent.pointerDown(window.document.body, { button: 1 })
+    fireEvent.pointerUp(row, { button: 1 })
+    expect(onRow).not.toHaveBeenCalled()
   })
 
-  it('hides the hover from Radix without cancelling it for a handler above', () => {
-    // A context menu's long press, for one, reads the same pointermove and skips a prevented one.
-    expect(fireEvent.pointerMove(renderPair(), { pointerType: 'mouse' })).toBe(true)
+  it('still runs a control inside the tip, exactly once', () => {
+    const onAction = vi.fn()
+    const onRow = vi.fn()
+    setup({ onAction, onRow })
+
+    fireEvent.click(screen.getByRole('button', { name: 'copy' }))
+
+    expect(onAction).toHaveBeenCalledOnce()
+    expect(onRow).not.toHaveBeenCalled()
+  })
+
+  it('activates a row only when a middle click starts and ends on it', () => {
+    const onRow = vi.fn()
+    const { row, tip } = setup({ onAction: vi.fn(), onRow })
+
+    fireEvent.pointerDown(tip, { button: 1 })
+    fireEvent.pointerUp(tip, { button: 1 })
+    expect(onRow).not.toHaveBeenCalled()
+
+    fireEvent.pointerDown(row, { button: 1 })
+    fireEvent.pointerUp(tip, { button: 1 })
+    expect(onRow).not.toHaveBeenCalled()
+
+    fireEvent.pointerDown(row, { button: 1 })
+    fireEvent.pointerUp(row, { button: 1 })
+    expect(onRow).toHaveBeenCalledOnce()
   })
 })

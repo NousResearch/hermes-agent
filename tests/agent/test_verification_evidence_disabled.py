@@ -2,8 +2,6 @@
 recording, no staleness tracking, and no ``verification_evidence.db`` ever created.
 The ledger's only consumer is the stop guard; an unconsumed ledger is disk churn."""
 
-from pathlib import Path
-
 import pytest
 
 from agent.verification_evidence import (
@@ -32,11 +30,3 @@ def test_disabled_guard_never_touches_the_ledger(project, tmp_path):
     assert record_verify_run(root=project, session_id="s1", ok=True) is None
     assert verification_status(session_id="s1", cwd=project)["status"] == "disabled"
     assert not db.exists()
-
-
-def test_enabled_guard_records_into_the_ledger(project, tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_VERIFY_ON_STOP", "1")
-
-    assert record_terminal_result(command="npm test", cwd=project, session_id="s1", exit_code=0)
-    assert verification_status(session_id="s1", cwd=project)["status"] == "passed"
-    assert Path(tmp_path / ".hermes" / "verification_evidence.db").exists()

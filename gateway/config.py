@@ -248,7 +248,6 @@ class Platform(Enum):
     MATTERMOST = "mattermost"
     MATRIX = "matrix"
     EMAIL = "email"
-    SMS = "sms"
     API_SERVER = "api_server"
     WEBHOOK = "webhook"
     MSGRAPH_WEBHOOK = "msgraph_webhook"
@@ -349,7 +348,7 @@ PLATFORMS_WITHOUT_MESSAGING_INGRESS = frozenset({"local", "api_server", "webhook
 # default's listener (gateway/platforms/shared_ingress.py); api_server/webhook are mirrored there.
 PORT_BINDING_PLATFORM_VALUES = frozenset({
     "webhook", "api_server", "msgraph_webhook",
-    "bluebubbles", "sms", "whatsapp_cloud", "line", "teams",
+    "bluebubbles", "whatsapp_cloud", "line", "teams",
 })
 # Port-binders whose /p/<profile>/ surface is a MIRROR served by the default's own adapter; a secondary
 # never gets an instance of these (api_server: /p/<profile>/v1/..., webhook: profile-bound routes).

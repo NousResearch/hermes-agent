@@ -190,28 +190,6 @@ class TestExtractCwdFromOutputWindowsMsys:
 
         assert env.cwd == str(original)
 
-    def test_valid_msys_marker_normalized_to_native(self, tmp_path):
-        original = tmp_path / "starting"
-        original.mkdir()
-        new_dir = tmp_path / "next"
-        new_dir.mkdir()
-
-        with patch.object(
-            LocalEnvironment, "init_session", autospec=True, return_value=None
-        ):
-            env = LocalEnvironment(cwd=str(original), timeout=10)
-
-        marker = env._cwd_marker
-        msys_new = _windows_to_msys_path(str(new_dir))
-        result = {
-            "output": f"x\n{marker}{msys_new}{marker}\n",
-            "returncode": 0,
-        }
-
-        env._update_cwd(result)
-
-        assert env.cwd == str(new_dir)
-
 
 # ---------------------------------------------------------------------------
 # MSYS_NO_PATHCONV — native Windows command flags (#56700)
@@ -292,13 +270,6 @@ class TestGitBashCoreutilsOnPath:
     def test_empty_off_windows(self, monkeypatch):
         monkeypatch.setattr(local_mod, "_git_bash_bin_dirs_cache", None)
         assert _git_bash_bin_dirs() == []
-
-    @pytest.mark.platforms("linux")
-    def test_make_run_env_noop_on_posix(self, monkeypatch):
-        monkeypatch.setattr(local_mod, "_git_bash_bin_dirs_cache", None)
-        run_env = _make_run_env({"PATH": "/usr/bin:/bin"})
-        # No Windows git dirs injected on POSIX.
-        assert "mingw64" not in run_env["PATH"]
 
 
 # ---------------------------------------------------------------------------

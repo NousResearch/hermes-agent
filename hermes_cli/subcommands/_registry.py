@@ -413,6 +413,12 @@ def _reg_connectors(sp, _p, _h: CliHandlers) -> None:
     build_connectors_parser(sp)
 
 
+def _reg_mail(sp, _p, _h: CliHandlers) -> None:
+    from hermes_cli.subcommands.mail import build_mail_parser
+
+    build_mail_parser(sp)
+
+
 def _reg_sessions(sp, _p, _h: CliHandlers) -> None:
     from hermes_cli.subcommands.sessions import build_sessions_parser, cmd_sessions_lazy
 
@@ -560,6 +566,7 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
     SubcommandEntry(("computer-use",), _reg_computer_use),
     SubcommandEntry(("mcp",), _reg_mcp),
     SubcommandEntry(("connectors", "connector-transfer"), _reg_connectors),
+    SubcommandEntry(("mail",), _reg_mail),
     SubcommandEntry(("sessions",), _reg_sessions),
     SubcommandEntry(("insights",), _reg_insights),
     SubcommandEntry(("usage",), _reg_usage),
@@ -582,3 +589,6 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
 SUBCOMMAND_BY_NAME: dict[str, SubcommandEntry] = {
     name: entry for entry in SUBCOMMAND_ENTRIES for name in entry.names
 }
+
+# Every top-level name Hermes' own parser takes; ``main`` registers the last two itself.
+BUILTIN_SUBCOMMANDS = frozenset(SUBCOMMAND_BY_NAME) | {"chat", "help"}

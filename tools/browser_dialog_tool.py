@@ -71,7 +71,7 @@ def browser_dialog(
     task_id: Optional[str] = None,
 ) -> str:
     """Respond to a pending dialog on the active task's CDP supervisor."""
-    supervisor = SUPERVISOR_REGISTRY.get(task_id or "default")
+    supervisor = SUPERVISOR_REGISTRY.get(task_id or "default", touch=True)  # the tool is using it: not idle
     if supervisor is None:
         return json.dumps({
             "success": False,

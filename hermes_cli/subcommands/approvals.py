@@ -59,6 +59,13 @@ def build_approvals_parser(subparsers, *, cmd_approvals: Callable) -> None:
         "isolated sandboxes skip the guards; docker does only without host bind mounts)")
     add_json_flag(test_parser, "Emit machine-readable JSON instead of human-readable text")
     test_parser.add_argument(
+        "--tool", metavar="NAME",
+        help="Preview the approvals.tools decision for one call of this tool instead of a command: "
+        "the verdict and every matching rule (deny, then ask, then allow)")
+    test_parser.add_argument(
+        "--args", dest="tool_args", metavar="JSON",
+        help="With --tool: the call's arguments as a JSON object, e.g. '{\"target\": \"telegram:123\"}'")
+    test_parser.add_argument(
         "command_words",
         nargs=argparse.REMAINDER,
         metavar="command",

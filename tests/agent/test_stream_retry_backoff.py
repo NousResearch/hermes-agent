@@ -45,7 +45,7 @@ def test_transient_drops_retry_with_capped_exponential_backoff():
     req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
     errors = [anthropic.APIConnectionError(request=req), httpx.ConnectError("reset"),
               httpx.ReadError("reset"), httpx.RemoteProtocolError("closed")]
-    with patch.object(cch, "_wait_stream_retry_backoff", lambda agent, delay: waits.append(delay) or True):
+    with patch.object(cch, "_wait_stream_retry_backoff", lambda agent, delay, **kw: waits.append(delay) or True):
         for attempt, err in enumerate(errors):
             assert call._handle_stream_error(err, attempt, max_retries=10) is True
     assert waits == [1.0, 2.0, 4.0, 4.0]
@@ -53,11 +53,28 @@ def test_transient_drops_retry_with_capped_exponential_backoff():
     assert "error" not in call.result
 
 
-@pytest.mark.real_retry_backoff
-def test_backoff_wait_returns_immediately_on_interrupt():
+def test_rejected_certificate_is_not_reconnected():
+    """The SDK wraps a failed certificate check like a dropped connection; reconnecting repeats it."""
+    anthropic = pytest.importorskip("anthropic")
     agent = _agent()
     call = _bare_call(agent)
-    threading.Timer(0.2, lambda: setattr(agent, "_interrupt_requested", True)).start()
+    error = anthropic.APIConnectionError(request=httpx.Request("POST", "https://127.0.0.1/v1/messages"))
+    error.__cause__ = httpx.ConnectError(
+        "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate (_ssl.c:1082)")
+
+    assert call._handle_stream_error(error, 0, max_retries=2) is False
+    assert call.result["error"] is error
+
+
+@pytest.mark.real_retry_backoff
+@pytest.mark.parametrize("stop", ["interrupt", "request_cancelled"])
+def test_backoff_wait_returns_immediately_on_interrupt(stop):
+    """/stop and a cancelled request (a failed monitor aborts it) both end the backoff."""
+    agent = _agent()
+    call = _bare_call(agent)
+    fire = ((lambda: setattr(agent, "_interrupt_requested", True)) if stop == "interrupt"
+            else (lambda: call._request_cancelled.__setitem__("value", True)))
+    threading.Timer(0.2, fire).start()
     start = time.monotonic()
     call._retry_after_drop(httpx.ConnectError("x"), 5, 10, mid_tool_call=False, reason="t")
     assert time.monotonic() - start < 1.0

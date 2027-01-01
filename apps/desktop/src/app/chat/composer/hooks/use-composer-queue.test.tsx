@@ -1,8 +1,10 @@
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
-import { clearComposerTerminalSelections, setComposerTerminalSelection } from '@/store/composer'
+import type { HermesGateway } from '@/hermes'
+import { clearComposerTerminalSelections, mainComposerScope, setComposerTerminalSelection } from '@/store/composer'
 import {
   $parkedQueueSessions,
   $queuedPromptsBySession,
@@ -15,10 +17,17 @@ import {
   resetFrozenQueuedTransportsForTests,
   simulateComposerQueueReloadForTests
 } from '@/store/composer-queue'
+import { setPrimaryGateway } from '@/store/gateway'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { endReplyPause, markReplyPaused } from '@/store/paused-replies'
 import { reconcilePendingSubmissions } from '@/store/pending-submissions'
-import { $connection, $sessions, setSessionsLoading } from '@/store/session'
+import {
+  $connection,
+  $sessions,
+  forgetSessionOwnerHintsForSession,
+  setSessionOwnerHint,
+  setSessionsLoading
+} from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { QueueEditState } from '../composer-utils'
@@ -146,6 +155,33 @@ describe('useComposerQueue park integration', () => {
     } finally { $connection.set(null) }
   })
 
+  it('removes only the queued file occurrence when an edit beats the ACK', async () => {
+    $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as HermesConnection)
+    const sent = { id: 'clip', occurrenceId: 'sent', label: 'clip.mp4', kind: 'file' as const }
+    const added = { ...sent, occurrenceId: 'added' }
+    const ack = Promise.withResolvers<boolean>()
+    const clearDraft = vi.fn()
+    const editorRevisionRef = { current: 1 }
+    mainComposerScope.$attachments.set([sent])
+    const hook = renderHook(() => useComposerQueue({
+      activeQueueSessionKey: SESSION_KEY, attachments: [sent], busy: true, clearDraft, editorRevisionRef,
+      draftRef: { current: 'queued' }, focusInput: vi.fn(), loadIntoComposer: vi.fn(), onCancel: vi.fn(),
+      onSteer: undefined, onSubmit: () => ack.promise, queueEditRef: { current: null },
+      queueSessionKey: SESSION_KEY, sessionId: 'rt-session-queue-hook'
+    }))
+    try {
+      const pending = hook.result.current.queueCurrentDraft()
+      editorRevisionRef.current++
+      mainComposerScope.$attachments.set([sent, added])
+      await act(async () => { ack.resolve(true); await pending })
+      expect(clearDraft).not.toHaveBeenCalled()
+      expect(mainComposerScope.$attachments.get()).toEqual([added])
+    } finally {
+      mainComposerScope.clear()
+      $connection.set(null)
+    }
+  })
+
   it('does not clear the next session draft when a queue ACK arrives after navigation', async () => {
     $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as HermesConnection)
     let accept!: (value: boolean) => void
@@ -227,15 +263,6 @@ describe('useComposerQueue park integration', () => {
     } finally {
       vi.useRealTimers()
     }
-  })
-
-  it('auto-drains an unparked queue once idle', async () => {
-    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'flows' })
-
-    const { onSubmit } = renderQueueHook()
-
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
-    expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(0)
   })
 
   it('sends every entry waiting at a pop as one message with all attachments; a command and a lone entry go unchanged', async () => {
@@ -523,20 +550,26 @@ describe('useComposerQueue park integration', () => {
     expect(onSubmit.mock.calls[0]?.[0]).toBe('send me now')
   })
 
-  it('steerQueuedNow delivers via onSteer without cancelling and removes the entry', async () => {
-    const entry = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'steer me' })
-    const onSteer = vi.fn(async () => true)
-    const { hook, onCancel, onSubmit } = renderQueueHook({ busy: true, onSteer })
+  it('Send pressed while the machine drops mid-reply reaches for the machine once, not on every retry', async () => {
+    setSessionOwnerHint(SESSION_KEY, { connectionId: 'away', profile: 'default' })
 
-    await act(async () => {
-      expect(await hook.result.current.steerQueuedNow(entry!.id)).toBe(true)
-    })
+    try {
+      enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'lentil soup' })
+      const { hook, onSubmit } = renderQueueHook({ busy: true })
+      onSubmit.mockResolvedValue(false)
 
-    expect(onSteer).toHaveBeenCalledWith('steer me')
-    // A redirect rides the live turn: no interrupt, no submit.
-    expect(onCancel).not.toHaveBeenCalled()
-    expect(onSubmit).not.toHaveBeenCalled()
-    expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(0)
+      act(() => void hook.result.current.sendQueuedNow(getQueuedPrompts(SESSION_KEY)[0]!.id))
+      vi.useFakeTimers()
+      hook.rerender({ busy: false })
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)))
+
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+      expect(onSubmit.mock.calls[0]?.[1]).not.toHaveProperty('automatic')
+      expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+      forgetSessionOwnerHintsForSession(SESSION_KEY)
+    }
   })
 
   it('a rejected steer leaves the entry queued so the settle drain still sends it', async () => {
@@ -589,20 +622,6 @@ describe('useComposerQueue park integration', () => {
     expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(1)
   })
 
-  it('does not auto-drain restored queues while the session list is still loading', async () => {
-    setSessionsLoading(true)
-    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'wait for session list' })
-
-    const { onSubmit } = renderQueueHook()
-
-    await act(async () => {
-      await Promise.resolve()
-    })
-
-    expect(onSubmit).not.toHaveBeenCalled()
-    expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(1)
-  })
-
   it('auto-drains a restored queue once the session list finishes loading', async () => {
     setSessionsLoading(true)
     enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'send after load' })
@@ -631,10 +650,84 @@ describe('useComposerQueue park integration', () => {
         expect(await hook.result.current.deliverQueuedNow(entry.id)).toBe(true)
       })
 
-      expect(onSteer).toHaveBeenCalledWith('fix the header too')
+      expect(onSteer).toHaveBeenCalledWith('fix the header too', 'interrupt')
       expect(onCancel).not.toHaveBeenCalled()
       expect(onSubmit).not.toHaveBeenCalled()
       expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(0)
+    })
+
+    it.each(['accepted', 'refused'])('steers a message the gateway holds and never stops the turn (%s)', async answer => {
+      $queuedPromptsBySession.set({
+        [SESSION_KEY]: [
+          {
+            attachments: [],
+            id: 'adm-1',
+            queuedAt: 1,
+            serverControls: ['steer', 'replace'],
+            serverStatus: 'queued',
+            text: 'what day is it'
+          }
+        ]
+      })
+
+      const request = vi.fn(async (_method: string, _params?: unknown) => {
+        if (answer === 'refused') {
+          throw new JsonRpcGatewayError('runtime_draining', { data: { reason: 'runtime_draining' } })
+        }
+
+        return {}
+      })
+
+      setPrimaryGateway({ request } as unknown as HermesGateway)
+      $sessions.set([{ id: SESSION_KEY } as SessionInfo])
+
+      try {
+        const { hook, onCancel } = renderQueueHook({ busy: true, onSteer: vi.fn(async () => true) })
+
+        await act(async () => {
+          expect(await hook.result.current.deliverQueuedNow('adm-1')).toBe(answer === 'accepted')
+        })
+
+        expect(request).toHaveBeenCalledTimes(1)
+        expect(request.mock.calls[0].slice(0, 2)).toEqual([
+          'prompt.steer_queued',
+          expect.objectContaining({ admission_id: 'adm-1' })
+        ])
+        expect(onCancel).not.toHaveBeenCalled()
+      } finally {
+        setPrimaryGateway(null)
+        $sessions.set([])
+      }
+    })
+
+    it('sends a message the gateway holds through its owner, and never interrupts on its own (#143689)', async () => {
+      const row = { attachments: [], queuedAt: 1, serverControls: ['send_next'], serverStatus: 'queued' }
+      $queuedPromptsBySession.set({
+        [SESSION_KEY]: [
+          { ...row, id: 'adm-1', text: 'first' },
+          { ...row, id: 'adm-2', text: 'second' }
+        ]
+      })
+      const request = vi.fn(async (_method: string, _params?: unknown) => ({}))
+      setPrimaryGateway({ request } as unknown as HermesGateway)
+      $sessions.set([{ id: SESSION_KEY } as SessionInfo])
+
+      try {
+        const { hook, onCancel, onSubmit } = renderQueueHook({ busy: true })
+
+        await act(async () => {
+          expect(await hook.result.current.sendQueuedNow('adm-2')).toBe(true)
+        })
+
+        expect(request.mock.calls.map(call => call.slice(0, 2))).toEqual([
+          ['prompt.send_queued_next', expect.objectContaining({ admission_id: 'adm-2' })]
+        ])
+        expect(onCancel).not.toHaveBeenCalled()
+        expect(onSubmit).not.toHaveBeenCalled()
+      } finally {
+        setPrimaryGateway(null)
+        $sessions.set([])
+      }
     })
 
     it('falls back to send-now (interrupt) when the live turn refuses the steer', async () => {

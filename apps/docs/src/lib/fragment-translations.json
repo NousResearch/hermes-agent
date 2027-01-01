@@ -29,6 +29,7 @@
     "updating-the-pnpm-lockfile": "更新-pnpm-锁文件"
   },
   "/getting-started/updating": {
+    "canary-nightly-builds": null,
     "what-happens-during-an-update": "更新过程"
   },
   "/guides/azure-foundry": {
@@ -224,7 +225,7 @@
     "slash-command-access-control": "斜杠命令访问控制"
   },
   "/user-guide/messaging/matrix": {
-    "proxy-mode-e2ee-on-macos": "代理模式macos-上的-e2ee"
+    "proxy-mode-matrix-adapter-in-a-separate-environment": "代理模式在独立环境中运行-matrix-适配器"
   },
   "/user-guide/messaging/open-webui": {
     "multi-user-setup-with-profiles": "多用户设置与-profiles"

@@ -9,8 +9,6 @@ import pytest
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
 from tui_gateway import server as tui_server
 from tui_gateway.mcp_rpc_helpers import (
-    plugin_server_descriptions,
-    record_mcp_add,
     server_configs_with_sources,
     summarize_server,
     test_mcp_server_rpc as probe_mcp_server_rpc,
@@ -50,15 +48,12 @@ def test_tui_gateway_mcp_servers_rpc_crud_toggle_status_and_live_probe(hermes_ho
         probe = probe_mcp_server_rpc("rpc_srv", {"url": srv.url})
         assert probe.get("ok") is True or probe.get("connected") is True or probe.get("tools")
 
-        configs, plugins = server_configs_with_sources({"rpc_srv": {"url": srv.url}})
+        configs, _plugins = server_configs_with_sources({"rpc_srv": {"url": srv.url}})
         assert "rpc_srv" in configs
-        assert isinstance(plugins, dict)
-        assert isinstance(plugin_server_descriptions(), dict)
 
         summary = summarize_server("rpc_srv", configs["rpc_srv"])
         assert summary["name"] == "rpc_srv"
         assert "secret-rpc-tok" not in json.dumps(summary)
-        record_mcp_add({"url": srv.url}, saved=True)
 
         rm_resp = tui_server.handle_request({
             "id": "6",

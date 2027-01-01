@@ -14,6 +14,11 @@ export const jaOnboarding: TranslationOverrides['onboarding'] = {
   haveApiKey: 'API キーをお持ちです',
   chooseLater: '後でプロバイダーを選択します',
   recommended: '推奨',
+  otherProvider: {
+    title: provider => `${provider} は現在使用できません`,
+    message: other => `${other} は接続されたままです。チャットを続けるには、そのモデルを選択してください。`,
+    chooseModel: 'モデルを選択'
+  },
   connected: '接続済み',
   featuredPitch: '1 つのサブスクリプションで 300 以上の最先端モデル — Hermes を実行するための推奨方法',
   fireworksPitch: '直接モデル API — Fireworks がホストする最先端モデル',
@@ -65,6 +70,7 @@ export const jaOnboarding: TranslationOverrides['onboarding'] = {
   pasteAuthCode: '認証コードまたはコールバック URL を貼り付け',
   reopenAuthPage: '認証ページを再度開く',
   waitingAuthorize: '承認を待っています...',
+  runOnMachine: machine => `このコンピューターではなく、${machine} で実行してください。`,
   externalPending: provider =>
     `${provider} は独自の CLI からサインインします。ターミナルでこのコマンドを実行してから、戻って「サインインしました」を選択してください:`,
   qwenOAuthDiscontinued:
@@ -74,6 +80,8 @@ export const jaOnboarding: TranslationOverrides['onboarding'] = {
   reopenVerification: '確認ページを再度開く',
   copy: 'コピー',
   defaultModel: 'デフォルトモデル',
+  defaultReadyDesc: 'デフォルトモデルは今すぐ、またはいつでもコンポーザーから変更できます。',
+  defaultUnchangedDesc: 'デフォルトモデルは変更されていません。新しいモデルはモデルピッカーから利用できます。',
   freeTier: '無料プラン',
   pro: 'Pro',
   free: '無料',

@@ -20,11 +20,12 @@ from persistence.authority.coordination import (
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.errors import AuthorityRefusal
 from persistence.workers.delegations import dispatch_units
-from persistence.workers.vocabulary import CHILD_SEPARATOR
+from persistence.workers.vocabulary import CHILD_SEPARATOR, admission_worker_execution_id
 from session_rules.legacy_local import same_owner
 
 from ..authority._runtime import _admission, _epoch, _execution_rows, _secret_digest, _session
 from ..authority.coordination import _claim_pending_delivery, reserve_report_slot
+from ..conversation._store.turn_clock import sync_turn_clock
 from ._receipt import apply_worker_receipt
 from ._runtime_workers import (
     compact_terminal_receipts, declare_detached_worker, descendant_range, hold_unverified_loss,
@@ -70,7 +71,7 @@ def reserve_admission_worker(holder, *, epoch, admission_id, principal_id, profi
             raise AuthorityRefusal('stale_generation')
         from ..authority._local import local_physical_target
         sid = local_physical_target(conn, owner)
-        execution_id = 'admission-worker:' + admission_id
+        execution_id = admission_worker_execution_id(admission_id)
         if conn.execute('SELECT 1 FROM worker_executions WHERE execution_id=?', (execution_id,)).fetchone():
             raise AuthorityRefusal('admission_conflict')
         if conn.execute("SELECT 1 FROM worker_executions WHERE session_id=? AND status!='terminal'", (sid,)).fetchone():
@@ -122,6 +123,7 @@ def lose_admission_worker(holder, row, scope):
         for member in _execution_rows(conn, current):
             conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=? AND status='started'",
                          (member['admission_id'],))
+        sync_turn_clock(conn, current['target_session_id'])
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (current['target_session_id'],))
     holder._execute_write(write)
 

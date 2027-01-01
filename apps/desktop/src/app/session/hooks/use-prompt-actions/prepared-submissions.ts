@@ -1,6 +1,7 @@
 import { randomUuid } from '@hermes/shared'
 
 import type { ComposerAttachment } from '@/store/composer'
+import { landedSends } from '@/store/composer-outbox-landed'
 import type { SessionOwnerScope } from '@/store/session-request-router'
 import { submissionJournal } from '@/store/submission-journal'
 
@@ -28,6 +29,8 @@ export interface PreparedSubmission {
   displayText?: string
   params: Record<string, unknown>
   legacyAttempted?: boolean
+  /** When it was first prepared (epoch ms); entries of earlier builds have none. */
+  at?: number
 }
 
 // Admitted entries whose durable removal failed (ENOSPC/EIO): journal key -> spent submission id.
@@ -196,7 +199,7 @@ export function preparedSubmissionKey(
   ])
 }
 
-export async function listPreparedImageDrafts(target: string, scopeKey: string) {
+async function listPreparedDrafts(target: string, scopeKey: string) {
   return Object.entries(await readJournal()).flatMap(([key, entry]) => {
     const [scope, session, text, , displayKind, fromQueue, submissionId] = JSON.parse(key)
 
@@ -205,10 +208,27 @@ export async function listPreparedImageDrafts(target: string, scopeKey: string) 
     // (historical slash keys omit submissionId; the retained invocation is excluded).
     return scope === scopeKey && session === target && !displayKind && !fromQueue &&
       (!submissionId || submissionId === entry.id) && !String(text).trimStart().startsWith('/') &&
-      !entry.legacyAttempted && entry.attachments.some(attachment => attachment.kind === 'image')
-      ? [{ key, id: entry.id, text: String(text), attachments: entry.attachments }]
+      !entry.legacyAttempted
+      ? [{ key, id: entry.id, text: String(text), attachments: entry.attachments, at: entry.at }]
       : []
   })
+}
+
+/** The chat's image sends that never reached it. A send whose window closed (or whose connection
+ *  dropped) before the gateway's answer came back keeps its entry even when it was delivered, so the
+ *  chat itself is asked first, by submission id: every delivered entry is retired, the text-only
+ *  ones no card shows included. */
+export async function listPreparedImageDrafts(target: string, scopeKey: string) {
+  const drafts = await listPreparedDrafts(target, scopeKey)
+  const sentAt = drafts.every(draft => draft.at) ? Math.min(...drafts.map(draft => draft.at!)) : undefined
+  const landed = await landedSends(target, drafts.map(draft => draft.id), sentAt)
+
+  for (const { key, id } of drafts.filter(draft => landed.has(draft.id))) {
+    // Retirement tombstones the id first: a failed removal is finished by a later read.
+    await removePreparedSubmission(key, id).catch(error => console.warn('[prepared-submission-retire]', error))
+  }
+
+  return drafts.filter(draft => !landed.has(draft.id) && draft.attachments.some(attachment => attachment.kind === 'image'))
 }
 
 export async function readPreparedSubmission(key: string): Promise<PreparedSubmission | undefined> {
@@ -229,6 +249,23 @@ const owned = new Map<string, () => void>()
 
 const webLocks = () => (typeof navigator === 'undefined' ? undefined : navigator.locks)
 
+async function requestSubmissionLock(locks: LockManager, key: string, callback: LockGrantedCallback<Promise<void> | null>) {
+  const name = `${STORAGE_KEY}.${key}`
+
+  // Keep the same lock as older tabs wherever possible. A busy lock returns null,
+  // not a rejection: only retry WebKit's oversized-name refusal (#151619).
+  try {
+    return await locks.request(name, { ifAvailable: true }, callback)
+  } catch (error) {
+    if (name.length <= 1024 || !(error instanceof DOMException) || error.name !== 'NotSupportedError') { throw error }
+  }
+
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key))
+  const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+
+  return locks.request(`${STORAGE_KEY}.sha256:${hex}`, { ifAvailable: true }, callback)
+}
+
 function holdPreparedSubmission(key: string): Promise<boolean> {
   const locks = webLocks()
 
@@ -240,8 +277,8 @@ function holdPreparedSubmission(key: string): Promise<boolean> {
     return Promise.resolve(true)
   }
 
-  return new Promise<boolean>(acquired => {
-    void locks.request(`${STORAGE_KEY}.${key}`, { ifAvailable: true }, lock => {
+  return new Promise<boolean>((acquired, reject) => {
+    void requestSubmissionLock(locks, key, lock => {
       if (!lock) {
         acquired(false)
 
@@ -252,7 +289,7 @@ function holdPreparedSubmission(key: string): Promise<boolean> {
         owned.set(key, release)
         acquired(true)
       })
-    })
+    }).catch(reject)
   })
 }
 
@@ -331,6 +368,9 @@ export function journalPreparedSubmission(
   intent: () => string,
   entry: PreparedSubmission
 ): Promise<string> {
+  // A retried entry of an earlier build stays undated: it may have landed long before this retry.
+  if (!retainedKey) { entry.at ??= Date.now() }
+
   const journaled = (async () => {
     const key = retainedKey ?? (await preparedSubmissionSlot(intent()))
     await writePreparedSubmission(key, entry)

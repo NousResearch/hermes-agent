@@ -105,19 +105,6 @@ def _stub_sidecar_poll(
     return calls
 
 
-def _stub_sidecar_text(
-    adapter: PhotonAdapter, monkeypatch: pytest.MonkeyPatch
-) -> list[tuple[str, str]]:
-    sends: list[tuple[str, str]] = []
-
-    async def fake_send(space_id: str, text: str):
-        sends.append((space_id, text))
-        return SendResult(success=True, message_id="spc-msg-text")
-
-    monkeypatch.setattr(adapter, "_sidecar_send", fake_send)
-    return sends
-
-
 @pytest.mark.asyncio
 async def test_send_clarify_with_choices_sends_native_poll(
     monkeypatch: pytest.MonkeyPatch,
@@ -146,5 +133,3 @@ async def test_send_clarify_with_choices_sends_native_poll(
     assert options == ["A", "B", "C"]
     # The vote returns as text, so text-capture must be enabled.
     assert marked == ["clar-1"]
-
-

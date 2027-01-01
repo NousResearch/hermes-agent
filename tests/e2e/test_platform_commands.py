@@ -10,14 +10,12 @@ No LLM involved — only gateway-level commands are tested.
 Tests are parametrized over platforms via the ``platform`` fixture in conftest.
 """
 
-import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from gateway.config import Platform
-from gateway.platforms.base import SendResult
-from tests.e2e.conftest import make_event, send_and_capture
+from tests.e2e.conftest import send_and_capture
 
 
 class TestSlashCommands:
@@ -31,14 +29,6 @@ class TestSlashCommands:
         response_text = send.call_args[1].get("content") or send.call_args[0][1]
         assert "/new" in response_text
         assert "/status" in response_text
-
-
-    @pytest.mark.asyncio
-    async def test_new_resets_session(self, adapter, runner, platform):
-        send = await send_and_capture(adapter, "/new", platform)
-
-        send.assert_called_once()
-        runner.session_store.reset_session.assert_called_once()
 
 
     @pytest.mark.asyncio
@@ -140,45 +130,10 @@ class TestAuthorization:
         """Unauthorized DM should trigger pairing code, not a command response."""
         runner._is_user_authorized = lambda _source: False
 
-        event = make_event(platform, "/help")
-        adapter.send.reset_mock()
-        await adapter.handle_message(event)
-        await asyncio.sleep(0.3)
+        await send_and_capture(adapter, "/help", platform)
 
         # The adapter.send is called directly by the authorization path
         # (not via _send_with_retry), so check it was called with a pairing message
         adapter.send.assert_called()
         response_text = adapter.send.call_args[0][1] if len(adapter.send.call_args[0]) > 1 else ""
         assert "recognize" in response_text.lower() or "pair" in response_text.lower() or "ABC123" in response_text
-
-    @pytest.mark.asyncio
-    async def test_unauthorized_user_does_not_get_help(self, adapter, runner, platform):
-        """Unauthorized user should NOT see the help command output."""
-        runner._is_user_authorized = lambda _source: False
-
-        event = make_event(platform, "/help")
-        adapter.send.reset_mock()
-        await adapter.handle_message(event)
-        await asyncio.sleep(0.3)
-
-        # If send was called, it should NOT contain the help text
-        if adapter.send.called:
-            response_text = adapter.send.call_args[0][1] if len(adapter.send.call_args[0]) > 1 else ""
-            assert "/new" not in response_text
-
-
-class TestSendFailureResilience:
-    """Verify the pipeline handles send failures gracefully."""
-
-    @pytest.mark.asyncio
-    async def test_send_failure_does_not_crash_pipeline(self, adapter, platform):
-        """If send() returns failure, the pipeline should not raise."""
-        adapter.send = AsyncMock(return_value=SendResult(success=False, error="network timeout"))
-        adapter.set_message_handler(adapter._message_handler) # re-wire with same handler
-
-        event = make_event(platform, "/help")
-        # Should not raise — pipeline handles send failures internally
-        await adapter.handle_message(event)
-        await asyncio.sleep(0.3)
-
-        adapter.send.assert_called()

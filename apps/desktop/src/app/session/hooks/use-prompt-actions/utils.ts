@@ -1,10 +1,11 @@
 import type { AppendMessage } from '@assistant-ui/react'
-import { jsonRpcErrorReason, JsonRpcGatewayError } from '@hermes/shared'
+import { GatewayTransportError, jsonRpcErrorReason, JsonRpcGatewayError } from '@hermes/shared'
 
 import { translateNow, type Translations } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
 import { type CommandsCatalogLike, filterDesktopCommandsCatalog } from '@/lib/desktop-slash-commands'
+import { isErrorTextTooLarge } from '@/lib/error-size'
 import type { ErrorSurface } from '@/lib/error-surface'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { shellCopy } from '@/lib/shell-copy'
@@ -53,6 +54,10 @@ export function isProviderSetupError(error: unknown) {
 
 export function inlineErrorMessage(error: unknown, fallback: string): string {
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : fallback
+
+  if (isErrorTextTooLarge(raw)) {
+    return translateNow('notifications.errors.tooLarge')
+  }
 
   return (raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw).replace(/^Error:\s*/, '').trim()
 }
@@ -379,11 +384,13 @@ export function isForwardedReceipt(
   return legacyAccepted && result?.forwarded === true && result.status === 'queued'
 }
 
-/** TUI-26: the owner ended the session's voice chat on a typed stop phrase and admitted nothing. The
- * identityless legacy retry gets the same reply (the sidecar forwards it to the ledger owner), and no
- * turn will complete that send either. */
-export function isVoiceStoppedReceipt(result: { voice_stopped?: boolean } | undefined): boolean {
-  return result?.voice_stopped === true
+/** A typed stop ends voice chat without a turn. Only the identityless legacy path can also
+ * cancel a stale generated goal resume without an admission; owner receipts still need validation. */
+export function isNoTurnReceipt(
+  legacyAccepted: boolean,
+  result: { voice_stopped?: boolean; status?: string } | undefined
+): boolean {
+  return result?.voice_stopped === true || (legacyAccepted && result?.status === 'cancelled')
 }
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
@@ -860,8 +867,8 @@ export interface SubmitTextOptions {
   /** A split pane stages and submits through its own session, never the foreground composer. */
   submitSlashPrompt?: (text: string, options?: SubmitTextOptions) => Promise<boolean>
   syncSlashAttachments?: SlashAttachmentSync
-  /** Hands the invocation's unconsumed files back to the draft it came from. `text`: an
-   *  ambiguous side send (a /steer whose receipt was lost) also returns its words, never re-sent. */
+  /** Hands the invocation's unconsumed files back to the draft it came from. `text`: words that go
+   *  back with them, never re-sent (the message /undo removed, a /steer whose receipt was lost). */
   onAttachmentsUnconsumed?: (attachments: ComposerAttachment[], info: { prefill: boolean; text?: string }) => void
   /** Original slash invocation: retries must not re-expand a prepared prompt. */
   retryText?: string
@@ -878,6 +885,8 @@ export interface SubmitTextOptions {
    *  (queue drain, steer, external submit requests): the check is a no-op
    *  without it. */
   composerScope?: string | null
+  /** The mounted composer’s scroll target while its runtime is unresolved. */
+  composerScrollSurface?: string
   /** This submit's fresh draft acquired a stored key. Never fired for navigation. */
   onComposerScopeAssigned?: (scope: string) => void
   /** What the transcript shows for this send, when it differs from the text
@@ -893,6 +902,8 @@ export interface SubmitTextOptions {
    *  renders anywhere — the off-screen path for widget intents. The agent
    *  still receives the text as a normal user turn. */
   displayKind?: 'hidden'
+  /** Opaque backend reference for a generated resume, resolved only when this turn drains. */
+  goalResume?: string
   /** Per-turn client surface the gateway turns into a model-bound note. The
    *  HUD sets `hud` from its own store; a GPT-Live delegation passes
    *  `voice-live` (spoken transcript in, speakable prose out). */
@@ -911,6 +922,11 @@ export interface SubmitTextOptions {
    *  frames the quoted excerpt for the model. Optional to every older backend. */
   replyTo?: ReplyTarget
   fromQueue?: boolean
+  /** The queue sends this by itself, nobody pressed Send: it may not dial or wake a machine that is away. */
+  automatic?: boolean
+  /** A queued send that was not taken and may simply go later: the chat's turn is still running, or its machine
+   *  went away before anything was sent. */
+  onNotTaken?: () => void
   interruptTurn?: boolean
   /** Called once with the EXACT session identity the backend accepted the
    *  prompt into — the live runtime id after any stale-runtime recovery, plus
@@ -921,6 +937,9 @@ export interface SubmitTextOptions {
   onAccepted?: (identity: { runtimeSessionId: string; storedSessionId: null | string }) => void
   /** A prompt was dispatched but no admission or definite refusal came back. */
   onDeliveryUnknown?: () => void
+  /** The send may have arrived on a backend that cannot recognise a repeat of it. A queue drain that passes
+   *  this keeps the message and never sends it again by itself. */
+  onResendUnsafe?: () => void
   /** Runtime session id to submit into. Queue drains pass this so a
    *  backgrounded/source session cannot be replaced by the current foreground
    *  session between enqueue and drain. */
@@ -948,17 +967,23 @@ function isApiTextRefusal(error: unknown): boolean {
   )
 }
 
+/** An automatic send stopped before it left: its machine is away, and only the user may wake it. */
+export class MachineAwayError extends Error {
+  override name = 'MachineAwayError'
+}
+
+/** The send was refused, by the backend or before it left, so no turn runs for it. */
+export const isDefiniteSendRefusal = (error: unknown): boolean =>
+  error instanceof MachineAwayError ||
+  (error instanceof GatewayTransportError && (error.kind === 'not_connected' || error.kind === 'unreachable')) ||
+  (!isUnconfirmedForward(error) &&
+    ((error instanceof JsonRpcGatewayError && typeof error.code === 'number' && error.code >= 4000 && error.code < 5000) ||
+      isSessionBusyError(error) ||
+      isSessionNotFoundError(error)))
+
 /** Distinguish lost receipts from explicit RPC refusals before a caller offers a resend. */
 export function reportUncertainDelivery(error: unknown, options?: SubmitTextOptions) {
-  if (isUnconfirmedForward(error)) {
-    options?.onDeliveryUnknown?.()
-
-    return
-  }
-  if (error instanceof JsonRpcGatewayError && typeof error.code === 'number' && error.code >= 4000 && error.code < 5000) {
-    return
-  }
-  if (!isSessionBusyError(error) && !isSessionNotFoundError(error)) {
+  if (!isDefiniteSendRefusal(error)) {
     options?.onDeliveryUnknown?.()
   }
 }

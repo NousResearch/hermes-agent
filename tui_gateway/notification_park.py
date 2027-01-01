@@ -7,9 +7,10 @@ such an event first used to drop it (#118653, #129071). It is parked here instea
 owner's own poller claims it on its first pass after it is live again, through the same ownership gate delivery
 uses (the caller's ``owns`` predicate), so no foreign session ever adopts it.
 
-Parking keeps the event OUT of ``completion_queue``: a foreign event left in the queue keeps every live poller's
-``take_ready`` returning at once and spins those loops. The caps are total AND per owner, so a session that is gone
-for good cannot spend the whole budget.
+An event a LIVE session owns is not parked: it keeps its place in ``completion_queue`` until that session takes it,
+and the other pollers remember that they passed it over (``Passed``) instead of taking it and putting it back.
+
+The caps are total AND per owner, so a session that is gone for good cannot spend the whole budget.
 
 Progress notices (``watch_*``, ``heartbeat``) yield to results: a process completion or async delegation that finds
 its owner's slots (or the total) full displaces the oldest such notice, same owner first, so a chatty
@@ -35,10 +36,43 @@ from typing import Callable
 logger = logging.getLogger(__name__)
 
 RETENTION_SECONDS = 600.0
+RECHECK_SECONDS = 5.0  # a passed-over event is judged again this often, for changes no live session shows
+RETRY_SECONDS = 0.5  # ... and this soon when its verdict rests on a store that could not be read
 MAX_PARKED = 16
 MAX_PARKED_PER_KEY = 4
 _parked: list[tuple[float, dict]] = []
 _lock = threading.Lock()
+
+
+class Passed:
+    """Events one poller judged and did not take, queued or parked, so its next passes skip them without reading a
+    store. A verdict ends after ``RECHECK_SECONDS`` or when ``refresh`` sees a new ``scope`` (what the verdicts were
+    judged against). Holding the event keeps its ``id`` from being reused."""
+
+    def __init__(self) -> None:
+        self._scope: object = None
+        self._verdicts: dict[int, tuple[dict, float]] = {}
+
+    def refresh(self, scope) -> None:
+        if scope != self._scope:
+            self._scope, self._verdicts = scope, {}
+
+    def prune(self) -> None:
+        """Drop expired verdicts, and with them the events they hold."""
+        if self._verdicts:
+            now = time.monotonic()
+            self._verdicts = {key: verdict for key, verdict in self._verdicts.items() if verdict[1] > now}
+
+    def add(self, evt: dict, seconds: float | None = None) -> None:
+        self.prune()
+        self._verdicts[id(evt)] = (evt, time.monotonic() + (RECHECK_SECONDS if seconds is None else seconds))
+
+    def __contains__(self, evt: dict) -> bool:
+        verdict = self._verdicts.get(id(evt))
+        return verdict is not None and time.monotonic() < verdict[1]
+
+    def __bool__(self) -> bool:
+        return any(time.monotonic() < deadline for _evt, deadline in self._verdicts.values())
 
 
 def _parkable(evt: dict) -> bool:

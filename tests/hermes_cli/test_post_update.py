@@ -138,6 +138,52 @@ def test_migrate_config_restores_backup_when_version_does_not_advance(
     assert backups, "backup file must exist"
 
 
+def _migrated_home(tmp_path, monkeypatch, env_text):
+    import hermes_yaml as yaml
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text(yaml.safe_dump({"_config_version": 20}), encoding="utf-8")
+    (home / ".env").write_text(env_text, encoding="utf-8")
+    return home
+
+
+def test_successful_migration_keeps_no_copy_of_an_untouched_env(tmp_path, monkeypatch):
+    """A schema bump that never edits .env leaves no second copy of it behind; the config.yaml it
+    rewrote keeps its pre-migration copy."""
+    from hermes_cli.config import DEFAULT_CONFIG
+
+    home = _migrated_home(tmp_path, monkeypatch, "PROVIDER_API_KEY=tok-TEST\n")
+
+    assert step_migrate_config() == {"ok": True, "migrated": f"20->{DEFAULT_CONFIG['_config_version']}"}
+
+    assert (home / ".env").read_text(encoding="utf-8") == "PROVIDER_API_KEY=tok-TEST\n"
+    assert not list(home.glob(".env.bak-*"))
+    (config_copy,) = home.glob("config.yaml.bak-*")
+    assert "_config_version: 20" in config_copy.read_text(encoding="utf-8")
+
+
+def test_successful_migration_keeps_the_copy_of_an_env_it_rewrote(tmp_path, monkeypatch):
+    """The pre-migration .env stays recoverable when the migration changed the live file."""
+    import hermes_cli.config as cfg
+
+    home = _migrated_home(tmp_path, monkeypatch, "PROVIDER_API_KEY=tok-TEST\n")
+    real_migrate = cfg.migrate_config
+
+    def migrate_and_edit_env(**kwargs):
+        results = real_migrate(**kwargs)
+        (home / ".env").write_text("PROVIDER_API_KEY=tok-TEST\nMOVED_BY_MIGRATION=1\n", encoding="utf-8")
+        return results
+
+    monkeypatch.setattr(cfg, "migrate_config", migrate_and_edit_env)
+
+    assert step_migrate_config()["ok"] is True
+
+    (env_copy,) = home.glob(".env.bak-*")
+    assert env_copy.read_text(encoding="utf-8") == "PROVIDER_API_KEY=tok-TEST\n"
+
+
 def test_boot_keeps_the_steps_before_a_failing_one_and_retries_it_each_start(
     tmp_path, monkeypatch, capsys
 ):
@@ -279,18 +325,6 @@ def test_boot_drops_the_live_plugin_catalog_cache(tmp_path, monkeypatch):
 # ── machine-step registry ────────────────────────────────────────────
 
 
-def test_provisioning_is_the_machine_scope_driver_path():
-    """cua-driver has no refresh step of its own — provisioning carries it.
-
-    Pinned managed tools ride pm's lockfile; the provision_runtimes sweep
-    moves a pin bump exactly like node or ripgrep, and a second mechanism
-    would be a second authority on a tool's version.
-    """
-    names = [name for name, _ in post_update.MACHINE_STEPS]
-    assert "provision_runtimes" in names
-    assert not any("cua" in name for name in names)
-
-
 def test_provisioning_does_not_use_human_diagnostics(tmp_path, monkeypatch):
     import json
     import importlib
@@ -420,6 +454,59 @@ def test_migration_backups_are_owner_only_even_from_a_world_readable_source(tmp_
     assert len(backups) == 2
     for dest in backups.values():
         assert dest.stat().st_mode & 0o777 == 0o600, dest
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("container", "managed", "backup_mode", "restored_mode"), [
+    (True, "", 0o640, 0o664), (False, "", 0o600, 0o600), (False, "nixos", 0o644, 0o644)])
+def test_migration_backups_lose_world_access_and_a_container_restore_keeps_the_live_mode(
+        tmp_path, monkeypatch, container, managed, backup_mode, restored_mode):
+    """A container's live files may be shared with another service user; their backups are not (#157997)."""
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: container)
+    monkeypatch.setenv("HERMES_MANAGED", managed)
+    live = tmp_path / ".env"
+    live.write_text("A=before\n")
+    live.chmod(0o644)
+
+    backups = post_update._backup_existing([live])
+
+    assert backups[live].stat().st_mode & 0o777 == backup_mode
+    live.write_text("A=half-migrated\n")
+    live.chmod(0o664)
+    assert post_update._restore_backups(backups) == [live]
+    assert live.read_text() == "A=before\n"
+    assert live.stat().st_mode & 0o777 == restored_mode
+    live.unlink()
+    post_update._restore_backups(backups)
+    assert live.stat().st_mode & 0o777 == backup_mode
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("container", "after"), [(True, 0o660), (False, 0o600)])
+@pytest.mark.parametrize("commit_fails", [True, False])
+def test_a_migration_that_normalizes_env_keeps_its_mode_in_a_container(
+        tmp_path, monkeypatch, container, after, commit_fails):
+    """The missing final newline makes the migration rewrite .env before any step can fail."""
+    import hermes_cli.config as cfg
+
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: container)
+    home = _migrated_home(tmp_path, monkeypatch, "A=before")
+    env_path = home / ".env"
+    env_path.chmod(0o660)
+
+    def disk_full(_config):
+        assert env_path.read_text(encoding="utf-8") == "A=before\n"
+        raise OSError("No space left on device")
+
+    if commit_fails:
+        monkeypatch.setattr(cfg, "_persist_migration", disk_full)
+        with pytest.raises(OSError, match="No space left on device"):
+            step_migrate_config()
+    else:
+        assert step_migrate_config()["ok"] is True
+
+    assert env_path.read_text(encoding="utf-8") == ("A=before" if commit_fails else "A=before\n")
+    assert env_path.stat().st_mode & 0o777 == after
 
 
 def test_a_store_update_rebuilds_plugin_packages_once_per_install_and_stays_owed_until_verified(tmp_path, monkeypatch):

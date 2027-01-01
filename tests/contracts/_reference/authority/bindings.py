@@ -18,6 +18,7 @@ from typing import Any, Optional
 from persistence import AuthorityRefusal, PermanentStoreError, ProfileScope, ProofRejected, SessionId
 from persistence.authority.bindings import (
     BindingMarks,
+    DeleteOwner,
     LegacyAdoptionScan,
     LocalLineage,
     NewSessionBinding,
@@ -41,6 +42,7 @@ from .bindings_lineage import (
     LEGACY_PREFIX,
     RECEIPT_PREFIX,
     decode,
+    delete_lineage_owner,
     local_conversation_ids,
     local_lineage_owner,
     local_physical_target,
@@ -102,6 +104,18 @@ def _to_binding(stored: Any) -> SessionBinding:
             lineage=tuple(SessionId(sid) for sid in lineage), legacy_session_id=receipt.get("legacy_session_id"))
     except (TypeError, ValueError, KeyError) as exc:
         raise AuthorityRefusal("storage_unavailable") from exc
+
+
+def _acp_target(stored: Any) -> Optional[str]:
+    """The target an ACP policy receipt names, else ``None``: another source, an undecodable receipt, one that is not an object and one naming no target have nothing to end."""
+    try:
+        receipt = decode(stored)
+        if not isinstance(receipt, dict) or receipt["policy"].get("source") != "acp":
+            return None
+        target = receipt["entry"].get("session_id")
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    return target if isinstance(target, str) and target else None
 
 
 def _receipt_of(binding: SessionBinding) -> dict[str, Any]:
@@ -300,7 +314,8 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
             meta[RECEIPT_PREFIX + sid] = receipt
         return ReservedBinding(binding=_to_binding(receipt), created=True)
 
-    def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str) -> int:
+    def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str,
+                 require_current_target: bool = False) -> int:
         from ..conversation.transcript_store import advance_conversation_generation
 
         state = self._state()
@@ -310,8 +325,15 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
             return 0
         if any(row.get("session_id") in (session_id, target_id) and row["status"] in ("registered", "running", "unknown") for row in authority["workers"].values()):
             return 0
+        if require_current_target and _policy_target(authority["meta"].get(RECEIPT_PREFIX + str(session_id))) != target_id:
+            return 0
         row = self._committed()[1].get(str(target_id))
-        if row is None or row["ended_at"] is not None:
+        if row is None:
+            return 0
+        if row["ended_at"] is not None:
+            if (row["end_reason"] in ("ws_orphan_reap", "startup_orphan_reap")
+                    and reason not in ("ws_orphan_reap", "startup_orphan_reap")):
+                row["end_reason"] = reason  # an explicit close supersedes the reaper; ended_at stays
             return 0
         row.update(ended_at=datetime.now(UTC), end_reason=reason)
         advance_conversation_generation(self._backend, self._backend.scope, str(target_id), reason)
@@ -339,14 +361,20 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
     def local_session_ids(self) -> list[SessionId]:
         return [SessionId(key[len(RECEIPT_PREFIX):]) for key in self._committed()[0] if isinstance(key, str) and key.startswith(RECEIPT_PREFIX)]
 
-    def acp_session_ids(self) -> list[SessionId]:
+    def acp_session_targets(self) -> list[tuple[SessionId, SessionId]]:
         meta, sessions = self._committed()[0], self._committed()[1]
 
-        def legacy(sid: str, row: dict) -> bool:  # an open pre-created_source local row holding a receipt
-            return row.get("created_source") is None and row.get("ended_at") is None and _RECEIPT_PREFIX + sid in meta
-        return [SessionId(sid) for sid, row in sessions.items()
-                if row.get("source") == "acp" or (row.get("source") == "local" and (
-                    row.get("created_source") == "acp" or legacy(sid, row)))]
+        def candidate(sid: str, row: dict) -> bool:  # stored acp, relabelled acp, or an open pre-created_source row holding a receipt
+            return _RECEIPT_PREFIX + sid in meta and (row.get("source") == "acp" or (row.get("source") == "local" and (
+                row.get("created_source") == "acp"
+                or (row.get("created_source") is None and row.get("ended_at") is None))))
+        found = []
+        for sid, row in sessions.items():
+            if candidate(sid, row):
+                target = _acp_target(meta[_RECEIPT_PREFIX + sid])
+                if target is not None:
+                    found.append((SessionId(sid), SessionId(target)))
+        return found
 
     def list_lineages(self) -> list[LocalLineage]:
         found: list[LocalLineage] = []
@@ -371,6 +399,19 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
 
     def lineage_owner(self, session_id: SessionId) -> SessionId:
         return SessionId(local_lineage_owner(*self._committed(), str(session_id)))
+
+    def delete_owner(self, session_id: SessionId) -> DeleteOwner:
+        meta, sessions = self._committed()
+        owner = delete_lineage_owner(self._backend, self._backend.scope, meta, sessions, str(session_id))
+        try:
+            receipt = decode(meta[RECEIPT_PREFIX + owner]) if RECEIPT_PREFIX + owner in meta else None
+        except (TypeError, ValueError):
+            receipt = None
+        if not isinstance(receipt, dict):
+            return DeleteOwner(owner=SessionId(owner))
+        principal, route = receipt.get("principal_id"), receipt.get("route")
+        return DeleteOwner(owner=SessionId(owner), principal_id=principal if isinstance(principal, str) else None,
+                           route=route if isinstance(route, str) else None)
 
     def conversation_ids(self, session_id: SessionId) -> list[SessionId]:
         return [SessionId(sid) for sid in local_conversation_ids(*self._committed(), str(session_id))]

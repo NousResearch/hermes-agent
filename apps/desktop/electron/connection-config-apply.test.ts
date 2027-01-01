@@ -3,24 +3,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { applyConnectionConfigAtomically } from './connection-config-apply'
 
 describe('applyConnectionConfigAtomically', () => {
-  it('commits legacy and registry state before activation', async () => {
-    const events: string[] = []
-
-    await applyConnectionConfigAtomically({
-      previousConfig: 'old-config',
-      previousRegistry: 'old-registry',
-      nextConfig: 'remote-config',
-      nextRegistry: 'remote-registry',
-      writeConfig: value => events.push(`config:${value}`),
-      writeRegistry: value => events.push(`registry:${value}`),
-      apply: async () => {
-        events.push('activate')
-      }
-    })
-
-    expect(events).toEqual(['config:remote-config', 'registry:remote-registry', 'activate'])
-  })
-
   it('rolls both stores back when activation fails', async () => {
     const writeConfig = vi.fn()
     const writeRegistry = vi.fn()

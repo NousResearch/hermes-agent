@@ -192,4 +192,112 @@ describe('usePluginProbe', () => {
     expect(result.current.start).toBe(start)
     expect(gateway).toHaveBeenCalledTimes(1)
   })
+
+  it('falls back to the gateway when native inspection is unavailable', async () => {
+    const pin = 'd'.repeat(40)
+    const probePluginRepo = vi.fn(async () => ({
+      ok: false,
+      agent: false,
+      desktop: false,
+      warnings: [],
+      unavailable: true,
+      error: 'git is not available'
+    }))
+    const host = { ...found('host'), sha: pin, catalogPin: true }
+    const gateway = vi.fn(async () => host)
+    vi.stubGlobal('hermesDesktop', { probePluginRepo })
+    const { result } = renderHook(() => usePluginProbe('unavailable', gateway))
+
+    act(() => result.current.start('owner/repo', pin))
+
+    await waitFor(() => expect(result.current.probe).toEqual(host))
+    expect(gateway).toHaveBeenCalledWith('owner/repo', pin)
+  })
+
+  it('lets the gateway choose the commit only when none of the plugin runs in Desktop', async () => {
+    const native = { ok: false, agent: false, desktop: false, warnings: [], unavailable: true, error: 'no git' }
+    vi.stubGlobal('hermesDesktop', { probePluginRepo: vi.fn(async () => native) })
+    const agentOnly = { ...found('host'), agent: true, desktop: false, sha: 'b'.repeat(40) }
+    const gateway = vi.fn<() => Promise<ProbeResult>>()
+    const { result } = renderHook(() => usePluginProbe('unavailable', gateway))
+
+    // No pin, and a pin the gateway's own catalog has moved past.
+    for (const ref of [undefined, 'a'.repeat(40)]) {
+      gateway.mockResolvedValueOnce({ ...agentOnly, desktop: true })
+      act(() => result.current.start('owner/both', ref))
+      await act(() => result.current.settled())
+      expect(result.current.probe).toEqual(native)
+
+      gateway.mockResolvedValueOnce(agentOnly)
+      act(() => result.current.start('owner/agent', ref))
+      await act(() => result.current.settled())
+      expect(result.current.probe).toEqual(agentOnly)
+    }
+  })
+
+  it('does not ask the gateway when native inspection fails for a reason other than unavailability', async () => {
+    const native = {
+      ok: false,
+      agent: false,
+      desktop: false,
+      warnings: [],
+      error: 'Repository not found'
+    }
+    vi.stubGlobal('hermesDesktop', { probePluginRepo: vi.fn(async () => native) })
+    const gateway = vi.fn(async () => found('host'))
+    const { result } = renderHook(() => usePluginProbe('unavailable', gateway))
+
+    act(() => result.current.start('owner/repo'))
+
+    await waitFor(() => expect(result.current.probe).toEqual(native))
+    expect(gateway).not.toHaveBeenCalled()
+  })
+
+  it('returns a gateway read error when native is unavailable, and keeps native when gateway is also unavailable', async () => {
+    const native = {
+      ok: false,
+      agent: false,
+      desktop: false,
+      warnings: [],
+      unavailable: true,
+      error: 'git is not available'
+    }
+    vi.stubGlobal('hermesDesktop', { probePluginRepo: vi.fn(async () => native) })
+    const gatewayError = { ok: false, agent: false, desktop: false, warnings: [], error: 'Clone failed' }
+    const gateway = vi
+      .fn<() => Promise<ProbeResult>>()
+      .mockResolvedValueOnce(gatewayError)
+      .mockResolvedValueOnce({ ...gatewayError, unavailable: true, error: 'Method not found' })
+    const { result } = renderHook(() => usePluginProbe('unavailable', gateway))
+
+    act(() => result.current.start('owner/first'))
+    await waitFor(() => expect(result.current.probe).toEqual(gatewayError))
+
+    act(() => result.current.start('owner/second'))
+    await waitFor(() => expect(result.current.probe).toEqual(native))
+  })
+
+  it('drops a late gateway fallback answer after cancel', async () => {
+    const late = deferred<ProbeResult>()
+    vi.stubGlobal('hermesDesktop', {
+      probePluginRepo: vi.fn(async () => ({
+        ok: false,
+        agent: false,
+        desktop: false,
+        warnings: [],
+        unavailable: true,
+        error: 'git is not available'
+      }))
+    })
+    const gateway = vi.fn(() => late.promise)
+    const { result } = renderHook(() => usePluginProbe('unavailable', gateway))
+
+    act(() => result.current.start('owner/repo'))
+    await waitFor(() => expect(gateway).toHaveBeenCalledTimes(1))
+    act(() => result.current.cancel())
+    await act(async () => late.resolve(found('late')))
+
+    expect(result.current.probe).toBeNull()
+    expect(await result.current.settled()).toBeNull()
+  })
 })

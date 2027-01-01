@@ -129,6 +129,33 @@ describe('composer next-prompt suggestion', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
+  it('Tab accepts the painted suggestion once, then the next Tab moves focus on', () => {
+    const { editor, onSubmit } = openComposer()
+    finishTurn('turn-1')
+
+    let firstAllowed = true
+    act(() => {
+      firstAllowed = fireEvent.keyDown(editor, { key: 'Tab' })
+    })
+
+    // Taken: the suggestion becomes the draft and the composer keeps the caret.
+    expect(firstAllowed).toBe(false)
+    expect(editor.textContent).toBe(SUGGESTION)
+    expect(editor.ownerDocument.activeElement).toBe(editor)
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    // Nothing is offered over a filled draft, so this Tab is the browser's and
+    // moves focus to the next control (the model picker) instead of re-filling.
+    let secondAllowed = false
+    act(() => {
+      secondAllowed = fireEvent.keyDown(editor, { key: 'Tab' })
+    })
+
+    expect(secondAllowed).toBe(true)
+    expect(editor.textContent).toBe(SUGGESTION)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('Right arrow at the empty draft and a click on the hint accept too', () => {
     const first = openComposer()
     finishTurn('turn-1')

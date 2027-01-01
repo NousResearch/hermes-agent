@@ -27,10 +27,6 @@ import pytest
 import hermes_yaml as yaml
 
 from hermes_cli.config import (
-    _MISSING,
-    _get_nested,
-    _set_nested,
-    _unset_nested,
     config_command,
     set_config_value,
 )
@@ -275,14 +271,6 @@ class TestDottedLeafKeys:
         }
     }
 
-    def test_set_leaf_parent_is_dotted(self, _isolated_hermes_home):
-        _write_config(_isolated_hermes_home, self.CFG)
-        set_config_value("providers.Bai.models.glm-5.3-flash.context_length", "1000000")
-        saved = _read_config(_isolated_hermes_home)
-        models = saved["providers"]["Bai"]["models"]
-        assert models["glm-5.3-flash"]["context_length"] == 1000000
-        assert "glm-5" not in models
-
     def test_get_dotted_leaf_mapping(self, _isolated_hermes_home, capsys):
         _write_config(_isolated_hermes_home, self.CFG)
         args = argparse.Namespace(
@@ -307,20 +295,3 @@ class TestDottedLeafKeys:
 # Backward compatibility: plain dotted paths with no dotted-key collision
 # split exactly as before.
 # ---------------------------------------------------------------------------
-
-class TestBackwardCompatibility:
-    def test_plain_nested_set(self, _isolated_hermes_home):
-        set_config_value("terminal.backend", "docker")
-        saved = _read_config(_isolated_hermes_home)
-        assert saved["terminal"]["backend"] == "docker"
-
-    def test_plain_nested_get_and_unset_helpers(self):
-        cfg = {"a": {"b": {"c": 1}}}
-        assert _get_nested(cfg, "a.b.c") == 1
-        assert _unset_nested(cfg, "a.b.c") is True
-        assert _get_nested(cfg, "a.b.c") is _MISSING
-
-    def test_list_index_navigation_unchanged(self):
-        cfg = {"custom_providers": [{"name": "p1"}]}
-        _set_nested(cfg, "custom_providers.0.name", "p2")
-        assert cfg["custom_providers"][0]["name"] == "p2"

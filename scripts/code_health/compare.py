@@ -41,7 +41,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from difflib import SequenceMatcher
 
-from scripts.code_health.config import RULES_BY_ID, TARGETS
+from scripts.code_health.config import RULES_BY_ID, targets_for
 from scripts.code_health.gitio import Change
 from scripts.code_health.model import MODULE_SCOPE, FileMeasure, Finding, Hit, Unit
 
@@ -227,22 +227,24 @@ def _file_findings(path: str, hf: FileMeasure, bf: FileMeasure | None) -> list[F
     if hf.error:
         return [Finding(path, "MEASURE", MODULE_SCOPE, 1, f"could not be measured: {hf.error}")]
     lines = hf.metrics.get("FILE_LINES", 0)
-    if lines <= TARGETS["FILE_LINES"]:
+    target = targets_for(path)["FILE_LINES"]
+    if lines <= target:
         return []
     base_lines = bf.metrics.get("FILE_LINES", 0) if bf else 0
-    if lines <= max(TARGETS["FILE_LINES"], base_lines):
+    if lines <= max(target, base_lines):
         return []
     return [Finding(path, "FILE_LINES", MODULE_SCOPE, 1, _detail(
-        lines, TARGETS["FILE_LINES"], base_lines if bf else None, "lines"))]
+        lines, target, base_lines if bf else None, "lines"))]
 
 
 def _unit_findings(path: str, hf: FileMeasure, match: dict[Key, tuple[str, Unit]]) -> list[Finding]:
     findings: list[Finding] = []
+    targets = targets_for(path)
     for qual, unit in hf.units.items():
         origin = match.get((path, qual))
         prior = origin[1] if origin else None
         for metric, value in unit.metrics.items():
-            target = TARGETS[metric]
+            target = targets[metric]
             if value <= target:
                 continue
             was = prior.metrics.get(metric) if prior else None

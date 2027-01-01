@@ -450,17 +450,10 @@ def _probe_single_server(
     from tools.mcp.models import _parse_boolish
     from tools.mcp import connection as _mcp_connection
 
-    # Fail fast before event loop + connect retry/timeout bury the SDK ImportError (#34220).
-    if not _mcp_connection._MCP_AVAILABLE:
-        raise ImportError(
-            "The 'mcp' Python SDK is required for 'hermes mcp' commands but "
-            "is not installed. Install with:\n"
-            "  pip install 'hermes-agent[mcp]'\n"
-            "or, for pipx installs:\n"
-            "  pipx inject hermes-agent mcp\n"
-            "or, for the full install:\n"
-            "  pip install 'hermes-agent[all]'"
-        )
+    # Fail fast before the MCP loop starts. find_spec can say the SDK is present
+    # while the real import still fails (#34220).
+    if not _mcp_connection._ensure_mcp_sdk():
+        raise _mcp_connection._sdk_unavailable_error(name)
 
     config = _resolve_mcp_server_config(config)
     if connect_timeout is None:

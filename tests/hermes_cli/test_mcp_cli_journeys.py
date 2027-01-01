@@ -369,8 +369,20 @@ class TestProbeSingleServerMcpMissing:
     def test_probe_raises_importerror_fast_when_mcp_missing(self, monkeypatch):
         from hermes_cli import mcp_config
         from tools.mcp import connection as _mcp_connection
+        from tools.mcp import runtime as mcp_runtime
 
-        monkeypatch.setattr(_mcp_connection, "_MCP_AVAILABLE", False, raising=False)
+        monkeypatch.setattr(_mcp_connection, "_ensure_mcp_sdk", lambda: False)
+        monkeypatch.setattr(
+            _mcp_connection,
+            "_sdk_unavailable_error",
+            lambda name: ImportError(f"MCP server '{name}' requires the 'mcp' Python SDK, but it is not installed. Run `hermes setup` to install MCP support, then retry."),
+        )
+
+        def fail_if_loop_starts():
+            raise AssertionError("probe entered the MCP loop")
+
+        monkeypatch.setattr(mcp_runtime, "borrowed_mcp_loop", fail_if_loop_starts)
+        monkeypatch.setattr(mcp_runtime, "_ensure_mcp_loop", fail_if_loop_starts)
         with pytest.raises(ImportError) as exc_info:
             mcp_config._probe_single_server(
                 "ghost-server",
@@ -379,15 +391,28 @@ class TestProbeSingleServerMcpMissing:
             )
         msg = str(exc_info.value)
         assert "mcp" in msg.lower()
-        assert "hermes-agent[mcp]" in msg
+        assert "hermes setup" in msg
+        assert "pip install" not in msg
 
     def test_probe_actionable_error_mentions_pipx_inject(self, monkeypatch):
         from hermes_cli import mcp_config
         from tools.mcp import connection as _mcp_connection
 
-        monkeypatch.setattr(_mcp_connection, "_MCP_AVAILABLE", False, raising=False)
+        monkeypatch.setattr(
+            _mcp_connection,
+            "_ensure_mcp_sdk",
+            lambda: False,
+        )
+        monkeypatch.setattr(
+            _mcp_connection,
+            "_sdk_unavailable_error",
+            lambda name: ImportError(
+                f"MCP server '{name}' requires the 'mcp' Python SDK, but importing it failed (ModuleNotFoundError: mcp). It is retried on the next connect; if this persists, run `hermes pm repair`."
+            ),
+        )
         with pytest.raises(ImportError) as exc_info:
             mcp_config._probe_single_server(
                 "ghost-server", {"command": "echo"}, connect_timeout=5
             )
-        assert "pipx inject" in str(exc_info.value)
+        assert "hermes pm repair" in str(exc_info.value)
+        assert "pipx inject" not in str(exc_info.value)

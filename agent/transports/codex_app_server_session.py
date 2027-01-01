@@ -795,12 +795,12 @@ class CodexAppServerSession:
         if is_approval_bypass_active() or (remember_key and is_approved(get_current_session_key(), remember_key)):
             return "accept"
         label = meta.get("tool_title") or meta.get("tool_name") or "MCP tool call"
-        description = f"{server}: {label}"
+        message = message or f"Approve {label}?"
         # Not tool_params_display: its name/value rows hide the argument names that secret masking looks for.
         if arguments := meta.get("tool_params"):
-            description += f"\n{_format_trust_gate_arguments(arguments)}"
-        return request_elicitation_consent(message or f"Approve {label}?", description,
-                                           surface=f"mcp-elicitation/{server}", remember_key=remember_key)
+            message += f"\n\nArguments:\n{_format_trust_gate_arguments(arguments)}"
+        return request_elicitation_consent(message, f"{server}: {label}", surface=f"mcp-elicitation/{server}",
+                                           title=f"MCP server '{server}' is asking", remember_key=remember_key)
 
     _SERVER_REQUEST_HANDLERS: dict[str, Callable[..., dict]] = {
         "item/commandExecution/requestApproval": lambda self, p: {"decision": self._decide_exec_approval(p)},
@@ -931,13 +931,15 @@ def _is_empty_form(schema: Any) -> bool:
 
 
 def _mcp_tool_call_grant_key(server: str, meta: dict) -> Optional[str]:
-    """Approval key for a reusable grant, or None when codex did not name the tool (older versions send only a title)."""
+    """Approval key for a reusable grant, or None when consent can cover only this call."""
     from tools.mcp.policy import _trust_approval_key
     tool_name = meta.get("tool_name")
-    if not tool_name:
+    # Older codex sends only a title, which two tools can share. ``persist`` lists the scopes codex lets an answer
+    # cover; a prompt with a key offers both session and always, so codex has to allow both.
+    if not tool_name or meta.get("persist") != ["session", "always"]:
         return None
-    # JSON keeps the two parts apart: a plain join lets a tool name containing the separator match another connector's.
-    return _trust_approval_key(server, json.dumps([meta.get("connector_id"), tool_name]))
+    # JSON keeps the parts apart: a plain join lets a tool name containing the separator match another connector's.
+    return _trust_approval_key(server, json.dumps([meta.get("connector_id"), meta.get("link_id"), tool_name]))
 
 
 def _approval_choice_to_codex_decision(choice: str) -> str:

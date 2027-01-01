@@ -18,6 +18,7 @@ def _tool_call(**meta):
         "tool_description": "Create a calendar event.",
         "tool_annotations": {"readOnlyHint": False, "destructiveHint": False},
         "source": "connector", "connector_id": "connector_calendar", "connector_name": "Calendar",
+        "link_id": "link_work", "link_is_implicit": False,
         "tool_params": {"title": "Walk", "start_time": "12:00"},
         "tool_params_display": [
             {"name": "title", "value": "Walk", "display_name": "Title"},
@@ -63,8 +64,9 @@ def test_mcp_tool_call_approval_routes_to_gateway(gateway_session, choice, expec
 
     assert result["action"] == expected
     assert len(seen) == 1
-    assert "Walk" in seen[0]["description"]
-    assert "12:00" in seen[0]["description"]
+    assert "Create event" in seen[0]["description"]
+    # The plain terminal prompt prints only the title and this text, so the arguments belong in it.
+    assert "Walk" in seen[0]["command"] and "12:00" in seen[0]["command"]
 
 
 def test_session_approval_covers_later_calls_to_the_same_tool(gateway_session):
@@ -85,8 +87,9 @@ def test_session_approval_covers_later_calls_to_the_same_tool(gateway_session):
     {"tool_name": "calendar_delete_event"},
     {"connector_id": "connector_other"},
     {"connector_id": None},
+    {"link_id": "link_personal"},
     {"connector_id": None, "tool_name": "connector_calendar/calendar_create_event"},
-], ids=["same-title-other-tool", "other-connector", "no-connector", "joined-spelling"])
+], ids=["same-title-other-tool", "other-connector", "no-connector", "other-account", "joined-spelling"])
 def test_session_approval_does_not_cover_another_operation(gateway_session, other):
     choices, seen = gateway_session
     choices.extend(["session", "deny"])
@@ -107,13 +110,16 @@ def test_retitled_tool_keeps_its_session_approval(gateway_session):
     assert len(seen) == 1
 
 
-def test_call_without_a_tool_name_is_approved_one_call_at_a_time(gateway_session):
+@pytest.mark.parametrize("meta", [
+    {"tool_name": None}, {"persist": None}, {"persist": "session"},
+], ids=["older-codex", "codex-forbids-remembering", "codex-forbids-always"])
+def test_call_that_cannot_be_remembered_is_approved_one_at_a_time(gateway_session, meta):
     choices, seen = gateway_session
     choices.extend(["session", "deny"])
     session = CodexAppServerSession()
 
-    assert session._respond_elicitation(_tool_call(tool_name=None))["action"] == "accept"
-    assert session._respond_elicitation(_tool_call(tool_name=None))["action"] == "decline"
+    assert session._respond_elicitation(_tool_call(**meta))["action"] == "accept"
+    assert session._respond_elicitation(_tool_call(**meta))["action"] == "decline"
     assert [(card["allow_session"], card["allow_permanent"]) for card in seen] == [(False, False)] * 2
 
 
@@ -148,8 +154,8 @@ def test_prompt_masks_secret_arguments(gateway_session):
 
     CodexAppServerSession()._respond_elicitation(call)
 
-    assert "Walk" in seen[0]["description"]
-    assert "hunter2-walks" not in seen[0]["description"]
+    assert "Walk" in seen[0]["command"]
+    assert "hunter2-walks" not in str(seen[0])
 
 
 @pytest.mark.parametrize("granted_by", ["yolo", "session"])

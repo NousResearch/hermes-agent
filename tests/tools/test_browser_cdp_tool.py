@@ -200,6 +200,40 @@ def test_browser_level_redacts_secret_result(cdp_server):
     assert result["result"]["result"]["value"].startswith("sk-")
 
 
+def test_oversized_cdp_message_is_rejected_at_the_socket(cdp_server, monkeypatch):
+    """A frame over the socket ceiling is never buffered: the model gets
+    actionable guidance, not the payload.
+    """
+    monkeypatch.setattr(browser_session_cdp, "CDP_MAX_MESSAGE_BYTES", 4096)
+    payload = "x" * 20000
+    cdp_server.on(
+        "Runtime.evaluate",
+        lambda params, sid: {"result": {"type": "string", "value": payload}},
+    )
+
+    result = json.loads(browser_cdp_tool.browser_cdp(method="Runtime.evaluate"))
+
+    assert not result.get("success")
+    assert "error" in result
+    assert "exceeded" in result["error"] and "smaller payload" in result["error"]
+    assert "/browser connect" not in result["error"]
+    assert payload not in json.dumps(result)
+
+
+def test_cdp_message_within_limit_is_returned_intact(cdp_server, monkeypatch):
+    monkeypatch.setattr(browser_session_cdp, "CDP_MAX_MESSAGE_BYTES", 4096)
+    payload = "x" * 1000
+    cdp_server.on(
+        "Runtime.evaluate",
+        lambda params, sid: {"result": {"type": "string", "value": payload}},
+    )
+
+    result = json.loads(browser_cdp_tool.browser_cdp(method="Runtime.evaluate"))
+
+    assert result["success"] is True
+    assert result["result"]["result"]["value"] == payload
+
+
 class _FakeSupervisor:
     """Minimal live supervisor: one OOPIF frame with its own session on a real loop."""
 

@@ -515,7 +515,7 @@ def _builtin_session(provider: str, stt_config: dict[str, Any], language: Option
         api_key = tt._resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs")
         if not api_key:
             return None
-        base = str(section.get("base_url") or tc.ELEVENLABS_STT_BASE_URL)
+        base = str(section.get("base_url") or tc.env_base_url("ELEVENLABS_STT_BASE_URL", tc.ELEVENLABS_STT_BASE_URL))
         return ElevenLabsRealtimeSession(api_key, base, language, on_partial)
     return None
 

@@ -1,0 +1,21 @@
+name: brewser
+title: Brewser
+repo: https://github.com/mohammadchehab/brewser-releases
+sha: a00660d08e97e19dcc0c2b265e1c4ac5516b0165
+subdir: hermes-plugin
+description: "Use Brewser, a browser you host yourself, together with Hermes. Hermes works on the page over MCP and you can watch. For a sign-in, a code or a payment it can give you a link, you do that part on the page and hand it back. Portable Agent Plugins v1 package (plugin.json + mcp.json) with one skill, submitted by the maker of Brewser. Disclosure: no local code, background process, self-update or telemetry in the package. It needs a Brewser that is already running, which is free to self-host under its own terms. The package connects to http://127.0.0.1:8080/mcp, or to your own address after hermes mcp add, and signs in with OAuth. The tools open websites, click, type, upload files, run scripts on a page and can use the sites you are signed in to in that browser. Hermes stores the sign-in. It does not ask before each call unless you turn that on (see the README). What the tools return reaches your model provider. The tool list comes from your Brewser at run time, so the pinned commit does not cover it."
+maintainer: mohammadchehab
+tier: community
+category: tools
+requires_hermes: ">=1.0.6"
+docs_url: https://github.com/mohammadchehab/brewser-releases/blob/a00660d08e97e19dcc0c2b265e1c4ac5516b0165/hermes-plugin/README.md
+version: "0.1.0"
+platforms: []
+known_issues:
+  - "Install and start Brewser first: https://brewser.ai/install"
+  - "A Brewser on another computer needs an https address. Add it with: hermes mcp add brewser --url https://your-address/mcp --auth oauth"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

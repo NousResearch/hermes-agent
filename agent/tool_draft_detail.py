@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
-from agent.display import _PRIMARY_ARGS, build_tool_preview
+from agent.display import _PRIMARY_ARGS, build_tool_preview, redact_tool_args_for_display
 from agent.redact import redact_sensitive_text
 
 # A call whose short argument has not closed by here leads with its long one; it keeps the plain label.
@@ -95,8 +95,12 @@ def _host_and_path(link: str) -> str:
 
 
 def _detail(tool: str, argument: str, value: str) -> str:
-    """The finished row's preview of this one argument, with links cut to host and path and secrets masked
-    before the preview is shortened; a file is named by its last path part."""
+    """The finished row's preview of this one argument, with secrets masked and then links cut to host and path;
+    a file is named by its last path part. Masking comes first: it knows a webhook by its whole link, and typed
+    browser text by code that still parses."""
+    value = str((redact_tool_args_for_display(tool, {argument: value}) or {}).get(argument, ""))
+    value = redact_sensitive_text(value, force=True, command=tool == "terminal", redact_url_credentials=True,
+                                  keep_phone_numbers=True)
     if argument in ("url", "urls"):  # the whole value is one link, spaces included
         if not re.match(r"https?://", value.strip(), re.IGNORECASE):
             return ""  # the finished row names no target either
@@ -105,8 +109,6 @@ def _detail(tool: str, argument: str, value: str) -> str:
         value = _LINK_RE.sub(lambda link: _host_and_path(link.group()), value)
         if re.search(r"[?&][\w.~-]+=", value):
             return ""  # the query of a link with a space in it, or of one without a scheme: no telling where it ends
-    value = redact_sensitive_text(value, force=True, command=tool == "terminal", redact_url_credentials=True,
-                                  keep_phone_numbers=True)
     if argument == "path":
         value = PurePosixPath(value.replace("\\", "/")).name or value
     return build_tool_preview(tool, {argument: value}, max_len=_PREVIEW_CHARS) or ""

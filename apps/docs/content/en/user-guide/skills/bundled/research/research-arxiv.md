@@ -44,7 +44,7 @@ Search and retrieve academic papers from arXiv via their free REST API. No API k
 
 ## Searching Papers
 
-The API returns Atom XML. Save the response to a file first, then parse it with `python3` — don't pipe network output straight into an interpreter.
+The API returns Atom XML. Save the response to a file first, then parse it with `python` — don't pipe network output straight into an interpreter.
 
 ### Basic search
 
@@ -55,14 +55,17 @@ curl -s "https://export.arxiv.org/api/query?search_query=all:GRPO+reinforcement+
 ### Clean output (parse XML to readable format)
 
 ```bash
-# Create a portable temp file and save the response
-TMPFILE=$(python3 -c "import tempfile; f = tempfile.NamedTemporaryFile(suffix='.xml', delete=False); print(f.name)")
+(
+TEMP_DIR=$(python -c "import tempfile; print(tempfile.mkdtemp())")
+trap 'python -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TEMP_DIR"' EXIT
+TMPFILE=$(python -c "import os, sys; print(os.path.join(sys.argv[1], 'response.xml'))" "$TEMP_DIR")
 curl -s "https://export.arxiv.org/api/query?search_query=all:GRPO+reinforcement+learning&max_results=5&sortBy=submittedDate&sortOrder=descending" -o "$TMPFILE"
 
-python3 -c "
+python -c "
 import xml.etree.ElementTree as ET
+import sys
 ns = {'a': 'http://www.w3.org/2005/Atom'}
-root = ET.parse('$TMPFILE').getroot()
+root = ET.parse(sys.argv[1]).getroot()
 for i, entry in enumerate(root.findall('a:entry', ns)):
     title = entry.find('a:title', ns).text.strip().replace('\n', ' ')
     arxiv_id = entry.find('a:id', ns).text.strip().split('/abs/')[-1]
@@ -76,7 +79,8 @@ for i, entry in enumerate(root.findall('a:entry', ns)):
     print(f'   Abstract: {summary}...')
     print(f'   PDF: https://arxiv.org/pdf/{arxiv_id}')
     print()
-"
+" "$TMPFILE"
+)
 ```
 
 ## Search Query Syntax
@@ -139,14 +143,16 @@ After fetching metadata for a paper (saved to a file), generate a BibTeX entry f
 
 &#123;% raw %&#125;
 ```bash
-# Create portable temp file and save response
-TMPFILE=$(python3 -c "import tempfile; f = tempfile.NamedTemporaryFile(suffix='.xml', delete=False); print(f.name)")
+(
+TEMP_DIR=$(python -c "import tempfile; print(tempfile.mkdtemp())")
+trap 'python -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TEMP_DIR"' EXIT
+TMPFILE=$(python -c "import os, sys; print(os.path.join(sys.argv[1], 'response.xml'))" "$TEMP_DIR")
 curl -s "https://export.arxiv.org/api/query?id_list=1706.03762" -o "$TMPFILE"
 
-python3 -c "
+python -c "
 import sys, xml.etree.ElementTree as ET
 ns = {'a': 'http://www.w3.org/2005/Atom', 'arxiv': 'http://arxiv.org/schemas/atom'}
-root = ET.parse('$TMPFILE').getroot()
+root = ET.parse(sys.argv[1]).getroot()
 entry = root.find('a:entry', ns)
 if entry is None: sys.exit('Paper not found')
 title = entry.find('a:title', ns).text.strip().replace('\n', ' ')
@@ -165,7 +171,8 @@ print(f'  archivePrefix = {{arXiv}},')
 print(f'  primaryClass  = {{{primary}}},')
 print(f'  url       = {{https://arxiv.org/abs/{raw_id}}}')
 print('}')
-"
+" "$TMPFILE"
+)
 ```
 &#123;% endraw %&#125;
 
@@ -230,58 +237,80 @@ arXiv doesn't provide citation data or recommendations. Use the **Semantic Schol
 ### Get paper details + citations
 
 ```bash
-# By arXiv ID — save to portable temp file, then format
-TMPFILE=$(python3 -c "import tempfile; f = tempfile.NamedTemporaryFile(suffix='.json', delete=False); print(f.name)")
+(
+TEMP_DIR=$(python -c "import tempfile; print(tempfile.mkdtemp())")
+trap 'python -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TEMP_DIR"' EXIT
+TMPFILE=$(python -c "import os, sys; print(os.path.join(sys.argv[1], 'response.json'))" "$TEMP_DIR")
 curl -s "https://api.semanticscholar.org/graph/v1/paper/arXiv:2402.03300?fields=title,authors,citationCount,referenceCount,influentialCitationCount,year,abstract" -o "$TMPFILE"
-python3 -m json.tool "$TMPFILE"
+python -m json.tool "$TMPFILE"
 
 # By Semantic Scholar paper ID or DOI
-TMPFILE=$(python3 -c "import tempfile; f = tempfile.NamedTemporaryFile(suffix='.json', delete=False); print(f.name)")
 curl -s "https://api.semanticscholar.org/graph/v1/paper/DOI:10.1234/example?fields=title,citationCount" -o "$TMPFILE"
-python3 -m json.tool "$TMPFILE"
+python -m json.tool "$TMPFILE"
+)
 ```
 
 ### Get citations OF a paper (who cited it)
 
 ```bash
-TMPFILE=$(python3 -c "import tempfile; f = tempfile.NamedTemporaryFile(suffix='.json', delete=False); print(f.name)")
+(
+TEMP_DIR=$(python -c "import tempfile; print(tempfile.mkdtemp())")
+trap 'python -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TEMP_DIR"' EXIT
+TMPFILE=$(python -c "import os, sys; print(os.path.join(sys.argv[1], 'response.json'))" "$TEMP_DIR")
 curl -s "https://api.semanticscholar.org/graph/v1/paper/arXiv:2402.03300/citations?fields=title,authors,year,citationCount&limit=10" -o "$TMPFILE"
-python3 -m json.tool "$TMPFILE"
+python -m json.tool "$TMPFILE"
+)
 ```
 
 ### Get references FROM a paper (what it cites)
 
 ```bash
-TMPFILE=$(python3 -c "import tempfile; f = tempfile.NamedTemporaryFile(suffix='.json', delete=False); print(f.name)")
+(
+TEMP_DIR=$(python -c "import tempfile; print(tempfile.mkdtemp())")
+trap 'python -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TEMP_DIR"' EXIT
+TMPFILE=$(python -c "import os, sys; print(os.path.join(sys.argv[1], 'response.json'))" "$TEMP_DIR")
 curl -s "https://api.semanticscholar.org/graph/v1/paper/arXiv:2402.03300/references?fields=title,authors,year,citationCount&limit=10" -o "$TMPFILE"
-python3 -m json.tool "$TMPFILE"
+python -m json.tool "$TMPFILE"
+)
 ```
 
 ### Search papers (alternative to arXiv search, returns JSON)
 
 ```bash
-TMPFILE=$(python3 -c "import tempfile; f = tempfile.NamedTemporaryFile(suffix='.json', delete=False); print(f.name)")
+(
+TEMP_DIR=$(python -c "import tempfile; print(tempfile.mkdtemp())")
+trap 'python -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TEMP_DIR"' EXIT
+TMPFILE=$(python -c "import os, sys; print(os.path.join(sys.argv[1], 'response.json'))" "$TEMP_DIR")
 curl -s "https://api.semanticscholar.org/graph/v1/paper/search?query=GRPO+reinforcement+learning&limit=5&fields=title,authors,year,citationCount,externalIds" -o "$TMPFILE"
-python3 -m json.tool "$TMPFILE"
+python -m json.tool "$TMPFILE"
+)
 ```
 
 ### Get paper recommendations
 
 ```bash
-TMPFILE=$(python3 -c "import tempfile; f = tempfile.NamedTemporaryFile(suffix='.json', delete=False); print(f.name)")
+(
+TEMP_DIR=$(python -c "import tempfile; print(tempfile.mkdtemp())")
+trap 'python -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TEMP_DIR"' EXIT
+TMPFILE=$(python -c "import os, sys; print(os.path.join(sys.argv[1], 'response.json'))" "$TEMP_DIR")
 curl -s -X POST "https://api.semanticscholar.org/recommendations/v1/papers/" \
   -H "Content-Type: application/json" \
   -d '{"positivePaperIds": ["arXiv:2402.03300"], "negativePaperIds": []}' \
   -o "$TMPFILE"
-python3 -m json.tool "$TMPFILE"
+python -m json.tool "$TMPFILE"
+)
 ```
 
 ### Author profile
 
 ```bash
-TMPFILE=$(python3 -c "import tempfile; f = tempfile.NamedTemporaryFile(suffix='.json', delete=False); print(f.name)")
+(
+TEMP_DIR=$(python -c "import tempfile; print(tempfile.mkdtemp())")
+trap 'python -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TEMP_DIR"' EXIT
+TMPFILE=$(python -c "import os, sys; print(os.path.join(sys.argv[1], 'response.json'))" "$TEMP_DIR")
 curl -s "https://api.semanticscholar.org/graph/v1/author/search?query=Yann+LeCun&fields=name,hIndex,citationCount,paperCount" -o "$TMPFILE"
-python3 -m json.tool "$TMPFILE"
+python -m json.tool "$TMPFILE"
+)
 ```
 
 ### Useful Semantic Scholar fields
@@ -309,9 +338,9 @@ python3 -m json.tool "$TMPFILE"
 
 ## Notes
 
-- **Portable temp files**: Use `tempfile.NamedTemporaryFile()` to create cross-platform temporary files instead of hardcoded paths like `/tmp/`.
+- **Portable temp files**: Use `tempfile.mkdtemp()` to create a per-invocation directory, then remove it on exit instead of using hardcoded paths like `/tmp/`.
 - arXiv returns Atom XML — save it to a portable temp file, then use the helper script or a parsing snippet for clean output.
-- Semantic Scholar returns JSON — save it to a portable temp file and then use `python3 -m json.tool` for readability.
+- Semantic Scholar returns JSON — save it to a portable temp file and then use `python -m json.tool` for readability.
 - arXiv IDs: old format (`hep-th/0601001`) vs new (`2402.03300`)
 - PDF: `https://arxiv.org/pdf/{id}` — Abstract: `https://arxiv.org/abs/{id}`
 - HTML (when available): `https://arxiv.org/html/{id}`

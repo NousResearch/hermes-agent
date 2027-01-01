@@ -1,0 +1,19 @@
+name: inboxhog
+title: InboxHog — Instagram Reels & Comment-to-DM MCP
+repo: https://github.com/AnkurFulzele21/inboxhog
+sha: e607c1df242ca3b9b67cc3313619ad4f0b45ed38
+subdir: plugins/hermes
+version: "0.2.2"
+description: "Schedule Instagram Reels, create Comment-to-DM playbooks, review and approve AI-drafted DMs inside Meta's 24-hour window, inspect daily Reel-to-Lead analytics, and export qualified leads via InboxHog. Portable Agent Plugins v1 package (plugin.json, mcp.json, and skills/inboxhog/SKILL.md via subdir: plugins/hermes) with configuration only and no local code loaded by Hermes. Disclosure: the inboxhog MCP server connects over Streamable HTTP to https://inboxhog.com/api/mcp (operated by Buildkar Media / Ankur Fulzele), which interacts with the user's authorized Instagram Professional account via Meta's Instagram Graph API (or relays to the user's own self-hosted AGPL-3.0 InboxHog instance if chosen at OAuth consent). InboxHog Cloud requires an active 7-day no-card free trial or paid plan (Starter/Pro/Agency); self-hosting is free under GNU AGPL-3.0. The package marks inboxhog as untrusted so Hermes asks before every call and refuses unattended runs. Sign-in uses OAuth 2.1 + PKCE, which mcp.json cannot declare directly, so the README instructs users to add an mcp_servers.inboxhog block with auth: oauth and trust: untrusted in ~/.hermes/config.yaml and run `hermes mcp login inboxhog` (keeping trust: untrusted because a config.yaml entry replaces the package's trust). The remote server serves its 8-tool schema at runtime outside the pinned sha. No telemetry in this package. Independent tool, not affiliated with Meta Platforms, Inc. or Instagram."
+maintainer: AnkurFulzele21
+tier: community
+category: tools
+docs_url: https://github.com/AnkurFulzele21/inboxhog/tree/e607c1df242ca3b9b67cc3313619ad4f0b45ed38/plugins/hermes#readme
+requires_hermes: ">=0.23.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

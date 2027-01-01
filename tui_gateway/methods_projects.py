@@ -384,14 +384,15 @@ def _discover_repos_payload(
 # per-platform Messaging section. With no workspace cwd they would all fall into Home too, so the
 # same chat showed twice. Keep in step with MESSAGING_SESSION_SOURCE_IDS in
 # apps/desktop/src/lib/session-source.ts: dropping a source the desktop does not render under
-# Messaging would hide its rows from the sidebar entirely.
+# Messaging would hide its rows from the sidebar entirely. A chat created here and handed off to one of
+# them keeps its place in its project (``exclude_lane_sources``): the desktop files it there (#173114).
 _MESSAGING_SESSION_SOURCES = (
     "telegram", "discord", "slack", "teams", "mattermost", "matrix", "signal", "whatsapp",
     "whatsapp_cloud", "bluebubbles", "photon", "homeassistant", "email", "sms", "irc", "line",
     "simplex", "buzz", "ntfy", "raft", "webhook", "api_server", "googlechat", "google_chat",
     "weixin", "wecom", "qqbot", "yuanbao", "dingtalk", "feishu",
 )
-_PROJECT_TREE_EXCLUDED_SOURCES = ["cron", "kanban", "oneshot", *_MESSAGING_SESSION_SOURCES]
+_PROJECT_TREE_EXCLUDED_SOURCES = ("cron", "kanban", "oneshot")
 
 
 def _project_tree_row(entry) -> dict:
@@ -406,7 +407,7 @@ def _project_tree_row(entry) -> dict:
         **({"first_branch_message": entry.first_branch_message} if entry.first_branch_message else {}),
         "title": s.title, "title_source": None if s.title_source is None else s.title_source.value, "preview": entry.preview,
         "started_at": s.started_at or 0, "ended_at": s.ended_at, "last_active": entry.last_active or s.started_at or 0,
-        "source": s.source, "archived": bool(s.archived), "pinned": bool(s.pinned),
+        "source": s.source, "created_source": s.created_source, "archived": bool(s.archived), "pinned": bool(s.pinned),
         "unread": bool(entry.unread), "last_read_at": s.last_read_at,
         "message_count": s.message_count or 0, "tool_call_count": s.tool_call_count or 0,
         "input_tokens": s.input_tokens or 0, "output_tokens": s.output_tokens or 0,
@@ -426,7 +427,8 @@ def _project_tree_inputs(
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
     rows = persistence.sessions.list_sessions(
         SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
-                     exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False,
+                     exclude_sources=_PROJECT_TREE_EXCLUDED_SOURCES,
+                     exclude_lane_sources=_MESSAGING_SESSION_SOURCES, include_archived=False,
                      include_pinned=include_pinned),
         SessionWindow(limit=session_limit, offset=0), compact_rows=True, include_preview=include_preview)
     sessions = [_project_tree_row(r) for r in rows]

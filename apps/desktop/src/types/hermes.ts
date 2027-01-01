@@ -785,6 +785,8 @@ export interface SessionInfo {
   last_read_at?: null | number
   preview: null | string
   source: null | string
+  /** Where the chat was started (`desktop`, `cli`, `telegram`, …); {@link source} names the app it is routed to now. */
+  created_source?: null | string
   started_at: number
   title: null | string
   /** Title provenance from the backend (`'derived' | 'llm' | 'user'`). */
@@ -1515,6 +1517,7 @@ export interface SessionSearchResult {
   session_started: number | null
   snippet: string
   source: string | null
+  created_source?: string | null
   /** Real session title from the sessions table; the backend enriches every
    *  search hit with it (web_routers/sessions.py add_lineage_result), absent
    *  for untitled sessions. The sidebar maps it onto the synthesized row so

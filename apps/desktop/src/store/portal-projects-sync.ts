@@ -15,7 +15,7 @@ import {
 } from '@/api/sessions'
 import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
 import type { ProjectMembershipEdit, SessionInfo } from '@/hermes'
-import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
+import { filedSource, isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import {
   deltaSessionExclusionKey,
@@ -1116,7 +1116,7 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
           allNodes
             .filter(node => node.isNoProject)
             .flatMap(node => node.previewSessions ?? [])
-            .filter(row => !row.archived && !row.hidden && isSidebarChatSource(row.source)),
+            .filter(row => !row.archived && !row.hidden && isSidebarChatSource(filedSource(row))),
           removalSnapshot
         ),
         treeMembershipEpoch

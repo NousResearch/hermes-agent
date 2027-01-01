@@ -205,6 +205,24 @@ export function libraryExcludedSessionSourceIds(): string[] {
   return ['cron', 'kanban', 'tool']
 }
 
+// Surfaces a person starts a chat on at their own machine (`HOME_SURFACES` in session_rules/surfaces.py).
+const HOME_SOURCE_IDS = new Set(['cli', 'desktop', 'tui'])
+
+/** The source a chat is filed and badged under. `/handoff` or `/resume` moves a chat started here to a
+ *  messaging app: `source` then names that app, and replies, permissions and unread follow it, but the
+ *  chat keeps its place in the sidebar (#173114). A row that does not say where it was started is filed
+ *  by `source`. */
+export function filedSource(row: {
+  created_source?: null | string
+  source?: null | string
+}): null | string {
+  const created = normalizeSessionSource(row.created_source)
+
+  return created && HOME_SOURCE_IDS.has(created) && isMessagingSource(row.source)
+    ? created
+    : normalizeSessionSource(row.source)
+}
+
 /** True when a source id is an external messaging platform (gets its own
  *  sidebar section) rather than a local/CLI/desktop session. */
 export function isMessagingSource(source: null | string | undefined): boolean {
@@ -229,12 +247,14 @@ export function normalizeSessionSource(source: null | string | undefined): strin
  * normalized platform id (e.g. 'telegram') when the session completed a handoff
  * from a real messaging platform, otherwise null. After a handoff the live
  * source is local, so this is what drives the row's origin-platform badge.
+ * A chat started here and sent TO that platform did not originate there.
  */
 export function handoffOriginSource(
   handoffState: null | string | undefined,
-  handoffPlatform: null | string | undefined
+  handoffPlatform: null | string | undefined,
+  createdSource?: null | string
 ): string | null {
-  if (handoffState !== 'completed') {
+  if (handoffState !== 'completed' || HOME_SOURCE_IDS.has(normalize(createdSource))) {
     return null
   }
 

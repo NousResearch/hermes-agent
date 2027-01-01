@@ -23,6 +23,7 @@ from persistence.sqlite.conversation._store.sql_common import (
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_last_message_at, _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
     _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql, _NOT_A_BARE_ONESHOT_SQL,
+    _exclude_lane_clause,
 )
 from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,
@@ -147,11 +148,13 @@ def _session_filter_where(
     min_message_count: int = 0, archived_only: bool = False, include_archived: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
     workspace_key: str | None = None, include_hidden: bool = True, exclude_oneshot_runs: bool = False,
+    exclude_lane_sources: Sequence[str] = (),
 ) -> tuple[list[str], list[Any]]:
     """Shared ``sessions s`` WHERE builder so counts line up with listed rows. ``exclude_children``
     hides sub-agent runs and compression continuations but keeps branch/reset children
     (``_LISTABLE_CHILD_SQL``); ``include_subagents`` re-admits the sub-agent runs only
-    (``sessions.show_subagents``). Clause order is part of the SQL text contract."""
+    (``sessions.show_subagents``). ``exclude_lane_sources`` keeps rows created on a home
+    surface. Clause order is part of the SQL text contract."""
     where: list[str] = []
     params: list[Any] = []
     if exclude_children and include_subagents:
@@ -172,6 +175,7 @@ def _session_filter_where(
         (source_clause, source_params),
         ("s.session_key = ?", [session_key] if session_key else []),
         (f"s.source NOT IN ({_session_ids_placeholders(exclude_sources or ())})", exclude_sources or []),
+        _exclude_lane_clause(exclude_lane_sources),
         (_cwd_prefix_clause(cwd_prefix) if cwd_prefix else ("", [])),
         (_workspace_key_clause(workspace_key) if workspace_key else ("", [])),
         (_LINEAGE_MESSAGE_FLOOR_SQL, [min_message_count] * 4 if min_message_count > 0 else []),
@@ -1329,6 +1333,7 @@ def list_sessions_rich(
     include_pinned: bool = False, session_key: str | None = None, include_hidden: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
     workspace_key: str | None = None, include_preview: bool = True, exclude_oneshot_runs: bool = False,
+    exclude_lane_sources: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """List sessions with preview and ``last_active`` in one query. ``order_by_last_active`` sorts
     by the chain TIP via a recursive CTE (the only path honouring ``id_query`` / ``search_query``);
@@ -1342,7 +1347,7 @@ def list_sessions_rich(
         exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
         local_created_sources=local_created_sources, workspace_key=workspace_key, include_hidden=include_hidden,
-        exclude_oneshot_runs=exclude_oneshot_runs,
+        exclude_oneshot_runs=exclude_oneshot_runs, exclude_lane_sources=exclude_lane_sources,
     )
     heads = {}
     from persistence.sqlite.conversation._store.local import exclude_superseded_segments
@@ -1455,7 +1460,7 @@ def list_sessions_rich(
             min_message_count=min_message_count, archived_only=False, include_archived=True,
             include_subagents=include_subagents, local_created_sources=local_created_sources,
             workspace_key=workspace_key, include_hidden=include_hidden or archived_only,
-            exclude_oneshot_runs=exclude_oneshot_runs,
+            exclude_oneshot_runs=exclude_oneshot_runs, exclude_lane_sources=exclude_lane_sources,
         )
         if heads:
             exclude_superseded_segments(holder, pinned_clauses, pinned_params)

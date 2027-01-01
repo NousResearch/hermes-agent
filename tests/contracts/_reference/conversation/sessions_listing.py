@@ -52,6 +52,7 @@ from persistence.conversation.sessions import (
     TitleSource,
 )
 from session_rules.legacy_local import same_owner
+from session_rules.surfaces import HOME_SURFACES
 from session_rules.typed_ask import JOB_PROMPT
 
 from .._authority import authority_state
@@ -223,6 +224,8 @@ class SessionListingMixin:
             if ((turns == 1 or not turns and not self._counter(scope, row["session_id"]))
                     and row["session_id"].startswith(LOCAL_CHAT_PREFIX) and row["model_config"].get("_branched_from") is None):
                 return False
+        if row["source"] in getattr(query, "exclude_lane_sources", ()) and row.get("created_source") not in HOME_SURFACES:
+            return False
         if query.cwd_prefix and not _under(row["cwd"], query.cwd_prefix):
             return False
         workspace = getattr(query, "workspace_key", None)

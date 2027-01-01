@@ -1,6 +1,6 @@
 import { getSession, type ProfileScope, type SessionInfo } from '@/hermes'
 import { sameCronSignature } from '@/lib/session-signatures'
-import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
+import { filedSource, isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import { syncArchivedOwnerRow } from '@/store/archived-owner-rows'
 import {
   changeNoticeConnectionMatches,
@@ -50,6 +50,13 @@ import { $archivedSessions } from '@/store/sidebar-archive'
 // worker/one-shot/internal sources are excluded from both Recents and projects.
 const NON_SIDEBAR_LOCAL_SOURCES = new Set(['acp', 'kanban', 'oneshot', 'subagent', 'tool'])
 const NON_PROJECT_LOCAL_SOURCES = new Set(['kanban', 'oneshot', 'subagent', 'tool'])
+
+/** Whether the project lists hold this row. A chat started here keeps its project after a messaging app
+ *  took it over (#173114). */
+function belongsInProjects(row: SessionInfo, source: null | string): boolean {
+  return source !== 'cron' && !isMessagingSource(filedSource(row)) && !(source && NON_PROJECT_LOCAL_SOURCES.has(source))
+}
+
 const MAX_DELTA_FENCE_KEYS = 2048
 const deltaWriteEpochBySession = new Map<string, number>()
 
@@ -461,7 +468,8 @@ function removeFromNonTargetSlices(
   owner: { connectionId: null | string; profile: string },
   sessionId: string,
   destination: 'cron' | 'messaging' | 'recents',
-  allow: AllowedDeltaTargets
+  allow: AllowedDeltaTargets,
+  keepInProjects: boolean
 ): boolean {
   let needsProjectTreeRefresh = false
 
@@ -470,11 +478,13 @@ function removeFromNonTargetSlices(
       removeFromSlice(setSessions, owner, sessionId)
     }
 
-    if (allow.projectTree) {
+    if (allow.projectTree && !keepInProjects) {
       needsProjectTreeRefresh = removeProjectTreeSessionRow(owner, sessionId).ambiguous
     }
 
-    removePortalProjectSessionRow(owner, sessionId, allow.isPortalProjectCurrent)
+    if (!keepInProjects) {
+      removePortalProjectSessionRow(owner, sessionId, allow.isPortalProjectCurrent)
+    }
   }
 
   if (destination !== 'cron' && allow.cron) {
@@ -565,11 +575,7 @@ function upsertInDestinationSlice(
     if (allow.messaging) {
       upsertInSlice(setMessagingSessions, owner, row)
     }
-
-    return { needsProjectTreeRefresh: false, stalePortalProjects: [] }
-  }
-
-  if (allow.recents) {
+  } else if (allow.recents) {
     upsertInSlice(setSessions, owner, row)
   }
 
@@ -619,13 +625,14 @@ function routePatchedSessionRow(
   const destination: 'cron' | 'messaging' | 'recents' =
     source === 'cron' ? 'cron' : isMessagingSource(source) ? 'messaging' : 'recents'
 
-  const evictionNeedsTree = removeFromNonTargetSlices(owner, row.id, destination, allow)
+  const inProjects = belongsInProjects(row, source)
+  const evictionNeedsTree = removeFromNonTargetSlices(owner, row.id, destination, allow, inProjects)
 
   // A brand-new or off-page untitled chat needs its first-message preview from
   // the list endpoint, unless a fresher refresh for that slice fenced this owner.
   // For Recents rows, still patch project caches (and keep their refresh targets)
   // because the flat-list fallback does not refresh `$projectTree` or Portal projects.
-  const skipProjectCaches = Boolean(source && NON_PROJECT_LOCAL_SOURCES.has(source))
+  const skipProjectCaches = !inProjects
 
   if (!existing && !row.title?.trim() && !row.preview?.trim()) {
     const destinationAllowed =

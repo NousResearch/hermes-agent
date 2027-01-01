@@ -125,6 +125,8 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     # This owner reads ``shell_masked`` on an approval frame (an older one refuses the unknown field).
     request['approval_shell_v1'] = True
     request['approval_title_v1'] = True  # and ``title``, likewise
+    # And who asked. Read off the loaded field list: a gateway updated on disk may hold the older one.
+    request['approval_requester_v1'] = 'requested_by' in APPROVAL_FRAME_FIELDS
     request['settle_timeout_v1'] = True  # and ``reason: timeout`` on a settle frame
     # This owner holds the chat's prompt-cache miss ledger between workers (``_hold_cache_miss``).
     from agent.prompt_cache_lifecycle.miss import held_state

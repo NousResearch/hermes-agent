@@ -78,3 +78,15 @@ def test_a_shared_prompt_counts_the_other_askers(children, monkeypatch):
         thread.join(10)
     assert (pending["requested_by"], pending["requested_by_more"]) == ("Audit files", 1)  # b's two calls are one asker
     assert len(shown) == 1 and [r["choice"] for r in results] == ["deny"] * 3  # still one card, one answer
+
+
+def test_a_worker_names_the_subagent_only_to_a_gateway_that_reads_it():
+    """After an update without a gateway restart, the old gateway refuses an approval frame with unknown fields."""
+    from agent.managed_worker import WorkerControls
+    frames = []
+    for takes_requester in (False, True):
+        controls = WorkerControls.__new__(WorkerControls)  # no reader thread: only the outbound frame is under test
+        controls.channel = SimpleNamespace(send=lambda kind, data=None, **kw: data and frames.append(data))
+        controls.route, controls.takes_requester = SESSION, takes_requester
+        controls.approval({**CARD, "request_id": "r1", "requested_by": "Audit files", "requested_by_more": 1})
+    assert [(f.get("requested_by"), f.get("requested_by_more")) for f in frames] == [(None, None), ("Audit files", 1)]

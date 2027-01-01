@@ -53,15 +53,20 @@ def test_concurrent_cache_writers_keep_each_others_entries(monkeypatch, first_wr
 
 def test_invalidation_evicts_in_process_probe_caches_when_the_lock_is_unavailable(monkeypatch):
     """Only the file update needs the cross-process lock: a stale in-process probe result must be
-    dropped even when that lock cannot be taken, or the next resolution reuses it for its TTL."""
+    dropped even when that lock cannot be taken, or the next resolution reuses it for its TTL.
+    Every credential slot of the (model, URL) memo goes — the stale window is stale for all of them."""
     import contextlib
 
     import hermes_cli.auth as auth_module
     from hermes_constants import hermes_home_key
 
     base_url = "https://a.example/v1"
-    mm._LOCAL_CTX_PROBE_CACHE[("model-a", base_url)] = (200_000, 0.0)
-    mm._LOCAL_CTX_PROBE_CACHE[("ollama_show", "model-a", base_url)] = (200_000, 0.0)
+    memo_key = mm.local_probe_memo_key
+    mm._LOCAL_CTX_PROBE_CACHE[memo_key("local", "model-a", base_url)] = (200_000, 0.0)
+    mm._LOCAL_CTX_PROBE_CACHE[memo_key("local", "model-a", base_url, "second-credential")] = (65_536, 0.0)
+    mm._LOCAL_CTX_PROBE_CACHE[memo_key("ollama_show", "model-a", base_url)] = (200_000, 0.0)
+    mm._LOCAL_CTX_PROBE_CACHE[memo_key("ollama_show", "model-a", base_url, "second-credential")] = (65_536, 0.0)
+    mm._LOCAL_CTX_PROBE_CACHE[memo_key("local", "model-b", base_url)] = (32_768, 0.0)
     mm._BEDROCK_PROBE_FAILURE_CACHE[(hermes_home_key(), base_url, "model-a", "us-east-1")] = 0.0
 
     @contextlib.contextmanager
@@ -73,6 +78,6 @@ def test_invalidation_evicts_in_process_probe_caches_when_the_lock_is_unavailabl
 
     mm._invalidate_cached_context_length("model-a", base_url)
 
-    assert ("model-a", base_url) not in mm._LOCAL_CTX_PROBE_CACHE
-    assert ("ollama_show", "model-a", base_url) not in mm._LOCAL_CTX_PROBE_CACHE
+    assert not [k for k in mm._LOCAL_CTX_PROBE_CACHE if k[1:3] == ("model-a", base_url)]
+    assert memo_key("local", "model-b", base_url) in mm._LOCAL_CTX_PROBE_CACHE  # another model keeps its entry
     assert not [k for k in mm._BEDROCK_PROBE_FAILURE_CACHE if k[1:3] == (base_url, "model-a")]

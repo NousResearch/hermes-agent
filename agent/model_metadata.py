@@ -26,7 +26,7 @@ from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_contex
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models
 from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import probe_api_key, probe_headers, probe_memo_key
-from agent.model_metadata_memo_keys import endpoint_disk_slot as _endpoint_disk_slot
+from agent.model_metadata_memo_keys import endpoint_disk_slot as _endpoint_disk_slot, forget_local_probe_memo, local_probe_memo_key
 
 from utils import atomic_json_write, base_url_host_matches, base_url_hostname
 
@@ -284,8 +284,8 @@ def _warn_context_length_fallback(model: str, base_url: str) -> None:
 
 # Sessions, model switches and cron jobs reject models below this (too little working memory).
 MINIMUM_CONTEXT_LENGTH = 64_000
-# In-process (model, base_url) -> (result, monotonic_ts) memo for local probes: one
-# startup resolves the same model several times (banner, /model, compressor). Never persisted.
+# In-process (kind, model, base_url, credential slot) -> (result, monotonic_ts) memo for local probes: one
+# startup resolves the same model several times (banner, /model, compressor). Never persisted (#181569).
 _LOCAL_CTX_PROBE_TTL_SECONDS = 30.0
 _LOCAL_CTX_PROBE_CACHE: dict[tuple, tuple] = {}
 # In-process (model, region) -> monotonic_ts memo of a FAILED Bedrock context probe. That probe pads
@@ -1174,8 +1174,7 @@ def _invalidate_cached_context_length(model: str, base_url: str) -> None:
     key = _context_cache_key(model, base_url)
     # Also drop the in-memory TTL probe entries, or the next resolution inside the TTL window reuses the stale value.
     bare, stripped = _strip_provider_prefix(model), (base_url or "").rstrip("/")
-    _LOCAL_CTX_PROBE_CACHE.pop((bare, stripped), None)
-    _LOCAL_CTX_PROBE_CACHE.pop(("ollama_show", bare, stripped), None)
+    forget_local_probe_memo(_LOCAL_CTX_PROBE_CACHE, bare, stripped)
     # Same for a memoised Bedrock probe failure (keyed by region, which the caller does not know):
     # the entry being dropped is the reason to ask the probe again, not to wait out its TTL.
     from hermes_constants import hermes_home_key
@@ -1428,7 +1427,7 @@ def _memo_local_probe(cache_key: tuple, probe: Callable[[], Optional[int]]) -> O
 def _query_ollama_api_show(model: str, base_url: str, api_key: str = "") -> Optional[int]:
     """Provider-agnostic Ollama ``/api/show`` probe (any hostname; non-Ollama servers 404 fast).
     GGUF-first (hosted users can't set num_ctx) — the reverse of query_ollama_num_ctx(), hence the namespaced memo key."""
-    return _memo_local_probe(("ollama_show", _strip_provider_prefix(model), base_url.rstrip("/")), lambda: _query_ollama_api_show_uncached(model, base_url, api_key=api_key))
+    return _memo_local_probe(local_probe_memo_key("ollama_show", _strip_provider_prefix(model), base_url, api_key), lambda: _query_ollama_api_show_uncached(model, base_url, api_key=api_key))
 
 
 def _query_ollama_api_show_uncached(model: str, base_url: str, api_key: str = "") -> Optional[int]:
@@ -1495,7 +1494,7 @@ def _model_name_suggests_stale_32k_underreport(model: str) -> bool:
 
 def _query_local_context_length(model: str, base_url: str, api_key: str = "") -> Optional[int]:
     """Local-server context probe, short-TTL cached (see _LOCAL_CTX_PROBE_CACHE)."""
-    return _memo_local_probe((_strip_provider_prefix(model), base_url.rstrip("/")), lambda: _query_local_context_length_uncached(model, base_url, api_key=api_key))
+    return _memo_local_probe(local_probe_memo_key("local", _strip_provider_prefix(model), base_url, api_key), lambda: _query_local_context_length_uncached(model, base_url, api_key=api_key))
 
 
 def _positive_int(value: Any) -> Optional[int]:

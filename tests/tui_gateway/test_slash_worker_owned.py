@@ -15,9 +15,12 @@ import importlib.util
 import io
 import json
 import os
+import queue
 import signal
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import psutil
@@ -201,13 +204,16 @@ def test_main_arms_the_legacy_watchdog_then_imports_cli_before_runtime_prep(monk
 
 
 def test_slash_worker_close_reaps_zombie_and_closes_fds(monkeypatch):
-    """A hung worker is SIGKILLed (its whole group on POSIX), the zombie reaped, all pipes closed — once."""
+    """A hung worker is SIGKILLed and reaped; each pipe closes with its owner — once."""
     calls = {k: 0 for k in ("terminate", "kill", "wait", "stdin", "stdout", "stderr")}
     group_signals = []
 
     class FakeStream:
         def __init__(self, name):
             self.name = name
+
+        def __iter__(self):
+            return iter(())
 
         def close(self):
             calls[self.name] += 1
@@ -233,6 +239,8 @@ def test_slash_worker_close_reaps_zombie_and_closes_fds(monkeypatch):
     monkeypatch.setattr(process_identity, "release_process_groups", lambda pgids: pytest.fail("a live group was released"))
     worker = object.__new__(server._SlashWorker)
     worker.proc = FakeProc()
+    worker.stdout_queue = queue.Queue()
+    worker.stderr_tail = []
 
     worker.close()
     worker.close()  # idempotent
@@ -245,7 +253,48 @@ def test_slash_worker_close_reaps_zombie_and_closes_fds(monkeypatch):
     else:
         assert calls["terminate"] == calls["kill"] == 1
     assert calls["wait"] >= 2  # reaped after both terminate and kill
+    assert calls["stdin"] == 1
+    assert calls["stdout"] == calls["stderr"] == 0
+    worker._drain_stdout()
+    worker._drain_stderr()
     assert calls["stdin"] == calls["stdout"] == calls["stderr"] == 1
+
+
+@pytest.mark.platforms("posix")
+def test_close_does_not_wait_for_descendant_holding_worker_pipes():
+    """A leaderless child can keep both pipes open after its worker has exited."""
+    proc = subprocess.Popen(
+        ["sh", "-c", "printf '{\"id\":1}\n'; printf 'ready\n' >&2; sleep 4 & exit 0"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, start_new_session=True,
+    )  # detached-spawn: ok — test stand-in, group killed in finally
+    worker = object.__new__(server._SlashWorker)
+    worker.proc = proc
+    worker.stdout_queue = queue.Queue()
+    worker.stderr_tail = []
+    stdout_thread = threading.Thread(target=worker._drain_stdout, daemon=True)
+    stderr_thread = threading.Thread(target=worker._drain_stderr, daemon=True)
+    stdout_thread.start()
+    stderr_thread.start()
+    try:
+        proc.wait(timeout=2)
+        wait_until(lambda: not worker.stdout_queue.empty() and worker.stderr_tail,
+                   what="both drain threads reading the inherited pipes")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(worker.close)
+            try:
+                result.result(timeout=2)
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)  # windows-footgun: ok — posix-marked test
+        stdout_thread.join(timeout=2)
+        stderr_thread.join(timeout=2)
+        assert not stdout_thread.is_alive() and not stderr_thread.is_alive()
+        assert proc.stdout.closed and proc.stderr.closed
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)  # windows-footgun: ok — posix-marked test
+        proc.wait(timeout=2)
 
 
 # A gateway started before the owned-child update: it runs its OLD code (plain Popen, --parent-pid,

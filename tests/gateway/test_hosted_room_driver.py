@@ -1265,6 +1265,30 @@ def test_payload_digest_is_verified_on_read(db):
         driver.get_task(db, identity, placement="profile")
 
 
+@pytest.mark.parametrize("result_json", ["{bad", "[1,", b"\xff"])
+def test_corrupt_stored_result_is_refused_on_every_read(db, result_json):
+    identity = _identity()
+    _admit(db, identity, FakeClock())
+    _raw_write(
+        db,
+        (
+            "UPDATE hosted_room_driver_tasks SET result_json=? WHERE room_id=? AND task_id=?",
+            (result_json, identity.room_id, identity.task_id),
+        ),
+    )
+
+    reads = [
+        lambda: driver.get_task(db, identity, placement="profile"),
+        lambda: driver.list_tasks(db, placement="profile", room_id=identity.room_id),
+        lambda: driver.room_task_summary(
+            db, placement="profile", room_id=identity.room_id, statuses=["queued"]),
+        lambda: driver.get_task_for_turn(db, identity, placement="profile"),
+    ]
+    for read in reads:
+        with pytest.raises(TaskConflictError, match="result"):
+            read()
+
+
 @pytest.mark.parametrize(
     ("payload", "match"),
     [

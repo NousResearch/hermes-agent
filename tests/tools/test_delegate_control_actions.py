@@ -170,6 +170,82 @@ def test_steer_closed_acceptance_is_refused():
         _unregister_subagent("sid-ctl-steer-4")
 
 
+def test_steer_without_subagent_id_uses_the_only_live_child():
+    """The model sometimes drops subagent_id from steer args; with a single
+    live child of this conversation the target is unambiguous."""
+    parent = _StubParent()
+    child = _StubChild(parent)
+    _register("sid-ctl-noid-1", child)
+    try:
+        out = json.loads(_handle_control_action("steer", None, "focus on X", parent))
+        assert out["status"] == "queued"
+        assert out["subagent_id"] == "sid-ctl-noid-1"
+        assert child.steered == ["focus on X"]
+    finally:
+        _unregister_subagent("sid-ctl-noid-1")
+
+
+def test_steer_without_subagent_id_lists_the_live_children_when_ambiguous():
+    parent = _StubParent()
+    child_a = _StubChild(parent)
+    child_b = _StubChild(parent)
+    _register("sid-ctl-noid-a", child_a)
+    _register("sid-ctl-noid-b", child_b)
+    try:
+        out = _handle_control_action("steer", None, "focus on X", parent)
+        assert "requires subagent_id" in out
+        assert "sid-ctl-noid-a" in out and "sid-ctl-noid-b" in out
+        assert child_a.steered == [] and child_b.steered == []
+    finally:
+        _unregister_subagent("sid-ctl-noid-a")
+        _unregister_subagent("sid-ctl-noid-b")
+
+
+def test_steer_without_subagent_id_or_live_children_keeps_the_teaching_error():
+    out = _handle_control_action("steer", None, "focus on X", _StubParent())
+    assert "requires subagent_id" in out
+    assert "action='list'" in out
+
+
+def test_stop_without_subagent_id_uses_the_only_live_child(monkeypatch):
+    import agent.subagents.registry as dt
+
+    parent = _StubParent()
+    child = _StubChild(parent)
+    _register("sid-ctl-noid-stop-1", child)
+    interrupted = []
+    monkeypatch.setattr(
+        dt, "request_hard_interrupt", lambda agent, reason: interrupted.append(agent) or True
+    )
+    try:
+        out = json.loads(_handle_control_action("stop", None, None, parent))
+        assert out["status"] == "interrupt_requested"
+        assert interrupted == [child]
+    finally:
+        _unregister_subagent("sid-ctl-noid-stop-1")
+
+
+def test_handler_accepts_agent_id_alias_for_subagent_id():
+    """A renamed target id must still resolve through the registered tool handler."""
+    import tools.delegate_task_tool  # registers delegate_task
+    from tools.registry import registry
+
+    parent = _StubParent()
+    child = _StubChild(parent)
+    _register("sid-ctl-alias-1", child)
+    try:
+        out = json.loads(
+            registry.get_entry("delegate_task").handler(
+                {"action": "steer", "agent_id": "sid-ctl-alias-1", "message": "focus on X"},
+                parent_agent=parent,
+            )
+        )
+        assert out["status"] == "queued"
+        assert child.steered == ["focus on X"]
+    finally:
+        _unregister_subagent("sid-ctl-alias-1")
+
+
 # ---------------------------------------------------------------------------
 # action='stop'
 # ---------------------------------------------------------------------------

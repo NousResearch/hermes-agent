@@ -403,8 +403,19 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
     if action == "list":
         return json.dumps(_list_payload(parent_agent), ensure_ascii=False)
 
-    # steer / stop need a resolvable, owned target.
+    # steer / stop need a resolvable, owned target. The model sometimes omits subagent_id: when exactly
+    # one child of this conversation is live the target is unambiguous, so use it.
     sid = (subagent_id or "").strip()
+    if not sid:
+        with _active_subagents_lock:
+            owned = [r for r in _active_subagents.values() if _owns_subagent_record(r, parent_agent)]
+        if len(owned) == 1:
+            sid = (owned[0].get("subagent_id") or "").strip()
+            if sid:
+                logger.info("delegate_task %s: subagent_id missing, using the only live child %s", action, sid)
+        elif len(owned) > 1:
+            ids = ", ".join(sorted(str(r.get("subagent_id") or "?") for r in owned))
+            return tool_error(f"action='{action}' requires subagent_id; live children: {ids}. Use action='list' for details.")
     if not sid:
         return tool_error(f"action='{action}' requires subagent_id (from the spawn dispatch response or action='list').")
     with _active_subagents_lock:

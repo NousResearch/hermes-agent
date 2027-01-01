@@ -958,16 +958,17 @@ class Supervisor:
         self.store.append_log("supervisor", f"escalated — {reason}")
         self.notifier(f"mission {self.store.root.name}: {reason}")
 
-    @staticmethod
-    def _desktop_notify(text: str) -> None:
+    def _desktop_notify(self, text: str) -> None:
         try:
             from hermes_platform.resolver import locate_command
 
             cmd = locate_command("notify-send").command
             if cmd:
                 subprocess.run([*cmd, "Hermes mission", text], timeout=10, check=False)
-        except OSError:
-            pass  # notifications are optional; the escalation file is authoritative
+        except Exception:  # health: allow BLE001 -- notifications are optional; a hung
+            # notify-send (TimeoutExpired is not OSError) must never kill the
+            # supervisor: the escalation file is authoritative
+            self._log("desktop-notify", "notification failed; escalation file is authoritative")
 
     # --- main loop -----------------------------------------------------------------
     def run(self) -> int:

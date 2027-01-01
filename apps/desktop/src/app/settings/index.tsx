@@ -1,19 +1,20 @@
 import './global-overviews.css'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentType, type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
+import { type ComponentProps, type ComponentType, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { codiconIcon } from '@/components/ui/codicon'
 import { KbdCombo } from '@/components/ui/kbd'
 import { Tip } from '@/components/ui/tooltip'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import {
+  Activity,
   Archive,
   BarChart3,
   Bell,
@@ -31,6 +32,7 @@ import {
   Search,
   Settings2,
   ShieldLock,
+  SlidersHorizontal,
   Upload,
   Wrench,
   Zap
@@ -46,12 +48,13 @@ import { $localModelsEnabled } from '@/store/local-models-flag'
 import { $settingsScopeProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { agentRouteOwner } from '../agent-settings/overview-queries'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import { OverlayIconButton } from '../overlays/overlay-chrome'
 import { OverlayMain, OverlayNav, type OverlayNavGroup, OverlaySplitLayout } from '../overlays/overlay-split-layout'
 import { OverlayView } from '../overlays/overlay-view'
 import { PageHero, type PageHeroArt } from '../redesign/page-hero'
-import { SETTINGS_ROUTE } from '../routes'
+import { COMMAND_CENTER_ROUTE, SETTINGS_ROUTE } from '../routes'
 
 import { AboutSettings } from './about-settings'
 import { AppearanceSettings } from './appearance-settings'
@@ -64,8 +67,10 @@ import { SECTIONS } from './constants'
 import { GatewaySettings } from './gateway-settings'
 import { KeybindSettings } from './keybind-settings'
 import { KEYS_VIEWS, KeysSettings, type KeysView } from './keys-settings'
+import { rememberSettingsPage } from './last-page'
 import { movedSettingsTabRedirect } from './moved-tabs'
 import { NotificationsSettings } from './notifications-settings'
+import { SettingsPageHeaderActionsHost, SettingsPageHeaderSlot } from './page-header-slot'
 import {
   PAGE_SCOPED_PARAMS,
   PLUGINS_NAV_ICON,
@@ -74,34 +79,22 @@ import {
   usePluginSettingsRoute
 } from './plugin-settings'
 import { SettingsBreadcrumbContext } from './primitives'
+import { type SettingsOwner, SettingsOwnerContext } from './profile-scope'
 import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from './providers-settings'
 import { redesignSettingsLabels, settingsNavigationPresentation } from './redesign-navigation'
 import { redesignNavigationCopy } from './redesign-navigation-copy'
 import { SessionsSettings } from './sessions-settings'
+import { globalSettingsPage } from './settings-back'
+import { SettingsHome } from './settings-home'
+import { SETTINGS_VIEWS } from './settings-views'
 import { SettingsSubpageHeader } from './subpage-navigation'
 import { resolveSettingsSubpage, settingsSubpageIcon, settingsSubpages } from './subpages'
+import { SystemSettings } from './system'
+import { SystemStatusItemsContext } from './system/status-items-context'
 import type { SettingsPageProps, SettingsView as SettingsViewId } from './types'
+import { UsageSettings } from './usage'
 import { vaultOwnerKey, VaultSettings } from './vault-settings'
 import { useWebAccessAvailable, WebAccessSettings } from './web-access-settings'
-
-const SETTINGS_VIEWS: readonly SettingsViewId[] = [
-  ...SECTIONS.map(s => `config:${s.id}` as SettingsViewId),
-  'providers',
-  'gateway',
-  'web-access',
-  // Legacy alias: the Connections page merged into Gateways. Kept in the enum
-  // so saved `?tab=connections` deep links still resolve (redirected below).
-  'connections',
-  'keybinds',
-  'keys',
-  'vault',
-  'notifications',
-  'billing',
-  'sessions',
-  'backup',
-  'plugins',
-  'about'
-]
 
 // Pages that take nothing but the resolved sub-page.
 const SUBPAGE_VIEWS: Partial<Record<SettingsViewId, ComponentType<{ subpage?: string }>>> = {
@@ -113,6 +106,12 @@ const SUBPAGE_VIEWS: Partial<Record<SettingsViewId, ComponentType<{ subpage?: st
   gateway: GatewaySettings,
   keybinds: KeybindSettings,
   notifications: NotificationsSettings
+}
+
+// Redesign-only Settings pages whose content the Command Center used to own.
+const REDESIGN_SETTINGS_PAGES: Partial<Record<SettingsViewId, ComponentType>> = {
+  system: SystemSettings,
+  usage: UsageSettings
 }
 
 /** The Settings pages that carry the page hero band (Account & Plan's overview 18563:12067, Machines
@@ -132,6 +131,28 @@ function settingsHeroArt(
   }
 
   return view === 'billing' && (billingView === 'overview' || !canViewPlans) ? 'stream' : undefined
+}
+
+/** Home draws no hero band; every detail page keeps the one it had. */
+function settingsSurfaceHero(
+  home: boolean,
+  simplified: boolean,
+  view: SettingsViewId,
+  billingView: BillingSubView,
+  canViewPlans: boolean
+): PageHeroArt | undefined {
+  return home ? undefined : settingsHeroArt(simplified, view, billingView, canViewPlans)
+}
+
+function recordSettingsUse(home: boolean, view: SettingsViewId) {
+  if (!home) {
+    recordFeatureUse(settingsArea(view))
+  }
+}
+
+/** The home replaces the detail shell on the same route; classic never takes this branch. */
+function SettingsSurface({ children, home }: { children: ReactNode; home: boolean }) {
+  return home ? <SettingsHome /> : <>{children}</>
 }
 
 /** The column, and with a band the band's containing block before the content that paints over it. */
@@ -237,8 +258,135 @@ function SettingsSearchButton() {
   )
 }
 
+/** The Settings pages that carry a one-line description under their H1 (HADESK-387). */
+function settingsPageDescription(t: Translations, view: SettingsViewId, subpage: string | undefined) {
+  if (view === 'providers') {
+    return t.pageDescriptions.providers
+  }
 
-export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: SettingsPageProps) {
+  if (view === 'keys') {
+    return t.pageDescriptions.toolsKeys
+  }
+
+  if (view === 'config:model' && subpage === 'main') {
+    return t.pageDescriptions.mainModel
+  }
+
+  if (view === 'config:chat' && subpage === 'behavior') {
+    return t.pageDescriptions.behavior
+  }
+
+  if (view === 'config:workspace' && subpage === 'projects') {
+    return t.pageDescriptions.projectsDiscovery
+  }
+
+  return undefined
+}
+
+function redesignPageFor(simplified: boolean, view: SettingsViewId): ComponentType | undefined {
+  return simplified ? REDESIGN_SETTINGS_PAGES[view] : undefined
+}
+
+/** The redesign-only rail rows (Usage, System) that the Command Center's pages became. Classic keeps
+ *  those panels where they are, so this contributes nothing there. */
+function redesignDestinationGroups(
+  simplified: boolean,
+  t: ReturnType<typeof useI18n>['t'],
+  activeView: SettingsViewId,
+  setActiveView: (view: SettingsViewId) => void
+): OverlayNavGroup[] {
+  if (!simplified) {
+    return []
+  }
+
+  return [
+    {
+      active: activeView === 'usage',
+      icon: BarChart3,
+      id: 'usage',
+      label: t.commandCenter.sections.usage,
+      onSelect: () => setActiveView('usage')
+    },
+    {
+      active: activeView === 'system',
+      icon: Activity,
+      id: 'system',
+      label: t.commandCenter.sections.system,
+      onSelect: () => setActiveView('system')
+    }
+  ]
+}
+
+/** Classic has no Usage/System Settings pages: those tabs are the Command Center's panels, so a
+ *  hand-typed `?tab=usage|system` lands back on the panel instead of a Sessions fallback. */
+function ClassicCommandCenterTabRedirect({ simplified, view }: { simplified: boolean; view: SettingsViewId }) {
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    if (simplified || (view !== 'usage' && view !== 'system')) {
+      return
+    }
+
+    void navigate(`${COMMAND_CENTER_ROUTE}?section=${view}`, { replace: true })
+  }, [navigate, simplified, view])
+
+  return null
+}
+
+const LINKED_OWNER_PARAMS = ['agentProfile', 'connection', 'panel']
+
+interface LinkedProvidersProps extends ComponentProps<typeof ProvidersSettings> {
+  connectionId: null | string
+  profile: null | string
+}
+
+/** Classic has no agent page: a link into one agent's providers (provider-settings-route.ts) pins them here. */
+function LinkedProvidersSettings({ search, ...props }: ComponentProps<typeof ProvidersSettings> & { search: string }) {
+  const params = new URLSearchParams(search)
+  const link = { connectionId: params.get('connection'), profile: params.get('agentProfile') }
+
+  return <PinnedProvidersSettings key={JSON.stringify(link)} {...props} {...link} />
+}
+
+function PinnedProvidersSettings({ connectionId, onMainModelChanged, profile, ...props }: LinkedProvidersProps) {
+  // Pinned on entry like the agent page (entry.tsx), machine included: without one, reads follow the window and
+  // saves go to the primary machine.
+  const [owner] = useState<SettingsOwner | undefined>(() =>
+    profile ? agentRouteOwner(connectionId, profile) : undefined
+  )
+
+  return (
+    <SettingsOwnerContext.Provider value={owner}>
+      <ProvidersSettings {...props} onMainModelChanged={owner ? undefined : onMainModelChanged} />
+    </SettingsOwnerContext.Provider>
+  )
+}
+
+function useSettingsNavigation(simplified: boolean, search: string) {
+  const navigate = useNavigate()
+  const page = simplified ? globalSettingsPage(search) : null
+
+  return {
+    showsHome: page === 'home',
+    onBack: page === 'detail' ? () => void navigate(SETTINGS_ROUTE, { replace: true }) : page === 'home' ? null : undefined
+  }
+}
+
+function buildSubpageSearch(search: string, activeView: SettingsViewId, subpage: string | null, simplified: boolean) {
+  const next = new URLSearchParams(search)
+
+  if (subpage) {
+    if (!simplified && !next.get('tab')) {
+      next.set('tab', activeView)
+    }
+
+    next.set('page', subpage)
+  }
+
+  return next
+}
+
+export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statusItems }: SettingsPageProps) {
   const simplified = usePortalShell()
   const scopeProfile = useStore($settingsScopeProfile)
   const activeConnectionId = useStore($activeConnectionId)
@@ -247,6 +395,8 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
   const navigate = useNavigate()
   const { hash, pathname, search } = useLocation()
   useSettingsTypeToSearch()
+
+  const { showsHome, onBack } = useSettingsNavigation(simplified, search)
 
   const openAgentSettings = () => {
     const query = new URLSearchParams({ agentProfile: scopeProfile, panel: 'settings' })
@@ -276,22 +426,24 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
     (simplified ? 'billing' : 'config:model') as SettingsViewId
   )
 
-  useEffect(() => recordFeatureUse(settingsArea(activeView)), [activeView])
+  useEffect(() => recordSettingsUse(showsHome, activeView), [activeView, showsHome])
+
+  // Remember where in Settings the user is so a plain "open Settings" press from a chat returns
+  // here (last-page.ts). The home and agent pages leave the memory alone.
+  useEffect(() => rememberSettingsPage(search), [search])
   const params = new URLSearchParams(search)
   const requestedSubpage = params.get('page')
   const subpage = resolveSettingsSubpage(activeView, params)
   const needsSubpageRedirect = Boolean(subpage && subpage !== requestedSubpage)
-  const subpageSearch = new URLSearchParams(search)
+  const subpageSearch = buildSubpageSearch(search, activeView, subpage ?? null, simplified)
 
-  if (subpage) {
-    subpageSearch.set('page', subpage)
-  }
+  const pageDescription = settingsPageDescription(t, activeView, subpage)
 
   const openSettingsPage = useCallback(
     (view: SettingsViewId, page?: string) => {
       const next = new URLSearchParams(search)
 
-      for (const key of [...PAGE_SCOPED_PARAMS, 'pview', 'kview', 'bview']) {
+      for (const key of [...PAGE_SCOPED_PARAMS, ...LINKED_OWNER_PARAMS, 'pview', 'kview', 'bview']) {
         next.delete(key)
       }
 
@@ -439,6 +591,9 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
             label: t.settings.nav.billing,
             onSelect: () => setActiveView('billing')
           },
+          // Redesign-only destinations: the Command Center's Usage and System pages, folded into
+          // Settings. Classic keeps them where they are.
+          ...redesignDestinationGroups(simplified, t, activeView, setActiveView),
           {
             active: activeView === 'providers',
             children: [
@@ -527,6 +682,13 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
                 id: 'kview:settings',
                 label: t.settings.nav.keysSettings,
                 onSelect: () => openKeysView('settings')
+              },
+              {
+                active: activeView === 'keys' && keysView === 'custom',
+                icon: SlidersHorizontal,
+                id: 'kview:custom',
+                label: t.settings.nav.keysCustom,
+                onSelect: () => openKeysView('custom')
               }
             ],
             icon: KeyRound,
@@ -553,6 +715,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
             active: activeView === 'plugins',
             children: pluginSettingsNavChildren(plugins.entries, plugins.target, plugins.open),
             gapBefore: true,
+            hasOverview: true,
             icon: PLUGINS_NAV_ICON,
             id: 'plugins',
             label: t.settings.nav.plugins,
@@ -591,6 +754,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
       keysView,
       plugins,
       providerView,
+      simplified,
       subpage,
       t,
       webAccessAvailable,
@@ -605,7 +769,8 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
   const {
     groups: displayedGroups,
     headerGroup,
-    headerChild
+    headerChild,
+    headerGroupNavigable
   } = settingsNavigationPresentation(
     navGroups,
     simplified,
@@ -641,6 +806,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
   )
 
   const SubpageView = SUBPAGE_VIEWS[activeView]
+  const RedesignSettingsPage = redesignPageFor(simplified, activeView)
 
   const activeSettingsContent = SubpageView ? (
     <SubpageView subpage={subpage} />
@@ -653,18 +819,21 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
       subpage={subpage}
     />
   ) : activeView === 'providers' ? (
-    <ProvidersSettings
-      key={scopeProfile}
+    <LinkedProvidersSettings
       onClose={onClose}
       onConfigSaved={onConfigSaved}
       onMainModelChanged={onMainModelChanged}
       onViewChange={setProviderView}
+      search={search}
+      showViewSwitcher={simplified}
       view={providerView}
     />
   ) : activeView === 'keys' ? (
-    <KeysSettings view={keysView} />
+    <KeysSettings onViewChange={openKeysView} view={keysView} />
   ) : activeView === 'billing' ? (
     <BillingSettings />
+  ) : RedesignSettingsPage ? (
+    <RedesignSettingsPage />
   ) : activeView === 'web-access' ? (
     <WebAccessSettings />
   ) : activeView === 'plugins' ? (
@@ -688,6 +857,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
       closeLabel={t.settings.closeSettings}
       edgeBadge={simplified ? undefined : <SettingsSearchPill />}
       hideClose={simplified}
+      onBack={onBack}
       onClose={onClose}
     >
       <OverlaySplitLayout>
@@ -699,15 +869,32 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
             titleAction={<SettingsSearchButton />}
           />
         )}
-        <SettingsMain hero={settingsHeroArt(simplified, activeView, billingView, canViewPlans)}>
-          <SettingsBreadcrumbContext.Provider value>
-            {headerGroup && <SettingsSubpageHeader child={headerChild} group={headerGroup} />}
-            {needsSubpageRedirect ? (
-              <Navigate replace to={{ hash, pathname, search: `?${subpageSearch}` }} />
-            ) : (
-              activeSettingsContent
-            )}
-          </SettingsBreadcrumbContext.Provider>
+        <SettingsMain hero={settingsSurfaceHero(showsHome, simplified, activeView, billingView, canViewPlans)}>
+          <ClassicCommandCenterTabRedirect simplified={simplified} view={activeView} />
+          <SettingsSurface home={showsHome}>
+            <SettingsBreadcrumbContext.Provider value>
+              <SystemStatusItemsContext.Provider value={statusItems}>
+                {/* The frame owns the H1; a page mounts its own actions into the header slot it
+                    renders here (HADESK-627). */}
+                <SettingsPageHeaderActionsHost>
+                  {headerGroup && (
+                    <SettingsSubpageHeader
+                      child={headerChild}
+                      description={pageDescription}
+                      group={headerGroup}
+                      groupNavigable={headerGroupNavigable}
+                      trailing={<SettingsPageHeaderSlot />}
+                    />
+                  )}
+                  {needsSubpageRedirect ? (
+                    <Navigate replace to={{ hash, pathname, search: `?${subpageSearch}` }} />
+                  ) : (
+                    activeSettingsContent
+                  )}
+                </SettingsPageHeaderActionsHost>
+              </SystemStatusItemsContext.Provider>
+            </SettingsBreadcrumbContext.Provider>
+          </SettingsSurface>
         </SettingsMain>
       </OverlaySplitLayout>
     </OverlayView>

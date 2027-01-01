@@ -30,6 +30,7 @@ import {
   useLinkTitle
 } from '@/lib/external-link'
 import { FileImage, FileText, FolderOpen, Link2 } from '@/lib/icons'
+import { libraryExcludedSessionSourceIds } from '@/lib/session-source'
 import { normalize } from '@/lib/text'
 import { fmtDayTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -106,8 +107,11 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
   const [imagePage, setImagePage] = useState(1)
   const [filePage, setFilePage] = useState(1)
 
-  const [refreshing, setRefreshing] = useState(false)
+  // 'progressive' publishes each finished session; 'replace' keeps the last
+  // complete index visible until its replacement is ready.
+  const [refreshing, setRefreshing] = useState<false | 'progressive' | 'replace'>(false)
   const refreshInFlightRef = useRef(false)
+  const indexedRef = useRef(false)
 
   const refreshArtifacts = useCallback(async () => {
     if (refreshInFlightRef.current) {
@@ -115,17 +119,26 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
     }
 
     refreshInFlightRef.current = true
-    setRefreshing(true)
+    const progressive = !indexedRef.current
+    setRefreshing(progressive ? 'progressive' : 'replace')
+    setImagePage(1)
+    setFilePage(1)
 
     try {
-      const sessions = (await listAllProfileSessions(30, 1)).sessions
-
-      const { artifacts: nextArtifacts, failures } = await loadArtifactsForSessions(sessions, (session, page) =>
-        getSessionMessages(session.id, session.profile, {
-          ...page,
-          includeCompacted: true,
-          order: 'oldest'
+      const sessions = (
+        await listAllProfileSessions(30, 1, 'exclude', 'recent', 'all', {
+          excludeSources: libraryExcludedSessionSourceIds(),
+          includeInternal: true
         })
+      ).sessions
+
+      const publish = (records: ArtifactRecord[]) =>
+        setArtifacts(records.sort((left, right) => right.timestamp - left.timestamp))
+      const { artifacts: nextArtifacts, failures } = await loadArtifactsForSessions(
+        sessions,
+        (session, page) =>
+          getSessionMessages(session.id, session.profile, { ...page, includeCompacted: true, order: 'oldest' }),
+        { onProgress: progressive ? publish : undefined }
       )
 
       if (failures.length > 0) {
@@ -152,7 +165,8 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
         })
       }
 
-      setArtifacts(nextArtifacts.sort((left, right) => right.timestamp - left.timestamp))
+      publish(nextArtifacts)
+      indexedRef.current = true
     } catch (err) {
       notifyError(err, a.failedLoad)
       setArtifacts([])
@@ -171,7 +185,7 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
   useEffect(() => {
     setImagePage(1)
     setFilePage(1)
-  }, [artifacts, kindFilter, query])
+  }, [kindFilter, query])
 
   const visibleArtifacts = useMemo(() => {
     if (!artifacts) {
@@ -291,7 +305,7 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
           <Button
             aria-label={refreshing ? a.refreshing : a.refresh}
             className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
-            disabled={refreshing}
+            disabled={refreshing !== false}
             onClick={() => void refreshArtifacts()}
             size="icon-titlebar"
             variant="ghost"
@@ -308,7 +322,7 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
         { id: 'link', label: a.tabLinks, meta: artifacts ? counts.link : null }
       ]}
     >
-      {!artifacts ? (
+      {!artifacts || (refreshing === 'progressive' && visibleArtifacts.length === 0) ? (
         <PageLoader label={a.indexing} />
       ) : visibleArtifacts.length === 0 ? (
         <div className="grid h-full place-items-center px-6 text-center">
@@ -440,7 +454,7 @@ function ArtifactImageCard({ artifact, failedImage, onImageError, onOpenChat }: 
     let active = true
 
     setSrc('')
-    void artifactImageSrc(artifact.value)
+    void artifactImageSrc(artifact.value, artifact.profile, artifact.sessionId)
       .then(nextSrc => {
         if (active) {
           setSrc(nextSrc)
@@ -455,7 +469,7 @@ function ArtifactImageCard({ artifact, failedImage, onImageError, onOpenChat }: 
     return () => {
       active = false
     }
-  }, [artifact.href, artifact.id, artifact.value, onImageError])
+  }, [artifact.href, artifact.id, artifact.profile, artifact.sessionId, artifact.value, onImageError])
 
   return (
     <article
@@ -575,18 +589,26 @@ const LocationCell = memo(function LocationCell({ artifact }: { artifact: Artifa
   const isLink = artifact.kind === 'link'
   const value = isLink ? hostPathLabel(artifact.value) : artifact.value
   const copyLabel = isLink ? t.artifacts.copyUrl : t.artifacts.copyPath
+  const valueClass =
+    'min-w-0 flex-1 truncate text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)'
 
   return (
     <div className="group/location flex min-w-0 items-center gap-1.5">
       <Tip label={artifact.value}>
-        <div
-          className={cn(
-            'min-w-0 flex-1 truncate text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)',
-            isLink ? 'font-normal' : 'font-mono'
-          )}
-        >
-          {value}
-        </div>
+        {isLink ? (
+          <ExternalLink
+            className={cn(
+              valueClass,
+              'font-normal no-underline underline-offset-4 decoration-current/20 hover:text-foreground hover:underline'
+            )}
+            href={artifact.href}
+            showExternalIcon={false}
+          >
+            {value}
+          </ExternalLink>
+        ) : (
+          <div className={cn(valueClass, 'font-mono')}>{value}</div>
+        )}
       </Tip>
       <CopyButton
         appearance="icon"

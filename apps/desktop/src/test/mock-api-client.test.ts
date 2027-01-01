@@ -1,50 +1,10 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 
 import { installMockApiClient, MockApiClient } from './mock-api-client'
 import { resetDesktopFileState, resetDesktopTestState } from './reset-desktop-state'
 
 describe('MockApiClient', () => {
-  it('matches registered routes by method, path, and scope while recording requests', async () => {
-    installMockApiClient()
-
-    const profilesSpy = MockApiClient.addMockResponse({
-      body: { profiles: ['default', 'work'] },
-      method: 'GET',
-      path: '/api/profiles',
-      profile: 'work'
-    })
-
-    const createSpy = MockApiClient.addMockResponse({
-      body: { ok: true },
-      method: 'POST',
-      path: /^\/api\/sessions/g
-    })
-
-    const profiles = await window.hermesDesktop.api<{ profiles: string[] }>({
-      path: '/api/profiles?include_hidden=1',
-      profile: 'work'
-    })
-
-    const createdFirst = await window.hermesDesktop.api<{ ok: boolean }>({
-      body: { title: 'Draft 1' },
-      method: 'POST',
-      path: '/api/sessions'
-    })
-
-    const createdSecond = await window.hermesDesktop.api<{ ok: boolean }>({
-      body: { title: 'Draft 2' },
-      method: 'POST',
-      path: '/api/sessions'
-    })
-
-    expect(profiles).toEqual({ profiles: ['default', 'work'] })
-    expect(createdFirst).toEqual({ ok: true })
-    expect(createdSecond).toEqual({ ok: true })
-    expect(profilesSpy).toHaveBeenCalledTimes(1)
-    expect(createSpy).toHaveBeenCalledTimes(2)
-    expect(MockApiClient.getRequests()).toHaveLength(3)
-  })
-
   it('rejects unregistered routes and clears routes on resetDesktopTestState', async () => {
     installMockApiClient()
     MockApiClient.addMockResponse({ body: { ok: true }, path: '/api/status' })

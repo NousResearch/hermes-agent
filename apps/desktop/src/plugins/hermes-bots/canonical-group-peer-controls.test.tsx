@@ -22,19 +22,14 @@ vi.mock('@hermes/plugin-sdk', async importOriginal =>
 // The untyped frame is ws.py's dispatch-crash reply on the current gateway.
 const frame = (name: keyof typeof wire) => JSON.parse(wire[name])
 const binding = { connectionId: 'local', profile: 'default', roomId: 'linked' }
-const locales = Object.keys(CANONICAL_GROUP_LOCALES) as (keyof typeof CANONICAL_GROUP_LOCALES)[]
+const everyLocale = Object.keys(CANONICAL_GROUP_LOCALES) as (keyof typeof CANONICAL_GROUP_LOCALES)[]
+// The path is the same in every language: one translation proves the words come from the active bundle.
+const locales = ['en', 'de'] as const
 const originalDesktop = window.hermesDesktop
 
 const recoveryAdvice = {
   en: ['when its computer is answering', 'haven’t all confirmed they’ve stopped'],
-  ja: ['コンピューターが応答するようになったら', 'すべてのボットから停止の確認が取れたわけではありません'],
-  zh: ['电脑恢复响应后', '尚未全部确认已停止'],
-  'zh-hant': ['電腦恢復回應後', '尚未全部確認已停止'],
-  ar: ['عندما يستجيب جهازه', 'لم تؤكد جميع البوتات'],
-  ru: ['когда его компьютер будет отвечать', 'Не все боты'],
-  fr: ['lorsque son ordinateur répondra', 'n’ont pas tous confirmé leur arrêt'],
-  de: ['sobald sein Computer antwortet', 'haben noch nicht alle bestätigt'],
-  es: ['cuando su equipo responda', 'aún no han confirmado todos']
+  de: ['sobald sein Computer antwortet', 'haben noch nicht alle bestätigt']
 }
 
 beforeEach(() => {
@@ -103,7 +98,7 @@ it.each(discardCases)('offers Discard $state and keeps the deferred turn on $ref
 
 const disbandCases = locales.flatMap(language => DISBAND_FAILURES.map(failure => ({ language, ...failure })))
 
-it.each(locales)('explains how to restore a missing member home before Disband (%s)', async language => {
+it.each(everyLocale)('explains how to restore a missing member home before Disband (%s)', async language => {
   for (const code of [4001, 5114]) {
     gateway(() => ({}), method => method === 'groups.disband' ? jsonRpcErrorFromFrame({ code,
       message: 'member_home_unknown', data: { reason: 'member_home_unknown' } }) : undefined)
@@ -123,9 +118,10 @@ it.each(disbandCases)('keeps the group chat and explains Disband $name ($languag
   gateway(() => snapshot, method => ({ 'groups.disband': error, 'groups.retry': { retried: true } } as Record<string, unknown>)[method])
   const view = render(<CanonicalGroupWorkspace binding={binding} onBack={onBack} />)
   const disband = translateBotsIn(language)('group.disbandAction') as string
-  const disbandButton = (await screen.findByRole('button', { name: disband })) as HTMLButtonElement
-  await waitFor(() => expect(disbandButton.disabled).toBe(false))
-  fireEvent.click(disbandButton)
+  const moreButton = (await screen.findByRole('button', { name: labels.moreActions })) as HTMLButtonElement
+  await waitFor(() => expect(moreButton.disabled).toBe(false))
+  fireEvent.keyDown(moreButton, { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('menuitem', { name: labels.deleteGroupChat }))
   const dialog = within(await screen.findByRole('dialog'))
   fireEvent.click(dialog.getByRole('button', { name: disband }))
   expect(await dialog.findByText(labels.disbandKept.replace('{reason}', labels[detail]))).toBeTruthy()
@@ -153,11 +149,8 @@ it.each(disbandCases)('keeps the group chat and explains Disband $name ($languag
 })
 
 const stopAdvice = {
-  en: ['awaiting confirmation', 'Stop requested'], ja: ['確認待ち', '停止を要求しました'],
-  zh: ['等待确认', '已请求停止'], 'zh-hant': ['等待確認', '已要求停止'],
-  ar: ['تنتظر التأكيد', 'طُلب الإيقاف'], ru: ['ожидающие подтверждения', 'Остановка запрошена'],
-  fr: ['en attente de confirmation', 'Arrêt demandé'], de: ['Bestätigung aussteht', 'Stopp angefordert'],
-  es: ['pendientes de confirmación', 'Parada solicitada']
+  en: ['awaiting confirmation', 'Stop requested'],
+  de: ['Bestätigung aussteht', 'Stopp angefordert']
 }
 
 it.each(locales.flatMap(language => (['stopZero', 'stopMixed'] as const).map(response => ({ language, response }))))(

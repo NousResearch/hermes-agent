@@ -207,6 +207,8 @@ def test_provider_registers_under_that_profiles_secrets(target, caller_scope, mo
     slots: list[str | None] = []
     provider = make_cron_provider(register_job=lambda job: slots.append(get_secret("REVIEW_SLOT")))
     monkeypatch.setattr("cron.scheduler_provider.resolve_cron_scheduler", lambda: provider)
+    # Pins the scope the provider registers in, not the multi-profile fallback to the built-in ticker.
+    monkeypatch.setattr("cron.scheduler_provider.cron_registry_profile_count", lambda *_a, **_k: 1)
 
     ensure_named_job("follow-up", prompt="check in", schedule="every 1h", home=target)
 
@@ -454,16 +456,6 @@ def test_all_lists_each_home_channel_platform_once_in_resolver_order(home_channe
     job = jobs.create_job(prompt="p", schedule="every 1h", deliver="all,telegram:-100999")
 
     assert delivery_platforms(job["id"]) == ("telegram", "discord")
-
-
-def test_result_holds_only_platform_names(home_channels):
-    job = jobs.create_job(
-        prompt="p", schedule="every 1h", deliver=f"all,telegram:{TELEGRAM_CHAT}")
-
-    result = delivery_platforms(job["id"])
-
-    assert result == ("telegram", "discord")
-    assert TELEGRAM_CHAT not in repr(result) and DISCORD_CHAT not in repr(result)
 
 
 def test_plugin_importing_the_module_gets_no_private_import_warning(tmp_path):

@@ -25,13 +25,32 @@ function useOptionalSearchParams(): ReturnType<typeof useSearchParams> {
 }
 
 /** Native disclosures keep their children mounted while closed: reveal every
- *  `<details>` enclosing a deep-link target before focusing it. */
+ *  `<details>` enclosing a deep-link target before focusing it.
+ *
+ *  Writing `open` alone is enough for an uncontrolled `<details>`, but a
+ *  React-controlled `<SettingsDisclosure open={…}>` re-applies its own prop on
+ *  the next render and folds the row away again. Clicking its summary runs the
+ *  exact toggle a reader performs, so the owner's state follows; the property
+ *  write stays as the fallback for a summary that is missing or refuses. */
 export function openEnclosingDisclosures(element: HTMLElement): void {
+  const disclosures: HTMLDetailsElement[] = []
   let disclosure = element.parentElement?.closest('details')
 
   while (disclosure) {
-    disclosure.open = true
+    disclosures.unshift(disclosure)
     disclosure = disclosure.parentElement?.closest('details')
+  }
+
+  for (const item of disclosures) {
+    if (item.open) {
+      continue
+    }
+
+    item.querySelector<HTMLElement>(':scope > summary')?.click()
+
+    if (!item.open) {
+      item.open = true
+    }
   }
 }
 

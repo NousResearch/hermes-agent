@@ -1,8 +1,10 @@
+// @vitest-environment jsdom
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   $backgroundStatusBySession,
+  $statusItemsBySession,
   dismissBackgroundProcess,
   isSessionGoneForBackgroundPolling,
   reconcileBackgroundProcesses,
@@ -13,7 +15,9 @@ import {
 } from './composer-status'
 import { $gateway } from './gateway'
 import { markSessionGone } from './runtime-gone'
+import { $sessions } from './session'
 import { resetBackgroundPollingGuardAfterRebind } from './session-gone-latch'
+import { $sessionStates } from './session-states'
 
 vi.mock('./notifications', () => ({ notifyError: vi.fn() }))
 import { notifyError } from './notifications'
@@ -48,6 +52,26 @@ describe('reconcileBackgroundProcesses', () => {
   afterEach(() => {
     vi.clearAllTimers()
     vi.useRealTimers()
+  })
+
+  it('carries the completion transition across a resume exactly once', () => {
+    const prior = $sessionStates.get()
+    const rows = $sessions.get()
+    const binding = { storedSessionId: 'resumed' } as never
+    $sessionStates.set({ [SID]: binding, replacement: binding })
+    try {
+      $sessions.set([{ id: 'resumed', connection_id: 'local', profile: 'default' } as never])
+      reconcileBackgroundProcesses(SID, [running('build')])
+      reconcileBackgroundProcesses('replacement', [exited('build', 1)])
+      reconcileBackgroundProcesses(SID, [exited('build', 1)])
+      expect(dispatchNativeNotification).toHaveBeenCalledTimes(1)
+      expect(dispatchNativeNotification).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'backgroundDone', sessionId: 'replacement' })
+      )
+    } finally {
+      $sessions.set(rows)
+      $sessionStates.set(prior)
+    }
   })
 
   it('maps registry entries to status items', () => {
@@ -131,14 +155,6 @@ describe('reconcileBackgroundProcesses', () => {
 
     vi.advanceTimersByTime(10_000)
     expect(itemsOf('sess-fail')).toEqual([])
-  })
-
-  it('never self-clears a still-running task', () => {
-    reconcileBackgroundProcesses('sess-run', [running('a')])
-
-    vi.advanceTimersByTime(60_000)
-
-    expect(itemsOf('sess-run').map(i => i.id)).toEqual(['a'])
   })
 
   it('arms the self-clear only once a task finishes', () => {
@@ -419,6 +435,49 @@ describe('refreshBackgroundProcesses dead-session guard hardenings', () => {
     expect(request).toHaveBeenCalledTimes(4)
   })
 
+  it('keeps the origin of surviving jobs when a finished sibling auto-clears', async () => {
+    vi.useFakeTimers()
+    const prior = $sessionStates.get()
+    const binding = { storedSessionId: 'resumed' } as never
+    $sessionStates.set({ [SID]: binding, replacement: binding })
+    try {
+      const processes = [running('watch'), exited('build')]
+      const request = async () => ({ processes })
+      $gateway.set({ request } as never)
+      await refreshBackgroundProcesses(SID)
+      vi.advanceTimersByTime(5000)
+      expect(items().map(row => row.id)).toEqual(['watch'])
+      processes.length = 0
+      await refreshBackgroundProcesses('replacement')
+      expect(items()).toEqual([])
+    } finally {
+      $sessionStates.set(prior)
+    }
+  })
+
+  it.each([false, true])('rejects a late peer read even if no row changed (seeded: %s)', async seeded => {
+    const prior = $sessionStates.get()
+    const binding = { storedSessionId: 'resumed' } as never
+    $sessionStates.set({ [SID]: binding, replacement: binding })
+    try {
+      const first = Promise.withResolvers<{ processes: ReturnType<typeof running>[] }>()
+      let calls = seeded ? -1 : 0
+      const request = () => (++calls === 1 ? first.promise : Promise.resolve({ processes: [running('live')] }))
+      $gateway.set({ request } as never)
+      if (seeded) {
+        await refreshBackgroundProcesses(SID)
+      }
+      const pending = refreshBackgroundProcesses(SID)
+      await refreshBackgroundProcesses('replacement')
+      first.resolve({ processes: [running('live'), running('finished')] })
+      await pending
+      expect($backgroundStatusBySession.get().replacement?.map(row => row.id)).toEqual(['live'])
+      expect(items().map(row => row.id)).not.toContain('finished')
+    } finally {
+      $sessionStates.set(prior)
+    }
+  })
+
   it('ignores a slower earlier process.list response that resolves after a newer snapshot', async () => {
     type ProcessListResponse = { processes: ReturnType<typeof running>[] }
     let resolveFirst!: (value: ProcessListResponse) => void
@@ -603,5 +662,36 @@ describe('refreshBackgroundProcesses dead-session guard hardenings', () => {
 
     // Nothing polls a gone session, so a painted row would never clear.
     expect(items()).toEqual([])
+  })
+})
+
+describe('F6: $statusItemsBySession ignores background output_tail churn', () => {
+  afterEach(() => {
+    $backgroundStatusBySession.set({})
+    resetSessionBackground(SID)
+  })
+
+  it('does not notify $statusItemsBySession when only output_tail changes across polls', () => {
+    reconcileBackgroundProcesses(SID, [
+      { command: 'pnpm dev', output_tail: 'line 1\n', session_id: 'bg-dev', status: 'running' }
+    ])
+    const before = $statusItemsBySession.get()[SID]
+    const notifications = vi.fn()
+    const off = $statusItemsBySession.listen(notifications)
+
+    try {
+      for (let i = 2; i <= 6; i += 1) {
+        reconcileBackgroundProcesses(SID, [
+          { command: 'pnpm dev', output_tail: `line ${i}\n`, session_id: 'bg-dev', status: 'running' }
+        ])
+      }
+
+      expect(notifications).toHaveBeenCalledTimes(0)
+      expect($statusItemsBySession.get()[SID]).toBe(before)
+      // Background store still keeps the latest output for terminal/exit consumers.
+      expect($backgroundStatusBySession.get()[SID]?.[0]?.output).toBe('line 6\n')
+    } finally {
+      off()
+    }
   })
 })

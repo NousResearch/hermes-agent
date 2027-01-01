@@ -469,7 +469,9 @@ export async function openAbout(page: Page): Promise<void> {
   await page.evaluate(() => {
     location.hash = '#/settings?tab=about'
   })
-  await expect(page.getByRole('button', { name: /check now|update now/i }).first()).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByRole('button', { name: /check now|check for updates|update now/i }).first()).toBeVisible({
+    timeout: 60_000
+  })
 }
 
 /** Force a check against the (local) origin and wait until the About panel offers "Update now". */
@@ -484,7 +486,8 @@ export async function waitForUpdateOffer(page: Page, targetSha: string): Promise
       { timeout: 120_000, intervals: [2_000], message: `Desktop update check offers ${targetSha}` }
     )
     .toContain(targetSha)
-  await expect(page.getByRole('button', { name: /^update now$/i }).first()).toBeVisible({ timeout: 60_000 })
+  // Classic's card says Update now; the redesign's This device row says Update.
+  await expect(page.getByRole('button', { name: /^update( now)?$/i }).first()).toBeVisible({ timeout: 60_000 })
 }
 
 /** The `[updates]` lines the app logged after `offset` (what it told the user about this update). */
@@ -508,7 +511,7 @@ export async function clickUpdateNowAndExpectHandoff(launched: LaunchedApp, fact
     quit = true
   })
   await launched.page
-    .getByRole('button', { name: /^update now$/i })
+    .getByRole('button', { name: /^update( now)?$/i })
     .first()
     .click()
   await waitFor(

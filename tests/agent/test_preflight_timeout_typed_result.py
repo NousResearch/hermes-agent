@@ -51,7 +51,7 @@ def test_turn_start_preflight_timeout_returns_typed_result_not_exception():
     )
 
     def _timed_out(messages, _system_message, **_kwargs):
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             mark_context_compression_timed_out,
             reset_context_compression_timeout_outcome,
         )

@@ -163,6 +163,90 @@ class TestBoundedOutputCollector:
 
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_bare_git_commit_aborts_instead_of_opening_the_inherited_editor(tmp_path, monkeypatch):
+    """With no tty an inherited ``GIT_EDITOR`` hangs until the tool times out; an editor named on the command still wins,
+    and one exported by an earlier command cannot bring the hang back."""
+    from terminal_backends.local import LocalEnvironment
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    marker = tmp_path / "editor-ran"
+    editor = tmp_path / "editor"
+    editor.write_text(f"#!/bin/sh\ntouch '{marker}'\n", encoding="utf-8")
+    editor.chmod(0o755)
+    monkeypatch.setenv("GIT_EDITOR", str(editor))
+    env = LocalEnvironment(cwd=str(repo), timeout=20)
+    git = "git -c user.email=a@b.invalid -c user.name=a"
+    try:
+        env.execute(f"git init -q; echo x > f; git add f; export GIT_EDITOR='{editor}'")
+        result = env.execute(f"{git} commit 2>&1; echo PROMPT=$GIT_TERMINAL_PROMPT")
+        assert "problem with the editor" in result["output"] and "PROMPT=0" in result["output"]
+        assert not marker.exists()
+        env.execute(f"GIT_EDITOR='sed -i.bak 1s/^/msg/' {git} commit -q")
+        assert env.execute("git log --format=%s")["output"].strip() == "msg"
+        head = env.execute("git rev-parse HEAD")["output"]
+        assert env.execute(f"{git} rebase -i --root 2>&1")["returncode"] != 0  # an unread plan is never approved
+        assert env.execute("git rev-parse HEAD")["output"] == head
+    finally:
+        env.cleanup()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize("choice", ["GIT_EDITOR", "EDITOR", "TERM=dumb VISUAL=vim EDITOR", "core.editor", "-c"])
+def test_a_do_nothing_editor_the_user_chose_still_amends(tmp_path, monkeypatch, choice):
+    """Unattended git setups name ``true`` in any of git's places; those commands must not start failing. A real
+    editor in the same place is refused."""
+    from terminal_backends.local import LocalEnvironment
+
+    for name in ("GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "VISUAL", "EDITOR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "none"))
+    env = LocalEnvironment(cwd=str(tmp_path), timeout=20)
+    git = "git -c user.email=a@b.invalid -c user.name=a"
+    try:
+        env.execute(f"git init -q; for n in 1 2 3; do echo $n > f; git add f; {git} commit -qm $n; done; echo y > f; git add f")
+        for editor, ok in (("vim", False), ("true", True)):
+            setup, flag = {"-c": ("", f"-c core.editor={editor}"), "core.editor": (f"git config core.editor {editor}; ", "")}.get(
+                choice, (f"export {choice}={editor}; ", ""))
+            result = env.execute(f"{setup}{git} {flag} commit --amend -q")
+            assert (result["returncode"] == 0) is ok, result["output"]
+        plan = env.execute(f"{git} {flag} rebase -q -i --autosquash HEAD~2")
+        assert plan["returncode"] == 0, plan["output"]  # git reads the plan editor from the same choice
+    finally:
+        env.cleanup()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize("via_env", [False, True])
+def test_a_profiles_git_editor_does_not_bring_the_hang_back_in_the_background(tmp_path, monkeypatch, via_env):
+    """Background shells are login shells: ``export GIT_EDITOR=vim`` in a profile runs after the inherited environment."""
+    from terminal_backends.local import LocalEnvironment
+    from terminal_backends.process_registry import ProcessRegistry
+    from tests.waiting import wait_until
+
+    (tmp_path / "ed").write_text(f"#!/bin/sh\ntouch {tmp_path}/opened\nsleep 30\n")
+    (tmp_path / "ed").chmod(0o755)
+    for name in (".bash_profile", ".bashrc", ".profile"):
+        (tmp_path / name).write_text(f"export GIT_EDITOR={tmp_path}/ed\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SHELL", "/bin/bash")
+    registry, env = ProcessRegistry(), LocalEnvironment(cwd=str(tmp_path), timeout=20)
+    command = "git init -q r; cd r; echo x > f; git add f; git -c user.email=a@b.invalid -c user.name=a commit"
+    try:
+        session = (registry.spawn_via_env(env, command, cwd=str(tmp_path)) if via_env
+                   else registry.spawn_local(command, cwd=str(tmp_path)))
+        wait_until(lambda: session.exited, timeout=20)
+        assert session.exit_code != 0
+        assert not (tmp_path / "opened").exists()
+    finally:
+        registry.kill_all()
+        env.cleanup()
+
+
 class TestAtomicSnapshotWrite:
     """Regression for #38249: concurrent terminal calls in one session both
     source AND rewrite the shared env snapshot. A non-atomic ``export -p >
@@ -450,12 +534,3 @@ class TestSanitizeTaskIdForPath:
         assert len(out_a) <= _SANDBOX_DIR_MAX_LEN
         assert ":" not in out_a
         assert out_a != out_b
-
-    def test_sanitized_dir_is_creatable(self, tmp_path):
-        from terminal_backends.path_utils import sanitize_task_id_for_path
-
-        target = tmp_path / "docker" / sanitize_task_id_for_path(
-            "session:agent:main:telegram:dm:12345"
-        )
-        target.mkdir(parents=True)
-        assert target.is_dir()

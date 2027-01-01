@@ -1,19 +1,14 @@
 import './connections.css'
 
-import { Button } from '@/components/ui/button'
-import { Codicon } from '@/components/ui/codicon'
-
+import { PageBreadcrumb } from '../../../redesign/page-breadcrumb'
+import { PageCard, PageSection } from '../../../redesign/page-section'
 import { cardKey } from '../derive'
-import type { ConnectorCardModel } from '../types'
+import type { ConnectorCardModel, HostedPhase } from '../types'
 
 import { useConnectionsCopy } from './connections-copy'
-import { ConnectorAppRow } from './connections-directory'
+import { ConnectionsLoadError, ConnectorAppRow, DirectoryEmpty, DirectorySkeleton } from './connections-directory'
 import { ConnectionsToolbar } from './connections-filter'
-import {
-  type ConnectionsFilterState,
-  EMPTY_CONNECTIONS_FILTER,
-  groupCardsBySubgroup
-} from './filter-logic'
+import { type ConnectionsFilterState, groupCardsBySubgroup } from './filter-logic'
 import { categoryOfCard, type ConnectionCategoryId, type ConnectionInterfaceMode } from './taxonomy'
 
 export interface ConnectionsCategoryDetailProps {
@@ -21,12 +16,16 @@ export interface ConnectionsCategoryDetailProps {
   cards: readonly ConnectorCardModel[]
   category: ConnectionCategoryId
   filter: ConnectionsFilterState
+  loading?: boolean
   mode: ConnectionInterfaceMode
+  offline?: boolean
   onBack: () => void
   onCtaClick: (card: ConnectorCardModel) => void
   onFilterChange: (next: ConnectionsFilterState) => void
   onOpenCard: (card: ConnectorCardModel) => void
   onPrefetch?: (card: ConnectorCardModel) => void
+  onRetryHosted?: () => void
+  phase: HostedPhase
 }
 
 /**
@@ -39,12 +38,16 @@ export function ConnectionsCategoryDetail({
   cards,
   category,
   filter,
+  loading = false,
   mode,
+  offline = false,
   onBack,
   onCtaClick,
   onFilterChange,
   onOpenCard,
-  onPrefetch
+  onPrefetch,
+  onRetryHosted,
+  phase
 }: ConnectionsCategoryDetailProps) {
   const copy = useConnectionsCopy()
   const scopedFilter: ConnectionsFilterState = { ...filter, categories: [] }
@@ -53,22 +56,28 @@ export function ConnectionsCategoryDetail({
 
   return (
     <div className="conn-page" data-conn-mode={mode} data-owns-header="true">
-      <button className="conn-back-link" onClick={onBack} type="button">
-        <Codicon aria-hidden className="conn-back-glyph" name="arrow-left" size="0.875rem" />
-        <span>{copy.filters.backToConnections}</span>
-      </button>
+      <div className="conn-page-head">
+        <PageBreadcrumb
+          items={[
+            { label: copy.page.title, onClick: onBack },
+            { label: copy.categories[category].name }
+          ]}
+          label={copy.page.title}
+        />
+        <header className="conn-header">
+          <h1 className="conn-title">{copy.categories[category].name}</h1>
+          <p className="conn-subtitle">
+            {copy.categories[category].subtitle}
+            <span aria-hidden className="conn-subtitle-divider">
+              {' '}
+              ·{' '}
+            </span>
+            {copy.filters.resultCount(categoryCards.length)}
+          </p>
+        </header>
+      </div>
 
-      <header className="conn-header">
-        <h1 className="conn-title">{copy.categories[category].name}</h1>
-        <p className="conn-subtitle">
-          {copy.categories[category].subtitle}
-          <span aria-hidden className="conn-subtitle-divider">
-            {' '}
-            ·{' '}
-          </span>
-          {copy.filters.resultCount(categoryCards.length)}
-        </p>
-      </header>
+      {phase === 'failed' ? <ConnectionsLoadError offline={offline} onRetryHosted={onRetryHosted} /> : null}
 
       <ConnectionsToolbar
         cards={categoryCards}
@@ -79,32 +88,20 @@ export function ConnectionsCategoryDetail({
         searchPlaceholder={copy.filters.searchCategory(copy.categories[category].name)}
       />
 
-      {groups.length === 0 ? (
-        <div className="conn-empty">
-          <p className="conn-empty-title">{copy.filters.noResultsTitle}</p>
-          <p className="conn-empty-body">
-            {scopedFilter.query.trim().length > 0
-              ? copy.filters.noResultsQuery(scopedFilter.query.trim())
-              : copy.filters.noResultsBody}
-          </p>
-          <Button
-            className="conn-chips-clear"
-            onClick={() => onFilterChange(EMPTY_CONNECTIONS_FILTER)}
-            type="button"
-            variant="text"
-          >
-            {copy.filters.clear}
-          </Button>
-        </div>
+      {groups.length === 0 && loading ? (
+        <DirectorySkeleton />
+      ) : groups.length === 0 ? (
+        <DirectoryEmpty filter={scopedFilter} onFilterChange={onFilterChange} phase={phase} />
       ) : (
         <div className="conn-sections">
           {groups.map(group => (
-            <section className="conn-section" key={group.id}>
-              <div className="conn-section-head">
-                <h2 className="conn-section-title">{copy.subgroups[group.id]}</h2>
-                <span className="conn-section-count">{group.cards.length}</span>
-              </div>
-              <div className="conn-card-surface">
+            <PageSection
+              className="conn-section"
+              key={group.id}
+              meta={group.cards.length}
+              title={copy.subgroups[group.id]}
+            >
+              <PageCard>
                 <div className="conn-grid">
                   {group.cards.map(card => (
                     <ConnectorAppRow
@@ -117,8 +114,8 @@ export function ConnectionsCategoryDetail({
                     />
                   ))}
                 </div>
-              </div>
-            </section>
+              </PageCard>
+            </PageSection>
           ))}
         </div>
       )}

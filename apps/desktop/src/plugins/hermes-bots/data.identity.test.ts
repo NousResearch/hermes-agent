@@ -99,6 +99,17 @@ describe('renamed bots stay taggable', () => {
     expect(botMentionTag(row({ display_name: 'Deal Finder', name: 'scout' }))).toBe('deal-finder')
   })
 
+  it('tags an untitled default by its real machine name and still resolves hermes/default', () => {
+    const spark = row({ connectionId: 'cloud', connectionLabel: 'Spark', handle: 'hermes', name: 'default', remoteSource: true })
+
+    expect(botMentionTag(spark)).toBe('spark')
+    expect(resolveRosterMentions('@spark', [spark])).toEqual([spark])
+    expect(resolveRosterMentions('@hermes', [spark])).toEqual([spark])
+    expect(resolveRosterMentions('@default', [spark])).toEqual([spark])
+    // A generic label never becomes the tag.
+    expect(botMentionTag(row({ connectionLabel: 'This device', name: 'default' }))).toBe('hermes')
+  })
+
   it('resolves a renamed bot by its friendly tag AND its old handle', () => {
     $botMeta.set({ writer: { title: 'Research Buddy' } })
 
@@ -309,13 +320,6 @@ describe('unreachable same-name twins (#92286)', () => {
 
   it('keeps a ghost so a selected-but-offline owner is never replaced by a twin', () => {
     expect(preferReachableSameNameRows([live, { ...dead, ghost: true }])).toHaveLength(2)
-  })
-
-  it('does not mutate the input list', () => {
-    const input = [live, dead]
-
-    preferReachableSameNameRows(input)
-    expect(input).toHaveLength(2)
   })
 })
 

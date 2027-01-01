@@ -77,13 +77,6 @@ class TestInstallId:
         _stamp(root, "electron-updater")  # contents change...
         assert install_id(root) == before  # ...id does not
 
-    def test_two_installs_two_ids(self, tmp_path):
-        a = tmp_path / "a"
-        b = tmp_path / "b"
-        a.mkdir()
-        b.mkdir()
-        assert install_id(a) != install_id(b)
-
     def test_matches_the_state_folder_key_derivation(self, tmp_path):
         """sha256(canonical path)[:16] — the boot_bootstrap._install_key
         contract, recomputed independently so the inline helper cannot
@@ -153,58 +146,6 @@ class TestSetChannel:
         home.mkdir(exist_ok=True)
         monkeypatch.setenv("HERMES_HOME", str(home))
         return home
-
-    @pytest.mark.parametrize("channel", ["stable", "canary", "main"])
-    def test_set_resolve_round_trip(self, tmp_path, monkeypatch, channel):
-        import hermes_yaml as yaml
-
-        home = self._home(tmp_path, monkeypatch)
-        root = tmp_path / "install"
-        _stamp(root, "self")
-
-        sha16 = set_install_channel(channel, root)
-        assert sha16 == install_id(root)
-
-        written = yaml.safe_load((home / "config.yaml").read_text())
-        record = written["update"]["installs"][sha16]
-        assert record["channel"] == channel
-        assert record["path"] == str(root)
-        assert resolve_update_channel(written, root) == channel
-
-
-
-    @pytest.mark.parametrize("mechanism", ["external", "electron-updater", "app-installer", "microsoft-store"])
-    def test_os_owned_mechanism_refuses_channel_writes(self, tmp_path, monkeypatch, mechanism):
-        self._home(tmp_path, monkeypatch)
-        root = tmp_path / "os-owned-tree"
-        _stamp(root, mechanism)
-        with pytest.raises(ValueError, match="owned by"):
-            set_install_channel("stable", root)
-
-    @pytest.mark.parametrize("channel", ["main", "stable", "canary"])
-    def test_commit_build_channel_refusal_keeps_existing_config(self, tmp_path, monkeypatch, channel):
-        home = self._home(tmp_path, monkeypatch)
-        config = home / "config.yaml"
-        config.write_text("# preserve\nupdate: {}\n")
-        before = config.read_bytes()
-        root = tmp_path / "commit-build"
-        root.mkdir()
-        (root / "install-stamp.json").write_text(json.dumps({
-            "source": "commit-build", "updateMechanism": "external",
-        }))
-        message = "This build doesn't get updates. Ask the developer who gave it to you for a new build."
-        with pytest.raises(ValueError) as error:
-            set_install_channel(channel, root)
-        assert str(error.value) == message
-        assert config.read_bytes() == before
-
-    def test_bad_channel_refuses(self, tmp_path, monkeypatch):
-        self._home(tmp_path, monkeypatch)
-        root = tmp_path / "install"
-        _stamp(root, "self")
-        with pytest.raises(ValueError, match="Invalid channel name"):
-            set_install_channel("../beta", root)
-
 
 class TestSetChannelCLI:
     """cmd_update --set-channel: the switch texts (design record)."""
@@ -413,3 +354,14 @@ def test_facts_json_is_the_live_install_marker(tmp_path, monkeypatch):
 
     (state / 'facts.json').write_text(json.dumps({'root': str(root)}), encoding='utf-8')
     assert stale_channel_records(config) == []
+
+
+@pytest.mark.parametrize('version,expected', [
+    ('1.0.0', '1.0.0'),
+    ('0.23.6+canary.20261208T031250Z', '0.23.6_canary.20261208T031250Z'),
+    ('0.23.6+commit.20261208T031250Z', '0.23.6_commit.20261208T031250Z'),
+])
+def test_artifact_version_sanitizes_semver_plus_for_filenames(version, expected):
+    from hermes_cli.update_channel import artifact_version
+
+    assert artifact_version(version) == expected

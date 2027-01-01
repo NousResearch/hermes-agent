@@ -17,18 +17,24 @@
  */
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import { retryTransient } from '../../../scripts/build/transient-failures.mjs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 export const LABEL = 'install-e2e-red';
 const RED = new Set(['failure', 'cancelled', 'timed_out', 'startup_failure']);
-const DIAGNOSTIC_PREFIX = 'Build diagnostic ';
-// stable-release.yml's track-canary-red job reports on its run; its own failure is not the release's.
-const TRACKER_JOB = 'Update the install-e2e-red tracker';
+// The jobs API reports a continue-on-error job as `failure`, though it fails nothing.
+const NON_GATING = [
+  /^\w+ diagnostic /,
+  /^Full CI pipeline \/ Desktop perf \(advisory\) \//,
+  /^Install and update E2E \/ Prepare [^/]+ leg inputs$/,
+  /^Update the install-e2e-red tracker$/,
+  /^Post the canary status to Discord$/,
+];
 const MAX_ROWS = 60;
 
 /** A job whose failure does not make the release red. @param {{name?: string}} job */
-const nonGating = (job) => String(job.name || '').startsWith(DIAGNOSTIC_PREFIX) || job.name === TRACKER_JOB;
+const nonGating = (job) => NON_GATING.some((pattern) => pattern.test(String(job.name || '')));
 
 /**
  * Decide what the tracker does for one completed run. Pure, so the policy is
@@ -97,6 +103,21 @@ function gh(args) {
   return execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 }
 
+/**
+ * The run's jobs. Large release runs can consistently 502 at 100 jobs/page (see
+ * waiver.JOBS_PAGE_SIZE), so read 50. Only this read is retried: replaying a later issue
+ * creation could create two trackers.
+ * @param {string} repo
+ * @param {string} runId
+ * @param {{ run?: (args: string[]) => string, wait?: (ms: number) => Promise<void> }} [io]
+ * @returns {Promise<{name: string, conclusion: string | null, html_url: string, steps: {name: string, conclusion: string | null}[]}[]>}
+ */
+export async function listJobs(repo, runId, { run = gh, wait } = {}) {
+  const listing = await retryTransient(async () => run(['api', '--paginate', `repos/${repo}/actions/runs/${runId}/jobs?per_page=50`,
+    '--jq', '.jobs[] | {name, conclusion, html_url, steps: [.steps[]? | {name, conclusion}]}']), { label: 'List release jobs', wait });
+  return listing.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
@@ -112,9 +133,7 @@ async function main() {
   // When invoked from inside the same workflow run (track-canary-red), the run's API
   // conclusion is still null until the job exits; accept the verdict from needs.complete.result.
   if (values.conclusion) run.conclusion = values.conclusion;
-  const jobs = gh(['api', '--paginate', `repos/${repo}/actions/runs/${runId}/jobs?per_page=100`,
-    '--jq', '.jobs[] | {name, conclusion, html_url, steps: [.steps[]? | {name, conclusion}]}'])
-    .split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
+  const jobs = await listJobs(repo, runId);
   const open = JSON.parse(gh(['api', `repos/${repo}/issues?labels=${LABEL}&state=open&per_page=5`]))
     .filter((/** @type {any} */ i) => !i.pull_request);
   const openIssue = open.length ? { number: open[0].number } : null;

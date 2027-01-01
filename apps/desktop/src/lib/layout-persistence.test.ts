@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { InterfaceMode } from '@/store/interface-mode'
@@ -8,7 +9,10 @@ import { Codecs } from './persisted'
 const classic = (mode: InterfaceMode): LayoutScope => ({ mode, shell: 'classic' })
 const portal = (mode: InterfaceMode): LayoutScope => ({ mode, shell: 'portal' })
 
-beforeEach(() => window.localStorage.clear())
+beforeEach(() => {
+  window.localStorage.clear()
+  window.sessionStorage.clear()
+})
 afterEach(() => vi.unstubAllGlobals())
 
 const stored = () =>

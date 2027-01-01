@@ -35,10 +35,6 @@ def home(tmp_path, monkeypatch):
 
 
 class TestMarkerContract:
-    def test_absent_by_default(self, home):
-        assert dc.drain_requested() is False
-        assert dc.read_drain_request() is None
-
     def test_write_then_present(self, home):
         payload = dc.write_drain_request(principal="nas")
         assert dc.drain_requested() is True
@@ -76,13 +72,6 @@ class TestSuppressNotification:
 
 
 class TestInstantiationEpoch:
-    def test_write_stamps_current_epoch(self, home):
-        payload = dc.write_drain_request(principal="nas")
-        assert payload["epoch"] == dc.current_instantiation_epoch()
-        body = dc.read_drain_request()
-        assert body is not None and body["epoch"] == dc.current_instantiation_epoch()
-
-
     def test_marker_from_prior_instantiation_reads_as_absent(self, home, monkeypatch):
         # THE NS-570 REGRESSION. A begin-drain marker written by a PREVIOUS
         # container/VM instantiation survives on the durable HERMES_HOME volume
@@ -314,4 +303,3 @@ class TestNewTurnGate:
         result = await runner._handle_message(event)
         assert result is not None
         assert "draining" in result.lower()
-

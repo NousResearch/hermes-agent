@@ -1,0 +1,13 @@
+{
+  "title": "software-development",
+  "pages": [
+    "software-development-codebase-inspection",
+    "software-development-dogfood",
+    "software-development-github",
+    "software-development-requesting-code-review",
+    "software-development-simplify-code",
+    "software-development-spike",
+    "software-development-systematic-debugging",
+    "software-development-test-driven-development"
+  ]
+}

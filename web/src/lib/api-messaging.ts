@@ -30,6 +30,8 @@ export interface MessagingPlatform {
   state: string;
   error_code: string | null;
   error_message: string | null;
+  /** With `error_code: "plugin_load_failed"`: the Python package the plugin did not find, when that is the cause. */
+  missing_module?: string | null;
   updated_at: string | null;
   home_channel: { platform: string; chat_id: string; name: string; thread_id?: string } | null;
   /** Multiplex secondary served on the default profile's shared listener: the vendor callback URL. */
@@ -68,6 +70,7 @@ export interface CatalogMessagingPlatform {
   summary: string;
   /** The catalog's "Disclosure" sentence, "" when it has none. */
   disclosure: string;
+  disclosure_more?: string;
   /** "" when a pick can install it, else a reason code ("lazy_installs_off"). */
   blocked: string;
   /** English sentence for ``blocked``, "" when not blocked. */

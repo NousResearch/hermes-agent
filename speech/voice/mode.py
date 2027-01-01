@@ -1,8 +1,8 @@
 """Voice Mode -- push-to-talk recording and playback for the CLI.
 
 Capture via sounddevice, WAV via stdlib wave, STT via speech.transcription.transcriber,
-playback via sounddevice or system players. Optional deps: the ``audio-io`` / ``stt-whisper``
-extras, installed through PM (``hermes tools`` configures speech-to-text).
+playback via sounddevice or system players. Optional deps: the ``audio-io`` extra,
+installed through PM (``hermes tools`` configures speech-to-text).
 """
 
 import logging
@@ -20,12 +20,17 @@ import tempfile
 import threading
 import time
 import wave
+import weakref
 from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-from hermes_constants import is_termux as _is_termux_environment
+from agent.memory_provider import spawn_context_thread
+from hermes_constants import apply_secure_dir_policy, get_hermes_home, is_termux as _is_termux_environment
 from hermes_platform.host.runtime import is_wsl
+from hermes_platform.resolver import locate_command
+from speech.portaudio_device import resolve_device
+from speech.transcription import speech_check
 from speech.voice_mode_transcript import _voice_config, is_voice_stop_phrase, is_whisper_hallucination
 
 # ── Recording parameters ──
@@ -35,14 +40,26 @@ DTYPE = "int16"
 SAMPLE_WIDTH = 2  # bytes per sample (int16)
 SILENCE_RMS_THRESHOLD = 200  # RMS below this = silence (int16 range 0-32767)
 SILENCE_DURATION_SECONDS = 3.0  # continuous silence before auto-stop
-_TEMP_DIR = os.path.join(tempfile.gettempdir(), "hermes_voice")
+
+
+def _recordings_dir() -> str:
+    """``<HERMES_HOME>/cache/hermes_voice``, created owner-only and resolved per call.
+
+    Not the temp dir: a user-exported ``TMPDIR`` is often the shared ``/tmp``, where a
+    fixed-name directory may already exist and belong to another account. Resolved per
+    call so a long-lived TUI/Desktop backend follows the active profile (#98749)."""
+    path = get_hermes_home() / "cache" / "hermes_voice"
+    path.mkdir(parents=True, exist_ok=True)
+    if sys.platform != "win32":
+        apply_secure_dir_policy(path)
+    return str(path)
 
 
 # ── Lazy audio imports ──
 # Never imported at module level: crashes headless environments (SSH, Docker,
 # WSL, no PortAudio).
 
-def _import_audio():
+def _import_audio(*, allow_install: bool = True):
     """Lazy-import (sounddevice, numpy), enabling the ``audio-io`` extra through PM first.
 
     Raises ImportError when the extra cannot be enabled here (lazy installs off, platform
@@ -52,11 +69,15 @@ def _import_audio():
     import pm
 
     if not pm.available("audio-io"):
+        if not allow_install:
+            raise ImportError("microphone support is not installed yet; starting a recording installs it")
         try:
             pm.ensure_import("audio-io")
         except pm.InstallError as exc:
             raise ImportError(str(exc)) from exc
-    import sounddevice as sd
+    from tools.tts_tool import _import_sounddevice  # health: allow PLC0415 -- lazy: the audio extra is optional
+
+    sd = _import_sounddevice()  # a PortAudio init failure surfaces as OSError, like a missing library
     import numpy as np
     return sd, np
 
@@ -103,19 +124,22 @@ def _unlink_quietly(path: Optional[str]) -> None:
             os.unlink(path)
 
 
-def _audio_unavailable_reason() -> str:
+def _audio_unavailable_reason(*, allow_install: bool = True) -> str:
     try:
-        _import_audio()
+        _import_audio(allow_install=allow_install)
     except ImportError as exc:
         return _voice_capture_install_hint(exc)
-    except OSError:
-        return _portaudio_missing_message().splitlines()[0]
+    except OSError as exc:
+        return _portaudio_missing_message(exc).splitlines()[0]
     return ""
 
 
-def _audio_available() -> bool:
+def _audio_available(*, allow_install: bool = True) -> bool:
     try:
-        _import_audio()
+        if allow_install:
+            _import_audio()
+        else:
+            _import_audio(allow_install=False)
         return True
     except (ImportError, OSError):
         return False
@@ -125,10 +149,58 @@ def _rms(np, data) -> float:
     return float(np.sqrt(np.mean(data.astype(np.float64) ** 2)))
 
 
-def _default_input_samplerate(sd) -> int:
-    """Default input device rate, else the Whisper-friendly SAMPLE_RATE."""
+def _device_selector(key: str) -> int | str | None:
+    """``voice.<key>`` as a PortAudio selector: an index, a device-name substring, or None
+    (system default). Same shape as ``wake_word.input_device``."""
+    raw = _voice_config().get(key)
+    if isinstance(raw, bool) or raw is None:
+        return None
+    selector = raw if isinstance(raw, int) else (str(raw).strip() or None)
+    if sys.platform == "win32" and isinstance(selector, str):
+        with suppress(ImportError, OSError):
+            return resolve_device(_import_audio()[0], selector, key.removesuffix("_device"))
+    return selector
+
+
+def _input_device() -> int | str | None:
+    return _device_selector("input_device")
+
+
+def _output_device() -> int | str | None:
+    return _device_selector("output_device")
+
+
+def _describe_audio_devices() -> list[str]:
+    """``/voice status`` lines: the configured input/output device and every PortAudio device by
+    index, so ``voice.input_device`` / ``voice.output_device`` can be set from what is listed.
+    Empty when sounddevice/PortAudio is unavailable (the capture line already says why)."""
+    try:
+        sd, _ = _import_audio()
+    except (ImportError, OSError):
+        return []
+    try:
+        devices = list(sd.query_devices())
+    except sd.PortAudioError:
+        return []
+    lines = []
+    for kind, selector in (("input", _input_device()), ("output", _output_device())):
+        try:
+            name = sd.query_devices(selector, kind).get("name") or "?"
+        except (ValueError, sd.PortAudioError) as e:  # stale name/index: say so before record time
+            name = f"NOT FOUND ({e})"
+        configured = _voice_config().get(f"{kind}_device")
+        source = f"voice.{kind}_device={configured!r}" if selector is not None else "system default"
+        lines.append(f"Audio {kind}: {name} [{source}]")
+    for i, d in enumerate(devices):
+        ins, outs = int(d.get("max_input_channels") or 0), int(d.get("max_output_channels") or 0)
+        lines.append(f"  [{i}] {d.get('name')} ({ins} in, {outs} out)")
+    return lines
+
+
+def _default_input_samplerate(sd, device: int | str | None = None) -> int:
+    """Native rate of *device* (None = system default input), else the Whisper-friendly SAMPLE_RATE."""
     with suppress(Exception):
-        info = sd.query_devices(None, "input")
+        info = sd.query_devices(device, "input")
         rate = info.get("default_samplerate") if isinstance(info, dict) else getattr(info, "default_samplerate", None)
         if isinstance(rate, (int, float)) and rate > 0:
             return round(rate)
@@ -145,8 +217,13 @@ def _voice_capture_install_hint(error: BaseException | None = None) -> str:
     return str(error) if error else "audio-io extra unavailable"
 
 
-def _portaudio_missing_message() -> str:
-    """sounddevice imports but PortAudio's .so is missing — pip can't fix that."""
+def _portaudio_missing_message(exc: Optional[BaseException] = None) -> str:
+    """sounddevice imports but PortAudio's .so is missing — pip can't fix that. A PortAudio that IS
+    installed but could not start a backend gets its own message: installing it again fixes nothing."""
+    from tools.tts_tool import PortAudioInitError  # health: allow PLC0415 -- lazy, as _import_audio
+    if isinstance(exc, PortAudioInitError):
+        return (f"{exc}\nPortAudio is installed but no audio backend answered: check that a sound "
+                "server (PulseAudio/PipeWire) is running for this user, then retry /voice on.")
     hint = ("  Termux: pkg install portaudio" if _is_termux_environment()
             else "  Linux:  sudo apt-get install libportaudio2\n  macOS:  brew install portaudio")
     return f"PortAudio system library not found -- install it first:\n{hint}\nThen retry /voice on."
@@ -249,6 +326,7 @@ def _pulse_socket_reachable() -> bool:
 
 
 def _probe_audio_libraries(warnings: list[str], notices: list[str], *, has_forwarded_audio: bool,
+                           allow_install: bool = True,
                            termux_mic_cmd: Optional[str], termux_app_installed: bool) -> None:
     """Import sounddevice and query devices; append the outcome to warnings/notices.
 
@@ -268,13 +346,13 @@ def _probe_audio_libraries(warnings: list[str], notices: list[str], *, has_forwa
             warnings.append(warning)
 
     try:
-        sd, _ = _import_audio()
+        sd, _ = (_import_audio() if allow_install else _import_audio(allow_install=False))
     except ImportError as exc:
         return outcome("Termux:API microphone recording available (sounddevice not required)",
                        f"Audio libraries not installed ({_voice_capture_install_hint(exc)})", import_failed=True)
-    except OSError:
+    except OSError as exc:
         return outcome("Termux:API microphone recording available (PortAudio not required)",
-                       _portaudio_missing_message(), import_failed=True)
+                       _portaudio_missing_message(exc), import_failed=True)
     try:
         if sd.query_devices():
             return
@@ -287,7 +365,7 @@ def _probe_audio_libraries(warnings: list[str], notices: list[str], *, has_forwa
                 forwarded_notice="Audio device query failed but host audio forwarding is configured -- continuing")
 
 
-def detect_audio_environment() -> dict:
+def detect_audio_environment(*, allow_install: bool = True) -> dict:
     """Return ``{'available', 'warnings' (hard-fail, block voice), 'notices' (informational)}``.
 
     SSH, containers and WSL normally have no audio devices, but a reachable sound
@@ -347,6 +425,7 @@ def detect_audio_environment() -> dict:
                 "  Then verify: arecord -d 3 test.wav && aplay test.wav")
 
     _probe_audio_libraries(warnings, notices, has_forwarded_audio=has_forwarded_audio,
+                           allow_install=allow_install,
                            termux_mic_cmd=termux_mic_cmd, termux_app_installed=termux_app_installed)
     return {"available": not warnings, "warnings": warnings, "notices": notices}
 
@@ -370,7 +449,7 @@ def _get_beep_volume() -> float:
 def _sd_play_blocking(sd, audio, sample_rate: int, *, timeout: float, blocksize: int = 0) -> None:
     """``sd.play`` then poll until idle or *timeout* (``sd.wait()`` has no timeout and
     hangs forever if the device stalls)."""
-    sd.play(audio, samplerate=sample_rate, blocksize=blocksize)
+    sd.play(audio, samplerate=sample_rate, blocksize=blocksize, device=_output_device())
     from agent.deadline import poll_until
 
     poll_until(lambda: not (sd.get_stream() and sd.get_stream().active), timeout, 0.01)
@@ -482,7 +561,7 @@ def _thinking_sound_loop(stop: threading.Event, should_play) -> None:
             if should_play is None or should_play():
                 blip = blips[i % len(blips)]
                 i += 1
-                sd.play(blip, samplerate=SAMPLE_RATE)
+                sd.play(blip, samplerate=SAMPLE_RATE, device=_output_device())
                 stop.wait(len(blip) / SAMPLE_RATE + 0.02)
                 sd.stop()
         except Exception as e:
@@ -502,8 +581,8 @@ def start_thinking_sound(should_play=None) -> bool:
             return True
         stop = threading.Event()
         _thinking_stop = stop
-    threading.Thread(target=_thinking_sound_loop, args=(stop, should_play),
-                     daemon=True, name="voice-thinking-sound").start()
+    # Bound to the caller's profile: the blip loop reads voice.output_device (shared gateway).
+    spawn_context_thread(_thinking_sound_loop, args=(stop, should_play), name="voice-thinking-sound").start()
     return True
 
 
@@ -518,9 +597,8 @@ def stop_thinking_sound() -> None:
 
 # ── Recorders ──
 def _new_recording_path(ext: str) -> str:
-    """Timestamped ``recording_*.<ext>`` path under _TEMP_DIR (created on demand)."""
-    os.makedirs(_TEMP_DIR, exist_ok=True)
-    return os.path.join(_TEMP_DIR, f"recording_{time.strftime('%Y%m%d_%H%M%S')}.{ext}")
+    """Timestamped ``recording_*.<ext>`` path under :func:`_recordings_dir`."""
+    return os.path.join(_recordings_dir(), f"recording_{time.strftime('%Y%m%d_%H%M%S')}.{ext}")
 
 
 # WAV path -> live STT session that heard the same take (``stt.streaming``). transcribe_recording
@@ -546,6 +624,15 @@ def _park_live_session(wav_path: Optional[str], session: Any) -> None:
 def _take_live_session(wav_path: str) -> Any:
     with _LIVE_LOCK:
         return _LIVE_SESSIONS.pop(wav_path, None)
+
+
+def discard_recording(wav_path: Optional[str]) -> None:
+    """Drop a finished take that must not be transcribed: its live STT session and its file."""
+    if wav_path:
+        session = _take_live_session(wav_path)
+        if session is not None:
+            session.cancel()
+        _unlink_quietly(wav_path)
 
 
 class _RecorderBase:
@@ -673,6 +760,8 @@ class AudioRecorder(_RecorderBase):
         self._stream: Any = None
         self._frames: list[Any] = []
         self._sample_rate: int = SAMPLE_RATE
+        self._device: int | str | None = None  # voice.input_device, re-read at each start()
+        self._stream_device: int | str | None = None  # the device self._stream was opened on
         self._on_silence_stop = None
         self._silence_threshold: int = SILENCE_RMS_THRESHOLD
         self._silence_duration: float = SILENCE_DURATION_SECONDS
@@ -789,6 +878,8 @@ class AudioRecorder(_RecorderBase):
         can still deactivate the stream when another input stream opens; in
         that case the dead object must be closed and rebuilt before capture.
         """
+        if self._stream is not None and self._stream_device != self._device:
+            self._close_stream_with_timeout()  # voice.input_device changed since the stream opened
         if self._stream is not None:
             try:
                 if self._stream.active:
@@ -809,8 +900,8 @@ class AudioRecorder(_RecorderBase):
         stream = None
         for attempt in range(2):
             try:  # may block on CoreAudio (first call only)
-                stream = sd.InputStream(samplerate=self._sample_rate, channels=CHANNELS, dtype=DTYPE,
-                                        callback=_callback)
+                stream = sd.InputStream(device=self._device, samplerate=self._sample_rate, channels=CHANNELS,
+                                        dtype=DTYPE, callback=_callback)
                 stream.start()
                 break
             except Exception as e:
@@ -826,7 +917,7 @@ class AudioRecorder(_RecorderBase):
                         f"Failed to open audio input stream: {e}. "
                         "Check that a microphone is connected and accessible.") from e
                 logger.info("Audio input stream start timed out; retrying once")
-        self._stream = stream
+        self._stream, self._stream_device = stream, self._device
 
     def start(self, on_silence_stop=None) -> None:
         """Start capturing; *on_silence_stop* is invoked (daemon thread, no args) when
@@ -834,7 +925,7 @@ class AudioRecorder(_RecorderBase):
         try:
             sd, _ = _import_audio()
         except OSError as e:
-            raise RuntimeError(_portaudio_missing_message()) from e
+            raise RuntimeError(_portaudio_missing_message(e)) from e
         except ImportError as e:
             raise RuntimeError(f"Voice mode requires sounddevice and numpy.\n{_voice_capture_install_hint(e)}") from e
         with self._lock:
@@ -846,7 +937,8 @@ class AudioRecorder(_RecorderBase):
             self._peak_rms = 0
             self._current_rms = 0
             self._on_silence_stop = on_silence_stop
-        self._sample_rate = _default_input_samplerate(sd)
+        self._device = _input_device()
+        self._sample_rate = _default_input_samplerate(sd, self._device)
         self._ensure_stream()
         self._open_live_session(self._sample_rate)
         with self._lock:
@@ -938,7 +1030,7 @@ def create_audio_recorder() -> AudioRecorder | TermuxAudioRecorder:
 
 
 # ── STT dispatch ──
-def _live_result(wav_path: str) -> Optional[dict[str, Any]]:
+def _live_result(wav_path: str, hands_free: bool) -> Optional[dict[str, Any]]:
     """The live session's transcript for this take, or None to transcribe the WAV instead.
 
     A failed or empty live result falls back to the file: an empty live transcript over a take the
@@ -946,6 +1038,9 @@ def _live_result(wav_path: str) -> Optional[dict[str, Any]]:
     session = _take_live_session(wav_path)
     if session is None:
         return None
+    if hands_free and speech_check.speech_in(wav_path) is False:
+        session.cancel()
+        return {"success": False, "transcript": "", "error": "No speech in the recording", "no_speech": True}
     result = session.finalize()
     if result.get("success") and (result.get("transcript") or "").strip():
         return result
@@ -954,20 +1049,21 @@ def _live_result(wav_path: str) -> Optional[dict[str, Any]]:
     return None
 
 
-def transcribe_recording(wav_path: str, model: Optional[str] = None) -> dict[str, Any]:
+def transcribe_recording(
+    wav_path: str, model: Optional[str] = None, *, hands_free: bool = False) -> dict[str, Any]:
     """Transcribe a WAV via ``transcribe_audio()``, filtering Whisper hallucinations;
-    returns ``{success, transcript[, error]}``."""
+    returns ``{success, transcript[, error]}``. ``hands_free``: see ``transcribe_audio()``."""
     from speech.transcription.transcriber import transcribe_audio
 
-    result = _live_result(wav_path)
+    result = _live_result(wav_path, hands_free)
     if result is None:
         # transcribe_audio fits oversized recordings under the provider's upload cap itself.
-        result = transcribe_audio(wav_path, model=model, source="voice_mode")
+        result = transcribe_audio(wav_path, model=model, source="voice_mode", hands_free=hands_free)
     # A configured stop phrase always survives: "bye"/"okay" overlap the
     # hallucination blocklist, and swallowing them would make "bye" fail to end the chat.
     if result.get("success"):
         raw_transcript = result.get("transcript", "")
-        if is_whisper_hallucination(raw_transcript) and not is_voice_stop_phrase(raw_transcript):
+        if is_whisper_hallucination(raw_transcript, result.get("model")) and not is_voice_stop_phrase(raw_transcript):
             logger.info("Filtered Whisper hallucination: %r", result["transcript"])
             return {"success": True, "transcript": "", "filtered": True}
     # no_speech = heard no words, not a failure: re-listen quietly instead of
@@ -980,6 +1076,10 @@ def transcribe_recording(wav_path: str, model: Optional[str] = None) -> dict[str
 # ── Audio playback (interruptable) ──
 _active_playback: Optional[subprocess.Popen] = None  # so stop_playback can interrupt it
 _playback_lock = threading.Lock()
+
+
+# Players stop_playback() terminated: their non-zero exit is a cut, not a playback failure.
+_cut_playbacks: "weakref.WeakSet[subprocess.Popen]" = weakref.WeakSet()
 
 
 def _set_active_playback(proc) -> None:
@@ -996,6 +1096,7 @@ def stop_playback() -> None:
         _active_playback = None
     if proc and proc.poll() is None:
         with suppress(Exception):
+            _cut_playbacks.add(proc)  # a cut clip is done: never hand it to the next player
             proc.terminate()
             logger.info("Audio playback interrupted")
     with suppress(Exception):  # also stop sounddevice playback if active
@@ -1050,6 +1151,41 @@ def _play_wav_via_sounddevice(file_path: str) -> bool:
         return False
 
 
+def _play_decoded_on_output_device(file_path: str) -> bool:
+    """Play an MP3/OGG reply on ``voice.output_device``: system players cannot target a device,
+    so decode it to a mono 16-bit WAV (ffmpeg) and play that through sounddevice."""
+    found = locate_command("ffmpeg").command
+    if not found:
+        return False
+    ffmpeg = found[0]
+    wav_path = f"{file_path}.device.wav"
+    proc = None
+    try:
+        proc = subprocess.Popen([ffmpeg, "-y", "-loglevel", "error", "-i", file_path, "-ac", "1",
+                                 "-acodec", "pcm_s16le", wav_path],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL)
+        _set_active_playback(proc)  # a stop during the decode cuts the reply, not just the decode
+        rc = proc.wait(timeout=60)
+        # A cut decode is a finished reply: returning False would hand it to the system players.
+        if proc in _cut_playbacks:
+            return True
+        if rc != 0:
+            logger.debug("decode for voice.output_device failed: ffmpeg exited %d", rc)
+            return False
+        return _play_wav_via_sounddevice(wav_path)
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.debug("decode for voice.output_device failed: %s", e)
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        return False
+    finally:
+        _set_active_playback(None)
+        with suppress(OSError):
+            os.unlink(wav_path)
+
+
 def _wsl_powershell_player_cmd(file_path: str) -> Optional[list[str]]:
     """WSL2 PowerShell fallback player command, or None. Without a PulseAudio bridge
     ffplay/aplay have no device, but Media.SoundPlayer on the host does: convert to a
@@ -1064,7 +1200,7 @@ def _wsl_powershell_player_cmd(file_path: str) -> Optional[list[str]]:
             return subprocess.check_output(cmd, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                                            timeout=3).decode(errors="replace").strip()
 
-        win_tmp_wsl = _out(["wslpath", "-u", _out(["cmd.exe", "/c", "echo %TEMP%"])])
+        win_tmp_wsl = _out(["wslpath", "-u", _out(["cmd.exe", "/c", "echo %TEMP%"])])  # windows-footgun: ok — WSL interop
         if not win_tmp_wsl:
             return None
         wsl_wav = os.path.join(win_tmp_wsl, f"hermes-tts-{uuid.uuid4().hex[:8]}.wav")
@@ -1075,11 +1211,16 @@ def _wsl_powershell_player_cmd(file_path: str) -> Optional[list[str]]:
         ps_script = f"(New-Object Media.SoundPlayer '{win_wav_safe}').PlaySync()"
         ps_cmd = " && ".join([
             shlex.join(["ffmpeg", "-i", file_path, "-f", "wav", wsl_wav, "-loglevel", "quiet", "-y"]),
-            shlex.join(["powershell.exe", "-NoProfile", "-Command", ps_script])])
+            shlex.join(["powershell.exe", "-NoProfile", "-Command", ps_script])])  # windows-footgun: ok — WSL interop
         # /bin/sh full path so the which(cmd[0]) check in the player loop passes.
         return ["/bin/sh", "-c", f"( {ps_cmd} ); rc=$?; {shlex.join(['rm', '-f', wsl_wav])}; exit $rc"]
     except Exception:
         return None  # WSL path resolution failed; fall through to ffplay/aplay
+
+
+def _aplay_supports_file(file_path: str) -> bool:
+    """Return whether bare ``aplay <file>`` can decode this container."""
+    return Path(file_path).suffix.lower() in {".au", ".voc", ".wav", ".wave"}
 
 
 def _system_player_candidates(file_path: str) -> list[list[str]]:
@@ -1090,7 +1231,7 @@ def _system_player_candidates(file_path: str) -> list[list[str]]:
     if ps_cmd:
         players.append(ps_cmd)
     players.append(["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", file_path])
-    if system == "Linux":
+    if system == "Linux" and _aplay_supports_file(file_path):
         players.append(["aplay", "-q", file_path])
     return players
 
@@ -1107,7 +1248,9 @@ def _run_system_player(cmd: list[str]) -> bool:
         _set_active_playback(proc)
         proc.wait(timeout=300)
         rc = proc.returncode
-        if rc == 0:
+        # An interrupted player exits non-zero; falling through then replayed the cut clip in the
+        # next player (aplay on Linux: compressed speech as seconds of full-scale static, #141320).
+        if rc == 0 or proc in _cut_playbacks:
             return True
         # e.g. WSL ffplay/aplay with no audio device — fall through to the next player.
         logger.debug("System player %s exited with code %d, trying next", cmd[0], rc)
@@ -1128,8 +1271,12 @@ def _play_audio_file_impl(file_path: str) -> bool:
         logger.warning("Audio file not found: %s", file_path)
         return False
     # macOS skips sounddevice output (TCC media-library prompt); afplay handles all formats.
-    if file_path.endswith(".wav") and _sounddevice_output_allowed() and _play_wav_via_sounddevice(file_path):
-        return True
+    if _sounddevice_output_allowed():
+        if file_path.endswith(".wav"):
+            if _play_wav_via_sounddevice(file_path):
+                return True
+        elif _output_device() is not None and _play_decoded_on_output_device(file_path):
+            return True
     for cmd in _system_player_candidates(file_path):
         if shutil.which(cmd[0]) and _run_system_player(cmd):
             return True
@@ -1175,7 +1322,11 @@ def listen_for_speech(
 
     from collections import deque
 
-    block = int(SAMPLE_RATE * 0.03)  # 30ms blocks
+    # Native device rate (some devices reject a bare 16 kHz stream, PaErrorCode -9997); the
+    # block is sized off it so every *_blocks count still spans 30 ms of wall clock.
+    device = _input_device()
+    capture_rate = _default_input_samplerate(sd, device)
+    block = int(capture_rate * 0.03)  # 30ms blocks
     calib_blocks = max(1, calibration_ms // 30)
     trip_blocks = max(1, sustained_ms // 30)
     endpoint_blocks = max(1, endpoint_silence_ms // 30)
@@ -1194,7 +1345,8 @@ def listen_for_speech(
     block_idx = 0  # block counter for diagnostic logging
 
     try:
-        with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=block) as stream:
+        with sd.InputStream(device=device, samplerate=capture_rate, channels=1, dtype="int16",
+                            blocksize=block) as stream:
             while not should_stop():
                 data, _ = stream.read(block)
                 rms = float(np.sqrt(np.mean(data.astype(np.float64) ** 2)))
@@ -1292,7 +1444,7 @@ def listen_for_speech(
                     quiet = quiet + 1 if rms < SILENCE_RMS_THRESHOLD else 0
                     if quiet >= endpoint_blocks:
                         break
-                return AudioRecorder._write_wav(np.concatenate(frames, axis=0))
+                return AudioRecorder._write_wav(np.concatenate(frames, axis=0), sample_rate=capture_rate)
     except Exception as e:
         logger.debug("Barge-in listener failed: %s", e)
     return None if capture else False
@@ -1318,18 +1470,22 @@ def _vad_log(msg: str) -> None:
             print(f"[voice-vad] {msg}", file=sys.stderr, flush=True)
 
 
-def _capture_until_quiet(stream, np, block: int, pre_roll, *, endpoint_blocks: int, max_blocks: int) -> str:
+def _capture_until_quiet(stream, np, block: int, pre_roll, *, endpoint_blocks: int, max_blocks: int,
+                         sample_rate: int, cancelled: Optional[Callable[[], bool]] = None) -> Optional[str]:
     """After a trip, read until *endpoint_blocks* of quiet (or *max_blocks*) and write
-    pre-roll + capture to a WAV. Playback was cut by the trigger, so silence endpointing works."""
+    pre-roll + capture to a WAV. Playback was cut by the trigger, so silence endpointing works.
+    ``None`` as soon as *cancelled*: nothing is written."""
     frames: list[Any] = list(pre_roll)
     quiet = 0
     for _ in range(max_blocks):
+        if cancelled is not None and cancelled():
+            return None
         data, _ = stream.read(block)
         frames.append(data.copy())
         quiet = quiet + 1 if _rms(np, data) < SILENCE_RMS_THRESHOLD else 0
         if quiet >= endpoint_blocks:
             break
-    return AudioRecorder._write_wav(np.concatenate(frames, axis=0))
+    return AudioRecorder._write_wav(np.concatenate(frames, axis=0), sample_rate=sample_rate)
 
 
 class _BargeDetector:
@@ -1412,6 +1568,7 @@ def full_duplex_listen(
     on_trigger: Optional[Callable[[str], None]] = None, multiplier: Optional[float] = None,
     sustained_ms: int = 300, calibration_ms: int = 450, grace_ms: int = 500, pre_roll_ms: int = 1200,
     endpoint_silence_ms: int = 1250, max_utterance_ms: int = 30_000,
+    cancelled: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
     """Listen across an ENTIRE agent turn; return the captured interruption WAV path.
 
@@ -1422,13 +1579,16 @@ def full_duplex_listen(
     transients. Trip = >=80% of the last *sustained_ms* blocks above trigger (so
     intra-word dips don't reset). Then ``on_trigger(phase)`` fires and capture runs
     from the *pre_roll_ms* buffer until *endpoint_silence_ms* of quiet. ``None``
-    when *should_stop* ends the turn without speech.
+    when *should_stop* ends the turn without speech, or *cancelled* (voice mode
+    went off) drops a capture under way.
     """
     try:
         sd, np = _import_audio()
     except (ImportError, OSError):
         return None
-    block = int(SAMPLE_RATE * 0.03)  # 30ms blocks
+    device = _input_device()
+    capture_rate = _default_input_samplerate(sd, device)  # see listen_for_speech
+    block = int(capture_rate * 0.03)  # 30ms blocks
     endpoint_blocks = max(1, endpoint_silence_ms // 30)
     detector = _BargeDetector(
         np, mult=float(multiplier) if multiplier else DEFAULT_BARGE_MULTIPLIER,
@@ -1436,7 +1596,8 @@ def full_duplex_listen(
         grace_blocks=max(0, grace_ms // 30))
     pre_roll: deque = deque(maxlen=max(1, pre_roll_ms // 30))
     try:
-        with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=block) as stream:
+        with sd.InputStream(device=device, samplerate=capture_rate, channels=1, dtype="int16",
+                            blocksize=block) as stream:
             while not should_stop():
                 data, _ = stream.read(block)
                 pre_roll.append(data.copy())
@@ -1450,7 +1611,8 @@ def full_duplex_listen(
                     except Exception as e:
                         logger.debug("full-duplex trigger callback failed: %s", e)
                 return _capture_until_quiet(stream, np, block, pre_roll, endpoint_blocks=endpoint_blocks,
-                                            max_blocks=max(1, max_utterance_ms // 30))
+                                            max_blocks=max(1, max_utterance_ms // 30), sample_rate=capture_rate,
+                                            cancelled=cancelled)
     except Exception as e:
         logger.debug("Full-duplex listener failed: %s", e)
     return None
@@ -1486,7 +1648,7 @@ def _check_plugin_stt_provider(provider: str) -> bool:
 
 # STT providers handled natively by speech.transcription.transcriber -> status label.
 _NATIVE_STT_LABELS = {
-    "local": "local faster-whisper",
+    "local": "on this machine",
     "local_command": "local command",
     "groq": "Groq",
     "openai": "OpenAI",
@@ -1494,17 +1656,20 @@ _NATIVE_STT_LABELS = {
     "xai": "xAI Grok STT",
     "elevenlabs": "ElevenLabs Scribe",
     "deepinfra": "DeepInfra",
+    "gemini": "Google Gemini",
 }
 
 
-def check_voice_requirements() -> dict[str, Any]:
+def check_voice_requirements(*, list_devices: bool = False) -> dict[str, Any]:
     """Check voice mode requirements: ``{available, audio_available, stt_available,
-    missing_packages, details, environment}``."""
+    missing_packages, details, environment}``. ``list_devices`` (``/voice status`` only, never the
+    record path) appends the configured input/output device and the PortAudio device list, and installs
+    nothing: an install rebuilds the environment and prints over a running prompt."""
     from speech.transcription.transcriber import (
-        _get_provider, _load_stt_config, _resolve_command_stt_provider_config, is_stt_enabled)
+        _action_provider, _load_stt_config, _resolve_command_stt_provider_config, is_stt_enabled)
     stt_config = _load_stt_config()
     stt_enabled = is_stt_enabled(stt_config)
-    stt_provider = _get_provider(stt_config)
+    stt_provider = _action_provider(stt_config)  # a local engine may still install on first use
     stt_label = None  # "OK (...)" once a native / command / plugin provider resolves
     if stt_provider in _NATIVE_STT_LABELS:
         stt_label = f"OK ({_NATIVE_STT_LABELS[stt_provider]})"
@@ -1515,19 +1680,22 @@ def check_voice_requirements() -> dict[str, Any]:
     stt_available = stt_enabled and stt_label is not None
 
     termux_capture = _termux_voice_capture_available()
-    has_audio = _audio_available() or termux_capture
-    env_check = detect_audio_environment()
+    allow_install = not list_devices
+    has_audio = _audio_available(allow_install=allow_install) or termux_capture
+    env_check = detect_audio_environment(allow_install=allow_install)
     details = [
         "Audio capture: OK (Termux:API microphone)" if termux_capture
         else "Audio capture: OK" if has_audio
-        else f"Audio capture: MISSING ({_audio_unavailable_reason()})",
+        else f"Audio capture: MISSING ({_audio_unavailable_reason(allow_install=allow_install)})",
         "STT provider: DISABLED in config (stt.enabled: false)" if not stt_enabled
         else f"STT provider: {stt_label}" if stt_label
         else ("STT provider: MISSING (run `hermes tools` and configure "
-              "Speech-to-Text: Local Whisper or a cloud provider)"),
+              "Speech-to-Text: Local transcription or a cloud provider)"),
     ]
     details += [f"Environment: {w}" for w in env_check["warnings"]]
     details += [f"Environment: {n}" for n in env_check.get("notices", [])]
+    if list_devices and has_audio and not termux_capture:
+        details += _describe_audio_devices()
     return {
         "available": has_audio and stt_available and env_check["available"],
         "audio_available": has_audio,
@@ -1543,7 +1711,7 @@ def cleanup_temp_recordings(max_age_seconds: int = 3600) -> int:
     """Remove ``recording_*.wav`` temp files older than *max_age_seconds*; returns the count."""
     from utils import unlink_files_older_than
 
-    deleted = unlink_files_older_than(_TEMP_DIR, "recording_*.wav", max_age_seconds)
+    deleted = unlink_files_older_than(_recordings_dir(), "recording_*.wav", max_age_seconds)
     if deleted:
         logger.debug("Cleaned up %d old voice recordings", deleted)
     return deleted

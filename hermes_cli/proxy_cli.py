@@ -151,9 +151,10 @@ def _setup_mint_tokens(console: Console, args: argparse.Namespace):
     _step(console, 3, "Mint proxy tokens for known providers")
     available_env_names: list[str] = []
     if args.from_bitwarden:
-        available_env_names = _bitwarden_env_names(console)
-        if available_env_names is None:
+        bw_names = _bitwarden_env_names(console)
+        if bw_names is None:
             return None
+        available_env_names = bw_names
     else:
         # Operators commonly keep provider keys only in ~/.hermes/.env (loaded when the agent
         # runs, NOT exported into an interactive shell); backfill so discovery sees them.

@@ -6,7 +6,9 @@ parses subcommands and mutates goal state. It never changes conversation history
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import hashlib
 import logging
+import re
 from typing import Callable
 
 from hermes_cli import goals
@@ -21,6 +23,29 @@ class GoalCommandResult:
     kickoff: bool = False
     clear_pending: str | None = None
     error: bool = False
+
+
+def resume_token(state, prompt: str) -> str:
+    """Bind a Desktop resume to its round and the exact generated suffix after any file refs."""
+    digest = hashlib.sha256(prompt.encode()).hexdigest()
+    return f"{state.created_at}:{state.resumed_at}:{len(prompt)}:{digest}"
+
+
+def refresh_resume(mgr, text: str, token: str, *, media: bool = False) -> str | None:
+    """None cancels only a verified generated prompt with no remaining user content."""
+    match = re.fullmatch(r"(\d+(?:\.\d+)?):(\d+(?:\.\d+)?):([1-9][0-9]{0,8}):([a-f0-9]{64})", token)
+    if not match:
+        return text
+    size = int(match[3])
+    prefix, generated = text[:-size], text[-size:]
+    if len(generated) != size or hashlib.sha256(generated.encode()).hexdigest() != match[4]:
+        return text
+    # Desktop prepends context references. Any other prefix is an edit, not a generated send.
+    if prefix and not re.fullmatch(r"(?:@\w+:[^\n]+\n)+\n", prefix):
+        return text
+    if mgr.state and resume_token(mgr.state, generated) == token and (prompt := mgr.next_continuation_prompt()):
+        return prefix + prompt
+    return prefix.removesuffix("\n\n") or ("What's in this attachment?" if media else None)
 
 
 def _english(key, default, **values):
@@ -44,12 +69,23 @@ def _pause(mgr, arg, render):
     )
 
 
+# Most turns one ``/goal continue <N>`` round may grant.
+_MAX_CONTINUE_TURNS = 1000
+
+
 def _resume(mgr, arg, render):
-    state = mgr.resume()
+    """``/goal resume|continue [N]``: keep unused turns or grant a new budget."""
+    turns = int(arg) if arg else None
+    if turns is not None and not 1 <= turns <= _MAX_CONTINUE_TURNS:
+        return GoalCommandResult(render("gateway.goal.continue_range", "/goal continue: N must be 1-{max} turns.",
+                                        max=_MAX_CONTINUE_TURNS), error=True)
+    state = mgr.resume(max_turns=turns)
     if state is None:
         return GoalCommandResult(render("gateway.goal.no_resume", "No goal to resume."))
-    return GoalCommandResult(render("gateway.goal.resumed", "▶ Goal resumed: {goal}", goal=state.goal),
-                             prompt=mgr.next_continuation_prompt())
+    resumed = render("gateway.goal.resumed", "▶ Goal resumed: {goal}", goal=state.goal)
+    budget = render("gateway.goal.round_budget", "{turns} more turns before it pauses again.",
+                    turns=state.max_turns - state.turns_used)
+    return GoalCommandResult(f"{resumed}\n{budget}", prompt=mgr.next_continuation_prompt())
 
 
 def _clear(mgr, arg, render):
@@ -78,11 +114,26 @@ def _wait(mgr, arg):
     return GoalCommandResult(f"⏳ Goal parked on pid {pid}{suffix}. Loop pauses until it exits.")
 
 
+# Value: a double- or single-quoted path (kept whole) or a bare comma-separated list.
+_FREEZE_FLAG = re.compile(r"""--freeze(?:=|\s+)(?:"([^"]*)"|'([^']*)'|(\S+))\s*""")
+
+
 def _gate_add(mgr, arg):
-    gate = mgr.add_gate(arg)
+    # Leading ``--freeze <path>[,<path>]`` flags (repeatable); everything after them is the command.
+    freeze: list[str] = []
+    while match := _FREEZE_FLAG.match(arg):
+        quoted = match.group(1) if match.group(1) is not None else match.group(2)
+        values = [quoted] if quoted is not None else match.group(3).split(",")
+        if not all(values):
+            # Dropping it would add the gate with less protection than was asked for.
+            raise ValueError("--freeze needs a path")
+        freeze.extend(values)
+        arg = arg[match.end():]
+    gate = mgr.add_gate(arg, freeze=freeze) if freeze else mgr.add_gate(arg)
+    frozen = (f" Frozen: {', '.join(gate.frozen)} (any edit to them fails the gate)." if freeze else "")
     return GoalCommandResult(f"⚿ Gate added: $ {gate.command} "
                              f"({gate.max_retries} retries, {gate.timeout_seconds}s timeout). "
-                             "It must pass before the goal can complete.")
+                             f"It must pass before the goal can complete.{frozen}")
 
 
 def _gate_remove(mgr, arg):
@@ -133,12 +184,15 @@ _GATE_HANDLERS = {"add": _gate_add, "remove": _gate_remove, "rm": _gate_remove, 
 _EXACT_HANDLERS = {
     "": _status, "status": _status, "show": _show, "pause": _pause,
     "resume": _resume, "continue": _resume, "unpause": _resume,
-    "clear": _clear, "stop": _clear, "done": _clear, "unwait": _unwait, "subgoals": _subgoals,
+    # Without "cancel" here, `/goal cancel` REPLACED the goal with the objective "cancel" and kicked off work on it.
+    "clear": _clear, "stop": _clear, "done": _clear, "cancel": _clear, "unwait": _unwait, "subgoals": _subgoals,
 }
 # Non-destructive control verbs: with trailing words the verb still wins, so
 # `/goal resume last goal` resumes instead of silently replacing the goal text.
-# clear/stop/done stay out — guessing wrong would end a goal the user meant to keep.
+# clear/stop/done/cancel stay out — guessing wrong would end a goal the user meant to keep.
 _BARE_CONTROL_VERBS = frozenset({"resume", "continue", "unpause", "pause", "status", "show", "unwait", "subgoals"})
+_RESUME_VERBS = frozenset({"resume", "continue", "unpause"})
+_TURN_COUNT = re.compile(r"[+-]?\d+")
 # First words that make a command goal control (the gateway busy path dispatches these).
 _CONTROL_FIRST_WORDS = _BARE_CONTROL_VERBS | {"wait", "gate", *_SUBGOAL_HANDLERS}
 
@@ -157,7 +211,8 @@ def _gate(mgr, arg, authorize_gate):
     verb, rest = tokens[0].lower(), tokens[1].strip() if len(tokens) > 1 else ""
     handler = _GATE_HANDLERS.get(verb)
     if handler is None or (verb == "clear" and rest) or (verb != "clear" and not rest):
-        return GoalCommandResult("Usage: /goal gate [list | add <command> | remove <N> | clear]", error=True)
+        return GoalCommandResult("Usage: /goal gate [list | add [--freeze <path>] <command> | remove <N> | clear]",
+                                 error=True)
     # Gates run shell commands without a later approval. The adapter must explicitly
     # authorize creation; recovery commands remain available to non-admin senders.
     if verb == "add" and (denial := authorize_gate()):
@@ -169,7 +224,7 @@ def _gate(mgr, arg, authorize_gate):
         return GoalCommandResult(f"/goal gate {operation}: {exc}", error=True)
 
 
-def _set(mgr, arg, *, drafting, last_user_message, render, progress):
+def _set(mgr, arg, *, drafting, last_user_message, render, progress, expand=None):
     if drafting:
         if not arg:
             return GoalCommandResult("Usage: /goal draft <objective in plain language>", error=True)
@@ -185,9 +240,12 @@ def _set(mgr, arg, *, drafting, last_user_message, render, progress):
         headline, contract = goals.parse_contract(arg)
         contract = contract if not contract.is_empty() else None
     previous = mgr.state.goal if mgr.has_goal() else ""
-    state = mgr.set(headline or arg, contract=contract)
+    typed = headline or arg
+    if expand and contract:
+        contract = replace(contract, **{field: expand(text) for field, text in contract.to_dict().items()})
+    state = mgr.set(expand(typed) if expand else typed, contract=contract)
     output = render("gateway.goal.set", "⊙ Goal set ({budget}-turn budget): {goal}",
-                    budget=state.max_turns, goal=state.goal)
+                    budget=state.max_turns, goal=typed if expand else state.goal)
     if previous and previous != state.goal:
         output += f"\n(replaced the previous goal)\n  was: {previous}"
     if state.has_contract():
@@ -204,7 +262,10 @@ def _set(mgr, arg, *, drafting, last_user_message, render, progress):
         output += (f"\nAfter each turn, a judge model checks if the goal is done{against}. "
                    "Hermes keeps working until it is, you pause/clear it, or the budget is "
                    "exhausted. Use /goal status, /goal show, /goal pause, /goal resume, /goal clear.")
-    return GoalCommandResult(output, goals.goal_kick_prompt(state.goal, last_user_message), kickoff=True)
+    prompt = goals.goal_kick_prompt(state.goal, last_user_message)
+    if expand and prompt == state.goal:
+        prompt = typed  # still folded: the input loop expands it after its own "/" and "!" checks
+    return GoalCommandResult(output, prompt, kickoff=True)
 
 
 def is_subgoal_form(arg: str) -> bool:
@@ -224,9 +285,10 @@ def is_goal_control(arg: str) -> bool:
 def dispatch_goal_command(
     mgr: goals.GoalManager, arg: str, *, authorize_gate: Callable[[], str | None],
     last_user_message=None, render: Callable = _english,
-    progress: Callable[[str], None] | None = None,
+    progress: Callable[[str], None] | None = None, expand: Callable[[str], str] | None = None,
 ) -> GoalCommandResult:
     """Apply one command. ``authorize_gate`` returns a denial or None (explicit approval).
+    ``expand`` unfolds collapsed pastes in a new goal's text, after the verbs are read from what was typed.
 
     Synchronous like GoalManager: async adapters run this off-loop with copied
     ContextVars so draft credentials and persisted I/O stay in the caller's profile.
@@ -240,9 +302,12 @@ def dispatch_goal_command(
         if verb == "--":
             # Verbatim goal text for goals that start with a control word (`/goal -- pause the cron`).
             return _set(mgr, rest, drafting=False, last_user_message=last_user_message,
-                        render=render, progress=progress)
+                        render=render, progress=progress, expand=expand)
         if handler := _EXACT_HANDLERS.get(arg.lower()):
             return handler(mgr, "", render)
+        # A count, signed or not, is a count: `continue -1` is refused, never a bare resume.
+        if verb in _RESUME_VERBS and _TURN_COUNT.fullmatch(rest):
+            return _resume(mgr, rest, render)
         if verb in _BARE_CONTROL_VERBS:
             return _bare_control(mgr, verb, rest, render)
         if verb == "wait":
@@ -258,7 +323,7 @@ def dispatch_goal_command(
             return subgoal_handler(mgr, rest, render)
         return _set(mgr, rest if verb == "draft" else arg,
                     drafting=verb == "draft", last_user_message=last_user_message,
-                    render=render, progress=progress)
+                    render=render, progress=progress, expand=None if verb == "draft" else expand)
     except (RuntimeError, ValueError, IndexError) as exc:
         output = (render("gateway.goal.invalid", "Invalid goal: {error}", error=str(exc))
                   if prefix == "Invalid goal" else f"{prefix}: {exc}")

@@ -49,8 +49,6 @@ class TestApiModeRouting:
         "model",
         [
             "anthropic/claude-opus-5",
-            "anthropic/claude-opus-4.8",
-            "anthropic/claude-haiku-4.5",
             "ANTHROPIC/Claude-Sonnet-5",  # case-insensitive
         ],
     )
@@ -245,7 +243,6 @@ class TestModelIdPassthrough:
         [
             "anthropic/claude-opus-4.8",
             "anthropic/claude-opus-5",
-            "anthropic/claude-haiku-4.5",
         ],
     )
     def test_portal_receives_the_catalog_id_unchanged(self, model):

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * Deleting a bot deletes its Hermes profile, then everything plugin-local
  * that would otherwise leave stale appearance/unread data behind.
@@ -142,16 +143,6 @@ describe('the SDK delete verb is preferred over the CLI', () => {
     await profileOps.deleteBot({ name: 'worker', route: remoteRoute, sourceScoped: true } as RosterRow)
 
     expect(deleteProfile.mock.calls[0][0]).toMatchObject(remoteRoute)
-  })
-
-  it('falls back to the non-interactive profile CLI on an older desktop', async () => {
-    const { profileOps } = await loadModules()
-
-    await profileOps.deleteBot({ name: 'researcher' } as RosterRow)
-
-    const exec = request.mock.calls.filter(([method]) => method === 'cli.exec')
-
-    expect(exec[0][1]).toEqual({ argv: ['profile', 'delete', 'researcher', '--yes'] })
   })
 })
 

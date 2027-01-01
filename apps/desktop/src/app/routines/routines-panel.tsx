@@ -1,13 +1,25 @@
 import { useState } from 'react'
 
+import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { SearchField } from '@/components/ui/search-field'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Tip } from '@/components/ui/tooltip'
 import type { CronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 
-import { filterRoutines, groupRoutines, ROUTINE_GROUPS, routineStatus, routineTitle } from './routine-model'
-import { AgentTag, StatusChip, useAgentLabel } from './routine-parts'
+import { PageCard, PageSection } from '../redesign/page-section'
+
+import { dismissRoutineFailure } from './routine-dismissal'
+import {
+  filterRoutines,
+  groupRoutines,
+  ROUTINE_GROUPS,
+  routineFailureDismissible,
+  routineStatus,
+  routineTitle
+} from './routine-model'
+import { AgentTag, StatusChip, useOwnerLabel } from './routine-parts'
 import { describeSchedule } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
@@ -29,20 +41,20 @@ interface RoutineGroupsProps {
 export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
   const { locale, t } = useI18n()
   const copy = useRoutinesCopy()
-  const agentLabel = useAgentLabel()
+  const ownerLabel = useOwnerLabel()
   const [query, setQuery] = useState('')
-  const groups = groupRoutines(filterRoutines(source.jobs, query, agentLabel))
+  const groups = groupRoutines(filterRoutines(source.jobs, query, ownerLabel))
   const searching = source.jobs.length >= SEARCH_FROM
   const words = { copy, dayName: (day: string) => t.cron.days[day] ?? day, locale }
 
   if (source.loading) {
     return (
       <div aria-hidden className="routines-sections">
-        <div className="routines-surface routines-panel-skeleton">
+        <PageCard className="routines-panel-skeleton">
           {Array.from({ length: 4 }, (_, index) => (
             <Skeleton className="h-4 w-56 max-w-full" key={index} />
           ))}
-        </div>
+        </PageCard>
       </div>
     )
   }
@@ -65,12 +77,8 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
       )}
       {ROUTINE_GROUPS.map(group =>
         groups[group].length ? (
-          <section className="routines-section" key={group}>
-            <div className="routines-section-head">
-              <h2>{copy.groups[group]}</h2>
-              <span className="routines-section-count">{groups[group].length}</span>
-            </div>
-            <div className="routines-surface">
+          <PageSection className="routines-section" key={group} meta={groups[group].length} title={copy.groups[group]}>
+            <PageCard className="routines-surface-card">
               {groups[group].map(job => {
                 const status = routineStatus(job, actions.isLive(job))
                 const schedule = describeSchedule(job.schedule, words, job.next_run_at)
@@ -78,27 +86,44 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
                   status === 'failed' || status === 'overdue' || status === 'delivery' || status === 'running'
 
                 return (
-                  <button
-                    aria-current={sameRoutine(job, shown && refOf(shown)) ? 'page' : undefined}
-                    className="routines-row"
-                    key={routineKey(job)}
-                    onClick={() => selectRoutine(refOf(job))}
-                    type="button"
-                  >
-                    <span className="routines-row-copy">
-                      <span className="routines-row-title">{routineTitle(job)}</span>
-                      {schedule && <span className="routines-row-schedule">{schedule}</span>}
-                    </span>
-                    <span className="routines-row-meta">
-                      {showChip ? <StatusChip status={status} /> : <span className="sr-only">{copy.status[status]}</span>}
-                      <AgentTag label={agentLabel(job.profile ?? '')} />
-                      <Codicon aria-hidden className="routines-row-chevron" name="chevron-right" />
-                    </span>
-                  </button>
+                  <div className="routines-row-item" key={routineKey(job)}>
+                    <button
+                      aria-current={sameRoutine(job, shown && refOf(shown)) ? 'page' : undefined}
+                      className="routines-row portal-row-bleed-hover"
+                      onClick={() => selectRoutine(refOf(job))}
+                      type="button"
+                    >
+                      <span className="routines-row-copy">
+                        <span className="routines-row-title">{routineTitle(job)}</span>
+                        {schedule && <span className="routines-row-schedule">{schedule}</span>}
+                      </span>
+                      <span className="routines-row-meta">
+                        {showChip ? (
+                          <StatusChip status={status} />
+                        ) : (
+                          <span className="sr-only">{copy.status[status]}</span>
+                        )}
+                        <AgentTag label={ownerLabel(job)} />
+                        <Codicon aria-hidden className="routines-row-chevron" name="chevron-right" />
+                      </span>
+                    </button>
+                    {routineFailureDismissible(job) && !actions.isLive(job) && (
+                      <Tip label={copy.actions.dismissHint}>
+                        <Button
+                          aria-label={`${copy.actions.dismiss}: ${routineTitle(job)}`}
+                          onClick={() => dismissRoutineFailure(job)}
+                          size="icon-sm"
+                          variant="ghost"
+                        >
+                          <Codicon name="close" />
+                        </Button>
+                      </Tip>
+                    )}
+                  </div>
                 )
               })}
-            </div>
-          </section>
+            </PageCard>
+          </PageSection>
         ) : null
       )}
     </div>

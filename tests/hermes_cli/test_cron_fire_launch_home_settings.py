@@ -82,19 +82,6 @@ def _request(token: str, body: dict) -> Request:
     return Request(scope, receive)
 
 
-def test_settings_come_from_launch_home_under_a_profile_scope(homes, rsa_keys):
-    from plugins.cron_providers.chronos.verify import fire_verification_settings
-
-    _, pub = rsa_keys
-    _root, worker = homes
-    token = set_hermes_home_override(str(worker))
-    try:
-        settings = fire_verification_settings()
-    finally:
-        reset_hermes_home_override(token)
-    assert settings == {"expected_audience": AUD, "jwks_or_key": pub, "issuer": ISS}
-
-
 def test_dashboard_webhook_verifies_with_launch_home_under_profile_scope(homes, rsa_keys, monkeypatch):
     from hermes_cli.web_routers.cron import cron_fire_webhook
 

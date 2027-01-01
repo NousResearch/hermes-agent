@@ -13,10 +13,12 @@ import os
 import re
 import site
 import sys
+import threading
 from pathlib import Path
 
 from pm.environments import (
-    install_state_dir, payload_venv, selected_venv, site_packages, venv_bin_dir, venv_python_version)
+    install_state_dir, payload_venv, selected_venv, site_import_paths, site_packages, venv_bin_dir,
+    venv_python_version)
 
 
 def running_environment(project_root: Path) -> Path | None:
@@ -52,22 +54,33 @@ def _shipped_environment(project_root: Path) -> Path | None:
 
 def _distributions(environment: Path) -> dict[str, importlib.metadata.Distribution]:
     return {re.sub(r"[-_.]+", "-", dist.metadata["Name"]).lower(): dist
-            for dist in importlib.metadata.distributions(path=[str(site_packages(environment))])}
+            for dist in importlib.metadata.distributions(path=site_import_paths(site_packages(environment)))}
+
+
+_adopted_from: list[Path] = []  # generations this process left behind: modules it loaded still read from them
+_adopt_lock = threading.Lock()
 
 
 def _loaded_from_changed(previous: Path, selected: Path) -> list[str]:
-    """Modules loaded from a distribution whose version changed or disappeared, read from RECORD."""
+    """Modules loaded from a distribution whose version changed or disappeared, read from RECORD. Every
+    generation this process imported from counts, not only *previous*: after one adoption, a module the
+    boot generation loaded still runs from there."""
     new = _distributions(selected)
-    changed = set()
-    for name, dist in _distributions(previous).items():
-        if name not in new or new[name].version != dist.version:
-            changed.update(Path(str(dist.locate_file(file))).resolve() for file in dist.files or ())
-    roots = (str(site_packages(previous)), str(site_packages(previous).resolve()))
     loaded = []
-    for name, module in list(sys.modules.items()):
-        file = getattr(module, "__file__", None)
-        if isinstance(file, str) and file.startswith(roots) and Path(file).resolve() in changed:
-            loaded.append(name)
+    for source in dict.fromkeys([*_adopted_from, previous]):
+        changed = set()
+        for name, dist in _distributions(source).items():
+            if name not in new or new[name].version != dist.version:
+                changed.update(Path(str(dist.locate_file(file))).resolve() for file in dist.files or ())
+        roots = (str(site_packages(source)), str(site_packages(source).resolve()))
+        for name, module in list(sys.modules.items()):
+            file = getattr(module, "__file__", None)
+            if not isinstance(file, str) or not file.startswith(roots):
+                continue
+            path = Path(file).resolve()
+            # A packed module runs from the .pyc beside its source; RECORD lists the source.
+            if path in changed or path.with_suffix(".py") in changed:
+                loaded.append(name)
     return loaded
 
 
@@ -78,6 +91,11 @@ def _replace(value: str, old: Path, new: Path) -> str:
 
 def adopt(previous: Path, selected: Path, running: Path) -> bool:
     """Swap this process from ``previous`` onto ``selected``; False means only a restart can load it."""
+    with _adopt_lock:  # two loaders adopting at once must not both swap from the same generation
+        return _adopt(previous, selected, running)
+
+
+def _adopt(previous: Path, selected: Path, running: Path) -> bool:
     from hermes_cli.runtime_state import lease_generation
 
     if running.resolve() != previous.resolve():
@@ -90,7 +108,8 @@ def adopt(previous: Path, selected: Path, running: Path) -> bool:
         return False
     lease_generation(selected)  # The old lease stays: loaded modules keep reading from it.
     old, new = site_packages(previous), site_packages(selected)
-    sys.path[:] = [str(new) if entry and Path(entry).resolve() == old.resolve() else entry for entry in sys.path]
+    sys.path[:] = [str(new) if entry and Path(entry).resolve() == old.resolve() else entry for entry in sys.path
+                   if not (entry.endswith(".hpkg") and Path(entry).resolve().parent == old.resolve())]
     known = {pth.name for pth in old.glob("*.pth")}
     for pth in sorted(new.glob("*.pth")):
         if pth.name not in known:
@@ -99,6 +118,7 @@ def adopt(previous: Path, selected: Path, running: Path) -> bool:
         os.environ["PYTHONPATH"] = _replace(os.environ["PYTHONPATH"], old, new)
     os.environ["PATH"] = _replace(os.environ.get("PATH", ""), venv_bin_dir(previous), venv_bin_dir(selected))
     importlib.invalidate_caches()
+    _adopted_from.append(previous)
     return True
 
 

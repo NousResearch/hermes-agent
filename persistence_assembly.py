@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import inspect
 import logging
+import queue
 import re
 import threading
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
@@ -24,12 +26,16 @@ from typing import Any, Callable, Iterator, Mapping, Optional
 from persistence import ProfileScope, StorageHealth
 from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported, ProfileRepairAdmin, StoreAdmin
 from persistence.core.backend import PersistenceStore
+from persistence.core.context import _canonical_dir
 
 __all__ = [
     "Persistence",
     "close_all_stores",
     "close_stores_under",
+    "close_when_collected",
+    "ensure_collected_reaper",
     "live_stores",
+    "open_long_read",
     "open_persistence",
     "open_persistence_reader",
     "open_profile_repair",
@@ -40,10 +46,18 @@ __all__ = [
     "store_home_key",
     "store_location",
     "store_owner_name",
+    "store_schema_version",
     "transcript_write_patience_s",
 ]
 
 _KNOWN_PROVIDERS = ("sqlite",)
+
+
+def store_schema_version() -> int | None:
+    """Return the active store backend's integer schema version, or None if unavailable."""
+    from persistence.sqlite._schema_ddl import SCHEMA_VERSION
+
+    return int(SCHEMA_VERSION)
 
 
 def transcript_write_patience_s() -> float:
@@ -88,11 +102,15 @@ class Persistence:
             raise AttributeError(name)
         return getattr(self._bound_store(), name)
 
+    def require_open(self) -> None:
+        """Raise ``RuntimeError`` once ``close`` has run, as every read through this handle does."""
+        if self._release is None:
+            raise RuntimeError("persistence handle used after close")
+
     def _bound_store(self) -> Any:
         """The bound store, bound now if this is the first use; raises after ``close``."""
         with self._lock:
-            if self._release is None:
-                raise RuntimeError("persistence handle used after close")
+            self.require_open()
             if self._store is None:
                 self._store = self._bind()
             return self._store
@@ -114,6 +132,48 @@ class Persistence:
         self.close()
 
 
+# Store handles whose owner was collected before closing them. A finalizer runs on whatever thread the collector does,
+# which can hold a lock the release takes (the handle's, the shared-backend cache's, the registry's, a path's lifecycle
+# lock, the read budget's, the WAL guard's), so it only puts the handle here (SimpleQueue.put is safe in a finalizer)
+# and the reaper thread closes it, holding no lock.
+_collected: queue.SimpleQueue[Any] = queue.SimpleQueue()
+_reaper: Optional[threading.Thread] = None
+_reaper_lock = threading.Lock()
+# Bound at import: a caller that later swaps threading.Thread for a synchronous stand-in (a test fixture) would
+# otherwise run the reaper's endless loop on its own thread at its first writable open.
+_ReaperThread = threading.Thread
+
+
+def _reap_collected() -> None:
+    """The reaper: close each queued handle as it arrives, logging (never raising) a failed release."""
+    while True:
+        handle = _collected.get()
+        try:
+            handle.close()
+        except Exception:  # health: allow BLE001 -- a collected handle has no caller to raise to
+            logging.getLogger("hermes_state").debug("Releasing a collected store handle failed", exc_info=True)
+        del handle  # never pin a released handle while waiting for the next one
+
+
+def ensure_collected_reaper() -> None:
+    """Start the reaper at the first need, or again whenever it isn't running."""
+    global _reaper
+    with _reaper_lock:
+        if _reaper is None or not _reaper.is_alive():
+            # health: allow HX012 -- the reaper releases handles on every profile's store and reads no profile state
+            _reaper = _ReaperThread(target=_reap_collected, name="sessiondb-reaper", daemon=True)
+            _reaper.start()
+
+
+def close_when_collected(owner: Any, handle: Any) -> weakref.finalize:
+    """Have ``handle`` closed once ``owner`` is collected. Never pass a store handle's ``close`` to
+    ``weakref.finalize`` itself: it would run on the collector's thread, inside any lock that thread holds."""
+    ensure_collected_reaper()
+    reference = weakref.finalize(owner, _collected.put, handle)
+    reference.atexit = False
+    return reference
+
+
 def profile_scope(profile: Optional[str] = None, *, home: Optional[Path] = None) -> ProfileScope:
     """The scope a target names: an explicit ``home`` first, then a named profile under the default root, then the
     current home. Only a named profile's own home carries its name; any other target is its own root, labelled
@@ -128,11 +188,11 @@ def profile_scope(profile: Optional[str] = None, *, home: Optional[Path] = None)
         target = get_default_hermes_root()
     else:
         target = get_hermes_home()
-    canonical = target.expanduser().resolve(strict=False)
+    canonical = _canonical_dir(target)  # the scope's own memoised resolve: this runs per watcher tick
     name = profile_name_for_home(canonical)
     if name is not None and name != "default" and (named_profile_home(canonical) or canonical) == canonical:
-        return ProfileScope(profile_dir=canonical, name=name)
-    return ProfileScope(profile_dir=canonical, name="default")
+        return ProfileScope(profile_dir=canonical, name=name, canonical=True)
+    return ProfileScope(profile_dir=canonical, name="default", canonical=True)
 
 
 def store_owner_name(profile_dir: Path) -> Optional[str]:
@@ -187,12 +247,14 @@ def _provider_for_home(home: Path) -> str:
 
 
 def _assemble(provider: str, stores: Mapping[str, Path], *, read_only: bool = False,
-              read_patience_s: Optional[float] = None, check_drift: bool = False) -> Any:
+              read_patience_s: Optional[float] = None, check_drift: bool = False,
+              record_init_error: bool = True) -> Any:
     """The one provider branch."""
     if provider == "sqlite":
         from persistence.sqlite import SQLiteBackend
 
-        return SQLiteBackend(stores, read_only=read_only, read_patience_s=read_patience_s, check_drift=check_drift)
+        return SQLiteBackend(stores, read_only=read_only, read_patience_s=read_patience_s, check_drift=check_drift,
+                             record_init_error=record_init_error)
     raise ValueError(f"unknown persistence provider {provider!r}")
 
 
@@ -242,7 +304,7 @@ def open_persistence(scope: ProfileScope, *, eager: bool = False) -> Persistence
 
 @contextmanager
 def open_persistence_reader(target: str | Path, *, patience_s: Optional[float] = None,
-                            check_drift: bool = False) -> Iterator[Persistence]:
+                            check_drift: bool = False, record_init_error: bool = True) -> Iterator[Persistence]:
     """An owned, read-only handle over one target, closed on exit or by its ``close``.
 
     ``target`` is a profile name, a Hermes home directory, or a database file (a ``state.db`` path or any existing
@@ -253,7 +315,8 @@ def open_persistence_reader(target: str | Path, *, patience_s: Optional[float] =
     With ``check_drift`` the handle's connection, when it opens (``ready()`` or the first repository read; fetching a
     repository such as ``reader.sessions`` opens nothing), also runs ``StoreAdmin.schema_drift_reason``'s probe and
     raises ``DeclarativeDrift`` with that reason, so a browse needs no second connection for it. Such a handle also
-    reports every open failure to its caller only and leaves the process's last session-store init error alone."""
+    reports every open failure to its caller only and leaves the process's last session-store init error alone;
+    ``record_init_error=False`` does that alone, without the drift probe."""
     path = target if isinstance(target, Path) and (target.name == "state.db" or target.is_file()) else None
     if isinstance(target, Path):
         scope = profile_scope(home=path.parent if path is not None else target)
@@ -264,7 +327,8 @@ def open_persistence_reader(target: str | Path, *, patience_s: Optional[float] =
 
     def bind() -> Any:
         backend = _assemble(_provider_for_home(scope.profile_dir), {scope.hermes_home_key: store}, read_only=True,
-                            read_patience_s=patience_s, check_drift=check_drift)
+                            read_patience_s=patience_s, check_drift=check_drift,
+                            record_init_error=record_init_error)
         backends.append(backend)
         return backend.open(scope)
 
@@ -274,6 +338,40 @@ def open_persistence_reader(target: str | Path, *, patience_s: Optional[float] =
 
     with Persistence(scope, read_only=True, bind=bind, release=release) as handle:
         yield handle
+
+
+@contextmanager
+def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[Any]:
+    """A handle for one long read of ``db``'s store that leaves the store's writer free: a side read-only handle on
+    the store's file, or ``db`` itself when one is not safe or cannot open.
+
+    ``db`` is yielded when it is not a writable ``Persistence``, its store has no file yet or is not a SQLite store, or
+    ``persistence.sqlite.long_read.side_reader`` yields no reader (not WAL, no free side-reader slot or descriptors,
+    or the open failed). A closed ``db`` raises ``RuntimeError`` as its own reads do. A failed open is logged at debug
+    and is never recorded as the store's init error. ``patience_s`` is the side reader's lock wait (see
+    ``open_persistence_reader``). The side reader closes when the block exits."""
+    path = store_location(db.scope) if isinstance(db, Persistence) and not db.read_only else None
+    if path is not None:
+        db.require_open()
+    if path is None or not path.is_file():
+        yield db
+        return
+    try:
+        provider = _provider_for_home(db.scope.profile_dir)
+    except (OSError, ValueError):
+        yield db
+        return
+    if provider != "sqlite":
+        yield db
+        return
+    from persistence.sqlite.long_read import side_reader
+
+    with side_reader(
+        path,
+        lambda: open_persistence_reader(path, patience_s=patience_s, record_init_error=False),
+        lambda r: r._bound_store(),
+    ) as reader:
+        yield db if reader is None else reader
 
 
 def _admin_door(provider: str, stores: Mapping[str, Path], read_only: bool, open_admin: Callable[[Any], Any]) -> Any:
@@ -337,8 +435,9 @@ def storage_health(scope: ProfileScope) -> StorageHealth:
 
 
 def store_exists(scope: ProfileScope) -> bool:
-    """Whether ``scope`` has a store yet, answered by its readiness probe without opening, creating or migrating it."""
-    return storage_health(scope).probe().detail != "not initialized"
+    """Whether ``scope`` has a store yet, answered without opening, creating or migrating it. Background tickers ask
+    this for every served profile, so it is not the readiness probe's read: one connection per question per profile."""
+    return storage_health(scope).initialized()
 
 
 @contextmanager

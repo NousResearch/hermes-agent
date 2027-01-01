@@ -5,6 +5,8 @@ import { translateNow } from '@/i18n'
 import { bootReadyCopy, bootStepCopy } from '@/lib/boot-copy'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 
+import { decodeSshGatewayAttachIpcMessage } from '../../../shared/src/ssh-gateway-attach-errors'
+
 export interface DesktopBootState extends DesktopBootProgress {
   visible: boolean
 }
@@ -63,6 +65,17 @@ export function markDesktopBootSessionsLoaded() {
   }
 }
 
+/** This launch is still bringing Hermes up. Nothing was connected yet, so nothing is reconnecting. */
+export const $hermesStarting = computed($desktopBoot, boot => boot.running && !boot.error)
+
+/** The start is waiting for the plugin dependency rebuild an app update needs (minutes, not seconds). */
+export const $preparingPlugins = computed($desktopBoot, boot => boot.running && boot.phase === 'backend.plugin-dependencies')
+
+/** Main's bounded plugin steps before the gateway starts: they do not consume a connection budget. */
+export function isPluginPreflightPhase(phase: string): boolean {
+  return phase === 'backend.default-plugins' || phase === 'backend.plugin-dependencies'
+}
+
 /** A Webapp tab whose sign-in ended: the sign-in view covers it until it signs in again. */
 export const $webappSignedOut = computed($desktopBoot, boot => Boolean(boot.error?.includes(WEBAPP_LAUNCH_REQUIRED)))
 
@@ -82,11 +95,14 @@ export function applyDesktopBootProgress(progress: DesktopBootProgress) {
   // Don't let a late progress event (error: null) clobber a previously-set
   // boot failure — failDesktopBoot is terminal for this boot cycle.
   const error = progress.error ?? (current.running ? null : current.error)
+  // The kind belongs to the error it came with.
+  const errorKind = progress.errorKind !== undefined ? progress.errorKind : error === current.error ? current.errorKind : null
 
   $desktopBoot.set({
     ...current,
     ...progress,
     error,
+    errorKind,
     progress: mergedProgress,
     visible: progress.running || mergedProgress < 100 || Boolean(error)
   })
@@ -152,11 +168,20 @@ export function completeDesktopBoot(message = bootReadyCopy()) {
   })
 }
 
-export function failDesktopBoot(message: string) {
+/**
+ * Latch the boot failure. An SSH gateway attach failure keeps its kind (passed in, tagged on an
+ * IPC rejection's message, or already set by main for this same error) so the startup screen
+ * shows the gateway's own reason; any other error clears a kind left from an earlier failure.
+ */
+export function failDesktopBoot(rawMessage: string, errorKind?: null | string) {
   const current = $desktopBoot.get()
+  const tagged = decodeSshGatewayAttachIpcMessage(rawMessage)
+  const message = tagged?.message ?? rawMessage
+  const kind = errorKind ?? tagged?.kind ?? (message === current.error ? current.errorKind : null) ?? null
   $desktopBoot.set({
     ...current,
     error: message,
+    errorKind: kind,
     message: translateNow('boot.desktopBootFailedWithMessage', message),
     phase: 'renderer.error',
     progress: clampProgress(current.progress),

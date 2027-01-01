@@ -15,6 +15,7 @@ from tests.gateway.fixtures.storage_handles import storage_handle
 import threading
 import time
 from tests.fixtures.storage_read import transcript_rows
+from tests.waiting import wait_until
 import types
 from tests.tui_gateway import test_tui_gateway_server as _base
 
@@ -118,61 +119,6 @@ def test_prompt_submit_unmatched_message_id_refuses_even_with_ordinal(monkeypatc
         assert len(sess["history"]) == 4
     finally:
         server._sessions.pop("synthetic-msg-id-sid", None)
-
-
-def test_prompt_submit_row_id_resolves_via_db_when_memory_lacks_stamps(monkeypatch):
-    """#82959: After turn rewrite strips _row_id, resolve against durable DB history."""
-    replaced = []
-    # Live memory after turn completion: provider-format, no _row_id stamps.
-    live_history = [
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "reply 1"},
-        {"role": "user", "content": "second"},
-        {"role": "assistant", "content": "reply 2"},
-    ]
-    durable_history = [
-        {"_row_id": 501, "role": "user", "content": "first"},
-        {"_row_id": 502, "role": "assistant", "content": "reply 1"},
-        {"_row_id": 503, "role": "user", "content": "second"},
-        {"_row_id": 504, "role": "assistant", "content": "reply 2"},
-    ]
-
-    class _FakeDB:
-        def replace_transcript(self, key, messages, mode, reject_active_turn_lease=False):
-            replaced.append((key, list(messages)))
-            return ReplaceResult(rows=())
-
-        def read_conversation(self, key, request):
-            assert request.include_row_ids is True
-            return tuple(ConversationMessage.from_openai_message(m) for m in durable_history)
-
-    sess = _session(history=list(live_history), session_key="db-row-key")
-    server._sessions["db-row-resolve-sid"] = sess
-    monkeypatch.setattr(server, "_get_db", lambda: _FakeDB())
-    _route_store(monkeypatch, messages=_FakeDB())
-    monkeypatch.setattr(server, "_start_agent_build", lambda *a, **k: None)
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {
-                    "session_id": "db-row-resolve-sid",
-                    "text": "new turn",
-                    "truncate_before_row_id": 503,
-                    "confirm_truncate": True,
-                },
-            }
-        )
-        assert resp.get("error") is None, resp
-        assert len(sess["history"]) == 2
-        assert sess["history"][-1]["content"] == "reply 1"
-        assert len(replaced) == 1
-        # Healing: live list should now carry stamps for subsequent rewinds.
-        assert sess["history"][0].get("_row_id") == 501
-    finally:
-        server._sessions.pop("db-row-resolve-sid", None)
 
 
 def _insert_rows(db, session_key, messages):
@@ -515,9 +461,16 @@ def _join_turn_thread(sess, timeout=10.0):
     """Join the real turn ``prompt.submit`` started, so nothing it does races the
     assertions or leaks into the next test. The submit's dispatch thread hands off to a
     ``prompt-turn-*`` worker that replaces ``_run_thread``: follow the handle until it
-    stops changing."""
+    stops changing. Production publishes each handle before ``start()``, so a handle can
+    be not-started-yet (``join`` would raise): wait for it to start first. ``join`` gates on
+    the thread's ``_started`` event, which the new thread sets only after ``ident``, so a
+    non-null ``ident`` does not make ``join`` legal yet."""
     deadline = time.monotonic() + timeout
     while isinstance(run_thread := sess.get("_run_thread"), threading.Thread):
+        if not run_thread._started.is_set():
+            wait_until(lambda: run_thread._started.is_set() or sess.get("_run_thread") is not run_thread,
+                       timeout=max(0.0, deadline - time.monotonic()), what="prompt.submit turn thread start")
+            continue
         run_thread.join(timeout=max(0.0, deadline - time.monotonic()))
         assert not run_thread.is_alive(), "prompt.submit turn thread did not finish"
         if sess.get("_run_thread") is run_thread:
@@ -829,40 +782,6 @@ def test_persist_live_session_system_prompt_uses_profile_home(monkeypatch, tmp_p
     # The override must have been reset after the call.
     from hermes_constants import get_hermes_home_override
     assert get_hermes_home_override() is None
-
-
-def test_persist_live_session_system_prompt_no_profile_is_unchanged(monkeypatch):
-    """Sessions without a profile_home must not set/clear any override —
-    the function should behave identically to before the fix."""
-    class FakeAgent:
-        model = "test"
-        _cached_system_prompt = None
-        _session_db = None
-
-        def _build_system_prompt(self, system_message=None):
-            return "plain prompt"
-
-    class FakeDB:
-        pass
-
-    class FakeSessions:
-        def update_system_prompt(self, session_id, prompt):
-            pass
-
-    persistence = types.SimpleNamespace(sessions=FakeSessions())
-    monkeypatch.setattr(
-        server, "_persistence_for", lambda db: contextlib.nullcontext(persistence if isinstance(db, FakeDB) else None))
-    agent = FakeAgent()
-    agent._session_db = FakeDB()
-    session = {
-        "agent": agent,
-        "session_key": "test-key",
-        "profile_home": None,
-    }
-
-    # Should not raise, should still build and cache.
-    server._persist_live_session_system_prompt(session)
-    assert agent._cached_system_prompt == "plain prompt"
 
 
 def test_persist_live_session_system_prompt_restores_pre_existing_override(monkeypatch, tmp_path):

@@ -2,7 +2,7 @@
 
 Response-only: the agent calls ``browser_dialog(action=...)`` for a dialog the
 supervisor holds; with several queued, the error names the candidate ids. Gated on ``_browser_cdp_check`` so it
-appears together with ``browser_cdp``. Design: ``website/docs/developer-guide/browser-supervisor.md``.
+appears together with ``browser_cdp``. Design: ``apps/docs/content/en/developer-guide/browser-supervisor.md``.
 """
 
 from __future__ import annotations
@@ -71,7 +71,7 @@ def browser_dialog(
     task_id: Optional[str] = None,
 ) -> str:
     """Respond to a pending dialog on the active task's CDP supervisor."""
-    supervisor = SUPERVISOR_REGISTRY.get(task_id or "default")
+    supervisor = SUPERVISOR_REGISTRY.get(task_id or "default", touch=True)  # the tool is using it: not idle
     if supervisor is None:
         return json.dumps({
             "success": False,

@@ -18,3 +18,9 @@ export function setSessionsWaitingOnCard(runtimeIds: readonly string[]): void {
  *  is parked for it. What tells a person that a chat is waiting asks this. */
 export const sessionNeedsInput = (state: ClientSessionState | undefined, runtimeId: string): boolean =>
   Boolean(state?.needsInput) || $sessionsWaitingOnCard.get().has(runtimeId)
+
+/** Something new asks the user, named by the session's runtime id or by the pane that shows its card.
+ *  `sessionNeedsInput` cannot tell a second request from the first one still open. */
+export type UserRequest = { paneId: string } | { sessionId: string }
+
+export const $userRequest = atom<null | UserRequest>(null)

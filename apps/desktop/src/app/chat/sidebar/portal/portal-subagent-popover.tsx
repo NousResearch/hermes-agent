@@ -4,7 +4,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
+import { OverflowTip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { layoutRect, layoutViewport, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { OVERLAY_SURFACE } from '@/lib/keybinds/combo'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -13,8 +16,6 @@ import { $interfaceMode } from '@/store/interface-mode'
 import { $sessionDotStateById } from '@/store/session-dot-state'
 import { $sessionSubagentSummaryById, EMPTY_SUBAGENT_SUMMARY } from '@/store/session-subagent-summary'
 
-import { PortalStatusGlyph } from './portal-live-mark'
-
 const HOVER_OPEN_DELAY_MS = 280
 const HIDE_GRACE_MS = 160
 const POPOVER_GAP_PX = 8
@@ -22,6 +23,43 @@ const VIEWPORT_MARGIN_PX = 8
 const HEADER_CENTER_OFFSET_PX = 22
 // Overlap one 2.75rem task row per PageUp/PageDown step so a row clipped at the fold lands fully in view.
 const POPOVER_SCROLL_OVERLAP_PX = 44
+// Same slack OverflowTip uses for sub-pixel rounding.
+const TITLE_TRUNCATION_SLACK_PX = 2
+
+/** The full title of the row the popover is anchored to, while that row shows it cut off. The
+ *  popover replaces the row's overflow tooltip, so it carries the name that tooltip would show;
+ *  read from the anchor itself so a rename or a second row for the same chat cannot desync it. */
+function useAnchorTruncatedTitle(anchorEl: HTMLElement | null): string | undefined {
+  const [title, setTitle] = useState<string | undefined>(undefined)
+
+  useLayoutEffect(() => {
+    const el = anchorEl?.querySelector<HTMLElement>('[data-slot="session-title"]')
+
+    if (!el) {
+      setTitle(undefined)
+
+      return
+    }
+
+    const read = () =>
+      setTitle(
+        el.scrollWidth > el.clientWidth + TITLE_TRUNCATION_SLACK_PX ? el.textContent?.trim() || undefined : undefined
+      )
+
+    read()
+    const observer = new MutationObserver(read)
+    observer.observe(el, { characterData: true, childList: true, subtree: true })
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read)
+    resize?.observe(el)
+
+    return () => {
+      observer.disconnect()
+      resize?.disconnect()
+    }
+  }, [anchorEl])
+
+  return title
+}
 
 export interface SubagentPopoverTarget {
   anchorEl: HTMLElement
@@ -196,16 +234,22 @@ export function releaseSubagentPopoverAnchor(anchorEl: HTMLElement) {
   }
 }
 
-function measurePopoverPosition(anchorEl: HTMLElement, popoverHeight: number, popoverWidth: number) {
-  const rowRect = anchorEl.getBoundingClientRect()
+function measurePopoverPosition(
+  anchorEl: HTMLElement,
+  popoverHeight: number,
+  popoverWidth: number,
+  popoverEl?: HTMLElement | null
+) {
+  const rowRect = layoutRect(anchorEl)
   const sidebar = anchorEl.closest<HTMLElement>('.portal-sidebar')
-  const sideRect = sidebar ? sidebar.getBoundingClientRect() : rowRect
+  const sideRect = sidebar ? layoutRect(sidebar) : rowRect
+  const viewport = layoutViewport(undefined, popoverEl ?? anchorEl)
   const isRtl = typeof document !== 'undefined' && document.documentElement.dir === 'rtl'
   const rawLeft = isRtl ? sideRect.left - popoverWidth - POPOVER_GAP_PX : sideRect.right + POPOVER_GAP_PX
-  const maxLeft = Math.max(VIEWPORT_MARGIN_PX, window.innerWidth - popoverWidth - VIEWPORT_MARGIN_PX)
+  const maxLeft = Math.max(VIEWPORT_MARGIN_PX, viewport.width - popoverWidth - VIEWPORT_MARGIN_PX)
   const left = Math.max(VIEWPORT_MARGIN_PX, Math.min(maxLeft, rawLeft))
   const desiredTop = rowRect.top + rowRect.height / 2 - HEADER_CENTER_OFFSET_PX
-  const maxTop = Math.max(VIEWPORT_MARGIN_PX, window.innerHeight - popoverHeight - VIEWPORT_MARGIN_PX)
+  const maxTop = Math.max(VIEWPORT_MARGIN_PX, viewport.height - popoverHeight - VIEWPORT_MARGIN_PX)
   const top = Math.max(VIEWPORT_MARGIN_PX, Math.min(maxTop, desiredTop))
 
   return { left: Math.round(left), top: Math.round(top) }
@@ -219,6 +263,7 @@ export function PortalSubagentPopoverHost() {
   const popoverRef = useRef<HTMLDivElement | null>(null)
   const listRef = useRef<HTMLUListElement | null>(null)
   const [coords, setCoords] = useState<{ left: number; top: number } | null>(null)
+  const anchorTitle = useAnchorTruncatedTitle(target?.anchorEl ?? null)
 
   const setListEl = useCallback((node: HTMLUListElement | null) => {
     if (node === null && activeListEl === listRef.current) {
@@ -309,7 +354,7 @@ export function PortalSubagentPopoverHost() {
       const el = popoverRef.current
       const width = el?.offsetWidth || 280
       const height = el?.offsetHeight || 120
-      setCoords(measurePopoverPosition(target.anchorEl, height, width))
+      setCoords(measurePopoverPosition(target.anchorEl, height, width, el))
     }
 
     const onScroll = (event: Event) => {
@@ -323,12 +368,14 @@ export function PortalSubagentPopoverHost() {
     update()
     window.addEventListener('resize', update)
     window.addEventListener('scroll', onScroll, true)
+    const unsubscribeZoom = onBrowserZoomSettled(update)
 
     return () => {
+      unsubscribeZoom()
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', onScroll, true)
     }
-  }, [eligible, summary.tasks.length, target])
+  }, [anchorTitle, eligible, summary.tasks.length, target])
 
   if (!eligible || !target || typeof document === 'undefined') {
     return null
@@ -338,8 +385,9 @@ export function PortalSubagentPopoverHost() {
   const count = summary.activeCount
   const taskStatusText = { done: r.taskStatusDone, failed: t.common.failed, working: r.taskStatusRunning }
 
-  const heading =
-    dotState === 'working'
+  const heading = summary.tasks.some(task => task.status === 'queued')
+    ? t.statusStack.subagents(count)
+    : dotState === 'working'
       ? mode === 'simple'
         ? r.popoverWorkingSimple(count)
         : r.popoverWorkingAdvanced(count)
@@ -365,6 +413,7 @@ export function PortalSubagentPopoverHost() {
       role="tooltip"
       style={coords ? { left: `${coords.left}px`, top: `${coords.top}px` } : undefined}
     >
+      {anchorTitle && <div className="portal-subagent-popover-title">{anchorTitle}</div>}
       <div className="portal-subagent-popover-status" data-state={dotState}>
         <PortalStatusGlyph state={dotState} />
         <span>{heading}</span>
@@ -378,19 +427,31 @@ export function PortalSubagentPopoverHost() {
 
             return (
               <li className="portal-subagent-popover-row" data-done={!active || undefined} key={task.id}>
-                <PortalStatusGlyph state={glyphState} />
-                <span className="portal-subagent-popover-task">
-                  {mode === 'advanced' && (
-                    <>
-                      <code className="portal-subagent-popover-id">{task.id}</code>
-                      <span aria-hidden="true" className="portal-subagent-popover-sep">
-                        {' · '}
-                      </span>
-                    </>
-                  )}
-                  <span className="portal-subagent-popover-goal">{task.goal}</span>
+                {task.status === 'queued' ? (
+                  <span
+                    aria-hidden="true"
+                    className="size-2 shrink-0 rounded-full bg-current opacity-40"
+                    data-glyph="dot"
+                  />
+                ) : (
+                  <PortalStatusGlyph state={glyphState} />
+                )}
+                <OverflowTip label={mode === 'advanced' ? `${task.id} · ${task.goal}` : task.goal} placement="row">
+                  <span className="portal-subagent-popover-task">
+                    {mode === 'advanced' && (
+                      <>
+                        <code className="portal-subagent-popover-id">{task.id}</code>
+                        <span aria-hidden="true" className="portal-subagent-popover-sep">
+                          {' · '}
+                        </span>
+                      </>
+                    )}
+                    <span className="portal-subagent-popover-goal">{task.goal}</span>
+                  </span>
+                </OverflowTip>
+                <span className="portal-subagent-popover-state">
+                  {task.status === 'queued' ? t.agents.queued : taskStatusText[glyphState]}
                 </span>
-                <span className="portal-subagent-popover-state">{taskStatusText[glyphState]}</span>
               </li>
             )
           })}

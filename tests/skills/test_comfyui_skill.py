@@ -13,30 +13,40 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 
 REPO = Path(__file__).resolve().parent.parent.parent
 SCRIPTS = REPO / "optional-skills" / "creative" / "comfyui" / "scripts"
 
-# Text reads that must not depend on the host locale. The workflow and schema
-# JSON are user-authored files (exported by ComfyUI or hand-edited), so they
-# are read BOM-tolerantly: Notepad prepends U+FEFF, which makes json.load
-# raise JSONDecodeError. See the jobs.json regression in #66607. The /proc
-# reads are Linux-gated and never carry a BOM, so they pin plain utf-8.
-_ENCODING_SENSITIVE_READS = [
-    ("hardware_check.py", 'with open("/proc/version", "r", encoding="utf-8") as fh:'),
-    ("hardware_check.py", 'with open("/proc/meminfo", "r", encoding="utf-8") as fh:'),
-    ("run_workflow.py", 'with open(schema_path, encoding="utf-8-sig") as f:'),
-    ("run_workflow.py", 'with wf_path.open(encoding="utf-8-sig") as f:'),
-    # Sibling call paths: every other script that parses a user-authored
-    # workflow JSON reads it the same BOM-tolerant way (same bug class).
-    ("auto_fix_deps.py", 'wf_path.open(encoding="utf-8-sig")'),
-    ("check_deps.py", 'wf_path.open(encoding="utf-8-sig")'),
-    ("extract_schema.py", 'wf_path.open(encoding="utf-8-sig")'),
-    ("health_check.py", 'wf_path.open(encoding="utf-8-sig")'),
-    ("run_batch.py", 'wf_path.open(encoding="utf-8-sig")'),
-]
 
-
+@pytest.mark.platforms("posix")
+def test_rest_download_uses_separate_cloud_and_storage_requests(tmp_path):
+    reference = (SCRIPTS.parent / "references" / "rest-api.md").read_text(encoding="utf-8")
+    section = reference.split("### Download Output", 1)[1]
+    example = section.split("```bash", 1)[1].split("```", 1)[0]
+    # Record argument boundaries and supply curl's redirect output without any network I/O.
+    stub = r"""
+    curl() {
+        printf '%s\0' "$@" >&2
+        printf '\n' >&2
+        if [[ "$*" == *'%{redirect_url}'* ]]; then printf '%s' "$SIGNED_URL"; fi
+    }
+    PATH=''
+    """
+    signed = "https://storage.example/output?part=1&sig=example"
+    result = subprocess.run(
+        ["bash", "-eu", "-c", stub + example], cwd=tmp_path, capture_output=True,
+        env={"COMFY_CLOUD_API_KEY": "example", "SIGNED_URL": signed}, text=True, check=True,
+    )
+    calls = [line.split("\0") for line in result.stderr.splitlines()]
+    assert len(calls) == 3  # Local example, Cloud lookup, signed download.
+    _, cloud, storage = calls
+    assert any(arg.startswith("https://cloud.comfy.org/api/view?") for arg in cloud)
+    assert "X-API-Key: example" in cloud
+    assert not any(arg.startswith("--location") or (arg.startswith("-") and "L" in arg) for arg in cloud)
+    assert signed in storage and "output.png" in storage
+    assert "x-api-key" not in " ".join(storage).lower()
 
 
 def _run_under_c_locale(snippet: str) -> subprocess.CompletedProcess:

@@ -11,6 +11,7 @@ import {
   Codicon,
   composerInputBacking,
   composerSurfaceRing,
+  firstStrongDirection,
   GHOST_ICON_BTN,
   GlyphSpinner,
   PRIMARY_ICON_BTN,
@@ -111,6 +112,7 @@ const isShownBusy = (status: ShownStatus): status is ReturnType<typeof busyAt> =
 export const shownDetail = (status: ShownStatus) => ('detail' in status && status.detail) || undefined
 
 const STATUS_TONE: Record<ShownKind, string> = {
+  unknown: 'text-(--ui-text-quaternary)',
   idle: 'text-(--ui-text-tertiary)',
   queued: 'text-(--ui-text-tertiary)',
   working: 'text-(--ui-accent)',
@@ -122,7 +124,7 @@ const STATUS_TONE: Record<ShownKind, string> = {
   unavailable: 'text-destructive'
 }
 
-const STATUS_WORD: Record<ShownKind, keyof RoomStatusLabels> = {
+const STATUS_WORD: Record<Exclude<ShownKind, 'unknown'>, keyof RoomStatusLabels> = {
   idle: 'statusIdle',
   queued: 'memberQueued',
   working: 'statusWorking',
@@ -144,6 +146,8 @@ export function memberStatusText(status: ShownStatus, labels: RoomStatusLabels):
 
     return [lead, status.tool || (lead ? '' : labels.statusWorking), elapsed].filter(Boolean).join(' · ')
   }
+
+  if (status.kind === 'unknown') {return '…'}
 
   const word = labels[STATUS_WORD[status.kind]]
 
@@ -182,23 +186,47 @@ const AVATAR_COLUMN = 'w-7 shrink-0'
  *  (identical to regular chat's `.composer-human-message` with no left avatar gutter), while
  *  bots sit left-aligned with their circular orb avatar, display name, `@handle`, and bare
  *  markdown prose. */
-export function RoomMessage({ actions, author, avatar, badge, children, handle, isUser = false, timestampMs }: {
-  actions?: ReactNode; author?: ReactNode; avatar?: ReactNode; badge?: ReactNode; children: ReactNode; handle?: string; isUser?: boolean; timestampMs?: number
-}) {
+// "3 minutes ago" moves on by itself: the transcript around it is not redrawn while a room is quiet.
+const MESSAGE_TIME_REFRESH_MS = 10_000
+const messageTimes = { listeners: new Set<() => void>(), timer: undefined as ReturnType<typeof setInterval> | undefined }
+
+const subscribeMessageTimes = (listener: () => void) => {
+  messageTimes.listeners.add(listener)
+  messageTimes.timer ??= setInterval(() => messageTimes.listeners.forEach(notify => notify()), MESSAGE_TIME_REFRESH_MS)
+
+  return () => {
+    messageTimes.listeners.delete(listener)
+
+    if (!messageTimes.listeners.size) {clearInterval(messageTimes.timer); messageTimes.timer = undefined}
+  }
+}
+
+function MessageTime({ timestampMs }: { timestampMs: number }) {
   const { locale } = useI18n()
-  const timeNode = typeof timestampMs === 'number' && Number.isFinite(timestampMs)
-    ? <time className="shrink-0 text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)" dateTime={new Date(timestampMs).toISOString()}>{relativeTime(timestampMs, undefined, locale)}</time>
-    : null
+  const text = useSyncExternalStore(subscribeMessageTimes, () => relativeTime(timestampMs, undefined, locale))
+
+  return <time className="shrink-0 text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)" dateTime={new Date(timestampMs).toISOString()}>{text}</time>
+}
+
+export function RoomMessage({ actions, author, avatar, badge, children, handle, isUser = false, text, timestampMs }: {
+  actions?: ReactNode; author?: ReactNode; avatar?: ReactNode; badge?: ReactNode; children: ReactNode; handle?: string; isUser?: boolean; text?: string; timestampMs?: number
+}) {
+  const timeNode = typeof timestampMs === 'number' && Number.isFinite(timestampMs) ? <MessageTime timestampMs={timestampMs} /> : null
+  // A room message holds rendered markdown whose blocks carry their own dir, so
+  // `dir="auto"` here would see no text and resolve LTR — flipping an RTL
+  // message's table. Resolve the message direction from its source text
+  // instead (children as a fallback for callers that pass plain content).
+  const messageDir = firstStrongDirection(text ?? children) ?? 'auto'
 
   if (isUser) {
     return <div className="group/room-message flex flex-col items-end py-2.5" data-room-message="user">
       <div className="mb-1 flex max-w-[min(100%,max(23.75rem,60%))] items-center justify-end gap-1.5" data-room-message-meta="">
         {actions && <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/room-message:opacity-100 focus-within:opacity-100" data-room-message-actions="">{actions}</div>}
-        {author && <span className="truncate text-xs font-medium text-(--ui-text-tertiary)">{author}</span>}
+        {author && <span className="truncate text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-[calc(1rem*var(--conversation-meta-scale,1))] font-medium text-(--ui-text-tertiary)">{author}</span>}
         {badge}
         {timeNode}
       </div>
-      <div className={cn(ROOM_TEXT_SCALE, 'composer-human-message wrap-anywhere w-fit max-w-[min(100%,max(23.75rem,60%))] min-w-0 rounded-xl border border-(--ui-stroke-tertiary) bg-(--dt-user-bubble) px-3 py-2 text-left text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground [&_pre]:whitespace-pre-wrap')} data-selectable-text="true" dir="auto">
+      <div className={cn(ROOM_TEXT_SCALE, 'composer-human-message wrap-anywhere w-fit max-w-[min(100%,max(23.75rem,60%))] min-w-0 rounded-xl border border-(--ui-stroke-tertiary) bg-(--dt-user-bubble) px-3 py-2 text-left text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground [&_pre]:whitespace-pre-wrap')} data-selectable-text="true" dir={messageDir}>
         {children}
       </div>
     </div>
@@ -216,7 +244,7 @@ export function RoomMessage({ actions, author, avatar, badge, children, handle, 
         {timeNode}
         {actions && <div className="ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/room-message:opacity-100 focus-within:opacity-100" data-room-message-actions="">{actions}</div>}
       </div>
-      <div className={cn(ROOM_TEXT_SCALE, 'wrap-anywhere mt-1 min-w-0 text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground [&_pre]:whitespace-pre-wrap')} data-selectable-text="true" dir="auto">
+      <div className={cn(ROOM_TEXT_SCALE, 'wrap-anywhere mt-1 min-w-0 text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground [&_pre]:whitespace-pre-wrap')} data-selectable-text="true" dir={messageDir}>
         {children}
       </div>
     </div>
@@ -227,7 +255,7 @@ export function RoomMessage({ actions, author, avatar, badge, children, handle, 
 export function RoomNoticeRow({ avatar, children, kind }: { avatar?: ReactNode; children: ReactNode; kind: string }) {
   return <div className="flex min-w-0 items-center gap-3 py-1" data-room-notice={kind}>
     <div className={cn(AVATAR_COLUMN, 'flex justify-end')}>{avatar}</div>
-    <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">{children}</div>
+    <div className="flex min-w-0 flex-1 items-center gap-2 text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-[calc(1rem*var(--conversation-meta-scale,1))]">{children}</div>
   </div>
 }
 
@@ -253,7 +281,7 @@ export function RoomTypingRow({ avatar, labels, name, status: given }: {
       <span aria-hidden="true" className="inline-flex shrink-0 gap-1">
         {[0, 160, 320].map(delay => <span className="size-1.5 animate-pulse rounded-full bg-(--ui-text-secondary)" key={delay} style={{ animationDelay: `${delay}ms` }} />)}
       </span>
-      <span className={cn('min-w-0 truncate text-xs tabular-nums', status.kind === 'stalled' ? STATUS_TONE.stalled : 'text-(--ui-text-secondary)')}>
+      <span className={cn('min-w-0 truncate text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-[calc(1rem*var(--conversation-meta-scale,1))] tabular-nums', status.kind === 'stalled' ? STATUS_TONE.stalled : 'text-(--ui-text-secondary)')}>
         {`${name} · ${memberStatusText(status, labels)}`}
       </span>
     </div></Tip>

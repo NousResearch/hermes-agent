@@ -193,6 +193,72 @@ def test_preview_ignores_a_saved_tab_that_is_no_longer_open(monkeypatch):
         SUPERVISOR_REGISTRY.stop_all()
 
 
+def test_timed_out_idle_probe_preserves_the_saved_tab(monkeypatch):
+    """A slow external browser must not cost the user their tab: an inconclusive probe (timeout) keeps the
+    saved selection, so the vault call stays on the external browser and the retry still finds the tab
+    browser_exec drove instead of silently falling back to the Desktop preview."""
+    from agent import inline_tool_executors as executors
+    from browser import session_cdp
+    from browser import supervisor as supervisor_mod
+    from browser.supervisor import SUPERVISOR_REGISTRY
+    from tools import browser_cdp_tool
+
+    class _Clock:
+        now = 1_000.0
+
+        def time(self) -> float:
+            return self.now
+
+    clock = _Clock()
+    cdp = _FakeCDP()
+
+    def _mark(task_id: str) -> None:
+        bs._session_last_activity[task_id] = clock.now
+
+    monkeypatch.setattr(lifecycle, "time", clock)
+    monkeypatch.setattr(lifecycle, "update_session_activity", _mark)
+    monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 120)
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr(bs, "_session_last_activity", {})
+    monkeypatch.setattr(bs, "_session_owner_homes", {})
+    monkeypatch.setattr(bs, "_cleanup_failures", {})
+    monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+    monkeypatch.setattr(lifecycle, "_sweep_shared_browser_tabs", lambda: None)
+    monkeypatch.setattr(lifecycle, "_stop_idle_named_daemons", lambda: None)
+    monkeypatch.setattr("browser.session.session_for_task", lambda task_id: {})
+    monkeypatch.setattr("agent.browser_page_registry.backend_for_task", lambda task_id: None)
+    monkeypatch.setattr(session_cdp, "get_cdp_override_raw", lambda: cdp.url)  # the user's own browser
+    monkeypatch.setattr(session_cdp, "get_cdp_override", lambda: cdp.url)
+    monkeypatch.setattr(supervisor_mod, "hermes_home_key", lambda: "/profile/home")
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {})
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_home_by_task", {})
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_idle_tabs", {})
+    agent = SimpleNamespace(valid_tool_names=("drive_preview",))
+    try:
+        sup = SUPERVISOR_REGISTRY.get_or_start("task", cdp.url, start_timeout=5)
+        sup.set_driven_target("T-own")
+        clock.now = 1_130.0
+        lifecycle.cleanup_inactive_sessions()
+        assert SUPERVISOR_REGISTRY._idle_tabs["task"][2:] == ("T-own", "T-own")
+
+        def _slow_probe(*args, **kwargs):
+            raise TimeoutError("slow browser")
+
+        real_cdp_call = browser_cdp_tool._cdp_call
+        monkeypatch.setattr(browser_cdp_tool, "_cdp_call", _slow_probe)
+        assert executors._preview_is_default_vault_target(agent, "task") is False  # unknown ≠ gone
+        assert "task" in SUPERVISOR_REGISTRY._idle_tabs
+
+        monkeypatch.setattr(browser_cdp_tool, "_cdp_call", real_cdp_call)
+        again = SUPERVISOR_REGISTRY.get_or_start("task", cdp.url, start_timeout=5)
+        assert again is not sup and again._driven_target_id == "T-own"
+        cdp.attached.clear()  # the fresh attach picks the first page; the fill must move to ours
+        assert again.focus_page(_ORIGIN, accept="true")["session_id"] == "S-T-own"
+        assert cdp.attached == ["T-own"]
+    finally:
+        SUPERVISOR_REGISTRY.stop_all()
+
+
 def test_text_turn_after_idle_does_not_forget_the_driven_tab(monkeypatch):
     """After the janitor retires the socket, a text-only turn must NOT restart that task's idle clock:
     there is no socket to reap, and the saved selection has to survive until the browser is used again.

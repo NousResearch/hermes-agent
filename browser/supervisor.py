@@ -923,6 +923,11 @@ class _SupervisorRegistry:
         from tools.browser_cdp_tool import _cdp_call, _run_async
         try:
             infos = _run_async(_cdp_call(saved[1], "Target.getTargets", {}, None, 1.0)).get("targetInfos") or []
+        except TimeoutError:  # incl. asyncio.TimeoutError, and BEFORE OSError: TimeoutError subclasses it
+            # A slow browser is not a closed one: dropping the selection would erase the user's tab AND
+            # silently send the next fill to the Desktop preview. Keep it; the retry finds the tab.
+            logger.debug("idle-tab probe timed out for task=%s", task_id)
+            return True
         except Exception as exc:  # health: allow BLE001 -- a closed browser means no page; never raise into a tool call
             logger.debug("idle-tab probe failed for task=%s: %s", task_id, type(exc).__name__)
             return self._drop_idle_tab(task_id, saved)

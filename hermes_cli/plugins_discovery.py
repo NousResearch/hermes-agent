@@ -185,47 +185,6 @@ def scan_directory(
     return manifests
 
 
-def directory_entrypoint_precedence(
-    manifests: list[PluginManifest], entry_keys=(),
-) -> tuple[set[str], set[str]]:
-    """Return ``(keys, names)`` of directory manifests that displace an entry point.
-
-    Every directory key wins over an entry point with that key. A nested user
-    or project manifest also wins on its bare name, unless ``plugins.disabled``
-    names it under :func:`gate_manifest`'s rule. *entry_keys* are the entry
-    points' keys: with the directory keys they are the *keys* that rule reads,
-    so a bare ``plugins.disabled`` entry that is an entry point's exact key
-    names that entry point, not the nested copy. Bundled category plugins are
-    not name-matched.
-    """
-    keys = {manifest_key(manifest) for manifest in manifests}
-    known = keys | set(entry_keys)
-    disabled = _get_disabled_plugins()
-    names: set[str] = set()
-    for manifest in manifests:
-        key = manifest_key(manifest)
-        if (
-            manifest.name
-            and manifest.source in {"user", "project"}
-            and "/" in key
-            and not plugin_listed(keyed_identity(key, manifest.name, known), disabled)
-        ):
-            names.add(manifest.name)
-    return keys, names
-
-
-def entrypoints_after_directory(
-    manifests: list[PluginManifest], entry_manifests: list[PluginManifest],
-) -> list[PluginManifest]:
-    """Entry-point manifests that survive :func:`directory_entrypoint_precedence`."""
-    keys, names = directory_entrypoint_precedence(manifests, [manifest_key(m) for m in entry_manifests])
-    return [m for m in entry_manifests if manifest_key(m) not in keys and m.name not in names]
-
-
-def registry_keys(winners, entry_manifests: list[PluginManifest], disabled: set[str]) -> frozenset[str]:
-    """The *keys* :func:`gate_manifest` reads. A disabled entry point keeps its key after being dropped, so
-    ``plugins.disabled: [demo]`` naming it never falls through to the nested directory copy."""
-    return frozenset(winners) | (disabled & {manifest_key(m) for m in entry_manifests})
 def project_plugins_dir() -> Optional[Path]:
     """``./.hermes/plugins`` of the current folder when ``HERMES_ENABLE_PROJECT_PLUGINS`` opts in, else None."""
     return Path.cwd() / ".hermes" / "plugins" if env_var_enabled("HERMES_ENABLE_PROJECT_PLUGINS") else None
@@ -287,6 +246,45 @@ def resolve_manifest_winners(manifests: list[PluginManifest]) -> dict[str, Plugi
     return winners
 
 
+def merge_entrypoint_manifests(
+    directory_manifests: list[PluginManifest], entry_points: list[PluginManifest],
+) -> dict[str, PluginManifest]:
+    """Winning manifests by registry key: directory plugins, then the entry points whose key none of them has.
+    An installed directory plugin keeps its identity when its own pip dependency also ships an entry point under
+    the same name (the pyproject wrapper shape): the directory is what the user installed, carries catalog
+    provenance and is what update/remove act on."""
+    directory_keys = {manifest_key(m) for m in directory_manifests}
+    return resolve_manifest_winners(
+        [*directory_manifests, *(m for m in entry_points if manifest_key(m) not in directory_keys)])
+
+
+def duplicate_entrypoints(
+    winners: dict[str, PluginManifest], disabled: set[str], enabled: Optional[set[str]],
+) -> dict[str, str]:
+    """``{entry-point key: directory key}`` of the entry points that would load a package a nested user/project
+    plugin also loads (``demo`` = ``demo_pkg:register`` beside ``demo/demo_pkg``). A shared name alone is not enough:
+    the entry point's top-level module must be the plugin's own directory, and both must pass the gate. The entry
+    point stays in *winners*, so its key keeps naming it in ``plugins.enabled`` / ``plugins.disabled``."""
+    from hermes_cli.plugins_manifest import requires_hermes_error
+    keys = frozenset(winners)
+
+    def _loads(manifest: PluginManifest) -> bool:
+        return requires_hermes_error(manifest) is None and gate_manifest(
+            manifest, disabled, enabled, keys).action == "load"
+
+    duplicates: dict[str, str] = {}
+    for key, folder in winners.items():
+        entry = winners.get(folder.name) if isinstance(folder.name, str) else None
+        if (
+            folder.source in {"user", "project"} and "/" in key
+            and entry is not None and entry.source == "entrypoint"
+            and str(entry.path).partition(":")[0].partition(".")[0].strip() == Path(str(folder.path)).name
+            and _loads(folder) and _loads(entry)
+        ):
+            duplicates.setdefault(folder.name, key)
+    return duplicates
+
+
 def shadowed_bundled_manifests(
     manifests: list[PluginManifest], winners: Optional[dict[str, PluginManifest]] = None,
 ) -> dict[str, tuple[PluginManifest, PluginManifest]]:
@@ -317,7 +315,7 @@ IN_BOTH_LISTS = "listed in both plugins.enabled and plugins.disabled — disable
 def plugins_in_both_lists() -> list[str]:
     """Keys of the plugins the loader skips because both lists name them, by the loader's own
     config read and name matching (path key, bare leaf, manifest name)."""
-    winners = resolve_manifest_winners(collect_directory_manifests())
+    winners = merge_entrypoint_manifests(collect_directory_manifests(), discover_entrypoint_manifests())
     disabled, enabled = _get_disabled_plugins(), _get_enabled_plugins()
     return [key for key, manifest in winners.items()
             if gate_manifest(manifest, disabled, enabled, frozenset(winners)).error == IN_BOTH_LISTS]

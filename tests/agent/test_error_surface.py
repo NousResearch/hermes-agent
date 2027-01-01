@@ -15,6 +15,7 @@ from agent.error_surface import (
     LAYER_GATEWAY,
     LAYER_PROVIDER,
     LAYER_STREAMING,
+    LAYER_STORAGE,
     build_error_surface_from_exception,
     build_error_surface_from_result,
 )
@@ -206,6 +207,23 @@ def test_exception_non_api_is_gateway_layer():
 def test_exception_disk_full_is_disk_layer():
     surface = build_error_surface_from_exception(OSError(28, "No space left on device"))
     assert surface["layer"] == LAYER_DISK
+
+
+def test_exception_compression_busy_is_storage_layer_and_retryable():
+    from persistence.sqlite._state.errors import (
+        CompressionSessionBusyError,
+        SessionCompressionInProgressError,
+    )
+
+    busy = build_error_surface_from_exception(CompressionSessionBusyError("session locked"))
+    assert busy["layer"] == LAYER_STORAGE
+    assert busy["code"] == "compression_busy"
+    assert busy["retryable"] is True
+
+    in_progress = build_error_surface_from_exception(SessionCompressionInProgressError("still running"))
+    assert in_progress["layer"] == LAYER_STORAGE
+    assert in_progress["code"] == "compression_busy"
+    assert in_progress["retryable"] is True
 
 
 def test_exception_with_status_code_routes_through_classifier():

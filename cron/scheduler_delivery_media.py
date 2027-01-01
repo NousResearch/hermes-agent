@@ -9,6 +9,31 @@ _VIDEO_EXTS = frozenset({'.mp4', '.mov', '.avi', '.mkv', '.webm', '.3gp'})
 _IMAGE_EXTS = frozenset({'.jpg', '.jpeg', '.png', '.webp', '.gif'})
 
 
+def _adopt_mattermost_root(t, raw) -> bool:
+    """Use the replacement thread for independent media and any text-only recovery."""
+    from gateway.config import Platform
+    if t.platform != Platform.MATTERMOST or not isinstance(raw, dict) or not raw.get("fallback_root_id"):
+        return False
+    t.thread_id = raw["fallback_root_id"]
+    return True
+
+
+def _routed_media_metadata(t, media_metadata) -> dict:
+    from gateway.config import Platform
+    routed_media_metadata = dict(media_metadata or {})
+    if t.is_relay:
+        routed_media_metadata["_relay_logical_platform"] = t.platform.value
+        logical_home = t.config.get_home_channel(t.platform)
+        if logical_home is not None and logical_home.chat_id == t.chat_id:
+            if logical_home.user_id:
+                routed_media_metadata["user_id"] = logical_home.user_id
+            if logical_home.scope_id:
+                routed_media_metadata["scope_id"] = logical_home.scope_id
+    if t.platform == Platform.MATTERMOST and t.thread_id:
+        routed_media_metadata["thread_id"] = t.thread_id
+    return routed_media_metadata
+
+
 def _send_media_via_adapter(
     adapter, chat_id: str, media_files: list, metadata: dict | None, loop, job: dict, platform=None,
     *, force_document: bool = False,

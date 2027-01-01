@@ -323,26 +323,23 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         text_already_delivered: bool = False, deliver_media: bool = True, stream_consumer=None,
         session_key: Optional[str] = None, inbound_message_id: Optional[str] = None,
     ) -> bool:
-        """Deliver a queued response using the normal text+attachment split.
+        """Return False only if normal completion should send the whole reply after a refusal.
 
-        ``session_key`` lets the text send record a delivery-ledger obligation like the normal final
-        send does, keyed on ``inbound_message_id`` (the raw inbound id, distinct from the
-        ``event_message_id`` reply anchor); see ``_send_queued_final_text``. Without a key the send
-        stays unledgered.
-
-        Returns whether the caller may treat this turn's final as delivered. True: the stream had
-        already delivered it, the reconcile edit landed, the send succeeded, or there was nothing
-        textual to send. False: the send was REFUSED (flood control, dead transport) — the caller
-        must leave the normal completion send as the fallback, or the user gets nothing. A connector
-        DECLINE returns True: that destination is not approved and must not be re-sent."""
+        A connector decline blocks that fallback. A split stream owns its prefix even if the
+        correction fails: only the correction's ledger entry can retry the missing text."""
         from gateway.run import _strip_response_attachments_for_direct_send
+        take = getattr(stream_consumer, "take_delivery_fallback", None)
+        if callable(take) and isinstance(tail := take(response), dict):
+            # Even a lost head acknowledgement can accompany a definitely rejected tail.
+            await self._send_queued_final_text(
+                adapter, source, tail["delivery_fallback_text"], metadata, event_message_id, session_key, inbound_message_id)
+            text_already_delivered = True
         if text_already_delivered and session_key and getattr(stream_consumer, "delivery_uncertain", False) is True:
-            # The stream counted a timed-out send as shown. The follow-up's result replaces this
-            # turn's, so the completion path never sees the flag: ledger it now under THIS turn's
-            # inbound id, through the same adapter-owned bracket the completion path uses.
+            # The follow-up replaces this result. Only the missing acknowledgements need a marked retry.
+            part = getattr(stream_consumer, "uncertain_delivery_text", None)
             await self._ledger_uncertain_streamed_final(
                 self._queued_ledger_event(source, inbound_message_id, session_key),
-                session_key, response, adapter)
+                session_key, part if isinstance(part, str) and part else response, adapter)
         if not text_already_delivered:
             text_content = _strip_response_attachments_for_direct_send(response, adapter)
             if text_content:

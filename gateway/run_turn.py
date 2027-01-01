@@ -1727,18 +1727,18 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         # Judge and reconcile the DISPLAYED text (what finish() and shaping show), never the raw result.
         _words, _media = present_reply(response.get("queued_terminal_source", source), response, response.get("final_response") or "")
         _final, _is_empty_sentinel = _words + _media, not _words or response.get("final_response") == "(empty)"
-        # response_previewed: only suppress if that EXACT text was delivered, not unrelated commentary.
-        # Unrelated commentary/progress must not be mistaken for the final response (#14238).
+        if isinstance(part := getattr(_sc, "uncertain_delivery_text", None), str) and part:
+            response["delivery_uncertain_text"] = part
+        _handoff = getattr(_sc, "take_delivery_fallback", None)
+        if not _is_empty_sentinel and callable(_handoff) and isinstance(_tail := _handoff(_final), dict):
+            response.update(_tail)
+            response["delivery_uncertain"] = getattr(_sc, "delivery_uncertain", False) is True
+            response.pop("already_sent", None)
+            return
+        # Unrelated commentary (#14238), a stale preview (#71643) or an unrecorded split (#78541)
+        # cannot suppress delivery.
         _previewed = bool(response.get("response_previewed"))
         _content_delivered = bool(_sc and getattr(_sc, "final_content_delivered", False))
-        # #71643: a *successful* finalize edit can still carry only the last preview snapshot — deltas
-        # generated between that edit and stream completion never reach any API call, and both suppression
-        # flags are set from the call's success rather than its content. Reconcile the consumer's recorded
-        # turn-final payload against the completed response: on a demonstrable mismatch (False) neither
-        # final_response_sent nor final_content_delivered may suppress the normal final send. False also
-        # covers payload-less multi-message split delivery (#78541). None (no record on a non-split legacy
-        # path) keeps legacy trust; the failed-finalize family (#51828 / #33793) is unaffected because those
-        # paths leave the flags False or record the complete fallback payload.
         _stale_finalized = False
         if _content_delivered and not _is_empty_sentinel:
             _matcher = getattr(_sc, "delivered_final_matches", None)
@@ -1747,8 +1747,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     _stale_finalized = _matcher(_final) is False
             if _stale_finalized:
                 _content_delivered = False
-        # Plugin hooks may append content after streaming finished — then send the final version.
-        _transformed = bool(response.get("response_transformed")) and not shown_by_grow_only_stream(_sc, _final)
+        _transformed = (bool(response.get("response_transformed")) and not shown_by_grow_only_stream(_sc, _final)
+                        and getattr(_sc, "owns_uncertain_final", False) is not True)
         # Suppress the normal send only when the actual final reply reached the user.
         _streamed = self._run_agent_stream_confirmed_final_delivery(_sc, _final, previewed=_previewed)
         if _is_empty_sentinel:

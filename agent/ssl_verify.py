@@ -44,6 +44,13 @@ def install_truststore() -> bool:
     it just won't see certificates the OS trusts.
 
     Call before the first HTTPS client is constructed.
+
+    The isolated startup entrypoints (``pm/launch.py``, ``pm/worker.py`` and the
+    Desktop preparation launcher) call this before their first HTTPS-capable
+    import instead of injecting ``truststore`` themselves, so a failed
+    injection at startup takes the same path as every other caller: a warning,
+    ``False`` and OpenSSL's default trust paths — it never propagates out of
+    startup.
     """
     global _installed
     if _installed is not None:
@@ -154,7 +161,8 @@ def _stdlib_ssl_context_class() -> type[ssl.SSLContext]:
     An explicit bundle must REPLACE OS trust, and truststore's context falls
     back to the OS verifier whenever the loaded bundle rejects a chain — so
     the bundle context has to be built from the stdlib class. Once injected
-    (here, or by pm.launch/pm.worker before this module loads) the only
+    (by ``install_truststore()`` — called lazily from context resolution or
+    eagerly by a startup entrypoint such as ``pm/launch.py``) the only
     handle on it is truststore's own saved reference; when nothing is
     injected — truststore absent or not installed — ``ssl.SSLContext`` is
     already the stdlib class and truststore must not be imported at all.

@@ -150,6 +150,10 @@ def _provision_libpython(venv_dir: Path, source_file: Path, *, refresh: bool = F
     Provision-if-present: a surplus hardlink on a statically-linked build is free; a missed
     detection is the only way the dylib-not-found crash returns.
 
+    The live dylib is only ever swapped by ``os.replace`` from a complete staged file: the
+    anchored interpreter already loads it, so a failed or interrupted refresh must leave the
+    previous one in place (the boot gate then refuses a new interpreter it cannot run).
+
     See #95425.
     """
     src_lib = _store_root(source_file) / "lib"
@@ -162,22 +166,41 @@ def _provision_libpython(venv_dir: Path, source_file: Path, *, refresh: bool = F
             if not src.is_file():
                 continue
             dst = dst_lib / src.name
-            if dst.exists() or dst.is_symlink():
-                if not refresh:
-                    continue
-                try:
-                    dst.unlink()
-                except OSError:
-                    continue
+            if (dst.exists() or dst.is_symlink()) and not refresh:
+                continue
+            tmp_path: Path | None = None
             try:
-                os.link(src, dst)
-            except (OSError, AttributeError):
-                try:
-                    shutil.copy2(src, dst)
-                except OSError:
-                    logger.debug("libpython provision failed for %s", src, exc_info=True)
+                tmp_path = _stage_libpython(dst_lib, src)
+                os.replace(tmp_path, dst)
+            except OSError:
+                logger.debug("libpython provision failed for %s", src, exc_info=True)
+            finally:
+                # Also after a successful replace: rename() is a no-op when dst is already a
+                # hardlink of src (a reinstall from the same store), leaving the staged name.
+                _discard(tmp_path)
     except OSError:
         logger.debug("libpython provision skipped", exc_info=True)
+
+
+def _stage_libpython(dst_lib: Path, src: Path) -> Path:
+    """Hardlink (else copy) *src* to a unique staging name in *dst_lib*, next to its final path.
+
+    Same directory, so the caller's ``os.replace`` is one atomic rename; a cross-device store
+    (``EXDEV``) takes the copy, which a crash can only leave truncated under the staging name.
+    """
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{src.name}.tcc-", dir=str(dst_lib))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        tmp_path.unlink()
+        try:
+            os.link(src, tmp_path)
+        except OSError:
+            shutil.copy2(src, tmp_path)
+    except BaseException:
+        _discard(tmp_path)
+        raise
+    return tmp_path
 
 
 def _stage_copy(venv_bin: Path, prefix: str, source: Path) -> Path:

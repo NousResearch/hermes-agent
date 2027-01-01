@@ -200,7 +200,8 @@ function readOnBackend(bot: RosterRow, chat = bot.canonical_session) {
 }
 
 /** The focused chat's transcript is in front of the user (core's rule); legacy hosts have no such signal. */
-const focusedChatInView = () => !host.state.focusedStoredSessionId || chatInView(host.state.focusedStoredSessionId.get())
+const focusedChatInView = () =>
+  !host.state.focusedStoredSessionId || chatInView(host.state.focusedStoredSessionId.get())
 
 /** Backend read state is shared by every device. A new read that covers the tip
  *  retires this window's dot (read elsewhere); a new unread lights it unless the
@@ -214,7 +215,12 @@ function reconcileBackendRead(bot: RosterRow, chat: CanonicalSession): boolean {
   }
 
   const seen = backendReads.get(key)
-  const state = JSON.stringify([chat.resolved_id || chat.id, chat.last_read_at, chat.unread === true, chat.message_count])
+  const state = JSON.stringify([
+    chat.resolved_id || chat.id,
+    chat.last_read_at,
+    chat.unread === true,
+    chat.message_count
+  ])
   backendReads.set(key, { revision: bot.rosterRevision ?? seen?.revision ?? 0, state })
   if (seen?.state === state) {
     return true

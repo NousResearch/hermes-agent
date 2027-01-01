@@ -51,5 +51,8 @@ it('the Webapp request may take the whole wait', async () => {
   host.browser = true
   vi.mocked(hermesApiAs).mockResolvedValueOnce({ stt: { enabled: true } } as never)
   await assertOwnerSttEnabled(sshAgent, copy)
-  expect(vi.mocked(hermesApiAs)).toHaveBeenCalledWith(sshAgent, expect.objectContaining({ timeoutMs: STT_GATE_TIMEOUT_MS }))
+  expect(vi.mocked(hermesApiAs)).toHaveBeenCalledWith(
+    sshAgent,
+    expect.objectContaining({ timeoutMs: STT_GATE_TIMEOUT_MS })
+  )
 })

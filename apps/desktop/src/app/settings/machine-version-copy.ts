@@ -147,7 +147,8 @@ const fr: MachineVersionCopy = {
   updateAvailableMove: (from, to) => `Mise à jour disponible (v${from} → v${to})`,
   cloudManaged: 'Mis à jour par Hermes Cloud',
   updateOnRemote: 'Exécutez `hermes update` sur cette machine',
-  updateInContainer: 'Fonctionne dans un conteneur, par exemple Docker : téléchargez une image plus récente et recréez-le',
+  updateInContainer:
+    'Fonctionne dans un conteneur, par exemple Docker : téléchargez une image plus récente et recréez-le',
   update: 'Mettre à jour',
   updating: 'Mise à jour…',
   confirmTitle: machine => `Mettre à jour ${machine} ?`,
@@ -367,7 +368,9 @@ export function machinePlanCopy(
 
 /** The Update all line of a machine whose update check did not run. */
 export function uncheckedMachineLine(version: MachineVersion | undefined, copy: MachinePlanCopy): string {
-  return version?.state === 'known' && version.unchecked === 'container' ? copy.updateInContainer : copy.updateAllUnknown
+  return version?.state === 'known' && version.unchecked === 'container'
+    ? copy.updateInContainer
+    : copy.updateAllUnknown
 }
 
 /** A bulk update left this machine out although it is behind: say so, what to run there, and why. */

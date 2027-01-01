@@ -69,7 +69,7 @@ export const frProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   lowDiskCreating: 'Création…',
   gitInitTitle: 'Initialiser Git dans ce dossier ?',
   gitInitBody:
-    'Ce dossier n\'est pas encore un dépôt Git. Hermes peut en initialiser un ici avec un premier commit vide pour créer le worktree. Vos fichiers restent tels quels et ne sont inclus dans aucun commit. Le nouveau worktree sera vide au départ : il ne contiendra pas les fichiers actuellement présents dans ce dossier.',
+    "Ce dossier n'est pas encore un dépôt Git. Hermes peut en initialiser un ici avec un premier commit vide pour créer le worktree. Vos fichiers restent tels quels et ne sont inclus dans aucun commit. Le nouveau worktree sera vide au départ : il ne contiendra pas les fichiers actuellement présents dans ce dossier.",
   gitInitFolder: 'Dossier',
   gitInitConfirm: 'Initialiser Git',
   worktreeProjectLabel: 'Projet',

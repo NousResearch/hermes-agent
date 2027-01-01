@@ -206,7 +206,10 @@ describe('bounded direct history runtime', () => {
 
     // The reply ends: the prompt's stored copy takes over under another id, and the text moves with it.
     act(() => mounted.view.$messages.set([{ ...prompt, id: 'stored-row', rowId: 15 }]))
-    expect(thread.getMessageById('stored-row').composer.getState()).toMatchObject({ isEditing: true, text: 'correction' })
+    expect(thread.getMessageById('stored-row').composer.getState()).toMatchObject({
+      isEditing: true,
+      text: 'correction'
+    })
     act(() => {
       thread.getMessageById('stored-row').composer.cancel()
       mounted.view.$messages.set([prompt])

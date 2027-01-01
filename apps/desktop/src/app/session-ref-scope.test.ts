@@ -26,7 +26,9 @@ function machinesHolding(holding: string[], offline: string[] = []) {
     }
 
     if (agent === 'unused') {
-      throw new Error('503: {"detail":"Session store is not initialized. Start this profile\'s gateway to initialize it."}')
+      throw new Error(
+        '503: {"detail":"Session store is not initialized. Start this profile\'s gateway to initialize it."}'
+      )
     }
 
     if (agent === 'work' && connectionId !== 'gw-b') {
@@ -184,7 +186,9 @@ describe('sessionRefScope', () => {
   })
 
   it('leaves a single machine to the normal resolution', async () => {
-    $connectionsRegistry.set({ connections: [{ id: 'local', kind: 'local', label: 'local' }] } as DesktopConnectionsRegistry)
+    $connectionsRegistry.set({
+      connections: [{ id: 'local', kind: 'local', label: 'local' }]
+    } as DesktopConnectionsRegistry)
 
     expect(await sessionRefScope('target', on('local'))).toBeUndefined()
     expect(await sessionRefScope('target', null)).toBeUndefined()

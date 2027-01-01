@@ -1051,6 +1051,12 @@ here.
 
 ## Troubleshooting
 
+### Restart Hermes from a chat
+
+Type `/restart`, or send "Restart Hermes" or "restart the gateway" (with or without "please") as the whole message. It does what **Restart Hermes** in the machine's menu does, for the machine the chat runs on: Hermes asks first, names the machine, and stops the turns running there. The message never goes to the agent.
+
+It works only for a message you type. With a file, a quoted message or other words beside it, dictated, queued or sent by a plugin, the phrase goes to the agent as an ordinary message and `/restart` restarts nothing. When the chat runs on a machine this window is not connected to, Hermes says so and restarts nothing: switch to that machine first. Asking in other words ("Restart it") goes to the agent, which cannot restart Hermes.
+
 ### Reconnect without restarting the app
 
 If the connection drops while you’re reading a chat, you can keep reading and editing your draft. A notice above the composer tells you when updates and sending are paused. Pressing Enter then keeps your text and attachments in the draft; nothing sends automatically. Once the chat reconnects, press Enter to send. If the notice stays up, select **Retry**.

@@ -48,5 +48,11 @@ export const frDesktopCommands = {
   timestampsOff:
     'Horodatage : désactivé (cette fenêtre ; définissez display.timestamps dans config.yaml pour le garder)',
   voiceChat: (button: string, shortcuts: string) =>
-    `Pour démarrer un chat vocal, cliquez sur « ${button} » au bout du champ de message vide, ou utilisez le raccourci vocal dans Réglages → ${shortcuts}.`
+    `Pour démarrer un chat vocal, cliquez sur « ${button} » au bout du champ de message vide, ou utilisez le raccourci vocal dans Réglages → ${shortcuts}.`,
+  restartNotTyped:
+    '/restart ne fonctionne que si vous le tapez vous-même comme message entier, sans fichier. Rien n’a été redémarré.',
+  restartOtherMachine: (machine: string) =>
+    `Cette discussion s’exécute sur ${machine}, mais cette fenêtre est connectée ailleurs. Rien n’a été redémarré. Passez d’abord à ${machine}, puis renvoyez ce message.`,
+  restartUnknownMachine: (entry: string) =>
+    `Hermes ne peut pas déterminer où s’exécute cette discussion, donc rien n’a été redémarré. Passez là où elle s’exécute, puis choisissez « ${entry} » dans le menu correspondant.`
 }

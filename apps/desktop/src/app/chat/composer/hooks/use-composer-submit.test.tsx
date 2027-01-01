@@ -12,6 +12,7 @@ import {
 } from '@/store/composer'
 import { $queuedPromptsBySession, clearQueuedPrompts, getQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests, type ConnectionRequest } from '@/store/connection-request'
+import { $connectionsRegistry } from '@/store/connections'
 import { $gateway } from '@/store/gateway'
 import { $notifications } from '@/store/notifications'
 import { $onboardingPhase } from '@/store/onboarding-phase'
@@ -32,10 +33,15 @@ import { $shellChoice } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
 import { composerSubmitOutcome, type ComposerTarget, requestComposerSubmit } from '../focus'
+import { forgetLandedWords, landDictation } from '../land-dictation'
 import { ComposerScopeProvider, ComposerSurfaceProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
 import type { returnSlashFiles } from './return-slash-files'
 import { useComposerSubmit } from './use-composer-submit'
+
+const restart = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => true))
+
+vi.mock('@/store/system-actions', () => ({ runGatewayRestart: restart }))
 
 interface SubmitHarnessOptions {
   attachments?: ComposerAttachment[]
@@ -1584,5 +1590,120 @@ describe('useComposerSubmit on an insecure origin (plain-HTTP LAN: no crypto.ran
     expect(clearDraft).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(loadIntoComposer).toHaveBeenCalledWith('keep these words', [attachment]))
     expect(stashAt).toHaveBeenCalledWith('stored-session', 'keep these words', [attachment])
+  })
+})
+
+// #172261: messaging catches these before the agent sees them; here they went to the agent, which cannot restart.
+describe('a typed request to restart Hermes', () => {
+  const machine = (id: string, label: string) => ({ id, kind: id === 'local' ? 'local' : 'remote', label })
+
+  const chatOn = (connection_id: string, profile = 'default') =>
+    setSessions([{ connection_id, id: 'stored-session', profile } as unknown as SessionInfo])
+
+  beforeEach(() => {
+    restart.mockClear()
+    $notifications.set([])
+    $connection.set({ connectionId: 'local', mode: 'local' } as never)
+    $connectionsRegistry.set({
+      connections: [machine('local', 'This device'), machine('den', 'Den')],
+      primary: 'local',
+      version: 2
+    } as never)
+    chatOn('local')
+  })
+
+  afterEach(() => {
+    forgetLandedWords('stored-session')
+    setSessions([])
+    $connectionsRegistry.set(null)
+    $connection.set(null)
+  })
+
+  const send = async (options: SubmitHarnessOptions) => {
+    const rendered = renderSubmitHook(options)
+    await act(async () => rendered.hook.result.current.submitDraft())
+
+    return rendered
+  }
+
+  it.each(['/restart', 'Restart Hermes', 'please restart the gateway.', 'RESTART HERMES GATEWAY!'])(
+    '%s does what the menu entry does and never reaches the agent',
+    async text => {
+      for (const busy of [false, true]) {
+        restart.mockClear()
+        const { onSteer, onSubmit, queueCurrentDraft } = await send({ busy, text })
+
+        expect(restart.mock.calls).toEqual([[undefined, { confirm: true }]])
+        expect(onSubmit).not.toHaveBeenCalled()
+        expect(onSteer).not.toHaveBeenCalled()
+        expect(queueCurrentDraft).not.toHaveBeenCalled()
+      }
+    }
+  )
+
+  it("restarts the gateway of the chat's own agent, not of the agent in view", async () => {
+    chatOn('local', 'workbot')
+    await send({ text: '/restart' })
+    expect(restart.mock.calls).toEqual([[{ connectionId: 'local', profile: 'workbot' }, { confirm: true }]])
+  })
+
+  it('a chat on another machine restarts nothing, says why, and keeps the words', async () => {
+    chatOn('den')
+
+    for (const text of ['/restart', 'Restart Hermes']) {
+      $notifications.set([])
+      const { clearDraft, onSubmit } = await send({ text })
+
+      expect(restart).not.toHaveBeenCalled()
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(clearDraft).not.toHaveBeenCalled()
+      expect($notifications.get().map(note => note.message)).toEqual([expect.stringContaining('runs on Den')])
+    }
+  })
+
+  it('a chat whose machine is unknown restarts nothing and says what to do', async () => {
+    const lookup = vi.spyOn(sessionOwnerUtils, 'resolveSessionOwner').mockResolvedValue(undefined)
+    setSessions([])
+    const { onSubmit } = await send({ text: 'Restart Hermes' })
+
+    expect(restart).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect($notifications.get().map(note => note.message)).toEqual([
+      expect.stringContaining('in the menu there')
+    ])
+    lookup.mockRestore()
+  })
+
+  it.each(['Restart it', 'Can you restart Hermes after the build?', 'restart hermes and check the logs'])(
+    '%s is an ordinary message',
+    async text => {
+      const { onSubmit } = await send({ text })
+
+      expect(restart).not.toHaveBeenCalled()
+      expect(onSubmit).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('with a file, a quote, dictated or sent by another part of the app it is an ordinary message', async () => {
+    const text = 'Restart Hermes'
+    const withFile = await send({ attachments: [{ id: 'a', kind: 'file', label: 'a.txt' }], text })
+    expect(withFile.onSubmit).toHaveBeenCalledOnce()
+
+    setReplyTarget('stored-session', { messageId: 'm', role: 'assistant', text: 'Done' } as never)
+    const quoting = await send({ text })
+    expect(quoting.onSubmit).toHaveBeenCalledOnce()
+    clearReplyTarget('stored-session')
+
+    await landDictation('stored-session', 'Restart Hermes', {})
+    const dictated = await send({ text })
+    expect(dictated.onSubmit).toHaveBeenCalledOnce()
+    forgetLandedWords('stored-session')
+
+    cleanup()
+    const external = renderSubmitHook()
+    await act(async () => void requestComposerSubmit(text, { target: 'main' }))
+    expect(external.onSubmit).toHaveBeenCalledOnce()
+
+    expect(restart).not.toHaveBeenCalled()
   })
 })

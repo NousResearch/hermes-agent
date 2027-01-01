@@ -399,6 +399,10 @@ tts:
       max_text_length: 2000
 ```
 
+Kesha picks the Russian voice for Cyrillic text by itself. On Linux and Windows, for
+replies in Spanish, French, Italian, or Portuguese, add `--lang <code>` to the command
+(for example `kesha say --lang es ...`); otherwise the English voice reads them.
+
 Kesha also provides local speech-to-text for Hermes voice messages — see the
 [STT section below](#example-kesha-voice-kit-local-stt). Full setup:
 [Kesha Hermes guide](https://github.com/drakulavich/kesha-voice-kit/blob/main/docs/hermes.md).
@@ -684,12 +688,6 @@ stt:
       command: "kesha {input_path} > {output_path}"
       format: txt
       timeout: 300
-```
-
-For older configs that use the single-command escape hatch, the equivalent is:
-
-```bash
-export HERMES_LOCAL_STT_COMMAND='sh -c '"'"'kesha "$1" > "$2/transcript.txt"'"'"' sh {input_path} {output_dir}'
 ```
 
 #### STT placeholders

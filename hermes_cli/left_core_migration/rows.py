@@ -140,15 +140,15 @@ class LeftCoreFeature:
     converted_notice: Callable[..., str] = _no_notice
 
 
-def _labs_platform(platform: str, label: str, *, cred_sets: tuple, **fields) -> LeftCoreFeature:
+def _labs_platform(platform: str, label: str, *, left_at: int, cred_sets: tuple, **fields) -> LeftCoreFeature:
     """The row of a bundled gateway platform that left core for a Hermes Labs plugin of the same name at config
-    v66. Core ran it for a home whose block is on or that has one of *cred_sets* (:func:`platform_in_use`), and
-    its ``hermes-<platform>`` toolset carried only core tools."""
+    version *left_at*. Core ran it for a home whose block is on or that has one of *cred_sets*
+    (:func:`platform_in_use`), and its ``hermes-<platform>`` toolset carried only core tools."""
     keys = (f"platforms/{platform}", f"{platform}-platform")
     return LeftCoreFeature(
         plugin=platform, label=label, platform=platform, plugin_key=keys[0], plugin_names=keys[1:],
         in_use=platform_in_use(platform, plugin_keys=keys, cred_sets=cred_sets, toolsets=(f"hermes-{platform}",)),
-        notice=labs_notice(label), left_at=66, labs=True, **fields)
+        notice=labs_notice(label), left_at=left_at, labs=True, **fields)
 
 
 LEFT_CORE: tuple[LeftCoreFeature, ...] = (
@@ -298,7 +298,7 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
     # Raft: core ran the adapter on RAFT_PROFILE alone. Nothing secret: the Raft CLI holds its own login, and
     # core never stripped RAFT_PROFILE from children.
     _labs_platform(
-        "raft", "Raft", cred_sets=((("bridge_token", "RAFT_PROFILE"),), (("enabled",),)),
+        "raft", "Raft", left_at=66, cred_sets=((("bridge_token", "RAFT_PROFILE"),), (("enabled",),)),
         unchanged="RAFT_PROFILE and platforms.raft are unchanged", enable_env=("RAFT_PROFILE",),
     ),
     LeftCoreFeature(
@@ -315,12 +315,22 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
     # SimpleX: the daemon URL alone ran the adapter and the standalone sender. No credential: the daemon holds
     # the SimpleX profile. The strip set is core's (its manifest's names).
     _labs_platform(
-        "simplex", "SimpleX Chat", cred_sets=((("ws_url", "SIMPLEX_WS_URL"),),),
+        "simplex", "SimpleX Chat", left_at=66, cred_sets=((("ws_url", "SIMPLEX_WS_URL"),),),
         unchanged="SIMPLEX_* settings, platforms.simplex and SIMPLEX_HOME_CHANNEL are unchanged",
         private_env=("SIMPLEX_WS_URL", "SIMPLEX_ALLOWED_USERS", "SIMPLEX_ALLOW_ALL_USERS", "SIMPLEX_AUTO_ACCEPT",
                      "SIMPLEX_GROUP_ALLOWED", "SIMPLEX_HOME_CHANNEL", "SIMPLEX_HOME_CHANNEL_NAME",
                      "HERMES_SIMPLEX_TEXT_BATCH_DELAY"),
         enable_env=("SIMPLEX_WS_URL",),
+    ),
+    # IRC: server and channel ran both the adapter and the standalone sender (the nickname has a default). The strip
+    # set is core's (its manifest's names).
+    _labs_platform(
+        "irc", "IRC", left_at=68, cred_sets=((("server", "IRC_SERVER"), ("channel", "IRC_CHANNEL")),),
+        unchanged="IRC_* settings, platforms.irc and IRC_HOME_CHANNEL are unchanged",
+        secret_env=("IRC_SERVER_PASSWORD", "IRC_NICKSERV_PASSWORD"),
+        private_env=("IRC_SERVER", "IRC_CHANNEL", "IRC_NICKNAME", "IRC_PORT", "IRC_USE_TLS", "IRC_ALLOWED_USERS",
+                     "IRC_ALLOW_ALL_USERS", "IRC_HOME_CHANNEL"),
+        enable_env=("IRC_SERVER", "IRC_CHANNEL"),
     ),
     LeftCoreFeature(
         # QQ_STT_API_KEY stays on local_env_policy's own short list, as core had it. QQ_* channel ownership
@@ -338,7 +348,7 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
     # sends (cron ``deliver=sms``, ``hermes send``) used it too. TWILIO_* is shared with the telephony skill: a
     # profile clone strips it with the channel only when the source runs the adapter. The strip set is core's.
     _labs_platform(
-        "sms", "SMS (Twilio)",
+        "sms", "SMS (Twilio)", left_at=66,
         cred_sets=((("", "TWILIO_ACCOUNT_SID"), ("api_key", "TWILIO_AUTH_TOKEN"), ("", "TWILIO_PHONE_NUMBER")),),
         unchanged="TWILIO_* and SMS_* settings, platforms.sms and SMS_HOME_CHANNEL are unchanged",
         secret_env=("TWILIO_AUTH_TOKEN",),

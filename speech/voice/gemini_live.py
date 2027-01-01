@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import hashlib
+import http.client
 import json
 import logging
 import re
@@ -31,7 +32,7 @@ from typing import Any, Optional
 
 from agent.voice_turn_route import voice_instructions
 from hermes_cli.urllib_security import open_credentialed_url
-from speech.voice.live_auth import KeyRejected, rejects_key
+from speech.voice.live_auth import KeyRejected, read_json_object, rejects_key
 from speech.voice.live_policy import (
     LIVE_PERSONA, MissingLiveCredential, gemini_function_declarations, history_brief, tool_guidance,
     voice_section)
@@ -170,7 +171,7 @@ def _google_request(url: str, api_key: str, body: Optional[dict[str, Any]] = Non
     )
     try:
         with open_credentialed_url(req, timeout=HTTP_TIMEOUT) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            return read_json_object(resp, "Gemini Live")
     except urllib.error.HTTPError as exc:
         try:
             raw = exc.read().decode("utf-8", "replace")
@@ -191,10 +192,12 @@ def _google_request(url: str, api_key: str, body: Optional[dict[str, Any]] = Non
         scrubbed = _scrub(exc.reason)
         logger.warning("Gemini Live API unreachable: %s", scrubbed)
         raise RuntimeError(f"Could not reach the Gemini API: {scrubbed}") from None
-    except OSError as exc:
+    except (http.client.HTTPException, OSError) as exc:
+        # OSError covers DNS/TLS/timeouts; reading the body raises HTTPException (IncompleteRead)
+        # when Google closes before ``Content-Length``. Either way the answer never arrived.
         scrubbed = _scrub(exc)
         logger.warning("Gemini Live API I/O error: %s", scrubbed)
-        raise RuntimeError(f"Gemini Live API request failed: {scrubbed}") from None
+        raise RuntimeError(f"Gemini Live API request failed: {scrubbed}") from exc
 
 
 def list_gemini_live_models(api_key: str, include_all: bool = False) -> list[dict[str, Any]]:

@@ -149,6 +149,7 @@ export const fr: Translations = {
     noMatch: "Aucune session ne correspond à votre recherche",
     startConversation: "Démarrez une conversation pour la voir ici",
     noMessages: "Aucun message",
+    showEarlier: "Afficher les messages précédents",
     untitledSession: "Session sans titre",
     deleteSession: "Supprimer la session",
     confirmDeleteTitle: "Supprimer la session ?",
@@ -217,7 +218,6 @@ export const fr: Translations = {
 
   models: {
     modelsUsed: "Modèles utilisés",
-    estimatedCost: "Coût est.",
     tokens: "tokens",
     sessions: "sessions",
     avgPerSession: "moy/session",
@@ -812,6 +812,8 @@ export const fr: Translations = {
     badgeVerified: "Vérifié",
     disclosure: "Avertissement :",
     lazyInstallsOff: "Les installations automatiques de plugins sont désactivées (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Ce plugin a besoin du paquet Python ${module}, qui n’est pas installé. Mettez à jour ou réinstallez le plugin, puis redémarrez la passerelle.`,
+    pluginNotLoaded: "Impossible de charger ce plugin. Consultez le journal de la passerelle pour en connaître la cause.",
     run: "Exécutez :",
     install: "Installer",
     installing: "Installation…",

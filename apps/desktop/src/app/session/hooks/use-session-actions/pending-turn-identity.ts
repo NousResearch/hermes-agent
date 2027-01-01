@@ -1,5 +1,7 @@
-import { type ChatMessage, spliceOlderPreservedRows } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, spliceOlderPreservedRows } from '@/lib/chat-messages'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
+
+import { pageReplacesReply } from './replaced-reply'
 
 /** A hydrated bubble can contain several source rows, including the final reply. */
 export function transcriptRowIds(message: ChatMessage): number[] {
@@ -82,8 +84,22 @@ export function acknowledgedTranscriptBoundary(next: ChatMessage[], previous: Ch
   return { localIndex: -1, storedIndex: -1 }
 }
 
-/** A settled live reply whose receipt shows that the store owns it, or has rewritten it. */
-export function receiptRetiresReply(message: ChatMessage, storedRowIds: Set<number>, lastStoredRowId: number): boolean {
+/** A settled live reply whose receipt shows that the store owns it, or has rewritten it. A turn stopped before
+ *  it began has no receipt: its reply is the notice its stored greyed prompt (`greyedPrompts`) carries. */
+export function receiptRetiresReply(
+  message: ChatMessage,
+  storedRowIds: Set<number>,
+  lastStoredRowId: number,
+  greyedPrompts: ChatMessage[],
+  page: ChatMessage[]
+): boolean {
+  if (
+    message.role === 'assistant' &&
+    greyedPrompts.some(row => row.contentRefused?.notice === chatMessageText(message))
+  ) {
+    return true
+  }
+
   const receipt = message.persistedTurn
 
   if (message.pending === true || !receipt) {
@@ -92,6 +108,10 @@ export function receiptRetiresReply(message: ChatMessage, storedRowIds: Set<numb
 
   // The page holds the final row the receipt names: it owns the reply.
   if (storedRowIds.has(receipt.final_assistant_row_id ?? -1)) {
+    return true
+  }
+
+  if (!message.interrupted && !message.error && pageReplacesReply([message], receipt, page)) {
     return true
   }
 
@@ -132,7 +152,9 @@ function placeMissingReplies(stored: ChatMessage[], kept: ChatMessage[]) {
 
   for (const row of kept) {
     const finalRowId = row.durableComplete === true ? finalReplyRowId(row) : undefined
-    const before = page.findLastIndex(({ rowId }) => rowId !== undefined && finalRowId !== undefined && rowId < finalRowId)
+    const before = page.findLastIndex(
+      ({ rowId }) => rowId !== undefined && finalRowId !== undefined && rowId < finalRowId
+    )
 
     if (before >= 0 && page.slice(before + 1).some(({ rowId }) => rowId !== undefined)) {
       page.splice(before + 1, 0, row)

@@ -28,7 +28,7 @@ import { $botMeta, botSelectionKey, ROSTER_KEY, saveBotMeta } from './data'
 import { AGENT_DIALOG_CLASS, labeled } from './dialog-parts'
 import { editedLook, type EditProfileLook } from './edit-profile-look'
 import { useBots } from './i18n'
-import { displayName } from './labels'
+import { displayName, heldOrRowTitle } from './labels'
 import { AdvancedProfileConfig, applyAdvancedConfig, emptyAdvancedState, newerSoul } from './profile-config'
 import { botRosterMeta, requestForBot } from './routing'
 import type { AvatarAppearance, RosterRow } from './types'
@@ -70,9 +70,10 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
   const [shape, setShape] = useState(appearance.shape)
   const [color, setColor] = useState<null | string>(appearance.color)
   const [image, setImage] = useState<null | string>(appearance.image ?? null)
+  const [imagePicked, setImagePicked] = useState(false)
   // A thin row from another connection carries its backend's title on the
   // row itself; there may be no local record for it.
-  const openingTitle = meta?.title || bot?.title || ''
+  const openingTitle = bot ? heldOrRowTitle(bot, meta) : ''
 
   const opening: EditProfileLook = {
     shape: appearance.shape,
@@ -101,6 +102,7 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
       setShape(appearance.shape)
       setColor(appearance.color)
       setImage(appearance.image ?? null)
+      setImagePicked(false)
       setTitle(openingTitle)
       setOpened(opening)
       setDescription(bot.description || '')
@@ -115,6 +117,7 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
     return null
   }
 
+  // The dialog closes whatever the outcome, so a message about a part that was not saved stays (durationMs: 0).
   const submit = async () => {
     if (busy) {
       return
@@ -124,7 +127,7 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
     setDiskSoul(null)
     let advancedFailed = false
 
-    const look = editedLook(opened, { shape, color, image, title })
+    const look = editedLook(opened, { shape, color, image, title }, imagePicked)
     const persistence = look ? await saveBotMeta(bot, look) : null
 
     // Only an explicit remote failure is an error — 'unsupported' is the
@@ -135,6 +138,7 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
     if (lookFailed) {
       host.notify({
         kind: 'error',
+        durationMs: 0,
         message: b.avatar.savedLocally
       })
     }
@@ -150,13 +154,14 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
     if (desc !== (bot.description || '').trim()) {
       try {
         await requestForBot(bot, 'cli.exec', {
-          argv: ['profile', 'describe', bot.name, '--text', desc]
+          // Older gateways read an empty --text as "show it"; they trim a blank one to a cleared description.
+          argv: ['profile', 'describe', bot.name, '--text', desc || ' ']
         })
         queryClient.invalidateQueries({
           queryKey: ROSTER_KEY
         })
       } catch (err) {
-        host.notifyError(err, b.avatar.savedLocallyDescriptionFailed)
+        host.notifyError(err, b.avatar.savedLocallyDescriptionFailed, { durationMs: 0 })
       }
     }
 
@@ -169,12 +174,13 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
           advancedFailed = true
           host.notify({
             kind: 'error',
+            durationMs: 0,
             message: b.editor.sectionsFailed(failed.map(([k]) => k).join(', '))
           })
         }
       } catch (err) {
         advancedFailed = true
-        host.notifyError(err, b.bot.advancedFailed)
+        host.notifyError(err, b.bot.advancedFailed, { durationMs: 0 })
       }
     }
 
@@ -235,7 +241,10 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
             }}
             image={image}
             onColor={setColor}
-            onImage={setImage}
+            onImage={next => {
+              setImage(next)
+              setImagePicked(true)
+            }}
             onShape={setShape}
             shape={shape}
           />

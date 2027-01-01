@@ -17,6 +17,7 @@ from persistence.core.admin import AdminUnsupported, StoreAdmin
 from persistence.core.artifacts import SessionArtifacts
 from persistence.core.identity import SessionId
 from persistence.housekeeping.maintenance import AUTO_PRUNE_STALE_OPEN_SOURCES, PruneCriteria
+from session_rules.session_files import safe_session_filename_component, session_file_stem
 
 # caplog tests pin the "hermes_state" logger name.
 logger = logging.getLogger("hermes_state")
@@ -59,9 +60,11 @@ def emit_session_deleted(store_home, deleted_ids, *, reason, primary=None, sessi
 
 
 def remove_session_files(sessions_dir: Optional[Path], session_ids: Sequence[str]) -> None:
-    """Remove each id's ``<id>.json``/``.jsonl``, the legacy ``session_<id>.json`` snapshot, and gateway ``request_dump_<id>_*.json``, listing the directory once for the whole batch; OSError is swallowed so a filesystem hiccup never blocks a store operation. Every historical writer name is swept because a deleted session's snapshot can carry plaintext secrets."""
+    """Remove each id's ``<id>.json``/``.jsonl``, the legacy ``session_<id>.json`` snapshot, and gateway ``request_dump_<id>_*.json``, listing the directory once for the whole batch; OSError is swallowed so a filesystem hiccup never blocks a store operation. Each kind of file is swept, also those only older releases wrote, because a deleted session's snapshot can carry plaintext secrets. ``<id>`` is the name ``session_rules.session_files`` gives the id; request dumps an older release wrote for an id with other characters stay, since their name can be another session's id."""
     if sessions_dir is not None:
-        SessionArtifacts(Path(sessions_dir)).remove_for(SessionId(sid) for sid in session_ids)
+        # The names the writers use, never the id itself: that can be the name generated for another session.
+        names = {name_of(sid) for sid in session_ids for name_of in (session_file_stem, safe_session_filename_component)}
+        SessionArtifacts(Path(sessions_dir)).remove_for(SessionId(name) for name in names)
 
 
 def collect_retired_spillover(store, store_home) -> None:
@@ -107,12 +110,14 @@ def collect_retired_media(store, store_home) -> None:
 
 def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, reason: str, primary: Optional[str] = None,
                            sessions_dir: Optional[Path] = None) -> None:
-    """The work a delete or prune runs after its write commits, in order: the plugin hook over *removed_ids*, retired-media collection (also when nothing was removed), then the transcript files of every removed id under *sessions_dir*."""
+    """The work a delete or prune runs after its write commits, in order: the plugin hook over *removed_ids*, retired-media collection (also when nothing was removed), then the Library items kept for every removed id and its transcript files under *sessions_dir*."""
     try:
         emit_session_deleted(store_home, removed_ids, reason=reason, primary=primary, sessions_dir=sessions_dir)
         collect_retired_media(store, store_home)
     finally:
         if removed_ids:
+            from hermes_cli.library_items_cache import remove_entries
+            remove_entries(Path(store_home), removed_ids)
             remove_session_files(sessions_dir, removed_ids)
 
 
@@ -232,7 +237,8 @@ def run_auto_prune_and_vacuum(
         report_startup_progress(900.0, phase="state_db_auto_prune")
         try:
             outcome = prune_with_cleanup(store, store_home, sessions_dir, older_than_days=retention_days,
-                                         exclude_active_write_guards=True, media_root=media_root)
+                                         exclude_active_write_guards=True, keep_linked_subagents=True,
+                                         media_root=media_root)
         except Exception as exc:
             result["pruned"] = len(getattr(exc, "committed_ids", ()))
             raise

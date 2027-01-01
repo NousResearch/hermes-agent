@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { registerFloatingComposer } from '@/app/chat/composer/floating-target'
+import { getActiveComposer } from '@/app/chat/composer/focus'
 import { paneMirror } from '@/app/chat/pane-mirror'
+import { openProvisionalChat } from '@/app/chat/sidebar/provisional-chats'
 import { openSession } from '@/app/open-session'
 import { sessionRoute } from '@/app/routes'
 import * as model from '@/components/pane-shell/tree/model'
@@ -73,6 +76,72 @@ describe('Portal sidebar session targeting', () => {
   })
 
   afterEach(resetState)
+
+  it('hands the keyboard to the chat it brings to the front, unless the user has moved on', () => {
+    const editors: Record<string, HTMLElement> = {}
+
+    const mount = (target: string, groupId: string) => {
+      const host = document.createElement('div')
+      host.dataset.composerOwner = target
+      const editor = document.createElement('div')
+      editor.dataset.slot = 'composer-rich-input'
+      editor.tabIndex = -1
+      host.append(editor)
+      document.body.append(host)
+      editors[target] = editor
+
+      return registerFloatingComposer(target, { groupId, target })
+    }
+
+    const row = document.body.appendChild(document.createElement('button'))
+    const dispose = [mount('main', 'main'), mount('tile:middle', groupOf('middle').id)]
+
+    const type = (target: string) => {
+      expect(getActiveComposer('focus')).toBe(target)
+      expect(document.activeElement).toBe(editors[target])
+    }
+
+    editors.main.focus()
+    row.focus()
+    openSession('middle', navigate, 'sidebar')
+    type('tile:middle')
+
+    row.focus()
+    openSession('primary', navigate, 'sidebar')
+    type('main')
+
+    // Behind another tab its composer reaches the screen a moment later.
+    row.focus()
+    openSession('right', navigate, 'sidebar')
+    dispose.push(mount('tile:right', groupOf('right').id))
+    type('tile:right')
+
+    // An Untitled chat's row does not go through openSession.
+    row.focus()
+    openProvisionalChat('middle')
+    type('tile:middle')
+
+    // From the terminal the pane changes and the caret stays.
+    const terminal = document.body.appendChild(document.createElement('textarea'))
+    terminal.focus()
+    openSession('primary', navigate, 'sidebar')
+    expect(getActiveComposer('focus')).toBe('main')
+    expect(document.activeElement).toBe(terminal)
+
+    // Late again, but by now the user is in a Settings field, then in the terminal.
+    for (const field of [document.createElement('input'), document.createElement('textarea')]) {
+      document.body.append(field)
+      dispose.pop()!()
+      row.focus()
+      openSession('right', navigate, 'sidebar')
+      field.focus()
+      dispose.push(mount('tile:right', groupOf('right').id))
+      expect(document.activeElement).toBe(field)
+    }
+
+    dispose.forEach(off => off())
+    document.body.innerHTML = ''
+  })
 
   it('replaces the targeted slot repeatedly, including a third pane, without rerouting main', () => {
     const middle = groupOf('middle').id

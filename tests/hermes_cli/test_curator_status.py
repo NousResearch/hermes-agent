@@ -83,3 +83,63 @@ def test_list_unmanaged_itemizes_and_explains(curator_status_env):
     assert "curator adopt" in out
 
 
+
+
+def _bulk_adopt(env) -> tuple[int, str]:
+    out = io.StringIO()
+    with redirect_stdout(out):
+        code = env["curator_cli"]._cmd_adopt(Namespace(skill=[], all_unmanaged=True, dry_run=False, yes=False))
+    return code, out.getvalue()
+
+
+def test_bulk_adopt_reads_each_skill_a_fixed_number_of_times(curator_status_env, monkeypatch):
+    env, usage = curator_status_env, curator_status_env["skill_usage"]
+    monkeypatch.setattr(env["curator_cli"], "_confirm", lambda *a, **k: True)
+    reads = []
+    real = usage.read_skill_name
+    monkeypatch.setattr(usage, "read_skill_name", lambda p, fallback: reads.append(p) or real(p, fallback))
+    names = [f"skill-{i:02d}" for i in range(24)]
+    for name in names:
+        env["make_skill"](name)
+    code, out = _bulk_adopt(env)
+    assert code == 0 and "adopted 24/24" in out
+    assert all(usage.is_curator_managed(n) for n in names)
+    assert 0 < len(reads) <= 6 * len(names)
+
+
+@pytest.mark.parametrize("owner", ["hub", "bundled", "deleted"])
+def test_bulk_adopt_rechecks_ownership_after_the_prompt(curator_status_env, monkeypatch, owner):
+    """The list is built before the confirmation prompt; a skill that gains an owner (or goes away)
+    while the user is reading it must still be refused."""
+    import json
+    import shutil
+    env, skills = curator_status_env, curator_status_env["skills"]
+    for name in ("mine", "taken"):
+        env["make_skill"](name)
+
+    def _confirm(*a, **k):
+        if owner == "hub":
+            (skills / ".hub").mkdir()
+            (skills / ".hub" / "lock.json").write_text(json.dumps({"installed": {"taken": {}}}), encoding="utf-8")
+        elif owner == "bundled":
+            (skills / ".bundled_manifest").write_text("taken:abc\n", encoding="utf-8")
+        else:
+            shutil.rmtree(skills / "taken")
+        return True
+
+    monkeypatch.setattr(env["curator_cli"], "_confirm", _confirm)
+    code, out = _bulk_adopt(env)
+    assert code == 1 and "adopted 1/2" in out
+    assert env["skill_usage"].is_curator_managed("mine")
+    assert "taken" not in env["skill_usage"].load_usage()
+
+
+def test_bulk_adopt_leaves_a_damaged_sidecar_alone(curator_status_env, monkeypatch):
+    env = curator_status_env
+    monkeypatch.setattr(env["curator_cli"], "_confirm", lambda *a, **k: True)
+    env["make_skill"]("mine")
+    sidecar = env["skills"] / ".usage.json"
+    sidecar.write_text("{broken", encoding="utf-8")
+    code, out = _bulk_adopt(env)
+    assert code == 1 and "could not mark 'mine'" in out
+    assert sidecar.read_text(encoding="utf-8") == "{broken"

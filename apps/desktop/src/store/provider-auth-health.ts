@@ -19,7 +19,10 @@ import {
 } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { translateNow } from '@/i18n'
+import { loginOwnerName } from '@/store/connection-names'
 import { dismissNotification, notify } from '@/store/notifications'
+import { $connection } from '@/store/session'
 
 export const $providerAuthHealth = atom<ProviderAuthHealthState>(EMPTY_PROVIDER_AUTH_HEALTH_STATE)
 
@@ -67,17 +70,36 @@ function withdrawToast(id: string): void {
   }
 }
 
+/** The alert's heading with whose login it is, so the same provider on two agents or machines reads apart. */
+function withOwner(heading: string, entry: Pick<ProviderAuthHealthEntry, 'connectionId' | 'profile'>): string {
+  const owner = loginOwnerName(entry.connectionId || ($connection.get()?.connectionId ?? null), entry.profile)
+
+  return owner ? `${heading} · ${owner}` : heading
+}
+
+/** Reasons a background Refresh cannot clear: only a fresh sign-in replaces the credential. */
+const TERMINAL_STALE_REASONS: Record<string, true> = {
+  expired_no_refresh: true,
+  missing_tokens: true,
+  refresh_rejected: true
+}
+
 function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = false): void {
   const label = entry.provider_label || entry.provider
   const profile = entry.profile ?? undefined
   const connectionId = entry.connectionId ?? null
+  // The title names this machine, so its button must not follow the window to another one.
+  const machine = connectionId || ($connection.get()?.connectionId ?? null)
   const detail = entry.detail?.trim()
   const unreachable = entry.reason === 'probe_unreachable'
+  const terminal = Object.hasOwn(TERMINAL_STALE_REASONS, entry.reason ?? '')
   const message =
     detail ||
     (unreachable
       ? `Could not reach ${label} to verify sign-in. Click Refresh to retry.`
-      : `${label} sign-in expired. Sign in again, then click Refresh.`)
+      : terminal
+        ? translateNow('notifications.providerAuth.signInExpired', label)
+        : `${label} sign-in expired. Sign in again, then click Refresh.`)
   const id = toastId(entry.provider, profile, connectionId)
 
   notify({
@@ -86,7 +108,7 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
       onClick: () => {
         programmaticWithdrawals.add(id)
         queueMicrotask(() => programmaticWithdrawals.delete(id))
-        const targetScope = connectionId ? { connectionId, profile: profile ?? 'default' } : profile
+        const targetScope = machine ? { connectionId: machine, profile: profile ?? 'default' } : profile
         void import('@/store/onboarding').then(({ startManualProviderOAuth }) =>
           startManualProviderOAuth(entry.provider, targetScope)
         )
@@ -102,15 +124,17 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
     },
     persistent: !unreachable,
     placement: 'default',
-    secondaryAction: {
-      label: refreshing ? 'Refreshing…' : 'Refresh',
-      onClick: () => {
-        programmaticWithdrawals.add(id)
-        queueMicrotask(() => programmaticWithdrawals.delete(id))
-        void refreshProviderAuth(entry.provider, profile, connectionId)
-      }
-    },
-    title: unreachable ? `${label} verification unavailable` : `${label} sign-in expired`
+    secondaryAction: terminal
+      ? undefined
+      : {
+          label: refreshing ? 'Refreshing…' : 'Refresh',
+          onClick: () => {
+            programmaticWithdrawals.add(id)
+            queueMicrotask(() => programmaticWithdrawals.delete(id))
+            void refreshProviderAuth(entry.provider, profile, connectionId)
+          }
+        },
+    title: withOwner(unreachable ? `${label} verification unavailable` : `${label} sign-in expired`, entry)
   })
 }
 
@@ -135,7 +159,7 @@ export function handleProviderAuthChanged(payload: unknown, connectionId?: null 
     notify({
       id: `${id}:restored`,
       kind: 'success',
-      message: `${restored.provider_label || restored.provider} reconnected.`,
+      message: withOwner(`${restored.provider_label || restored.provider} reconnected`, entry),
       placement: 'bottom-right'
     })
 
@@ -155,7 +179,7 @@ export function handleProviderAuthChanged(payload: unknown, connectionId?: null 
         dispatchNativeNotification({
           body: entry.detail?.trim() || `${entry.provider_label || entry.provider} OAuth expired. Click to sign in.`,
           kind: 'credits',
-          title: `${entry.provider_label || entry.provider} sign-in expired`
+          title: withOwner(`${entry.provider_label || entry.provider} sign-in expired`, entry)
         })
       })
     }

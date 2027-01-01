@@ -9,12 +9,12 @@ the walk on itself: the planned window held only the handoff and compress() retu
 
 from unittest.mock import patch
 
-from agent.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
+from agent.compaction.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
 from session_rules.turns import COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX
 
 
 def _compressor() -> ContextCompressor:
-    with patch("agent.context_compressor.get_model_context_length", return_value=64_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=64_000):
         return ContextCompressor(
             model="test-model", quiet_mode=True, config_context_length=64_000, protect_first_n=3,
             protect_last_n=20, summary_target_ratio=0.20, threshold_percent=0.50, tail_mode="lean",

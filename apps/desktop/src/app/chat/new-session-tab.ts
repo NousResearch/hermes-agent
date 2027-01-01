@@ -39,12 +39,12 @@ export function newSessionTabKey(target?: TabTarget): string {
   ])
 }
 
-const pendingCreates = new Map<string, Promise<void>>()
+const pendingCreates = new Map<string, Promise<unknown>>()
 
 /** Run `create` unless one for `key` is still in flight. Clicks made while the first create waits
  *  on the gateway belong to that pending tab (the create fronts it when it lands) rather than each
  *  minting a twin "Untitled chat". Clears on success or failure, so a failed create never latches. */
-function singleFlight(key: string, create: () => Promise<void>): void {
+function singleFlight(key: string, create: () => Promise<unknown>): void {
   if (pendingCreates.has(key)) {
     return
   }

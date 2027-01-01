@@ -13,7 +13,6 @@ import importlib as _importlib
 import json as _json
 import logging as _logging
 import os as _os
-import queue as _queue
 import threading as _threading
 import typing as _typing
 import warnings as _warnings
@@ -154,39 +153,6 @@ def _held(method: "Any") -> "Any":
     return call
 
 
-# The store handles of writable stand-ins collected unclosed. A finalizer runs on whatever thread the collector does,
-# which can hold a lock the release takes (the handle's, the shared-backend cache's, the registry's, a path's lifecycle
-# lock, the read budget's, the WAL guard's), so it only puts the handle's stack here (SimpleQueue.put is safe in a
-# finalizer) and the reaper thread closes it, holding no lock.
-_collected_stacks: "_queue.SimpleQueue[_ExitStack]" = _queue.SimpleQueue()
-_reaper: "Optional[_threading.Thread]" = None
-_reaper_lock = _threading.Lock()
-# Bound at import: a caller that later swaps threading.Thread for a synchronous stand-in (a test fixture) would
-# otherwise run the reaper's endless loop on its own thread at its first writable open.
-_ReaperThread = _threading.Thread
-
-
-def _reap_collected_stacks() -> None:
-    """The reaper: close each queued handle as it arrives, logging (never raising) a failed release."""
-    while True:
-        stack = _collected_stacks.get()
-        try:
-            stack.close()
-        except Exception:  # health: allow BLE001 -- a collected handle has no caller to raise to
-            _logger.debug("Releasing a collected hermes_state.SessionDB's store handle failed", exc_info=True)
-        del stack  # never pin a released handle while waiting for the next one
-
-
-def _ensure_reaper() -> None:
-    """Start the reaper at the first writable open, or again whenever it isn't running."""
-    global _reaper
-    with _reaper_lock:
-        if _reaper is None or not _reaper.is_alive():
-            # health: allow HX012 -- the reaper releases handles on every profile's store and reads no profile state
-            _reaper = _ReaperThread(target=_reap_collected_stacks, name="sessiondb-reaper", daemon=True)
-            _reaper.start()
-
-
 def _search_sort(sort: "Optional[str]", orders: "Any") -> "Any":
     """The old class's reading of ``sort``: ``newest`` or ``oldest`` in any case and padding, else relevance."""
     key = sort.strip().lower() if isinstance(sort, str) else ""
@@ -224,10 +190,12 @@ class _SessionDB:
         self._identity = None if read_only else _file_identity(self._target)
 
     def _open(self) -> "tuple[_ExitStack, Any]":
-        from persistence_assembly import open_persistence, open_persistence_reader
+        from persistence_assembly import (
+            close_when_collected, ensure_collected_reaper, open_persistence, open_persistence_reader,
+        )
 
         if not self.read_only:
-            _ensure_reaper()  # before the acquire, so a reaper that cannot start leaves no handle open
+            ensure_collected_reaper()  # before the acquire, so a reaper that cannot start leaves no handle open
         stack = _ExitStack()
         try:
             if self.read_only:
@@ -240,8 +208,7 @@ class _SessionDB:
             raise
         if not self.read_only:
             # This handle's release: at close(), or by the reaper when this SessionDB is collected unclosed.
-            self._reference = _weakref.finalize(self, _collected_stacks.put, stack)
-            self._reference.atexit = False
+            self._reference = close_when_collected(self, stack)
         return stack, store
 
     def _enter(self) -> None:

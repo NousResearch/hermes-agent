@@ -50,7 +50,7 @@ def test_recover_reensures_an_owner_that_is_gone(monkeypatch, tmp_path, record):
                         lambda h, timeout=5: SimpleNamespace(state="absent", endpoint=None, reason_code=None, detail=None))
     calls = []
 
-    def ensure(h, timeout=30, idle_exit=False):
+    def ensure(h, timeout=30, idle_exit=False, early=False):
         calls.append(Path(h))
         return SimpleNamespace(state="starting", endpoint=None, reason_code="deadline", detail=None)
 
@@ -79,7 +79,7 @@ def test_recover_reensures_any_unready_owner(monkeypatch, tmp_path, observed):
     monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: home)
     monkeypatch.setattr(gateway_runtime, "discover_gateway_endpoint", lambda h, timeout=5: observed)
     calls = []
-    monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime", lambda h, timeout=30, idle_exit=False: (
+    monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime", lambda h, timeout=30, idle_exit=False, early=False: (
         calls.append(h), SimpleNamespace(state="starting", endpoint=None, reason_code="deadline", detail=None))[1])
     with pytest.raises(RuntimeError):
         module.bootstrap(False, recover=True)
@@ -92,7 +92,7 @@ def test_failure_names_the_reason_and_its_remedy(monkeypatch, tmp_path):
     home = (tmp_path / "home").resolve()
     home.mkdir()
     monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: home)
-    monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime", lambda h, timeout=30, idle_exit=False:
+    monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime", lambda h, timeout=30, idle_exit=False, early=False:
                         SimpleNamespace(state="incompatible", endpoint=None, reason_code="runtime_protocol",
                                         detail="the gateway belongs to another Hermes install; stop it there"))
     with pytest.raises(RuntimeError) as err:
@@ -112,7 +112,7 @@ def test_started_daemon_does_not_inherit_the_launch_time_kanban_board(monkeypatc
     monkeypatch.setenv("HERMES_KANBAN_BOARD", "launch-board")
     seen = []
 
-    def ensure(h, timeout=30, idle_exit=False):
+    def ensure(h, timeout=30, idle_exit=False, early=False):
         import os
         seen.append(os.environ.get("HERMES_KANBAN_BOARD"))
         return SimpleNamespace(state="starting", endpoint=None, reason_code="deadline", detail=None)
@@ -139,7 +139,7 @@ def test_restart_wait_owner_is_attachable_on_start_and_recover(monkeypatch, tmp_
     monkeypatch.setattr(gateway_runtime, "discover_gateway_endpoint", lambda h, timeout=5: receipt)
     ensured = []
     monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
-                        lambda h, timeout=30, idle_exit=False: (ensured.append(h), receipt)[1])
+                        lambda h, timeout=30, idle_exit=False, early=False: (ensured.append(h), receipt)[1])
     reply = json.dumps({"ok": True, "protocol": 1, "id": 1, "result": {
         "instance_id": endpoint.instance_id, "profile_id": endpoint.profile_id, "ticket": "grant",
         "runtime_protocol": 1}}).encode() + b"\n"

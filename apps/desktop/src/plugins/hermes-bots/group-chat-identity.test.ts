@@ -8,7 +8,7 @@ const { host } = vi.hoisted(() => ({ host: {} as Record<string, unknown> }))
 vi.mock('@hermes/plugin-sdk', async () => (await import('./group-test-utils')).pluginSdkMock(host))
 
 const line = (text: string, at: number) => ({ at, from: { kind: 'user', name: 'You' }, id: text, text, thread: 't' })
-const mine = { roomId: 'x', members: [{ name: 'finance', connectionId: 'mine' }], log: [line('private', 1)], sessions: { finance: 's' }, syncRevision: 1, watermarks: { finance: 1 } }
+const mine = { roomId: 'x', members: [{ name: 'finance', connectionId: 'mine' }], log: [line('private', 1)], sessions: { 'mine::finance': 's' }, syncRevision: 1, watermarks: { 't::mine::finance': 1 } }
 const theirs = { name: 'Budget', roomId: 'y', revision: 8, members: [{ name: 'support', connectionId: 'team' }], log: [line('theirs', 2)] }
 
 /** This Desktop drives its own `Budget` (id x, agent on `mine`); the shared machine `team` holds `meta`. */
@@ -67,7 +67,7 @@ describe('two group chats of one name with different ids', () => {
     expect(room.there('team')).toEqual({ 'id:y': ['theirs'] })
     expect(room.there('mine')).toEqual({ 'id:x': ['private', 'more'] })
 
-    room.chat.updateGroupChat('Budget 2', current => ({ ...current, log: [...current.log, line('answer', 6)] as never }))
+    room.chat.updateGroupChat('Budget 2', current => ({ ...current, log: [...current.log, line('answer', 6)] as never, watermarks: { 't::team::support': 2 } }))
     await room.sync()
     expect(room.there('team')).toEqual({ 'id:y': ['theirs', 'answer'] })
     expect(room.on('team').rooms['id:y'].name).toBe('Budget')
@@ -95,7 +95,7 @@ describe('two group chats of one name with different ids', () => {
 
   it('stay two when one is renamed elsewhere to the name of the other, or the name was deleted there', async () => {
     const room = await load({ version: 3, rooms: { 'id:y': theirs }, deleted: { 'name:Budget': 5 } },
-      { Budget: mine, Other: { ...theirs, members: [{ name: 'support', connectionId: 'team' }], syncRevision: 1 } })
+      { Budget: mine, Other: { ...theirs, members: [{ name: 'support', connectionId: 'team', mirrored: true }], syncRevision: 1 } })
     await room.sync()
     expect(room.here()).toEqual({ Budget: ['private'], 'Budget 2': ['theirs'] })
   })
@@ -121,7 +121,7 @@ describe('two group chats of one name with different ids', () => {
 })
 
 it('one group chat on two Desktops stays one through a rename', async () => {
-  const room = await load({ version: 3, rooms: { 'id:y': { ...theirs, name: 'Plans' } } }, { Budget: { ...theirs, syncRevision: 1 } })
+  const room = await load({ version: 3, rooms: { 'id:y': { ...theirs, name: 'Plans' } } }, { Budget: { ...theirs, members: [{ name: 'support', connectionId: 'team', mirrored: true }], syncRevision: 1 } })
   await room.sync()
   expect(room.here()).toEqual({ Plans: ['theirs'] })
 })
@@ -163,7 +163,11 @@ describe('who is seated by the name in groups[]', () => {
     const meta = Object.fromEntries(roster.map(bot => [room.data.botMetaKey(bot), { groups: ['Budget'] }])) as Record<string, BotMeta>
 
     // Where a message to the room would go; a seat without a route is listed as `name@`.
-    return (group: string) => room.membership.groupChatMemberBots(group, roster, meta).map(bot => `${bot.name}@${resolveBotConnectionRoute(bot).route?.connectionId || ''}`)
+    room.data.$botMeta.set(meta)
+    const rows = (group: string) => room.membership.groupChatMemberBots(group, roster, meta)
+
+    return Object.assign((group: string) => rows(group).map(bot => `${bot.name}@${resolveBotConnectionRoute(bot).route?.connectionId || ''}`),
+      { asked: (group: string) => rows(group).filter(bot => bot.unproven).map(bot => bot.name).sort() })
   }
 
   const team = [row('default', 'team'), row('helper', 'team')]
@@ -176,6 +180,8 @@ describe('who is seated by the name in groups[]', () => {
   ])('without a namesake every named bot is, also one %s', async (_, members) => {
     const at = await seats({ Budget: { ...mine, members }, Plans: { ...other, sharedName: undefined } }, team)
     expect(at('Budget')).toEqual(expect.arrayContaining(['default@team', 'helper@team']))
+    // No machine id and no talk with them yet: their names are no proof, so a message asks about them first.
+    expect(at.asked('Budget')).toEqual(['default', 'helper'])
   })
 
   it('with a namesake the stored list decides, and a stored bot is found as without one', async () => {
@@ -283,7 +289,7 @@ it('a running reply follows a renamed "Budget 2" without an id', async () => {
 })
 
 it('an old copy of the oldest layout, kept under the bare name, goes with its room', async () => {
-  const room = await load({ version: 2, rooms: { Budget: { ...theirs, roomId: undefined } } }, { Budget: { ...theirs, name: undefined, syncRevision: 9 } })
+  const room = await load({ version: 2, rooms: { Budget: { ...theirs, roomId: undefined } } }, { Budget: { ...theirs, name: undefined, syncRevision: 9, watermarks: { 't::team::support': 1 } } })
   await room.view.renameGroupChat('Budget', 'Plans', [])
   await room.sync()
   expect(room.there('team')).toEqual({ 'id:y': ['theirs'] })

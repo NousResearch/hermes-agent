@@ -5,12 +5,14 @@ catalog into `/model`. It does three jobs:
 
 1. **Live model catalogs from each provider's `/models` API**, cached for 24 hours, so hardcoded
    provider listings never cap what model selection can offer when an API key is configured.
-2. **Model selection reads that catalog**: when the plugin's `register` runs, Hermes' picker
-   catalog (`provider_model_ids` / `cached_provider_model_ids`) returns the listing's chat-capable
-   models first, and the listing item's own metadata fills in the model's context window, reasoning
-   and tool capability and structured-output flags. The hardcoded list remains only as the fallback
-   when the provider's `/models` endpoint is unreachable. No hook on Hermes' side is needed: the
-   plugin swaps the picker's catalog function once per process, fail-open.
+2. **Model selection reads that catalog through Hermes' public provider surface**: when the
+   plugin's `register` runs, each api_key `ProviderProfile` is re-registered (via
+   `providers.register_provider`) as a subclass whose documented hooks read the 24h cache:
+   `picker_catalog` supplies the provider's chat-capable listing ids, `live_context_length` /
+   `get_model_context_length` supply the listing item's context window, and `model_capabilities`
+   supplies the listing item's capability flags. No core function is imported privately or
+   replaced in place; when the provider's `/models` endpoint is unreachable its original catalog
+   and profile behavior stand.
 3. **Grammar validation** of models-metadata documents (the extension a `/models` response carries
    as `describedby` OCI descriptors). Keys outside the spec, wrong types and values outside an enum
    come back as warnings. The tool never raises and never changes the document: a host keeps serving

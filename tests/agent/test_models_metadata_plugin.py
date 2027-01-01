@@ -200,86 +200,45 @@ def test_live_catalog_caches_24h_keeps_metadata_and_interprets(plugin, tmp_path,
         server.server_close()
 
 
-def test_wire_makes_live_catalog_the_picker_and_metadata_source(plugin, tmp_path, monkeypatch):
+def test_wire_registers_public_provider_profile_hooks(plugin, tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     catalog = importlib.import_module("models_metadata_plugin.catalog")
     wire = importlib.import_module("models_metadata_plugin.wire")
-    monkeypatch.setattr(wire, "_INSTALLED", False)
+    from providers.base import ProviderProfile
 
-    calls = {"provider": 0, "cached": 0}
-    hermes_cli = types.ModuleType("hermes_cli")
-    hermes_cli.__path__ = []
-    models_mod = types.ModuleType("hermes_cli.models")
-
-    def curated_provider_model_ids(provider=None, *, force_refresh=False):
-        calls["provider"] += 1
-        return ["curated-only"]
-
-    def curated_cached_provider_model_ids(provider=None, **kwargs):
-        calls["cached"] += 1
-        return ["curated-only"]
-
-    models_mod.provider_model_ids = curated_provider_model_ids
-    models_mod.cached_provider_model_ids = curated_cached_provider_model_ids
-    models_mod._chat_catalog_rows = lambda ids: list(ids)
-    hermes_cli.models = models_mod
-
-    agent = types.ModuleType("agent")
-    agent.__path__ = []
-    facts_mod = types.ModuleType("agent.models_metadata")
-    facts_mod.context_window = lambda model, provider=None, base_url=None, directory=None: None
-    mdev_mod = types.ModuleType("agent.models_dev")
-
-    class ModelCapabilities:
-        supports_tools = True
-        supports_reasoning = None
-        context_window = 200000
-
-    class ModelInfo:
-        def __init__(self, id, name, family, provider_id):
-            self.id, self.name, self.family, self.provider_id = id, name, family, provider_id
-            self.reasoning = False
-            self.tool_call = False
-            self.structured_output = False
-            self.attachment = False
-            self.context_window = 0
-
-    mdev_mod.ModelCapabilities = ModelCapabilities
-    mdev_mod.ModelInfo = ModelInfo
-    mdev_mod.get_model_capabilities = lambda provider, model, **kwargs: None
-    mdev_mod.get_model_info = lambda provider_id, model_id, **kwargs: None
-    agent.models_metadata = facts_mod
-    agent.models_dev = mdev_mod
-    for name, mod in (("hermes_cli", hermes_cli), ("hermes_cli.models", models_mod),
-                      ("agent", agent), ("agent.models_metadata", facts_mod),
-                      ("agent.models_dev", mdev_mod)):
-        monkeypatch.setitem(sys.modules, name, mod)
-
-    items = [
+    meta = [
         {"id": "acme-chat-1", "model_type": "llm", "context_window": 131072,
          "supports_tools": True, "supports_thinking": True, "supports_structured_output": True},
         {"id": "acme-embed-1", "model_type": "embedding"},
     ]
+    monkeypatch.setattr(catalog, "model_metadata", lambda model, provider=None, base_url=None, **kw: (
+        next((dict(m) for m in meta if m["id"] == model), {})))
     monkeypatch.setattr(catalog, "live_catalog", lambda provider=None, base_url=None, **kw: {
-        "models": [i["id"] for i in items], "items": items})
+        "models": [m["id"] for m in meta], "items": meta,
+        "selectable_models": catalog.selectable_models(meta)})
 
+    profile = ProviderProfile(
+        name="acme", auth_type="api_key", base_url="http://127.0.0.1:9/v1",
+        env_vars=("ACME_API_KEY",), fallback_models=("curated-only",),
+    )
+    wrapped = wire._wrap_profile(profile)
+    assert wrapped is not None and wrapped is not profile
+    assert isinstance(wrapped, ProviderProfile)
+    assert wrapped.fallback_models == ("curated-only",)
+    assert wrapped.picker_catalog(False) == ["acme-chat-1"]
+    assert wrapped.get_model_context_length("acme-chat-1") == 131072
+    assert wrapped.live_context_length("acme-chat-1", api_key="k", base_url="") == 131072
+    caps = wrapped.model_capabilities.get("acme-chat-1")
+    assert caps["context_window"] == 131072 and caps["supports_reasoning"] is True
+    assert caps["supports_tools"] is True
+    assert wire._wrap_profile(wrapped) is None  # never wrap our own subclass twice
+
+    # install() only touches the public providers registry.
+    import providers
+    registered = []
+    monkeypatch.setattr(providers, "list_providers", lambda: [profile])
+    monkeypatch.setattr(providers, "register_provider", lambda p: registered.append(p))
+    monkeypatch.setattr(wire, "_INSTALLED", False)
     assert wire.install() is True
-    assert models_mod.provider_model_ids("acme") == ["acme-chat-1"]
-    assert models_mod.cached_provider_model_ids("acme") == ["acme-chat-1"]
-
-    monkeypatch.setattr(catalog, "live_catalog", lambda provider=None, base_url=None, **kw: {
-        "models": [], "items": []})
-    assert models_mod.provider_model_ids("acme") == ["curated-only"]
-    assert models_mod.cached_provider_model_ids("acme") == ["curated-only"]
-
-    monkeypatch.setattr(catalog, "model_context_window",
-                        lambda model, provider=None, base_url=None: 131072)
-    assert facts_mod.context_window("acme-chat-1", provider="acme") == 131072
-
-    monkeypatch.setattr(catalog, "model_metadata",
-                        lambda model, provider=None, base_url=None, **kw: dict(items[0]))
-    caps = mdev_mod.get_model_capabilities("acme", "acme-chat-1")
-    assert caps.context_window == 131072 and caps.supports_reasoning is True and caps.supports_tools is True
-    info = mdev_mod.get_model_info("acme", "acme-chat-1")
-    assert info.context_window == 131072 and info.reasoning is True and info.tool_call is True
-    assert info.structured_output is True
+    assert registered and registered[0].name == "acme"
+    assert getattr(type(registered[0]), "_models_metadata_wrapped", False)

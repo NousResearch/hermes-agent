@@ -90,14 +90,22 @@ def _slug(text: str) -> str:
 
 
 def _env(name: str) -> str:
-    """Read a credential/endpoint variable through Hermes' env precedence when available."""
+    """Read a credential/endpoint variable through Hermes' public secret scope / env precedence."""
+    try:
+        from agent.secret_scope import get_secret  # type: ignore
+
+        value = get_secret(name)
+        if value:
+            return str(value).strip()
+    except Exception:  # health: allow BLE001 -- no active agent secret scope outside a session
+        value = ""
     try:
         from hermes_cli.config import get_env_value_prefer_dotenv  # type: ignore
 
         value = get_env_value_prefer_dotenv(name)
         if value:
             return str(value).strip()
-    except Exception:  # health: allow BLE001 -- hermes_cli absent outside Hermes; read the process environment
+    except Exception:  # health: allow BLE001 -- hermes_cli.config absent outside Hermes; read the process environment
         value = ""
     return str(os.environ.get(name, "") or "").strip()
 
@@ -106,12 +114,12 @@ def _normalize(provider: Optional[str]) -> str:
     text = str(provider or "").strip().lower()
     if not text:
         return ""
-    try:
-        from hermes_cli.models import normalize_provider  # type: ignore
-
-        return normalize_provider(text) or text
-    except Exception:  # health: allow BLE001 -- Hermes provider table absent; the bare lowercase id
-        return text
+    profile = _profile(text)
+    if profile is not None:
+        name = str(getattr(profile, "name", "") or "").strip().lower()
+        if name:
+            return name
+    return text
 
 
 def _profile(provider: str):
@@ -126,14 +134,6 @@ def _profile(provider: str):
 
 
 def _profile_env_vars(profile) -> tuple[str, ...]:
-    try:
-        from hermes_cli.auth import PROVIDER_REGISTRY  # type: ignore
-
-        entry = PROVIDER_REGISTRY.get(getattr(profile, "name", ""))
-        if entry is not None and getattr(entry, "api_key_env_vars", None):
-            return tuple(entry.api_key_env_vars)
-    except Exception:  # health: allow BLE001 -- auth registry absent outside Hermes; the profile's own env vars
-        entry = None
     return tuple(getattr(profile, "env_vars", ()) or ())
 
 
@@ -163,17 +163,14 @@ def _resolve_route(provider: str, base_url: Optional[str]) -> dict[str, Any]:
             route["base_url"] = str(getattr(profile, "base_url", "") or "").strip().rstrip("/")
     if not route["base_url"] and provider:
         route["base_url"] = _env(f"{provider.upper().replace('-', '_')}_BASE_URL").rstrip("/")
-    # Credential resolution: the same entry points Hermes' own model catalog uses.
+    # Credential resolution through the profile's public resolver hook, then its env_vars.
     key = ""
-    if provider:
+    if profile is not None:
         try:
-            from hermes_cli.auth import resolve_api_key_provider_credentials  # type: ignore
-
-            creds = resolve_api_key_provider_credentials(provider) or {}
-            key = str(creds.get("api_key") or "").strip()
-            if not route["base_url"]:
-                route["base_url"] = str(creds.get("base_url") or "").strip().rstrip("/")
-        except Exception:  # health: allow BLE001 -- credential resolver unavailable; fall through to env vars
+            resolved = profile.resolve_api_key_secret()
+            if isinstance(resolved, tuple) and resolved:
+                key = str(resolved[0] or "").strip()
+        except Exception:  # health: allow BLE001 -- the profile's own resolver hook is optional
             key = ""
     if not key and profile is not None:
         for var in _profile_env_vars(profile):
@@ -184,15 +181,6 @@ def _resolve_route(provider: str, base_url: Optional[str]) -> dict[str, Any]:
                 break
     if not key and provider:
         key = _env(f"{provider.upper().replace('-', '_')}_API_KEY")
-    if not route["base_url"]:
-        try:
-            from hermes_cli.auth import PROVIDER_REGISTRY  # type: ignore
-
-            entry = PROVIDER_REGISTRY.get(provider)
-            if entry is not None:
-                route["base_url"] = str(getattr(entry, "inference_base_url", "") or "").strip().rstrip("/")
-        except Exception:  # health: allow BLE001 -- PROVIDER_REGISTRY is optional outside Hermes
-            entry = None
     route["api_key"] = key
     return route
 

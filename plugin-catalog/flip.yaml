@@ -1,0 +1,26 @@
+name: flip
+title: Flip
+repo: https://github.com/drchicken024/hermes-flip
+sha: e528668dfc6dbb029e370764c34b71fd1f1dda06
+description: "Interactive answers in the chat: calculators, charts, maps, checklists and forms you can slide, tap and explore, on the desktop and in the phone app. Lightweight: one skill and one command, with no packages, tools, hooks, server or API key, 33 tokens in a chat that does not use it and 2,800 tokens of instructions when it does. Disclosure — the agent runs one Node script, which saves programs and HTML files in widgets/ in the working directory of the session and starts the installed Chrome, Edge, Brave or Chromium in the background with a temporary empty profile to try each widget out; most widgets make no requests, but maps and routes load from OpenFreeMap, Esri and OSRM, photos from Wikipedia and Wikimedia Commons, video pictures from YouTube, an Image from its own address, and a free HTML drawing can load pictures from any address, scripts from jsDelivr, unpkg, cdnjs or esm.sh and fonts from Google, so these services see the IP address of the device and what is asked for; the ready-made components are minified code that only runs inside a widget; no telemetry, credentials, self-updater or background process."
+maintainer: drchicken024
+tier: community
+category: tools
+version: "0.5.1"
+requires_hermes: ">=1.1.1"
+docs_url: https://github.com/drchicken024/hermes-flip#readme
+image: https://raw.githubusercontent.com/drchicken024/hermes-flip/787082ff2944df05f2ee9ff8ab4717954b373375/card.png
+screenshots:
+  - https://raw.githubusercontent.com/drchicken024/hermes-flip/787082ff2944df05f2ee9ff8ab4717954b373375/trip.webp
+  - https://raw.githubusercontent.com/drchicken024/hermes-flip/787082ff2944df05f2ee9ff8ab4717954b373375/piano.webp
+  - https://raw.githubusercontent.com/drchicken024/hermes-flip/787082ff2944df05f2ee9ff8ab4717954b373375/savings.webp
+  - https://raw.githubusercontent.com/drchicken024/hermes-flip/787082ff2944df05f2ee9ff8ab4717954b373375/pace.webp
+  - https://raw.githubusercontent.com/drchicken024/hermes-flip/787082ff2944df05f2ee9ff8ab4717954b373375/meeting.webp
+  - https://raw.githubusercontent.com/drchicken024/hermes-flip/787082ff2944df05f2ee9ff8ab4717954b373375/quiz.webp
+readme: true
+platforms: [macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

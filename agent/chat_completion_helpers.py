@@ -41,7 +41,7 @@ from agent.fast_mode import effective_request_overrides
 from agent.iteration_summary import managed_summary_call
 from agent.reasoning_effort import clamp_config_to_levels, is_gpt6_family
 from agent.turn_request_assembly import project_wire_messages
-from agent.conversation_loop import _apply_context_engine_selection
+from agent.conversation_loop import _apply_context_engine_selection, _clone_message_for_send
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
 # Never fingerprint a remote endpoint: Ollama-compat routes misidentify and 401 without a key (#89863).
 from agent.model_metadata import is_local_endpoint
@@ -1355,20 +1355,20 @@ def _alias_tool_search_bridge_for_xai(agent, transport, tools_for_api):
     """xAI chat-completions reserves ``tool_search`` and 400s when the bridge declares
     it (#95003): rename the wire declaration; ``normalize_response`` maps calls back
     via the transport's ``_last_wire_aliases`` (reset here so a stale map can't
-    reverse-map a name this request never aliased). Deep-copy first (#27907)."""
+    reverse-map a name this request never aliased). Detach the JSON schema containers
+    before any in-place request cleanup (#27907)."""
     if transport is not None and hasattr(transport, "_last_wire_aliases"):
         transport._last_wire_aliases = {}
     is_xai_chat = agent.provider in {"xai", "xai-oauth"} or agent._base_url_hostname == "api.x.ai"
     if not (is_xai_chat and tools_for_api):
         return tools_for_api
     try:
-        import copy as _copy_xai
         from agent.transports.chat_completions import _rename_tool_search_bridge_for_xai
         has_bridge = any(
             (t.get("function") or {}).get("name") == "tool_search" for t in tools_for_api if isinstance(t, dict)
         )
         if has_bridge:
-            tools_for_api = _copy_xai.deepcopy(tools_for_api)
+            tools_for_api = _clone_message_for_send(tools_for_api)
             tools_for_api, alias_map = _rename_tool_search_bridge_for_xai(tools_for_api)
             if transport is not None:
                 transport._last_wire_aliases = alias_map
@@ -1419,9 +1419,8 @@ def _build_codex_kwargs(agent, api_messages, tools_for_api, reasoning_config, re
     # xAI's /responses 400s on ``pattern``/``format`` keywords and ``enum`` values containing ``/`` (#27197).
     if is_xai_responses:  # Copy first: tools_for_api aliases agent.tools (#27907).
         try:
-            import copy as _copy
             from tools.schema_sanitizer import strip_pattern_and_format, strip_slash_enum
-            tools_for_api = _copy.deepcopy(tools_for_api)
+            tools_for_api = _clone_message_for_send(tools_for_api)
             tools_for_api, _ = strip_pattern_and_format(tools_for_api)
             tools_for_api, _ = strip_slash_enum(tools_for_api)
         except Exception as exc:

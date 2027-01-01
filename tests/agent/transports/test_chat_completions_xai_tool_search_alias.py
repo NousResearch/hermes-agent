@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.chat_completion_helpers import _alias_tool_search_bridge_for_xai
 from agent.transports import get_transport
 from agent.transports.chat_completions import (
     _XAI_TOOL_SEARCH_ALIAS,
@@ -68,12 +69,24 @@ class TestRenameToolSearchBridgeForXai:
         assert alias_map == {}
 
     def test_input_not_mutated(self):
-        # The helper feeds a deep-copied list on the helper-layer path, but
-        # pin copy semantics anyway: the shared per-agent tool registry must
-        # never see the alias (#27907 lesson).
+        # The shared per-agent tool registry must never see the alias (#27907).
         tools = [{"type": "function", "function": {"name": "tool_search"}}]
         _rename_tool_search_bridge_for_xai(tools)
         assert tools[0]["function"]["name"] == "tool_search"
+
+    def test_request_edits_stay_local_to_one_tool(self):
+        # Two declarations can reuse a schema. Editing one on the wire must leave
+        # both the other declaration and the agent's original schema alone.
+        schema = {"type": "object", "required": ["query"]}
+        tools = [
+            {"type": "function", "function": {"name": name, "parameters": schema}}
+            for name in ("tool_search", "lookup")
+        ]
+        request = _alias_tool_search_bridge_for_xai(SimpleNamespace(provider="xai"), None, tools)
+        assert request[0]["function"]["name"] == _XAI_TOOL_SEARCH_ALIAS
+        request[0]["function"]["parameters"]["required"].clear()
+        assert request[1]["function"]["parameters"]["required"] == ["query"]
+        assert schema["required"] == ["query"]
 
     def test_collision_with_real_hermes_tool_search_takes_suffix(self):
         # A legitimate tool already using the alias name must NOT be

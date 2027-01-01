@@ -81,6 +81,35 @@ class TestGatewayLifecyclePattern:
         assert not _contains_gateway_lifecycle_command(text), f"Should NOT match: {text!r}"
 
     @pytest.mark.parametrize("text", [
+        # #163927: GNU timeout's --kill-after / --signal values are not kill commands. The
+        # gateway-looking path in the harmless test command must not turn the option into one.
+        "timeout --kill-after=3s 10s true example/hermes/tests/gateway/sample.txt",
+        "timeout --kill-after 3s 10s true example/hermes/tests/gateway/sample.txt",
+        "timeout -k 3s 10s true example/hermes/tests/gateway/sample.txt",
+        "timeout --signal=KILL 10s true example/hermes/tests/gateway/sample.txt",
+        "timeout --signal=kill 10s true example/hermes/tests/gateway/sample.txt",
+        "timeout --signal KILL 10s true example/hermes/tests/gateway/sample.txt",
+    ])
+    def test_timeout_options_are_not_kill_commands(self, text):
+        assert not _contains_gateway_lifecycle_command(text), f"Should NOT match: {text!r}"
+
+    @pytest.mark.parametrize("text", [
+        # Real gateway actions remain blocked when they are the command wrapped by timeout.
+        "timeout --kill-after=3s 10s pkill -f hermes gateway",
+        "timeout --kill-after=3s 10s kill -9 1234 # hermes gateway",
+        "timeout --kill-after=3s 10s hermes gateway restart",
+        "timeout --signal=KILL 10s hermes gateway stop",
+        "timeout --signal KILL 10s pkill -f 'hermes gateway'",
+        # A killer right after `=` is still a killer.
+        "x=kill; $x hermes gateway",
+        "K=pkill; $K -f 'gateway.*hermes'",
+        "$r=Stop-Process -Name hermes-gateway -Force",
+        "$out=taskkill /F /IM hermes-gateway.exe",
+    ])
+    def test_timeout_wrapped_gateway_actions_stay_blocked(self, text):
+        assert _contains_gateway_lifecycle_command(text), f"Should match: {text!r}"
+
+    @pytest.mark.parametrize("text", [
         # #62891: a blocked direct restart/kill laundered through a NEW
         # launchd keepalive job wrapping a helper script, instead of a
         # direct kickstart/unload/stop/restart on the existing service.

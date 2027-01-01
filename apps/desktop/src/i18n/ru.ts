@@ -223,6 +223,7 @@ export const ruOverrides = {
       microphoneNeedsHttps:
         'Микрофону нужно защищённое соединение. Откройте Webapp по HTTPS или через SSH-туннель к 127.0.0.1, чтобы им пользоваться.',
       microphonePermissionDenied: 'Доступ к микрофону запрещён.',
+      microphoneBlockedByWindows: 'Windows блокирует микрофон. Включите Hermes Agent (или классические приложения) в Параметры > Конфиденциальность и защита > Микрофон.',
       microphoneStartFailed: 'Не удалось начать запись с микрофона.',
       microphoneUnsupported: 'Это окружение не поддерживает запись с микрофона.',
       noMicrophone: 'Микрофон не найден.',

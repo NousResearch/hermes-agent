@@ -3,8 +3,13 @@ import { EventEmitter } from 'node:events'
 import type { BrowserWindow, WebContents } from 'electron'
 import { expect, it, vi } from 'vitest'
 
-import { announcePreviewNavigation, PREVIEW_LEAVE_CHANNEL, watchPreviewGuestLeave } from './preview-guest-leave-question'
-import { guardBrowserWindowClose, UNSAVED_ANSWER_MS, unsavedAmong } from './preview-guest-unsaved'
+import {
+  announcePreviewNavigation,
+  PREVIEW_LEAVE_CHANNEL,
+  watchPreviewGuestLeave
+} from './preview-guest-leave-question'
+import { guardBrowserWindowClose, guardDockedPages, UNSAVED_ANSWER_MS, unsavedAmong } from './preview-guest-unsaved'
+import { installUnsavedEditsUnloadGuard } from './unsaved-edits-guard'
 
 vi.mock('electron', () => ({ webContents: { getAllWebContents: () => [] } }))
 vi.mock('./preview-guest-throttle', () => ({ isPreviewGuestSession: () => true }))
@@ -48,6 +53,21 @@ it('names the pages with something unsaved, also in a frame, and lets one go tha
   }
 })
 
+it('keeps a page that reported unsaved text even if a sibling frame times out', async () => {
+  vi.useFakeTimers()
+
+  try {
+    const slow = () => new Promise<never>(() => undefined)
+    const form = page('Form', yes, slow).guest
+    const plain = page('Plain', no, slow).guest
+    const unsaved = unsavedAmong([form, plain])
+    await vi.advanceTimersByTimeAsync(UNSAVED_ANSWER_MS)
+    expect((await unsaved).map(guest => guest.getTitle())).toEqual(['Form'])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 function browserWindow(answer: () => Promise<unknown>) {
   const { guest, owner } = page('Form', answer)
   let closed = false
@@ -68,9 +88,13 @@ function browserWindow(answer: () => Promise<unknown>) {
   })
 
   const leaving = { app: false }
-  guardBrowserWindowClose(win as unknown as BrowserWindow, () => leaving.app, () => [guest])
+  guardBrowserWindowClose(
+    win as unknown as BrowserWindow,
+    () => leaving.app,
+    () => [guest]
+  )
 
-    /** The window's part: the user answered, or the question went away. */
+  /** The window's part: the user answered, or the question went away. */
   const reply = async (kind: 'move' | 'none') => {
     const { question } = owner.send.mock.lastCall![1]
     announcePreviewNavigation(owner as unknown as WebContents, guest, { kind, question })
@@ -131,4 +155,129 @@ it('closes it without a word when nothing is unsaved, or when the whole app goes
   leaving.app = true
   win.close()
   expect(isClosed()).toBe(true)
+})
+
+it.each([
+  ['Stay', 0, false],
+  ['Leave', 1, true]
+])(
+  'asks once about every unsaved page docked in a chat window, and does as told: %s',
+  async (_name, response, closes) => {
+    const guests = [page('Report', yes), page('Plain', no), page('Form', yes)].map(({ guest }) => guest)
+    const showMessageBox = vi.fn(async (..._args: unknown[]) => ({ response }))
+    let closed = false
+
+    const win = Object.assign(new EventEmitter(), {
+      close: () => {
+        const event = { defaultPrevented: false, preventDefault: () => (event.defaultPrevented = true) }
+        win.emit('close', event)
+        closed ||= !event.defaultPrevented
+      },
+      isDestroyed: () => closed,
+      isMinimized: () => false,
+      isVisible: () => true,
+      webContents: {}
+    })
+
+    guardDockedPages(
+      win as unknown as BrowserWindow,
+      () => false,
+      { showMessageBox } as never,
+      () => guests
+    )
+    win.close()
+    expect(closed).toBe(false)
+    await new Promise(resolve => setTimeout(resolve))
+    expect(showMessageBox).toHaveBeenCalledOnce()
+    expect(showMessageBox.mock.lastCall?.[1]).toMatchObject({
+      buttons: ['Stay', 'Leave'],
+      detail: 'Closing this window can lose what you entered on these pages: Report, Form'
+    })
+    expect(closed).toBe(closes)
+  }
+)
+
+it('keeps a docked form open for Stay when another frame times out', async () => {
+  vi.useFakeTimers()
+
+  try {
+    const form = page('Form', yes, () => new Promise<never>(() => undefined)).guest
+    const showMessageBox = vi.fn(async () => ({ response: 0 }))
+    let closed = false
+    const win = Object.assign(new EventEmitter(), {
+      close: () => {
+        const event = { defaultPrevented: false, preventDefault: () => (event.defaultPrevented = true) }
+        win.emit('close', event)
+        closed ||= !event.defaultPrevented
+      },
+      isDestroyed: () => closed,
+      isMinimized: () => false,
+      isVisible: () => true,
+      webContents: {}
+    })
+
+    guardDockedPages(
+      win as unknown as BrowserWindow,
+      () => false,
+      { showMessageBox } as never,
+      () => [form]
+    )
+    win.close()
+    await vi.advanceTimersByTimeAsync(UNSAVED_ANSWER_MS)
+    expect([closed, showMessageBox.mock.calls.length]).toEqual([false, 1])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('asks about the pages again after the user kept the window for its unsaved files', async () => {
+  const guests = [page('Report', yes).guest]
+  const asked: string[] = []
+  const answers = [1, 0, 0]
+  const webContents = new EventEmitter()
+
+  const win = Object.assign(new EventEmitter(), {
+    // Like Electron: the page's own beforeunload, about the files, comes after every close listener.
+    close: () => {
+      const event = { defaultPrevented: false, preventDefault: () => (event.defaultPrevented = true) }
+      win.emit('close', event)
+
+      if (!event.defaultPrevented) {
+        webContents.emit('will-prevent-unload', { preventDefault: () => undefined })
+      }
+    },
+    isDestroyed: () => false,
+    isMinimized: () => false,
+    isVisible: () => true,
+    webContents
+  })
+
+  const host = {
+    askInApp: async (_win: unknown, prompt: { message: string }) => {
+      asked.push(prompt.message)
+
+      return answers.shift() === 1
+    }
+  }
+
+  guardDockedPages(
+    win as unknown as BrowserWindow,
+    () => false,
+    host as never,
+    () => guests
+  )
+  installUnsavedEditsUnloadGuard(win as unknown as BrowserWindow, {
+    allowUnload: () => false,
+    host: host as never,
+    unsavedFiles: () => ['notes.md']
+  })
+
+  win.close()
+  await new Promise(resolve => setTimeout(resolve))
+  expect(asked).toHaveLength(2)
+  expect(asked[0]).toBe('Leave this page?')
+
+  win.close()
+  await new Promise(resolve => setTimeout(resolve))
+  expect(asked.slice(2)).toEqual(['Leave this page?'])
 })

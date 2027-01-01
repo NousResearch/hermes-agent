@@ -290,7 +290,7 @@ function relativeTime(ms: number | undefined, u: Translations['updates']): strin
     return u.justNow
   }
 
-  if (diff < 3_600_000) {
+  if (Math.round(diff / 60_000) < 60) {
     return u.minAgo(Math.round(diff / 60_000))
   }
 

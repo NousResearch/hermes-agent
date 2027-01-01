@@ -211,6 +211,20 @@ export function splitRewindSubmit(params: Record<string, unknown>): { rewind: Re
   return { rewind: null, submit }
 }
 
+// A scheduled run's first message shows only the job's own prompt. Resent or edited, it goes back inside everything
+// the run was given (session_rules/typed_ask.py::job_prompt_replay does the same for the legacy submit).
+export function withJobFrame(submit: Record<string, unknown>, receipt: unknown): Record<string, unknown> {
+  const target = (receipt as { target_message?: { content?: unknown; display_metadata?: { job_prompt?: unknown } | null } } | null)
+    ?.target_message
+
+  const [content, prompt] = [target?.content, target?.display_metadata?.job_prompt]
+
+  if (typeof content !== 'string' || typeof prompt !== 'string' || !prompt || typeof submit.text !== 'string') { return submit }
+  const at = content.lastIndexOf(prompt)
+
+  return at < 0 ? submit : { ...submit, text: content.slice(0, at) + submit.text + content.slice(at + prompt.length) }
+}
+
 // The manage_connections card's calls the owner serves for a session-owned operation (gateway/session_connections.py); any other session-owned connector call stays refused.
 const OWNER_CONNECTION_VERBS = new Set([
   'connection.respond',

@@ -426,8 +426,12 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
     return file_ops
 
 
-def clear_file_ops_cache(task_id: str | None = None):
-    """Clear file-operation state for a finished task, or all tasks."""
+def clear_file_ops_cache(task_id: str | None = None, *, keep_write_baselines: bool = False):
+    """Clear file-operation state for a finished task, or all tasks.
+
+    *keep_write_baselines*: the next turn reuses *task_id* (the gateway passes its session id), so it
+    keeps knowing the files it has seen in full (``FileLedger.forget_task``).
+    """
     with _file_ops_lock:
         if task_id:
             _file_ops_cache.pop(task_id, None)
@@ -447,7 +451,7 @@ def clear_file_ops_cache(task_id: str | None = None):
             _patch_failure_tracker.clear()
 
     if task_id:
-        file_state.get_registry().forget_task(task_id)
+        file_state.get_registry().forget_task(task_id, next_turn_reuses_id=keep_write_baselines)
     else:
         file_state.get_registry().clear()
 
@@ -653,13 +657,13 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
     snap = (snapshot or _file_version(resolved_str)) if (uses_host and version_before is not None) else None
     stable = snap is not None and snap[:-1] == version_before == _file_metadata(resolved_str)
     ledger_version = file_state.version_from_snapshot(snap) if snap is not None else file_state.UNKNOWN
-    complete = False
+    complete = seen_before = False
     with _read_tracker_lock:
         count, dedup = _note_read_served(task_data, dedup_key, path, offset, limit, content, continuation)
         task_data["read_history"].add((path, offset, limit))
         if stable and snap is not None and count < 4:
             dedup[dedup_key] = _dedup_version(snap)
-            complete = ledger.has_complete_view(task_id, resolved_str, ledger_version)
+            complete = seen_before = ledger.has_complete_view(task_id, resolved_str, ledger_version)
             if not complete:
                 complete = not partial
                 if partial and end_line is not None:
@@ -674,7 +678,9 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
         _cap_read_tracker_data(task_data)
 
     if ledger_version != file_state.UNKNOWN or not uses_host:
-        ledger.saw(task_id, resolved_str, ledger_version, complete=complete)
+        # An earlier full view stands by itself; only a read that showed the whole file now is a new one.
+        ledger.saw(task_id, resolved_str, ledger_version,
+                   complete=complete and not (seen_before and (partial or redacted)))
 
     if complete and uses_host:
         try:
@@ -1059,7 +1065,7 @@ def _record_patch_ledger_writes(
             ledger.invalidate(task_id, resolved)
             continue
         if known[resolved] is not None:
-            ledger.wrote(task_id, resolved, after_ver)
+            ledger.wrote(task_id, resolved, after_ver, patched=True)
         else:
             ledger.note_blind_patch(task_id, resolved, after_ver)
     return handled

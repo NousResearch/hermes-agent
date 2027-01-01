@@ -4057,6 +4057,7 @@ from hermes_cli.kanban_db_workspace import (
     add_workspace_waits, refuse_busy_workspace_claim,
 )
 from hermes_cli.kanban_db_schedule import schedule_task, wake_due_scheduled
+from hermes_cli.kanban_worker_env import _worker_terminal_timeout_env
 from hermes_cli.kanban_worker_log import read_worker_log
 from hermes_cli.kanban_db_dispatch import (
     DEFAULT_FAILURE_LIMIT,
@@ -4069,5 +4070,4 @@ from hermes_cli.kanban_db_dispatch import (
     _terminate_reclaimed_worker,
     _worker_alive,
     _worker_survived_termination,
-    _worker_terminal_timeout_env,
 )

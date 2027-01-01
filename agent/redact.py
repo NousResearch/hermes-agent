@@ -1503,6 +1503,11 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
         return text
     # Vault secrets are a hard model-egress boundary: scrubbed regardless of the redact_secrets preference.
     text = _redact_exact_values(text)
+    # Exact-value pass for credentials read from credential files on disk
+    # (agent/credential_values.py publishes them into the secret-source registry).
+    # The pattern passes above cannot know a bare value printed without its KEY=.
+    from agent.credential_values import redact_credential_values as _redact_values
+    text = _redact_values(text)
     if not (force or _redact_enabled()):
         return text
     return redact_credential_shapes(text, force=force, code_file=code_file, file_read=file_read,

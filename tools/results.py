@@ -473,6 +473,10 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
     def create(name, flags):
         return os.open(name, flags, mode)
 
+    # Spillover files outlive the session and are handed on by path ->
+    # scrub credential-file values before writing.
+    from agent.credential_values import redact_credential_values as _redact_values
+    content = _redact_values(content)
     data = content.encode("utf-8", errors="replace")
     created = False
     try:

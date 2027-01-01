@@ -208,11 +208,14 @@ def _message_row_params(holder: StoreHolder, session_id: str, role: str, msg: di
     """Bind values for ``_INSERT_MESSAGE_SQL`` from one message dict (*tool_calls* already parsed;
     *keep_reasoning* False NULLs every reasoning column). ``platform_message_id`` falls back to
     ``message_id`` (yuanbao's message-dict convention)."""
-    _str_or_none = lambda v: _scrub_surrogates(v) if isinstance(v, str) else None
+    # The session DB is durable and read by every profile reader. Credential-file values are
+    # replaced exactly at insert time; user/context text stays unchanged.
+    from agent.credential_values import redact_credential_values as _redact_values
+    _str_or_none = lambda v: _scrub_surrogates(_redact_values(v)) if isinstance(v, str) else None
     _reasoning = lambda key: msg.get(key) if keep_reasoning else None
-    encoded_content = _encode_content(msg.get("content"))
-    encoded_tool_calls = json.dumps(tool_calls) if tool_calls else None
-    encoded_tool_name = _scrub_surrogates(msg.get("tool_name"))
+    encoded_content = _redact_values(_encode_content(msg.get("content")))
+    encoded_tool_calls = _redact_values(json.dumps(tool_calls)) if tool_calls else None
+    encoded_tool_name = _scrub_surrogates(_redact_values(msg.get("tool_name")))
     display_metadata = msg.get("display_metadata")
     if msg.get(DATA_USE) and isinstance(display_metadata, (dict, type(None))):
         # Writers that copy a fixed field list (/branch) carry the key, not display_metadata.

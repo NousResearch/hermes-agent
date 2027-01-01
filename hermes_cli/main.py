@@ -3024,6 +3024,17 @@ def main():
     _warn_if_unsupervised_pid1()
     _advertise_agent_env()
 
+    # Board worker logs are teed raw into a log file
+    # (kanban_db_dispatch._open_worker_log). The dispatcher sets HERMES_REDACT_STDOUT=1 for
+    # workers; this routes the process's own stdout/stderr through the value redactor so
+    # credential values never reach the log file in cleartext. Without the flag (gateway,
+    # CLI, TUI) nothing changes.
+    try:
+        from agent.credential_values import install_stdout_redaction
+        install_stdout_redaction()
+    except Exception:
+        pass
+
     # Force UTF-8 stdio on Windows before anything prints.  No-op elsewhere.
     try:
         from hermes_cli.stdio import configure_windows_stdio

@@ -1707,6 +1707,15 @@ def store_attachment_bytes(
     dest_dir = task_attachments_dir(task_id, board=board)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest_path = _collision_free_path(dest_dir, safe_name)
+    # Board attachments are durable evidence read by every card reader -> scrub
+    # credential-file values on write.
+    from agent.credential_values import redact_credential_bytes as _redact_bytes
+    data = _redact_bytes(data)
+    if not isinstance(data, (bytes, bytearray)):
+        # Contract: bytes in -> bytes out. A str would otherwise fail only deep in
+        # pathlib.write_bytes ("memoryview: a bytes-like object is required, not
+        # 'str'") and take the whole attachment path down.
+        raise TypeError(f"attachment payload must be bytes, got {type(data).__name__}")
     dest_path.write_bytes(data)
     try:
         return add_attachment(
@@ -2929,6 +2938,16 @@ def _persist_scratch_completion_artifacts(
             attachment_dir.mkdir(parents=True, exist_ok=True)
             dest = _unique_attachment_path(attachment_dir, resolved_src.name, used_destinations)
             _copy_capped(resolved_src, dest, artifact)
+            # Scrub the evidence file after copying (identical content, only credential-file
+            # values replaced).
+            try:
+                from agent.credential_values import redact_credential_bytes as _redact_bytes
+                _blob = dest.read_bytes()
+                _clean = _redact_bytes(_blob)
+                if _clean != _blob:
+                    dest.write_bytes(_clean)
+            except Exception:
+                pass
         except Exception as exc:
             if dest is not None:
                 with contextlib.suppress(OSError):

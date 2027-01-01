@@ -2601,6 +2601,9 @@ def _default_spawn(task: Task, workspace: str, *, board: Optional[str] = None) -
     # kanban_comment reads HERMES_PROFILE for its default author; `-p` alone
     # doesn't set the env var.
     env["HERMES_PROFILE"] = profile_arg
+    # The worker log is teed raw; the worker therefore redacts its own stdout
+    # (install_stdout_redaction).
+    env["HERMES_REDACT_STDOUT"] = "1"
     # This is the grant boundary: the dispatcher assigned this new worker's task. HERMES_TUI: older
     # hermes builds on PATH predate `--cli`'s precedence.
     from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER

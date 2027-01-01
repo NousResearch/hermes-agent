@@ -137,6 +137,9 @@ class _BoundedOutputCollector:
         self._spill_chars = 0
         self._spill_capped = False
         self._after_spill: str | None = None  # collected once the cap is reached, for ``cut``
+        # Held-back chunk suffix (a value prefix split at a chunk boundary); scrubbed with
+        # the next chunk or on close.
+        self._spill_pending = ""
 
     def _maybe_spill(self, text: str) -> None:
         """Tee ``text`` to the spill file (opened lazily on first overflow)."""
@@ -144,6 +147,13 @@ class _BoundedOutputCollector:
             self._after_spill += text[:missing]
         if self._spill_path is None or self._spill_capped:
             return
+        # The spill file keeps the full (pre-redaction) terminal output on disk -> scrub
+        # while writing. The spill is a STREAM of several pieces (backfill when opening, one
+        # per chunk after); a credential value can be split at any of these boundaries (the
+        # pipe drain reads in 4096-byte pieces). So the held-back suffix of the previous
+        # piece travels along and the new chunk is joined to the backfill.
+        data = self._spill_pending + text
+        self._spill_pending = ""
         try:
             if self._spill_fh is None:
                 from utils.spill_safety import ensure_spill_dir, open_exclusive
@@ -152,19 +162,38 @@ class _BoundedOutputCollector:
                 ensure_spill_dir(self._spill_path.parent, private=True)
                 self._spill_fh = open_exclusive(self._spill_path, private=True, errors="replace")
                 # Backfill what's retained so the file holds the stream from byte 0.
+                # The backfill is the START of the stream: it is scrubbed together with the
+                # triggering chunk (otherwise the file carries a credential value from line 1
+                # on, and a value on the backfill/chunk boundary would stay unrecognised).
                 backlog = "".join(self._head) + "".join(self._tail)
-                self._spill_fh.write(backlog)
-                self._spill_chars = len(backlog)
+                data = backlog + data
+                self._spill_chars = 0
+            try:
+                from agent.credential_values import redact_credential_values as _redact_values
+                data = _redact_values(data)
+            except Exception:
+                pass
+            # Hold back an incomplete value prefix at the end: the next chunk (or
+            # ``close_spill``) brings the rest and both are scrubbed together.
+            try:
+                from agent.credential_values import hold_suffix_length as _hold_suffix
+                if not data.endswith("\n"):
+                    hold = _hold_suffix(data)
+                    if hold:
+                        self._spill_pending = data[len(data) - hold:]
+                        data = data[:len(data) - hold]
+            except Exception:
+                pass
             budget = self._SPILL_CAP_CHARS - self._spill_chars
-            if budget <= 0 or len(text) > budget:
+            if budget <= 0 or len(data) > budget:
                 budget = max(0, budget)
-                self._spill_fh.write(text[:budget])
+                self._spill_fh.write(data[:budget])
                 self._spill_fh.write(SPILL_CAP_NOTICE)
                 self._spill_capped = True
                 self._after_spill = text[budget:budget + CONTEXT_CHARS]
             else:
-                self._spill_fh.write(text)
-            self._spill_chars += len(text)
+                self._spill_fh.write(data)
+            self._spill_chars += len(data)
         except OSError:
             # Disk trouble must never break command execution.
             self._spill_capped = True
@@ -174,6 +203,21 @@ class _BoundedOutputCollector:
         with self._lock:
             if self._spill_fh is None:
                 return None
+            # Flush the held-back chunk suffix — otherwise the last piece is missing from
+            # the spill (or a value prefix stays open).
+            pending, self._spill_pending = self._spill_pending, ""
+            if pending:
+                try:
+                    from agent.credential_values import redact_credential_values as _redact_values
+                    pending = _redact_values(pending)
+                except Exception:
+                    pass
+                try:
+                    if self._spill_chars < self._SPILL_CAP_CHARS:
+                        self._spill_fh.write(pending)
+                        self._spill_chars += len(pending)
+                except OSError:
+                    pass
             try:
                 self._spill_fh.close()
             except OSError:

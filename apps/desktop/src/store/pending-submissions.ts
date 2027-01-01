@@ -424,6 +424,9 @@ function adoptSentAttachments(known: Record<string, PendingSubmission>, value: R
 }
 
 function updateKnownReceipts(known: Record<string, PendingSubmission>, value: RawReceipts, fence?: PendingSnapshotFence): void {
+  const retiredAt = Date.now()
+  const retiredNow = new Set<string>()
+
   // Only observed server records may be retired by their later absence. The retirement is kept
   // (text dropped) so a stale snapshot that still lists the admission cannot resurrect its card.
   for (const [id, entry] of Object.entries(known)) {
@@ -434,11 +437,19 @@ function updateKnownReceipts(known: Record<string, PendingSubmission>, value: Ra
     }
     if (entry.status && entry.status !== 'retired' && !value.some(raw => raw?.admission_id === id) &&
         !predates(fence, entry.seen)) {
-      known[id] = { id, text: '', status: 'retired', at: Date.now() }
+      known[id] = { id, text: '', status: 'retired', at: retiredAt }
+      retiredNow.add(id)
     }
   }
 
-  const retired = Object.keys(known).filter(id => known[id].status === 'retired')
+  // Journal keys come in storage order, not retirement order: the oldest retirement goes first, and
+  // one from this pass outlives any other of the same millisecond. Older builds wrote no time.
+  const retired = Object.keys(known)
+    .filter(id => known[id].status === 'retired')
+    .sort((a, b) =>
+      (known[a].at ?? 0) - (known[b].at ?? 0) ||
+      Number(retiredNow.has(a)) - Number(retiredNow.has(b)) ||
+      (a < b ? -1 : a > b ? 1 : 0))
 
   for (const id of retired.slice(0, Math.max(0, retired.length - RETIRED_MEMORY))) {
     delete known[id]

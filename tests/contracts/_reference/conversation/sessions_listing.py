@@ -51,6 +51,7 @@ from persistence.conversation.sessions import (
     SkillScaffoldedSession,
 )
 from session_rules.legacy_local import same_owner
+from session_rules.typed_ask import JOB_PROMPT
 
 from .._authority import authority_state
 from .sessions_titles_config import ascii_lower
@@ -272,7 +273,9 @@ class SessionListingMixin:
             if stored.message.role == "user" and stored.message.content is not None and stored.message.display_kind != "hidden"
         ]
         first = min(rows, key=lambda stored: (_epoch(stored.message), stored.id), default=None)
-        return _shape_preview(first.message.content) if first is not None else ""
+        if first is None:
+            return ""
+        return _shape_preview((first.message.display_metadata or {}).get(JOB_PROMPT) or first.message.content)
 
     @staticmethod
     def _projected(root: SessionRecord, tip: SessionRecord) -> SessionRecord:

@@ -7021,6 +7021,7 @@ export interface MessageCompletePayload {
   unsaved?: string | null
   silent?: boolean | null
   runtime_footer?: string | null
+  stop_reason?: 'max_tokens' | 'max_turn_requests' | null
 }
 /** ``prompt_turn._result_status``. */
 export type TurnStatus = 'complete' | 'error' | 'interrupted'

@@ -28,6 +28,13 @@ def _policy(tmp_path, rule):
         ("https://user:pw@evil.com:8443/", "https://evil.com/"),
         ("*.evil.com", "https://sub.evil.com/"),
         ("http://[::1]:8080/", "http://[::1]:9000/"),
+        ("2001:db8::1", "http://[2001:db8::1]/"),
+        # Browsers dial a non-ASCII name as punycode and decode %-escapes in a host.
+        ("bücher.example", "https://xn--bcher-kva.example/"),
+        ("xn--bcher-kva.example", "https://bücher.example/"),
+        ("*.例え.jp", "https://www.xn--r8jz45g.jp/"),
+        ("evil.com", "https://evil%2ecom/"),
+        ("straße.de", "https://xn--strae-oqa.de/"),
     ],
 )
 def test_rule_with_port_or_userinfo_blocks_its_host(tmp_path, rule, blocked_url):
@@ -36,4 +43,5 @@ def test_rule_with_port_or_userinfo_blocks_its_host(tmp_path, rule, blocked_url)
     block = check_website_access(blocked_url, config_path=config)
 
     assert block is not None
-    assert check_website_access("https://notevil.com/", config_path=config) is None
+    for unlisted in ("https://notevil.com/", "https://strasse.de/"):
+        assert check_website_access(unlisted, config_path=config) is None

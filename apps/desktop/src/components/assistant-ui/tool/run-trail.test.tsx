@@ -153,9 +153,9 @@ describe('ToolRunTrail', () => {
     expect(container.querySelectorAll('.tool-trail__row')[2].hasAttribute('data-tool-trail-entering')).toBe(true)
   })
 
-  it('does not disengage the reel on pointer down before a click on the centered row completes', () => {
+  it('keeps the reel still between pointer down and click, then preserves focus on the clicked row across new calls and close toggles', () => {
     const onRowClick = vi.fn()
-    const { container } = render(
+    const { container, rerender } = render(
       <ToolRunTrail active>
         <div data-tool-row="" key="a">
           <button type="button">Step 1</button>
@@ -164,6 +164,7 @@ describe('ToolRunTrail', () => {
           <button onClick={onRowClick} type="button">
             Step 2
           </button>
+          <span>Plain row text</span>
         </div>
       </ToolRunTrail>
     )
@@ -171,12 +172,46 @@ describe('ToolRunTrail', () => {
     const activeButton = container.querySelectorAll<HTMLButtonElement>('button')[1]
 
     fireEvent.pointerDown(activeButton)
-    fireEvent.focus(activeButton)
-    // Reel must stay engaged so the button does not jump out from under the pointer
+    activeButton.focus()
+    // Reel must stay engaged between pointerdown and click so the button does not jump out from under the pointer
     expect(container.querySelector('[data-tool-trail]')).not.toBeNull()
 
     fireEvent.click(activeButton)
     expect(onRowClick).toHaveBeenCalledTimes(1)
+    // After click completes with focus still on the button, reel disengages so subsequent calls never make it inert
+    expect(container.querySelector('[data-tool-trail]')).toBeNull()
+
+    rerender(
+      <ToolRunTrail active>
+        <div data-tool-row="" key="a">
+          <button type="button">Step 1</button>
+        </div>
+        <div data-tool-row="" key="b">
+          <button onClick={onRowClick} type="button">
+            Step 2
+          </button>
+          <span>Plain row text</span>
+        </div>
+        <div data-tool-row="" key="c">
+          <button type="button">Step 3</button>
+        </div>
+      </ToolRunTrail>
+    )
+
+    expect(container.querySelector('[data-tool-trail]')).toBeNull()
+    expect(activeButton.ownerDocument.activeElement).toBe(activeButton)
+
+    // Blur re-engages the reel
+    fireEvent.blur(activeButton)
+    activeButton.blur()
+    expect(container.querySelector('[data-tool-trail]')).not.toBeNull()
+
+    // Clicking plain non-focusable text does not stick rowFocused on
+    const plainText = container.querySelector('span')!
+
+    fireEvent.pointerDown(plainText)
+    fireEvent.click(plainText)
+    expect(container.querySelector('[data-tool-trail]')).not.toBeNull()
   })
 
   it('keeps the disclosure button mounted with updated aria-expanded across expand/collapse toggles', () => {

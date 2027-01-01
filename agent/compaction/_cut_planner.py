@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from itertools import accumulate
 from typing import TYPE_CHECKING, Any
 
 from agent.compaction._tail_limits import (
@@ -149,18 +150,32 @@ def _assistant_anchored_cut(
     last_asst = find_last_assistant_idx(messages, head_end, is_summary=is_summary)
     if last_asst < 0:
         return cut
-    for anchor in _reply_turn_start_candidates(
+    anchors = _reply_turn_start_candidates(
         list(messages), last_asst, is_summary, lower_bound=head_end, is_real_user=is_real_user_turn,
-    ):
+    )
+    # Every candidate's span ends at *cut*, so one prefix-sum pass over [head_end + 1, cut) answers both "holds
+    # a tool call?" and "over the ceiling?" for all of them. Summing each span afresh priced a single long
+    # tool-heavy reply once per candidate (#181213). The prefixes are built only when a candidate reaches the
+    # check, and rows are priced only when some span holds a tool call, as before.
+    base = head_end + 1
+    tool_prefix: list[int] | None = None
+    price_prefix: list[int] | None = None
+    for anchor in anchors:
         if anchor >= cut:
             return cut
-        new_cut = max(align_boundary_backward(messages, anchor), head_end + 1)
-        if not (
-            new_cut < cut and allow_split_turn
-            and any(messages[i].get("tool_calls") for i in range(new_cut, cut))
-            and sum(map(price, range(new_cut, cut))) > soft_ceiling
-        ):
-            return new_cut
+        new_cut = max(align_boundary_backward(messages, anchor), base)
+        if new_cut < cut and allow_split_turn:
+            if tool_prefix is None:
+                tool_prefix = list(accumulate(
+                    (1 if messages[i].get("tool_calls") else 0 for i in range(base, cut)), initial=0,
+                ))
+            first = new_cut - base
+            if tool_prefix[-1] > tool_prefix[first]:
+                if price_prefix is None:
+                    price_prefix = list(accumulate((price(i) for i in range(base, cut)), initial=0))
+                if price_prefix[-1] - price_prefix[first] > soft_ceiling:
+                    continue
+        return new_cut
     return cut
 
 

@@ -101,6 +101,28 @@ def _launchctl_domain_unsupported(returncode: int) -> bool:
 _LAUNCHCTL_BOOTSTRAP_EIO = 5
 
 
+def _launchctl_label_is_disabled(domain: str, label: str, *, timeout: int = 30) -> bool:
+    """True when ``launchctl print-disabled`` marks ``label`` disabled.
+
+    A ``launchctl disable``d label answers ``bootstrap`` with EIO (5) — the exact exit code an
+    unmanageable domain gives — so without this probe the caller brands the host
+    launchd-unsupported and loses supervision (auto-start, crash restart) for good.
+    """
+    try:
+        result = subprocess.run(
+            ["launchctl", "print-disabled", domain],
+            capture_output=True, text=True, timeout=timeout, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if result.returncode != 0:
+        return False
+    for line in (result.stdout or "").splitlines():
+        if f'"{label}"' in line and line.strip().endswith("disabled"):
+            return True
+    return False
+
+
 def _launchctl_bootstrap(domain: str, plist_path, label: str, *, timeout: int = 30) -> None:
     """Bootstrap a launchd job, recovering from a stale still-registered label (EIO 5). Without the
     bootout + retry that case is misread as an unmanageable domain and degrades to detached, silently
@@ -117,7 +139,17 @@ def _launchctl_bootstrap(domain: str, plist_path, label: str, *, timeout: int = 
         subprocess.run(
             ["launchctl", "bootout", f"{domain}/{label}"],
             check=False, timeout=timeout, **_gw()._CAPTURE_TEXT)
-        subprocess.run(bootstrap, check=True, timeout=timeout)
+        try:
+            subprocess.run(bootstrap, check=True, timeout=timeout)
+        except subprocess.CalledProcessError:
+            # Still EIO: a `launchctl disable`d label fails exactly like an unmanageable
+            # domain. Clear the override once instead of degrading to a detached gateway.
+            if not _launchctl_label_is_disabled(domain, label):
+                raise
+            subprocess.run(
+                ["launchctl", "enable", f"{domain}/{label}"],
+                check=False, timeout=timeout, **_gw()._CAPTURE_TEXT)
+            subprocess.run(bootstrap, check=True, timeout=timeout)
 
 
 def _launchd_reload_log_path() -> Path:

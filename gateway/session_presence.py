@@ -80,6 +80,7 @@ MAX_SESSION_ID_CHARS = 256
 # ``session.resume`` / attach is not: opening a window is not being at it. ``clarify.lock`` would
 # be, but it names a request id, not a session, so ``touch`` cannot place it.
 INPUT_METHODS = frozenset({'prompt.submit', 'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
+                           'prompt.send_queued_next',
                            'approval.respond', 'clarify.respond', 'session.interrupt', 'session.steer',
                            'session.redirect'})
 _BASES = ('system', 'page')
@@ -258,9 +259,10 @@ def _read_pair(seen: _Record | None, report: _Record | None, now: float):
 
 
 def touch(connection, method, params):
-    """Record the owner-seen input *method* is for its session on *connection*'s transport."""
+    """Record the owner-seen input *method* is for its session on *connection*'s transport. A prompt the
+    client sent by itself (``automatic``: a CLI ``/goal`` or ``/loop`` turn) is nobody's input."""
     session_id = params.get('session_id')
-    if method in INPUT_METHODS and _session_id(session_id):
+    if method in INPUT_METHODS and not params.get('automatic') and _session_id(session_id):
         seen(connection, session_id)
 
 

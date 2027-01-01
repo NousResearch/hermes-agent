@@ -407,7 +407,7 @@ def test_redaction_failure_denies_before_transport_callback(monkeypatch):
     )
     _configure_manual_guard(monkeypatch, approval, manager)
 
-    def redaction_failed(text, *, force=False):
+    def redaction_failed(text, *, force=False, **_kwargs):
         assert force is True
         if text in {"rm -rf /tmp/example", "dangerous"}:
             raise RuntimeError("redactor unavailable")

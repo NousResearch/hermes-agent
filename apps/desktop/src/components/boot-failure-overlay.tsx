@@ -13,13 +13,15 @@ import type { DesktopConnectionConfig, DesktopOauthLoginResult } from '@/global'
 import { useI18n } from '@/i18n'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import { reestablishCloudAgentSession } from '@/lib/cloud-agent-session'
-import { DESKTOP_DOCS_URL } from '@/lib/docs'
+import { DESKTOP_DOCS_URL, ROLLBACK_DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
 import { hostHas } from '@/lib/host-capabilities'
 import { ChevronLeft, ExternalLink, FileText, Loader2, LogIn, RefreshCw, SlidersHorizontal, Wrench } from '@/lib/icons'
 import { $desktopBoot, type DesktopBootState, triggerInPlaceBootRetry } from '@/store/boot'
+import { startStoppedGateway } from '@/store/gateway-stopped'
 import { notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
+import { clearRemoteLaunchPicture } from '@/store/remote-launch'
 import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
 import { classifyLocalBootFailure, type LocalBootFailureCopy, localBootFailureCopy, plainBootFailureCopy } from './boot-failure-cause'
@@ -64,9 +66,12 @@ interface RecoveryActionsInput {
   onRepair: () => void
   onRetry: () => void
   onSignIn: () => void
+  /** The machine's gateway was stopped there: start it, then retry. */
+  onStartGateway: (() => void) | null
   onSwitchLocal: () => void
   remoteFailure: boolean
   remoteReauth: RemoteReauth | null
+  startGatewayLabel: string
 }
 
 function resolveRecoveryActions(input: RecoveryActionsInput): { actions: RecoveryAction[]; hint: string } {
@@ -141,6 +146,14 @@ function resolveRecoveryActions(input: RecoveryActionsInput): { actions: Recover
     }
   }
 
+  if (input.onStartGateway) {
+    const startAction = { ...retryAction, key: 'start-gateway', label: input.startGatewayLabel, onClick: input.onStartGateway }
+
+    return canManageGateway
+      ? { actions: [startAction, { ...settingsAction, variant: 'secondary' }, localAction], hint: '' }
+      : { actions: [startAction], hint: '' }
+  }
+
   if (!canManageGateway) {
     return { actions: [retryAction], hint: '' }
   }
@@ -152,7 +165,24 @@ function resolveRecoveryActions(input: RecoveryActionsInput): { actions: Recover
     }
   }
 
-  const damagedPayload = input.bundled && classifyLocalBootFailure(input.bootError) === 'installMissing'
+  const cause = classifyLocalBootFailure(input.bootError)
+
+  // Neither Retry nor Repair changes what this version can read, so the way back leads.
+  if (cause === 'savedState') {
+    const guideAction: RecoveryAction = {
+      key: 'saved-state-guide',
+      label: copy.savedStateGuide,
+      onClick: () => openExternalLink(ROLLBACK_DOCS_URL),
+      icon: <ExternalLink />
+    }
+
+    return {
+      actions: [guideAction, { ...retryAction, variant: 'secondary' }, { ...settingsAction, variant: 'ghost' }],
+      hint: copy.savedStateHint
+    }
+  }
+
+  const damagedPayload = input.bundled && cause === 'installMissing'
 
   const fixAction: RecoveryAction | null = damagedPayload
     ? {
@@ -232,6 +262,12 @@ function recoveryPresentation(
 
   if (reauth) {
     return { failureCopy, title: copy.remoteTitle, description: copy.remoteDescription }
+  }
+
+  if (boot.errorKind === 'gateway-stopped') {
+    const stopped = { headline: t.boot.errors.gatewayStoppedDetail, rawDetail: null }
+
+    return { failureCopy: stopped, title: t.boot.errors.gatewayStopped(''), description: null }
   }
 
   if (boot.isCloudBackendDown) {
@@ -509,10 +545,12 @@ export function BootFailureOverlay() {
         }
 
         connected = true
+        clearRemoteLaunchPicture(true)
       } else {
         await desktop?.oauthLogoutConnectionConfig?.(remoteReauth.url)
         // Re-authenticating may land a different account on this gateway.
         clearAllSidebarSnapshots()
+        clearRemoteLaunchPicture(true)
 
         const result: DesktopOauthLoginResult | undefined = await desktop?.oauthLoginConnectionConfig(remoteReauth.url)
 
@@ -580,9 +618,11 @@ export function BootFailureOverlay() {
     onRepair: () => void repair(),
     onRetry: () => void retry(),
     onSignIn: () => void signInRemote(),
+    onStartGateway: boot.errorKind === 'gateway-stopped' ? () => void startStoppedGateway(null, retry) : null,
     onSwitchLocal: () => void switchToLocalGateway(),
     remoteFailure,
-    remoteReauth
+    remoteReauth,
+    startGatewayLabel: t.boot.errors.startStoppedGateway
   }, remoteOnly, connectionConfig, t.install.connectExistingTitle)
 
   if (view === 'connect') {

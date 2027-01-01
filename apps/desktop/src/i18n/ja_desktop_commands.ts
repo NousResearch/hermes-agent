@@ -45,5 +45,7 @@ export const jaDesktopCommands = {
     '/import はゲートウェイのホストにプロファイルをインストールしますが、そのホストはこのコンピューターではありません。そのホストで `hermes profile import <archive>` を実行してください。',
   timestampsUsage: '使い方: /timestamps [on|off|status]',
   timestampsOn: 'タイムスタンプ: オン（このウィンドウのみ。維持するには config.yaml で display.timestamps を設定）',
-  timestampsOff: 'タイムスタンプ: オフ（このウィンドウのみ。維持するには config.yaml で display.timestamps を設定）'
+  timestampsOff: 'タイムスタンプ: オフ（このウィンドウのみ。維持するには config.yaml で display.timestamps を設定）',
+  voiceChat: (button: string, shortcuts: string) =>
+    `音声チャットを始めるには、空のメッセージ欄の端にある「${button}」をクリックするか、設定 → ${shortcuts} の音声ショートカットを使ってください。`
 }

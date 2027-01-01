@@ -67,11 +67,9 @@ export function registerBuiltinActionRunner(next: BuiltinActionRunner): () => vo
   }
 }
 
-/** Runs a built-in action's handler by id for the command palette; false when
- *  the mounted shell has none for it. */
-export function runBuiltinAction(id: string): boolean {
-  return runner ? runner(id) : false
-}
+/** The app's own way to a built-in handler from outside the dispatcher (the command palette, a key
+ *  pressed in a Browser page); false when the mounted shell has none for it. */
+export const runBuiltinAction = (id: string): boolean => runner?.(id) ?? false
 
 export function listPluginAppActions(): PluginAppActionInfo[] {
   // Action ids contain dots, so read the block rather than a dot-path key.

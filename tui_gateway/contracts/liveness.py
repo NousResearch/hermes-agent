@@ -40,6 +40,18 @@ method("gateway.capabilities", params=PingParams, result=GatewayCapabilitiesResu
 _DeviceText = Annotated[str, Field(max_length=512)]
 
 
+class UserDeviceHardware(Params):
+    """What the user's computer can take on, so the agent can pick a machine for a job. A value the app
+    could not read is left out."""
+
+    cpu: _DeviceText = ""
+    #: Logical cores.
+    cores: Annotated[int, Field(ge=0, le=65536)] = 0
+    memory_gb: Annotated[int, Field(ge=0, le=1048576)] = 0
+    #: Each GPU with its memory: "NVIDIA GeForce RTX 4090 (24 GB)", "Apple M4 GPU (shared memory)".
+    gpus: Annotated[list[_DeviceText], Field(max_length=16)] = []
+
+
 class UserDeviceDescriptor(Params):
     """The user's own computer, declared by the Hermes Desktop app (Electron only, never the Webapp) when
     its "Execution on this computer" setting is on and the connection reaches a backend on ANOTHER
@@ -74,6 +86,8 @@ class UserDeviceDescriptor(Params):
     #: cua-driver is installed on this computer, so ``computer_use`` can drive its apps.
     computer_use: bool = False
     app_version: Annotated[str, Field(max_length=64)] = ""
+    #: Sent only to a backend whose answer said ``device_bridge_hardware``: an older one refuses the key.
+    hardware: UserDeviceHardware | None = None
     #: The agents (profile names) on this backend whose setting the user turned Off in their agent
     #: settings: their sessions take this declaration as Off (never offered the device, withdrawn if they
     #: had it). Sent only to a backend whose answer said ``device_bridge_profiles``.
@@ -158,6 +172,8 @@ class ClientCapabilitiesResult(Result):
     device_bridge_connections: bool = False
     #: Accepts ``on_profiles`` and connection-scoped Off. Clients must never downgrade an allowlist.
     device_bridge_allowlist: bool = False
+    #: This backend reads a device declaration's ``hardware``.
+    device_bridge_hardware: bool = False
 
 
 method("client.capabilities", params=ClientCapabilitiesParams, result=ClientCapabilitiesResult,

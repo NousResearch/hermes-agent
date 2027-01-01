@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from hermes_dir_acl import make_user_dir
+from persistence.core.errors import HeldRowRewritten
 from persistence.workers.vocabulary import RECEIPT_PAYLOAD_MAX_BYTES
 
 # The owner listener's WebSocket frame cap (hermes_cli/web_server_boundary.py).
@@ -115,7 +116,7 @@ class WorkerOwnerUnreachable(WorkerOwnerUnavailable):
 
 # Operations whose refusal may leave the store usable. A capacity refusal on
 # these operations is safe to release because the operation's own caller keeps
-# the original transcript when the write is refused (context_compressor_prune:
+# the original transcript when the write is refused (agent.compaction.stubs:
 # "keeping the original transcript"), so no durable row is lost.
 #
 # A refused ``transcript.append`` must stay sticky: the refused row never
@@ -234,6 +235,9 @@ class WorkerRPC:
         discovery = discover_gateway_endpoint(self.home, timeout=5)
         if discovery.state == 'ready' and discovery.endpoint is not None:
             self.endpoint = discovery.endpoint
+        elif (early := getattr(discovery, 'early', None)) is not None and (
+                self.endpoint is None or self.endpoint.instance_id == early.instance_id):
+            self.endpoint = early  # our own owner, still logging in; a new owner is waited for as before
         elif discovery.state == 'starting':
             raise WorkerOwnerStarting('owner_unavailable')
         elif discovery.state != 'draining' or self.endpoint is None:
@@ -327,7 +331,7 @@ class WorkerRPC:
             return response['result']
 
 
-from agent.runtime_session_compression import RuntimeSessionCompressionMixin
+from agent.compaction.turn.runtime_bridge import RuntimeSessionCompressionMixin
 
 
 from agent.runtime_session_lifecycle import RuntimeSessionLifecycleMixin
@@ -344,6 +348,23 @@ def _advertises_compaction_prompt(adopted):
     """Whether the owner's ``worker.adopt`` answer says ``compression.archive`` accepts ``system_prompt``. A
     gateway still running older code refuses that field, and the refused entry would block every later write."""
     return isinstance(adopted, dict) and adopted.get('compaction_prompt') is True
+
+
+def _advertises_turn_clock(adopted):
+    """Whether the owner's ``worker.adopt`` answer says ``session.activity`` accepts ``turn_started_at``. As for
+    ``system_prompt``, an older owner's refusal of the field would block every later write."""
+    return isinstance(adopted, dict) and adopted.get('turn_clock') is True
+
+
+def _advertises_compression_count(adopted):
+    """Whether the owner's ``worker.adopt`` answer says it takes ``compression.count``. An older owner refuses the
+    verb itself, and the refused entry would block every later write, ``execution.finish`` included."""
+    return isinstance(adopted, dict) and adopted.get('compression_count') is True
+
+
+# What a ``compression.count`` entry an older owner refused is resent as (see ``_send_pending``): a read every owner
+# takes, whose receipt consumes the entry's sequence when the refusing owner's predecessor had not.
+_SEQUENCE_PROBE = ('session.tail_role', {})
 
 
 class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycleMixin):
@@ -366,7 +387,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     def __init__(self, rpc, scope, outbox_dir, adopted=None, *, max_bytes=None):
         self.rpc = rpc
         self.dispatch_receipts, self.publish_excluded_tail_ids = _advertises_dispatch_receipts(adopted), isinstance(adopted, dict) and adopted.get('publish_excluded_tail_ids') is True
-        self.compaction_prompt = _advertises_compaction_prompt(adopted)
+        self.compaction_prompt, self.turn_clock = _advertises_compaction_prompt(adopted), _advertises_turn_clock(adopted)
+        self.compression_count = _advertises_compression_count(adopted)
         self.scope = dict(scope)
         # Room for a receipt the owner accepts at its largest (#150588). The journal escapes non-ASCII
         # (an emoji is 4 bytes to the owner, 12 here), so it allows 3x that plus its own framing.
@@ -551,7 +573,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                     entry = self.journal['pending'][0]
                     if self._unsupported_dispatch(entry['operation'], entry['payload']):
                         raise WorkerPersistenceError('unsupported_producer')
-                    result = self._send_entry(entry)
+                    result = self._send_pending(entry)
                     candidate = dict(self.journal, pending=self.journal['pending'][1:])
                     candidate = self._compression_receipt_journal(candidate, result)
                     self._save(candidate)
@@ -559,7 +581,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                     self.journal = candidate
                     results.append(result)
             except Exception as exc:
-                if str(exc) == 'receipt_result_too_large' and len(self.journal['pending']) == 1:
+                refusal = str(exc)
+                if refusal in ('receipt_result_too_large', 'held_row_rewritten') and len(self.journal['pending']) == 1:
                     # The owner refused before committing (its sequence is not consumed): the entry
                     # can never be answered, so it leaves the journal instead of being resent forever.
                     # A refused prune is released (the original transcript stays); any other write
@@ -572,12 +595,61 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                     if refused['operation'] in _CAPACITY_RELEASABLE:
                         self.failure = None
                         self._failure_retryable = False
+                        if refusal == 'held_row_rewritten':
+                            # The caller's own skip keeps the original transcript and the turn continues (#180228).
+                            raise HeldRowRewritten(self.scope['session_id']) from exc
                         raise WorkerPersistenceError('receipt_result_too_large') from exc
                 self._record_failure(exc)
                 raise
             self.failure = None
             self._failure_retryable = False
             return results
+
+    def _send_pending(self, entry):
+        """Send the journal's first entry as journaled: a receipt the previous owner committed answers only that
+        exact digest. The owner can change after a heartbeat was built, and one without ``turn_clock`` refuses its
+        ``turn_started_at``. That refusal committed nothing, so the heartbeat goes once more without the field,
+        journaled first; kept as it was, it would block every later write.
+
+        An owner without ``compression_count`` refuses that verb before it looks up receipts, so its refusal cannot
+        say whether the previous owner committed the count (a lost reply) or never saw it (a lost request). The
+        owner takes only ``last_sequence + 1``: neither dropping the entry (reusing a consumed sequence is an
+        ``admission_conflict``) nor skipping its sequence (a gap is ``invalid_params``) is safe for both. So the
+        sequence is resent, journaled first, as ``_SEQUENCE_PROBE``: answered, it consumed the free sequence;
+        ``admission_conflict``, the count already holds it. Either way the next write takes the next sequence. The
+        count is a best-effort mirror the next commit rewrites, so the one value an older owner cannot store is
+        dropped rather than blocking the journal."""
+        if entry.get('probe'):
+            return self._send_probe(entry)
+        try:
+            return self._send_entry(entry)
+        except Exception as exc:  # health: allow BLE001 -- re-raised unless it is that refusal
+            if str(exc) != 'invalid_params':
+                raise
+            if entry['operation'] == 'compression.count' and not self.owner_takes_compression_count():
+                operation, payload = _SEQUENCE_PROBE
+                return self._send_probe(self._rewrite_pending(dict(entry, operation=operation, payload=payload, probe=True)))
+            if (entry['operation'] != 'session.activity' or 'turn_started_at' not in entry['payload']
+                    or self.owner_takes_turn_clock()):
+                raise
+        payload = {key: value for key, value in entry['payload'].items() if key != 'turn_started_at'}
+        return self._send_entry(self._rewrite_pending(dict(entry, payload=payload)))
+
+    def _rewrite_pending(self, entry):
+        """Journal ``entry`` in place of the first pending entry before it is sent (a restart resends it)."""
+        candidate = dict(self.journal, pending=[entry, *self.journal['pending'][1:]])
+        self._save(candidate)
+        self.journal = candidate
+        return entry
+
+    def _send_probe(self, entry):
+        try:
+            return self._send_entry(entry)
+        except Exception as exc:  # health: allow BLE001 -- re-raised unless the count holds the sequence
+            if str(exc) != 'admission_conflict':
+                raise
+            logger.info('worker.persist seq %s: the previous owner stored the compression count', entry['sequence'])
+            return {'value': None}
 
     def _send_entry(self, entry):
         """``worker.persist`` for one journal entry, resent while the owner stays silent.
@@ -600,7 +672,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         while True:
             attempt = time.monotonic()
             try:
-                return self.rpc('worker.persist', **self.scope, **entry)
+                return self.rpc('worker.persist', **self.scope, sequence=entry['sequence'],
+                                operation=entry['operation'], payload=entry['payload'])
             except Exception as exc:  # health: allow BLE001 -- re-raised unless it is the owner's silence
                 if isinstance(exc, WorkerReceiptTimeout):
                     slowest = max(slowest or 0.0, time.monotonic() - attempt)
@@ -681,7 +754,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             self.scope = candidate['scope']
             self.journal = candidate
             self.dispatch_receipts, self.publish_excluded_tail_ids = _advertises_dispatch_receipts(adopted), isinstance(adopted, dict) and adopted.get('publish_excluded_tail_ids') is True
-            self.compaction_prompt = _advertises_compaction_prompt(adopted)
+            self.compaction_prompt, self.turn_clock = _advertises_compaction_prompt(adopted), _advertises_turn_clock(adopted)
+            self.compression_count = _advertises_compression_count(adopted)
             self.failure = None
             self._failure_retryable = False
 
@@ -781,6 +855,9 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
 
     def get_compression_ineffective_count(self, session_id):
         return self._session_number(session_id, 'compression_ineffective_count', int, 0)
+
+    def get_compression_count(self, session_id):
+        return self._session_number(session_id, 'compression_count', int, 0)
 
     def get_compression_recovery_deadline(self, session_id):
         return self._session_number(session_id, 'compression_recovery_deadline', float, 0.0)

@@ -1138,7 +1138,7 @@ class TestBedrockContextLength:
         """Field report: a 400K-capped session on us.openai.gpt-6.1-sol compressed at 96,000
         (128K fallback x the small-window 75% floor). Through the real resolver and compressor,
         with the live probe unavailable, the trigger is the operator's cap."""
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
         compressor = ContextCompressor(
             model="us.openai.gpt-6.1-sol", provider="bedrock", threshold_percent=0.5,
             base_url="https://bedrock-runtime.us-east-1.amazonaws.com", api_key="aws-sdk",

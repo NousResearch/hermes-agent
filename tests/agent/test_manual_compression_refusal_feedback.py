@@ -9,9 +9,8 @@ legitimately change that list, so a REFUSED compression printed
 honest headline.
 """
 
-from types import SimpleNamespace
-
-from agent.manual_compression_feedback import summarize_manual_compression
+from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.ui.display import engine_outcome, summarize_manual_compression
 
 
 def _msgs(n):
@@ -19,15 +18,11 @@ def _msgs(n):
 
 
 def _state(**flags):
-    base = {
-        "_last_compress_aborted": False,
-        "_last_compress_refused_would_grow": False,
-        "_last_summary_fallback_used": False,
-        "_last_summary_error": None,
-        "_last_summary_dropped_count": 0,
-    }
-    base.update(flags)
-    return SimpleNamespace(**base)
+    """The attempt record a real compressor left, as the typed outcome callers pass."""
+    compressor = ContextCompressor(model="gpt-4o", config_context_length=128_000, quiet_mode=True)
+    for name, value in flags.items():
+        setattr(compressor, name, value)
+    return engine_outcome(compressor)
 
 
 class TestWouldGrowRefusalFeedback:

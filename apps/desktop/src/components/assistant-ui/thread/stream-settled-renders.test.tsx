@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
 import type * as messageReactionsModule from '@/components/assistant-ui/thread/use-message-reactions'
+import type * as cronUndoModule from '@/components/assistant-ui/tool/cron-undo'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 
@@ -24,8 +25,22 @@ import { Thread } from '.'
 
 const rootRenders = new Map<string, number>()
 const textRenders = new Map<string, number>()
+let cronUndoRenders = 0
 
 const bump = (map: Map<string, number>, id: string) => map.set(id, (map.get(id) ?? 0) + 1)
+
+vi.mock('@/components/assistant-ui/tool/cron-undo', async importActual => {
+  const actual = await importActual<typeof cronUndoModule>()
+
+  return {
+    ...actual,
+    CronUndoOnReply: (props: Parameters<typeof actual.CronUndoOnReply>[0]) => {
+      cronUndoRenders += 1
+
+      return actual.CronUndoOnReply(props)
+    }
+  }
+})
 
 vi.mock('@/components/assistant-ui/thread/use-message-reactions', async importActual => {
   const actual = await importActual<typeof messageReactionsModule>()
@@ -62,6 +77,7 @@ stubThreadViewportSize()
 beforeEach(() => {
   rootRenders.clear()
   textRenders.clear()
+  cronUndoRenders = 0
 })
 
 afterEach(() => {
@@ -231,5 +247,6 @@ describe('streaming into a settled transcript', () => {
     expect(liveTextPerChunk).toBeGreaterThanOrEqual(1)
     expect(settledRootPerChunk).toBe(0)
     expect(settledTextPerChunk).toBe(0)
+    expect(cronUndoRenders).toBe(0)
   })
 })

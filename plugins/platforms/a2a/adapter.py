@@ -221,6 +221,9 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
         if subpath in ("/.well-known/agent.json", "/.well-known/agent-card.json"):
             return self._json(200, adapter._build_card(public_url, agent=agent))
         if subpath == "/metrics":
+            # The counters add up every served profile's activity, so they need the same token as a POST.
+            if adapter._security_context.authenticate(self.headers.get("Authorization"), self._client_ip()) is None:
+                return self._error(401, None, protocol.ERR_UNAUTHORIZED, "unauthorized")
             return self._json(200, protocol.metrics.snapshot())
         if subpath not in ("/", "/health"):
             return self._json(404, {"error": "not found"})
@@ -286,6 +289,8 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
 class A2AAdapter(BasePlatformAdapter):
     """Inbound A2A server adapter."""
 
+    SUPPORTS_MESSAGE_EDITING = False  # one answer per request: a streamed reply reached the caller without its start
+
     def __init__(self, config, **kwargs):
         super().__init__(config=config, platform=Platform("a2a"))
         extra = getattr(config, "extra", {}) or {}
@@ -340,7 +345,7 @@ class A2AAdapter(BasePlatformAdapter):
 
     @property
     def authorization_is_upstream(self) -> bool:
-        """Requests are authenticated in ``do_POST``; the gateway's A2A_ALLOWED_USERS list would
+        """Requests are authenticated in ``do_POST``; the gateway's own allowlists would
         otherwise reject peers (identity is a token-derived name or IP). Wrong credentials still 401.
 
         This is authorization delegated to the A2A bearer-token transport, not a fail-open: every request is
@@ -366,6 +371,8 @@ class A2AAdapter(BasePlatformAdapter):
         logger.info("A2A: serving Agent Card + JSON-RPC on http://%s:%s (%s) as %r; %d routed agent(s)", self.host, self.port,
                     "localhost-only" if self._security_context.localhost_only() else "REMOTE (bearer auth)", self.agent_name, len(self._agents))
         sec = self._security_context
+        if sec.localhost_only() and (note := security.unchecked_local_callers_note()):
+            logger.warning("A2A: %s", note)
         if sec.unusable_peer_tokens:
             logger.error("A2A: A2A_PEER_TOKENS is set but has no name:token pair (expected \"alice:tok1,bob:tok2\"); %s",
                          "only the shared A2A_BEARER_TOKEN is accepted." if sec.bearer_token

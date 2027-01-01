@@ -10,8 +10,9 @@ import type { EnvVarInfo } from '@/types/hermes'
 
 import { asText, includesQuery, redactedValue, withoutKey } from './helpers'
 import { Pill } from './primitives'
-import { useSettingsRequestScope } from './profile-scope'
+import { useCredentialScope } from './profile-scope'
 import type { EnvRowProps } from './types'
+import { useUnsavedProviderEdits } from './unsaved-provider-edits'
 
 // Shared filter used by every credential surface (Providers + Keys pages):
 // category gate first, then a free-text match across key name + description.
@@ -52,7 +53,7 @@ export function useEnvCredentials(
   requestedProfile?: string,
   { onCredentialsChanged }: UseEnvCredentialsOptions = {}
 ): UseEnvCredentials {
-  const profile = useSettingsRequestScope(requestedProfile)
+  const profile = useCredentialScope(requestedProfile)
   const { t } = useI18n()
   const credentials = t.settings.credentials
   const toolsets = t.settings.toolsets
@@ -66,6 +67,7 @@ export function useEnvCredentials(
   // session. Tracked by name, not `is_set` — a stored `NAME=` with an empty value is unset yet
   // still exists and must stay listed.
   const [drafts, setDrafts] = useState<ReadonlySet<string>>(() => new Set())
+  useUnsavedProviderEdits(Object.values(edits).some(value => value.trim() !== ''))
   const [scopeToken, setScopeToken] = useState({ closed: false })
   // Per-key write counter: a reveal that resolves after a later save, removal or hide of the same
   // key would otherwise repaint the old (or deleted) value.

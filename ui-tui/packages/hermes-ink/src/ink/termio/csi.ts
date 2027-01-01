@@ -310,10 +310,12 @@ export const FOCUS_OUT = csi('O')
 
 /**
  * Enable Kitty keyboard protocol with basic modifier reporting
- * CSI > 1 u - pushes mode with flags=1 (disambiguate escape codes)
- * This makes Shift+Enter send CSI 13;2 u instead of just CR
+ * CSI > 5 u - pushes mode with flags=1|4: disambiguate escape codes (Shift+Enter
+ * sends CSI 13;2 u instead of just CR) and report alternate keys, so a Ctrl/Alt
+ * chord typed on a non-Latin layout (Ctrl+С on Russian) also names the key's
+ * base-layout letter (CSI 1089::99;5 u) and still means Ctrl+C.
  */
-export const ENABLE_KITTY_KEYBOARD = csi('>1u')
+export const ENABLE_KITTY_KEYBOARD = csi('>5u')
 
 /**
  * Disable Kitty keyboard protocol

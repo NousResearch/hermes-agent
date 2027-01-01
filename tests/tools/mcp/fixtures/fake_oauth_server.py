@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import base64
 import json
 import threading
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 
 @dataclass
@@ -34,6 +35,7 @@ class OAuthServerConfig:
     form_encoded_by_default: bool = False  # as GitHub: JSON only for a request that accepts application/json
     serve_metadata: bool = True  # answer the authorization-server metadata URLs, else 404
     secret_methods: list[str] | None = None  # listed in the metadata; the first is the only one accepted
+    own_client: tuple[str, str] = ("own", "s3")  # the id and secret it then requires
     refuses_loopback_ip: bool = False  # registers localhost callbacks only
     drops_code_exchange: bool = False  # closes the connection instead of answering it
     requests: list[dict[str, Any]] = field(default_factory=list)
@@ -80,6 +82,13 @@ class RunningFakeOAuthServer:
                     "headers": {k.lower(): v for k, v in self.headers.items()},
                     "body": body or {},
                 })
+
+            def _credentials(self, form: dict[str, Any]) -> tuple[str, ...]:
+                """How the request authenticates the client, and the id and secret it presents."""
+                scheme, _, value = self.headers.get("Authorization", "").partition(" ")
+                if scheme == "Basic":
+                    return ("client_secret_basic", *map(unquote, base64.b64decode(value).decode().split(":", 1)))
+                return ("client_secret_post", form.get("client_id", ""), form.get("client_secret", ""))
 
             def do_GET(self) -> None:
                 parts = urlsplit(self.path)
@@ -167,11 +176,11 @@ class RunningFakeOAuthServer:
                     if parent.config.dcr_status != 201:
                         self._send(parent.config.dcr_status, {"error": "registration_disabled"})
                         return
-                    if parent.config.refuses_refresh_grant and "refresh_token" in parsed.get("grant_types", []):
-                        self._send(400, {"error": "invalid_client_metadata"})
-                        return
                     if parent.config.refuses_loopback_ip and "//127.0.0.1" in parsed["redirect_uris"][0]:
                         self._send(400, {"error": "invalid_redirect_uri"})
+                        return
+                    if parent.config.refuses_refresh_grant and "refresh_token" in parsed.get("grant_types", []):
+                        self._send(400, {"error": "invalid_client_metadata"})
                         return
                     self._send(201, {
                         "client_id": parent.config.client_id,
@@ -196,8 +205,8 @@ class RunningFakeOAuthServer:
 
                 if path == "/token":
                     grant = parsed.get("grant_type", "")
-                    sent_as = "client_secret_post" if "client_secret" in parsed else "client_secret_basic"
-                    if parent.config.secret_methods and sent_as != parent.config.secret_methods[0]:
+                    if parent.config.secret_methods and self._credentials(parsed) != (
+                            parent.config.secret_methods[0], *parent.config.own_client):
                         self._send(401, {"error": "invalid_client"})
                         return
                     if parent.config.drops_code_exchange and grant == "authorization_code":

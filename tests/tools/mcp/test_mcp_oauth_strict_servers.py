@@ -20,7 +20,8 @@ from tests.tools.mcp.fixtures import (
 from tests.waiting import wait_until
 from tools.mcp.auth import HermesTokenStorage, login_device
 from tools.mcp.auth.coordinator import get_manager, prepare_oauth_config
-from tools.mcp.auth.flows import DEVICE_GRANT
+from tools.mcp.auth.flows import CODE_EXCHANGE, DEVICE_GRANT
+from tools.mcp.connection import MCPServerTask, _RetryBudget, sdk_httpx
 from tui_gateway.mcp_oauth_sessions import poll_flow, start_flow
 
 pytest.importorskip("mcp.client.auth.oauth2")
@@ -79,14 +80,15 @@ def _registered_grants(oauth_srv) -> list[list[str]]:
     return [r["body"]["grant_types"] for r in oauth_srv.config.requests if r["path"] == "/register"]
 
 
-@pytest.mark.parametrize("refused", [False, True])
-def test_registration_drops_the_refresh_grant_only_when_the_server_refuses_it(hermes_home, refused) -> None:
-    with _servers(refuses_refresh_grant=refused) as (mcp_srv, oauth_srv):
+@pytest.mark.parametrize("refused, moved", [(False, False), (True, False), (True, True)])
+def test_registration_drops_the_refresh_grant_only_when_the_server_refuses_it(hermes_home, refused, moved) -> None:
+    with _servers(refuses_refresh_grant=refused, refuses_loopback_ip=moved) as (mcp_srv, oauth_srv):
         assert _sign_in(hermes_home, mcp_srv)["status"] == "approved"
         asyncio.run(login_device("device", mcp_srv.url, {}))
         retried = ([["authorization_code"]], [[DEVICE_GRANT]]) if refused else ([], [])
-        assert _registered_grants(oauth_srv) == [
-            ["authorization_code", "refresh_token"], *retried[0], [DEVICE_GRANT, "refresh_token"], *retried[1]]
+        tries = 1 + moved  # the 127.0.0.1 callback is refused first
+        assert _registered_grants(oauth_srv) == [*[["authorization_code", "refresh_token"]] * tries, *retried[0],
+                                                 *[[DEVICE_GRANT, "refresh_token"]] * tries, *retried[1]]
     stored = json.loads(HermesTokenStorage("srv", hermes_home=hermes_home.path)._tokens_path().read_text())
     assert ("refresh_token" in stored) is not refused
 
@@ -154,10 +156,24 @@ def test_sign_in_and_its_renewal_follow_what_the_server_accepts(hermes_home, ser
         assert asyncio.run(renew()).status_code == 200
 
 
-def test_a_lost_code_exchange_ends_the_sign_in_with_its_own_error(hermes_home) -> None:
+@pytest.mark.parametrize("server, reason", [
+    ({"drops_code_exchange": True}, "You approved the sign-in, but the sign-in server"),
+    ({"secret_methods": ["client_secret_basic"]}, "invalid_client"),  # refuses the client it registered
+])
+def test_a_failed_code_exchange_ends_the_sign_in_with_its_own_error(hermes_home, server, reason) -> None:
     """The code is used up: a second sign-in page only led to "callback port is already in use"."""
-    with _servers(drops_code_exchange=True) as (mcp_srv, oauth_srv):
+    with _servers(**server) as (mcp_srv, oauth_srv):
         ended = _sign_in(hermes_home, mcp_srv)
         assert ended["status"] == "error"
-        assert oauth_srv.issuer in ended["error_message"]
+        assert reason in ended["error_message"]
         assert [r["path"] for r in oauth_srv.config.requests].count("/token") == 1
+
+    async def connected_before() -> MCPServerTask:
+        task, client = MCPServerTask("srv"), sdk_httpx()
+        task._ever_connected = True
+        request = client.Request("POST", "http://idp.example/token", extensions={CODE_EXCHANGE: True})
+        lost = client.ReadTimeout("", request=request)
+        assert await asyncio.wait_for(task._on_transport_error(lost, _RetryBudget(backoff=0.05)), 10.0)
+        return task
+    task = asyncio.run(connected_before())  # reconnects; parking would take its tools away
+    assert task._reconnect_retries == 1 and task._oauth_suppressed_for_revival

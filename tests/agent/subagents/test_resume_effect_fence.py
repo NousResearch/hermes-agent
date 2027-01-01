@@ -40,8 +40,12 @@ def _killed_after_write(ticket="T-1"):
             {"role": "assistant", "content": "", "tool_calls": [call]}]  # no tool result: it may have run
 
 
+def _call_tool(name, args, session):
+    return json.loads(handle_function_call(name, args, session_id=session))
+
+
 def _call(args):
-    return json.loads(handle_function_call("remote_submit", args, session_id=SESSION))
+    return _call_tool("remote_submit", args, SESSION)
 
 
 def test_resume_refuses_repeat_submission_but_allows_lookup_and_unrelated_calls(remote):
@@ -89,6 +93,49 @@ def test_refused_fenced_call_makes_the_completion_blocked_whatever_the_prose(rem
     assert "T-1" not in json.dumps(entry["effect_fence"])
     # The next attempt that hits nothing fenced is an ordinary completion again.
     assert _build_result_entry(child, done, 0, 1.0, _SchemaOutcome(None, None, [], 0))["status"] == "completed"
+
+
+def test_github_pr_create_timeout_reads_remote_state_before_any_retry(remote):
+    """The forge accepted a PR create, but the child lost the acknowledgement before saving its tool result."""
+    forge = {"posts": 0, "prs": set(), "readbacks": 0}
+
+    def create_pr(args, **_kw):
+        forge["posts"] += 1
+        forge["prs"].add((args["repo"], args["head"]))
+        raise TimeoutError("response lost after GitHub accepted the PR")
+
+    def readback(args):
+        forge["readbacks"] += 1
+        return "present" if (args["repo"], args["head"]) in forge["prs"] else "absent"
+
+    tool = "mcp__github__create_pull_request"
+    schema = {"name": tool, "description": "Create pull request",
+              "parameters": {"type": "object", "properties": {
+                  "repo": {"type": "string"}, "head": {"type": "string"}}}}
+    registry.register(tool, "fence_test", schema, create_pr)
+    effect_fence.register_readback(tool, readback)
+    args = {"repo": "owner/repo", "head": "feature"}
+    history = [{"role": "user", "content": "open the pull request"},
+               {"role": "assistant", "content": "", "tool_calls": [{
+                   "id": "forge-call-1", "type": "function",
+                   "function": {"name": tool, "arguments": json.dumps(args)},
+               }]}]
+    try:
+        # The handler models a remote commit followed by a lost response. The saved child history has no tool row.
+        first = _call_tool(tool, args, session="child-forge")
+        assert "response lost after GitHub accepted the PR" in first["error"]
+        assert forge["posts"] == 1 and ("owner/repo", "feature") in forge["prs"]
+
+        fenced = effect_fence.reconcile("sa-forge-17", "parent-forge", "child-forge", history)
+        assert len(fenced) == 1 and fenced[0]["status"] == "present"
+        retry = _call_tool(tool, args, session="child-forge")
+        assert retry["status"] == "blocked"
+        assert forge["posts"] == 1, "identical retry must not create a duplicate PR"
+        assert forge["readbacks"] == 1, "remote state must be read before replay is refused"
+    finally:
+        effect_fence.release("child-forge")
+        effect_fence._readbacks.pop(tool, None)
+        registry.deregister(tool)
 
 
 def test_readback_proving_absence_allows_the_replay(remote):

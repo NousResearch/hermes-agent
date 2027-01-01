@@ -183,3 +183,25 @@ def test_replace_writes_only_over_the_expected_value(backend, scope_a):
     assert store_a.state_meta.get("claim:one") == "b"
     with pytest.raises(ValueError):
         store_a.state_meta.replace("", "a", "b")
+
+
+def test_replace_many_requires_every_match_before_publishing(backend, scope_a):
+    meta = backend.open(scope_a).state_meta
+    meta.set("parent", "active")
+    expected = {"parent": "active", "child": None}
+    values = {"parent": "cleared", "child": "active"}
+    assert not meta.replace_many({**expected, "parent": "stale"}, values)
+    assert meta.get_many(("parent", "child")) == ("active", None)
+    assert meta.replace_many(expected, values)
+    assert meta.get_many(("parent", "child")) == ("cleared", "active")
+    # An existing key, even with an empty value, must not match absence.
+    meta.set("parent", "active")
+    meta.set("child", "")
+    assert not meta.replace_many(expected, values)
+    assert meta.get_many(("parent", "child")) == ("active", "")
+    with pytest.raises(ValueError):
+        meta.replace_many(expected, {"parent": "cleared"})
+    with pytest.raises(ValueError):
+        meta.replace_many({}, {})
+    with pytest.raises(ValueError):
+        meta.replace_many({"": None}, {"": "value"})

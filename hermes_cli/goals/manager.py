@@ -820,15 +820,17 @@ def migrate_goal_to_session(old_session_id: str, new_session_id: str, *, reason:
     if not old_session_id or not new_session_id or old_session_id == new_session_id:
         return False
     try:
-        state = load_goal(old_session_id)
-        if state is None or state.status == "cleared":
+        db = _get_session_db()
+        if db is None:
             return False
-        # Don't clobber a goal already set on the child (e.g. a resumed lineage).
-        if load_goal(new_session_id) is not None:
+        parent, child = _meta_key(old_session_id), _meta_key(new_session_id)
+        raw = db.state_meta.get(parent)
+        if not raw or GoalState.from_json(raw).status == "cleared":
             return False
-        save_goal(new_session_id, state)
-        # Archive the parent's row so it isn't double-counted as active.
-        clear_goal(old_session_id)
+        # Preserve the exact bytes for in-flight claims and fields from newer versions.
+        archived = json.dumps(dict(json.loads(raw), status="cleared"), ensure_ascii=False)
+        if not db.state_meta.replace_many({parent: raw, child: None}, {parent: archived, child: raw}):
+            return False
         logger.debug("GoalManager: migrated goal %s -> %s (%s)", old_session_id, new_session_id, reason or "rotation")
         return True
     except Exception as exc:  # pragma: no cover - defensive

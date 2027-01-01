@@ -9,12 +9,15 @@ from contextlib import closing
 
 import pytest
 
+from persistence import PermanentStoreError
 from persistence.sqlite import _holder
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._state.write import WriterMutexTimeout
 from persistence.sqlite.conversation import usage as sqlite_usage
 from persistence.sqlite.conversation._store.sessions import create_session
 from persistence.sqlite.conversation._store.usage import update_token_counts
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_holder import raw_holder
 
 SESSIONS = tuple(f"s{number}" for number in range(5))
 ROUTE = {"billing_provider": "prov", "billing_base_url": "https://api.example.test", "source": "cli"}
@@ -233,3 +236,45 @@ def test_only_the_applying_thread_joins_the_batch(db, monkeypatch):
     other[0].join(10)
     assert order == ["delta", "delta", "other"]
     assert db.get_meta("probe") == "1"
+
+
+@pytest.mark.parametrize(("case", "outcome", "rows"), [
+    ("conflict", False, ("active", "existing")),
+    ("abort", "child refused", ("active", None)),
+    ("success", True, ("cleared", "active")),
+])
+def test_joined_meta_replacement_is_atomic_inside_accounting_batch(tmp_path, monkeypatch, case, outcome, rows):
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        db = raw_holder(store)
+        a, b = SESSIONS[:2]
+        for sid in (a, b):
+            create_session(db, sid, "cli")
+        meta = store.state_meta
+        meta.set("parent", "active")
+        if case == "conflict":
+            meta.set("child", "existing")
+        if case == "abort":
+            db._write_sql(
+                "CREATE TRIGGER refuse_child BEFORE INSERT ON state_meta "
+                "WHEN NEW.key = 'child' BEGIN SELECT RAISE(ABORT, 'child refused'); END"
+            )
+
+        # Handle the refusal between two real deltas so the outer batch commits.
+        apply = _holder._token_delta_applier
+        outcomes = []
+
+        def applying(holder, session_id, kwargs):
+            apply(holder, session_id, kwargs)
+            if session_id == a:
+                try:
+                    outcomes.append(meta.replace_many(
+                        {"parent": "active", "child": None}, {"parent": "cleared", "child": "active"}))
+                except PermanentStoreError as exc:
+                    outcomes.append(str(exc))
+
+        monkeypatch.setattr(_holder, "_token_delta_applier", applying)
+        assert db._apply_in_one_write([_delta(a, 11), _delta(b, 22)])
+        assert outcomes == [outcome]
+        totals = _input_tokens(db)
+        assert (totals[a], totals[b]) == (11, 22)
+        assert meta.get_many(("parent", "child")) == rows

@@ -9,7 +9,7 @@ import string
 from typing import Callable, Dict, Optional
 
 from persistence import ProfileScope
-from persistence.housekeeping.state_meta import StateMetaEntry
+from persistence.housekeeping.state_meta import StateMetaEntry, validate_replacement
 
 from ..backend import InMemoryBackend, register_repository
 
@@ -66,6 +66,14 @@ class InMemoryStateMetaRepository:
         if table.get(key) != expected:
             return False
         table[key] = value
+        return True
+
+    def replace_many(self, expected_by_key: dict[str, str | None], value_by_key: dict[str, str]) -> bool:
+        validate_replacement(expected_by_key, value_by_key)
+        table = state_meta_table(self._backend, self._backend.scope)
+        if any(table.get(key) != expected for key, expected in expected_by_key.items()):
+            return False
+        table.update(value_by_key)
         return True
 
     def set_at_admission_boundary(self, key: str, encode: Callable[[int], str], *, expected: str | None = None) -> bool:

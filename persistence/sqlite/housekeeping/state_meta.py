@@ -5,11 +5,15 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
-from persistence.housekeeping.state_meta import StateMetaEntry
+from persistence.housekeeping.state_meta import StateMetaEntry, validate_replacement
 
 from .._backend import SQLiteStore, register_repository, translated
 
 __all__ = ["SQLiteStateMetaRepository"]
+
+
+class _ExpectationFailed(Exception):
+    """Leave the write callback by exception so even earlier changes roll back."""
 
 
 class SQLiteStateMetaRepository:
@@ -43,6 +47,46 @@ class SQLiteStateMetaRepository:
             raise ValueError("state_meta key must be non-empty")
         with translated():
             return self._store.holder().replace_meta(key, expected, value)
+
+    def replace_many(self, expected_by_key: dict[str, str | None], value_by_key: dict[str, str]) -> bool:
+        validate_replacement(expected_by_key, value_by_key)
+
+        def replace_rows(conn):
+            for key, expected in expected_by_key.items():
+                value = value_by_key[key]
+                if expected is None:
+                    changed = conn.execute(
+                        "INSERT INTO state_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
+                        (key, value),
+                    )
+                else:
+                    changed = conn.execute(
+                        "UPDATE state_meta SET value = ? WHERE key = ? AND value = ?",
+                        (value, key, expected),
+                    )
+                if changed.rowcount != 1:
+                    raise _ExpectationFailed
+
+        def write(conn):
+            # The holder can join an outer write whose caller handles the failure
+            # and commits. Undo this replacement before returning control to it.
+            conn.execute("SAVEPOINT state_meta_replace_many")
+            try:
+                replace_rows(conn)
+            except BaseException:
+                # SQLite may already have rolled back the entire transaction.
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK TO state_meta_replace_many")
+                    conn.execute("RELEASE state_meta_replace_many")
+                raise
+            conn.execute("RELEASE state_meta_replace_many")
+
+        with translated():
+            try:
+                self._store.holder()._execute_write(write)
+            except _ExpectationFailed:
+                return False
+        return True
 
     def set_at_admission_boundary(self, key: str, encode: Callable[[int], str], *, expected: str | None = None) -> bool:
         if not key:

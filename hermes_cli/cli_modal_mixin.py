@@ -19,7 +19,7 @@ from approval.slash_confirm import gate_on, persist_opt_out, typed_choice
 from hermes_cli.callbacks import prompt_for_secret
 from hermes_cli.cli_approval_kinds import BatchJob, approval_card, batch_answer
 from hermes_cli.cli_approval_panel import LONG_COMMAND, fit_approval_panel, print_full_approval_text
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 _TIMED_OUT = object()  # sentinel returned by _poll_modal_queue when the deadline passes
 _SETTLED = object()  # ... and when its ``settled`` says the prompt was closed without this terminal
@@ -272,6 +272,7 @@ class CLIModalMixin:
     palette, slash-confirm, external editor."""
 
     _connection_state = None
+    _paint_now: Callable[[], None]  # CLITerminalMixin
 
     def _open_external_editor(self, buffer=None) -> bool:
         """Open the active input buffer in an external editor."""
@@ -532,8 +533,7 @@ class CLIModalMixin:
                 "selected": 0,
                 "response_queue": response_queue}
             self._slash_confirm_deadline = _time.monotonic() + timeout
-            self._sync_program_status()  # repaints via the throttled path, not _paint_now
-            self._invalidate()
+            self._paint_now()  # the throttled _invalidate drops a panel opened right after another one
 
         def _teardown_modal() -> None:
             self._slash_confirm_state = None

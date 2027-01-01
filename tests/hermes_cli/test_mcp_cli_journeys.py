@@ -168,9 +168,9 @@ def test_cli_add_stdio_command_error_paths_and_redaction(
     assert redact_mcp_header_display("Authorization", "Bearer top-secret") == "***"
 
 
-@pytest.mark.platforms("windows")
 @pytest.mark.parametrize("apply", [False, True], ids=["escape", "apply"])
-def test_windows_chat_mcp_picker_keeps_input_in_the_composer(hermes_home, monkeypatch, apply):
+def test_chat_mcp_picker_without_curses_keeps_input_in_the_composer(hermes_home, monkeypatch, apply):
+    monkeypatch.setitem(sys.modules, "_curses", None)  # as on native Windows
     hermes_home.write_config({"mcp_servers": {"pick": {"command": "unused", "tools": {"include": ["tool_0"]}}}})
     tools = tuple(PickerTool(f"tool_{i}", f"tool_{i}", "", enabled=i == 0) for i in range(17))
     monkeypatch.setattr(cli, "load_server_tools", lambda name: (tools, None))

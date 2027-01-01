@@ -11,6 +11,7 @@ except ModuleNotFoundError as exc:
 import logging
 import os
 import functools
+import importlib.util
 # Tests patch shutil/time/datetime through the cli facade; siblings also resolve datetime
 # lazily through it — these imports are load-bearing despite being unused in this file.
 import shutil
@@ -1143,10 +1144,11 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
                 return connection.call("mcp.servers.test", name=name, refresh=False, timeout=probe_timeout + 5)
 
             load_tools = functools.partial(load_server_tools, read_tools=read_tools)
-        # The Windows numbered fallback calls input() on the process thread while
-        # prompt_toolkit already owns stdin. Use the running composer's modal instead.
+        # Without curses (native Windows) the menus fall back to input(), which never returns while
+        # prompt_toolkit owns stdin: show them in the running composer's panel instead.
         app = getattr(self, "_app", None)
-        menu = MCPChatMenu(self._prompt_text_input_modal) if sys.platform == "win32" and app and app.is_running else None
+        no_curses = sys.platform == "win32" or importlib.util.find_spec("_curses") is None
+        menu = MCPChatMenu(self._prompt_text_input_modal) if no_curses and app and app.is_running else None
         run_mcp_picker(
             on_reload=self._reload_mcp, load_tools_fn=load_tools,
             radiolist_fn=menu.radio if menu else None, checklist_fn=menu.checklist if menu else None,

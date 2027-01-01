@@ -289,12 +289,7 @@ export function ConnectionSheet({
         side="right"
       >
         <div aria-hidden={disconnectOpen || undefined} className="flex min-h-0 flex-1 flex-col" inert={disconnectOpen}>
-          <SheetHeader
-            card={card}
-            connected={showsConnected(hostedConnected, local)}
-            menu={menu}
-            onClose={onClose}
-          />
+          <SheetHeader card={card} connected={showsConnected(hostedConnected, local)} menu={menu} onClose={onClose} />
 
           <div className="conn-sheet-body min-h-0 flex-1 overflow-y-auto px-6 pb-6" data-sheet-scroll="">
             {shownBanner ? <SheetBanner banner={shownBanner} busy={busy} onDismiss={() => setBanner(null)} /> : null}

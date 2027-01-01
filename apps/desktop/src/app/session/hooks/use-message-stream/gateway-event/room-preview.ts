@@ -1,7 +1,13 @@
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { PAGE_STAYED } from '@/lib/preview-leave'
 import { reachablePreviewUrl } from '@/lib/preview-reach'
-import { closeAgentPreview, closeRightRailTab, openAgentPreview, previewTabsFor, renderedHtmlTarget } from '@/store/preview'
+import {
+  closeAgentPreview,
+  closeRightRailTab,
+  openAgentPreview,
+  previewTabsFor,
+  renderedHtmlTarget
+} from '@/store/preview'
 import { closingForAgent } from '@/store/preview-page-close'
 import { roomMemberIsInFront } from '@/store/room-views'
 import { $sessionStates, previewScopeForRuntime } from '@/store/session-states'
@@ -41,9 +47,7 @@ async function closeTabs(sessionId: string, target: string, cwd: string, isRoom:
 
   if (!target && isRoom) {
     // Its pages are pinned (openTab), and the plain agent close leaves every pin to the user.
-    return closeResult(
-      await closingForAgent(() => previewTabsFor(sessionId).forEach(tab => closeRightRailTab(tab.id)))
-    )
+    return closeResult(await closingForAgent(() => previewTabsFor(sessionId).forEach(tab => closeRightRailTab(tab.id))))
   }
 
   if (!target) {

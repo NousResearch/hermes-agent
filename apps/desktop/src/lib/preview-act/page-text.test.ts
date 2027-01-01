@@ -6,7 +6,10 @@ import { type PageTextPart, pageTextSource } from './page-text'
 // The way the guest runs it: as source, with no module scope.
 const read = () => new Function('return ' + pageTextSource())() as PageTextPart[]
 
-const said = () => read().filter(part => typeof part === 'string').join('\n')
+const said = () =>
+  read()
+    .filter(part => typeof part === 'string')
+    .join('\n')
 
 function frameIn(parent: Element, html: string) {
   const frame = parent.appendChild(document.createElement('iframe'))

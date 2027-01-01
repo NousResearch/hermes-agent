@@ -215,9 +215,7 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
   // Main has this window's close on hold for the question: whatever ends it without Leave ends that too.
   useEffect(
     () =>
-      asked?.kind === 'move' && asked.question
-        ? () => announce({ kind: 'none', question: asked.question })
-        : undefined,
+      asked?.kind === 'move' && asked.question ? () => announce({ kind: 'none', question: asked.question }) : undefined,
     [announce, asked]
   )
 

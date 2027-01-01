@@ -155,7 +155,8 @@ export const zhHantCommandCenter = {
       debugShareSend: '傳送給 Nous',
       debugShareRunning: '正在傳送給 Nous…',
       debugShareSent: '已私密傳送給 Nous 團隊',
-      debugShareSentDesc: '只有 Nous 員工可以開啟此連結。請在支援討論串中分享此連結或參考 ID。偵錯套件將在 14 天後自動刪除。',
+      debugShareSentDesc:
+        '只有 Nous 員工可以開啟此連結。請在支援討論串中分享此連結或參考 ID。偵錯套件將在 14 天後自動刪除。',
       debugShareViewLink: '員工連結',
       debugShareReference: '參考 ID',
       debugShareFailed: '偵錯分享失敗',
@@ -193,9 +194,10 @@ export const zhHantCommandCenter = {
       installedDetail: '填寫憑證以完成連線。',
       installFailed: (name: string) => `無法安裝 ${name}`,
       lazyOff: '外掛自動安裝已關閉（security.allow_lazy_installs），因此 Hermes 不會在此安裝。',
-      pluginNeedsPackage: module => `此外掛需要 Python 套件 ${module}，但尚未安裝。請更新或重新安裝外掛，然後重新啟動閘道。`,
+      pluginNeedsPackage: module =>
+        `此外掛需要 Python 套件 ${module}，但尚未安裝。請更新或重新安裝外掛，然後重新啟動閘道。`,
       pluginNotLoaded: '無法載入此外掛。原因請查看閘道日誌。',
-      runCommand: '在終端機中安裝：',
+      runCommand: '在終端機中安裝：'
     },
     search: '搜尋訊息平台…',
     statusFilter: {
@@ -229,7 +231,8 @@ export const zhHantCommandCenter = {
     relayLink: {
       title: 'Team Gateway',
       badge: '不需要機器人權杖',
-      intro: (platform: string) => `${platform} 透過共用的 Hermes 機器人連到這個代理。連結你的 ${platform} 帳號，再傳訊息給機器人就能和代理對話。`,
+      intro: (platform: string) =>
+        `${platform} 透過共用的 Hermes 機器人連到這個代理。連結你的 ${platform} 帳號，再傳訊息給機器人就能和代理對話。`,
       link: (platform: string) => `連結 ${platform}`,
       linkAnother: (platform: string) => `連結另一個 ${platform} 帳號`,
       linkedAccounts: '已連結的帳號',
@@ -249,7 +252,8 @@ export const zhHantCommandCenter = {
       refused: (platform: string) => `${platform} 拒絕了連結。請取得新代碼後再試一次。`,
       qrAlt: (platform: string) => `共用 ${platform} 機器人的 QR 碼`,
       managed: '由 Team Gateway 管理',
-      managedNote: (platform: string) => `此執行個體的訊息由 Team Gateway 承載，因此閘道每次啟動都會關閉 ${platform} 的直接連線。若要與中繼同時使用，請在閘道環境中設定 GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true（直接連線會使執行個體無法縮減到零，並可能重複傳遞訊息）。`,
+      managedNote: (platform: string) =>
+        `此執行個體的訊息由 Team Gateway 承載，因此閘道每次啟動都會關閉 ${platform} 的直接連線。若要與中繼同時使用，請在閘道環境中設定 GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true（直接連線會使執行個體無法縮減到零，並可能重複傳遞訊息）。`,
       managedIntro: '此代理的帳號在 Nous Portal 中連結。',
       openPortal: '在 Nous Portal 中連結帳號',
       noNewAccount: (platform: string) =>

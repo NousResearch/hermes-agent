@@ -18,11 +18,7 @@ import { usePortalShell } from '@/store/shell-variant'
 import { type CatalogKind, catalogLabel, type CatalogViewKind } from './catalog-data'
 import type { FacetRow } from './catalog-filters'
 import type { CatalogFacets } from './catalog-query'
-import {
-  categoryCheckState,
-  type SkillCategoryGrouping,
-  skillCategoryGrouping
-} from './skills-category-groups'
+import { categoryCheckState, type SkillCategoryGrouping, skillCategoryGrouping } from './skills-category-groups'
 import { CatalogCategoryFacet } from './skills-category-menu'
 
 interface CatalogFilterBarProps {
@@ -246,10 +242,7 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
       ).length
     : props.facets.categories.length
   const activeCount =
-    categoryCount +
-    props.facets.sources.length +
-    props.facets.tags.length +
-    Number(props.facets.updatesOnly)
+    categoryCount + props.facets.sources.length + props.facets.tags.length + Number(props.facets.updatesOnly)
 
   return (
     <div className="catalog-filter-bar" data-catalog-filters>
@@ -429,7 +422,11 @@ function catalogConstraintChips({
   const sort: CatalogConstraint[] = sortActive ? [{ key: 'sort', label: sortChip, remove: onClearSort }] : []
 
   return [
-    ...facets.sources.map(value => ({ key: `source:${value}`, label: facetLabel(value), remove: () => onSource(value) })),
+    ...facets.sources.map(value => ({
+      key: `source:${value}`,
+      label: facetLabel(value),
+      remove: () => onSource(value)
+    })),
     ...categories,
     ...facets.tags.map(value => ({ key: `tag:${value}`, label: value, remove: () => onTag(value) })),
     ...sort
@@ -515,7 +512,8 @@ export function CatalogToolbar({
   const { t } = useI18n()
   const c = t.catalog
   const [filtersOpen, setFiltersOpen] = useState(false)
-  const searchLabel = kind === 'agents' ? t.simplifiedAgents.searchAgents : kind === 'plugins' ? c.searchPlugins : c.searchSkills
+  const searchLabel =
+    kind === 'agents' ? t.simplifiedAgents.searchAgents : kind === 'plugins' ? c.searchPlugins : c.searchSkills
   const tiers = kind === 'plugins'
   const facetLabel = (value: string) =>
     sourceFacetLabel(value, tiers ? c.tierLabels[value as keyof typeof c.tierLabels] : undefined, sourceLabels)
@@ -574,8 +572,7 @@ export function CatalogToolbar({
                 id: 'installed',
                 label: (
                   <>
-                    {kind === 'agents' ? c.added : c.installed}{' '}
-                    <span className="catalog-count">{installedCount}</span>
+                    {kind === 'agents' ? c.added : c.installed} <span className="catalog-count">{installedCount}</span>
                   </>
                 )
               },
@@ -626,7 +623,10 @@ export function CatalogToolbar({
               side="bottom"
               variant="menu"
             >
-              <div className="flex max-h-[min(60vh,28rem)] flex-col gap-4 overflow-y-auto" data-catalog-expanded-filters>
+              <div
+                className="flex max-h-[min(60vh,28rem)] flex-col gap-4 overflow-y-auto"
+                data-catalog-expanded-filters
+              >
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-sm font-medium">{c.filters}</span>
                   {!addedOnly && (

@@ -45,7 +45,12 @@ describe('delegationPrompt: request boundaries', () => {
     const old = [user('Delete the old drafts, no, never mind.', 0), voice('Okay.', 1_000)]
     const ask = user('How tall is Everest?', LATER)
 
-    for (const between of [[], [user('Thanks.', 2_000)], [user('never mind.', 500)], [voice('Still here.', LATER - 1_000)]]) {
+    for (const between of [
+      [],
+      [user('Thanks.', 2_000)],
+      [user('never mind.', 500)],
+      [voice('Still here.', LATER - 1_000)]
+    ]) {
       expect(delegationPrompt(transcriptWindow([...old, ...between, ask])).prompt).toBe('How tall is Everest?')
     }
 

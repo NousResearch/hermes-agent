@@ -254,7 +254,9 @@ const catalogResults = memoArgs(
     // is never paged behind the public feed. An explicit sort keeps its own order.
     const ordered = sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind), sort, kind)
 
-    if (!query) { return ordered }
+    if (!query) {
+      return ordered
+    }
 
     const ranked = rankCatalogMatches(ordered, query, isInstalled)
 
@@ -452,12 +454,13 @@ function CatalogSearchHeader({
 }) {
   const { t } = useI18n()
   const c = t.catalog
-  const trailing = actions || viewToggle ? (
-    <>
-      {actions}
-      {viewToggle}
-    </>
-  ) : undefined
+  const trailing =
+    actions || viewToggle ? (
+      <>
+        {actions}
+        {viewToggle}
+      </>
+    ) : undefined
 
   return (
     <header className="catalog-search-header shrink-0" data-catalog-header>
@@ -750,9 +753,7 @@ const CatalogCards = memo(function CatalogCards({
   sources?: Record<string, string>
 }) {
   const selectedCategories =
-    kind === 'skills'
-      ? distinctCategoryCount(discoveryFacets.categories, grouping)
-      : discoveryFacets.categories.length
+    kind === 'skills' ? distinctCategoryCount(discoveryFacets.categories, grouping) : discoveryFacets.categories.length
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-catalog-cards={kind}>
@@ -820,8 +821,7 @@ const isDiscoverView = (
   sort: CatalogSort,
   grouping: SkillCategoryGrouping | null
 ) => {
-  const categories =
-    kind === 'skills' ? distinctCategoryCount(facets.categories, grouping) : facets.categories.length
+  const categories = kind === 'skills' ? distinctCategoryCount(facets.categories, grouping) : facets.categories.length
 
   return (
     sort === catalogDefaultSort(kind) &&
@@ -1023,22 +1023,22 @@ function AgentCatalog({
   return (
     <div className="agent-capability-list">
       {installedOnly ? null : (
-      <AgentCapabilityBanner
-        action={
-          <Button asChild variant="outline">
-            <Link to={browse}>{banner.browse}</Link>
-          </Button>
-        }
-        // The count line is held while the feed loads, so the sections below never move down.
-        description={
-          libraryCount ? (
-            banner.bannerBody(libraryCount.toLocaleString(locale))
-          ) : pending ? (
-            <Skeleton className="agent-capability-skeleton-line" />
-          ) : undefined
-        }
-        title={banner.bannerTitle}
-      />
+        <AgentCapabilityBanner
+          action={
+            <Button asChild variant="outline">
+              <Link to={browse}>{banner.browse}</Link>
+            </Button>
+          }
+          // The count line is held while the feed loads, so the sections below never move down.
+          description={
+            libraryCount ? (
+              banner.bannerBody(libraryCount.toLocaleString(locale))
+            ) : pending ? (
+              <Skeleton className="agent-capability-skeleton-line" />
+            ) : undefined
+          }
+          title={banner.bannerTitle}
+        />
       )}
       <CapabilitySearch
         actions={
@@ -1200,7 +1200,10 @@ function useDetailExitOnChange(entryId: string | undefined, onDetailExit?: () =>
 }
 
 /** `change`, run through `ask` (the browser's `onDetailLeave`). Stable while `change` is. */
-function useAskFirst<Args extends unknown[]>(ask: CatalogBrowserProps['onDetailLeave'], change: (...args: Args) => void) {
+function useAskFirst<Args extends unknown[]>(
+  ask: CatalogBrowserProps['onDetailLeave'],
+  change: (...args: Args) => void
+) {
   const askRef = useRef(ask)
   askRef.current = ask
 
@@ -1213,7 +1216,11 @@ function useAskFirst<Args extends unknown[]>(ask: CatalogBrowserProps['onDetailL
 /** A query change that asks first, except where `keeps` says the open detail stays: Classic's list keeps the
  *  editor beside the results while its entry is the selected one. A search selects the first result; clearing
  *  it keeps the entry that was picked. */
-function useAskUnless(keeps: (value: string) => boolean, ask: CatalogBrowserProps['onDetailLeave'], change: (value: string) => void) {
+function useAskUnless(
+  keeps: (value: string) => boolean,
+  ask: CatalogBrowserProps['onDetailLeave'],
+  change: (value: string) => void
+) {
   const asking = useAskFirst(ask, change)
 
   return (value: string) => (keeps(value) ? change(value) : asking(value))
@@ -1228,7 +1235,11 @@ interface DetailControls {
 }
 
 /** The controls that can end an edit in the detail, each asking first. */
-function useLeaveControls(ask: CatalogBrowserProps['onDetailLeave'], inDialog: boolean, controls: DetailControls): DetailControls {
+function useLeaveControls(
+  ask: CatalogBrowserProps['onDetailLeave'],
+  inDialog: boolean,
+  controls: DetailControls
+): DetailControls {
   // In the dialog a chip closes the detail; Classic's list keeps it, and its editor, beside the new results.
   const askInDialog = inDialog ? ask : undefined
 
@@ -1479,7 +1490,16 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   }
 
   const filters = useCatalogFilters(kind, resetSelection)
-  const { chooseCategory, facets, restore, setSort, setSortQuiet, sort: sortChoice, toggleCategory, toggleTag } = filters
+  const {
+    chooseCategory,
+    facets,
+    restore,
+    setSort,
+    setSortQuiet,
+    sort: sortChoice,
+    toggleCategory,
+    toggleTag
+  } = filters
   useSourceRetirement(sources, facets.sources, filters.dropSources)
 
   // `auto` follows the query: Relevance while searching, the kind's browse default otherwise. An
@@ -1514,13 +1534,29 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   // the shell's header hidden.
   useEffect(() => () => onDrilldownChange?.(false), [onDrilldownChange])
 
-  const { entries, available, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded, sources)
-  const { installedCount, visible, visibleById } = catalogListing(available, hideFromBrowse, facets.updatesOnly, isInstalled)
+  const { entries, available, updateCount } = catalogRows(
+    data ?? NO_ROWS,
+    installed,
+    matchInstalled,
+    isSuperseded,
+    sources
+  )
+  const { installedCount, visible, visibleById } = catalogListing(
+    available,
+    hideFromBrowse,
+    facets.updatesOnly,
+    isInstalled
+  )
   const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort, sources)
   const categories = memoCatalogCategories(visible)
   const sourceFacets = memoCatalogSources(visible, kind, sources)
   const tags = memoCatalogTags(visible, facets.tags, TAG_LIMIT)
-  const { grouping, resolveCategoryValues, chooseCategoryValue } = useSkillCategoryGrouping(redesign, kind, categories, chooseCategory)
+  const { grouping, resolveCategoryValues, chooseCategoryValue } = useSkillCategoryGrouping(
+    redesign,
+    kind,
+    categories,
+    chooseCategory
+  )
 
   const discover = isDiscoverView(facets, deferredQuery, kind, sort, grouping)
   const currentKey = catalogFilterKey(facets, deferredQuery, sort)
@@ -1538,7 +1574,11 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   const setQuery = useCatalogQueryHandler(onQueryChange, query, sortChoice, setSortQuiet)
   const editing = !inDialog && selected !== undefined && Boolean(renderDetailPane?.(selected))
-  const handleQueryChange = useAskUnless(value => editing && selectedAfter(value)?.id === selected.id, onDetailLeave, setQuery)
+  const handleQueryChange = useAskUnless(
+    value => editing && selectedAfter(value)?.id === selected.id,
+    onDetailLeave,
+    setQuery
+  )
   const showSearch = useCallback(
     (value: string) => {
       setQuery(value)
@@ -1565,13 +1605,12 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     scroller: pageScroller,
     sort: sortChoice
   })
-  const { entries: discoveryEntries, facets: discoveryFacets, key: scrollKey, record } = drillShelf(
-    active,
-    closed,
-    facets,
-    filtered,
-    currentKey
-  )
+  const {
+    entries: discoveryEntries,
+    facets: discoveryFacets,
+    key: scrollKey,
+    record
+  } = drillShelf(active, closed, facets, filtered, currentKey)
   const head = (
     <CatalogDrilldownHead active={active} count={filtered.length} grouping={grouping} kind={kind} onBack={back} />
   )

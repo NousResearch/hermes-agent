@@ -43,8 +43,10 @@ def _resolved(job):
     return targets[0]
 
 
-def test_telegram_chat_only_target_inherits_origin_topic_thread():
+def test_telegram_chat_only_target_inherits_origin_topic_thread(monkeypatch):
     """The reported bug: chat-only target on the origin chat keeps the DM-topic thread."""
+    # Live DM topic: routing table still has the binding.
+    monkeypatch.setattr(sd, "_telegram_dm_topic_binding_exists", lambda origin: True)
     target = _resolved(_job("telegram:167384518", TELEGRAM_ORIGIN))
     assert target["platform"] == "telegram"
     assert target["chat_id"] == "167384518"
@@ -97,17 +99,21 @@ def test_genuine_slack_thread_on_a_non_home_chat_is_still_inherited(monkeypatch)
 
 
 def test_origin_thread_is_stale_keeps_its_slack_scope(monkeypatch):
-    """The stale-key heuristic must stay Slack-only — on Telegram a DM-topic id IS a lane."""
+    """Slack stale-key heuristic is unchanged; a live Telegram DM-topic id IS a lane."""
     monkeypatch.setattr(sd, "_get_home_target_chat_id", lambda platform: "167384518")
+    # Live DM topic: binding exists in the routing table.
+    monkeypatch.setattr(sd, "_telegram_dm_topic_binding_exists", lambda origin: True)
     assert sd._origin_thread_is_stale(TELEGRAM_ORIGIN) is False
     assert sd._origin_thread_is_stale(
         {"platform": "slack", "chat_id": "167384518", "thread_id": "631677"}) is True
 
 
-def test_chat_only_target_and_origin_collapse_to_one_delivery():
+def test_chat_only_target_and_origin_collapse_to_one_delivery(monkeypatch):
     """Before the inherit, ``telegram:<chat>,origin`` resolved to TWO targets — the same chat in
     the General lane and in the origin topic — so a job addressed twice posted its report twice,
     once outside the topic. Both spellings now resolve to the same lane and dedupe to one send."""
+    # Live DM topic: routing table still has the binding.
+    monkeypatch.setattr(sd, "_telegram_dm_topic_binding_exists", lambda origin: True)
     targets = sd._resolve_delivery_targets(_job("telegram:167384518,origin", TELEGRAM_ORIGIN))
     assert [(t["platform"], t["chat_id"], t["thread_id"]) for t in targets] == [
         ("telegram", "167384518", "631677")]

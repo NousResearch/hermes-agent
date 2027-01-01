@@ -210,6 +210,25 @@ def test_copy_left_by_an_interrupted_swap_does_not_block_the_next(rebuilt, tmp_p
     assert list(wreck.iterdir()) == [wreck / "Hermes.app"]
 
 
+def test_staging_left_after_the_final_rename_is_removed_by_the_next_run(rebuilt, tmp_path, monkeypatch):
+    stale = _bundle(tmp_path / "Applications", b"stale")
+    wreck = tmp_path / "wreck"
+    real_rename = Path.rename
+
+    def rename_then_die(self, target):
+        real_rename(self, target)
+        if Path(target) == stale:
+            shutil.copytree(stale.parent, wreck)
+            raise KeyboardInterrupt
+    monkeypatch.setattr(Path, "rename", rename_then_die)
+    with pytest.raises(KeyboardInterrupt):
+        main_desktop._install_rebuilt_macos_bundles(rebuilt, [stale], running=set())
+    monkeypatch.setattr(Path, "rename", real_rename)
+
+    assert main_desktop._install_rebuilt_macos_bundles(rebuilt, [wreck / "Hermes.app"], running=set()) == ([], [])
+    assert list(wreck.iterdir()) == [wreck / "Hermes.app"]
+
+
 @pytest.mark.platforms("macos")
 def test_recorded_app_that_went_missing_comes_back_until_gui_uninstall(rebuilt, tmp_path, monkeypatch):
     from hermes_cli import gui_uninstall

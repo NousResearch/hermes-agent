@@ -28,6 +28,12 @@ def _discard_staged_bundle(app: Path) -> None:
     shutil.rmtree(staging, ignore_errors=True)
 
 
+def discard_spent_staging(app: Path) -> None:
+    """Remove the staging folder a swap left when it died after moving its copy into *app*."""
+    if not os.path.lexists(_staging_dir(app) / app.name):
+        _discard_staged_bundle(app)
+
+
 def install_staged_bundle(rebuilt: Path, app: Path, copy: Callable[[Path, Path], object]) -> None:
     """Replace *app* with a copy of *rebuilt*. Raises ``OSError`` or ``CalledProcessError`` on failure."""
     staging = _staging_dir(app)

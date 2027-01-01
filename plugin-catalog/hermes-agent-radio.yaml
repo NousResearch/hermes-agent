@@ -1,12 +1,12 @@
 name: hermes-agent-radio
 repo: https://github.com/Sahil-SS9/hermes-agent-radio-plugin
-sha: "52f8a559a71e109cb693558c635418c779d2c7dd"
+sha: "1131692ff029be09b8569df67b946319bddee209"
 title: Hermes Agent Radio
-version: "1.0.2"
+version: "1.1.0"
 maintainer: Sahil-SS9
 tier: community
 category: desktop
-requires_hermes: ">=0.23.0"
+requires_hermes: ">=1.1.0"
 docs_url: https://github.com/Sahil-SS9/hermes-agent-radio-plugin#readme
 readme: true
 platforms: []

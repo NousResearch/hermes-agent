@@ -2844,7 +2844,8 @@ When `redact_pii` is `true`, the gateway redacts personally identifiable informa
 | User IDs | Hashed to `user_<12-char-sha256>` |
 | Chat IDs | Numeric portion hashed, platform prefix preserved (`telegram:<hash>`) |
 | Home channel IDs | Numeric portion hashed |
-| User names / usernames | **Not affected** (user-chosen, publicly visible) |
+| User names / usernames | **Not affected** (user-chosen, publicly visible). If the platform sent no name and the ID or phone number stands in for it, it is hashed like the ID |
+| Sender tags on group messages | An ID or phone number in the tag is hashed like the ID, on messages that arrive while the setting is on |
 
 **Platform support:** Redaction applies to WhatsApp, Signal, and Telegram. Discord and Slack are excluded because their mention systems (`<@user_id>`) require the real ID in the LLM context.
 

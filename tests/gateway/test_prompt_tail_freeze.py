@@ -167,6 +167,23 @@ class TestEphemeralChangeKeyParity:
         assert _render(ctx, False) != _render(ctx, True)
         assert _key(runner, ctx, False) != _key(runner, ctx, True)
 
+    @pytest.mark.parametrize("field", ["user_id_alt", "chat_id_alt", "home_user_id"])
+    def test_every_id_a_name_is_compared_with_is_in_the_key(self, field):
+        def context(value):
+            home = HomeChannel(platform=Platform.SIGNAL, chat_id="h1", name="alt-1",
+                               user_id=value if field == "home_user_id" else None)
+            ctx = _make_context(platform=Platform.SIGNAL, chat_name="alt-1", user_name="alt-1", thread_id=None,
+                                parent_chat_id=None, home_channels={Platform.SIGNAL: home})
+            if field != "home_user_id":
+                setattr(ctx.source, field, value)
+            return ctx
+
+        runner, without, with_id = _make_runner(), context(None), context("alt-1")
+        assert _render(without, True) != _render(with_id, True)
+        assert _key(runner, without, True) != _key(runner, with_id, True)
+        # With redaction off these IDs are not rendered, so they must not cost a re-render.
+        assert _render(without) == _render(with_id) and _key(runner, without) == _key(runner, with_id)
+
 
 
 

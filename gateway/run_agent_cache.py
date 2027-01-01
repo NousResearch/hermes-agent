@@ -21,7 +21,7 @@ from gateway.run_turn_setup_guard import (
     DurableCleanupKey, await_bounded_durable_cleanup, cancel_preagent_setup,
     drop_turn_marker_attrs, schedule_durable_cleanup, signal_turn_marker_cancel,
 )
-from gateway.session import SessionSource, build_session_context_prompt
+from gateway.session import SessionSource, _should_redact_pii, build_session_context_prompt
 from gateway.session_prompt_pin import PROMPT_PIN_VERSION, sanitize_prompt_pin
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
 from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
@@ -37,6 +37,10 @@ logger = logging.getLogger("gateway.run")
 _defer_stop_durable_cleanups: ContextVar[Optional[list[tuple[Any, list[bool]]]]] = ContextVar(
     "_defer_stop_durable_cleanups", default=None,
 )
+
+# Leads the change key of a redacted prompt. Bump it when redaction starts to cover more, so a prompt an
+# older version saved is rendered again instead of being resent by internal turns.
+_REDACTED_KEY_PREFIX = "ids2:"
 
 # Override fields layered onto runtime kwargs when non-None (partial overrides don't clobber defaults).
 _OVERRIDE_APPLY_KEYS = (
@@ -849,17 +853,18 @@ class GatewayAgentCacheMixin:
         already-sent system bytes each time. An internal event is never a real metadata change, so
         it reuses an existing pin verbatim (restored by ``_rehydrate_prompt_pins`` after a restart or an eviction); with
         no pin yet it renders and pins as usual. The pin records the ``privacy.redact_pii`` it was
-        rendered under: bytes from another privacy policy are never reused, even by an internal
-        event. Callers pass ``event.internal or event.inherit_channel_pin`` (synthetic
+        rendered under: bytes from another privacy policy, or redacted under older rules
+        (``_REDACTED_KEY_PREFIX``), are never reused, even by an internal event. Callers pass ``event.internal or event.inherit_channel_pin`` (synthetic
         goal/heartbeat/resume turns strip ``message_id``) so this pin and ``_pinned_channel_inputs``
         reuse on the same decision."""
         _pin_state = self._peek_session_state(session_key) if session_key else None
         _eph_pin = _pin_state.conversation.ephemeral_pin if _pin_state else None
-        if _eph_pin is not None and _eph_pin[2] != redact_pii:
+        _eph_key = self._ephemeral_change_key(context, redact_pii)
+        if _eph_pin is not None and (_eph_pin[2] != redact_pii or (
+                _eph_key.startswith(_REDACTED_KEY_PREFIX) and not _eph_pin[0].startswith(_REDACTED_KEY_PREFIX))):
             _eph_pin = None
         if internal and _eph_pin is not None:
             return _eph_pin[1]
-        _eph_key = self._ephemeral_change_key(context, redact_pii)
         if _eph_pin is not None and _eph_pin[0] == _eph_key:
             return _eph_pin[1]
         text = build_session_context_prompt(context, redact_pii=redact_pii)
@@ -901,6 +906,7 @@ class GatewayAgentCacheMixin:
         here — omission means a stale pinned prompt; extras only re-render."""
         import hashlib
         src = context.source
+        redacted = _should_redact_pii(src.platform, redact_pii)
 
         def _s(v) -> str:
             return str(v or "")
@@ -938,7 +944,12 @@ class GatewayAgentCacheMixin:
             ),
             bool(redact_pii), home_display,
         )
-        return hashlib.sha256(repr(key_tuple).encode("utf-8")).hexdigest()
+        if not redacted:
+            return hashlib.sha256(repr(key_tuple).encode("utf-8")).hexdigest()
+        # Redaction also compares names with these IDs; without it they are not rendered.
+        key_tuple += (_s(src.chat_id_alt), _s(src.user_id_alt),
+                      tuple(_s(hc.user_id) for hc in context.home_channels.values()))
+        return _REDACTED_KEY_PREFIX + hashlib.sha256(repr(key_tuple).encode("utf-8")).hexdigest()
 
     def _evict_cached_agent(self, session_key: str, *, commit_memory: bool = False,
                             release_after_turn: bool = False) -> None:

@@ -1,14 +1,14 @@
 name: xiaomi-home
 repo: https://github.com/dashiming/hermes-xiaomi-home
-sha: "802a3e2ad42018960fb6bebdc18fd25dd13f3c5c"
-version: "0.1.0"
+sha: "4b663d25b9e792887e91d8da7a0327609985fb3f"
+version: "0.2.0"
 title: Xiaomi Home (LAN)
-description: "Native Xiaomi Smart Home integration for Hermes Agent: direct LAN control of Mi Home devices (MIoT spec over the python-miio legacy transport) with user-imported device tokens — no Home Assistant, no cloud required at runtime. List imported devices with optional health checks, read MIoT properties, write MIoT properties (confirmation-first, old→new reporting), and get whitelisted device info snapshots. Requires python-miio (declared dependency). Complements the xiaoai-speaker plugin for voice interaction. Disclosure — unofficial Xiaomi client, not affiliated with Xiaomi: talks only to user-imported devices on the local LAN; device tokens are held by Hermes as config secrets and are never logged, cached, or echoed; the miIO.info reply echoes the token and is discarded outside a strict whitelist; no telemetry, no background processes, no self-update, no cloud API calls at runtime; derived from the xiaoai-speaker plugin architecture; Xiaomi may change or block the LAN protocol without notice. Every change asks for your approval unless you turned approvals off or already allowed that exact change. A change may be sent more than once if the device does not answer."
+description: "Native Xiaomi Smart Home integration for Hermes Agent: direct LAN control of Mi Home devices (MIoT spec over the python-miio legacy transport) with user-imported device tokens — no Home Assistant, no cloud required at runtime. List imported devices with optional health checks, read MIoT properties, write MIoT properties (confirmation-first, old→new reporting), and get whitelisted device info snapshots. Requires python-miio (declared dependency). Complements the xiaoai-speaker plugin for voice interaction. Disclosure — unofficial Xiaomi client, not affiliated with Xiaomi: talks only to user-imported devices on the local LAN; device tokens are held by Hermes as config secrets and are never logged, cached, or echoed; the miIO.info reply echoes the token and is discarded outside a strict whitelist; no telemetry, no background processes, no self-update, no cloud API calls at runtime; derived from the xiaoai-speaker plugin architecture; Xiaomi may change or block the LAN protocol without notice. Every change asks for your approval unless you turned approvals off or already allowed that exact change.  Optional plugin-config permission model: xiaomi_permissions scopes (read/write, read = observe only) and xiaomi_allowed_devices allowlist. Writes accept an optional idempotency_key (10-minute replay window); timed-out writes are never retried blindly (the tool reports outcome_unknown and asks you to read the property back); a local audit.jsonl records tool calls and approval decisions with hashed values only."
 maintainer: dashiming
 tier: community
 category: tools
 requires_hermes: ">=0.21.5"
-docs_url: https://github.com/dashiming/hermes-xiaomi-home/blob/802a3e2ad42018960fb6bebdc18fd25dd13f3c5c/README.md
+docs_url: https://github.com/dashiming/hermes-xiaomi-home/blob/4b663d25b9e792887e91d8da7a0327609985fb3f/README.md
 platforms: [linux, macos, windows]
 known_issues:
   - "Device token import required: tokenless LAN discovery is impossible on current firmware (unauthenticated miIO.info is rejected; miio:discover gets no responses). Users obtain tokens via their own tools."

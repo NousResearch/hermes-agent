@@ -243,6 +243,31 @@ export function sortWorktreeGroups(groups: SidebarSessionGroup[]): SidebarSessio
   return [...groups].sort(compareWorktreeGroups)
 }
 
+/** The main checkout's lanes as one, labeled by its live branch. */
+function foldedHomeLane(
+  repo: Pick<SidebarWorkspaceTree, 'id' | 'path'>,
+  label: string,
+  lanes: SidebarSessionGroup[]
+): SidebarSessionGroup {
+  const loaded = lanes.flatMap(lane => lane.sessions)
+  const seen = new Set<string>()
+  const sessions = loaded.filter(session => !seen.has(session.id) && seen.add(session.id))
+  const total = lanes.reduce((n, lane) => n + (lane.sessionCount ?? lane.sessions.length), 0)
+
+  return {
+    id: branchLaneId(repo.id, label),
+    label,
+    path: repo.path,
+    isMain: true,
+    isHome: true,
+    sessions,
+    // The lanes' chats that are still on the gateway stay counted.
+    ...(lanes.some(lane => lane.sessionCount !== undefined)
+      ? { sessionCount: total - (loaded.length - sessions.length) }
+      : {})
+  }
+}
+
 /**
  * VISUAL enhancer only: inject empty lanes from a live `git worktree list` so a
  * repo shows its branches/worktrees even when they have no Hermes sessions yet.
@@ -312,16 +337,6 @@ export function mergeRepoWorktreeGroups(
     return group
   }
 
-  const dedupeById = (sessions: SessionInfo[]): SessionInfo[] => {
-    const byId = new Map<string, SessionInfo>()
-
-    for (const session of sessions) {
-      byId.set(session.id, byId.get(session.id) ?? session)
-    }
-
-    return [...byId.values()]
-  }
-
   // Fold every main-checkout lane into one home lane labeled by the live branch
   // (the root dir is only ever on one branch); reconcile the linked worktrees.
   // Always shown, even with no sessions on the current branch yet. Remote
@@ -330,14 +345,7 @@ export function mergeRepoWorktreeGroups(
   const reconciled = repo.groups.filter(group => !group.isMain).map(reconcile)
 
   if (homeBranch) {
-    reconciled.push({
-      id: branchLaneId(repo.id, homeBranch),
-      label: homeBranch,
-      path: repo.path,
-      isMain: true,
-      isHome: true,
-      sessions: dedupeById(mainGroups.flatMap(group => group.sessions))
-    })
+    reconciled.push(foldedHomeLane(repo, homeBranch, mainGroups))
   } else {
     reconciled.push(...mainGroups)
   }

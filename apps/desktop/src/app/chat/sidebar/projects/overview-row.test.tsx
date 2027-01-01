@@ -16,7 +16,9 @@ const workspaceOpen = vi.hoisted(() => ({ value: false }))
 
 const projectsStore = vi.hoisted(() => ({
   fetchProjectSessions:
-    vi.fn<(id: string, options?: { supersedable?: boolean }) => Promise<null | SidebarProjectTree>>(),
+    vi.fn<
+      (id: string, options?: { cursor?: string; limit?: number; supersedable?: boolean }) => Promise<null | SidebarProjectTree>
+    >(),
   projectProfile: vi.fn<() => null | string>(() => 'default')
 }))
 
@@ -101,7 +103,7 @@ describe('ProjectOverviewRow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show all 5 sessions' }))
 
     await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('s1,s2,s3,s4,s5'))
-    expect(projectsStore.fetchProjectSessions).toHaveBeenCalledWith('p1', { supersedable: false })
+    expect(projectsStore.fetchProjectSessions).toHaveBeenCalledWith('p1', expect.objectContaining({ supersedable: false }))
     expect(screen.queryByRole('button', { name: 'Show all 5 sessions' })).toBeNull()
   })
 
@@ -189,14 +191,61 @@ describe('ProjectOverviewRow', () => {
 
     const shown = () => screen.getByTestId('rows').textContent?.split(',').length
 
-    fireEvent.click(screen.getByText('Show all 120 sessions'))
-
-    await waitFor(() => expect(shown()).toBe(50))
     fireEvent.click(screen.getByText('Show 50 more in Test D'))
-    expect(shown()).toBe(100)
-    fireEvent.click(screen.getByText('Show 20 more in Test D'))
+
+    await waitFor(() => expect(shown()).toBe(53))
+    fireEvent.click(screen.getByText('Show 50 more in Test D'))
+    expect(shown()).toBe(103)
+    fireEvent.click(screen.getByText('Show all 120 sessions'))
     expect(shown()).toBe(120)
-    expect(screen.queryByText(/Show .* more in Test D/)).toBeNull()
+    expect(screen.queryByText(/Show .*/)).toBeNull()
+  })
+
+  // #174526: "Show all 231 sessions" showed one page of 25, and the rest took a
+  // dozen clicks, some of which showed nothing. The gateway pages; the row's
+  // words must not depend on it, nor on the pinned chats a page also holds.
+  it.each([
+    [231, 25],
+    [106, 100],
+    [40, 25]
+  ])('shows what each click promises, for %i chats in pages of %i', async (count, size) => {
+    workspaceOpen.value = true
+    const pinned = new Set(['s2', 's30'])
+    const all = Array.from({ length: count + pinned.size }, (_, index) => session(`s${index + 1}`, 10_000 - index))
+    const busy = { ...project, repos: [], sessionCount: count } as unknown as SidebarProjectTree
+    projectsStore.fetchProjectSessions.mockImplementation(async (_id, options) => {
+      const from = Number(options?.cursor ?? 0)
+      const hasMore = from + size < all.length
+
+      return {
+        ...busy,
+        hasMore,
+        nextCursor: hasMore ? String(from + size) : null,
+        repos: [{ groups: [{ id: 'lane', sessions: all.slice(from, from + size) }], id: 'repo', sessionCount: count }]
+      } as unknown as SidebarProjectTree
+    })
+
+    render(
+      <ProjectOverviewRow
+        isSessionHidden={item => pinned.has(item.id)}
+        previewSessions={all.slice(0, size).filter(item => !pinned.has(item.id))}
+        project={busy}
+        renderRows={items => <div data-testid="rows">{items.map(item => item.id).join(',')}</div>}
+      />
+    )
+
+    const shown = () => screen.getByTestId('rows').textContent?.split(',').length ?? 0
+    const offer = () => screen.queryByText(/^Show/)
+
+    for (let button = offer(); button; button = offer()) {
+      const step = /^Show (\d+) more in/.exec(button.textContent ?? '')
+      const promised = step ? shown() + Number(step[1]) : Number(/^Show all (\d+)/.exec(button.textContent ?? '')?.[1])
+      fireEvent.click(button)
+      await waitFor(() => expect(shown()).toBe(promised))
+      await waitFor(() => expect(shown() === count || offer()).toBeTruthy())
+    }
+
+    expect(shown()).toBe(count)
   })
 
   // The hydrated lanes are the raw backend payload: pinned, filtered-out and

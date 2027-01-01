@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import type { HermesGitWorktree } from '@/global'
 import type { SessionInfo } from '@/hermes'
@@ -19,22 +19,74 @@ export const SIDEBAR_GROUP_PAGE = 5
 // Recent sessions previewed under each project in the overview.
 export const PROJECT_PREVIEW_COUNT = 3
 
-// Rows each "Show more" adds once a project's full list is open (an expanded
-// overview row, an entered lane, entered Home). Large enough that 50+ sessions
-// are a click or two away, small enough that a 5000-chat Home never mounts
-// every row at once.
+// Rows each "Show more" adds to a project's list (an overview row, an entered
+// lane, entered Home). Large enough that 50+ sessions are a click or two away,
+// small enough that a 5000-chat Home never mounts every row at once.
 export const PROJECT_SESSION_PAGE = 50
 
-// Reveal `rows` a page at a time: the first `first`, then PROJECT_SESSION_PAGE
-// per `showMore()`. `more` is the next step's size (0 once everything shows).
-export function useRevealedRows<T>(rows: T[], first: number): { more: number; shown: T[]; showMore: () => void } {
-  const [count, setCount] = useState(first)
-  const shown = rows.length > count ? rows.slice(0, count) : rows
+/** The older pages of a list the gateway sends a page at a time. */
+export interface RowPager {
+  /** Names the next page; null once every row is loaded. */
+  cursor: null | string
+  loading: boolean
+  loadOlder: () => void
+}
+
+export interface RevealedRows<T> {
+  shown: T[]
+  /** How many rows the next `showMore()` adds (0: none known). */
+  more: number
+  /** That step shows the last of them. */
+  last: boolean
+  /** Older rows exist, but the total does not say how many. */
+  uncounted: boolean
+  showMore: () => void
+}
+
+// Reveal `rows` a step at a time: the first `first`, then PROJECT_SESSION_PAGE
+// per `showMore()`. With a `pager`, a step counts the rows still on the gateway
+// (`total`) and loads the pages it needs, so a row that says "Show 50 more"
+// shows 50 more (#174526).
+export function useRevealedRows<T>(
+  rows: T[],
+  first: number,
+  total = rows.length,
+  pager?: RowPager
+): RevealedRows<T> {
+  const [asked, setAsked] = useState(0)
+  const limit = Math.max(first, asked)
+  const shown = rows.length > limit ? rows.slice(0, limit) : rows
+  const cursor = pager?.cursor ?? null
+  const left = (cursor ? Math.max(total, rows.length) : rows.length) - shown.length
+
+  // A page can hold rows this list does not show (pins, filter misses, another
+  // lane's), so a step keeps loading until it has its rows. Each page is asked
+  // for once: a failed one waits for the next click.
+  const loadedCursor = useRef<null | string>(null)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- remembers the page this effect asked for, mirrors no atom
+  useEffect(() => {
+    if (pager && cursor && !pager.loading && rows.length < Math.min(asked, total) && loadedCursor.current !== cursor) {
+      loadedCursor.current = cursor
+      pager.loadOlder()
+    }
+  }, [asked, cursor, pager, rows.length, total])
 
   return {
-    more: Math.min(PROJECT_SESSION_PAGE, rows.length - shown.length),
     shown,
-    showMore: () => setCount(current => current + PROJECT_SESSION_PAGE)
+    more: Math.min(PROJECT_SESSION_PAGE, left),
+    last: left <= PROJECT_SESSION_PAGE,
+    uncounted: Boolean(cursor) && left <= 0,
+    showMore: () => {
+      const next = shown.length + PROJECT_SESSION_PAGE
+
+      setAsked(next)
+
+      if (pager && cursor && !pager.loading && (left <= 0 || rows.length < Math.min(next, total))) {
+        loadedCursor.current = cursor
+        pager.loadOlder()
+      }
+    }
   }
 }
 

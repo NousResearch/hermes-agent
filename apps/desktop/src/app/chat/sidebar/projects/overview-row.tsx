@@ -119,92 +119,48 @@ interface ProjectOverviewRowProps {
   style?: React.CSSProperties
 }
 
-function useOverviewProjectExpansion(
-  project: SidebarProjectTree,
-  showAllSessions: boolean,
-  onEnter?: (id: string) => void
-) {
-  const [expansion, setExpansion] = useState<{
-    tree: SidebarProjectTree
-    removalSnapshot: SessionTombstoneGenerationSnapshot
-  } | null>(null)
-  const expanded = expansion?.tree ?? null
-  const [expanding, setExpanding] = useState(false)
-  const [loadingMore, setLoadingMore] = useState(false)
-  const activeCursor = expanded
-    ? expanded.hasMore
-      ? expanded.nextCursor
-      : null
-    : showAllSessions && project.hasMore
-      ? project.nextCursor
-      : null
+/** The cursor of a project whose lanes have not been loaded yet. */
+const FIRST_PAGE = 'first'
 
-  const showAll = () => {
+interface ProjectExpansion {
+  tree: SidebarProjectTree
+  removalSnapshot: SessionTombstoneGenerationSnapshot
+}
+
+// The tree payload carries only each project's newest chats (kept light on
+// purpose). This loads THIS project's lanes from the top, a page per call.
+function useOverviewProjectExpansion(project: SidebarProjectTree, onEnter?: (id: string) => void) {
+  const [expansion, setExpansion] = useState<null | ProjectExpansion>(null)
+  const [loading, setLoading] = useState(false)
+  const inFlight = useRef(false)
+  const tree = expansion?.tree
+  const cursor = tree?.hasMore ? (tree.nextCursor ?? null) : null
+
+  const loadOlder = () => {
+    if (inFlight.current || (tree && !cursor)) {
+      return
+    }
+
     if (!projectProfile()) {
       onEnter?.(project.id)
 
       return
     }
 
-    const removalSnapshot = captureSessionTombstoneGenerations()
-    setExpanding(true)
-    fetchProjectSessions(project.id, { supersedable: false })
-      .then(tree => void (tree && setExpansion({ tree, removalSnapshot })))
-      .catch(() => onEnter?.(project.id))
-      .finally(() => setExpanding(false))
-  }
-
-  const loadOlder = () => {
-    if (!activeCursor || loadingMore || !projectProfile()) {
-      return
-    }
-
-    const removalSnapshot = captureSessionTombstoneGenerations()
-    setLoadingMore(true)
-    fetchProjectSessions(project.id, { cursor: activeCursor, supersedable: false })
-      .then(nextPage => {
-        if (nextPage) {
-          setExpansion(current => ({
-            tree: mergePagedProjectTreePage(current?.tree ?? project, nextPage),
-            removalSnapshot: current?.removalSnapshot ?? removalSnapshot
-          }))
-        }
+    const removalSnapshot = expansion?.removalSnapshot ?? captureSessionTombstoneGenerations()
+    inFlight.current = true
+    setLoading(true)
+    fetchProjectSessions(project.id, { ...(cursor ? { cursor } : {}), limit: 2 * PROJECT_SESSION_PAGE, supersedable: false })
+      .then(page => void (page && setExpansion({ tree: tree ? mergePagedProjectTreePage(tree, page) : page, removalSnapshot })))
+      // Nothing loaded yet: the project's own page can still show its chats.
+      .catch(() => void (tree || onEnter?.(project.id)))
+      .finally(() => {
+        inFlight.current = false
+        setLoading(false)
       })
-      .catch(() => undefined)
-      .finally(() => setLoadingMore(false))
   }
 
-  return { activeCursor, expansion, expanding, loadingMore, loadOlder, showAll }
-}
-
-function OverviewLoadOlderRow({
-  activeCursor,
-  expanded,
-  loadingMore,
-  loadingLabel,
-  loadOlderLabel,
-  onLoadOlder,
-  pageMore
-}: {
-  activeCursor: null | string | undefined
-  expanded: SidebarProjectTree | null
-  loadingMore: boolean
-  loadingLabel: string
-  loadOlderLabel: string
-  onLoadOlder: () => void
-  pageMore: number
-}) {
-  if (!activeCursor || (expanded && pageMore > 0)) {
-    return null
-  }
-
-  return (
-    <WorkspaceShowMoreRow
-      disabled={loadingMore}
-      label={loadingMore ? loadingLabel : loadOlderLabel}
-      onClick={onLoadOlder}
-    />
-  )
+  return { cursor, expansion, loading, loadOlder }
 }
 
 export function ProjectOverviewRow({
@@ -235,19 +191,9 @@ export function ProjectOverviewRow({
   const showAllSessions = useStore($sidebarShowAllSessions)
   const rankIds = useStore($sidebarSessionRankIds)
 
-  // The tree payload previews only the most-recent few sessions per project
-  // (kept light on purpose); "Show all" hydrates THIS project's lanes on demand
-  // rather than widening every project's preview window.
-  const { activeCursor, expansion, expanding, loadingMore, loadOlder, showAll } = useOverviewProjectExpansion(
-    project,
-    showAllSessions,
-    onEnter
-  )
-  const expanded = expansion?.tree ?? null
+  const { cursor, expansion, loading, loadOlder } = useOverviewProjectExpansion(project, onEnter)
   const removed = useStore($removedSessionIds)
-  const limit = showAllSessions || expanded ? Infinity : PROJECT_PREVIEW_COUNT
-  const fetched = (previewSessions ?? []).slice(0, limit)
-  const recent = fetched.length ? fetched : latestProjectSessions(project, limit)
+  const recent = previewSessions?.length ? previewSessions : latestProjectSessions(project, Infinity)
 
   // The hydrated lanes come straight from the backend, so — like the drill-in
   // (index.tsx) — they haven't been through the tree's exclusion filter yet.
@@ -262,13 +208,24 @@ export function ProjectOverviewRow({
     : null
 
   const preview = renderRows ? (visible ? expandedProjectSessions(recent, visible, rankIds, ownerKey) : recent) : []
-  // Once hydrated, the whole project is reachable but mounts a page at a time
-  // (a project can hold thousands of chats; the collapsed preview stays 3).
-  const page = useRevealedRows(preview, PROJECT_SESSION_PAGE)
-  const rows = expanded ? page.shown : preview
   const total = project.sessionCount - hiddenSessionCount
-  const hiddenCount = total - preview.length
-  const offerShowAll = !showAllSessions && !expanded && preview.length > 0 && hiddenCount > 0
+  // The whole project is reachable from here, a step at a time (it can hold
+  // thousands of chats). Until the first page is loaded, the count says
+  // whether there is one.
+  const page = useRevealedRows(preview, showAllSessions ? Infinity : PROJECT_PREVIEW_COUNT, total, {
+    cursor: expansion ? cursor : total > preview.length ? FIRST_PAGE : null,
+    loading,
+    loadOlder
+  })
+
+  const showMore = () => {
+    page.showMore()
+
+    // The preview follows recents, which drop old chats; the loaded lanes do not.
+    if (!expansion) {
+      loadOlder()
+    }
+  }
 
   // #124808: a path-less explicit project (multi-folder, never assigned a
   // primary_path) still carries repo roots. Its trunk "+" must anchor at
@@ -407,22 +364,22 @@ export function ProjectOverviewRow({
       )}
       {open && preview.length > 0 && (
         <SidebarRowNest>
-          {renderRows?.(rows)}
-          {offerShowAll && (
-            <WorkspaceShowMoreRow disabled={expanding} label={s.projects.showAllCount(total)} onClick={showAll} />
+          {renderRows?.(page.shown)}
+          {(page.more > 0 || page.uncounted) && (
+            <WorkspaceShowMoreRow
+              disabled={loading}
+              label={
+                loading
+                  ? s.loading
+                  : page.uncounted
+                    ? s.loadOlder
+                    : page.last
+                      ? s.projects.showAllCount(page.shown.length + page.more)
+                      : s.showMoreIn(page.more, project.label)
+              }
+              onClick={showMore}
+            />
           )}
-          {expanded && page.more > 0 && (
-            <WorkspaceShowMoreRow label={s.showMoreIn(page.more, project.label)} onClick={page.showMore} />
-          )}
-          <OverviewLoadOlderRow
-            activeCursor={activeCursor}
-            expanded={expanded}
-            loadingLabel={s.loading}
-            loadingMore={loadingMore}
-            loadOlderLabel={s.loadOlder}
-            onLoadOlder={loadOlder}
-            pageMore={page.more}
-          />
         </SidebarRowNest>
       )}
     </div>

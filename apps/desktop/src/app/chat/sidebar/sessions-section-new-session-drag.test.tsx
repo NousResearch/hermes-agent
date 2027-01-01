@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ConfirmHost } from '@/components/confirm-host'
@@ -77,6 +77,7 @@ vi.mock('@/i18n', () => ({
           reveal: 'Reveal in file manager',
           toggle: (label: string, open: boolean) => `${open ? 'Show' : 'Hide'} ${label} sessions`
         },
+        loadOlder: 'Load older',
         showMoreIn: (count: number, label: string) => `Show ${count} more in ${label}`
       },
       profiles: { switchToProfile: (label: string) => `Switch to ${label}` },
@@ -267,6 +268,85 @@ describe('entered project reaches every session', () => {
     expect(shownCount()).toBe(55)
     fireEvent.click(screen.getByText('Show 5 more in feature'))
     expect(shownCount()).toBe(60)
+  })
+
+  // #174526: "Show 20 more in main" was only what had been loaded, in a lane of
+  // 81, and the next page then changed the number instead of the list.
+  it("counts and loads a lane's chats that are still on the gateway", async () => {
+    workspaceOpen.value = true
+    const all = many(81)
+
+    function Lane() {
+      const [loaded, setLoaded] = useState(25)
+
+      return (
+        <SidebarWorkspaceGroup
+          group={group({ sessionCount: all.length, sessions: all.slice(0, loaded) })}
+          paging={{
+            cursor: loaded < all.length ? String(loaded) : null,
+            loading: false,
+            loadOlder: () => setLoaded(count => Math.min(all.length, count + 25))
+          }}
+          renderRows={renderRows}
+        />
+      )
+    }
+
+    render(<Lane />)
+    expect(shownCount()).toBe(5)
+    fireEvent.click(screen.getByText('Show 50 more in feature'))
+    await waitFor(() => expect(shownCount()).toBe(55))
+    fireEvent.click(screen.getByText('Show 26 more in feature'))
+    await waitFor(() => expect(shownCount()).toBe(81))
+    expect(screen.queryByText(/Show .* more in feature/)).toBeNull()
+  })
+
+  // The branches of the main checkout are shown as one lane. That lane has to
+  // keep their counts, or the way to the older chats is gone. Without counts
+  // that cover every chat, the project offers its next page itself.
+  it.each([
+    ['counted lanes', 80, 26],
+    ['lanes that do not count every chat', 80, 10],
+    ['uncounted lanes', undefined, undefined]
+  ])('reaches every chat of a project on two branches: %s', async (_name, onMain, onOther) => {
+    workspaceOpen.value = true
+    const all = many(106)
+
+    function Entered() {
+      const [loaded, setLoaded] = useState(25)
+      const rows = all.slice(0, loaded)
+      const lane = (label: string, sessions: SessionInfo[], sessionCount?: number) =>
+        group({ id: `/repo::branch::${label}`, isMain: true, label, path: '/repo', sessionCount, sessions })
+      const groups = [lane('main', rows.slice(0, 80), onMain), lane('lighting', rows.slice(80), onOther)]
+
+      return (
+        <EnteredProjectContent
+          paging={{
+            cursor: loaded < all.length ? String(loaded) : null,
+            loading: false,
+            loadOlder: () => setLoaded(count => Math.min(all.length, count + 25))
+          }}
+          project={project({
+            repos: [{ groups, id: '/repo', label: 'Repo', path: '/repo', sessionCount: all.length }],
+            sessionCount: all.length
+          })}
+          renderRows={renderRows}
+          repoWorktrees={{ '/repo': [{ branch: 'main', detached: false, isMain: true, locked: false, path: '/repo' }] }}
+        />
+      )
+    }
+
+    render(<Entered />)
+    const offer = () => screen.queryAllByText(/^(Show \d+ more in|Load older)/)[0]
+
+    for (let clicks = 0; offer() && clicks < 20; clicks++) {
+      const before = shownCount()
+      const promised = Number(/^Show (\d+) more/.exec(offer().textContent ?? '')?.[1] ?? 0)
+      fireEvent.click(offer())
+      await waitFor(() => expect(shownCount()).toBeGreaterThanOrEqual(before + promised))
+    }
+
+    expect(shownCount()).toBe(106)
   })
 
   it('pages an entered Home instead of rendering every chat at once', () => {

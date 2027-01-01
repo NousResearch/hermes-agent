@@ -149,7 +149,7 @@ describe('PortalAgentProjects S4 Load older flow', () => {
     render(
       <EnteredProjectContent
         liveSessions={flat50}
-        paging={{ hasMore: true, loadOlder: vi.fn(), loadingMore: false }}
+        paging={{ cursor: 'older', loadOlder: vi.fn(), loading: false }}
         project={tree}
         renderRows={rows => (
           <ul>

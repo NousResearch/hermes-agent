@@ -453,6 +453,22 @@ describe('ChatSidebar project entry', () => {
     }
   })
 
+  it('takes a pinned chat off the "Show all" count once', () => {
+    const rows = Array.from({ length: 6 }, (_, index) =>
+      makeSessionInfo({ cwd: project.path, id: `chat-${index}`, last_active: 9 - index, profile: 'default' })
+    )
+    $projectTree.set([{ ...project, previewSessions: rows, sessionCount: rows.length }])
+    $sessions.set(rows)
+    $pinnedSessionIds.set(['chat-1'])
+
+    try {
+      renderSidebar('/', 'chat')
+      expect(screen.getByRole('button', { name: 'Show all 5 sessions' })).toBeTruthy()
+    } finally {
+      $pinnedSessionIds.set([])
+    }
+  })
+
   it('re-homes a fresh draft into the entered project', () => {
     $projectScope.set(project.id)
 

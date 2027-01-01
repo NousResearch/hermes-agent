@@ -23,7 +23,7 @@ import { removeWorktreePath } from '@/store/projects'
 import { SidebarRowStack } from '../chrome'
 
 import { type NewSessionOwner, ownedNewSessionHandlers, projectOwnerRoute } from './gateway-project-rows'
-import { PROJECT_SESSION_PAGE, useRevealedRows, useWorkspaceNodeOpen } from './model'
+import { PROJECT_SESSION_PAGE, type RowPager, useRevealedRows, useWorkspaceNodeOpen } from './model'
 import { SidebarWorkspaceGroup } from './workspace-group'
 import {
   computeProjectPageTail,
@@ -58,12 +58,11 @@ export function EnteredProjectContent({
   repoWorktrees?: Record<string, HermesGitWorktree[]>
   liveSessions?: SessionInfo[]
   removedSessionIds?: ReadonlySet<string>
-  paging?: { hasMore: boolean; loadingMore: boolean; loadOlder: () => void }
+  paging?: RowPager
 }) {
   const { t } = useI18n()
   const knownSnapshotIds = useMemo(() => new Set(project.sessionIds ?? []), [project.sessionIds])
-  const hasMore = Boolean(paging?.hasMore)
-  const effectiveHasMore = hasMore || Boolean(project.hasMore)
+  const effectiveHasMore = Boolean(paging?.cursor) || Boolean(project.hasMore)
   const pageTail = useMemo(
     () =>
       project.pageTail !== undefined
@@ -73,8 +72,6 @@ export function EnteredProjectContent({
           : null,
     [effectiveHasMore, project]
   )
-  const loadingMore = Boolean(paging?.loadingMore)
-  const onLoadOlder = paging?.loadOlder
 
   if (!project.repos.length) {
     return null
@@ -84,16 +81,17 @@ export function EnteredProjectContent({
   // structure to show — just the chats, paged so a huge Home stays cheap.
   if (project.isNoProject) {
     return (
-      <HomeSessions
-        hasMore={hasMore}
-        loadingMore={loadingMore}
-        onLoadOlder={onLoadOlder}
-        project={project}
-        renderRows={renderRows}
-      />
+      <HomeSessions paging={paging} project={project} renderRows={renderRows} />
     )
   }
 
+  // A lane says how many of its chats are still on the gateway and loads them
+  // itself. The project's next page is offered on its own when no lane does, or
+  // when chats are left over that belong to no lane loaded so far.
+  const lanes = project.repos.flatMap(repo => repo.groups)
+  const inLanes = lanes.reduce((n, lane) => n + Math.max(lane.sessionCount ?? 0, lane.sessions.length), 0)
+  const inRepos = project.repos.reduce((n, repo) => n + repo.sessionCount, 0)
+  const counted = lanes.some(lane => (lane.sessionCount ?? 0) > lane.sessions.length) && inRepos <= inLanes
   const single = project.repos.length === 1
   const owned = ownedNewSessionHandlers(project, onNewSession, onNewSessionSplit)
 
@@ -110,17 +108,18 @@ export function EnteredProjectContent({
           onNewSessionSplit={owned.onNewSessionSplit}
           owner={projectOwnerRoute(project)}
           pageTail={pageTail}
+          paging={paging}
           removedSessionIds={removedSessionIds}
           renderRows={renderRows}
           repo={repo}
           showHeader={!single}
         />
       ))}
-      {hasMore && onLoadOlder && (
+      {paging?.cursor && !counted && (
         <WorkspaceShowMoreRow
-          disabled={loadingMore}
-          label={loadingMore ? t.sidebar.loading : t.sidebar.loadOlder}
-          onClick={onLoadOlder}
+          disabled={paging.loading}
+          label={paging.loading ? t.sidebar.loading : t.sidebar.loadOlder}
+          onClick={paging.loadOlder}
         />
       )}
     </>
@@ -128,34 +127,34 @@ export function EnteredProjectContent({
 }
 
 function HomeSessions({
-  hasMore = false,
-  loadingMore = false,
-  onLoadOlder,
+  paging,
   project,
   renderRows
 }: {
-  hasMore?: boolean
-  loadingMore?: boolean
-  onLoadOlder?: () => void
+  paging?: RowPager
   project: SidebarProjectTree
   renderRows: (sessions: SessionInfo[]) => React.ReactNode
 }) {
   const { t } = useI18n()
   const sessions = useMemo(() => project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions)), [project])
-  const home = useRevealedRows(sessions, PROJECT_SESSION_PAGE)
+  const home = useRevealedRows(sessions, PROJECT_SESSION_PAGE, project.sessionCount, paging)
 
   return (
     <>
       {renderRows(home.shown)}
-      {home.more > 0 ? (
-        <WorkspaceShowMoreRow label={t.sidebar.showMoreIn(home.more, project.label)} onClick={home.showMore} />
-      ) : hasMore && onLoadOlder ? (
+      {(home.more > 0 || home.uncounted) && (
         <WorkspaceShowMoreRow
-          disabled={loadingMore}
-          label={loadingMore ? t.sidebar.loading : t.sidebar.loadOlder}
-          onClick={onLoadOlder}
+          disabled={paging?.loading}
+          label={
+            paging?.loading
+              ? t.sidebar.loading
+              : home.uncounted
+                ? t.sidebar.loadOlder
+                : t.sidebar.showMoreIn(home.more, project.label)
+          }
+          onClick={home.showMore}
         />
-      ) : null}
+      )}
     </>
   )
 }
@@ -172,6 +171,7 @@ function RepoFlatSection({
   liveSessions,
   owner,
   pageTail,
+  paging,
   removedSessionIds
 }: {
   repo: SidebarWorkspaceTree
@@ -186,6 +186,7 @@ function RepoFlatSection({
   /** Another gateway's project: its worktrees are removed and switched on that gateway. */
   owner?: AgentProfileRoute
   pageTail?: ProjectPageTail | null
+  paging?: RowPager
   removedSessionIds?: ReadonlySet<string>
 }) {
   const { t } = useI18n()
@@ -271,6 +272,7 @@ function RepoFlatSection({
           onNewSessionSplit={group.isKanban ? undefined : onNewSessionSplit}
           onRemove={group.isMain || group.isKanban ? undefined : () => void requestRemove(group)}
           owner={owner}
+          paging={paging}
           renderRows={renderRows}
         />
       ))}

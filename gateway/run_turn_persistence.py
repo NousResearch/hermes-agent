@@ -26,6 +26,7 @@ from storage_user_copy import error_type_name
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
 from gateway.platforms.event import MessageEvent
+from gateway.runtime_footer import FooteredReply
 from gateway.session import (
     SessionSource, _session_key_namespace, build_channel_continuity_note,
     build_session_context,
@@ -344,9 +345,10 @@ class GatewayTurnPersistenceMixin:
             captured = (execution_result.get() or {}).get("result")
             if isinstance(captured, dict):
                 captured["runtime_footer"] = footer  # ``completion_payload`` names it to the viewers
-        from gateway.runtime_footer import FooteredReply
         # Its send may put it on a photo caption (#74547).
-        return footer, response if agent_result.get("already_sent") else FooteredReply(response, footer)
+        if agent_result.get("already_sent") or agent_result.get("delivery_fallback_text"):
+            return footer, response  # the stream attaches the footer to media, a correction or a trailing post
+        return footer, FooteredReply(response, footer)
 
     async def _hmwa_post_turn_hooks(self, hook_ctx, agent_result, response):
         """agent:end hook, process-watcher scheduling, and watch-notification drain."""
@@ -939,6 +941,18 @@ class GatewayTurnPersistenceMixin:
                                                 self._event_thread_metadata(event, event.source))
             paused.add(typing_pause_key(source.chat_id, metadata))
 
+    async def _hmwa_deliver_stream_extras(self, event, source, session_key, agent_result, response, footer, adapter):
+        """The stream owns the original reply's attachments and any unconfirmed slices, even on a correction."""
+        captioned = False
+        if response and adapter and not agent_result.get("media_already_delivered"):
+            captioned = await self._deliver_media_from_response(  # ty: ignore[missing-attribute] - GatewayRunner media mixin
+                response, event, adapter, footer_line=footer,
+                thread_metadata=_mark_notify_metadata(self._event_thread_metadata(event, source)))  # ty: ignore[missing-attribute] - GatewayRunner notification mixin
+        if response and adapter and agent_result.get("delivery_uncertain"):
+            await self._ledger_uncertain_streamed_final(
+                event, session_key, agent_result.get("delivery_uncertain_text", response), adapter)
+        return captioned
+
     async def _hmwa_deliver_turn_response(
         self, event, source, session_entry, session_key, run_generation,
         agent_result, agent_messages, response, _footer_line, _intentional_silence,
@@ -984,32 +998,21 @@ class GatewayTurnPersistenceMixin:
         ):
             await self._send_voice_reply(event, response)
 
-        # Streamed responses still need MEDIA: files delivered (chunks carry the tags verbatim). Never
-        # skip when the agent failed: the error text is new content streaming didn't show.
-        if agent_result.get("already_sent") and not agent_result.get("failed"):
-            # The queued-follow-up lane uploads this response's attachments itself; re-scanning here
-            # would upload every file a second time.
-            _footer_captioned = False  # the footer rode the last photo's caption (#74547)
-            if response and adapter and not agent_result.get("media_already_delivered"):
-                # This media completes the user-visible reply: mark it notify-worthy like the
-                # non-streamed attachments (#144897) — in `important` mode it must still ring.
-                _footer_captioned = await self._deliver_media_from_response(
-                    response, event, adapter, footer_line="" if _intentional_silence else _footer_line,
-                    thread_metadata=_mark_notify_metadata(self._event_thread_metadata(event, source)))
-            # An uncertain streamed final is ledgered for marked resend (non-reasoning turns only:
-            # when show_reasoning is on, the answer is not streamed, so this turn is not already_sent).
-            if response and adapter and agent_result.get("delivery_uncertain"):
-                await self._ledger_uncertain_streamed_final(event, session_key, response, adapter)
+        correction = agent_result.get("delivery_fallback_text") if not _intentional_silence else None
+        if (correction or agent_result.get("already_sent")) and not agent_result.get("failed"):
+            _footer_captioned = await self._hmwa_deliver_stream_extras(
+                event, source, session_key, agent_result, response, "" if _intentional_silence else _footer_line, adapter)
+            # /goal and /loop need the complete answer even if the adapter must post a correction.
+            with suppress(Exception):
+                event._streamed_final_response = str(response or "")
+            if correction:
+                return FooteredReply(correction, _footer_line) if _footer_line and not _footer_captioned else correction
             # Streaming delivered the body, but the footer was held back (`not already_sent` gate).
             if _footer_line and adapter and not _intentional_silence and not _footer_captioned:
                 try:
                     await adapter.send(source.chat_id, _footer_line, metadata=self._event_thread_metadata(event, source))
                 except Exception as _e:
                     logger.debug("trailing footer send failed: %s", _e)
-            # Return None so the body isn't sent twice; stash the delivered text on the event for the
-            # /loop and /goal hooks that read the return value.
-            with suppress(Exception):
-                event._streamed_final_response = str(response or "")
             return None
 
         return response

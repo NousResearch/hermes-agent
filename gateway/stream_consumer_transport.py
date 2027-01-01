@@ -28,11 +28,47 @@ class StreamTransportMixin:
 
     _MIN_NEW_MSG_CHARS = 4
     # Provided by GatewayStreamConsumer.
+    adapter: Any
     cfg: Any
+    _len_fn: Callable[[str], int]
+    _raw_message_limit: Callable[[], int]
     _grow_only: bool
     _last_sent_text: str
     _native_final: Optional[str]
     _native_prefix_stable: Callable[[], bool]
+    _remember_uncertain_slice: Callable[..., None]
+
+    def _remember_rejected_tail(self: Any, result, text: str, final_text: str) -> bool:
+        """Keep only a refused or never-sent suffix, excluding acknowledged slices."""
+        raw = getattr(result, "raw_response", None)
+        if (not result or result.success or not self._suffix_only_recovery()
+                or not isinstance(raw, dict) or raw.get("delivery_uncertain")
+                or not (raw.get("delivery_rejected") is True or raw.get("delivery_not_sent") is True)):
+            return False
+        prefix = raw.get("delivered_prefix", "")
+        # An edit failure can leave a visible preview even without sealed heads.
+        if not (prefix or self._fallback_prefix or self._turn_split_delivery
+                or self._uncertain_prefix_owned() or self._fallback_preserve_partial_messages):
+            return False
+        if not isinstance(prefix, str) or not text.startswith(prefix):
+            return False
+        missing = self._native_remainder(prefix, text[len(prefix):])
+        if not missing.strip():
+            return False
+        self._rejected_final_tail = missing
+        self._rejected_final_source = self._clean_for_display(final_text)
+        self._rejected_final_error = result.error
+        return True
+
+    def take_delivery_fallback(self: Any, final_text: str) -> Optional[dict]:
+        """Transfer a rejected tail once; acknowledged/uncertain prefixes remain stream-owned."""
+        missing = getattr(self, "_rejected_final_tail", None)
+        if not missing or self._clean_for_display(final_text) != self._rejected_final_source:
+            return None
+        self._rejected_final_tail = None
+        self._mark_final_delivered(record=final_text)
+        return {"delivery_fallback_text": "Correction: The remaining reply was not delivered earlier.\n\n" + missing,
+                "delivery_error": self._rejected_final_error}
 
     async def _edit_message(self, *, message_id: str, content: str, finalize: bool = False):
         """Edit via the adapter, passing routing metadata when supported."""
@@ -380,6 +416,11 @@ class StreamTransportMixin:
         # connector re-appends the whole snapshot.  The final is still fence-closed.
         pre_fence_text = text
         text = ensure_closed_code_fences(text)
+        if (not finalize and getattr(type(self.adapter), "STREAM_FRAME_FITS_SMALL_LIMIT", False) is True
+                and self._len_fn(text) > self._raw_message_limit()):
+            # A long closing fence can exceed the normal reserve. Defer this preview: if the
+            # adapter split it, the next edit would repeat its content in the last post.
+            return False
         # A bare cursor renders as a stray tofu box on some clients.
         visible_stripped = (text.replace(self.cfg.cursor, "") if self.cfg.cursor else text).strip()
         if not visible_stripped:
@@ -544,14 +585,25 @@ class StreamTransportMixin:
         except Exception as exc:
             logger.error("Stream first send error: %s", exc, exc_info=True)
             if await self._uncertain_send_fully_shown(exc, final=finalize):
+                self._remember_uncertain_slice(text, exc, raw_text)
                 return self._hold_ambiguous_first_send(text, raw_text, finalize=finalize)
             self._edit_supported = False
             return False
         if not result.success:
+            if tail := self._unattempted_suffix(result, text):  # ty: ignore[missing-attribute] - StreamFallbackMixin
+                # Even on the final tick, hold only the attempted prefix as a preview. The
+                # existing fallback then sends the unseen suffix and owns any rejection.
+                self._delivery_uncertain = True
+                self._remember_uncertain_slice(text, result)
+                self._hold_ambiguous_first_send(text[:-len(tail)], None, finalize=False)
+                return False
             if await self._uncertain_send_fully_shown(result, final=finalize):
+                self._remember_uncertain_slice(text, result, raw_text)
                 return self._hold_ambiguous_first_send(text, raw_text, finalize=finalize)
             # When a known part of it landed, got_done then sends only the unseen tail.
-            self._adopt_partial_head(result, text)  # ty: ignore[missing-attribute]
+            partial = self._adopt_partial_head(result, text)  # ty: ignore[missing-attribute]
+            if not partial and finalize and self._turn_split_delivery:
+                self._remember_rejected_tail(result, text, self._stream_ledger or text)  # ty: ignore[missing-attribute] - GatewayStreamConsumer state
             self._edit_supported = False
             return False
         self._already_sent = True
@@ -707,6 +759,7 @@ class StreamTransportMixin:
             # A prefix that counts a timed-out part as shown is a guess: the ledger owns redelivery,
             # and when that part was the last one nothing is resent (``_fallback_when_nothing_unseen``).
             if raw_response.get("delivery_uncertain"):
+                self._remember_uncertain_slice(text, result)
                 self._delivery_uncertain = self._preview_uncertain = True
             if finalize and raw_response.get("ambiguous"):
                 # The final edit may have replaced the whole message: count ``text`` as shown, so its tail

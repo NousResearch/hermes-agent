@@ -14,7 +14,7 @@ export const enContextPanelActions: ContextPanelActionsCopy = {
   inspect: {
     action: 'View system prompt and tools',
     description:
-      'The system prompt and tool definitions Hermes sends ahead of this conversation. Some providers adapt tool schemas on the way out.',
+      'The system prompt and tool definitions Hermes sends ahead of this conversation. Some providers adapt the prompt or the tool definitions on the way out.',
     failed: 'Could not load the system prompt and tools',
     filterTools: 'Filter tools',
     noTools: 'No tools match',

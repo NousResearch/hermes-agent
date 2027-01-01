@@ -14,7 +14,7 @@ export const jaContextPanelActions: ContextPanelActionsCopy = {
   inspect: {
     action: 'システムプロンプトとツールを表示',
     description:
-      'この会話の前に Hermes が送信するシステムプロンプトとツール定義です。プロバイダーによっては送信時にツールのスキーマを調整します。',
+      'この会話の前に Hermes が送信するシステムプロンプトとツール定義です。プロバイダーによっては送信時にプロンプトやツール定義を調整します。',
     failed: 'システムプロンプトとツールを読み込めませんでした',
     filterTools: 'ツールを絞り込む',
     noTools: '一致するツールはありません',

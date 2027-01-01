@@ -234,16 +234,16 @@ async def context_inspect(connection, ref, params) -> dict:
     from gateway.session_authorities import owner_scope
 
     def build():
-        from agent.context_prelude import context_prelude, sent_system_prompt
+        from agent.context_prelude import context_prelude, sent_system_prompt, sent_tools
         from agent.tool_snapshot import pinned_tool_defs
         if agent is not None and (prompt := sent_system_prompt(agent)):
-            return context_prelude(prompt, list(getattr(agent, 'tools', None) or []), source='live')
+            return context_prelude(prompt, sent_tools(agent), source='live')
         with owner_scope(authority):
             row = authority_persistence(authority).sessions.get(_context_id(authority, ref))
             if row is not None and row.system_prompt:
                 # Inside the scope: a name-only pin resolves its schemas in this profile's tool registry.
                 return context_prelude(row.system_prompt, pinned_tool_defs(row.tool_pin), source='stored')
-        return context_prelude('', list(getattr(agent, 'tools', None) or []), source='none')
+        return context_prelude('', sent_tools(agent), source='none')
     return await asyncio.to_thread(build)
 
 

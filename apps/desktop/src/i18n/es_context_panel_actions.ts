@@ -14,7 +14,7 @@ export const esContextPanelActions: ContextPanelActionsCopy = {
   inspect: {
     action: 'Ver prompt del sistema y herramientas',
     description:
-      'El prompt del sistema y las definiciones de herramientas que Hermes envía antes de esta conversación. Algunos proveedores adaptan los esquemas de herramientas al enviarlos.',
+      'El prompt del sistema y las definiciones de herramientas que Hermes envía antes de esta conversación. Algunos proveedores adaptan el prompt o las definiciones de herramientas al enviarlos.',
     failed: 'No se pudieron cargar el prompt del sistema y las herramientas',
     filterTools: 'Filtrar herramientas',
     noTools: 'Ninguna herramienta coincide',

@@ -30,10 +30,10 @@ def _(rid, params: dict) -> dict:
 
 
 def _context_inspect_prelude(session: dict) -> dict:
-    from agent.context_prelude import context_prelude, sent_system_prompt
+    from agent.context_prelude import context_prelude, sent_system_prompt, sent_tools
     from agent.tool_snapshot import pinned_tool_defs
     agent = session.get("agent")
-    tools = list(getattr(agent, "tools", None) or [])
+    tools = sent_tools(agent)
     if agent is not None and (prompt := sent_system_prompt(agent)):
         return context_prelude(prompt, tools, source="live")
     with _session_db(session) as db, _persistence_for(db) as store:  # ty: ignore[unresolved-reference]

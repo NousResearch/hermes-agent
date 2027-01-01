@@ -14,6 +14,9 @@ describe('ContextInspectDialog', () => {
 
     expect(splitPromptSections(prompt).map(section => section.title)).toEqual([null, 'Skills', 'Memory'])
 
+    const fenced = '# Rules\n```bash\n# install\nnpm i\n```\n# Next\nx'
+    expect(splitPromptSections(fenced).map(section => section.title)).toEqual(['Rules', 'Next'])
+
     const requestGateway = vi.fn().mockResolvedValue({
       source: 'live',
       system_prompt: prompt,

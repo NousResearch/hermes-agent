@@ -55,13 +55,23 @@ export interface PromptSection {
 }
 
 /** Split a system prompt at its top-level `# ` headings, so each part folds on its own. Text ahead
- *  of the first heading is an untitled opening section; the parts concatenate back to the input. */
+ *  of the first heading is an untitled opening section. A `# comment` inside a fenced code block (project
+ *  instructions are full of them) is not a heading. */
 export function splitPromptSections(text: string): PromptSection[] {
   const sections: PromptSection[] = []
   let current: PromptSection = { body: '', title: null }
+  let fence = ''
 
   for (const line of text.split('\n')) {
-    const heading = /^# (.+)$/.exec(line)
+    const [, marks = '', rest = ''] = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$/.exec(line) ?? []
+
+    if (!fence) {
+      fence = marks
+    } else if (marks.startsWith(fence) && !rest.trim()) {
+      fence = ''
+    }
+
+    const heading = fence ? null : /^# (.+)$/.exec(line)
 
     if (heading) {
       if (current.body.trim() || current.title !== null) {

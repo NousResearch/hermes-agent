@@ -14,7 +14,7 @@ export const deContextPanelActions: ContextPanelActionsCopy = {
   inspect: {
     action: 'Systemprompt und Tools anzeigen',
     description:
-      'Der Systemprompt und die Tool-Definitionen, die Hermes vor diesem Gespräch sendet. Manche Anbieter passen Tool-Schemas beim Senden an.',
+      'Der Systemprompt und die Tool-Definitionen, die Hermes vor diesem Gespräch sendet. Manche Anbieter passen Prompt oder Tool-Definitionen beim Senden an.',
     failed: 'Systemprompt und Tools konnten nicht geladen werden',
     filterTools: 'Tools filtern',
     noTools: 'Keine passenden Tools',

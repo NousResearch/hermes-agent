@@ -13,7 +13,7 @@ export const zhContextPanelActions: ContextPanelActionsCopy = {
   },
   inspect: {
     action: '查看系统提示词和工具',
-    description: 'Hermes 在本次对话之前发送的系统提示词和工具定义。部分提供方在发送时会调整工具结构。',
+    description: 'Hermes 在本次对话之前发送的系统提示词和工具定义。部分提供方在发送时会调整提示词或工具定义。',
     failed: '无法加载系统提示词和工具',
     filterTools: '筛选工具',
     noTools: '没有匹配的工具',

@@ -355,3 +355,13 @@ async def test_context_inspect_serves_the_prompt_and_tools_the_model_receives(ow
     assert live['source'] == 'live' and live['system_prompt'] == '# Live\nas sent\n\nBe terse.', live
     assert [t['name'] for t in live['tools']] == ['read_file', 'terminal']
     assert live['tools'][0]['parameters'] == tool['function']['parameters'] and live['tools'][1]['parameters'] is None
+    # A Claude sign-in sends another identity: the inspector shows that request's text, and keeps the cached one.
+    from agent.anthropic_adapter import build_anthropic_kwargs
+    agent._cached_system_prompt = 'You are Hermes Agent, built by Nous Research.'
+    agent.api_mode, agent._is_anthropic_oauth = 'anthropic_messages', True
+    shown = (await owner.call('session.context_inspect', session_id=sid))['system_prompt']
+    sent = build_anthropic_kwargs('claude-opus-5', [
+        {'role': 'system', 'content': agent._cached_system_prompt + '\n\nBe terse.'}, {'role': 'user', 'content': 'hi'}],
+        None, 1000, None, is_oauth=True)['system']
+    assert shown == '\n\n'.join(block['text'] for block in sent) and 'Claude Code' in shown, shown
+    assert agent._cached_system_prompt.startswith('You are Hermes Agent')

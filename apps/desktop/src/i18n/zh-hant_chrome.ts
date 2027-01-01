@@ -522,7 +522,7 @@ export const zhHantChrome = {
         },
         inspect: {
           action: '檢視系統提示詞和工具',
-          description: 'Hermes 在本次對話之前傳送的系統提示詞和工具定義。部分提供者在傳送時會調整工具結構。',
+          description: 'Hermes 在本次對話之前傳送的系統提示詞和工具定義。部分提供者在傳送時會調整提示詞或工具定義。',
           failed: '無法載入系統提示詞和工具',
           filterTools: '篩選工具',
           noTools: '沒有符合的工具',

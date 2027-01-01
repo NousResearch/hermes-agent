@@ -1,0 +1,27 @@
+name: bowmark
+title: Bowmark
+repo: https://github.com/bowmark-ai/hermes-plugin
+sha: aeab4ec16eb6557102936c7388520809d366e036
+version: "0.1.0"
+description: >-
+  Typed functions for live websites. Two tools: bowmark_get_library finds the functions
+  for a site or task, bowmark_run runs a short script that calls them and returns structured
+  data. Disclosure: the only network calls go to https://api.bowmark.ai through Hermes's own
+  HTTP service, carrying the search query or script you give the tool and your BOWMARK_API_KEY
+  (read with services.secrets.get). No shell commands, no file access, no background
+  processes, no telemetry, no self-updates, no Python dependencies. Usage beyond the free $10
+  for new accounts is billed by Bowmark. Submitted by the Bowmark team.
+maintainer: bowmark-ai
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/bowmark-ai/hermes-plugin/blob/aeab4ec16eb6557102936c7388520809d366e036/README.md
+readme: true
+capabilities:
+  provides_tools:
+    - bowmark_get_library
+    - bowmark_run
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - BOWMARK_API_KEY

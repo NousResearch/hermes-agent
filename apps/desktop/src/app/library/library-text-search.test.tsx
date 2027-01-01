@@ -2,26 +2,21 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { _resetItemIndexForTests } from '@/store/item-index'
+import { _resetLibraryItemsForTests, type IndexedChat } from '@/store/library-items'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
-import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
 import { chatOfItem } from './library-actions'
+import { libraryRow } from './library-items.test-util'
 import { LibraryPage } from './library-page'
 import { findExcerpt, phrasePattern, scanTextFiles, type TextScanProgress } from './library-text-search'
 import { hitsOnTheirMachines } from './use-library-text-search'
 
-const listAllProfileSessions = vi.hoisted(() => vi.fn())
-const getSessionMessages = vi.hoisted(() => vi.fn())
+const getLibraryItems = vi.hoisted(() => vi.fn())
 
-vi.mock('@/hermes', async () => ({
-  ...(await vi.importActual('@/hermes')),
-  listAllProfileSessions,
-  getSessionMessages
-}))
+vi.mock('@/api/library-items', () => ({ getLibraryItems }))
 
 vi.mock('@/lib/platform', async importOriginal => ({
   ...(await importOriginal<object>()),
@@ -44,21 +39,19 @@ beforeEach(() => {
     text: path === '/out/brief.md' ? '# Brief\n\nPick the Cobalt\norchard for the cover.' : 'Nothing here.',
     truncated: path === '/out/huge.log.txt'
   })
-  listAllProfileSessions.mockResolvedValue({
-    sessions: [
-      { id: 'art', title: 'Moodboard', profile: 'design', connection_id: 'studio', last_active: 10, message_count: 4 }
-    ]
-  })
-  getSessionMessages.mockResolvedValue({
-    session_id: 'art',
-    messages: [
+  // The window is connected to the machine whose list this is.
+  $connection.set({ connectionId: 'studio', mode: 'remote' } as never)
+  getLibraryItems.mockResolvedValue({
+    items: [
       '/out/brief.md',
       '/out/huge.log.txt',
       '/out/gone.md',
       String.raw`\\\\nas\share\plan.md`,
       '/out/deck.pdf',
       '/out/shot.png'
-    ].map((path, index) => ({ role: 'assistant', timestamp: 2000 - index, content: `MEDIA:${path}` }))
+    ].map((path, index) =>
+      libraryRow(path, { profile: 'design', session_id: 'art', session_title: 'Moodboard', timestamp: 2000 - index })
+    )
   })
   vi.stubGlobal('hermesDesktop', {
     api: vi.fn(async (request: Request) => {
@@ -84,7 +77,7 @@ afterEach(() => {
   vi.clearAllMocks()
   vi.unstubAllGlobals()
   window.localStorage.clear()
-  _resetItemIndexForTests()
+  _resetLibraryItemsForTests()
 })
 
 async function search(phrase: string) {
@@ -172,10 +165,10 @@ it('hides "No matches" only on the tabs where inside-file hits are shown', async
   expect(screen.queryByText('No matches')).toBeNull()
 
   // An image's tab has no room for a passage found in a text file.
-  fireEvent.click(screen.getByRole('tab', { name: /^Images/ }))
+  fireEvent.click(screen.getByRole('tab', { name: /^Images and videos/ }))
   expect(await screen.findByText('No matches')).toBeTruthy()
 
-  fireEvent.click(screen.getByRole('tab', { name: /^Files/ }))
+  fireEvent.click(screen.getByRole('tab', { name: /^Documents/ }))
   await waitFor(() => expect(screen.queryByText('No matches')).toBeNull())
 })
 
@@ -209,11 +202,9 @@ it('searches a file an agent on another machine wrote here on this computer', as
     items: [],
     key: 'studio:design:art',
     lastActive: 10,
-    marker: null,
     profile: 'design',
     sessionId: 'art',
-    title: 'Moodboard',
-    updatedAt: 0
+    title: 'Moodboard'
   }
 
   const progress: TextScanProgress[] = []
@@ -267,11 +258,9 @@ it('reads a container path again at the host path this computer has it under', a
     items: [],
     key: 'local:design:art',
     lastActive: 10,
-    marker: null,
     profile: 'design',
     sessionId: 'art',
-    title: 'Moodboard',
-    updatedAt: 0
+    title: 'Moodboard'
   }
 
   const progress: TextScanProgress[] = []
@@ -311,11 +300,9 @@ it("names a local chat's own machine when the window is connected to another one
     items: [],
     key: 'local:design:here',
     lastActive: 10,
-    marker: null,
     profile: 'design',
     sessionId: 'here',
-    title: 'Here',
-    updatedAt: 0
+    title: 'Here'
   }
 
   await scanTextFiles({
@@ -347,11 +334,9 @@ it('reads a kept hit on its own machine after a refresh replaces the records', (
     items: [record(1, profile)],
     key: `${connectionId}:${profile}:art`,
     lastActive: 10,
-    marker: null,
     profile,
     sessionId: 'art',
-    title: 'Moodboard',
-    updatedAt: 0
+    title: 'Moodboard'
   })
   const chats = { local: chat('local'), studio: chat('studio'), second: chat('studio', 'other') }
   const found = { before: '', match: 'Cobalt', after: '' }

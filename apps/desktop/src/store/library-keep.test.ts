@@ -2,10 +2,9 @@
 import { afterEach, expect, it } from 'vitest'
 
 import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
-import { chatKey, type IndexedChat, type ItemIndexSnapshot } from '@/app/artifacts/item-index-snapshot'
-import { $itemIndex, _resetItemIndexForTests } from '@/store/item-index'
 
 import { announceAgentChange } from './agent-change'
+import { $libraryItems, _resetLibraryItemsForTests, chatKey, type IndexedChat } from './library-items'
 import {
   $libraryKeep,
   _resetLibraryKeepForTests,
@@ -48,7 +47,7 @@ const NOTHING_INDEXED = { chats: {}, items: [], keys: new Map<string, string>() 
 
 afterEach(() => {
   window.localStorage.clear()
-  _resetItemIndexForTests()
+  _resetLibraryItemsForTests()
   _resetLibraryKeepForTests()
 })
 
@@ -142,7 +141,10 @@ it('brings a deleted collection back with its items and searches', () => {
 
   apply(addCollection({ id: 'c', items: {}, name: 'Launch' }))
   apply(setInCollection('c', 'studio', record('/out/brief.md'), true))
-  apply(keep => ({ ...keep, searches: [{ browse: DEFAULT_SAVED_BROWSE, id: 's', query: 'brief', tab: 'file', view: 'collection:c' }] }))
+  apply(keep => ({
+    ...keep,
+    searches: [{ browse: DEFAULT_SAVED_BROWSE, id: 's', query: 'brief', tab: 'document', view: 'collection:c' }]
+  }))
   const before = $libraryKeep.get().studio
 
   apply(removeCollection('c'))
@@ -219,16 +221,23 @@ it('keeps only a marker when another chat keeps a deleted chat’s huge inline i
     items: [alive],
     key: chatKey('studio', 'design', 'alive'),
     lastActive: 1000,
-    marker: '1:1',
     profile: 'design',
     sessionId: 'alive',
-    title: 'Still here',
-    updatedAt: 1000
+    title: 'Still here'
   }
 
-  const snapshot: ItemIndexSnapshot = { chats: { [other.key]: other }, checkedAt: 1000, removed: {} }
-
-  $itemIndex.set({ studio: { snapshot, refreshing: false, error: null, failures: [] } })
+  $libraryItems.set({
+    studio: {
+      chats: { [other.key]: other },
+      checkedAt: 1000,
+      error: null,
+      items: [alive],
+      outdated: false,
+      refreshing: false,
+      unread: [],
+      waiting: null
+    }
+  })
   updateLibraryKeep('studio', setListed('favorites', 'studio', gone, true))
 
   forgetDeletedChat(['gone'], (connectionId, profile) => connectionId === 'studio' && profile === 'design')
@@ -248,32 +257,41 @@ it('a saved search remembers its browse filters, and older ones read the default
 
   updateLibraryKeep('studio', keep => ({
     ...keep,
-    searches: [{ browse, id: 's', query: 'brief', tab: 'file', view: 'all' }]
+    searches: [{ browse, id: 's', query: 'brief', tab: 'document', view: 'all' }]
   }))
   _resetLibraryKeepForTests()
   loadLibraryKeep('studio')
 
   expect($libraryKeep.get().studio.searches[0].browse).toEqual(browse)
-  expect(sameSearch($libraryKeep.get().studio.searches[0], { browse, query: 'brief', tab: 'file', view: 'all' })).toBe(
-    true
-  )
+  expect(
+    sameSearch($libraryKeep.get().studio.searches[0], { browse, query: 'brief', tab: 'document', view: 'all' })
+  ).toBe(true)
   expect(
     sameSearch($libraryKeep.get().studio.searches[0], {
       browse: { ...browse, days: '' },
       query: 'brief',
-      tab: 'file',
+      tab: 'document',
       view: 'all'
     })
   ).toBe(false)
 
   window.localStorage.setItem(
     KEY,
-    JSON.stringify({ searches: [{ id: 'old', query: 'x', tab: 'link', view: 'all' }] })
+    JSON.stringify({
+      searches: [
+        { id: 'old', query: 'x', tab: 'image', view: 'all' },
+        { id: 'links', query: 'y', tab: 'link', view: 'all' }
+      ]
+    })
   )
   _resetLibraryKeepForTests()
   loadLibraryKeep('studio')
 
-  expect($libraryKeep.get().studio.searches[0].browse).toEqual(DEFAULT_SAVED_BROWSE)
+  // An older search reads the default browse and the tab its kind has now; one over links, which the
+  // Library no longer lists, is dropped.
+  expect($libraryKeep.get().studio.searches).toEqual([
+    { browse: DEFAULT_SAVED_BROWSE, id: 'old', query: 'x', tab: 'media', view: 'all' }
+  ])
 })
 
 it('lists an older saved file in its rebuilt chat, so a text hit inside it survives', () => {
@@ -304,7 +322,7 @@ it('keeps a filter-only saved search after a reload', () => {
 
   window.localStorage.setItem(
     KEY,
-    JSON.stringify({ searches: [{ browse, id: 's', query: '', tab: 'file', view: 'favorites' }] })
+    JSON.stringify({ searches: [{ browse, id: 's', query: '', tab: 'document', view: 'favorites' }] })
   )
   _resetLibraryKeepForTests()
   loadLibraryKeep('studio')
@@ -322,14 +340,14 @@ it('renames a saved search agent and chat filters with the agent', () => {
         browse: { ...DEFAULT_SAVED_BROWSE, chat, connection: 'studio', profile: 'design' },
         id: 's',
         query: 'brief',
-        tab: 'file',
+        tab: 'document',
         view: 'all'
       },
       {
         browse: { ...DEFAULT_SAVED_BROWSE, connection: 'local', profile: 'design' },
         id: 'other',
         query: 'brief',
-        tab: 'file',
+        tab: 'document',
         view: 'all'
       }
     ]

@@ -186,7 +186,7 @@ def reload_changed_plugins(manager: PluginManager, keys: set[str], *, automatic:
 
 def _replace_tool_plugin(manager: PluginManager, key: str, manifests: dict, version: tuple[int, str]) -> ReloadResult:
     from hermes_cli.plugins import LoadedPlugin
-    from hermes_cli.plugins_cmd import _scan_plugin_tree
+    from hermes_cli.plugins_cmd import PluginScanBlocked, _scan_plugin_tree
     from pm.store import tree_digest
     from tools.registry import registry
 
@@ -224,6 +224,10 @@ def _replace_tool_plugin(manager: PluginManager, key: str, manifests: dict, vers
             return ReloadResult.INELIGIBLE
         revision = reload_revision(root)
         _scan_plugin_tree(root, key, force=False)
+    except PluginScanBlocked:
+        # The install already settled this (--force, a reviewed pin). Never run it unasked, but a
+        # requested activation takes the same full discovery as a restart.
+        return ReloadResult.INELIGIBLE
     except OSError:
         return ReloadResult.UNREADABLE
     ctx = _ToolReloadContext(manifest, manager, entries)

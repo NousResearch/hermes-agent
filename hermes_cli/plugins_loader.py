@@ -1261,8 +1261,9 @@ class PluginLoaderMixin:
     @staticmethod
     def _managed_package(manifest: PluginManifest, record: Any) -> tuple[Path, tuple[int, str]] | None:
         if (manifest.source == "user" and manifest.kind == "standalone" and manifest.path
-                and Path(manifest.path) == Path(get_hermes_home()) / "plugins" / manifest.name
-                and (version := publication_id(record)) is not None):
+                and (version := publication_id(record)) is not None
+                # str(): YAML reads an unquoted ``name: 2026-01-02`` as a date.
+                and Path(manifest.path) == Path(get_hermes_home()) / "plugins" / str(manifest.name)):
             return Path(manifest.path), version
         return None
 

@@ -214,9 +214,9 @@ def activate_published(manager: Any, key: str) -> bool | None:
             # A receipt is attached before import. Failed loads still need discovery.
             if current is None or not current.enabled or current.error:
                 return None
-            if current.publication == version:
-                return True
-            if not can_reload(key):
+            # Nothing new was published, so this is a re-enable or a repeated request: the grants,
+            # settings or files may have changed since register() last ran.
+            if current.publication == version or not can_reload(key):
                 # Platform, dashboard, provider, portable, hosted, and mixed plugins use
                 # full discovery so platform reconciliation and dashboard API remount run.
                 return None

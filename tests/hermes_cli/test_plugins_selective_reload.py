@@ -410,7 +410,9 @@ def test_parallel_activation_runs_register_only_once(active, tmp_path):
         return activate_published(manager, "reload_alpha")
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        assert all(pool.map(lambda _: activate(), range(4)))
+        outcomes = list(pool.map(lambda _: activate(), range(4)))
+    # Whoever arrives after the swap has nothing new to publish and takes ordinary discovery.
+    assert True in outcomes and False not in outcomes
     assert calls.read_text().splitlines() == ["registered"]
 
 

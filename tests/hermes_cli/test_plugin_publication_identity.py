@@ -218,7 +218,6 @@ def test_manifest_only_update(active):
     records = json.loads(index.read_bytes())
     records["reload_alpha"] = {"generation": 2, "published_digest": tree_digest(directory)}
     index.write_text(json.dumps(records))
-    reconcile_publications(manager, audit=True)
     assert activate_published(manager, "reload_alpha")
     assert manager._plugins["reload_alpha"].manifest.version == "1.2"
 
@@ -285,6 +284,17 @@ def test_a_managed_plugin_can_list_its_modules_and_read_packaged_data(active):
     assert tools["reload_alpha_one"] == (["nested", "one"], True, "hello")
 
 
+def test_an_installed_plugin_named_like_a_date_does_not_stop_the_others(active):
+    """YAML reads the unquoted name as a date, and the installer's receipt is keyed by the folder."""
+    _manager, root = active
+    _publish(root, "2026-01-02", 1)
+    config = root.parent / "config.yaml"
+    config.write_text(config.read_text(encoding="utf-8").replace("[reload_alpha", "['2026-01-02', reload_alpha"),
+                      encoding="utf-8")
+    _restarted, tools = _tools_after_start(root)
+    assert tools["reload_alpha_one"] == tools["reload_beta_one"] == 1
+
+
 def test_a_hot_replacement_is_scanned_like_an_install(active, monkeypatch):
     from hermes_cli import plugins_cmd
 
@@ -297,6 +307,48 @@ def test_a_hot_replacement_is_scanned_like_an_install(active, monkeypatch):
     _publish(root, "reload_alpha", 2)
     assert manager.reload_changed_plugins({"reload_alpha"}) == set()
     assert registry.get_entry("reload_alpha_one").handler({}) == 1
+
+
+def test_an_update_the_install_scan_flagged_still_goes_live_on_request(active, monkeypatch):
+    """The owner accepted the findings at install time, so only an unasked reload may refuse them."""
+    from hermes_cli import plugins_cmd
+
+    manager, root = active
+
+    def flagged(*_args, **_kwargs):
+        raise plugins_cmd.PluginScanBlocked("caution")
+
+    monkeypatch.setattr(plugins_cmd, "_scan_plugin_tree", flagged)
+    _publish(root, "reload_alpha", 2)
+    reconcile_publications(manager, audit=False)
+    assert registry.get_entry("reload_alpha_one").handler({}) == 1
+    assert activate_published(manager, "reload_alpha") is None
+    manager.discover_and_load(force=True)
+    assert registry.get_entry("reload_alpha_one").handler({}) == 2
+
+
+def test_enabling_a_plugin_again_applies_a_revoked_override(active, monkeypatch):
+    """Same published version, but the grant changed while it was off: register() has to run again."""
+    from hermes_cli.plugins_activation import go_live_outcome
+
+    manager, root = active
+    monkeypatch.setattr(plugins, "get_plugin_manager", lambda: manager)
+    config = root.parent / "config.yaml"
+    granted = config.read_text(encoding="utf-8") + (
+        "  entries:\n    reload_alpha:\n      allow_tool_override: true\n")
+    registry.register(name="stock_tool", toolset="stock", schema={"name": "stock_tool"}, handler=lambda args: "stock")
+    try:
+        config.write_text(granted, encoding="utf-8")
+        _publish(root, "reload_alpha", 2,
+                 "    ctx.register_tool('stock_tool', 'reload_alpha', {'name': 'stock_tool'}, handler, override=True)\n")
+        manager.discover_and_load(force=True)
+        assert registry.get_entry("stock_tool", scope=manager.scope_key).handler({}) == 2
+        config.write_text(granted.replace("override: true", "override: false"), encoding="utf-8")
+        go_live_outcome("reload_alpha")
+        assert registry.get_entry("stock_tool", scope=manager.scope_key).handler({}) == "stock"
+    finally:
+        manager.unload()
+        registry.deregister("stock_tool")
 
 
 def test_a_receipt_only_vouches_for_the_plugin_in_its_own_home(active, tmp_path):

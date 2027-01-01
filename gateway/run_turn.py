@@ -44,13 +44,14 @@ from gateway.session import (
 from gateway.session_transcript import TranscriptReadError
 from gateway.session_worker_return import mark_worker_returned, worker_completed
 from gateway.run_turn_bubble_cleanup import register_bubble_cleanup, settle_turn_senders
+from gateway.run_turn_progress_lifecycle import completion_for, settle_completion
 from gateway.turn_context import TurnContext
 from gateway.turn_setup_io import read_display_settings
 from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
 from gateway.run_turn_runner import run_turn_stream_consumer, streams_reply_text
 from hermes_constants import get_hermes_home_override
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 from utils import base_url_hostname
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -159,6 +160,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             return None
         history, message_text = prepared.history, prepared.message_text
 
+        agent_result = None
         try:
             # Capture the launch session id so post-run compression publication is identity-guarded
             # (a /new may move session_entry.session_id while the old run is still unwinding).
@@ -184,6 +186,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     **reply_expected_metadata(event.reply_expected), **diagnostic_metadata(event)},
                 message_type=event.message_type,
                 scheduled_heartbeat=bool(getattr(event, "_heartbeat_session_id", None)),
+                defer_terminal_lifecycle_progress=True,
             )
             _turn_seconds = time.monotonic() - _turn_started_monotonic
             mark_worker_returned()  # only post-turn work is left: a Stop or steer now reaches no agent
@@ -247,8 +250,12 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         except Exception as e:
             return await public_error_reply(self._hmwa_agent_error_reply(e, event, source, session_entry, session_key, prepared))
         finally:
-            # Restore session context variables to their pre-handler state
-            self._clear_session_env(_session_env_tokens)
+            try:
+                complete = completion_for(agent_result)
+                if complete is not None:
+                    await settle_completion(complete)
+            finally:
+                self._clear_session_env(_session_env_tokens)
 
     def _profile_scope_for_source(self, source: SessionSource):
         """``_profile_runtime_scope`` for ``source``'s profile when a secret scope is required.
@@ -742,124 +749,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             return await self._run_agent_inner(message, context_prompt, history, source, session_id, **turn_kwargs)
 
     def _run_agent_display_settings(self, source: SessionSource) -> GatewayRunner._RunAgentDisplay:
-        """Resolve per-platform display, progress, status and streaming-surface settings for a turn."""
-        from gateway.run import (
-            _gateway_platform_value, _has_platform_display_override, _load_gateway_config,
-            _platform_config_key,
-        )
-        from agent.secret_scope import get_secret
-        from gateway.display_config import resolve_display_setting, resolve_tool_progress
-        from gateway.status_phrases import choose_status_phrase, resolve_status_phrase_catalog
-        from gateway.session_policy import policy_for_source, policy_turn_toolsets
-        policy = policy_for_source(self, source)
-        from gateway.session_authorities import active_authority
-        user_config = policy.config(active_authority(self), secrets=False) if policy else _load_gateway_config()
-        platform_key = policy.platform if policy else _platform_config_key(source.platform)
-        enabled_toolsets, disabled_toolsets = self._resolve_turn_toolsets(user_config, source, platform_key)
-        if policy:
-            enabled_toolsets = policy_turn_toolsets(active_authority(self), policy, user_config, source.chat_id)
-        adapter = self._delivery_adapter_for(source)
-        # Tool preview length (0 = no limit) and friendly tool labels (default on), per-platform.
-        for _setter, _setting, _default, _cast in (
-            ("set_tool_preview_max_len", "tool_preview_length", 0, lambda v: int(v) if v else 0),
-            ("set_friendly_tool_labels", "friendly_tool_labels", True, bool),
-        ):
-            with suppress(Exception):
-                from agent import display as _agent_display
-                _val = resolve_display_setting(user_config, platform_key, _setting, _default)
-                getattr(_agent_display, _setter)(_cast(_val))
-
-        # Resolve the mode and its provenance together: null inherits, tier off is not intent.
-        # A raw os.getenv here reads whichever profile's env loaded last under multiplexing
-        # (#116898); get_secret resolves through the active profile's scope instead.
-        progress_mode, _tool_progress_explicit = resolve_tool_progress(
-            user_config, platform_key, get_secret("HERMES_TOOL_PROGRESS_MODE"),
-        )
-        # "accumulate" (edit one bubble) or "separate" (one msg per tool)
-        progress_grouping = resolve_display_setting(user_config, platform_key, "tool_progress_grouping") or "accumulate"
-        _generic_status_recent: list[str] = []
-        _generic_status_catalog = resolve_status_phrase_catalog(user_config, platform_key)
-
-        def _display_surface_mode(
-            setting: str, *, default: bool = False,
-            require_platform_override_for: set[Any] | None = None, allow_generic: bool = False,
-        ) -> str:
-            """Return off|raw|generic for a gateway visibility surface."""
-            if require_platform_override_for:
-                current_platform = _gateway_platform_value(source.platform)
-                platform_only = {_gateway_platform_value(item) for item in require_platform_override_for}
-                if (
-                    current_platform in platform_only
-                    and not _has_platform_display_override(user_config, platform_key, setting)
-                ):
-                    return "off"
-            value = resolve_display_setting(user_config, platform_key, setting, default)
-            if isinstance(value, str) and value.strip().lower() == "generic":
-                return "generic" if allow_generic else "off"
-            return "raw" if bool(value) else "off"
-
-        def _generic_status_phrase(kind: str, *, tool_name: str | None = None, preview: str | None = None, args: Any = None) -> str:
-            try:
-                return choose_status_phrase(
-                    kind, tool_name=tool_name, preview=preview, args=args,
-                    recent=_generic_status_recent, catalog=_generic_status_catalog,
-                )
-            except Exception as _phrase_err:
-                logger.debug("generic status phrase selection failed: %s", _phrase_err)
-                return (t("gateway.progress.status_fallback_long")
-                        if kind in {"heartbeat", "waiting", "long_running", "status"}
-                        else t("gateway.progress.status_fallback_short"))
-
-        # Webhooks can't edit messages; a bot peer gets the final reply only (#137027): no progress lanes.
-        is_webhook, bot_peer = source.platform == Platform.WEBHOOK, not automatic_notices_allowed(source)
-        tool_progress_enabled = progress_mode not in {"off", "log"} and not is_webhook and not bot_peer
-        # Live status for text-rendering typing indicators (Slack); independent of tool_progress.
-        _live_status_mode = resolve_display_setting(user_config, platform_key, "live_status", "full")
-        _live_status_adapter = (
-            adapter if getattr(adapter, "supports_status_text", False) and _live_status_mode != "off" else None
-        )
-        # "log" mode: tool calls go to ~/.hermes/logs/tool_calls.log instead of the chat. Gateway-only.
-        log_mode_enabled = progress_mode == "log" and not is_webhook
-        # Interim assistant messages and thinking_progress are independent of tool progress (same
-        # queue). Mattermost requires a per-platform opt-in: scratch text leaks into public threads.
-        interim_assistant_messages_mode = _display_surface_mode(
-            "interim_assistant_messages", default=True, require_platform_override_for={Platform.MATTERMOST},
-        )
-        interim_assistant_messages_enabled = not is_webhook and not bot_peer and interim_assistant_messages_mode != "off"
-        _thinking_enabled = _display_surface_mode(
-            "thinking_progress", default=False, require_platform_override_for={Platform.MATTERMOST},
-        ) != "off" and not bot_peer
-        # Slack-native task cards (#29483): when the Slack adapter's opt-in is set, tool progress renders as
-        # native plan/task cards via chat.startStream — the progress queue is needed even though Slack keeps
-        # ordinary text tool_progress off by default (requiring both flags would silently leave the native
-        # feature inactive).
-        # Cards are still tool progress. Slack's TIER default (``off``) only quiets the text lane so
-        # cards stay on for unconfigured installs, but an operator who WRITES ``tool_progress: off``
-        # (global, platform override, or legacy overrides) has asked for no tool progress at all and
-        # gets no cards either. Every other explicit mode keeps the card lane.
-        _native_slack_task_cards = False
-        if (
-            source.platform == Platform.SLACK
-            and hasattr(adapter, "native_task_cards_enabled")
-            and not (_tool_progress_explicit and progress_mode == "off") and not bot_peer
-        ):
-            try:
-                _native_slack_task_cards = bool(adapter.native_task_cards_enabled())
-            except Exception:
-                logger.debug("Slack native task-card config check failed", exc_info=True)
-        return self._RunAgentDisplay(
-            user_config=user_config, platform_key=platform_key, enabled_toolsets=enabled_toolsets,
-            disabled_toolsets=disabled_toolsets, resolve_display_setting=resolve_display_setting,
-            progress_mode=progress_mode, progress_grouping=progress_grouping,
-            _display_surface_mode=_display_surface_mode,
-            tool_progress_enabled=tool_progress_enabled, _live_status_mode=_live_status_mode,
-            _live_status_adapter=_live_status_adapter, log_mode_enabled=log_mode_enabled,
-            log_queue=queue.Queue() if log_mode_enabled else None,
-            interim_assistant_messages_enabled=interim_assistant_messages_enabled,
-            _thinking_enabled=_thinking_enabled, _native_slack_task_cards=_native_slack_task_cards,
-            needs_progress_queue=tool_progress_enabled or _thinking_enabled or _native_slack_task_cards,
-            _generic_status_phrase=_generic_status_phrase,
-        )
+        from gateway.run_turn_display import _run_agent_display_settings
+        return _run_agent_display_settings(self, source)
 
     # _RunAgentDisplay fields copied verbatim onto the TurnContext.
     _DISPLAY_TO_TURN_CTX = (
@@ -893,16 +784,23 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             _cleanup_progress = False
             _cleanup_adapter = None
 
+        from gateway import run_turn_progress_lifecycle as lifecycle
+        needs_progress_queue = lifecycle.needs_queue(
+            disp, source, cast("GatewayRunner", self)._delivery_adapter_for(source), turn_params)
         # The one-slot progress/holder containers shared with the callbacks are TurnContext defaults.
         turn_ctx = TurnContext(
             source=source, message=message, AIAgent=AIAgent, session_key=session_key,
             run_generation=run_generation, _cleanup_progress=_cleanup_progress, _cleanup_adapter=_cleanup_adapter,
             _run_still_current=self._run_still_current_fn(session_key, run_generation),
-            progress_queue=queue.Queue() if disp.needs_progress_queue else None,
+            progress_queue=queue.Queue() if needs_progress_queue else None,
             _voice_ack_guild=_voice_ack_guild, _voice_ack_loop=asyncio.get_running_loop(),
             **{name: getattr(disp, name) for name in self._DISPLAY_TO_TURN_CTX}, **turn_params,
         )
+        turn_ctx.needs_progress_queue = needs_progress_queue
         turn_runner = TurnRunner(self, turn_ctx)
+        turn_ctx._close_progress_ingress = turn_runner.lifecycle.close_ingress
+        turn_ctx._complete_lifecycle_progress = turn_runner.lifecycle.complete
+        turn_ctx._enqueue_lifecycle_progress = turn_runner.lifecycle.enqueue
         turn_ctx.mute_notification_reply = diagnostic_turn_muted(
             turn_ctx.persist_user_display_metadata, source.platform, turn_ctx.user_config)
         # Agent tool-lifecycle callbacks live on the runner (bound methods, same signatures).
@@ -1636,6 +1534,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     reply_expected=next_reply_expected, persist_user_display_metadata={
                         **display_metadata_for_event(pending_event),
                         **reply_expected_metadata(next_reply_expected), **diagnostic_metadata(pending_event)} or None,
+                    defer_terminal_lifecycle_progress=turn_ctx.defer_terminal_lifecycle_progress,
                 )
         except asyncio.CancelledError:
             await _run_followup_processing_hook(
@@ -1648,6 +1547,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             await _run_followup_processing_hook(
                 _hook_adapter, _turn_event, "on_processing_complete", ProcessingOutcome.FAILURE)
             raise
+        # Cancellation in the success hook must settle the descendant too.
+        turn_ctx._descendant_progress_completion = completion_for(followup_result)
         await _run_followup_processing_hook(
             _hook_adapter, _turn_event, "on_processing_complete", ProcessingOutcome.SUCCESS)
         merged = _preserve_queued_followup_history_offset(result, followup_result)
@@ -1667,17 +1568,38 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             }
         return merged
 
-    async def _run_agent_cleanup_turn_tasks(
+    async def _run_agent_cleanup_turn_tasks(self, turn_ctx: TurnContext, **tasks) -> None:
+        from gateway.run_turn_progress_lifecycle import cleanup
+        await cleanup(self, turn_ctx, **tasks)
+
+    async def _run_agent_settle_turn_tasks(
         self, turn_ctx: TurnContext, *, progress_task: Any, log_task: Any, interrupt_monitor: asyncio.Task,
         _notify_task: asyncio.Task, tracking_task: asyncio.Task, stream_task: Any, abandoned_context: Context | None = None,
     ) -> None:
         """``finally`` half of a turn: cancel background tasks, flush stream, release the session slot. An ``abandoned``
         turn (GC closing it, maybe off-loop) never awaits: suspending would turn the close into a failed turn."""
         stream_consumer_holder, session_key = turn_ctx.stream_consumer_holder, turn_ctx.session_key
-        tasks = (progress_task, log_task, interrupt_monitor, _notify_task)
         if abandoned_context is not None:  # Keep the slot until the loop interrupts and evicts the running agent.
+            tasks = (progress_task, log_task, interrupt_monitor, _notify_task)
             abandoned_context.run(_cancel_abandoned_tasks, tracking_task, (*tasks, stream_task, tracking_task), turn_ctx, self)
             return
+        if turn_ctx._close_progress_ingress is not None:
+            await asyncio.to_thread(turn_ctx._close_progress_ingress)
+        if _notify_task is not None:
+            _notify_task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await _notify_task
+        completion_error = None
+        if turn_ctx._complete_lifecycle_progress is not None:
+            if not turn_ctx._defer_progress_completion:
+                try:
+                    await turn_ctx._complete_lifecycle_progress()
+                except BaseException as exc:
+                    logger.debug("Progress completion failed during cleanup", exc_info=True)
+                    completion_error = exc
+            if completion_error is None:
+                progress_task = None
+        tasks = (progress_task, log_task, interrupt_monitor, _notify_task)
         for task in filter(None, tasks):
             task.cancel()
         if stream_task:  # No stream consumer was created: nothing to flush, cancel instead of waiting out 5s.
@@ -1695,10 +1617,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 await _stts_finally.wait_complete(timeout=2.0)
 
         tracking_task.cancel()
+        runner = cast("GatewayRunner", self)
         if session_key:  # Release the slot only if this run's generation still owns it (/stop or /new may own it now).
-            self._release_running_agent_state(session_key, run_generation=turn_ctx.run_generation)
-        if self._draining:
-            self._update_runtime_status("draining")
+            runner._release_running_agent_state(session_key, run_generation=turn_ctx.run_generation)
+        if runner._draining:
+            runner._update_runtime_status("draining")
 
         for task in filter(None, (progress_task, log_task, interrupt_monitor, tracking_task, _notify_task)):
             try:
@@ -1708,6 +1631,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             except Exception:
                 # A background task that died of a real error must not abort the cleanup path.
                 logger.debug("background turn task failed during cleanup", exc_info=True)
+        # Optional progress failures must not replace a successful agent result;
+        # cancellation and other control-flow exceptions still propagate.
+        if completion_error is not None and not isinstance(completion_error, Exception):
+            raise completion_error
 
     async def _run_agent_mark_streamed_delivery(self, response: Any, turn_ctx: TurnContext) -> None:
         """Set ``response["already_sent"]`` when streaming already delivered the final reply.
@@ -1874,6 +1801,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 if _long_running_mode == "generic"
                 else t("gateway.progress.working_heartbeat", minutes=_elapsed_mins, detail=_status_detail)
             )
+            from gateway import run_turn_progress_lifecycle as lifecycle
+            if (turn_ctx.progress_queue is not None and turn_ctx._enqueue_lifecycle_progress is not None
+                    and lifecycle.enabled(_notify_adapter, source, turn_ctx.progress_grouping, turn_ctx._native_slack_task_cards)):
+                from gateway.run import _redact_gateway_user_facing_secrets
+                turn_ctx._enqueue_lifecycle_progress((
+                    "__upsert__", "long_running_heartbeat", _redact_gateway_user_facing_secrets(_heartbeat_text)))
+                continue
             try:
                 _notify_res = None
                 if _heartbeat_msg_id:
@@ -1912,6 +1846,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         reply_expected: Optional[bool] = None,
         scheduled_heartbeat: bool = False,
         title_user_message: Optional[str] = None,
+        defer_terminal_lifecycle_progress: bool = False,
     ) -> dict[str, Any]:
         """Run the agent; returns the full run_conversation result dict.
 
@@ -1955,6 +1890,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             reply_expected=reply_expected,
             persist_user_display_metadata=persist_user_display_metadata, scheduled_heartbeat=scheduled_heartbeat,
             voice_turn=str(getattr(message_type, "value", message_type) or "").lower() == "voice",
+            defer_terminal_lifecycle_progress=defer_terminal_lifecycle_progress,
         )
         _status_thread_metadata = self._run_agent_bind_turn_wiring(
             turn_ctx, turn_runner, source, event_message_id, disp._native_slack_task_cards,
@@ -1968,7 +1904,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         # Progress sender drains BOTH tool-progress lines and thinking bubbles (needs_progress_queue).
         spawn = asyncio.create_task
-        progress_task = spawn(turn_runner.send_progress_messages()) if disp.needs_progress_queue else None
+        progress_task = spawn(turn_runner.send_progress_messages()) if turn_ctx.needs_progress_queue else None
+        turn_runner.lifecycle.task = progress_task
         log_task = spawn(self._run_agent_write_tool_log(disp.log_queue)) if disp.log_mode_enabled else None
         stream_task = spawn(run_turn_stream_consumer(turn_ctx.stream_consumer_holder, turn_ctx.session_id))
         tracking_task = spawn(self._run_agent_track_agent(turn_ctx))
@@ -1982,6 +1919,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         )
 
         turn_context, turn_owner = copy_context(), asyncio.current_task()
+        _turn_body_completed = False
+        from gateway import run_turn_progress_lifecycle as lifecycle
         try:
             worker = self._run_agent_start_turn_worker(turn_ctx, turn_runner.run_sync)
             _executor_task_holder[0] = worker.executor_task  # read late by _notify_long_running
@@ -1997,18 +1936,28 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             pending_event, pending = await self._run_agent_drain_pending(
                 result, adapter, source, session_key, run_generation=turn_ctx.run_generation)
             if pending_event or pending:
-                await settle_turn_senders(progress_task, _notify_task)  # their bubble ids join this turn's cleanup
-                return await self._run_agent_queued_followup(
+                # Join the producer before draining its consumer at the handoff.
+                await settle_turn_senders(_notify_task)
+                await settle_turn_senders(progress_task)
+                response = await self._run_agent_queued_followup(
                     turn_ctx, adapter, pending, pending_event, response, result, stream_task,
                 )
+                _turn_body_completed = True
+                return response
+            turn_ctx._defer_progress_completion = bool(
+                defer_terminal_lifecycle_progress and isinstance(response, dict)
+                and not (scheduled_heartbeat or turn_ctx.mute_notification_reply)
+                and response.get("compression_exhausted") and not response.get("compression_deferred")
+                and progress_task is not None and not progress_task.done()
+                and lifecycle.enabled(adapter, source, turn_ctx.progress_grouping, turn_ctx._native_slack_task_cards))
+            _turn_body_completed = True
         finally:
             await self._run_agent_cleanup_turn_tasks(
                 turn_ctx, progress_task=progress_task, log_task=log_task, interrupt_monitor=interrupt_monitor,
                 _notify_task=_notify_task, tracking_task=tracking_task, stream_task=stream_task,
                 abandoned_context=turn_context if closing_turn(sys.exc_info()[1], turn_owner) else None,
+                aborted=not _turn_body_completed,
             )
+            turn_ctx._descendant_progress_completion = None
 
-        await self._run_agent_mark_streamed_delivery(response, turn_ctx)
-        register_bubble_cleanup(response, turn_ctx)
-        await self._hmwa_persist_unrun_turn(turn_ctx, response)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        return response
+        return await lifecycle.handoff(response, turn_runner)

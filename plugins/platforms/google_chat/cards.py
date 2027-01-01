@@ -29,6 +29,30 @@ _INVISIBLE_RE = re.compile(
 )
 
 
+def chunk_text(text: str, limit: int) -> list[str]:
+    chunks: list[str] = []
+    remaining = text
+    while remaining:
+        if len(remaining) <= limit:
+            chunks.append(remaining)
+            break
+        # Split on a newline near the cutoff when one exists past the midpoint.
+        cut = remaining.rfind("\n", 0, limit)
+        if cut < limit // 2:
+            cut = limit
+        chunks.append(remaining[:cut])
+        remaining = remaining[cut:].lstrip()
+    return chunks
+
+def format_literal_message(content: str) -> str:
+    # Omitting markupSyntax still enables the app's default parser. Use a Chat code
+    # block and JSON escapes so arguments cannot close it or form <users/...> mentions.
+    # The same bubble also carries prose. Keep comparisons and inline code readable.
+    escaped = re.sub(r"<(?!\s|[0-9])|`(?=`)|(?<=`)`",
+                     lambda match: r"\u003c" if match[0] == "<" else r"\u0060", content)
+    return f"```\n{escaped}\n```"
+
+
 def format_message(content: str) -> str:
     """Convert standard Markdown to Google Chat's dialect.
 

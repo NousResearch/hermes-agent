@@ -62,6 +62,10 @@ def _acp_launch(runner, source) -> bool:
 
 
 class GatewayTurnPersistenceMixin:
+    if TYPE_CHECKING:
+        def _reply_will_be_spoken(self, source: SessionSource, message_type: object) -> bool: ...
+        def _delivery_adapter_for(self, source: Optional[SessionSource]) -> Any: ...
+
     @staticmethod
     def _is_intentional_silence(agent_result, response) -> bool:
         try:
@@ -457,6 +461,34 @@ class GatewayTurnPersistenceMixin:
         return agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure
 
     async def _hmwa_compression_exhaustion_reset(
+        self, agent_result, response, session_entry, session_key, source, event=None,
+    ):
+        from gateway.relay.egress import declined_send
+        from gateway.run_turn_progress_lifecycle import settle_completion
+        complete = agent_result.pop("_complete_lifecycle_progress", None)
+        try:
+            response, session_entry = await self._hmwa_apply_compression_exhaustion_reset(
+                agent_result, response, session_entry, session_key, source, event=event)
+            if (callable(complete) and agent_result.get("compression_exhausted")
+                    and not agent_result.get("compression_deferred")):
+                # A progress edit cannot speak the reply or notify an important-only
+                # Telegram chat. Leave these turns to normal final delivery exactly once.
+                if ((event is not None and self._reply_will_be_spoken(source, event.message_type))
+                        or (source.platform == Platform.TELEGRAM
+                            and getattr(self._delivery_adapter_for(source), "_notifications_mode", None) == "important")):
+                    return response, session_entry
+                try:
+                    delivery = await complete(response)
+                    if delivery is True or declined_send(delivery):
+                        response = ""
+                except Exception:
+                    logger.warning("Terminal lifecycle delivery failed; retaining final notice", exc_info=True)
+            return response, session_entry
+        finally:
+            if callable(complete):
+                await settle_completion(complete)
+
+    async def _hmwa_apply_compression_exhaustion_reset(
         self, agent_result, response, session_entry, session_key, source, event=None,
     ):
         """Auto-reset a permanently oversized session so the next message starts fresh instead of

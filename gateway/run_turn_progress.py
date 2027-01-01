@@ -11,16 +11,20 @@ import threading
 import time
 from contextlib import suppress
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from functools import cached_property
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
 
 from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
 from agent.compaction.assembly import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
-from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.helpers import typing_metadata_for_turn
 from gateway.turn_context import TurnContext
+from gateway import run_turn_progress_full as full_progress
+from gateway import run_turn_progress_lifecycle as lifecycle
+from gateway.run_turn_progress_lifecycle import LifecycleProgress
 from hermes_cli.config import cfg_get
 from utils import is_truthy_value
 
@@ -203,11 +207,17 @@ def tool_log_line(ts: str, tool_name: str, preview: str | None) -> str:
 
 
 class GatewayTurnProgressMixin:
+    _ctx: TurnContext
+    _runner: GatewayRunner
+
+    @cached_property
+    def lifecycle(self) -> LifecycleProgress:
+        return LifecycleProgress(self)
 
     def _skip_discord_voice_consult_text_progress(self) -> bool:
         """True when this turn is a Grok Voice hand-off whose text stays out of the bound channel
         (no "running terminal" bubbles in #general for a spoken task; decided at turn start)."""
-        return getattr(self._ctx, "voice_consult_silent", False)  # ty: ignore[missing-attribute]
+        return getattr(self._ctx, "voice_consult_silent", False)
 
     # ── shared thread→loop plumbing ─────────────────────────────────────────────────────────
 
@@ -234,7 +244,7 @@ class GatewayTurnProgressMixin:
         q = self._ctx.progress_queue
         with suppress(Exception):
             while not q.empty():
-                q.get_nowait()
+                lifecycle.resolve_ack(q.get_nowait())
 
     def _track_progress_result(self, result) -> None:
         """Remember a delivered progress/status message id for end-of-turn cleanup."""
@@ -252,6 +262,11 @@ class GatewayTurnProgressMixin:
     # ── progress_callback (agent thread → progress queue) ───────────────────────────────────
 
     def progress_callback(self, event_type: str, tool_name: str | None = None, preview: str | None = None, args: dict | None = None, **kwargs):
+        with self.lifecycle.lock:
+            if self.lifecycle.open:
+                return self.progress_callback_open(event_type, tool_name, preview, args, **kwargs)
+
+    def progress_callback_open(self, event_type: str, tool_name: str | None = None, preview: str | None = None, args: dict | None = None, **kwargs):
         """Callback invoked by agent on tool lifecycle events."""
         ctx = self._ctx
         if local_viewer_turn(self):
@@ -408,6 +423,9 @@ class GatewayTurnProgressMixin:
             adapter = self._runner._delivery_adapter_for(ctx.source)
         except Exception:
             adapter = None
+        if full_progress.enabled(ctx):
+            full_progress.enqueue_full(ctx, tool_name, args, emoji)
+            return None
         code_full, code_short = self._progress_terminal_blocks(adapter, tool_name, args, emoji)
         verbose = ctx.progress_mode == "verbose"
         code = code_full if verbose else code_short
@@ -717,39 +735,26 @@ class GatewayTurnProgressMixin:
         owed_tail: Any = None
         owed_tail_failures: int = 0
         unconfirmed_edits: int = 0  # edits in a row that may not have landed (``_owe_unconfirmed_edit``)
+        pending_full_edit: bool = False
+        full_pending_entries: list[str] = dataclasses.field(default_factory=list)
+        full_suppressed: bool = False
+        full_unconfirmed: list[tuple[str, bool]] = dataclasses.field(default_factory=list)
+        last_full_edit_skipped: bool = False
+        skip_final_progress_edit: bool = False
 
     def _progress_edit_state(self, adapter) -> TurnRunner._ProgressEditState:
-        ctx = self._ctx
-        len_fn = adapter.message_len_fn if isinstance(adapter, BasePlatformAdapter) else len
-        try:
-            raw_limit = int(getattr(adapter, "MAX_MESSAGE_LENGTH", 4000) or 4000)
-        except Exception:  # health: allow BLE001 -- moved unchanged from run_turn_runner.py (main has the same handler): a plugin adapter's odd MAX_MESSAGE_LENGTH falls back to 4000
-            raw_limit = 4000
-        # Per-chat resolution (relay adapter fronting N platforms): cap and length unit follow the
-        # chat's underlying platform; native adapters return their scalar/property unchanged.
-        if isinstance(adapter, BasePlatformAdapter):
-            with suppress(Exception):
-                raw_limit = int(adapter.max_message_length_for_chat(ctx.source.chat_id) or 4000)
-                len_fn = adapter.message_len_fn_for_chat(ctx.source.chat_id)
-        return self._ProgressEditState(
-            adapter=adapter, progress_lines=[], progress_msg_id=None,
-            # "separate" = one message per tool (pre-v0.9 behavior)
-            can_edit=ctx.progress_grouping != "separate",
-            _progress_len_fn=len_fn,
-            # Leave room for platform quirks / formatting; tiny test adapters keep a usable limit.
-            _PROGRESS_TEXT_LIMIT=max(1, raw_limit - (64 if raw_limit > 128 else 0)),
-            # Overflow edits pass metadata (Telegram topic/thread routing) only when edit_message takes it.
-            _edit_accepts_metadata=bool(ctx._progress_metadata) and _accepts_keyword(adapter.edit_message, "metadata"),
-        )
+        return full_progress.make_edit_state(self, adapter, _accepts_keyword)
 
     async def _edit_progress_message(self, st, message_id: str, content: str):
-        ctx = self._ctx
-        kwargs = {"chat_id": ctx.source.chat_id, "message_id": message_id, "content": content}
-        if getattr(st.adapter, "REQUIRES_EDIT_FINALIZE", False):
-            kwargs["finalize"] = True
-        if st._edit_accepts_metadata:
-            kwargs["metadata"] = ctx._progress_metadata
-        result = await st.adapter.edit_message(**kwargs)
+        literal = full_progress.enabled(self._ctx)
+        if literal and _in_flood_window(st):
+            # Keep appending to the same pending edit, including on reset/drain.
+            return SendResult(success=False, error="flood_control", retryable=True)
+        result = await full_progress.edit_progress_message(self, st, message_id, content)
+        if literal:
+            st.flood_pending = False
+            if not result.success and _note_flood(st, result):
+                result.retryable = True  # never fall back to a fresh post during a penalty
         if result.success:
             st.unconfirmed_edits, st.shown = 0, (message_id, content)
         return result
@@ -913,12 +918,21 @@ class GatewayTurnProgressMixin:
 
     def _progress_absorb(self, st, raw) -> Any:
         """Fold a queue item into the bubble buffer; returns the line to render this tick."""
+        st.skip_final_progress_edit = False
         if isinstance(raw, tuple) and len(raw) == 3 and raw[0] == "__dedup__":
             _, base_msg, count = raw
-            if not st.progress_lines:
-                return base_msg
-            st.progress_lines[-1] = _append_progress_repeat_count(base_msg, count + 1)
-            return st.progress_lines[-1]
+            # A heartbeat or compression notice can follow the tool it counts.
+            previous = base_msg if count == 1 else _append_progress_repeat_count(base_msg, count)
+            updated = _append_progress_repeat_count(base_msg, count + 1)
+            for i in range(len(st.progress_lines) - 1, -1, -1):
+                line = st.progress_lines[i]
+                if not isinstance(line, lifecycle.LifecycleLine) and line == previous:
+                    st.progress_lines[i] = updated
+                    break
+            else:
+                # The original row rolled out. Keep the count for the next repeat.
+                st.progress_lines.append(updated)
+            return updated
         if isinstance(raw, _ToolAction):
             st.progress_lines = [line for line in st.progress_lines if not isinstance(line, _ToolAction)]
         st.progress_lines.append(raw)
@@ -926,7 +940,9 @@ class GatewayTurnProgressMixin:
 
     async def _flush_progress_edit(self, st) -> None:
         text = self._progress_text(st.progress_lines)
-        if st.can_edit and text and st.progress_msg_id and not _in_flood_window(st) and st.shown != (st.progress_msg_id, text):
+        if (st.can_edit and text and st.progress_msg_id and not _in_flood_window(st)
+                and st.shown != (st.progress_msg_id, text)
+                and not st.full_suppressed and not st.skip_final_progress_edit and full_progress.current(self)):
             with suppress(Exception):
                 await self._edit_progress_message(st, st.progress_msg_id, text)
 
@@ -940,6 +956,18 @@ class GatewayTurnProgressMixin:
         with suppress(queue.Empty):
             while True:
                 raw = ctx.progress_queue.get_nowait()
+                if lifecycle.is_marker(raw):
+                    # Flush earlier tools first. Never edit the failed target or render a receipt as text.
+                    try:
+                        if not await self._send_unsent_batch(st, lines):
+                            return
+                        lines = []
+                        full_progress.reset(st)
+                        with suppress(Exception):
+                            await lifecycle.send_marker(self, st, raw, draining=True)
+                    finally:
+                        lifecycle.resolve_ack(raw)  # also settle a marker abandoned before dispatch
+                    continue
                 if self._is_reset_marker(raw):
                     self._reset_progress_bubble(st)
                     continue
@@ -948,21 +976,32 @@ class GatewayTurnProgressMixin:
                     lines[-1] = line  # a repeat counter updates the line it counts
                 else:
                     lines.append(line)
+        if lines or st.flood_pending:
+            await self._send_unsent_batch(st, lines)
+
+    async def _send_unsent_batch(self, st, lines: list) -> bool:
         if not lines and st.flood_pending:
             lines = st.progress_lines[-1:]  # refused by flood control earlier and still owed
-        if _latest_only(ctx):
+        if _latest_only(self._ctx):
             lines = _unshown_lines(st, lines, actions=False)
         with suppress(Exception):
-            if not lines or _in_flood_window(st) or await self._owed_tail_blocks(st):
-                return
+            if st.full_suppressed or _in_flood_window(st) or await self._owed_tail_blocks(st):
+                return False
             for group in self._split_progress_groups(st, lines):
+                if not full_progress.current(self):
+                    return False
                 if not (await self._send_progress_text(st, self._progress_text(group))).success:
-                    return
+                    return False
+            return True
+        return False
 
     async def _drain_progress_on_cancel(self, st) -> None:
         ctx = self._ctx
         if not ctx._run_still_current() or self._agent_interrupted():
             self._drain_progress_queue()  # as in the loop: nothing renders after a stop
+            return
+        if full_progress.enabled(ctx):
+            await full_progress.drain(self, st)
             return
         if not st.can_edit:
             await self._flush_unsent_lines(st)
@@ -970,6 +1009,12 @@ class GatewayTurnProgressMixin:
         with suppress(Exception):
             while not ctx.progress_queue.empty():
                 raw = ctx.progress_queue.get_nowait()
+                if not full_progress.current(self):
+                    lifecycle.resolve_ack(raw)
+                    continue
+                if lifecycle.is_marker(raw):
+                    await lifecycle.send_marker(self, st, raw, draining=True)
+                    continue
                 if self._is_reset_marker(raw):
                     # Content-bubble marker during drain: close the current progress bubble
                     # and start a fresh one for tool lines that arrived after.
@@ -1073,6 +1118,10 @@ class GatewayTurnProgressMixin:
             return False
         if not self._ctx._run_still_current() or self._agent_interrupted():
             return False
+        if full_progress.enabled(self._ctx):
+            # The full controller owns the literal payload, receipts and pending edit.
+            await full_progress.flush_pending(self, st)
+            return True
         if st.owed_bubbles:
             pending = st.flood_pending
             result = await self._edit_progress_message(st, *st.owed_bubbles[0])
@@ -1099,6 +1148,13 @@ class GatewayTurnProgressMixin:
         return True
 
     async def send_progress_messages(self):
+        self.lifecycle.started.set()
+        try:
+            await self._send_progress_messages_open()
+        finally:
+            self._drain_progress_queue()
+
+    async def _send_progress_messages_open(self):
         ctx = self._ctx
         adapter = self._runner._delivery_adapter_for(ctx.source) if ctx.progress_queue else None
         if not adapter:
@@ -1117,7 +1173,7 @@ class GatewayTurnProgressMixin:
         try:
             await self._run_progress_loop(st)
         except asyncio.CancelledError:  # caught out here: the turn may end during any of the loop's sleeps
-            await self._drain_progress_on_cancel(st)
+            await lifecycle.settle_cancel(self, st)
 
     async def _run_progress_loop(self, st) -> None:
         ctx = self._ctx  # ty: ignore[missing-attribute]
@@ -1128,6 +1184,7 @@ class GatewayTurnProgressMixin:
                 if not ctx._run_still_current():
                     self._drain_progress_queue()
                     return
+                await full_progress.retry_pending_entries(self, st)
                 try:
                     raw = ctx.progress_queue.get_nowait()
                 except queue.Empty:
@@ -1138,10 +1195,20 @@ class GatewayTurnProgressMixin:
                 # Drain silently when interrupted: events queued in the window between tool parse
                 # and interrupt processing should not render as bubbles.
                 if self._agent_interrupted():
+                    lifecycle.resolve_ack(raw)
                     await asyncio.sleep(0)
                     continue
+                if lifecycle.is_marker(raw):
+                    await lifecycle.send_marker(self, st, raw)
+                    continue
                 if self._is_reset_marker(raw):
+                    if full_progress.enabled(ctx) and not await full_progress.reset_after_flush(self, st):
+                        continue
                     self._reset_progress_bubble(st)
+                    continue
+                if full_progress.enabled(ctx):
+                    # Opt-in thinking shares the bubble. Use the same literal path as the final drain.
+                    await full_progress.send_entry(self, st, full_progress.entry_text(raw))
                     continue
                 msg = self._progress_absorb(st, raw)
                 if _latest_only(ctx) and not ctx.progress_queue.empty():
@@ -1221,6 +1288,11 @@ class GatewayTurnProgressMixin:
     # REAL tool-call id — the name-correlated text events in progress_callback would duplicate cards and
     # mispair concurrent calls to the same tool.
     def native_tool_start_callback(self, call_id, tool_name, args):
+        with self.lifecycle.lock:
+            if self.lifecycle.open:
+                return self.native_tool_start_callback_open(call_id, tool_name, args)
+
+    def native_tool_start_callback_open(self, call_id, tool_name, args):
         """Queue an ID-correlated native progress start from the agent thread."""
         if not self._native_card_gate():
             return
@@ -1232,6 +1304,11 @@ class GatewayTurnProgressMixin:
         })
 
     def native_tool_complete_callback(self, call_id, tool_name, args, result):
+        with self.lifecycle.lock:
+            if self.lifecycle.open:
+                return self.native_tool_complete_callback_open(call_id, tool_name, args, result)
+
+    def native_tool_complete_callback_open(self, call_id, tool_name, args, result):
         """Queue the matching native completion using the real tool-call ID."""
         if not self._native_card_gate():
             return
@@ -1385,6 +1462,13 @@ class GatewayTurnProgressMixin:
             logger.debug("Failed to attach session title callback", exc_info=True)
 
     def _status_callback_sync(self, event_type: str, message: str) -> None:
+        if local_viewer_turn(self):
+            return self._status_callback_sync_open(event_type, message)
+        with self.lifecycle.lock:
+            if self.lifecycle.open:
+                return self._status_callback_sync_open(event_type, message)
+
+    def _status_callback_sync_open(self, event_type: str, message: str) -> None:
         from gateway.run import _prepare_gateway_status_message, _redact_gateway_user_facing_secrets, _send_or_update_status_coro
         from gateway.run_status_filter import status_chat_type
         from gateway.warning_notifications import is_warning_status, render_notification
@@ -1413,8 +1497,14 @@ class GatewayTurnProgressMixin:
         def present():
             if local_viewer_turn(self):
                 from agent.compaction.conversation_compression import compaction_status_kind
-                self._publish_execution("status.update", {"kind": compaction_status_kind(event_type, message),
+                cast("TurnRunner", self)._publish_execution("status.update", {"kind": compaction_status_kind(event_type, message),
                                                           "text": prepared})
+                return
+            from gateway.run import _COMPRESSION_PROGRESS_STATUS_RE
+            if (ctx.progress_queue is not None
+                    and lifecycle.enabled(ctx._status_adapter, ctx.source, ctx.progress_grouping, ctx._native_slack_task_cards)
+                    and _COMPRESSION_PROGRESS_STATUS_RE.search(prepared)):
+                ctx.progress_queue.put(("__append__", prepared))
                 return
             fut = self._schedule(
                 _send_or_update_status_coro(ctx._status_adapter, ctx._status_chat_id, status_key, prepared, ctx._status_thread_metadata),

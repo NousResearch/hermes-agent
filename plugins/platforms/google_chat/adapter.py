@@ -32,7 +32,7 @@ from gateway.platforms._shared import (
 )
 
 from .attachment_notes import undelivered_attachment_note
-from .cards import card_spec_to_cards_v2, format_message as _format_message
+from .cards import card_spec_to_cards_v2, chunk_text, format_literal_message, format_message as _format_message
 from .inbound_links import inbound_text
 
 
@@ -1201,8 +1201,14 @@ class GoogleChatAdapter(BasePlatformAdapter):
         thread_id = self._resolve_thread_id(reply_to, metadata, chat_id=chat_id)
         self.pause_typing_for_chat(chat_id)
         try:
-            # Format BEFORE chunking so the size limit applies to the rendered form.
-            chunks = self._chunk_text(self.format_message(content))
+            if (metadata or {}).get("_literal_text"):
+                # Full progress owns splitting and receipts. Never split a fenced payload again.
+                formatted = self.format_literal_message(content)
+                if len(formatted) > self.MAX_MESSAGE_LENGTH:
+                    return SendResult(success=False, error="literal message exceeds Google Chat limit")
+                chunks = [formatted] if content else []
+            else:
+                chunks = self._chunk_text(self.format_message(content))
             if not chunks:
                 return SendResult(success=False, error="empty message")
             last_result: Optional[SendResult] = None
@@ -1300,15 +1306,19 @@ class GoogleChatAdapter(BasePlatformAdapter):
             return result
         return await super().send_clarify(chat_id, question, choices, clarify_id, session_key, metadata)
 
-    async def edit_message(self, chat_id: str, message_id: str, content: str, *, finalize: bool = False) -> SendResult:
-        """Edit via ``messages.patch`` (required by the tool-progress / token-streaming
-        pipeline). ``finalize`` is unused: Chat's patch has no streaming lifecycle.
-        404/403 are non-success so the gateway falls back to ``send()``."""
+    async def edit_message(self, chat_id: str, message_id: str, content: str, *, finalize: bool = False,
+                           metadata: Optional[dict[str, Any]] = None) -> SendResult:
+        """Patch without a streaming lifecycle; 404/403 let the gateway fall back to send()."""
         if not message_id:
             return SendResult(success=False, error="missing message_id")
-        content = self.format_message(content)
-        if len(content) > _MAX_TEXT_LENGTH:
-            content = content[: _MAX_TEXT_LENGTH - 1] + "…"
+        if (metadata or {}).get("_literal_text"):
+            content = self.format_literal_message(content)
+            if len(content) > self.MAX_MESSAGE_LENGTH:
+                return SendResult(success=False, error="literal edit exceeds Google Chat limit")
+        else:
+            content = self.format_message(content)
+            if len(content) > _MAX_TEXT_LENGTH:
+                content = content[: _MAX_TEXT_LENGTH - 1] + "…"
         try:
             return await self._patch_message(message_id, {"text": content})
         except HttpError as exc:
@@ -1347,19 +1357,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
         return SendResult(success=True, message_id=resp.get("name", message_name))
 
     def _chunk_text(self, text: str) -> list[str]:
-        chunks: list[str] = []
-        remaining = text
-        while remaining:
-            if len(remaining) <= _MAX_TEXT_LENGTH:
-                chunks.append(remaining)
-                break
-            # Split on a newline near the cutoff when one exists past the midpoint.
-            cut = remaining.rfind("\n", 0, _MAX_TEXT_LENGTH)
-            if cut < _MAX_TEXT_LENGTH // 2:
-                cut = _MAX_TEXT_LENGTH
-            chunks.append(remaining[:cut])
-            remaining = remaining[cut:].lstrip()
-        return chunks
+        return chunk_text(text, _MAX_TEXT_LENGTH)
+
+    format_literal_message = staticmethod(format_literal_message)
 
     @classmethod
     def format_message(cls, content: str) -> str:

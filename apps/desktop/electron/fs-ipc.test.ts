@@ -37,6 +37,7 @@ vi.mock('./desktop-plugins-root', () => ({
 }))
 
 import { registerFsIpc } from './fs-ipc'
+import { sensitiveFileBlockReason, setSensitiveHermesHome } from './hardening'
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-fs-ipc-'))
 
@@ -346,5 +347,170 @@ describe('hermes:fs:rename', () => {
 
     await expect(rename(path.join(dir, 'a.txt'), 'A.txt')).rejects.toThrow('already exists')
     expect(fs.readdirSync(dir).sort()).toEqual(['A.txt', 'a.txt'])
+  })
+
+  // File reads refuse these by name, so another name would make them readable.
+  it.each([
+    ['.env', 'notes.txt'],
+    ['.env', '.env.example'],
+    ['.env', '.env\u200b'], // looks listed, but reads take it for another name
+    ['id_ed25519', 'key.txt'],
+    ['server.pem', 'server.txt']
+  ])('refuses to rename %s to %s', async (name, renamed) => {
+    const dir = folder(name)
+
+    await expect(rename(path.join(dir, name), renamed)).rejects.toMatchObject({ code: 'sensitive-file' })
+    expect(fs.readdirSync(dir)).toEqual([name])
+  })
+
+  // A listed name covers different things inside a folder: `.aws` one file, `keys.pem` nothing.
+  it.each([
+    ['.ssh', 'plain'],
+    ['.ssh', '.aws'],
+    ['.gnupg', 'keys.pem'],
+    ['.aws', '.env']
+  ])('refuses to rename the key folder %s to %s', async (name, renamed) => {
+    const dir = folder()
+    fs.mkdirSync(path.join(dir, name))
+
+    await expect(rename(path.join(dir, name), renamed)).rejects.toMatchObject({ code: 'sensitive-file' })
+    expect(fs.readdirSync(dir)).toEqual([name])
+  })
+
+  it('renames a folder whose listed name covers nothing inside it', async () => {
+    const dir = folder()
+    fs.mkdirSync(path.join(dir, '.env'))
+    fs.mkdirSync(path.join(dir, 'certs.pem'))
+
+    await rename(path.join(dir, '.env'), '.venv')
+    await rename(path.join(dir, 'certs.pem'), 'certs')
+
+    expect(fs.readdirSync(dir).sort()).toEqual(['.venv', 'certs'])
+  })
+
+  it('judges the item under its real parent folder', async () => {
+    const dir = folder()
+    fs.mkdirSync(path.join(dir, '.aws'))
+    fs.writeFileSync(path.join(dir, '.aws', 'credentials'), 'x')
+    fs.symlinkSync(path.join(dir, '.aws'), path.join(dir, 'cloud'), 'junction')
+
+    await expect(rename(path.join(dir, 'cloud', 'credentials'), 'notes')).rejects.toMatchObject({
+      code: 'sensitive-file'
+    })
+    expect(fs.readdirSync(path.join(dir, '.aws'))).toEqual(['credentials'])
+  })
+
+  it('judges the item under the folder name the caller used too', async () => {
+    const dir = folder()
+    fs.mkdirSync(path.join(dir, 'cloud'))
+    fs.writeFileSync(path.join(dir, 'cloud', 'credentials'), 'x')
+    fs.symlinkSync(path.join(dir, 'cloud'), path.join(dir, '.aws'), 'junction')
+
+    await expect(rename(path.join(dir, '.aws', 'credentials'), 'notes')).rejects.toMatchObject({
+      code: 'sensitive-file'
+    })
+    expect(fs.readdirSync(path.join(dir, 'cloud'))).toEqual(['credentials'])
+  })
+
+  it('still renames within the listed names, to a listed name, and inside a key folder', async () => {
+    const dir = folder('.env', '.env.example', 'notes.txt')
+    fs.mkdirSync(path.join(dir, '.ssh'))
+    fs.writeFileSync(path.join(dir, '.ssh', 'config'), 'x')
+
+    await rename(path.join(dir, '.env'), '.env.local')
+    await rename(path.join(dir, '.env.example'), '.env')
+    await rename(path.join(dir, 'notes.txt'), 'todo.txt')
+    await rename(path.join(dir, '.ssh', 'config'), 'config.bak')
+
+    expect(fs.readdirSync(dir).sort()).toEqual(['.env', '.env.local', '.ssh', 'todo.txt'])
+    expect(fs.readdirSync(path.join(dir, '.ssh'))).toEqual(['config.bak'])
+  })
+
+  it('refuses a new name for a Hermes folder that would uncover a credential store, and no other', async () => {
+    const home = folder('config.yaml')
+    fs.mkdirSync(path.join(home, 'auth'))
+    fs.writeFileSync(path.join(home, 'auth', 'google_oauth.json'), '{}')
+    fs.mkdirSync(path.join(home, 'profiles', 'work'), { recursive: true })
+    fs.writeFileSync(path.join(home, 'profiles', 'work', 'auth.json'), '{}')
+    fs.mkdirSync(path.join(home, 'logs'))
+    setSensitiveHermesHome(home)
+
+    try {
+      for (const target of [path.join(home, 'auth'), path.join(home, 'profiles'), home]) {
+        await expect(rename(target, 'old')).rejects.toMatchObject({ code: 'sensitive-file' })
+      }
+
+      // Still a profile, so its store keeps the rule.
+      await rename(path.join(home, 'profiles', 'work'), 'play')
+      await rename(path.join(home, 'logs'), 'old-logs')
+    } finally {
+      setSensitiveHermesHome(null)
+    }
+
+    expect(fs.readdirSync(home).sort()).toEqual(['auth', 'config.yaml', 'old-logs', 'profiles'])
+    expect(fs.readdirSync(path.join(home, 'profiles'))).toEqual(['play'])
+  })
+
+  it('refuses it for a link to where the stores are kept', async () => {
+    const home = folder()
+    const kept = folder('google_oauth.json')
+    fs.symlinkSync(kept, path.join(home, 'auth'), 'junction')
+    setSensitiveHermesHome(home)
+
+    try {
+      await expect(rename(path.join(home, 'auth'), 'old')).rejects.toMatchObject({ code: 'sensitive-file' })
+    } finally {
+      setSensitiveHermesHome(null)
+    }
+
+    expect(fs.readdirSync(home)).toEqual(['auth'])
+  })
+
+  it('sees a store created since the last read', async () => {
+    const parent = folder()
+    const home = path.join(parent, 'home')
+    fs.mkdirSync(home)
+    setSensitiveHermesHome(home)
+
+    try {
+      // A read fills the short-lived list of stores while there is none.
+      expect(sensitiveFileBlockReason(path.join(home, 'notes.txt'))).toBeNull()
+      fs.writeFileSync(path.join(home, 'auth.json'), '{}')
+
+      await expect(rename(home, 'old')).rejects.toMatchObject({ code: 'sensitive-file' })
+    } finally {
+      setSensitiveHermesHome(null)
+    }
+
+    expect(fs.readdirSync(parent)).toEqual(['home'])
+  })
+
+  // File links need a privilege on Windows.
+  it.skipIf(process.platform === 'win32')('refuses it for a folder on the way to a store that is linked to another place', async () => {
+    const home = folder()
+    const kept = folder('google-store.json', 'work-auth.json')
+    const work = path.join(kept, 'work')
+    fs.mkdirSync(work)
+    fs.mkdirSync(path.join(home, 'auth'))
+    fs.mkdirSync(path.join(home, 'profiles'))
+    fs.symlinkSync(work, path.join(home, 'profiles', 'work'), 'junction')
+
+    fs.symlinkSync(path.join(kept, 'google-store.json'), path.join(home, 'auth', 'google_oauth.json'))
+    fs.symlinkSync(path.join(kept, 'work-auth.json'), path.join(work, 'auth.json'))
+    setSensitiveHermesHome(home)
+
+    try {
+      for (const target of [path.join(home, 'auth'), path.join(home, 'profiles'), work]) {
+        await expect(rename(target, 'old'), target).rejects.toMatchObject({ code: 'sensitive-file' })
+      }
+
+      // The link is still a profile under its new name.
+      await rename(path.join(home, 'profiles', 'work'), 'play')
+    } finally {
+      setSensitiveHermesHome(null)
+    }
+
+    expect(fs.readdirSync(home).sort()).toEqual(['auth', 'profiles'])
+    expect(fs.readdirSync(path.join(home, 'profiles'))).toEqual(['play'])
   })
 })

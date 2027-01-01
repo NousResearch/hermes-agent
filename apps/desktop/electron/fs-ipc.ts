@@ -23,7 +23,7 @@ import {
 import { DESKTOP_PROFILE_NAME_RE } from './desktop-profile'
 import { readDirForIpc } from './fs-read-dir'
 import { gitRootForIpc } from './git-root'
-import { sensitiveFileBlockReason } from './hardening'
+import { hermesStoresUnder, sensitiveFileBlockReason } from './hardening'
 import { registerPluginFilesIpc } from './plugin-files-ipc'
 import { renameTargetTaken } from './plugin-files-ops'
 
@@ -38,6 +38,30 @@ export interface FsIpcDeps {
   resolveGitBinary: () => Promise<string | null>
   /** Ready the Git this build carries, if any; false when there is none to run. */
   unpackGit?: () => Promise<boolean>
+}
+
+// File reads refuse key files and secret stores by name, so a rename must not take one out of those
+// rules: `.env` renamed to `notes.txt` would open. Both names are judged by the rules reads use, under the
+// parent folder as given and under the real one, as reads do. A folder is judged by what its name covers
+// inside it (any file for `.ssh`, `credentials` for `.aws`) and by the Hermes stores in it.
+async function renameUnlistsReason(src: string, name: string): Promise<null | string> {
+  const parent = path.dirname(path.resolve(src))
+  const realParent = await fs.promises.realpath(parent).catch(() => parent)
+  const item = path.join(realParent, path.basename(src))
+  const folder = (await fs.promises.stat(item).catch(() => null))?.isDirectory()
+  const insides = folder ? ['any', 'credentials', ...hermesStoresUnder(item)] : ['']
+
+  for (const dir of new Set([realParent, parent])) {
+    for (const inside of insides) {
+      const reason = sensitiveFileBlockReason(path.join(dir, path.basename(src), inside))
+
+      if (reason && !sensitiveFileBlockReason(path.join(dir, name, inside))) {
+        return reason
+      }
+    }
+  }
+
+  return null
 }
 
 export function registerFsIpc({
@@ -282,6 +306,12 @@ export function registerFsIpc({
 
     if (dst === src) {
       return { path: dst }
+    }
+
+    const blocked = await renameUnlistsReason(src, name)
+
+    if (blocked) {
+      throw Object.assign(new Error(`Rename blocked for sensitive file: ${blocked}`), { code: 'sensitive-file' })
     }
 
     if (await renameTargetTaken(src, dst)) {

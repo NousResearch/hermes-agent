@@ -536,7 +536,8 @@ function normalizeSensitivePath(filePath) {
 let hermesHomes: string[] = []
 // Store targets only move when a home, profile or store is re-linked, so the
 // realpath sweep runs at most once per window instead of on every preview,
-// media-stream and image read (~17 realpaths per home and profile).
+// media-stream and image read (~17 realpaths per home and profile, one more per
+// store found). A folder rename always sweeps.
 const RELOCATED_STORES_TTL_MS = 1000
 let relocatedStoresCache: null | { at: number; stores: string[] } = null
 
@@ -592,7 +593,8 @@ function isCredentialStoreRel(rel: string): boolean {
 // Where each home's and profile's stores really live: a symlinked profile home,
 // vault/ or auth.json puts the secret outside every registered root, so the
 // lexical match alone would let its real path through (Python's read guard
-// resolves the same targets).
+// resolves the same targets). The store's own path is listed too, as registered
+// and under its real folder: a folder rename breaks the link there, not at the target.
 function relocatedCredentialStores(): string[] {
   const now = Date.now()
 
@@ -600,7 +602,7 @@ function relocatedCredentialStores(): string[] {
     return relocatedStoresCache.stores
   }
 
-  const stores: string[] = []
+  const found = new Set<string>()
 
   for (const home of hermesHomes) {
     let profiles: string[] = []
@@ -613,18 +615,35 @@ function relocatedCredentialStores(): string[] {
 
     for (const base of [home, ...profiles]) {
       for (const rel of [...HERMES_CREDENTIAL_FILES, ...HERMES_CREDENTIAL_DIRS]) {
-        const real = realpathOrNull(path.join(base, rel))
+        const store = path.join(base, rel)
+        const real = realpathOrNull(store)
 
         if (real) {
-          stores.push(normalizeSensitivePath(real).replace(/\/+$/, ''))
+          const folder = realpathOrNull(path.dirname(store)) ?? path.dirname(store)
+
+          for (const spelling of [store, path.join(folder, path.basename(store)), real]) {
+            found.add(normalizeSensitivePath(spelling).replace(/\/+$/, ''))
+          }
         }
       }
     }
   }
 
+  const stores = [...found]
   relocatedStoresCache = { at: now, stores }
 
   return stores
+}
+
+/** The Hermes credential stores that exist now under `dir`, as paths inside it. Looks at the
+ *  disk again, so a store created since the last read counts. */
+function hermesStoresUnder(dir: string): string[] {
+  const root = normalizeSensitivePath(dir).replace(/\/+$/, '')
+  relocatedStoresCache = null
+
+  return relocatedCredentialStores()
+    .filter(store => store.startsWith(`${root}/`))
+    .map(store => store.slice(root.length + 1))
 }
 
 function hermesCredentialStoreReason(normalized: string): null | string {
@@ -1270,6 +1289,7 @@ export {
   encryptDesktopSecret,
   errorCode,
   errorMessage,
+  hermesStoresUnder,
   homeRelativeAttachmentCandidates,
   isMissingFileError,
   missingFileResult,

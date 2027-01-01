@@ -48,15 +48,18 @@ class TestSave:
         assert "interval: 30m" in text and "grace: 15m" in text and "---" in text
         assert text.rstrip().endswith("check the deploy")
 
-    def test_saving_again_replaces(self, hermes_home):
+    def test_saving_over_an_existing_name_needs_force(self, hermes_home):
         from hermes_cli.loops import _loops_dir, dispatch_loop_command
 
         mgr = _mgr()
         mgr.set("check the deploy", interval_seconds=1800)
         dispatch_loop_command(mgr, "save deploy")
         mgr.set("other thing", interval_seconds=300)
-        out = dispatch_loop_command(mgr, "save deploy")
-        assert "Replaced loop file deploy.md" in out["output"]
+        refused = dispatch_loop_command(mgr, "save deploy")
+        assert "already exists" in refused["output"] and "--force" in refused["output"]
+        replaced = dispatch_loop_command(mgr, "save --force deploy")
+        assert "Replaced loop file deploy.md" in replaced["output"]
+        assert "other thing" in (_loops_dir() / "deploy.md").read_text(encoding="utf-8")
         assert len(list(_loops_dir().glob("deploy*"))) == 1
 
     def test_no_loop_to_save(self, hermes_home):
@@ -166,3 +169,38 @@ class TestList:
         out = dispatch_loop_command(_mgr(), "list")
         assert "deploy.md" in out["output"] and "every 30m" in out["output"]
         assert "static.md" in out["output"]
+
+
+class TestBrokenFiles:
+    def test_bad_interval_is_named_not_loaded(self, hermes_home):
+        from hermes_cli.loops import _loops_dir, dispatch_loop_command
+
+        _loops_dir().mkdir(parents=True, exist_ok=True)
+        (_loops_dir() / "broken.md").write_text("interval: banana\n---\nrun the thing\n", encoding="utf-8")
+        out = dispatch_loop_command(_mgr(), "load broken")
+        assert "is broken" in out["output"] and "interval" in out["output"]
+        assert "banana" in out["output"]
+
+    def test_a_broken_load_leaves_the_running_loop_alone(self, hermes_home):
+        from hermes_cli.loops import _loops_dir, dispatch_loop_command
+
+        _loops_dir().mkdir(parents=True, exist_ok=True)
+        (_loops_dir() / "broken.md").write_text("interval: banana\n---\nrun\n", encoding="utf-8")
+        mgr = _mgr()
+        mgr.set("keep me", interval_seconds=600)
+        out = dispatch_loop_command(mgr, "load broken")
+        assert "is broken" in out["output"]
+        assert mgr.state.prompt == "keep me" and mgr.state.status == "active"
+
+    def test_a_plain_orders_file_with_a_markdown_rule_is_read_whole(self, hermes_home):
+        from hermes_cli.heartbeat import load_orders
+        from hermes_cli.loops import _loops_dir, dispatch_loop_command
+
+        _loops_dir().mkdir(parents=True, exist_ok=True)
+        orders = "# Standing orders\n\n---\n\nRotate the logs and prune old sessions."
+        (_loops_dir() / "notes.md").write_text(orders, encoding="utf-8")
+        mgr = _mgr()
+        out = dispatch_loop_command(mgr, "load notes")
+        assert out["created"] is True
+        dormant, text = load_orders(mgr.state.prompt)
+        assert not dormant and text.strip() == orders

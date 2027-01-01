@@ -371,43 +371,64 @@ _PRESET_KEYS = ("interval", "times", "until", "forever", "later", "grace", "dela
 
 
 def _parse_loop_file(text: str) -> tuple[dict[str, str], str]:
-    """Split a ``loops/*.md`` file into its ``key: value`` header and its body (the orders)."""
+    """Split a ``loops/*.md`` file into its ``key: value`` header and the body (the orders).
+
+    A header exists only when every non-blank line above the first ``---`` is ``key: value`` with a
+    known loop-file key. Anything else up there (a Markdown heading or rule, prose) means the file
+    carries no header and the whole text is the orders body.
+    """
     lines = text.splitlines()
     fields: dict[str, str] = {}
-    body_start = len(lines)
+    sep = None
     for i, line in enumerate(lines):
         s = line.strip()
         if s == "---":
-            body_start = i + 1
+            sep = i
             break
+        if not s:
+            continue
         m = re.match(r"^([A-Za-z_]+)\s*:\s*(.*)$", s)
-        if m and m.group(1).lower() in _PRESET_KEYS:
-            fields[m.group(1).lower()] = m.group(2).strip()
-            continue
-        if not s or s.startswith("#"):
-            continue
-        body_start = i
-        break
-    body = "\n".join(lines[body_start:]).strip("\n")
+        if not m or m.group(1).lower() not in _PRESET_KEYS:
+            return {}, text.strip("\n")
+        fields[m.group(1).lower()] = m.group(2).strip()
+    if sep is None:
+        return {}, text.strip("\n")
+    body = "\n".join(lines[sep + 1:]).strip("\n")
     return fields, body
 
 
 def _loop_spec_from_fields(fields: dict[str, str], body: str, path) -> dict[str, Any]:
-    """A parsed loop file -> a ``set()`` spec. Live loops point at the file (body re-read every wakeup)."""
+    """A parsed loop file -> a ``set()`` spec. Live loops point at the file (body re-read every wakeup).
+
+    Raises ``ValueError`` (with the offending value) when a field cannot be read, so ``/loop load`` can
+    name the fault instead of starting a loop from garbage.
+    """
     def _truthy(key: str) -> bool:
         return (fields.get(key) or "").strip().lower() in {"true", "1", "yes", "on"}
 
     interval = (fields.get("interval") or "").strip()
-    iv = None if interval.lower() in {"", "self-paced", "selfpaced", "none"} else parse_interval_token(interval)
+    if interval.lower() in {"", "self-paced", "selfpaced", "none"}:
+        iv = None
+    else:
+        iv = parse_interval_token(interval)
+        if iv is None:
+            raise ValueError(f"interval {interval!r} is not a duration like 30m (or 'self-paced')")
     grace_raw = (fields.get("grace") or "").strip().lower()
     if grace_raw in {"on", "all", "true", "yes"}:
         grace: Optional[int] = -1
     elif grace_raw:
         grace = parse_interval_token(grace_raw)
+        if grace is None:
+            raise ValueError(f"grace {grace_raw!r} is not a duration like 15m (or 'on')")
     else:
         grace = None
     delay_raw = (fields.get("delay") or "").strip()
+    delay = parse_interval_token(delay_raw) if delay_raw else None
+    if delay_raw and delay is None:
+        raise ValueError(f"delay {delay_raw!r} is not a duration like 3h")
     times_raw = (fields.get("times") or "").strip()
+    if times_raw and not times_raw.isdigit():
+        raise ValueError(f"times {times_raw!r} is not a whole number")
     live = (fields.get("live") or "true").strip().lower() not in {"false", "0", "no", "off", "static"}
     orders = (fields.get("orders") or "").strip()
     if orders:
@@ -424,7 +445,7 @@ def _loop_spec_from_fields(fields: dict[str, str], body: str, path) -> dict[str,
         "forever": _truthy("forever"),
         "later": _truthy("later"),
         "grace": grace,
-        "delay": parse_interval_token(delay_raw) if delay_raw else None,
+        "delay": delay,
     }
 
 
@@ -469,19 +490,30 @@ def _save_loop_file(name: str, spec: dict[str, Any]) -> Optional[str]:
         body = prompt
     text = "\n".join(lines) + "\n---\n" + body + ("\n" if body else "")
     existed = path.exists()
+    tmp = path.with_name(path.name + ".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)  # atomic: a crash mid-write leaves the old file, never half of the new one
     except Exception:
         logger.debug("loop file write failed", exc_info=True)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
         return None
     return "replaced" if existed else "saved"
 
 
 def _loop_save(mgr: "LoopManager", name: str) -> dict[str, Any]:
-    """``/loop save <name>`` — snapshot the running loop into ``loops/<name>.md``."""
+    """``/loop save [--force] <name>`` — snapshot the running loop into ``loops/<name>.md``."""
+    tokens = (name or "").split()
+    force = "--force" in tokens
+    tokens = [tok for tok in tokens if tok != "--force"]
+    name = " ".join(tokens)
     if not name:
-        return {"output": "Usage: /loop save <name> — writes $HERMES_HOME/loops/<name>.md.", "created": False}
+        return {"output": "Usage: /loop save <name> — writes $HERMES_HOME/loops/<name>.md "
+                          "(add --force to replace an existing file).", "created": False}
     path = _loop_file_path(name)
     if path is None:
         return {"output": f"/loop save: {name!r} is not a usable loop-file name (letters, digits, . _ - only).",
@@ -489,12 +521,15 @@ def _loop_save(mgr: "LoopManager", name: str) -> dict[str, Any]:
     s = mgr.state
     if s is None or s.status not in {"active", "paused"}:
         return {"output": "No loop to save — start one with /loop first.", "created": False}
-    spec = _load_last_loop() or {}
-    if not spec.get("prompt") or spec.get("prompt") != s.prompt:
-        spec = {"prompt": s.prompt,
-                "interval_seconds": None if s.mode == "self_paced" else int(s.interval_seconds),
-                "times": s.times, "until": s.until, "forever": bool(not s.max_ticks),
-                "later": False, "grace": int(getattr(s, "grace_seconds", 0) or 0), "delay": None}
+    if path.exists() and not force:
+        return {"output": f"Loop file {path.name} already exists — /loop save --force {name} replaces it.",
+                "created": False}
+    # The saved spec is the loop that is running now — never the last-loop record (that one is
+    # profile-wide and may be a different chat's loop with the same prompt).
+    spec = {"prompt": s.prompt,
+            "interval_seconds": None if s.mode == "self_paced" else int(s.interval_seconds),
+            "times": s.times, "until": s.until, "forever": bool(not s.max_ticks),
+            "later": False, "grace": int(getattr(s, "grace_seconds", 0) or 0), "delay": None}
     result = _save_loop_file(name, spec)
     if result is None:
         return {"output": f"/loop save: could not write {path.name} (see logs).", "created": False}
@@ -529,7 +564,11 @@ def _loop_load(mgr: "LoopManager", name: str, route: Optional[dict[str, str]] = 
     """``/loop load <name>`` (alias ``recall``) — start a saved loop file."""
     if not name:
         return _loop_list()
-    spec = _read_loop_file(name)
+    try:
+        spec = _read_loop_file(name)
+    except ValueError as exc:
+        return {"output": f"Loop file {name!r} is broken: {exc} — nothing started, the running loop was left alone.",
+                "created": False}
     if spec is None:
         return {"output": f"No saved loop {name!r}. Try /loop list.", "created": False}
     if not spec.get("prompt"):

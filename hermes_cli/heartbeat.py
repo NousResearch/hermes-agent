@@ -113,9 +113,16 @@ def read_heartbeat_file(path: Path) -> str:
         raise ValueError(f"orders file read failed: {path} ({exc})") from exc
 
 
+_LOOP_FILE_KEYS = ("interval", "times", "until", "forever", "later", "grace", "delay", "live",
+                   "orders", "prompt")
+
+
 def loop_file_body(path: Path, text: str) -> str:
-    """The body of a ``$HERMES_HOME/loops/<name>.md`` loop file — a key: value header above ``---`` is
-    spec, not orders, so file mode only ever reads what follows it."""
+    """The body of a ``$HERMES_HOME/loops/<name>.md`` loop file — a ``key: value`` header above a
+    ``---`` line is spec, not orders, so file mode only ever reads what follows it.
+
+    The header counts only when every non-blank line above the separator is ``key: value`` with a known
+    loop-file key; a plain orders file that happens to contain a Markdown rule is returned whole."""
     try:
         if path.parent.name != "loops":
             return text
@@ -124,7 +131,13 @@ def loop_file_body(path: Path, text: str) -> str:
     lines = text.splitlines(keepends=True)
     for i, line in enumerate(lines):
         if line.strip() == "---":
-            return "".join(lines[i + 1:]).lstrip("\n")
+            head = [ln.strip() for ln in lines[:i] if ln.strip()]
+            if head and all(
+                (m := re.match(r"^([A-Za-z_]+)\s*:", ln)) and m.group(1).lower() in _LOOP_FILE_KEYS
+                for ln in head
+            ):
+                return "".join(lines[i + 1:]).lstrip("\n")
+            return text
     return text
 
 

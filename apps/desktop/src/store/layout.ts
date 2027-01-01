@@ -13,6 +13,7 @@ import {
   restoreHiddenTreeSideTabs,
   restoreMinimizedTreeSide,
   restoreTreePane,
+  revealTreePane,
   rootRow,
   setTreeGroupMinimized,
   setTreeSideCollapsed,
@@ -826,6 +827,9 @@ export const $revealInTreeRequest = atom<null | string>(null)
 
 export function revealFileInTree(path: string): void {
   setFileBrowserOpen(true)
+  // The Files pane can already be open but sitting behind Preview or Review in
+  // the same group, so also bring its tab to the front.
+  revealTreePane(FILES_PANE_ID)
   $revealInTreeRequest.set(path)
 }
 

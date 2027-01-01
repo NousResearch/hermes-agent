@@ -2,7 +2,8 @@
 
 Captures ``x-ratelimit-{limit,remaining,reset}-{requests,tokens}[-1h]``
 headers (Nous Portal format, also used by OpenRouter / OpenAI-compatible APIs)
-and formats them for the /usage slash command. Reset values are seconds.
+and formats them for the /usage slash command. Reset values are seconds
+or OpenAI-style durations ("6m0s", "20ms").
 """
 
 from __future__ import annotations
@@ -10,6 +11,8 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
+
+from agent.provider_error_resets import _duration_string_seconds
 
 # (state attribute, header tag) for the four windows.
 _BUCKET_TAGS = (
@@ -97,7 +100,7 @@ def parse_rate_limit_headers(headers: Mapping[str, str], provider: str = "") -> 
         attr: RateLimitBucket(
             limit=_safe_int(lowered.get(f"x-ratelimit-limit-{tag}")),
             remaining=_safe_int(lowered.get(f"x-ratelimit-remaining-{tag}")),
-            reset_seconds=_safe_float(lowered.get(f"x-ratelimit-reset-{tag}")),
+            reset_seconds=_duration_string_seconds(str(lowered.get(f"x-ratelimit-reset-{tag}"))) or 0.0,
             captured_at=now,
         )
         for attr, tag in _BUCKET_TAGS

@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
+import { preferredScrollBehavior } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { recordIaAction } from '@/store/ia-metrics'
@@ -207,7 +208,7 @@ export function ArtworkPicker({
       return
     }
 
-    el.scrollBy({ behavior: 'smooth', left: direction * 280 })
+    el.scrollBy({ behavior: preferredScrollBehavior(), left: direction * 280 })
   }
   return (
     <div className="discovery-artworks-block">

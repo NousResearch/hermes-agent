@@ -4,6 +4,7 @@ import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { OverflowTip, Tip } from '@/components/ui/tooltip'
+import { preferredScrollBehavior } from '@/hooks/use-media-query'
 import { translateNow } from '@/i18n'
 import { subscribeRuntimeI18nLocale } from '@/i18n/runtime'
 import { isMetaClose, middleClickHandlers } from '@/lib/middle-click'
@@ -491,7 +492,7 @@ function useTabStripOverflow(scrollerRef: React.RefObject<HTMLDivElement | null>
       const step = Math.max(120, Math.round(el.clientWidth * 0.65)) * stepDirection
 
       if (typeof el.scrollBy === 'function') {
-        el.scrollBy({ behavior: 'smooth', left: step })
+        el.scrollBy({ behavior: preferredScrollBehavior(), left: step })
       } else {
         el.scrollLeft += step
       }

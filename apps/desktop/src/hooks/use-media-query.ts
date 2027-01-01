@@ -10,6 +10,8 @@ export const matchesQuery = (query: string) =>
  *  the OS setting can flip mid-session. */
 export const prefersReducedMotion = () => matchesQuery('(prefers-reduced-motion: reduce)')
 
+export const preferredScrollBehavior = (): ScrollBehavior => (prefersReducedMotion() ? 'auto' : 'smooth')
+
 export function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() => matchesQuery(query))
   // A size query is asked against the room left at the app's own scale (lib/layout-scale.ts).

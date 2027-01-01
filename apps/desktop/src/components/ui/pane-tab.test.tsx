@@ -218,6 +218,31 @@ describe('PaneTabStrip horizontal overflow & scrolling', () => {
     expect(list.scrollLeft).toBe(80)
   })
 
+  it('reads reduced motion at each click without remounting the strip', () => {
+    let reduced = false
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: reduced && query === '(prefers-reduced-motion: reduce)'
+    }))
+    render(
+      <PaneTabStrip>
+        <PaneTab active role="tab">
+          <PaneTabLabel>Browser</PaneTabLabel>
+        </PaneTab>
+      </PaneTabStrip>
+    )
+    const list = screen.getByRole('tablist')
+    stubOverflow(list, { clientWidth: 300, scrollLeft: 200, scrollWidth: 900 })
+    fireEvent.scroll(list)
+    flushFrame()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Scroll tabs right' }))
+    expect(list.scrollBy).toHaveBeenLastCalledWith(expect.objectContaining({ behavior: 'smooth' }))
+
+    reduced = true
+    fireEvent.click(screen.getByRole('button', { name: 'Scroll tabs left' }))
+    expect(list.scrollBy).toHaveBeenLastCalledWith(expect.objectContaining({ behavior: 'auto' }))
+  })
+
   it('shows left/right scroll buttons only on overflowing edges and scrolls without dragging', () => {
     const onStripPointerDown = vi.fn()
     render(

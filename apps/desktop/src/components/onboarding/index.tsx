@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { getGlobalModelOptions } from '@/hermes'
+import { preferredScrollBehavior } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 import { Check, ChevronDown, ChevronLeft, KeyRound, Loader2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
@@ -886,7 +887,7 @@ export function ApiKeyForm({
     setShowModelInput(false)
     setError(null)
     requestAnimationFrame(() => {
-      entryRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      entryRef.current?.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'center' })
       entryRef.current?.querySelector('input')?.focus()
     })
   }

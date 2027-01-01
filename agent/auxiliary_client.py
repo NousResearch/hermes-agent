@@ -3274,8 +3274,8 @@ def _without_reasoning_fields(kwargs: dict) -> Optional[dict]:
 # Tasks on a user-visible critical path (compression blocks resuming an oversized session; vision stalls the
 # serialised turn queue): a same-provider retry after a full-budget timeout costs another whole ``timeout``
 # window, so they skip straight to fallback, while cheap blips (a streaming-close, a 5xx) still retry (#54465).
-# Title generation joins them: its retries outlived the user's title timeout ~4x on a slow model (#89445, #66251).
-_TIMEOUT_NO_RETRY_TASKS = frozenset({"compression", "vision", "title_generation"})
+# Title generation and MoA advisors join them: retries outlived the user's timeout ~3-4x on a slow model (#89445, #173219).
+_TIMEOUT_NO_RETRY_TASKS = frozenset({"compression", "vision", "title_generation", "moa_reference"})
 
 
 def _should_skip_same_provider_retry(task: Optional[str], failure: aux_errors.Failure) -> bool:

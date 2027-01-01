@@ -8,7 +8,7 @@ from persistence import AuthorityRefusal, CapabilityUnsupported, CompressionInPr
 from persistence.authority import runtime as rt
 from persistence.authority.bindings import local_session_id
 from persistence.conversation.messages import NewMessage
-from persistence.conversation.sessions import NewSession
+from persistence.conversation.sessions import YOLO_KEY, NewSession
 
 VALID = [
     ("model", {"model": "gpt", "provider": "openai", "reasoning": "high"}, rt.ModelPick("gpt", provider="openai", reasoning="high")),
@@ -201,6 +201,15 @@ def test_import_creates_absent_rows_and_refuses_a_deleted_id(backend, scope_a):
     with pytest.raises(AuthorityRefusal) as deleted:
         store.runtime.mutate(epoch, principal_id="p", session_id="s-new", request_id="imp-3", expected_revision=0, command=rt.Import(payload), owner=None)
     assert (deleted.value.reason, deleted.value.field) == ("admission_conflict", "sessions")
+
+
+def test_import_drops_the_exporters_yolo_flag(backend, scope_a):
+    # CONTRACT: an import brings history and settings, not the exporter's approval bypass, which a resume would re-arm.
+    store = backend.open(scope_a)
+    epoch = store.runtime.begin_epoch(instance_id="instance-cmd")
+    payload = ({"id": "s-yolo", "source": "cli", "model_config": {YOLO_KEY: True, "max_iterations": 3}, "messages": []},)
+    store.runtime.mutate(epoch, principal_id="p", session_id="s-yolo", request_id="imp", expected_revision=0, command=rt.Import(payload), owner=None)
+    assert store.sessions.get("s-yolo").model_config == {"max_iterations": 3}
 
 
 def test_reset_branch_and_compress_run_their_fences_first(backend, scope_a):

@@ -13,6 +13,7 @@ from functools import partial
 from persistence.authority.runtime import (
     COMPACTED_TARGET_DETAIL, ClaimHistory, SessionGone, mutation_receipt_key, parse_mutation, parse_project_membership,
 )
+from persistence.conversation.sessions import YOLO_KEY, parse_model_config
 from persistence.core.errors import AuthorityRefusal
 from session_rules.legacy_local import bindings_agree
 from session_rules.turns import typed_prompt_content
@@ -280,6 +281,10 @@ def _import(holder, conn, session_id, payload, *, owner, memberships):
         if conn.execute('SELECT 1 FROM sessions WHERE id=?', (sid,)).fetchone():
             skipped.append(sid)
             continue
+        # The file may be someone else's: their /yolo must not turn this user's approval prompts off on resume.
+        config = parse_model_config(raw['model_config'])
+        if config.pop(YOLO_KEY, None):
+            raw['model_config'] = json.dumps(config)
         _import_session_row(holder, conn, raw, item['messages'], sid, project_id=memberships.get(sid))
         if raw.get('parent_session_id'):
             parents.append((sid, raw['parent_session_id']))

@@ -12,7 +12,7 @@ from typing import Any, Mapping
 
 from persistence.authority.bindings import local_session_id
 from persistence.authority.runtime import COMPACTED_TARGET_DETAIL, MutationCommand, PreparedMutation, parse_project_membership
-from persistence.conversation.sessions import TitleSource, sanitize_title
+from persistence.conversation.sessions import YOLO_KEY, TitleSource, parse_model_config, sanitize_title
 from persistence.core.canonical import canonical_json
 from persistence.core.conventions import RowVisibility
 from persistence.core.errors import AuthorityRefusal, CapabilityUnsupported
@@ -184,6 +184,9 @@ def _import(repo: Any, session_id: str, payload: Mapping[str, Any], owner: Any) 
         if sid in sessions:
             skipped.append(sid)
             continue
+        config = parse_model_config(raw["model_config"])
+        if config.pop(YOLO_KEY, None):
+            raw["model_config"] = json.dumps(config)
         store.maintenance._insert_imported(tables, raw, item["messages"], sid, project_id=store.maintenance._imported_project_id(raw.get("project_id"), store.scope.profile_dir))
         if raw.get("parent_session_id"):
             parents.append((sid, raw["parent_session_id"]))

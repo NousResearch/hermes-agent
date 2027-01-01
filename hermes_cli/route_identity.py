@@ -156,8 +156,9 @@ def pin_holds_for_sibling(pin: Any, configured_model: str, active_model: str, ba
 
     Only when the provider's catalog gives both models the same window and the pin does not exceed it:
     another window is another model's business, and a pin above the catalog corrects that one model.
-    A limit configured for *active_model* itself wins, and a custom endpoint's models are never compared
-    (the server decides each window). Offline, so a turn, its compaction and an idle meter agree.
+    Nothing else the user configured may touch either window or the route: only the configured built-in
+    provider counts, without a custom entry for its endpoint or a window override for either model.
+    Offline, so a turn, its compaction and an idle meter agree.
     *config* is the one the pin came from; ``None`` reads the active profile's."""
     if not isinstance(pin, int) or pin <= 0 or not (configured_model and active_model):
         return False
@@ -165,17 +166,28 @@ def pin_holds_for_sibling(pin: Any, configured_model: str, active_model: str, ba
         from agent import model_metadata
         from agent.context_default_record import last_defaulted_context_length
         from agent.model_metadata_http import offline
+        from agent.models_dev import _default_override_context
+        from hermes_cli.auth import resolve_provider
         from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+        from hermes_cli.config_providers import _entries_for_route
+        from hermes_cli.model_switch_providers import expand_default_alias
         url, name = str(base_url or ""), str(provider or "")
         if model_metadata._is_custom_endpoint(url) and not model_metadata._is_known_provider_base_url(url):
             return False
-        config = config if isinstance(config, dict) else load_config_readonly()
+        config = expand_default_alias(config if isinstance(config, dict) else load_config_readonly())
+        wanted = str(config["model"].get("provider") or "auto").strip().lower()
+        if "auto" in (wanted, name or "auto") or not resolve_provider(wanted) == resolve_provider(name) != "custom":
+            return False
         custom = get_compatible_custom_providers(config)
+        if any(_entries_for_route(url, custom, config)):
+            return False
         windows = set()
         with offline(config):
-            if model_metadata._config_override_context_length(active_model, url, name, custom) is not None:
+            if _default_override_context(name) is not None:
                 return False
             for model in (configured_model, active_model):
+                if model_metadata._config_override_context_length(model, url, name, custom) is not None:
+                    return False
                 windows.add(model_metadata.get_model_context_length(
                     model, base_url=url, provider=name, custom_providers=custom))
                 if last_defaulted_context_length() is not None:  # nobody knows this model

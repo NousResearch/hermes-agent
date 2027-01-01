@@ -158,7 +158,7 @@ def build_profile_parser(subparsers, *, cmd_profile: Callable) -> None:
 
     profile_setup = profile_subparsers.add_parser(
         "setup", help="Review or retry plugins for an installed Marketplace agent",
-        description="Check this agent's pinned plugins. In a terminal, review each change separately. "
+        description="Check this agent's plugins. In a terminal, review each change separately. "
                     "Without a terminal, only report status.")
     profile_setup.add_argument("profile_name", metavar="PROFILE", help="Installed local agent profile name")
 
@@ -178,7 +178,7 @@ def build_profile_parser(subparsers, *, cmd_profile: Callable) -> None:
     profile_validate = profile_subparsers.add_parser(
         "validate", help="Check an agent package before submitting it to the agent catalog",
         description="Run the agent catalog's admission checks on a package directory: its files, "
-            "distribution.yaml, listing, plugin refs and security scan. Reads files only; nothing in the "
+            "distribution.yaml, listing, plugins and security scan. Reads files only; nothing in the "
             "package is run or installed. Exits 1 when a check fails.")
     profile_validate.add_argument("path", help="Package directory (the one holding distribution.yaml)")
     profile_validate.add_argument(

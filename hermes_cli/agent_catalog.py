@@ -105,15 +105,14 @@ class ConnectorDecl(ConnectorRequirement):
 
 
 class PluginDecl(_Declaration, extra="forbid"):
-    # Old feeds described optional dependencies without pinning anything.
-    # They remain readable but are never upgraded to an installable pin.
     name: Slug
+    # Older feeds and packages carry a ref. It stays readable and is never installed.
     ref: str = Field(
         default="", pattern=r"^[0-9a-f]{40}$", exclude_if=lambda ref: not ref
     )
     title: str = ""
     description: str = ""
-    required: StrictBool = Field(default_factory=lambda data: bool(data.get("ref")))
+    required: StrictBool = True
 
 
 class McpServerDecl(McpServerRequirement):
@@ -272,19 +271,14 @@ def _valid_source(entry: AgentCatalogEntry) -> bool:
 
 
 def _reviewed_plugins(
-    plugins: list[PluginDecl], *, pinned: bool = False, live: bool = False
+    plugins: list[PluginDecl], *, live: bool = False
 ) -> list[PluginDecl]:
-    """Require a listed, unrecalled plugin and an exact ref. Never fetch unless ``live`` is set
-    (for pinned Add/Update reads), never substitute a ref, or trust package copy.
-
-    Like a plugin pack, the agent keeps its own ref: the catalog may have reviewed a newer
-    commit since, and that must not take every agent using the plugin off the list."""
+    """Require a listed, unrecalled plugin. Never fetch unless ``live`` is set
+    (for pinned Add/Update reads), or trust package copy."""
     if not plugins:
         return []
     if len({p.name for p in plugins}) != len(plugins):
         raise ValueError("Duplicate plugin declaration")
-    if not pinned and not any(p.ref for p in plugins):
-        return plugins
     removed = (
         plugin_catalog.resolved_removed_entries()
         if live
@@ -293,11 +287,6 @@ def _reviewed_plugins(
     result = []
     cached = None
     for plugin in plugins:
-        if not plugin.ref:
-            if pinned:
-                raise ValueError("Marketplace plugins need a reviewed catalog pin")
-            result.append(plugin)
-            continue
         # Avoid loading thousands of unrelated entries on every offline card read.
         path = plugin_catalog.get_catalog_dir() / f"{plugin.name}.yaml"
         item = (
@@ -839,11 +828,7 @@ def read_market_package(root: Path, entry: AgentCatalogEntry) -> AgentPackage:
             package = _distribution_package(root)
             _verify_distribution(root, package, entry)
             package = package.model_copy(
-                update={
-                    "plugins": _reviewed_plugins(
-                        package.plugins, pinned=True, live=True
-                    )
-                }
+                update={"plugins": _reviewed_plugins(package.plugins, live=True)}
             )
         else:
             package = _legacy_package(root, entry)
@@ -920,10 +905,8 @@ def catalog_entries_payload(*, live: bool = True) -> list[dict[str, Any]]:
         card = entry.model_dump(
             by_alias=True, exclude={"mcp_servers", "routines", "plugins"}
         )
-        card["plugins"] = [
-            p.model_dump(exclude=set() if p.ref else {"ref", "title"})
-            for p in entry.plugins
-        ]
+        # Setup resolves the commit. An older Desktop refuses a preview whose ref differs from it.
+        card["plugins"] = [p.model_dump(exclude={"ref"}) for p in entry.plugins]
         card["mcpServers"] = [
             server.model_dump(
                 include={

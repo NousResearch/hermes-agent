@@ -195,9 +195,16 @@ def test_legacy_add_uses_owner_tool_choices_not_declared_toolsets(market):
 
 def test_install_contract_and_paused_routine(market, monkeypatch):
     from cron import jobs
+    from hermes_cli import plugin_catalog
     from hermes_cli.marketplace.install import install_agent
 
     _, home, catalog = market
+    listed = catalog.parent / "plugin-catalog"
+    listed.mkdir()
+    (listed / "charts.yaml").write_text(
+        json.dumps({"name": "charts", "repo": "https://example.org/charts", "sha": "b" * 40})
+    )
+    monkeypatch.setattr(plugin_catalog, "get_catalog_dir", lambda: listed)
     path = catalog / "daily-brief.yaml"
     manifest = catalog / "bundled/daily-brief/agent.yaml"
     tools = [
@@ -270,7 +277,7 @@ def test_install_contract_and_paused_routine(market, monkeypatch):
     assert meta is not None
     assert meta["catalog_requires"] == {
         "connectors": [{"slug": "mail", "required": True}],
-        "plugins": [{"name": "charts", "required": False}],
+        "plugins": [{"name": "charts", "required": True}],
         "mcp_servers": [
             {"name": "wire", "required": True},
             {"name": "summary", "required": False},

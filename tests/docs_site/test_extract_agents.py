@@ -280,7 +280,7 @@ def test_explicit_contract_in_community_entry(mod, tmp_path):
         job="Write notes.",
         not_my_job="Send notes.",
         connectors=[{"slug": "notes"}],
-        plugins=[{"name": "editor", "ref": "c" * 40, "required": True}],
+        plugins=[{"name": "editor", "required": True}],
         mcp_servers=[{"name": "search", "command": "search", "args": ["notes"]}],
         env_requires=[{"name": "NOTES_DIR"}],
         playbooks=[{"name": "brief", "title": "Brief"}],
@@ -334,11 +334,11 @@ def test_distribution_publishes_one_complete_preview_in_both_feeds(
         version="1.0.0",
         tags=["studio"],
     )
-    pins = []
+    deps = []
     if with_plugins:
         for name, char in [("draw", "a"), ("paint", "b"), ("sound", "c")]:
             _plugin(tmp_path / "plugin-catalog", name, char * 40)
-            pins.append({"name": name, "ref": char * 40, "required": name != "sound"})
+            deps.append({"name": name, "required": name != "sound"})
     job = {"id": "audit", "name": "Audit", "schedule": "0 9 * * 1", "deliver": "local"}
     if not with_plugins:  # An on-demand pack needs no cron store.
         (bundle / "cron").mkdir()
@@ -382,9 +382,9 @@ def test_distribution_publishes_one_complete_preview_in_both_feeds(
         "marketplace": market,
         **setup,
     }
-    if pins:
+    if deps:
         dist["plugins"] = [
-            {k: v for k, v in p.items() if k != "required" or not v} for p in pins
+            {k: v for k, v in p.items() if k != "required" or not v} for p in deps
         ]
     (bundle / "distribution.yaml").write_text(yaml.safe_dump(dist), encoding="utf-8")
     out = tmp_path / "api"
@@ -395,7 +395,7 @@ def test_distribution_publishes_one_complete_preview_in_both_feeds(
         **card,
         **market,
         **setup,
-        "plugins": pins,
+        "plugins": deps,
         "requires_hermes": ">=0.19",
         "playbooks": [
             {"name": "review", "title": "Review", "description": "Check work."}
@@ -425,7 +425,8 @@ def test_distribution_publishes_one_complete_preview_in_both_feeds(
 
 def test_removed_and_unreviewed_entries_never_reach_either_feed(mod, tmp_path):
     _write_entry(tmp_path, "new-name", repo="https://github.com/example/old.git")
-    _write_entry(tmp_path, "no-ref", plugins=[{"name": "draw"}])
+    _write_entry(tmp_path, "unlisted", plugins=[{"name": "draw"}])
+    _write_entry(tmp_path, "pinned", plugins=[{"name": "draw", "ref": "c" * 40}])
     _write_entry(tmp_path, "gone")
     (tmp_path / "removed.yaml").write_text(
         "removed:\n- name: gone\n  repo: https://github.com/Example/OLD\n"

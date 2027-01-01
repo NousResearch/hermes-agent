@@ -26,7 +26,7 @@ PIN = "b" * 40
 
 @pytest.fixture
 def package(tmp_path, monkeypatch):
-    """The documented example, with its plugin at the commit a fixture plugin catalog reviews."""
+    """The documented example, with its plugin listed in a fixture plugin catalog."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     plugins = tmp_path / "plugin-catalog"
     plugins.mkdir()
@@ -36,7 +36,6 @@ def package(tmp_path, monkeypatch):
     monkeypatch.setattr(plugin_catalog, "load_catalog_cached", list)
     root = tmp_path / "palette-notes"
     shutil.copytree(EXAMPLE / "palette-notes", root)
-    _edit(root, lambda data: data["plugins"][0].update(ref=PIN))
     return root
 
 
@@ -101,10 +100,6 @@ def test_every_official_agent_passes_with_nothing_new_to_explain(name, tmp_path,
     shutil.copytree(ROOT / "agent-catalog/bundled" / name, root, ignore=skip)
     entry = shutil.copy(ROOT / f"agent-catalog/{name}.yaml", root.parents[1])
     failed, warnings = _failed(root, Path(entry))
-    manifest = yaml.safe_load((root / "distribution.yaml").read_text(encoding="utf-8"))
-    # Only admission asks for a plugin's newest pin. A listed agent keeps its own while the plugin stays reviewed.
-    if all(agent_validate._reviewed_shas(plugin["name"]) for plugin in manifest.get("plugins", [])):
-        failed.pop("plugin refs", None)
     old = ("MCP server", "skill scan caution")
     assert failed == {} and not [w for w in warnings if not w.startswith(old)]
 
@@ -514,9 +509,17 @@ def test_a_skill_needs_a_folder_of_its_own(package):
     assert _failed(package)[0]["file names"].endswith("with a SKILL.md: skills/SKILL.md, skills/loose.md")
 
 
-def test_a_plugin_must_be_at_its_reviewed_commit_at_admission(package):
-    _edit(package, lambda data: data["plugins"][0].update(ref="c" * 40))
-    assert "accent-picker" in _failed(package)[0]["plugin refs"]
+def test_a_plugin_ref_fails_admission_even_at_the_reviewed_commit(package):
+    pinned = [{"name": "accent-picker", "ref": PIN, "required": False}]
+    problem = "remove ref, an agent gets the plugin catalog's current version: accent-picker"
+    assert _failed(package, _listing(package, PIN, plugins=pinned))[0]["listing matches package"] == problem
+    _edit(package, lambda data: data.update(plugins=pinned))
+    assert _failed(package)[0]["plugins"] == problem
+
+
+def test_an_unlisted_plugin_fails_validation(package):
+    _edit(package, lambda data: data["plugins"][0].update(name="nowhere"))
+    assert "nowhere" in _failed(package)[0]["plugins"]
 
 
 def test_a_reserved_name_fails(package):
@@ -569,7 +572,6 @@ def _listing(package, sha, **changes):
     text = (EXAMPLE / "palette-notes.yaml.in").read_text(encoding="utf-8")
     data = yaml.safe_load(text)
     data.update(maintainer="me", repo="https://github.com/o/r", sha=sha, subdir="")
-    data["plugins"][0]["ref"] = PIN
     data.update(changes)
     path = package.parent / "agent-catalog/palette-notes.yaml"
     path.parent.mkdir(exist_ok=True)
@@ -627,4 +629,4 @@ def test_a_revoked_shipped_skill_hash_fails_validation(package, tmp_path):
 def test_removed_plugin_fails_validation_without_catalog_entry(package, monkeypatch, removed_entry):
     monkeypatch.setattr(plugin_catalog, "cached_removed_entries", lambda: [removed_entry])
     failed, _ = _failed(package)
-    assert "plugin refs" in failed and "accent-picker" in failed["plugin refs"]
+    assert "plugins" in failed and "accent-picker" in failed["plugins"]

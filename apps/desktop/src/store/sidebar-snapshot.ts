@@ -29,8 +29,10 @@ import { atom } from 'nanostores'
 import type { HermesConnection } from '@/global'
 import { sshAgentKey, sshTargetKey } from '@/lib/connection-scoped'
 import { readKey, writeKey } from '@/lib/storage'
+import { clearClosedErrors } from '@/store/closed-errors'
 import { $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from '@/store/profile'
 import { $connection, $sessions, $unlistedSessionOwnerRows, setSessions, setSessionsLoading } from '@/store/session'
+import { primaryConnectionId } from '@/store/session-copy'
 import { $sessionTiles } from '@/store/session-states'
 import { rowsToSave } from '@/store/sidebar-draft-rows'
 import { launchesOnThisMachine } from '@/store/windows'
@@ -569,6 +571,37 @@ export function saveSidebarSnapshot(scopeKey: string, rows: readonly SessionInfo
   }
 }
 
+/** A row of a saved page with its machine named: the page's own machine is left out there. */
+function onPage(scopeKey: string, row: SessionInfo): SessionInfo {
+  const { machine } = scopeFromKey(scopeKey)
+  const [kind, id = ''] = machine.split(':')
+  // A remote the registry does not name is the window's primary only while that has no name either.
+  const unnamed = kind === 'remote' && !primaryConnectionId()
+
+  return row.connection_id || unnamed
+    ? row
+    : { ...row, connection_id: kind === 'registry' ? decodeURIComponent(id) : machine }
+}
+
+/** Take a chat out of every saved page. Only the scope on screen is rewritten as its list changes, so
+ *  the next launch or machine switch would paint a removed chat from another scope's page. */
+export function dropSidebarSnapshotRows(ids: readonly string[], removed: (row: SessionInfo) => boolean): void {
+  for (const { key } of readIndex()) {
+    const raw = readKey(key)
+
+    if (!raw || !ids.some(id => raw.includes(JSON.stringify(id)))) {
+      continue
+    }
+
+    const rows = decodeSidebarSnapshot(raw) ?? []
+    const kept = rows.filter(row => !removed(onPage(key, row)))
+
+    if (kept.length !== rows.length) {
+      saveSidebarSnapshot(key, kept)
+    }
+  }
+}
+
 /** Paint the cached page for `scopeKey` when the list is empty (or still this
  *  module's own snapshot) and mark the sidebar as quietly refreshing. Never
  *  replaces live rows. Returns the number of rows painted. */
@@ -715,6 +748,8 @@ function cancelSnapshotPersist(): void {
  *  event that invalidates all of this window's (machine, profile) caches: the
  *  next account's launch must not paint the previous account's chats. */
 export function clearAllSidebarSnapshots(): void {
+  // Every sign-out and account change comes through here, also those that stay on the page.
+  clearClosedErrors()
   cancelSnapshotPersist()
   lastSavedRowsByScope.clear()
   painted = { key: null, source: 'none' }

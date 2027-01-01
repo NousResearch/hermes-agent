@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator, model_validator
 
@@ -241,6 +241,12 @@ class GitPrListBody(BaseModel):
 class SessionPrScanBody(BaseModel):
     ids: list[str] = []
 
+
+class SessionLocateBody(BaseModel):
+    # Refused past the caps, never cut short: an id left out would read as looked for.
+    ids: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(max_length=200)
+    rows: bool = False
+
 class GitCommitBody(BaseModel):
     path: str
     message: str
@@ -253,6 +259,7 @@ class GitWorktreeAddBody(BaseModel):
     base: Optional[str] = None
     existingBranch: Optional[str] = None
     ignoreDiskSpace: bool = False  # create it even when the disk is below worktree_min_free_gb
+    initGit: StrictBool = False  # the user agreed to make a non-empty non-Git folder a repo
 
 class GitWorktreeRemoveBody(BaseModel):
     path: str
@@ -531,6 +538,10 @@ class SkillInstallRequest(BaseModel):
     profile: Optional[str] = None
 
 class SkillUninstallRequest(BaseModel):
+    name: str
+    profile: Optional[str] = None
+
+class SkillUpdateOneRequest(BaseModel):
     name: str
     profile: Optional[str] = None
 

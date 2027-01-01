@@ -46,6 +46,37 @@ it('leaves out protected text in the page, a shadow root and a frame, and keeps 
   expect(said().match(/Your code:\s+expires soon/g)).toHaveLength(3)
 })
 
+it('leaves out what a textarea says elsewhere when the preload knows it took over from a password box', () => {
+  document.getElementById('slot')!.innerHTML =
+    '<label for="pw">Now hunter2</label><textarea id="pw">hunter2</textarea><output for="pw">hunter2</output><p>Around it</p>'
+  const answer = (event: Event) => event.preventDefault()
+  window.addEventListener('hermes-was-password', answer, true)
+
+  try {
+    expect(said()).not.toContain('hunter2')
+    expect(said()).toContain('Around it')
+  } finally {
+    window.removeEventListener('hermes-was-password', answer, true)
+  }
+})
+
+it('asks the frames around a field before the field, so that the preload can listen there', () => {
+  const slot = document.getElementById('slot')!
+  const frame = frameIn(slot, '<label for="pw">Now hunter2</label><input id="pw" value="hunter2">')
+  const yes = (event: Event) => event.preventDefault()
+
+  const listen = (event: Event) =>
+    event.composedPath()[0] === frame && frame.contentWindow!.addEventListener('hermes-was-password', yes, true)
+
+  window.addEventListener('hermes-was-password', listen, true)
+
+  try {
+    expect(said()).not.toContain('hunter2')
+  } finally {
+    window.removeEventListener('hermes-was-password', listen, true)
+  }
+})
+
 it('hands back the way to a frame of another site and skips one that is not on show', () => {
   document.getElementById('slot')!.innerHTML =
     '<iframe src="https://ads.example/" style="display: none"></iframe><iframe src="https://pay.example/f?token=abc"></iframe>'

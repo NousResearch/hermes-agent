@@ -11,6 +11,7 @@ import logging
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from agent import auxiliary_error_policy as aux_errors
+from agent.backend_identity import client_credential
 
 logger = logging.getLogger("agent.auxiliary_client")
 
@@ -189,5 +190,5 @@ def candidate_ladder(
         raise failure.error
     aux._quarantine_fallback_candidate(
         task, fb_label, fb_provider, failure.error, base_url=destination.base_url, tag=tag, reason=reason,
-        model=failure.verdict.model or destination.model)
+        model=failure.verdict.model or destination.model, credential=client_credential(client))
     return None

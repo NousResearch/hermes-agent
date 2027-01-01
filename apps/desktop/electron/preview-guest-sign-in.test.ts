@@ -201,6 +201,22 @@ describe('watchPreviewGuestSignIn', () => {
     expect(shown()).not.toBeNull()
   })
 
+  it('takes one Cancel for every question the page has waiting, and asks again on its next load', () => {
+    const { arrive, challenge, guest, leave, sender, shown } = openTab()
+    const first = challenge(`${SITE}/api`, { type: 'xhr' })
+    const other = challenge(`${SITE}/logs`, { realm: 'logs', type: 'xhr' })
+
+    answerPreviewSignIn(sender, guest, shown()!.id, null)
+
+    expect(first.callback).toHaveBeenCalledExactlyOnceWith()
+    expect(other.callback).toHaveBeenCalledExactlyOnceWith()
+    expect(shown()).toBeNull()
+
+    leave()
+    arrive(`${SITE}/`)
+    expect(challenge(`${SITE}/logs`, { realm: 'logs', type: 'xhr' }).held).toBe(true)
+  })
+
   it.each([
     ['the tab closes', 'destroyed', undefined],
     ['the page goes elsewhere', 'did-start-navigation', { isMainFrame: true, isSameDocument: false }],

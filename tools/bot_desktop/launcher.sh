@@ -271,6 +271,8 @@ Xvnc "$DISPLAY" -geometry "$GEOM" -depth "$DEPTH" -dpi 96 \
   -desktop "hermes:$HERMES_BD_PROFILE" -auth "$XAUTHORITY" -nolisten tcp \
   -Log '*:stderr:30' 2> >(grep -v --line-buffered 'Could not resolve keysym' >&2) &
 XVNC_PID=$!
+# runtime.py's screen.lock stays with Xvnc alone: a program that outlives the screen must not hold it.
+if [[ -n "${HERMES_BD_LOCK_FD:-}" ]]; then exec {HERMES_BD_LOCK_FD}>&-; fi
 trap 'kill "$XVNC_PID" 2>/dev/null || true' EXIT
 for _ in $(seq 1 100); do
   xdpyinfo -display "$DISPLAY" >/dev/null 2>&1 && break

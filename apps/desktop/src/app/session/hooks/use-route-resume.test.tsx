@@ -3,6 +3,7 @@ import type { MutableRefObject } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ResumeExhaustedOverlay } from '@/app/chat/resume-exhausted-overlay'
+import { machineSignedIn } from '@/store/machine-sign-in'
 import {
   $resumeExhaustedSessionId,
   _resetSessionOwnerHintsForTests,
@@ -13,6 +14,7 @@ import type { SessionProfileRoute } from '@/store/session-request-router'
 import { markSelectionRestore } from '@/store/session-states'
 
 import { retryManualRouteResume, useRouteResume } from './use-route-resume'
+import { $historySignIn } from './use-session-actions/transcript-reauth'
 
 // The hook only arms the boot-restore one-shot; the listener consuming it lives
 // in the real store (covered by session-states.test.ts). Mock the module so the
@@ -885,6 +887,56 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
       delete window.document.documentElement.dataset.hermesDesktopHost
       _resetSessionOwnerHintsForTests({ storage: true })
       window.history.replaceState(null, '', '/#/')
+    }
+  })
+
+  it('does not re-drive resumeSession on primary reconnect while $historySignIn is latched for a signed-out remote (#178429)', () => {
+    const resumeSession = vi.fn(async () => undefined)
+    const props = strandedProps(resumeSession)
+
+    try {
+      const { rerender } = render(<RouteResumeHarness {...props} gatewayState="open" />)
+      expect(resumeSession).toHaveBeenCalledTimes(1)
+      resumeSession.mockClear()
+
+      // Only the chat's own prompt: a socket still open from before never marks its machine signed out.
+      $historySignIn.set({
+        connectionId: 'conn-oauth',
+        pending: false,
+        signIn: () => undefined,
+        storedSessionId: 'session-1'
+      })
+
+      // Unrelated primary gateway drop + reopen must NOT re-resume the latched remote chat.
+      rerender(<RouteResumeHarness {...props} gatewayState="reconnecting" />)
+      rerender(<RouteResumeHarness {...props} gatewayState="open" />)
+      expect(resumeSession).not.toHaveBeenCalled()
+
+      // An explicit Sign in / resume request still dispatches normally.
+      rerender(
+        <RouteResumeHarness
+          {...props}
+          gatewayState="open"
+          sessionResumeRequest={{
+            ownerRoute: { connectionId: 'conn-oauth', profile: 'default' },
+            sequence: 99,
+            sessionId: 'session-1'
+          }}
+        />
+      )
+      expect(resumeSession).toHaveBeenCalledTimes(1)
+      // The machine takes the sign-in: the prompt goes and a resume is requested.
+      $historySignIn.set({
+        connectionId: 'conn-oauth',
+        owner: { connectionId: 'conn-oauth', profile: 'default' },
+        pending: false,
+        signIn: () => undefined,
+        storedSessionId: 'session-1'
+      })
+      machineSignedIn('conn-oauth')
+      expect($historySignIn.get()).toBeNull()
+    } finally {
+      $historySignIn.set(null)
     }
   })
 })

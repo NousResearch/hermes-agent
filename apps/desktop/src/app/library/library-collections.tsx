@@ -1,9 +1,11 @@
 import { useStore } from '@nanostores/react'
 import { memo, useEffect, useRef, useState } from 'react'
 
+import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
 import { PathText } from '@/components/ui/path-text'
 import { PixelIcon } from '@/components/ui/pixel-icon'
+import { Tip } from '@/components/ui/tooltip'
 import { useSeenOnce } from '@/hooks/use-seen-once'
 import { desktopFsCacheKey } from '@/lib/desktop-fs'
 import { ExternalLink, hostPathLabel, urlSlugTitleLabel, useLinkTitle } from '@/lib/external-link'
@@ -15,12 +17,18 @@ import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { $widthClass } from '../redesign/breakpoints'
 import { PageCard } from '../redesign/page-section'
 
+import { ItemSourceButton } from './item-source-button'
 import { chatOfItem, itemOwner } from './library-actions'
+import { canAttachLibraryItem } from './library-attach'
 import { type LibraryCopy, useLibraryCopy } from './library-copy'
 import { readImageOnce } from './library-image-reads'
+import { KeepItemMenu } from './library-keep'
+import { useLibraryKeepCopy } from './library-keep-copy'
 import { LibraryRowMenu } from './library-row-menu'
+import { LibrarySelectBox, useLibraryDrag } from './library-selection'
 import { ItemFileActions, useItemRestores } from './library-versions'
 import { ShowItemInFolder } from './show-item-in-folder'
+import { useLibraryKeepContext } from './use-library-keep'
 
 export const formatItemTime = (timestamp: number) => fmtDayTime.format(new Date(timestamp))
 
@@ -118,16 +126,21 @@ interface ImageCardProps {
 
 /** 1163:18113: the thumbnail, the file name, then "chat · date". */
 export const ImageCard = memo(function ImageCard({ chat, item, onOpen }: ImageCardProps) {
+  const drag = useLibraryDrag(item, chat)
+
   return (
-    <button className="library-card" data-library-id={item.id} onClick={() => onOpen(item)} type="button">
-      <ItemThumb chat={chat} className="library-card-thumb" item={item} />
-      <span className="library-card-meta">
-        <span className="library-card-name">{item.label}</span>
-        <span className="library-card-sub">
-          {chat?.title ?? item.sessionTitle} · {formatItemTime(item.timestamp)}
+    <div className="library-card-slot" {...drag}>
+      <button className="library-card" data-library-id={item.id} onClick={() => onOpen(item)} type="button">
+        <ItemThumb chat={chat} className="library-card-thumb" item={item} />
+        <span className="library-card-meta">
+          <span className="library-card-name">{item.label}</span>
+          <span className="library-card-sub">
+            {chat?.title ?? item.sessionTitle} · {formatItemTime(item.timestamp)}
+          </span>
         </span>
-      </span>
-    </button>
+      </button>
+      <LibrarySelectBox item={item} />
+    </div>
   )
 })
 
@@ -141,19 +154,29 @@ export function ImageGrid({ chats, items, onOpen }: ImageGridProps) {
   return (
     <div className="library-grid">
       {items.map(item => (
-        <ImageCard chat={chatOfItem(chats, item)} item={item} key={item.id} onOpen={onOpen} />
+        <div className="library-card-frame" key={item.id}>
+          <ImageCard chat={chatOfItem(chats, item)} item={item} onOpen={onOpen} />
+          <KeepItemMenu item={item} />
+        </div>
       ))}
     </div>
   )
 }
 
 export function ItemGrid({ items, chats, onOpen }: ImageGridProps) {
+  const keep = useLibraryKeepContext()
+
   return (
     <div className="library-grid">
       {items.map(item => {
         const chat = chatOfItem(chats, item)
         if (item.kind === 'image') {
-          return <ImageCard chat={chat} item={item} key={item.id} onOpen={onOpen} />
+          return (
+            <div className="library-card-frame" key={item.id}>
+              <ImageCard chat={chat} item={item} onOpen={onOpen} />
+              <KeepItemMenu item={item} />
+            </div>
+          )
         }
         const card = (
           <>
@@ -169,20 +192,19 @@ export function ItemGrid({ items, chats, onOpen }: ImageGridProps) {
             </span>
           </>
         )
-        return item.kind === 'link' ? (
-          <ExternalLink className="library-card" href={item.href} key={item.id} title={item.value}>
-            {card}
-          </ExternalLink>
-        ) : (
-          <button
-            className="library-card"
-            data-library-id={item.id}
-            key={item.id}
-            onClick={() => onOpen(item)}
-            type="button"
-          >
-            {card}
-          </button>
+        return (
+          <div className="library-card-frame" key={item.id}>
+            {item.kind === 'link' ? (
+              <ExternalLink className="library-card" href={item.href} onClick={() => keep?.noteOpened(item)} title={item.value}>
+                {card}
+              </ExternalLink>
+            ) : (
+              <button className="library-card" data-library-id={item.id} onClick={() => onOpen(item)} type="button">
+                {card}
+              </button>
+            )}
+            <KeepItemMenu item={item} />
+          </div>
         )
       })}
     </div>
@@ -204,6 +226,8 @@ interface ItemTableProps {
   filter: ArtifactFilter
   onOpen: (item: ArtifactRecord) => void
   onOpenChat: (item: ArtifactRecord) => void
+  /** Attach a file row to the current unsent draft; absent = no attach action. */
+  onAttach?: (item: ArtifactRecord) => void
 }
 
 /** 1163:18155: type tag, name, location (path or URL), then the chat and its date. The name opens
@@ -214,28 +238,36 @@ interface ItemTableRowProps {
   /** Below 640 the location column is hidden: a menu column carries its actions. */
   compact: boolean
   copyPathLabel: string
+  attachLabel: string
   onOpen: (item: ArtifactRecord) => void
   onOpenChat: (item: ArtifactRecord) => void
+  onAttach?: (item: ArtifactRecord) => void
 }
 
 const ItemTableRow = memo(function ItemTableRow({
+  attachLabel,
   chat,
   compact,
   copyPathLabel,
   item,
+  onAttach,
   onOpen,
   onOpenChat
 }: ItemTableRowProps) {
   const link = item.kind === 'link'
+  const drag = useLibraryDrag(item, chat)
+  const keep = useLibraryKeepContext()
+  const noteOpened = () => keep?.noteOpened(item)
 
   return (
-    <tr>
+    <tr {...drag}>
       <td className="library-col-tag">
+        <LibrarySelectBox item={item} />
         <span className="library-tag">{itemTypeTag(item)}</span>
       </td>
       <td className="library-col-name">
         {link ? (
-          <ExternalLink className="library-row-open" href={item.href} title={item.value}>
+          <ExternalLink className="library-row-open" href={item.href} onClick={noteOpened} title={item.value}>
             <LinkName item={item} />
           </ExternalLink>
         ) : (
@@ -248,7 +280,12 @@ const ItemTableRow = memo(function ItemTableRow({
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="min-w-0 flex-1 truncate">
             {link ? (
-              <ExternalLink className="library-url hover:underline" href={item.href} title={item.value}>
+              <ExternalLink
+                className="library-url hover:underline"
+                href={item.href}
+                onClick={noteOpened}
+                title={item.value}
+              >
                 {hostPathLabel(item.value)}
               </ExternalLink>
             ) : (
@@ -265,13 +302,32 @@ const ItemTableRow = memo(function ItemTableRow({
           />
           {!link && <ShowItemInFolder chat={chat} item={item} />}
           <ItemFileActions chat={chat} item={item} />
+          {onAttach && canAttachLibraryItem(item) && (
+            <Tip label={attachLabel}>
+              <Button
+                aria-label={`${attachLabel}: ${item.label}`}
+                className="shrink-0"
+                onClick={() => onAttach(item)}
+                size="icon-xs"
+                variant="ghost"
+              >
+                <PixelIcon name="attachment" />
+              </Button>
+            </Tip>
+          )}
         </div>
       </td>
       <td className="library-col-chat">
-        <button className="library-chat-cell" onClick={() => onOpenChat(item)} type="button">
-          <span className="library-chat-title">{chat?.title ?? item.sessionTitle}</span>
-          <span className="library-chat-date">{formatItemTime(item.timestamp)}</span>
-        </button>
+        <div className="library-chat-line">
+          <button className="library-chat-cell" onClick={() => onOpenChat(item)} type="button">
+            <span className="library-chat-title">{chat?.title ?? item.sessionTitle}</span>
+            <span className="library-chat-date">{formatItemTime(item.timestamp)}</span>
+          </button>
+          <ItemSourceButton className="shrink-0" item={item} />
+        </div>
+      </td>
+      <td className="library-col-keep">
+        <KeepItemMenu item={item} />
       </td>
       {compact && (
         <td className="library-col-menu">
@@ -282,9 +338,10 @@ const ItemTableRow = memo(function ItemTableRow({
   )
 })
 
-export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTableProps) {
+export function ItemTable({ chats, filter, items, onAttach, onOpen, onOpenChat }: ItemTableProps) {
   const copy = useLibraryCopy()
   const compact = useStore($widthClass) === 'compact'
+  const { organize } = useLibraryKeepCopy()
 
   return (
     <PageCard className="library-table-card">
@@ -295,6 +352,7 @@ export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTabl
             <th className="library-col-name">{copy.columns.name}</th>
             <th className="library-col-location">{locationHeader(filter, copy)}</th>
             <th className="library-col-chat">{copy.columns.chat}</th>
+            <th aria-label={organize} className="library-col-keep" />
             {compact && (
               <th className="library-col-menu">
                 <span className="sr-only">{copy.columns.actions}</span>
@@ -305,11 +363,13 @@ export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTabl
         <tbody>
           {items.map(item => (
             <ItemTableRow
+              attachLabel={copy.attach.action}
               chat={chatOfItem(chats, item)}
               compact={compact}
               copyPathLabel={copy.copyPath}
               item={item}
               key={item.id}
+              onAttach={onAttach}
               onOpen={onOpen}
               onOpenChat={onOpenChat}
             />

@@ -297,7 +297,7 @@ Several categories of plugin bypass `plugins.enabled` — they're part of Hermes
 
 | Plugin kind | How it's activated instead |
 |---|---|
-| **Bundled platform plugins** (IRC, Teams, etc. under `plugins/platforms/`) | Auto-loaded so every shipped gateway channel is available. The actual channel turns on via `gateway.platforms.<name>.enabled` in `config.yaml`. |
+| **Bundled platform plugins** (LINE, Teams, etc. under `plugins/platforms/`) | Auto-loaded so every shipped gateway channel is available. The actual channel turns on via `gateway.platforms.<name>.enabled` in `config.yaml`. |
 | **Bundled backends** (image-gen providers under `plugins/image_gen/`, etc.) | Auto-loaded so the default backend "just works". Selection happens via `<category>.provider` in `config.yaml` (e.g. `image_gen.provider: openai`). |
 | **Memory providers** (`plugins/memory/`) | All discovered; exactly one is active, chosen by `memory.provider` in `config.yaml`. |
 | **Context engines** (`plugins/context_engine/`) | All discovered; one is active, chosen by `context.engine` in `config.yaml`. |
@@ -547,6 +547,10 @@ before applying plugin updates. It runs on the gateway's housekeeping thread, so
 never delays starting a session, and an offline check costs one warning.
 Code the scheduled check updates loads in new sessions; a running session keeps
 the code it already imported. The setting is per agent.
+
+**An open Desktop app needs no restart.** When a plugin is updated on the same computer, from a terminal or by
+auto-update, its page changes in every open window within about ten seconds. Other plugins and your chats are left
+alone. A window where you have typed something that is not sent yet keeps its page until the text is sent, cleared or closed.
 
 **Desktop connected to Hermes on another computer.** A plugin's page runs in the app, so Desktop keeps
 its own copy. When the plugin is updated on the other computer, from its terminal, by auto-update or from
@@ -1109,8 +1113,11 @@ The CLI reports these states:
 | `invalid manifest` | Enabled, but `plugin.yaml` cannot be parsed. `list --enabled` keeps this row; `--plain` and `--json` send the reason to stderr. | Yes | No |
 | `disabled` | Explicitly off — won't load even if also in `enabled` | (irrelevant) | Yes |
 | `not enabled` | Discovered but never opted in | No | No |
+| `missing` | Enabled, but its folder under `~/.hermes/plugins/` was deleted, so nothing loads | Yes | No |
 
 The default for a newly-installed or bundled plugin is `not enabled`. `hermes plugins list` shows these states so you can tell what's been explicitly turned off vs. what's just waiting to be enabled.
+
+For a `missing` plugin, `hermes plugins list` and `hermes doctor` print the command that reinstalls it. To forget it instead, run `hermes plugins remove <name>`, which also drops its settings, its sign-ins and its `plugins.enabled` entry.
 
 In a running session, `/plugins` shows which plugins are currently loaded.
 
@@ -1357,7 +1364,7 @@ This plugin API does not expose a public HTTP endpoint or CLI command for extern
 ## Plugin code inside the gateway
 
 :::caution[Legacy native API]
-The `ctx.*` and `hermes_cli.plugin_session` calls in this section are deprecated for Python plugins. Use [`ctx.session`](../../developer-guide/plugins/sdk/services.md#session-service), which has the working directory, surface, source, turn client, viewers and fork origin; start with the [Python SDK guide](../../developer-guide/plugins/sdk-guide.md). The SDK does not cover `active_clients()` yet: [ask for a seam](../../developer-guide/plugins/sdk-guide.md#outside-the-current-sdk) if you need it.
+The `ctx.*` and `hermes_cli.plugin_session` calls in this section are deprecated for Python plugins. Use [`ctx.session`](../../developer-guide/plugins/sdk/services.md#session-service), which has the working directory, surface, source, turn client, viewers, active clients and fork origin; start with the [Python SDK guide](../../developer-guide/plugins/sdk-guide.md). [`ctx.session.active_clients`](../../developer-guide/plugins/sdk/services.md#session-service-active-clients) replaces `ctx.active_clients()` for bundled plugins and catalog installs at tier verified or official; it leaves out client names and connection IDs.
 Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use them. [Migrate now](../../developer-guide/plugins/sdk-guide.md#migrate-a-native-plugin).
 :::
 

@@ -4,6 +4,7 @@ import contextlib
 import threading
 import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -52,11 +53,38 @@ def _reap_leaked_notification_pollers():
     ]
 
 
+def _overlapping_branches(monkeypatch, params):
+    """Let both RPCs visit the registry before either can start copying the transcript."""
+    lock = server._sessions_lock
+    ready = threading.Barrier(2, timeout=10)
+    worker = threading.local()
+
+    class RegistryLock:
+        def __enter__(self):
+            lock.acquire()
+
+        def __exit__(self, *_exc):
+            lock.release()
+            if getattr(worker, "first_visit", False):
+                worker.first_visit = False
+                ready.wait()
+
+    def branch(rid):
+        worker.first_visit = True
+        return server.handle_request({"id": rid, "method": "session.branch", "params": dict(params)})
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+        patch.setattr(server, "_sessions_lock", RegistryLock())
+        return list(pool.map(branch, ["b1", "retry"]))
+
+
 def test_session_branch_idempotency_key_dedupes_retry(monkeypatch, tmp_path):
     """A retried session.branch with the SAME idempotency_key returns the SAME
     child instead of a duplicate (#65410): a branch whose first response was
     lost must not leave two children behind. The hit answers the SAME result
     shape (title, parent, message_count) without re-copying the transcript."""
+
+    created = []
 
     class ProfileDB:
         """The profile store, also its own storage handle: every repository is the store itself."""
@@ -72,8 +100,8 @@ def test_session_branch_idempotency_key_dedupes_retry(monkeypatch, tmp_path):
         def next_title_in_lineage(self, current):
             return f"{current} (branch)"
 
-        def create(self, _spec):
-            pass
+        def create(self, spec):
+            created.append(spec.session_id)
 
         def append_batch(self, session_id, messages, **kwargs):
             return types.SimpleNamespace(outcomes=())
@@ -126,10 +154,14 @@ def test_session_branch_idempotency_key_dedupes_retry(monkeypatch, tmp_path):
     server._idempotency_keys.clear()
     try:
         params = {"session_id": "parent", "name": "forked", "idempotency_key": "branch-live-retry-1"}
-        first = server.handle_request({"id": "b1", "method": "session.branch", "params": dict(params)})
+        first, retry = _overlapping_branches(monkeypatch, params)
         assert "result" in first, first
+        assert "result" in retry, retry
         first_sid = first["result"]["session_id"]
         first_key = first["result"]["stored_session_id"]
+        assert retry["result"]["stored_session_id"] == first_key
+        assert retry["result"]["session_id"] == first_sid
+        assert created == [first_key]
         assert first["result"]["title"] == "forked"
         assert first["result"]["parent"] == "parent-key"
 

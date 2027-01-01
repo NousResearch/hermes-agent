@@ -5,9 +5,21 @@ the bodies close over server.py globals through ``method_ctx.bind_module`` exact
 publication still runs from the parent's ``register()``.
 """
 
+import contextlib
+import logging
+import threading
+import weakref
+from typing import TYPE_CHECKING
+
 from .method_ctx import HandlerRegistry, bind_module
 
+if TYPE_CHECKING:
+    # Installed by bind_module against the server namespace.
+    _sessions_lock: threading.RLock
+
+logger = logging.getLogger(__name__)
 _registry = HandlerRegistry()
+_branch_locks = weakref.WeakValueDictionary()
 
 # ── session.branch ───────────────────────────────────────────────────
 def _branch_title(db, parent_key: str) -> str:
@@ -99,11 +111,11 @@ def _parent_turn_live(parent_session_id: str, persistence) -> bool:
     compression ROOT, so a compressed tip's own id alone does not see it."""
     ids = {str(parent_session_id)}
     if persistence is not None:
-        with contextlib.suppress(Exception):  # ty: ignore[unresolved-reference]
+        with contextlib.suppress(Exception):
             root = persistence.lineage.conversation_root(parent_session_id)
             if root:
                 ids.add(str(root))
-    with _sessions_lock:  # ty: ignore[unresolved-reference]
+    with _sessions_lock:
         if any(record.get("session_key") in ids and record.get("running")
                for record in _sessions.values()):  # ty: ignore[unresolved-reference]
             return True
@@ -143,9 +155,18 @@ def _branch_source_history(db, session: dict, old_key: str) -> list:
 
 
 def _branch_live(rid, params: dict, session: dict, *, omit_messages: bool = False) -> dict:
-    # Idempotency (#65410, same registry as session.create): a client retrying a
-    # branch whose first response was lost gets the SAME child, not a duplicate.
     idem_key = _str_param(params, "idempotency_key") or None
+    # Hold a per-key lock from lookup through publication. Wait outside the registry
+    # lock so unrelated branches can run. Only active callers keep the lock alive.
+    guard = contextlib.nullcontext()
+    if idem_key is not None:
+        with _sessions_lock:
+            guard = _branch_locks.setdefault(idem_key, threading.Lock())
+    with guard:
+        return _branch_live_once(rid, params, session, idem_key, omit_messages)
+
+
+def _branch_live_once(rid, params: dict, session: dict, idem_key: str | None, omit_messages: bool) -> dict:
     if idem_key is not None:
         with _sessions_lock:
             now_gc = time.time()
@@ -187,10 +208,12 @@ def _branch_live(rid, params: dict, session: dict, *, omit_messages: bool = Fals
                             title_source="user" if params.get("name") else "derived",
                             user_id=_session_auth_user_id(session))
         except Exception as e:
+            logger.debug("branch persistence failed", exc_info=True)
             return _err(rid, 5008, f"branch failed: {e}")
     try:
         agent = _build_branch_agent(session, new_sid, new_key, history, source)
     except Exception as e:
+        logger.debug("branch agent initialization failed", exc_info=True)
         return _err(rid, 5000, f"agent init failed on branch: {e}")
     if idem_key is not None:
         with _sessions_lock:

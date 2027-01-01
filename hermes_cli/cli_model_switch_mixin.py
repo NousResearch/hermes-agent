@@ -462,8 +462,12 @@ def _commit_model_switch(
                                       one_turn=one_turn)
     if persist_global:
         from hermes_cli.model_switch import persist_model_selection
-        persist_model_selection(result)
-        _cprint(f"    {t('cli.model.saved_global' if picker else 'cli.model.saved')}")
+        try:
+            persist_model_selection(result)
+        except RuntimeError as exc:
+            _cprint(f"    ✗ {exc}")
+        else:
+            _cprint(f"    {t('cli.model.saved_global' if picker else 'cli.model.saved')}")
     elif one_turn:
         _cprint(f"    {t('cli.model.next_turn_only')}")
     else:

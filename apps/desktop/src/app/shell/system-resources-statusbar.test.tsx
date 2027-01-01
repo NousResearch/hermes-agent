@@ -153,6 +153,31 @@ describe('system-resources statusbar cards', () => {
     expect(cards[1].textContent).toBe('GPU 1 · NVIDIA GeForce GT 710GPU utilization—GPU memory0.0 GB / 2.0 GB')
   })
 
+  it('never shows a sum as complete when a card leaves its figure out', async () => {
+    const quiet = { index: 1, name: 'B', util_percent: 5, vram_used_bytes: null, vram_total_bytes: 24 * GIB }
+    const { label } = await shown({ ...host, gpus: [first, quiet] })
+
+    expect(label).toBe('2× GPU 34% · —/40G')
+  })
+
+  it('says the memory is shared only where it is', async () => {
+    const note = 'Unified memory'
+    const old = { index: 0, name: 'GT 710', util_percent: null, vram_used_bytes: GIB, vram_total_bytes: 2 * GIB }
+    const fallback = { ...host, gpu_name: null, gpu_util_percent: null, vram_used_bytes: null, uma: true }
+    const pooled = { ...first, vram_used_bytes: null, vram_total_bytes: null }
+
+    const discrete = await shown({ ...fallback, gpus: [old, { ...first, index: 1 }] })
+    expect(discrete.container.textContent).not.toContain(note)
+    cleanup()
+
+    const pool = await shown({ ...fallback, gpus: [pooled, { ...pooled, index: 1 }] })
+    expect(pool.container.textContent).toContain(note)
+    cleanup()
+
+    const named = await shown({ ...host, uma: true, gpus: [first, { ...first, index: 1 }] })
+    expect(named.container.textContent).toContain(note)
+  })
+
   it('leaves a host with one card, or an older backend, as it was', async () => {
     const { cards, container, label } = await shown(host)
 

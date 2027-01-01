@@ -63,16 +63,24 @@ export function GpuCard({ gpu, labels }: { gpu: LocalGpu; labels: { gpuMemory: s
 /** "2× GPU 61% · 21G/48G": the busiest card's load, all cards' memory. The menu has each card. */
 function multiGpuLabel(gpus: LocalGpu[]): string {
   const loads = gpus.flatMap(gpu => gpu.util_percent ?? [])
-  const sized = gpus.filter(gpu => gpu.vram_used_bytes != null && gpu.vram_total_bytes != null)
-  const sum = (key: 'vram_total_bytes' | 'vram_used_bytes') => sized.reduce((all, gpu) => all + (gpu[key] ?? 0), 0)
   const load = loads.length ? ` ${Math.max(...loads)}%` : ''
 
-  const memory = sized.length
-    ? ` · ${(sum('vram_used_bytes') / GIB).toFixed(0)}G/${(sum('vram_total_bytes') / GIB).toFixed(0)}G`
-    : ''
+  // A card that leaves a figure out makes that sum unknown, not smaller.
+  const sum = (key: 'vram_total_bytes' | 'vram_used_bytes') =>
+    gpus.some(gpu => gpu[key] == null)
+      ? '—'
+      : `${(gpus.reduce((all, gpu) => all + (gpu[key] ?? 0), 0) / GIB).toFixed(0)}G`
+
+  const reported = gpus.some(gpu => gpu.vram_used_bytes != null || gpu.vram_total_bytes != null)
+  const memory = reported ? ` · ${sum('vram_used_bytes')}/${sum('vram_total_bytes')}` : ''
 
   return `${gpus.length}× GPU${load}${memory}`
 }
+
+/** Whether GPU and system share one pool. `uma` is also set when the first card's reading was incomplete and
+ *  models are sized by RAM; listed cards with memory of their own show that it is not shared. */
+export const sharesMemory = (hardware: LocalHardware | null, gpus: LocalGpu[] | undefined) =>
+  Boolean(hardware?.uma) && (Boolean(hardware?.gpu_name) || !gpus?.some(gpu => gpu.vram_total_bytes != null))
 
 /** Compact bar label: the numbers a local-inference user glances at.
  *  "GPU 34% · 18G/32G" with a GPU, "2× GPU …" with several; "RAM 41G/256G" without. */

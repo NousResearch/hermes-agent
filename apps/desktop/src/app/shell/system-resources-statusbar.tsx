@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
 import type { StatusbarItem } from '@/app/shell/statusbar-controls'
-import { gbLong, GpuCard, MeterRow, percentOf, resourcesLabel } from '@/app/shell/system-resources-meters'
+import { gbLong, GpuCard, MeterRow, percentOf, resourcesLabel, sharesMemory } from '@/app/shell/system-resources-meters'
 import { getLocalHardware } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Activity } from '@/lib/icons'
@@ -149,7 +149,9 @@ export function useSystemResourcesStatusbarItem(): StatusbarItem {
           value={`${gbLong(ramUsed)} / ${gbLong(hardware?.ram_total_bytes)}`}
         />
 
-        {hardware?.uma && <p className="text-[0.6875rem] text-muted-foreground">{copy.unifiedNote}</p>}
+        {sharesMemory(hardware, gpus) && (
+          <p className="text-[0.6875rem] text-muted-foreground">{copy.unifiedNote}</p>
+        )}
       </div>
     ),
     toggleLabel: enabled ? copy.toggle : undefined,

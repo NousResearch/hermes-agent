@@ -5,7 +5,6 @@ One card answers exactly what it always did. Models are still fitted to the firs
 
 import itertools
 import json
-import sys
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -15,7 +14,7 @@ import pytest
 from hermes_cli.local_runtime import hardware
 from hermes_cli.local_runtime.estimator import HardwareBudget
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in is a shell script")
+pytestmark = pytest.mark.platforms("posix")  # the stand-in is a shell script
 
 TI = "16380, 16000, NVIDIA GeForce RTX 4060 Ti, 0x280310DE, 380, 34"
 TI_IDLE = "16380, 16377, NVIDIA GeForce RTX 4060 Ti, 0x280310DE, 3, 0"

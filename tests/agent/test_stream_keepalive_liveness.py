@@ -80,24 +80,31 @@ def test_keepalive_comments_keep_a_thinking_chat_stream_alive(thinking_proxy, mo
     assert response.choices[0].message.content == "thought it through"
 
 
-@pytest.mark.parametrize("ttfb, set_by_user, killed", [(1.0, False, False), (0.5, False, True), (1.0, True, True)])
-def test_keepalive_comments_count_as_codex_watchdog_activity(tmp_path, monkeypatch, ttfb, set_by_user, killed):
+@pytest.mark.parametrize("ttfb, fixed_by, killed", [
+    (1.0, None, False), (0.5, None, True),
+    (1.0, "user setting", True), (1.0, "local server", True), (1.0, "run budget", True), (1.0, "retry", True)])
+def test_keepalive_comments_count_as_codex_watchdog_activity(tmp_path, monkeypatch, ttfb, fixed_by, killed):
     """Codex Responses wire (contributed in #78818): 2.5s of keepalive comments every 0.25s, zero SDK
     events. They keep the stream alive past a default 1s first-event cutoff (4s stretched), not past a
-    0.5s one (2s stretched) or one the user set."""
+    0.5s one (2s stretched), a limit that is fixed, or on a retry of the same request."""
     import openai
     from openai._streaming import Stream
 
     from agent import codex_runtime
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    if set_by_user:
+    if fixed_by == "user setting":
         monkeypatch.setenv("HERMES_CODEX_TTFB_TIMEOUT_SECONDS", str(ttfb))
     resolve = h._resolve_nonstream_watchdogs
     monkeypatch.setattr(h, "_resolve_nonstream_watchdogs", lambda *a: dataclasses.replace(resolve(*a), ttfb_timeout=ttfb))
     agent = run_agent.AIAgent(model="grok-4.5", provider="xai-oauth", api_key="sk-dummy", base_url="https://api.x.ai/v1",
                               quiet_mode=True, skip_context_files=True, skip_memory=True, platform="cli")
     agent.api_mode = "codex_responses"
+    if fixed_by == "local server":
+        agent.base_url = "http://127.0.0.1:8000/v1"
+    agent.run_budget_seconds = 600.0 if fixed_by == "run budget" else None
+    agent._current_api_request_id = "turn:api:2"
+    agent._keepalive_wait_used_by = "turn:api:2" if fixed_by == "retry" else "turn:api:1"
     monkeypatch.setattr(agent, "_compute_non_stream_stale_timeout", lambda *a, **k: 60.0)
     closes: list = []
     monkeypatch.setattr(agent, "_create_request_openai_client", lambda **k: SimpleNamespace())

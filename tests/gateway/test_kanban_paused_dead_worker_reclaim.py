@@ -16,10 +16,13 @@ from pathlib import Path
 import pytest
 
 from agent import estop
+from agent import secret_scope as ss
 from gateway import kanban_watchers_dispatcher as kwd
+from gateway.kanban_watchers_common import _to_thread_process_service
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli.plugins import get_plugin_manager
 
 
 @pytest.fixture
@@ -89,6 +92,51 @@ def test_paused_sweep_releases_dead_worker_and_leaves_live_one(kanban_home):
     finally:
         live.kill()
         live.wait()
+
+
+@pytest.mark.platforms("posix")
+def test_paused_sweep_worker_exit_hook_reads_launch_profile_secrets_under_multiplex(kanban_home, monkeypatch):
+    """The sweep runs in a fresh Context: a worker-exit subscriber still resolves profile secrets."""
+    (kanban_home / ".env").write_text("SOME_KEY=launch-profile-value\n", encoding="utf-8")
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    with kbc.connect() as conn:
+        _running_task(conn, "dead", dead.pid)
+    seen: dict[str, object] = {}
+
+    def _read_secret_in_hook(**_kwargs):
+        try:
+            seen["value"] = ss.get_secret("SOME_KEY")
+        except ss.UnscopedSecretError as exc:
+            seen["value"] = exc
+
+    manager = get_plugin_manager()
+    monkeypatch.setattr(
+        manager, "_hooks", {**manager._hooks, "on_kanban_worker_exited": [_read_secret_in_hook]}
+    )
+    ss.set_multiplex_active(True)
+    try:
+        # Same hop the gateway uses: no inherited per-turn scope.
+        asyncio.run(_to_thread_process_service(_dispatcher().paused_reclaim_for_board, "default"))
+    finally:
+        ss.set_multiplex_active(False)
+
+    assert seen.get("value") == "launch-profile-value", seen.get("value")
+    assert ss.current_secret_scope() is None
+
+
+@pytest.mark.platforms("posix")
+def test_paused_sweep_lists_a_breaker_tripped_card_once(kanban_home):
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    with kbc.connect() as conn:
+        tid = _running_task(conn, "out of retries", dead.pid)
+        conn.execute("UPDATE tasks SET max_retries = 1 WHERE id=?", (tid,))
+        conn.commit()
+
+    assert _dispatcher().paused_reclaim_for_board("default") == [tid]
+    with kbc.connect() as conn:
+        assert _status(conn, tid) == "blocked", "the breaker must have tripped for this to bite"
 
 
 @pytest.mark.platforms("posix")

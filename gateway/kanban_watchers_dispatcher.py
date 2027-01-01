@@ -334,16 +334,16 @@ class _KanbanDispatcher:
         kbd, kbc = _kbd(), _kbc()
         conn = None
         try:
-            # Pin-first, as tick_once_for_board: an env-pinned HERMES_KANBAN_DB must win.
+            # As tick_once_for_board: an env-pinned HERMES_KANBAN_DB must win (pin-first), and the
+            # worker-exit hooks fired below run off-turn, where get_secret fails closed (#151126).
             from hermes_cli import kanban_db as _kb
-            with _kb.pin_first_board_resolution():
+            with _default_profile_secret_scope(), _kb.pin_first_board_resolution():
                 conn = kbc.connect(board=slug)
                 with kbc._dispatch_tick_lock(self.kb.kanban_db_path(board=slug)) as held:
                     if not held:
                         return []
                     reclaimed = list(kbd.detect_crashed_workers(conn, board=slug))
                     reclaimed.extend(getattr(kbd.detect_crashed_workers, "_last_rate_limited", []))
-                    reclaimed.extend(getattr(kbd.detect_crashed_workers, "_last_auto_blocked", []))
                     if self.settings.reconcile_orphans:
                         reclaimed.extend(kbd.reconcile_orphaned_running(conn))
             if reclaimed:

@@ -90,7 +90,8 @@ def test_router_props_200_does_not_keep_the_training_context():
     """
     from types import SimpleNamespace
 
-    from agent.model_metadata import _apply_llamacpp_props, _parse_models_payload
+    from agent.model_metadata import _parse_models_payload
+    from agent.model_metadata_llamacpp import _apply_llamacpp_props
 
     listed = {
         "data": [{

@@ -590,6 +590,7 @@ def test_cached_nvidia_gpu_query_hides_console_window_and_caches(monkeypatch):
         return _Completed(stdout="8192, 4096, NVIDIA GeForce RTX 4060 Ti, 0x250410DE, 4096, 12\n", returncode=0)
 
     monkeypatch.setattr(hardware, "_gpu_query_cache", None)
+    monkeypatch.setattr(hardware, "_cuda_visible_rows", lambda: None)  # visibility filter is not under test here
     monkeypatch.setattr(hardware, "_nvidia_smi_path", lambda: r"C:\Windows\System32\nvidia-smi.exe")
     _patch_hide_flags(monkeypatch)
     monkeypatch.setattr(hardware.subprocess, "run", fake_run)
@@ -671,6 +672,7 @@ def test_gpu_query_ignores_a_malformed_secondary_row(monkeypatch):
         ), returncode=0)
 
     monkeypatch.setattr(hardware, "_gpu_query_cache", None)
+    monkeypatch.setattr(hardware, "_cuda_visible_rows", lambda: None)  # visibility filter is not under test here
     monkeypatch.setattr(hardware, "_nvidia_smi_path", lambda: "/usr/bin/nvidia-smi")
     _patch_hide_flags(monkeypatch)
     monkeypatch.setattr(hardware.subprocess, "run", fake_run)
@@ -694,6 +696,7 @@ def test_gpu_query_takes_name_and_util_from_first_usable_row(monkeypatch):
         ), returncode=0)
 
     monkeypatch.setattr(hardware, "_gpu_query_cache", None)
+    monkeypatch.setattr(hardware, "_cuda_visible_rows", lambda: None)  # visibility filter is not under test here
     monkeypatch.setattr(hardware, "_nvidia_smi_path", lambda: "/usr/bin/nvidia-smi")
     _patch_hide_flags(monkeypatch)
     monkeypatch.setattr(hardware.subprocess, "run", fake_run)

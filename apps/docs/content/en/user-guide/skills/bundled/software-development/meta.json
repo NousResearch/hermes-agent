@@ -2,6 +2,7 @@
   "title": "software-development",
   "pages": [
     "software-development-codebase-inspection",
+    "software-development-debug-duck",
     "software-development-dogfood",
     "software-development-github",
     "software-development-requesting-code-review",

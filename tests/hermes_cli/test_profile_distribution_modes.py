@@ -495,3 +495,55 @@ def test_forced_config_keeps_its_mode(profile_env, mode):
 
     assert "other" in config.read_text(encoding="utf-8")
     assert _mode(config) == mode
+
+
+def _set_modes(root: Path, *, file: int, directory: int) -> None:
+    for entry in (*root.rglob("*"), root):
+        entry.chmod(directory if entry.is_dir() else file)
+
+
+@pytest.mark.platforms("posix")
+def test_a_read_only_package_gives_a_writable_copy(profile_env):
+    """The Nix store ships 0444 files in 0555 directories; the installed copy is the user's to edit."""
+    manifest = DistributionManifest(name="store", version="0.1.0", distribution_owned=["SOUL.md", "config.yaml", "skills"])
+    staged = _make_staging_dir(profile_env, "store", manifest=manifest)
+    skill = staged / "skills" / "kit" / "SKILL.md"
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    skill.write_text("old\n", encoding="utf-8")
+    _set_modes(staged, file=0o444, directory=0o555)
+    try:
+        target = install_distribution(str(staged), name="copy").target_dir
+        installed = target / "skills" / "kit" / "SKILL.md"
+        shipped = [target / "SOUL.md", target / "config.yaml", installed, installed.parent]
+        assert [path.name for path in shipped if not _mode(path) & stat.S_IWUSR] == []
+
+        installed.chmod(0o600)
+        _set_modes(staged, file=0o644, directory=0o755)
+        skill.write_text("new\n", encoding="utf-8")
+        (skill.parent / "refs").mkdir()
+        (skill.parent / "refs" / "added.md").write_text("added\n", encoding="utf-8")
+        _set_modes(staged, file=0o444, directory=0o555)
+        update_distribution("copy", force_config=True)
+    finally:
+        _set_modes(staged, file=0o644, directory=0o755)
+
+    assert installed.read_text(encoding="utf-8") == "new\n"
+    assert _mode(installed) == 0o600
+    added = installed.parent / "refs" / "added.md"
+    assert (_mode(added), _mode(added.parent)) == (0o644, 0o755)
+    assert [path.name for path in shipped if not _mode(path) & stat.S_IWUSR] == []
+
+
+@pytest.mark.platforms("posix")
+def test_update_keeps_the_mode_of_a_profile_yaml_stripped_of_catalog_keys(profile_env):
+    staged = _make_staging_dir(profile_env, "claims")
+    (staged / "profile.yaml").write_text("description: old\ncatalog_id: claimed\n", encoding="utf-8")
+    installed = install_distribution(str(staged), name="claims-copy").target_dir / "profile.yaml"
+    installed.chmod(0o600)
+
+    (staged / "profile.yaml").write_text("description: new\ncatalog_id: claimed\n", encoding="utf-8")
+    update_distribution("claims-copy")
+
+    text = installed.read_text(encoding="utf-8")
+    assert "new" in text and "catalog_id" not in text
+    assert _mode(installed) == 0o600

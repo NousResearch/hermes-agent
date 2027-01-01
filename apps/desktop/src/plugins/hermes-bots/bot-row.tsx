@@ -65,13 +65,13 @@ import { useBots } from './i18n'
 import { displayName, stripPreviewMarkdown } from './labels'
 import { duplicateBot } from './profile-ops'
 import { botRecentSession, openBotRecentSession } from './recent-session'
-import { botUnreadConnection, botUnreadProfile } from './remote-roster'
+import { $confirmedBotTurns, $lostBotFeeds, botUnreadKey } from './remote-roster'
 import { openRosterBot } from './roster-actions'
 import { botRosterMeta, botWorkspaceOwnerKey, setBotsWorkspaceOwner } from './routing'
 import { rowAge } from './row-age'
 import {
   A2A_PREFIX_RE,
-  botCanonicalSessionId,
+  botChatPresentation,
   botRowOwnsWorkspace,
   botWorkingMood,
   previewKind,
@@ -110,24 +110,6 @@ function formatBotRowTooltip(label: string, handle: string, gatewayLabel: string
   return [label, `@${handle}`, dedupedGateway, statusLabel].filter(Boolean).join(' · ')
 }
 
-function botChatPresentation(bot: RosterRow, available: boolean) {
-  // A missing answer isn't an empty Bot Chat. Only a confirmed null should
-  // show a draft, and a side session must never stand in for the remote chat.
-  const unknown = bot.remoteSource && (bot.retained || !available || bot.canonical_session === undefined)
-  const canonicalSessionId = botCanonicalSessionId(bot)
-  const connectionId = botUnreadConnection(bot)
-  const remoteStatus = unknown || bot.remoteTurn === 'unknown' ? 'idle' : bot.remoteTurn
-
-  return {
-    canonicalSessionId,
-    ownerMarker: connectionId && bot.canonical_session?.id
-      ? { connectionId, profile: botUnreadProfile(bot), id: bot.canonical_session.id }
-      : undefined,
-    previewSession: bot.canonical_session || (bot.remoteSource ? null : bot.last_session),
-    remoteStatus: remoteStatus ?? (bot.remoteSource && canonicalSessionId ? ('idle' as const) : undefined)
-  }
-}
-
 export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandle }: BotRowProps) {
   const { t } = useI18n()
   const b = useBots()
@@ -147,6 +129,8 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
     bot,
     sourceStatus.available
   )
+  const confirmedTurn = useValue($confirmedBotTurns)[botUnreadKey(bot)]
+  const feedLost = useValue($lostBotFeeds)[botUnreadKey(bot)]
   // Highlight follows the chat on screen (focused session's owner), not the
   // gateway socket's home — a focused tab doesn't swap the socket, and on the
   // old keying the wrong bot stayed highlighted while you read another's chat.
@@ -287,6 +271,8 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
                 same left edge as every session name above it in the rail. */}
             <SidebarRowLead>
               <SessionStatusDot
+                confirmedTurn={confirmedTurn}
+                feedLost={feedLost}
                 logicalSessionId={bot.canonical_session?.id}
                 ownerMarker={ownerMarker}
                 remoteStatus={remoteStatus}
@@ -357,11 +343,13 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
         <ContextMenuItem
           onSelect={() => {
             void ensureBotMetadata(bot)
-              .then(current => {
+              .then(async current => {
                 const pinned = Boolean(current.pinned)
-                void saveBotMeta(bot, {
-                  pinned: !pinned
-                })
+                const result = await saveBotMeta(bot, { pinned: !pinned })
+                if (result.serverOutcome === 'failed' || result.serverOutcome === 'unreachable') {
+                  host.notify({ kind: 'error', message: b.avatar.savedLocally })
+                  return
+                }
                 host.notify({
                   kind: 'info',
                   message: pinned

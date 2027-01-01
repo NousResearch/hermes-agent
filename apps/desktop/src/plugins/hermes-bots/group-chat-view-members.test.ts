@@ -198,6 +198,7 @@ describe('a room that spans machines', () => {
   const remote: RosterRow = {
     connectionId: 'remote-1',
     connectionKind: 'remote',
+    installId: 'i-remote-1',
     name: 'scout',
     remoteSource: true,
     route: { connectionId: 'remote-1', mode: 'remote', profile: 'scout', targetProfile: 'scout' },

@@ -137,6 +137,30 @@ describe('a notice for a plugin that still needs a key', () => {
     expect(navigate).not.toHaveBeenCalled()
   })
 
+  it('leaves the click to a host that took the reminder over, even once that host is gone', async () => {
+    let open = true
+    const onMissingEnv = vi.fn()
+    requestGateway.mockImplementation(async (_method: string, params?: Record<string, unknown>) =>
+      params?.action === 'install'
+        ? { missing_env: ['HASS_TOKEN'], ok: true, plugin_name: 'homeassistant' }
+        : { plugins: [] }
+    )
+
+    await runPluginInstall(plan('https://github.com/x/example'), {
+      copy: en.settings.plugins.installModal,
+      navigate,
+      onMachine: () => open,
+      onMissingEnv,
+      requestGateway: requestGateway as unknown as GatewayRequest
+    })
+
+    open = false
+    await onMissingEnv.mock.calls[0][0].action.onClick()
+
+    expect(navigate).toHaveBeenCalledTimes(1)
+    expect(getMessagingPlatforms).not.toHaveBeenCalled()
+  })
+
   it('ignores a late catalog reply after a route change on the same machine', async () => {
     const deferred = Promise.withResolvers<ReturnType<typeof catalog>>()
     const originalHash = window.location.hash

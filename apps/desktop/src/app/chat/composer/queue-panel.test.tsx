@@ -156,3 +156,27 @@ describe('QueuePanel says why a message is not going (#178324)', () => {
     expect(await screen.findByText('Could not be sent. Send it again.')).toBeTruthy()
   })
 })
+
+// A queued screenshot showed only "1 attachment", or nothing at all on a card the gateway owns.
+describe('QueuePanel pictures', () => {
+  it('shows each queued picture that can be read, and counts every attachment', async () => {
+    const shot = 'data:image/png;base64,iVBORw0KGgo='
+
+    await renderExpandedPanel([
+      {
+        ...entry('imgs', 'Look at these'),
+        attachments: [
+          { id: 'a', kind: 'image', label: 'shot.png', thumbnailUrl: shot },
+          { id: 'b', kind: 'image', label: 'stale.png', previewUrl: 'blob:dead' },
+          { id: 'c', kind: 'file', label: 'notes.md', thumbnailUrl: shot }
+        ]
+      }
+    ])
+
+    const row = (await screen.findByText('Look at these')).closest('[data-slot="status-row"]')!
+    const thumbs = row.querySelectorAll('[data-slot="queue-thumbs"] img')
+
+    expect(Array.from(thumbs, img => img.getAttribute('alt'))).toEqual(['shot.png'])
+    expect(screen.getByText('3 attachments')).toBeTruthy()
+  })
+})

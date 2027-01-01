@@ -33,6 +33,7 @@ from gateway.platforms._shared import (
 
 from .attachment_notes import undelivered_attachment_note
 from .cards import card_spec_to_cards_v2, format_message as _format_message
+from .inbound import GoogleChatInboundMixin
 from .inbound_links import inbound_text
 
 
@@ -463,7 +464,7 @@ def _quoted_reply_context(msg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-class GoogleChatAdapter(BasePlatformAdapter):
+class GoogleChatAdapter(GoogleChatInboundMixin, BasePlatformAdapter):
     """Google Chat bot adapter: Pub/Sub pull (or HTTP callbacks) + Chat REST API. Env vars
     are documented in gateway/config.py (GOOGLE_CHAT_PROJECT_ID, GOOGLE_CHAT_SUBSCRIPTION_NAME,
     GOOGLE_CHAT_SERVICE_ACCOUNT_JSON + optional allowlist/home-channel/flow-control keys)."""
@@ -503,6 +504,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         self._last_sender_by_chat: dict[str, str] = {}
         self._dedup = MessageDeduplicator()
         self._shutting_down = False
+        self._inbound_dispatches: set[Any] = set()  # events taken from Google, not yet at the message handler
         self._typing_messages: dict[str, str] = {}
         self._clarify_state, self._rate_limit_hits = {}, {}
         # Last inbound thread per space: DMs get a NEW thread per top-level message but users
@@ -600,28 +602,6 @@ class GoogleChatAdapter(BasePlatformAdapter):
     @staticmethod
     def _loop_accepts_callbacks(loop: Optional[asyncio.AbstractEventLoop]) -> TypeGuard[asyncio.AbstractEventLoop]:
         return loop is not None and not bool(getattr(loop, "is_closed", lambda: False)())
-
-    def _submit_on_loop(self, coro: Any) -> None:
-        """Schedule a coroutine on the adapter loop from a Pub/Sub callback thread."""
-        if not self._loop_accepts_callbacks(loop := self._loop):
-            # Shutdown race: safe to drop, Pub/Sub redelivers on next reconnect.
-            logger.warning("[GoogleChat] Loop not accepting callbacks; dropping event")
-            return
-        try:
-            from agent.async_utils import safe_schedule_threadsafe
-            # run_coroutine_threadsafe copies the CALLING thread's context onto the loop task; from the
-            # gRPC callback thread that is empty. Run the scheduling inside the adapter's connect-time
-            # scope so the task (and every to_thread/create_task under it) carries the profile.
-            ctx = self._scope_ctx.copy() if self._scope_ctx is not None else contextvars.copy_context()
-            future = ctx.run(
-                safe_schedule_threadsafe, coro, loop, logger=logger,
-                log_message="[GoogleChat] Failed to schedule background callback", log_level=logging.WARNING,
-            )
-        except RuntimeError:
-            logger.warning("[GoogleChat] Loop closed between check and submit")
-            return
-        if future is not None:
-            future.add_done_callback(self._log_background_failure)
 
     # -- bot identity --------------------------------------------------------
     def _bot_id_cache_path(self) -> _Path:
@@ -798,7 +778,8 @@ class GoogleChatAdapter(BasePlatformAdapter):
             flow = pubsub_v1.types.FlowControl(max_messages=self._max_messages, max_bytes=self._max_bytes)
             try:
                 self._streaming_pull_future = future = self._subscriber.subscribe(
-                    self._subscription_path, callback=self._on_pubsub_message, flow_control=flow)
+                    self._subscription_path, callback=self._on_pubsub_message, flow_control=flow,
+                    await_callbacks_on_shutdown=True)
                 if attempt > 0:
                     logger.info("[GoogleChat] Pub/Sub stream reconnected after %d attempts", attempt)
                 attempt = 0
@@ -955,12 +936,14 @@ class GoogleChatAdapter(BasePlatformAdapter):
 
     async def dispatch_http_event(self, envelope: dict[str, Any]) -> dict[str, Any]:
         from gateway.parked_route_refusal import ParkedRouteRefused, retryable_ingress
+        if self._shutting_down:  # draining: nothing is admitted any more, so Google must deliver this again
+            raise ParkedRouteRefused()
         prepared = self._prepare_inbound(envelope)
         if prepared is None:
             return {}
         # The callback answers after this dispatch, so the delivery is not acknowledged yet: a route
         # to a parked profile is answered retryably (Google redelivers a non-2xx), not refused in chat.
-        with retryable_ingress() as scope:
+        with retryable_ingress() as scope, self._taking_http_event():
             await self._dispatch_message(*prepared)
         if scope.refused:
             self._release_unadmitted(*prepared)

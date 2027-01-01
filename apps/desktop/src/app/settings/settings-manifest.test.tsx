@@ -91,7 +91,8 @@ describe('the redesign’s settings in search', () => {
     for (const [query, id] of [
       ['Tips & guided tours', SETTING_IDS.appearance.tips],
       ['Session List Density', SETTING_IDS.appearance.sessionDensity],
-      ['Collapse thinking by default', SETTING_IDS.appearance.reasoningCollapsed]
+      ['Collapse thinking by default', SETTING_IDS.appearance.reasoningCollapsed],
+      ['Fold finished turns into one line', SETTING_IDS.appearance.turnWorkFold]
     ] as const) {
       expect(matchedIds(query), query).toContain(id)
     }

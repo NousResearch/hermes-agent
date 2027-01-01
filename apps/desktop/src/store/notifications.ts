@@ -381,6 +381,12 @@ const ERROR_SUMMARIES: ErrorSummaryRule[] = [
     action: () => RECOVERY_ACTIONS.restartHermes()
   },
   {
+    // Its own sentence says where to turn the microphone on, so it is shown as it is.
+    category: 'microphone_permission',
+    test: msg => /^Windows is blocking the microphone\b/.test(msg),
+    summarize: msg => msg
+  },
+  {
     category: 'microphone_permission',
     test: msg => /microphone permission/i.test(msg),
     summarize: () => translateNow('notifications.errors.microphonePermission')
@@ -695,8 +701,9 @@ function logErrorToDesktopLog(error: unknown, fallback: string): void {
     const label: string = new URLSearchParams(window.location.search).get('win') ?? 'main'
 
     const raw: string = error instanceof Error ? (error.stack ?? error.message) : errorText(error, fallback)
+    const cause = error instanceof Error && error.cause instanceof DOMException ? `\n  cause: ${error.cause}` : ''
 
-    window.hermesDesktop?.logLine?.(`[renderer error:${label}] ${fallback}: ${raw}`)
+    window.hermesDesktop?.logLine?.(`[renderer error:${label}] ${fallback}: ${raw}${cause}`)
   } catch {
     // A missing or closed IPC bridge must not prevent the error toast.
   }
@@ -712,6 +719,7 @@ export function notifyError(
     durationMs?: 0
     id?: string
     note?: string
+    persistent?: boolean
     secondaryAction?: NotificationAction
   } = {}
 ): string {
@@ -737,6 +745,7 @@ export function notifyError(
     {
       action: options.action ?? readable.action,
       durationMs: options.durationMs,
+      persistent: options.persistent,
       secondaryAction: options.secondaryAction,
       askHermes: options.askHermes ?? readable.askHermes ?? (needsAccount(error) ? false : undefined),
       // A caller that can fire again for the same cause names its toast, so the repeat replaces it.

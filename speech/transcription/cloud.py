@@ -19,16 +19,15 @@ from typing import Any, Callable, Dict, Optional
 from urllib.parse import urljoin
 
 from hermes_cli.version_info import hermes_user_agent
-from utils import is_truthy_value
 from speech.elevenlabs_error import elevenlabs_error_detail
 from speech.transcription.audio import _transcode_audio_for_stt
-from speech.transcription.languages import agreed_language
+from speech.transcription.languages import agreed_language, language_codes, single_language
 from speech.transcription.settings import (
-    DEFAULT_GROQ_STT_MODEL, DEFAULT_STT_MODEL, ELEVENLABS_STT_BASE_URL, GEMINI_STT_BASE_URL,
-    GROQ_BASE_URL, GROQ_MODELS, OPENAI_BASE_URL, OPENAI_MODELS, RETIRED_GROQ_MODELS, STTResponseError,
-    XAI_STT_BASE_URL,
+    ELEVENLABS_STT_BASE_URL, GEMINI_STT_BASE_URL, GROQ_BASE_URL, OPENAI_BASE_URL, OPENAI_SUCCESSOR_MODEL,
+    RETIRING_OPENAI_MODELS, STTResponseError, XAI_STT_BASE_URL,
     _error_result, _get_stt_section, _lazy_ensure_quietly, _log_prompt_unsupported, _ok_result,
-    normalize_xai_stt_model, stt_provider_label)
+    elevenlabs_request_fields, env_base_url, normalize_xai_stt_model, openai_language_fields, served_stt_model,
+    serves_openai_models, stt_provider_label, xai_request_fields)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("speech.transcription.transcriber")
@@ -133,10 +132,9 @@ def _transcribe_groq(
         return _error_result("GROQ_API_KEY not set")
     if not _HAS_OPENAI:
         return _error_result("openai package not installed")
-    if model_name in OPENAI_MODELS | RETIRED_GROQ_MODELS:  # OpenAI-only or shut-down model
-        logger.info("Model %s not available on Groq, using %s", model_name, DEFAULT_GROQ_STT_MODEL)
-        model_name = DEFAULT_GROQ_STT_MODEL
-    language = language or _resolve_stt_language("groq")
+    base_url = env_base_url("GROQ_BASE_URL", GROQ_BASE_URL)
+    model_name = served_stt_model("groq", model_name, base_url)
+    language = single_language(language or _resolve_stt_language("groq"))
 
     def _run(client):
         with open(file_path, "rb") as audio_file:
@@ -149,7 +147,17 @@ def _transcribe_groq(
         logger.info("Transcribed %s via Groq API (%s, lang=%s, %d chars)",
                      Path(file_path).name, model_name, language or "auto", len(transcript_text))
         return _ok_result(transcript_text, "groq")
-    return _with_openai_client(api_key, GROQ_BASE_URL, file_path, stt_provider_label("groq"), _run)
+    return _with_openai_client(api_key, base_url, file_path, stt_provider_label("groq"), _run)
+
+
+# (api_key, model) pairs OpenAI answered 404 for: later recordings skip the doomed upload.
+_refused_openai_models: set[tuple[str, str]] = set()
+
+
+def served_openai_model(api_key: str, model: str, base_url: Optional[str]) -> str:
+    """*model*, or OpenAI's replacement once OpenAI has refused it for this key."""
+    refused = (api_key, model) in _refused_openai_models and serves_openai_models(base_url)
+    return OPENAI_SUCCESSOR_MODEL if refused else model
 
 
 def _transcribe_openai(
@@ -170,12 +178,9 @@ def _transcribe_openai(
     language = language or _resolve_stt_language(provider_label)
     if not _HAS_OPENAI:
         return _error_result("openai package not installed")
-    # Auto-correct a Groq-only model on the native OpenAI path only (third-party endpoints may serve it).
-    if provider_label == "openai" and model_name in GROQ_MODELS | RETIRED_GROQ_MODELS:
-        logger.info("Model %s not available on OpenAI, using %s", model_name, DEFAULT_STT_MODEL)
-        model_name = DEFAULT_STT_MODEL
+    model_name = served_stt_model(provider_label, model_name, base_url)
 
-    def _run(client):
+    def _run(client, model_name=model_name):
         from openai import APIStatusError
 
         def _create_transcription(path: str):
@@ -183,11 +188,9 @@ def _transcribe_openai(
                 "model": model_name, "response_format": "text" if model_name == "whisper-1" else "json",
             }
             if language:
-                # gpt-transcribe takes a ``languages`` list and rejects the legacy field.
-                if model_name == "gpt-transcribe":
-                    create_kwargs["extra_body"] = {"languages": [language]}
-                else:
-                    create_kwargs["language"] = language
+                fields = openai_language_fields(model_name, language)
+                # The SDK has no ``languages`` argument, so the list travels in extra_body.
+                create_kwargs.update({"extra_body": fields} if "languages" in fields else fields)
                 logger.debug("Using language hint '%s' for OpenAI STT", language)
             if prompt:  # only when set so the bare request stays byte-identical
                 create_kwargs["prompt"] = prompt
@@ -219,7 +222,59 @@ def _transcribe_openai(
         heard = getattr(transcription, "languages", None)
         language_heard = agreed_language(getattr(item, "code", item) for item in heard) if isinstance(heard, list) else None
         return _ok_result(transcript_text, provider_label, language=language_heard)
-    return _with_openai_client(api_key, base_url, file_path, stt_provider_label(provider_label), _run)
+
+    def _run_past_shutdown(client):
+        """``_run``, moved to OpenAI's named replacement once OpenAI has shut the model down (a 404)."""
+        if served_openai_model(api_key, model_name, base_url) == model_name:
+            try:
+                return _run(client)
+            except Exception as exc:
+                if getattr(exc, "status_code", None) != 404:
+                    raise
+                logger.warning("OpenAI no longer serves %s (%s); transcribing with %s instead. "
+                               "Set stt.openai.model: %s to silence this.",
+                               model_name, _status_error_detail(exc), OPENAI_SUCCESSOR_MODEL, OPENAI_SUCCESSOR_MODEL)
+        result = _run(client, OPENAI_SUCCESSOR_MODEL)
+        if result["success"]:  # only once the replacement really answered
+            _refused_openai_models.add((api_key, model_name))
+        return result
+
+    follows_openai = (provider_label == "openai" and model_name in RETIRING_OPENAI_MODELS
+                      and serves_openai_models(base_url))
+    return _with_openai_client(api_key, base_url, file_path, stt_provider_label(provider_label),
+                               _run_past_shutdown if follows_openai else _run)
+
+
+_BIAS_TOKEN_SPLIT = re.compile(r"[,\s]+")
+_BIAS_SPLIT_WARNED: set = set()
+
+
+def _resolve_mistral_context_bias() -> list:
+    """``stt.mistral.context_bias``, else ``stt.context_bias``; the API answers 400 to an entry with a space
+    or a comma, so multi-word entries are split into tokens."""
+    from speech.transcription.transcriber import _load_stt_config  # health: allow PLC0415 -- the facade imports this module, so the facade-owned loader is read at call time
+    stt_config = _load_stt_config()
+    for source in (_get_stt_section(stt_config, "mistral"), stt_config):
+        raw = source.get("context_bias")
+        if not isinstance(raw, (list, tuple)):
+            continue
+        terms: list = []
+        for entry in raw:
+            tokens = [tok for tok in _BIAS_TOKEN_SPLIT.split(str(entry).strip()) if tok]
+            if len(tokens) > 1 and str(entry) not in _BIAS_SPLIT_WARNED:
+                _BIAS_SPLIT_WARNED.add(str(entry))
+                logger.warning("STT context_bias entry %r is not a single token — sending it as %s instead. "
+                               "Split it in the config to silence this.", entry, tokens)
+            terms.extend(tokens)
+        if terms:
+            return terms
+    return []
+
+
+def _may_be_context_bias_rejection(err: Exception) -> bool:
+    """Worth one retry without the vocabulary: the server names it only sometimes, so a bare 400 qualifies."""
+    message = str(err).lower()
+    return "context_bias" in message or "context bias" in message or "status 400" in message
 
 
 def _transcribe_mistral(
@@ -230,18 +285,39 @@ def _transcribe_mistral(
     api_key = _resolve_provider_key("MISTRAL_API_KEY", "mistral")
     if not api_key:
         return _error_result("MISTRAL_API_KEY not set")
+    if prompt:
+        # Voxtral has no ``prompt``: the strict SDK signature would raise TypeError.
+        _log_prompt_unsupported("STT provider 'mistral'")
     try:
         _lazy_ensure_quietly("mistral")
         from mistralai.client import Mistral
-        with Mistral(api_key=api_key) as client, open(file_path, "rb") as audio_file:
-            # Language: hook override > stt.mistral.language > stt.language > env > auto.
-            language = language or _resolve_stt_language("mistral")
-            result = client.audio.transcriptions.complete(
-                model=model_name, file={"content": audio_file, "file_name": Path(file_path).name},
-                **_sdk_prompt_kwargs(language, prompt))
+        # Language: hook override > stt.mistral.language > stt.language > env > auto.
+        language = single_language(language or _resolve_stt_language("mistral"))
+        context_bias = _resolve_mistral_context_bias()
+
+        def _complete(bias):
+            with Mistral(api_key=api_key) as client, open(file_path, "rb") as audio_file:
+                return client.audio.transcriptions.complete(
+                    model=model_name, file={"content": audio_file, "file_name": Path(file_path).name},
+                    **{key: value for key, value in (("language", language), ("context_bias", bias)) if value})
+
+        try:
+            result = _complete(context_bias)
+        except Exception as bias_err:
+            # A refused vocabulary must never cost the transcription: retry once without it.
+            if not (context_bias and _may_be_context_bias_rejection(bias_err)):
+                raise
+            try:
+                result = _complete([])
+            except Exception:  # health: allow BLE001 -- any failure of the bare retry re-raises the original error below
+                raise bias_err from None
+            logger.warning("Mistral refused the transcription vocabulary (%d terms) — transcribed without it: %s",
+                           len(context_bias), bias_err)
+            context_bias = []
         transcript_text = _extract_transcript_text(result)
-        logger.info("Transcribed %s via Mistral API (%s, %d chars)",
-                    Path(file_path).name, model_name, len(transcript_text))
+        logger.info("Transcribed %s via Mistral API (%s, %d chars, language=%s, vocabulary=%s)",
+                    Path(file_path).name, model_name, len(transcript_text), language or "auto",
+                    f"{len(context_bias)} terms" if context_bias else "none")
         return _ok_result(transcript_text, "mistral")
     except Exception as e:
         status = getattr(e, "status_code", None)
@@ -319,7 +395,7 @@ def _transcribe_xai(
         return str(url or XAI_STT_BASE_URL).strip().rstrip("/")
 
     # Language: hook override > stt.xai.language > stt.language > env.
-    language = language or _resolve_stt_language("xai", stt_config) or ""
+    language = single_language(language or _resolve_stt_language("xai", stt_config)) or ""
 
     def _post() -> Any:
         # Always name the model: xAI moved the server default from 1.0 to 2.0 mid-September and
@@ -328,11 +404,7 @@ def _transcribe_xai(
         data: dict[str, str] = {"model": resolved_model}
         if language:
             data["language"] = language
-        # ``format`` (inverse text normalization) requires ``language``; /v1/stt answers HTTP 400
-        # "Field 'language' is required when 'format' is true" otherwise, so with stt.language ""
-        # (auto-detect) the flag is dropped instead of failing every transcription.
-        flags = ((("format", True),) if language else ()) + (("diarize", False),)
-        data.update({flag: "true" for flag, default in flags if is_truthy_value(xai_config.get(flag, default))})
+        data.update(xai_request_fields(xai_config, language))
 
         def _post_transcription(bearer: str, endpoint_base_url: str):
             headers = {"Authorization": f"Bearer {bearer}", "User-Agent": hermes_user_agent("Hermes-Agent")}
@@ -377,13 +449,13 @@ def _transcribe_elevenlabs(
         elevenlabs_config.get("base_url") or get_env_value("ELEVENLABS_STT_BASE_URL") or ELEVENLABS_STT_BASE_URL
     ).strip().rstrip("/")
     # Language: hook override > stt.elevenlabs.language(_code) > stt.language.
-    language_code = language or _resolve_stt_language("elevenlabs", stt_config, extra_keys=("language_code",)) or ""
+    language_code = single_language(
+        language or _resolve_stt_language("elevenlabs", stt_config, extra_keys=("language_code",))) or ""
 
     def _post() -> Any:
         data: dict[str, str] = {
             "model_id": model_name,
-            "tag_audio_events": str(is_truthy_value(elevenlabs_config.get("tag_audio_events", False))).lower(),
-            "diarize": str(is_truthy_value(elevenlabs_config.get("diarize", False))).lower(),
+            **elevenlabs_request_fields(elevenlabs_config),
             **({"language_code": language_code} if language_code else {})}
         return _post_audio_multipart(f"{base_url}/speech-to-text", {"xi-api-key": api_key}, file_path, data)
 
@@ -458,8 +530,8 @@ def _transcribe_gemini(
     gemini_config = _get_stt_section(stt_config, "gemini")
     base_url = str(gemini_config.get("base_url") or GEMINI_STT_BASE_URL).strip().rstrip("/")
     # Language: hook override > stt.gemini.language > stt.language; empty = automatic detection.
-    language = language or _resolve_stt_language("gemini", stt_config)
-    transcription_config: dict[str, Any] = {"language_codes": [language]} if language else {}
+    codes = language_codes(language or _resolve_stt_language("gemini", stt_config))
+    transcription_config: dict[str, Any] = {"language_codes": codes} if codes else {}
     if str(gemini_config.get("mode") or "").strip().lower() == "smart":
         transcription_config["mode"] = "smart"
 
@@ -501,14 +573,15 @@ def _direct_openai_credentials(cfg_api_key: str, cfg_base_url: str) -> Optional[
     constructs a client) > env key; None if none apply."""
     from tools.tool_backend_helpers import resolve_openai_audio_api_key
     cfg_base_url = (cfg_base_url or "").strip()  # whitespace-only -> default OPENAI_BASE_URL
+    base_url = cfg_base_url or env_base_url("STT_OPENAI_BASE_URL", OPENAI_BASE_URL)
     if cfg_api_key:
-        return cfg_api_key, (cfg_base_url or OPENAI_BASE_URL)
+        return cfg_api_key, base_url
     # A local OpenAI-compatible server needs no key — send a placeholder so the SDK doesn't refuse to
     # construct a client (#25193, credit @nnnet).
     if cfg_base_url and _is_local_or_private_url(cfg_base_url):
         return "not-needed", cfg_base_url
     direct_api_key = resolve_openai_audio_api_key()
-    return (direct_api_key, cfg_base_url or OPENAI_BASE_URL) if direct_api_key else None
+    return (direct_api_key, base_url) if direct_api_key else None
 
 
 def _resolve_openai_audio_client_config() -> tuple[str, str]:

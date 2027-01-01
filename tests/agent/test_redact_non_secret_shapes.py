@@ -6,7 +6,7 @@ positive controls pin that the narrowed rules still mask real credentials.
 
 import pytest
 
-from agent.redact import redact_sensitive_text
+from agent.redact import redact_for_egress, redact_sensitive_text
 
 
 @pytest.mark.parametrize("text", [
@@ -53,6 +53,28 @@ def test_phone_number_still_masked(text):
 ])
 def test_bare_authorization_scheme_word_is_kept(text):
     assert redact_sensitive_text(text, force=True) == text
+
+
+_VALUE = "AbCd1234EfGh5678Zz"
+
+
+@pytest.mark.parametrize("text", [f"Loaded API_KEY= {_VALUE}", f"API_KEY=\n  {_VALUE}", f"API_KEY= \n{_VALUE}"])
+def test_a_value_after_the_equals_sign_is_masked_in_plain_text(text):
+    # Only the shell command reading ends the value at a space (#179755); logs and chat text do not.
+    assert _VALUE not in redact_sensitive_text(text, force=True)
+    assert _VALUE not in redact_for_egress(text)
+
+
+@pytest.mark.parametrize("text", ['API_KEY=""', "API_KEY=''", 'DB_PASSWORD=""', 'DB_PASSWORD= ""'])
+def test_an_empty_quoted_value_is_kept(text):
+    assert redact_sensitive_text(text, force=True) == text
+    assert redact_for_egress(text) == text
+
+
+@pytest.mark.parametrize("text", ["API_KEY = s3cr3tvalue", "API_KEY=s3cr3tvalue", "api_key=s3cr3tvalue"])
+def test_value_after_the_equals_sign_is_still_masked(text):
+    for shown in (redact_sensitive_text(text, force=True), redact_for_egress(text)):
+        assert "s3cr3tvalue" not in shown
 
 
 @pytest.mark.parametrize("header", ["Authorization: Bearer ", "Authorization: Bot ", "Authorization: ", "Authorization: token:"])

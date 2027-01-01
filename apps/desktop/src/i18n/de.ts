@@ -415,6 +415,7 @@ export const deOverrides = {
     send: 'Senden',
     set: 'Setzen',
     skip: 'Überspringen',
+    suggestions: 'Vorschläge',
     update: 'Aktualisieren',
     tryHint: term => `Versuchen Sie „${term}“`,
     on: 'An',
@@ -449,6 +450,9 @@ export const deOverrides = {
   boot: deBoot.boot,
   notifications: {
     region: 'Benachrichtigungen',
+    providerAuth: {
+      signInExpired: provider => `${provider}: Anmeldung abgelaufen. Bitte erneut anmelden.`
+    },
     hide: 'Ausblenden',
     show: 'Anzeigen',
     more: count => `${count} weitere ${count === 1 ? 'Benachrichtigung' : 'Benachrichtigungen'}`,
@@ -539,6 +543,7 @@ export const deOverrides = {
       microphoneNeedsHttps:
         'Das Mikrofon braucht eine sichere Verbindung. Öffne die Webapp über HTTPS oder über einen SSH-Tunnel zu 127.0.0.1, um es zu nutzen.',
       microphonePermissionDenied: 'Die Mikrofonberechtigung wurde verweigert.',
+      microphoneBlockedByWindows: 'Windows blockiert das Mikrofon. Schalte Hermes Agent (oder Desktop-Apps) in den Windows-Einstellungen unter Datenschutz und Sicherheit > Mikrofon ein.',
       microphoneStartFailed: 'Mikrofonaufnahme konnte nicht gestartet werden.',
       microphoneUnsupported: 'Diese Laufzeitumgebung unterstützt keine Mikrofonaufnahme.',
       noMicrophone: 'Es wurde kein Mikrofon gefunden.',
@@ -1146,6 +1151,9 @@ export const deOverrides = {
       hideThreadTimelineDesc: 'Blendet die Navigationsbalken am rechten Rand jeder Unterhaltung aus.',
       reasoningCollapsedTitle: 'Gedanken standardmäßig einklappen',
       reasoningCollapsedDesc: 'Gestreamte Gedankengänge verfügbar halten, ohne sie aufzuklappen, bis Sie sie öffnen.',
+      turnWorkFoldTitle: 'Beendete Turns in einer Zeile zusammenklappen',
+      turnWorkFoldDesc:
+        'Wenn ein Turn endet, werden seine Werkzeugzeilen und die Notizen dazwischen zu einer Zeile „Gearbeitet“ zusammengeklappt. Aus lassen, um das Arbeitsprotokoll in der Unterhaltung zu behalten.',
       uiScaleTitle: 'UI-Skalierung',
       uiScaleDesc: (percent: number) =>
         `Skaliert Text und Bedienelemente in der gesamten App. Cmd/Ctrl mit +, - und 0 funktioniert ebenfalls. Aktuell: ${percent}%.`,
@@ -2076,7 +2084,8 @@ export const deOverrides = {
       sshErrPlatform:
         'Nicht unterstützte Remote-Plattform. Der Desktop-SSH-Modus von Hermes unterstützt Linux-, macOS- und Windows-Remote-Hosts.',
       sshRetryPaused: (seconds: number) => `Erneuter Versuch für ${seconds} Sek. pausiert.`,
-      sshErrTimeout: 'SSH-Verbindung ist ausgelaufen. Der Host ist möglicherweise nicht erreichbar oder schläft.',
+      sshErrTimeout:
+        'SSH-Verbindung ist ausgelaufen. Der Host ist möglicherweise nicht erreichbar oder schläft. Falls Ihr SSH-Schlüssel eine Freigabe erfordert, prüfen Sie, ob eine Anfrage aussteht.',
       sshErrUpdateRequired: 'Aktualisieren Sie Hermes auf dem Remote-Host, bevor Sie sich mit Desktop-SSH verbinden.',
       sshErrInteractiveAuth:
         'Tailscale SSH erfordert eine interaktive Browser-Prüfung. Führen Sie im Terminal `ssh <host> true` aus, schließen Sie die Prüfung ab und versuchen Sie es erneut – Hermes führt SSH nicht interaktiv aus.',
@@ -2481,6 +2490,9 @@ export const deOverrides = {
       disconnectInTerminal: 'Trennen (führt den Entfernungsbefehl im Terminal aus)',
       removeConfirm: provider => `${provider} entfernen?`,
       removeExternalGeneric: provider => `${provider} wird von einer eigenen CLI verwaltet – entfernen Sie ihn dort.`,
+      openDefaultProfile: 'Konten des Standardprofils öffnen',
+      removeInherited: (provider, command) =>
+        `${provider} ist über das Standardprofil angemeldet – trennen Sie die Verbindung dort. \`${command}\` gibt diesem Profil einen eigenen Login.`,
       removeKeyManaged: provider =>
         `${provider} ist über einen API-Key konfiguriert. Entfernen Sie ihn unter API-Keys.`,
       removeTerminalConfirm: (provider, command) =>
@@ -2925,6 +2937,12 @@ export const deOverrides = {
       noFindings: 'Keine Sicherheitsbefunde.',
       installStarted: name => `${name} wird installiert...`,
       uninstallStarted: name => `${name} wird deinstalliert...`,
+      uninstallConfirmTitle: name => `${name} entfernen?`,
+      uninstallConfirmBody: name =>
+        `${name} wird von diesem Agenten entfernt. Du kannst es später erneut aus dem Skill-Hub installieren.`,
+      updateOneUnsupported:
+        'Das Hermes, auf dem dieser Agent läuft, ist zu alt, um einen einzelnen Skill zu aktualisieren. Verwende „Installierte aktualisieren“ oder aktualisiere dieses Hermes.',
+      updateSkillStarted: name => `${name} wird aktualisiert...`,
       updateStarted: 'Installierte Skills werden aktualisiert...',
       actionFailed: 'Skill-Aktion fehlgeschlagen',
       installBlockedTitle: name => `${name} konnte nicht installiert werden`,
@@ -3053,7 +3071,10 @@ export const deOverrides = {
       generatedTag: 'Generiert',
       adoptFailed: 'Dieses Pet konnte nicht adoptiert werden.',
       toggleFailed: enabled => `Das Pet konnte nicht ${enabled ? 'eingeschaltet' : 'ausgeschaltet'} werden.`,
-      noneAvailable: 'Keine Pets verfügbar — wählen Sie weiter unten eines zum Installieren aus.'
+      noneAvailable: 'Keine Pets verfügbar — wählen Sie weiter unten eines zum Installieren aus.',
+      otherConnection: machine => `Dieser Chat läuft auf ${machine}. Wechseln Sie zu ${machine}, um dessen Pet zu ändern.`,
+      unclearConnection: 'Es ist nicht klar, auf welchem Rechner dieser Chat läuft. Öffnen Sie einen anderen Chat, um das Pet zu ändern.',
+      madeElsewhere: machine => `Dieses Pet wurde auf ${machine} erstellt. Wechseln Sie zu ${machine}, um es fertigzustellen.`
     },
     generatePet: {
       title: 'Ein Pet generieren',
@@ -3271,6 +3292,8 @@ export const deOverrides = {
       installedDetail: 'Gib die Zugangsdaten ein, um es zu verbinden.',
       installFailed: (name: string) => `${name} konnte nicht installiert werden`,
       lazyOff: 'Automatische Plugin-Installationen sind aus (security.allow_lazy_installs), daher installiert Hermes es nicht von hier.',
+      pluginNeedsPackage: module => `Dieses Plugin benötigt das Python-Paket ${module}, das nicht installiert ist. Aktualisieren oder installieren Sie das Plugin neu und starten Sie dann das Gateway neu.`,
+      pluginNotLoaded: 'Dieses Plugin konnte nicht geladen werden. Die Ursache steht im Gateway-Log.',
       runCommand: 'Im Terminal installieren:',
     },
     search: 'Messaging durchsuchen...',
@@ -3817,6 +3840,7 @@ export const deOverrides = {
     runAgain: 'Erneut ausführen',
     deliveryLabels: {
       local: 'Dieser Desktop',
+      inbox: 'Posteingang',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -4260,6 +4284,8 @@ export const deOverrides = {
     voiceAccessNextNous: 'Nächster Anruf: dein Nous-Guthaben (sekundengenau abgerechnet)',
     voiceAccessNextNone: 'Nächster Anruf: noch nicht verfügbar.',
     voiceAccessNextPinned: 'Nächster Anruf: mit dieser Auswahl nicht verfügbar. Melde dich an oder wähle oben eine andere Option.',
+    voiceAccessVoiceChatGptOnly: 'Diese Stimme funktioniert nur mit einer ChatGPT-Anmeldung. Anrufe nutzen die Standardstimme.',
+    voiceAccessVoiceIgnored: 'Diese Stimme gibt es mit deiner ChatGPT-Anmeldung nicht. Anrufe nutzen die Standardstimme von ChatGPT.',
     voiceEngineChangeFailed: 'Sprachchat-Engine konnte nicht geändert werden',
     voiceEngineChainedShort: 'Sprache-zu-Text',
     voiceEngineLiveShort: 'GPT-Live',
@@ -4435,6 +4461,7 @@ export const deOverrides = {
     removeAttachment: label => `${label} entfernen`,
     dictating: 'Diktiert',
     preparingAudio: 'Bereitet Audio vor',
+    tapToHearReply: 'Zum Anhören der Antwort tippen',
     speakingResponse: 'Spricht Antwort',
     readingAloud: 'Liest vor',
     themeSuggestions: 'Desktop-Theme-Vorschläge',
@@ -4589,6 +4616,8 @@ export const deOverrides = {
       continuationBusy:
         'Ziel fortgesetzt — Session ist beschäftigt; stoppe zuerst die aktuelle Antwort (Stopp-Button oder Esc), um fortzufahren',
       controlUnavailable: msg => `Session-Steuerung nicht verfügbar: ${msg}`,
+      mustUsePlatform: platform => `Das ist ein ${platform}-Chat. Verwenden Sie dafür ${platform}.`,
+      cannotControl: 'Dieser Chat lässt sich von hier aus nicht steuern.',
       dismissError: 'Fehler verwerfen',
       add: 'Hinzufügen'
     },
@@ -4625,6 +4654,11 @@ export const deOverrides = {
       noChanges: 'Keine Änderungen',
       notRepo: 'Kein git-Repository',
       noDiff: 'Kein Diff zum Anzeigen',
+      noDiffBecause: {
+        failed: 'Die Änderungen konnten nicht geladen werden.',
+        outside: 'Diese Datei liegt außerhalb des Ordners, der hier angezeigt werden darf.',
+        refused: 'Diese Datei ist geschützt und kann hier nicht angezeigt werden.'
+      },
       scopeUncommitted: 'Nicht committet',
       scopeBranch: 'Branch',
       scopeLastTurn: 'Letzte Runde',
@@ -4909,6 +4943,7 @@ export const deOverrides = {
   },
   onboarding: deOnboarding,
   pageDescriptions: {
+    inbox: 'Ergebnisse, die deine Agenten dir geschickt haben, neueste zuerst.',
     library: 'Bilder, Dateien und Links, die deine Agenten erstellt oder gespeichert haben – alles an einem Ort.',
     agent: 'Was dieser Agent kann, was er weiß und wann er selbstständig arbeitet.',
     providers:
@@ -5313,7 +5348,13 @@ export const deOverrides = {
     terminalGatewayNoShellBody:
       'Dieser Gateway bietet keinen Shell-Zugang; dieses Terminal kann nicht wieder geöffnet werden. Schließe diesen Tab.',
     terminalGatewayTooOldBody: 'Das Hermes auf diesem Gateway ist zu alt für Remote-Terminals. Aktualisiere Hermes dort und öffne dann ein neues Terminal.',
+    terminalGatewayUnsupportedSurfaceBody:
+      'Hermes läuft dort als Dashboard ohne Terminals. Führe auf dem Computer `hermes gateway migrate --backends --apply` aus und öffne dann ein neues Terminal.',
+    terminalGatewayNoTerminalBody:
+      'Diese Adresse hat kein Terminal geöffnet und keinen Grund genannt: Vielleicht bietet sie keine an, oder Hermes ist dort zu alt. Prüfe die Adresse und aktualisiere Hermes dort.',
     terminalGatewayUnresolvedBody: 'Desktop konnte seine gespeicherten Gateways nicht laden, daher kann dieses Terminal noch nicht öffnen. Es öffnet sich, sobald sie geladen sind.',
+    terminalPasteRefused:
+      'Dein Browser hat das Einfügen blockiert. Drücke Umschalt+Einfg oder erlaube das Einfügen in den Browsereinstellungen und versuche es erneut.',
     terminalDisconnectedBody:
       'Terminal getrennt. Drücke Enter, um eine neue Shell zu starten; der Verlauf bleibt erhalten.',
     terminalExitedBody: (code: null | number, signal: null | string) =>
@@ -5942,7 +5983,8 @@ export const deOverrides = {
         session_search: { done: 'Frühere Chats durchsucht', pending: 'Durchsucht frühere Chats' },
         skill_manage: { done: 'Skill aktualisiert', pending: 'Aktualisiert einen Skill' },
         skill_view: { done: 'Skill geladen', pending: 'Lädt einen Skill' },
-        skills_list: { done: 'Skills geprüft', pending: 'Prüft Skills' }
+        skills_list: { done: 'Skills geprüft', pending: 'Prüft Skills' },
+        text_to_speech: { done: 'Sprache erzeugt', pending: 'Erzeugt Sprache' }
       },
       actions: {
         read: 'Lesen',
@@ -6192,6 +6234,8 @@ export const deOverrides = {
     regenerateFailed: 'Regenerieren fehlgeschlagen',
     editFailed: 'Bearbeiten fehlgeschlagen',
     editTurnUnavailable: 'Dieser Turn ist nicht mehr in der Server-Historie (er wurde möglicherweise komprimiert).',
+    rewindTargetUnknown:
+      'Hermes konnte diese Nachricht im gespeicherten Chat nicht finden, daher wurde nichts geändert. Versuche es gleich noch einmal.',
     resumeFailed: 'Fortsetzen fehlgeschlagen',
     readOnlyTranscriptTitle: 'Schreibgeschützt geöffnet',
     readOnlyTranscriptBody:
@@ -6257,6 +6301,8 @@ export const deOverrides = {
     attachImages: 'Bilder anhängen',
     clipboard: 'Zwischenablage',
     noClipboardImage: 'Kein Bild in der Zwischenablage',
+    clipboardFileElsewhere:
+      'Die kopierte Datei ist nicht auf diesem Computer gespeichert (sie stammt vielleicht aus einer Remotedesktop-Verbindung) und kann hier deshalb nicht eingefügt werden. Füge sie zuerst in einen Ordner auf diesem Computer ein und hänge sie dann von dort an.',
     clipboardPasteFailed: 'Zwischenablage-Einfügen fehlgeschlagen',
     dropFiles: 'Dateien ablegen',
     dropFilesMore: (count: number) => `und ${count} weitere`,
@@ -6266,6 +6312,7 @@ export const deOverrides = {
       systemNote: platform => `↻ Übergeben an ${platform} — jederzeit hier fortsetzen.`,
       failed: error => `Übergabe fehlgeschlagen: ${error}`,
       timedOut: 'Zeitüberschreitung beim Warten auf das Gateway. Läuft `hermes gateway`?',
+      waitingForLogin: platform => `Warte, bis ${platform} angemeldet ist. Die Übergabe startet direkt danach.`,
       startMessaging: 'Messaging starten'
     }
   },

@@ -133,12 +133,35 @@ const finalTail = (finalText: string, segments: Msg[]) => {
   return tail
 }
 
+// A shared opening this long (whitespace aside) means the tail is the final's own stream, not narration before it.
+const REPLY_OPENING_CHARS = 16
+
+// Whether the gateway's final text is the reply the tail streamed. After a dropped connection the agent
+// joins the pieces again: a newline where the stream had none, and a passage the model resent kept once.
+// The tail then is the final with that passage twice, so its two ends still cover the whole final.
+const carriesTail = (finalText: string, tail: string) => {
+  const final = finalText.replace(/\s+/g, '')
+  const streamed = tail.replace(/\s+/g, '')
+
+  if (final.includes(streamed)) {
+    return true
+  }
+
+  let opening = 0
+
+  while (opening < final.length && final[opening] === streamed[opening]) {
+    opening++
+  }
+
+  return opening >= REPLY_OPENING_CHARS && streamed.endsWith(final.slice(opening))
+}
+
 // Whether the streamed tail is a segment of its own: only when the gateway's final text does not
 // already carry it — otherwise the tail IS the answer and flushing would move the tool shelf/trail
 // under it. Never without a final text (`rawText` is then the buffer, #16391), nor when a
 // transform_llm_output plugin rewrote the reply: the tail is the raw text the rewrite replaces.
 const keepsStreamedTail = (tail: string, completionText: null | string | undefined, transformed?: boolean | null) =>
-  Boolean(tail && completionText != null && !transformed && !completionText.includes(tail))
+  Boolean(tail && completionText != null && !transformed && !carriesTail(completionText, tail))
 
 const interruptedText = (partial: string) => (partial ? `${partial}\n\n*[interrupted]*` : '*[interrupted]*')
 

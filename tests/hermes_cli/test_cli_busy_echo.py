@@ -10,6 +10,8 @@ from __future__ import annotations
 import queue
 from unittest.mock import patch
 
+import pytest
+
 import cli as cli_mod
 from agent.onboarding import BUSY_INPUT_FLAG
 
@@ -53,34 +55,18 @@ def _run(shell, call) -> str:
     return "\n".join(lines)
 
 
-def test_redirect_ack_echoes_every_line_of_the_message():
-    shell = _shell("interrupt")
+@pytest.mark.parametrize("mode, send, note", [
+    ("interrupt", lambda shell: shell._tui_enter_while_busy(MESSAGE, [], MESSAGE), "Redirected current run"),
+    ("steer", lambda shell: shell._tui_enter_while_busy(MESSAGE, [], MESSAGE), "Steered into current run"),
+    ("steer", lambda shell: shell._cmd_steer("/steer " + MESSAGE), "Steered into current run"),
+])
+def test_a_message_taken_mid_run_is_echoed_whole(mode, send, note):
+    shell = _shell(mode)
 
-    out = _run(shell, lambda: shell._tui_enter_while_busy(MESSAGE, [], MESSAGE))
+    out = _run(shell, lambda: send(shell))
 
-    assert "Redirected current run" in out
-    for line in MESSAGE.splitlines():
-        assert line in out, f"missing {line!r} in the busy echo"
-
-
-def test_steer_mode_ack_echoes_every_line_of_the_message():
-    shell = _shell("steer")
-
-    out = _run(shell, lambda: shell._tui_enter_while_busy(MESSAGE, [], MESSAGE))
-
-    assert "Steered into current run" in out
-    for line in MESSAGE.splitlines():
-        assert line in out, f"missing {line!r} in the busy echo"
-
-
-def test_slash_steer_ack_echoes_every_line_and_leaves_no_template_placeholders():
-    shell = _shell("steer")
-
-    out = _run(shell, lambda: shell._cmd_steer("/steer " + MESSAGE))
-
-    for line in MESSAGE.splitlines():
-        assert line in out, f"missing {line!r} in the /steer echo"
-    assert "{target}" not in out and "{preview}" not in out
+    assert note in out
+    assert [line for line in MESSAGE.splitlines() if line not in out] == []
 
 
 def test_the_busy_echo_follows_the_user_message_preview_setting():

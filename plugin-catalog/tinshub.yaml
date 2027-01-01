@@ -1,0 +1,17 @@
+name: tinshub
+title: TINS HUB
+repo: "https://github.com/Smart-Earners-Team/tinshub-hermes-plugin"
+sha: "d09b43d4af70ed559443089307d63d32c539454d"
+description: "Explore public trends. Create post ideas, hooks and scripts tailored to your audience."
+maintainer: "Smart Earners Team Inc."
+tier: community
+category: tools
+docs_url: "https://www.tinshub.com/docs/mcp"
+version: "1.0.0"
+requires_hermes: ">=1.1.1"
+# Remote MCP tools are discovered at connection time. No native registrations.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

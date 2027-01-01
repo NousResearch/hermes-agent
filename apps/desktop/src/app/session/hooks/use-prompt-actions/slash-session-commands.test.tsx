@@ -180,6 +180,29 @@ describe('/undo on a canonical session', () => {
     expect(renderedText(handle)).toContain(copy.undidOther('2'))
   })
 
+  it('puts a skill turn back as the command that sent it, line breaks kept', async () => {
+    const sent =
+      '[IMPORTANT: The user has invoked the "myplug:review" skill, indicating they want you to follow its instructions. ' +
+      'The full skill content is loaded below.]\n\nSKILL BODY\n\n' +
+      'The user has provided the following instruction alongside the skill invocation: check foo\nthen bar'
+
+    const requestGateway = gateway(method => {
+      if (method === 'session.resume') {
+        return SNAPSHOT
+      }
+
+      if (method === 'session.rewind') {
+        return { rewound_count: 2, target_message: { content: sent } }
+      }
+    })
+
+    const composer = composerWith()
+    const handle = await mount(requestGateway)
+    await handle.submitText('/undo', composer.options)
+
+    expect(composer.text()).toBe('/myplug:review check foo\nthen bar')
+  })
+
   it('returns the text to the split pane it was typed in, even when another chat is in the foreground', async () => {
     const requestGateway = gateway(method => {
       if (method === 'session.resume') {

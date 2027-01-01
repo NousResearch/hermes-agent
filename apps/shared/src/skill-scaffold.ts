@@ -25,6 +25,19 @@ const BUNDLE_SKILL_BLOCK = '\n\n[Loaded as part of the '
 // single-skill (`work`) and the bundle (`/clean /work`) header.
 const NAME_RE = new RegExp(`^${INVOCATION_PREFIX.replace(/[[\]]/g, '\\$&')}"([^"]*)"`)
 
+// A whole sent skill turn, not a prompt that quotes its first words.
+const COMPLETE_RE =
+  /^\[IMPORTANT: The user has invoked the "[^"]+" (?:stacked )?skill(?:, indicating they want you to follow its instructions\.\s+The full skill content is loaded below\.\](?=[^]*\n(?:\[Skill directory: |The user has provided the following instruction alongside the skill invocation: ))| bundle, loading \d+ skills together\.(?=[^]*\nSkills loaded: ))/
+
+/** `Review Docs` -> `review-docs`, as `slugify_skill_name` registers it. */
+const slug = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/[ _]/g, '-')
+    .replace(/[^\p{L}\p{N}-]/gu, '')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-|-$/g, '')
+
 /** Text between `marker` and `end`, or '' when the marker is absent. */
 function between(text: string, marker: string, end: string, fromEnd = false): string {
   const index = fromEnd ? text.lastIndexOf(marker) : text.indexOf(marker)
@@ -44,6 +57,15 @@ function between(text: string, marker: string, end: string, fromEnd = false): st
  * when `text` is ordinary user prose that should render as written.
  */
 export function skillInvocationText(text: string): null | string {
+  return invocation(text, true)
+}
+
+/** A taken-back user turn for the composer: the skill command that sent it, line breaks kept, or `text` as is. */
+export function skillComposerText(text: string): string {
+  return (COMPLETE_RE.test(text) && invocation(text, false)) || text
+}
+
+function invocation(text: string, oneLine: boolean): null | string {
   if (!text.startsWith(INVOCATION_PREFIX)) {
     return null
   }
@@ -54,10 +76,10 @@ export function skillInvocationText(text: string): null | string {
     return null
   }
 
-  // Bundle headers already carry their typed "/a /b" keys; a single skill is
-  // a bare name. The single-skill instruction trails the body (which may quote
+  // A stacked call carries its typed "/a /b" keys, a plugin skill its
+  // "plugin:skill" name; other names are slugged. The single-skill instruction trails the body (which may quote
   // the marker), so match it from the end.
-  const label = name.startsWith('/') ? name : `/${name}`
+  const label = name.startsWith('/') ? name : `/${name.includes(':') ? name : slug(name) || name}`
 
   const instruction = text.includes(BUNDLE_MARKER)
     ? between(text, BUNDLE_INSTRUCTION, BUNDLE_SKILL_BLOCK)
@@ -65,5 +87,5 @@ export function skillInvocationText(text: string): null | string {
       ? between(text, SINGLE_INSTRUCTION, RUNTIME_NOTE, true)
       : ''
 
-  return instruction ? `${label} ${instruction.replace(/\s+/g, ' ')}` : label
+  return instruction ? `${label} ${oneLine ? instruction.replace(/\s+/g, ' ') : instruction}` : label
 }

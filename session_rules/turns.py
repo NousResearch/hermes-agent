@@ -1940,8 +1940,8 @@ def describe_skill_invocation(content: Any, separator: str = " — ", *, one_lin
         return typed_prompt_command(content)  # /plan, /learn, /init, /blueprint
     match = _SKILL_NAME_RE.match(content)
     name = (match.group(1) if match else "").strip()
-    # A stacked call carries its typed "/a /b" keys; a skill or bundle is its name ("Review Docs" -> /review-docs).
-    label = name if name.startswith("/") else f"/{slugify_skill_name(name) or name}"
+    # A stacked call carries its typed "/a /b" keys, a plugin skill its "plugin:skill" name; others are slugged.
+    label = name if name.startswith("/") else f"/{name if ':' in name else slugify_skill_name(name) or name}"
     instruction = extract_user_instruction_from_skill_message(content)
     if instruction and instruction is not content:
         # An excerpt's SKILL_EXCERPT_JOINT can fall inside the span: keep the side the marker was found on.

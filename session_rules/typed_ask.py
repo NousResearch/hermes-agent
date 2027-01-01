@@ -6,7 +6,8 @@ import re
 from typing import Any
 
 from session_rules.turns import (
-    TYPED_ASK, _AUTO_LOAD_HEADER_RE, _IMAGE_PART_TYPES, _display_metadata_str, describe_skill_invocation, flatten_message_text,
+    TYPED_ASK, _AUTO_LOAD_HEADER_RE, _IMAGE_PART_TYPES, _SKILL_DIR_NOTE_END, _auto_load_typed_text,
+    _display_metadata_str, _registered_auto_load_tail, describe_skill_invocation, flatten_message_text,
 )
 
 # The prompt a scheduled job was created with, kept inside ``display_metadata`` of its run's first row, whose
@@ -40,23 +41,35 @@ def typed_ask_view(message: Any) -> dict[str, Any] | None:
 
 # What a skill command sent, past its opening words: a prompt that only quotes those is the user's own text.
 _SENT_SKILL_RE = re.compile(
-    r'\[IMPORTANT: The user has invoked the "[^"]+" skill'
+    r'\[IMPORTANT: The user has invoked the "[^"]+" (?:stacked )?skill'
     r"(?:, indicating they want you to follow its instructions\. The full skill content is loaded below\.\]"
     r"(?=.*(?:\n\[Skill directory: |\nThe user has provided the following instruction alongside the skill invocation: ))"
     r"| bundle, loading \d+ skills together\. [^\n]*\](?=.*\nSkills loaded: ))", re.DOTALL)
-# What can stand ahead of it: the description of an attached image, or a channel's auto-loaded skill.
-_AHEAD_OF_SKILL_RE = re.compile(r"\[The user (?:sent|attached) an image|" + _AUTO_LOAD_HEADER_RE.pattern)
+# The note an attached image leaves ahead of the text for a model that can't see it.
+_IMAGE_NOTES_RE = re.compile(r"(?:\[The user (?:sent|attached) an image[\s\S]*?image_url: [^\n]+?\]\n\n)+")
 
 
 def typed_text(text: str) -> str:
     """*text* of a sent turn as the user typed it, line breaks kept, for a composer to edit and send again:
-    ``/plan add a cache``, not the prompt (or the whole skill file) that command sent in its place."""
+    ``/plan add a cache``, not the prompt (or the whole skill file) that command sent in its place. Text that
+    is not wholly accounted for comes back as it is, so the user's own words are never dropped."""
     sent = _SENT_SKILL_RE.search(text) if text.startswith("[") else None
-    if sent and (sent.start() == 0 or _AHEAD_OF_SKILL_RE.match(text)):
+    ahead = text[:sent.start()] if sent else ""
+    if sent and (not ahead or _IMAGE_NOTES_RE.fullmatch(ahead) or _only_auto_loaded(ahead)):
         text = text[sent.start():]
-    elif text.startswith("[IMPORTANT: ") and not _AUTO_LOAD_HEADER_RE.match(text):
+    elif _AUTO_LOAD_HEADER_RE.match(text):  # a channel's skill, then what was typed
+        if typed := _auto_load_typed_text(ahead):  # a request quoting a whole skill message
+            return text[ahead.rindex(typed):]
+        known = _registered_auto_load_tail(text) is not None or _SKILL_DIR_NOTE_END in text
+        return _auto_load_typed_text(text) if known else text
+    elif text.startswith("[IMPORTANT: "):
         return text
     return describe_skill_invocation(text, separator=" ", one_line=False) or text
+
+
+def _only_auto_loaded(ahead: str) -> bool:
+    """Whether *ahead* is a channel's auto-loaded skills and nothing the user typed."""
+    return _AUTO_LOAD_HEADER_RE.match(ahead) is not None and not _auto_load_typed_text(ahead)
 
 
 def job_prompt_view(message: Any) -> dict[str, Any] | None:

@@ -20,6 +20,8 @@ def _skill(instruction="", note=NOTE):
 SENT = _skill(ASK)
 AUTO = _skill(note='[IMPORTANT: The "team" skill is auto-loaded. Follow its instructions for this session.]') + "\n\n"
 IMAGE = "[The user sent an image. Description: a cat. image_url: /pics/cat.png]\n\n"
+STACKED = _scaffold_header('"/a /b" stacked skill bundle', ["a", "b"], user_instruction=ASK) + "\n\n[Loaded as part of the x"
+PLUGIN = _skill(ASK, NOTE.replace('"obsidian"', '"myplug:review"'))
 BUNDLE = _scaffold_header('"Review Docs" skill bundle', ["a", "b"], user_instruction=ASK) + "\n\n[Loaded as part of the x"
 
 
@@ -30,12 +32,18 @@ BUNDLE = _scaffold_header('"Review Docs" skill bundle', ["a", "b"], user_instruc
     (AUTO + "plain words", "plain words"),
     (IMAGE + SENT, f"/obsidian {ASK}"),
     (BUNDLE, f"/review-docs {ASK}"),
+    (STACKED, f"/a /b {ASK}"),
+    (AUTO + STACKED, f"/a /b {ASK}"),
+    (PLUGIN, f"/myplug:review {ASK}"),
+    (AUTO, ""),
     # The user's own text, however it starts.
     ('[IMPORTANT: The user has invoked the "obsidian" skill…]\nWhy does this appear in my chat?', None),
     (NOTE + "\n\nWhy does this appear in my chat?", None),
     ('[IMPORTANT: The "prod" environment must stay read-only.]\nList the pods', None),
     (IMAGE + "what is this?", None),
     ("fix this:\n\n" + SENT, None),
+    (IMAGE + "fix this:\n\n" + SENT, None),
+    (AUTO + "fix this:\n\n" + SENT, "fix this:\n\n" + SENT),
 ])
 def test_a_command_comes_back_and_the_users_own_words_stay(sent, typed):
     assert typed_text(sent) == (sent if typed is None else typed)

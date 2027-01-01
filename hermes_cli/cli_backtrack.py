@@ -211,6 +211,15 @@ class CLIBacktrackMixin:
         _cprint(f"  {t('cli.backtrack.edit_cancelled')}")
         return True
 
+    def _backtrack_can_run(self, text: str) -> bool:
+        from cli import _looks_like_slash_command, _session_skill_commands, get_skill_bundles
+        from hermes_cli.commands import resolve_command
+        if not _looks_like_slash_command(text):
+            return True
+        command = text.split()[0].lower()
+        return (command in _session_skill_commands(self) or command in get_skill_bundles()
+                or resolve_command(command.lstrip("/")) is not None)
+
     def _backtrack_apply_resend(self, item: BacktrackResend):
         """Rewind to the picked turn, then return the edited text to send (None: nothing sent)."""
         from cli import _cprint
@@ -220,6 +229,8 @@ class CLIBacktrackMixin:
             _cprint(f"  {t('cli.backtrack.target_changed', number=item.number)}")
             self._prefill_input_buffer(str(item))
             return None
+        if not self._backtrack_can_run(str(item)):
+            return str(item)  # its skill is gone: dispatch says so, and the old turn stays
         rewound = self._rewind_to_user_ordinal(item.ordinal, failure_key="cli.backtrack.rewind_failed")
         if rewound is None:
             self._prefill_input_buffer(str(item))

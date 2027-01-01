@@ -118,7 +118,7 @@ def _skill_turn(instruction):
             f"The user has provided the following instruction alongside the skill invocation: {instruction}")
 
 
-def test_a_skill_turn_is_edited_as_the_command_that_sent_it(cli, owner):
+def test_a_skill_turn_is_edited_as_the_command_that_sent_it(cli, owner, monkeypatch):
     sid = cli.session_id
     seed_messages(owner.persistence, sid, {"role": "user", "content": _skill_turn("check foo\nthen bar")},
                   {"role": "assistant", "content": "d1"})
@@ -126,6 +126,13 @@ def test_a_skill_turn_is_edited_as_the_command_that_sent_it(cli, owner):
 
     cli._handle_rewind_command("/rewind 4")
     cli._prefill_input_buffer.assert_called_once_with("/demo check foo\nthen bar")
+    # The skill was removed since: dispatch refuses the command, and the turn it would replace stays.
+    monkeypatch.setattr("cli._session_skill_commands", lambda _cli: {})
+    assert cli._backtrack_apply_resend(_submit(cli, "/demo check baz")) == "/demo check baz"
+    assert len(cli.conversation_history) == 8
+
+    monkeypatch.setattr("cli._session_skill_commands", lambda _cli: {"/demo": {}})
+    cli._handle_rewind_command("/rewind 4")
     assert cli._backtrack_apply_resend(_submit(cli, "/demo check baz")) == "/demo check baz"  # replaces the turn
     assert [m["content"] for m in cli.conversation_history][-2:] == ["GAMMA", "g1"]
 

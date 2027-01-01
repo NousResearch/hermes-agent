@@ -181,7 +181,7 @@ export {
   type ReconnectBackoffOptions
 } from './reconnect-backoff'
 export { isDefinitiveSessionMutationRejection, randomUuid } from './session-http-mutations'
-export { skillInvocationText } from './skill-scaffold'
+export { skillComposerText, skillInvocationText } from './skill-scaffold'
 export {
   type HermesSkin,
   SKIN_BRANDING_TOKENS,

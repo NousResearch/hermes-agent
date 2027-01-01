@@ -8,13 +8,10 @@ values; :func:`materialize_attachment` resolves those refs to cached files
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import binascii
 import hashlib
 import inspect
-import ipaddress
-import socket
 from dataclasses import dataclass, is_dataclass, replace
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -31,6 +28,7 @@ from gateway.platforms.base import (
     read_httpx_body_with_limit,
     validate_inbound_media_size,
 )
+from gateway.platforms.helpers import ssrf_checked_aiohttp_get
 
 __all__ = [
     "AttachmentRef",
@@ -502,35 +500,15 @@ async def materialize_content(content, *, role, files_store=None, fetch_url=None
 
 
 async def _fetch_url_bytes(url, max_bytes) -> bytes:
-    """Fetch an https URL under the media cap, rejecting private addresses.
-
-    shortcut: DNS resolved once before connect (no rebind pinning), upgrade if SSRF rebinding is reported.
-    """
+    """Fetch an https URL under the media cap, using the gateway SSRF policy."""
     parsed = urlparse(url or "")
     if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError(f"ssrf_blocked:{url}")
     if max_bytes is None:
         max_bytes = get_inbound_media_max_bytes()
     try:
-        infos = await asyncio.to_thread(socket.getaddrinfo, parsed.hostname, 443)
-    except OSError:
-        raise ValueError(f"ssrf_blocked:{parsed.hostname}") from None
-    for info in infos:
-        sockaddr = info[4] if len(info) > 4 else ()
-        if not sockaddr:
-            continue
-        try:
-            address = ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0])
-        except ValueError:
-            raise ValueError(f"ssrf_blocked:{sockaddr[0]}") from None
-        if (address.is_private or address.is_loopback or address.is_link_local
-                or address.is_reserved or address.is_multicast or address.is_unspecified):
-            raise ValueError(f"ssrf_blocked:{sockaddr[0]}")
-    try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
-            async with session.get(url, allow_redirects=False) as resp:
-                if 300 <= resp.status < 400:
-                    raise ValueError(f"ssrf_blocked:redirect from {url}")
+            async with ssrf_checked_aiohttp_get(session, url) as resp:
                 if not 200 <= resp.status < 300:
                     raise ValueError(f"file_download_failed:HTTP {resp.status}")
                 try:
@@ -539,5 +517,11 @@ async def _fetch_url_bytes(url, max_bytes) -> bytes:
                         body=resp.content.iter_chunked(64 * 1024), max_bytes=max_bytes)
                 except ValueError as exc:
                     raise ValueError(f"file_too_large:{exc}") from None
+    except ValueError as exc:
+        # ssrf_checked_aiohttp_get blocks unsafe hops with ValueError; the
+        # file_* errors raised above pass through unchanged.
+        if str(exc).startswith(("file_too_large:", "file_download_failed:")):
+            raise
+        raise ValueError(f"ssrf_blocked:{url}") from None
     except (aiohttp.ClientError, TimeoutError) as exc:
         raise ValueError("file_download_failed:Could not download attachment.") from exc

@@ -324,7 +324,7 @@ async def test_url_private_ip_rejected_as_ssrf(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [None, 500, 302])
+@pytest.mark.parametrize("status", [None, 500])
 async def test_url_transport_and_status_errors(monkeypatch, status):
     _patch_dns(monkeypatch, "93.184.216.34")
 
@@ -337,9 +337,60 @@ async def test_url_transport_and_status_errors(monkeypatch, status):
             return response
 
     monkeypatch.setattr(mod.aiohttp, "ClientSession", Session)
-    code = "ssrf_blocked" if status == 302 else "file_download_failed"
-    with pytest.raises(ValueError, match=f"^{code}:"):
+    with pytest.raises(ValueError, match=r"^file_download_failed:"):
         await mod._fetch_url_bytes("https://example.com/file", 100)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", [
+    "https://100.64.0.1/x",
+    "https://100.100.100.200/latest/meta-data/",
+])
+async def test_fetch_url_bytes_blocked_literals_never_request(monkeypatch, url):
+    calls = []
+
+    class RecordingSession(_FakeAioSession):
+        def get(self, url, allow_redirects=True):
+            calls.append(url)
+            return _FakeAioResponse([b"leaked"])
+
+    monkeypatch.setattr(mod.aiohttp, "ClientSession", RecordingSession)
+    with pytest.raises(ValueError, match=r"^ssrf_blocked:"):
+        await mod._fetch_url_bytes(url, 1024)
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_fetch_url_bytes_public_url_returns_body(monkeypatch):
+    async def allow_all(_url):
+        return True
+
+    monkeypatch.setattr("utils.url_safety.async_is_safe_url", allow_all)
+    monkeypatch.setattr(_FakeAioSession, "chunks", [b"hello ", b"world"])
+    monkeypatch.setattr(mod.aiohttp, "ClientSession", _FakeAioSession)
+    assert await mod._fetch_url_bytes("https://example.com/file.txt", 1024) == b"hello world"
+
+
+@pytest.mark.asyncio
+async def test_fetch_url_bytes_redirect_to_private_address_blocked(monkeypatch):
+    calls = []
+
+    class RedirectSession(_FakeAioSession):
+        def get(self, url, allow_redirects=True):
+            calls.append(url)
+            response = _FakeAioResponse([])
+            response.status = 302
+            response.headers = {"Location": "https://127.0.0.1/secret"}
+            return response
+
+    async def safe_unless_private(url):
+        return "127.0.0.1" not in url
+
+    monkeypatch.setattr("utils.url_safety.async_is_safe_url", safe_unless_private)
+    monkeypatch.setattr(mod.aiohttp, "ClientSession", RedirectSession)
+    with pytest.raises(ValueError, match=r"^ssrf_blocked:"):
+        await mod._fetch_url_bytes("https://example.com/start", 1024)
+    assert calls == ["https://example.com/start"]
 
 
 @pytest.mark.asyncio
@@ -355,7 +406,6 @@ async def test_url_streaming_cap_via_default_fetch(monkeypatch):
             AttachmentRef(kind_hint=None, source="url",
                           url="https://93.184.216.34/a.txt", filename="a.txt"),
             cache_fn=FakeCache(), max_bytes=10)
-    assert _FakeAioSession.last_allow_redirects is False
 
 
 # ---------------------------------------------------------------------------

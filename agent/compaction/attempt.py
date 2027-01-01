@@ -866,8 +866,6 @@ _COMPRESSOR_ATTEMPT_STATE_FIELDS = (
 )
 
 _COMPRESSOR_COOLDOWN_STATE_FIELDS = ("_summary_failure_cooldown_until", "_last_summary_error", "_cooldown_persist_failed")
-# What ``record_timeout_failure`` writes: a rollback restoring any of these erased a host timeout record.
-_TIMEOUT_LADDER_FIELDS = frozenset((*_COMPRESSOR_COOLDOWN_STATE_FIELDS, "_consecutive_timeout_failures"))
 
 
 def _snapshot_compressor_attempt_state(compressor: Any) -> dict[str, Any]:
@@ -891,12 +889,11 @@ def _snapshot_compressor_attempt_state(compressor: Any) -> dict[str, Any]:
 # one is a no-op. The generation guards compressor-ATTRIBUTE writes; the commit fence still owns COMMIT admission.
 _COMPRESSOR_ATTEMPT_LOCK = threading.Lock()
 
-# The calling attempt's generation rides a ContextVar (not a compressor attribute) so compressor code
-# deep in the call stack can tell ITS OWN attempt apart from whichever attempt currently owns the
-# compressor. A shared attribute can only answer "who owns now", never "am I stale". Set/reset inside
-# _run_summary_dispatch around compress_fn, which always runs in the calling attempt's own thread, so
-# worker and fallback threads each see their own generation. Callers outside the dispatch machinery
-# (manual compress, legacy paths) read None and keep unguarded historical behavior.
+# The calling attempt's generation rides a ContextVar (not a compressor attribute) so compressor code deep in the call
+# stack can tell ITS OWN attempt apart from whichever attempt currently owns the compressor. A shared attribute can only
+# answer "who owns now", never "am I stale". Set/reset inside _run_summary_dispatch around compress_fn, which always runs
+# in the calling attempt's own thread, so worker and fallback threads each see their own generation. Callers outside the
+# dispatch machinery (manual compress, legacy paths) read None and keep unguarded historical behavior.
 _COMPRESSOR_ATTEMPT_GENERATION: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "hermes_compressor_attempt_generation", default=None
 )
@@ -981,13 +978,11 @@ def _entry_generation(compressor: Any) -> int:
 def _mark_compressor_working_attempt(compressor: Any, generation: int) -> None:
     """Publish the generation of the attempt that is ACTUALLY running summary work.
 
-    The entry claim is taken before the breaker gates and the per-session lock, so no-op
-    entries (lock sit-outs, transient gates) bump ``_compression_attempt_generation``
-    without doing any work. Candidate supersession must key on this separate marker,
-    published only when the summary dispatch begins, or those no-op claims discard a
-    completed candidate and compression livelocks. Slotted/frozen compressors that
-    cannot hold the attribute keep the entry-generation check as a conservative fallback.
-    """
+    The entry claim is taken before the breaker gates and the per-session lock, so no-op entries (lock sit-outs,
+    transient gates) bump ``_compression_attempt_generation`` without doing any work. Candidate supersession must key
+    on this separate marker, published only when the summary dispatch begins, or those no-op claims discard a
+    completed candidate and compression livelocks. Slotted/frozen compressors that cannot hold the attribute keep the
+    entry-generation check as a conservative fallback."""
     with _COMPRESSOR_ATTEMPT_LOCK:
         slots = _attempt_slots(compressor)
         if slots is not None:
@@ -1013,9 +1008,8 @@ def _caller_attempt_is_current(compressor: Any) -> bool:
 def _working_attempt_is_current(compressor: Any, generation: Any) -> bool:
     """True when *generation* is still the last attempt that began summary work.
 
-    Without a published marker (attribute-less compressor, or the attempt never reached
-    dispatch) supersession falls back to the entry-generation ownership check; a compressor
-    that no attempt has ever claimed cannot have been superseded."""
+    Without a published marker (attribute-less compressor, or the attempt never reached dispatch) supersession falls
+    back to the entry-generation check; a compressor no attempt has ever claimed cannot have been superseded."""
     if not generation:
         return True
     with _COMPRESSOR_ATTEMPT_LOCK:
@@ -1090,88 +1084,10 @@ def _restore_compressor_attempt_state(
             _rollback_durable_cooldown(compressor, snapshot, durable_cooldown_authoritative, durable_cooldown_state)
         # The snapshot was read from the instance dict (``_snapshot_compressor_attempt_state``); write it back there.
         if restored:
+            from agent.compaction._stall_record import _replay_stall_timeout_record
+
             vars(compressor).update(restored)
-        if _TIMEOUT_LADDER_FIELDS.intersection(restored):
-            _replay_stall_timeout_record(compressor, attempt_generation)
-
-
-# Host timeout record vs the cancelled worker's rollback. The host gives up on a pre-commit worker without always
-# joining it (the idle-stall branch never waits; the ceiling branch orphans a worker that outlives its grace), then
-# records the timeout strike and cooldown. The worker's later rollback restores a snapshot taken BEFORE that
-# record, which used to erase it. Both writes now run under the compressor's serial lock, and the host stamps its
-# record with the generation that owned the compressor at the time. A rollback by that same generation re-applies
-# the record after restoring, so the result is the one a joined worker gives (rollback first, record second)
-# whichever thread gets there first. A newer attempt's snapshot already holds the record and skips the replay, and
-# a rollback that restored none of the ladder's fields (an engine whose state lives elsewhere) erased nothing to redo.
-#
-# One stall, one strike. With the idle watchdog on, the unwinding worker also re-arms its own ``stall_interrupted``
-# backoff once the idle window has elapsed. The host and the worker see the same stall, so whichever records first
-# stamps the attempt's generation and the other skips its strike: the worker after a rollback that replayed the
-# host's record, and the host after a worker that rolled back and recorded before it.
-
-
-def _stall_already_counted(compressor: Any, generation: Optional[int]) -> bool:
-    """True when a strike is already stamped for *generation*'s stall. Caller holds the compressor's serial lock."""
-    if not generation:
-        return False
-    with _COMPRESSOR_ATTEMPT_LOCK:
-        slots = _attempt_slots(compressor)
-        stamp = slots._compression_stall_timeout_record if slots is not None else None
-    return stamp is not None and stamp[0] == generation
-
-
-def _stamp_stall_timeout_record(compressor: Any, generation: int, error: str, failure_kind: str) -> None:
-    with _COMPRESSOR_ATTEMPT_LOCK:
-        slots = _attempt_slots(compressor)
-        if slots is not None:
-            with contextlib.suppress(Exception):
-                slots._compression_stall_timeout_record = (generation, error, failure_kind)
-
-
-def _record_host_timeout_failure(compressor: Any, error: str, failure_kind: str) -> None:
-    """Record a host-detected compression timeout through *compressor*'s ``record_timeout_failure`` so the owning
-    attempt's rollback keeps it. Skipped when that attempt's worker already counted the stall. An exception from
-    the engine propagates and nothing is stamped."""
-    with _compressor_attempt_serial_lock(compressor):
-        with _COMPRESSOR_ATTEMPT_LOCK:
-            generation = _entry_generation(compressor)
-        if _stall_already_counted(compressor, generation):
-            logger.info("Host compression timeout already counted by the cancelled worker (generation %s)", generation)
-            return
-        compressor.record_timeout_failure(error, failure_kind=failure_kind)
-        _stamp_stall_timeout_record(compressor, generation, error, failure_kind)
-
-
-def _record_worker_stall_failure(
-    compressor: Any, error: str, failure_kind: str, attempt_generation: Optional[int],
-) -> bool:
-    """Record the cancelled worker's own stall backoff after its rollback, unless the host already counted this
-    attempt's stall (its record survived the rollback by replay). Returns False when skipped for that reason. An
-    exception from the engine propagates and nothing is stamped."""
-    with _compressor_attempt_serial_lock(compressor):
-        if _stall_already_counted(compressor, attempt_generation):
-            return False
-        compressor.record_timeout_failure(error, failure_kind=failure_kind)
-        if attempt_generation:
-            _stamp_stall_timeout_record(compressor, attempt_generation, error, failure_kind)
-        return True
-
-
-def _replay_stall_timeout_record(compressor: Any, attempt_generation: Optional[int]) -> None:
-    """Re-apply the stall's timeout record after *attempt_generation*'s rollback, when it was stamped while that
-    generation owned the compressor. Caller holds the compressor's serial lock."""
-    if not attempt_generation:
-        return
-    with _COMPRESSOR_ATTEMPT_LOCK:
-        slots = _attempt_slots(compressor)
-        stamp = slots._compression_stall_timeout_record if slots is not None else None
-    if stamp is None or stamp[0] != attempt_generation:
-        return
-    _generation, error, failure_kind = stamp
-    try:
-        compressor.record_timeout_failure(error, failure_kind=failure_kind)
-    except Exception:
-        logger.warning("Re-applying the stall's compression timeout record after rollback failed", exc_info=True)
+            _replay_stall_timeout_record(compressor, attempt_generation, restored)
 
 
 # =========================================================================== Window

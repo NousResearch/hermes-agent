@@ -698,9 +698,15 @@ def label_shared_sender(
     are attacker-influenceable: newlines and control characters are neutralized, or a hostile name
     masquerades as a markdown section. On Slack the speaker's verifiable ``<@U…>`` id rides along, a
     trusted target for "mention me" (#17916)."""
-    if not (source.user_name and is_shared_multi_user_session(
+    if not source.user_name:
+        return text
+    # Slack group DMs (mpim) keep DM session keys but need a speaker label on each message.
+    slack_group_dm = (
+        source.chat_type == "dm" and getattr(source, "shared_session", False) and source.platform == Platform.SLACK
+    )
+    if not slack_group_dm and not is_shared_multi_user_session(
             source, group_sessions_per_user=group_sessions_per_user,
-            thread_sessions_per_user=thread_sessions_per_user)):
+            thread_sessions_per_user=thread_sessions_per_user):
         return text
     # The tag's own delimiters are dropped too, so a name can neither end the [Name] prefix early,
     # forge bracketed structure, nor a second "| Slack user <@id>" span (#127053).

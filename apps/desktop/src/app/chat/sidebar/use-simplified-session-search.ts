@@ -160,13 +160,15 @@ export function useSimplifiedSessionSearch(query: string) {
       const sameMachine = ((scope.connectionId ?? '').trim() || ambientConnection || '') === (ambientConnection || '')
       const connectionId = sameMachine ? ambientStamp : scope.connectionId
 
-      // Canonical chats have their own row and opening flow; never expose ordinary session actions.
+      // An agent's own Bot Chat is in no list, so a search is where its text is looked for (#175123). Its hit
+      // is marked: the row opens it as the agent's card does and offers no ordinary chat actions. An
+      // archived one is not the chat the card opens, and stays out.
       return response.results
-        .filter(hit => hit.title !== CANONICAL_CHAT_TITLE)
+        .filter(hit => hit.title !== CANONICAL_CHAT_TITLE || !hit.archived)
         .map(hit => ({
           connectionId,
           profile: (hit.profile ?? '').trim() || scope.profile,
-          row: searchResultToSession(hit),
+          row: { ...searchResultToSession(hit), ...(hit.title === CANONICAL_CHAT_TITLE && { bot_chat: true }) },
           reported: hit.last_active
         }))
     }

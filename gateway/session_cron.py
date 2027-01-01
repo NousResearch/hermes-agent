@@ -111,7 +111,8 @@ def _actor(authority, actor):
 
 
 def _create(authority, actor, params):
-    from cron.jobs import get_job
+    from cron.executions import get_execution
+    from cron.jobs import get_job, is_job_runnable
     from persistence.authority.bindings import local_session_id
     from gateway.session_local_recovery import restore_local_session
     from gateway.session_policy import build_policy, bind_launch_key
@@ -139,6 +140,12 @@ def _create(authority, actor, params):
     job = get_job(jid)
     if job is None or job.get('no_agent'):
         raise AuthorityRefusal('not_found')
+    if not is_job_runnable(job):
+        # Paused after the claim. Only a scheduled fire carries its slot in the ledger: a manual run,
+        # which the user asked for, still goes ahead.
+        fire = get_execution(execution_id)
+        if fire is not None and fire['scheduled_instant']:
+            raise AuthorityRefusal('job_paused')
     config = _load_gateway_config()
     private = {}
     launch = {'source': 'cli', 'request_id': request_id, 'toolsets': []}

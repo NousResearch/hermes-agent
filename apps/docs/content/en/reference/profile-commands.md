@@ -27,7 +27,9 @@ Top-level command for managing agents. Running `hermes profile` without a subcom
 | `export` | Export an agent to a tar.gz archive. |
 | `import` | Import an agent from a tar.gz archive. |
 | `install` | Install an agent distribution from a git URL or local directory. See [Agent Distributions](../user-guide/profile-distributions.md). |
-| `update` | Re-pull a distribution-managed agent and re-apply its bundle. |
+| `update` | Re-pull a distribution-managed agent and re-apply its bundle. For an agent from Hermes Market, review the update first. |
+| `setup` | Review or retry the plugins of an agent from Hermes Market. |
+| `validate` | Check an agent package before submitting it to the Marketplace. |
 | `info` | Show distribution metadata for an agent (origin URL, commit, last update). |
 
 ## `hermes profile list`
@@ -81,7 +83,7 @@ Creates a new agent.
 |-------------------|-------------|
 | `<name>` | Name for the new agent. Must be a valid directory name (alphanumeric, hyphens, underscores). |
 | `--clone` | Copy `config.yaml`, `.env`, `SOUL.md`, skills, the curated `memories/MEMORY.md` / `memories/USER.md`, and the active `memory.provider`'s own config (`<provider>/` or `<provider>.json`, e.g. `hindsight/config.json`) from the current agent. Sessions, `state.db` and cron jobs are not copied. Messaging bot tokens and allowlists are left behind unless you add `--clone-channels`. |
-| `--clone-all` | Copy everything (config, memories, skills, plugins) from the current agent. Excludes per-agent history: sessions, `state.db`, backups, state-snapshots, checkpoints — and cron jobs, which stay bound to the source agent (a clone that inherited them would fire every job twice). When the source is the default agent, the machine-scoped local-model trees (`models/`, `runtimes/`, `node/`) are also skipped — the same trees `hermes backup` excludes — and so are the host's own `portal-recovery/` and `lost+found/` at the root of `~/.hermes` (Hermes Cloud's recovery snapshots and the volume's `lost+found/`, often unreadable by the agent). |
+| `--clone-all` | Copy everything (config, memories, skills, plugins) from the current agent. Excludes per-agent history: sessions, `state.db`, backups, state-snapshots, checkpoints — and cron jobs, which stay bound to the source agent (a clone that inherited them would fire every job twice). When the source is the default agent, the machine-scoped local-model trees (`models/`, `runtimes/`, `node/`) are also skipped — the same trees `hermes backup` excludes — and so are the host's own `portal-recovery/` and `lost+found/` at the root of `~/.hermes` (Hermes Cloud's recovery snapshots and the volume's `lost+found/`, often unreadable by the agent). `shared-plugin-data/` is skipped too, because every agent already uses the one copy at the root. |
 | `--clone-from <profile>` | Clone config/skills/SOUL from a specific agent instead of the current one. Implies `--clone` unless paired with `--clone-all`. |
 | `--clone-channels` | Also copy the source agent's messaging channels (bot tokens, allowlists, platform sections). Two agents holding one bot token collide, so this is refused while a running multiplexed gateway serves the source. See [Messaging channels are never cloned](../user-guide/profiles.md#messaging-channels-are-never-cloned---clone-channels-to-opt-in). |
 | `--sync-imports` | With `--clone` / `--clone-from`: also carry over the [`hermes import-agent`](../user-guide/import-from-other-agents.md) sync manifest, so the new agent stays registered against the same Claude Code / Codex trees (`hermes -p <name> import-agent --sync`). Config is never synced from the source agent. |
@@ -260,6 +262,15 @@ live inside the agent directory is rekeyed to their new path as well, so it stay
 after the rename; `hermes profile migrate-identity` retries that step too if it was reported as
 failed.
 
+The agent keeps its seat in the group chats of every agent of the installation, with its tag, its memory of the
+group and its pending work. An agent you create later under the old name is a new one: it gets none of them.
+A group that still has the seat of a deleted agent with the new name stays as it is, and the command names it:
+remove that seat in Manage members, then run `hermes profile migrate-identity <old-name> <new-name>`.
+The same command finishes the move when `hosted_rooms.profiles` already maps the new name to another home (the
+rename never overwrites that entry; change or remove it first) or when a running gateway could not make it.
+Group chats left with the old name by a rename made before this version are repaired when the gateway starts, if
+no agent has that name now and only one agent had it before.
+
 ## `hermes profile migrate-identity`
 
 ```bash
@@ -431,6 +442,22 @@ hermes profile install git@github.com:kyle/telemetry-distribution.git
 hermes profile install ./telemetry/
 ```
 
+### `hermes profile validate`
+
+```bash
+hermes profile validate <path> [--catalog-entry FILE] [--json]
+```
+
+Runs the agent catalog's admission checks on a package directory: private files, symlinks, keys, unreadable
+files, hidden text, `distribution.yaml`, plugin commits, MCP servers and the security scan. It reads every file,
+runs none of them, and lists all files, scripts and web addresses. Exits 1 when a check fails. See
+[Submitting an agent](../developer-guide/agent-catalog-submission.md).
+
+| Option | Description |
+|--------|-------------|
+| `--catalog-entry FILE` | The `agent-catalog/<name>.yaml` you will submit. Also checks that it matches the package and pins the commit checked out here. |
+| `--json` | Print the report as JSON. |
+
 ### `hermes profile update`
 
 ```bash
@@ -447,6 +474,37 @@ directory and re-run.
 
 `config.yaml` is preserved by default to keep your local overrides.
 Pass `--force-config` to reset it to the distribution's shipped config.
+
+#### Agents from Hermes Market [#update-a-market-agent]
+
+For an agent you added from Hermes Market, the same command shows a review
+first: the old and new version, what changes, which of your edits are kept,
+and each changed routine before and after. It then asks:
+
+1. Whether to use the new source, if the agent now comes from another
+   repository. Its routines are then paused.
+2. Whether to keep each changed routine running, where you can choose. If you
+   say no, the update pauses it.
+3. Whether to apply the update.
+
+Every question defaults to no. The command needs an interactive terminal to
+apply an update. Without one, it prints the review and exits with status 1. It
+refuses `--yes` and `--force-config`. If the new version requires a plugin
+that is not ready, set that plugin up in Hermes Market first.
+
+### `hermes profile setup`
+
+```bash
+hermes profile setup <name>
+```
+
+Shows the plugins an agent from Hermes Market asks for and whether each one is
+ready. In a terminal, it offers to install or enable each plugin separately;
+the default is no. Without a terminal, it only reports.
+
+It covers plugins only. It lists missing plugin keys but does not ask for them;
+set those in the agent's **Keys** settings. The command exits with status 1
+when a required plugin is not ready.
 
 ### `hermes profile info`
 

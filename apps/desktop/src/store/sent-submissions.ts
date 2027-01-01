@@ -15,6 +15,11 @@ export function noteSentSubmission(id: string): void {
   }
 }
 
+/** Whether this window sent `id` and its turn has not started yet. */
+export function sentSubmissionWaits(id: string): boolean {
+  return sent.has(id)
+}
+
 /** Whether this window sent `id`, answered once: the turn's start takes it. */
 export function takeSentSubmission(id: string): boolean {
   return sent.delete(id)

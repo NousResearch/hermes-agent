@@ -81,7 +81,9 @@ Public imports from `hermes_sdk` and its submodules.
 [`ExternalLogins`](./models.md#external-logins), [`ExternalProcess`](./models.md#external-process),
 [`LoginState`](./models.md#login-state), [`ModelFacts`](./models.md#model-facts),
 [`ModelRoute`](./models.md#model-route), [`OAuthLoginCancelled`](./models.md#oauth-login-cancelled),
-[`OAuthPKCEConfig`](./models.md#oauth-pkceconfig), [`ProcessClient`](./models.md#process-client),
+[`OAuthPKCEConfig`](./models.md#oauth-pkceconfig),
+[`OwnedExternalLogins`](./models.md#owned-external-logins), [`OwnedLogin`](./models.md#owned-login),
+[`OwnedLogins`](./models.md#owned-logins), [`ProcessClient`](./models.md#process-client),
 [`ProviderRow`](./models.md#provider-row), [`ReasoningEffort`](./models.md#reasoning-effort),
 [`RequestContext`](./models.md#request-context),
 [`UnscopedSecretError`](./models.md#unscoped-secret-error), [`UsageCost`](./models.md#usage-cost),
@@ -268,7 +270,9 @@ Public imports from `hermes_sdk` and its submodules.
 [`ResumeTransport`](./platform.md#resume-transport), [`RouteHandler`](./platform.md#route-handler),
 [`RouteRequest`](./platform.md#route-request), [`RouteResponse`](./platform.md#route-response),
 [`SendPolicy`](./platform.md#send-policy), [`TypingTransport`](./platform.md#typing-transport),
-[`VoiceTransport`](./platform.md#voice-transport), [`button_data`](./platform.md#button_data),
+[`VoiceTransport`](./platform.md#voice-transport),
+[`WebhookRequest`](./platform.md#webhook-request), [`WebhookSpec`](./platform.md#webhook-spec),
+[`WebhookTransport`](./platform.md#webhook-transport), [`button_data`](./platform.md#button_data),
 [`is_silent`](./platform.md#is_silent), [`strip_silence_marker`](./platform.md#strip_silence_marker)
 
 ## [Provider interfaces](./providers.md)

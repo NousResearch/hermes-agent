@@ -9,10 +9,13 @@ import os
 import threading
 import time
 from collections import deque
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from hermes_cli.config_backend import ConfigBackendUnavailable
+from hermes_cli.login_inheritance import inherits_health_login, root_auth_file_path
 from hermes_cli.provider_auth_health import (
     WATCHED_OAUTH_PROVIDERS,
     AuthHealthStatus,
@@ -75,6 +78,55 @@ def _register_watched_home(home: Optional[Path] = None) -> tuple[str, Optional[s
     return key, prof
 
 
+def _retire_profile_slot(
+    provider: str, home_key: str, profile: Optional[str], home: Path, root_key: str, root_home: Path
+) -> None:
+    """Withdraw a profile's own stale payload once its login became root's: it no longer owns it."""
+    with _state_lock:
+        slot = _slots.get((home_key, provider))
+        prev = slot.health if slot is not None else None
+    if prev is None or prev.status == AuthHealthStatus.ABSENT:
+        return
+    _publish_if_changed(
+        home_key, make_health(provider, AuthHealthStatus.ABSENT, profile=profile), owner_home=home
+    )
+    with _state_lock:
+        root_slot = _slots.get((root_key, provider))
+        replacement = root_slot.health if root_slot is not None else None
+    if replacement is not None and replacement.status != AuthHealthStatus.ABSENT:
+        # The withdrawing profile would otherwise lose its warning without root's replacement.
+        _publish_if_changed(root_key, replacement, force=True, owner_home=root_home)
+
+
+def _health_owner(
+    provider: str, home_key: str, profile: Optional[str], home: Path
+) -> tuple[str, Optional[str], Path]:
+    """Identity to publish *provider*'s health under while *home* is bound.
+
+    A named profile with no login of its own shows root's through the root fallback, and root owns
+    that one login's lifecycle: report it once under root instead of once per borrowing profile.
+    """
+    if not profile:
+        return home_key, profile, home
+    if not inherits_health_login(provider):
+        return home_key, profile, home
+    root_auth = root_auth_file_path()
+    assert root_auth is not None  # an inherited login means the root store exists
+    root_home = root_auth.parent
+    root_key = _register_watched_home(root_home)[0]
+    _retire_profile_slot(provider, home_key, profile, home, root_key, root_home)
+    return root_key, None, root_home
+
+
+def _owner_scope(owner_key: str, home_key: str, owner_home: Path):
+    """Bind root's scope when *owner_key* redirected away from the profile being evaluated."""
+    if owner_key == home_key:
+        return nullcontext()
+    from agent.runtime_scope import bind_profile_scope
+
+    return bind_profile_scope(owner_home)
+
+
 def _store_files_signature(home: Path) -> tuple[object, object]:
     from utils.files import file_signature
 
@@ -113,6 +165,8 @@ def _drain_notify_queue() -> None:
                 for cb in listeners:
                     try:
                         cb(health)
+                    except ConfigBackendUnavailable as exc:
+                        logger.warning("Provider auth health listener config unavailable: %s", exc)
                     except Exception:
                         logger.warning("Provider auth health listener failed", exc_info=True)
 
@@ -189,14 +243,17 @@ def _publish_if_changed(
 
 
 def snapshot_provider_auth_health() -> list[ProviderAuthHealth]:
-    home_key, prof = _register_watched_home()
+    home = _current_home_path()
+    home_key, prof = _register_watched_home(home)
     out: list[ProviderAuthHealth] = []
     for provider in WATCHED_OAUTH_PROVIDERS:
-        key = (home_key, provider)
+        owner_key, owner_prof, owner_home = _health_owner(provider, home_key, prof, home)
+        key = (owner_key, provider)
         with _state_lock:
             cached = _slots[key].health if key in _slots else None
         if cached is None:
-            evaluated = evaluate_provider_auth_health(provider, attempt_refresh=False, profile=prof)
+            with _owner_scope(owner_key, home_key, owner_home):
+                evaluated = evaluate_provider_auth_health(provider, attempt_refresh=False, profile=owner_prof)
             with _state_lock:
                 slot = _slots.setdefault(key, _KeySlot())
                 if slot.health is None:
@@ -211,9 +268,12 @@ def report_provider_auth_failure(
     provider: str, detail: str = "", *, reason: StaleReason = StaleReason.API_REJECTED_401
 ) -> ProviderAuthHealth:
     slug = (provider or "").strip().lower()
-    home_key, prof = _register_watched_home()
-    health = make_health(slug, AuthHealthStatus.STALE, reason=reason, detail=detail, profile=prof)
-    _publish_if_changed(home_key, health)
+    home = _current_home_path()
+    home_key, prof = _register_watched_home(home)
+    owner_key, owner_prof, owner_home = _health_owner(slug, home_key, prof, home)
+    with _owner_scope(owner_key, home_key, owner_home):
+        health = make_health(slug, AuthHealthStatus.STALE, reason=reason, detail=detail, profile=owner_prof)
+    _publish_if_changed(owner_key, health, owner_home=owner_home)
     return health
 
 
@@ -230,6 +290,8 @@ def notify_auth_surface_failure(error_surface: Optional[dict]) -> None:
 
         label = provider_label_for(provider) or provider
         report_provider_auth_failure(provider, f"{label} rejected the OAuth token. Sign in again.")
+    except ConfigBackendUnavailable as exc:
+        logger.warning("Config unavailable recording OAuth surface failure for %s: %s", provider, exc)
     except Exception:
         logger.warning("Failed to record OAuth surface failure for %s", provider, exc_info=True)
 
@@ -245,6 +307,9 @@ def notify_failed_turn_result(result: object) -> None:
             surface = build_error_surface_from_result(
                 result, provider=str(result.get("provider") or ""), model=str(result.get("model") or "")
             )
+        except ConfigBackendUnavailable as exc:
+            logger.debug("Config unavailable building error surface for auth health: %s", exc)
+            return
         except Exception:
             logger.debug("Failed to build error surface for auth health", exc_info=True)
             return
@@ -254,16 +319,22 @@ def notify_failed_turn_result(result: object) -> None:
 
 def report_provider_auth_restored(provider: str) -> ProviderAuthHealth:
     slug = (provider or "").strip().lower()
-    home_key, prof = _register_watched_home()
-    key = (home_key, slug)
+    home = _current_home_path()
+    home_key, prof = _register_watched_home(home)
+    owner_key, owner_prof, owner_home = _health_owner(slug, home_key, prof, home)
+    key = (owner_key, slug)
     with _state_lock:
         slot = _slots.setdefault(key, _KeySlot())
         verify_lock = slot.verify_lock
     with verify_lock:
         with _state_lock:
             rev_before = _slots[key].rev if key in _slots else 0
-        health = verify_and_restore_provider_auth(slug, profile=prof)
-        if not _publish_if_changed(home_key, health, force=(health.status == AuthHealthStatus.HEALTHY), expected_rev=rev_before):
+        with _owner_scope(owner_key, home_key, owner_home):
+            health = verify_and_restore_provider_auth(slug, profile=owner_prof)
+        if not _publish_if_changed(
+            owner_key, health, force=(health.status == AuthHealthStatus.HEALTHY),
+            expected_rev=rev_before, owner_home=owner_home,
+        ):
             with _state_lock:
                 committed = _slots[key].health if key in _slots else None
             if committed is not None:
@@ -279,20 +350,29 @@ def _evaluate_home_once(home: Path, *, attempt_refresh: bool, changed_providers:
         targets = tuple(p for p in WATCHED_OAUTH_PROVIDERS if changed_providers is None or p in changed_providers)
         with bind_profile_scope(home):
             for provider in targets:
-                key = (home_key, provider)
-                with _state_lock:
-                    rev_before = _slots[key].rev if key in _slots else 0
                 try:
-                    health = evaluate_provider_auth_health(
-                        provider, attempt_refresh=attempt_refresh, profile=prof, raise_on_transient=True
-                    )
+                    owner_key, owner_prof, owner_home = _health_owner(provider, home_key, prof, home)
+                    key = (owner_key, provider)
+                    with _state_lock:
+                        rev_before = _slots[key].rev if key in _slots else 0
+                    with _owner_scope(owner_key, home_key, owner_home):
+                        health = evaluate_provider_auth_health(
+                            provider, attempt_refresh=attempt_refresh, profile=owner_prof, raise_on_transient=True
+                        )
                     _publish_if_changed(
-                        home_key, health, preserve_stale=(changed_providers is None), expected_rev=rev_before, owner_home=home
+                        owner_key, health,
+                        preserve_stale=(changed_providers is None or owner_key != home_key),
+                        expected_rev=rev_before, owner_home=owner_home,
                     )
                 except TransientAuthEvalError:
                     continue
+                except ConfigBackendUnavailable as exc:
+                    logger.warning("Provider auth monitor config unavailable for %s: %s", provider, exc)
+                    continue
                 except Exception:
                     logger.warning("Provider auth monitor check failed for %s", provider, exc_info=True)
+    except ConfigBackendUnavailable as exc:
+        logger.warning("Provider auth monitor config unavailable for %s: %s", home, exc)
     except Exception:
         logger.warning("Provider auth monitor home scope failed for %s", home, exc_info=True)
 
@@ -352,6 +432,9 @@ def _monitor_loop(stop_event: threading.Event) -> None:
                 return
             try:
                 sig = _store_files_signature(home)
+            except ConfigBackendUnavailable as exc:
+                logger.debug("Config unavailable reading credential-file state for %s: %s", home_key, exc)
+                continue
             except Exception:
                 logger.debug("Could not stat credential files for %s", home_key, exc_info=True)
                 continue

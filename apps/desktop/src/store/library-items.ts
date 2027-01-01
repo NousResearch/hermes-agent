@@ -15,6 +15,7 @@ import { readJson, writeJson } from '@/lib/storage'
 
 import { $activeConnectionId } from './connections'
 import { onResetLibraryItems } from './library-items-reset'
+import { $removedSessionIds } from './session-removal'
 
 /** The chat an item came from, with the chat's own items newest first. */
 export interface IndexedChat {
@@ -127,11 +128,19 @@ function listingOf(owner: string, rows: readonly LibraryItemRow[]): LibraryListi
   return { chats, items: itemsOfChats(chats) }
 }
 
+/** The rows without those of chats deleted or archived in this window: an answer or a kept list may
+ *  be older than the removal. */
+function stillThere(rows: LibraryItemRow[]): LibraryItemRow[] {
+  const gone = $removedSessionIds.get()
+
+  return gone.size > 0 ? rows.filter(row => !gone.has(row.session_id)) : rows
+}
+
 function stored(owner: string): Partial<LibraryItems> {
   const kept = readJson<StoredList>(STORAGE_KEY)
 
   return kept?.owner === owner && Array.isArray(kept.rows)
-    ? { ...listingOf(owner, kept.rows), checkedAt: kept.checkedAt }
+    ? { ...listingOf(owner, stillThere(kept.rows)), checkedAt: kept.checkedAt }
     : {}
 }
 
@@ -211,16 +220,20 @@ export function refreshLibraryItems(cue: LibraryCue, owner = activeLibraryOwner(
     next: null
   }
 
-  current.done = getLibraryItems(owner)
+  // A bridge that is not there throws at once: that is a failed read like any other.
+  const ask = async () => getLibraryItems(owner)
+
+  current.done = ask()
     .then(
       answer => {
-        const listing = listingOf(owner, answer.items)
+        const rows = stillThere(answer.items)
+        const listing = listingOf(owner, rows)
         const held = libraryItemsOf(owner)
         const added = !current.atOnce && held.items.length > 0 ? addedCount(held.items, listing.items) : 0
 
         const checkedAt = Date.now()
 
-        keep(owner, answer.items, checkedAt)
+        keep(owner, rows, checkedAt)
         set(owner, {
           ...(added > 0 ? { waiting: { ...listing, added } } : { ...listing, waiting: null }),
           checkedAt,
@@ -261,6 +274,28 @@ export function noteLibraryChanged(owner = activeLibraryOwner()): void {
     void refreshLibraryItems('changed', owner)
   }
 }
+
+// A chat deleted or archived here leaves every list this window holds, and the list kept for the next
+// visit, at once: its file names do not wait for the next read. The gateway is then asked again, which
+// also brings back a chat whose removal was undone.
+$removedSessionIds.listen(gone => {
+  const kept = readJson<StoredList>(STORAGE_KEY)
+
+  if (kept && Array.isArray(kept.rows) && kept.rows.some(row => gone.has(row.session_id))) {
+    writeJson(STORAGE_KEY, { ...kept, rows: kept.rows.filter(row => !gone.has(row.session_id)) })
+  }
+
+  const without = (listing: LibraryListing): LibraryListing => {
+    const chats = Object.fromEntries(Object.entries(listing.chats).filter(([, chat]) => !gone.has(chat.sessionId)))
+
+    return { chats, items: itemsOfChats(chats) }
+  }
+
+  for (const [owner, held] of Object.entries($libraryItems.get())) {
+    set(owner, { ...without(held), waiting: held.waiting && { ...without(held.waiting), added: held.waiting.added } })
+    void refreshLibraryItems('changed', owner)
+  }
+})
 
 /** A connection that can never be dialled again: drop what is held and kept for it. */
 export function forgetLibraryItems(connectionId: string): void {

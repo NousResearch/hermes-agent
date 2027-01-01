@@ -10,7 +10,7 @@ import { SessionsSettings } from '@/app/settings/sessions-settings'
 import type { ClientSessionState } from '@/app/types'
 import { deleteSession, type SessionInfo, setSessionArchived } from '@/hermes'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { _resetLibraryItemsForTests } from '@/store/library-items'
+import { $libraryItems, _resetLibraryItemsForTests, libraryItemsOf } from '@/store/library-items'
 import {
   $libraryKeep,
   _resetLibraryKeepForTests,
@@ -56,6 +56,7 @@ const FILE = '/home/me/private-report.pdf'
 const PREVIEW = 'Test private message preview'
 const VIEWS: LibraryView[] = ['favorites', 'recent', 'hidden', 'collection:c']
 const keepText = (owner: string) => window.localStorage.getItem(`hermes:library-keep:v1:${owner}`) ?? ''
+const LISTED = 'hermes.desktop.libraryItems.v1'
 
 const kept = (sessionId = 'visit', profile = 'default'): ArtifactRecord => ({
   href: FILE,
@@ -201,16 +202,23 @@ it('keeps the same chat id of another profile or machine', async () => {
 
 it('an item another chat also names stays listed, from that chat', async () => {
   $shellChoice.set(true)
-  // The list kept from the Library's last visit still names the file in another chat.
+  // The list kept from the Library's last visit names the file in both chats, and one file of the
+  // chat about to go.
   window.localStorage.setItem(
-    'hermes.desktop.libraryItems.v1',
+    LISTED,
     JSON.stringify({
       checkedAt: 1000,
       owner: 'local',
-      rows: [libraryRow(FILE, { session_id: 'other', session_title: 'Other chat' })]
+      rows: [
+        libraryRow(FILE, { session_id: 'other', session_title: 'Other chat' }),
+        libraryRow(FILE, { session_id: 'visit', session_title: PREVIEW }),
+        libraryRow('/home/me/visit-notes.md', { session_id: 'visit', session_title: PREVIEW })
+      ]
     })
   )
   keepEverywhere('local', kept())
+  // The Library has been open in this window: it holds that list.
+  $libraryItems.set({ local: libraryItemsOf('local') })
 
   const chat = actions()
   await act(() => chat.removeSession('visit', row()))
@@ -218,6 +226,9 @@ it('an item another chat also names stays listed, from that chat', async () => {
   expect(listedAfterReload('local')).toEqual([1, 1, 1, 1])
   expect(keepText('local')).not.toContain(PREVIEW)
   expect(Object.values($libraryKeep.get().local.records)[0].item.sessionId).toBe('other')
+  // The deleted chat's files leave the Library's list at once, here and in what is kept for the next visit.
+  expect(libraryItemsOf('local').items.map(item => [item.sessionId, item.label])).toEqual([['other', 'private-report.pdf']])
+  expect(window.localStorage.getItem(LISTED)).not.toContain('visit')
 })
 
 it('cleans a deleted chat from the gateway it deletes on, not the local primary', () => {

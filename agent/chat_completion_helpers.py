@@ -3327,7 +3327,7 @@ class _StreamingCall(StreamingWaitMonitor):
                         if thinking_watch.feed(delta.thinking):
                             runaway = "reasoning"
                             break
-                draft_details.observe_anthropic(event)
+                draft_details.observe_anthropic(event, self.result["partial_tool_names"])
             raw_stream = _stream_context["stream"]
             if not self.agent._interrupt_requested and raw_stream is not None and not runaway:
                 if not saw_message_stop:

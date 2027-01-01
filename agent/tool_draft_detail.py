@@ -99,12 +99,9 @@ class ToolDraftDetails:
         if value is not None and scan.argument and (detail := _detail(scan.tool, scan.argument, value)):
             self._agent._fire_tool_gen_detail(tool_name, detail)
 
-    _block: tuple[int, str] = (0, "")  # Messages API: tool blocks opened so far, and the open one's tool
-
-    def observe_anthropic(self, event: Any) -> None:
-        """Follow a Messages API stream, whose argument events name neither the tool nor the call."""
-        block, delta = getattr(event, "content_block", None), getattr(event, "delta", None)
-        if getattr(block, "type", None) == "tool_use":
-            self._block = (self._block[0] + 1, getattr(block, "name", None) or "")
-        elif getattr(delta, "type", None) == "input_json_delta":
-            self.feed(*self._block, getattr(delta, "partial_json", ""))
+    def observe_anthropic(self, event: Any, announced: list[str]) -> None:
+        """Follow a Messages API stream. Its argument events name no tool: they belong to the last of
+        ``announced``, the names shown for this reply's calls so far, so both frames carry the same name."""
+        delta = getattr(event, "delta", None)
+        if announced and getattr(delta, "type", None) == "input_json_delta":
+            self.feed(len(announced), announced[-1], getattr(delta, "partial_json", ""))

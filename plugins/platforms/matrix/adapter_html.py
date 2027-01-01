@@ -164,3 +164,50 @@ def _pre_sanitize_matrix_markdown(text: str) -> str:
     return re.sub(
         r"""(?is)\s+(href|src)\s*=\s*("[^"]*(?:javascript|data|vbscript):[^"]*"|'[^']*(?:javascript|data|vbscript):[^']*'|[^\s>]*(?:javascript|data|vbscript):[^\s>]*)""",
         "", result)
+
+
+# --- GFM extras the ``markdown`` library does not provide -------------------------
+# python-markdown ships no tilde (strikethrough) extension, and its list parser leaves
+# GFM task-list markers (`- [ ]` / `- [x]`) as literal text. Strikethrough is an
+# inline pattern (so nesting like `~~**x**~~` works and code spans stay untouched);
+# task-list markers are rewritten in the generated HTML instead of the source, so
+# the regex fallback, the library path and the standalone sender agree.
+
+_EMPTY_BOX = "\u2610"  # ☐ BALLOT BOX
+_CHECKED_BOX = "\u2611"  # ☑ BALLOT BOX WITH CHECK
+_TASK_BOX_RE = re.compile(r"(<li\b[^>]*>(?:\s*<p\b[^>]*>)?)\[([ xX])\](?=\s|<|$)")
+_STRIKE_PATTERN = r"~~(.+?)~~"
+
+
+def matrix_markdown_extensions() -> list:
+    """Extra ``python-markdown`` extensions for the Matrix outbound renderer.
+
+    Returns ``[]`` when the ``markdown`` package is unavailable, so callers can
+    splice the result into their ``extensions=[...]`` list unconditionally.
+    """
+    try:
+        from markdown.extensions import Extension
+        from markdown.inlinepatterns import InlineProcessor
+    except ImportError:
+        return []
+    import xml.etree.ElementTree as etree
+
+    class _StrikeInlineProcessor(InlineProcessor):
+        def handleMatch(self, m, data):
+            el = etree.Element("del")
+            el.text = m.group(1)
+            return el, m.start(0), m.end(0)
+
+    class _MatrixStrikethroughExtension(Extension):
+        def extendMarkdown(self, md):
+            md.inlinePatterns.register(_StrikeInlineProcessor(_STRIKE_PATTERN, md), "hermes_strike", 85)
+
+    return [_MatrixStrikethroughExtension()]
+
+
+def apply_task_list_checkboxes(html: str) -> str:
+    """Rewrite GFM task-list markers (``<li>[ ] …``) into ☐ / ☑ glyphs."""
+    if "[ ]" not in html and "[x]" not in html and "[X]" not in html:
+        return html
+    return _TASK_BOX_RE.sub(
+        lambda m: f"{m.group(1)}{_CHECKED_BOX if m.group(2) in 'xX' else _EMPTY_BOX}", html)

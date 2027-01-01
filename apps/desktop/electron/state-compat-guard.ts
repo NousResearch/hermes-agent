@@ -14,10 +14,10 @@ import path from 'node:path'
 
 import { INSTALL_STAMP, type InstallStamp } from './install-stamp'
 import { bundledPayload, type PayloadInfo, payloadPythonPath } from './payload-backend'
-import { mountFreeEnv } from './relaunch-target'
+import { mountFreeEnv, STATE_COMPAT_BLOCKED_EXIT } from './relaunch-target'
 import { explainUpdateStop, type UpdateStopExplanation } from './update-stop-remedy'
 
-export const STATE_COMPAT_BLOCKED_EXIT = 4
+export { STATE_COMPAT_BLOCKED_EXIT }
 export const DEFAULT_STATE_COMPAT_TIMEOUT_MS = 15_000
 // A new build does not open until this answers, so a slow computer must not read as a refusal.
 const ACTIVATION_STATE_COMPAT_TIMEOUT_MS = 5 * 60_000

@@ -364,7 +364,7 @@ export function reportInstallMethodWarning(message: string | undefined): void {
 export function maybeNotifyUpdateAvailable(status: DesktopUpdateStatus | null, target: UpdateTarget = 'client') {
   // Either signal means "update ready": behind > 0 (git checkout) or
   // updateAvailable (shallow clone, App Installer feed).
-  if (!status || status.supported === false || status.error || cloudOwnsUpdates(target)) {
+  if (!status || status.supported === false || status.error || status.failedStart || cloudOwnsUpdates(target)) {
     return
   }
 
@@ -1650,7 +1650,7 @@ async function maybeNudgeClientAfterBackendUpdate(): Promise<void> {
 
   const status = (await checkUpdates({ force: true }).catch((): null => null)) ?? $updateStatus.get()
 
-  if (!status || status.error || (!status.updateAvailable && (status.behind ?? 0) <= 0)) {
+  if (!status || status.error || status.failedStart || (!status.updateAvailable && (status.behind ?? 0) <= 0)) {
     return
   }
 

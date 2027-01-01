@@ -44,7 +44,7 @@ const $windowUpdateSignal = computed(
 
     const status = target === 'backend' ? backend : client
 
-    if (!status?.supported || status.error) {
+    if (!status?.supported || status.error || status.failedStart) {
       return null
     }
 

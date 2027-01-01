@@ -178,6 +178,15 @@ export const APPIMAGE_ROLLBACK_BACKUP_ENV = 'HERMES_APPIMAGE_ROLLBACK_BACKUP'
 /** electron-updater's name; every release's updater sets it on the AppImage it starts. */
 export const APPIMAGE_IN_APP_UPDATE_ENV = 'APPIMAGE_SILENT_INSTALL'
 
+/** That name's value on the old version the launch supervisor opens again after the new one crashed. */
+const ROLLED_BACK = 'rolled-back'
+
+/** Read before the launch guards delete it. */
+export const ROLLED_BACK_LAUNCH = process.env[APPIMAGE_IN_APP_UPDATE_ENV] === ROLLED_BACK
+
+/** A new version that cannot read the saved chats says so, and exits with this once the user quits. */
+export const STATE_COMPAT_BLOCKED_EXIT = 4
+
 const ROLLBACK_BACKUP_RE = /^\.(.+)\.hermes-rollback-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ROLLBACK_REQUESTED_SUFFIX = '.rollback-requested'
 const DEFAULT_ROLLBACK_MAX_POLLS = 1200
@@ -321,6 +330,7 @@ function supervisedRollbackLaunch(rollback: RelaunchRollback): string {
     '_hermes_rb() {',
     `  if [ -e ${backup} ] || [ -L ${backup} ]; then`,
     `    ${pathPrefix} mv -f -- ${backup} ${current} || return${removeLine}`,
+    '    _back=1',
     '  fi',
     '}',
     '_hermes_rm_marker() {',
@@ -351,7 +361,11 @@ function supervisedRollbackLaunch(rollback: RelaunchRollback): string {
     '    [ $_rc -ne 0 ] || exit 0',
     '    _hermes_rb',
     '    _hermes_rm_marker',
-    '    exit $_rc',
+    // Open the old version again, once: nothing watches it. Not when the user quit at a refusal or ended this start.
+    `    case "\${_back:-}:$_rc" in 1:${STATE_COMPAT_BLOCKED_EXIT} | 1:129 | 1:130 | 1:143 | :*) exit $_rc ;; esac`,
+    `    unset ${APPIMAGE_ROLLBACK_BACKUP_ENV}`,
+    `    export ${APPIMAGE_IN_APP_UPDATE_ENV}=${ROLLED_BACK}`,
+    `    exec ${current} "$@"`,
     '  fi',
     `  if [ -f ${marker} ] && [ ! -L ${marker} ]; then`,
     `    ${pathPrefix} sleep ${pauseInterval}`,

@@ -6,7 +6,9 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import type { App, Dialog } from 'electron'
+import type { App, BrowserWindow, Dialog, MessageBoxOptions } from 'electron'
+
+import { ROLLED_BACK_LAUNCH } from '../relaunch-target'
 
 import type { RelaunchWaiterHandle } from './relaunch-waiter'
 
@@ -134,24 +136,49 @@ export interface ConsumedRelaunch {
   fromVersion?: string
 }
 
-/** The OS installer can fail after the previous process has exited. Never block startup. */
-export async function reportFailedMacUpdate(
-  current: string,
+/** On Linux a box opened before the main window has no parent, so that window then covers it. */
+function firstShownWindow(app: Pick<App, 'once'>): Promise<BrowserWindow> {
+  return new Promise(resolve => {
+    app.once('browser-window-created', (_event, window) => window.once('show', () => resolve(window)))
+  })
+}
+
+/** The install can fail after the previous process has exited. Never block startup. */
+export async function reportFailedUpdate(
+  app: Pick<App, 'getVersion' | 'once'>,
   target: string,
   dialog: Pick<Dialog, 'showMessageBox'>,
   openUpdates: () => void,
+  offers: { holdFailedStart: (version: string) => void },
   log: (message: string) => void
 ): Promise<void> {
-  log(`[updates] macOS install did not land: ${current} -> ${target}`)
+  const current = app.getVersion()
+  const linux = process.platform === 'linux'
+  log(`[updates] install did not land: ${current} -> ${target}`)
+
+  // The supervisor also puts the old AppImage back when the user ended the new one's start: not a failure.
+  if (linux && !ROLLED_BACK_LAUNCH) {
+    return
+  }
 
   try {
-    const { response } = await dialog.showMessageBox({
+    const options: MessageBoxOptions = {
       type: 'warning',
       message: 'Hermes didn’t finish updating',
-      detail: `You’re still running ${current}. Open Updates to try again. If it keeps failing, download the latest disk image from the official Hermes site and reinstall the app.`,
+      detail: linux
+        ? `Hermes ${target} did not start, so the previous version, ${current}, is back. Your chats and settings were not changed. Open Updates to try again, or keep using this version until a newer one is out.`
+        : `You’re still running ${current}. Open Updates to try again. If it keeps failing, download the latest disk image from the official Hermes site and reinstall the app.`,
       buttons: ['Open Updates', 'Not Now'],
       cancelId: 1
-    })
+    }
+
+    if (linux) {
+      offers.holdFailedStart(target)
+    }
+
+    const { response } = linux
+      ? await dialog.showMessageBox(await firstShownWindow(app), options)
+      : await dialog.showMessageBox(options)
 
     if (response === 0) {
       openUpdates()
@@ -206,7 +233,7 @@ export function consumePendingRelaunch(
   try {
     unlinkSync(file)
   } catch {
-    // Only the launch that consumes the marker may show a macOS warning.
+    // Only the launch that consumes the marker may show the warning.
     if (targetVersion) {
       return { wasUpdateRelaunch: false }
     }

@@ -130,6 +130,16 @@ export class PrestageController {
     return pref
   }
 
+  /** This version did not start and the old one is back: leave it in Updates, but don't offer it unasked. */
+  holdFailedStart(version: string): void {
+    try {
+      const config = readUpdateConfigObject(this.deps.configPath)
+      writeUpdateConfigObject(this.deps.configPath, { ...config, failedStartVersion: normalizeVersion(version) })
+    } catch (error) {
+      this.deps.log(`[updates] could not remember that ${version} did not start: ${String(error)}`)
+    }
+  }
+
   markApplying(active: boolean): void {
     this.applying = active
   }
@@ -147,6 +157,12 @@ export class PrestageController {
 
     if (opts?.force) {
       this.failedKey = null
+    }
+
+    const { failedStartVersion } = readUpdateConfigObject(this.deps.configPath)
+
+    if (failedStartVersion && failedStartVersion === normalizeVersion(status.latestTag)) {
+      status = { ...status, failedStart: true }
     }
 
     this.lastCheck = { status, strategy }
@@ -194,6 +210,7 @@ export class PrestageController {
       !strategy.prepare ||
       !status.updateAvailable ||
       status.error ||
+      status.failedStart ||
       status.retirement
     ) {
       return false

@@ -1,10 +1,3 @@
-/**
- * Russian kanban bundle, registered as `ru` in `KANBAN_LOCALES` (i18n.ts). Typed as the full
- * `KanbanMessages`, so tsc fails on a missing or extra key. Terms follow the core Russian catalog
- * (src/i18n/ru*.ts): воркер, профиль, навык, вспомогательная модель, глубина рассуждений, ток.
- * Column labels are quoted with «» wherever the prose names a column.
- */
-
 import type { KanbanMessages } from './i18n'
 
 /** Russian plural form: 1, 21 → one; 2–4, 22–24 → few; 0, 5–20, 25… → many. */

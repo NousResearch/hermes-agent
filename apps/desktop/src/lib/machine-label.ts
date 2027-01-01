@@ -1,9 +1,7 @@
 /** The generic title a saved connection carries until a real machine name is known. */
 export const LOCAL_MACHINE_LABEL = 'This device'
 
-/** Whether a machine label is that generic local placeholder rather than a name a person gave the
- *  machine. Display surfaces swap it for their own localized title; identity checks
- *  (`isMachineDisplayName`) already reject it. */
+/** Whether a machine label is the generic local placeholder rather than a real machine name. */
 export function isLocalMachineLabel(label: null | string | undefined): boolean {
   const name = (label ?? '').trim()
 

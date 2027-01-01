@@ -1,12 +1,3 @@
-/**
- * The complete Russian Bot Mode bundle. The group surface (group chat, roster,
- * sections and the shared bot/avatar/screen keys) already lives in
- * `./group-surface-ru.ts` and the shared locale tables; this file reuses them
- * per section and adds the rest of the Bot Mode copy, so `ru` never falls back
- * to the English bundle. Nouns match core `ru.ts`: бот, профиль, шлюз, навык,
- * набор инструментов, сеанс, задача (cron).
- */
-
 import { CANONICAL_GROUP_LOCALES } from './canonical-group-locales'
 import { CROSS_GATEWAY_GROUP_LOCALES } from './cross-gateway-locales'
 import { GROUP_SURFACE_RU } from './group-surface-ru'

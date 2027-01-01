@@ -4,9 +4,11 @@ import { renderSync } from '@hermes/ink'
 import React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const execFile = vi.hoisted(() => vi.fn((_file, _args, _options, callback) => {
-  callback(null, { stdout: 'feature\n', stderr: '' })
-}))
+const execFile = vi.hoisted(() =>
+  vi.fn((_file, _args, _options, callback) => {
+    callback(null, { stdout: 'feature\n', stderr: '' })
+  })
+)
 vi.mock('node:child_process', () => ({ execFile }))
 
 import { shouldPollGitBranch, useGitBranch } from '../hooks/useGitBranch.js'
@@ -47,7 +49,9 @@ describe('useGitBranch lifecycle', () => {
       await flush()
       expect(execFile).toHaveBeenCalledTimes(1)
       expect(execFile.mock.calls[0]?.slice(0, 3)).toEqual([
-        'git', ['-C', '/hook-lifecycle', 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: 500 }
+        'git',
+        ['-C', '/hook-lifecycle', 'rev-parse', '--abbrev-ref', 'HEAD'],
+        { timeout: 500 }
       ])
       const timer = intervals.mock.results.at(-1)?.value
       instance.rerender(<Probe cwd="/hook-lifecycle" enabled={false} />)
@@ -70,5 +74,59 @@ describe('useGitBranch lifecycle', () => {
     const sid = null
     expect(shouldPollGitBranch('top', sid ? title : '', null)).toBe(true)
     expect(shouldPollGitBranch('top', title, null)).toBe(false)
+  })
+
+  it('does not follow a cwd change while disabled, then fetches the new directory and keeps refreshing after the cache expires', async () => {
+    const realNow = Date.now()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(realNow)
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: false })
+    const stdin = Object.assign(new PassThrough(), { isTTY: false })
+    const stderr = Object.assign(new PassThrough(), { isTTY: false })
+    const instance = renderSync(<Probe cwd="/hook-cwd-a" enabled />, {
+      patchConsole: false,
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stderr: stderr as unknown as NodeJS.WriteStream
+    })
+    try {
+      await flush()
+      expect(execFile).toHaveBeenCalledTimes(1)
+      expect(execFile.mock.calls[0]?.slice(0, 3)).toEqual([
+        'git',
+        ['-C', '/hook-cwd-a', 'rev-parse', '--abbrev-ref', 'HEAD'],
+        { timeout: 500 }
+      ])
+      instance.rerender(<Probe cwd="/hook-cwd-b" enabled={false} />)
+      await flush()
+      expect(execFile).toHaveBeenCalledTimes(1)
+      instance.rerender(<Probe cwd="/hook-cwd-b" enabled />)
+      await flush()
+      expect(execFile).toHaveBeenCalledTimes(2)
+      expect(execFile.mock.calls[1]?.slice(0, 3)).toEqual([
+        'git',
+        ['-C', '/hook-cwd-b', 'rev-parse', '--abbrev-ref', 'HEAD'],
+        { timeout: 500 }
+      ])
+      now.mockReturnValue(realNow + 16_000)
+      vi.advanceTimersByTime(15_000)
+      await flush()
+      expect(execFile).toHaveBeenCalledTimes(3)
+      expect(execFile.mock.calls[2]?.slice(0, 3)).toEqual([
+        'git',
+        ['-C', '/hook-cwd-b', 'rev-parse', '--abbrev-ref', 'HEAD'],
+        { timeout: 500 }
+      ])
+      instance.rerender(<Probe cwd="/hook-cwd-b" enabled={false} />)
+      await flush()
+      vi.advanceTimersByTime(15_000)
+      await flush()
+      expect(execFile).toHaveBeenCalledTimes(3)
+    } finally {
+      instance.unmount()
+      instance.cleanup()
+      vi.useRealTimers()
+      now.mockRestore()
+    }
   })
 })

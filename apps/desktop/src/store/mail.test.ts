@@ -98,4 +98,42 @@ describe('desktop mail sidebar availability gate', () => {
       stop()
     }
   })
+
+  it('retries transiently failed initial probes with bounded backoff, but never retries confirmed denials', async () => {
+    vi.useFakeTimers()
+
+    try {
+      mockedRequest
+        .mockResolvedValueOnce({ available: true, error_code: 'timeout' })
+        .mockResolvedValueOnce({ available: true, view: { inboxes: [] } })
+      $gatewayState.set('open')
+      const stop = watchMailAvailability()
+
+      try {
+        await vi.advanceTimersByTimeAsync(0)
+        expect($mailAvailable.get()).toBe(false)
+        expect(mockedRequest).toHaveBeenCalledTimes(1)
+
+        // Bounded backoff retry fires after 15s and recovers once service is back.
+        await vi.advanceTimersByTimeAsync(15_000)
+        expect(mockedRequest).toHaveBeenCalledTimes(2)
+        expect($mailAvailable.get()).toBe(true)
+
+        // Confirmed denial (`not_enabled`) on a new scope stays hidden with zero retries.
+        mockedRequest.mockResolvedValueOnce({ available: false, error_code: 'not_enabled' })
+        $apiRequestScope.set({ connectionId: null, profile: 'non-staff' })
+        await vi.advanceTimersByTimeAsync(0)
+        expect($mailAvailable.get()).toBe(false)
+        expect(mockedRequest).toHaveBeenCalledTimes(3)
+
+        await vi.advanceTimersByTimeAsync(120_000)
+        expect(mockedRequest).toHaveBeenCalledTimes(3)
+        expect($mailAvailable.get()).toBe(false)
+      } finally {
+        stop()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -342,3 +342,21 @@ def test_get_api_env_passes_provider_primary_through(hermes_home):
         "marking it primary would re-point the card's main field away from "
         "ALIBABA_CODING_PLAN_CN_API_KEY"
     )
+
+
+def test_delete_pool_entry_after_dotenv_edit_clears_live_value(hermes_home, monkeypatch):
+    """A `.env` line removed after boot leaves the live value and pool entry behind. The DELETE that answers
+    200 for that pool entry must clear the live value too — only a genuine "not found" keeps it (#181656)."""
+    import os
+
+    _write_env(hermes_home)  # the line is gone; the credential still lives in the pool and the process env
+    _write_auth(hermes_home, {"zai": [_zai_pool_fixture()["zai"][0]]})
+    monkeypatch.setenv("ZAI_API_KEY", FAKE_ZAI_KEY)
+
+    resp = client.request(
+        "DELETE", "/api/env", json={"key": "ZAI_API_KEY"}, headers=HEADERS
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["removed"] is False
+    assert os.environ.get("ZAI_API_KEY") is None

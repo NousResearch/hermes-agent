@@ -1,11 +1,12 @@
 import { EventEmitter } from 'node:events'
 
-import type { BrowserWindow } from 'electron'
+import type { BrowserWindow, WebContents } from 'electron'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { APP_QUESTION_CHANNEL, APP_QUESTION_REPLY_CHANNEL, createAppPrompts, SHOWN_MS } from './app-question'
 import { installBrowserNavGestures } from './browser-nav-gestures'
 import { installFindShortcut } from './find-in-page'
+import { commandFocusedGuest } from './preview-guest-offscreen'
 import { confirmQuit } from './unsaved-edits-guard'
 
 beforeEach(() => void vi.useFakeTimers())
@@ -148,8 +149,14 @@ it('answers no to a question that a later one replaces', async () => {
 it('holds back what main does by itself while a window asks: history gestures and Find', async () => {
   const one = ask()
   const window = one.win as unknown as BrowserWindow
-  const guest = { getType: () => 'webview', isDestroyed: () => false, reload: vi.fn() }
-  installBrowserNavGestures(window, { focusedWebContents: () => guest as never })
+  const guest = {
+    getType: () => 'webview',
+    hostWebContents: one.webContents,
+    isDestroyed: () => false,
+    navigationHistory: {},
+    reload: vi.fn()
+  } as unknown as WebContents
+  installBrowserNavGestures(window, { focusedWebContents: () => guest })
   installFindShortcut(window, () => false)
   const preventDefault = vi.fn()
 
@@ -162,6 +169,9 @@ it('holds back what main does by itself while a window asks: history gestures an
   one.win.emit('swipe', {}, 'left')
   expect(preventDefault).toHaveBeenCalledTimes(2)
   expect(one.sent).toHaveLength(1)
+  // The View menu aims at the main window, so the page's own window counts too.
+  expect(commandFocusedGuest('reload', guest)).toBe(true)
+  expect(guest.reload).not.toHaveBeenCalled()
 
   one.reply('keep')
   await one.answer

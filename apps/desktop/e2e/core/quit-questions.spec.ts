@@ -129,9 +129,13 @@ async function editFile({ provider, sandbox }: Journey, page: Page): Promise<str
   provider.script(marker, [{ text: [`Here it is:\n\n- [notes.md](${file})`] }])
   await send(page, `${marker} where are my notes?`, 'Enter', recordWebSockets(page))
   const edit = page.getByRole('button', { exact: true, name: 'Edit' })
-  // The row is replaced when the reply settles, and a click just before that opens nothing.
+  // The row is replaced when the reply settles, and a click just before that opens nothing. On a slow machine
+  // a click that timed out can still have opened the file, and the button then says Hide.
   await expect(async () => {
-    await page.getByRole('button', { name: 'Open preview' }).first().click({ timeout: 2_000 })
+    if (!(await edit.isVisible())) {
+      await page.getByRole('button', { name: 'Open preview' }).first().click({ timeout: 2_000 })
+    }
+
     await expect(edit).toBeVisible({ timeout: 5_000 })
   }).toPass()
   await edit.click()

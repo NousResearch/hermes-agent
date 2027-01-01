@@ -1357,7 +1357,7 @@ async def _register(client, provider, cfg):
     from mcp.client.auth.oauth2 import OAuthRegistrationError, check_registration_usable  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.shared.auth import OAuthClientInformationFull  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
-    from tools.mcp.auth.unusual_servers import move_callback_to_localhost, refresh_grant_refused  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.auth.unusual_servers import move_callback_to_localhost, refresh_grant_refused, refused_callback_advice  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     context = provider.context
     metadata = context.client_metadata.model_dump(mode="json", exclude_none=True)
     metadata.update(grant_types=[DEVICE_GRANT, "refresh_token"], response_types=[])
@@ -1382,13 +1382,16 @@ async def _register(client, provider, cfg):
         # RFC 7591 has no invalid_scope: a server that follows it refuses the scope as invalid metadata.
         if _drop_added_scope(context, cfg, metadata, response, "invalid_scope", "invalid_client_metadata"):
             response = await client.post(str(endpoint), json=metadata)
-        if await refresh_grant_refused(context.oauth_metadata, response):
-            metadata["grant_types"] = [DEVICE_GRANT]
+        while True:  # each retry happens once, whichever the server refuses first
+            if "refresh_token" in metadata["grant_types"] and await refresh_grant_refused(context.oauth_metadata, response):
+                metadata["grant_types"] = [DEVICE_GRANT]
+            elif await move_callback_to_localhost(provider, response):
+                metadata["redirect_uris"] = [str(url) for url in context.client_metadata.redirect_uris]
+            else:
+                break
             response = await client.post(str(endpoint), json=metadata)
-        if await move_callback_to_localhost(provider, response):
-            metadata["redirect_uris"] = [str(url) for url in context.client_metadata.redirect_uris]
-            response = await client.post(str(endpoint), json=metadata)
-        data = _payload(response, "Client registration")
+        data = _payload(response, "Client registration",
+                        refused_callback_advice(f"Registration failed: {response.status_code} {response.text}"))
     data["issuer"] = str(context.auth_server_url or context.oauth_metadata.issuer)
     context.client_info = OAuthClientInformationFull.model_validate(data)
     provider._coerce_client_secret_post()

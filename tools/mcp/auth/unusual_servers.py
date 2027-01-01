@@ -137,10 +137,11 @@ def may_use_mcp_host_metadata(provider: Any) -> bool:
 def configured_secret_method(provider: Any) -> str | None:
     """How a token request presents the secret of the client set in config when the user named no method: as the
     server's metadata lists, ``client_secret_post`` when it lists that or nothing. None when the user named one,
-    and for a registered client, whose registration says it. Decided again for every request, so a record
-    saved with an earlier answer never counts as the user's choice."""
+    and for a registered client, whose registration says it, also once that record was dropped as refused. Decided
+    again for every request, so a record saved with an earlier answer never counts as the user's choice."""
     info, metadata = provider.context.client_info, provider.context.oauth_metadata
-    if not info.client_secret or provider._hermes_auth_method_set or provider._hermes_configured_client_refused:
+    if (info is None or not info.client_secret or provider._hermes_auth_method_set
+            or provider._hermes_configured_client_refused):
         return None
     listed = getattr(metadata, "token_endpoint_auth_methods_supported", None) or ()
     basic_only = "client_secret_basic" in listed and "client_secret_post" not in listed

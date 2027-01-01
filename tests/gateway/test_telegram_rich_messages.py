@@ -971,3 +971,55 @@ async def test_rich_send_degrades_unopenable_link_targets_but_keeps_urls_and_cod
     assert result.success is True
     assert _rich_api_kwargs(adapter)["rich_message"]["markdown"] == (
         RICH_CONTENT + "\n\nIn Fix Research via S; [Docs](https://x.y) `[k](v w)`")
+
+
+# ---- rich_messages: always ----------------------------------------------------------------------------------
+
+PROSE = "Sure, I checked the calendar.\n\n**Friday afternoon** is free."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting, rich", [
+    ("always", True), (" Always ", True),       # every reply goes rich
+    (True, False), ("true", False),             # the default opt-in: only constructs MarkdownV2 degrades
+    (False, False), ("sometimes", False),       # off, and an unknown value stays off as before
+])
+async def test_plain_prose_is_sent_rich_only_with_rich_messages_always(setting, rich):
+    adapter = _make_adapter({"rich_messages": setting})
+    result = await adapter.send("12345", PROSE)
+    assert result.success
+    assert adapter._bot.do_api_request.called is rich
+    assert adapter._bot.send_message.called is not rich
+    if rich:
+        assert _rich_api_kwargs(adapter)["rich_message"]["markdown"] == PROSE
+
+
+@pytest.mark.asyncio
+async def test_rich_messages_always_keeps_the_existing_rich_gates():
+    """``always`` widens what goes rich, not when rich is safe: the CJK gate still holds unless allowed."""
+    adapter = _make_adapter({"rich_messages": "always"})
+    await adapter.send("12345", "早盘正常，下午开会。")
+    adapter._bot.do_api_request.assert_not_called()
+    adapter = _make_adapter({"rich_messages": "always", "allow_cjk_rich_messages": True})
+    await adapter.send("12345", "早盘正常，下午开会。")
+    assert adapter._bot.do_api_request.called
+
+
+@pytest.mark.asyncio
+async def test_rich_messages_always_leaves_oversized_prose_on_the_legacy_chunker():
+    """Only constructs MarkdownV2 degrades are split into rich parts; long prose keeps the regular chunks."""
+    adapter = _make_adapter({"rich_messages": "always"})
+    result = await adapter.send("12345", (PROSE + "\n\n") * 600)
+    assert result.success is True
+    adapter._bot.do_api_request.assert_not_called()
+    assert adapter._bot.send_message.await_count > 1
+
+
+@pytest.mark.asyncio
+async def test_rich_messages_always_still_previews_ordinary_prose_formatted():
+    """With rich drafts off, the streaming preview of an ordinary reply stays MarkdownV2, not raw markdown."""
+    adapter = _make_adapter({"rich_messages": "always"})
+    result = await adapter.send_draft("12345", draft_id=7, content=PROSE)
+    assert result.success is True
+    adapter._bot.do_api_request.assert_not_called()
+    assert adapter._bot.send_message_draft.await_args.kwargs.get("parse_mode") == "MarkdownV2"

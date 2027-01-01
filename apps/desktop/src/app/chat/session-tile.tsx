@@ -41,12 +41,14 @@ import {
 import { type MenuKit } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { getSession } from '@/hermes'
 import { runtimeTranslations, useI18n } from '@/i18n'
 import { subscribeRuntimeI18nLocale } from '@/i18n/runtime'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { createComposerAttachmentScope, draftTitleFor, takeSessionDraft } from '@/store/composer'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds, pinSession } from '@/store/layout'
@@ -141,6 +143,30 @@ export function sessionTileResumeFailure(
   }
 
   return 'Session unavailable — you can retry resuming it.'
+}
+
+function tileOwnerMissing(connectionId: string): boolean {
+  const registry = $connectionsRegistry.get()
+  return Boolean(registry && !registry.connections.some(entry => entry.id === connectionId && !entry.agentToolsOnly))
+}
+
+/** A sidebar row (or a by-id read already in flight before the refusal) does not
+ * prove the exact owner still has the durable chat. Don't publish or rehome it. */
+async function tileOwnerStillHasSession(storedSessionId: string, owner: SessionOwnerRoute): Promise<boolean> {
+  if (tileOwnerMissing(owner.connectionId) || isSessionRemovalPending(storedSessionId)) {
+    return false
+  }
+  const registry = $connectionsRegistry.get()
+  const scope = { connectionId: owner.connectionId, profile: owner.targetProfile || owner.profile }
+  const row = await getSession(storedSessionId, scope, { fresh: true }).catch(() => undefined)
+  return Boolean(
+    row &&
+    row.connection_id === scope.connectionId &&
+    (!row.profile || row.profile === scope.profile) &&
+    sessionMatchesStoredId(row, storedSessionId) &&
+    $connectionsRegistry.get() === registry &&
+    !isSessionRemovalPending(storedSessionId)
+  )
 }
 
 /** True when a persisted tile's owner is a different backend than the one that
@@ -870,19 +896,26 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
           return
         }
 
-        // A recents page is not authoritative, and resolveStoredSession()
-        // intentionally treats transient probe failures like a miss. Await it
-        // before releasing this resume attempt, then fail safe: a tile may be
-        // retried by the user, but must never be deleted on an inconclusive
-        // reconnect-time lookup.
-        const durableSession = await resolveStoredSession(storedSessionId, ownerRoute).catch(() => undefined)
+        // A redesign tab can resume on a different gateway from the window's.
+        // Classify refusal there using that owner, not the foreground connection.
+        // An inconclusive lookup leaves the tab in place with a Retry action.
+        const exactOwner = $sessionListSpansProfiles.get() && ownerRoute?.connectionId ? ownerRoute : undefined
+        const durableSessionFound = exactOwner
+          ? await tileOwnerStillHasSession(storedSessionId, exactOwner)
+          : Boolean(await resolveStoredSession(storedSessionId, ownerRoute).catch(() => undefined))
         const current = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
-        const identityChanged = tileBackendIdentityChanged(ownerRoute?.connectionId, $connection.get())
+        const identityChanged = exactOwner
+          ? tileOwnerMissing(exactOwner.connectionId)
+          : tileBackendIdentityChanged(ownerRoute?.connectionId, $connection.get())
 
         const error = sessionTileResumeFailure(
           message,
-          Boolean(durableSession),
-          Boolean(current && (!current.runtimeId || current.runtimeId === releasedRuntimeId)),
+          durableSessionFound,
+          Boolean(
+            current &&
+            current.ownerRoute === ownerRoute &&
+            (!current.runtimeId || current.runtimeId === releasedRuntimeId)
+          ),
           identityChanged
         )
 

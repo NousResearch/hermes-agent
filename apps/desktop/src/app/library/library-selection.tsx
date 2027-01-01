@@ -13,9 +13,9 @@ import { useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import type { IndexedChat } from '@/store/library-items'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
-import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
 import { chatOfItem, openItemChat } from './library-actions'
 import {
@@ -38,9 +38,6 @@ interface LibrarySelection {
 }
 
 const SelectionContext = createContext<LibrarySelection | null>(null)
-
-/** A web link has no bytes to save and no file to attach. */
-const canSelect = (item: ArtifactRecord) => item.kind !== 'link'
 
 /** The Library's selected items, held by the page so they outlive a search, page, tab or preview and
  *  a set can be picked across them; an item that leaves the index leaves the selection. */
@@ -97,26 +94,24 @@ export function LibrarySelectionScope(props: { children: ReactNode; selection: L
 }
 
 /** Makes a row or card draggable onto a visible chat: the whole selection when it is part of it,
- *  else just this item. A link drags as an ordinary link. */
+ *  else just this item. */
 export function useLibraryDrag(item: ArtifactRecord, chat: IndexedChat | undefined) {
   const selection = useContext(SelectionContext)
 
-  return canSelect(item)
-    ? {
-        'data-tree-focus-on-click': '',
-        draggable: true,
-        onDragEnd: endLibraryDrag,
-        onDragStart: (event: ReactDragEvent<HTMLElement>) =>
-          startLibraryDrag(event.dataTransfer, selection?.ids.has(item.id) ? selection.picks : [{ chat, item }])
-      }
-    : {}
+  return {
+    'data-tree-focus-on-click': '',
+    draggable: true,
+    onDragEnd: endLibraryDrag,
+    onDragStart: (event: ReactDragEvent<HTMLElement>) =>
+      startLibraryDrag(event.dataTransfer, selection?.ids.has(item.id) ? selection.picks : [{ chat, item }])
+  }
 }
 
 export function LibrarySelectBox({ item }: { item: ArtifactRecord }) {
   const selection = useContext(SelectionContext)
   const copy = useLibrarySelectionCopy()
 
-  return selection && canSelect(item) ? (
+  return selection ? (
     <Checkbox
       aria-label={copy.select(item.label)}
       checked={selection.ids.has(item.id)}

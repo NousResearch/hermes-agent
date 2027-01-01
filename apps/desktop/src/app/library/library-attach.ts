@@ -1,6 +1,5 @@
 import { ambientOwnerConnectionId, sessionFileOwnerScope } from '@/api/client'
 import { type ArtifactRecord } from '@/app/artifacts/artifact-utils'
-import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { refuseLibraryChipsInQueue } from '@/app/chat/composer/hooks/library-chip-queue'
 import { chatReturnTile } from '@/app/chat/sidebar/chat-return'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
@@ -18,6 +17,7 @@ import {
   takeSessionDraft
 } from '@/store/composer'
 import { confirmInScope } from '@/store/confirm'
+import type { IndexedChat } from '@/store/library-items'
 import { notify, notifyError } from '@/store/notifications'
 import {
   freshSessionServed,
@@ -53,7 +53,7 @@ const ambientConnection = () => ambientOwnerConnectionId() || 'local'
 
 /** Only a gateway file is eligible: links have no revision, and an image chip would read this
  *  machine's disk at send time instead of the owner's. */
-export const canAttachLibraryItem = (item: ArtifactRecord) => item.kind === 'file' && isArtifactFilePath(item.value)
+export const canAttachLibraryItem = (item: ArtifactRecord) => item.kind !== 'image' && isArtifactFilePath(item.value)
 
 /** The machine and profile that hold the item: its chat's owner. */
 export function libraryItemRoute(item: ArtifactRecord, chat: IndexedChat | undefined): Route {

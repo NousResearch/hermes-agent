@@ -1,4 +1,4 @@
-import { type ReactNode, useContext, useMemo } from 'react'
+import { type ReactNode, useMemo } from 'react'
 
 import { useRevealLabel } from '@/components/chat/show-in-folder'
 import { ActionsMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
@@ -7,19 +7,15 @@ import { Codicon } from '@/components/ui/codicon'
 import { CopyButton } from '@/components/ui/copy-button'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 import { useLocalFile } from '@/hooks/use-local-file'
-import { useI18n } from '@/i18n'
-import { LinkPaneContext, openLink, urlSlugTitleLabel, useLinkTitle } from '@/lib/external-link'
-import { Clock, FolderOpen } from '@/lib/icons'
+import { FolderOpen } from '@/lib/icons'
 import { isArtifactFilePath } from '@/lib/media'
 import { revealFile } from '@/store/file-actions'
+import type { IndexedChat } from '@/store/library-items'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
-import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
 import { downloadItem, itemOrigin, openFileItem } from './library-actions'
 import { type LibraryCopy, useLibraryCopy } from './library-copy'
-import { itemHasHistory, openItemHistory } from './library-versions'
-import { useLibraryKeepContext } from './use-library-keep'
 
 interface RowMenuProps {
   item: ArtifactRecord
@@ -60,15 +56,10 @@ function fileItems(kit: MenuKit, copy: LibraryCopy, item: ArtifactRecord, chat: 
 }
 
 /** A compact row's actions. The location column has no room there, so the menu is headed by the
- *  item's whole path or URL and holds what that column's buttons do. */
+ *  item's whole path and holds what that column's buttons do. */
 export function LibraryRowMenu({ chat, item, onOpenChat }: RowMenuProps) {
   const copy = useLibraryCopy()
-  const historyTitle = useI18n().t.preview.versionHistory.title
-  const pane = useContext(LinkPaneContext)
-  const keep = useLibraryKeepContext()
-  const link = item.kind === 'link'
-  const title = useLinkTitle(link ? item.href : null)
-  const label = copy.itemActions(link ? title || urlSlugTitleLabel(item.href) : item.label)
+  const label = copy.itemActions(item.label)
 
   const items = (kit: MenuKit) => (
     <>
@@ -76,24 +67,8 @@ export function LibraryRowMenu({ chat, item, onOpenChat }: RowMenuProps) {
         <span className="library-row-menu-location">{item.value}</span>
       </kit.Label>
       <kit.Separator />
-      <CopyButton appearance={kit.copyAppearance} label={link ? copy.copyUrl : copy.copyPath} text={item.value} />
-      {link
-        ? renderActionItem(kit, {
-            iconNode: <PixelIcon name="external-link" />,
-            label: copy.openLink,
-            onSelect: () => {
-              keep?.noteOpened(item)
-              openLink(item.href, { pane })
-            }
-          })
-        : fileItems(kit, copy, item, chat)}
-      {/* The location column's History button is hidden below 640, so the menu carries it. */}
-      {itemHasHistory(item, chat) &&
-        renderActionItem(kit, {
-          iconNode: <Clock className="size-3.5" />,
-          label: historyTitle,
-          onSelect: () => openItemHistory(item, chat)
-        })}
+      <CopyButton appearance={kit.copyAppearance} label={copy.copyPath} text={item.value} />
+      {fileItems(kit, copy, item, chat)}
       {renderActionItem(kit, {
         iconNode: <PixelIcon name="message" />,
         label: copy.openChat,

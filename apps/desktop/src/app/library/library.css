@@ -155,6 +155,162 @@
   color: var(--portal-text-quaternary);
 }
 
+/* A card's picture of a file: a video's first frame, a document's first lines, else its type. */
+[data-slot='library-thumb'] {
+  position: relative;
+  align-content: center;
+  justify-items: center;
+  gap: 0.5rem;
+  color: var(--portal-text-tertiary);
+}
+
+[data-slot='library-thumb'] video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.library-thumb-badge {
+  position: absolute;
+  inset-block-end: 0.375rem;
+  inset-inline-start: 0.375rem;
+  display: grid;
+  place-items: center;
+  padding: 0.1875rem;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-elevated);
+  color: var(--portal-text-secondary);
+}
+
+.library-thumb-badge svg {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+.library-thumb-text {
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+  /* The top clears the card's select box. */
+  padding: 2rem 0.625rem 0.5rem;
+  color: var(--portal-text-secondary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-chip-size);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  text-align: start;
+  white-space: pre-wrap;
+  /* The last lines fade out instead of being cut mid-letter. */
+  mask-image: linear-gradient(to bottom, black 70%, transparent);
+}
+
+.library-thumb-note {
+  color: var(--portal-text-quaternary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-chip-size);
+}
+
+/* ── Hosted artifacts: a cover drawn from the title, the picture of the page over it ── */
+
+.library-artifact-letters {
+  color: var(--portal-text-quaternary);
+  font-family: var(--portal-font-display);
+  font-size: var(--portal-type-display-sm-size);
+  font-weight: var(--portal-weight-display);
+  text-transform: uppercase;
+}
+
+.library-artifact-cover img {
+  position: absolute;
+  inset: 0;
+  object-position: top;
+}
+
+.library-artifact-access {
+  display: inline;
+  width: 0.75rem;
+  height: 0.75rem;
+  margin-inline-end: 0.25rem;
+  vertical-align: -0.125em;
+}
+
+/* An open artifact fills the page: a bar with the way back, then the viewer. */
+.library-artifact-stage {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.library-artifact-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  /* The page's own top rhythm, which also keeps the bar clear of the window controls. */
+  padding: var(--portal-page-top) 1.5rem 0.75rem;
+  border-block-end: 1px solid var(--portal-stroke-divider);
+}
+
+/* The viewer names the artifact itself: the bar only holds the way back and the way out. */
+.library-artifact-title {
+  flex: 1;
+}
+
+.library-artifact-view {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.library-artifact-host,
+.library-artifact-guest {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+}
+
+.library-artifact-wait {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--portal-surface-stage);
+}
+
+/* ── Images and videos by day ── */
+
+.library-day {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.library-day-label {
+  margin: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-regular);
+}
+
+.library-day-label::first-letter {
+  text-transform: uppercase;
+}
+
+/* One plain line about the list itself: a machine to update, a profile that could not be read. */
+.library-note {
+  margin-block-end: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-micro-size);
+}
+
+.library-new {
+  font-variant-numeric: tabular-nums;
+}
+
 .library-card-meta {
   display: flex;
   min-width: 0;

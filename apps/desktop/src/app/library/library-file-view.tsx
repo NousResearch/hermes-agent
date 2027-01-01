@@ -4,9 +4,9 @@ import { Button } from '@/components/ui/button'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { ESCAPE_PRIORITY, isTopEscapeLayer } from '@/lib/escape-layers'
+import type { IndexedChat } from '@/store/library-items'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
-import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
 import { chatOfItem } from './library-actions'
 import { itemTypeTag } from './library-collections'

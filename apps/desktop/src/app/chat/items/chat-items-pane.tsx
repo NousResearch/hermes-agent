@@ -5,7 +5,6 @@ import { type ReactNode, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import type { ArtifactRecord as IndexedItem } from '@/app/artifacts/artifact-utils'
-import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { ArtifactPreview } from '@/app/chat/right-rail/preview-artifact'
 import { formatItemTime, ItemThumb, itemTypeTag } from '@/app/library/library-collections'
 import { ShowItemInFolder } from '@/app/library/show-item-in-folder'
@@ -18,6 +17,7 @@ import type { PixelIconName } from '@/lib/pixel-icon-registry'
 import { artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 import { closeChatItems } from '@/store/chat-items'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
+import type { IndexedChat } from '@/store/library-items'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 
 import { PageTabs } from '../../redesign/page-header'
@@ -29,6 +29,7 @@ import { refOf, selectRoutine } from '../../routines/routines-store'
 import { useChatOwner } from '../use-chat-owner'
 
 import { type ChatItemsCopy, type ChatItemsTab, useChatItemsCopy } from './chat-items-copy'
+import type { ChatLink } from './chat-links'
 import { openItemPreview } from './open-item-preview'
 import { type ChatItems, useChatItems } from './use-chat-items'
 
@@ -114,13 +115,13 @@ function LinkTitle({ href }: { href: string }) {
   return <>{useLinkTitle(href) || urlSlugTitleLabel(href)}</>
 }
 
-function LinkRow({ item }: { item: IndexedItem }) {
+function LinkRow({ link }: { link: ChatLink }) {
   return (
     <ItemRow
-      href={item.href}
+      href={link.href}
       icon={<PixelIcon name="globe" />}
-      meta={`${hostPathLabel(item.value).split('/')[0]} · ${formatItemTime(item.timestamp)}`}
-      title={<LinkTitle href={item.href} />}
+      meta={`${hostPathLabel(link.href).split('/')[0]} · ${formatItemTime(link.timestamp)}`}
+      title={<LinkTitle href={link.href} />}
       trailing={<PixelIcon name="external-link" />}
     />
   )
@@ -224,7 +225,7 @@ function ItemSections({ copy, items, onOpenArtifact, onTab, simple, tab }: ListP
       id: 'web' as const,
       label: copy.tabs.web,
       count: items.links.length,
-      rows: items.links.slice(0, cap(items.links.length)).map(item => <LinkRow item={item} key={item.id} />)
+      rows: items.links.slice(0, cap(items.links.length)).map(link => <LinkRow key={link.href} link={link} />)
     }
   ]
 
@@ -258,7 +259,7 @@ function EmptyItems({ copy, sessionId }: { copy: ChatItemsCopy; sessionId: null 
  *  focused chat's artifacts, files and links, under the routines of its agent (rev 11/16, 1264:40927).
  *  Developer mode tabs them (All / Routines / Library / Files / Web); simple mode lists them under one "All items" head and closes from it. An artifact opens
  *  inside the pane (05 "Item from list"); a file opens in the preview, a link through the app's link
- *  rules. Only what the transcript and the item index really hold is shown. */
+ *  rules. Only what the transcript and the Library's list really hold is shown. */
 export function ChatItemsPane() {
   const sessionId = useStore($focusedStoredSessionId)
 

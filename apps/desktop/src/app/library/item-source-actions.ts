@@ -1,12 +1,12 @@
 import type { NavigateFunction } from 'react-router'
 
 import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
-import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { requestComposerFocus } from '@/app/chat/composer/focus'
 import { startSimplifiedAgentSession } from '@/app/chat/sidebar/simplified-new-session-model'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { freshDraftScope, requestComposerDraftSync, stashSessionDraft } from '@/store/composer'
 import { $activeConnectionId } from '@/store/connections'
+import type { IndexedChat } from '@/store/library-items'
 import { notify } from '@/store/notifications'
 import { freshSessionServed } from '@/store/profile'
 

@@ -1,47 +1,30 @@
-import { activeItemIndexOwner, recordChatMessages } from '@/store/item-index'
-import { $activeGatewayProfile } from '@/store/profile'
-import { $portalShell } from '@/store/shell-variant'
-import type { SessionMessage } from '@/types/hermes'
+import { askHostedArtifacts } from '@/store/hosted-artifacts'
+import { noteLibraryChanged, ownerKeyOf } from '@/store/library-items'
 
 import type { GatewayEventContext } from './types'
 
-/** The message a finished reply or tool call adds to the transcript, in the shape the Library's
- *  extractor reads; null for every other event. */
-function streamedMessage({ event, payload, occurredAt }: GatewayEventContext): null | SessionMessage {
-  if (event.type === 'message.complete') {
-    const text = typeof payload?.text === 'string' ? payload.text : ''
+/** The connector tool that publishes a hosted artifact. */
+const PUBLISH_TOOL = 'ARTIFACTS_PUBLISH'
 
-    return text ? { role: 'assistant', content: text, timestamp: occurredAt } : null
-  }
+/** Whether this finished tool call published an artifact: called by name, or inside a deferred `tool_call`
+ *  (one call or a batch). A wrong yes costs one request that answers "nothing changed". */
+function publishedArtifact(payload: GatewayEventContext['payload']): boolean {
+  const name = typeof payload?.name === 'string' ? payload.name : ''
 
-  if (event.type === 'tool.complete' && typeof payload?.name === 'string') {
-    const result = payload.result
-    const content = typeof result === 'string' ? result : JSON.stringify(result ?? null)
-
-    return { role: 'tool', tool_name: payload.name, content, timestamp: occurredAt }
-  }
-
-  return null
+  return (
+    name.endsWith(PUBLISH_TOOL) ||
+    (name === 'tool_call' && JSON.stringify(payload?.args ?? payload?.arguments ?? '').includes(PUBLISH_TOOL))
+  )
 }
 
-/** Records what a chat streams into the item index, so the Library and the items panel show it
- *  without reading the transcript again (store/item-index.ts). The redesign reads the index;
- *  classic does not, so it records nothing. */
-export function recordStreamedItems(ctx: GatewayEventContext): void {
-  const { deps, event, sessionId } = ctx
-  const message = sessionId && $portalShell.get() ? streamedMessage(ctx) : null
-  const storedSessionId = sessionId ? deps.sessionStateByRuntimeIdRef.current.get(sessionId)?.storedSessionId : null
+/** What a chat's events mean for the Library's lists: a finished reply may have made or delivered a file, and a
+ *  finished publish has made or changed an artifact. Each list this window shows is asked for again. */
+export function noteLibraryEvent({ event, payload }: GatewayEventContext): void {
+  const owner = event.connectionId ? ownerKeyOf(event.connectionId) : undefined
 
-  if (!message || !storedSessionId) {
-    return
+  if (event.type === 'message.complete') {
+    noteLibraryChanged(owner)
+  } else if (event.type === 'tool.complete' && publishedArtifact(payload)) {
+    void askHostedArtifacts('published', owner)
   }
-
-  recordChatMessages(
-    {
-      connectionId: event.connectionId ?? activeItemIndexOwner(),
-      profile: event.profile || $activeGatewayProfile.get() || 'default',
-      sessionId: storedSessionId
-    },
-    [message]
-  )
 }

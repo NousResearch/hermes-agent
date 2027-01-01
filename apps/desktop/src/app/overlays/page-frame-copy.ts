@@ -16,7 +16,7 @@ const COPY: Record<BundledLocale, PageFrameCopy> = {
   en: {
     agentsDescription:
       'Every agent on this device and the machines you connect. Open one to see and change its settings.',
-    libraryDescription: 'Images, files and links your agents made or saved, all in one place.',
+    libraryDescription: 'Images, videos, documents and other files your agents made, all in one place.',
     messagingDescription: 'Reach your agents from the chat apps you already use, and choose who may talk to them.',
     schedulesDescription: 'Tasks your agents run on a schedule. Change what a routine does in its agent’s settings.',
     webhooksTitle: 'Webhooks'

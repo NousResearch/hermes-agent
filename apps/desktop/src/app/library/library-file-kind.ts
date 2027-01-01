@@ -17,7 +17,7 @@ const KIND_BY_EXT: Record<string, FilePreviewKind> = {
 
 /** How the Library shows a file itself; null for one it hands to its app (Word, archives, unknown). */
 export function filePreviewKind(item: ArtifactRecord): FilePreviewKind | null {
-  if (item.kind !== 'file') {
+  if (item.kind === 'image') {
     return null
   }
 

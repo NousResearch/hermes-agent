@@ -1,0 +1,307 @@
+import { useStore } from '@nanostores/react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+
+import { getHostedArtifactThumbnail, type HostedArtifact, type HostedAudience } from '@/api/hosted-artifacts'
+import { ActionsMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
+import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
+import { EmptyState } from '@/components/ui/empty-state'
+import { PixelIcon } from '@/components/ui/pixel-icon'
+import { useSeenOnce } from '@/hooks/use-seen-once'
+import { openExternalLink } from '@/lib/external-link'
+import { normalize } from '@/lib/text'
+import { relativeTime } from '@/lib/time'
+import { refreshAccountFeatures, useAccountFeature } from '@/store/account-features'
+import { $activeConnectionId } from '@/store/connections'
+import {
+  $hostedArtifacts,
+  askHostedArtifacts,
+  HOSTED_ARTIFACTS_FEATURE,
+  type HostedArtifacts,
+  NO_HOSTED_ARTIFACTS,
+  showWaitingHostedArtifacts
+} from '@/store/hosted-artifacts'
+import { ownerKeyOf } from '@/store/library-items'
+
+import {
+  type ArtifactScope,
+  type ArtifactSort,
+  type LibraryArtifactsCopy,
+  useLibraryArtifactsCopy
+} from './library-artifacts-copy'
+import { Choice } from './library-browse'
+
+export interface HostedArtifactsView extends HostedArtifacts {
+  /** The account has hosted artifacts: without it nothing is asked, kept or shown. */
+  enabled: boolean
+  owner: string
+  refresh: () => Promise<void>
+  showWaiting: () => void
+}
+
+/** The signed-in person's hosted artifacts for the Library: what the gateway kept, at once, then the
+ *  Artifacts service's answer when the page opens or the window comes back. */
+export function useHostedArtifacts(): HostedArtifactsView {
+  const owner = ownerKeyOf(useStore($activeConnectionId))
+  const enabled = useAccountFeature(HOSTED_ARTIFACTS_FEATURE)
+  const list = useStore($hostedArtifacts)[owner] ?? NO_HOSTED_ARTIFACTS
+
+  useEffect(() => {
+    void refreshAccountFeatures(owner)
+  }, [owner])
+
+  useEffect(() => {
+    if (!enabled) {
+      return
+    }
+
+    void askHostedArtifacts('open', owner)
+
+    const onFocus = () => void askHostedArtifacts('back', owner)
+
+    window.addEventListener('focus', onFocus)
+
+    return () => window.removeEventListener('focus', onFocus)
+  }, [enabled, owner])
+
+  return useMemo(
+    () => ({
+      ...(enabled ? list : NO_HOSTED_ARTIFACTS),
+      enabled,
+      owner,
+      refresh: () => askHostedArtifacts('refresh', owner),
+      showWaiting: () => showWaitingHostedArtifacts(owner)
+    }),
+    [enabled, list, owner]
+  )
+}
+
+/** The artifact's address in the Portal, where it is shared and deleted. */
+export const artifactPortalUrl = (portalUrl: string, id: string) => `${portalUrl}/a/${id}?view=account`
+
+// ── Pictures ───────────────────────────────────────────────────────────────
+
+/** One read per artifact version for as long as the window lives: a version's picture never changes. */
+const pictures = new Map<string, Promise<null | string>>()
+
+function pictureOf(owner: string, id: string, version: number): Promise<null | string> {
+  const key = `${owner}\n${id}\n${version}`
+  let picture = pictures.get(key)
+
+  if (!picture) {
+    picture = getHostedArtifactThumbnail(owner, id, version).catch(() => null)
+    pictures.set(key, picture)
+    // None yet, or the gateway could not be asked: the next visit asks again.
+    void picture.then(found => found ?? pictures.delete(key))
+  }
+
+  return picture
+}
+
+const SEEN = { rootMargin: '160px', rootSelector: '.library-stage' }
+
+/** The artifact's cover, drawn from its title, with the picture of its page over it once there is one. */
+function ArtifactCover({ item, owner }: { item: HostedArtifact; owner: string }) {
+  const ref = useRef<HTMLSpanElement>(null)
+  const near = useSeenOnce(ref, true, SEEN)
+  const [picture, setPicture] = useState<null | string>(null)
+  const { head_version: version, id, suspended } = item
+
+  useEffect(() => {
+    if (!near || suspended) {
+      return
+    }
+
+    let live = true
+
+    void pictureOf(owner, id, version).then(found => live && setPicture(found))
+
+    return () => {
+      live = false
+    }
+  }, [id, near, owner, suspended, version])
+
+  return (
+    <span className="library-card-thumb library-artifact-cover" data-slot="library-thumb" ref={ref}>
+      <span aria-hidden className="library-artifact-letters">
+        {(item.title.match(/[\p{L}\p{N}]/gu) ?? ['?']).slice(0, 2).join('')}
+      </span>
+      {picture && <img alt="" decoding="async" draggable={false} src={picture} />}
+    </span>
+  )
+}
+
+// ── Cards ──────────────────────────────────────────────────────────────────
+
+const ACCESS_ICON: Record<HostedAudience, 'globe' | 'link' | 'lock' | 'mail' | 'users'> = {
+  emails: 'mail',
+  link: 'link',
+  private: 'lock',
+  public: 'globe',
+  team: 'users'
+}
+
+/** Who can open it: who shared it with this person, else how far its owner shared it. */
+function accessLabel(item: HostedArtifact, copy: LibraryArtifactsCopy): string {
+  if (item.relation === 'reader') {
+    return copy.sharedBy(item.shared_by?.display_name ?? '')
+  }
+
+  if (item.suspended) {
+    return copy.suspended
+  }
+
+  return item.audience === 'emails' ? copy.invited(item.email_count ?? 0) : copy.access[item.audience]
+}
+
+interface ArtifactCardProps {
+  item: HostedArtifact
+  owner: string
+  portalUrl: string
+  onOpen: (item: HostedArtifact) => void
+}
+
+const ArtifactCard = memo(function ArtifactCard({ item, onOpen, owner, portalUrl }: ArtifactCardProps) {
+  const copy = useLibraryArtifactsCopy()
+  const inPortal = () => openExternalLink(artifactPortalUrl(portalUrl, item.id))
+  const mine = item.relation === 'owner' && !item.suspended
+
+  // Sharing and deleting belong to the person, in the Portal: the pass Hermes holds only views.
+  const actions = (kit: MenuKit) => (
+    <>
+      {mine && renderActionItem(kit, { iconNode: <PixelIcon name="share" />, label: copy.share, onSelect: inPortal })}
+      {renderActionItem(kit, {
+        iconNode: <PixelIcon name="external-link" />,
+        label: copy.openInPortal,
+        onSelect: inPortal
+      })}
+      {mine &&
+        renderActionItem(kit, {
+          iconNode: <PixelIcon name="trash" />,
+          label: copy.delete,
+          onSelect: inPortal,
+          variant: 'destructive'
+        })}
+    </>
+  )
+
+  return (
+    <div className="library-card-frame">
+      <button className="library-card" data-library-id={item.id} onClick={() => onOpen(item)} type="button">
+        <ArtifactCover item={item} owner={owner} />
+        <span className="library-card-meta">
+          <span className="library-card-name">{item.title}</span>
+          <span className="library-card-sub">
+            <PixelIcon className="library-artifact-access" name={ACCESS_ICON[item.audience]} />
+            {accessLabel(item, copy)} · {relativeTime(item.updated_at)}
+          </span>
+        </span>
+      </button>
+      <ActionsMenu ariaLabel={copy.actions(item.title)} items={actions}>
+        <Button
+          aria-label={copy.actions(item.title)}
+          className="library-keep-item"
+          size="icon-xs"
+          type="button"
+          variant="ghost"
+        >
+          <Codicon name="ellipsis" size="1rem" />
+        </Button>
+      </ActionsMenu>
+    </div>
+  )
+})
+
+interface ArtifactCardsProps {
+  items: readonly HostedArtifact[]
+  owner: string
+  portalUrl: string
+  onOpen: (item: HostedArtifact) => void
+}
+
+export function ArtifactCards({ items, onOpen, owner, portalUrl }: ArtifactCardsProps) {
+  return (
+    <div className="library-grid">
+      {items.map(item => (
+        <ArtifactCard item={item} key={item.id} onOpen={onOpen} owner={owner} portalUrl={portalUrl} />
+      ))}
+    </div>
+  )
+}
+
+/** The artifacts whose title, or whose sharer's name, holds the search. */
+export function matchingArtifacts(items: readonly HostedArtifact[], query: string): HostedArtifact[] {
+  return items.filter(
+    item =>
+      !query || normalize(item.title).includes(query) || normalize(item.shared_by?.display_name ?? '').includes(query)
+  )
+}
+
+// ── The tab ────────────────────────────────────────────────────────────────
+
+export interface ArtifactBrowse {
+  access: '' | HostedAudience
+  scope: ArtifactScope
+  sort: ArtifactSort
+}
+
+export const initialArtifactBrowse: ArtifactBrowse = { access: '', scope: 'all', sort: 'updated' }
+
+const IN_SCOPE: Record<ArtifactScope, (item: HostedArtifact) => boolean> = {
+  all: () => true,
+  mine: item => item.relation === 'owner',
+  shared: item => item.relation === 'reader'
+}
+
+function browseArtifacts(items: readonly HostedArtifact[], { access, scope, sort }: ArtifactBrowse): HostedArtifact[] {
+  const shown = items.filter(item => IN_SCOPE[scope](item) && (!access || item.audience === access))
+
+  if (sort === 'title') {
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+
+    return shown.sort((left, right) => collator.compare(left.title, right.title))
+  }
+
+  return shown.sort((left, right) =>
+    sort === 'created' ? right.created_at - left.created_at : right.updated_at - left.updated_at
+  )
+}
+
+interface ArtifactsTabProps extends ArtifactCardsProps {
+  browse: ArtifactBrowse
+  onBrowse: (next: ArtifactBrowse) => void
+}
+
+/** The Artifacts tab: whose, how widely shared and in what order, then every card. `items` already
+ *  holds only what the page's search matches. */
+export function ArtifactsTab({ browse, items, onBrowse, ...cards }: ArtifactsTabProps) {
+  const copy = useLibraryArtifactsCopy()
+  const shown = useMemo(() => browseArtifacts(items, browse), [browse, items])
+  const access = new Map<string, string>([['', copy.anyAccess], ...Object.entries(copy.access)])
+
+  return (
+    <>
+      <div className="flex shrink-0 flex-wrap items-center gap-2" data-slot="library-browse">
+        <Choice
+          label={copy.scopeLabel}
+          onChange={scope => onBrowse({ ...browse, scope: scope as ArtifactScope })}
+          options={new Map(Object.entries(copy.scope))}
+          value={browse.scope}
+        />
+        <Choice
+          label={copy.accessLabel}
+          onChange={next => onBrowse({ ...browse, access: next as ArtifactBrowse['access'] })}
+          options={access}
+          value={browse.access}
+        />
+        <Choice
+          label={copy.sort.updated}
+          onChange={sort => onBrowse({ ...browse, sort: sort as ArtifactSort })}
+          options={new Map(Object.entries(copy.sort))}
+          value={browse.sort}
+        />
+      </div>
+      {shown.length > 0 ? <ArtifactCards items={shown} {...cards} /> : <EmptyState title={copy.noMatches} />}
+    </>
+  )
+}

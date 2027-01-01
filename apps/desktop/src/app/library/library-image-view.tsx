@@ -5,9 +5,9 @@ import { Button } from '@/components/ui/button'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 import { keepOpenForToast } from '@/components/ui/toast-outside'
 import { Tip } from '@/components/ui/tooltip'
+import type { IndexedChat } from '@/store/library-items'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
-import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
 import { chatOfItem } from './library-actions'
 import { formatItemTime, ItemThumb, itemTypeTag, useItemImageSrc } from './library-collections'

@@ -1,18 +1,16 @@
 /**
  * Where a Library item came from: the request that asked for it, the reply that delivered it and
  * everything else that same request made. Read from the item's own chat when its details open, on the
- * machine and profile that own it, and never stored: the item index keeps extracted records only.
+ * machine and profile that own it, and never stored. The Library's list names the transcript row that
+ * made each item; this reads the turn around that row.
  */
-import {
-  ARTIFACT_MESSAGE_PAGE_SIZE,
-  type ArtifactRecord,
-  collectArtifactsForSession,
-  loadArtifactPageWithFallback
-} from '@/app/artifacts/artifact-utils'
-import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
+import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
 import { getSessionMessages } from '@/hermes'
 import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-messages'
-import type { SessionInfo, SessionMessage } from '@/types/hermes'
+import type { IndexedChat } from '@/store/library-items'
+import type { SessionMessage } from '@/types/hermes'
+
+const PAGE_SIZE = 100
 
 export interface ItemSource {
   /** What the user asked; null when nothing the user wrote started the turn (a scheduled run). */
@@ -61,13 +59,14 @@ function deliveringReply(turn: readonly SessionMessage[], producer: number): Cha
 
 function sourceOfTurn(
   item: ArtifactRecord,
-  session: SessionInfo,
+  chat: IndexedChat | undefined,
   turn: SessionMessage[],
   producer: number
 ): ItemSource {
   const request = turn[0] && requestOf(turn[0])
   const reply = deliveringReply(turn, producer)
   const made = turn[producer]!
+  const rows = new Set(turn.map(rowIdOf))
 
   return {
     request: request
@@ -79,45 +78,47 @@ function sourceOfTurn(
       : null,
     reply: reply ? { rowId: reply.rowId, text: replyText(reply) } : null,
     toolName: made.role === 'tool' ? (made.tool_name || made.name || '').trim() : '',
-    related: collectArtifactsForSession(session, turn).filter(other => other.id !== item.id)
+    related: (chat?.items ?? [])
+      .filter(other => other.id !== item.id && other.messageId !== undefined && rows.has(other.messageId))
+      .sort((left, right) => (left.messageId ?? 0) - (right.messageId ?? 0))
   }
 }
 
-/** Walk the item's chat, oldest first and one page at a time, to the message that first named it
- *  (the one the index dates it by), then to the end of that turn. Null when the chat no longer has it. */
+/** Walk the item's chat, oldest first and one page at a time, to the row that made it, then to the
+ *  end of that turn. Null when the chat no longer has that row. */
 export async function loadItemSource(
   item: ArtifactRecord,
   chat: IndexedChat | undefined,
   signal: AbortSignal
 ): Promise<ItemSource | null> {
+  if (item.messageId === undefined) {
+    return null
+  }
+
   const profile = chat?.profile ?? item.profile ?? 'default'
   // Read the chat on the machine that owns it. An explicit `local` must stay on this computer: an
-  // unnamed scope would follow whichever gateway is active. Only a chat the index no longer has
+  // unnamed scope would follow whichever gateway is active. Only a chat the list no longer has
   // leaves the owner unknown.
   const scope = chat ? { connectionId: chat.connectionId, profile } : profile
-  const session = { id: item.sessionId, profile: item.profile, title: chat?.title ?? item.sessionTitle } as SessionInfo
   let turn: SessionMessage[] = []
   let producer = -1
   let offset = 0
-  let pageSize = ARTIFACT_MESSAGE_PAGE_SIZE
 
   while (true) {
-    const loaded = await loadArtifactPageWithFallback(
-      session,
-      (row, page) => getSessionMessages(row.id, scope, { ...page, includeCompacted: true, order: 'oldest' }),
+    const { messages, pagination } = await getSessionMessages(item.sessionId, scope, {
+      includeCompacted: true,
+      limit: PAGE_SIZE,
       offset,
-      pageSize
-    )
+      omitToolOutputs: true,
+      order: 'oldest'
+    })
 
     signal.throwIfAborted()
-    pageSize = loaded.pageSize
-
-    const { messages, pagination } = loaded.page
 
     for (const message of messages) {
       if (requestOf(message)) {
         if (producer >= 0) {
-          return sourceOfTurn(item, session, turn, producer)
+          return sourceOfTurn(item, chat, turn, producer)
         }
 
         turn = []
@@ -125,7 +126,7 @@ export async function loadItemSource(
 
       turn.push(message)
 
-      if (producer < 0 && collectArtifactsForSession(session, [message]).some(made => made.id === item.id)) {
+      if (producer < 0 && rowIdOf(message) === item.messageId) {
         producer = turn.length - 1
       }
     }
@@ -134,7 +135,7 @@ export async function loadItemSource(
 
     // A backend without pagination answered with the whole transcript.
     if (!pagination || messages.length === 0 || messages.length < pagination.limit) {
-      return producer >= 0 ? sourceOfTurn(item, session, turn, producer) : null
+      return producer >= 0 ? sourceOfTurn(item, chat, turn, producer) : null
     }
   }
 }

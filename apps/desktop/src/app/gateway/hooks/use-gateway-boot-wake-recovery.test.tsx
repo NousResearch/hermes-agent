@@ -964,6 +964,52 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect($gatewayState.get()).not.toBe('open')
   })
 
+  it('redials when the secondary is re-picked during forced recovery', async () => {
+    const desktop = fakeDesktop()
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+
+    await act(async () => {
+      const selected = ensureGatewayForAgent(secondaryConn.connectionId, secondaryConn.profile)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await selected).toBe(true)
+    })
+    const coderSocket = FakeWebSocket.instances.at(-1)!
+    expect(coderSocket.url).toBe(secondaryConn.wsUrl)
+    expect(coderSocket.readyState).toBe(FakeWebSocket.OPEN)
+
+    const revalidated = deferred<{ ok: boolean; rebuilt: boolean }>()
+    desktop.revalidateConnection.mockReturnValueOnce(revalidated.promise)
+
+    let reconnect!: Promise<void>
+    await act(async () => {
+      reconnect = reconnectGateway({ forceRevalidate: true })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(desktop.revalidateConnection).toHaveBeenCalledTimes(1)
+
+    // Re-picking the route already serving bumps the activation epoch but moves
+    // no socket: it is still the route to redial once the revalidation lands.
+    await act(async () => {
+      const reselected = ensureGatewayForAgent(secondaryConn.connectionId, secondaryConn.profile)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await reselected).toBe(true)
+    })
+
+    await act(async () => {
+      revalidated.resolve({ ok: true, rebuilt: true })
+      await vi.advanceTimersByTimeAsync(0)
+      await reconnect
+    })
+
+    expect(coderSocket.readyState).toBe(FakeWebSocket.CLOSED)
+    const redialed = FakeWebSocket.instances.at(-1)!
+    expect(redialed).not.toBe(coderSocket)
+    expect(redialed.url).toBe(secondaryConn.wsUrl)
+    expect(redialed.readyState).toBe(FakeWebSocket.OPEN)
+  })
+
   it('keeps manual reconnect refreshes inside the active-route guard when the user switched routes', async () => {
     const desktop = fakeDesktop()
     const revalidated = deferred<{ ok: boolean; rebuilt: boolean }>()

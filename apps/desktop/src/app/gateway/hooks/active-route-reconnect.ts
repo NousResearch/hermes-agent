@@ -1,11 +1,5 @@
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
-import {
-  $gateway,
-  activeGateway,
-  activeGatewayConnectionId,
-  ensureActiveGatewayOpen,
-  gatewayActivationEpoch
-} from '@/store/gateway'
+import { $gateway, activeGateway, activeGatewayConnectionId, ensureActiveGatewayOpen } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 
 import { revalidateGatewayDescriptor } from './wake-recovery'
@@ -23,26 +17,36 @@ export async function redialActiveSecondaryRoute(options: {
   const { forceRevalidate, isCancelled, revalidate } = options
 
   if (forceRevalidate) {
-    const epoch = gatewayActivationEpoch()
-    // The socket this revalidation is for. The epoch alone cannot fence it: a
-    // switch bumps the epoch when it is REQUESTED — before applyActive() moves
-    // the active socket — so it may already name the route that will replace
-    // this one, and then never move again once that route is applied.
+    // The socket this revalidation is for. Only applyActive() can move it, and
+    // watching that is not the same as watching the activation epoch: re-picking
+    // the secondary already serving bumps the epoch without moving the socket,
+    // and a switch away and back leaves the epoch advanced but restores the same
+    // socket — this route is the one serving either way, so it still gets redialed.
     const serving = $gateway.get()
+    let moved = false
+    const stop = $gateway.listen(active => {
+      if (active !== serving) {
+        moved = true
+      }
+    })
 
-    await withTimeout(
-      revalidateGatewayDescriptor(revalidate, {
-        connectionId: activeGatewayConnectionId(),
-        force: true,
-        primary: false
-      }),
-      RECONNECT_ATTEMPT_TIMEOUT_MS,
-      'Timed out revalidating the gateway connection'
-    ).catch(() => undefined)
+    try {
+      await withTimeout(
+        revalidateGatewayDescriptor(revalidate, {
+          connectionId: activeGatewayConnectionId(),
+          force: true,
+          primary: false
+        }),
+        RECONNECT_ATTEMPT_TIMEOUT_MS,
+        'Timed out revalidating the gateway connection'
+      ).catch(() => undefined)
+    } finally {
+      stop()
+    }
 
     // The user switched machines while we waited: never close the socket that
     // replaced this route.
-    if (isCancelled() || $gatewaySwitching.get() || gatewayActivationEpoch() !== epoch || $gateway.get() !== serving) {
+    if (isCancelled() || $gatewaySwitching.get() || moved || $gateway.get() !== serving) {
       return
     }
   }

@@ -1244,7 +1244,7 @@ export function ModelSettings({
   // Paste an API key for the selected `api_key` provider, persist it, then
   // refresh so the now-authenticated provider's models populate. Auto-selects
   // the recommended default model so the user can Apply in one more click.
-  const activateApiKeyProvider = useCallback(async () => {
+  async function activateApiKeyProvider() {
     const keyEnv = selectedProviderRow?.key_env
     const slug = selectedProviderRow?.slug
 
@@ -1295,17 +1295,7 @@ export function ModelSettings({
     } finally {
       setActivating(false)
     }
-  }, [
-    apiKeyDraft,
-    keySaved,
-    loadCatalog,
-    m.loadFailed,
-    pendingList,
-    reloadMoaStatus,
-    scopeProfile,
-    selectedProviderRow,
-    setCaughtError
-  ])
+  }
 
   // OAuth / external providers can't be activated with a pasted key — hand off
   // to the shared onboarding flow scoped to this provider's real sign-in. The
@@ -1333,7 +1323,7 @@ export function ModelSettings({
     }
   }
 
-  const applyMainModel = useCallback(async () => {
+  async function applyMainModel() {
     if (!selectedProvider || !selectedModel) {
       return
     }
@@ -1376,17 +1366,7 @@ export function ModelSettings({
     } finally {
       setApplying(false)
     }
-  }, [
-    editsActiveAgent,
-    m,
-    onMainModelChanged,
-    refresh,
-    scopeProfile,
-    selectedModel,
-    selectedProvider,
-    selectedProviderRow,
-    setCaughtError
-  ])
+  }
 
   // Sibling of the applyMainModel endpoint passthrough (#65254): auxiliary
   // assignments targeting a user-defined provider must carry that provider's

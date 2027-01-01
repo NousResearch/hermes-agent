@@ -221,6 +221,17 @@ def _anchors(words: set[str], services: set[Service]) -> set[str]:
     return names
 
 
+def _catalog_services(catalog: list[CatalogEntry]) -> set[Service]:
+    return {Service(e.service) for e in catalog if e.service}
+
+
+def _fold_service_names(query: str, services: set[Service]) -> str:
+    """Lowercase the words of ``query`` that spell a service name, so ``OPNsense`` matches like
+    ``opnsense`` instead of splitting into ``op nsense``. Other camel case still splits."""
+    names = {word for service in services for alias in service.aliases() for word in alias}
+    return _TOKEN_RE.sub(lambda m: m[0].lower() if m[0].lower() in names else m[0], query)
+
+
 @dataclass(frozen=True)
 class _Term:
     word: str
@@ -318,8 +329,9 @@ def resolve_search(catalog: list[CatalogEntry], query: str, limit: int, *,
     exact = _exact(catalog, query)
     if not exact and (direct := _exact(loaded, "_".join(query.split()))):
         return Resolution("loaded", loaded=(direct.name,))
+    services = services | _catalog_services(catalog)
+    query = _fold_service_names(query, services)
     words = set(_words(query))
-    services = services | {Service(e.service) for e in catalog if e.service}
     anchors = _anchors(words, services)
     pool = [e for e in catalog if not anchors or e.service in anchors]
     if anchors and not exact:
@@ -360,7 +372,7 @@ def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
     result = resolve_search(catalog, query, limit, loaded=[], services=set(), stats=corpus_stats)
     if result.outcome == "found":
         return [h.entry for h in result.hits if h.tier == "strong"]
-    tokens = set(_tokenize(query))
+    tokens = set(_tokenize(_fold_service_names(query, _catalog_services(catalog))))
     stats = corpus_stats or _corpus_stats(catalog)
     if not tokens <= stats.keys() or len(tokens) > _SHORT_QUERY_TERMS:
         return []

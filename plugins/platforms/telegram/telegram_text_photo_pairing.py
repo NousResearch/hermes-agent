@@ -23,7 +23,8 @@ from typing import Any, Optional
 from gateway.platforms.event import MessageEvent, MessageType, TextBatchKey
 from gateway.platforms.helpers import caption_is_command
 from plugins.platforms.telegram.telegram_batching import adopt_routing
-from plugins.platforms.telegram.telegram_media_group import CAPTION_TEXT_ATTR, tracking_album_items
+from plugins.platforms.telegram.telegram_media_group import CAPTION_TEXT_ATTR, is_forwarded, tracking_album_items
+from plugins.platforms.telegram.telegram_media_fetch import sender_text
 
 # Upper bound on how long a due text flush waits for a claiming image's download.
 CLAIM_MAX_WAIT_SECONDS = 8.0
@@ -85,8 +86,11 @@ def absorb_claimed_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
     Only when the image lands in the same session/topic lane as the text: the key is recomputed on a
     copy because ``_text_batch_key`` applies topic recovery in place. The image then takes that
     lane's routing (the topic the question was already recovered into), so the merged turn cannot
-    move to a topic bound later while the photo debounces.
+    move to a topic bound later while the photo debounces. Every downloaded attachment passes here,
+    so this is also where a forwarded one is marked.
     """
+    if is_forwarded(msg):
+        event.media_origin = {**dict.fromkeys(event.media_urls, "forwarded"), **event.media_origin}
     claim = _claims(adapter).get(id(msg))
     if claim is None:
         return
@@ -99,6 +103,8 @@ def absorb_claimed_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
     task = adapter._pending_text_batch_tasks.pop(key, None)
     if task is not None and not task.done():
         task.cancel()
+    if event.typed_text is not None or pending.typed_text is not None:
+        event.typed_text = with_comment(adapter, sender_text(pending), sender_text(event))
     event.text = with_comment(adapter, pending.text, event.text)
     if CAPTION_TEXT_ATTR in event.__dict__:  # a document inlined its text: an album merge rebuilds from the caption
         event.__dict__[CAPTION_TEXT_ATTR] = with_comment(adapter, pending.text, event.__dict__[CAPTION_TEXT_ATTR])

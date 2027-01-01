@@ -27,7 +27,8 @@ from gateway.run_topics import telegram_dm_io
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
-from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
+from gateway.run_inbound_media import (
+    _build_document_context_note, clarify_reply, record_vision_note, rehome_inbound_media)
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
@@ -403,7 +404,7 @@ class GatewayInboundMixin(
         if _pending_clarify is None or self._refused_clarify(event, _pending_clarify.clarify_id):
             return None  # another member's message is their own message, not this clarify's answer
         _clarify_has_audio = bool(self._pending_event_audio_paths(event))
-        _raw_clarify_reply = await self._prepare_clarify_reply_text(event)
+        _typed_reply, _raw_clarify_reply, _has_file = await clarify_reply(self, event, source, _pending_clarify)
 
         def _retain(why: str) -> str:
             logger.info(
@@ -412,11 +413,15 @@ class GatewayInboundMixin(
             )
             return ""
 
-        if _clarify_has_audio and not _raw_clarify_reply:
+        if _clarify_has_audio and not _raw_clarify_reply and not _has_file:
             return _retain("voice transcription produced no usable text")
         # Slash commands: the user wanted a command, not to answer the clarify. Leave it pending so
         # they can retry; on timeout the agent unblocks with an empty response.
-        if not _raw_clarify_reply or _raw_clarify_reply.startswith("/"):
+        if _typed_reply.startswith("/"):
+            return None
+        # A file with no text still goes on: a prompt that takes only its choices rejects it below, which
+        # releases the question and leaves the file to a normal turn.
+        if not _raw_clarify_reply and not _has_file:
             return None
         # Settle only the clarify the sender was checked against: transcription awaits, and the
         # session may hold another member's question by now. If ours is gone, this is a message.
@@ -441,8 +446,8 @@ class GatewayInboundMixin(
                         await _clarify_adapter.retire_clarify_card(
                             _pending_clarify.clarify_id,
                             t("gateway.clarify.answered",
-                              response=_raw_clarify_reply if _pending_clarify.response == _clarify_mod.SKIPPED
-                              else _pending_clarify.response or _raw_clarify_reply))
+                              response=(_typed_reply or "📎") if _pending_clarify.response in (
+                                  _clarify_mod.SKIPPED, _raw_clarify_reply) else _pending_clarify.response))
                     except Exception:
                         logger.debug("Failed to retire clarify card after typed answer", exc_info=True)
             return ""
@@ -1659,7 +1664,7 @@ class GatewayInboundMixin(
     def _prepend_inbound_document_notes(cls, event: MessageEvent, message_text: str) -> str:
         """Prepend a context note per non-media attachment (anything not routed as image/audio/video)."""
         from gateway.run import (
-            _build_document_context_note, _event_media_is_audio, _event_media_is_image,
+            _event_media_is_audio, _event_media_is_image,
             _event_media_is_video,
         )
         if not event.media_urls:
@@ -1729,7 +1734,8 @@ class GatewayInboundMixin(
         _msg_custom_providers = []
         with suppress(Exception):
             _msg_cfg = _load_gateway_config()
-            _msg_model_cfg = _msg_cfg.get("model", {})
+            from hermes_cli.model_switch_providers import expand_default_alias
+            _msg_model_cfg = expand_default_alias(_msg_cfg).get("model", {})
             if isinstance(_msg_model_cfg, dict):
                 _msg_raw_ctx = _msg_model_cfg.get("context_length")
                 if _msg_raw_ctx is not None:
@@ -1749,14 +1755,14 @@ class GatewayInboundMixin(
             _msg_configured_model = _msg_model_cfg.get("default") or _msg_model_cfg.get("model")
         else:
             _msg_configured_model = _msg_model_cfg  # (no dict → no pin was read; ctx is already None)
-        if _msg_model != _msg_configured_model:
+        if not _msg_configured_model:
             _msg_config_ctx = None
         if _msg_config_ctx is not None:
             try:
                 from hermes_cli.route_identity import should_clear_context_pin_async
 
                 if await should_clear_context_pin_async(
-                    None, None,  # model match already checked above
+                    _msg_configured_model, _msg_model,
                     _msg_model_cfg.get("base_url"), _msg_base_url,
                     _msg_model_cfg.get("provider"), _msg_runtime.get("provider"),
                 ):
@@ -1811,13 +1817,14 @@ class GatewayInboundMixin(
         if (rendered := await authored_reference_context(self, event, source, session_key, message_text)) is None:
             return None
         message_text, attached = rendered
+        message_text = await self._transcribe_app_voice_note(source, event.text or "", message_text)
         message_text = self._prefix_inbound_sender_context(event, source, message_text)
         image_paths, audio_paths, audio_file_paths, video_paths = self._classify_inbound_media(event, _pending_stt_prepared)
         if image_paths:
             enriched = await self._enrich_inbound_images(source, session_key, message_text, image_paths)
             message_text = record_vision_note(event, message_text, enriched, image_paths)
         if audio_paths:
-            message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
+            message_text, _ = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
         audio_file_paths, video_paths = await self._route_inbound_native_media(source, session_key, audio_file_paths, video_paths)
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
@@ -1904,6 +1911,7 @@ class GatewayInboundMixin(
             resolved_provider = (provider or "").strip()
             resolved_model = (model or "").strip()
             resolved_requested_provider = ""
+            resolved_base_url: Optional[str] = None
 
             if (not resolved_provider or not resolved_model) and (source is not None or session_key):
                 try:
@@ -1917,6 +1925,8 @@ class GatewayInboundMixin(
                         resolved_provider = rk["provider"].strip()
                     if isinstance(rk.get("requested_provider"), str):
                         resolved_requested_provider = rk["requested_provider"].strip()
+                    if isinstance(rk.get("base_url"), str) and rk["base_url"].strip():
+                        resolved_base_url = rk["base_url"].strip()
                 except Exception as exc:
                     logger.debug(
                         "image_routing: session runtime resolution failed, falling back to config — %s",
@@ -1925,7 +1935,7 @@ class GatewayInboundMixin(
 
             return decide_image_input_mode(
                 resolved_provider or _read_main_provider(), resolved_model or _read_main_model(),
-                cfg, requested_provider=resolved_requested_provider,
+                cfg, requested_provider=resolved_requested_provider, base_url=resolved_base_url,
             )
         except Exception as exc:
             logger.debug("image_routing: decision failed, falling back to text — %s", exc)

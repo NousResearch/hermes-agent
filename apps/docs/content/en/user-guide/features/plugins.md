@@ -297,7 +297,7 @@ Several categories of plugin bypass `plugins.enabled` — they're part of Hermes
 
 | Plugin kind | How it's activated instead |
 |---|---|
-| **Bundled platform plugins** (IRC, Teams, etc. under `plugins/platforms/`) | Auto-loaded so every shipped gateway channel is available. The actual channel turns on via `gateway.platforms.<name>.enabled` in `config.yaml`. |
+| **Bundled platform plugins** (LINE, Teams, etc. under `plugins/platforms/`) | Auto-loaded so every shipped gateway channel is available. The actual channel turns on via `gateway.platforms.<name>.enabled` in `config.yaml`. |
 | **Bundled backends** (image-gen providers under `plugins/image_gen/`, etc.) | Auto-loaded so the default backend "just works". Selection happens via `<category>.provider` in `config.yaml` (e.g. `image_gen.provider: openai`). |
 | **Memory providers** (`plugins/memory/`) | All discovered; exactly one is active, chosen by `memory.provider` in `config.yaml`. |
 | **Context engines** (`plugins/context_engine/`) | All discovered; one is active, chosen by `context.engine` in `config.yaml`. |
@@ -1113,8 +1113,11 @@ The CLI reports these states:
 | `invalid manifest` | Enabled, but `plugin.yaml` cannot be parsed. `list --enabled` keeps this row; `--plain` and `--json` send the reason to stderr. | Yes | No |
 | `disabled` | Explicitly off — won't load even if also in `enabled` | (irrelevant) | Yes |
 | `not enabled` | Discovered but never opted in | No | No |
+| `missing` | Enabled, but its folder under `~/.hermes/plugins/` was deleted, so nothing loads | Yes | No |
 
 The default for a newly-installed or bundled plugin is `not enabled`. `hermes plugins list` shows these states so you can tell what's been explicitly turned off vs. what's just waiting to be enabled.
+
+For a `missing` plugin, `hermes plugins list` and `hermes doctor` print the command that reinstalls it. To forget it instead, run `hermes plugins remove <name>`, which also drops its settings, its sign-ins and its `plugins.enabled` entry.
 
 In a running session, `/plugins` shows which plugins are currently loaded.
 

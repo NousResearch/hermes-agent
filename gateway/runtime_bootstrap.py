@@ -25,6 +25,11 @@ _SCOPES = frozenset({'profile', 'host'})
 DASHBOARD_LOGIN = 'dashboard-login'
 
 
+def _is_browser_base(value) -> bool:
+    from hermes_cli.dashboard_auth.prefix import _normalise_public_url
+    return isinstance(value, str) and len(value) <= 2048 and _normalise_public_url(value) == value
+
+
 class TicketStore:
     TTL_SECONDS = 30
     MAX_ENTRIES = 1024
@@ -37,16 +42,20 @@ class TicketStore:
         self._entries: dict[str, tuple[float, dict]] = {}
         self._lock = threading.Lock()
 
-    def mint(self, *, profile_id, subject, purpose, scope='profile', refuse_restart_wait=False, via=None) -> str:
+    def mint(self, *, profile_id, subject, purpose, scope='profile', refuse_restart_wait=False, via=None,
+             browser_base='') -> str:
         """``scope='host'`` lets an interactive connection select every profile this process
         serves (the Desktop's one shared socket); the default binds exactly ``profile_id``.
         ``refuse_restart_wait``: the socket redeeming it is refused while a restart's after-turn
         wait is open, however long after the mint that wait began (a machine poller, never a human).
         ``via``: ``DASHBOARD_LOGIN`` when the dashboard mints an interactive ticket for a signed-in
-        client's relayed chat; the grant then carries it."""
+        client's relayed chat; the grant then carries it.
+        ``browser_base``: where that client's browser reaches the dashboard, as the dashboard itself worked
+        it out; a card's OAuth redirect returns there."""
         if (profile_id not in self.profile_ids or purpose not in _PURPOSE_CAPABILITIES or not subject
                 or scope not in _SCOPES or (scope == 'host' and purpose != 'interactive')
-                or (via is not None and (via != DASHBOARD_LOGIN or purpose != 'interactive'))):
+                or (via is not None and (via != DASHBOARD_LOGIN or purpose != 'interactive'))
+                or (browser_base and (purpose != 'interactive' or not _is_browser_base(browser_base)))):
             raise PermissionError('bootstrap binding rejected')
         with self._lock:
             now = time.monotonic()
@@ -58,7 +67,8 @@ class TicketStore:
                 now + self.TTL_SECONDS,
                 {'instance_id': self.instance_id, 'profile_id': profile_id, 'subject': subject,
                  'purpose': purpose, 'capabilities': _PURPOSE_CAPABILITIES[purpose], 'scope': scope,
-                 'refuse_restart_wait': bool(refuse_restart_wait), **({'via': via} if via else {})})
+                 'refuse_restart_wait': bool(refuse_restart_wait), **({'via': via} if via else {}),
+                 **({'browser_base': browser_base} if browser_base else {})})
             return ticket
 
     def redeem(self, ticket, *, profile_id, purpose) -> dict:

@@ -53,6 +53,7 @@ from hermes_cli.cli_enter_burst import RAPID_INPUT_ENTER_WINDOW_S as _RAPID_INPU
 from hermes_cli.cli_footer_split import FooterSplit
 from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.cli_panel import _Panel
+from hermes_cli.cli_stream_mixin import COMPOSER_PASTES, expand_paste_references
 from hermes_cli.cli_approval_panel import approval_digit, approval_enter, fit_approval_panel
 from hermes_cli.cli_tui.inline_commands import enter_inline_command
 from hermes_cli.cli_tui_wrap import _num_prefix, _prefix_wrapped_rows, _wrap_rows
@@ -78,6 +79,27 @@ def _tn(key: str, count: int, **kwargs) -> str:
 
 def _term_rows() -> int:
     return shutil.get_terminal_size((100, 24)).lines
+
+
+def clarify_panel_overflows(questions) -> bool:
+    """True when the clarify panel may have to cut these questions to fit the terminal.
+
+    Errs toward True: a narrower wrap than the panel's, checkboxes on every choice, and room under each
+    question for its locked answer. An extra copy in scrollback is harmless, a lost first line is not."""
+    from cli import _wrap_panel_text
+    width = max(8, min(60, shutil.get_terminal_size((100, 24)).columns - 8) - 6)
+
+    def rows(text) -> int:
+        return len(_wrap_panel_text(text, width, subsequent_indent="      "))
+
+    total = expanded = 0
+    for q in questions:
+        choices = [rows(f"  ❯ [ ] 1. {c}") for c in q.get("choices") or []]
+        other = max(rows(f"  ❯ [ ] 1. {t('cli.tui.clarify_other_type_answer')}"),
+                    rows(f"  ❯ [ ] 1. {t('cli.tui.clarify_other_type_below')}"), rows(f"  {t('cli.tui.clarify_guidance')}"))
+        total += rows(f"▸ {q['question']}") + (max(choices, default=1) if len(questions) > 1 else 0)
+        expanded = max(expanded, sum(choices) + other)
+    return total + expanded > _term_rows() - _PANEL_RESERVED_BELOW - 3
 
 
 def _approval_panel_rows() -> int:
@@ -1538,8 +1560,12 @@ class CLITuiMixin:
     def _tui_enter_clarify_freetext(self, event) -> None:
         """Clarify "Other": lock the typed answer; empty input skips the question."""
         buf = event.app.current_buffer
+        state: dict = self._clarify_state or {}
         text = buf.text.strip()
-        state = self._clarify_state
+        earlier = (state.get("answer_meta") or {}).get(state["questions"][state["active"]]["qid"]) or {}
+        # Expanded once, before the multi-select JSON is built: the agent may not reach a local paste path.
+        if text != earlier.get("other_text"):  # an unchanged earlier answer already holds the text
+            text = expand_paste_references(text)
         base = getattr(self, '_clarify_multi_base', None)
         if not text:
             self._clarify_freetext = False
@@ -1590,7 +1616,9 @@ class CLITuiMixin:
             "Collapsed paste #%d: %d lines, %d chars -> %s" + (" (fallback)" if fallback else ""),
             self._tui_paste_counter, line_count + 1, len(text), paste_file)
         self._tui_paste_just_collapsed = True
-        return f"[Pasted text #{self._tui_paste_counter}: {line_count + 1} lines \u2192 {paste_file}]"
+        placeholder = f"[Pasted text #{self._tui_paste_counter}: {line_count + 1} lines \u2192 {paste_file}]"
+        COMPOSER_PASTES.add(placeholder)
+        return placeholder
 
     def _tui_paste_over_threshold(self, text: str, line_count: int, threshold_key: str) -> bool:
         from hermes_cli.config_defaults import DEFAULT_CONFIG

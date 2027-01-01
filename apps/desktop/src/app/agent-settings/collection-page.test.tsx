@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { getToolsets } from '@/api/toolsets'
 import { $pluginDecisions, $pluginRecords, dropPlugin, publishPlugin } from '@/contrib/plugins-store'
 import { queryClient as sharedQueryClient } from '@/lib/query-client'
 import {
@@ -15,6 +16,7 @@ import {
   loadAgentPlugins
 } from '@/store/agent-plugins'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import type { SkillInfo } from '@/types/hermes'
 
 import { skillsQueryKey } from '../capabilities/skills/skills-data'
@@ -759,5 +761,162 @@ describe('PluginsCollection', () => {
 
     resolveToggle()
     sharedQueryClient.removeQueries({ queryKey: key })
+  })
+})
+
+describe('undoing a bulk flip', () => {
+  afterEach(() => {
+    clearNotifications()
+    sharedQueryClient.clear()
+    toolsetsState.configured = toolsetsState.visible = false
+  })
+
+  const row = { category: '', description: '', enabled: true, name: 'twin' }
+
+  it.each([
+    ['skills', setSkillEnabled],
+    ['actions', setToolsetEnabled]
+  ] as const)('says when Undo on %s fails, keeps the real switches and offers a retry', async (collection, save) => {
+    let on = true
+
+    save.mockImplementation(async (...args: unknown[]) => {
+      on = Boolean(args[1])
+
+      return { enabled: on, name: 'twin', ok: true }
+    })
+    getSkills.mockImplementation(async () => [{ ...row, enabled: on }])
+    toolsetsState.configured = toolsetsState.visible = true
+
+    render(
+      <QueryClientProvider client={sharedQueryClient}>
+        <MemoryRouter>
+          <AgentCollectionPage collection={collection} owner={owner} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn all off' }))
+    await waitFor(() => expect($notifications.get()[0]?.action?.label).toBe('Undo'))
+
+    save.mockRejectedValueOnce(new Error('gateway down'))
+    act(() => $notifications.get()[0].action?.onClick())
+
+    await waitFor(() => expect($notifications.get()[0]).toMatchObject({ action: { label: 'Retry' }, kind: 'error' }))
+    expect(on).toBe(false)
+
+    if (collection === 'skills') {
+      await waitFor(() => expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false'))
+    }
+
+    act(() => $notifications.get()[0].action?.onClick())
+    await waitFor(() => expect(on).toBe(true))
+  })
+
+  it('Retry leaves alone a switch that changed since the failed Undo', async () => {
+    const on: Record<string, boolean> = { alpha: true, beta: true }
+    let broken = ''
+
+    setSkillEnabled.mockImplementation(async (...args: unknown[]) => {
+      const [name, enabled] = args as [string, boolean]
+
+      if (name === broken) {
+        throw new Error('gateway down')
+      }
+
+      on[name] = enabled
+
+      return { enabled, name, ok: true }
+    })
+    getSkills.mockImplementation(async () => Object.keys(on).map(name => ({ ...row, enabled: on[name], name })))
+
+    render(
+      <QueryClientProvider client={sharedQueryClient}>
+        <MemoryRouter>
+          <AgentCollectionPage collection="skills" owner={owner} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn all off' }))
+    await waitFor(() => expect($notifications.get()[0]?.action?.label).toBe('Undo'))
+
+    broken = 'beta'
+    act(() => $notifications.get()[0].action?.onClick())
+    await waitFor(() => expect($notifications.get()[0]?.action?.label).toBe('Retry'))
+    const retry = $notifications.get()[0].action!
+    expect(on).toEqual({ alpha: true, beta: false })
+
+    // The first try turned alpha back on; the user now turns it off.
+    broken = ''
+    const alpha = screen.getByRole('switch', { name: /alpha/ })
+    await waitFor(() => expect(alpha.getAttribute('aria-checked')).toBe('true'))
+    fireEvent.click(alpha)
+    await waitFor(() => expect(on.alpha).toBe(false))
+
+    act(() => retry.onClick())
+    await waitFor(() => expect(on.beta).toBe(true))
+    expect(on.alpha).toBe(false)
+  })
+
+  it.each([
+    ['skills', setSkillEnabled],
+    ['actions', setToolsetEnabled]
+  ] as const)('Undo on %s leaves alone what the user switches while it saves', async (collection, save) => {
+    const on: Record<string, boolean> = { alpha: true, beta: true, gamma: true }
+    const arrivals: (() => void)[] = []
+    let slow = false
+
+    save.mockImplementation(async (...args: unknown[]) => {
+      const [name, enabled] = args as [string, boolean]
+
+      if (slow) {
+        await new Promise<void>(resolve => arrivals.push(resolve))
+      }
+
+      on[name] = enabled
+
+      return { enabled, name, ok: true }
+    })
+    getSkills.mockImplementation(async () => Object.keys(on).map(name => ({ ...row, enabled: on[name], name })))
+    vi.mocked(getToolsets).mockImplementation(async () =>
+      Object.keys(on).map(name => ({ configured: true, description: '', enabled: on[name], label: name, name, tools: [] }))
+    )
+
+    render(
+      <QueryClientProvider client={sharedQueryClient}>
+        <MemoryRouter>
+          <AgentCollectionPage collection={collection} owner={owner} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn all off' }))
+    await waitFor(() => expect($notifications.get()[0]?.action?.label).toBe('Undo'))
+
+    const state = (name: string) => screen.getByRole('switch', { name: new RegExp(name, 'i') })
+    const checked = (name: string) => state(name).getAttribute('aria-checked')
+    await waitFor(() => expect(checked('alpha')).toBe('false'))
+    slow = true
+    act(() => $notifications.get()[0].action?.onClick())
+    await waitFor(() => expect(arrivals).toHaveLength(1))
+    await waitFor(() => expect(checked('beta')).toBe('true'))
+
+    // alpha's own write is on its way, beta's has not started: the user wants both off.
+    fireEvent.click(state('alpha'))
+    fireEvent.click(state('beta'))
+    await act(async () => {})
+
+    // Answers come newest first, so only waiting for the older write keeps the order.
+    for (let quiet = 0; quiet < 5; quiet += 1) {
+      while (arrivals.length) {
+        quiet = 0
+        await act(async () => arrivals.pop()!())
+      }
+
+      await act(async () => void (await new Promise(resolve => setTimeout(resolve, 10))))
+    }
+
+    expect(on).toEqual({ alpha: false, beta: false, gamma: true })
+    await waitFor(() => expect(['alpha', 'beta', 'gamma'].map(checked)).toEqual(['false', 'false', 'true']))
   })
 })

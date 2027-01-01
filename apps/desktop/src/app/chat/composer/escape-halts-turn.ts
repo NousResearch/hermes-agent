@@ -1,10 +1,7 @@
-import type { VoiceStatus } from './types'
-
 /**
- * Escape halts the running turn only when no dictation owns the key and the turn is not parked
- * waiting on the user. Kept outside `ChatBar` so both the editor handler and the global handler
- * share one branch and the function's complexity budget stays flat.
+ * Escape halts the running turn, and a dictation with it like the Stop button, unless the turn is
+ * parked waiting on the user.
  */
-export function escapeHaltsTurn(awaitingInput: boolean, busy: boolean, voiceStatus: VoiceStatus): boolean {
-  return busy && !awaitingInput && voiceStatus === 'idle'
+export function escapeHaltsTurn(awaitingInput: boolean, busy: boolean): boolean {
+  return busy && !awaitingInput
 }

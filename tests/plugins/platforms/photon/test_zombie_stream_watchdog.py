@@ -31,12 +31,10 @@ from typing import Any, Dict
 
 import pytest
 
-
 from gateway.config import PlatformConfig
 from plugins.platforms.photon.adapter import PhotonAdapter
 
 _MODULE = Path("plugins/platforms/photon/sidecar/stream-staleness.mjs").resolve()
-
 
 def _make_adapter(monkeypatch: pytest.MonkeyPatch) -> PhotonAdapter:
     monkeypatch.setenv("PHOTON_PROJECT_ID", "test-project-id")
@@ -44,10 +42,9 @@ def _make_adapter(monkeypatch: pytest.MonkeyPatch) -> PhotonAdapter:
     cfg = PlatformConfig(enabled=True, token="", extra={})
     return PhotonAdapter(cfg)
 
-
 # -- Sidecar decision rules (execute the real node module) -------------------
 
-def _run_staleness_harness(script: str) -> Dict[str, Any]:
+def _run_staleness_harness(script: str) -> dict[str, Any]:
     harness = (
         "import { classifyProbeRejection, shouldProbe, isZombieSuspect, "
         "createProbeMessageId } "
@@ -64,7 +61,6 @@ def _run_staleness_harness(script: str) -> Dict[str, Any]:
     assert run.returncode == 0, run.stderr
     return json.loads(run.stdout)
 
-
 def test_probe_message_id_is_guid_shaped_and_unique() -> None:
     out = _run_staleness_harness(
         """
@@ -77,7 +73,6 @@ def test_probe_message_id_is_guid_shaped_and_unique() -> None:
     assert re.fullmatch(guid_re, out["first"])
     assert re.fullmatch(guid_re, out["second"])
     assert out["first"] != out["second"]
-
 
 def test_probe_rejection_classification_is_strict() -> None:
     """Only not-found-shaped rejections prove liveness; everything else is
@@ -106,7 +101,6 @@ def test_probe_rejection_classification_is_strict() -> None:
         assert out[name]["alive"] is False, name
         assert out[name]["inconclusive"] is True, name
 
-
 def test_should_probe_requires_silence_past_threshold_and_cooldown() -> None:
     out = _run_staleness_harness(
         """
@@ -126,7 +120,6 @@ def test_should_probe_requires_silence_past_threshold_and_cooldown() -> None:
     assert out["pastThresholdButCoolingDown"] is False
     assert out["watchdogDisabled"] is False
     assert out["watchdogDisabledNegative"] is False
-
 
 def test_zombie_requires_probe_proven_connectivity_never_silence_alone() -> None:
     """The core conservatism rule: shared lines can be quiet for hours, so a
@@ -156,10 +149,9 @@ def test_zombie_requires_probe_proven_connectivity_never_silence_alone() -> None
     assert out["notSilentEnough"] is False
     assert out["disabled"] is False
 
-
 # -- Adapter surfacing of the new /healthz staleness fields ------------------
 
-def _healthz_payload(**staleness: Any) -> Dict[str, Any]:
+def _healthz_payload(**staleness: Any) -> dict[str, Any]:
     return {
         "ok": True,
         "stream": {
@@ -178,7 +170,6 @@ def _healthz_payload(**staleness: Any) -> Dict[str, Any]:
         },
     }
 
-
 @pytest.mark.asyncio
 async def test_monitor_surfaces_zombie_suspected_without_fatal(
     monkeypatch: pytest.MonkeyPatch,
@@ -193,7 +184,7 @@ async def test_monitor_surfaces_zombie_suspected_without_fatal(
 
     polls = 0
 
-    async def _fake_call(path: str, payload: Dict[str, Any]) -> Any:
+    async def _fake_call(path: str, payload: dict[str, Any]) -> Any:
         nonlocal polls
         assert path == "/healthz"
         polls += 1
@@ -215,35 +206,53 @@ async def test_monitor_surfaces_zombie_suspected_without_fatal(
         "suspected zombie stream" in rec.message for rec in caplog.records
     )
 
+# -- Adapter probe: strict tri-state mapping --------------------------------
 
-# -- Adapter watchdog: inconclusive never counts toward respawn --------------
+_NO_BODY = object()
+
+class _FakeProbeResponse:
+    def __init__(self, status_code: int, body: Any = _NO_BODY) -> None:
+        self.status_code = status_code
+        self._body = body
+
+    def json(self) -> Any:
+        if self._body is _NO_BODY:
+            raise ValueError("no JSON body")
+        return self._body
+
+class _JsonlessResponse:
+    """Fake response with no ``.json()`` at all."""
+
+    status_code = 503
+
+class _ProbeClient:
+    def __init__(self, response: Any) -> None:
+        self._response = response
+
+    async def post(self, *args: Any, **kwargs: Any) -> Any:
+        return self._response
 
 @pytest.mark.asyncio
-async def test_inconclusive_probes_never_accumulate_toward_respawn(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("response", "expected"), [
+    (_FakeProbeResponse(200), "alive"),
+    (_FakeProbeResponse(503, {"ok": False, "alive": False, "outcome": "hung"}), "hung"),
+    (_FakeProbeResponse(503, {"ok": False, "alive": False, "outcome": "inconclusive"}), "inconclusive"),
+    (_FakeProbeResponse(503, "not json"), "inconclusive"),
+    (_FakeProbeResponse(503, ["not", "an", "object"]), "inconclusive"),
+    (_FakeProbeResponse(503), "inconclusive"),
+    (_JsonlessResponse(), "inconclusive"),
+    (_FakeProbeResponse(500, {"outcome": "hung"}), "inconclusive"),
+], ids=[
+    "200-alive", "503-hung", "503-inconclusive", "503-non-json", "503-non-dict",
+    "503-bodyless", "503-no-json-method", "500-hung-body",
+])
+async def test_probe_maps_status_and_sidecar_outcome(
+    monkeypatch: pytest.MonkeyPatch, response: Any, expected: str,
 ) -> None:
-    """Strict semantics end-to-end at the adapter: a 503/transport-error probe
-    (inconclusive) must not increment the failure counter the way the original
-    #45580 booleans did — only hung probes do."""
+    """Only a 200 proves liveness; a 503 whose body says ``"outcome": "hung"`` counts as hung
+    (the sidecar's own upstream probe timed out, #180473); every other status, outcome or
+    unreadable body stays inconclusive and never counts toward respawn (#45580)."""
     adapter = _make_adapter(monkeypatch)
+    adapter._http_client = _ProbeClient(response)  # type: ignore[assignment]
 
-    class _Resp503:
-        status_code = 503
-
-    class _Client:
-        async def post(self, *args: Any, **kwargs: Any) -> Any:
-            return _Resp503()
-
-    adapter._http_client = _Client()  # type: ignore[assignment]
-
-    # Many inconclusive probes in a row: mirror the watchdog's per-iteration
-    # bookkeeping (only "hung" increments) and assert no failures accrue.
-    for _ in range(10):
-        verdict = await adapter._probe_once()
-        assert verdict == "inconclusive"
-        if verdict == "hung":
-            adapter._probe_failures += 1
-
-    assert adapter._probe_failures == 0
-
-
+    assert await adapter._probe_once() == expected

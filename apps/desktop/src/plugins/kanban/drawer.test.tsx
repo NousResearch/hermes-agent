@@ -3,11 +3,18 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+// Test harness drives the host's request scope, as a connection switch does.
+import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
+import { pluginRest } from '@/api/plugins'
 // Test harness supplies the host's locale registration, as plugin loading does.
-// eslint-disable-next-line no-restricted-imports
 import { registerPluginLocales } from '@/i18n/plugin-i18n'
+// Test harness reads the host's toast stack.
+import { $notifications, clearNotifications } from '@/store/notifications'
+import { $activeGatewayProfile } from '@/store/profile'
+// Test harness brings chats to the front, as the chat list does.
+import { $selectedStoredSessionId, $sessions, setConnection } from '@/store/session'
 
-import { bindApi, taskKey } from './api'
+import { bindApi, fetchTask, taskKey } from './api'
 import { TaskDrawer } from './drawer'
 import { en, KANBAN_LOCALES } from './i18n'
 import type { KanbanTaskDetail } from './types'
@@ -67,7 +74,17 @@ beforeEach(() => {
   )
 })
 
+/** The window goes to another agent: its own agent and the request scope move together. */
+function switchAgent(profile: null | string) {
+  $activeGatewayProfile.set(profile ?? 'default')
+  setApiRequestProfile(profile)
+}
+
 afterEach(() => {
+  setApiRequestConnection(null)
+  switchAgent(null)
+  clearNotifications()
+  vi.unstubAllGlobals()
   cleanup()
   client.clear()
   disposeApi()
@@ -84,6 +101,164 @@ function openDrawer() {
 }
 
 describe('task attachment compatibility', () => {
+  it('downloads the persisted attachment through its original remote owner', async () => {
+    const save = vi.fn().mockResolvedValue({ saved: true })
+    vi.stubGlobal('hermesDesktop', { saveGatewayFile: save })
+    setApiRequestConnection('remote-owner')
+    switchAgent('research')
+    detail = {
+      ...legacyDetail,
+      attachments: [{ id: 42, filename: 'report.md', stored_path: '/persisted/attachments/report.md' }]
+    }
+    openDrawer()
+    const download = await screen.findByRole('button', { name: 'Download report.md' })
+    setApiRequestConnection('other-host')
+    switchAgent('other-profile')
+    fireEvent.click(download)
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith({
+        connectionId: 'remote-owner',
+        profile: 'research',
+        path: '/persisted/attachments/report.md',
+        suggestedName: 'report.md'
+      })
+    )
+    await waitFor(() => expect($notifications.get()[0]).toMatchObject({ kind: 'info', message: 'Saved' }))
+  })
+
+  it('keeps a local-backend attachment on this computer after switching to a remote', async () => {
+    const save = vi.fn().mockResolvedValue({ saved: true })
+    vi.stubGlobal('hermesDesktop', { saveGatewayFile: save })
+    setApiRequestConnection('local')
+    detail = {
+      ...legacyDetail,
+      attachments: [{ id: 7, filename: 'notes.txt', stored_path: '/home/me/.hermes/kanban/notes.txt' }]
+    }
+    openDrawer()
+    const download = await screen.findByRole('button', { name: 'Download notes.txt' })
+    setApiRequestConnection('remote-host')
+    fireEvent.click(download)
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith({
+        connectionId: 'local',
+        path: '/home/me/.hermes/kanban/notes.txt',
+        profile: 'default',
+        suggestedName: 'notes.txt'
+      })
+    )
+  })
+
+  // `ctx.rest` reads the task from the machine and agent of the chat in front, not from the window's.
+  describe('with a chat of another machine in front', () => {
+    const asked: string[] = []
+    const save = vi.fn().mockResolvedValue({ saved: true })
+    const file = { path: '/studio/report.md', suggestedName: 'report.md' }
+
+    beforeEach(() => {
+      asked.length = 0
+      setConnection({ connectionId: 'local', mode: 'local' } as never)
+      setApiRequestConnection('local')
+      $sessions.set([
+        { connection_id: 'studio', id: 'studio-work', profile: 'work' },
+        { connection_id: 'studio', id: 'studio-default', profile: 'default' },
+        { connection_id: 'local', id: 'here', profile: 'default' }
+      ] as never)
+      $selectedStoredSessionId.set('studio-work')
+      detail = { ...legacyDetail, attachments: [{ id: 1, filename: 'report.md', stored_path: file.path }] }
+      vi.stubGlobal('hermesDesktop', {
+        api: (request: { connectionId?: string; path: string; profile?: string }) => {
+          const path = request.path.replace('/api/plugins/kanban', '')
+
+          if (path === '/tasks/t_example') {
+            asked.push(`${request.connectionId}/${request.profile}`)
+          }
+
+          return rest(path)
+        },
+        saveGatewayFile: save
+      })
+      disposeApi()
+      disposeApi = bindApi(
+        (path, options) => pluginRest('kanban', path, options),
+        { get: (_key, fallback) => fallback, set: vi.fn(), remove: vi.fn() },
+        () => vi.fn()
+      )
+    })
+
+    afterEach(() => {
+      $selectedStoredSessionId.set(null)
+      $sessions.set([])
+      setConnection(null)
+    })
+
+    it.each(['studio-work', 'studio-default'])('downloads from where the task was read, %s in front', async front => {
+      openDrawer()
+      const download = await screen.findByRole('button', { name: 'Download report.md' })
+      expect(new Set(asked)).toEqual(new Set(['studio/work']))
+      act(() => $selectedStoredSessionId.set(front))
+      fireEvent.click(download)
+      await waitFor(() => expect(save).toHaveBeenCalledWith({ connectionId: 'studio', profile: 'work', ...file }))
+    })
+
+    it('keeps the machine of the read when the chat changes while it runs and before Download', async () => {
+      const reading = fetchTask('t_example')
+      $selectedStoredSessionId.set('here')
+      await (await reading).downloadAttachment(file.path, file.suggestedName)
+      expect(asked).toEqual(['studio/work'])
+      expect(save).toHaveBeenCalledWith({ connectionId: 'studio', profile: 'work', ...file })
+    })
+  })
+
+  it('disables downloads with no persisted path instead of guessing a workspace path', async () => {
+    detail = { ...legacyDetail, attachments: [{ id: 1, filename: 'gone.md' }] }
+    openDrawer()
+    const button = await screen.findByRole('button', { name: 'Download gone.md' })
+    expect((button as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('reports a failed download and allows retry', async () => {
+    const save = vi.fn().mockRejectedValue(new Error('File not found'))
+    vi.stubGlobal('hermesDesktop', { saveGatewayFile: save })
+    detail = { ...legacyDetail, attachments: [{ id: 1, filename: 'gone.md', stored_path: '/persisted/gone.md' }] }
+    openDrawer()
+    const button = await screen.findByRole('button', { name: 'Download gone.md' })
+    fireEvent.click(button)
+    await waitFor(() =>
+      expect($notifications.get()[0]).toMatchObject({
+        kind: 'error',
+        message: 'File not found',
+        title: 'Download failed'
+      })
+    )
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false))
+    save.mockResolvedValueOnce({ saved: true })
+    fireEvent.click(button)
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+  })
+
+  it('disables a pending download and treats save-dialog cancellation quietly', async () => {
+    let finish!: (value: { saved: boolean; canceled: boolean }) => void
+
+    const save = vi.fn(
+      () =>
+        new Promise(resolve => {
+          finish = resolve
+        })
+    )
+
+    vi.stubGlobal('hermesDesktop', { saveGatewayFile: save })
+    detail = { ...legacyDetail, attachments: [{ id: 1, filename: 'report.md', stored_path: '/persisted/report.md' }] }
+    openDrawer()
+    const button = await screen.findByRole('button', { name: 'Download report.md' })
+    fireEvent.click(button)
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(true))
+    fireEvent.click(button)
+    expect(save).toHaveBeenCalledOnce()
+    await act(async () => finish({ saved: false, canceled: true }))
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false))
+    expect($notifications.get()).toEqual([])
+  })
+
   it.each([{}, { attachments: null }])(
     'keeps older task details usable without attachment controls (%j)',
     async extra => {
@@ -248,5 +423,83 @@ describe('dependency chips resolve titles', () => {
 
     expect(await screen.findByText('parent')).toBeTruthy()
     expect(screen.getByText('child')).toBeTruthy()
+  })
+})
+
+// #124391: block_kind / block_recurrences / consecutive_failures /
+// last_failure_error arrive on every payload — the drawer must show them,
+// and a blocked task's diagnostic unblock action must PATCH the task ready.
+describe('blocked task detail', () => {
+  const blockedDetail = {
+    ...legacyDetail,
+    attachments: [] as [],
+    task: {
+      ...legacyDetail.task,
+      status: 'blocked',
+      block_kind: 'needs_input',
+      block_recurrences: 2,
+      consecutive_failures: 3,
+      last_failure_error: 'RuntimeError: boom',
+      diagnostics: [
+        {
+          kind: 'stuck_in_blocked',
+          severity: 'warning',
+          title: 'Parked in blocked',
+          detail: 'This task has been blocked for a while.',
+          actions: [{ kind: 'unblock', label: 'Unblock task' }],
+          count: 1,
+          last_seen_at: 0,
+          data: {}
+        }
+      ]
+    }
+  }
+
+  it('renders the block kind, recurrences, failures and last error the API returns', async () => {
+    detail = blockedDetail
+    openDrawer()
+
+    expect(await screen.findByText('needs_input')).toBeTruthy()
+    expect(screen.getByText('×2')).toBeTruthy()
+    expect(screen.getByText('3')).toBeTruthy()
+    expect(screen.getByText('RuntimeError: boom')).toBeTruthy()
+  })
+
+  it('hides block detail on legacy payloads and recovered tasks', async () => {
+    // Legacy payload: none of the four fields.
+    detail = { ...legacyDetail, attachments: [] }
+    openDrawer()
+    await screen.findByRole('heading', { name: legacyDetail.task.title })
+    expect(screen.queryByText(en.blockReason)).toBeNull()
+    expect(screen.queryByText(en.consecutiveFailures)).toBeNull()
+    expect(screen.queryByText(en.lastFailureError)).toBeNull()
+    cleanup()
+  })
+
+  it('does not present a retained block kind as current after recovery', async () => {
+    // block_kind is retained across unblock — present but the task is no
+    // longer blocked, so it must not read as a current block reason.
+    detail = {
+      ...blockedDetail,
+      task: { ...blockedDetail.task, status: 'todo', consecutive_failures: 0, last_failure_error: null }
+    }
+    openDrawer()
+    await screen.findByRole('heading', { name: blockedDetail.task.title })
+    expect(screen.queryByText(en.blockReason)).toBeNull()
+    expect(screen.queryByText('needs_input')).toBeNull()
+  })
+
+  it('fires the diagnostic unblock action as a PATCH to ready', async () => {
+    detail = blockedDetail
+    openDrawer()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Unblock task' }))
+
+    await waitFor(() =>
+      expect(rest).toHaveBeenCalledWith(
+        '/tasks/t_example',
+        expect.objectContaining({ method: 'PATCH', body: { status: 'ready' } })
+      )
+    )
   })
 })

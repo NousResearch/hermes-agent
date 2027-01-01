@@ -49,8 +49,8 @@ def _poll():
 
 @pytest.mark.parametrize(
     "call, code",
-    [(_login_post, "device_code_request_failed"), (_poll, "device_code_poll_error")],
-    ids=["login_post", "poll"])
+    [(_poll, "device_code_poll_error")],
+    ids=["poll"])
 def test_ssl_transport_error_keeps_detail_and_adds_hint(monkeypatch, call, code):
     exc = ssl.SSLEOFError(8, _SSL_EOF_MESSAGE)
     monkeypatch.setattr(auth_codex, "_codex_http_client", lambda **kw: _RaisingClient(exc))

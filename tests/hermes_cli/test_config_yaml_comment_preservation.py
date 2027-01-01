@@ -2,7 +2,7 @@
 
 Each test seeds a hand-commented config.yaml, runs one production write path against it and
 asserts that every comment survives, top-level key order is unchanged, and the written value
-landed. A new writer that reaches for PyYAML instead of ``atomic_config_write`` fails here or in
+landed. A new writer that reaches for PyYAML instead of the config writer seam fails here or in
 ``scripts/check_config_yaml_writers.py`` (also exercised below).
 """
 
@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -105,7 +105,7 @@ class TestEveryWriterPreservesComments:
         assert data["_config_version"] == latest
 
     def test_atomic_config_write_direct(self, home):
-        """Direct callers (auth provider reset, gateway slash commands, telegram, doctor)."""
+        """Non-deleting direct callers keep using the guarded writer."""
         from hermes_cli.config import atomic_config_write, read_user_config_raw
 
         raw = read_user_config_raw(home / "config.yaml")
@@ -144,3 +144,29 @@ class TestStaticGuard:
         with patch.object(guard, "ROOT", tmp_path):
             problems = guard.scan_file(bad)
         assert [p.split(":")[1] for p in problems] == ["4", "6"], problems
+
+
+def test_plugin_selection_keeps_notes_and_the_next_banner(home):
+    """``hermes plugins enable/disable`` and the update that parks a plugin and takes it back publish through
+    PM: the lists stay above the next section's banner and a listed plugin keeps its own note."""
+    from pm.plugin_eviction import PluginEviction
+    from pm.publication import PluginSelection
+
+    banner = "\n# === Approvals ===\napprovals:"
+    path = home / "config.yaml"
+    tree = home / "plugins" / "beta"
+    tree.mkdir(parents=True)
+    (tree / "plugin.yaml").write_text("name: beta\n", encoding="utf-8")
+    beta = (home / "plugins", "beta", tree)
+
+    def publish(text):
+        path.write_text(text, encoding="utf-8")
+        assert text.index("# kept for the demo account") < text.index(banner) and banner in text
+        return _assert_preserved(path)["plugins"]
+
+    path.write_text(COMMENTED.replace("\napprovals:", banner), encoding="utf-8")
+    both = {"enabled": ["alpha", "beta"], "disabled": []}
+    assert publish(PluginSelection({"home": str(home), **both}).proposed.decode()) == both
+    parked = publish(PluginEviction([beta], {tree.resolve(): "does not fit"}, configs=()).edits[0][2].decode())
+    assert (parked["enabled"], parked["disabled"]) == (["alpha"], ["beta"])
+    assert publish(PluginEviction([], {}, [beta], configs=()).edits[0][2].decode()) == both

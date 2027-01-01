@@ -29,17 +29,19 @@ import {
   SegmentedControl,
   Textarea,
   Tip,
+  useI18n,
   useMutation,
   useQuery,
   useQueryClient,
-  useValue
+  useValue,
+  writeClipboardText
 } from '@hermes/plugin-sdk'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 
+import { activityEvents, ActivityFeed } from './activity'
 import {
   $boardSlug,
   addComment,
-  boardKeyPrefix,
   deleteTask,
   estimateTask,
   fetchLog,
@@ -50,6 +52,7 @@ import {
   profilesKey,
   reassignTask,
   reclaimTask,
+  rereadBoards,
   routedToScope,
   taskKey,
   uploadAttachment,
@@ -60,7 +63,6 @@ import {
   type Diagnostic,
   type DiagnosticAction,
   type KanbanAttachment,
-  type KanbanEvent,
   type KanbanTaskDetail,
   SEVERITY_TONE,
   type TaskEstimate,
@@ -70,11 +72,9 @@ import {
   ago,
   Avatar,
   Callout,
-  columnLabel,
   duration,
   errText,
   isLockedTarget,
-  type KanbanText,
   lockedReason,
   PriorityGlyph,
   ScrollFade,
@@ -84,102 +84,6 @@ import {
   useDefaultAssignee,
   useKanban
 } from './ui'
-
-/**
- * Turn a task_events row into an operator-readable line. The backend logs
- * machine payloads ("status" + {"status":"ready"}); rendering the raw kind
- * made the feed useless ("status · 2 sec. ago" after a drag). Known kinds get
- * prose with the payload folded in; unknown kinds fall back to kind + compact
- * key=value detail so new backend events still say something.
- */
-function eventText(event: KanbanEvent, k: KanbanText): { detail?: string; label: string } {
-  let p: Record<string, unknown> = {}
-
-  if (typeof event.payload === 'string' && event.payload) {
-    try {
-      p = JSON.parse(event.payload) as Record<string, unknown>
-    } catch {
-      return { label: event.kind.replace(/_/g, ' '), detail: event.payload }
-    }
-  } else if (event.payload && typeof event.payload === 'object') {
-    p = event.payload as Record<string, unknown>
-  }
-
-  const str = (key: string): null | string => {
-    const value = p[key]
-
-    return typeof value === 'string' && value ? value : null
-  }
-
-  const col = (key: string) => {
-    const value = str(key)
-
-    return value ? columnLabel(k, value) : null
-  }
-
-  switch (event.kind) {
-    case 'created':
-      return { label: k.evtCreated(col('status') ?? '', str('assignee') ?? '') }
-    case 'status': {
-      const reason = str('reason')
-
-      return {
-        label: k.evtMovedTo(col('status') ?? '?'),
-        detail: reason === 'parent_reopened' ? k.evtParentReopened(str('parent') ?? '') : (reason ?? undefined)
-      }
-    }
-
-    case 'assigned': {
-      const assignee = str('assignee')
-
-      return { label: assignee ? k.evtAssignedTo(assignee) : k.evtUnassigned }
-    }
-
-    case 'commented':
-      return { label: k.evtCommentBy(str('author') ?? k.someone) }
-
-    case 'claimed':
-      return { label: str('source_status') === 'review' ? k.evtClaimedReview : k.evtClaimedWorker }
-
-    case 'spawned':
-      return { label: k.evtWorkerStarted, detail: p.pid != null ? `pid ${p.pid}` : undefined }
-
-    case 'completed':
-      return { label: k.evtCompleted }
-
-    case 'blocked':
-      return { label: k.evtBlocked, detail: str('reason') ?? undefined }
-
-    case 'unblocked':
-      return { label: k.evtUnblocked(col('status') ?? '') }
-
-    case 'reclaimed':
-      return { label: k.evtReclaimed, detail: str('reason') ?? undefined }
-
-    case 'specified':
-      return { label: k.evtSpecified }
-
-    case 'promoted':
-      return { label: k.evtPromoted }
-
-    case 'scheduled':
-      return { label: k.evtScheduled, detail: str('reason') ?? undefined }
-
-    case 'archived':
-      return { label: k.evtArchived }
-
-    case 'reprioritized':
-      return { label: k.evtReprioritized(String(p.priority ?? '?')) }
-    default: {
-      const detail = Object.entries(p)
-        .filter(([, value]) => value != null && typeof value !== 'object')
-        .map(([key, value]) => `${key}=${String(value)}`)
-        .join(' ')
-
-      return { label: event.kind.replace(/_/g, ' '), detail: detail || undefined }
-    }
-  }
-}
 
 // Task bodies, results, summaries and comments are agent-written markdown;
 // rendering them raw left `**Goal:**` and backticks literal. Same renderer as
@@ -231,14 +135,24 @@ function WorkspaceValue({ kind, path }: { kind: null | string | undefined; path:
 /** The dashboard's diagnostics panel: severity-toned, plain-English, with the
  *  backend's structured recovery actions as buttons. `reassign` is skipped —
  *  the Assignee control in the meta table IS that action, inline. */
-function Diagnostics({ items, onReclaim }: { items: Diagnostic[]; onReclaim: () => void }) {
+function Diagnostics({
+  items,
+  onReclaim,
+  onUnblock
+}: {
+  items: Diagnostic[]
+  onReclaim: () => void
+  onUnblock: () => void
+}) {
   const k = useKanban()
 
   const act = (action: DiagnosticAction) => {
     if (action.kind === 'reclaim') {
       onReclaim()
+    } else if (action.kind === 'unblock') {
+      onUnblock()
     } else if (action.kind === 'cli_hint') {
-      void navigator.clipboard.writeText(String(action.payload?.command ?? action.label))
+      void writeClipboardText(String(action.payload?.command ?? action.label))
       host.notify({ kind: 'info', message: k.commandCopied })
     }
   }
@@ -247,7 +161,10 @@ function Diagnostics({ items, onReclaim }: { items: Diagnostic[]; onReclaim: () 
     <div className="flex flex-col gap-2">
       {items.map(diag => {
         const tone = SEVERITY_TONE[diag.severity]
-        const actions = diag.actions.filter(action => action.kind === 'reclaim' || action.kind === 'cli_hint')
+
+        const actions = diag.actions.filter(
+          action => action.kind === 'reclaim' || action.kind === 'unblock' || action.kind === 'cli_hint'
+        )
 
         return (
           <Callout
@@ -468,12 +385,49 @@ function DescriptionSection({ body, onSave }: { body: null | string | undefined;
 // administrative note into that slot; hide those (Runs still shows them).
 const isAdminSummary = (summary: string) => /^status changed to \w+ \(dashboard\/direct\)$/.test(summary)
 
+// The filename is the download action. The path is the backend's own
+// stored_path, saved through the connection/profile that returned this detail;
+// a row without one (older backend) stays inert rather than guessing a path.
+function AttachmentDownload({
+  attachment,
+  onDownload
+}: {
+  attachment: KanbanAttachment
+  onDownload: (path: string, suggestedName: string) => Promise<void>
+}) {
+  const { t } = useI18n()
+  const path = attachment.stored_path?.trim()
+
+  const download = useMutation({
+    mutationFn: () => onDownload(path!, attachment.filename)
+  })
+
+  // Long names truncate in the narrow sidebar; the tip reveals the full name.
+  return (
+    <Tip label={attachment.filename} placement="row">
+      <Button
+        aria-label={`${t.fileMenu.download} ${attachment.filename}`}
+        className="max-w-full justify-start font-normal"
+        disabled={!path || download.isPending}
+        onClick={() => download.mutate()}
+        size="inline"
+        variant="text"
+      >
+        <Codicon name={download.isPending ? 'sync' : 'cloud-download'} size="0.75rem" spinning={download.isPending} />
+        <span className="truncate">{attachment.filename}</span>
+      </Button>
+    </Tip>
+  )
+}
+
 function AttachmentsSection({
   attachments,
+  onDownload,
   onUpload,
   pending
 }: {
   attachments: KanbanAttachment[]
+  onDownload: (path: string, suggestedName: string) => Promise<void>
   onUpload: (file: File) => void
   pending: boolean
 }) {
@@ -515,8 +469,7 @@ function AttachmentsSection({
         <ul className="flex flex-col gap-1">
           {attachments.map(attachment => (
             <li className="flex items-center gap-1.5 text-[0.75rem] text-(--ui-text-tertiary)" key={attachment.id}>
-              <Codicon name="file" size="0.75rem" />
-              {attachment.filename}
+              <AttachmentDownload attachment={attachment} onDownload={onDownload} />
             </li>
           ))}
         </ul>
@@ -653,17 +606,18 @@ function FeedTabs({
   const [tab, setTab] = useState<'activity' | 'comments' | 'log' | 'runs'>('comments')
 
   const hasLog = !!log?.exists && !!log.content
-  const switchable = detail.events.length > 0 || detail.runs.length > 0 || hasLog
+  const events = activityEvents(detail.events)
+  const switchable = events.length > 0 || detail.runs.length > 0 || hasLog
 
   const tabs = [
     { id: 'comments' as const, label: k.comments(detail.comments.length) },
-    { id: 'activity' as const, label: k.activity(detail.events.length) },
+    { id: 'activity' as const, label: k.activity(events.length) },
     { id: 'runs' as const, label: k.runs(detail.runs.length) },
     { id: 'log' as const, label: k.workerLog }
   ].filter(
     t =>
       t.id === 'comments' ||
-      (t.id === 'activity' ? detail.events.length > 0 : t.id === 'runs' ? detail.runs.length > 0 : hasLog)
+      (t.id === 'activity' ? events.length > 0 : t.id === 'runs' ? detail.runs.length > 0 : hasLog)
   )
 
   const help = (
@@ -694,27 +648,7 @@ function FeedTabs({
           <CommentComposer onRequeue={onRequeue} onSubmit={onComment} pending={commentPending} running={running} />
         </>
       )}
-      {tab === 'activity' && (
-        <ScrollFade deps={detail.events.length} max="7rem">
-          <ul className="flex flex-col gap-1">
-            {detail.events.map(event => {
-              const { detail: extra, label } = eventText(event, k)
-
-              return (
-                <li className="flex items-baseline gap-2 text-[0.6875rem]" key={event.id}>
-                  <span className="shrink-0 text-(--ui-text-secondary)">{label}</span>
-                  {extra && (
-                    <span className="min-w-0 truncate text-[0.625rem] text-(--ui-text-quaternary)" title={extra}>
-                      {extra}
-                    </span>
-                  )}
-                  <span className="ml-auto shrink-0 text-(--ui-text-quaternary)">{ago(event.created_at)}</span>
-                </li>
-              )
-            })}
-          </ul>
-        </ScrollFade>
-      )}
+      {tab === 'activity' && <ActivityFeed events={events} linkTasks={detail.link_tasks} />}
       {tab === 'runs' && (
         <ScrollFade max="11rem">
           <ul className="flex flex-col gap-1.5">
@@ -817,7 +751,7 @@ export function TaskDrawer({
 
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: taskKey(scope, slug, id!) })
-    void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) })
+    void rereadBoards(scope)
   }
 
   // Optimistic status change against the task cache; rolls back + toasts on a
@@ -844,18 +778,19 @@ export function TaskDrawer({
     onSettled: invalidate
   })
 
+  // The description editor closes and the note field empties before the answer, so a refusal stays.
   const mutate = (fn: () => Promise<unknown>, onDone?: () => void) => () =>
     fn().then(
       () => {
         invalidate()
         onDone?.()
       },
-      (err: unknown) => host.notify({ kind: 'error', message: errText(err) })
+      (err: unknown) => host.notify({ kind: 'error', durationMs: 0, message: errText(err) })
     )
 
   const commentMut = useMutation({
     mutationFn: (body: string) => addComment(id!, body),
-    onError: err => host.notify({ kind: 'error', message: errText(err) }),
+    onError: err => host.notify({ kind: 'error', durationMs: 0, message: errText(err) }),
     onSuccess: invalidate
   })
 
@@ -867,7 +802,7 @@ export function TaskDrawer({
       await addComment(id!, body)
       await reclaimTask(id!)
     },
-    onError: err => host.notify({ kind: 'error', message: errText(err) }),
+    onError: err => host.notify({ kind: 'error', durationMs: 0, message: errText(err) }),
     onSuccess: () => {
       host.notify({ kind: 'info', message: k.notePosted })
       invalidate()
@@ -946,7 +881,7 @@ export function TaskDrawer({
                   <DropdownMenuContent align="end">
                     <DropdownMenuItem
                       onSelect={() => {
-                        void navigator.clipboard.writeText(task.id)
+                        void writeClipboardText(task.id)
                         host.notify({ kind: 'info', message: k.copiedId(task.id) })
                       }}
                     >
@@ -955,7 +890,7 @@ export function TaskDrawer({
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       onSelect={() => {
-                        void navigator.clipboard.writeText(task.title || task.id)
+                        void writeClipboardText(task.title || task.id)
                         host.notify({ kind: 'info', message: k.copiedTitle })
                       }}
                     >
@@ -1011,6 +946,12 @@ export function TaskDrawer({
                       <Diagnostics
                         items={task.diagnostics}
                         onReclaim={() => void mutate(() => reclaimTask(task.id))()}
+                        onUnblock={() =>
+                          void mutate(
+                            () => patchTask(task.id, { status: 'ready' }),
+                            () => host.notify({ kind: 'success', message: k.unblockedMessage(shortId(task.id)) })
+                          )()
+                        }
                       />
                     </Section>
                   )}
@@ -1055,6 +996,33 @@ export function TaskDrawer({
                   </MetaRow>
                 )}
                 {task.tenant && <MetaRow label={k.metaTenant}>{task.tenant}</MetaRow>}
+                {/* #124391 — block detail the API already returns. The kind is
+                    retained across unblock, so present it as CURRENT only
+                    while the card sits in the blocked column. */}
+                {task.status === 'blocked' && task.block_kind && (
+                  <MetaRow label={k.blockReason}>
+                    <Tip label={k.blockKindTip(task.block_kind)}>
+                      <span className="cursor-help text-destructive">{task.block_kind}</span>
+                    </Tip>
+                  </MetaRow>
+                )}
+                {typeof task.block_recurrences === 'number' && task.block_recurrences > 0 && (
+                  <MetaRow label={k.blockRecurrences}>
+                    <Tip label={k.blockRecurrencesTip}>
+                      <span className="cursor-help">×{task.block_recurrences}</span>
+                    </Tip>
+                  </MetaRow>
+                )}
+                {typeof task.consecutive_failures === 'number' && task.consecutive_failures > 0 && (
+                  <MetaRow label={k.consecutiveFailures}>{task.consecutive_failures}</MetaRow>
+                )}
+                {task.last_failure_error && (
+                  <MetaRow label={k.lastFailureError}>
+                    <span className="whitespace-pre-wrap font-mono text-[0.65rem] leading-snug text-(--ui-text-tertiary)">
+                      {task.last_failure_error}
+                    </span>
+                  </MetaRow>
+                )}
                 {task.workspace_path && (
                   <MetaRow label={k.workspace}>
                     <WorkspaceValue kind={task.workspace_kind} path={task.workspace_path} />
@@ -1086,6 +1054,7 @@ export function TaskDrawer({
                 {Array.isArray(detail.attachments) && (
                   <AttachmentsSection
                     attachments={detail.attachments}
+                    onDownload={detail.downloadAttachment}
                     onUpload={file => uploadMut.mutate(file)}
                     pending={uploadMut.isPending}
                   />

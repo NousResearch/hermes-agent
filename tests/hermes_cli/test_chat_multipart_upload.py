@@ -63,7 +63,7 @@ def _payload(head: bytes, size: int) -> bytes:
     (IMAGE, "photo.jpeg", "image/jpeg", _payload(b"\xff\xd8\xff\xe0", 3 * 1024 * 1024 + 1)),  # past the 1 MiB spool
     (CLIP, "clip.mp4", "video/mp4", _payload(b"\x00\x00\x00\x18ftypmp42", 5 * 1024 * 1024 + 3)),
     (CLIP, "voice.wav", "application/octet-stream", _payload(b"RIFF", 64 * 1024)),
-])
+], ids=["png", "jpeg", "mp4", "wav"])  # without ids pytest puts the megabytes into the test's name
 def test_a_streamed_file_is_stored_byte_for_byte_like_its_json_twin(client, path, name, mime, data):
     streamed, legacy = (send(client, path, name, data, mime) for send in (_multipart, _json))
 

@@ -7,7 +7,8 @@ import pytest
 import approval.gate as approval_module
 from approval import context as approval_context
 from approval.context import reset_current_session_key, set_current_session_key
-from approval.detection.patterns import detect_chained_command_keys, detect_dangerous_command
+from approval.detection.chained_commands import detect_chained_command_keys
+from approval.detection.patterns import detect_dangerous_command
 from approval.gate import approve_permanent, approve_session, check_all_command_guards, check_dangerous_command
 
 SESSION = "chained-commands"

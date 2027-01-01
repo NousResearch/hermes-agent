@@ -108,7 +108,10 @@ def _write_raw_config_leaf(config_path: Path, keys: tuple, value) -> None:
     atomic_config_write(config_path, raw)
 
 
-def _preview(text: str, limit: int = 60) -> str:
+def _preview(platform, text: str, limit: int = 60) -> str:
+    """Quote of a /bg or /btw prompt. Scrubbed before it is cut: half a key matches no pattern."""
+    from gateway.run import _sanitize_gateway_final_response
+    text = _sanitize_gateway_final_response(platform, text, replace_errors=False)
     return text[:limit] + ("..." if len(text) > limit else "")
 
 
@@ -661,13 +664,13 @@ class GatewaySlashCommandsMixin(
         chat's session started are killed too (never another chat's: ``gateway/stop_processes.py``)."""
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
         from gateway.run import _AGENT_PENDING_SENTINEL, _INTERRUPT_REASON_STOP
-        from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
+        from gateway.stop_processes import chat_process_ids, runs_a_stop_may_end, stop_chat_processes, stopped_reply
         source = event.source
         initial_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         initial_run_key = chat_running_key(self, initial_key)
         pre_keys = [initial_key, initial_run_key]
         deferred_fallback_ids: dict[str, str] = {}
-        pre_fallback = self._chat_scoped_run_keys(source, self._same_chat_runs(source, initial_key))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        pre_fallback = self._chat_scoped_run_keys(source, runs_a_stop_may_end(self, event, self._same_chat_runs(source, initial_key)))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         # Snapshot answerable confirmation IDs, pre-existing idle resume targets, and live fallback
         # run identities before the first await so a later replacement or shutdown mark is never hit.
         pre_confirm_ids = self._snapshot_slash_confirm_ids(event, *pre_keys, *pre_fallback)
@@ -715,7 +718,7 @@ class GatewaySlashCommandsMixin(
         # it is the set to act on — acting on the sibling subset alone would reply "Stopped" while a
         # same-thread run under a differently shaped key kept going. See `_chat_scoped_run_keys` for
         # the shapes and isolation bounds; both tiers are authorization-gated.
-        runs = self._same_chat_runs(source, session_key)
+        runs = runs_a_stop_may_end(self, event, self._same_chat_runs(source, session_key))
         sibling_keys = self._sibling_thread_run_keys(source, runs)
         fallback_keys = self._chat_scoped_run_keys(source, runs)
         # Reason is per-stop, not per-key: a stop that only ever had thread siblings keeps its own
@@ -957,14 +960,15 @@ class GatewaySlashCommandsMixin(
         return {}
 
     async def _handle_help_command(self, event: MessageEvent) -> str:
-        """Handle /help — list available commands; ``/help <page>`` is the paginated full list."""
+        """Handle /help — list available commands; ``/help <page>`` is the paginated full list.
+        A ``TextReply``, like the other skill lists: a file named in a description is not sent."""
         args = event.get_command_args().strip()
         # A page is the full listing, its own ``help-pages`` permission; without it the one-page help.
         paged = args.isdigit() and not self._check_slash_access(event.source, "help-pages")
         page_size = 15 if event.source.platform == Platform.TELEGRAM else 20  # Telegram messages are shorter
         options = {"page_size": page_size, **self._catalog_options(event)}
-        return self._telegramized_command_reply(
-            event, _execute("help", args=args if paged else "", options=options).text)
+        return TextReply(self._telegramized_command_reply(
+            event, _execute("help", args=args if paged else "", options=options).text))
 
     async def _handle_set_home_command(self, event: MessageEvent) -> str:
         """Handle /sethome command -- set the current chat as the platform's home channel."""
@@ -1186,11 +1190,17 @@ class GatewaySlashCommandsMixin(
         stat = result.get("stat", "")
         diff = result.get("diff", "")
         untracked = result.get("untracked", [])
-        if result.get("empty") or (not stat and not diff and not untracked):
+        staged_stat, staged_diff = result.get("staged_stat", ""), result.get("staged_diff", "")
+        if result.get("empty") or (not stat and not diff and not untracked and not staged_stat):
             return t("gateway.diff.no_changes")
         out: list[str] = []
+        if staged_stat:  # the working-mode view's staged section, then label the rest as unstaged
+            out.append(f"**{t('cli.commands.diff.label_staged')}:**\n```\n{staged_stat}\n```")
+            if not stat_only and staged_diff:
+                out.append(self._fenced_truncated_diff(staged_diff))
         if stat:
-            out.append(f"```\n{stat}\n```")
+            label = f"**{t('cli.commands.diff.label_working')}:**\n" if staged_stat else ""
+            out.append(f"{label}```\n{stat}\n```")
         if untracked:
             shown = "\n".join(f"+ {rel}" for rel in untracked[:15])
             more = t("gateway.diff.more_untracked", count=len(untracked) - 15) if len(untracked) > 15 else ""
@@ -1225,15 +1235,18 @@ class GatewaySlashCommandsMixin(
         """Handle /bg <prompt> — run a prompt in a background thread with its own session; the
         result is sent to the same chat without touching the active session's history."""
         prompt = event.get_command_args().strip()
-        if not prompt:
+        # Only the sender's own voice note can be the prompt, never a recording they replied to.
+        spoken = [path for path in self._pending_event_audio_paths(event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                  if event.media_origin.get(path) != "quoted"]
+        if not prompt and not spoken:
             return t("gateway.background.usage")
         task_id = f"bg_{datetime.now().strftime('%H%M%S')}_{os.urandom(3).hex()}"
         task = self._track_background_task(self._run_background_task(
             prompt, event.source, task_id, event_message_id=self._reply_anchor_for_event(event),
-            # Forward image/audio attachments so the background agent can see them.
-            media_urls=list(event.media_urls or []), media_types=list(event.media_types or [])))
+            event=event))  # its attachments: a voice note alone can be the prompt
         record_bg_run(self, task, task_id, self._session_key_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        return t("gateway.background.started", preview=_preview(prompt), task_id=task_id)
+        return t("gateway.background.started", task_id=task_id,
+                 preview=_preview(event.source.platform, prompt or t("gateway.background.voice_prompt")))
 
     async def _handle_btw_command(self, event: MessageEvent) -> str:
         """Handle /btw <question> — one-shot auxiliary LLM call on a transcript snapshot; live history
@@ -1271,10 +1284,11 @@ class GatewaySlashCommandsMixin(
             parent_agent = None
         _thread_metadata = self._reply_metadata(event)
         adapter = self._delivery_adapter_for(source)
-        preview = _preview(question)
+        preview = _preview(source.platform, question)
 
         async def _run_side_question() -> None:
             from agent.side_question import answer_side_question
+            from gateway.run import _sanitize_gateway_final_response
             try:
                 answer = await asyncio.to_thread(
                     answer_side_question, question, history_snapshot,
@@ -1282,9 +1296,12 @@ class GatewaySlashCommandsMixin(
                 reply = t("gateway.btw.answer", preview=preview, answer=answer or "")
             except Exception as e:
                 logger.warning("/btw side question failed: %s", e)
-                reply = t("gateway.btw.failed", preview=preview, error=str(e))
+                # Before the header goes on: a provider error is recognised by how its text starts.
+                reply = t("gateway.btw.failed", preview=preview,
+                          error=_sanitize_gateway_final_response(source.platform, str(e)))
             if adapter is not None:
-                await adapter.send(source.chat_id, reply, metadata=_thread_metadata)
+                await adapter.send(source.chat_id, _sanitize_gateway_final_response(source.platform, reply),
+                                   metadata=_thread_metadata)
 
         task = self._track_background_task(_run_side_question())
         record_job(task, session_entry.session_key)
@@ -1360,8 +1377,13 @@ class GatewaySlashCommandsMixin(
         """Handle /yolo — toggle dangerous command approval bypass for this session only. The flag is
         persisted on the routing entry so it survives a gateway restart."""
         from approval.gate import is_session_yolo_enabled
-        from approval.yolo import toggle_session_yolo
+        from approval.yolo import parse_yolo_arg, toggle_session_yolo
+        from gateway.session_approval_mode import publish_session_yolo
         from gateway.slash_access import policy_for_runner_source
+        try:
+            choice = parse_yolo_arg(event.get_command_args())
+        except ValueError as usage:
+            return EphemeralReply(str(usage))
         session_key = self._session_key_for_source(event.source)
         persisted, persist = False, None
         if (store := self.session_store) is not None:
@@ -1372,7 +1394,7 @@ class GatewaySlashCommandsMixin(
         # state actually written: a toggle re-reading the flag after a concurrent turn-off would turn
         # it on unchecked. Only switching ON is gated: OFF is the safe direction, and refusing it
         # would strand a bypass already on in a now-refused chat.
-        enable = not (persisted or is_session_yolo_enabled(session_key))
+        enable = not (persisted or is_session_yolo_enabled(session_key)) if choice is None else choice
         if enable:
             # The central slash gate can expose /yolo to non-admins via user_allowed_commands, so
             # enforce admin again at this side-effect boundary, as /approvals does.
@@ -1386,6 +1408,7 @@ class GatewaySlashCommandsMixin(
                 return EphemeralReply(t("gateway.yolo.shared_refused"))
         # Off the loop: the persist is a routing-store write (thread-safe, like AsyncSessionStore's calls).
         await asyncio.to_thread(toggle_session_yolo, session_key, enabled=enable, persist=persist)
+        await asyncio.to_thread(publish_session_yolo, self, session_key)
         return EphemeralReply(t("gateway.yolo.enabled" if enable else "gateway.yolo.disabled"))
 
     async def _handle_verbose_command(self, event: MessageEvent) -> str:
@@ -1603,7 +1626,7 @@ class GatewaySlashCommandsMixin(
                 self._pending_skills_reload_notes = {}
             if session_key:
                 self._pending_skills_reload_notes[session_key] = "\n".join(sections)
-            return "\n".join(lines)
+            return TextReply("\n".join(lines))
         except Exception as e:
             logger.warning("Skills reload failed: %s", e)
             return t("gateway.reload_skills.failed", error=e)
@@ -1623,7 +1646,7 @@ class GatewaySlashCommandsMixin(
             skills = info.get("skills", [])
             desc = info.get("description") or t("gateway.bundles.default_desc", count=len(skills))
             lines += [t("gateway.bundles.item", slug=info["slug"], desc=desc, count=len(skills))] + [f"    · {s}" for s in skills]
-        return "\n".join(lines + ["", t("gateway.bundles.invoke_hint")])
+        return TextReply("\n".join(lines + ["", t("gateway.bundles.invoke_hint")]))
 
     def _blocking_approval_or_stale(self, event: MessageEvent, stale_key: str, none_key: str,
                                     resolve_all: bool = False, choice: str = "once", target: str | None = None,

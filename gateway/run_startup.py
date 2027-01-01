@@ -28,10 +28,12 @@ from gateway.relay.obligation_replay import (
     resolve_obligation_adapter, send_relay_obligation,
 )
 from gateway.session import SessionSource, build_session_key
+from gateway.telegram_identity import conversation_key
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_FATAL_CONFIG_EXIT_CODE,
     is_foreign_startup_conflict, is_global_startup_conflict,
 )
+from gateway.run_first_login import note_first_login_owed, send_start_warnings
 from gateway.run_shutdown import _log_suppressed, _send_error
 from gateway.run_startup_warmup import GatewayStartupWarmupMixin
 from hermes_cli.observability.shared_metrics_busy import note_running_chat_owner
@@ -357,7 +359,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
             sendable.append(row)
         return sendable
 
-    async def _claim_pending_obligations(self) -> list:
+    async def _claim_pending_obligations(self, only=None) -> list:
         """Claim recoverable delivery-ledger rows and clear their ``resume_pending`` flags (pure DB
         work, no sends). Must run INLINE BEFORE ``_schedule_resume_pending_sessions`` and the
         abandonable boot-send task: these sessions already produced their answer, so the resume path
@@ -369,6 +371,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         re-paying for) a turn whose output we hold, regardless of how long the sends ahead of redelivery
         take (#91969). Flood-refused rows adopted inside their wait come back flagged ``adopted``: their
         flags are cleared here too, and ``_redeliver_claimed_obligations`` leaves them to the timer.
+        *only*: claim nothing but what that adapter serves (a claim spends an attempt).
         """
         try:
             from gateway.delivery_ledger import ledger_enabled, sweep_recoverable
@@ -376,7 +379,8 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 return []
             # Claim only rows whose exact transport owner is connected: platform-only filtering would spend
             # a disconnected bot's retry budget because another bot on that platform is online.
-            _adapters_map = getattr(self, "adapters", None) or {}
+            _mine = lambda adapters: {p: a for p, a in (adapters or {}).items() if only is None or a is only}
+            _adapters_map = _mine(getattr(self, "adapters", None))
             _profile_adapters = getattr(self, "_profile_adapters", None) or {}
             _pval = lambda p: getattr(p, "value", str(p))
             _deliverable_targets: set[tuple[str, str | None]] = {(_pval(p), "default") for p in _adapters_map}
@@ -388,7 +392,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 _deliverable_targets.update((_pval(p), None) for p in _adapters_map)
                 _deliverable_targets.update((p, None) for p in _relay_targets)
             for _profile, _adapters in _profile_adapters.items():
-                _deliverable_targets.update((_pval(p), _profile) for p in _adapters)
+                _deliverable_targets.update((_pval(p), _profile) for p in _mine(_adapters))
             claimed = await asyncio.to_thread(
                 sweep_recoverable, None,
                 deliverable_platforms={platform for platform, _ in _deliverable_targets},
@@ -669,6 +673,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
 
     def _startup_retry_entry(self, platform, adapter, platform_config, *, queued: bool = True) -> dict:
         """``_failed_platforms`` entry for a platform that failed at startup (first retry in 30s)."""
+        note_first_login_owed(self, None, platform)
         return self._reconnect_queue_entry(platform, adapter, platform_config, attempts=1, delay=30, queued=queued)
 
     async def _abort_startup_if_shutdown_requested(
@@ -997,7 +1002,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
     # Builtin platforms whose ``<P>_ALLOWED_USERS`` / ``<P>_ALLOW_ALL_USERS`` env vars count as an
     # allowlist / open-access opt-in; plugin platforms are appended at check time.
     _ALLOWLIST_ENV_PLATFORMS = (
-        "TELEGRAM", "DISCORD", "WHATSAPP", "WHATSAPP_CLOUD", "SLACK", "SIGNAL", "EMAIL", "SMS",
+        "TELEGRAM", "DISCORD", "WHATSAPP", "WHATSAPP_CLOUD", "SLACK", "SIGNAL", "EMAIL",
         "MATTERMOST", "MATRIX",
         "BLUEBUBBLES",
     )
@@ -1024,11 +1029,15 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 if e.source == "plugin"]
             allowed_vars += [e.allowed_users_env for e in entries if e.allowed_users_env]
             allow_all_vars += [e.allow_all_env for e in entries if e.allow_all_env]
-        # An API-server/webhook/local-only gateway has no messaging sender to gate, so the
-        # reminder would be unactionable monitoring noise (#115439).
-        non_messaging = {Platform.LOCAL, Platform.API_SERVER, Platform.WEBHOOK}
+        # Surfaces that need no local env allowlist: an API-server/webhook/local-only gateway has
+        # no messaging sender to gate (#115439), and relay-delivered chats are authorized by the
+        # connector before delivery (``RelayAdapter.authorization_is_upstream``), so a relay-only
+        # gateway has no sender this reminder could gate. Any enabled direct messaging platform
+        # alongside them still counts and still warns.
+        not_locally_gated = {Platform.LOCAL, Platform.API_SERVER, Platform.WEBHOOK, Platform.RELAY}
         has_messaging = any(
-            cfg.enabled and platform not in non_messaging for platform, cfg in self.config.platforms.items()
+            cfg.enabled and platform not in not_locally_gated
+            for platform, cfg in self.config.platforms.items()
         )
         if has_messaging and not any(os.getenv(v) for v in allowed_vars) and not any(
             os.getenv(v, "").lower() in {"true", "1", "yes"} for v in allow_all_vars
@@ -1557,6 +1566,8 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         # written first would get a lower row id than them for good.
         with _log_suppressed(logging.WARNING, "Pending-message recovery failed: %s"):
             recover_gateway_pending(self)
+        from gateway.early_attach import replayed
+        replayed(self)
         # Auto-resume restart-interrupted sessions (ledger-answered ones were cleared above); a failed
         # auto-resume stays visible on the next user message.
         self._schedule_resume_pending_sessions()
@@ -1565,9 +1576,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         await recover_gateway_native_sessions(self)
         # Surface state.db init failures to messaging platforms before the user loses data.
         # See #88235.
-        await self._send_session_db_warning_notifications()
-        from gateway.cron_store_notices import install_cron_store_notices
-        install_cron_store_notices(self, asyncio.get_running_loop())
+        await send_start_warnings(self)
         # Resume recovered process watchers. Detach the batch atomically (fresh list, not clear(): a
         # concurrent append during the yield must not be lost); yield every 100 to keep the loop live.
         with _log_suppressed(logging.ERROR, "Recovered watcher setup error: %s"):
@@ -1701,6 +1710,8 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         startup_retryable_errors: list[str] = []
         self._startup_parked_platforms = False  # fresh boot: no platform has failed yet
         self._startup_ownership_conflict = self._startup_secondary_retry_queued = False
+        from gateway.early_attach import open_window
+        open_window(self)
         (
             _aborted, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
         ) = await self._start_prefilter_platforms()
@@ -1889,12 +1900,11 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 logger.debug("Handoff: could not resolve profile namespace", exc_info=True)
         from gateway.session_dm_threads import dm_thread_key_source, session_db_for_source
         store = getattr(self.async_session_store, "_store", self.async_session_store)
-        return build_session_key(
-            dm_thread_key_source(dest.source, extra, lambda: session_db_for_source(store, dest.source)),
-            # Match SessionStore's gateway policy, not a secondary's freshly loaded platform extras.
-            group_sessions_per_user=self.config.group_sessions_per_user,
-            thread_sessions_per_user=self.config.thread_sessions_per_user, profile=handoff_profile,
-        )
+        keyed = dm_thread_key_source(dest.source, extra, lambda: session_db_for_source(store, dest.source))
+        # Match SessionStore's gateway policy, not a secondary's freshly loaded platform extras.
+        return conversation_key(keyed, getattr(store, "_entries", ()), lambda src: build_session_key(
+            src, group_sessions_per_user=self.config.group_sessions_per_user,
+            thread_sessions_per_user=self.config.thread_sessions_per_user, profile=handoff_profile))
 
     async def _handoff_repoint(self, dest, session_key: str, cli_session_id: str):
         """Point the destination route at the handed-off conversation; ``switch_session`` ends the

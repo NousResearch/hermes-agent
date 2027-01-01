@@ -621,6 +621,19 @@ def request_write_tier(api_kwargs: Any, usage: Any, *, provider: str, base_url: 
                          base_url=base_url, api_mode=api_mode, model=model)
 
 
+def sent_write_tier(agent: Any) -> Optional[str]:
+    """:func:`declared_write_tier` for the request the agent just had answered, without folding the reply into
+    the clock again: the MoA aggregator's own route and attempt win here as in :func:`record_cache_response`."""
+    route, attempt = _moa_destination(agent)
+    if route is None:
+        route = {"provider": agent.provider, "model": agent.model, "base_url": agent.base_url,
+                 "api_mode": agent.api_mode}
+    return _attempt_tier(
+        attempt or getattr(agent, "_prompt_cache_attempt", None) or {}, 1,
+        provider=route.get("provider") or agent.provider or "", base_url=route.get("base_url") or "",
+        api_mode=route.get("api_mode") or "", model=route.get("model") or agent.model or "")
+
+
 def requested_cache_tier(api_kwargs: Any, *, provider: str, base_url: str, api_mode: str,
                          model: str) -> Optional[str]:
     """The tier a request's writes go to once it is sent, before its reply says anything: what its payload
@@ -630,7 +643,12 @@ def requested_cache_tier(api_kwargs: Any, *, provider: str, base_url: str, api_m
 
 def _payload_tier(api_kwargs: Any, write_tokens: int, *, provider: str, base_url: str, api_mode: str,
                   model: str) -> Optional[str]:
-    attempt = attempt_facts(api_kwargs) or {}
+    return _attempt_tier(attempt_facts(api_kwargs) or {}, write_tokens, provider=provider, base_url=base_url,
+                         api_mode=api_mode, model=model)
+
+
+def _attempt_tier(attempt: dict[str, Any], write_tokens: int, *, provider: str, base_url: str, api_mode: str,
+                  model: str) -> Optional[str]:
     route_class = classify_route(provider=provider, base_url=base_url, api_mode=api_mode, model=model,
                                  has_markers=attempt.get("marker_ttl") is not None, retention=attempt.get("retention"))
     requested = attempt.get("marker_ttl") or _openai_options(attempt, route_class)[0]

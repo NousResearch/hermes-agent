@@ -1,6 +1,7 @@
 import { Codicon, host } from '@hermes/plugin-sdk'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
+import { togglePaneReveal } from '@/components/pane-shell'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { RowButton } from '@/components/ui/row-button'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -127,6 +128,7 @@ function LiveScreenRow({ mark, screen }: { mark: 'needs-input' | 'working'; scre
                 onBlur={event => !card.current?.contains(event.relatedTarget) && preview.close()}
                 onClick={() => {
                   preview.close()
+                  togglePaneReveal('sessions', 'close')
                   void open()
                 }}
                 // Only focus the keyboard brought: a click, or the window coming back to the front,

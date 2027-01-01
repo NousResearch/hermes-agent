@@ -20,7 +20,7 @@ from .adapters import _public_url
 if TYPE_CHECKING:
     from hermes_sdk import CommandContext
     from hermes_sdk.projection import Json
-    from hermes_sdk.services import BackendInfo
+    from hermes_sdk.services import BackendInfo, TaskChoice
     from .activation import Registrar
 
 _EDIT_ATTEMPTS = 5
@@ -173,6 +173,7 @@ def _choose(user_config: dict[str, Any], family: str, key: str, capabilities: tu
     """Write the selection as `hermes tools` does, dropping the old flag that would outrank it. Refused when
     Hermes would still run something else."""
     from hermes_cli.config_effective import _effective
+    from tools.tool_backend_helpers import drop_overriding_gateway_flag
     from utils import is_truthy_value
 
     spec = _FAMILIES[family]
@@ -180,7 +181,7 @@ def _choose(user_config: dict[str, Any], family: str, key: str, capabilities: tu
     before = section if isinstance(section, dict) else {}
     after = {**before, spec.selection: key}
     if family != "delegation":
-        after.pop("use_gateway", None)
+        drop_overriding_gateway_flag(after)
         _refuse_pinned(before, after, spec.section)
         # Judged as Hermes will read it, `${VAR}`s expanded and pins applied; the file keeps what the user wrote.
         effective = _effective({spec.section: after}).get(spec.section)
@@ -289,6 +290,21 @@ class HostBackends:
                                   if self._owns("delegation_provider", key)}
         return deepcopy(public)
 
+    def task_choices(self, family: str) -> tuple["TaskChoice", ...]:
+        from agent.delegation_backends import offered_task_parameters
+        from hermes_sdk.services import TaskChoice
+        from .policy import owner_profile_scope
+
+        _delegation_only(family)
+        with owner_profile_scope(self._home()):  # a backend may need the profile's own key to be available
+            parameters = offered_task_parameters()
+        choices = []
+        for name, schema in parameters.items():
+            values, description = schema.get("enum"), schema.get("description")
+            if isinstance(values, list) and values and all(isinstance(value, str) for value in values):
+                choices.append(TaskChoice(name, tuple(values), description if isinstance(description, str) else ""))
+        return tuple(choices)
+
     def config(self, name: str, *, family: str = "delegation") -> dict[str, "Json"]:
         from hermes_cli.config import read_user_config_raw
 
@@ -358,6 +374,17 @@ def _info(row: "BackendInfo | Mapping[str, Json]") -> "BackendInfo":
                        tuple(str(k) for k in keys) if isinstance(keys, list) else ())
 
 
+def _choice(row: "TaskChoice | Mapping[str, Json]") -> "TaskChoice":
+    """A task choice; from the plugin host it arrives as a field mapping."""
+    from hermes_sdk.services import TaskChoice
+
+    if isinstance(row, TaskChoice):
+        return row
+    values = row.get("values")
+    return TaskChoice(str(row["parameter"]), tuple(str(v) for v in values) if isinstance(values, (list, tuple)) else (),
+                      str(row.get("description") or ""))
+
+
 class PluginBackends:
     """`hermes_sdk.services.Backends` over `ctx.backends` (in process, or the host facade)."""
 
@@ -376,6 +403,9 @@ class PluginBackends:
 
     def section(self, family: str) -> Mapping[str, "Json"]:
         return self._ctx.backends.section(family)
+
+    def task_choices(self, family: str = "delegation") -> tuple["TaskChoice", ...]:
+        return tuple(_choice(row) for row in self._ctx.backends.task_choices(family))
 
     def config(self, name: str, *, family: str = "delegation") -> Mapping[str, "Json"]:
         return self._ctx.backends.config(name, family=family)
@@ -412,6 +442,10 @@ class _Backends:
     def section(self, family: str):
         self._check()
         return self._inner.section(family)
+
+    def task_choices(self, family: str = "delegation"):
+        self._check()
+        return self._inner.task_choices(family)
 
     def config(self, name: str, *, family: str = "delegation"):
         self._check()

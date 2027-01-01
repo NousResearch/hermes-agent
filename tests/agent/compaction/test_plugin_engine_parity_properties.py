@@ -95,11 +95,13 @@ def _hosted(engine: ContextEngine, home: Path) -> Any:
 
 def _overflow_agent(engine: Any) -> SimpleNamespace:
     return SimpleNamespace(model="m", provider="p", api_mode="chat_completions", base_url="https://example.invalid",
-                           context_compressor=engine, _buffer_vprint=lambda *a: None, log_prefix="", session_id="s")
+                           context_compressor=engine, _buffer_vprint=lambda *a: None, log_prefix="", session_id="s",
+                           api_key="", tools=None)
 
 
 def _adopt(engine: Any, stated: int, old_ctx: int) -> int | None:
-    recovery = cast(Any, SimpleNamespace(agent=_overflow_agent(engine), approx_tokens=old_ctx))
+    recovery = cast(Any, SimpleNamespace(agent=_overflow_agent(engine), approx_tokens=old_ctx,
+                                         request_tokens=lambda: old_ctx))
     return _adopt_provider_context_limit(recovery,
                                          f"maximum context length is {stated} tokens", old_ctx)
 

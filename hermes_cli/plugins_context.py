@@ -512,6 +512,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         _facade().logger.debug("Plugin %s registered on_unload callback", self.manifest.name)
         return handle
 
+    def _on_released(self, callback: Callable[[], None]) -> PluginRegistration:
+        """:meth:`on_unload` for what this load's hooks and middleware need to run (an SDK activation's services):
+        a forced sweep delivers them until it ends, so *callback* runs then and not at the unload."""
+        return self._track(
+            "on_unload", "released", lambda: self._manager._after_kept_callbacks(callback) or callback())
+
     def spawn_task(self, coro, *, name: Optional[str] = None) -> asyncio.Task:
         """Spawn a supervised asyncio task; unload/force reload cancels it. Needs a running loop."""
         if not _facade().asyncio.iscoroutine(coro):
@@ -975,9 +981,11 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     ) -> PluginRegistration | None:
         """``create`` builds one transport per gateway adapter; in the host it returns a hosted proxy.
         ``required_env`` names must be in the manifest. ``declared`` is the rest of the declaration
-        (``hermes_cli.plugin_sdk.platform_entry``)."""
-        from hermes_cli.plugin_sdk.platform_entry import platform_entry, required_env_names
+        (``hermes_cli.plugin_sdk.platform_entry``). A webhook needs a bundled or reviewed catalog plugin."""
+        from hermes_cli.plugin_sdk.platform_entry import platform_entry, required_env_names, webhook_refusal
 
+        if why := webhook_refusal(self.manifest, declared["traits"], self._manager.owner_home):
+            raise self._refuse(f"platform '{name}' with a webhook: {why}")
         factory, fields = platform_entry(name, label, create, **declared)
         fields["required_env"] = required_env_names(self.manifest, required_env)
         return self.register_platform(name, label, factory, available, **fields)

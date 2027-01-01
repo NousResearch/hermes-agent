@@ -187,6 +187,7 @@ _SDK_DOC_SOURCES = frozenset({
     "cron/blueprint_catalog.py",
     "cron/execution_identity.py",
     "gateway/platform_adapter.py",
+    "gateway/platforms/access_policy_mixin.py",
     "gateway/platforms/base.py",
     "gateway/platforms/plugin.py",
     "gateway/platforms/session_model.py",
@@ -422,6 +423,7 @@ _UPDATE_PIPELINE = (
     "hermes_cli/_scan_venv_blockers.py",
     "hermes_cli/dashboard_procs.py",
     "hermes_cli/desktop_update",  # desktop_update_verify
+    "hermes_cli/desktop_parked_update.py",  # a rebuilt app that waits for the running one to quit
     "hermes_cli/gateway.py",  # fleet restart / verify
     "hermes_cli/gateway_systemd_unit_text.py",  # the unit text gateway.py generates
     "hermes_cli/gateway_windows",  # Windows pause / resume
@@ -497,8 +499,10 @@ _UPDATE_DEPENDENCIES = (
     "hermes_cli/memory_provider_migration.py",
     "hermes_cli/left_core_migration/",  # source_build migrates plugins that left core
     "hermes_cli/default_plugins.py",  # the update tail and boot bootstrap install catalog defaults
+    "hermes_cli/config_backups.py",  # post_update secures and restores its migration backups through it
     "hermes_cli/config_version_stamp.py",  # post_update converts legacy AGENT_BROWSER_* before stamping
     "hermes_cli/web_build_limits.py",  # source_build caps the dashboard Node build
+    "hermes_cli/web_routers/update_wait.py",  # source_active_work lists local work before the handoff
     "hermes_cli/desktop_console.py",
     "hermes_cli/bundled_app.py",
     "hermes_cli/gui_uninstall.py",
@@ -539,6 +543,7 @@ _UPDATE_DEPENDENCIES = (
     "hermes_platform/resolver/__init__.py",  # update_cmd_commit's interpreter lookup
     "hermes_platform/resolver/base.py",
     "hermes_platform/resolver/core.py",
+    "hermes_platform/resolver/windows_system.py",  # the Windows pause's taskkill and sc
     "hermes_platform/resolver/git.py",  # macOS CLT git guard used by _subprocess_compat and source_check
     "agent/curator.py",
     "plugins/memory/__init__.py",
@@ -689,6 +694,7 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "scripts/install.sh",
         "hermes_cli/update_",
         "hermes_cli/main_desktop",  # the entry point and the main_desktop_* siblings it imports
+        "hermes_cli/desktop_parked_update.py",
         *_DESKTOP_BUILD_ENTRY_POINTS,
         *_UPDATE_DEPENDENCIES,
         # Pipeline modules the Desktop build entry points import directly.
@@ -897,22 +903,41 @@ def _pull_request_number() -> str | None:
     return str(number) if number else None
 
 
-def _gh_lines(*args: str) -> list[str] | None:
-    """Run ``gh`` and return its stdout lines, or ``None`` when it fails."""
+def _stdout(*command: str) -> str | None:
     try:
         completed = subprocess.run(
-            ["gh", *args],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=30,
+            command, check=False, capture_output=True, encoding="utf-8", errors="surrogateescape",
+            stdin=subprocess.DEVNULL, timeout=30,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if completed.returncode != 0:
-        return None
+    return completed.stdout if completed.returncode == 0 else None
+
+
+def _gh_lines(*args: str) -> list[str] | None:
+    """Run ``gh`` and return its stdout lines, or ``None`` when it fails."""
+    out = _stdout("gh", *args)
     # TSV paths can contain spaces and Unicode line separators. Only LF ends a row.
-    return [line for line in completed.stdout.split("\n") if line.strip()]
+    return None if out is None else [line for line in out.split("\n") if line.strip()]
+
+
+def _merge_commit_changed_files() -> list[str] | None:
+    """The PR's files from the merge commit CI checked out, for when the API gives no answer: its hourly
+    quota is shared by every run in the repo. A rename is a removal plus an addition here, which names both
+    paths without fetching file contents."""
+    # ``cat-file``, not ``rev-list``: a depth-1 checkout hides the parents from history walks.
+    commit = _stdout("git", "cat-file", "-p", "HEAD") or ""
+    parents = [line.split()[1] for line in commit.split("\n\n")[0].split("\n") if line.startswith("parent ")]
+    if len(parents) != 2 or parents[1] != os.environ.get("HEAD_SHA"):
+        return None
+    if _stdout("git", "fetch", "--no-tags", "--filter=blob:none", "--depth=1", "origin", parents[0]) is None:
+        return None
+    out = _stdout("git", "diff-tree", "-r", "-z", "--no-renames", "--name-status", parents[0], "HEAD")
+    if out is None:
+        return None
+    fields = out.split("\0")
+    statuses = {"A": "added", "D": "removed"}
+    return [f"{path}\t\t{statuses.get(status, 'modified')}" for status, path in zip(fields[::2], fields[1::2])]
 
 
 def pull_request_changed_files() -> list[str] | None:
@@ -925,7 +950,8 @@ def pull_request_changed_files() -> list[str] | None:
 
     The pull-request files endpoint already knows the PR's files (it is how
     this action used to classify), so use it as a fallback on pull_request
-    events only. Push/dispatch keep the empty-diff fail-open.
+    events only, and the checkout itself when that fails too. Push/dispatch
+    keep the empty-diff fail-open.
     """
     if os.environ.get("EVENT_NAME") != "pull_request":
         return []
@@ -933,8 +959,9 @@ def pull_request_changed_files() -> list[str] | None:
     pr = _pull_request_number()
     if not repo or not pr:
         return None
-    return _gh_lines("api", "--paginate", f"repos/{repo}/pulls/{pr}/files", "--jq",
-                     '.[] | [.filename, (.previous_filename // ""), (.status // "")] | @tsv')
+    listed = _gh_lines("api", "--paginate", f"repos/{repo}/pulls/{pr}/files", "--jq",
+                       '.[] | [.filename, (.previous_filename // ""), (.status // "")] | @tsv')
+    return _merge_commit_changed_files() if listed is None else listed
 
 
 def pull_request_labels() -> list[str]:
@@ -983,7 +1010,7 @@ def main() -> int:
         if recovered:
             print(
                 f"compare API returned no files; recovered {len(recovered)} "
-                "path(s) from the pull request files endpoint",
+                "path(s) from the pull request files endpoint or the checkout",
                 file=sys.stderr,
             )
             lines = recovered

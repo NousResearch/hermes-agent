@@ -19,6 +19,7 @@ Covers ``plugins/security-guidance/``:
 import importlib.util
 import sys
 import types
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -130,12 +131,50 @@ class TestScanContent:
         mod = _load_plugin_init()
         assert mod._scan_content("/tmp/foo.py", "") == []
 
-    def test_huge_content_skipped(self):
+    def test_huge_content_scans_every_window(self):
         mod = _load_plugin_init()
-        # 1 MB of content with a dangerous pattern at the end — scanner caps
-        # out at _MAX_SCAN_BYTES (256 KB), so this should return [].
-        big = "x" * (1024 * 1024) + "\npickle.load(open('p.pkl', 'rb'))\n"
-        assert mod._scan_content("/tmp/foo.py", big) == []
+        dangerous = "\npickle.load(open('p.pkl', 'rb'))\n"
+        big = "x" * (512 * 1024) + dangerous + "y" * (512 * 1024)
+
+        findings = mod._scan_content("/tmp/foo.py", big)
+
+        assert "pickle_deserialization" in [name for name, _ in findings]
+
+    @pytest.mark.parametrize("shift", (-40, -24, -16, -6, 0, 8))
+    def test_a_write_across_a_window_edge_is_judged_like_a_small_one(self, shift):
+        """The text on both sides of an edge counts: a call cut in two is still found, and a safe call is
+        not reported because the edge hides what makes it safe."""
+        mod = _load_plugin_init()
+        step = mod._SCAN_WINDOW - mod._SCAN_OVERLAP
+        for edge in (step, mod._SCAN_WINDOW):
+            pad = "\n" * (edge + shift)
+            for line in ("x = pickle.loads(blob)", "x = yaml.load(f, Loader=yaml.SafeLoader)", "model.eval()",
+                         "torch.load(path, map_location=device, weights_only=True)"):
+                expected = [name for name, _ in mod._scan_content("/tmp/foo.py", line)]
+                found = [name for name, _ in mod._scan_content("/tmp/foo.py", pad + line + "\n" * mod._SCAN_WINDOW)]
+                assert found == expected, line
+
+    def test_one_search_never_sees_more_than_a_window(self):
+        """Some rules backtrack along a whole line, so the size of one search is what bounds the time."""
+        mod = _load_plugin_init()
+        spans = []
+
+        class Recorder:
+            def search(self, content, start=0, end=None):
+                spans.append((start, len(content) if end is None else min(end, len(content))))
+
+        size = 3 * mod._SCAN_WINDOW
+        assert mod._regex_hits(Recorder(), "x" * size) is False
+        assert max(end - start for start, end in spans) <= mod._SCAN_WINDOW
+        assert spans[0][0] == 0 and spans[-1][1] == size
+        assert all(after[0] < before[1] for before, after in pairwise(spans))
+
+    def test_block_mode_refuses_a_large_write(self, monkeypatch):
+        mod = _load_plugin_init()
+        monkeypatch.setenv("SECURITY_GUIDANCE_BLOCK", "1")
+        content = "x = 1\n" * 100_000 + "import os; os.system(cmd)\n"
+        refusal = mod._on_pre_tool_call(tool_name="write_file", args={"path": "/tmp/foo.py", "content": content})
+        assert refusal["action"] == "block" and "os_system_injection" in refusal["message"]
 
 # ---------------------------------------------------------------------------
 # Hooks

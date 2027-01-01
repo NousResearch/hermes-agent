@@ -35,7 +35,6 @@ import {
   _resetSessionOwnerHintsForTests,
   applyConfiguredDefaultProjectDir,
   applySessionTitle,
-  carryForwardFailedProfileSessions,
   commitWorkspaceCwdForSelectedSession,
   ensureDefaultWorkspaceCwd,
   forgetSessionOwnerHintsForConnection,
@@ -47,7 +46,6 @@ import {
   getSessionOwnerHint,
   getSessionOwnerHints,
   hydrateSessionOwnerHints,
-  keepFailedProfileMeta,
   knownSessionOwner,
   knownSessionProfile,
   lineageAliases,
@@ -77,6 +75,7 @@ import {
   touchSessionActivity,
   workspaceCwdForNewSession
 } from './session'
+import { carryForwardFailedProfileSessions, keepFailedProfileMeta } from './session-failed-profiles'
 import { tombstoneSessions, untombstoneSessions } from './session-removal'
 import {
   $attentionSessionIds,

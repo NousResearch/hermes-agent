@@ -117,18 +117,31 @@ it('reports a failed search instead of presenting it as an empty successful resu
   expect(result.current.pending).toBe(false)
 })
 
-it('keeps ordinary search matches but routes the reserved canonical chat through its dedicated row', async () => {
-  $profiles.set([{ name: 'research', is_default: false }] as typeof $profiles.value)
-  vi.spyOn(api, 'hermesApi').mockResolvedValue({
-    results: [
-      { ...hit, session_id: 'canonical-tip', title: 'Bot Chat' },
-      { ...hit, session_id: 'ordinary', title: 'Bot Chat notes' },
-      { ...hit, session_id: 'untitled', title: null }
-    ]
+it('finds text in each agent\'s own Bot Chat, marked as that agent\'s, and never an archived one (#175123)', async () => {
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  $profiles.set([
+    { name: 'default', is_default: true },
+    { name: 'research', is_default: false }
+  ] as typeof $profiles.value)
+  vi.spyOn(api, 'hermesApi').mockImplementation(async request => {
+    const profile = String(request.path).includes('profile=research') ? 'research' : 'default'
+
+    return {
+      results: [
+        { ...hit, profile, session_id: `bot-${profile}`, title: 'Bot Chat' },
+        { ...hit, archived: true, profile, session_id: `old-bot-${profile}`, title: 'Bot Chat' },
+        { ...hit, profile, session_id: `notes-${profile}`, title: 'Bot Chat notes' }
+      ]
+    }
   })
   const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
   await waitFor(() => expect(result.current.pending).toBe(false))
-  expect(result.current.rows.map(row => row.id)).toEqual(['ordinary', 'untitled'])
+  expect(result.current.rows.map(row => [row.id, row.profile, Boolean(row.bot_chat)])).toEqual([
+    ['bot-default', 'default', true],
+    ['notes-default', 'default', false],
+    ['bot-research', 'research', true],
+    ['notes-research', 'research', false]
+  ])
 })
 
 it('skips unreachable roster agents and queries targetProfile instead of failing search', async () => {

@@ -581,6 +581,11 @@ the stage (white on light), with no shadow, and its resting prompt is the card's
 tertiary ink, not Figma's full ink: a hint in the ink of typed text reads as already typed; Figma's dim second line ("Prompt suggestions or processing...") is template
 copy and is not built, with model/effort as quiet right-aligned text above the input and attachment, microphone, and labeled Send
 controls below. Browser touch targets keep their larger accessibility sizing.
+A new chat's project tab and the card are one outline, like the status tray and the card: the card's
+fill and its hairline in each state, no line between them. The dock paints nothing
+that shows on the page: on a plain page its floor is the page's own layers, on a page with a picture or
+texture (artwork, Backdrop, Glass, another theme's CSS) the transcript fades out behind it instead, and
+an empty chat has neither (`app/chat/stage.css`).
 Gateway menus distinguish connection from inference
 readiness. Simple mode keeps reconnect and lazy recent activity; Advanced adds
 system/restart/logs, with 28px icon controls and destructive restart styling at rest.
@@ -1894,7 +1899,7 @@ Exit fades over 100ms and moves 0.125rem toward the anchor; reduced motion
 disables the exit animation. `OverflowTip` stays on its own longer delay
 (list titles must not trail while scanning). Bubbles use a 0.25rem radius.
 
-**Tooltip placement.** Choose intent through `placement`: `control` above (default), `toolbar` below, `row` to the right, and `left-rail` / `right-rail` inward. Explicit `side` and `align` override the preference. Radix flips and shifts for collisions, keeps the arrow attached, and hides detached triggers. Controls and toolbars use their owning pane as a boundary; row descriptions and rails may extend into the window. Use `boundary="viewport"` for an intentional escape. Short labels size to content; descriptions wrap within 24rem and the available space, in one rounded bubble.
+**Tooltip placement.** Choose intent through `placement`: `control` above (default), `toolbar` below, `row` to the right, and `left-rail` / `right-rail` inward. Explicit `side` and `align` override the preference. Radix flips and shifts for collisions, keeps the arrow attached, and hides detached triggers. Controls and toolbars use their owning pane as a boundary; row descriptions and rails may extend into the window. Use `boundary="viewport"` for an intentional escape. For clipped text inside a row, pass `rowSelector` to `OverflowTip` so the tooltip opens beside the whole row and leaves the row's own buttons uncovered. Short labels size to content; descriptions wrap within 24rem and the available space, in one rounded bubble.
 
 **Slash descriptions.** Keep autocomplete rows single-line and ellipsized, but reveal the complete catalog description to the right of the hovered row. Use the shared bounded tooltip, collision padding, and word wrapping; it must not intercept row selection. Catalog and completion producers preserve the full author-supplied description.
 

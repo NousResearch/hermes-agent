@@ -213,6 +213,9 @@ export const zhOverrides = {
       gatewayConnectionLostDetail: 'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
       machineUpdating: machine => `${machine} 上的 Hermes 正在更新`,
       machineUpdatingDetail: '更新完成后即可再次打开其中的对话。Hermes 会自动重新连接。',
+      gatewayStopped: machine => (machine ? `${machine} 上的 Hermes 已停止` : '该机器上的 Hermes 已停止'),
+      gatewayStoppedDetail: '它是在那台机器上被停止的，因此不会自动重新启动。需要其中的对话时再启动它。',
+      startStoppedGateway: '启动 Hermes',
       gatewaySignInRequired: '需要登录网关',
       machineSignedOut: machine => `已从 ${machine} 退出登录`,
       ipcBridgeUnavailable: '桌面 IPC 桥不可用。'
@@ -261,6 +264,9 @@ export const zhOverrides = {
 
   notifications: {
     region: '通知',
+    providerAuth: {
+      signInExpired: provider => `${provider} 登录已过期。请重新登录。`
+    },
     hide: '隐藏',
     show: '显示',
     more: count => `另外 ${count} 条通知`,
@@ -1769,7 +1775,8 @@ export const zhOverrides = {
         '远程主机上未安装 Hermes。请在远程安装（curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh）或设置 Hermes 路径。',
       sshErrPlatform: '不支持的远程平台。Hermes Desktop 的 SSH 模式支持 Linux、macOS 和 Windows 远程主机。',
       sshRetryPaused: (seconds: number) => `重试已暂停，请在 ${seconds} 秒后重试。`,
-      sshErrTimeout: 'SSH 连接超时。主机可能无法访问或处于休眠状态。',
+      sshErrTimeout:
+        'SSH 连接超时。主机可能无法访问或处于休眠状态。如果使用 SSH 密钥需要批准，请检查是否有待处理的授权请求。',
       sshErrUpdateRequired: '使用 Desktop SSH 连接前，请更新远程主机上的 Hermes。',
       sshErrInteractiveAuth:
         'Tailscale SSH 需要交互式浏览器验证。请在终端运行 `ssh <host> true` 完成验证后重试——Hermes 以非交互方式运行 SSH。',
@@ -2109,6 +2116,9 @@ export const zhOverrides = {
       disconnectInTerminal: '断开连接（在终端中运行移除命令）',
       removeConfirm: provider => `移除 ${provider}？`,
       removeExternalGeneric: provider => `${provider} 由其自身的 CLI 管理 — 请在那里移除。`,
+      openDefaultProfile: '打开默认配置文件的账号',
+      removeInherited: (provider, command) =>
+        `${provider} 的登录保存在默认配置文件中，请在那里断开连接。运行 \`${command}\` 可为本配置文件单独登录。`,
       removeKeyManaged: provider => `${provider} 由 API 密钥配置。请从 API Keys 中移除。`,
       removeTerminalConfirm: (provider, command) => `断开 ${provider}？这将在终端中运行 "${command}" 以清除凭据。`,
       removeTerminalRunning: provider => `正在终端中断开 ${provider}…`,
@@ -2625,7 +2635,10 @@ export const zhOverrides = {
       generatedTag: '生成',
       adoptFailed: '无法领养该宠物。',
       toggleFailed: enabled => `无法${enabled ? '开启' : '关闭'}宠物显示。`,
-      noneAvailable: '暂无可用宠物——请在下方选择一个安装。'
+      noneAvailable: '暂无可用宠物——请在下方选择一个安装。',
+      otherConnection: machine => `此聊天运行在 ${machine} 上。请切换到 ${machine} 以更换其宠物。`,
+      unclearConnection: '无法确定此聊天运行在哪台机器上。请打开其他聊天以更换宠物。',
+      madeElsewhere: machine => `此宠物是在 ${machine} 上制作的。请切换到 ${machine} 以完成它。`
     },
     generatePet: {
       title: '生成宠物',
@@ -2812,6 +2825,8 @@ export const zhOverrides = {
       installedDetail: '填写凭据以完成连接。',
       installFailed: (name: string) => `无法安装 ${name}`,
       lazyOff: '插件自动安装已关闭（security.allow_lazy_installs），因此 Hermes 不会在此安装。',
+      pluginNeedsPackage: module => `此插件需要 Python 包 ${module}，但尚未安装。请更新或重新安装插件，然后重启网关。`,
+      pluginNotLoaded: '无法加载此插件。原因请查看网关日志。',
       runCommand: '在终端中安装：',
     },
     search: '搜索消息平台…',
@@ -3285,6 +3300,7 @@ export const zhOverrides = {
     },
     deliveryLabels: {
       local: '此桌面',
+      inbox: '收件箱',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -3720,6 +3736,8 @@ export const zhOverrides = {
     voiceAccessNextNous: '下次通话：你的 Nous 额度（按秒计费）',
     voiceAccessNextNone: '下次通话：暂不可用。',
     voiceAccessNextPinned: '下次通话：此选项下不可用。请登录，或在上方选择其他选项。',
+    voiceAccessVoiceChatGptOnly: '此语音仅在通过 ChatGPT 登录时可用，通话会改用默认语音。',
+    voiceAccessVoiceIgnored: '此语音无法通过 ChatGPT 登录使用，通话会改用 ChatGPT 的默认语音。',
     voiceEngineChangeFailed: '无法更改语音聊天引擎',
     voiceEngineChainedShort: '语音转文字',
     voiceEngineLiveShort: 'GPT-Live',
@@ -4079,6 +4097,11 @@ export const zhOverrides = {
       noChanges: '没有更改',
       notRepo: '不是 Git 仓库',
       noDiff: '没有可显示的差异',
+      noDiffBecause: {
+        failed: '无法加载更改。',
+        outside: '此文件不在允许显示的文件夹内。',
+        refused: '此文件受保护，无法在此显示。'
+      },
       scopeUncommitted: '未提交',
       scopeBranch: '分支',
       scopeLastTurn: '上一轮',
@@ -4345,6 +4368,7 @@ export const zhOverrides = {
   onboarding: zhOnboarding,
 
   pageDescriptions: {
+    inbox: '你的智能体发来的结果，最新的在最前面。',
     library: '你的智能体生成或保存的图片、文件和链接，都集中在这里。',
     agent: '这个智能体可以做什么、知道什么，以及何时自主工作。',
     providers: '此智能体所依赖的 AI 服务。使用账号登录或添加密钥。',
@@ -4725,6 +4749,10 @@ export const zhOverrides = {
     terminalGatewayRemovedBody: '此终端所在的网关已被移除，无法重新打开。请关闭此标签页。',
     terminalGatewayNoShellBody: '此网关不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。',
     terminalGatewayTooOldBody: '此网关上的 Hermes 版本太旧，不支持远程终端。请在那里更新 Hermes，然后打开新终端。',
+    terminalGatewayUnsupportedSurfaceBody:
+      '那里的 Hermes 以仪表盘方式运行，没有终端。请在那台电脑上运行 `hermes gateway migrate --backends --apply`，然后打开新终端。',
+    terminalGatewayNoTerminalBody:
+      '该地址没有打开终端，也没有说明原因：它可能不提供终端，或那里的 Hermes 版本太旧。请检查地址并在那里更新 Hermes。',
     terminalGatewayUnresolvedBody: 'Desktop 未能加载已保存的网关，此终端暂时无法打开。加载完成后会自动打开。',
     terminalPasteRefused: '浏览器阻止了粘贴。请按 Shift+Insert，或在浏览器设置中允许粘贴后重试。',
     terminalDisconnectedBody: '终端已断开。按 Enter 启动新的 shell；滚动记录会保留。',
@@ -5230,7 +5258,8 @@ export const zhOverrides = {
         session_search: { done: '已搜索历史对话', pending: '正在搜索历史对话' },
         skill_manage: { done: '已更新技能', pending: '正在更新技能' },
         skill_view: { done: '已加载技能', pending: '正在加载技能' },
-        skills_list: { done: '已查看技能', pending: '正在查看技能' }
+        skills_list: { done: '已查看技能', pending: '正在查看技能' },
+        text_to_speech: { done: '已生成语音', pending: '正在生成语音' }
       },
       actions: {
         read: '已读取',
@@ -5388,6 +5417,8 @@ export const zhOverrides = {
     regenerateFailed: '重新生成失败',
     editFailed: '编辑失败',
     editTurnUnavailable: '此回合已不在服务器历史中（可能已被压缩移除）。',
+    rewindTargetUnknown:
+      'Hermes 在已保存的聊天中找不到这条消息，因此未做任何更改。请稍后重试。',
     resumeFailed: '恢复失败',
     readOnlyTranscriptTitle: '已以只读方式打开',
     readOnlyTranscriptBody:

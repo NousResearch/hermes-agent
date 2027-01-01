@@ -1,6 +1,7 @@
 import { SLASH_COMMAND_RE } from '@hermes/shared'
 import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
 
+import { isUnfinishedCronRun } from '@/app/cron/open-cron-run'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { translateNow, useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
@@ -204,7 +205,8 @@ export function useComposerSubmit({
     attachments?: ComposerAttachment[],
     displayKind?: 'hidden',
     target?: Parameters<ChatBarProps['onSubmit']>[1],
-    onRejected?: (scope: string | null, submissionId: string) => void
+    onRejected?: (scope: string | null, submissionId: string) => void,
+    onSettled?: (accepted: boolean) => void
   ) => {
     // A new chat rotates the active draft key. Keep the sending chat's key for
     // late results while the submit contract still uses null before session creation.
@@ -354,8 +356,13 @@ export function useComposerSubmit({
         if (accepted === false) {
           rejected()
         }
+
+        onSettled?.(accepted !== false)
       })
-      .catch(rejected)
+      .catch(() => {
+        rejected()
+        onSettled?.(false)
+      })
       .finally(() => outgoing?.retire())
   }
 
@@ -374,7 +381,9 @@ export function useComposerSubmit({
 
   useLayoutEffect(
     () =>
-      onComposerSubmitRequest(({ surfaceId: requestedSurfaceId, target, text, displayKind }) => {
+      onComposerSubmitRequest(detail => {
+        const { surfaceId: requestedSurfaceId, target, text, displayKind } = detail
+
         if (
           target === scope.target &&
           surfaceId !== null &&
@@ -385,6 +394,7 @@ export function useComposerSubmit({
         ) {
           const current = externalSubmitRef.current
           const queueKey = activeQueueSessionKeyRef.current
+          detail.accepted = true
 
           // External requests contain only text; the unsent draft and its attachments stay in the composer.
           const enqueue = (key: string | null = queueKey, id?: string) =>
@@ -410,13 +420,13 @@ export function useComposerSubmit({
             // visible request goes to the queue (sendable, editable), never over the user's draft:
             // under its own submission id (a rejection can follow an uncertain delivery, and the
             // owner dedupes by id) and in the scope the send landed in.
-            current.dispatchSubmit(
-              text,
-              [],
-              displayKind,
-              undefined,
-              displayKind ? () => {} : (scope, id) => enqueue(scope ?? queueKey, id)
-            )
+            if (displayKind) {
+              detail.accepted = new Promise(resolve =>
+                current.dispatchSubmit(text, [], displayKind, undefined, () => {}, resolve)
+              )
+            } else {
+              current.dispatchSubmit(text, [], undefined, undefined, (scope, id) => enqueue(scope ?? queueKey, id))
+            }
 
             return
           }
@@ -424,17 +434,20 @@ export function useComposerSubmit({
           // A hidden note never becomes a user turn: it rides session.steer into
           // the model's next tool result, and keeps its kind if it has to queue.
           if (displayKind) {
-            if (current.onSteerHidden) {
-              void Promise.resolve(current.onSteerHidden(text))
-                .then(accepted => {
-                  if (!accepted) {
-                    enqueue()
-                  }
-                })
-                .catch(() => enqueue())
-            } else {
+            const queueHidden = () => {
+              // A scheduled run still working refuses whatever waited behind it: say so now.
+              if (isUnfinishedCronRun(queueKey)) {
+                return false
+              }
+
               enqueue()
+
+              return true
             }
+
+            detail.accepted = current.onSteerHidden
+              ? Promise.resolve(current.onSteerHidden(text)).then(accepted => accepted || queueHidden(), queueHidden)
+              : queueHidden()
 
             return
           }

@@ -1734,10 +1734,10 @@ export function isBotChatSession(sessionId: null | string | undefined): boolean 
 }
 
 /** Pane/runtime caches use bare stored IDs: never retarget an open surface to another gateway's
- * same-ID session. Only a cross-profile list asks (the redesign, or classic's All Profiles); one
- * profile's list opens as main does. A verdict only: internal opens refuse quietly, the user's says why. */
-export function sessionOwnerOpenable(storedSessionId: string, owner?: SessionProfileRoute): boolean {
-  if (!owner?.connectionId || $sessionListProfileScope.get() !== ALL_PROFILES) {
+ * same-ID session. Only a cross-profile list (the redesign, classic's All Profiles) and a link (`anyList`)
+ * ask; one profile's list opens as main does. A verdict only: just the user's own open says why. */
+export function sessionOwnerOpenable(storedSessionId: string, owner?: SessionProfileRoute, anyList = false): boolean {
+  if (!owner?.connectionId || (!anyList && $sessionListProfileScope.get() !== ALL_PROFILES)) {
     return true
   }
 

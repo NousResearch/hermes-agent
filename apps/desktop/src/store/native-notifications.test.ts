@@ -18,7 +18,8 @@ import {
   respondToApprovalAction,
   sendTestNativeNotification,
   setNativeNotifyEnabled,
-  setNativeNotifyKind
+  setNativeNotifyKind,
+  takeAnnouncedTurn
 } from './native-notifications'
 import { __resetNativeNotifyBaselineForTests, markNativeNotifyBaseline } from './notify-baseline'
 import { $approvalRequest, APPROVAL_RESPOND_REQUEST_TIMEOUT_MS, clearAllPrompts, setApprovalRequest } from './prompts'
@@ -440,6 +441,26 @@ describe('respondToApprovalAction', () => {
     await respondToApprovalAction('bg', 'approve')
 
     expect(request).not.toHaveBeenCalled()
+  })
+})
+
+describe('takeAnnouncedTurn', () => {
+  it('answers for the reply that was just announced, never for a later message in that chat', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+    const finish = () => dispatchNativeNotification({ kind: 'turnDone', sessionId: 'bot-chat', title: 'Finished' })
+
+    try {
+      setActiveSessionId('bot-chat')
+      expect(finish()).toBe(true)
+      expect([takeAnnouncedTurn(['bot-chat', undefined]), takeAnnouncedTurn(['bot-chat'])]).toEqual([true, false])
+
+      now.mockReturnValue(1_010_000)
+      expect(finish()).toBe(true)
+      now.mockReturnValue(1_010_000 + 3_600_000)
+      expect(takeAnnouncedTurn(['bot-chat'])).toBe(false)
+    } finally {
+      now.mockRestore()
+    }
   })
 })
 

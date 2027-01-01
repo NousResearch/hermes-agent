@@ -1,22 +1,37 @@
 import { blobToDataUrl } from '@/app/session/hooks/use-prompt-actions/utils'
-import { type ResolvedOwner, transcribeAudio } from '@/hermes'
+import { type ResolvedOwner, resolveOwnerNow, transcribeAudio } from '@/hermes'
 import { assertOwnerSttEnabled } from '@/lib/stt-gate'
-import { transcribeAudioClientDirect } from '@/lib/voice-client-direct'
+import { DirectSttError, transcribeAudioClientDirect } from '@/lib/voice-client-direct'
 
-/** One dictation clip to text for a surface with no transcription of its own
- *  (a session tile, a plugin's text field): client-direct first (the profile's
- *  own STT provider, no gateway audio hop), the gateway relay when the provider
- *  is not client-callable. Same ladder as the main composer's
- *  `transcribeVoiceAudio`. `owner` is the recording's owner, resolved when its
- *  mic opened; its speech-to-text switch gates the take like the composer's. */
-export async function transcribeVoiceClip(audio: Blob, owner?: ResolvedOwner, handsFree = false): Promise<string> {
+/** One recorded take, pinned to the connection and profile that opened the mic.
+ *  `handsFree`: an open-mic take, on whichever path writes it down. */
+export async function transcribeVoiceClip(
+  audio: Blob,
+  owner: ResolvedOwner = resolveOwnerNow(),
+  handsFree = false
+): Promise<string> {
   await assertOwnerSttEnabled(owner)
 
-  const direct = await transcribeAudioClientDirect(audio, owner, handsFree)
+  // Some recorders label M4A as mp4a-latm. Without a known type the direct upload gets
+  // a .mp4a-latm filename and the gateway writes a .webm. Preserve the bytes on both paths.
+  const clip = audio.type.split(';')[0] === 'audio/mp4a-latm' ? audio.slice(0, audio.size, 'audio/m4a') : audio
 
-  if (direct !== null) {
-    return direct
+  try {
+    const direct = await transcribeAudioClientDirect(clip, owner, handsFree)
+
+    if (direct !== null) {
+      return direct
+    }
+  } catch (error) {
+    if (!(error instanceof DirectSttError) || !error.canRelay) {
+      throw error
+    }
+
+    // Log only the failure category. A provider's response can contain private data.
+    console.warn(`[voice-stt] direct transcription failed (${error.reason}), trying the recording's gateway`)
+    // The owner may have switched STT off while the direct request was pending.
+    await assertOwnerSttEnabled(owner)
   }
 
-  return (await transcribeAudio(await blobToDataUrl(audio), audio.type, owner, handsFree)).transcript
+  return (await transcribeAudio(await blobToDataUrl(clip), clip.type, owner, handsFree)).transcript
 }

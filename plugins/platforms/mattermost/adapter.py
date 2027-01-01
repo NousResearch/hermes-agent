@@ -652,6 +652,9 @@ class MattermostAdapter(BasePlatformAdapter):
                 return
         # Thread support: replies use root_id; in thread mode a top-level channel post is itself a valid root.
         thread_id = post.get("root_id") or None
+        # Flat mode posts DM replies outside any thread, so a manual thread reply stays in the DM's session.
+        if is_dm and self._reply_mode != "thread":
+            thread_id = None
         if not thread_id and self._reply_mode == "thread" and not is_dm and post_id:
             thread_id = post_id
         if message_text[:1].isspace() and message_text.lstrip().startswith("/"):

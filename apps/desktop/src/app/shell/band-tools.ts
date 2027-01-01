@@ -41,7 +41,9 @@ export function useBandHiddenTools(): ReadonlySet<BandToolId> {
   const reveal = useStore($sidebarRevealSurface)
   const appWindow = useStore($chromiumAppWindow)
   const portalCompact = portal && compact
-  const noHistory = !portal || !bandOffersHistory(compact, appWindow)
+  // Both shells draw Back/Forward when the band has room. A compact band has none, and a
+  // browser-hosted tab leaves history to the browser toolbar at any width.
+  const noHistory = !bandOffersHistory(compact, appWindow)
 
   // Below wide the sidebar button is the band's menu: the chat sidebar as a sheet, and on a
   // compact page (no rail) the rail as one; a medium page keeps its rail and needs none. A wide
@@ -69,5 +71,5 @@ export function useTitlebarClusterCounts(leftExtras: number, mode: InterfaceMode
   const portal = useStore($portalShell)
   const hidden = useBandHiddenTools()
 
-  return titlebarAppActionsClusterCounts(side, leftExtras, 0, mode, portal ? hidden : undefined)
+  return titlebarAppActionsClusterCounts(side, leftExtras, 0, mode, portal ? hidden : undefined, !portal)
 }

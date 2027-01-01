@@ -708,3 +708,17 @@ describe('the redesign’s right sidebar button', () => {
     expect(isPaneVisible(OVERVIEW_PANE_ID)).toBe(true)
   })
 })
+
+describe('classic history controls', () => {
+  it('draws Back and Forward in the classic band', () => {
+    $shellChoice.set(false)
+    renderControls('/')
+
+    const left = screen.getByLabelText('Window controls')
+    expect(within(left).getByRole('button', { name: 'Back' })).toBeTruthy()
+    expect(within(left).getByRole('button', { name: 'Forward' })).toBeTruthy()
+
+    cleanup()
+    $shellChoice.set(null)
+  })
+})

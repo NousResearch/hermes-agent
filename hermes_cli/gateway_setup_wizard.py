@@ -465,7 +465,12 @@ _WIZARD_BANNER = (
 )
 
 
-_WIZARD_BACKEND_LABELS = {"systemd": "systemd", "launchd": "launchd", "windows": "Scheduled Task"}
+_WIZARD_BACKEND_LABELS = {
+    "systemd": "systemd",
+    "runit": "runit (sv)",
+    "launchd": "launchd",
+    "windows": "Scheduled Task",
+}
 
 
 # Post-setup guidance when no service backend applies, keyed by the fallthrough reason.
@@ -549,6 +554,11 @@ def _wizard_install_service(backend: str) -> None:
         if backend == "systemd":
             installed_scope, did_install = _gw().install_linux_gateway_from_setup(
                 force=False, enable_on_startup=start_on_login
+            )
+        elif backend == "runit":
+            installed_scope = "user"
+            _gw()._gw_runit().install(
+                force=False, system=False, enable_on_startup=start_on_login
             )
         elif backend == "launchd":
             _gw().launchd_install(force=False, start_now=start_now)

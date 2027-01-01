@@ -15,7 +15,7 @@ from typing import Literal, Protocol, runtime_checkable
 
 from hermes_constants import profile_layout_root
 
-ServiceManagerKind = Literal["systemd", "launchd", "windows", "s6", "none"]
+ServiceManagerKind = Literal["systemd", "launchd", "windows", "s6", "runit", "none"]
 
 # Profile names become s6 service directory names (``<scandir>/gateway-<profile>/``), so they
 # must not traverse paths, span filesystems, or break s6's own naming rules.
@@ -57,7 +57,8 @@ class ServiceManager(Protocol):
 
 
 def detect_service_manager() -> ServiceManagerKind:
-    """Return "s6" (s6-svscan is PID 1), "windows", "launchd", "systemd" (working bus) or "none".
+    """Return "s6" (s6-svscan is PID 1), "windows", "launchd", "systemd" (working bus),
+    "runit" (Void Linux / sv) or "none".
 
     This function does NOT replace ``supports_systemd_services()`` —
     host call sites continue to use that. It exists for new backend-
@@ -66,7 +67,7 @@ def detect_service_manager() -> ServiceManagerKind:
     """
     # Deferred so importing this module (Protocol type, validate_profile_name) doesn't drag in
     # the whole gateway dependency graph.
-    from hermes_cli.gateway import is_macos, is_windows, supports_systemd_services
+    from hermes_cli.gateway import is_macos, is_windows, supports_runit_services, supports_systemd_services
     # Gate on _s6_running() alone, NOT is_container(): the latter only detects Docker/Podman/lxc
     # and is False on Fly's Firecracker microVMs even though s6-overlay is PID 1 there — that
     # made the s6 dispatch inert on Fly, so `hermes gateway start` spawned a foreground gateway
@@ -79,6 +80,8 @@ def detect_service_manager() -> ServiceManagerKind:
         return "launchd"
     if supports_systemd_services():
         return "systemd"
+    if supports_runit_services():
+        return "runit"
     return "none"
 
 
@@ -783,9 +786,21 @@ class S6ServiceManager:
         ]
 
 
+class RunitServiceManager(_HostServiceManager):
+    """Wraps ``hermes_cli.gateway_runit`` (Void Linux / runit ``sv``)."""
+
+    kind: ServiceManagerKind = "runit"
+    _backend = "gateway_runit"
+
+    def is_running(self, name: str) -> bool:
+        _, running, _ = self._backend_module().probe_service_running()
+        return running
+
+
 _MANAGER_CLASSES: dict[str, type] = {
     "systemd": SystemdServiceManager,
     "launchd": LaunchdServiceManager,
     "windows": WindowsServiceManager,
     "s6": S6ServiceManager,
+    "runit": RunitServiceManager,
 }

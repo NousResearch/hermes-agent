@@ -215,6 +215,8 @@ def _get_service_pids(all_profiles: bool = False) -> set:
             except (FileNotFoundError, subprocess.TimeoutExpired):
                 pass
 
+    _gw_runit().add_service_pids_if_supported(pids, all_profiles=all_profiles)
+
     return pids
 
 
@@ -1437,13 +1439,15 @@ def get_gateway_runtime_snapshot(system: bool = False) -> GatewayRuntimeSnapshot
 
     from hermes_constants import is_container
     if is_linux() and is_container():
-        # Report s6 supervision under our /init; other container runtimes keep "docker (foreground)".
+        # Report s6 supervision under our /init or runit supervision when PID 1 is runit.
         try:
             snapshot = _s6_gateway_snapshot(gateway_pids)
             if snapshot is not None:
                 return snapshot
         except Exception:
-            pass  # Fall through to the legacy label on any detection error.
+            pass  # Fall through to runit / legacy label on any detection error.
+        if (snapshot := _gw_runit().snapshot_if_supported(gateway_pids, system=system)) is not None:
+            return snapshot
         return GatewayRuntimeSnapshot(manager="docker (foreground)", gateway_pids=gateway_pids)
 
     if supports_systemd_services():
@@ -1465,6 +1469,9 @@ def get_gateway_runtime_snapshot(system: bool = False) -> GatewayRuntimeSnapshot
             gateway_pids=gateway_pids,
             service_scope="launchd",
         )
+
+    if (snapshot := _gw_runit().snapshot_if_supported(gateway_pids, system=system)) is not None:
+        return snapshot
 
     return GatewayRuntimeSnapshot(manager="manual process", gateway_pids=gateway_pids)
 
@@ -1956,6 +1963,16 @@ def is_macos() -> bool:
 
 def is_windows() -> bool:
     return sys.platform == "win32"
+
+
+def supports_runit_services() -> bool:
+    return _gw_runit().supports_runit_services()
+
+
+def _gw_runit():
+    """Lazily import :mod:`hermes_cli.gateway_runit` (Void Linux / runit backend)."""
+    from hermes_cli import gateway_runit
+    return gateway_runit
 
 
 def _gw_windows():
@@ -4598,6 +4615,8 @@ def _is_service_running() -> bool:
     """Check if the gateway service is currently running."""
     if supports_systemd_services():
         return _systemd_unit_is_active(False) or _systemd_unit_is_active(True)
+    if supports_runit_services():
+        return _gw_runit().probe_service_running(False)[1] or _gw_runit().probe_service_running(True)[1]
     if is_macos() and get_launchd_plist_path().exists():
         try:
             return _launchd_service_registered(get_launchd_label(), timeout=10)
@@ -4614,10 +4633,13 @@ def _print_indented(text: str, emit=print) -> None:
 
 
 def _service_backend(*, windows: bool = True) -> str | None:
-    """Host service manager: ``"systemd"`` / ``"launchd"`` / ``"windows"`` / None, in the canonical
-    predicate order every subcommand routes on. ``windows=False`` never probes ``is_windows()``."""
+    """Host service manager: ``"systemd"`` / ``"runit"`` / ``"launchd"`` / ``"windows"`` / None,
+    in the canonical predicate order every subcommand routes on. ``windows=False`` never probes
+    ``is_windows()``."""
     if supports_systemd_services():
         return "systemd"
+    if supports_runit_services():
+        return "runit"
     if is_macos():
         return "launchd"
     if windows and is_windows():
@@ -4627,10 +4649,13 @@ def _service_backend(*, windows: bool = True) -> str | None:
 
 def _service_call(backend: str, verb: str, system: bool | None = False) -> None:
     """Run ``verb`` (start/stop/restart/uninstall) on ``backend``. Names resolve at call time so tests
-    can monkeypatch them; only systemd takes a scope, and ``system=None`` omits it (wizard restart).
-    Each systemd/launchd verb refuses a definition pinning another HERMES_HOME itself."""
+    can monkeypatch them; only systemd and runit take a scope, and ``system=None`` omits it (wizard
+    restart). Each systemd/launchd/runit verb refuses a definition pinning another HERMES_HOME."""
     if backend == "windows":
         return getattr(_gw_windows(), verb)()
+    if backend == "runit":
+        fn = getattr(_gw_runit(), verb)
+        return fn() if system is None else fn(system=system)
     if backend == "launchd":
         return globals()[f"launchd_{verb}"]()
     fn = globals()[f"systemd_{verb}"]
@@ -4783,10 +4808,13 @@ def _block_until_terminated() -> None:
 
 
 def _installed_service_kind_for(windows) -> str | None:
-    """``"systemd"`` / ``"launchd"`` when the unit/plist exists, else ``"windows"`` iff ``windows()``
-    (a thunk so it runs last, like every caller's original ladder), else None."""
+    """``"systemd"`` / ``"runit"`` / ``"launchd"`` when the unit/service/plist exists, else
+    ``"windows"`` iff ``windows()`` (a thunk so it runs last, like every caller's original ladder),
+    else None."""
     if _systemd_unit_installed():
         return "systemd"
+    if supports_runit_services() and _gw_runit().is_installed():
+        return "runit"
     if is_macos() and get_launchd_plist_path().exists():
         return "launchd"
     return "windows" if windows() else None
@@ -4966,38 +4994,15 @@ def _handle_no_backend(subcommand: str, *, wsl: bool, s6: bool) -> None:
 
 
 def _install_systemd_from_cli(args, *, force: bool, system: bool, run_as_user) -> None:
-    if is_wsl():
-        print_warning("WSL detected — systemd services may not survive WSL restarts.")
-        _print_info_lines(
-            "  Consider running in foreground instead: hermes gateway run",
-            "  Or use tmux/screen for persistence: tmux new -s hermes 'hermes gateway run'",
-        )
-        print()
-    # Honor --start-now/--start-on-login; else prompt on a TTY, default True headless.
-    non_interactive = not (hasattr(sys.stdin, "isatty") and sys.stdin.isatty())
-
-    def _flag(name: str, question: str) -> bool:
-        value = getattr(args, name, None)
-        if value is not None:
-            return value
-        return prompt_yes_no(question, True) if not non_interactive else True
-
-    start_now = _flag("start_now", "Start the gateway now after installing the service?")
-    start_on_login = _flag("start_on_login", "Start the gateway automatically on login/boot with systemd?")
-    systemd_install(
-        force=force, system=system, run_as_user=run_as_user,
-        enable_on_startup=start_on_login, non_interactive=non_interactive,
-        force_unit_path=getattr(args, "force_unit_path", False),
-    )
-    if start_now:
-        systemd_start(system=system)
+    from hermes_cli.gateway_setup_service import install_systemd_from_cli
+    install_systemd_from_cli(args, force=force, system=system, run_as_user=run_as_user)
 
 
 def _cmd_install(args):
     if is_managed():
         managed_error("install gateway service")
         return
-    from hermes_cli.gateway_setup_service import install_after_setup
+    from hermes_cli.gateway_setup_service import install_after_setup, install_backend_from_cli, record_installed_choice
     if getattr(args, "if_missing", False) and not install_after_setup(args):
         return
     force = getattr(args, "force", False)
@@ -5008,21 +5013,7 @@ def _cmd_install(args):
     if _service_mgmt_blocked():
         _no_backend_exit("install", "termux")
     backend = _service_backend()
-    if backend == "systemd":
-        if refuses_container_user_scope_install(system):
-            sys.exit(1)
-        _install_systemd_from_cli(args, force=force, system=system, run_as_user=run_as_user)
-    elif backend == "launchd":
-        launchd_install(force, start_now=getattr(args, "start_now", None) is not False,
-                        force_unit_path=getattr(args, "force_unit_path", False),
-                        enable_on_startup=getattr(args, "start_on_login", None) is True)
-    elif backend == "windows":
-        _gw_windows().install(force=force, start_now=getattr(args, 'start_now', None),
-                              start_on_login=getattr(args, 'start_on_login', None),
-                              elevated_handoff=getattr(args, 'elevated_handoff', False))
-    else:
-        _handle_no_backend("install", wsl=True, s6=True)
-    from hermes_cli.gateway_setup_service import record_installed_choice
+    install_backend_from_cli(backend, args, force=force, system=system, run_as_user=run_as_user)
     record_installed_choice(backend, args)
 
 
@@ -5397,6 +5388,8 @@ def _cmd_status(args):
     elif (kind := _installed_service_kind_for(lambda: _windows_service_installed)) is not None:
         if kind == "systemd":
             systemd_status(deep, system=system, full=full)
+        elif kind == "runit":
+            _gw_runit().status(deep=deep, system=system, full=full)
         elif kind == "launchd":
             launchd_status(deep)
         else:

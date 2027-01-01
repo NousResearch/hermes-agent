@@ -529,8 +529,6 @@ web:
   prefer_fetch_over_browser: true   # default: false
 ```
 
-Or for a single run: `HERMES_PREFER_FETCH_OVER_BROWSER=1`.
-
 When enabled, Hermes appends a directive to the `browser_exec` tool description:
 use `web_extract` for non-interactive URL fetches, and reserve the browser for
 login, clicks, forms, and JS-rendered or scroll-dependent content. Browser tools

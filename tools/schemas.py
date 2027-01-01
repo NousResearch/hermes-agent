@@ -169,7 +169,7 @@ def _tool_defs_cache_key(
     return (
         registry.current_scope_key(), frozenset(enabled_toolsets) if enabled_toolsets is not None else None,
         frozenset(disabled_toolsets) if disabled_toolsets else None, registry._generation, cfg_fp,
-        bool(os.environ.get("HERMES_KANBAN_TASK")), os.environ.get("HERMES_PREFER_FETCH_OVER_BROWSER"), bool(skip_tool_search_assembly),
+        bool(os.environ.get("HERMES_KANBAN_TASK")), bool(skip_tool_search_assembly),
         _is_delegated_child_context(), _is_dispatcher_owned_worker(), profile_scope, check_fn_cache_epoch(),
         hosted_scope() is not None,
     )
@@ -229,20 +229,19 @@ _PREFER_FETCH_DIRECTIVE = (
 def _prefer_fetch_over_browser() -> bool:
     """Whether browser_exec should defer plain fetches to web_extract.
 
-    Reads ``web.prefer_fetch_over_browser`` (default false). ``HERMES_PREFER_FETCH_OVER_BROWSER``
-    overrides config when set. Any failure stays false so the schema is unchanged.
+    Reads ``web.prefer_fetch_over_browser`` from the active profile config (default false).
+    String values use ``parse_bool`` so ``"false"`` stays off. Any failure stays false so
+    the schema is unchanged.
     """
-    env = os.environ.get("HERMES_PREFER_FETCH_OVER_BROWSER")
-    if env is not None:
-        return env.strip().lower() in {"1", "true", "yes", "on"}
     try:
         from hermes_cli.config import load_config as _load
+        from utils.booleans import parse_bool
 
         cfg = _load() or {}
         web_cfg = cfg.get("web")
         if not isinstance(web_cfg, dict):
             return False
-        return bool(web_cfg.get("prefer_fetch_over_browser", False))
+        return parse_bool(web_cfg.get("prefer_fetch_over_browser", False), default=False)
     except Exception as exc:
         logger.debug("Could not resolve web.prefer_fetch_over_browser: %s", exc)
         return False

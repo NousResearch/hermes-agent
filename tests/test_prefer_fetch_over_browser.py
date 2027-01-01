@@ -81,22 +81,14 @@ def _compute(monkeypatch, prefer: bool, *, include_extract: bool = True):
 
 
 class TestPreferFetchHelper:
-    def test_env_truthy_overrides_config(self, monkeypatch):
-        monkeypatch.setenv("HERMES_PREFER_FETCH_OVER_BROWSER", "1")
-        assert model_tools._prefer_fetch_over_browser() is True
-        monkeypatch.setenv("HERMES_PREFER_FETCH_OVER_BROWSER", "true")
-        assert model_tools._prefer_fetch_over_browser() is True
-
-    def test_env_falsy_overrides_config(self, monkeypatch):
+    def test_string_false_stays_off(self, monkeypatch):
         monkeypatch.setattr(
             "hermes_cli.config.load_config",
-            lambda: {"web": {"prefer_fetch_over_browser": True}},
+            lambda: {"web": {"prefer_fetch_over_browser": "false"}},
         )
-        monkeypatch.setenv("HERMES_PREFER_FETCH_OVER_BROWSER", "0")
         assert model_tools._prefer_fetch_over_browser() is False
 
-    def test_config_true_when_no_env(self, monkeypatch):
-        monkeypatch.delenv("HERMES_PREFER_FETCH_OVER_BROWSER", raising=False)
+    def test_config_true(self, monkeypatch):
         monkeypatch.setattr(
             "hermes_cli.config.load_config",
             lambda: {"web": {"prefer_fetch_over_browser": True}},
@@ -104,13 +96,10 @@ class TestPreferFetchHelper:
         assert model_tools._prefer_fetch_over_browser() is True
 
     def test_default_false(self, monkeypatch):
-        monkeypatch.delenv("HERMES_PREFER_FETCH_OVER_BROWSER", raising=False)
         monkeypatch.setattr("hermes_cli.config.load_config", dict)
         assert model_tools._prefer_fetch_over_browser() is False
 
     def test_config_load_failure_is_false(self, monkeypatch):
-        monkeypatch.delenv("HERMES_PREFER_FETCH_OVER_BROWSER", raising=False)
-
         def _boom():
             raise RuntimeError("config unreadable")
 
@@ -118,7 +107,6 @@ class TestPreferFetchHelper:
         assert model_tools._prefer_fetch_over_browser() is False
 
     def test_non_dict_web_section_is_false(self, monkeypatch):
-        monkeypatch.delenv("HERMES_PREFER_FETCH_OVER_BROWSER", raising=False)
         monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"web": "yes"})
         assert model_tools._prefer_fetch_over_browser() is False
 
@@ -174,11 +162,27 @@ class TestBrowserExecDescriptionRewrite:
         desc = {d["function"]["name"]: d for d in defs2}["browser_exec"]["function"]["description"]
         assert desc.count("configured to prefer web_extract") == 1
 
-    def test_cache_key_tracks_prefer_fetch_env(self, monkeypatch):
-        monkeypatch.delenv("HERMES_PREFER_FETCH_OVER_BROWSER", raising=False)
-        off = model_tools._tool_defs_cache_key(["web"], None, True)
+    def test_public_get_tool_definitions_follows_yaml(self, monkeypatch, tmp_path):
+        """The public cached path reads the active profile YAML, not an env override."""
+        cfg = tmp_path / "config.yaml"
+        cfg.write_text("web:\n  prefer_fetch_over_browser: false\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setenv("HERMES_PREFER_FETCH_OVER_BROWSER", "1")
-        on = model_tools._tool_defs_cache_key(["web"], None, True)
-        if off is None or on is None:
-            pytest.skip("tool-def cache bypassed in this profile scope")
-        assert off != on
+        monkeypatch.setattr("hermes_cli.config.get_config_path", lambda: cfg)
+        monkeypatch.setattr(
+            model_tools.registry,
+            "get_definitions",
+            lambda *a, **k: _fake_definitions(),
+        )
+        model_tools._tool_defs_cache.clear()
+        first = model_tools.get_tool_definitions(enabled_toolsets=["web", "browser"], quiet_mode=True)
+        second = model_tools.get_tool_definitions(enabled_toolsets=["web", "browser"], quiet_mode=True)
+        desc = {d["function"]["name"]: d for d in first}["browser_exec"]["function"]["description"]
+        assert "configured to prefer web_extract" not in desc
+        assert second[0]["function"]["name"]
+
+        cfg.write_text("web:\n  prefer_fetch_over_browser: true\n", encoding="utf-8")
+        model_tools._tool_defs_cache.clear()
+        enabled = model_tools.get_tool_definitions(enabled_toolsets=["web", "browser"], quiet_mode=True)
+        enabled_desc = {d["function"]["name"]: d for d in enabled}["browser_exec"]["function"]["description"]
+        assert "configured to prefer web_extract" in enabled_desc

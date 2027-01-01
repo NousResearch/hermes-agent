@@ -208,6 +208,8 @@ def _print_setup_summary(config: dict, hermes_home):
     """Print the setup completion summary."""
     from hermes_constants import display_hermes_home as _dhh
     from hermes_cli import nous_subscription
+    from hermes_cli.config_version_stamp import shown_config
+    config = shown_config(dict(config))
     # Provider readiness — the one thing setup must produce. A user who cancelled the API-key
     # prompt mid-wizard used to exit "successfully" with NO working model; say so loudly.
     try:

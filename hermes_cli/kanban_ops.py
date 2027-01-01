@@ -30,6 +30,14 @@ def _kanban_config() -> dict:
         return {}
 
 
+def _failure_limit(args: argparse.Namespace) -> int:
+    """``--failure-limit`` wins, then ``kanban.failure_limit``, then the default."""
+    cli_val = getattr(args, "failure_limit", None)
+    if cli_val is not None:
+        return cli_val
+    return kbd._positive_int(_kanban_config().get("failure_limit"), kbd.DEFAULT_FAILURE_LIMIT)
+
+
 def _poll_loop(interval: float, tick) -> int:
     """Run ``tick()`` every ``interval`` seconds (floor 0.1) until Ctrl-C."""
     try:
@@ -65,7 +73,7 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         res = kbd.dispatch_once(
             conn,
             dry_run=args.dry_run,
-            failure_limit=getattr(args, "failure_limit", kbd.DEFAULT_FAILURE_LIMIT),
+            failure_limit=_failure_limit(args),
             **caps,
         )
     if getattr(args, "json", False):
@@ -230,7 +238,7 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
         kbd.run_daemon(
             interval=args.interval,
             max_spawn=args.max,
-            failure_limit=getattr(args, "failure_limit", kbd.DEFAULT_FAILURE_LIMIT),
+            failure_limit=_failure_limit(args),
             on_tick=_on_tick,
         )
     finally:

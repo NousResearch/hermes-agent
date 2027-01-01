@@ -159,7 +159,43 @@ describe('a refreshed page that holds the live turn whole', () => {
       expect(count(texts(merged), 'old answer'), `page from row ${start + 1}`).toBe(1)
       expect(toolCalls(merged), `page from row ${start + 1}`).toBe(2)
       expect(texts(merged)).toBe(texts(window))
+
+      // The window can be the short side too: a refresh reads back to the
+      // prompt, but only the next turn anchors the two pages by message id.
+      const cached = toChatMessages(rows.slice(start, -1))
+      const restored = graftRefreshedTailOntoBackfill(window, cached)
+
+      expect(texts(restored)).toBe(texts(window))
+      expect(toolCalls(restored)).toBe(2)
     }
+  })
+
+  it('retires stored progress under the final answer but keeps any unaccounted work', () => {
+    const rows = [
+      user(1, 'prompt'),
+      narration(2, 'starting', 'a'),
+      tool(3, 'a'),
+      { ...narration(4, '', 'b'), reasoning: 'checking' },
+      tool(5, 'b'),
+      narration(6, 'working', 'c'),
+      tool(7, 'c'),
+      answer(8, 'finished'),
+      user(9, 'next')
+    ]
+    const page = toChatMessages(rows)
+    const [slice] = toChatMessages(rows.slice(3, 7))
+    const refresh = (cached: ChatMessage) => graftRefreshedTailOntoBackfill(page, [cached, page.at(-1)!])
+
+    expect(refresh(slice)).toEqual(page)
+    expect(refresh({ ...slice, pending: true }).some(row => row.pending)).toBe(true)
+
+    const extraCall = { type: 'tool-call' as const, toolCallId: 'unseen', toolName: 'terminal' }
+    const more = { ...slice, parts: [...slice.parts, extraCall] }
+
+    expect(refresh(more)).toContain(more)
+
+    const extra = { ...slice, parts: [...slice.parts, { type: 'text' as const, text: 'not saved' }] }
+    expect(texts(refresh(extra))).toContain('not saved')
   })
 
   it('draws a stopped turn once after its interrupted completion binds the receipt', () => {

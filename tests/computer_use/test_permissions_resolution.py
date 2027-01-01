@@ -44,14 +44,16 @@ def pm_driver(tmp_path, monkeypatch):
 @pytest.mark.platforms("linux", "macos", "windows")
 def test_status_finds_pm_driver_when_path_omits_it(pm_driver, monkeypatch):
     """Desktop status probes the same selected binary as the runtime, without installing."""
-    from pm import paths
+    from pm import Lockfile, paths
     from tools.computer_use import permissions
 
     monkeypatch.setenv("PATH", "")
     before = paths.facts_path().read_bytes()
     check = {"label": "Driver", "status": "pass", "message": "Driver is healthy"}
+    # The fixture is a Python copy. Model a running driver at the subprocess boundary.
     outputs = {
-        ("--version",): "cua-driver fixture",
+        ("--version",): f"cua-driver {Lockfile(paths.lockfile_path()).version('cua-driver')}",
+        ("status",): f"Cua Driver daemon is running\n  socket: {pm_driver.parent / 'driver.sock'}\n",
         ("doctor", "--json"): json.dumps({"ok": True, "probes": [check]}),
         ("permissions", "status", "--json"): json.dumps({
             "accessibility": True, "screen_recording": True,
@@ -59,11 +61,11 @@ def test_status_finds_pm_driver_when_path_omits_it(pm_driver, monkeypatch):
         }),
     }
 
-    def run(binary, *args, timeout):
-        assert binary == str(pm_driver)
-        return subprocess.CompletedProcess([binary, *args], 0, stdout=outputs[args], stderr="")
+    def run(argv, **kwargs):
+        assert argv[0] == str(pm_driver)
+        return subprocess.CompletedProcess(argv, 0, stdout=outputs[tuple(argv[1:])], stderr="")
 
-    with patch.object(permissions, "_run", side_effect=run):
+    with patch.object(subprocess, "run", side_effect=run):
         status = permissions.computer_use_status()
 
     assert status["installed"] is True

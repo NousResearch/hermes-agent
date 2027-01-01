@@ -184,27 +184,30 @@ def clear_launch_env_override(name: str) -> Optional[str]:
     from gateway.config import load_gateway_config
     from gateway.config_loader import bridged_allow_all_users
     from gateway.platforms._shared import bridge_owns_env, launch_env_refresh
-    from hermes_cli.env_loader import release_dotenv_claim, restore_dotenv_claim
+    from hermes_cli.env_loader import release_dotenv_claim
 
     name = _env_key(name)
     with launch_env_refresh(name):
+        # ``GATEWAY_ALLOW_ALL_USERS`` is bridged without a marker (config_loader tracks that grant itself);
+        # every other bridge names the value it wrote in the marker. Whatever the bridge owned before this
+        # reload is all a failed one may put back: ``remove_env_value`` deleted the ``.env`` line already, so
+        # the value popped below must never be resurrected (#181656).
+        prior_bridge = (bridged_allow_all_users() if name == "GATEWAY_ALLOW_ALL_USERS"
+                        else os.environ.get(name) if bridge_owns_env(name) else None)
         # A live value wins the bridge round ("already the YAML value"/operator precedence), so the .env
         # value has to go before the reload can publish what config.yaml says.
-        previous = os.environ.pop(name, None)
+        os.environ.pop(name, None)
         # The deleted line stops vouching for the key: while dotenv's non-blank record stands, every later
         # load reads the bridged value as the operator's and never refreshes or retracts it.
-        claim = release_dotenv_claim(name)
+        release_dotenv_claim(name)
         try:
             load_gateway_config(strict=True)
-        except BaseException:
-            restore_dotenv_claim(claim)
-            if previous is not None:
-                os.environ[name] = previous
-            raise
-        # ``GATEWAY_ALLOW_ALL_USERS`` is bridged without a marker (config_loader tracks that grant itself);
-        # every other bridge names the value it wrote in the marker, which is what "owns" it now.
+        except Exception:  # health: allow BLE001 -- this clear must still evict the deleted credential
+            logger.warning("launch .env edit: could not re-read config.yaml for %s", name, exc_info=True)
+        # What the reload bridges now, else what the bridge owned before it: a config.yaml that cannot be
+        # read must not keep the removed value, and must not lose a grant it already published either.
         fallback = (bridged_allow_all_users() if name == "GATEWAY_ALLOW_ALL_USERS"
-                    else os.environ.get(name) if bridge_owns_env(name) else None)
+                    else os.environ.get(name) if bridge_owns_env(name) else None) or prior_bridge
         publish_launch_env_edit(name, None)
         if fallback is not None:
             os.environ[name] = fallback  # the bridge's own value, marker included

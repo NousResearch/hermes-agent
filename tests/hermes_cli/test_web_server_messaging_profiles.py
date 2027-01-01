@@ -621,11 +621,14 @@ class TestLaunchProfileEnvPublish:
         clearing the ``.env`` override must still hand the key back to config.yaml in the live env, the
         request's own scope and a fresh launch scope."""
         from agent.secret_scope import current_secret_scope
+        from gateway import config_loader
         from hermes_cli.config import remove_env_value
         from hermes_cli.web_server_profiles import _config_profile_scope
         from hermes_constants import get_hermes_home
         from tui_gateway.launch_profile_policy import launch_secret_scope
 
+        # The bridge's grant flag is a process global: never leak this test's value into the next one.
+        monkeypatch.setattr(config_loader, "_BRIDGED_ALLOW_ALL_USERS", False)
         self._boot_multiplexed_launch(
             monkeypatch, isolated_profiles["default"], config={"allow_all_users": True},
             dotenv="GATEWAY_ALLOW_ALL_USERS=false\n", environ={"GATEWAY_ALLOW_ALL_USERS": "false"},
@@ -660,3 +663,22 @@ class TestLaunchProfileEnvPublish:
         load_gateway_config(strict=True)
 
         assert os.environ[self.KEY] == "false"
+
+    def test_delete_env_evicts_the_credential_even_when_config_yaml_is_broken(self, client, isolated_profiles,
+                                                                             monkeypatch):
+        """``remove_env_value`` deletes the ``.env`` line before the reload: a ``config.yaml`` this process
+        cannot parse must not resurrect the removed credential in ``os.environ`` or the frozen launch env,
+        and the clear still completes (the dashboard answers 200, not an error)."""
+        from tui_gateway.launch_profile_policy import capture_launch_env
+
+        default_home = isolated_profiles["default"]
+        self._boot_multiplexed_launch(monkeypatch, default_home, dotenv="OPENROUTER_API_KEY=sk-or-v1-stored\n")
+        assert capture_launch_env()["OPENROUTER_API_KEY"] == "sk-or-v1-stored"
+
+        (default_home / "config.yaml").write_text("platforms: [unterminated\n", encoding="utf-8")
+        resp = client.request("DELETE", "/api/env", json={"key": "OPENROUTER_API_KEY"})
+
+        assert resp.status_code == 200
+        assert "OPENROUTER_API_KEY" not in (default_home / ".env").read_text(encoding="utf-8")
+        assert "OPENROUTER_API_KEY" not in os.environ
+        assert "OPENROUTER_API_KEY" not in capture_launch_env()

@@ -6,6 +6,7 @@ docs of config.yaml.
 
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
+from hermes_cli.config_defaults_vault import VAULT_DEFAULTS
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 from hermes_cli.config_schema import (
     AttachmentsSection, DatabaseSection, FallbackSection, RuntimeSection, SessionSection)
@@ -2348,20 +2349,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # encrypted vault (`hermes vault add`, Desktop → Settings → Credential Vault) is always on.
     # External password managers are unlocked per session with a masked master-password prompt;
     # headless sessions (cron, webhook, API) never prompt and see them as locked.
-    "vault": {
-        "key_storage": "file",  # NEW vault's key: file (0600 vault.key) | keychain (OS; file if none). See `hermes vault key`.
-        "onepassword": {  # detected managers are login sources unless the user opts out (enabled: false)
-            "enabled": True,        # `op` CLI: Login items with a website URL become fillable handles.
-            "account": "",          # account shorthand for `op --account`; empty = default account.
-            "binary_path": "",      # absolute path to op; empty = PATH.
-            # Env var holding a service-account token (headless auth, no unlock prompt). Unset = prompt.
-            "service_account_token_env": "OP_SERVICE_ACCOUNT_TOKEN",
-        },
-        "bitwarden": {
-            "enabled": True,        # `bw` CLI (Password Manager, not Secrets Manager); run `bw login` once first.
-            "binary_path": "",      # absolute path to bw; empty = PATH.
-        },
-    },
+    "vault": VAULT_DEFAULTS,
     "secrets": {
         # Optional ordering of enabled sources (e.g. [onepassword, bitwarden]); default registration
         # order. Mapped sources (explicit VAR→ref) always beat bulk sources (BSM project dumps);

@@ -49,9 +49,9 @@ const vaultSourcesQueryKey = (owner: string) => ['vault-sources', owner] as cons
 const SOURCES_POLL_MS = 30_000
 
 /** Backends whose logins need an unlock: the password managers `vault.sources` reports. */
-const LOCKING_BACKENDS = ['bitwarden', 'onepassword']
+const LOCKING_BACKENDS = ['bitwarden', 'dashlane', 'onepassword']
 
-export type VaultSourceName = 'bitwarden' | 'local' | 'onepassword'
+export type VaultSourceName = 'bitwarden' | 'dashlane' | 'local' | 'onepassword'
 
 /** One login source as reported by `vault.sources` — the backend is authoritative for enabled/unlocked. */
 export interface VaultSource {

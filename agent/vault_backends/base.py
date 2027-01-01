@@ -1,8 +1,8 @@
 """Login-backend contract + registry for the browser credential vault.
 
 A ``LoginBackend`` lists login metadata (never secrets) and resolves ONE
-password at fill time. External managers (1Password, Bitwarden) additionally
-need a per-session unlock; ``resolve_password`` raises ``UnlockRequired``
+password at fill time. External managers (1Password, Bitwarden, Dashlane)
+additionally need a per-session unlock; ``resolve_password`` raises ``UnlockRequired``
 while locked so the tool can ask the surface to prompt. Handles are
 namespaced by ``prefix`` so ``backend_for_handle`` needs no lookup table.
 """
@@ -27,7 +27,7 @@ class UnlockRequired(Exception):
 
 
 class LoginBackend(ABC):
-    name: str                # config key: local | onepassword | bitwarden
+    name: str                # config key: local | onepassword | bitwarden | dashlane
     display_name: str        # user-facing
     prefix: str              # handle prefix ("vault_", "op:", "bw:")
     needs_unlock: bool = False
@@ -60,8 +60,8 @@ class LoginBackend(ABC):
         return None
 
     def resolve_secret(self, handle: str) -> dict[str, str]:
-        """Full payload of a payment/address item (server-side only). External managers list only
-        logins, so the base returns the password-only shape."""
+        """Full payload of a payment/address item (server-side only). A manager that lists only
+        logins gets the password-only shape; one with payment items overrides this."""
         return {"password": self.resolve_password(handle)}
 
 
@@ -102,8 +102,12 @@ def _cfg() -> dict:
 
 def external_backend_classes():
     from agent.vault_backends.bitwarden import BitwardenLoginBackend
+    from agent.vault_backends.dashlane import DashlaneLoginBackend
     from agent.vault_backends.onepassword import OnePasswordLoginBackend
-    return (OnePasswordLoginBackend, BitwardenLoginBackend)
+    return (OnePasswordLoginBackend, BitwardenLoginBackend, DashlaneLoginBackend)
+
+
+_CLI_BINARIES = {"bitwarden": "bw", "dashlane": "dcli"}
 
 
 def is_installed(name: str) -> bool:
@@ -116,7 +120,8 @@ def is_installed(name: str) -> bool:
     if name == "onepassword":
         from agent.secret_sources.onepassword import find_op
         return find_op() is not None
-    return shutil.which("bw") is not None
+    binary = _CLI_BINARIES.get(name)
+    return bool(binary) and shutil.which(binary) is not None
 
 
 def is_enabled(name: str) -> bool:

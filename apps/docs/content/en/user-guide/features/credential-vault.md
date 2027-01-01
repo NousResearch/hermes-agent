@@ -72,19 +72,33 @@ Sites that ask for a code after the password are handled the same way:
   to type. The agent tells you to complete it on your device and waits for
   the page to move on.
 
-## Already using 1Password or Bitwarden?
+## Already using 1Password, Bitwarden or Dashlane?
 
-Nothing to enable. If the `op` or `bw` command-line tool is installed and signed
-in, Hermes picks it up automatically and its website logins become fillable
-alongside the local ones. The first time the agent needs one of those logins it
-asks you to unlock the manager in a masked prompt. An unlock from a chat ends
-when that chat session ends. Hermes hands the master password to the manager’s
-CLI through its non-interactive channel (`op signin` on stdin, `bw unlock
---passwordenv` in the child's environment) and keeps only the session token in
-memory. The agent never sees the master password, the token, or any login.
-A manager item that lists several websites (say `amazon.co.uk`,
-`www.amazon.co.uk` and `eu.account.amazon.com`) fills on each of those exact
-origins; nothing is inferred beyond the URLs saved on the item.
+Nothing to enable. If the `op`, `bw` or `dcli` (Dashlane CLI) command-line tool
+is installed and signed in, Hermes picks it up automatically and its website
+logins become fillable alongside the local ones. The first time the agent needs
+one of those logins it asks you to unlock the manager in a masked prompt. An
+unlock from a chat ends when that chat session ends. Hermes hands the master
+password to the manager’s CLI through its non-interactive channel (`op signin`
+on stdin, `bw unlock --passwordenv` in the child's environment, `dcli` through
+`DASHLANE_MASTER_PASSWORD` in the child's environment) and keeps only the session
+token in memory — `dcli` mints no token, so Hermes keeps that master password in
+the same in-memory session for the `dcli` calls it makes. The agent never sees
+the master password, the token, or any login. A manager item that lists several
+websites (say `amazon.co.uk`, `www.amazon.co.uk` and `eu.account.amazon.com`)
+fills on each of those exact origins; nothing is inferred beyond the URLs saved
+on the item.
+
+Dashlane needs `dcli sync` once in a terminal first. For unattended Dashlane
+access, register a non-interactive device (`dcli devices register <name>`) and
+export its `DASHLANE_SERVICE_DEVICE_KEYS` (or name another env var in
+`vault.dashlane.service_device_keys_env`): it skips the unlock prompt like a
+1Password service account. Dashlane payment cards are listed too (label, network
+and last four digits only). Dashlane binds a card to no website, so a card can
+be filled only on the exact origin(s) you map it to in
+`vault.dashlane.card_origins` (last four digits or card id → origin list, e.g.
+`{"0829": ["https://www.amazon.fr"]}`); a payment fill still asks you to
+confirm before writing any card field into the page.
 
 Prefer not to use a detected manager? `hermes vault sources --disable bitwarden`,
 or the switch in **Settings → Passwords & Logins**.
@@ -208,6 +222,11 @@ vault:
     service_account_token_env: OP_SERVICE_ACCOUNT_TOKEN
   bitwarden:
     enabled: false
+  dashlane:
+    enabled: false          # `dcli` CLI (Dashlane CLI); run `dcli sync` once first
+    binary_path: ""         # absolute path to dcli; empty searches PATH
+    service_device_keys_env: DASHLANE_SERVICE_DEVICE_KEYS
+    card_origins: {}        # last-4 (or card id) → exact origins allowed to fill that card
 ```
 
 ## What this does and does not guarantee
@@ -244,12 +263,13 @@ against a compromised right one.
 | A program running as you, or a plugin running inside Hermes | Can decrypt | Can still ask the keychain, or call the vault code directly |
 | An administrator / root, or malware with your privileges | Can decrypt | Can decrypt |
 
-Password-manager session tokens (1Password, Bitwarden) stay in Hermes' memory
-only, are dropped on Lock or process exit, and are handed only to the
-single `op`/`bw` command that needs them, never to Hermes' own environment, the
-terminal tool or any other child process. They are kept out of reach of a plain
-import, which stops casual access by other code in the process, but not a
-plugin determined to read Hermes' memory.
+Password-manager session tokens (1Password, Bitwarden) and Dashlane's master
+password (`dcli` has no session token) stay in Hermes' memory only, are dropped
+on Lock or process exit, and are handed only to the single `op`/`bw`/`dcli`
+command that needs them, never to Hermes' own environment, the terminal tool or
+any other child process. They are kept out of reach of a plain import, which
+stops casual access by other code in the process, but not a plugin determined
+to read Hermes' memory.
 
 Plugins are the boundary that matters: a third-party plugin that runs inside
 the Hermes process can do anything Hermes can, including filling a saved login.

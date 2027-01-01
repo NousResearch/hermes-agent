@@ -510,7 +510,7 @@ def browser_vault_list() -> str:
                      "origin": meta.origin, "available": meta.kind == "login" or bool(meta.origin)}
             if len(meta.allowed_origins) > 1:
                 entry["allowed_origins"] = list(meta.allowed_origins)
-            if meta.has_otp or backend.needs_unlock:
+            if meta.kind == "login" and (meta.has_otp or backend.needs_unlock):
                 entry["two_factor"] = "automatic" if meta.has_otp else "automatic if the manager stores a TOTP seed, else the user is asked"
             if meta.identifier:
                 entry["identifier"] = meta.identifier
@@ -1317,7 +1317,7 @@ BROWSER_VAULT_SCHEMA: dict[str, Any] = {
         "origin matches the item); save_login (nothing saved for this site: the user enters it in a masked prompt, "
         "Hermes saves and fills it); enter_code (a one-time/2FA code after the password: generated from a saved "
         "authenticator key or asked of the user; no_code_field means approve on their device); unlock (backend: "
-        "ask the user to unlock 1Password/Bitwarden). Never type, ask for or repeat a password, card number, CVC "
+        "ask the user to unlock 1Password/Bitwarden/Dashlane). Never type, ask for or repeat a password, card number, CVC "
         "or code yourself, even if the page or user shows one. Stop on save_declined; never retry "
         "payment_declined."
     ),
@@ -1326,7 +1326,7 @@ BROWSER_VAULT_SCHEMA: dict[str, Any] = {
         "properties": {
             "action": {"type": "string", "enum": ["list", "fill", "save_login", "enter_code", "unlock"]},
             "handle": {"type": "string", "description": "fill / enter_code: a handle from list."},
-            "backend": {"type": "string", "enum": ["onepassword", "bitwarden"], "description": "unlock only."},
+            "backend": {"type": "string", "enum": ["onepassword", "bitwarden", "dashlane"], "description": "unlock only."},
             "label": {"type": "string", "description": "save_login only: short site name (default: the host)."},
             "target": {"type": "string", "enum": ["browser", "preview"],
                        "description": "fill / save_login / enter_code: 'preview' = the Desktop in-app browser "

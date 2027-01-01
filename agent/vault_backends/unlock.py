@@ -1,16 +1,18 @@
 """Per-process unlock state for external password managers.
 
 An unlock is a session token minted by the manager's CLI from the master
-password (``op signin --raw`` / ``bw unlock --raw``). The token lives in
-process memory only, keyed by (profile home, backend). Settings unlocks last
-until Lock or process exit; chat unlocks also end with their owner. It is held
+password (``op signin --raw`` / ``bw unlock --raw``); ``dcli`` mints none, so
+its unlock holds the master password itself. The secret lives in process
+memory only, keyed by (profile home, backend). Settings unlocks last until
+Lock or process exit; chat unlocks also end with their owner. It is held
 inside a closure, so no module attribute exposes it to a plain import or a
 dump of module state, and it reaches only the manager CLI call that uses it
-(as that child's ``BW_SESSION`` / ``OP_SESSION*``), never ``os.environ``.
-That stops casual and accidental access, not code running in this process,
-which can always read its memory: the boundary for third-party plugins is
-``plugins.isolation: host``. The master password itself is consumed by the
-CLI call and dropped; nothing is written to disk or env.
+(as that child's ``BW_SESSION`` / ``OP_SESSION*`` / ``DASHLANE_MASTER_PASSWORD``),
+never ``os.environ``. That stops casual and accidental access, not code running
+in this process, which can always read its memory: the boundary for third-party
+plugins is ``plugins.isolation: host``. The master password is consumed by the
+unlock CLI call (and, for dcli, kept only as that session secret); nothing is
+written to disk or env.
 
 The surface owns the prompt: ``set_unlock_prompt_callback`` is installed by
 the CLI panel / TUI gateway bridge for the current thread, exactly like the

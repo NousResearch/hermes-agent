@@ -160,4 +160,6 @@ The second command changes the number of saved output files per job. Use `hermes
 | `security.protected_instruction_files` | `true` | Request approval for edits to protected instruction files through the file tools. |
 | `security.protected_instruction_extra_patterns` | `[]` | Additional basename globs for protected instruction files, for example `*.mdc`. |
 | `vault.bitwarden.binary_path` | `""` | Absolute path to `bw`. Empty searches `PATH`. |
+| `vault.dashlane.binary_path` | `""` | Absolute path to `dcli` (Dashlane CLI). Empty searches `PATH`. |
+| `vault.dashlane.card_origins` | `{}` | Map of Dashlane card last-4 (or card id) to the exact origins allowed to fill it. Empty lists cards without making them fillable. |
 | `vault.onepassword.binary_path` | `""` | Absolute path to `op`. Empty searches `PATH`. |

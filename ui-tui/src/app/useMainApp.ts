@@ -605,7 +605,11 @@ export function useMainApp(gw: GatewayClient) {
     [setHistoryItems]
   )
 
-  const sys = useCallback((text: string) => appendMessage({ role: 'system', text }), [appendMessage])
+  const sys = useCallback(
+    (text: string, opts?: { expanded?: boolean }) =>
+      appendMessage({ role: 'system', text, ...(opts?.expanded ? { expandedByDefault: true } : {}) }),
+    [appendMessage]
+  )
 
   // Hot-loaded user widgets announce themselves — a silently-registered
   // widget is indistinguishable from a failed one. Errors surface too.

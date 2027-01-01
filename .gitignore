@@ -78,8 +78,17 @@ agent-browser/
 # Private keys
 *.ppk
 *.pem
+*.key
 privvy*
+# Local database and coverage artifacts (release gate: must never be tracked)
+*.sqlite
+coverage/
 images/
+# Upstream tracks the Desktop documentation screenshots; the bare `images/` rule above must not
+# swallow them (release gate: tracked-but-ignored).
+!apps/desktop/docs/images/
+!apps/desktop/docs/images/**
+
 __pycache__/
 hermes_agent.egg-info/
 wandb/
@@ -367,3 +376,12 @@ infografico/
 /pm/.lock.json.lock
 
 apps/desktop/.dist-build*
+
+# Files upstream tracks that a broad rule above would otherwise ignore (release gate:
+# tracked-but-ignored). Kept last so these negations win over the earlier patterns.
+!apps/desktop/electron/get-windows.d.ts
+!apps/desktop/src/plugins/hello-runtime/plugin.runtime.js
+!apps/docs/src/data/
+!apps/docs/src/data/**
+!skills/creative/p5js/references/export-pipeline.md
+!skills/creative/p5js/scripts/export-frames.js

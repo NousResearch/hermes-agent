@@ -261,12 +261,13 @@ def _update_refused(error: str, message: str, update_command: str) -> dict[str, 
 @status_router.get("/api/hermes/update/active-work")
 async def get_update_active_work(request: Request):
     """Active work units that would hold an in-place ``hermes update`` pause."""
-    from gateway.toolset_access import OwnerRequired, dashboard_forward_actor, owner_only_http_detail
+    from gateway.toolset_access import OwnerRequired, dashboard_login_proof, owner_only_http_detail
     from hermes_cli.web_routers.update_wait import collect_update_active_work
 
     try:
+        actor, credential = dashboard_login_proof(request)
         active_work = await asyncio.to_thread(collect_update_active_work,
-                                              actor_subject=dashboard_forward_actor(request))
+                                              actor_subject=actor, credential=credential)
     except OwnerRequired as exc:
         raise HTTPException(status_code=403, detail=owner_only_http_detail()) from exc
     return {"active_work": active_work, "count": len(active_work)}
@@ -867,10 +868,11 @@ async def get_action_status(name: str, lines: int = 200, action_id: Optional[str
                 else None
             )
 
-        from gateway.toolset_access import OwnerRequired, dashboard_forward_actor
+        from gateway.toolset_access import OwnerRequired, dashboard_login_proof
         try:
+            actor, credential = dashboard_login_proof(request)
             active_work = (await asyncio.to_thread(collect_update_active_work,
-                                                   actor_subject=dashboard_forward_actor(request))
+                                                   actor_subject=actor, credential=credential)
                            if running else [])
         except OwnerRequired:
             active_work = []  # owner gate refused the active-work probe; the status answer keeps its shape

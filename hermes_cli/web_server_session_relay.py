@@ -138,9 +138,12 @@ def ticket_subject(identity: dict | None, *, bind_login: bool = False) -> str | 
     this host's own OS identity stays ``None`` so the same-user socket mints the peer ticket
     natively, exactly as today. A signed-in tab is bound to its canonical login subject
     ``auth:v1:[provider,issuer,user]`` only while a ``toolset_rbac`` block is active
-    (``bind_login``): the login is never mapped through a principal label or the host owner, and
-    the dial carries the gateway's own forward token for it. Without gating the tab claims no
-    subject at all and keeps its peer ticket (Req 2/I4).
+    (``bind_login``) AND the identity is a proven person login (OIDC/basic,
+    :func:`gateway.login_proof.proven_login_subject`); a deployment token, internal child,
+    display or peer identity claims no login subject at all (peer ticket). The login is never
+    mapped through a principal label or the host owner, and the dial carries the gateway's
+    own forward token for it. Without gating the tab claims no subject at all and keeps its
+    peer ticket (Req 2/I4).
     """
     if not identity or not identity.get("user_id"):
         return None
@@ -148,9 +151,11 @@ def ticket_subject(identity: dict | None, *, bind_login: bool = False) -> str | 
         from gateway.owner_identity import host_owner_subject
         subject = str(identity["user_id"])
         return None if subject == host_owner_subject() else subject
-    if bind_login and signed_in(identity):
-        from gateway.session_identity import authenticated_subject
-        return authenticated_subject(identity)
+    if bind_login:
+        # Only a proven person login (OIDC/basic) names a login subject; a deployment token,
+        # internal child, display or peer identity keeps its peer ticket (never auth:v1).
+        from gateway.login_proof import proven_login_subject
+        return proven_login_subject(identity)
     return None
 
 
@@ -206,11 +211,11 @@ async def _settle_dial(task: asyncio.Task) -> None:
 
 
 async def _dial_with_client_watch(
-    ws: Any, home: Path, subject: str | None
+    ws: Any, home: Path, subject: str | None, credential: str | None = None
 ) -> tuple[Any, list[dict], asyncio.Task | None] | None:
     """Race the client's bounded dial (``_client_dial``) against ``ws.receive()`` so a client disconnect
     cancels the dial promptly while buffering up to ``_MAX_EARLY_FRAMES`` early client frames in arrival order."""
-    dial = asyncio.create_task(_client_dial(home, subject))
+    dial = asyncio.create_task(_client_dial(home, subject, credential))
     reader: asyncio.Task | None = asyncio.create_task(ws.receive())
     early: list[dict] = []
     try:
@@ -327,14 +332,15 @@ def _local_owner(found) -> bool:
 
 
 def _dial_ticket(home: Path, endpoint, subject: str | None, *, dashboard_login: bool,
-                 browser_base: str = "") -> str:
+                 browser_base: str = "", credential: str | None = None) -> str:
     """Mint the host-scoped ticket for one dial; a login subject rides with the gateway's signature.
 
     A structured login subject is claimed only together with a forward token the gateway signed
-    for exactly it (``_forward_token`` -> ``subject_token``, Req 21a/d). When that token cannot be
-    obtained the dial claims no subject at all and falls back to the peer ticket instead of a
-    forwarded subject without binding; under an active policy owner-only surfaces then deny with
-    one WARN (never an owner fallback). Peer and native-grant subjects never ask for a token.
+    for exactly it after re-verifying the presented login ``credential`` (``_forward_token`` ->
+    ``subject_token``, Req 21a/21b). Without a credential, or when no token can be obtained, the
+    dial claims no subject at all and falls back to the peer ticket instead of a forwarded subject
+    without binding; under an active policy owner-only surfaces then deny with one WARN (never an
+    owner fallback). Peer and native-grant subjects never ask for a token.
     """
     from gateway.runtime_bootstrap import DASHBOARD_LOGIN
     from gateway.session_identity import parse_authenticated_subject
@@ -342,8 +348,11 @@ def _dial_ticket(home: Path, endpoint, subject: str | None, *, dashboard_login: 
     via = {"via": DASHBOARD_LOGIN} if dashboard_login else {}
     base = {"browser_base": browser_base} if browser_base else {}
     if subject and parse_authenticated_subject(subject) is not None:
+        if not credential:
+            _log.info("session relay: no login credential for the login dial; dialing a peer ticket")
+            return _session_ticket(home, endpoint, scope="host", **via, **base)
         try:
-            token = _forward_token(home, endpoint, subject)
+            token = _forward_token(home, endpoint, subject, credential=credential)
         except (OSError, ValueError) as exc:  # DiscoveryError/GatewayClientError are ValueErrors
             _log.info("session relay: forward token unavailable (%s); dialing a peer ticket", type(exc).__name__)
             return _session_ticket(home, endpoint, scope="host", **via, **base)
@@ -352,7 +361,7 @@ def _dial_ticket(home: Path, endpoint, subject: str | None, *, dashboard_login: 
     return _session_ticket(home, endpoint, scope="host", subject=subject, **via, **base)
 
 
-async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
+async def dial_gateway(home: Path, subject: str | None, *, start: bool = True, credential: str | None = None):
     """Ensure (only discover when ``start`` is False), mint a host-scoped ticket for ``subject`` and open
     the gateway's ``/api/ws``."""
     from websockets.asyncio.client import connect
@@ -367,7 +376,8 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
                                  local=_local_owner(found))
     try:
         ticket = await asyncio.to_thread(_dial_ticket, gateway_profile_home(home), found.endpoint, subject,
-                                         dashboard_login=_LOGIN_DIAL.get(), browser_base=_BROWSER_BASE.get())
+                                         dashboard_login=_LOGIN_DIAL.get(), browser_base=_BROWSER_BASE.get(),
+                                         credential=credential)
     except (OSError, ValueError) as exc:  # DiscoveryError/GatewayClientError are ValueErrors
         raise GatewayUnavailable("ticket_unavailable", type(exc).__name__) from exc
     url, protocols = gateway_ws_target(found.endpoint, ticket)
@@ -391,13 +401,13 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
     return gateway
 
 
-async def _client_dial(home: Path, subject: str | None):
+async def _client_dial(home: Path, subject: str | None, credential: str | None = None):
     """``dial_gateway`` for a client's own socket, answered inside ``_CLIENT_DIAL_S``: each step gets
     the time left, and a dial still running past the grace is cut off as ``dial_timeout`` (closing any
     gateway socket it opened in the race), so the client reads a 4513 before its readiness wait ends."""
     token = _DIAL_DEADLINE.set(time.monotonic() + _CLIENT_DIAL_S)
     try:
-        dial = asyncio.create_task(dial_gateway(home, subject))  # the task copies the deadline
+        dial = asyncio.create_task(dial_gateway(home, subject, credential=credential))  # the task copies the deadline
     finally:
         _DIAL_DEADLINE.reset(token)
     try:
@@ -633,9 +643,11 @@ class SessionRelay:
             # The dial runs as a task, which copies this context when it is created.
             self.homes.add(home)
             login, base = _LOGIN_DIAL.set(signed_in(identity)), _BROWSER_BASE.set(_browser_base_of(ws))
+            credential = getattr(ws, "_hermes_ticket_login_proof", None)
             try:
                 bind = await asyncio.to_thread(rbac_gating_active, home)
-                dialed = await _dial_with_client_watch(ws, home, ticket_subject(identity, bind_login=bind))
+                dialed = await _dial_with_client_watch(ws, home, ticket_subject(identity, bind_login=bind),
+                                                       credential if isinstance(credential, str) else None)
             finally:
                 _LOGIN_DIAL.reset(login)
                 _BROWSER_BASE.reset(base)

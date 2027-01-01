@@ -128,13 +128,21 @@ def test_mint_refuses_a_structured_login_subject_without_a_forward_token(caplog)
     assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
     assert len(store._entries) == 0
     token = store.sign_forward(login, profile_id='a', purpose='interactive')
-    assert store.verify_forward(token, profile_id='a', subject=login, purpose='interactive') is True
+    # A non-consuming check (the session-ticket pre-check) accepts the exact binding only.
+    assert store.verify_forward(token, profile_id='a', subject=login, purpose='interactive', consume=False) is True
     assert store.verify_forward(token, profile_id='b', subject=login, purpose='interactive') is False
     assert store.verify_forward(token, profile_id='a', subject='auth:v1:["basic","","other"]',
                                 purpose='interactive') is False
     assert store.verify_forward(token, profile_id='a', subject=login, purpose='native-http') is False
     assert store.verify_forward('not-a-token', profile_id='a', subject=login, purpose='interactive') is False
-    ticket = store.mint(profile_id='a', subject=login, purpose='interactive', forward_token=token)
+    # N4: the first consuming check spends the token's nonce; a replay inside the 30 s window fails.
+    assert store.verify_forward(token, profile_id='a', subject=login, purpose='interactive') is True
+    assert store.verify_forward(token, profile_id='a', subject=login, purpose='interactive') is False
+    assert store.verify_forward(token, profile_id='a', subject=login, purpose='interactive', consume=False) is False
+    with pytest.raises(PermissionError, match='forwarded subject requires signature'):
+        store.mint(profile_id='a', subject=login, purpose='interactive', forward_token=token)
+    fresh = store.sign_forward(login, profile_id='a', purpose='interactive')
+    ticket = store.mint(profile_id='a', subject=login, purpose='interactive', forward_token=fresh)
     assert store.redeem(ticket, profile_id='a', purpose='interactive')['subject'] == login
     # A peer subject keeps minting without any forward token.
     assert store.redeem(store.mint(profile_id='a', subject='uid:501', purpose='interactive'),

@@ -98,12 +98,59 @@ def _server(tmp_path):
     return server
 
 
+@pytest.fixture
+def login_proof_provider():
+    """Register a fixture person-login provider (``basic``) proving test credentials.
+
+    Credentials have the opaque shape ``cred|<issuer>|<user>``; the provider returns the matching
+    session or ``None``, so the gateway's own provider verification path (Req 21b) runs for real.
+    """
+    from hermes_cli.dashboard_auth import registry
+    from hermes_cli.dashboard_auth.base import DashboardAuthProvider, Session
+
+    class _ProofProvider(DashboardAuthProvider):
+        name = "basic"
+        display_name = "Basic (fixture)"
+
+        def start_login(self, *, redirect_uri):
+            raise NotImplementedError
+
+        def complete_login(self, **kwargs):
+            raise NotImplementedError
+
+        def verify_session(self, *, access_token):
+            parts = access_token.split("|")
+            if len(parts) != 3 or parts[0] != "cred" or not parts[2]:
+                return None
+            issuer, user = parts[1], parts[2]
+            return Session(user_id=user, email="", display_name=user, org_id="", provider="basic",
+                           expires_at=int(time.time()) + 60, access_token=access_token,
+                           refresh_token="", issuer=issuer)
+
+        def refresh_session(self, *, refresh_token):
+            raise NotImplementedError
+
+        def revoke_session(self, *, refresh_token):
+            return None
+
+    provider = _ProofProvider()
+    previous = registry.snapshot_registration("basic")
+    registry.register_global_provider(provider)
+    try:
+        yield provider
+    finally:
+        registry.restore_registration("basic", provider, previous)
+
+
 def _socket_line(verb, params, request_id=11):
     return json.dumps({"protocol": 1, "id": request_id, "verb": verb, "params": params}).encode()
 
 
-def _forward_params(profile, subject, *, purpose="interactive", instance_id="inst-1"):
-    return {"profile_id": str(profile), "instance_id": instance_id, "purpose": purpose, "subject": subject}
+def _forward_params(profile, subject, *, purpose="interactive", instance_id="inst-1", credential=None):
+    params = {"profile_id": str(profile), "instance_id": instance_id, "purpose": purpose, "subject": subject}
+    if credential is not None:
+        params["credential"] = credential
+    return params
 
 
 def _ticket_params(profile, *, purpose="interactive", subject=None, subject_token=None, scope=None):
@@ -328,20 +375,24 @@ def test_the_forward_token_client_wrapper_sends_one_line_and_the_ticket_ride_car
     monkeypatch.setattr(gateway_client, "private_control_query", fake_query)
     endpoint = SimpleNamespace(profile_id=PROFILE, instance_id="inst-1")
 
-    assert gateway_client._forward_token("/home", endpoint, LOGIN) == "nonce.mac"
+    assert gateway_client._forward_token("/home", endpoint, LOGIN, credential="cred|hermes|frank") == "nonce.mac"
     assert sent[0].endswith(b"\n") and not sent[0].endswith(b"\\n") and sent[0].count(b"\n") == 1
     assert json.loads(sent[0]) == {
         "protocol": 1, "id": 1, "verb": "forward-token",
-        "params": {"profile_id": PROFILE, "instance_id": "inst-1", "purpose": "interactive", "subject": LOGIN},
+        "params": {"profile_id": PROFILE, "instance_id": "inst-1", "purpose": "interactive",
+                   "subject": LOGIN, "credential": "cred|hermes|frank"},
     }
+    # Req 21b: without a credential the wrapper still sends the field empty; the owner refuses.
+    gateway_client._forward_token("/home", endpoint, LOGIN)
+    assert json.loads(sent[1])["params"]["credential"] is None
 
     gateway_client._session_ticket("/home", endpoint, subject=LOGIN, subject_token="nonce.mac")
-    params = json.loads(sent[1])["params"]
+    params = json.loads(sent[2])["params"]
     assert params["subject"] == LOGIN and params["subject_token"] == "nonce.mac"
     # Existing callers without a token (peer path, no subject) send neither key.
     gateway_client._session_ticket("/home", endpoint)
-    assert "subject_token" not in json.loads(sent[2])["params"]
-    assert "subject" not in json.loads(sent[2])["params"]
+    assert "subject_token" not in json.loads(sent[3])["params"]
+    assert "subject" not in json.loads(sent[3])["params"]
 
 
 def test_all_ticket_signatures_carry_no_key_and_expire_inside_the_ttl():
@@ -358,13 +409,15 @@ def test_all_ticket_signatures_carry_no_key_and_expire_inside_the_ttl():
 # --- whole path: control socket verbs -> ticket -> redeem -> RBAC subject (Req 21a/c/d) ---
 
 
-def test_socket_forward_token_mints_the_signed_in_login_and_its_owner_entry(tmp_path, caplog):
-    """Req 21a: ``forward-token`` signs the login once; ``session-ticket`` spends it; the redeemed
-    grant is the verified owner entry of ``subjects.tui``."""
+def test_socket_forward_token_mints_the_signed_in_login_and_its_owner_entry(tmp_path, caplog, login_proof_provider):
+    """Req 21a/21b: ``forward-token`` verifies the presented login credential, signs the login once;
+    ``session-ticket`` spends it; the redeemed grant is the verified owner entry of ``subjects.tui``."""
     server = _server(tmp_path)
     with caplog.at_level(logging.WARNING):
         signed = json.loads(server.handle_request_line(
-            _socket_line("forward-token", _forward_params(tmp_path, LOGIN)), peer_subject=PEER))
+            _socket_line("forward-token",
+                         _forward_params(tmp_path, LOGIN, credential="cred|hermes|frank")),
+            peer_subject=PEER))
     assert signed["ok"] is True
     assert set(signed["result"]) == {"token", "expires_in_seconds", "instance_id", "profile_id"}
     assert signed["result"]["expires_in_seconds"] == server.ticket_store.TTL_SECONDS
@@ -635,6 +688,71 @@ async def test_a_bare_label_grant_is_closed_with_4403_at_the_admission_with_one_
     assert "ticket grant with non-canonical subject" in denied[0].getMessage()
 
 
+@pytest.mark.asyncio
+async def test_desktop_grant_label_is_a_peer_on_both_admission_paths(tmp_path, monkeypatch, caplog):
+    """Note N2: the legacy ``desktop`` label is a PEER on native_http and run_api alike.
+
+    Never a person login, never the owner and no ``auth:v1`` claim: the native-HTTP grant check
+    admits it and the ``/api/ws`` ticket-grant check admits it too (no 4403, no WARN).
+    """
+    from gateway.run_api import GatewayRuntimeAPI
+    from gateway.toolset_access import classify_ticket_subject, forward_login_scope, is_owner, login_subject_from_forward
+    from hermes_cli import web_server as web
+    from hermes_cli import web_server_chat
+    from hermes_cli.dashboard_auth.native_http import _admit_grant_subject
+
+    home = str(tmp_path)
+    # Shared classifier + native-HTTP admission: peer, never a login subject or owner.
+    assert classify_ticket_subject("desktop") == "peer"
+    assert _admit_grant_subject({"subject": "desktop", "profile_id": home}) == "desktop"
+    desktop = ticket_access_subject({"subject": "desktop", "profile_id": home})
+    assert desktop is not None and desktop.verified is False and desktop.surface != "tui"
+    assert is_owner(_policy(), desktop) is False
+    with forward_login_scope("desktop"):
+        assert login_subject_from_forward("desktop").verified is False
+
+    # run_api path: the minted desktop grant reaches the session handler, no 4403 and no WARN.
+    tickets = _store(profiles=(home,))
+    ticket = tickets.mint(profile_id=home, subject="desktop", purpose="interactive")
+    authority = SimpleNamespace(
+        persistence=SimpleNamespace(scope=SimpleNamespace(profile_dir=tmp_path.resolve())),
+        profile_id=home, runner=None)
+    runner = SimpleNamespace(_draining=False, _running=True,
+                             session_runtime_descriptor={"state": "ready"},
+                             session_authority=authority, session_ticket_store=tickets)
+    seen, sent = [], []
+
+    async def fallback(*args):
+        pytest.fail("an admitted desktop grant must not enter the legacy fallback")
+
+    async def handle(ws, **kwargs):
+        seen.append(kwargs["auth_identity"])
+        await ws.accept(subprotocol="hermes-gateway-v1")
+
+    monkeypatch.setattr("tui_gateway.ws.handle_ws", handle)
+    monkeypatch.setattr(web, "_DASHBOARD_EMBEDDED_CHAT_ENABLED", True)
+    monkeypatch.setattr(web_server_chat, "_ws_request_is_allowed", lambda ws: True)
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(value):
+        sent.append(value)
+
+    scope = {"type": "websocket", "path": "/api/ws", "scheme": "ws", "query_string": b"",
+             "client": ("127.0.0.1", 1234), "server": ("127.0.0.1", 9999),
+             "headers": [(b"sec-websocket-protocol",
+                          ("hermes-gateway-v1, hermes-gateway-ticket." + ticket).encode())],
+             "subprotocols": ["hermes-gateway-v1", "hermes-gateway-ticket." + ticket]}
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        await GatewayRuntimeAPI(fallback, runner, web.app)(scope, receive, send)
+    assert seen and seen[0]["user_id"] == "desktop" and seen[0]["provider"] == "local"
+    assert not any(m.get("type") == "websocket.close" and m.get("code") == 4403 for m in sent)
+    assert _warnings(caplog) == []
+
+
 # --- loopback Webapp tab and native-HTTP admission (Req 21d) ------------------------------
 
 
@@ -675,24 +793,30 @@ def test_a_loopback_tab_without_a_forward_token_claims_no_login_subject(monkeypa
 
     monkeypatch.setattr(gateway_client, "_session_ticket", capture)
     monkeypatch.setattr(gateway_client, "_forward_token",
-                        lambda home, endpoint_arg, subject: "nonce.mac")
-    assert relay._dial_ticket(tmp_path, endpoint, LOGIN, dashboard_login=True) == "ticket"
+                        lambda home, endpoint_arg, subject, *, credential=None: "nonce.mac")
+    # Req 21b: only with the presented login credential does the dial ask for a forward token.
+    assert relay._dial_ticket(tmp_path, endpoint, LOGIN, dashboard_login=True,
+                              credential="cred|hermes|frank") == "ticket"
     assert minted[-1] == {"scope": "host", "subject": LOGIN, "subject_token": "nonce.mac",
                           "via": DASHBOARD_LOGIN}
     token_calls = []
     monkeypatch.setattr(gateway_client, "_forward_token",
-                        lambda home, endpoint_arg, subject: token_calls.append(subject) or "nonce.mac")
+                        lambda home, endpoint_arg, subject, *, credential=None: token_calls.append((subject, credential)) or "nonce.mac")
+    assert relay._dial_ticket(tmp_path, endpoint, LOGIN, dashboard_login=True) == "ticket"
+    assert minted[-1] == {"scope": "host", "via": DASHBOARD_LOGIN}
+    assert token_calls == []
     assert relay._dial_ticket(tmp_path, endpoint, None, dashboard_login=True) == "ticket"
     assert minted[-1] == {"scope": "host", "subject": None, "via": DASHBOARD_LOGIN}
     assert relay._dial_ticket(tmp_path, endpoint, "uid:2000", dashboard_login=True) == "ticket"
     assert minted[-1] == {"scope": "host", "subject": "uid:2000", "via": DASHBOARD_LOGIN}
     assert token_calls == []
 
-    def no_token(home, endpoint_arg, subject):
+    def no_token(home, endpoint_arg, subject, *, credential=None):
         raise gateway_client.GatewayClientError("gateway refused the signature")
 
     monkeypatch.setattr(gateway_client, "_forward_token", no_token)
-    assert relay._dial_ticket(tmp_path, endpoint, LOGIN, dashboard_login=True) == "ticket"
+    assert relay._dial_ticket(tmp_path, endpoint, LOGIN, dashboard_login=True,
+                              credential="cred|hermes|frank") == "ticket"
     assert minted[-1] == {"scope": "host", "via": DASHBOARD_LOGIN}
     assert "subject" not in minted[-1] and "subject_token" not in minted[-1]
 
@@ -720,7 +844,7 @@ async def test_native_http_rejects_unbound_or_malformed_login_grants_with_401_an
         def __init__(self, grant):
             self.grant = grant
 
-        def redeem(self, ticket, *, profile_id, purpose):
+        def redeem(self, ticket, *, profile_id, purpose, warn=True):
             return dict(self.grant)
 
     def grant(**overrides):

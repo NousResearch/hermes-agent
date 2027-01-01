@@ -138,7 +138,8 @@ def _plugin_load_failed(manager: Any, name: str) -> bool:
     return False
 
 
-def activate_plugin_now(name: str, *, in_process: bool = True, actor_subject: Optional[str] = None) -> dict[str, Any]:
+def activate_plugin_now(name: str, *, in_process: bool = True, actor_subject: Optional[str] = None,
+                        credential: Optional[str] = None) -> dict[str, Any]:
     """After an install/enable/update: load the plugin in THIS process (so ``on_plugin_loaded``
     subscribers here — the TUI/Desktop server — see it), connect its MCP servers and hand them plus
     its skills to the open chats of this profile (:func:`load_and_go_live`), and nudge the running
@@ -166,7 +167,7 @@ def activate_plugin_now(name: str, *, in_process: bool = True, actor_subject: Op
     if not in_process:
         backend = notify_serve_backend(name, Path(get_hermes_home()))
         activation = (backend or {}).get("activation")
-    answer = reload_running_gateway(actor_subject=actor_subject)
+    answer = reload_running_gateway(actor_subject=actor_subject, credential=credential)
     reloaded = bool(answer and answer.get("reloaded"))
     gateway_activation = find_activation((answer or {}).get("activations"), name) if reloaded else None
     gaps = {"gateway": (gateway_activation or {}).get("missing_dependencies") or [],
@@ -191,7 +192,8 @@ def activate_plugin_now(name: str, *, in_process: bool = True, actor_subject: Op
     return result
 
 
-def reload_running_gateway(*, actor_subject: Optional[str] = None) -> Optional[dict[str, Any]]:
+def reload_running_gateway(*, actor_subject: Optional[str] = None,
+                           credential: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Ask the gateway serving this profile (its own socket, else the multiplexer's for a served
     secondary) to force plugin re-discovery, so an enable loads and a disable unloads in the running
     gateway now. The ``reload-plugins`` answer, or None when no gateway answered.
@@ -203,11 +205,12 @@ def reload_running_gateway(*, actor_subject: Optional[str] = None) -> Optional[d
         from gateway.control_socket import reload_gateway_plugins
         from hermes_constants import get_default_hermes_root, get_hermes_home
         home = Path(get_hermes_home())
-        answer = reload_gateway_plugins(home, actor_subject=actor_subject)
+        answer = reload_gateway_plugins(home, actor_subject=actor_subject, credential=credential)
         if answer is None:
             root = Path(get_default_hermes_root())
             if root.resolve() != home.resolve():  # a served secondary: the multiplexer's socket
-                answer = reload_gateway_plugins(root, profile_home=home, actor_subject=actor_subject)
+                answer = reload_gateway_plugins(root, profile_home=home, actor_subject=actor_subject,
+                                                credential=credential)
         return answer
     except Exception as exc:
         from gateway.toolset_access import OwnerRequired

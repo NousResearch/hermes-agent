@@ -166,24 +166,31 @@ def _socket_line(verb: str, params: dict) -> bytes:
 
 
 def test_login_subject_from_forward_verifies_only_the_canonical_auth_format():
-    from gateway.toolset_access import login_subject_from_forward
+    from gateway.toolset_access import forward_login_scope, login_subject_from_forward
 
-    subject = login_subject_from_forward(LOGIN)
-    assert subject == AccessSubject("tui", LOGIN, True, "dashboard-forward")
-    for kind in _MISSING_OR_INVALID + ("local-os-user", "host-owner", "principal"):
-        other = login_subject_from_forward(_actor_for(kind))
-        assert other == AccessSubject("tui", "", False, "dashboard-forward"), kind
-    # A structurally valid login is verified whatever the role: ownership is decided by the policy.
+    # Req 21b: a forwarded login claim without the gateway-verified context is NEVER an identity.
+    assert login_subject_from_forward(LOGIN) == AccessSubject("tui", "", False, "dashboard-forward")
+    with forward_login_scope(LOGIN):
+        assert login_subject_from_forward(LOGIN) == AccessSubject("tui", LOGIN, True, "dashboard-forward")
+        for kind in _MISSING_OR_INVALID + ("local-os-user", "host-owner", "principal", "foreign-login"):
+            other = login_subject_from_forward(_actor_for(kind))
+            assert other == AccessSubject("tui", "", False, "dashboard-forward"), kind
+    # A structurally valid login the gateway verified is verified whatever the role.
     for other_login in (MEMBER_LOGIN, FOREIGN_LOGIN):
-        assert login_subject_from_forward(other_login) == AccessSubject(
-            "tui", other_login, True, "dashboard-forward")
+        with forward_login_scope(other_login):
+            assert login_subject_from_forward(other_login) == AccessSubject(
+                "tui", other_login, True, "dashboard-forward")
 
 
 def test_forward_actor_subject_judges_only_the_forwarded_login_key():
-    from gateway.toolset_access import forward_actor_subject
+    from gateway.toolset_access import forward_actor_subject, forward_login_scope
 
+    with forward_login_scope(LOGIN):
+        assert forward_actor_subject({"actor_subject": LOGIN}, peer_subject="uid:0") == (
+            AccessSubject("tui", LOGIN, True, "dashboard-forward"))
+    # The same claim without the gateway-signed token context is unverified.
     assert forward_actor_subject({"actor_subject": LOGIN}, peer_subject="uid:0") == (
-        AccessSubject("tui", LOGIN, True, "dashboard-forward"))
+        AccessSubject("tui", "", False, "dashboard-forward"))
     assert forward_actor_subject({"actor_subject": ""}, peer_subject="uid:0") == (
         AccessSubject("tui", "", False, "dashboard-forward"))
     assert forward_actor_subject({}, peer_subject=None) == AccessSubject("local", "", False, "no-peer")
@@ -246,9 +253,11 @@ def test_owner_verbs_fail_closed_on_unreadable_or_invalid_policy(
 
 @pytest.mark.parametrize("verb", OWNER_VERBS)
 def test_owner_verbs_allow_the_signed_in_owner(gating_on, caplog, verb):
+    from gateway.toolset_access import forward_login_scope
+
     sentinel = _Sentinel()
     guarded = _guard(sentinel, verb=verb)
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.WARNING), forward_login_scope(LOGIN):
         result = guarded({"actor_subject": LOGIN}, peer_subject="uid:0")
     assert result == {"sentinel": True}
     assert len(sentinel.calls) == 1 and sentinel.calls[0][0] == {"actor_subject": LOGIN}
@@ -272,8 +281,11 @@ def test_guard_keeps_a_one_argument_handler_callable(gating_on):
         calls.append(dict(params))
         return {"single": True}
 
+    from gateway.toolset_access import forward_login_scope
+
     guarded = _guard(handler, verb="relay-link")
-    assert guarded({"actor_subject": LOGIN}, peer_subject="uid:0") == {"single": True}
+    with forward_login_scope(LOGIN):
+        assert guarded({"actor_subject": LOGIN}, peer_subject="uid:0") == {"single": True}
     assert calls == [{"actor_subject": LOGIN}]
 
 
@@ -318,11 +330,13 @@ _PEER_SHAPES = (
 
 @pytest.mark.parametrize("verb", OWNER_VERBS)
 def test_owner_decision_is_identical_with_and_without_peer(gating_on, caplog, verb):
+    from gateway.toolset_access import forward_login_scope
+
     allowed, denied = [], []
     for peer in _PEER_SHAPES:
         allow = _Sentinel()
         guarded = _guard(allow, verb=verb)
-        with caplog.at_level(logging.WARNING):
+        with caplog.at_level(logging.WARNING), forward_login_scope(LOGIN):
             guarded({"actor_subject": LOGIN}, peer_subject=peer)
         allowed.append(len(allow.calls) == 1)
 
@@ -347,11 +361,12 @@ def test_owner_verbs_decide_through_the_central_policy_core(gating_on, monkeypat
     sentinel = _Sentinel()
     guarded = _guard(sentinel, verb=verb)
 
-    guarded({"actor_subject": LOGIN})
+    with core.forward_login_scope(LOGIN):
+        guarded({"actor_subject": LOGIN})
     assert seen == [AccessSubject("tui", LOGIN, True, "dashboard-forward")]
 
     seen.clear()
-    with pytest.raises(OwnerRequired):
+    with core.forward_login_scope(MEMBER_LOGIN), pytest.raises(OwnerRequired):
         guarded({"actor_subject": MEMBER_LOGIN})
     assert seen == [AccessSubject("tui", MEMBER_LOGIN, True, "dashboard-forward")]
     assert len(sentinel.calls) == 1
@@ -369,7 +384,8 @@ def test_guard_decides_through_require_owner(gating_on, monkeypatch):
 
     monkeypatch.setattr(core, "require_owner", spy)
     sentinel = _Sentinel()
-    _guard(sentinel, verb="relay-link")({"actor_subject": LOGIN})
+    with core.forward_login_scope(LOGIN):
+        _guard(sentinel, verb="relay-link")({"actor_subject": LOGIN})
     assert seen == [AccessSubject("tui", LOGIN, True, "dashboard-forward")]
 
 
@@ -397,15 +413,38 @@ def test_direct_socket_call_with_foreign_actor_subject_is_rejected(gating_on, tm
     assert len(_warnings(caplog)) == 1
 
 
+def _signed_params(server, subject, *, purpose: str = "interactive"):
+    """Forwarded params carrying a gateway-signed actor_subject_token from *server*'s store."""
+    from gateway.runtime_bootstrap import TicketStore
+
+    if server.ticket_store is None:
+        server.ticket_store = TicketStore("inst-test", frozenset({"default"}))
+    token = server.ticket_store.sign_forward(subject, profile_id="default", purpose=purpose)
+    return {"actor_subject": subject, "actor_subject_token": token}
+
+
 def test_direct_socket_call_with_owner_login_passes(gating_on, tmp_path, caplog):
     sentinel = _Sentinel()
     server = GatewayControlServer(
         tmp_path, verb_handlers={"active-work": _guard(sentinel, verb="active-work")})
     with caplog.at_level(logging.WARNING):
         response = json.loads(server.handle_request_line(
-            _socket_line("active-work", {"actor_subject": LOGIN}), peer_subject="uid:0"))
+            _socket_line("active-work", _signed_params(server, LOGIN)), peer_subject="uid:0"))
     assert response["ok"] is True and response["result"] == {"sentinel": True}
     assert len(sentinel.calls) == 1 and _warnings(caplog) == []
+
+
+def test_direct_socket_call_with_token_for_another_subject_is_rejected(gating_on, tmp_path, caplog):
+    sentinel = _Sentinel()
+    server = GatewayControlServer(
+        tmp_path, verb_handlers={"active-work": _guard(sentinel, verb="active-work")})
+    params = _signed_params(server, LOGIN)
+    params["actor_subject"] = FOREIGN_LOGIN  # token bound to LOGIN, claim swapped
+    with caplog.at_level(logging.WARNING):
+        response = json.loads(server.handle_request_line(
+            _socket_line("active-work", params), peer_subject="uid:0"))
+    assert response["ok"] is False and _owner_refusal_marker() in response["error"]
+    assert sentinel.calls == [] and len(_warnings(caplog)) == 1
 
 
 def test_private_verb_direct_socket_call_with_foreign_login_is_rejected(gating_on, tmp_path, caplog):
@@ -418,6 +457,150 @@ def test_private_verb_direct_socket_call_with_foreign_login_is_rejected(gating_o
     assert response["ok"] is False and _owner_refusal_marker() in response["error"]
     assert sentinel.calls == []
     assert len(_warnings(caplog)) == 1
+
+
+def test_forwarded_verb_token_is_single_use(gating_on, tmp_path, caplog):
+    """N4/Req 21b: the gateway verifies ``actor_subject_token`` once per call; the very same
+    signed call replayed inside the 30 s window is refused with exactly one WARN."""
+    sentinel = _Sentinel()
+    server = GatewayControlServer(
+        tmp_path, verb_handlers={"active-work": _guard(sentinel, verb="active-work")})
+    params = _signed_params(server, LOGIN)
+    with caplog.at_level(logging.WARNING):
+        first = json.loads(server.handle_request_line(
+            _socket_line("active-work", params), peer_subject="uid:0"))
+        second = json.loads(server.handle_request_line(
+            _socket_line("active-work", params), peer_subject="uid:0"))
+    assert first["ok"] is True and len(sentinel.calls) == 1
+    assert second["ok"] is False and _owner_refusal_marker() in second["error"]
+    assert len(sentinel.calls) == 1
+    assert len(_warnings(caplog)) == 1
+
+
+@pytest.mark.parametrize("kind", ["no-token", "wrong-purpose", "expired", "foreign-store"])
+def test_forwarded_verb_refuses_an_unusable_token_with_one_warn(
+        gating_on, tmp_path, monkeypatch, caplog, kind):
+    """Req 21b/I1: missing, wrong-purpose, expired or foreign-instance tokens never verify a
+    forwarded login; the handler stays untouched and the core WARNs exactly once."""
+    from gateway.runtime_bootstrap import TicketStore
+
+    clock = [1_000_000.0]
+    monkeypatch.setattr("gateway.runtime_bootstrap.time.time", lambda: clock[0])
+    monkeypatch.setattr("gateway.runtime_bootstrap.time.monotonic", lambda: clock[0])
+    sentinel = _Sentinel()
+    server = GatewayControlServer(
+        tmp_path, verb_handlers={"active-work": _guard(sentinel, verb="active-work")})
+    if kind == "no-token":
+        params = {"actor_subject": LOGIN}
+    elif kind == "wrong-purpose":
+        params = _signed_params(server, LOGIN, purpose="native-http")
+    elif kind == "expired":
+        params = _signed_params(server, LOGIN)
+        clock[0] += server.ticket_store.TTL_SECONDS + 1
+    else:
+        foreign = TicketStore("inst-other", frozenset({"default"}))
+        params = {"actor_subject": LOGIN, "actor_subject_token": foreign.sign_forward(
+            LOGIN, profile_id="default", purpose="interactive")}
+    with caplog.at_level(logging.WARNING):
+        response = json.loads(server.handle_request_line(
+            _socket_line("active-work", params), peer_subject="uid:0"))
+    assert response["ok"] is False and _owner_refusal_marker() in response["error"], kind
+    assert sentinel.calls == [], kind
+    assert len(_warnings(caplog)) == 1, kind
+
+
+def test_forwarded_verb_never_accepts_the_token_as_the_subject(gating_on, tmp_path, caplog):
+    """Req 21b: ``actor_subject_token`` is never an identity; a token in the subject field (or a
+    token alone) stays unverified and never reaches the policy core as a login."""
+    sentinel = _Sentinel()
+    server = GatewayControlServer(
+        tmp_path, verb_handlers={"active-work": _guard(sentinel, verb="active-work")})
+    token = _signed_params(server, LOGIN)["actor_subject_token"]
+    for params in ({"actor_subject": token, "actor_subject_token": token},
+                   {"actor_subject_token": token}):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            response = json.loads(server.handle_request_line(
+                _socket_line("active-work", params), peer_subject=None))
+        assert response["ok"] is False and _owner_refusal_marker() in response["error"], params
+        assert len(_warnings(caplog)) == 1, params
+    assert sentinel.calls == []
+
+
+def test_forwarded_verb_without_a_ticket_store_denies_fail_closed(gating_on, tmp_path, caplog):
+    """Req 21b/I1: a gateway without a ticket store can never verify a forwarded login; the
+    claim is denied fail-closed (no crash, no peer fallback) with one WARN."""
+    sentinel = _Sentinel()
+    server = GatewayControlServer(
+        tmp_path, verb_handlers={"active-work": _guard(sentinel, verb="active-work")})
+    assert server.ticket_store is None
+    with caplog.at_level(logging.WARNING):
+        response = json.loads(server.handle_request_line(
+            _socket_line("active-work", {"actor_subject": LOGIN, "actor_subject_token": "nonce.mac"}),
+            peer_subject="uid:0"))
+    assert response["ok"] is False and _owner_refusal_marker() in response["error"]
+    assert sentinel.calls == [] and len(_warnings(caplog)) == 1
+
+
+def test_private_forwarded_verb_sees_the_verified_login_through_the_core(gating_on, tmp_path, caplog):
+    """Req 21b: the private dispatch enters ``forward_login_scope`` with the login it verified;
+    the handler's own ``forward_actor_subject`` reads it from the server-set ContextVar."""
+    from gateway.toolset_access import forward_actor_subject
+
+    seen = []
+
+    def handler(params, peer_subject=None):
+        seen.append(forward_actor_subject(params, peer_subject))
+        return {"seen": True}
+
+    server = GatewayControlServer(tmp_path)
+    server.private_handlers["room-link-target"] = _guard(handler, verb="room-link-target")
+    with caplog.at_level(logging.WARNING):
+        response = json.loads(server.handle_request_line(
+            _socket_line("room-link-target", _signed_params(server, LOGIN)), peer_subject="uid:0"))
+    assert response["ok"] is True and response["result"] == {"seen": True}
+    assert seen == [AccessSubject("tui", LOGIN, True, "dashboard-forward")]
+    assert _warnings(caplog) == []
+
+
+def test_cron_run_now_private_chain_uses_the_verified_login(gating_on, cron_job, tmp_path, caplog):
+    """Req 10c + 21b: ``cron-run-now`` (owner_only=False) decides on the gateway-verified login
+    the private dispatch hands to ``_run_now_rbac_refusal``; an unsigned claim is refused once."""
+    from gateway.cron_fire import RUN_NOW_VERB, _run_now_rbac_refusal
+
+    def handler(params, peer_subject=None):
+        return {"refusal": _run_now_rbac_refusal(params["job_id"], params, peer_subject)}
+
+    server = GatewayControlServer(tmp_path)
+    server.private_handlers[RUN_NOW_VERB] = _guard(handler, verb=RUN_NOW_VERB, owner_only=False)
+    with caplog.at_level(logging.WARNING):
+        allowed = json.loads(server.handle_request_line(
+            _socket_line(RUN_NOW_VERB, {**_signed_params(server, LOGIN), "job_id": "job-1"}),
+            peer_subject="uid:0"))
+    assert allowed["ok"] is True and allowed["result"]["refusal"] is None
+    assert _warnings(caplog) == []
+    caplog.clear()
+    for claim in (LOGIN, MEMBER_LOGIN):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            refused = json.loads(server.handle_request_line(
+                _socket_line(RUN_NOW_VERB, {"actor_subject": claim, "job_id": "job-1"}),
+                peer_subject="uid:0"))
+        assert refused["ok"] is True
+        assert refused["result"]["refusal"] == "cron run refused: creator or owner required"
+        assert len(_warnings(caplog)) == 1, claim
+
+
+def test_forwarded_verb_gating_off_ignores_a_missing_signature(gating_off, tmp_path, caplog):
+    """I4/Req 2: without a ``toolset_rbac`` block the forwarded verb behaves exactly as today."""
+    sentinel = _Sentinel()
+    server = GatewayControlServer(
+        tmp_path, verb_handlers={"active-work": _guard(sentinel, verb="active-work")})
+    with caplog.at_level(logging.WARNING):
+        response = json.loads(server.handle_request_line(
+            _socket_line("active-work", {"actor_subject": LOGIN}), peer_subject="uid:0"))
+    assert response["ok"] is True and response["result"] == {"sentinel": True}
+    assert len(sentinel.calls) == 1 and _warnings(caplog) == []
 
 
 def test_public_verb_handler_receives_the_socket_peer(gating_on, tmp_path, monkeypatch, caplog):
@@ -494,8 +677,10 @@ def cron_job(monkeypatch):
 
 def test_cron_run_now_creator_non_owner_is_allowed(gating_on, cron_job):
     from gateway.cron_fire import _run_now_rbac_refusal
+    from gateway.toolset_access import forward_login_scope
 
-    assert _run_now_rbac_refusal("job-1", {"actor_subject": MEMBER_LOGIN}, None) is None
+    with forward_login_scope(MEMBER_LOGIN):
+        assert _run_now_rbac_refusal("job-1", {"actor_subject": MEMBER_LOGIN}, None) is None
 
 
 def test_cron_run_now_foreign_non_owner_is_refused(gating_on, cron_job, caplog):
@@ -509,8 +694,9 @@ def test_cron_run_now_foreign_non_owner_is_refused(gating_on, cron_job, caplog):
 
 def test_cron_run_now_owner_is_allowed(gating_on, cron_job, caplog):
     from gateway.cron_fire import _run_now_rbac_refusal
+    from gateway.toolset_access import forward_login_scope
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.WARNING), forward_login_scope(LOGIN):
         assert _run_now_rbac_refusal("job-1", {"actor_subject": LOGIN}, None) is None
     assert _warnings(caplog) == []
 
@@ -552,7 +738,8 @@ def test_cron_run_now_decides_through_cron_write_allowed(gating_on, cron_job, mo
                         lambda policy, actor, job=None: (seen.append((actor, job)), real(policy, actor, job))[1])
     from gateway.cron_fire import _run_now_rbac_refusal
 
-    assert _run_now_rbac_refusal("job-1", {"actor_subject": MEMBER_LOGIN}, None) is None
+    with core.forward_login_scope(MEMBER_LOGIN):
+        assert _run_now_rbac_refusal("job-1", {"actor_subject": MEMBER_LOGIN}, None) is None
     assert len(seen) == 1
     assert seen[0][0] == AccessSubject("tui", MEMBER_LOGIN, True, "dashboard-forward")
     assert seen[0][1] is cron_job
@@ -591,12 +778,24 @@ def _request_with_session():
 
 
 def _forged_request():
+    """A request without a verified session carrying a forged login claim everywhere (I5).
+
+    Header (``X-Hermes-Subject``), body (``{"actor_subject": ...}``), query
+    (``?subject=auth:v1:...``) and cookies all name the owner login; none of them may count.
+    """
+    forged_body = {"actor_subject": LOGIN, "subject": LOGIN}
+
+    async def _json():
+        return dict(forged_body)
+
     return SimpleNamespace(
         state=SimpleNamespace(session=None),
         headers={"Authorization": "Bearer test-token", "X-User": LOGIN, "X-Forwarded-User": LOGIN,
                  "X-Remote-User": LOGIN, "X-Hermes-Subject": LOGIN, "Forwarded": f"for={LOGIN}"},
         query_params={"actor_subject": LOGIN, "subject": LOGIN, "user": "frank"},
         cookies={"actor_subject": LOGIN, "session": LOGIN},
+        body=forged_body,
+        json=_json,
         client=("loopback", 50000),
     )
 
@@ -622,6 +821,80 @@ def test_dashboard_forward_actor_ignores_other_session_stamps():
     assert dashboard_forward_actor(request) == LOGIN
 
 
+def test_dashboard_login_proof_and_subject_from_request_read_only_the_session():
+    """D6d/I5: the proof and the subject come only from ``request.state.session``.
+
+    A request without a session carrying the forged login in header, body, query and cookies
+    answers unverified; a verified person-login session answers its canonical login and token;
+    non-person sessions (deployment token, loopback) and a missing token never yield one.
+    """
+    from gateway.toolset_access import actor_subject_from_request, dashboard_login_proof
+
+    assert dashboard_login_proof(_forged_request()) == ("", None)
+    forged = actor_subject_from_request(_forged_request())
+    assert (forged.surface, forged.subject_id, forged.verified) == ("tui", "", False)
+    # Header/query/cookie claims are ignored even beside a verified session.
+    assert dashboard_login_proof(_request_with_session()) == (LOGIN, None)
+
+    credential = "access-token-for-test"
+    session = SimpleNamespace(user_id="frank", provider="basic", issuer="hermes", access_token=credential)
+    request = SimpleNamespace(state=SimpleNamespace(session=session),
+                              headers={"X-Hermes-Subject": FOREIGN_LOGIN},
+                              query_params={"subject": FOREIGN_LOGIN},
+                              body={"actor_subject": FOREIGN_LOGIN})
+    assert dashboard_login_proof(request) == (LOGIN, credential)
+    assert actor_subject_from_request(request) == AccessSubject("tui", LOGIN, True, "dashboard-login")
+    for provider, user in (("session-token", "frank"), ("local", "local:frank"), ("server-internal", "child")):
+        session = SimpleNamespace(user_id=user, provider=provider, issuer="hermes", access_token=credential)
+        request = SimpleNamespace(state=SimpleNamespace(session=session))
+        assert dashboard_login_proof(request) == ("", None), provider
+        assert actor_subject_from_request(request).verified is False, provider
+    request = SimpleNamespace(state=SimpleNamespace(session=SimpleNamespace(
+        user_id="frank", provider="basic", issuer="hermes")))
+    assert dashboard_login_proof(request) == (LOGIN, None)
+
+
+def test_http_owner_gated_cron_route_denies_forged_claims_with_403_and_one_warn(
+        gating_on, caplog, monkeypatch):
+    """Decision 1: an owner-gated HTTP route reads identity only from ``request.state.session``.
+
+    A forged header/body/query claim without a verified session -> 403 and exactly one WARN from
+    the core, the store never mutated; with a verified person-login session the owner passes.
+    """
+    from fastapi import HTTPException
+    from gateway.toolset_access import load_toolset_policy
+    from hermes_cli import web_server_cron
+    from hermes_cli.web_routers import cron as cron_router
+
+    calls = []
+    job = {"id": "job-1", "enabled": True,
+           "origin": {"platform": "tui", "user_id": LOGIN, "chat_id": "c1"}}
+    monkeypatch.setattr(cron_router, "_job_profile", lambda job_id, profile: "default")
+    monkeypatch.setattr(web_server_cron, "_cron_rbac_policy_for_profile",
+                        lambda profile: load_toolset_policy(_rbac_config()))
+    monkeypatch.setattr(web_server_cron, "_notify_cron_provider_for_profile", lambda profile: None)
+
+    def _store_call(profile, func_name, *args, **kwargs):
+        calls.append(func_name)
+        return job if func_name == "get_job" else {**job, "enabled": False}
+
+    monkeypatch.setattr(web_server_cron, "_call_cron_for_profile", _store_call)
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING), pytest.raises(HTTPException) as refused:
+        asyncio.run(cron_router.pause_cron_job("job-1", request=_forged_request()))
+    assert refused.value.status_code == 403
+    assert len(_warnings(caplog)) == 1
+    assert "pause_job" not in calls
+
+    caplog.clear()
+    calls.clear()
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(cron_router.pause_cron_job("job-1", request=_request_with_session()))
+    assert "pause_job" in calls
+    assert _warnings(caplog) == []
+
+
 # --- webserver forwards always carry the login key (also empty) ---------------------------
 
 
@@ -637,7 +910,8 @@ def test_cron_trigger_forward_always_carries_the_login_key(monkeypatch):
     monkeypatch.setattr(cron_router, "_cron_rbac_policy_for_profile", lambda profile: None)
     monkeypatch.setattr(
         cron_router, "_run_cron_job_on_gateway",
-        lambda profile, job_id, *, force, relay=None, actor_subject=None: forwarded.append(actor_subject) or True)
+        lambda profile, job_id, *, force, relay=None, actor_subject=None, credential=None:
+        forwarded.append(actor_subject) or True)
     app = SimpleNamespace(state=SimpleNamespace(session_relay=object()))
     cron_router._trigger_cron_job_sync("job-1", app=app, forwarded_actor="")
     cron_router._trigger_cron_job_sync("job-1", app=app, forwarded_actor=LOGIN)

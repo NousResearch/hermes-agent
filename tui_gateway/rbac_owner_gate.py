@@ -32,30 +32,23 @@ _UNSET = object()
 def tui_subject(session=None):
     """The dashboard-login identity of the caller (surface ``tui`` = tui/desktop/web login).
 
-    Source order: the login the chat was created under (``session["auth_user_id"]``), then
-    the server-minted login identity of the calling transport (``transport.auth_identity``
-    -> ``auth:v1:[provider,issuer,user]``). Only the canonical login format is verified; an
-    OS host stamp (``sid:``/``uid:``) or any caller-supplied label stays unverified and
-    therefore never counts as an identity (Req 13/22).
+    The identity comes ONLY from the calling transport (``current_transport()`` ->
+    ``transport.auth_identity`` -> :func:`gateway.login_proof.proof_from_identity`): only a
+    proven person login (OIDC/basic) is verified. The creator/owner stamp on the session
+    record (``session["auth_user_id"]``) is never the caller's identity, and a session's
+    stored transport is never a fallback when no calling transport is bound: under an active
+    policy a missing or unverified identity denies with one WARN (I1, I5).
     """
-    from gateway.session_identity import authenticated_subject, is_authenticated_identity
-    from gateway.toolset_access import AccessSubject, validate_subject_id
-    from tui_gateway.session_transports import _session_auth_user_id, _transport_auth_user_id
+    from gateway.login_proof import proof_from_identity
+    from gateway.toolset_access import AccessSubject
     from tui_gateway.transport import current_transport
 
     transport = current_transport()
-    if transport is None and isinstance(session, dict):
-        transport = session.get("transport")
-    stamp = (_session_auth_user_id(session) if isinstance(session, dict)
-             else _transport_auth_user_id(transport))
-    if stamp and validate_subject_id("tui", stamp):
-        return AccessSubject("tui", str(stamp), True, "dashboard-login")
-    identity = getattr(transport, "auth_identity", None)
-    if is_authenticated_identity(identity):
-        login = authenticated_subject(identity)
-        if validate_subject_id("tui", login):
-            return AccessSubject("tui", login, True, "dashboard-login")
-    return AccessSubject("tui", str(stamp or ""), False, "dashboard-login")
+    proof = proof_from_identity(getattr(transport, "auth_identity", None) if transport is not None else None)
+    if proof.verified and proof.subject:
+        return AccessSubject("tui", proof.subject, True, "dashboard-login")
+    provenance = "dashboard-login" if proof.kind == "invalid" else f"dashboard-login:{proof.kind}"
+    return AccessSubject("tui", "", False, provenance)
 
 
 def owner_denied(session=None, *, subject=None, profile_home=_UNSET) -> bool:

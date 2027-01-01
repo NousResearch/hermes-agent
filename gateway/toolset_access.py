@@ -44,6 +44,7 @@ __all__ = [
     "actor_subject_from_request",
     "apply_role",
     "bind_source_agent_rbac",
+    "classify_ticket_subject",
     "cron_actor_from_context",
     "cron_actor_scope",
     "cron_actor_stamp",
@@ -55,9 +56,11 @@ __all__ = [
     "current_os_subject_id",
     "current_subject",
     "dashboard_forward_actor",
+    "dashboard_login_proof",
     "deny_policy",
     "explicit_role_entry",
     "forward_actor_subject",
+    "forward_login_scope",
     "is_owner",
     "is_owner_refusal",
     "load_policy_from_config",
@@ -742,26 +745,54 @@ def actor_subject_from_request(request: Any, surface: str = "tui") -> AccessSubj
     session = getattr(getattr(request, "state", None), "session", None) if request is not None else None
     if session is None:
         return AccessSubject(surface, "", False, "no-login")
+    from gateway.login_proof import proof_from_identity
+
+    proof = proof_from_identity({
+        "user_id": getattr(session, "user_id", ""),
+        "provider": getattr(session, "provider", ""),
+        "issuer": getattr(session, "issuer", ""),
+    })
+    if proof.verified and proof.subject and validate_subject_id(surface, proof.subject):
+        return AccessSubject(surface, proof.subject, True, "dashboard-login")
+    return AccessSubject(surface, "", False, "dashboard-login")
+
+
+#: Forwarded login the gateway control server VERIFIED for the current request (Req 21b): set
+#: only around a dispatched handler after ``TicketStore.verify_forward`` accepted the call's
+#: ``actor_subject_token`` for exactly this subject. Never a dict field a caller can set (I5).
+_forward_login_ctx: ContextVar[Optional[str]] = ContextVar("rbac_forward_login", default=None)
+
+
+@contextmanager
+def forward_login_scope(subject: Any):
+    """Mark the forwarded ``actor_subject`` of this control-socket request gateway-verified.
+
+    The gateway control server alone enters this scope (after verifying ``actor_subject_token``);
+    an empty/None value means no verified forwarded login for the request.
+    """
+    token = _forward_login_ctx.set(subject if isinstance(subject, str) and subject else None)
     try:
-        from gateway.session_identity import authenticated_subject
-        subject_id = authenticated_subject({
-            "user_id": getattr(session, "user_id", ""),
-            "provider": getattr(session, "provider", ""),
-            "issuer": getattr(session, "issuer", ""),
-        })
-    except Exception:
-        return AccessSubject(surface, "", False, "no-login")
-    return AccessSubject(surface, subject_id, validate_subject_id(surface, subject_id), "dashboard-login")
+        yield
+    finally:
+        _forward_login_ctx.reset(token)
 
 
 def login_subject_from_forward(value: Any) -> AccessSubject:
-    """Dashboard login forwarded on a control-socket call (Req 17): only ``auth:v1`` counts.
+    """Dashboard login forwarded on a control-socket call (Req 17): only a person login counts.
 
-    An OS subject (``local:...``), a bare label or a host-owner/principal value stays
-    unverified, so a forward without a verified login is refused instead of falling back to
-    the webserver's OS user.
+    Only the canonical ``auth:v1`` of a person-login provider that THIS gateway verified for the
+    current request (``actor_subject_token`` -> :func:`forward_login_scope`) is verified
+    (:func:`gateway.login_proof.classify_login_subject`). A claim without the gateway's own
+    signature, an OS subject (``local:...``), a peer label, a deployment login, a bare label or a
+    host-owner/principal value stays unverified, so a forward without a verified login is refused
+    instead of falling back to the webserver's OS user.
     """
-    if isinstance(value, str) and validate_subject_id("tui", value):
+    # Only a canonical auth:v1 of a person-login provider counts (gateway.login_proof), and only
+    # when the control server verified the gateway-signed forward token for exactly this subject.
+    from gateway.login_proof import classify_login_subject
+
+    if (isinstance(value, str) and classify_login_subject(value) == "login"
+            and _forward_login_ctx.get() == value):
         return AccessSubject("tui", value, True, "dashboard-forward")
     return AccessSubject("tui", "", False, "dashboard-forward")
 
@@ -809,39 +840,68 @@ def dashboard_forward_actor(request: Any) -> str:
     return subject.subject_id if subject.verified else ""
 
 
-def _peer_label_subject(value: str) -> bool:
-    """``uid:<n>`` (POSIX) or ``sid:<sid>`` (Windows): a kernel-verified control-socket peer label."""
-    prefix, separator, rest = value.partition(":")
-    return bool(separator) and prefix in {"uid", "sid"} and _printable_token(rest)
+def dashboard_login_proof(request: Any) -> tuple[str, Optional[str]]:
+    """``(subject, credential)`` of a dashboard request's verified person login (Req 21b).
+
+    ``subject`` comes only from ``request.state.session`` (D6a); ``credential`` is the session's
+    access token the gateway re-verifies before signing a forward token for a forwarded
+    ``actor_subject``. Unverified requests and non-person logins (deployment token, loopback)
+    answer ``("", None)``. The credential is never logged (callers hand it only to the gateway).
+    """
+    subject = actor_subject_from_request(request, "tui")
+    if not subject.verified:
+        return "", None
+    session = getattr(getattr(request, "state", None), "session", None) if request is not None else None
+    credential = getattr(session, "access_token", None)
+    if not isinstance(credential, str) or not credential.strip():
+        return subject.subject_id, None
+    return subject.subject_id, credential
+
+
+def classify_ticket_subject(subject: Any) -> str:
+    """One entry point for every caller classifying a ticket/grant/forward subject string."""
+    from gateway.login_proof import classify_login_subject
+
+    return classify_login_subject(subject)
 
 
 def ticket_access_subject(grant: Any) -> Optional[AccessSubject]:
     """RBAC subject of a redeemed bootstrap-ticket grant (Req 21d); None means deny + one WARN.
 
-    A structured login subject is the gateway-proven dashboard login on surface ``tui``
-    (verified, provenance ``ticket``). A peer ticket keeps the local path: ``local:<os-subject>``
-    directly, or a ``uid:``/``sid:`` peer label (host-owner/principal forms included) through
-    :func:`peer_actor_subject` as before, with no WARN. Only a bare label, a non-string or a
-    malformed ``auth:v1`` is refused; principal/host-owner identities are never consulted (I5).
-    """
-    from gateway.session_identity import parse_authenticated_subject
+    The subject is classified by :func:`gateway.login_proof.classify_login_subject`:
 
+    * ``login``: the gateway-proven person login on surface ``tui`` (verified, provenance
+      ``ticket``).
+    * ``peer``: the local path as before - ``local:<os-subject>`` directly, or a
+      ``uid:``/``sid:`` peer label (the legacy ``desktop`` literal included) through
+      :func:`peer_actor_subject`, unverified on a host without a resolvable peer and never
+      owner.
+    * ``deployment``: a non-person login subject (deployment token, loopback, internal or
+      display provider) is refused with exactly one WARN.
+    * ``invalid``: a bare label, a non-string or a malformed form is refused with one WARN.
+
+    Principal/host-owner identities are never consulted (I5).
+    """
     subject = grant.get("subject") if isinstance(grant, Mapping) else None
     if not isinstance(subject, str) or not subject or len(subject) > 256:
         _warn_deny("ticket grant without subject", "ticket")
         return None
-    if parse_authenticated_subject(subject) is not None or subject.startswith(AUTH_SUBJECT_PREFIX):
-        if validate_subject_id("tui", subject):
-            return AccessSubject("tui", subject, True, "ticket")
+    kind = classify_ticket_subject(subject)
+    if kind == "login":
+        return AccessSubject("tui", subject, True, "ticket")
+    if kind == "peer":
+        if subject.startswith(LOCAL_SUBJECT_PREFIX):
+            return AccessSubject("local", subject, True, "ticket")
+        return peer_actor_subject(subject)
+    if kind == "deployment":
+        _warn_deny("ticket grant with non-person login subject", "tui", subject)
+        return None
+    if subject.startswith(AUTH_SUBJECT_PREFIX):
         _warn_deny("ticket grant with malformed login subject", "tui", subject)
         return None
     if subject.startswith(LOCAL_SUBJECT_PREFIX):
-        if validate_subject_id("local", subject):
-            return AccessSubject("local", subject, True, "ticket")
         _warn_deny("ticket grant with malformed local subject", "local", subject)
         return None
-    if _peer_label_subject(subject):
-        return peer_actor_subject(subject)
     _warn_deny("ticket grant with non-canonical subject", "ticket", subject)
     return None
 

@@ -79,7 +79,7 @@ def relayed_webapp(monkeypatch, tmp_path):
     dials: list[tuple[Path, str | None]] = []
     fail_dial: list[Exception] = []
 
-    async def dial(home, subject):
+    async def dial(home, subject, *, credential=None):
         dials.append((Path(home), subject))
         if fail_dial:
             raise fail_dial[0]

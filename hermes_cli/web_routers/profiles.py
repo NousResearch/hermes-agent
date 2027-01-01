@@ -1493,16 +1493,17 @@ async def open_profile_terminal_endpoint(name: str):
 
 @router.patch("/api/profiles/{name}")
 async def rename_profile_endpoint(name: str, body: ProfileRename, request: Request = None):
-    from gateway.toolset_access import dashboard_forward_actor
+    from gateway.toolset_access import dashboard_login_proof
     from hermes_cli import profiles as profiles_mod
     with _profile_errors("PATCH /api/profiles/%s failed", name,
                          bad_request=(ValueError, FileExistsError)):
         # Stops a running gateway (10 s poll), renames the directory, lets the profile's memory
         # provider re-key its state and regenerates the wrapper script. The dashboard login is
         # forwarded so the gateway's owner gate judges the signed-in user, never this process's
-        # OS user (Req 17).
+        # OS user (Req 17); its credential signs the gateway's forward token (Req 21b).
+        actor, credential = dashboard_login_proof(request)
         path = await run_in_threadpool(profiles_mod.rename_profile, name, body.new_name,
-                                       actor_subject=dashboard_forward_actor(request))
+                                       actor_subject=actor, credential=credential)
     # For the default profile the rename lands as a presentation-only display_name; the
     # canonical id ("default") is always returned so callers keying on `name` stay correct.
     try:
@@ -1523,15 +1524,17 @@ async def delete_profile_endpoint(name: str, request: Request = None):
     and the retry command: the profile directory is already gone, and folding that state into
     the generic 500 made a dashboard client read a completed delete as a failure (its retry
     then 404'd)."""
-    from gateway.toolset_access import dashboard_forward_actor
+    from gateway.toolset_access import dashboard_login_proof
     from hermes_cli import profiles as profiles_mod
     try:
         with _profile_errors("DELETE /api/profiles/%s failed", name):
             # Polls a running gateway's PID for up to 10 s, then rmtree()s the directory; on the
             # loop that parks every request past the desktop's 10 s WebSocket ready-probe. The
-            # dashboard login is forwarded for the gateway owner gate (Req 17).
+            # dashboard login is forwarded for the gateway owner gate (Req 17); its credential
+            # signs the gateway's forward token (Req 21b).
+            actor, credential = dashboard_login_proof(request)
             path = await run_in_threadpool(profiles_mod.delete_profile, name, yes=True,
-                                           actor_subject=dashboard_forward_actor(request))
+                                           actor_subject=actor, credential=credential)
     except ProfileIdentitySettlementPending as exc:
         return {"ok": True, "path": str(exc.path), "identity_settled": False,
                 "settlement_pending": True, "retry_command": exc.retry_command}

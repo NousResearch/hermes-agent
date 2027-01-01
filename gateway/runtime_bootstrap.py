@@ -52,6 +52,10 @@ class TicketStore:
         # Per-store HMAC key: never part of a ticket, discovery answer, log line or repr.
         self.__signing_key = secrets.token_bytes(32)
         self._entries: dict[str, tuple[float, dict]] = {}
+        # One-time nonces of already-spent forward tokens (Req 21a/d, N4): neither a mint nor a
+        # forwarded-verb verification may replay a token inside its 30 s window. Values are the
+        # monotonic deadline after which the nonce can no longer match an unexpired token.
+        self._spent_forward: dict[str, float] = {}
         self._lock = threading.Lock()
 
     def _mac(self, domain: str, *, profile_id: str, subject: str, purpose: str, expiry: int) -> str:
@@ -70,9 +74,13 @@ class TicketStore:
         return parse_authenticated_subject(subject) is not None
 
     @staticmethod
-    def _deny(reason: str, error: str) -> PermissionError:
-        """One WARN per refused bootstrap credential; the reason names no subject or secret."""
-        logger.warning('bootstrap refused: %s', reason)
+    def _deny(reason: str, error: str, *, warn: bool = True) -> PermissionError:
+        """One WARN per refused bootstrap credential; the reason names no subject or secret.
+
+        ``warn=False`` keeps an intermediate purpose attempt silent so a redeem that goes on to
+        succeed (or fail once) logs exactly one refusal."""
+        if warn:
+            logger.warning('bootstrap refused: %s', reason)
         return PermissionError(error)
 
     def sign_forward(self, subject, *, profile_id, purpose, expiry=None) -> str:
@@ -95,9 +103,15 @@ class TicketStore:
                         purpose=purpose, expiry=deadline)
         return f'{nonce}.{mac}'
 
-    def verify_forward(self, token, *, profile_id, subject, purpose) -> bool:
+    def verify_forward(self, token, *, profile_id, subject, purpose, consume: bool = True) -> bool:
         """Whether ``token`` is this store's signature over exactly ``(profile_id, subject, purpose)``
-        with an expiry still in the future. Logs nothing: the refusing caller warns once."""
+        with an expiry still in the future. Logs nothing: the refusing caller warns once.
+
+        The token is single-use (N4): its nonce is recorded on first acceptance and every later
+        verification is refused, so a captured forward token cannot be replayed inside its 30 s
+        window. ``consume=False`` checks without marking (the ``session-ticket`` pre-check, whose
+        ``mint`` performs the one consuming verification).
+        """
         if (not isinstance(token, str) or len(token) > 256
                 or not all(isinstance(value, str) and value for value in (profile_id, subject, purpose))):
             return False
@@ -107,12 +121,23 @@ class TicketStore:
         now = int(time.time())
         # The expiry is MAC-bound, not carried: only expiries inside the live window can match,
         # so an old or long-lived token never verifies even with a valid MAC.
+        matched = False
         for expiry in range(now + 1, now + self.TTL_SECONDS + 1):
             expected = self._mac(_FORWARD_DOMAIN, profile_id=profile_id, subject=subject,
                                  purpose=purpose, expiry=expiry)
             if hmac.compare_digest(expected, mac):
-                return True
-        return False
+                matched = True
+                break
+        if not matched:
+            return False
+        with self._lock:
+            now_mono = time.monotonic()
+            self._spent_forward = {k: v for k, v in self._spent_forward.items() if v > now_mono}
+            if nonce in self._spent_forward:
+                return False
+            if consume:
+                self._spent_forward[nonce] = now_mono + self.TTL_SECONDS
+        return True
 
     def mint(self, *, profile_id, subject, purpose, scope='profile', refuse_restart_wait=False, via=None,
              browser_base='', forward_token=None) -> str:
@@ -153,30 +178,31 @@ class TicketStore:
                  **({'browser_base': browser_base} if browser_base else {})})
             return ticket
 
-    def redeem(self, ticket, *, profile_id, purpose) -> dict:
+    def redeem(self, ticket, *, profile_id, purpose, warn: bool = True) -> dict:
         """``profile_id=None`` accepts a ticket minted for ANY served profile; the returned grant's
         ``profile_id`` then selects the authority. A named profile must match exactly.
         The ticket's MAC is recomputed over the stored binding and compared in constant time; a
-        forged, malformed or expired credential is refused with one WARN (Req 21d)."""
+        forged, malformed or expired credential is refused with one WARN (Req 21d). ``warn=False``
+        keeps an intermediate purpose attempt silent (``_redeem_http_ticket`` warns after its last)."""
         if not isinstance(ticket, str) or len(ticket) > 256:
-            raise self._deny('malformed ticket', 'invalid bootstrap ticket')
+            raise self._deny('malformed ticket', 'invalid bootstrap ticket', warn=warn)
         key = hashlib.sha256(ticket.encode()).hexdigest()
         with self._lock:
             entry = self._entries.get(key)
             if entry is None:
-                raise self._deny('unknown ticket', 'invalid bootstrap ticket')
+                raise self._deny('unknown ticket', 'invalid bootstrap ticket', warn=warn)
             expires, grant = entry
             if expires <= time.monotonic():
                 del self._entries[key]
-                raise self._deny('expired ticket', 'expired bootstrap ticket')
+                raise self._deny('expired ticket', 'expired bootstrap ticket', warn=warn)
             expected = self._mac(_TICKET_DOMAIN, profile_id=grant['profile_id'], subject=grant['subject'],
                                  purpose=grant['purpose'], expiry=grant['expiry'])
             nonce, separator, mac = ticket.partition('.')
             if not separator or not nonce or not hmac.compare_digest(expected, mac):
-                raise self._deny('ticket signature mismatch', 'invalid bootstrap ticket')
+                raise self._deny('ticket signature mismatch', 'invalid bootstrap ticket', warn=warn)
             served = grant['profile_id'] in self.profile_ids if profile_id is None else grant['profile_id'] == profile_id
             if not served or grant['purpose'] != purpose:
-                raise self._deny('ticket binding mismatch', 'bootstrap binding rejected')
+                raise self._deny('ticket binding mismatch', 'bootstrap binding rejected', warn=warn)
             del self._entries[key]
             return dict(grant)
 
@@ -189,3 +215,4 @@ class TicketStore:
     def revoke(self) -> None:
         with self._lock:
             self._entries.clear()
+            self._spent_forward.clear()

@@ -310,4 +310,15 @@ def test_a_loopback_grant_accepts_only_bound_login_subjects_and_peer_grants(capl
             _admit_grant_subject({'subject': value, 'profile_id': home})
         assert len([record for record in caplog.records if record.levelno >= logging.WARNING]) == 1, value
     # The Desktop's own opaque subject label stays valid: no login claim, no binding needed.
+    # Note N2: it is a PEER on every path - never a person login and never the host owner.
+    from gateway.toolset_access import classify_ticket_subject, is_owner, load_toolset_policy, ticket_access_subject
+
+    assert classify_ticket_subject('desktop') == 'peer'
     assert _admit_grant_subject({'subject': 'desktop', 'profile_id': home}) == 'desktop'
+    desktop = ticket_access_subject({'subject': 'desktop', 'profile_id': home})
+    assert desktop is not None and desktop.verified is False and desktop.surface != 'tui'
+    policy = load_toolset_policy({'toolset_rbac': {
+        'toolset_roles': {'owner': ['*'], 'member': ['web']},
+        'subjects': {'tui': {login: 'owner'}, 'local': {'desktop': 'owner'}},
+        'default_role': 'member'}})
+    assert is_owner(policy, desktop) is False

@@ -619,15 +619,23 @@ def _ask_gateway_cron_checked(
     params: dict,
     *,
     listener_home: Optional[Path] = None,
+    actor_subject: Optional[str] = None,
+    credential: Optional[str] = None,
 ) -> tuple[Optional[tuple[int, dict[str, Any]]], bool]:
     """``((status, body) | None, reached)`` from a cron *verb* on the control socket of the gateway
     serving *profile*. ``reached`` is False only when the transport could not connect (zero bytes
     sent), so non-idempotent callers such as ``cron-run-now`` know whether retrying is safe.
-    A gateway owner-gate refusal (Req 17) answers 403, never the retryable 503."""
+    A gateway owner-gate refusal (Req 17) answers 403, never the retryable 503. A forwarded
+    ``actor_subject`` rides with the gateway-signed ``actor_subject_token`` minted here from the
+    login ``credential`` (Req 21b); the credential is never logged."""
     from gateway.control_socket import query_gateway_control_response
     from gateway.toolset_access import is_owner_refusal
     if listener_home is None:
         _multiplex, _listener_profile, listener_home = _gateway_listener(profile, home)
+    if actor_subject is not None:
+        from gateway.control_socket import signed_forward_params
+        params = signed_forward_params(listener_home, params, actor_subject, credential,
+                                       timeout=_FIRE_HANDOFF_TIMEOUT_SECONDS)
     answer, reached, error = query_gateway_control_response(
         listener_home, verb, params=params, timeout=_FIRE_HANDOFF_TIMEOUT_SECONDS,
     )
@@ -648,10 +656,13 @@ def _ask_gateway_cron(
     params: dict,
     *,
     listener_home: Optional[Path] = None,
+    actor_subject: Optional[str] = None,
+    credential: Optional[str] = None,
 ) -> Optional[tuple[int, dict[str, Any]]]:
     """``(status, body)`` from a cron *verb* on the control socket of the gateway serving *profile*;
     None when it does not answer."""
-    return _ask_gateway_cron_checked(profile, home, verb, params, listener_home=listener_home)[0]
+    return _ask_gateway_cron_checked(profile, home, verb, params, listener_home=listener_home,
+                                     actor_subject=actor_subject, credential=credential)[0]
 
 
 def _gateway_discovery_reason(found: Any) -> str:
@@ -659,7 +670,8 @@ def _gateway_discovery_reason(found: Any) -> str:
 
 
 def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: Any = None,
-                             actor_subject: Optional[str] = None) -> bool:
+                             actor_subject: Optional[str] = None,
+                             credential: Optional[str] = None) -> bool:
     """The dashboard's Run now while the session relay hands this process's chats to the gateway
     (``dashboard.sessions: gateway``): the gateway claims and runs it (its ``cron-run-now`` verb,
     ``gateway/cron_fire.py``), never this process. True when the gateway claimed this run.
@@ -687,7 +699,8 @@ def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: A
     if attach_only:
         answer, reached = None, False
     else:
-        answer, reached = _ask_gateway_cron_checked(profile_name, home, "cron-run-now", params)
+        answer, reached = _ask_gateway_cron_checked(profile_name, home, "cron-run-now", params,
+                                                    actor_subject=actor_subject, credential=credential)
     if answer is None and not reached:
         found = (
             session_relay._resolve_gateway(home, 0.0, start=False)
@@ -704,6 +717,7 @@ def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: A
         answer = _ask_gateway_cron(
             profile_name, home, "cron-run-now", params,
             listener_home=control_home_for(owner_home, found.endpoint),
+            actor_subject=actor_subject, credential=credential,
         )
     if answer is None:
         relay_home = getattr(relay, "home", None)

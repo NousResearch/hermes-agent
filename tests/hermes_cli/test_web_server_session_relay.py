@@ -92,7 +92,7 @@ def piped(monkeypatch, gateway, tmp_path):
     from websockets.asyncio.client import connect
     dials: list[tuple] = []
 
-    async def dial(home, subject):
+    async def dial(home, subject, *, credential=None):
         dials.append((home, subject))
         return await connect(f"ws://127.0.0.1:{gateway.port}", max_size=None)
 
@@ -108,7 +108,7 @@ class TestGatewayLifecycle:
         from websockets.asyncio.client import connect
         dials = []
 
-        async def dial(home, subject, *, start=True):
+        async def dial(home, subject, *, start=True, credential=None):
             dials.append((subject, start))
             return await connect(f"ws://127.0.0.1:{gateway.port}", max_size=None)
 
@@ -177,7 +177,7 @@ class TestGatewayLifecycle:
         import asyncio
         outcomes = [relay_mod.GatewayUnavailable("gateway_inaccessible:service_masked", "/path/hint")]
 
-        async def dial(home, subject, *, start=True):
+        async def dial(home, subject, *, start=True, credential=None):
             if outcomes:
                 raise outcomes.pop()
             raise asyncio.CancelledError
@@ -347,7 +347,7 @@ def test_a_gateway_that_drops_without_a_close_frame_closes_the_client_with_gatew
 
 
 def test_no_gateway_refuses_the_socket_with_a_named_reason_and_runs_nothing(monkeypatch, tmp_path):
-    async def dial(home, subject):
+    async def dial(home, subject, *, credential=None):
         raise relay_mod.GatewayUnavailable("gateway_inaccessible:service_masked", "unit masked")
 
     monkeypatch.setattr(relay_mod, "dial_gateway", dial)
@@ -453,8 +453,8 @@ def test_the_loopback_dial_rides_a_login_subject_only_with_its_forward_token(mon
 
     sent, tokens = [], []
 
-    def fake_token(home, endpoint, subject):
-        tokens.append((str(home), endpoint.profile_id, subject))
+    def fake_token(home, endpoint, subject, *, credential=None):
+        tokens.append((str(home), endpoint.profile_id, subject, credential))
         if subject.endswith('"bob"]'):
             raise gateway_client.GatewayClientError("refused")
         return "nonce.mac"
@@ -467,8 +467,10 @@ def test_the_loopback_dial_rides_a_login_subject_only_with_its_forward_token(mon
     monkeypatch.setattr(gateway_client, "_session_ticket", fake_ticket)
     endpoint = SimpleNamespace(profile_id="default")
     login = 'auth:v1:["basic","hermes","alice"]'
-    assert relay_mod._dial_ticket(tmp_path, endpoint, login, dashboard_login=True) == "ticket"
-    assert tokens == [(str(tmp_path), "default", login)]
+    # Req 21b: the login dial carries the credential the gateway re-verifies before signing.
+    assert relay_mod._dial_ticket(tmp_path, endpoint, login, dashboard_login=True,
+                                  credential="cred|hermes|alice") == "ticket"
+    assert tokens == [(str(tmp_path), "default", login, "cred|hermes|alice")]
     assert sent[-1][2] == {"scope": "host", "subject": login, "subject_token": "nonce.mac",
                            "via": "dashboard-login"}
     # Peer and native-grant dials never ask for a token (Req 21c).
@@ -477,9 +479,13 @@ def test_the_loopback_dial_rides_a_login_subject_only_with_its_forward_token(mon
     assert len(tokens) == 1
     assert sent[-2][2] == {"scope": "host", "subject": None}
     assert sent[-1][2] == {"scope": "host", "subject": "uid:2000"}
+    # No credential presented: no forward token is asked for at all; the peer ticket is dialed.
+    assert relay_mod._dial_ticket(tmp_path, endpoint, login, dashboard_login=True) == "ticket"
+    assert len(tokens) == 1
+    assert sent[-1][2] == {"scope": "host", "via": "dashboard-login"}
     # No signature available: no subject claim at all, the peer ticket is dialed instead.
     assert relay_mod._dial_ticket(tmp_path, endpoint, 'auth:v1:["basic","hermes","bob"]',
-                                  dashboard_login=True) == "ticket"
+                                  dashboard_login=True, credential="cred|hermes|bob") == "ticket"
     assert sent[-1][2] == {"scope": "host", "via": "dashboard-login"}
 
 
@@ -765,7 +771,7 @@ class TestAttachOnlyHostsKeepChatting:
     def test_a_normal_host_never_takes_the_local_path(self, monkeypatch, tmp_path):
         monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: None)
 
-        async def dial(home, subject):
+        async def dial(home, subject, *, credential=None):
             raise relay_mod.GatewayUnavailable("gateway_inaccessible:runtime_start_failed")
 
         monkeypatch.setattr(relay_mod, "dial_gateway", dial)
@@ -1040,7 +1046,7 @@ class TestClientDialAnswersBeforeTheClientGivesUp:
             async def close(self, code: int = 1000, reason: str = "") -> None:
                 late_closes.append(code)
 
-        async def stalled(home, subject):
+        async def stalled(home, subject, *, credential=None):
             try:
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
@@ -1088,7 +1094,7 @@ class TestDialDisconnectAndPipeLocking:
         dial_cancelled = False
         leaked_sockets: list[object] = []
 
-        async def slow_dial(home, subject):
+        async def slow_dial(home, subject, *, credential=None):
             nonlocal dial_cancelled
             dial_started.set()
             try:
@@ -1155,7 +1161,7 @@ class TestDialDisconnectAndPipeLocking:
             async def __anext__(self):
                 raise StopAsyncIteration
 
-        async def racing_dial(home, subject):
+        async def racing_dial(home, subject, *, credential=None):
             dial_started.set()
             await release_dial.wait()
             return _FakeGw()
@@ -1225,7 +1231,7 @@ class TestDialDisconnectAndPipeLocking:
 
         gw = _FakeGw()
 
-        async def delayed_dial(home, subject):
+        async def delayed_dial(home, subject, *, credential=None):
             await allow_dial.wait()
             return gw
 
@@ -1293,7 +1299,7 @@ class TestDialDisconnectAndPipeLocking:
             async def __anext__(self):
                 raise StopAsyncIteration
 
-        async def slow_dial(home, subject):
+        async def slow_dial(home, subject, *, credential=None):
             dial_started.set()
             await release_dial.wait()
             return _FakeGateway()
@@ -1549,7 +1555,7 @@ class TestDialDisconnectAndPipeLocking:
 
         gw = _FakeGw()
 
-        async def slow_dial(home, subject):
+        async def slow_dial(home, subject, *, credential=None):
             dial_started.set()
             await release_dial.wait()
             return gw

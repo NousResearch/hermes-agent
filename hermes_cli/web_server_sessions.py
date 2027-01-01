@@ -180,7 +180,7 @@ def _mutate_offline_store(profile, actor, params):
     return _with_session_maintenance(profile, run)
 
 
-async def _mutate_via_gateway_owner(profile, actor, params):
+async def _mutate_via_gateway_owner(profile, actor, params, request=None):
     """Forward a standalone dashboard mutation to the live gateway owner.
 
     While a gateway serves the same home, a separately launched ``hermes
@@ -240,9 +240,11 @@ async def _mutate_via_gateway_owner(profile, actor, params):
     # subject: let the socket mint it natively. The verifier lets a peer NAME only a structured
     # login subject, so forwarding the owner's OS subject explicitly would be refused.
     from gateway.owner_identity import host_owner_subject
+    from gateway.toolset_access import dashboard_login_proof
     subject = None if actor.subject == host_owner_subject() else actor.subject
+    _login, credential = dashboard_login_proof(request)
     try:
-        async with connect_gateway(endpoint=endpoint, subject=subject) as client:
+        async with connect_gateway(endpoint=endpoint, subject=subject, credential=credential) as client:
             return await client.rpc('session.mutate', **call)
     except GatewayRPCError:
         # The owner's own refusal frame: a verdict the caller maps to the direct path's status.
@@ -305,7 +307,7 @@ async def _mutate_session_request(request, profile, session_id, *, request_id,
         if authority is None:
             # A live gateway owner answers first; a home without an endpoint takes
             # the offline store (whose reservation loses to any owner holding the lock).
-            result = await _mutate_via_gateway_owner(profile, actor, params)
+            result = await _mutate_via_gateway_owner(profile, actor, params, request)
         else:
             with _native_history_transport(request, authority, actor):
                 result = await mutate_session(authority, actor, SessionRef(authority.profile_id, session_id), params)

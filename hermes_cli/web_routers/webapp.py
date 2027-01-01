@@ -174,7 +174,8 @@ def _ticket_principal(request: Request) -> tuple[dict, str | None]:
 def mint_socket_ticket(identity: dict, socket: str, *, session_token: str | None = None,
                        sign_in: str | None = None, profile_home: str | None = None,
                        plugin: str | None = None, remote_profile: str | None = None,
-                       connection_id: str | None = None, portal_token: str | None = None) -> str:
+                       connection_id: str | None = None, portal_token: str | None = None,
+                       login_proof: str | None = None) -> str:
     """A one-use ticket that opens only *socket* (``web_session_sockets.GATEWAY_SOCKET``,
     ``HOST_TERMINAL_SOCKET``, ``PLUGIN_SOCKET``, ``RELAY_SOCKET`` or one of ``AUDIO_SOCKETS``) as
     *identity*. Minted with *session_token*, or by a login whose sign-in binding was checked against
@@ -186,7 +187,11 @@ def mint_socket_ticket(identity: dict, socket: str, *, session_token: str | None
     *connection_id* and *remote_profile* a plugin-scoped relay ticket binds both the saved gateway
     and its remote profile selector. *portal_token* (a relay ticket on a Hermes Cloud machine: the
     viewer's Portal sign-in, ``passes.actor_of``) stays server-side with the ticket, so the relayed
-    socket mints its machine pass for that viewer."""
+    socket mints its machine pass for that viewer. *login_proof* (a person login's access token,
+    Req 21b) also stays server-side with the ticket: the relay re-verifies it at the gateway before
+    that gateway signs a forward token for a login subject; a deployment/loopback identity carries
+    none."""
+    from gateway.login_proof import person_login_provider
     from hermes_cli.browser_credential import generation_of
     from hermes_cli.dashboard_auth.ws_tickets import mint_ticket
 
@@ -205,8 +210,25 @@ def mint_socket_ticket(identity: dict, socket: str, *, session_token: str | None
         extra["connection_id"] = connection_id
     if portal_token:
         extra["portal_token"] = portal_token
+    if login_proof and person_login_provider(identity.get("provider")):
+        extra["login_proof"] = login_proof
     return mint_ticket(user_id=identity["user_id"], provider=identity["provider"],
                        issuer=identity.get("issuer", ""), extra=extra)
+
+
+def _login_proof(request: Request, identity: dict) -> str | None:
+    """The caller's verified login access token for the ticket's server-side ``login_proof``.
+
+    Only a person login (OIDC/basic) carries one: the relay re-verifies it at the gateway before
+    a forward token is signed for its login subject; a deployment/loopback session carries none.
+    """
+    from gateway.login_proof import person_login_provider
+
+    session = getattr(request.state, "session", None)
+    proof = getattr(session, "access_token", "") if session is not None else ""
+    if isinstance(proof, str) and proof and person_login_provider(identity.get("provider")):
+        return proof
+    return None
 
 
 def _relay_portal_token(request: Request, socket: str) -> str | None:
@@ -226,7 +248,8 @@ def _socket_ticket_response(request: Request, identity: dict, socket: str, sessi
 
     ticket = mint_socket_ticket(identity, socket, session_token=session_token, sign_in=sign_in_of(request),
                                 profile_home=profile_home, plugin=plugin, remote_profile=remote_profile,
-                                connection_id=connection_id, portal_token=_relay_portal_token(request, socket))
+                                connection_id=connection_id, portal_token=_relay_portal_token(request, socket),
+                                login_proof=_login_proof(request, identity))
     payload: dict[str, object] = {"ticket": ticket, "ttl_seconds": TTL_SECONDS}
     if plugin is not None:
         payload["plugin"] = plugin
@@ -411,8 +434,10 @@ def _batch_ticket_response(request: Request, identity: dict, session_token: str 
     from hermes_cli.webapp_sign_in import sign_in_of
 
     sign_in = sign_in_of(request)
+    login_proof = _login_proof(request, identity)
     tickets = [{"socket": name, "ticket": mint_socket_ticket(identity, name, session_token=session_token,
                                                               sign_in=sign_in, portal_token=_relay_portal_token(request, name),
+                                                              login_proof=login_proof,
                                                               **scopes[name]),
                 "ttl_seconds": TTL_SECONDS} for name in names]
     return JSONResponse({"tickets": tickets, "ttl_seconds": TTL_SECONDS}, headers={"Cache-Control": "no-store"})

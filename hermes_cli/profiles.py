@@ -1412,14 +1412,16 @@ def _notify_multiplexer(canon: str) -> None:
     notify_multiplexer_profiles_changed(canon)
 
 
-def _purge_identity(canon: str, *, actor_subject: Optional[str] = None) -> bool:
+def _purge_identity(canon: str, *, actor_subject: Optional[str] = None,
+                    credential: Optional[str] = None) -> bool:
     """Settle a deleted profile's durable identity (``profile_identity.purge_profile_identity``).
 
     False means the filesystem delete happened but the identity settlement did not — the caller
     reports that as a pending settlement rather than a clean success. ``actor_subject`` is the
-    dashboard login forwarded for the gateway owner gate (Req 17)."""
+    dashboard login forwarded for the gateway owner gate (Req 17); ``credential`` is its access
+    token for the gateway-signed forward token (Req 21b); never logged."""
     from hermes_cli.profile_identity import purge_profile_identity
-    return purge_profile_identity(canon, actor_subject=actor_subject)
+    return purge_profile_identity(canon, actor_subject=actor_subject, credential=credential)
 
 
 def _live_default_multiplexer() -> bool:
@@ -1674,7 +1676,8 @@ class ProfileIdentitySettlementPending(RuntimeError):
             f"still pending — run: {self.retry_command}")
 
 
-def delete_profile(name: str, yes: bool = False, *, actor_subject: Optional[str] = None) -> Path:
+def delete_profile(name: str, yes: bool = False, *, actor_subject: Optional[str] = None,
+                   credential: Optional[str] = None) -> Path:
     """Delete a profile, its wrapper script, and its gateway service (service disabled first
     to prevent auto-restart, gateway stopped if running). ``actor_subject`` is the dashboard login
     forwarded to the gateway owner gate (Req 17); None (CLI callers) keeps the peer path."""
@@ -1717,7 +1720,7 @@ def delete_profile(name: str, yes: bool = False, *, actor_subject: Optional[str]
     # operation below: an ordinary unserve must preserve identity, because a rename's old name
     # leaves the served set exactly like a deleted one does (#111926, delete side).
     _notify_multiplexer(canon)
-    identity_settled = _purge_identity(canon, actor_subject=actor_subject)
+    identity_settled = _purge_identity(canon, actor_subject=actor_subject, credential=credential)
 
     # The main serve process survives this deletion. Stop only this profile's MCP
     # transports and release cached stderr handles, including completed probes.
@@ -2179,7 +2182,8 @@ def _refuse_rename_without_file_tooling(old_canon: str) -> None:
             "backend under that name, and renaming it there is not supported. Nothing was changed.")
 
 
-def rename_profile(old_name: str, new_name: str, *, actor_subject: Optional[str] = None) -> Path:
+def rename_profile(old_name: str, new_name: str, *, actor_subject: Optional[str] = None,
+                   credential: Optional[str] = None) -> Path:
     """Rename a profile: directory, wrapper script, service, active_profile. The default
     profile's home IS the installation root, so "renaming" it sets a presentation-only
     ``display_name`` instead — the canonical id stays ``default``. ``actor_subject`` is the
@@ -2275,7 +2279,8 @@ def rename_profile(old_name: str, new_name: str, *, actor_subject: Optional[str]
     # delivery + routing index) from the old name to the new one. A stale ``agent:<old>:*`` routing
     # key otherwise resolves to a profile that no longer exists on every inbound event.
     from hermes_cli.profile_identity import _migrate_profile_identity
-    _migrate_profile_identity(old_canon, new_canon, live_mux, actor_subject=actor_subject)
+    _migrate_profile_identity(old_canon, new_canon, live_mux, actor_subject=actor_subject,
+                              credential=credential)
 
     # 7. Hot-serve the renamed profile now (mirrors create; a missed signal only delays it).
     if live_mux:

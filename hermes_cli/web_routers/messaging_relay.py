@@ -41,9 +41,14 @@ def _ask_gateway(params: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _call(params: dict[str, Any], request: Optional[Request]) -> dict[str, Any]:
-    from gateway.toolset_access import dashboard_forward_actor
+    from gateway.control_socket import signed_forward_params
+    from gateway.relay.link import CONTROL_TIMEOUT_S
+    from gateway.toolset_access import dashboard_login_proof
+    from hermes_constants import get_process_hermes_home
 
-    forwarded = {**params, "actor_subject": dashboard_forward_actor(request)}
+    actor_subject, credential = dashboard_login_proof(request)
+    forwarded = signed_forward_params(get_process_hermes_home(), params, actor_subject, credential,
+                                      timeout=CONTROL_TIMEOUT_S)
     return await asyncio.to_thread(_ask_gateway, forwarded)
 
 

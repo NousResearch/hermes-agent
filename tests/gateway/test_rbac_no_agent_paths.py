@@ -67,6 +67,14 @@ def _as(identity):
     return SimpleNamespace(auth_identity=identity)
 
 
+def _as_login(login):
+    """A transport whose server-minted identity is the canonical login string *login*."""
+    from gateway.session_identity import parse_authenticated_subject
+
+    provider, issuer, user = parse_authenticated_subject(login)
+    return _as({"user_id": user, "provider": provider, "issuer": issuer})
+
+
 def _login(transport):
     """Context manager: run the body with *transport* as the calling transport."""
     import contextlib
@@ -129,7 +137,7 @@ def test_shell_exec_gating_off_keeps_the_blocklist(gating_off):
 
 def test_config_set_non_owner_session_is_denied(gating_on, caplog, monkeypatch):
     monkeypatch.setitem(srv._sessions, "s-bob", _session("s-bob", MEMBER_LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_login(MEMBER_LOGIN)), caplog.at_level(logging.WARNING):
         out = _call("config.set", session_id="s-bob", key="theme", value="dark")
     assert out["error"]["code"] == 4035 and out["error"]["message"] == OWNER_MSG
     assert len(_warnings(caplog)) == 1
@@ -137,7 +145,7 @@ def test_config_set_non_owner_session_is_denied(gating_on, caplog, monkeypatch):
 
 def test_config_set_owner_session_passes_the_gate(gating_on, caplog, monkeypatch):
     monkeypatch.setitem(srv._sessions, "s-frank", _session("s-frank", LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_login(LOGIN)), caplog.at_level(logging.WARNING):
         out = _call("config.set", session_id="s-frank", key="no_such_key", value="x")
     assert out["error"]["code"] == 4002
     assert _warnings(caplog) == []
@@ -153,7 +161,7 @@ def test_config_set_without_login_is_denied(gating_on, caplog):
 def test_set_yolo_direct_caller_is_gated(gating_on, caplog, monkeypatch):
     """I3: the yolo setter is gated itself, not only through ``config.set``."""
     monkeypatch.setitem(srv._sessions, "s-bob", _session("s-bob", MEMBER_LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_login(MEMBER_LOGIN)), caplog.at_level(logging.WARNING):
         out = srv._CONFIG_SETTERS["yolo"](1, {"scope": "global"}, "yolo", "1", srv._sessions["s-bob"])
     assert out["error"]["code"] == 4035
     assert len(_warnings(caplog)) == 1
@@ -164,7 +172,7 @@ def test_set_yolo_owner_global_write_passes(gating_on, caplog, monkeypatch):
     monkeypatch.setattr(srv, "_write_config_key", lambda key, value: writes.append((key, value)))
     monkeypatch.setattr(srv, "_emit_all_session_info", lambda: None)
     session = _session("s-frank", LOGIN)
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_login(LOGIN)), caplog.at_level(logging.WARNING):
         out = srv._CONFIG_SETTERS["yolo"](1, {"scope": "global"}, "yolo", "1", session)
     assert out["result"] == {"key": "yolo", "value": "1", "scope": "global"}
     assert writes == [("approvals.mode", "off")]
@@ -173,7 +181,8 @@ def test_set_yolo_owner_global_write_passes(gating_on, caplog, monkeypatch):
 def test_toolset_rbac_key_is_not_settable(gating_on, monkeypatch):
     """The policy block is not writable over the RPC (no setter for it, 4002 before any save)."""
     monkeypatch.setitem(srv._sessions, "s-frank", _session("s-frank", LOGIN))
-    out = _call("config.set", session_id="s-frank", key="toolset_rbac", value={"toolset_roles": {"owner": ["*"]}})
+    with _login(_as_login(LOGIN)):
+        out = _call("config.set", session_id="s-frank", key="toolset_rbac", value={"toolset_roles": {"owner": ["*"]}})
     assert out["error"]["code"] == 4002
     assert "unknown config key" in out["error"]["message"]
 
@@ -195,7 +204,7 @@ def test_tools_configure_without_login_is_denied(gating_on, caplog):
 
 def test_tools_configure_non_owner_is_denied(gating_on, caplog, monkeypatch):
     monkeypatch.setitem(srv._sessions, "s-bob", _session("s-bob", MEMBER_LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_login(MEMBER_LOGIN)), caplog.at_level(logging.WARNING):
         out = _call("tools.configure", session_id="s-bob", action="enable", names=["web"])
     assert out["error"]["code"] == 4035
     assert len(_warnings(caplog)) == 1
@@ -203,7 +212,7 @@ def test_tools_configure_non_owner_is_denied(gating_on, caplog, monkeypatch):
 
 def test_tools_configure_owner_passes_the_gate(gating_on, caplog, monkeypatch):
     monkeypatch.setitem(srv._sessions, "s-frank", _session("s-frank", LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_login(LOGIN)), caplog.at_level(logging.WARNING):
         out = _call("tools.configure", session_id="s-frank", action="bogus", names=["web"])
     assert out["error"]["code"] == 4017
     assert _warnings(caplog) == []
@@ -331,7 +340,7 @@ def test_manage_connections_carries_the_subject_into_p2(gating_on, caplog, monke
     monkeypatch.setattr(srv, "_session_connector_gate", lambda rid, session, action, **kw: ([], None, None))
     monkeypatch.setattr(srv, "_connector_owner_matches", lambda sid, session, home: True)
     session = _session("s-frank", LOGIN)
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_login(LOGIN)), caplog.at_level(logging.WARNING):
         out = srv._session_connector_rpc(1, _conn_request("s-frank"), session, "status")
     assert "result" in out
     assert seen["name"] == "manage_connections"
@@ -415,7 +424,8 @@ def test_caller_supplied_identity_fields_never_count(gating_on, caplog):
 @pytest.mark.parametrize("stamp", ["sid:S-1-5-21-1000", "uid:1000", "frank", "principal:dashboard:abc"])
 def test_os_and_host_owner_stamps_are_never_owner(gating_on, caplog, monkeypatch, stamp):
     monkeypatch.setitem(srv._sessions, "s-x", _session("s-x", stamp))
-    with caplog.at_level(logging.WARNING):
+    peer = SimpleNamespace(auth_identity={"user_id": stamp, "provider": "local"})
+    with _login(peer), caplog.at_level(logging.WARNING):
         out = _call("config.set", session_id="s-x", key="theme", value="dark")
     assert out["error"]["code"] == 4035
     assert len(_warnings(caplog)) == 1
@@ -442,10 +452,10 @@ def test_host_owner_subject_in_config_rejects_the_whole_policy():
 # --- I3 / I4 cross-checks -----------------------------------------------------------------------
 
 def test_stale_or_forged_session_stamp_cannot_become_owner(gating_on, caplog, monkeypatch):
-    """A session stamped with a non-canonical login id denies even when the login looks right."""
+    """A session stamped with an unknown login denies even when the login looks right."""
     forged = 'auth:v1:["basic","hermes","mallory"]'
     monkeypatch.setitem(srv._sessions, "s-m", _session("s-m", forged))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_login(forged)), caplog.at_level(logging.WARNING):
         out = _call("config.set", session_id="s-m", key="theme", value="dark")
     assert out["error"]["code"] == 4035
     assert len(_warnings(caplog)) == 1

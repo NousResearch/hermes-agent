@@ -115,6 +115,14 @@ def _as_member():
     return _as({"user_id": "bob", "provider": "basic", "issuer": "hermes"})
 
 
+def _as_login(login):
+    """A transport whose server-minted identity is the canonical login string *login*."""
+    from gateway.session_identity import parse_authenticated_subject
+
+    provider, issuer, user = parse_authenticated_subject(login)
+    return _as({"user_id": user, "provider": provider, "issuer": issuer})
+
+
 def _fake_worker():
     return SimpleNamespace(run=lambda command: "worker ran", pop_seed=lambda: "", close=lambda: None)
 
@@ -263,7 +271,7 @@ def test_profiles_configure_without_login_is_denied(gating_on, named_profile, ca
 
 def test_profiles_configure_non_owner_session_is_denied(gating_on, named_profile, caplog, monkeypatch):
     monkeypatch.setitem(srv._sessions, "s-bob", _session("s-bob", MEMBER_LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_login(MEMBER_LOGIN)), caplog.at_level(logging.WARNING):
         out = _call("profiles.configure", name="p-test", session_id="s-bob")
     assert out["error"]["code"] == 4035
     assert len(_warnings(caplog)) == 1
@@ -283,7 +291,8 @@ def test_profiles_configure_gating_off_is_unchanged(gating_off, named_profile):
 
 def test_profiles_configure_forged_session_stamp_is_denied(gating_on, named_profile, caplog, monkeypatch):
     monkeypatch.setitem(srv._sessions, "s-x", _session("s-x", "sid:S-1-5-21-1000"))
-    with caplog.at_level(logging.WARNING):
+    peer = SimpleNamespace(auth_identity={"user_id": "sid:S-1-5-21-1000", "provider": "local"})
+    with _login(peer), caplog.at_level(logging.WARNING):
         out = _call("profiles.configure", name="p-test", session_id="s-x")
     assert out["error"]["code"] == 4035
     assert len(_warnings(caplog)) == 1
@@ -415,7 +424,7 @@ def quick_exec(monkeypatch):
 
 def test_dispatch_quick_exec_non_owner_is_denied(gating_on, quick_exec, caplog, monkeypatch):
     monkeypatch.setitem(srv._sessions, "s-bob", _session("s-bob", MEMBER_LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_member()), caplog.at_level(logging.WARNING):
         out = srv._dispatch_quick(1, {"session_id": "s-bob"}, srv._sessions["s-bob"], "runthing", "")
     assert out["error"]["code"] == 4035
     assert len(_warnings(caplog)) == 1
@@ -423,7 +432,7 @@ def test_dispatch_quick_exec_non_owner_is_denied(gating_on, quick_exec, caplog, 
 
 def test_dispatch_quick_exec_owner_runs(gating_on, quick_exec, caplog, monkeypatch):
     monkeypatch.setitem(srv._sessions, "s-frank", _session("s-frank", LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_owner()), caplog.at_level(logging.WARNING):
         out = srv._dispatch_quick(1, {"session_id": "s-frank"}, srv._sessions["s-frank"], "runthing", "")
     assert "result" in out and out["result"]["type"] == "exec"
     assert _warnings(caplog) == []
@@ -441,8 +450,9 @@ def test_dispatch_quick_decides_through_the_central_policy_core(gating_on, quick
     real = core.is_owner
     monkeypatch.setattr(core, "is_owner", lambda policy, subject: (seen.append(subject), real(policy, subject))[1])
     monkeypatch.setitem(srv._sessions, "s-frank", _session("s-frank", LOGIN))
-    srv._dispatch_quick(1, {"session_id": "s-frank"}, srv._sessions["s-frank"], "runthing", "")
-    assert len(seen) == 1 and seen[0].surface == "tui"
+    with _login(_as_owner()):
+        srv._dispatch_quick(1, {"session_id": "s-frank"}, srv._sessions["s-frank"], "runthing", "")
+    assert len(seen) == 1 and seen[0].surface == "tui" and seen[0].subject_id == LOGIN
 
 
 # --- B5b: the slash worker lane ----------------------------------------------------------------
@@ -529,7 +539,7 @@ def test_slash_exec_personality_non_owner_is_refused_before_the_worker(gating_on
     called = []
     monkeypatch.setattr(srv, "_slash_worker_for", lambda rid, sid, session: called.append(sid) or (None, None))
     monkeypatch.setitem(srv._sessions, "s-bob", _session("s-bob", MEMBER_LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_member()), caplog.at_level(logging.WARNING):
         out = _call("slash.exec", session_id="s-bob", command="/personality kawaii")
     assert out["error"]["code"] == 4035 and out["error"]["message"] == OWNER_MSG
     assert called == []  # the worker subprocess was never spawned
@@ -541,7 +551,7 @@ def test_slash_exec_model_runtime_non_owner_is_refused_before_the_worker(gating_
     called = []
     monkeypatch.setattr(srv, "_slash_worker_for", lambda rid, sid, session: called.append(sid) or (None, None))
     monkeypatch.setitem(srv._sessions, "s-bob", _session("s-bob", MEMBER_LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_member()), caplog.at_level(logging.WARNING):
         out = _call("slash.exec", session_id="s-bob", command="/model --runtime codex_app_server")
     assert out["error"]["code"] == 4035
     assert called == []
@@ -554,7 +564,7 @@ def test_slash_exec_yolo_non_owner_is_refused_before_the_worker(gating_on, caplo
     called = []
     monkeypatch.setattr(srv, "_slash_worker_for", lambda rid, sid, session: called.append(sid) or (None, None))
     monkeypatch.setitem(srv._sessions, "s-bob", _session("s-bob", MEMBER_LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_member()), caplog.at_level(logging.WARNING):
         out = _call("slash.exec", session_id="s-bob", command="/yolo")
     assert out["error"]["code"] == 4035
     assert called == []  # the worker subprocess was never spawned
@@ -565,7 +575,7 @@ def test_slash_exec_skin_non_owner_is_refused_before_the_worker(gating_on, caplo
     called = []
     monkeypatch.setattr(srv, "_slash_worker_for", lambda rid, sid, session: called.append(sid) or (None, None))
     monkeypatch.setitem(srv._sessions, "s-bob", _session("s-bob", MEMBER_LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_member()), caplog.at_level(logging.WARNING):
         out = _call("slash.exec", session_id="s-bob", command="/skin kawaii")
     assert out["error"]["code"] == 4035
     assert called == []
@@ -576,7 +586,7 @@ def test_slash_exec_reasoning_global_non_owner_is_refused_before_the_worker(gati
     called = []
     monkeypatch.setattr(srv, "_slash_worker_for", lambda rid, sid, session: called.append(sid) or (None, None))
     monkeypatch.setitem(srv._sessions, "s-bob", _session("s-bob", MEMBER_LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_member()), caplog.at_level(logging.WARNING):
         out = _call("slash.exec", session_id="s-bob", command="/reasoning high --global")
     assert out["error"]["code"] == 4035
     assert called == []
@@ -586,7 +596,7 @@ def test_slash_exec_reasoning_global_non_owner_is_refused_before_the_worker(gati
 def test_slash_exec_personality_owner_reaches_the_worker(gating_on, caplog, monkeypatch):
     monkeypatch.setattr(srv, "_slash_worker_for", lambda rid, sid, session: (_fake_worker(), None))
     monkeypatch.setitem(srv._sessions, "s-frank", _session("s-frank", LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_owner()), caplog.at_level(logging.WARNING):
         out = _call("slash.exec", session_id="s-frank", command="/personality kawaii")
     assert "result" in out and out["result"]["output"] == "worker ran"
     assert _warnings(caplog) == []
@@ -618,7 +628,8 @@ def test_slash_exec_worker_gate_decides_through_the_central_policy_core(gating_o
     monkeypatch.setattr(core, "is_owner", lambda policy, subject: (seen.append(subject), real(policy, subject))[1])
     monkeypatch.setattr(srv, "_slash_worker_for", lambda rid, sid, session: (_fake_worker(), None))
     monkeypatch.setitem(srv._sessions, "s-frank", _session("s-frank", LOGIN))
-    _call("slash.exec", session_id="s-frank", command="/personality kawaii")
+    with _login(_as_owner()):
+        _call("slash.exec", session_id="s-frank", command="/personality kawaii")
     assert len(seen) == 1 and seen[0].surface == "tui" and seen[0].subject_id == LOGIN
 
 
@@ -639,7 +650,7 @@ def test_slash_exec_extended_worker_writes_non_owner_is_refused(gating_on, caplo
     called = []
     monkeypatch.setattr(srv, "_slash_worker_for", lambda rid, sid, session: called.append(sid) or (None, None))
     monkeypatch.setitem(srv._sessions, "s-bob", _session("s-bob", MEMBER_LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_member()), caplog.at_level(logging.WARNING):
         out = _call("slash.exec", session_id="s-bob", command=command)
     assert out["error"]["code"] == 4035 and out["error"]["message"] == OWNER_MSG
     assert called == []  # the worker subprocess was never spawned
@@ -650,7 +661,7 @@ def test_slash_exec_extended_worker_writes_non_owner_is_refused(gating_on, caplo
 def test_slash_exec_extended_worker_writes_owner_reaches_the_worker(gating_on, caplog, monkeypatch, command):
     monkeypatch.setattr(srv, "_slash_worker_for", lambda rid, sid, session: (_fake_worker(), None))
     monkeypatch.setitem(srv._sessions, "s-frank", _session("s-frank", LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_owner()), caplog.at_level(logging.WARNING):
         out = _call("slash.exec", session_id="s-frank", command=command)
     assert "result" in out and out["result"]["output"] == "worker ran"
     assert _warnings(caplog) == []
@@ -688,7 +699,7 @@ def test_slash_exec_worker_gate_reads_the_session_profile_policy(home, tmp_path,
     called = []
     monkeypatch.setattr(srv, "_slash_worker_for", lambda rid, sid, session: called.append(sid) or (None, None))
     monkeypatch.setitem(srv._sessions, "s-b", _session("s-b", LOGIN, profile_home=str(secondary)))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_owner()), caplog.at_level(logging.WARNING):
         out = _call("slash.exec", session_id="s-b", command="/personality kawaii")
     assert out["error"]["code"] == 4035 and out["error"]["message"] == OWNER_MSG
     assert called == []
@@ -701,7 +712,7 @@ def test_slash_exec_worker_gate_allows_when_only_the_session_profile_allows(home
     secondary = _two_home_policies(home, tmp_path, launch_role="member", profile_role="owner")
     monkeypatch.setattr(srv, "_slash_worker_for", lambda rid, sid, session: (_fake_worker(), None))
     monkeypatch.setitem(srv._sessions, "s-f", _session("s-f", LOGIN, profile_home=str(secondary)))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_owner()), caplog.at_level(logging.WARNING):
         out = _call("slash.exec", session_id="s-f", command="/personality kawaii")
     assert "result" in out and out["result"]["output"] == "worker ran"
     assert _warnings(caplog) == []
@@ -741,7 +752,7 @@ def test_profiles_create_ws_legacy_dispatch_reads_the_connection_profile_policy(
 
 def test_live_approvals_persistent_mode_non_owner_is_refused(gating_on, caplog, monkeypatch):
     monkeypatch.setitem(srv._sessions, "s-bob", _session("s-bob", MEMBER_LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_member()), caplog.at_level(logging.WARNING):
         out = srv._format_live_approvals_output("s-bob", srv._sessions["s-bob"], "off")
     assert out == OWNER_MSG
     assert len(_warnings(caplog)) == 1
@@ -767,7 +778,7 @@ def test_live_approvals_preapproved_stays_open(gating_on, caplog, monkeypatch):
 
 def test_live_approvals_owner_persists_the_mode(gating_on, caplog, monkeypatch):
     monkeypatch.setitem(srv._sessions, "s-frank", _session("s-frank", LOGIN))
-    with caplog.at_level(logging.WARNING):
+    with _login(_as_owner()), caplog.at_level(logging.WARNING):
         out = srv._format_live_approvals_output("s-frank", srv._sessions["s-frank"], "off")
     assert out.startswith("Approval mode: off")
     assert _warnings(caplog) == []

@@ -292,7 +292,7 @@ def _tab_app(monkeypatch, tmp_path, gateways: dict, *, browser: bool = True):
 
     from hermes_cli import browser_credential, web_server_profiles, web_session_sockets
 
-    async def dial(home, subject, *, start=True):
+    async def dial(home, subject, *, start=True, credential=None):
         port = gateways[home].port
         conn = await connect(f"ws://127.0.0.1:{port}/api/ws", max_size=None)
         conn.hermes_api_origin = f"http://127.0.0.1:{port}"
@@ -438,7 +438,7 @@ def test_a_pending_observe_answer_after_sign_out_stays_bound_to_the_tab(monkeypa
     async def scenario():
         gw = _Gateway()
 
-        async def dial(home, subject, *, start=True):
+        async def dial(home, subject, *, start=True, credential=None):
             return gw
 
         async def no_dial(*a, **k):
@@ -477,8 +477,9 @@ def test_a_pending_observe_answer_after_sign_out_stays_bound_to_the_tab(monkeypa
 
 
 def test_an_admission_outlives_the_gateways_whole_second_ticket(monkeypatch):
-    """``ws_tickets`` counts whole seconds and accepts a ticket through its expiry second: up to
-    ``TTL_SECONDS + 1`` after minting. The admission must still be there for the last accepted use."""
+    """``ws_tickets`` counts whole seconds and refuses a ticket in its expiry second (strict: valid
+    for ``TTL_SECONDS`` after minting, RBAC D6 req 21b). The admission must still be there for the
+    last accepted use, one second below that expiry."""
     from hermes_cli import web_server_display_relay as display_relay
     from hermes_cli.web_server_display_relay import DisplayAdmissions
 
@@ -490,7 +491,7 @@ def test_an_admission_outlives_the_gateways_whole_second_ticket(monkeypatch):
         ticket = ws_tickets.mint_ticket(user_id="display:v", provider="bot-desktop")
         admissions = DisplayAdmissions()
         admissions.add(ticket, "http://127.0.0.1:9", "gen")
-        last = ws_tickets.TTL_SECONDS + 0.999  # still accepted: int(now) equals the expiry second
+        last = ws_tickets.TTL_SECONDS - 0.001  # last accepted: int(now) is one second below expires_at
         wall[0] += last
         mono[0] += last
         assert admissions.get(ticket) is not None

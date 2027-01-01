@@ -303,6 +303,24 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     "xargs -rI {} sed -i 's/a/b/' ~/.hermes/.env",
     "xargs --max-args 1 sed -i 's/a/b/' ~/.hermes/config.yaml",
     "xargs --max-procs 4 sed -i 's/a/b/' ~/.hermes/config.yaml",
+    # xargs options whose value can only be attached: the command after them is not their value.
+    "xargs --replace sed -i 's/a/b/' ~/.hermes/config.yaml",
+    "xargs --eof sed -i 's/a/b/' ~/.hermes/config.yaml",
+    "xargs --max-lines sed -i 's/a/b/' ~/.hermes/config.yaml",
+    "xargs -iI sed -i 's/a/b/' ~/.hermes/config.yaml",
+    # The launcher's own redirections are not its argv.
+    "xargs < files.txt sed -i 's/a/b/' ~/.hermes/config.yaml",
+    "xargs 2>/dev/null sed -i 's/a/b/' ~/.hermes/config.yaml",
+    "busybox 2>/dev/null sed -i 's/a/b/' ~/.hermes/config.yaml",
+    # A literal `_` is a file name, not the `\;` of a joined variant.
+    "find /tmp -maxdepth 0 -exec sed -i s/a/b/ _ ~/.hermes/config.yaml {} +",
+    # A filter written after an action only narrows the actions that follow it.
+    "find ~/.hermes -type f -exec sed -i s/a/b/ {} + -name '*.md'",
+    # A boolean expression is read as unfiltered, so its `{}` stays reachable.
+    "find ~/.hermes -name '*.md' -o -exec sed -i 's/a/b/' {} +",
+    "find ~/.hermes ! \\( -name '*.md' \\) -exec sed -i 's/a/b/' {} +",
+    # A `-name` inside an earlier action belongs to that command, not to the expression.
+    "find ~/.hermes -exec echo -name foo \\; -exec sed -i 's/a/b/' {} +",
     # Several `-exec` actions: the second one edits the file the filter allows.
     "find ~/.hermes -name config.yaml -exec echo {} \\; -exec sed -i 's/a/b/' {} \\;",
     "find ~/.hermes -exec true \\; -exec sed -i 's/a/b/' ~/.hermes/config.yaml \\;",
@@ -331,6 +349,8 @@ def test_an_editor_behind_a_launcher_is_read(command):
     "find ~/.hermes -name '*.md' -exec sed -i 's/a/b/' {} +",
     "find ~/.hermes -name config.yaml.bak -exec sed -i 's/a/b/' {} +",
     "find /tmp -name config.yaml -exec sed -i 's/a/b/' {} +",
+    # The filter is the first word of the expression, and it cannot match a protected name.
+    "cd ~/.hermes && find -name '*.md' -exec sed -i 's/a/b/' {} +",
 ])
 def test_a_launched_non_edit_or_unrelated_search_stays_clean(command):
     assert _hit(command) is None, command

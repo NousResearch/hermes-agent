@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import Mock
 
 import pytest
 
@@ -16,6 +17,27 @@ def _reset_registry():
 
 class TestPluginDispatch:
 
+    def test_plugin_lookup_error_does_not_fall_back(self, monkeypatch, tmp_path):
+        from tools import image_generation_tool as ig
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        (tmp_path / "config.yaml").write_text("image_gen:\n  provider: example-plugin\n", encoding="utf-8")
+        lookup = Mock(side_effect=RuntimeError("plugin lookup failed"))
+        managed = Mock(return_value=None)
+        fal = Mock(return_value="{}")
+        monkeypatch.setattr(ig, "_get_plugin_provider", lookup)
+        monkeypatch.setattr(ig, "_maybe_route_managed_model", managed)
+        monkeypatch.setattr(ig, "image_generate_tool", fal)
+
+        result = json.loads(ig._handle_image_generate({"prompt": "draw cat"}))
+
+        lookup.assert_called_once_with("example-plugin")
+        fal.assert_not_called()
+        managed.assert_not_called()
+        assert result["success"] is False
+        assert result["image"] is None
+        assert result["error_type"] == "provider_unavailable"
+        assert "example-plugin" in result["error"]
 
     def test_handler_forwards_only_the_creative_controls_the_plugin_declares(self, monkeypatch, tmp_path):
         """Declared controls reach generate(); an undeclared one the model sent anyway is dropped, so a

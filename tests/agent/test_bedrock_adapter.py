@@ -269,6 +269,31 @@ class TestConvertMessagesToConverse:
         tool_use = [b["toolUse"] for b in msgs[1]["content"] if "toolUse" in b]
         assert [tu["input"] for tu in tool_use] == [{}]
 
+    @pytest.mark.parametrize("tool_input", ['"oops"', [1, 2], None, 7])
+    def test_non_object_sidecar_tool_input_replays_as_empty_input(self, tool_input):
+        """The ``bedrock_content_blocks`` sidecar is replayed instead of ``tool_calls``; a stored
+        non-object ``toolUse.input`` there must be sent as ``{}`` too."""
+        from agent.bedrock_adapter import convert_messages_to_converse
+        messages = [
+            {"role": "user", "content": "Read the file"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "call_9",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": "{}"},
+                }],
+                "bedrock_content_blocks": [
+                    {"toolUse": {"toolUseId": "call_9", "name": "read_file", "input": tool_input}},
+                    {"toolUse": {"toolUseId": "call_10", "name": "read_file", "input": {"path": "a.txt"}}},
+                ],
+            },
+        ]
+        _system, msgs = convert_messages_to_converse(messages)
+        tool_use = [b["toolUse"] for b in msgs[1]["content"] if "toolUse" in b]
+        assert [tu["input"] for tu in tool_use] == [{}, {"path": "a.txt"}]
+
     def test_assistant_with_tool_calls(self):
         from agent.bedrock_adapter import convert_messages_to_converse
         messages = [

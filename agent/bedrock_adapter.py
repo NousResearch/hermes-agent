@@ -988,7 +988,9 @@ def _replay_ordered_blocks(ordered_blocks: list) -> list[dict]:
                     content_blocks.append({"reasoningContent": {"redactedContent": redacted}})
         elif "toolUse" in block and isinstance(block["toolUse"], dict):
             tu = block["toolUse"]
-            content_blocks.append(_tool_use_block(tu.get("toolUseId", ""), tu.get("name", ""), tu.get("input", {})))
+            tool_input = tu.get("input")
+            content_blocks.append(_tool_use_block(
+                tu.get("toolUseId", ""), tu.get("name", ""), tool_input if isinstance(tool_input, dict) else {}))
     return content_blocks
 
 

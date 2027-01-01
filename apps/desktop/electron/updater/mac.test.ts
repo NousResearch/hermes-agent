@@ -102,9 +102,29 @@ describe('macOS strategy', () => {
     download.resolve([])
     await vi.waitFor(() => expect(hold).toHaveBeenCalled())
     expect(steps).toEqual(['fetch', 'prepare'])
+    expect(deps.emitProgress).toHaveBeenCalledWith(expect.objectContaining({ stage: 'prepare', percent: null }))
     held.resolve()
     await background
     await applied
+  })
+
+  it('reports light verification only once when Apply joins during download verification', async () => {
+    const { deps } = fixture()
+    const verify = Promise.withResolvers<void>()
+    const verifyDownload = vi.fn(() => verify.promise)
+    const strategy = new MacStrategy({ ...deps, light: true, verifyDownload })
+    const preparing = strategy.prepare()
+    await vi.waitFor(() => expect(verifyDownload).toHaveBeenCalled())
+    expect(deps.emitProgress).not.toHaveBeenCalled()
+    const applying = strategy.apply()
+    expect(deps.emitProgress).toHaveBeenCalledWith(expect.objectContaining({ stage: 'prepare' }))
+    verify.resolve()
+    await preparing
+    await applying
+    const progress = vi.mocked(deps.emitProgress).mock.calls.map(([event]) => event.stage)
+    expect(progress.filter(stage => stage === 'prepare')).toHaveLength(1)
+    expect(progress.at(-1)).toBe('restart')
+    expect(deps.prepareInstall).toHaveBeenCalledTimes(1)
   })
 
   it('stops reporting steps to an update that has ended', async () => {

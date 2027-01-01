@@ -107,7 +107,7 @@ export class MacStrategy implements UpdaterStrategy {
     this.step = 'fetch'
 
     const run = (async (): Promise<{ version: string } | null> => {
-      const outcome = await this.prepareRelease(false)
+      const outcome = await this.prepareRelease()
 
       return outcome.kind === 'ready' ? { version: outcome.version } : null
     })()
@@ -123,9 +123,7 @@ export class MacStrategy implements UpdaterStrategy {
     }
   }
 
-  private async prepareRelease(
-    emitProgress: boolean
-  ): Promise<
+  private async prepareRelease(): Promise<
     { kind: 'ready'; version: string; files: string[] } | { kind: 'up-to-date' } | { kind: 'read-only'; reason: string }
   > {
     const readOnly = this.deps.bundlePath ? macReadOnlyBundleReason(this.deps.bundlePath, this.deps.access) : null
@@ -150,10 +148,6 @@ export class MacStrategy implements UpdaterStrategy {
       await this.deps.verifyDownload?.(files)
 
       if (this.deps.light) {
-        if (emitProgress) {
-          this.deps.emitProgress({ stage: 'prepare', message: 'Verifying the signed macOS update.', percent: null })
-        }
-
         await this.deps.prepareInstall()
         this.prepared = { version, files, nativePrepared: true }
       } else {
@@ -169,6 +163,11 @@ export class MacStrategy implements UpdaterStrategy {
   private enter(step: 'fetch' | 'prepare'): void {
     this.step = step
     this.onStep?.(step)
+    // Apply may join before or after the download finishes. Announce the
+    // current step in either case, without surfacing background preparation.
+    if (this.applying && this.deps.light && step === 'prepare') {
+      this.deps.emitProgress({ stage: 'prepare', message: 'Verifying the signed macOS update.', percent: null })
+    }
   }
 
   private async checkRelease(): Promise<{ status: UpdaterStatusWire; version: string }> {
@@ -224,10 +223,7 @@ export class MacStrategy implements UpdaterStrategy {
 
     try {
       if (this.preparing) {
-        this.onStep?.(this.step)
-        if (this.step === 'prepare' && this.deps.light) {
-          this.deps.emitProgress({ stage: 'prepare', message: 'Verifying the signed macOS update.', percent: null })
-        }
+        this.enter(this.step)
         await this.preparing.catch(() => null)
       }
 
@@ -238,7 +234,7 @@ export class MacStrategy implements UpdaterStrategy {
           emitProgress: this.deps.emitProgress
         },
         async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
-          const outcome = await this.prepareRelease(true)
+          const outcome = await this.prepareRelease()
 
           if (outcome.kind === 'read-only') {
             throw new UpdateFailure('read_only_location', outcome.reason)

@@ -3,23 +3,32 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { freshDraftScope, takeSessionDraft } from '@/store/composer'
-import { _resetItemIndexForTests } from '@/store/item-index'
+import { _resetLibraryItemsForTests } from '@/store/library-items'
 import { $freshSessionRequest, $newChatRoute, markFreshSessionServed } from '@/store/profile'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
+import { libraryRow } from './library-items.test-util'
 import { LibraryPage } from './library-page'
 
-/** The bridge to the gateway is the only stand-in: it answers the two reads the Library makes. */
+/** The bridge to the gateway is the only stand-in: it answers the Library's list and the chat's transcript. */
 const paths: { connectionId?: string; method?: string; path: string; profile?: string }[] = []
 
-const CHAT = {
-  connection_id: 'studio',
-  id: 'art',
-  last_active: 10,
-  message_count: 9,
-  profile: 'design',
-  title: 'Moodboard'
-}
+/** What the gateway lists for the chat below: each file with the transcript row that made it. */
+const ROWS = [
+  ['/out/unrelated.png', 2],
+  ['/out/harbor.png', 4],
+  ['/out/brief.md', 6],
+  ['/out/later.png', 8]
+].map(([value, row]) =>
+  libraryRow(String(value), {
+    message_id: Number(row),
+    profile: 'design',
+    session_id: 'art',
+    session_title: 'Moodboard',
+    timestamp: 1000 + Number(row)
+  })
+)
 
 const MESSAGES = [
   { content: 'An unrelated question', id: 1, role: 'user' },
@@ -36,12 +45,10 @@ const MESSAGES = [
   { content: 'MEDIA:/out/later.png', id: 8, role: 'assistant' }
 ].map((message, index) => ({ ...message, timestamp: 1000 + index }))
 
-/** The chats the stubbed session list returns; a test may re-own one. */
-let chats = [CHAT]
-
 beforeEach(() => {
   $shellChoice.set(true)
-  chats = [CHAT]
+  // The window is connected to the machine whose chat this is.
+  $connection.set({ connectionId: 'studio', mode: 'local' } as never)
   paths.length = 0
   vi.stubGlobal('hermesDesktop', {
     api: vi.fn(async (request: (typeof paths)[number]) => {
@@ -58,7 +65,7 @@ beforeEach(() => {
         }
       }
 
-      return request.path.includes('/sessions') ? { sessions: chats, total: chats.length } : {}
+      return request.path.includes('/library-items') ? { items: ROWS } : {}
     })
   })
 })
@@ -67,9 +74,10 @@ afterEach(() => {
   cleanup()
   $shellChoice.set(null)
   $newChatRoute.set(null)
+  $connection.set(null)
   vi.unstubAllGlobals()
   window.localStorage.clear()
-  _resetItemIndexForTests()
+  _resetLibraryItemsForTests()
 })
 
 async function openDetails(tab: string, name: string) {
@@ -84,7 +92,7 @@ async function openDetails(tab: string, name: string) {
 }
 
 it('shows an item’s own request and reply, and only what that request made', async () => {
-  const dialog = await openDetails('file', 'brief.md')
+  const dialog = await openDetails('document', 'brief.md')
 
   expect(await within(dialog).findByText('Draw a harbor poster and write the brief')).toBeTruthy()
   expect(within(dialog).getByRole('region', { name: 'Reply' }).textContent).toContain('Here is the poster.')
@@ -95,7 +103,7 @@ it('shows an item’s own request and reply, and only what that request made', a
     within(together)
       .getAllByRole('listitem')
       .map(entry => entry.textContent)
-  ).toEqual([expect.stringContaining('harbor.png'), expect.stringContaining('example.com/harbor')])
+  ).toEqual([expect.stringContaining('harbor.png')])
 
   // Read from the machine and profile that own the chat.
   const reads = paths.filter(request => request.path.includes('/messages'))
@@ -104,8 +112,8 @@ it('shows an item’s own request and reply, and only what that request made', a
 })
 
 it('keeps a local chat’s transcript read on this computer', async () => {
-  chats = [{ ...CHAT, connection_id: 'local' }]
-  const dialog = await openDetails('file', 'brief.md')
+  $connection.set(null)
+  const dialog = await openDetails('document', 'brief.md')
 
   expect(await within(dialog).findByText('Draw a harbor poster and write the brief')).toBeTruthy()
   // A read without the owning connection follows whichever backend is active; this chat belongs to
@@ -116,7 +124,7 @@ it('keeps a local chat’s transcript read on this computer', async () => {
 })
 
 it('reuses the request as an unsent draft for the agent that made the item', async () => {
-  const dialog = await openDetails('link', 'harbor')
+  const dialog = await openDetails('document', 'brief.md')
   const before = $freshSessionRequest.get()
 
   fireEvent.click(await within(dialog).findByRole('button', { name: 'Use request in new chat' }))
@@ -133,9 +141,9 @@ it('reuses the request as an unsent draft for the agent that made the item', asy
   expect(paths.filter(request => request.method && request.method !== 'GET')).toEqual([])
 })
 
-it.each(['all', 'file'])('opens an image made together from a searched %s list', async tab => {
+it('opens an image made together from a searched list', async () => {
   render(
-    <MemoryRouter initialEntries={[`/?tab=${tab}`]}>
+    <MemoryRouter initialEntries={['/?tab=document']}>
       <LibraryPage />
     </MemoryRouter>
   )

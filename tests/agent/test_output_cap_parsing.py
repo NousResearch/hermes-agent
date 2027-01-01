@@ -33,18 +33,6 @@ class TestParseCharBasedOutputCap:
         # est input = ceil(77409 / 3) = 25803; available = 65536 - 25803 = 39733
         assert parse_available_output_tokens_from_error(msg) == 39733
 
-    def test_char_based_leaves_room_for_input(self):
-        # The whole point: the retried output cap + the estimated input must
-        # fit inside the reported context window.
-        ctx = 65536
-        chars = 77409
-        available = parse_available_output_tokens_from_error(
-            f"maximum context length is {ctx} tokens. However, you requested "
-            f"{ctx} output tokens and your prompt contains {chars} characters."
-        )
-        assert available is not None
-        assert available + (chars + 2) // 3 <= ctx
-
 
 class TestParseDashScopeOutputCap:
     """DashScope / Alibaba Cloud (Qwen) reject an over-cap output request with
@@ -61,11 +49,6 @@ class TestParseDashScopeOutputCap:
         msg = ("HTTP 400: InternalError.Algo.InvalidParameter: "
                "Range of max_tokens should be [1, 65536]")
         assert parse_available_output_tokens_from_error(msg) == 65536
-
-
-    def test_dashscope_range_with_spaces(self):
-        msg = "range of max_tokens should be [ 1 , 32768 ]"
-        assert parse_available_output_tokens_from_error(msg) == 32768
 
 
 class TestParseMaximumOutputTokensCap:

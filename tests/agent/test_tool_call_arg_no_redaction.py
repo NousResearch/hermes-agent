@@ -61,9 +61,6 @@ class _FakeAgent:
     def _derive_responses_function_call_id(self, _call_id, _resp_id):
         return None
 
-    def _deterministic_call_id(self, _name, _args, idx):
-        return f"det_{idx}"
-
 
 def _build(arguments):
     tc = _FakeToolCall("call_1", "terminal", arguments)

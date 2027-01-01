@@ -1,0 +1,25 @@
+name: session-inspector
+title: Session Inspector
+repo: https://github.com/RodrigoR78/hermes-session-inspector
+sha: cd1d0f760b5b7071d2c1f442ee651bd2c8a6d70f
+version: "0.1.1"
+description: "One docked pane about the focused chat: context window by category with reasoning, tool results and tool calls shown apart, distance to auto-compact with a Compact button, session timing (output speed, first token, model and tool time) and token usage with cache hits. Disclosure — it sees model requests, replies and tool results in memory only to count characters, tokens and time, and stores numbers with session and turn ids in one local SQLite file, never message text. No network calls, telemetry, credentials or shell commands."
+maintainer: RodrigoR78
+tier: community
+category: desktop
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/RodrigoR78/hermes-session-inspector#readme
+readme: true
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/RodrigoR78/hermes-session-inspector/cd1d0f760b5b7071d2c1f442ee651bd2c8a6d70f/docs/pane.png
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - on_session_delete
+    - post_api_request
+    - post_compaction
+    - post_tool_call
+    - pre_api_request
+  provides_middleware: []
+  requires_env: []

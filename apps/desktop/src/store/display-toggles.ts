@@ -11,7 +11,7 @@
  * Two moments matter, and shipping only the first is why the reactions toggle
  * has never worked end to end:
  *
- * - **On change**, because that is the user answering.
+ * - **On change** in this window, because that is the user answering.
  * - **On connect**, because a gateway the app has never spoken to holds no
  *   answer at all — and for a switch that defaults ON, silence reads as consent
  *   to exactly the thing the user turned off.
@@ -24,6 +24,7 @@
 
 import type { ReadableAtom } from 'nanostores'
 
+import { isAdoptingStored } from '@/lib/persisted'
 import { readKey } from '@/lib/storage'
 import { $gateway, activeGatewayRoute, requestGatewayForAgent } from '@/store/gateway'
 
@@ -64,8 +65,14 @@ export function mirrorDisplayToggle(configKey: string, storageKey: string, $enab
   const mirror: Mirror = { configKey, read: () => $enabled.get(), storageKey }
 
   mirrors.push(mirror)
-  // listen, not subscribe: fire on CHANGE only. Module init must not write.
-  $enabled.listen(() => push(mirror))
+  // listen, not subscribe: fire on CHANGE only. Module init must not write. A value taken over from
+  // another window was answered there and sent from there: this window may be on another agent, whose
+  // config nobody touched.
+  $enabled.listen(() => {
+    if (!isAdoptingStored($enabled)) {
+      push(mirror)
+    }
+  })
 }
 
 if (typeof window !== 'undefined') {

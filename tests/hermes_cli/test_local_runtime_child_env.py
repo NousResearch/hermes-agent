@@ -14,14 +14,11 @@ from types import SimpleNamespace
 
 from hermes_cli.local_runtime import supervisor
 from hermes_cli.local_runtime.processes import server_child_env, spawn_server
+from hermes_constants import get_hermes_home
 
 
-def test_supervisor_spawns_llama_server_without_credentials_but_keeps_runtime_env(tmp_path, monkeypatch):
-    monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-secret")
-    monkeypatch.setenv("SOME_TOKEN", "t")
-    monkeypatch.setenv("DB_PASSWORD", "p")
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
-    monkeypatch.setenv("OMP_NUM_THREADS", "4")
+def _spawned_llama_server_env(tmp_path, monkeypatch):
+    """The ``env=`` the supervisor hands its llama-server spawn."""
     monkeypatch.setattr(supervisor, "runtimes_root", lambda: tmp_path / "runtime")
     monkeypatch.setattr(supervisor, "_direct_io_args", lambda exe: [])
     spawns = []
@@ -34,12 +31,37 @@ def test_supervisor_spawns_llama_server_without_credentials_but_keeps_runtime_en
         sup._spawn()
     finally:
         sup.stop()
-    child_env = spawns[0]["env"]
+    return spawns[0]["env"]
+
+
+def test_supervisor_spawns_llama_server_without_credentials_but_keeps_runtime_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-secret")
+    monkeypatch.setenv("SOME_TOKEN", "t")
+    monkeypatch.setenv("DB_PASSWORD", "p")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setenv("OMP_NUM_THREADS", "4")
+    child_env = _spawned_llama_server_env(tmp_path, monkeypatch)
     assert "FIRECRAWL_API_KEY" not in child_env
     assert "SOME_TOKEN" not in child_env
     assert "DB_PASSWORD" not in child_env
     assert child_env["CUDA_VISIBLE_DEVICES"] == "0"
     assert child_env["OMP_NUM_THREADS"] == "4"
+    assert child_env["PATH"] == os.environ["PATH"]
+
+
+def test_supervisor_withholds_credentials_whose_names_do_not_look_like_one(tmp_path, monkeypatch):
+    """A provider key without an ``_API_KEY`` suffix, a cloud access key id and the name config.yaml
+    points a provider at are credentials Hermes reads; names that only resemble them are not."""
+    home = get_hermes_home()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("providers:\n  corp:\n    key_env: CORP_GATEWAY_KEY\n", encoding="utf-8")
+    withheld = ["AZURE_ANTHROPIC_KEY", "AWS_ACCESS_KEY_ID", "CORP_GATEWAY_KEY"]
+    kept = ["CORP_GATEWAY_URL", "MY_TOOL_KEY", "MY_TOOL_SETTING", "HSA_OVERRIDE_GFX_VERSION"]
+    for name in withheld + kept:
+        monkeypatch.setenv(name, "value-" + name)
+    child_env = _spawned_llama_server_env(tmp_path, monkeypatch)
+    assert {name: child_env.get(name) for name in withheld + kept} == {
+        **dict.fromkeys(withheld), **{name: "value-" + name for name in kept}}
     assert child_env["PATH"] == os.environ["PATH"]
 
 

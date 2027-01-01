@@ -7,6 +7,11 @@ export const zhNotices = {
   remoteDisplayBanner: {
     message: reason => `软件渲染已启用 — 检测到远程显示（${reason}）。为防止画面闪烁，已禁用 GPU 加速。`
   },
+  previewDraft: {
+    discardTitle: '放弃未保存的更改？',
+    discardBody: label => `${label} 有尚未保存的更改。放弃后无法恢复。`,
+    discardConfirm: '放弃更改'
+  },
   butterbar: {
     goTo: (index, total) => `显示第 ${index} 条通知，共 ${total} 条`,
     legal: {
@@ -32,6 +37,18 @@ export const zhNotices = {
     message: 'Hermes 可以在任务运行时保持电脑唤醒。屏幕仍会照常关闭，使用电池时电脑仍可能睡眠。',
     action: '运行期间保持唤醒'
   },
+  freePlanLimit: {
+    title: '您的免费额度已用尽',
+    body: time =>
+      (time ? `您的免费额度将于 ${time} 重置。` : '') +
+      '付费套餐每月 20 美元起，包含适用于所有模型的使用额度，还可让 Hermes 在云端运行。即使您关闭电脑，Hermes 也能继续工作。',
+    status: time => (time ? `免费额度已用尽 · ${time} 重置` : '免费额度已用尽'),
+    viewPlans: '查看套餐',
+    sendWhenResets: '额度重置后发送',
+    sendsAt: time => `将于 ${time} 发送`,
+    welcomeBack: '欢迎回来！要我发送您上一条消息吗？',
+    sendPrompt: '发送上一条消息'
+  },
   billingBlock: {
     titleNous: 'Nous 额度已用尽',
     titleProvider: provider => `额度已用尽 — ${provider}`,
@@ -42,5 +59,5 @@ export const zhNotices = {
   }
 } satisfies Pick<
   TranslationOverrides,
-  'remoteDisplayBanner' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'billingBlock'
+  'remoteDisplayBanner' | 'previewDraft' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'billingBlock' | 'freePlanLimit'
 >

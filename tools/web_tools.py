@@ -12,19 +12,21 @@ Debug: ``WEB_TOOLS_DEBUG=true`` writes ``logs/web_tools_debug_<UUID>.json``.
 import json
 import logging
 import os
-from typing import List, Any, Optional
+from typing import Any, List, Optional, overload
 # Per-vendor client cache slots; plugins read/write these via tools.web_tools (tests reset them to None).
 _firecrawl_client = _firecrawl_client_config = _parallel_client = _async_parallel_client = _exa_client = None
 
 from plugins.web.firecrawl.provider import _is_tool_gateway_ready, check_firecrawl_api_key
 from tools.debug_helpers import DebugSession
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection, selection_exists
-from tools.url_safety import async_is_safe_url
-from tools.web_tools_rescue import _managed_search_fallback, _rescue_eligible, _rescue_search
+from utils.url_safety import async_is_safe_url
+from tools.web_tools_rescue import (
+    _managed_search_fallback, _mask_keys, _mask_result_error, _rescue_eligible, _rescue_search,
+)
 from tools.web_tools_truncate import _effective_char_limit, _trim_results, _truncate_results, convert_base64_images_to_links
 from tools.web_tools_extract import (
     _extract_safe_urls, _merge_in_order, _no_provider_error, _resolve_extract_provider, _result_entry,
-    _strict_selection_error, _validate_extract_urls,
+    _signal_empty_content, _strict_selection_error, _validate_extract_urls,
 )
 
 logger = logging.getLogger(__name__)
@@ -194,7 +196,7 @@ def _get_extract_backend() -> str:
 def _ddgs_package_importable() -> bool:
     """ddgs is the only backend gated on package presence; single symbol so tests can patch it."""
     try:
-        import ddgs
+        import ddgs  # ty: ignore[import-not-found]  # optional dependency probed at runtime
         return True
     except ImportError:
         return False
@@ -203,7 +205,7 @@ def _ddgs_package_importable() -> bool:
 def _xai_available() -> bool:
     # Cheap probe only (env var OR auth.json OAuth): resolve_xai_http_credentials() may hit the network.
     try:
-        from tools.xai_http import has_xai_credentials
+        from hermes_cli.auth_xai import has_xai_credentials  # health: allow PLC0415 -- inside the try: an auth failure reads as xAI unavailable
         return has_xai_credentials()
     except Exception:
         return False
@@ -289,14 +291,44 @@ def _ensure_web_plugins_loaded() -> None:
         logger.warning("Web plugin discovery failed (non-fatal): %s", exc)
 
 
+@overload
+def _finish_debug(call_name: str, debug_call_data: dict, error_msg: None = None) -> None: ...
+
+
+@overload
+def _finish_debug(call_name: str, debug_call_data: dict, error_msg: str) -> str: ...
+
+
 def _finish_debug(call_name: str, debug_call_data: dict, error_msg: Optional[str] = None) -> Optional[str]:
     """Log the call into the debug session; with *error_msg*, record it and return its ``tool_error`` envelope."""
     if error_msg is not None:
+        error_msg = _mask_keys(error_msg)
         logger.debug("%s", error_msg)
         debug_call_data["error"] = error_msg
     _debug.log_call(call_name, debug_call_data)
     _debug.save()
     return None if error_msg is None else tool_error(error_msg)
+
+
+def _signal_empty_search(response_data: dict[str, Any]) -> dict[str, Any]:
+    """Name the failure when a search succeeded with zero results. A bare ``{"success": true, "data":
+    {"web": []}}`` reads as a finished lookup, and weak models invent the answer to fill it. The wording is
+    strong on purpose: a polite one-line notice measured no better than no notice. Provider failures
+    already carry ``success: false`` and an ``error``."""
+    data = response_data.get("data")
+    if not response_data.get("success") or not isinstance(data, dict) or data.get("web") != []:
+        return response_data
+    return {
+        **response_data,
+        "gather_aborted": True,
+        "gather_reason": "The search returned no results.",
+        "gather_instruction": (
+            "GATHER GATE: no real data was retrieved for this step. Do NOT invent, estimate, assume, or "
+            "fabricate any results, values, examples, or content to fill the gap. Report the gap honestly to "
+            "the user and either stop or retry the gather (different query, URL, or provider). Fabricated "
+            "placeholder data is a hard failure."
+        ),
+    }
 
 
 def web_search_tool(query: str, limit: int = 5) -> str:
@@ -314,13 +346,17 @@ def web_search_tool(query: str, limit: int = 5) -> str:
         "original_response_size": 0, "final_response_size": 0,
     }
 
+    if not isinstance(query, str) or not query.strip():
+        # Every backend rejects an empty query; refusing here keeps the model's malformed call from
+        # walking the whole provider fallback chain and gives it an error it can act on.
+        return tool_error("web_search needs a non-empty 'query' string.", success=False)
     try:
-        from tools.interrupt import is_interrupted
+        from tools.context import is_interrupted
         if is_interrupted():
             return tool_error("Interrupted", success=False)
         # Sync only — every provider's search() is sync.
         _ensure_web_plugins_loaded()
-        from agent.web_search_registry import get_active_search_provider, get_provider as _wsp_get_provider
+        from agent.web_search_registry import get_active_search_provider, get_provider as _wsp_get_provider  # ty: ignore[missing-module-member]  # dynamically exported by ProviderRegistry.export(globals())
         backend = _get_search_backend()
         provider = _wsp_get_provider(backend) if backend else None
         if provider is None or not provider.supports_search():
@@ -338,7 +374,9 @@ def web_search_tool(query: str, limit: int = 5) -> str:
             logger.info("Web search via %s: '%s' (limit: %d)", provider.name, query, limit)
             response_data = _memoized_search(provider, query, limit)
 
-        debug_call_data["results_count"] = len(response_data.get("data", {}).get("web", []))
+        response_data = _signal_empty_search(response_data)
+        data_block = response_data.get("data")
+        debug_call_data["results_count"] = len(data_block.get("web", [])) if isinstance(data_block, dict) else 0
         result_json = json.dumps(response_data, indent=2, ensure_ascii=False)
         debug_call_data["final_response_size"] = len(result_json)
         _finish_debug("web_search_tool", debug_call_data)
@@ -359,11 +397,12 @@ def _memoized_search(provider, query: str, limit: int) -> dict:
         try:
             resp = provider.search(query, fetch_limit)
         except Exception as exc:
-            served = _served_after_failure(str(exc), fetch_limit)
+            served = _served_after_failure(_mask_keys(exc), fetch_limit)
             if served is None:
                 raise
             return served, True
         if not resp.get("success"):
+            _mask_result_error(resp)
             served = _served_after_failure(str(resp.get("error", "")), fetch_limit)
             if served is not None:
                 return served, True
@@ -434,10 +473,11 @@ async def web_extract_tool(urls: list[Any], format: str | None = None, char_limi
 
         logger.info("Extracted content from %d pages", len(results))
         debug_call_data["pages_extracted"] = len(results)
-        debug_call_data["original_response_size"] = len(json.dumps({"results": results}))
+        if _debug.active:  # serializing every raw page is only worth it when the log will keep the number
+            debug_call_data["original_response_size"] = len(json.dumps({"results": results}, ensure_ascii=False))
         debug_call_data["processing_applied"].append("truncate_and_store")
         _truncate_results(results, _effective_char_limit(char_limit), debug_call_data)
-        trimmed = _trim_results(results)
+        trimmed = _trim_results(_signal_empty_content(results))
         result_json = (
             json.dumps({"results": trimmed}, indent=2, ensure_ascii=False) if trimmed
             else tool_error("Content was inaccessible or not found")
@@ -514,7 +554,7 @@ from tools.registry import registry, tool_error
 
 WEB_SEARCH_SCHEMA = {
     "name": "web_search",
-    "description": "Search the web: returns titles, URLs and snippets (5 by default). Read pages with web_extract. The query is passed through to the configured backend, so operators such as site:domain, filetype:pdf, intitle:word, -term, and \"exact phrase\" may work when the backend supports them.",
+    "description": "Search the web: returns titles, URLs and snippets. Read pages with web_extract. The query is passed through to the configured backend, so operators such as site:domain, filetype:pdf, intitle:word, -term, and \"exact phrase\" may work when the backend supports them.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -524,7 +564,7 @@ WEB_SEARCH_SCHEMA = {
             },
             "limit": {
                 "type": "integer",
-                "description": "Maximum number of results to return. Defaults to 5.",
+                "description": "Maximum number of results to return.",
                 "minimum": 1,
                 "maximum": 100,
                 "default": 5
@@ -543,7 +583,7 @@ WEB_EXTRACT_SCHEMA = {
             "urls": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "List of URLs to extract content from (max 5 URLs per call)",
+                "description": "List of URLs to extract content from",
                 "maxItems": 5
             },
             "char_limit": {

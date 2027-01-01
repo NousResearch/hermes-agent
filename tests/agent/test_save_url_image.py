@@ -84,15 +84,9 @@ def http_server(tmp_path, monkeypatch):
     """
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     monkeypatch.setenv("HERMES_ALLOW_PRIVATE_URLS", "1")
-    from tools import url_safety
+    from utils import url_safety
     url_safety._reset_allow_private_cache()
     (tmp_path / ".hermes").mkdir()
-
-    # Force the constants/image cache helpers to re-read HERMES_HOME.
-    import sys
-    for mod in list(sys.modules):
-        if mod.startswith("hermes_constants") or mod.startswith("agent.image_gen_provider"):
-            sys.modules.pop(mod, None)
 
     httpd = socketserver.TCPServer(("127.0.0.1", 0), _TinyImageHandler)
     port = httpd.server_address[1]

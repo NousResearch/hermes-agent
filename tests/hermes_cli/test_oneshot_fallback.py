@@ -25,7 +25,7 @@ class TestResolveRuntimeWithFallback:
                 raise AuthError("Codex provider quota exhausted (429); retry after 39750s.")
             if kw.get("requested") == "anthropic":
                 raise AuthError("anthropic key missing")
-            return {"provider": kw["requested"], "api_key": "k"}
+            return {"provider": kw["requested"], "api_key": "backup-key"}
 
         monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", fake_resolve)
         runtime, entry = resolve_runtime_with_fallback(_CFG, requested="openai-codex", target_model="gpt-5.4")
@@ -57,7 +57,7 @@ class TestResolveRuntimeWithFallback:
                 raise AuthError("primary down")
             if kw.get("requested") == "anthropic":
                 raise ValueError("Unknown provider")
-            return {"provider": kw["requested"]}
+            return {"provider": kw["requested"], "api_key": "backup-key"}
 
         monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", primary_down_first_entry_typo)
         with caplog.at_level("WARNING", logger="hermes_cli.runtime_provider"):

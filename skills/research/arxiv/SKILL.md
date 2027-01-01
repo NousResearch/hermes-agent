@@ -163,7 +163,7 @@ web_extract(urls=["https://arxiv.org/abs/2402.03300"])
 web_extract(urls=["https://arxiv.org/pdf/2402.03300"])
 ```
 
-For local PDF processing, see the `ocr-and-documents` skill.
+For local PDF processing, see the `pdf` skill.
 
 ## Common Categories
 
@@ -179,6 +179,14 @@ For local PDF processing, see the `ocr-and-documents` skill.
 | `physics.comp-ph` | Computational Physics |
 
 Full list: https://arxiv.org/category_taxonomy
+
+## Metadata lookup
+
+For exact titles, first authors, submission dates and versioned IDs, use
+`python scripts/search_arxiv.py --id 1706.03762,1512.03385 --metadata`
+rather than guessing from memory. This returns one JSON object per paper in API order.
+Match by ID, not position. A missing requested ID yields a nonzero exit even if other rows printed.
+Omit `--metadata` for abstracts, categories, links and full author lists.
 
 ## Helper Script
 
@@ -289,7 +297,7 @@ python3 -m json.tool "$TMPFILE"
 - arXiv IDs: old format (`hep-th/0601001`) vs new (`2402.03300`)
 - PDF: `https://arxiv.org/pdf/{id}` — Abstract: `https://arxiv.org/abs/{id}`
 - HTML (when available): `https://arxiv.org/html/{id}`
-- For local PDF processing, see the `ocr-and-documents` skill
+- For local PDF processing, see the `pdf` skill
 - Use `read_file` tool (native Hermes tool) to inspect saved files in the agent, rather than shell commands
 
 ## ID Versioning

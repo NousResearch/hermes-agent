@@ -4,14 +4,16 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 
 import {
   addWorktree,
   ensureGitRepo,
   listBaseBranches,
   listBranches,
+  listWorktrees,
   parseWorktrees,
+  removeWorktree,
   sanitizeBranch,
   switchBranch
 } from './git-worktree-ops'
@@ -78,6 +80,59 @@ test('ensureGitRepo: inits a plain dir with a root commit so worktrees branch', 
   }
 })
 
+test('addWorktree: a non-Git folder with files is left alone until the user agrees to init', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-files-'))
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'mine\n')
+
+  try {
+    await assert.rejects(addWorktree(dir, { name: 'wt' }, 'git'), /worktree_needs_git_init/)
+    await assert.rejects(addWorktree(dir, { name: 'wt', initGit: 'false' }, 'git'), /worktree_needs_git_init/)
+    assert.equal(fs.existsSync(path.join(dir, '.git')), false)
+
+    const result = await addWorktree(dir, { name: 'wt', initGit: true }, 'git')
+    assert.ok(fs.existsSync(path.join(dir, '.git')))
+    assert.ok(fs.existsSync(result.path))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('addWorktree: a missing folder or a repo git refuses keeps its real error, never the init question', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-owner-'))
+  execFileSync('git', ['init', '-q'], { cwd: dir })
+  // A linked checkout whose main repository was moved away.
+  const orphan = path.join(dir, 'orphan')
+  fs.mkdirSync(orphan)
+  fs.writeFileSync(path.join(orphan, '.git'), `gitdir: ${path.join(dir, 'moved')}/.git/worktrees/orphan\n`)
+
+  try {
+    await assert.rejects(addWorktree(orphan, { name: 'wt' }, 'git'), /fatal: not a git repository: /)
+    await assert.rejects(addWorktree(path.join(dir, 'deleted'), { name: 'wt' }, 'git'), /ENOENT/)
+    // Git's own switch for "this repository belongs to somebody else"; a machine
+    // config that trusts every folder (safe.directory=*) would turn it off.
+    vi.stubEnv('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1')
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+    vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(dir, 'no-such-config'))
+    await assert.rejects(addWorktree(dir, { name: 'wt' }, 'git'), /dubious ownership/)
+  } finally {
+    vi.unstubAllEnvs()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('addWorktree: a low-disk refusal comes before git init, so Cancel leaves no .git', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-lowdisk-'))
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'mine\n')
+
+  try {
+    // A margin no disk has: the free-space gate always refuses.
+    await assert.rejects(addWorktree(dir, { name: 'wt', initGit: true }, 'git', 1e9), /worktree_low_disk/)
+    assert.equal(fs.existsSync(path.join(dir, '.git')), false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('switchBranch: switches a normal checkout branch', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-switch-'))
   const git = (...args) => execFileSync('git', args, { cwd: dir }).toString().trim()
@@ -107,12 +162,12 @@ test('listBranches: lists locals and flags the checked-out branch', async () => 
 
     assert.deepEqual(names, [current, 'feature'].sort())
     // The repo's own checkout is flagged; the unused branch is convertible.
-    assert.equal(branches.find(b => b.name === current).checkedOut, true)
-    assert.equal(branches.find(b => b.name === current).isDefault, true)
-    assert.equal(fs.realpathSync(branches.find(b => b.name === current).worktreePath), fs.realpathSync(dir))
-    assert.equal(branches.find(b => b.name === 'feature').checkedOut, false)
-    assert.equal(branches.find(b => b.name === 'feature').isDefault, false)
-    assert.equal(branches.find(b => b.name === 'feature').worktreePath, null)
+    assert.equal(branches.find(b => b.name === current)!.checkedOut, true)
+    assert.equal(branches.find(b => b.name === current)!.isDefault, true)
+    assert.equal(fs.realpathSync(branches.find(b => b.name === current)!.worktreePath!), fs.realpathSync(dir))
+    assert.equal(branches.find(b => b.name === 'feature')!.checkedOut, false)
+    assert.equal(branches.find(b => b.name === 'feature')!.isDefault, false)
+    assert.equal(branches.find(b => b.name === 'feature')!.worktreePath, null)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -128,7 +183,7 @@ test('listBranches: flags a free default branch as default, not checked out', as
     execFileSync('git', ['switch', '-c', 'rawr'], { cwd: dir })
 
     const branches = await listBranches(dir, 'git')
-    const defaultBranch = branches.find(b => b.name === trunk)
+    const defaultBranch = branches.find(b => b.name === trunk)!
 
     assert.equal(defaultBranch.checkedOut, false)
     assert.equal(defaultBranch.isDefault, true)
@@ -152,7 +207,7 @@ test('listBranches: a branch claimed by a worktree is flagged checked out', asyn
 
     const branches = await listBranches(dir, 'git')
 
-    assert.equal(branches.find(b => b.name === 'feature').checkedOut, true)
+    assert.equal(branches.find(b => b.name === 'feature')!.checkedOut, true)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -232,8 +287,8 @@ test('listBaseBranches: lists local branches and flags the default', async () =>
       true
     )
     // The trunk is flagged as the default.
-    assert.equal(branches.find(b => b.name === trunk).isDefault, true)
-    assert.equal(branches.find(b => b.name === 'feature').isDefault, false)
+    assert.equal(branches.find(b => b.name === trunk)!.isDefault, true)
+    assert.equal(branches.find(b => b.name === 'feature')!.isDefault, false)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -481,6 +536,52 @@ test('addWorktree: a glob base is not turned into a fetch of every branch', asyn
   }
 })
 
+test('addWorktree: a base ref cannot be a git option', async () => {
+  const { cloneDir, remoteDir } = seedRemoteAndClone('opt-base', [])
+
+  try {
+    await assert.rejects(
+      addWorktree(cloneDir, { base: '--upload-pack=evil', name: 'opt' }, 'git'),
+      /invalid worktree base ref/
+    )
+  } finally {
+    fs.rmSync(remoteDir, { recursive: true, force: true })
+    fs.rmSync(cloneDir, { recursive: true, force: true })
+  }
+})
+
+// On its own git accepts `--lock` here and adds the tree locked, so the refusal
+// has to come before git runs.
+test('addWorktree: a base that git would read as its own option adds no worktree', async () => {
+  const { cloneDir, remoteDir } = seedRemoteAndClone('lock-base', [])
+
+  try {
+    await assert.rejects(
+      addWorktree(cloneDir, { base: '--lock', ignoreDiskSpace: true, name: 'lock' }, 'git'),
+      /invalid worktree base ref/
+    )
+
+    const trees = execFileSync('git', ['-C', cloneDir, 'worktree', 'list', '--porcelain']).toString()
+
+    assert.equal(trees.match(/^worktree /gm)?.length, 1)
+    assert.doesNotMatch(trees, /^locked/m)
+  } finally {
+    fs.rmSync(remoteDir, { recursive: true, force: true })
+    fs.rmSync(cloneDir, { recursive: true, force: true })
+  }
+})
+
+test('addWorktree: a refused base leaves a plain folder plain', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-plain-base-'))
+
+  try {
+    await assert.rejects(addWorktree(dir, { base: '--lock', name: 'plain' }, 'git'), /invalid worktree base ref/)
+    assert.deepEqual(fs.readdirSync(dir), [])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // A pair of repos: a bare "remote" with `main` and the extra branches in
 // `branches`, plus a clone of it. Returns both paths. The caller must remove
 // them.
@@ -525,7 +626,7 @@ test('listBranches: offers remote branches that have no local counterpart', asyn
 
     // `main` is checked out locally, so it shows once as a local branch.
     // "origin/main" is a duplicate of a branch that is already in the list.
-    assert.equal(byName.get('main').isRemote, false)
+    assert.equal(byName.get('main')!.isRemote, false)
     assert.equal(byName.has('origin/main'), false)
 
     // "origin/HEAD" is an alias for the default branch of the remote. It is not
@@ -625,6 +726,26 @@ test('switchBranch: repo dir still validates the branch name and switches', asyn
     // And switching to a real branch still works.
     const result = await switchBranch(dir, 'main', 'git')
     assert.deepEqual(result, { branch: 'main' })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('gitBin=null degrades worktree reads and refuses mutations without spawning git', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-null-'))
+
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: dir })
+    execFileSync('git', ['config', 'user.email', 't@example.com'], { cwd: dir })
+    execFileSync('git', ['config', 'user.name', 'test'], { cwd: dir })
+    execFileSync('git', ['commit', '--allow-empty', '-m', 'root'], { cwd: dir })
+
+    assert.deepEqual(await listWorktrees(dir, null), [])
+    assert.deepEqual(await listBranches(dir, null), [])
+    assert.deepEqual(await listBaseBranches(dir, null), [])
+    assert.deepEqual(await switchBranch(dir, 'main', null), { branch: null })
+    await assert.rejects(() => addWorktree(dir, { name: 'wt' }, null), /git is not available/)
+    await assert.rejects(() => removeWorktree(dir, dir, {}, null), /git is not available/)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

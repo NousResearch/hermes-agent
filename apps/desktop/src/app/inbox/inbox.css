@@ -1,0 +1,149 @@
+/* The Inbox page in the redesign (inbox/index.tsx): the routed frame around its PageHeader and the
+   list below it. The header keeps the page's top band; the list, its loading frame and its empty,
+   error and no-results states take the rest and scroll on their own. Classic never renders these
+   classes: it keeps the shared search shell unchanged. */
+
+:where(:root[data-shell='portal']) .inbox-page {
+  position: relative;
+  display: flex;
+  height: 100%;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+:where(:root[data-shell='portal']) .inbox-stage {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  padding-block: var(--portal-page-top) var(--portal-page-end-space);
+}
+
+/* The header stays put and the list scrolls, so the stage hands its column to them (portal-pages.css):
+   the list's scrollbar sits at the page's edge, and every row lines up with the title. */
+:root[data-shell='portal'] .inbox-page > .inbox-stage.page-stage {
+  --page-stage-scrollbar: var(--portal-page-scrollbar-gutter);
+
+  padding-inline: 0;
+}
+
+:where(:root[data-shell='portal']) .inbox-stage > :not(.inbox-body),
+:where(:root[data-shell='portal']) .inbox-body > :not(.inbox-list) {
+  padding-inline: var(--page-stage-gutter);
+}
+
+:where(:root[data-shell='portal']) .inbox-list {
+  padding-inline: var(--page-stage-pad-start) var(--page-stage-pad-end);
+  scrollbar-gutter: stable both-edges;
+}
+
+/* As every page card (page-section.css): the fill bleeds over the page inset, the text sits on the column. */
+:where(:root[data-shell='portal']) .inbox-list > ul {
+  max-width: none;
+  margin-inline: calc(-1 * var(--page-content-inset));
+  padding-inline: 0;
+}
+
+:where(:root[data-shell='portal']) .inbox-list [data-slot='row-button'] {
+  /* In a narrow window or pane the card reaches the edge, which would cut off a ring drawn around it. */
+  --tw-ring-inset: inset;
+
+  padding-inline: var(--page-content-inset);
+}
+
+/* A fold lines up with the card above it: its caret under the unread dot, its words under the name. */
+:where(:root[data-shell='portal']) .inbox-list .inbox-fold-toggle {
+  --tw-ring-inset: inset;
+
+  padding-inline-start: calc(var(--page-content-inset) - 0.125rem);
+}
+
+:where(:root[data-shell='portal']) .inbox-list .inbox-fold {
+  margin-inline-start: var(--page-content-inset);
+}
+
+/* The empty card sits under the header, as on Routines. */
+:where(:root[data-shell='portal']) .inbox-body > [data-page-surface] {
+  place-items: start stretch;
+}
+
+/* One icon needs no row of its own: it stays beside the title when a narrow pane stacks the header. */
+:where(:root[data-shell='portal']) .inbox-stage .portal-page-header-title {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'title actions'
+    'description description';
+}
+
+:where(:root[data-shell='portal']) .inbox-stage .portal-page-header-actions {
+  flex-wrap: nowrap;
+  margin-top: 0;
+}
+
+/* Compact Inbox follows the zone's 48px navigation row: 8 to the title, matching Library. */
+@media (max-width: 639.98px) {
+  .inbox-stage {
+    padding-block-start: 0.5rem;
+  }
+
+  :root[data-shell='portal'] .inbox-page > .inbox-stage.page-stage {
+    --page-stage-scrollbar: 0px;
+  }
+
+  :where(:root[data-shell='portal']) .inbox-list {
+    scrollbar-gutter: auto;
+  }
+}
+
+:where(:root[data-shell='portal']) .inbox-body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+/* A row's menu button takes the place of its time while the row is pointed at, focused by keyboard or
+   has its menu open, so the row keeps its whole width. */
+.inbox-row-menu {
+  position: absolute;
+  inset-block-start: 0.4375rem;
+  inset-inline-end: 0.625rem;
+  color: var(--ui-text-tertiary);
+}
+
+/* A folded row is lower: the button stays level with its time. */
+.inbox-fold .inbox-row-menu {
+  inset-block-start: 0.25rem;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .inbox-row:not(:hover, :has(:focus-visible), [data-state='open'], :has([data-state='open'])) .inbox-row-menu {
+    opacity: 0;
+  }
+
+  :where(:root[data-shell='portal'])
+    .inbox-row:is(:hover, :has(:focus-visible), [data-state='open'], :has([data-state='open']))
+    .inbox-row-time {
+    opacity: 0;
+  }
+}
+
+/* Touch has no hover: the button stays, beside the time, with a 44px target around it. */
+@media (hover: none), (pointer: coarse) {
+  :where(:root[data-shell='portal']) .inbox-row-time {
+    margin-inline-end: 1.75rem;
+  }
+
+  .inbox-row-menu::after {
+    position: absolute;
+    inset: -0.5rem;
+    content: '';
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .inbox-fold-toggle {
+    min-height: var(--portal-touch-target);
+  }
+}

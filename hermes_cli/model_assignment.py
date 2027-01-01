@@ -39,11 +39,12 @@ def normalize_main_model_assignment(provider: str, model: str) -> tuple[str, str
        Matching only that syntax (not ``startswith("custom")``) avoids swallowing
        unconfigured vendors like ``customproxy``.
     2. Model-format normalization for the resolved provider via
-       ``normalize_model_for_provider`` (custom/user providers keep the model verbatim).
+       ``normalize_model_for_provider`` (custom/user providers keep the model verbatim,
+       except a redundant ``ollama/`` on an Ollama endpoint).
     """
     from hermes_cli.config import get_compatible_custom_providers, load_config
     from hermes_cli.models import _AGGREGATOR_PROVIDERS, _KNOWN_PROVIDER_NAMES, normalize_provider
-    from hermes_cli.model_normalize import normalize_model_for_provider
+    from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
     from hermes_cli.providers import resolve_custom_provider, resolve_user_provider
 
     prov_in = (provider or "").strip()
@@ -62,7 +63,7 @@ def normalize_main_model_assignment(provider: str, model: str) -> tuple[str, str
         prov_in, user_providers if isinstance(user_providers, dict) else {}
     ) or resolve_custom_provider(prov_in, get_compatible_custom_providers(cfg))
     if declared is not None:
-        return declared.id, model_in
+        return declared.id, strip_ollama_prefix(model_in, declared.base_url)
 
     is_custom_provider_slug = canonical == "custom" or canonical.startswith("custom:")
     if canonical not in _KNOWN_PROVIDER_NAMES and not is_custom_provider_slug and "/" in model_in:
@@ -110,12 +111,13 @@ def is_explicit_custom_endpoint(provider: str, base_url: str) -> bool:
 
 def validated_main_model_selection(
     cfg: dict, provider: str, model: str, base_url: str = "", api_key: str = "",
-    explicit_endpoint: Optional[bool] = None,
+    explicit_endpoint: Optional[bool] = None, saving_endpoint: bool = False,
 ) -> ModelSwitchResult:
     """Route a main-slot pick through ``switch_model`` (catalog/alias/credential
     validation) seeded with the configured route, exactly like a ``/model <model> --provider
     <provider> --global``. A bare ``custom`` target carries the submitted endpoint as the current
-    one, which is how ``switch_model`` binds a custom base_url/key. A rejection raises
+    one, which is how ``switch_model`` binds a custom base_url/key. ``saving_endpoint``: *cfg* holds the
+    endpoint as it is being saved, so its model names are checked with it. A rejection raises
     :class:`ModelAssignmentRejected`."""
     from hermes_cli.config import get_compatible_custom_providers
     from hermes_cli.model_switch import switch_model
@@ -144,9 +146,12 @@ def validated_main_model_selection(
         current_base_url=base_url if is_bare_custom else str(model_cfg.get("base_url") or ""),
         current_api_key=api_key if is_bare_custom else "",
         user_providers=user_providers,
-        custom_providers=[] if explicit_endpoint else get_compatible_custom_providers(cfg))
+        custom_providers=[] if explicit_endpoint else get_compatible_custom_providers(cfg),
+        trust_config=not (explicit_endpoint or saving_endpoint))
     if not result.success:
         raise ModelAssignmentRejected(result.error_message or "model switch rejected")
+    if is_bare_custom and result.target_provider == "custom:custom":
+        result = replace(result, target_provider="custom")  # a settings block keeps its address and key inline
     if is_bare_custom and base_url.strip():
         # The submitted endpoint IS the route this pick asked for; the credential step may have
         # re-resolved the bare target onto an env/config endpoint (CUSTOM_BASE_URL, a stale
@@ -180,6 +185,44 @@ def apply_main_model_assignment(model_cfg: Any, result: ModelSwitchResult, api_k
         drop_model_key(model_cfg, "api")
     remote_model_selection_guard(before, model_cfg)
     return model_cfg
+
+
+def apply_inherited_model_assignment(model_cfg: Any, inherited: dict) -> dict:
+    """Pin another profile's raw ``model`` block over *model_cfg* without revalidating it: the same
+    cleanup, Remote Config masks and lock guard as :func:`apply_main_model_assignment`. The source's
+    endpoint-bound keys (inline credential, credential pointer, context pin) stay behind: the new
+    profile's own environment can route the same references to a different endpoint, and the
+    validated assignment never carried them either. Call it in the new profile's config scope: routes
+    are compared as this profile resolves them, so two spellings of one endpoint keep its own keys.
+
+    Returns a new dict."""
+    from hermes_cli.config import _expand_env_vars
+    from hermes_cli.config_backend import supports_file_tooling
+    from hermes_cli.model_switch import apply_model_selection, remote_model_selection_guard
+    from hermes_cli.route_identity import ENDPOINT_CREDENTIAL_KEYS, ENDPOINT_KEY_POINTER_KEYS
+
+    current = dict(model_cfg) if isinstance(model_cfg, dict) else {}
+    here = str(_expand_env_vars(current.get("base_url") or ""))
+    there = str(_expand_env_vars(inherited.get("base_url") or ""))
+    result = ModelSwitchResult(
+        success=True, target_provider=inherited["provider"], new_model=inherited["default"],
+        base_url=there, api_mode=inherited.get("api_mode") or "")
+    mask = not supports_file_tooling()
+    compared = {**current, "base_url": here} if "base_url" in current else current
+    selected = apply_model_selection(compared, result, mask_cleared=mask)
+    bound = {*ENDPOINT_CREDENTIAL_KEYS, *ENDPOINT_KEY_POINTER_KEYS, "context_length"}
+    if not (here and there):
+        # Without both URLs the endpoint may come from a replaced endpoint entry or the
+        # environment, so the destination's own endpoint-bound keys cannot be shown to apply.
+        for key in bound & current.keys():
+            if mask:
+                selected[key] = None
+            else:
+                selected.pop(key, None)
+    carried = {k: v for k, v in inherited.items() if k not in bound}
+    assigned = {**selected, **carried}
+    remote_model_selection_guard(model_cfg, assigned)
+    return assigned
 
 
 def drop_model_key(model_cfg: dict, key: str) -> None:

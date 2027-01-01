@@ -1,4 +1,5 @@
-"""Grok Voice calls in a platform's voice channels: one live session per guild, per adapter.
+"""Realtime voice calls (Gemini Live / Grok Voice) in a platform's voice channels: one live
+session per guild, per adapter.
 
 The gateway injects a ``GrokVoiceCalls`` into each adapter that offers a ``voice_call_transport``
 (``_bind_voice_input_callback``), so the platform plugin never imports the voice engine. The
@@ -13,11 +14,12 @@ grok_voice.py``) and provides:
 - ``human_count(guild_id)``, ``bot_name()``, ``touch(guild_id)`` (reset the inactivity timeout,
   on the loop), ``post_line(guild_id, text)`` (coroutine: the bound text channel), ``forget(guild_id)``.
 
-With ``voice.grok_live.discord: true`` the adapter's ``/voice join`` starts a ``GrokVoiceSession``
-on it. The voice converses in the channel; its hand-off tool calls go to the gateway, which runs
-them as turns in the bound text channel's session (``mixin.py``). In a crowded channel (2+ humans
-by default) a hand-off counts only when the utterance that caused it started or ended with a wake
-name (``speech.voice.wake_gate``).
+With ``voice.gemini_live.discord: true`` or ``voice.grok_live.discord: true`` the adapter's
+``/voice join`` starts a ``GeminiVoiceSession`` or ``GrokVoiceSession`` on it. The voice converses
+in the channel; its hand-off tool calls go to the gateway, which runs them as turns in the bound
+text channel's session (``mixin.py``). In a crowded channel (2+ humans by default) a hand-off counts
+only when the utterance that caused it started or ended with a wake name
+(``speech.voice.wake_gate``).
 
 From Jaaneek's Discord realtime voice in #163685.
 """
@@ -33,8 +35,14 @@ from typing import Any, Callable, Optional
 
 from agent.i18n import t
 from hermes_cli.config import load_config_readonly
+from speech.voice.gemini_live_client import (
+    GeminiVoiceSession,
+    GeminiVoiceSurfaceConfig,
+    load_gemini_surface_config,
+)
 from speech.voice.grok_live_client import GrokVoiceSession, GrokVoiceSurfaceConfig, load_surface_config
 from speech.voice.live_delegation import ASK_TOOL
+from speech.voice.live_engines import normalize_voice_chat_mode
 from speech.voice.wake_gate import apply_wake_gate, default_wake_names, wake_gate_active
 
 logger = logging.getLogger(__name__)
@@ -46,21 +54,29 @@ WAKE_DECISION_WAIT_S = 2.0
 _NOT_ADDRESSED = {"status": "ignored", "note": "The user was not addressing you. Do not speak or hand off."}
 
 FunctionCallSink = Callable[[int, str, str, str], None]
+VoiceChannelSurfaceConfig = GrokVoiceSurfaceConfig | GeminiVoiceSurfaceConfig
 
 
-def voice_channel_config(voice_cfg: Any) -> Optional[GrokVoiceSurfaceConfig]:
-    """The surface config when Grok Voice is on for voice channels, else None.
+def voice_channel_config(voice_cfg: Any) -> Optional[VoiceChannelSurfaceConfig]:
+    """The surface config when realtime voice (Gemini Live or Grok Voice) is on for voice channels,
+    else None.
 
     Two overrides: ``full_duplex`` (the receive path never carries the bot's own audio, so there is
     no echo to gate and users can barge in naturally) and no idle pause (the channel inactivity
     timeout already disconnects idle calls; a silent disarm would look like a deaf bot).
     """
-    cfg = load_surface_config(voice_cfg)
-    return replace(cfg, full_duplex=True, idle_pause_seconds=0.0) if cfg.discord else None
+    gemini_cfg = load_gemini_surface_config(voice_cfg)
+    grok_cfg = load_surface_config(voice_cfg)
+    mode = normalize_voice_chat_mode((voice_cfg or {}).get("voice_chat_mode") if isinstance(voice_cfg, dict) else None)
+    if gemini_cfg.discord and (not grok_cfg.discord or mode == "gemini-live"):
+        return replace(gemini_cfg, full_duplex=True, idle_pause_seconds=0.0)
+    if grok_cfg.discord:
+        return replace(grok_cfg, full_duplex=True, idle_pause_seconds=0.0)
+    return None
 
 
 class GrokVoiceCalls:
-    """Per-guild Grok Voice sessions for one adapter (one bot under multiplexing)."""
+    """Per-guild realtime voice sessions (Gemini Live or Grok Voice) for one adapter."""
 
     def __init__(self, transport: Any, on_function_call: FunctionCallSink):
         self.transport = transport
@@ -78,9 +94,9 @@ class GrokVoiceCalls:
         self._pending_asks: dict[tuple[int, str], tuple[str, str, str, int]] = {}  # -> (name, call_id, args, speaker)
 
     @staticmethod
-    def load_config() -> Optional[GrokVoiceSurfaceConfig]:
+    def load_config() -> Optional[VoiceChannelSurfaceConfig]:
         """This profile's effective voice-channel config (managed layer and ``${VAR}`` expansion
-        included), or None when Grok Voice is off there (file I/O: call it off the event loop)."""
+        included), or None when realtime voice is off there (file I/O: call it off the event loop)."""
         return voice_channel_config((load_config_readonly() or {}).get("voice"))
 
     def session(self, guild_id: int):
@@ -90,7 +106,7 @@ class GrokVoiceCalls:
     def has_session(self, guild_id: int) -> bool:
         return guild_id in self._sessions
 
-    def start(self, guild_id: int, cfg: GrokVoiceSurfaceConfig) -> bool:
+    def start(self, guild_id: int, cfg: VoiceChannelSurfaceConfig) -> bool:
         """Start a session wired to this guild's call (on the event loop). Best-effort: a failure
         logs and returns False so the classic silence-detection + STT pipeline keeps working."""
         transport = self.transport
@@ -100,13 +116,16 @@ class GrokVoiceCalls:
             # first or its threads, socket and callbacks keep running for this guild.
             if guild_id in self._sessions:
                 self.stop(guild_id)
-            session = GrokVoiceSession(
+            is_gemini = isinstance(cfg, GeminiVoiceSurfaceConfig)
+            label = "Gemini Live" if is_gemini else "Grok Voice"
+            session_cls: Any = GeminiVoiceSession if is_gemini else GrokVoiceSession
+            session = session_cls(
                 cfg,
                 on_transcript=lambda text, utterance: asyncio.run_coroutine_threadsafe(
                     self._on_transcript(guild_id, text, utterance), loop),
                 on_speech_started=lambda: self._on_speech_started(guild_id, loop),
                 on_speech_stopped=lambda utterance: self._on_speech_stopped(guild_id, utterance),
-                on_state=lambda state, detail: self._on_state(guild_id, state, detail, loop),
+                on_state=lambda state, detail: self._on_state(guild_id, state, detail, loop, label=label),
                 on_function_call=lambda name, call_id, args: self._gate_function_call(
                     guild_id, name, call_id, args, loop),
                 mic_factory=lambda on_frame: transport.open_mic(guild_id, on_frame),
@@ -116,10 +135,10 @@ class GrokVoiceCalls:
             self._sessions[guild_id] = session
             session.start()
             session.set_armed(True)
-            logger.info("Grok Voice session started (guild=%d)", guild_id)
+            logger.info("%s session started (guild=%d)", label, guild_id)
             return True
         except Exception:
-            logger.warning("Grok Voice failed to start (guild=%d)", guild_id, exc_info=True)
+            logger.warning("Realtime voice failed to start (guild=%d)", guild_id, exc_info=True)
             self.stop(guild_id)
             return False
 
@@ -140,7 +159,7 @@ class GrokVoiceCalls:
             try:
                 session.stop()
             except Exception:
-                logger.debug("Grok Voice session stop failed", exc_info=True)
+                logger.debug("Realtime voice session stop failed", exc_info=True)
 
     def speaker_id(self, guild_id: int) -> int:
         """Who a hand-off's turn is attributed to: the speaker of the utterance that caused it
@@ -159,12 +178,12 @@ class GrokVoiceCalls:
         self._utterance[guild_id] = utterance
         self._utterance_speaker[guild_id] = self.transport.utterance_speaker(guild_id)
 
-    def _on_state(self, guild_id: int, state: str, detail: str, loop) -> None:
+    def _on_state(self, guild_id: int, state: str, detail: str, loop, *, label: str = "Grok Voice") -> None:
         if state != "dead":
-            logger.info("Grok Voice %s (guild=%d) %s", state, guild_id, detail)
+            logger.info("%s %s (guild=%d) %s", label, state, guild_id, detail)
             return
-        logger.warning("Grok Voice session died (guild=%d): %s; falling back to classic transcription",
-                       guild_id, detail)
+        logger.warning("%s session died (guild=%d): %s; falling back to classic transcription",
+                       label, guild_id, detail)
         asyncio.run_coroutine_threadsafe(
             self.transport.post_line(guild_id, t("platform.discord.voice.realtime_lost")), loop)
 
@@ -202,7 +221,7 @@ class GrokVoiceCalls:
         try:
             self._on_function_call(guild_id, name, call_id, args_json)
         except Exception:
-            logger.warning("Grok Voice hand-off dispatch failed", exc_info=True)
+            logger.warning("Realtime voice hand-off dispatch failed", exc_info=True)
         finally:
             self._dispatch_speaker.pop(guild_id, None)
 
@@ -261,7 +280,7 @@ class GrokVoiceCalls:
             self._wake_decisions[(guild_id, utterance)] = (accepted, now)
             pending = self._pending_asks.pop((guild_id, utterance), None)
         if not accepted:
-            logger.info("Grok Voice ignored an utterance without a wake name (guild=%d, %d chars)",
+            logger.info("Realtime voice ignored an utterance without a wake name (guild=%d, %d chars)",
                         guild_id, len(transcript))
             session = self.session(guild_id)
             # Only the latest utterance's reply is the one in flight: a late transcript of an
@@ -275,4 +294,4 @@ class GrokVoiceCalls:
             self._fire(guild_id, *pending)
 
 
-__all__ = ["GrokVoiceCalls", "voice_channel_config"]
+__all__ = ["GrokVoiceCalls", "VoiceChannelSurfaceConfig", "voice_channel_config"]

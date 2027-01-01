@@ -12,7 +12,9 @@ import contextlib
 import functools
 import json
 import logging
+import os
 import shutil
+import threading
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -92,11 +94,17 @@ def save_tracked(tracked: list[dict[str, Any]]) -> None:
     """Atomic write: ``.tmp`` → backup old → rename."""
     tf = _state_file("tracked.json")
     mkdir_under_hermes_home(tf.parent)
-    tmp = tf.with_suffix(".json.tmp")
+    # Per-writer tmp name: concurrent post_tool_call hooks otherwise race on one
+    # fixed .tmp and the loser's rename raises FileNotFoundError.
+    tmp = tf.with_name(f"{tf.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(tracked, indent=2), encoding="utf-8")
     if tf.exists():
         shutil.copy2(tf, tf.with_suffix(".json.bak"))
-    tmp.replace(tf)
+    try:
+        tmp.replace(tf)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
 
 
 ALLOWED_CATEGORIES = {

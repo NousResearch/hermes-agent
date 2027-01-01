@@ -666,12 +666,20 @@ class GatewayAuthorizationMixin:
 
     def _config_user_list_permits(self, source, user_id, adapter_profile) -> bool:
         """Whether config.yaml's user list (``allowed_users`` / ``allow_from``), the twin of the
-        ``<PLATFORM>_ALLOWED_USERS`` env list, leaves *user_id* in. True when there is none."""
+        ``<PLATFORM>_ALLOWED_USERS`` env list, leaves *user_id* in. True when neither was ever set: one that is
+        set but empty (its last person was revoked) leaves nobody in. The caller has found no env entries."""
+        from gateway.platforms._shared import get_scoped_secret
         adapter = self._authorization_adapter(source.platform, adapter_profile)
         extra = _adapter_config_extra(adapter)
+        env_names = (authz_field(source.platform.value, "allowed_users_env", _registry_entry(source.platform)),
+                     "GATEWAY_ALLOWED_USERS")
+        if any(name and get_scoped_secret(name, None) is not None for name in env_names):
+            return False
         listed = {str(item).strip() for item in getattr(adapter, "_allow_from", None) or ()}.union(
             *(_coerce_allow_set(extra.get(key)) for key in ("allow_from", "allowFrom", "allowed_users")))
-        if not listed or "*" in listed or _principal_matches_allowlist(source, user_id, listed):
+        if not listed:
+            return all(extra.get(key) is None for key in ("allow_from", "allowFrom", "allowed_users"))
+        if "*" in listed or _principal_matches_allowlist(source, user_id, listed):
             return True
         matches = getattr(adapter, "_entry_matches", None)  # the platform's own spelling of an ID
         return callable(matches) and bool(matches(listed, user_id))

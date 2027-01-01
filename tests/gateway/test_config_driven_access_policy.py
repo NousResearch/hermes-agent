@@ -338,6 +338,31 @@ def test_durable_admission_honours_listed_groups(monkeypatch, tmp_path):
     assert not admits(_G1, "alice")
 
 
+@pytest.mark.parametrize("key", ["allow_from", "allowFrom", "allowed_users", "env"])
+def test_an_emptied_user_list_does_not_open_a_listed_group(monkeypatch, tmp_path, key):
+    """Revoking the last person must not read as "no list was ever set", neither now nor after a restart."""
+    from gateway.pairing import PairingStore
+    from hermes_cli.config import load_env, save_env_value
+    extra = {"group_policy": "allowlist", "group_allow_from": [_G1]}
+    if key != "env":
+        _runner, _adapter, admits = _whatsapp_runner(monkeypatch, tmp_path, {**extra, key: []})
+        assert not admits(_G1, "15551234567")
+        return
+    _runner, adapter, admits = _whatsapp_runner(monkeypatch, tmp_path, extra)
+    save_env_value("WHATSAPP_ALLOWED_USERS", "15551234567")
+    monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", "15551234567")
+    adapter._allow_from = {"15551234567"}  # the snapshot of a start with this list
+    assert admits(_G1, "15551234567")
+    store = PairingStore()
+    store._approve_user("whatsapp", "15551234567", "")
+    assert store.revoke("whatsapp", "15551234567")
+    for _ in ("running", "restarted"):
+        monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", load_env()["WHATSAPP_ALLOWED_USERS"])
+        assert not admits(_G1, "15551234567")
+        assert not admits(_G1, "15557654321")
+        _runner, _adapter, admits = _whatsapp_runner(monkeypatch, tmp_path, extra)
+
+
 def test_person_listed_for_one_group_is_admitted_only_there_and_only_by_that_bot(monkeypatch, tmp_path):
     from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
 

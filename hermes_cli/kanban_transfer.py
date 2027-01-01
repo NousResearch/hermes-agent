@@ -365,8 +365,11 @@ def import_board(
         staged_meta = _read_board_metadata(extracted / "board.json")
         # Bring the archive's schema up to this install's version, in staging,
         # so its rows can be copied across column by column.
-        kb.init_db(db_path=staged_db)
-        validated_db = _stage_validated_db(staged_db, Path(validated_tmpdir))
+        try:
+            kb.init_db(db_path=staged_db)
+            validated_db = _stage_validated_db(staged_db, Path(validated_tmpdir))
+        except sqlite3.DatabaseError as exc:
+            raise ValueError(f"archive kanban.db is not a usable kanban database: {exc}") from exc
 
         target = _available_slug(requested)
         board_root = kb.board_dir(target)

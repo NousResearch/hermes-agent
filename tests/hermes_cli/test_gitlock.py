@@ -548,12 +548,12 @@ def test_a_git_elsewhere_exiting_mid_scan_is_gone_not_a_hidden_holder(repo: Path
     proc = _git_in_the_editor(other, tmp_path, ["git", "-c", marker, "commit", "-a"])
     real = er._counts_as_holder
 
-    def exits_after_its_argv_was_read(args: list[str], any_git: bool) -> bool:
+    def exits_after_its_argv_was_read(args: list[str], any_git: bool, *, exact_argv: bool) -> bool:
         if marker in args and proc.returncode is None:
             Path(f"{other / '.git' / 'COMMIT_EDITMSG'}.go").write_text("", encoding="utf-8")
             wait_until(lambda: Path(f"/proc/{proc.pid}/stat").read_bytes().rsplit(b") ", 1)[1][:1] == b"Z",
                        what="the other repository's git to exit (unreaped)")
-        return real(args, any_git)
+        return real(args, any_git, exact_argv=exact_argv)
 
     monkeypatch.setattr(er, "_counts_as_holder", exits_after_its_argv_was_read)
     try:

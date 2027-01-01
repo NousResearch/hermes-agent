@@ -1065,7 +1065,7 @@ def _resolve_active_context_length() -> int:
                              "context gate (provider=%s): %s — using config values only", provider, rt_exc)
         if config_ctx is None and base_url:
             try:
-                cached_ctx = get_cached_context_length(model_id, base_url)
+                cached_ctx = get_cached_context_length(model_id, base_url, api_key=api_key)
                 if isinstance(cached_ctx, int) and cached_ctx > 0:
                     return cached_ctx
             except Exception:

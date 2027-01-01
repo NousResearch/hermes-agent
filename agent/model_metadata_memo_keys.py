@@ -41,13 +41,14 @@ def endpoint_disk_slot(memo_key: tuple[str, str]) -> Optional[str]:
     return None if slot.startswith(_MINTED) else f"{normalized} [{slot}]"
 
 
-def forget_local_probe_memo(cache: dict, model: str, base_url: str) -> None:
-    """Drop every credential slot of one ``(model, URL)`` local-probe memo.
+def forget_local_probe_memo(cache: dict, model: str, base_url: str, slot: str) -> None:
+    """Drop one credential's local-probe memo entries for ``(model, URL)``.
 
-    A window being invalidated is stale for every credential, so leaving a keyed sibling behind hands
-    the next resolution the same value back without a request (#181569).
+    Only the invalidated credential's probe is stale: a sibling's result was asked for with another
+    key and is still a fact, so evicting it would make the next resolution re-ask for a value it
+    already knew (#181569).
     """
-    slot_keys = (model, (base_url or "").rstrip("/"))
+    scope = (model, (base_url or "").rstrip("/"), slot)
     for memo_key in list(cache):  # snapshot: another thread may be memoising
-        if memo_key[1:3] == slot_keys:  # (kind, model, URL, credential slot)
+        if memo_key[1:4] == scope:  # (kind, model, URL, credential slot)
             cache.pop(memo_key, None)

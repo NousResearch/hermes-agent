@@ -19,7 +19,7 @@ import hermes_yaml as yaml
 
 from agent import model_metadata_http
 from agent.model_metadata_cache import (
-    _write_context_cache, locked_context_cache, parse_context_limit_from_error, validate_cached_context_length,
+    _write_context_cache, context_cache_key as _context_cache_key, context_cache_rows as _context_cache_rows, locked_context_cache, parse_context_limit_from_error, validate_cached_context_length,
 )
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
 from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
@@ -643,17 +643,17 @@ def _is_codex_route(provider: str, base_url: str, custom_providers: list | None)
     return False
 
 
-def _save_unless_skipped(model: str, base_url: str, ctx: int, provider: str) -> None:
+def _save_unless_skipped(model: str, base_url: str, ctx: int, provider: str, api_key: object = "") -> None:
     """Persist ``ctx`` unless the provider opts out of the disk cache."""
     if not _skip_persistent_context_cache(base_url, provider):
-        save_context_length(model, base_url, ctx)
+        save_context_length(model, base_url, ctx, api_key=api_key)
 
 
-def _maybe_cache_local_context_length(model: str, base_url: str, length: int) -> None:
+def _maybe_cache_local_context_length(model: str, base_url: str, length: int, api_key: object = "") -> None:
     """Persist a probed local window only at/above MINIMUM_CONTEXT_LENGTH: sub-minimum windows are
     still returned so agent_init can reject them, but must not be blessed into the disk cache."""
     if length >= MINIMUM_CONTEXT_LENGTH:
-        save_context_length(model, base_url, length)
+        save_context_length(model, base_url, length, api_key=api_key)
 
 
 @model_metadata_http.offline_skip()
@@ -663,7 +663,7 @@ def _probe_local_context_length(model: str, base_url: str, api_key: str, provide
     if not (local_ctx and local_ctx > 0):
         return None
     if not _skip_persistent_context_cache(base_url, provider):
-        _maybe_cache_local_context_length(model, base_url, local_ctx)
+        _maybe_cache_local_context_length(model, base_url, local_ctx, api_key)
     return local_ctx
 
 
@@ -679,9 +679,9 @@ def _reconcile_local_cached_context_length(model: str, base_url: str, cached: in
         logger.info("Live local probe for %s@%s reports %s (< minimum %s); invalidating stale cache — agent init should reject", model, base_url, f"{live_ctx:,}", f"{MINIMUM_CONTEXT_LENGTH:,}")
     else:
         logger.info("Reconciling stale local cache entry %s@%s: %s -> %s (live probe)", model, base_url, f"{cached:,}", f"{live_ctx:,}")
-    _invalidate_cached_context_length(model, base_url)
+    _invalidate_cached_context_length(model, base_url, api_key=api_key)
     if live_ctx >= MINIMUM_CONTEXT_LENGTH:
-        _maybe_cache_local_context_length(model, base_url, live_ctx)
+        _maybe_cache_local_context_length(model, base_url, live_ctx, api_key)
     return live_ctx
 
 
@@ -1099,19 +1099,16 @@ def _load_context_cache() -> dict[str, int]:
     return _load_context_cache_document().get("context_lengths") or {}
 
 
-def _context_cache_key(model: str, base_url: str) -> str:
-    """Canonical ``model@base_url`` key; trailing slashes stripped so ``/v1`` and ``/v1/`` share one entry."""
-    return f"{model}@{(base_url or '').rstrip('/')}"
-
-
 @locked_context_cache
-def save_context_length(model: str, base_url: str, length: int, *, source: str = "") -> None:
+def save_context_length(model: str, base_url: str, length: int, *, source: str = "", api_key: object = "") -> None:
     """Persist a discovered context length under ``model@base_url`` (same model, different providers, different limits)."""
     # 0/negative is always a bug and would make get_model_context_length() return 0 (`0 is not None`).
     if length <= 0:
         logger.warning("Refusing to cache non-positive context length %s -> %s tokens", f"{model}@{base_url}", length)
         return
-    key = _context_cache_key(model, base_url)
+    key = _context_cache_key(model, base_url, api_key)
+    if key is None:  # a command-sourced credential: a row would answer another token's lookup
+        return
     document = _load_context_cache_document()
     cache = document.get("context_lengths") or {}
     confirmed = document.get("bedrock_confirmed_v1") or {}
@@ -1141,15 +1138,16 @@ def save_provider_context_length(model: str, base_url: str, length: int, provide
         save_context_length(model, base_url, length)
 
 
-def get_cached_context_length(model: str, base_url: str, *, bedrock_confirmed: bool = False) -> Optional[int]:
-    """Look up a previously discovered context length for model+provider."""
-    key = _context_cache_key(model, base_url)
+def get_cached_context_length(model: str, base_url: str, *, bedrock_confirmed: bool = False, api_key: object = "") -> Optional[int]:
+    """Look up a previously discovered context length for model+provider (+ the local credential that probed it)."""
+    rows = _context_cache_rows(model, base_url, api_key)
     document = _load_context_cache_document()
     cache = document.get("context_lengths") or {}
     if not isinstance(cache, dict):
         return None
-    # Legacy rows may carry a trailing slash, so probe the canonical key, the literal form and the slashed canonical form.
-    matched_key = next((k for k in (key, f"{model}@{base_url}", f"{key}/") if cache.get(k) is not None), None)
+    # Legacy rows may carry a trailing slash: an unscoped lookup probes the canonical key, the literal
+    # form and the slashed canonical form; a credential-scoped one consults only its own row.
+    matched_key = next((k for k in rows if cache.get(k) is not None), None)
     length = cache.get(matched_key)
     if type(length) is not int:
         return None
@@ -1162,26 +1160,28 @@ def get_cached_context_length(model: str, base_url: str, *, bedrock_confirmed: b
 
 
 @model_metadata_http.offline_skip()  # a cache write: an offline read only declines the stale entry
-def _invalidate_cached_context_length(model: str, base_url: str) -> None:
+def _invalidate_cached_context_length(model: str, base_url: str, api_key: object = "") -> None:
     """Drop a stale entry and its probe cooldown using the persisted cache URL.
 
-    Bedrock callers without a runtime endpoint must pass ``bedrock://``, as
-    the resolver does; a blank URL addresses the distinct generic cache key.
-    In-process caches are dropped unconditionally; only the file update takes the cache lock.
+    Bedrock callers without a runtime endpoint must pass ``bedrock://``, as the resolver does; a blank
+    URL addresses the distinct generic cache key. A local endpoint's row and probe memos belong to the
+    credential that asked, so only that one's go (#181569); only the file update takes the cache lock.
     """
     from agent.model_metadata_cache import drop_context_cache_rows
-    key = _context_cache_key(model, base_url)
+    rows = _context_cache_rows(model, base_url, api_key)
     # Also drop the in-memory TTL probe entries, or the next resolution inside the TTL window reuses the stale value.
     bare, stripped = _strip_provider_prefix(model), (base_url or "").rstrip("/")
-    forget_local_probe_memo(_LOCAL_CTX_PROBE_CACHE, bare, stripped)
+    if is_local_endpoint(base_url):
+        memo_slot = probe_memo_key(stripped, probe_api_key(api_key, base_url))[1]
+        forget_local_probe_memo(_LOCAL_CTX_PROBE_CACHE, bare, stripped, memo_slot)
     # Same for a memoised Bedrock probe failure (keyed by region, which the caller does not know):
     # the entry being dropped is the reason to ask the probe again, not to wait out its TTL.
     from hermes_constants import hermes_home_key
     for memo_key in list(_BEDROCK_PROBE_FAILURE_CACHE):  # snapshot: another thread may be memoising
         if memo_key[:2] == (hermes_home_key(), stripped) and memo_key[2] in (model, bare):
             _BEDROCK_PROBE_FAILURE_CACHE.pop(memo_key, None)
-    # Every key shape get_cached_context_length consults.
-    drop_context_cache_rows({key, f"{model}@{base_url}", f"{key}/"}, key)
+    # Every row shape get_cached_context_length consults for this credential.
+    drop_context_cache_rows(set(rows), rows[0] if rows else f"{model}@{stripped}")
 
 
 def get_next_probe_tier(current_length: int) -> Optional[int]:
@@ -1972,7 +1972,7 @@ def _resolve_custom_endpoint_context_length(model: str, base_url: str, api_key: 
     # 2b. Ollama native /api/show (GGUF-first for non-local). Non-Ollama servers 404/405 quickly.
     ctx = _query_ollama_api_show(model, base_url, api_key=api_key)
     if ctx is not None:
-        _save_unless_skipped(model, base_url, ctx, provider)
+        _save_unless_skipped(model, base_url, ctx, provider, api_key)
         return ctx
     # 3. Probe-down fallback after endpoint-specific detection failed
     logger.info("Could not detect context length for model %r at %s — defaulting to %s tokens (probe-down). "
@@ -2101,7 +2101,7 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
         inferred = _infer_provider_from_url(base_url)
         ctx = _query_ollama_api_show(model, base_url, api_key=api_key) if inferred is None or "ollama" in inferred else None
         if ctx is not None:
-            _save_unless_skipped(model, base_url, ctx, provider)
+            _save_unless_skipped(model, base_url, ctx, provider, api_key)
             return ctx
     # 5f. OpenRouter live /models — authoritative for OR-routed models, so it must win over models.dev
     # and the family catch-all (a brand-new slug would otherwise fall to the generic "claude": 200K).
@@ -2183,7 +2183,7 @@ def get_model_context_length(
     # generic while the window is still the Codex OAuth one (#116191).
     codex_route = _is_codex_route(provider, base_url, custom_providers)
     # 1. Persistent cache (LM Studio / Codex routes excluded — see _skip_persistent_context_cache).
-    cached = get_cached_context_length(model, base_url) if base_url and not is_bedrock_context and not codex_route and not _skip_persistent_context_cache(base_url, provider) else None
+    cached = get_cached_context_length(model, base_url, api_key=api_key) if base_url and not is_bedrock_context and not codex_route and not _skip_persistent_context_cache(base_url, provider) else None
     validated = validate_cached_context_length(model, base_url, cached, api_key=api_key) if cached is not None else None
     if validated is not None:
         return validated

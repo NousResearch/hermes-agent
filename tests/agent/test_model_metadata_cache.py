@@ -51,22 +51,23 @@ def test_concurrent_cache_writers_keep_each_others_entries(monkeypatch, first_wr
     assert mm.get_cached_context_length("model-a", "https://a.example/v1") == expected_a
 
 
-def test_invalidation_evicts_in_process_probe_caches_when_the_lock_is_unavailable(monkeypatch):
-    """Only the file update needs the cross-process lock: a stale in-process probe result must be
-    dropped even when that lock cannot be taken, or the next resolution reuses it for its TTL.
-    Every credential slot of the (model, URL) memo goes — the stale window is stale for all of them."""
+def test_invalidation_evicts_only_the_asking_credentials_probe(monkeypatch):
+    """Only the file update needs the cross-process lock: the invalidated probe result must be dropped
+    even when that lock cannot be taken, or the next resolution reuses it for its TTL. A sibling
+    credential's probe answers a different key, so it is not stale and stays (#181569)."""
     import contextlib
 
     import hermes_cli.auth as auth_module
     from hermes_constants import hermes_home_key
 
-    base_url = "https://a.example/v1"
+    base_url = "http://127.0.0.1:8080/v1"
     memo_key = mm.local_probe_memo_key
+    stale = {kind: memo_key(kind, "model-a", base_url, "stale-credential") for kind in ("local", "ollama_show")}
+    live = {kind: memo_key(kind, "model-a", base_url, "live-credential") for kind in ("local", "ollama_show")}
+    for key in (*stale.values(), *live.values()):
+        mm._LOCAL_CTX_PROBE_CACHE[key] = (65_536, 0.0)
     mm._LOCAL_CTX_PROBE_CACHE[memo_key("local", "model-a", base_url)] = (200_000, 0.0)
-    mm._LOCAL_CTX_PROBE_CACHE[memo_key("local", "model-a", base_url, "second-credential")] = (65_536, 0.0)
-    mm._LOCAL_CTX_PROBE_CACHE[memo_key("ollama_show", "model-a", base_url)] = (200_000, 0.0)
-    mm._LOCAL_CTX_PROBE_CACHE[memo_key("ollama_show", "model-a", base_url, "second-credential")] = (65_536, 0.0)
-    mm._LOCAL_CTX_PROBE_CACHE[memo_key("local", "model-b", base_url)] = (32_768, 0.0)
+    mm._LOCAL_CTX_PROBE_CACHE[memo_key("local", "model-b", base_url, "stale-credential")] = (32_768, 0.0)
     mm._BEDROCK_PROBE_FAILURE_CACHE[(hermes_home_key(), base_url, "model-a", "us-east-1")] = 0.0
 
     @contextlib.contextmanager
@@ -76,8 +77,12 @@ def test_invalidation_evicts_in_process_probe_caches_when_the_lock_is_unavailabl
 
     monkeypatch.setattr(auth_module, "_file_lock", wedged_lock)
 
-    mm._invalidate_cached_context_length("model-a", base_url)
+    mm._invalidate_cached_context_length("model-a", base_url, api_key="stale-credential")
 
-    assert not [k for k in mm._LOCAL_CTX_PROBE_CACHE if k[1:3] == ("model-a", base_url)]
-    assert memo_key("local", "model-b", base_url) in mm._LOCAL_CTX_PROBE_CACHE  # another model keeps its entry
+    for key in stale.values():
+        assert key not in mm._LOCAL_CTX_PROBE_CACHE
+    for key in live.values():
+        assert key in mm._LOCAL_CTX_PROBE_CACHE  # another credential's window is not stale
+    assert memo_key("local", "model-a", base_url) in mm._LOCAL_CTX_PROBE_CACHE  # nor the keyless probe
+    assert memo_key("local", "model-b", base_url, "stale-credential") in mm._LOCAL_CTX_PROBE_CACHE
     assert not [k for k in mm._BEDROCK_PROBE_FAILURE_CACHE if k[1:3] == (base_url, "model-a")]

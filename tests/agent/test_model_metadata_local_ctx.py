@@ -621,7 +621,7 @@ class TestGetModelContextLengthLocalFallback:
             result = get_model_context_length(model, base, provider="custom")
 
         assert result == 32768
-        mock_invalidate.assert_called_once_with(model, base)
+        mock_invalidate.assert_called_once_with(model, base, api_key="")
         mock_save.assert_not_called()
 
 
@@ -855,7 +855,7 @@ class TestReconcileSelfHealsPoisonedCache:
         assert result == 1048576
         mock_invalidate.assert_called_once()
         mock_save.assert_called_once_with(
-            "deepseek-v4-flash", "http://127.0.0.1:8080/v1", 1048576
+            "deepseek-v4-flash", "http://127.0.0.1:8080/v1", 1048576, api_key=""
         )
 
 
@@ -912,7 +912,9 @@ class TestDetectLocalServerTypeSkipsHostedProviders:
 # ---------------------------------------------------------------------------
 
 CONTEXT_GATEWAY_MODEL = "synthetic-local-30b"
-_CONTEXT_GATEWAY_WINDOWS = {"ctx-large": 262_144, "ctx-small": 65_536}
+_CONTEXT_GATEWAY_WINDOWS = {"ctx-large": 262_144, "ctx-small": 65_536, "ctx-a": 131_072, "ctx-b": 65_536, "ctx-c": 32_768}
+# Routes a test has broken: every request they authenticate is refused, so their probe cannot answer.
+_CONTEXT_GATEWAY_FAILING: set[str] = set()
 
 
 @pytest.fixture()
@@ -939,6 +941,8 @@ def context_gateway():
             route = self.headers.get("X-Route", "") or credential
             window = _CONTEXT_GATEWAY_WINDOWS.get(route)
             requests.append((self.path, route))
+            if route in _CONTEXT_GATEWAY_FAILING:
+                return self._json(503, {"error": "overloaded"})
             if window is None:
                 return self._json(401, {"error": "unauthorized"})
             if self.path == "/version":  # detects as vLLM, which is what unlocks the detail probe
@@ -951,9 +955,11 @@ def context_gateway():
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    _CONTEXT_GATEWAY_FAILING.clear()
     try:
         yield f"http://127.0.0.1:{server.server_port}/v1", requests
     finally:
+        _CONTEXT_GATEWAY_FAILING.clear()
         server.shutdown()
         server.server_close()
 
@@ -1022,3 +1028,38 @@ class TestConfiguredProfileScopesTheProbeMemo:
         requests.clear()
         assert _resolve_keyless(base_url) == _CONTEXT_GATEWAY_WINDOWS[second_route]
         assert (f"/v1/models/{CONTEXT_GATEWAY_MODEL}", second_route) in requests
+
+
+class TestDiskCacheRowIsPerCredential:
+    """Step 1 reconciles the persisted row against the live probe, so scoping only the in-process
+    memo still let one credential's resolution overwrite the other's saved window (and evict the
+    other's fresh probe on the way), re-probing a value already known (#181569)."""
+
+    @pytest.mark.parametrize("small_route", ["ctx-b", "ctx-c"])  # a saved row, and a sub-minimum one
+    def test_alternating_credentials_probe_once_each_and_keep_their_own_rows(self, context_gateway, small_route):
+        import agent.model_metadata as mm
+
+        base_url, requests = context_gateway
+        detail_path = f"/v1/models/{CONTEXT_GATEWAY_MODEL}"
+
+        def resolve(route: str) -> int:
+            return mm.get_model_context_length(CONTEXT_GATEWAY_MODEL, base_url=base_url, api_key=route,
+                                               provider="custom", custom_providers=[])
+
+        assert resolve("ctx-a") == 131_072
+        assert resolve(small_route) == _CONTEXT_GATEWAY_WINDOWS[small_route]
+        assert [path for path, _route in requests].count(detail_path) == 2
+
+        # Alternating again must answer both from their own rows + probes: no re-ask, no clobber.
+        assert resolve("ctx-a") == 131_072
+        assert resolve(small_route) == _CONTEXT_GATEWAY_WINDOWS[small_route]
+        assert [path for path, _route in requests].count(detail_path) == 2
+
+        assert mm.get_cached_context_length(CONTEXT_GATEWAY_MODEL, base_url, api_key="ctx-a") == 131_072
+        saved_other = mm.get_cached_context_length(CONTEXT_GATEWAY_MODEL, base_url, api_key=small_route)
+        assert saved_other == (_CONTEXT_GATEWAY_WINDOWS[small_route] if small_route == "ctx-b" else None)
+
+        # A's own row is its fallback when its server stops answering the probe (TTL expired).
+        mm._LOCAL_CTX_PROBE_CACHE.clear()
+        _CONTEXT_GATEWAY_FAILING.add("ctx-a")
+        assert resolve("ctx-a") == 131_072

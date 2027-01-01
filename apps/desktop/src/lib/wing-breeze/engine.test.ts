@@ -43,6 +43,45 @@ describe('wing-breeze engine', () => {
     expect(Array.from(engine.render(0))).toEqual(Array.from(engine.render(engine.duration)))
   })
 
+  it('preserves soft edges when each source pixel is replicated at a higher resolution', () => {
+    const { width, height, data } = sourceImage()
+    const larger = new Uint8ClampedArray(data.length * 9)
+    for (let i = 0; i < width * height; i++) {
+      const x = i % width
+      const y = Math.floor(i / width)
+      if (data[4 * i + 3]) {
+        data[4 * i + 3] = 10 + ((i * 17) % 246)
+      }
+      const pixel = data.subarray(4 * i, 4 * i + 4)
+      for (let dy = 0; dy < 3; dy++) {
+        for (let dx = 0; dx < 3; dx++) {
+          larger.set(pixel, 4 * ((3 * y + dy) * 3 * width + 3 * x + dx))
+        }
+      }
+    }
+
+    const options = { ...settings, width: 97, height: 75 }
+    const original = createWingBreeze({ width, height, data }, options)
+    const scaled = createWingBreeze({ width: width * 3, height: height * 3, data: larger }, options)
+    const frame = original.render(0.4)
+    expect(frame.some(pixel => pixel !== 0)).toBe(true)
+    expect(scaled.render(0.4)).toEqual(frame)
+  })
+
+  it('renders a seek after resizing and relighting just like a fresh engine', () => {
+    const engine = createWingBreeze(sourceImage(), settings)
+    engine.render(1.2)
+    const resize = { width: 257, height: 143 }
+    engine.update(resize)
+    engine.render(0.8)
+    const pose = { flap: { twistDeg: 37, lighting: 0.9 }, dissolve: { strengthPct: 65 } }
+    engine.update(pose)
+    const fresh = createWingBreeze(sourceImage(), { ...settings, ...resize, ...pose })
+
+    expect(engine.render(0.2)).toEqual(fresh.render(0.2))
+    expect(engine.info()).toEqual(fresh.info())
+  })
+
   it('keeps non-wing pixels transparent when background is null', () => {
     const engine = createWingBreeze(sourceImage(), settings)
     const frame = engine.render(0.4, new Uint32Array(SIZE.width * SIZE.height))

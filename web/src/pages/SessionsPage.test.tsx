@@ -31,6 +31,8 @@ const apiMocks = vi.hoisted(() => ({
   getProfiles: vi.fn(),
   getActiveProfile: vi.fn(),
   getSessionStats: vi.fn(),
+  getSessionMaintenance: vi.fn(),
+  discardStuckTurn: vi.fn(),
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -106,6 +108,7 @@ beforeEach(() => {
   // under which an unstamped request hits the process's own store.
   apiMocks.getActiveProfile.mockResolvedValue({ current: "default", active: "default" });
   apiMocks.getSessionStats.mockResolvedValue({ by_source: {} });
+  apiMocks.getSessionMaintenance.mockResolvedValue({ sessions: [] });
   apiMocks.getSessionMessages.mockResolvedValue({ messages: [] });
   apiMocks.deleteSession.mockResolvedValue({ ok: true });
   apiMocks.renameSession.mockResolvedValue({ ok: true, title: "Renamed" });

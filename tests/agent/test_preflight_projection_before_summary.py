@@ -89,6 +89,7 @@ def _run_gate(
     foreign_lock: bool = False,
     provider: str = "openrouter",
     threshold: int = 20_000,
+    cached_tokens: int = 0,
 ):
     guard = guard or TurnCompactionGuard()
     home = Path(os.environ["HERMES_HOME"])
@@ -125,6 +126,12 @@ def _run_gate(
             from agent.compaction.context_accounting import capture_usage_anchor
 
             agent._usage_anchor = capture_usage_anchor(last_prompt_tokens, 0, before[:anchor_prefix])
+        if cached_tokens:  # the last reply read its prompt from the provider's cache
+            from agent.prompt_cache_clock import record_cache_response
+            from agent.usage_pricing import CanonicalUsage
+
+            record_cache_response(agent, CanonicalUsage(cache_read_tokens=cached_tokens), model="test", provider=provider,
+                                  base_url=agent.base_url, api_mode="chat_completions")
         v = PreflightGateVerdict(
             action="fallthrough", pending_moa_prepared_request=None, messages=before, active_system_prompt="sys",
             conversation_history=None, api_call_count=1, compression_attempts=0, final_response=None, failed=False,
@@ -377,6 +384,26 @@ def test_projection_accounts_the_prune_by_the_real_cache_state(cold):
         assert comp._proactive_prune_cold_credit > 0 and comp._proactive_prune_rearm_tokens == 0
     else:
         assert comp._proactive_prune_cold_credit == 0 and comp._proactive_prune_rearm_tokens > 0
+
+
+@pytest.mark.parametrize("cached_tokens, room, summarized", [(20_000, 0.05, True), (20_000, 0.30, False), (0, 0.05, False)],
+                         ids=["cached, little room", "cached, real room", "no cache, little room"])
+def test_a_prune_that_breaks_a_warm_cache_must_buy_real_room(cached_tokens, room, summarized):
+    """A prune that lands just under the threshold makes the provider read the whole prompt again, and the summary
+    still follows a few calls later: two cache breaks for one (#181140). Without a cached prefix, or with real
+    room, the prune still replaces the summary."""
+    _before, v, _summaries, _comp, agent, _skips = _run_gate("continue")
+    projected = tc._preflight_request_tokens(agent, v.messages, "sys")
+    for name in _pruned_files():
+        name.unlink()
+    Path(os.environ["HERMES_HOME"], "state.db").rename(Path(os.environ["HERMES_HOME"], "sizing.db"))
+
+    before, v, summaries, _comp, _agent, _skips = _run_gate(
+        "continue", threshold=int(projected / (1 - room)), cached_tokens=cached_tokens)
+
+    assert len(summaries) == int(summarized) and bool(_stubbed(v.messages)) is not summarized
+    if summarized:
+        assert [m.get("content") for m in summaries[0]] == [m.get("content") for m in before] and _pruned_files() == []
 
 
 def _run_post_tool(*, provider: str = "openrouter", plugin_user_context: str = ""):

@@ -24,6 +24,10 @@ def _project_instead_of_summary(
     summarizer still reads the originals). The summary would rewrite the prefix anyway, so the prune enters
     on its cold-cache gate; its runway/credit accounting follows the real cache state.
 
+    Room: while the provider still holds the prefix, the prune makes it read almost the whole prompt again. One that
+    lands just under the threshold only adds that cost to the summary due a few calls later, so there it must also
+    leave the headroom a compaction needs not to count as marginal (``MARGINAL_HEADROOM_FRACTION``).
+
     Fit: the projected rows rewrite the anchored prefix, so they are re-measured rough. Everything the caller's
     pressure carried beyond the rough rows (the provider-vs-rough gap of an anchored reading, request-only
     prefill/system/turn context, the assembled extras) is kept as one overhead, or the request-only part
@@ -57,6 +61,8 @@ def _project_instead_of_summary(
     anchor = agent._usage_anchor
     anchored_before = anchored_context_tokens(messages, anchor)
     carried = max(pressure - anchored_before, 0) if anchored_before is not None else 0
+    cold = prompt_cache_is_cold(agent)
+    ceiling = None if cold else _warm_prefix_ceiling(agent, compressor)
     with _session_compression_lock(agent) as locked:
         if not locked:
             return messages
@@ -72,11 +78,22 @@ def _project_instead_of_summary(
                     return _pressure_with_real_floor(compressor, rough + overhead)
                 return max(reading + carried, rough + request_only)
 
+            def _worth_committing(projected: list) -> bool:
+                after = _projected_pressure(projected)
+                if flow._request_verdict(agent, compressor, after)[0].allow:
+                    return False
+                if ceiling is None or after <= ceiling:
+                    return True
+                logger.info("Tool-result prune not kept: ~%s tokens would leave too little room before the next summary "
+                            "to be worth a new prompt cache (session=%s)", f"{after:,}", agent.session_id or "none")
+                return False
+
             result = flow._proactive_tool_result_prune(
                 agent, compressor, messages, 0, turn_start=turn_start, effective_task_id=effective_task_id,
-                cold_cache=True, account_as_cold=prompt_cache_is_cold(agent),
-                accept=lambda projected: not flow._request_verdict(agent, compressor, _projected_pressure(projected))[0].allow)
+                cold_cache=True, account_as_cold=cold, accept=_worth_committing)
             if result is not messages:
+                logger.info("Tool-result prune kept instead of a summary (session=%s, prompt cache %s)",
+                            agent.session_id or "none", "expired" if cold else "rewritten")
                 # Re-priced on the rows without staged steers, before they are reattached.
                 repriced = _repriced_anchors(agent, anchor if anchored_before is not None else None, messages, result)
         finally:
@@ -84,6 +101,19 @@ def _project_instead_of_summary(
         if repriced is not None:
             _commit_projected_sizes(agent, compressor, anchor, *repriced)
     return result
+
+
+def _warm_prefix_ceiling(agent: Any, compressor: Any) -> int | None:
+    """The largest request a prune may leave behind while the provider holds this chat's prefix; None when no cached
+    prefix is known (no cache reported, or already rewritten since the last reply), so there is nothing to lose."""
+    from agent.compaction.attempt import MARGINAL_HEADROOM_FRACTION
+    from agent.compaction.route_plan import route_plan_for_agent
+    from agent.prompt_cache_clock import UNKNOWN, cache_window
+
+    window = cache_window(agent)
+    if window is None or window.confidence == UNKNOWN:
+        return None
+    return int(route_plan_for_agent(agent, compressor=compressor).threshold_tokens * (1 - MARGINAL_HEADROOM_FRACTION))
 
 
 def _repriced_anchors(agent: Any, anchor: Any, before: list, after: list) -> tuple[dict | None, Any]:

@@ -11,27 +11,34 @@ _LSREGISTER = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/"
                "LaunchServices.framework/Support/lsregister")
 
 
-def _staging_dir(app: Path) -> Path:
-    """Hidden folder beside *app*, shared with ``mac_stage_dir`` in ``scripts/desktop-update/posix.sh``."""
-    return app.parent / f".{app.name}.hermes-update-new"
+def _staging_dir(app: Path, suffix: str = "hermes-update-new") -> Path:
+    """Hidden folder beside *app*. ``mac_stage_dir`` in ``scripts/desktop-update/posix.sh`` uses the same shape."""
+    return app.parent / f".{app.name}.{suffix}"
+
+
+def _unregister(staged: Path) -> None:
+    """Drop LaunchServices' record of the bundle copied to *staged*."""
+    if os.path.exists(_LSREGISTER):
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run([_LSREGISTER, "-u", str(staged)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=False)
 
 
 def _discard_staged_bundle(app: Path) -> None:
-    """Remove the staging folder of *app* and LaunchServices' record of the bundle copied into it."""
     staging = _staging_dir(app)
-    if not os.path.lexists(staging):
-        return
-    if os.path.exists(_LSREGISTER):
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            subprocess.run([_LSREGISTER, "-u", str(staging / app.name)], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=False)
-    shutil.rmtree(staging, ignore_errors=True)
+    if os.path.lexists(staging):
+        _unregister(staging / app.name)
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def discard_spent_staging(app: Path) -> None:
-    """Remove the staging folder a swap left when it died after moving its copy into *app*."""
-    if not os.path.lexists(_staging_dir(app) / app.name):
-        _discard_staged_bundle(app)
+    """Remove the staging folders a swap left when it died after moving its copy into *app*."""
+    for staging in (_staging_dir(app), _staging_dir(app, "update-new")):
+        try:
+            staging.rmdir()  # refuses a folder that still holds a copy, which may be in progress
+        except OSError:
+            continue
+        _unregister(staging / app.name)
 
 
 def install_staged_bundle(rebuilt: Path, app: Path, copy: Callable[[Path, Path], object]) -> None:

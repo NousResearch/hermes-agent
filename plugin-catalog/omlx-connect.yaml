@@ -1,0 +1,21 @@
+name: omlx-connect
+title: oMLX Connect
+repo: https://github.com/MDsniper/hermes-plugin-omlx-connect
+sha: c31f1bbdb5c7915dd71ca7bfe9d32f00c344ffce
+description: "Connect Hermes Agent (Linux, macOS, Windows) to standalone local, LAN, or Tailscale oMLX servers with live model metadata, unified-memory telemetry, and model load/unload tools. Disclosure — makes HTTP(S) requests only to the user-configured OMLX_BASE_URL (default http://127.0.0.1:8000/v1, redirects disabled); reads OMLX_API_KEY and OMLX_BASE_URL solely through Hermes profile secrets; omlx_load_model/omlx_unload_model load or evict weights in the target oMLX server's unified memory; no subprocesses, external file reads, or telemetry."
+maintainer: MDsniper
+tier: community
+category: models
+version: "1.0.0"
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/MDsniper/hermes-plugin-omlx-connect/blob/c31f1bbdb5c7915dd71ca7bfe9d32f00c344ffce/README.md
+readme: true
+capabilities:
+  provides_tools:
+    - omlx_load_model
+    - omlx_models
+    - omlx_status
+    - omlx_unload_model
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

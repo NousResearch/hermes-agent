@@ -1,0 +1,22 @@
+name: sgf-go-games
+title: SGF Go Games
+repo: https://github.com/nftpoetrist/hermes-sgf-go-games
+sha: 419d00d9b50c2b92fb25652b4152548eccc1f4b3
+description: "Lets the agent read the user's Go (baduk, weiqi) game records in SGF, the format Go servers, editors, engines and professional collections use, offline and read-only. sgf_search finds games by player, Black, White, event, place, winner, years, board size or words in a comment, newest first, with the player's wins and losses with Black and with White. sgf_game shows one game with its information, moves (1. B Q16), comments, labels, setup stones and variations, and the position after any move and at the end as a text board with the captured stones. Plays the moves as the SGF standard says; reads files in UTF-8, in the character set they name, or in the one set for older Chinese, Japanese and Korean files, and understands results such as B+3.5 and 黑中盘胜; agrees with the sgfmill package on the nodes, values and all 24,854 positions of 730 games. Needs nothing installed beyond Hermes. Not affiliated with any Go server or program. Disclosure — game text is returned to the model, including player names, private review comments and variations; reads only what plugins.entries.sgf-go-games.settings.paths names: a file named there is read whatever its extension, also when it is hidden or a symbolic link; in a folder named there, which may itself be hidden or a link, only .sgf files are read, and hidden files, hidden folders and symbolic links inside it are skipped; writes nothing, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands (no Go engine)."
+maintainer: nftpoetrist
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+version: "0.1.0"
+docs_url: https://github.com/nftpoetrist/hermes-sgf-go-games#readme
+readme: true
+known_issues:
+  - "Read-only: it does not analyse positions with an engine, count territory or edit games."
+  - "Positions are shown for square boards up to 25x25; ko is not checked."
+capabilities:
+  provides_tools:
+    - sgf_game
+    - sgf_search
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

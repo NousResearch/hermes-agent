@@ -38,17 +38,16 @@ def _short_command(command: str) -> str:
 
 def _build_background_section(compressor: Any) -> str:
     """Running processes owned by the compressor's session, or "" when none (or no session)."""
-    session_id = getattr(compressor, "_session_id", "") or ""
-    if not session_id:
+    if not compressor._session_id:
         return ""
-    owners = _session_owner_ids(compressor, session_id)
+    owners = _session_owner_ids(compressor, compressor._session_id)
     try:  # optional appendix: an unavailable registry omits it and never fails the compaction
         from terminal_backends.process_registry import process_registry
 
         # list_sessions refreshes recovered detached entries, so an exited PID is not reported running.
-        procs = sorted((p for p in process_registry.list_sessions()
-                        if p["owner_task_id"] in owners and p["status"] == "running"),
-                       key=lambda p: p["started_at"])
+        # Asked per owner: an id counts only in the profile whose conversation started the process.
+        procs = sorted((p for owner in owners for p in process_registry.list_sessions(task_id=owner)
+                        if p["status"] == "running"), key=lambda p: p["started_at"])
     except Exception:
         logger.debug("background-process appendix omitted: registry unavailable", exc_info=True)
         return ""

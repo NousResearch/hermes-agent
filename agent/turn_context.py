@@ -737,6 +737,12 @@ def _refresh_mcp_tools_between_turns(agent: Any) -> None:
         logger.debug("between-turns MCP tool refresh skipped", exc_info=True)
 
 
+def _bind_process_owner(engine: Any, task_id: str) -> None:
+    """The built-in compressor lists this chat's running processes, not every one the agent must close."""
+    if isinstance(engine, CompactionWindowMixin):
+        engine._process_owner_ids = {*engine._process_owner_ids, task_id}
+
+
 def _bind_turn_identity(
     agent: Any, task_id: Optional[str], stream_callback, persist_user_message: Any,
     persist_user_timestamp: Optional[float], persist_user_platform_id: Optional[str],
@@ -759,9 +765,6 @@ def _bind_turn_identity(
     agent._process_owner_task_ids = {*getattr(agent, "_process_owner_task_ids", ()), effective_task_id}
     from terminal_backends.process_owner import conversation_home  # health: allow PLC0415 -- the package loads the tool environments
     agent._process_owner_home = conversation_home()  # those ids count in this profile; teardown runs outside its scope
-    engine = getattr(agent, "context_compressor", None)
-    if isinstance(engine, CompactionWindowMixin):  # it lists this chat's processes, not every one the agent must close
-        engine._process_owner_ids = {*engine._process_owner_ids, effective_task_id}
     turn_id = str(getattr(agent, "_relay_pending_turn_id", "") or "") or (
         f"{agent.session_id or 'session'}:{effective_task_id}:{uuid.uuid4().hex[:8]}"
     )
@@ -1625,6 +1628,7 @@ def build_turn_context(
         agent, task_id, stream_callback, persist_user_message,
         persist_user_timestamp, persist_user_platform_id,
     )
+    _bind_process_owner(agent.context_compressor, effective_task_id)
     _reset_per_turn_agent_state(agent)
 
     _preview_text = summarize_user_message_for_log(user_message)

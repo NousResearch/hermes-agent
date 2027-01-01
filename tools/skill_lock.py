@@ -27,11 +27,19 @@ from agent.skill_utils import get_all_skills_dirs, iter_installed_skill_mds
 _WRITES_EVERY_OPERAND = frozenset({
     "rm", "rmdir", "unlink", "truncate", "shred", "touch", "chmod", "chown", "chgrp", "chattr",
     "setfacl", "mkdir", "mv", "patch", "dos2unix", "unix2dos", "xattr", "ed", "ex", "vi", "vim",
-    "nvim", "nano", "emacs"})
+    "nvim", "nano", "emacs", "remove-item", "ri", "del", "erase", "rd", "set-content", "sc",
+    "add-content", "ac", "clear-content", "clc", "out-file", "new-item", "ni", "move-item", "mi",
+    "move", "rename-item", "rni", "ren", "tee-object", "set-itemproperty", "icacls", "attrib"})
 # Verbs that write only to their LAST operand (the destination).
-_WRITES_LAST_OPERAND = frozenset({"cp", "install", "ln", "rsync", "scp"})
+_WRITES_LAST_OPERAND = frozenset({"cp", "install", "ln", "rsync", "scp", "copy-item", "cpi", "copy",
+                                  "xcopy", "robocopy"})
 # Verbs that reach INTO a directory operand recursively, so an ancestor of a locked skill counts.
-_RECURSIVE = frozenset({"rm", "mv", "chmod", "chown", "chgrp", "chattr", "setfacl", "rsync", "find"})
+_RECURSIVE = frozenset({
+    "rm", "mv", "chmod", "chown", "chgrp", "chattr", "setfacl", "rsync", "find",
+    "remove-item", "ri", "del", "erase", "rd", "move-item", "mi", "move", "rename-item", "rni", "ren"})
+# cmd copy verbs take /switches anywhere, often after the destination.
+_CMD_COPIES = frozenset({"copy", "xcopy", "robocopy"})
+_CMD_SWITCH = re.compile(r"^//?[A-Za-z0-9]+(?::.*)?$")
 _INPLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
 _GIT_MUTATIONS = frozenset({
     "add", "am", "apply", "checkout", "clean", "commit", "merge", "mv", "pull", "rebase", "reset",
@@ -104,6 +112,7 @@ def _record_path() -> str:
 
 
 def _inside(path: str, root: str) -> bool:
+    path, root = os.path.normcase(path), os.path.normcase(root)
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
@@ -134,7 +143,7 @@ def _hit(path: str, locked: list[tuple[str, str]], record: str, *, ancestor: str
     counts a directory ABOVE a locked skill (recursive deletes/moves); ``ancestor="skills"`` counts it
     only inside a skills root (a recursive copy or extraction there can merge into the skill)."""
     real = os.path.realpath(path)
-    if real == record or (ancestor == "any" and real != os.sep and _inside(record, real)):
+    if os.path.normcase(real) == os.path.normcase(record) or (ancestor == "any" and real != os.sep and _inside(record, real)):
         return RECORD_REFUSAL
     for name, root in locked:
         if _inside(real, root):
@@ -177,6 +186,8 @@ def _expand(word: str, cwd: str, env: dict[str, str] | None = None) -> list[str]
     its literal directory prefix)."""
     env = env if env is not None else _shell_env()
     word = _VAR.sub(lambda m: env.get(m.group(1) or m.group(2), m.group(0)), word)
+    if os.name == "nt" and (msys := re.match(r"^/([A-Za-z])(/|$)", word)):
+        word = f"{msys.group(1)}:/{word[3:]}"
     home = env["HOME"]
     if word == "~" or word.startswith("~/"):
         word = home + word[1:]
@@ -202,8 +213,33 @@ def _unquoted_newlines_to_semicolons(command: str) -> str:
     return "".join(out)
 
 
+def _windows_shell_words(command: str) -> str:
+    """Keep native path separators and leave shell quote/space escapes intact."""
+    out, quote = [], None
+    chars = iter(enumerate(command))
+    for index, ch in chars:
+        if ch == "\\" and quote != "'":
+            following = command[index + 1:index + 2]
+            escaped_word_boundary = quote is None and (following == "'" or following.isspace())
+            if following == '"' or escaped_word_boundary:
+                out.extend((ch, following))
+                next(chars)
+                continue
+            if quote is None or following == "\\":
+                out.append("\\")
+        elif ch in "'\"":
+            if quote == ch:
+                quote = None
+            elif quote is None:
+                quote = ch
+        out.append(ch)
+    return "".join(out)
+
+
 def _tokens(command: str) -> list[str]:
-    lexer = shlex.shlex(_unquoted_newlines_to_semicolons(command), posix=True, punctuation_chars=";&|<>()")
+    command = _unquoted_newlines_to_semicolons(command)
+    lexer = shlex.shlex(_windows_shell_words(command) if os.name == "nt" else command,
+                        posix=True, punctuation_chars=";&|<>()")
     lexer.whitespace_split = True
     lexer.commenters = ""
     try:
@@ -297,14 +333,30 @@ def _check_unlock(verb: str, args: list[str], scope: _Scope) -> str | None:
 _RECURSIVE_COPY_FLAGS = re.compile(r"^(?:-[A-Za-z]*[rRa][A-Za-z]*|--recursive|--archive)$")
 
 
+def _destination(verb: str, args: list[str]) -> tuple[str | None, list[str]]:
+    """The written operand of a copy-like verb, plus the args that carry its flags."""
+    if verb in ("copy-item", "cpi"):
+        for flag, value in itertools.pairwise(args):
+            if len(flag) > 3 and "-destination".startswith(flag.lower()):
+                return value, args
+    if verb in _CMD_COPIES:
+        ops = [a for a in _operands(args) if not _CMD_SWITCH.match(a)]
+        if verb == "robocopy":  # robocopy SOURCE DEST [FILE...]
+            return (ops[1] if len(ops) > 1 else None), args
+    else:
+        target, args = _target_directory(args)
+        if target is not None:
+            return target, args
+        ops = _operands(args)
+    return (ops[-1] if ops else None), args
+
+
 def _check_file_verbs(verb: str, args: list[str], scope: _Scope) -> str | None:
     if verb in _WRITES_EVERY_OPERAND or verb == "tee":
         return scope.first_hit(_operands(args), ancestor="any" if verb in _RECURSIVE else "")
     if verb not in _WRITES_LAST_OPERAND:
         return None
-    target, rest = _target_directory(args)
-    ops = _operands(rest)
-    dest = target if target is not None else (ops[-1] if ops else None)
+    dest, rest = _destination(verb, args)
     if dest is None:
         return None
     # A recursive copy into a directory above the skill merges into it; rsync is recursive with -a/-r.
@@ -393,14 +445,26 @@ def _check_interpreter(verb: str, args: list[str], scope: _Scope) -> str | None:
     return None
 
 
+def _check_windows_shell(verb: str, args: list[str], scope: _Scope) -> str | None:
+    """``powershell -Command ...`` / ``cmd /c ...``: judge the inner command like a shell's."""
+    if verb not in ("powershell", "pwsh", "cmd") or scope.depth >= 3:
+        return None
+    for i, arg in enumerate(args):
+        if arg.lower() in ("-c", "-command", "/c", "//c"):
+            return _command_refusal(" ".join(args[i + 1:]), scope.cwd, scope.locked, scope.record, scope.depth + 1)
+    return None
+
+
 _ARGV_CHECKS = (_check_unlock, _check_file_verbs, _check_inplace, _check_find, _check_git,
-                _check_extract, _check_interpreter)
+                _check_extract, _check_interpreter, _check_windows_shell)
 
 
 def _argv_refusal(argv: list[str], cwd: str, locked, record, depth: int,
                   env: dict[str, str] | None = None) -> str | None:
     scope = _Scope(cwd, locked, record, depth, env)
-    verb = os.path.basename(argv[0])
+    verb = os.path.basename(argv[0]).lower()
+    if os.name == "nt" and verb.endswith(".exe"):
+        verb = verb[:-4]
     return next((r for check in _ARGV_CHECKS if (r := check(verb, argv[1:], scope))), None)
 
 

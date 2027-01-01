@@ -87,7 +87,7 @@ const DOT_VARIANTS: Record<SessionDotState, DotVariant> = {
     className: `${DOT_BASE} border border-(--ui-text-quaternary)`,
     title: r => r.draftSession
   },
-  // Settled: the project color when there is one, else the faintest filled
+  // Settled: the chat's color bar when it has one, else the faintest filled
   // grey. Every session shows SOME mark — a row with nothing in the lead slot
   // reads as broken next to its neighbours, so "no color" falls back to the
   // quietest ink rather than to an invisible dot.
@@ -130,7 +130,7 @@ export interface SessionStatusDotProps {
   ownerMarker?: { connectionId: string; profile: string; id: string }
   botChatTab?: boolean
   /** The session row for color resolution — recents OR the project tree. Both
-   *  call sites already hold it; passing it lets the idle dot inherit the
+   *  call sites already hold it; passing it lets the mark inherit the
    *  project color even for a session older than the paginated recents page
    *  (which has no `$sessionColorById` entry). */
   session?: null | SessionInfo
@@ -219,8 +219,8 @@ export function useSessionDotState({
  * between surfaces. It resolves everything itself from the stored session id:
  * the live state (via `$sessionDotStateById`, already reduced to one mutually
  * exclusive answer) and the color (override → project, via `sessionColorFor`).
- * An idle session shows its project color; the active states own the dot with
- * their semantic color so an attention cue is never masked by the tint.
+ * The color is a bar, in every state; only a state draws a dot, in its own
+ * semantic color, so the two are never mistaken for each other (#171058).
  */
 export function SessionStatusDot({
   session,
@@ -246,7 +246,7 @@ export function SessionStatusDot({
 
 export interface SessionStatusDotViewProps extends Pick<SessionStatusDotProps, 'branchStem' | 'className'> {
   state: SessionDotState
-  /** The idle dot's resolved color (override → project); the live states paint their own. */
+  /** The chat's resolved color (override → project), drawn as a bar beside the state's dot. */
   color?: null | string
 }
 
@@ -264,11 +264,16 @@ export function SessionStatusDotView({ state: dotState, color, branchStem, class
           {branchStem}
         </span>
       ) : null}
+      {color ? (
+        <span
+          aria-hidden="true"
+          className="h-2.5 w-0.5 shrink-0 rounded-full"
+          data-slot="session-color"
+          style={{ backgroundColor: color }}
+        />
+      ) : null}
       {dotState === 'idle' ? (
-        // Rendered even with no color to paint: an empty dot of the same size
-        // keeps every row's title on one left edge, so a session finishing
-        // can't shift the list under the pointer.
-        <span aria-hidden="true" className={variant.className} style={color ? { backgroundColor: color } : undefined} />
+        color ? null : <span aria-hidden="true" className={variant.className} />
       ) : (
         <span
           aria-label={variant.ariaLabel?.(r)}

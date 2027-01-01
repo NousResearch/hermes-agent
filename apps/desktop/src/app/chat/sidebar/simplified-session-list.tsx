@@ -448,14 +448,14 @@ function beginRowGesture(input: {
 /** Live status marks the row. Every row keeps the mark's slot, empty when settled (HADESK-443),
  *  so the titles of a list share one inset. */
 function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotState }) {
-  // A settled row leads with the session's resolved color — the user's override
+  // The row leads with the session's resolved color — the user's override
   // or the inherited project color, the same resolution classic's
   // `SessionStatusDot` makes — so picking a color is visible here too (HADESK-73).
   // Subscribed to every store the resolver reads, and re-resolved on each
   // notification: a color set from the row menu (or a project color landing
   // later) repaints the mark in place. Reading it through `sessionColorFor` from
   // a subscription that only watched the map would go stale for a row the map
-  // misses. With no color the settled mark stays empty, keeping the shared row inset.
+  // misses. With no color a settled mark stays empty, keeping the shared row inset.
   const color = useStoresSelector(
     [$sessionColorById, $projects, $projectOwnerBySessionId, $sessionColorOverrides],
     () => sessionColorFor(row)

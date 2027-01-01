@@ -154,6 +154,8 @@ class SearchResult:
     # Probe hits behind each zero-match hint sentence in ``warning``, so the read-block
     # filter can drop a denied path without parsing the text. Never serialized.
     zero_match_hints: list[ZeroMatchHint] = field(default_factory=list)
+    # What can find a match inside a long line: the rg executable, "" for grep, None for neither. Never serialized.
+    preview_engine: Optional[str] = None
 
     # Below this many matches the verbose array is already compact enough that
     # a path-grouping header would cost more tokens than it saves.

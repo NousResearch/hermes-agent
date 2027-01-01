@@ -32,6 +32,7 @@ from tools.builtin.files.result_paths import ResultPaths
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.search import PreviewMatch
+from tools.builtin.files.search_pages import SearchPage
 from tools.builtin.files.models import (
     DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing,
     normalize_read_pagination, normalize_search_pagination,
@@ -1412,9 +1413,14 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         if cached_search_nf is not None:
             return cached_search_nf
 
-        result = _get_file_ops(task_id).search(
+        file_ops = _get_file_ops(task_id)
+        page = SearchPage(task_id, (pattern, target, path, resolved_search_path, file_glob or "", order, shape,
+                                    id(getattr(file_ops, "env", None))), offset, limit)
+        result = file_ops.search(
             pattern=pattern, path=path, target=target, file_glob=file_glob,
-            limit=limit, offset=offset, output_mode=output_mode, context=context, order=order)
+            limit=limit, offset=offset, output_mode=output_mode, context=context, order=order,
+            **({"pick": page.pick} if offset and page.follows else {}))
+        page.note(result)
         paths = ResultPaths(task_id)
         omitted = _filter_read_blocked_search_results(result, paths)
         for m in getattr(result, "matches", None) or ():
@@ -1424,6 +1430,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
                 if isinstance(m, PreviewMatch):
                     m.seal(hide)
                 m.content = hide(m.content)
+        omitted += page.finish(result)
         # The path-grouped text block saves the model tokens; a cell also gets the match dicts, always
         # present for a content search (an empty list when nothing matched) so code can iterate them,
         # beside the grouped keys existing cells already read.

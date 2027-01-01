@@ -15,7 +15,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, List, Optional
 
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from gateway.status import get_process_start_time
@@ -691,11 +691,14 @@ class Searcher:
 
     def search(self, pattern: str, path: str = ".", target: str = "content",
                file_glob: Optional[str] = None, limit: int = 50, offset: int = 0,
-               output_mode: str = "content", context: int = 0,
-               order: str = "discovery") -> SearchResult:
+               output_mode: str = "content", context: int = 0, order: str = "discovery",
+               pick: Optional[Callable[[SearchResult], None]] = None) -> SearchResult:
         """Search for content (regex, ``target="content"``) or files (glob,
-        ``target="files"``)."""
+        ``target="files"``). ``pick`` cuts the page out of the first ``offset + limit`` rows
+        (the run costs the same) in place of the position cut."""
         offset, limit = normalize_search_pagination(offset, limit)
+        if pick:
+            offset, limit = 0, offset + limit
         if target == "files" and order not in {"discovery", "modified"}:
             return SearchResult(
                 error=(f"Invalid file search order {order!r}; expected "
@@ -712,11 +715,12 @@ class Searcher:
             # Models often pass several paths in one string: search the parts that exist.
             multi = self._try_multi_path_search(
                 pattern, path, target, file_glob, limit, offset, output_mode, context, order)
-            if multi is not None:
-                return multi
-            return self._path_not_found_result(path)
+            if multi is None:
+                return self._path_not_found_result(path)
+            return self._finish_page(multi, pattern, pick)
         result = self._dispatch_search(pattern, path, target, file_glob, limit, offset,
                                        output_mode, context, order)
+        self._finish_page(result, pattern, pick)
         exclusions = self._macos_search_exclusions(path)
         if exclusions and not result.error:
             skipped = ", ".join(item.split("/")[-1] for item in exclusions)
@@ -725,6 +729,15 @@ class Searcher:
                 f"an unattended privacy prompt: {skipped}. Search a protected "
                 "folder directly when access is intentional.")
             result.warning = f"{result.warning} {protected}" if result.warning else protected
+        return result
+
+    def _finish_page(self, result: SearchResult, pattern: str,
+                     pick: Optional[Callable[[SearchResult], None]]) -> SearchResult:
+        """Cut the page, then move the previews of its long lines to their match."""
+        if pick and not result.error:
+            pick(result)
+        if result.preview_engine is not None:
+            self._window_long_matches(result, pattern, result.preview_engine)
         return result
 
     _RG_VERSION_RE = re.compile(
@@ -1038,12 +1051,14 @@ class Searcher:
                 if sub.error:
                     return sub
                 children.append(sub)
+                merged.preview_engine = sub.preview_engine
                 merged.matches.extend(sub.matches)
                 merged.files.extend(sub.files)
                 merged.counts.update(sub.counts)
                 merged.zero_match_hints.extend(sub.zero_match_hints)
                 merged.total_count += sub.total_count
                 merged.truncated = merged.truncated or sub.truncated
+            merged.truncated = merged.truncated or max(len(merged.matches), len(merged.files)) > limit
             merged.matches = merged.matches[:limit]
             merged.files = merged.files[:limit]
         note = f"path contained {len(parts)} entries; searched {len(existing)} that exist"
@@ -1527,7 +1542,7 @@ class Searcher:
             result = self._search_with_grep(pattern, path, file_glob, limit, offset, output_mode, context)
             # Only literals: re-running a regex such as error.*timeout over one very long line can take minutes.
             if context == 0 and re.fullmatch(r"[\w /:=@,-]+", pattern.removeprefix("(?i)")):
-                self._window_long_matches(result, pattern)
+                result.preview_engine = ""
         else:
             return SearchResult(
                 error="Content search requires ripgrep (rg) or grep. "
@@ -1621,7 +1636,7 @@ class Searcher:
             cmd_parts.remove("--crlf")
             result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
         if not multiline:
-            self._window_long_matches(result, pattern, rg_executable)
+            result.preview_engine = rg_executable
         return result
 
     def _window_long_matches(self, result: SearchResult, pattern: str, rg_executable: str = "") -> None:

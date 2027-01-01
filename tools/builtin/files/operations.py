@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 import secrets
 import time
 from abc import ABC, abstractmethod
-from typing import Optional, Dict
+from typing import Any, Optional, Dict
 from pathlib import Path
 
 from pm import paths as pm_paths, user_facing
@@ -1989,12 +1989,12 @@ class ShellFileOperations(FileOperations):
     def search(self, pattern: str, path: str = ".", target: str = "content",
                file_glob: Optional[str] = None, limit: int = 50, offset: int = 0,
                output_mode: str = "content", context: int = 0,
-               order: str = "discovery") -> SearchResult:
+               order: str = "discovery", pick: Any = None) -> SearchResult:
         """Search for content (regex, ``target="content"``) or files (glob,
         ``target="files"``)."""
         return self.searcher.search(
             pattern, path=path, target=target, file_glob=file_glob, limit=limit,
-            offset=offset, output_mode=output_mode, context=context, order=order)
+            offset=offset, output_mode=output_mode, context=context, order=order, pick=pick)
 
     def hidden_match_counts(self, pattern: str, path: str, file_glob: Optional[str] = None):
         return self.searcher.hidden_match_counts(pattern, path, file_glob=file_glob)

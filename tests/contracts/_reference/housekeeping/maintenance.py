@@ -392,10 +392,19 @@ class InMemoryMaintenance:
         transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
         floor = len(TOOL_PAYLOAD_TOMBSTONE.encode())
         changed = 0
-        for sid, row in self._rows().items():
+        table = self._rows()
+
+        def finished(sid, row):
             ended = _epoch(row["ended_at"])
-            if (ended is None or ended >= cutoff or row.get("pinned") or sid in tail
-                    or self._recency(row) >= cutoff or self._guarded(sid) or sid not in transcripts):
+            return not (ended is None or ended >= cutoff or row.get("pinned") or sid in tail or self._recency(row) >= cutoff)
+
+        eligible = {sid for sid, row in table.items() if finished(sid, row)}
+        for child in [row for sid, row in table.items() if sid not in eligible]:
+            while (parent := table.get(child.get("parent_session_id") or "")) is not None and self._continues(child, parent):
+                eligible.discard(parent["session_id"])
+                child = parent
+        for sid in eligible:
+            if self._guarded(sid) or sid not in transcripts:
                 continue
             for stored in transcripts[sid].rows:
                 m = stored.message

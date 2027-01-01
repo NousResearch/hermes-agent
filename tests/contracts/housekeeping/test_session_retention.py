@@ -463,12 +463,14 @@ def test_tool_payload_elision_blanks_only_aged_tool_output_of_finished_unpinned_
             {"role": "tool", "content": "ok", "tool_call_id": "c2", "tool_name": "terminal", "timestamp": old + 2},
             {"role": "assistant", "content": "done", "timestamp": last}]}
 
-    _seed(store, chat("s-aged"), chat("s-pinned", pinned=1), chat("s-open", ended=None), chat("s-recent", last=NOW))
+    _seed(store, chat("s-aged"), chat("s-pinned", pinned=1), chat("s-open", ended=None), chat("s-recent", last=NOW),
+          chat("s-first-half", end_reason="compression"), chat("s-second-half", ended=None, last=NOW, parent_session_id="s-first-half"))
+    kept = ("s-pinned", "s-open", "s-recent", "s-first-half", "s-second-half")  # the last two: one chat that compacted and went on
 
     def view(sid):
         return [(m.role, m.content, m.tool_name) for m in store.maintenance.export_session(SessionId(sid)).messages]
 
-    before = {sid: view(sid) for sid in ("s-aged", "s-pinned", "s-open", "s-recent")}
+    before = {sid: view(sid) for sid in ("s-aged", *kept)}
     # CONTRACT: off by default; a non-positive window never touches the store.
     assert session_retention.run_tool_payload_elision(store, None, retention_days=0) == {"skipped": True, "elided": 0}
     assert session_retention.run_tool_payload_elision(store, None, retention_days=30) == {"skipped": False, "elided": 1}
@@ -476,7 +478,7 @@ def test_tool_payload_elision_blanks_only_aged_tool_output_of_finished_unpinned_
     # assistant text, the tool call, the tool's name and the short result stay as stored, in place and in order.
     assert view("s-aged") == [row if row[0] != "tool" or row[1] != big else ("tool", TOOL_PAYLOAD_TOMBSTONE, "terminal")
                               for row in before["s-aged"]]
-    assert {sid: view(sid) for sid in ("s-pinned", "s-open", "s-recent")} == {k: v for k, v in before.items() if k != "s-aged"}
+    assert {sid: view(sid) for sid in kept} == {k: v for k, v in before.items() if k != "s-aged"}
     # CONTRACT: the interval gate holds, and a rerun past it changes nothing.
     assert session_retention.run_tool_payload_elision(store, None, retention_days=30)["skipped"] is True
     assert session_retention.run_tool_payload_elision(store, None, retention_days=30, min_interval_hours=0)["elided"] == 0

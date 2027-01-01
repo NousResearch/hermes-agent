@@ -438,6 +438,10 @@ def _windows_root(path: str, cwd: str) -> str | None:
     full = os.path.join(cwd, path)
     if not re.match(r"^[a-zA-Z]:[\\/]", full):
         return None
+    # Below MAX_PATH the native existence test and Git Bash agree. A
+    # long path may work in Bash even when this process cannot open it.
+    if len(full.encode("utf-16-le", "surrogatepass")) >= 260 * 2:
+        return None
     reserved = ntpath.isreserved(full) if sys.version_info >= (3, 13) else Path(full).is_reserved()
     return None if reserved else full
 
@@ -1169,6 +1173,8 @@ class Searcher:
                 merged.zero_match_hints.extend(sub.zero_match_hints)
                 merged.total_count += sub.total_count
                 merged.truncated = merged.truncated or sub.truncated
+                if sub.limit_reason == "output_limit" or not merged.limit_reason:
+                    merged.limit_reason = sub.limit_reason
             merged.matches = merged.matches[:limit]
             merged.files = merged.files[:limit]
         note = f"path contained {len(parts)} entries; searched {len(existing)} that exist"

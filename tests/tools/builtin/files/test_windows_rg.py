@@ -224,3 +224,47 @@ def test_windows_rg_env_checks_snapshot_ignore_exports(tmp_path, monkeypatch):
     # Divergent HOME in snapshot falls back to Git Bash.
     snap.write_text('declare -x HOME="/c/other/home"\n', encoding="utf-8")
     assert search._windows_rg_env(StubEnv(), str(tmp_path)) is None
+
+
+def test_capped_search_never_promises_an_unreachable_offset(workspace, monkeypatch):
+    root, env = workspace
+    other = root.parent / "other"
+    other.mkdir()
+    (other / "other.txt").write_text("no match", encoding="utf-8")
+    task = "capped-search"
+    monkeypatch.setattr(search, "_WINDOWS_RG_STDOUT_BYTES", 12)
+    monkeypatch.setitem(
+        terminal_tool._active_environments,
+        terminal_tool._resolve_container_task_id(task),
+        env,
+    )
+    terminal_tool.record_session_cwd(task, str(root))
+    try:
+        for path in (str(root), f"{other},{root}"):
+            notify_other_tool_call(task)
+            raw = registry.dispatch(
+                "search_files", {"path": path, "pattern": "needle"}, task_id=task
+            )
+            assert isinstance(raw, str)
+            result = json.loads(raw)
+            assert result.get("limit_reason") == "output_limit", result
+            assert "offset=" not in result["_hint"] and "narrow" in result["_hint"]
+    finally:
+        clear_file_ops_cache(task)
+        terminal_tool.clear_session_cwd(task)
+
+
+def test_long_search_roots_use_the_shell_for_the_probe_too(workspace):
+    root, env = workspace
+    ops = ShellFileOperations(env)
+    prefix = str(root) + "/"
+    units = len(prefix.encode("utf-16-le")) // 2
+    path = prefix + "x" * (258 - units)
+    assert search._windows_root(path + "x", str(root)) is not None
+    # A non-BMP character uses two UTF-16 code units in the Windows API.
+    path += "\U00010437"
+    with patch.object(
+        env, "execute", return_value={"output": "exists", "returncode": 0}
+    ) as shell:
+        assert ops.searcher._path_exists_probe(path).stdout == "exists"
+        assert shell.called

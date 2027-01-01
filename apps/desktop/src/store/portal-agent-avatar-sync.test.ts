@@ -386,6 +386,39 @@ describe('portal agent appearance sync', () => {
     expect(calls).toEqual([])
   })
 
+  it.each(['profiles.list', 'profiles.get_asset'])(
+    'writes shared profile colors when This device becomes active while a background %s is pending',
+    async delayed => {
+      const local = { connectionId: 'local', profile: 'default' }
+      const requested = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const answer = gatewayRequest.getMockImplementation()!
+      rows.push({ name: 'reader', ui_meta: { 'hermes-bots': { color: '#6d28d9' } } })
+      rows.push({ name: 'editor', ui_meta: { 'hermes-bots': { color: '#6d28d9' } } })
+      gatewayRequest.mockImplementation(async (...args) => {
+        if (args[2] === delayed) {
+          requested.resolve()
+          await release.promise
+        }
+
+        return answer(...args)
+      })
+
+      const background = syncAllProfileAvatarsFromGateway({ ...local, background: true })
+      await requested.promise
+      await new Promise(resolve => setTimeout(resolve))
+      mirrorOrbAppearanceToPortal('editor', { color: '#00f279' }, 'local')
+      void syncAllProfileAvatarsFromGateway({ ...local, background: true })
+      expect($profileColors.get()).toEqual({ editor: '#00f279' })
+      const foreground = syncAllProfileAvatarsFromGateway(local)
+      release.resolve()
+      await Promise.all([background, foreground])
+
+      expect($portalAgentPhotos.get().writer).toBe(PHOTO)
+      expect($profileColors.get()).toEqual({ editor: '#00f279', reader: '#6d28d9', writer: '#6d28d9' })
+    }
+  )
+
   it('reads the serving machine in the background without writing shared profile colors', async () => {
     rows.push({ name: 'reader' })
     $profileColors.set({ reader: '#00f279' })

@@ -357,6 +357,14 @@ export function transcribeAudio(
     : hermesApi<AudioTranscriptionResponse>({ ...profileScoped(), ...request })
 }
 
+/** Safari on iOS before 18.4 and macOS before 15.4 plays MP3 but not Ogg: the server then converts.
+ *  Asked of the browser itself. Nothing is sent where Ogg plays, as on Desktop and in Chrome. */
+function oggSupport(): { plays_ogg?: false } {
+  const audio = typeof Audio === 'undefined' ? null : new Audio()
+
+  return audio?.canPlayType('audio/mpeg') && !audio.canPlayType('audio/ogg; codecs="opus"') ? { plays_ogg: false } : {}
+}
+
 // `owner` = the speaking session's (connection, profile) — a Bot's own TTS
 // voice on its own gateway; omitted halves → the active scope.
 export function speakText(text: string, owner?: OwnerScope): Promise<AudioSpeakResponse> {
@@ -364,7 +372,7 @@ export function speakText(text: string, owner?: OwnerScope): Promise<AudioSpeakR
     ...ownerScoped(owner),
     path: '/api/audio/speak',
     method: 'POST',
-    body: { text },
+    body: { text, ...oggSupport() },
     // TTS blocks until provider synthesis, file read, and base64 encoding
     // finish. Remote providers and large messages regularly exceed the
     // default 15s Electron backend timeout.

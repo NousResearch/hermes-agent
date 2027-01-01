@@ -44,6 +44,10 @@ API either way.
 On every other backend the page's dialogs stay native, so `page_info()` inside
 `browser_exec` reports an open one too.
 
+When the bridge cannot answer (an HTTPS page blocks its plain `http` request), the
+page opens the native dialog instead, and the supervisor records it. Browserbase
+may close that one itself; it is then listed in `recent_dialogs` as `remote`.
+
 The Camofox catalog plugin (`hermes plugins install camofox`) drives a REST-only
 browser with no CDP surface, so the supervisor does not apply to it.
 

@@ -64,14 +64,17 @@ DIALOG_BRIDGE_HOST = "hermes-dialog-bridge.invalid"
 DIALOG_BRIDGE_URL_PATTERN = f"http://{DIALOG_BRIDGE_HOST}/*"
 
 # Injected into every frame via Page.addScriptToEvaluateOnNewDocument. Sync GET with
-# query params so the Fetch interceptor never parses a body; unreachable bridge → null
-# so the page still sees *some* behavior. onbeforeunload is left native (can't be
+# query params so the Fetch interceptor never parses a body; when the bridge
+# cannot answer (an HTTPS page blocks its http request), the native dialog it replaced opens, so
+# the supervisor still records it. onbeforeunload is left native (can't be
 # prompted synchronously without racing navigation); the native path still records it.
 _DIALOG_BRIDGE_SCRIPT = r"""
 (() => {
   if (window.__hermesDialogBridgeInstalled) return;
   window.__hermesDialogBridgeInstalled = true;
   const ENDPOINT = "http://hermes-dialog-bridge.invalid/";
+  const UNAVAILABLE = {};  // the bridge could not answer, as opposed to the agent answering cancel
+  const { alert: realAlert, confirm: realConfirm, prompt: realPrompt } = window;
   function ask(kind, message, defaultPrompt) {
     try {
       const xhr = new XMLHttpRequest();
@@ -82,27 +85,32 @@ _DIALOG_BRIDGE_SCRIPT = r"""
       });
       xhr.open("GET", ENDPOINT + "?" + params.toString(), false);  // sync
       xhr.send(null);
-      if (xhr.status !== 200) return null;
+      if (xhr.status !== 200) return UNAVAILABLE;
       let parsed;
-      try { parsed = JSON.parse(xhr.responseText || ""); } catch (e) { return null; }
+      try { parsed = JSON.parse(xhr.responseText || ""); } catch (e) { return UNAVAILABLE; }
       if (kind === "alert") return undefined;
       if (kind === "confirm") return Boolean(parsed && parsed.accept);
       if (kind === "prompt") {
         if (!parsed || !parsed.accept) return null;
         return parsed.prompt_text == null ? "" : String(parsed.prompt_text);
       }
-      return null;
+      return UNAVAILABLE;
     } catch (e) {
-      return null;
+      return UNAVAILABLE;
     }
   }
-  window.alert   = function(message) { ask("alert",   message, ""); };
+  window.alert   = function(message) {
+    if (ask("alert", message, "") === UNAVAILABLE) realAlert.call(window, message);
+  };
   window.confirm = function(message) {
     const r = ask("confirm", message, "");
+    if (r === UNAVAILABLE) return realConfirm.call(window, message);
     return r === null ? false : Boolean(r);
   };
   window.prompt  = function(message, def) {
-    const r = ask("prompt", message, def == null ? "" : def);
+    const d = def == null ? "" : def;
+    const r = ask("prompt", message, d);
+    if (r === UNAVAILABLE) return realPrompt.call(window, message, d);
     return r === null ? null : String(r);
   };
 })();

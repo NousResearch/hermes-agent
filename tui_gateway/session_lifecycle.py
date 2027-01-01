@@ -931,6 +931,7 @@ def _schedule_ws_orphan_reap(
                 # generation's settlement polls shorten a later detachment.
                 current.pop("_client_gone_interrupt_requested", None)
                 current.pop("_client_gone_interrupt_polls", None)
+                current.pop("_client_gone_slow_poll_logged", None)
                 _pending_ws_reaps.pop(sid, None)
                 return
             if _session_has_active_delegations(sid, current):
@@ -948,19 +949,35 @@ def _schedule_ws_orphan_reap(
                 polls = current["_client_gone_interrupt_polls"] = int(current.get("_client_gone_interrupt_polls") or 0) + 1
                 # See #85578.
                 if polls > _WS_ORPHAN_INTERRUPT_REAP_MAX_POLLS:
-                    # Never settled inside the budget. The turn is still producing
-                    # the work the user asked for, so ending the row underneath it
-                    # is the "completed while still running" lie — keep the detached
-                    # session open and slow the poll down instead of force-reaping.
-                    # A genuinely hung agent thread stays visible (and closable)
-                    # rather than silently ending a live session's row.
-                    if not current.get("_client_gone_slow_poll_logged"):
-                        current["_client_gone_slow_poll_logged"] = True
-                        logger.warning(
-                            "client_gone sid=%s: turn did not settle after %d interrupt polls (%.0fs); "
-                            "keeping the detached session open until the turn settles",
+                    if _ws_orphan_turn_activity_is_fresh(current):
+                        # Budget spent, but the turn is demonstrably producing again:
+                        # bounded recovery. Ending the row underneath live work is
+                        # the "completed while still running" lie, so keep the
+                        # session, drop back to the grace-cadence poll, and release
+                        # the interrupt claim and the poll budget — a reattach must
+                        # not stay fenced with 4009 behind a claim nobody is
+                        # settling, and the next stale episode gets a fresh budget
+                        # (and, if it stays stale, the force-reap below).
+                        if not current.get("_client_gone_slow_poll_logged"):
+                            current["_client_gone_slow_poll_logged"] = True
+                            logger.warning(
+                                "client_gone sid=%s: turn did not settle after %d interrupt polls (%.0fs) "
+                                "but is producing again; keeping the detached session open and releasing "
+                                "the interrupt claim",
+                                sid, polls - 1, (polls - 1) * _WS_ORPHAN_INTERRUPT_REAP_POLL_S)
+                        current.pop("_client_gone_interrupt_requested", None)
+                        current.pop("_client_gone_interrupt_polls", None)
+                        reschedule_delay = _WS_ORPHAN_REAP_GRACE_S
+                    else:
+                        # Never settled inside the budget and the activity clock
+                        # stayed stale the whole time: genuinely hung. Keep the
+                        # bounded path — force-reap rather than park the session
+                        # and its timer chain forever (#90373).
+                        logger.error(
+                            "client_gone sid=%s: turn did not settle after %d interrupt polls (%.0fs) "
+                            "and its activity is stale — force-reaping detached session",
                             sid, polls - 1, (polls - 1) * _WS_ORPHAN_INTERRUPT_REAP_POLL_S)
-                    reschedule_delay = _WS_ORPHAN_REAP_GRACE_S
+                        session = _pop_session_by_id(sid)
                 else:
                     if not current.get("_client_gone_interrupt_requested"):
                         current["_client_gone_interrupt_requested"] = True
@@ -1047,6 +1064,7 @@ def _close_sessions_for_transport(transport, *, end_reason: str = "ws_disconnect
                     current["transport"] = _detached_ws_transport
                     current.pop("_client_gone_interrupt_requested", None)
                     current.pop("_client_gone_interrupt_polls", None)
+                    current.pop("_client_gone_slow_poll_logged", None)
                     should_schedule_reap = True
                     # Register before releasing the detachment claim: an old disconnect
                     # must not arm its first timer over a reconnect's newer detachment.

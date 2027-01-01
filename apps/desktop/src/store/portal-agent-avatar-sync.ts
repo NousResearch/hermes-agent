@@ -9,7 +9,9 @@
  * from a real uploaded photo.
  */
 
-import { requestGatewayForAgent, requestGatewayForProfile } from '@/store/gateway'
+import { requestGatewayForAgent, requestGatewayForProfile, retainGatewayForAgent } from '@/store/gateway'
+import { isKeptRoute } from '@/store/gateway-kept-routes'
+import { isPrimaryRegistryRoute } from '@/store/gateway-shared-route'
 
 import {
   $portalAgentAvatars,
@@ -185,6 +187,7 @@ async function fetchServerAvatarPhoto(
 }
 
 const allAvatarsSyncInFlight = new Map<string, Promise<void>>()
+const syncedConnections = new Set<string>()
 
 interface AppearanceSnapshot {
   avatars: ReturnType<typeof $portalAgentAvatars.get>
@@ -314,6 +317,7 @@ export function syncAllProfileAvatarsFromGateway(options?: {
 
     const profiles = Array.isArray(result?.profiles) ? result.profiles : []
     const tasks: Array<Promise<void>> = []
+    syncedConnections.add(flightKey)
 
     for (const row of profiles) {
       const name = typeof row?.name === 'string' ? row.name.trim() : ''
@@ -340,6 +344,28 @@ export function syncAllProfileAvatarsFromGateway(options?: {
   allAvatarsSyncInFlight.set(flightKey, flight)
 
   return flight
+}
+
+export async function syncBackgroundProfileAvatars(connectionId: string, profile?: string): Promise<void> {
+  const route = normalizeProfileKey(profile)
+  const sync = () => syncAllProfileAvatarsFromGateway({ background: true, connectionId, profile: route })
+
+  if (isKeptRoute(connectionId, route) || isPrimaryRegistryRoute(connectionId, route)) {
+    await sync()
+
+    return
+  }
+
+  if (syncedConnections.has(connectionId) || allAvatarsSyncInFlight.has(connectionId)) {
+    return
+  }
+
+  // A one-off socket closes between requests, so each photo read would dial again.
+  const release = await retainGatewayForAgent(connectionId, route).catch(() => null)
+
+  if (release) {
+    await sync().finally(release)
+  }
 }
 
 interface LocalAppearanceFlags {
@@ -591,5 +617,4 @@ export async function persistPortalAgentAppearance(
       throw error
     }
   }
-
 }

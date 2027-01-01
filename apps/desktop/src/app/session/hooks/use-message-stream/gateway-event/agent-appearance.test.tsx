@@ -3,12 +3,16 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { AgentOrb } from '@/components/ui/agent-orb'
 import * as gateway from '@/store/gateway'
+import { keepRoute } from '@/store/gateway-kept-routes'
 import { $portalAgentPhotos, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
 
 import { handleLifecycleEvent } from './lifecycle'
 import type { GatewayEventContext } from './types'
 
+let dropRoute: (() => void) | undefined
+
 afterEach(() => {
+  dropRoute?.()
   cleanup()
   vi.restoreAllMocks()
   $portalAgentPhotos.set({})
@@ -17,6 +21,7 @@ afterEach(() => {
 
 it('shows the remote avatar without switching machines', async () => {
   window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+  dropRoute = keepRoute('mini', 'default')
   const local = `data:image/png;base64,${btoa('hub')}`
   const remote = `data:image/png;base64,${btoa('mini')}`
   setPortalAgentAvatar('default', { image: local }, 'local')

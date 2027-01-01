@@ -27,7 +27,7 @@ import {
   type PetChangeMeta,
   setChangeEventsAvailable
 } from '@/store/live-sync'
-import { syncAllProfileAvatarsFromGateway } from '@/store/portal-agent-avatar-sync'
+import { syncBackgroundProfileAvatars } from '@/store/portal-agent-avatar-sync'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
 import { handleProviderAuthChanged, hydrateProviderAuthHealth } from '@/store/provider-auth-health'
@@ -106,7 +106,7 @@ function onGatewayReady(
 
   // useBackgroundSync only fetches avatars for the active gateway.
   if (!activeConn && connectionId && isBrowserHostedDesktop()) {
-    void syncAllProfileAvatarsFromGateway({ connectionId, profile: event.profile, background: true })
+    void syncBackgroundProfileAvatars(connectionId, event.profile)
   }
 
   if (activeSource) {

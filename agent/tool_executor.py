@@ -1944,6 +1944,8 @@ def _execute_tool_calls_sequential(agent, assistant_message, messages: list, eff
                 agent, messages, tool_calls[i:], effective_task_id,
                 notice="remaining tool call(s)",
                 content=f"[Tool execution skipped — {{name}} was not started. {interrupt_skip_wording(agent)}]",
+                emit_cancelled_hook=True,
+                hook_id=lambda tc: getattr(tc, "id", "") or "",
                 flush_stage="skipped tool result",
             ):
                 return

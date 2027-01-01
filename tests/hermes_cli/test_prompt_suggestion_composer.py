@@ -46,8 +46,7 @@ def _drive(cli, script):
     from prompt_toolkit.layout import Layout
     from prompt_toolkit.output import DummyOutput
 
-    editor = cli._tui_build_input_area()
-    cli._input_area = editor
+    editor = cli._tui_build_input_area()  # production wiring; no test-only stub
 
     async def run():
         with create_pipe_input() as pipe:
@@ -156,3 +155,27 @@ def test_without_a_gateway_session_nothing_is_painted(cli, monkeypatch):
     monkeypatch.setattr(gateway_tools_notify, "gateway_store", lambda _cli: None)
     assert prompt_suggestion.painted_suggestion(cli) is None
     assert SUGGESTED not in cli._tui_placeholder_text()
+
+
+def test_right_moves_the_caret_with_a_pending_suggestion_and_a_draft(cli):
+    """The filter must see the real draft; otherwise Right is swallowed (#173308)."""
+    async def script(pipe, editor):
+        editor.buffer.text = "ab"
+        editor.buffer.cursor_position = 0
+        assert prompt_suggestion.painted_suggestion(cli) is None
+        pipe.send_text("\x1b[C")
+        await _until(lambda: editor.buffer.cursor_position == 1)
+        assert editor.text == "ab"
+    _drive(cli, script)
+
+
+def test_right_still_accepts_the_suggestion_on_the_empty_composer(cli):
+    """The accept path must survive the fix — a filter inversion would break it."""
+    async def script(pipe, editor):
+        assert editor.text == ""
+        assert prompt_suggestion.painted_suggestion(cli) == SUGGESTED
+        pipe.send_text("\x1b[C")
+        await _until(lambda: editor.text == SUGGESTED)
+        assert editor.buffer.cursor_position == len(SUGGESTED)
+        assert _sent(cli) == []
+    _drive(cli, script)

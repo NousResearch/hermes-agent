@@ -530,7 +530,7 @@ class SessionAuthority:
         transport = self.events.get(actor.transport_id)
         if transport is not None:
             if replay_from is not None and not live.event_stream.fanout.contains(transport):
-                live.event_stream.catch_up(transport, *replay_from)
+                live.event_stream.catch_up(transport, *replay_from, session_id=ref.session_id)
             live.event_stream.fanout.attach(transport)
             live.event_stream.on_overflow = partial(self._retire_overflowed, ref.session_id)
             note_device_connection(self, ref.session_id, transport)  # a declared user computer becomes the chat's

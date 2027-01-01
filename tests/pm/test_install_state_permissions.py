@@ -40,6 +40,7 @@ import hermes_bootstrap
         [sys.executable, "-S", "-c", code, str(target), phase],
         env={**os.environ, "PYTHONPATH": str(root)},
         capture_output=True, text=True, timeout=30,
+        check=False,
     )
     assert result.returncode == 1, result.stderr
     assert result.stderr.count("hermes: ") == 1
@@ -71,6 +72,7 @@ raise SystemExit(main(["repair"]))
         [sys.executable, "-c", code, str(target)],
         env={**os.environ, "PYTHONPATH": str(root)},
         capture_output=True, text=True, timeout=30,
+        check=False,
     )
     assert result.returncode == 1, result.stderr
     assert "install state is not writable by this user" in result.stderr
@@ -90,7 +92,7 @@ raise SystemExit(main(["repair"]))
     denied_path = install_state_dir(project) / ".install.lock"
     recovery = ModuleType("pm.recovery")
 
-    def fail_repair(*_):
+    def fail_repair(*_, **__):
         raise PermissionError(13, "Permission denied", str(denied_path))
 
     recovery.repair_dependencies = fail_repair

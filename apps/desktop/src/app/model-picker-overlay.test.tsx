@@ -17,9 +17,32 @@ import { ModelPickerOverlay } from './model-picker-overlay'
 const $focusedTreePaneId = $focusedTreePaneIdMock as unknown as WritableAtom<null | string>
 
 vi.mock('@/store/session-focus', async () => {
-  const { atom } = await import('nanostores')
+  const { atom, computed } = await import('nanostores')
+  const { $selectedStoredSessionId } = await import('@/store/session')
+  const TILE_PANE_PREFIX = 'session-tile:'
+  const $focusedTreePaneId = atom<null | string>(null)
 
-  return { $focusedTreePaneId: atom<null | string>(null) }
+  // Only the tree focus is driven by the test; the session derivations stay real.
+  const $focusedSessionIsTile = computed($focusedTreePaneId, active => Boolean(active?.startsWith(TILE_PANE_PREFIX)))
+  const $focusedStoredSessionId = computed([$focusedTreePaneId, $selectedStoredSessionId], (active, selected) =>
+    active?.startsWith(TILE_PANE_PREFIX) ? active.slice(TILE_PANE_PREFIX.length) : selected
+  )
+
+  return {
+    isSameChat: (a: string, b: string) => a === b,
+    $frontContentPane: atom<null>(null),
+    $lastApprovalContentPane: atom<null>(null),
+    $focusedSessionIsTile,
+    $focusedStoredSessionId,
+    // No layout tree is built here, so the preview drawers follow the focused
+    // chat alone.
+    $visibleChatSessions: computed([$focusedStoredSessionId, $focusedSessionIsTile], (sessionId, isTile) => ({
+      primaryVisible: !isTile,
+      sessionIds: [sessionId]
+    })),
+    $focusedTreePaneId,
+    TILE_PANE_PREFIX
+  }
 })
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),

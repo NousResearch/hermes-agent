@@ -38,7 +38,7 @@ class RoomExecutionPolicy:
     policy_digest: str
 
     @classmethod
-    def from_mapping(cls, value: Mapping[str, Any]) -> "RoomExecutionPolicy":
+    def from_mapping(cls, value: Mapping[str, Any]) -> RoomExecutionPolicy:
         if not isinstance(value, Mapping) or set(value) != _POLICY_FIELDS:
             raise RoomExecutionPolicyError("execution policy fields are invalid")
         if value["version"] != POLICY_VERSION:
@@ -95,22 +95,28 @@ def execution_policy_mapping(*, target_profile: str, config: Mapping[str, Any] |
     if not isinstance(config, Mapping):
         raise RoomExecutionPolicyError("gateway config is invalid")
     from hermes_cli.config import resolve_turn_limit
-    from hermes_cli.tools_config import _get_platform_tools
-    from tools.approval import _YOLO_MODE_FROZEN
-    from tools.approval_context import _normalize_approval_mode
+    from tools.toolsets import _get_platform_tools
+    from approval.gate import _YOLO_MODE_FROZEN
+    from approval.context import _normalize_approval_mode
     toolsets = sorted({*_get_platform_tools(dict(config), "api_server"), "bot_room"})
     agent = config.get("agent") if isinstance(config.get("agent"), Mapping) else {}
-    approvals = config.get("approvals") if isinstance(config.get("approvals"), Mapping) else {}
+    raw_approvals = config.get("approvals")
+    approvals = raw_approvals if isinstance(raw_approvals, Mapping) else {}
+    mode = _normalize_approval_mode(approvals.get("mode", "manual"))
     unsigned = {
         "version": POLICY_VERSION, "target_profile": _identifier(target_profile, field="target_profile"),
         "enabled_toolsets": toolsets,
-        "approval_mode": ("off" if _YOLO_MODE_FROZEN else _normalize_approval_mode(approvals.get("mode", "manual"))),
+        # Another machine's room never runs unprompted: a profile with approvals off lends as manual,
+        # which the turn's bound policy enforces. Process-wide YOLO outranks that policy, so it stays
+        # "off" and the catalog refuses it.
+        "approval_mode": "off" if _YOLO_MODE_FROZEN else "manual" if mode == "off" else mode,
         "max_iterations": min(resolve_turn_limit(agent.get("max_turns")), MAX_POLICY_ITERATIONS)}
     value = {**unsigned, "policy_digest": _policy_digest(unsigned)}
     return RoomExecutionPolicy.from_mapping(value).as_mapping()
 
 
 _CURRENT_POLICY: ContextVar[RoomExecutionPolicy | None] = ContextVar("hosted_room_execution_policy", default=None)
+_PROFILE_ROUTED: ContextVar[bool] = ContextVar("hosted_room_profile_routed", default=False)
 
 
 def bind_room_execution_policy(policy: RoomExecutionPolicy) -> Token:
@@ -125,7 +131,27 @@ def current_room_execution_policy() -> RoomExecutionPolicy | None:
     return _CURRENT_POLICY.get()
 
 
+def bind_profile_routed() -> Token:
+    """Mark this scope as a subagent routed to another profile.
+
+    The room policy was signed for the room MEMBER's profile; a child the member delegates to a
+    different profile executes as that profile, so its approval mode is the stricter of the room's
+    and that profile's own (``approval.context._get_approval_mode``). The mark is set by the
+    profile route's own scope, never inferred from profile-name comparisons: a ``-p x`` gateway
+    serves its launch home as ``default``."""
+    return _PROFILE_ROUTED.set(True)
+
+
+def reset_profile_routed(token: Token) -> None:
+    _PROFILE_ROUTED.reset(token)
+
+
+def profile_routed() -> bool:
+    return _PROFILE_ROUTED.get()
+
+
 __all__ = [
     "MAX_POLICY_ITERATIONS", "POLICY_VERSION", "RoomExecutionPolicy", "RoomExecutionPolicyError",
-    "bind_room_execution_policy", "current_room_execution_policy", "execution_policy_mapping",
+    "bind_profile_routed", "bind_room_execution_policy", "current_room_execution_policy",
+    "execution_policy_mapping", "profile_routed", "reset_profile_routed",
     "reset_room_execution_policy"]

@@ -140,19 +140,35 @@ def delete_targets(conn, session_id, rule=None):
     import json
     from ..conversation._store.compression import _CHAIN_CAP
     from ..conversation._store.local import POLICY_PREFIX
-    from ..conversation._store.local_lineage import validate_local_lineage
-    from ..conversation._store.local import local_lineage_owner
+    from ..conversation._store.local_lineage import earlier_chat_segments, validate_local_lineage
+    from ..conversation._store.local import delete_lineage_owner, recovered_local_lineage
     targets = {session_id}
     # A reset/compression segment of a local conversation is that conversation: the listing
-    # shows one row for it, so its delete takes the creation id (policy, FIFO) and every segment.
-    owner = local_lineage_owner(conn, session_id)
+    # shows one row for it, so its delete takes the creation id (policy, FIFO) and every segment,
+    # or refuses when which segments those are cannot be established (``delete_lineage_owner``).
+    owner = delete_lineage_owner(conn, session_id)
     targets.add(owner)
     saved = conn.execute('SELECT value FROM state_meta WHERE key=?',
                          (POLICY_PREFIX + owner,)).fetchone()
     if saved is not None:
-        receipt = json.loads(saved[0])
-        validate_local_lineage(conn, receipt)
-        targets.update(receipt.get('lineage', [session_id]))
+        # A receipt that does not decode to its shape (bad JSON, `{}`, `[]`, missing or mistyped
+        # fields) leaves its lineage unknown, so which segments go with it is unknown too.
+        try:
+            receipt = json.loads(saved[0])
+            if not isinstance(receipt, dict):
+                raise TypeError('local receipt is not an object')
+            validate_local_lineage(conn, receipt)
+            lineage = receipt.get('lineage', [session_id])
+        except AuthorityRefusal:
+            raise
+        except (KeyError, TypeError, ValueError) as exc:
+            raise AuthorityRefusal('storage_unavailable') from exc
+        targets.update(lineage)
+    else:
+        # A local chat whose receipt is gone (#155582): its verified ``/new`` and compression segments, from the rows.
+        lineage = recovered_local_lineage(conn, owner)
+        targets.update(lineage or ())
+    local_chat = saved is not None or lineage is not None
     # Canonical admissions bind to the compression root for every producer, not only
     # local receipts: every physical continuation of a target goes with it, or the next
     # message on the route re-admits the "deleted" conversation through the surviving child.
@@ -182,6 +198,11 @@ def delete_targets(conn, session_id, rule=None):
         anchor.update(found)
         targets.update(found)
         frontier = list(found)
+    # A local chat's earlier segments (the rows an older version's compactions split off before it had a receipt) go
+    # with it. One the owner walk could not prove the actor's would be left behind, so the delete refuses instead.
+    if local_chat and any(sid not in targets for sid in earlier_chat_segments(conn, owner, None)):
+        raise AuthorityRefusal('permission_denied', field='session_id',
+                               detail='an earlier segment of this chat is not provably yours')
     return [session_id, *sorted(targets - {session_id})]
 
 

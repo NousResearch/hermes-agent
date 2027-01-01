@@ -138,7 +138,7 @@ def test_ticketed_redirect_reconciles_pending_and_records_evidence():
 
 
 def test_staged_undispatched_correction_reconciles_pending_until_dispatched_or_persisted():
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from agent.interrupt_control import note_model_dispatch
     from agent.voice_turn_route import spoken_steer_row
 

@@ -491,6 +491,45 @@ def test_schedule_rejects_unparseable_until(worker_env):
         assert kb.get_task(conn, worker_env).status == "running"
 
 
+def test_schedule_requires_reason_or_until(worker_env):
+    """An empty park would end the run with a card nobody can wake or explain
+    (#180011). Refusing it leaves the worker in-flight so it can retry."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    for args in ({}, {"reason": "   ", "until": "   "}):
+        out = json.loads(kt._handle_schedule(args))
+        assert "needs `until` or a `reason`" in out["error"]
+        with kbc.connect() as conn:
+            task = kb.get_task(conn, worker_env)
+            assert (task.status, task.scheduled_until) == ("running", None)
+
+    # The refused calls wrote nothing, so a valid event park still lands; a
+    # whitespace-only until is normalized away rather than rejected.
+    out = json.loads(kt._handle_schedule({"reason": "waiting for the vendor", "until": "   "}))
+    assert out["ok"] is True
+    with kbc.connect() as conn:
+        task = kb.get_task(conn, worker_env)
+        assert (task.status, task.scheduled_until) == ("scheduled", None)
+
+
+def test_schedule_allows_until_without_reason(worker_env):
+    """A timed wake needs no reason; surrounding whitespace is stripped."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    stamp = "2000-01-01T00:00:00Z"
+    out = json.loads(kt._handle_schedule({"until": f"  {stamp}  "}))
+
+    assert out["ok"] is True
+    with kbc.connect() as conn:
+        task = kb.get_task(conn, worker_env)
+        expected = int(datetime.datetime.fromisoformat(stamp).timestamp())
+        assert (task.status, task.scheduled_until) == ("scheduled", expected)
+
+
 def test_schedule_rejects_invalid_reason_and_unowned_contexts(monkeypatch, worker_env):
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
@@ -1473,7 +1512,7 @@ def test_attach_url_happy_path_public_host(worker_env, default_url_guard, monkey
 
     payload = b"public fetch body"
 
-    def fake_stream(method, url, **kwargs):
+    def fake_stream(_client, method, url, **kwargs):
         assert url == "http://files.example.com/docs/spec.pdf"
         return _FakeStreamResponse(
             status_code=200,
@@ -1481,7 +1520,7 @@ def test_attach_url_happy_path_public_host(worker_env, default_url_guard, monkey
             body=payload,
         )
 
-    monkeypatch.setattr(httpx, "stream", fake_stream)
+    monkeypatch.setattr(httpx.Client, "stream", fake_stream)
 
     out = kt._handle_attach_url({"url": "http://files.example.com/docs/spec.pdf"})
     d = json.loads(out)

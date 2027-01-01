@@ -62,12 +62,20 @@ def worker_spawn_env(env: Mapping[str, str], assignee_home: str | Path | None, *
             result = worker_client_env(result, assignee_home)
         result["HERMES_HOME"] = str(assignee_home)
         return result
-    # Deferred resolution must not inherit terminal policy; instance-managed dotenv wins.
+    # Deferred resolution must not inherit launch terminal policy or dispatcher home identity:
+    # instance-managed dotenv wins, while HERMES_HOME and any dispatcher-projected HOME are
+    # cleared so kanban_worker_client must resolve HERMES_PROFILE rather than submitting under
+    # the dispatcher's own owner.
     from hermes_cli.config import TERMINAL_CONFIG_ENV_MAP
     from hermes_cli.env_loader import managed_dotenv_keys
     managed_names = {key.upper() for key in managed_dotenv_keys()}
     terminal_names = {key.upper() for key in TERMINAL_CONFIG_ENV_MAP.values()} - managed_names
-    return {key: value for key, value in result.items() if key.upper() not in terminal_names}
+    filtered = {key: value for key, value in result.items()
+                if key.upper() not in terminal_names and key.upper() != "HERMES_HOME"}
+    real_home = filtered.get("HERMES_REAL_HOME")
+    if real_home:
+        filtered["HOME"] = real_home
+    return filtered
 
 
 def worker_client_env(env: Mapping[str, str], assignee_home: str | Path) -> dict[str, str]:

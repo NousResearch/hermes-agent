@@ -38,7 +38,10 @@ export const arCommandCenter = {
       generatedTag: 'مُولّد',
       adoptFailed: 'تعذّر تبنّي ذلك الحيوان الأليف.',
       toggleFailed: enabled => `تعذّر ${enabled ? 'تشغيل' : 'إيقاف'} الحيوان الأليف.`,
-      noneAvailable: 'لا توجد حيوانات أليفة متاحة — اختر واحدا أدناه لتثبيته.'
+      noneAvailable: 'لا توجد حيوانات أليفة متاحة — اختر واحدا أدناه لتثبيته.',
+      otherConnection: machine => `تعمل هذه المحادثة على ${machine}. انتقل إلى ${machine} لتغيير حيوانها الأليف.`,
+      unclearConnection: 'لا يمكن تحديد الجهاز الذي تعمل عليه هذه المحادثة. افتح محادثة أخرى لتغيير الحيوان الأليف.',
+      madeElsewhere: machine => `أُنشئ هذا الحيوان الأليف على ${machine}. انتقل إلى ${machine} لإكماله.`
     },
     generatePet: {
       title: 'توليد حيوان أليف',
@@ -122,7 +125,7 @@ export const arCommandCenter = {
       },
       usage: {
         title: 'لوحة الاستخدام',
-        detail: 'نشاط الرموز والتكلفة والمهارات'
+        detail: 'نشاط الرموز والمهارات'
       }
     },
     providerNavigate: 'فتح المزود',
@@ -160,8 +163,6 @@ export const arCommandCenter = {
     statSessions: 'الجلسات',
     statApiCalls: 'نداءات API',
     statTokens: 'الرموز',
-    statCost: 'التكلفة',
-    actualCost: cost => `التكلفة الفعلية ${cost}`,
     loadingUsage: 'جار تحميل الاستخدام',
     noUsage: period => `لا يوجد استخدام خلال ${period} يوم`,
     retry: 'إعادة المحاولة',
@@ -222,6 +223,8 @@ export const arCommandCenter = {
       installedDetail: 'أدخل بيانات الاعتماد لربطها.',
       installFailed: (name: string) => `تعذّر تثبيت ${name}`,
       lazyOff: 'التثبيت التلقائي للإضافات متوقف (security.allow_lazy_installs)، لذا لا يثبّتها Hermes من هنا.',
+      pluginNeedsPackage: module => `تحتاج هذه الإضافة إلى حزمة Python ‏${module}، وهي غير مثبّتة. حدّث الإضافة أو أعد تثبيتها، ثم أعد تشغيل البوابة.`,
+      pluginNotLoaded: 'تعذّر تحميل هذه الإضافة. راجع سجل البوابة لمعرفة السبب.',
       runCommand: 'ثبّتها من الطرفية:',
     },
     search: 'بحث',
@@ -482,6 +485,7 @@ export const arCommandCenter = {
     exportProfile: 'تصدير ملف شخصي…',
     exportMenu: 'تصدير…',
     imported: 'تم استيراد الملف الشخصي',
+    importLeftOut: 'لم يُنسخ من config.yaml المشترك (اضبطه بنفسك إذا احتجت إليه)',
     exported: 'تم تصدير الملف الشخصي',
     failedImport: 'فشل استيراد الملف الشخصي',
     failedExport: 'فشل تصدير الملف الشخصي',
@@ -623,6 +627,7 @@ export const arCommandCenter = {
     },
     deliveryLabels: {
       local: 'سطح المكتب هذا',
+      inbox: 'صندوق الوارد',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',

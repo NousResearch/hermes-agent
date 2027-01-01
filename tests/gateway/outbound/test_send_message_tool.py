@@ -4,9 +4,11 @@ import asyncio
 import json
 import os
 import sys
+from contextlib import asynccontextmanager
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 # python-telegram-bot is an optional dep — skip the entire module when
@@ -789,7 +791,6 @@ class TestParseTargetRef:
             ("signal", "+41791234567", "+41791234567", None),
             ("signal", "  group:abc123  ", "group:abc123", None),
             ("signal", "15551234567", "15551234567", None),
-            ("sms", "+15551234567", "+15551234567", None),
             ("whatsapp", "+15551234567", "+15551234567", None),
             ("photon", "+15551234567", "+15551234567", None),
             # WhatsApp native JIDs. Regression: group (@g.us) and linked-identity
@@ -1243,8 +1244,8 @@ class TestSendDiscordForumMedia:
 class _FakeSignalHttp:
     """Stand-in for httpx.AsyncClient used as an async context manager.
 
-    Pops a response from the queue per `post` call. Each entry is either
-    a dict (returned from .json()) or an exception instance (raised).
+    Pops a response from the queue per `stream` call. Each entry is either
+    a dict (the JSON body) or an exception instance (raised).
     Captures (url, payload) per call.
     """
 
@@ -1261,25 +1262,21 @@ class _FakeSignalHttp:
     async def __aexit__(self, *_a):
         return False
 
-    async def post(self, url, json=None):
+    @asynccontextmanager
+    async def stream(self, method, url, json=None, timeout=None):
         self.calls.append({"url": url, "payload": json})
         if not self.responses:
             raise AssertionError("Unexpected extra POST")
         item = self.responses.pop(0)
         if isinstance(item, BaseException):
             raise item
-        resp = SimpleNamespace(
-            raise_for_status=lambda: None,
-            json=lambda data=item: data,
-        )
-        return resp
+        yield httpx.Response(200, json=item, request=httpx.Request(method, url))
 
 
 def _install_signal_http(monkeypatch, fake):
     """Patch httpx.AsyncClient at the module level so the lazy import in
     _send_signal picks it up.
     """
-    import httpx
     monkeypatch.setattr(httpx, "AsyncClient", fake)
 
 

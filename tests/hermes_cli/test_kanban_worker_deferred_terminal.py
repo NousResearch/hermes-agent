@@ -57,6 +57,7 @@ def test_disappearing_assignee_scrubs_terminal_policy_before_task_pins(tmp_path,
     assert parked.exists() and not profile.exists()
     env = captured["env"]
     assert env["HERMES_PROFILE"] == "worker"
+    assert "HERMES_HOME" not in env
     assert env["HERMES_KANBAN_BOARD"] == "owned"
     assert env["HERMES_KANBAN_TASK"] == task_id
     assert env["HERMES_KANBAN_RUN_ID"] and env["HERMES_KANBAN_CLAIM_LOCK"]

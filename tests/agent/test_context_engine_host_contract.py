@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import time
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from run_agent import AIAgent
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
@@ -56,7 +56,7 @@ def test_reset_session_state_rebinds_builtin_compressor_after_session_switch(tmp
     db.lineage.set_compression_fallback_streak("old-sid", 2)
 
     monkeypatch.setattr(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         lambda *_a, **_k: 100_000,
     )
     compressor = ContextCompressor(

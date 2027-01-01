@@ -10,12 +10,15 @@ import {
   isFileEditTool,
   parseMaybeObject
 } from '@/components/assistant-ui/tool/fallback-model'
+import { stripDiffFileHeaders } from '@/lib/diff-headers'
 import { type ToolResultMetadata, toolResultRecord } from '@/lib/tool-result-metadata'
 
 export interface ChangedFile {
   added: number
   /** Full path on the machine the tool ran on. */
   diskPath: string
+  /** Ordered unified diff chunks collected across edits to this file in the turn. */
+  diffs: string[]
   /** Basename, for the row label. */
   name: string
   /** Path exactly as the tool reported it (absolute or repo-relative). */
@@ -34,9 +37,33 @@ interface ChangedFilePart {
 }
 
 /**
+ * Join multiple unified diff chunks for the same file into one renderable diff.
+ * Keeps the first chunk intact and strips leading file-header preambles from
+ * subsequent chunks so `FileDiffPanel`'s hunk parser does not mistake later
+ * `---`/`+++` headers for context lines inside an open hunk.
+ */
+export function combineChangedFileDiffs(diffs: readonly string[]): string {
+  const nonEmpty = diffs.map(chunk => chunk.trimEnd()).filter(chunk => chunk.trim().length > 0)
+
+  if (nonEmpty.length === 0) {
+    return ''
+  }
+
+  if (nonEmpty.length === 1) {
+    return nonEmpty[0]
+  }
+
+  const [first, ...rest] = nonEmpty
+  const bodies = rest.map(chunk => stripDiffFileHeaders(chunk).trimEnd()).filter(chunk => chunk.trim().length > 0)
+
+  return [first, ...bodies].join('\n')
+}
+
+/**
  * One row per file the turn edited, in first-touched order, with the +/- of
- * every edit to that file summed. Only landed edits with a diff count: a call
- * still running has no result, and a failed one changed nothing.
+ * every edit to that file summed and its unified diff chunks preserved in order.
+ * Only landed edits with a diff count: a call still running has no result, and a
+ * failed one changed nothing.
  */
 export function deriveChangedFiles(parts: readonly unknown[]): ChangedFile[] {
   const byPath = new Map<string, ChangedFile>()
@@ -69,6 +96,7 @@ export function deriveChangedFiles(parts: readonly unknown[]): ChangedFile[] {
     if (existing) {
       existing.added += stats.added
       existing.removed += stats.removed
+      existing.diffs.push(diff)
       if (elsewhere) {
         existing.elsewhere = true
       }
@@ -76,6 +104,7 @@ export function deriveChangedFiles(parts: readonly unknown[]): ChangedFile[] {
       byPath.set(path, {
         added: stats.added,
         diskPath: fileEditDiskPath(args, result),
+        diffs: [diff],
         ...(elsewhere && { elsewhere: true }),
         name: fileEditBasename(path),
         path,

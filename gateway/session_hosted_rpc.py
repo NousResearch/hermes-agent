@@ -10,10 +10,13 @@ from dataclasses import asdict, replace
 from functools import partial
 import hashlib
 import json
+from pathlib import Path
+import uuid
 
 from gateway.owner_identity import same_owner
 from gateway.session_contract import SessionRef, Submission
 from gateway.session_persistence import authority_persistence
+from persistence.authority.bindings import hosted_creation_id, local_session_id
 from persistence.core.errors import AuthorityRefusal
 from persistence.gateway.hosted_rooms import HostedTaskIdentity
 
@@ -27,21 +30,47 @@ def _request_id(task, generation):
     return 'hosted:' + json.dumps([task, generation], sort_keys=True, separators=(',', ':'))
 
 
+def member_session(authority, principal, creation_id):
+    """``(principal, session id)`` of a group member: what its names derive, or the session and the
+    principal it already had when its profile, or the room owner's, was renamed since."""
+    session_id = local_session_id(authority.profile_id, principal.subject, creation_id)
+    store = authority_persistence(authority)
+    kept = store.hosted_rooms.moved_session(session_id)
+    if kept is None or store.sessions.get(kept[0]) is None:
+        return principal, session_id
+    return replace(principal, subject=kept[1]), kept[0]
+
+
+class RoomWorkspaceUnavailable(AuthorityRefusal):
+    """The member could not enter the room directory and never submitted the turn."""
+    refused_before_submit = True
+
+    def __init__(self, reason='workspace_unavailable'):
+        super().__init__(reason)
+
+
+class RoomWorkspaceBusy(AuthorityRefusal):
+    """A competing write won before admission. The room driver can safely requeue."""
+    not_admitted = True
+
+    def __init__(self):
+        super().__init__('session_busy')
+
+
 class HostedRoomAuthorityRPC:
     accepts_attachments = True  # submit resolves event-bound bytes per member
 
     def __init__(self, authority, loop, *, room_id, member_id, profile, principal,
-                 authorize, hosted_guard=None, timeout=30):
+                 authorize, hosted_guard=None, workspace_for_task=None, timeout=30):
         self.authority, self.loop = authority, loop
         self.room_id, self.member_id, self.profile = room_id, member_id, profile
-        self.principal, self.authorizer, self.timeout = principal, authorize, timeout
+        self.authorizer, self.timeout = authorize, timeout
         self.hosted_guard = hosted_guard  # (task, generation) -> the admission's hosted member check
+        self.workspace_for_task = workspace_for_task
         self.callbacks = {}
-        binding = json.dumps([room_id, member_id, profile], separators=(',', ':'))
-        self.creation_id = 'hosted:' + hashlib.sha256(binding.encode()).hexdigest()
-        from persistence.authority.bindings import local_session_id
-        self.ref = SessionRef(authority.profile_id, local_session_id(
-            authority.profile_id, principal.subject, self.creation_id))
+        self.creation_id = hosted_creation_id(room_id, member_id, profile)
+        self.principal, session_id = member_session(authority, principal, self.creation_id)
+        self.ref = SessionRef(authority.profile_id, session_id)
 
     def _call(self, operation, **params):
         try:
@@ -178,6 +207,54 @@ class HostedRoomAuthorityRPC:
             callback(receipt)
         return receipt
 
+    def _workspace_move(self, task):
+        from agent.runtime_cwd import resolve_agent_cwd
+        from gateway.session_mutation_policy import workspace_terminal
+        from gateway.session_policy import restore_policy
+        if self.workspace_for_task is None:
+            return None
+        cwd = self.workspace_for_task(task)
+        if cwd is None:
+            return None  # The room has never selected a folder.
+        # An explicit reset uses the same profile-scoped default as _create.
+        cwd = cwd or str(resolve_agent_cwd())
+        if not Path(cwd).is_absolute() or not Path(cwd).is_dir():
+            raise RoomWorkspaceUnavailable()
+        store = authority_persistence(self.authority)
+        sid = self.ref.session_id
+        row = store.sessions.get(sid)
+        policy = restore_policy(store.bindings.receipt(sid).policy)
+        if policy.source != 'bot_room':
+            raise AuthorityRefusal('permission_denied')
+        if policy.cwd == cwd and json.loads(policy.terminal_json) == workspace_terminal(policy, cwd, store.scope.profile_dir):
+            return None
+        return {'session_id': sid, 'request_id': 'room-workspace:' + uuid.uuid4().hex,
+                'expected_revision': row.runtime_revision, 'expected_generation': row.runtime_generation,
+                'operation': 'workspace', 'payload': {'cwd': cwd}}
+
+    async def _prepare_workspace(self, task):
+        from gateway.session_mutations import mutate_session
+        from persistence.core.errors import MUTATION_GUARD_REFUSALS
+        # Refresh a stale revision once. Only explicit pre-admission refusals
+        # can be retried safely. A lost submit reply remains ambiguous.
+        for attempt in range(2):
+            move = await asyncio.to_thread(self._workspace_move, task)
+            if move is None:
+                return
+            try:
+                await mutate_session(self.authority, self.principal, self.ref, move)
+                return
+            except MUTATION_GUARD_REFUSALS as exc:
+                raise RoomWorkspaceBusy() from exc
+            except AuthorityRefusal as exc:
+                if exc.reason in {'revision_conflict', 'stale_generation'} and attempt == 0:
+                    continue
+                if exc.reason in {'revision_conflict', 'stale_generation', 'session_busy'}:
+                    raise RoomWorkspaceBusy() from exc
+                if exc.reason in {'invalid_params', 'workspace_unavailable'}:
+                    raise RoomWorkspaceUnavailable() from exc
+                raise
+
     async def _submit(self, params):
         task, generation = params['task'], params['execution_generation']
         request_id = _request_id(asdict(task), generation)
@@ -185,6 +262,11 @@ class HostedRoomAuthorityRPC:
         rows = self._rows(pending_only=True)
         if any(row['status'] == 'unknown' for row, _, _ in rows):
             raise AuthorityRefusal('unknown_execution')
+        # Commit the room member's frozen policy before admission. A failed
+        # move must never let the turn run against the previous project.
+        if self.workspace_for_task and not authority_persistence(self.authority).admissions.match(
+                session_id=self.ref.session_id, request_id=request_id):
+            await self._prepare_workspace(task)
         from gateway.session_hosted_attachments import prepare_before_submit, submission_payload
         from gateway.session_ingress_media import capture_lease
         # One lease from capture through the admission commit: documents ride in the prompt text,

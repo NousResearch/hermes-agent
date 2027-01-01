@@ -234,7 +234,7 @@ ExternalLogins(provider: str)
 
 ### ExternalLogins.logins [#external-logins-logins]
 
-Every pooled login with its current state.
+Every pooled login with its current state, without those saved by another plugin package.
 
 ```python
 ExternalLogins.logins() -> tuple[ExternalLogin, ...]
@@ -475,6 +475,212 @@ OAuthPKCEConfig(
 
 See [`DEFAULT_OAUTH_TIMEOUT_SECONDS`](./models.md#default-oauth-timeout-seconds).
 
+## OwnedExternalLogins [#owned-external-logins]
+
+The pooled logins of an `ExternalProcess` provider, from `ModelServices.external_logins`.
+
+A reference can be a token. Give it to the CLI and nothing else.
+
+`from hermes_sdk.models import OwnedExternalLogins`
+
+```python
+@dataclass(frozen=True, slots=True)
+class OwnedExternalLogins(OwnedLogins):
+    provider: str
+```
+
+See [`OwnedLogins`](./models.md#owned-logins).
+
+### OwnedExternalLogins.logins [#owned-external-logins-logins]
+
+Every login in rotation order. It refreshes no token.
+
+```python
+OwnedExternalLogins.logins() -> tuple[OwnedLogin, ...]
+```
+
+See [`OwnedLogin`](./models.md#owned-login).
+
+### OwnedExternalLogins.add [#owned-external-logins-add]
+
+Save a sign-in in the serving profile. `priority` sets its place in the rotation, from 0.
+
+For an OAuth provider *reference* is the access token, `expires_at` is in epoch seconds, and this
+profile's own login with the same `subject` is replaced. For an external CLI *reference* is what its
+client gets as `api_key`: a token, or a name for the folder in `login_dir`.
+
+A named profile with a login of its own no longer uses the default profile's.
+
+```python
+OwnedExternalLogins.add(reference: str, *, label: str, kind: str = '', login_dir: str = '', priority: int | None = None, refresh_token: str = '', expires_at: float | None = None, subject: str = '') -> OwnedLogin
+```
+
+See [`OwnedLogin`](./models.md#owned-login).
+
+### OwnedExternalLogins.remove [#owned-external-logins-remove]
+
+Delete a login. `False` when this profile has none of its own with that ID.
+
+```python
+OwnedExternalLogins.remove(login_id: str) -> bool
+```
+
+### OwnedExternalLogins.find_reference [#owned-external-logins-find-reference]
+
+The login stored with exactly this reference, to refuse a duplicate.
+
+```python
+OwnedExternalLogins.find_reference(reference: str) -> OwnedLogin | None
+```
+
+See [`OwnedLogin`](./models.md#owned-login).
+
+### OwnedExternalLogins.sign_out [#owned-external-logins-sign-out]
+
+Take a login out of rotation until it is reinstated. `False` when this profile has none of its
+own with that ID.
+
+```python
+OwnedExternalLogins.sign_out(login_id: str, message: str) -> bool
+```
+
+### OwnedExternalLogins.reinstate [#owned-external-logins-reinstate]
+
+Return a login to rotation. `False` when this profile has none of its own with that ID.
+
+```python
+OwnedExternalLogins.reinstate(login_id: str) -> bool
+```
+
+### OwnedExternalLogins.current [#owned-external-logins-current]
+
+The login Hermes would use next and its reference, or `None` when none is usable. Nothing is
+counted or rotated. `None` too when that login is not a CLI login this package may use.
+
+```python
+OwnedExternalLogins.current() -> tuple[OwnedLogin, str] | None
+```
+
+See [`OwnedLogin`](./models.md#owned-login).
+
+### OwnedExternalLogins.reference [#owned-external-logins-reference]
+
+The reference stored for a login, or `None` when the ID is unknown or the login holds an OAuth token
+or API key instead.
+
+```python
+OwnedExternalLogins.reference(login_id: str) -> str | None
+```
+
+### OwnedExternalLogins.record_login_dir [#owned-external-logins-record-login-dir]
+
+Save the CLI's config folder for a login. `False` when the ID is unknown.
+
+```python
+OwnedExternalLogins.record_login_dir(login_id: str, login_dir: str) -> bool
+```
+
+## OwnedLogin [#owned-login]
+
+One pooled login of a provider this package published. It never carries a token.
+
+`from hermes_sdk.models import OwnedLogin`
+
+```python
+OwnedLogin(
+    id: str,
+    label: str,
+    kind: str,
+    state: LoginState,
+    reset_at: float | None,
+    login_dir: str = '',
+    subject: str = '',
+    inherited: bool = False,
+    limit_bench: bool = False,
+)
+```
+
+See [`LoginState`](./models.md#login-state).
+
+## OwnedLogins [#owned-logins]
+
+The pooled logins of a provider this package published, from `ModelServices.logins`.
+
+Every call answers for the profile being served and checks again that the package may use them.
+
+`refresh_credential` may read logins, but a call that changes one raises `RuntimeError` there: Hermes holds
+the login store until it has saved the refreshed login. Report a dead login by raising `AuthError` with
+`relogin_required=True`.
+
+`from hermes_sdk.models import OwnedLogins`
+
+```python
+@dataclass(frozen=True, slots=True)
+class OwnedLogins:
+    provider: str
+```
+
+### OwnedLogins.logins [#owned-logins-logins]
+
+Every login in rotation order. It refreshes no token.
+
+```python
+OwnedLogins.logins() -> tuple[OwnedLogin, ...]
+```
+
+See [`OwnedLogin`](./models.md#owned-login).
+
+### OwnedLogins.add [#owned-logins-add]
+
+Save a sign-in in the serving profile. `priority` sets its place in the rotation, from 0.
+
+For an OAuth provider *reference* is the access token, `expires_at` is in epoch seconds, and this
+profile's own login with the same `subject` is replaced. For an external CLI *reference* is what its
+client gets as `api_key`: a token, or a name for the folder in `login_dir`.
+
+A named profile with a login of its own no longer uses the default profile's.
+
+```python
+OwnedLogins.add(reference: str, *, label: str, kind: str = '', login_dir: str = '', priority: int | None = None, refresh_token: str = '', expires_at: float | None = None, subject: str = '') -> OwnedLogin
+```
+
+See [`OwnedLogin`](./models.md#owned-login).
+
+### OwnedLogins.remove [#owned-logins-remove]
+
+Delete a login. `False` when this profile has none of its own with that ID.
+
+```python
+OwnedLogins.remove(login_id: str) -> bool
+```
+
+### OwnedLogins.find_reference [#owned-logins-find-reference]
+
+The login stored with exactly this reference, to refuse a duplicate.
+
+```python
+OwnedLogins.find_reference(reference: str) -> OwnedLogin | None
+```
+
+See [`OwnedLogin`](./models.md#owned-login).
+
+### OwnedLogins.sign_out [#owned-logins-sign-out]
+
+Take a login out of rotation until it is reinstated. `False` when this profile has none of its
+own with that ID.
+
+```python
+OwnedLogins.sign_out(login_id: str, message: str) -> bool
+```
+
+### OwnedLogins.reinstate [#owned-logins-reinstate]
+
+Return a login to rotation. `False` when this profile has none of its own with that ID.
+
+```python
+OwnedLogins.reinstate(login_id: str) -> bool
+```
+
 ## ProcessClient [#process-client]
 
 The client an `ExternalProcess` factory returns.
@@ -691,7 +897,7 @@ parse_reasoning_effort(effort) -> dict | None
 
 ## parse_retry_after_seconds [#parse_retry_after_seconds]
 
-Parse a `Retry-After` value (numeric / HTTP-date) or a headers mapping (both casings tried) into seconds, clamped at 0.0; None when absent / unparseable.
+Parse a `Retry-After` value (numeric / HTTP-date) or a headers mapping (both casings tried) into seconds, clamped at 0.0; None when absent / unparseable. A mapping's `retry-after-ms` wins over `Retry-After`, matching the OpenAI SDK whose own retries Hermes disables (Azure sends it); under a second it counts as 1 s, the least `Retry-After` can ask for, so a 20 ms hint cannot spend every retry at once.
 
 `from hermes_sdk.models import parse_retry_after_seconds`
 

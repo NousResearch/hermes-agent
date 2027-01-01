@@ -8,6 +8,7 @@ except ModuleNotFoundError as exc:
         raise
 
 import asyncio
+from contextlib import contextmanager
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -47,6 +48,64 @@ class _Claim:
         return time.monotonic() - self.answered
 
 
+class OwnerNeverAnswered(Exception):
+    """The gateway stayed silent past ``OWNER_WAIT_S`` and never answered ``kanban.run``."""
+
+
+def _resolve_profile_owner_home() -> Optional[str]:
+    """Resolve the assigned profile owner when ``HERMES_PROFILE`` is set.
+
+    A worker spawned after deferred profile resolution must never fall back to an
+    inherited dispatcher ``HERMES_HOME`` (or the default root) if a named assignee
+    disappeared; missing named profiles fail closed before dialing any gateway.
+    """
+    profile = os.environ.get('HERMES_PROFILE', '').strip()
+    if not profile:
+        return None
+    from hermes_cli.profiles import (
+        _get_default_hermes_home,
+        _missing_profile_error,
+        named_profile_is_live,
+        normalize_profile_name,
+        profile_root_for_env_home,
+        resolve_profile_env,
+    )
+    canon = normalize_profile_name(profile)
+    if os.environ.get('HERMES_HOME'):
+        return resolve_profile_env(canon)
+    anchor = os.environ.get('HERMES_KANBAN_HOME', '').strip()
+    if not anchor:
+        return resolve_profile_env(canon)
+    root = profile_root_for_env_home(anchor, _get_default_hermes_home())
+    if canon == 'default':
+        return str(root)
+    profile_dir = root / 'profiles' / canon
+    if not named_profile_is_live(profile_dir):
+        raise _missing_profile_error(canon, profile_dir)
+    return str(profile_dir)
+
+
+@contextmanager
+def _bound_owner_home():
+    """Pin ``get_hermes_home()`` to the resolved ``HERMES_PROFILE`` for owner connection."""
+    owner_home = _resolve_profile_owner_home()
+    if not owner_home:
+        yield
+        return
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    prev_env = os.environ.get('HERMES_HOME')
+    os.environ['HERMES_HOME'] = owner_home
+    token = set_hermes_home_override(owner_home)
+    try:
+        yield
+    finally:
+        reset_hermes_home_override(token)
+        if prev_env is None:
+            os.environ.pop('HERMES_HOME', None)
+        else:
+            os.environ['HERMES_HOME'] = prev_env
+
+
 async def run(params, board_db):
     from agent.retry_utils import jittered_backoff
     from hermes_cli.gateway_client import connect_gateway, GatewayClientError, outside_restart_wait
@@ -58,41 +117,45 @@ async def run(params, board_db):
     # owner's in-flight turn, so the next connection resumes whatever the last one reached. The
     # wait is bounded from the owner's last answer: an owner that keeps answering keeps the
     # worker, and one that stays silent for ``OWNER_WAIT_S`` fails the worker honestly.
-    claim = _Claim(answered=time.monotonic())
-    failures = 0
-    while True:
-        seen = claim.answered
-        try:
-            # Never into a restart's after-turn wait: it cut this socket so the turn's submitter
-            # waits for the NEXT owner, and a worker polling its receipt inside the wait keeps the
-            # turn it waits on alive, holding `hermes update` until restart_after_turn_timeout.
-            with outside_restart_wait():
-                async with connect_gateway() as client:
-                    # kanban.run subscribes this socket to the card's session, but only receipts
-                    # matter here: discard the turn's events, or they fill the client's bounded
-                    # queue and its reader stops, with the next receipt behind it.
-                    drain = asyncio.create_task(_discard(client.events))
-                    try:
-                        receipt = await _await_receipt(client, params, board_db, claim)
-                    finally:
-                        drain.cancel()
-        # A restart also surfaces as a refused or reset dial, a failed handshake, or an answer
-        # that never came.
-        except (GatewayClientError, WebSocketException, OSError, TimeoutError) as exc:
-            if not restartable(exc):
-                raise
-            if claim.silent_for() >= OWNER_WAIT_S:
-                # WebSocket errors can embed remote bodies; only our own messages are quoted.
-                status = getattr(getattr(exc, 'response', None), 'status_code', None)
-                detail = exc if isinstance(exc, GatewayClientError) else type(exc).__name__ + (
-                    f' (HTTP {status})' if status else '')
-                raise GatewayClientError(f'Kanban owner silent for {claim.silent_for():.0f}s: {detail}') from exc
-        else:
-            return _exit_code(receipt, params, board_db)
-        failures = 1 if claim.answered != seen else failures + 1
-        # Jittered (1-2 s first, up to 16 s): workers of one dead owner do not all redial, and so
-        # start a replacement, in the same instant.
-        await asyncio.sleep(jittered_backoff(failures, base_delay=1.0, max_delay=8.0, jitter_ratio=1.0))
+    with _bound_owner_home():
+        claim = _Claim(answered=time.monotonic())
+        failures = 0
+        while True:
+            seen = claim.answered
+            try:
+                # Never into a restart's after-turn wait: it cut this socket so the turn's submitter
+                # waits for the NEXT owner, and a worker polling its receipt inside the wait keeps the
+                # turn it waits on alive, holding `hermes update` until restart_after_turn_timeout.
+                with outside_restart_wait():
+                    async with connect_gateway() as client:
+                        # kanban.run subscribes this socket to the card's session, but only receipts
+                        # matter here: discard the turn's events, or they fill the client's bounded
+                        # queue and its reader stops, with the next receipt behind it.
+                        drain = asyncio.create_task(_discard(client.events))
+                        try:
+                            receipt = await _await_receipt(client, params, board_db, claim)
+                        finally:
+                            drain.cancel()
+            # A restart also surfaces as a refused or reset dial, a failed handshake, or an answer
+            # that never came.
+            except (GatewayClientError, WebSocketException, OSError, TimeoutError) as exc:
+                if not restartable(exc):
+                    raise
+                if claim.silent_for() >= OWNER_WAIT_S:
+                    # WebSocket errors can embed remote bodies; only our own messages are quoted.
+                    status = getattr(getattr(exc, 'response', None), 'status_code', None)
+                    detail = exc if isinstance(exc, GatewayClientError) else type(exc).__name__ + (
+                        f' (HTTP {status})' if status else '')
+                    silent = f'Kanban owner silent for {claim.silent_for():.0f}s: {detail}'
+                    if claim.admission_id is None:
+                        raise OwnerNeverAnswered(silent) from exc
+                    raise GatewayClientError(silent) from exc
+            else:
+                return _exit_code(receipt, params, board_db)
+            failures = 1 if claim.answered != seen else failures + 1
+            # Jittered (1-2 s first, up to 16 s): workers of one dead owner do not all redial, and so
+            # start a replacement, in the same instant.
+            await asyncio.sleep(jittered_backoff(failures, base_delay=1.0, max_delay=8.0, jitter_ratio=1.0))
 
 
 async def _discard(events):
@@ -195,6 +258,10 @@ def _submit() -> Optional[int]:
         for key in ('HERMES_SESSION_SOURCE', 'HERMES_TENANT', 'TERMINAL_CWD'):
             os.environ.pop(key, None)
         return asyncio.run(run(params, board_db))
+    except OwnerNeverAnswered as exc:
+        from hermes_cli.kanban_owner_recovery import HOST_STALL_EXIT_CODE
+        print(f'Kanban host unavailable: {exc}', file=sys.stderr)
+        return HOST_STALL_EXIT_CODE
     except (KeyError, ValueError, OSError, sqlite3.Error) as exc:
         print(f'Kanban owner refused: {exc}', file=sys.stderr)
         return 1

@@ -50,7 +50,7 @@ def _exercise_spawn(monkeypatch, worker_owner, *, routed, policy, yaml, outer, c
 
     launch, real = worker_owner
     target = launch / 'profiles' / 'worker' if routed else launch
-    (target / 'home').mkdir(parents=True)
+    (target / 'home').mkdir(parents=True, exist_ok=True)
     if routed:
         (target / '.env').write_text('OPENAI_API_KEY=target-provider\nTARGET_PRIVATE=target-only\n')
     (target / 'config.yaml').write_text(yaml)
@@ -176,3 +176,52 @@ def test_parent_bypass_uses_frozen_managed_home_before_first_factory(tmp_path, m
         assert child["TMPDIR"] == str(target / "cache" / "scratch")
     finally:
         managed_scope.invalidate_managed_cache()
+
+
+@pytest.mark.parametrize("multiplex", [False, True], ids=["single-process", "multiplex"])
+@pytest.mark.parametrize("routed", [False, True], ids=["launch-owner", "routed"])
+@pytest.mark.parametrize(
+    "saved_mode,edited_mode",
+    [("profile", "real"), ("real", "profile")],
+    ids=["profile-to-real", "real-to-profile"],
+)
+def test_ordinary_managed_session_launch_home_follows_saved_terminal_policy(
+    tmp_path, monkeypatch, worker_owner, multiplex, routed, saved_mode, edited_mode
+):
+    """Ordinary managed workers carry policy.terminal_json in _bootstrap; editing
+    terminal.home_mode in live YAML after session creation must not make _worker_env
+    launch the child with a different HOME than its frozen session policy."""
+    import hermes_constants as hc
+    from agent import secret_scope
+    from gateway.session_policy import build_policy
+    from terminal_backends.terminal_scope import default_terminal_scope
+
+    secret_scope.set_multiplex_active(multiplex)
+    launch, real = worker_owner
+    target = launch / "profiles" / "worker" if routed else launch
+    (target / "home").mkdir(parents=True, exist_ok=True)
+    (target / "config.yaml").write_text(f"terminal: {{home_mode: {saved_mode}}}\n")
+    home_token = hc.set_hermes_home_override(str(target))
+    try:
+        policy = build_policy({"cwd": str(tmp_path), "model": "ordinary"}, {}, profile_terminal=True)
+    finally:
+        hc.reset_hermes_home_override(home_token)
+    assert json.loads(policy.terminal_json)["TERMINAL_HOME_MODE"] == saved_mode
+
+    # Simulate an operator editing home_mode in live YAML after the session was created.
+    captured = []
+    with pytest.raises(SpawnCaptured, match="transport reached"):
+        _exercise_spawn(
+            monkeypatch,
+            worker_owner,
+            routed=routed,
+            policy=policy,
+            yaml=f"terminal: {{home_mode: {edited_mode}}}\n",
+            outer=default_terminal_scope(),
+            captured=captured,
+        )
+    assert len(captured) == 1
+    child = captured[0][1]["env"]
+    expected_home = str(target / "home") if saved_mode == "profile" else str(real)
+    assert child["HOME"] == expected_home
+    assert child["HERMES_HOME"] == str(target)

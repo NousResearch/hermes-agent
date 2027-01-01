@@ -224,6 +224,8 @@ async def context_inspect(connection, ref, params) -> dict:
     from persistence.core.errors import AuthorityRefusal
     if set(params) - {'session_id', 'profile'} or not isinstance(ref.session_id, str) or not ref.session_id:
         raise AuthorityRefusal('invalid_params')
+    from gateway.session_local_migration import local_segment_owner
+    ref = local_segment_owner(connection.authority, connection.actor, ref)
     authorize(connection, ref, params, 'session:read')
     authority = connection.authority
     if authority.sessions.get(ref.session_id) is None:
@@ -232,14 +234,15 @@ async def context_inspect(connection, ref, params) -> dict:
     from gateway.session_authorities import owner_scope
 
     def build():
-        from agent.compaction.ui.display import context_prelude, sent_system_prompt
+        from agent.context_prelude import context_prelude, sent_system_prompt
         from agent.tool_snapshot import pinned_tool_defs
         if agent is not None and (prompt := sent_system_prompt(agent)):
             return context_prelude(prompt, list(getattr(agent, 'tools', None) or []), source='live')
         with owner_scope(authority):
             row = authority_persistence(authority).sessions.get(_context_id(authority, ref))
-        if row is not None and row.system_prompt:
-            return context_prelude(row.system_prompt, pinned_tool_defs(row.tool_pin), source='stored')
+            if row is not None and row.system_prompt:
+                # Inside the scope: a name-only pin resolves its schemas in this profile's tool registry.
+                return context_prelude(row.system_prompt, pinned_tool_defs(row.tool_pin), source='stored')
         return context_prelude('', list(getattr(agent, 'tools', None) or []), source='none')
     return await asyncio.to_thread(build)
 

@@ -30,7 +30,7 @@ def _(rid, params: dict) -> dict:
 
 
 def _context_inspect_prelude(session: dict) -> dict:
-    from agent.compaction.ui.display import context_prelude, sent_system_prompt
+    from agent.context_prelude import context_prelude, sent_system_prompt
     from agent.tool_snapshot import pinned_tool_defs
     agent = session.get("agent")
     tools = list(getattr(agent, "tools", None) or [])

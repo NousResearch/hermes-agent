@@ -4222,7 +4222,7 @@ export interface PromptCacheWindow {
   tier_pending?: boolean
   learned?: string | null
 }
-/** ``agent.compaction.ui.display.context_prelude``: the system prompt as sent and every tool definition. ``source`` is ``live`` (resident agent), ``stored`` (frozen prompt + tools pin) or ``none``. */
+/** ``agent.context_prelude.context_prelude``: the system prompt as sent and every tool definition. ``source`` is ``live`` (resident agent), ``stored`` (frozen prompt + tools pin) or ``none``. */
 export interface SessionContextInspectResult {
   source: 'live' | 'stored' | 'none'
   system_prompt: string

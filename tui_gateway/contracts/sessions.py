@@ -605,7 +605,7 @@ class ContextPreludeTool(Result):
 
 
 class SessionContextInspectResult(Result):
-    """``agent.compaction.ui.display.context_prelude``: the system prompt as sent and every tool definition.
+    """``agent.context_prelude.context_prelude``: the system prompt as sent and every tool definition.
     ``source`` is ``live`` (resident agent), ``stored`` (frozen prompt + tools pin) or ``none``."""
 
     source: Literal['live', 'stored', 'none']

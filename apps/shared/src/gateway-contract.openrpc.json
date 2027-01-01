@@ -44898,7 +44898,7 @@
       },
       "SessionContextInspectResult": {
         "additionalProperties": false,
-        "description": "``agent.compaction.ui.display.context_prelude``: the system prompt as sent and every tool definition.\n``source`` is ``live`` (resident agent), ``stored`` (frozen prompt + tools pin) or ``none``.",
+        "description": "``agent.context_prelude.context_prelude``: the system prompt as sent and every tool definition.\n``source`` is ``live`` (resident agent), ``stored`` (frozen prompt + tools pin) or ``none``.",
         "properties": {
           "source": {
             "enum": [

@@ -346,8 +346,9 @@ class TestAgentCardV1:
         card = protocol.build_agent_card(
             name="x", url="u", description="d", auth_required=True,
         )
+        assert card["securitySchemes"] == {"bearer": {"httpAuthSecurityScheme": {"scheme": "bearer"}}}
+        assert card["securityRequirements"] == [{"schemes": {"bearer": {}}}]
         assert card["security"] == [{"bearer": []}]
-        assert card["securitySchemes"]["bearer"]["scheme"] == "bearer"
 
 class TestV1Parts:
     def test_extract_text_from_params(self):
@@ -492,9 +493,6 @@ class TestPersistence:
 # --------------------------------------------------------------------------
 
 class TestClientTools:
-
-
-
     def test_discover_summarizes_v1_card(self, monkeypatch):
         card = protocol.build_agent_card(
             name="researcher", url="http://localhost:9999/",
@@ -505,6 +503,15 @@ class TestClientTools:
         out = tools.a2a_discover({"url": "http://localhost:9999"})
         assert "researcher" in out
         assert "search" in out
+
+    @pytest.mark.parametrize("security_fields,expected", [
+        pytest.param({"securityRequirements": [{"schemes": {"bearer": {}}}]}, "yes", id="v1-only"),
+        pytest.param({"security": [{"bearer": []}]}, "yes", id="legacy-only"),
+        pytest.param({}, "no", id="unauthenticated"),
+    ])
+    def test_discover_reports_auth(self, monkeypatch, security_fields, expected):
+        monkeypatch.setattr(tools, "_http_get_json", lambda url, h, t: {"name": "p", **security_fields})
+        assert f"Auth required: {expected}" in tools.a2a_discover({"url": "http://localhost:9999"})
 
     def test_call_sends_v1_message(self, monkeypatch):
         """Outbound params: contextId inside the message, v1.0 role, no kind."""

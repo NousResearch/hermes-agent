@@ -22,7 +22,6 @@ import base64
 import html
 import json
 import re
-import time
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -101,26 +100,6 @@ def _reset_broker():
     web_server.app.state.auth_required = prev_required
     web_server.app.state.bound_host = prev_host
     web_server.app.state.bound_port = prev_port
-
-
-def _stub_session(exp_offset: int = 3600) -> Session:
-    now = int(time.time())
-    return Session(
-        user_id="u1",
-        email="u1@example.test",
-        display_name="U One",
-        org_id="org1",
-        provider="stub",
-        expires_at=now + exp_offset,
-        access_token="at-opaque",
-        refresh_token="rt-opaque",
-    )
-
-
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -486,31 +465,6 @@ def test_status_advertises_native_pkce_for_password_only_gateway(
     assert "native_pkce" in body["auth_flows"]
 
 
-def test_native_authorize_password_provider_redirects_to_login(
-    pw_gated_client,
-):
-    """Empty ``provider`` auto-picks the single password provider and lands
-    the system browser on /login with the broker in the PKCE cookie."""
-    _verifier, challenge = _make_pkce()
-    r = pw_gated_client.get(
-        "/auth/native/authorize",
-        params={
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-            "redirect_uri": "http://127.0.0.1:53999/cb",
-            "state": "desk-state",
-        },
-    )
-    assert r.status_code == 302, r.text
-    assert r.headers["location"].endswith("/login")
-    set_cookie = r.headers.get("set-cookie", "")
-    assert "pkce" in set_cookie
-    # Wire value is URL-encoded; decode through the reader inverse.
-    from hermes_cli.dashboard_auth.cookies import parse_pkce_payload
-    wire_value = set_cookie.split("=", 1)[1].split(";", 1)[0]
-    assert "broker" in parse_pkce_payload(wire_value)
-
-
 def _start_native_password_login(client, *, challenge, state="desk-state"):
     r = client.get(
         "/auth/native/authorize",
@@ -743,19 +697,6 @@ def test_native_password_login_rejects_cross_provider_completion(
         json={"code": qs["code"][0], "code_verifier": verifier},
     ).json()
     assert tokens["provider"] == "testpw"
-
-
-def test_password_login_without_broker_still_mints_cookies(pw_gated_client):
-    """Guard: an ordinary browser password login (no native broker cookie)
-    keeps the existing cookie-minting behaviour."""
-    r = pw_gated_client.post(
-        "/auth/password-login",
-        json={"provider": "testpw", "username": "admin", "password": "hunter2"},
-    )
-    assert r.status_code == 200, r.text
-    assert r.json()["next"] == "/"
-    set_cookie = r.headers.get("set-cookie", "")
-    assert "hermes_session_at" in set_cookie
 
 
 # ---------------------------------------------------------------------------

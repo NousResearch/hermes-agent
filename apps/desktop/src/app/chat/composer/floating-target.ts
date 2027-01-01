@@ -7,11 +7,10 @@ import { $composerPopout } from '@/store/composer-popout'
 
 import { $floatingComposerOwner, type FloatingComposerOwner } from './floating-state'
 import { EDIT_COMPOSER_ROOT, focusComposerInput, markActiveComposer } from './focus'
-import { placeCaretEnd } from './rich-editor'
+import { placeCaretEnd, rememberedCarets } from './rich-editor'
 
 const surfaces = new Map<string, Omit<FloatingComposerOwner, 'id'>>()
 const captureOwners = new Set<string>()
-const carets = new WeakMap<HTMLElement, Range>()
 let pointer: { x: number; y: number } | null = null
 let pointerDownTarget: Element | null = null
 let keyboardNavigation = false
@@ -62,7 +61,7 @@ function rememberCaret(editor: EventTarget | null) {
     const range = selection.getRangeAt(0)
 
     if (editor.contains(range.commonAncestorContainer)) {
-      carets.set(editor, range.cloneRange())
+      rememberedCarets.set(editor, range.cloneRange())
     }
   }
 }
@@ -78,7 +77,15 @@ const releasePointer = () => {
 function selectionOutsideComposer(): boolean {
   const selection = window.getSelection()
 
-  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+  if (!selection || selection.rangeCount === 0) {
+    return false
+  }
+
+  if (selection.rangeCount === 1 && selection.getRangeAt(0).collapsed) {
+    return false
+  }
+
+  if (selection.isCollapsed) {
     return false
   }
 
@@ -106,7 +113,7 @@ function focusSelectedComposer() {
 
   if (editor && document.activeElement !== editor) {
     focusComposerInput(editor)
-    const caret = carets.get(editor)
+    const caret = rememberedCarets.get(editor)
     const selection = window.getSelection()
 
     if (caret && editor.contains(caret.startContainer) && editor.contains(caret.endContainer) && selection) {
@@ -228,7 +235,23 @@ function trackPointer(event: PointerEvent) {
     focusSelectedComposer()
   }
 }
+/** Keys the timeline rail moves its roving focus with (timeline-rail.tsx): focus they land on a tick is
+ * the user's keyboard navigation, kept on the tick, never handed to the composer. */
+const TIMELINE_NAVIGATION_KEYS = new Set(['ArrowUp', 'ArrowDown', 'Home', 'End'])
+
+const isTimelineNavigation = (event: KeyboardEvent) =>
+  TIMELINE_NAVIGATION_KEYS.has(event.key) &&
+  event.target instanceof Element &&
+  Boolean(event.target.closest('[data-timeline-index]'))
+
 function trackKey(event: KeyboardEvent) {
+  if (isTimelineNavigation(event)) {
+    // The rail may focus the destination tick after a re-render (virtualized rows), past the keyup.
+    keyboardNavigation = true
+
+    return
+  }
+
   keyboardNavigation = event.type === 'keydown' && event.key === 'Tab' && !event.ctrlKey && !event.metaKey
 }
 

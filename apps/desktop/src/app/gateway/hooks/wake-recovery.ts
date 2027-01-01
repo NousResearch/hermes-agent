@@ -41,7 +41,7 @@ export type ReconnectFinishAction = 'backoff' | 'none' | 'prompt'
 
 export interface WakeRecoveryOptions {
   canProbe: () => boolean
-  canReconnect: () => boolean
+  canReconnect: (source?: ReconnectAttemptSource) => boolean
   getWorkingSessionCount: () => number
   onReprobeForceClose: () => void
   probe: () => Promise<unknown>
@@ -117,6 +117,50 @@ export function createPrimaryRecoveryHandler<TGateway>({
       reauthError: outcome.reauthError
     }
   }
+}
+
+/** Call `desktop.revalidateConnection` with bounded timeout, forcing cache drop on auth recovery. */
+export function revalidateGatewayDescriptor(
+  revalidateConnection:
+    | ((opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) => Promise<unknown>)
+    | undefined,
+  options: { connectionId?: null | string; force?: boolean; primary?: boolean } = {}
+): Promise<unknown> {
+  if (!revalidateConnection) {
+    return Promise.resolve()
+  }
+
+  return options.force
+    ? revalidateConnection({ connectionId: options.connectionId ?? null, force: true, primary: options.primary })
+    : revalidateConnection()
+}
+
+/** Join any in-flight primary reconnect dial instead of returning while revalidation/dial is pending.
+ *  Returns `'done'` when the caller should stop (aborted, reauth surfaced, or already connected
+ *  without needing a forced descriptor reset), or `'redial'` when a fresh manual dial should run. */
+export async function joinInFlightPrimaryReconnect(
+  wakeRecovery: Pick<WakeRecoveryCoordinator, 'awaitActiveDial' | 'isReconnecting'>,
+  options: { forceRevalidate?: boolean; isCurrent: () => boolean }
+): Promise<'done' | 'redial'> {
+  while (wakeRecovery.isReconnecting()) {
+    const activeDial = wakeRecovery.awaitActiveDial()
+
+    if (!activeDial) {
+      break
+    }
+
+    const outcome = await activeDial
+
+    if (!options.isCurrent()) {
+      return 'done'
+    }
+
+    if (outcome.reauthError || (outcome.connected && !options.forceRevalidate)) {
+      return 'done'
+    }
+  }
+
+  return options.isCurrent() ? 'redial' : 'done'
 }
 
 function tokensMatch(a: LivenessProbeToken, b: LivenessProbeToken): boolean {
@@ -327,7 +371,7 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
   }
 
   const beginReconnectAttempt = (source: ReconnectAttemptSource = 'backoff'): null | ReconnectAttemptToken => {
-    if (activeAttempt !== null || !options.canReconnect()) {
+    if (activeAttempt !== null || !options.canReconnect(source)) {
       return null
     }
 

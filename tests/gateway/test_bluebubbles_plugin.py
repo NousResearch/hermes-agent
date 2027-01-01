@@ -74,8 +74,11 @@ class TestBlueBubblesHelpers:
 
 
 class _FakeBlueBubblesRequest:
-    def __init__(self, payload, password="secret"):
-        self.query = {"password": password}
+    def __init__(self, payload, password=None):
+        from plugins.platforms.bluebubbles.adapter import _webhook_token_for
+
+        # Default: the callback token registered for the "secret" server password in _make_adapter.
+        self.query = {"password": _webhook_token_for("secret") if password is None else password}
         self.headers = {}
         self._body = json.dumps(payload).encode("utf-8")
 
@@ -115,47 +118,6 @@ class TestBlueBubblesMentionGating:
 
 
 class TestBlueBubblesWebhookParsing:
-
-    def test_webhook_can_fall_back_to_sender_when_chat_fields_missing(self, monkeypatch):
-        adapter = _make_adapter(monkeypatch)
-        payload = {
-            "data": {
-                "guid": "MESSAGE-GUID",
-                "text": "hello",
-                "handle": {"address": "user@example.com"},
-                "isFromMe": False,
-            }
-        }
-        record = adapter._extract_payload_record(payload) or {}
-        chat_guid = adapter._value(
-            record.get("chatGuid"),
-            payload.get("chatGuid"),
-            record.get("chat_guid"),
-            payload.get("chat_guid"),
-            payload.get("guid"),
-        )
-        chat_identifier = adapter._value(
-            record.get("chatIdentifier"),
-            record.get("identifier"),
-            payload.get("chatIdentifier"),
-            payload.get("identifier"),
-        )
-        sender = (
-            adapter._value(
-                record.get("handle", {}).get("address")
-                if isinstance(record.get("handle"), dict)
-                else None,
-                record.get("sender"),
-                record.get("from"),
-                record.get("address"),
-            )
-            or chat_identifier
-            or chat_guid
-        )
-        if not (chat_guid or chat_identifier) and sender:
-            chat_identifier = sender
-        assert chat_identifier == "user@example.com"
-
 
     def test_extract_payload_record_accepts_list_data(self, monkeypatch):
         adapter = _make_adapter(monkeypatch)
@@ -273,6 +235,25 @@ class TestBlueBubblesAttachmentDownload:
         )
         assert result == "/tmp/test_image.png"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("guid, expected_path", [
+        (".", None), ("..", None),
+        ("../x", "/api/v1/attachment/..%2Fx/download"),
+        ("at.0.ABC", "/api/v1/attachment/at.0.ABC/download"),
+    ])
+    async def test_guid_cannot_leave_attachment_endpoint(self, monkeypatch, guid, expected_path):
+        """A webhook guid stays one segment under /api/v1/attachment/ (CodeQL #2494)."""
+        adapter = _make_adapter(monkeypatch)
+        seen = []
+
+        def answer(request):
+            seen.append(request.url.raw_path.decode().split("?")[0])
+            return httpx.Response(404)
+        adapter.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        assert await adapter._download_attachment(guid, {}) is None
+        await adapter.client.aclose()
+        assert seen == ([expected_path] if expected_path else [])
+
 
 class TestBlueBubblesAttachmentSend:
     @pytest.mark.asyncio
@@ -383,65 +364,7 @@ class TestBlueBubblesWebhookRegistration:
 
     # -- _find_registered_webhooks --
 
-    def test_find_registered_webhooks_returns_matches(self, monkeypatch):
-        import asyncio
-        adapter = _make_adapter(monkeypatch)
-        url = adapter._webhook_url
-        adapter.client = self._mock_client(
-            get_response={"status": 200, "data": [
-                {"id": 1, "url": url, "events": ["new-message"]},
-                {"id": 2, "url": "http://other:9999/hook", "events": ["message"]},
-            ]}
-        )
-        result = asyncio.get_event_loop().run_until_complete(
-            adapter._find_registered_webhooks(url)
-        )
-        assert len(result) == 1
-        assert result[0]["id"] == 1
-
-
     # -- _register_webhook --
-
-    def test_register_fresh(self, monkeypatch):
-        """No existing webhook → POST creates one."""
-        import asyncio
-        adapter = _make_adapter(monkeypatch)
-        adapter.client = self._mock_client(
-            get_response={"status": 200, "data": []},
-            post_response={"status": 200, "data": {"id": 42}},
-        )
-        ok = asyncio.get_event_loop().run_until_complete(
-            adapter._register_webhook()
-        )
-        assert ok is True
-
-
-    def test_register_reuses_existing(self, monkeypatch):
-        """Crash resilience — existing registration is reused, no POST needed."""
-        import asyncio
-        adapter = _make_adapter(monkeypatch)
-        url = adapter._webhook_register_url
-        adapter.client = self._mock_client(
-            get_response={"status": 200, "data": [
-                {"id": 7, "url": url, "events": ["new-message"]},
-            ]},
-        )
-
-        # Track whether POST was called
-        post_called = False
-        orig_api_post = adapter._api_post
-        async def tracking_post(path, payload):
-            nonlocal post_called
-            post_called = True
-            return await orig_api_post(path, payload)
-        adapter._api_post = tracking_post
-
-        ok = asyncio.get_event_loop().run_until_complete(
-            adapter._register_webhook()
-        )
-        assert ok is True
-        assert not post_called, "Should reuse existing, not POST again"
-
 
     # -- _unregister_webhook --
 
@@ -548,7 +471,6 @@ class TestBlueBubblesTimeoutErrorNormalization:
         assert "500 Internal Server Error" in (result.error or "")
 
 
-
 class TestBlueBubblesErrorTextNeverCarriesThePassword:
     """Every REST URL carries ``?password=``; httpx's HTTPStatusError text embeds it (#146420)."""
 
@@ -616,6 +538,166 @@ class TestBlueBubblesErrorTextNeverCarriesThePassword:
         assert "password=secret" not in text
 
 
+class TestBlueBubblesCallbackCredential:
+    """The registered callback URL never carries the server password, and only its token authenticates."""
+
+    @staticmethod
+    def _client(listed, requests):
+        def answer(request):
+            requests.append(request)
+            if request.method == "GET" and request.url.path == "/api/v1/webhook":
+                return httpx.Response(200, json={"data": listed})
+            return httpx.Response(200, json={"status": 200, "data": {}})
+        return httpx.AsyncClient(transport=httpx.MockTransport(answer))
+
+    @staticmethod
+    def _registered(requests):
+        return [json.loads(r.content)["url"] for r in requests
+                if r.method == "POST" and r.url.path == "/api/v1/webhook"]
+
+    @pytest.mark.asyncio
+    async def test_registered_url_token_authenticates_but_server_password_does_not(self, monkeypatch):
+        from urllib.parse import parse_qs, urlsplit
+        adapter = _make_adapter(monkeypatch, webhook_host="192.0.2.20", send_read_receipts=False)
+        requests = []
+        adapter.client = self._client([], requests)
+        assert await adapter._register_webhook() is True
+        await adapter.client.aclose()
+        [url] = self._registered(requests)
+        assert url.startswith("http://192.0.2.20:8645/bluebubbles-webhook?password=")
+        import hashlib, hmac
+        token = parse_qs(urlsplit(url).query)["password"][0]
+        assert token == hmac.new(b"secret", b"bluebubbles-webhook", hashlib.sha256).hexdigest()
+
+        handled = []
+
+        async def fake_handle_message(event):
+            handled.append(event)
+        monkeypatch.setattr(adapter, "handle_message", fake_handle_message)
+        event = {"type": "new-message", "data": {"guid": "m-1", "text": "hi", "isFromMe": False,
+                                                    "handle": {"address": "+155****0100"},
+                                                    "chats": [{"guid": "iMessage;-;+155****0100"}]}}
+        assert (await adapter._handle_webhook(_FakeBlueBubblesRequest(event, password="secret"))).status == 401
+        assert (await adapter._handle_webhook(_FakeBlueBubblesRequest(event, password=token))).status == 200
+        await asyncio.sleep(0)
+        assert len(handled) == 1
+
+    @pytest.mark.asyncio
+    async def test_connect_removes_registrations_carrying_the_server_password(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch)
+        requests = []
+        adapter.client = self._client([
+            {"id": 1, "url": "http://localhost:8645/bluebubbles-webhook?password=secret"},
+            {"id": 2, "url": "http://old-host:9000/hook?password=secret"},
+            {"id": 3, "url": "http://other:9999/hook?password=unrelated"},
+            {"id": 4, "url": adapter._webhook_register_url},
+        ], requests)
+        assert await adapter._register_webhook() is True
+        await adapter.client.aclose()
+        assert sorted(r.url.path for r in requests if r.method == "DELETE") == [
+            "/api/v1/webhook/1", "/api/v1/webhook/2"]
+        assert self._registered(requests) == []  # id 4 already carries the token: reused
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reuse", [True, False])
+    async def test_recovered_listing_drives_cleanup_and_reuse(self, monkeypatch, reuse):
+        adapter = _make_adapter(monkeypatch)
+        listed = [{"id": 1, "url": "http://old/hook?password=secret"}]
+        if reuse:
+            listed.append({"id": 2, "url": adapter._webhook_register_url})
+        calls = []
+
+        def answer(request):
+            calls.append((request.method, request.url.path))
+            if len(calls) == 1:
+                return httpx.Response(503)
+            return httpx.Response(200, json={"status": 200, "data": listed})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            adapter.client = client
+            assert await adapter._register_webhook()
+        expected = [("GET", "/api/v1/webhook")] * 2 + [("DELETE", "/api/v1/webhook/1")]
+        if not reuse:
+            expected.append(("POST", "/api/v1/webhook"))
+        assert calls == expected
+
+    @pytest.mark.asyncio
+    async def test_unavailable_listing_warns_and_still_registers(self, monkeypatch, caplog):
+        adapter = _make_adapter(monkeypatch)
+        calls = []
+
+        def answer(request):
+            calls.append(request.method)
+            return httpx.Response(503 if request.method == "GET" else 200, json={"status": 200})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            adapter.client = client
+            assert await adapter._register_webhook()
+        assert calls == ["GET", "GET", "POST"]
+        assert "check for stale callbacks" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_failed_removal_does_not_stop_later_ones(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch)
+        deleted = []
+
+        def answer(request):
+            if request.method == "GET":
+                return httpx.Response(200, json={"data": [
+                    {"id": 1, "url": "http://[bad/hook?password=secret"},
+                    {"id": 2, "url": "http://a/hook?password=secret"},
+                    {"id": 3, "url": "http://b/hook?password=secret"}]})
+            if request.method == "DELETE":
+                deleted.append(request.url.path)
+                return httpx.Response(404 if request.url.path.endswith("/2") else 200)
+            return httpx.Response(200, json={"status": 200, "data": {}})
+        adapter.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        assert await adapter._register_webhook() is True
+        await adapter.client.aclose()
+        assert deleted == ["/api/v1/webhook/2", "/api/v1/webhook/3"]
+
+    @pytest.mark.asyncio
+    async def test_advertised_url_drops_its_own_password_field(self, monkeypatch, caplog):
+        adapter = _make_adapter(monkeypatch, webhook_url="https://h.example/bb?password=secret&x=1#frag")
+        requests = []
+        adapter.client = self._client([], requests)
+        with caplog.at_level(logging.INFO, logger="plugins.platforms.bluebubbles.adapter"):
+            assert await adapter._register_webhook() is True
+        await adapter.client.aclose()
+        [url] = self._registered(requests)
+        assert url == f"https://h.example/bb?x=1&password={adapter._webhook_secret}"
+        assert "secret" not in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra, warns", [
+        ({"webhook_host": "192.0.2.20"}, True),
+        ({"webhook_host": "192.0.2.20", "webhook_url": "https://hermes.example.com/bb"}, False),
+        ({"webhook_host": "127.0.0.1"}, False),
+        ({"webhook_host": "0.0.0.0", "webhook_url": "http://127.0.0.1:8645/bb"}, False),
+    ])
+    async def test_advertised_url_is_registered_and_plain_http_remote_warns(self, monkeypatch, caplog, extra, warns):
+        adapter = _make_adapter(monkeypatch, **extra)
+        requests = []
+        adapter.client = self._client([], requests)
+        with caplog.at_level(logging.WARNING, logger="plugins.platforms.bluebubbles.adapter"):
+            assert await adapter._register_webhook() is True
+        await adapter.client.aclose()
+        [url] = self._registered(requests)
+        if "webhook_url" in extra:
+            assert url.startswith(extra["webhook_url"] + "?password=")
+        assert ("plain http" in caplog.text) is warns
+        assert "secret" not in url and "secret" not in caplog.text
+
+    def test_webhook_url_env_reaches_the_adapter(self, monkeypatch):
+        from gateway.config import GatewayConfig
+        from plugins.platforms.bluebubbles.gateway_env import ENV_OVERRIDES
+        monkeypatch.setenv("BLUEBUBBLES_SERVER_URL", "http://localhost:1234")
+        monkeypatch.setenv("BLUEBUBBLES_PASSWORD", "secret")
+        monkeypatch.setenv("BLUEBUBBLES_WEBHOOK_URL", " https://hermes.example.com/bb ")
+        config = GatewayConfig()
+        for step in ENV_OVERRIDES:
+            step(config)
+        assert config.platforms[Platform.BLUEBUBBLES].extra["webhook_url"] == "https://hermes.example.com/bb"
 
 
 class TestBlueBubblesGateBeforeDownload:
@@ -696,7 +778,6 @@ class TestBlueBubblesPluginRegistration:
 
         plugin.register(_Ctx())
         assert captured["name"] == "bluebubbles"
-        assert captured["label"] == "BlueBubbles (iMessage)"
         assert captured["adapter_factory"] is mod.BlueBubblesAdapter
         assert captured["check_fn"] is mod.check_bluebubbles_requirements
         assert captured["setup_fn"] is mod.interactive_setup
@@ -705,23 +786,7 @@ class TestBlueBubblesPluginRegistration:
         assert captured["allowed_users_env"] == "BLUEBUBBLES_ALLOWED_USERS"
         assert captured["allow_all_env"] == "BLUEBUBBLES_ALLOW_ALL_USERS"
         assert captured["cron_deliver_env_var"] == "BLUEBUBBLES_HOME_CHANNEL"
-        assert captured["emoji"] == "💬"
         assert captured["pii_safe"] is True and captured["allow_update_command"] is True
-        assert "BLUEBUBBLES_SERVER_URL/BLUEBUBBLES_PASSWORD" in captured["install_hint"]
-
-    def test_core_wiring_removed(self):
-        from gateway.outbound import senders
-        import gateway.outbound.send as smt
-        from gateway.run import _BUILTIN_ADAPTERS
-        from hermes_cli import gateway_setup_wizard as wiz
-
-        assert Platform.BLUEBUBBLES not in _BUILTIN_ADAPTERS
-        # Text is not routed straight to a standalone sender (was: not a _TEXT_SENDERS row).
-        policy = smt._standalone_send_policy("bluebubbles")
-        assert policy is None or not policy.text_direct
-        assert not hasattr(senders, "_send_bluebubbles")
-        assert all(p["key"] != "bluebubbles" for p in wiz._PLATFORMS)
-
 
 class TestBlueBubblesAttachmentAuthorization:
     @pytest.mark.asyncio

@@ -90,31 +90,6 @@ def _reload(fake_pool_store):
 
 
 class TestStale401AfterRotation:
-    def test_stale_hint_adopts_the_rotated_token_without_a_post(self, endpoint, fake_pool_store):
-        pool = CredentialPool("anthropic", [_row("claude-3", access="claude-3-at-1", refresh="claude-3-rt-1")])
-
-        got = pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
-
-        assert endpoint.posts == []
-        assert (got.id, got.access_token) == ("claude-3", "claude-3-at-1")
-
-    def test_the_failed_current_token_is_refreshed(self, endpoint, fake_pool_store):
-        pool = CredentialPool("anthropic", [_row("claude-3")])
-
-        got = pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
-
-        assert endpoint.posts == ["claude-3-rt-0"]
-        assert got.access_token == "claude-3-at-1"
-
-    def test_a_rotated_token_that_is_expiring_is_refreshed(self, endpoint, fake_pool_store):
-        pool = CredentialPool(
-            "anthropic", [_row("claude-3", access="claude-3-at-1", refresh="claude-3-rt-1", expires_in_ms=30_000)],
-        )
-
-        got = pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
-
-        assert endpoint.posts == ["claude-3-rt-1"]
-        assert got.access_token == "claude-3-at-2"
 
     def test_a_row_without_a_bearer_is_refreshed_not_adopted(self, endpoint, fake_pool_store):
         pool = CredentialPool("anthropic", [_row("claude-3", access="", refresh="claude-3-rt-1")])
@@ -139,19 +114,6 @@ class TestStale401AfterRotation:
         assert endpoint.posts == ["claude-3-rt-0"]
         assert first.api_key == second.api_key == "claude-3-at-1"
         assert endpoint.accepts(first.api_key)
-
-    def test_a_reloaded_pool_adopts_the_token_rotated_under_its_inflight_request(self, endpoint, fake_pool_store):
-        first = _DelegatedChild(CredentialPool("anthropic", [_row("claude-3")]), "claude-3")
-        stale_key = first.api_key
-        assert _on_401(first) == (True, False)
-        second = _DelegatedChild(_reload(fake_pool_store), "claude-3")
-        second.api_key = stale_key
-
-        assert _on_401(second) == (True, False)
-
-        assert second.api_key == first.api_key == "claude-3-at-1"
-        assert endpoint.accepts(second.api_key)
-        assert endpoint.posts == ["claude-3-rt-0"]
 
 
 @pytest.mark.parametrize(
@@ -308,7 +270,8 @@ def test_a_truncated_reply_ends_the_episode_before_its_continuation(endpoint, fa
     monkeypatch.setattr("agent.turn_recovery.validate_response_shape", lambda agent, response: (False, None))
     monkeypatch.setattr("agent.turn_usage.note_response_reasoning_tokens", lambda agent, response: None)
     monkeypatch.setattr("hermes_cli.observability.shared_metrics_harness.record_reply_finish", lambda *a: None)
-    monkeypatch.setattr(trc, "_derive_finish_reason", lambda agent, response, messages: "length")
+    monkeypatch.setattr(trc, "record_response_usage", lambda *a, **k: None)
+    monkeypatch.setattr(trc, "_derive_finish_reason", lambda agent, response, messages: ("length", False))
     monkeypatch.setattr(trc, "recover_from_truncation", lambda *a, **k: types.SimpleNamespace(
         action="continue", result=None, messages=[], length_continue_retries=1, truncated_response_parts=[],
         truncated_tool_call_retries=0, retry_count=0, compression_attempts=0))

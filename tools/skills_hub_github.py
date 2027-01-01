@@ -10,6 +10,7 @@ from urllib.parse import quote
 import httpx
 
 from agent.retry_utils import parse_retry_after_seconds
+from tools.skill_revocation import refuse_install
 from tools.skills_guard import TRUSTED_REPOS
 from tools.skills_hub_models import (
     SkillBundle, SkillMeta, SkillSource, _cache_metas, _cached_metas, _dedupe_by_trust,
@@ -20,7 +21,7 @@ from tools.skills_hub_models import (
 logger = logging.getLogger("tools.skills_hub")
 
 # GitHub tap repo (owner/repo) -> provider label used by the docs-site catalog
-# (website/scripts/extract-skills.py::GITHUB_TAP_LABELS). The runtime index collapses every tap into
+# (apps/docs/scripts/extract-skills.py::GITHUB_TAP_LABELS). The runtime index collapses every tap into
 # source="github"; ``extra.provider`` keeps per-tap identity searchable/filterable without disturbing
 # dedup / floor / index-skip logic keyed on the bare source id.
 GITHUB_TAP_PROVIDERS = {
@@ -291,15 +292,33 @@ class GitHubSource(SkillSource):
         if (split := _split_repo_id(identifier)) is None:
             return None
         repo, skill_path = split
+        # Every GitHub download passes here, whichever registry's identifier resolved to this repository.
+        refuse_install(identifier, "github")
         skill_dir = skill_path.rstrip("/")
         # Resolve the tree FIRST so every byte fetch — SKILL.md included — is pinned to the
         # same revision; an unpinned /contents fetch floats to HEAD and can serve bytes newer
         # than the tree the paths were validated against (TOCTOU). Idempotent + cached.
         tree = self._get_repo_tree(repo)
         pinned_ref = self._tree_revisions.get(repo)
-        skill_md = self._fetch_file_content(repo, _skill_file_path(skill_dir), ref=pinned_ref)
+        candidates = [skill_dir, *(f"{base}{skill_path}" for base in ("skills/", ".agents/skills/", ".claude/skills/"))]
+        skill_md = None
+        for candidate in dict.fromkeys(candidates):
+            skill_md = self._fetch_file_content(repo, _skill_file_path(candidate), ref=pinned_ref)
+            if skill_md is not None:
+                skill_dir = candidate
+                break
+        if skill_md is None and skill_path:
+            # Resolve GitHub shorthand (owner/repo/skill) independently of registry adapters.
+            slug = skill_path.rsplit("/", 1)[-1]
+            found = self._find_skill_in_repo_tree(repo, slug) or self._find_repo_root_skill(repo)
+            if found:
+                resolved = found[len(repo):].lstrip("/")
+                found_md = self._fetch_file_content(repo, _skill_file_path(resolved), ref=pinned_ref)
+                if found_md is not None:
+                    skill_dir, skill_md = resolved, found_md
         if skill_md is None:
             return None
+        skill_path = skill_dir
         referenced = _referenced_support_paths(skill_md)
         if referenced is None:
             return None
@@ -388,6 +407,7 @@ class GitHubSource(SkillSource):
         if (split := _split_repo_id(identifier)) is None:
             return None
         repo, skill_path = split[0], split[1].rstrip("/")
+        refuse_install(identifier, "github")
         content = self._fetch_file_content(repo, _skill_file_path(skill_path))
         if not content:
             return None
@@ -543,6 +563,13 @@ class GitHubSource(SkillSource):
             if path.endswith(skill_md_suffix) or path == skill_md_suffix[1:]:
                 return f"{repo}/{path[: -len('/SKILL.md')]}"
             skill_dirs.append(path[: -len("SKILL.md")].rstrip("/"))
+        # Some catalog titles prefix the repo/owner (vercel-react-best-practices
+        # -> skills/react-best-practices). Accept only an unambiguous suffix match.
+        requested = skill_name.lower()
+        fuzzy = [d for d in dict.fromkeys(skill_dirs)
+                 if requested.endswith("-" + d.rsplit("/", 1)[-1].lower())]
+        if len(fuzzy) == 1:
+            return f"{repo}/{fuzzy[0]}"
         # A single-skill repo may keep it in a generic dir (``skills/SKILL.md``) no slug matches; a lone
         # NAMED dir (``skills/bar``) is another skill, and a lone root SKILL.md is ``_find_repo_root_skill``'s.
         return f"{repo}/{skill_dirs[0]}" if skill_dirs in (["skills"], [".agents/skills"], [".claude/skills"]) else None

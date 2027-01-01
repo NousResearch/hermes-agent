@@ -44,6 +44,13 @@ vi.mock('@/hermes', async importOriginal => {
   }
 })
 
+// The everything-flow asks each other machine for its own version (`@/api/system`) and updates
+// only the ones behind; here every machine answers that an update is waiting.
+vi.mock('@/api/system', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  checkHermesUpdate: () => Promise.resolve({ behind: 2, can_apply: true, current_version: '1.0.2', install_method: 'git', update_available: true })
+}))
+
 vi.mock('@/store/gateway-reconnect', () => ({
   reconnectGateway: vi.fn().mockResolvedValue(undefined)
 }))
@@ -643,7 +650,7 @@ describe('backend update wait store (HADESK-425)', () => {
 
       expect(res.ok).toBe(true)
       expect(updateHermesMock).toHaveBeenCalledTimes(1)
-      await vi.waitFor(() => expect(updateAll).toHaveBeenCalledWith({ excludeIds: ['local', 'remote-1'] }))
+      await vi.waitFor(() => expect(updateAll).toHaveBeenCalledWith(expect.objectContaining({ excludeIds: ['local', 'remote-1'] })))
     } finally {
       window.hermesDesktop = prevDesktop
     }

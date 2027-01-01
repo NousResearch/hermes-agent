@@ -1,4 +1,4 @@
-"""Windows-safe stdio configuration.
+"""Windows-safe stdio configuration, and exit messages that survive a lost stdout.
 
 Forces UTF-8 on the Python side and also flips the console's code page to UTF-8 (65001). Both
 matter: Python-level only helps when Python's stdout is a real TTY; code-page flipping lets
@@ -7,10 +7,12 @@ subprocesses and child Python ``print()`` calls agree on encoding.
 
 from __future__ import annotations
 
+import errno
+import functools
 import os
 import sys
 
-__all__ = ["configure_windows_stdio", "is_windows"]
+__all__ = ["configure_windows_stdio", "is_windows", "tolerate_lost_stdout"]
 
 _CONFIGURED = False
 
@@ -18,6 +20,31 @@ _CONFIGURED = False
 def is_windows() -> bool:
     """Return True iff running on native Windows (not WSL)."""
     return sys.platform == "win32"
+
+
+def tolerate_lost_stdout(print_last_lines):
+    """Exit messages print last, and a closed terminal (EIO after SIGHUP) or a reader that left
+    (EPIPE, ``hermes chat -q … | head``) means nobody can read them: drop the message and point
+    stdout at /dev/null so the shutdown flush cannot fail too. Raising made the exit a crash
+    (``crash_class=os_error``) with exit code 120. Any other OSError still raises."""
+
+    @functools.wraps(print_last_lines)
+    def wrapper(*args, **kwargs):
+        try:
+            print_last_lines(*args, **kwargs)
+            if sys.stdout is not None:  # None when the process started without a stdout (``>&-``)
+                sys.stdout.flush()  # a pipe buffers the message: its loss must surface here, not at shutdown
+        except OSError as exc:
+            if exc.errno not in (errno.EIO, errno.EPIPE):
+                raise
+            try:
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(devnull, sys.stdout.fileno())
+                os.close(devnull)
+            except (OSError, ValueError, AttributeError):  # no real fd: drop the stream instead
+                sys.stdout = open(os.devnull, "w", encoding="utf-8")
+
+    return wrapper
 
 
 def _flip_console_code_page_to_utf8() -> None:

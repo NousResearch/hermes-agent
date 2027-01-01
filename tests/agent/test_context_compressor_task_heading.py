@@ -5,8 +5,6 @@ one heading. A leftover ``## Active Task`` section is not disclaimed by SUMMARY_
 so grounding must replace it (and any duplicate task section) rather than prepend a second one.
 """
 
-from unittest.mock import patch
-
 from agent.context_compressor import ContextCompressor, HISTORICAL_TASK_HEADING
 
 _LEGACY_ACTIVE_TASK_HEADING = "## Active Task"
@@ -38,21 +36,8 @@ def test_grounding_collapses_alias_and_duplicate_task_sections():
     assert "stale" not in grounded
 
 
-def test_long_user_request_is_not_quoted_by_summary_model():
-    """Long quotes stall Codex output; the postprocessor preserves source wording."""
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
-        compressor = ContextCompressor(model="test", quiet_mode=True)
-    section = "\n".join(m["content"] for m in compressor._build_summary_prompt(
-        "A long user request", 500, None, "", True
-    ))
-    assert "summarize it in your own words rather than copying long" in section
-    for removed_directive in (
-        "input verbatim — the exact words",
-        "<exact latest user request>",
-        "write the reverse signal verbatim",
-    ):
-        assert removed_directive not in section
-
+def test_grounding_restores_the_verbatim_long_user_request():
+    """The summary model paraphrases long requests; the postprocessor preserves source wording."""
     latest_request = "Please check this issue carefully. " * 20
     generated = (
         f"{HISTORICAL_TASK_HEADING}\nUser asked for an issue check\n\n"

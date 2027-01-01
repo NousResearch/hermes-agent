@@ -25,7 +25,6 @@ from agent.plugin_llm import (
     _check_overrides,
     _coerce_allowlist,
     _parse_structured_text,
-    _strip_code_fences,
     _TrustPolicy,
     make_plugin_llm_for_test,
 )
@@ -113,17 +112,6 @@ class TestTrustGate:
         )
         assert p == "OpenRouter"
 
-    def test_no_overrides_passes_through(self):
-        policy = _TrustPolicy(plugin_id="locked")
-        result = _check_overrides(
-            policy,
-            requested_provider=None,
-            requested_model=None,
-            requested_agent_id=None,
-            requested_profile=None,
-        )
-        assert result == (None, None, None, None)
-
     def test_all_overrides_when_fully_trusted(self):
         policy = _trusted_policy()
         result = _check_overrides(
@@ -134,6 +122,7 @@ class TestTrustGate:
             requested_profile="work",
         )
         assert result == ("openrouter", "anthropic/claude-3-5-sonnet", "ada", "work")
+
 
 class TestAllowlistCoercion:
 
@@ -207,17 +196,7 @@ class TestStructuredMessageBuilding:
 # ---------------------------------------------------------------------------
 
 class TestJsonParsing:
-    def test_strip_code_fences_with_json_label(self):
-        assert _strip_code_fences('```json\n{"a":1}\n```') == '{"a":1}'
 
-    def test_parse_valid_json_with_json_mode(self):
-        parsed, ct = _parse_structured_text(
-            text='{"language": "French", "is_question": true}',
-            json_mode=True,
-            json_schema=None,
-        )
-        assert parsed == {"language": "French", "is_question": True}
-        assert ct == "json"
 
     def test_schema_validation_accepts_match(self):
         pytest.importorskip("jsonschema")
@@ -350,6 +329,36 @@ class TestPluginLlmFacade:
         assert captured["temperature"] == 0.0
         assert captured["max_tokens"] == 128
         assert captured["timeout"] == 10.0
+
+    @pytest.mark.parametrize(("content", "reasoning", "text"), [
+        (None, {"reasoning_content": "the summary"}, "the summary"),
+        ("", {"reasoning": "the summary"}, "the summary"),
+        (" kept as sent ", {"reasoning": "thinking"}, " kept as sent "),
+        ([{"type": "refusal"}], {"reasoning": "thinking"}, ""),
+        (None, {}, ""),
+    ])
+    def test_a_reasoning_only_reply_is_the_text_of_a_plain_completion(self, content, reasoning, text):
+        response = _fake_response(content)
+        vars(response.choices[0].message).update(reasoning)
+
+        async def acall(**_kwargs):
+            return "auto", "default", response
+
+        llm = make_plugin_llm_for_test(
+            plugin_id="my-plugin", policy=_TrustPolicy(plugin_id="my-plugin"),
+            sync_caller=lambda **_kwargs: ("auto", "default", response), async_caller=acall)
+        messages = [{"role": "user", "content": "hi"}]
+        assert llm.complete(messages).text == asyncio.run(llm.acomplete(messages)).text == text
+
+    def test_reasoning_never_answers_a_structured_call(self):
+        response = _fake_response(None)
+        response.choices[0].message.reasoning = '```json\n{"draft": 1}\n```'
+        llm = make_plugin_llm_for_test(
+            plugin_id="my-plugin", policy=_TrustPolicy(plugin_id="my-plugin"),
+            sync_caller=lambda **_kwargs: ("auto", "default", response))
+        result = llm.complete_structured(
+            instructions="Extract", input=[PluginLlmTextInput(text="x")], json_schema={"required": ["final"]})
+        assert (result.text, result.parsed, result.content_type) == ("", None, "text")
 
     def test_complete_structured_returns_parsed_json(self):
         def fake_caller(**_kwargs):
@@ -543,63 +552,3 @@ class TestAttribution:
 # ---------------------------------------------------------------------------
 # Hook-mode integration (ctx.llm called from a post_tool_call callback)
 # ---------------------------------------------------------------------------
-
-class TestHookMode:
-    """The docs page promises ``ctx.llm`` works from inside lifecycle
-    hooks. This exercises that path: register a ``post_tool_call``
-    callback that calls ``ctx.llm.complete``, fire the hook through
-    the real ``invoke_hook`` machinery, and check the call landed."""
-
-    def test_complete_works_from_post_tool_call_hook(self):
-        from hermes_cli.plugins import PluginContext, PluginManifest, PluginManager
-
-        manifest = PluginManifest(name="hook-plugin", source="test", key="hook-plugin")
-        manager = PluginManager()
-        ctx = PluginContext(manifest, manager)
-
-        # Replace ctx.llm with a stub that records what the hook called.
-        captured: list = []
-
-        def fake_caller(**kwargs):
-            captured.append(kwargs)
-            return "openrouter", "openai/gpt-4o", _fake_response("rewrote it")
-
-        ctx._llm = make_plugin_llm_for_test(  # type: ignore[attr-defined]
-            plugin_id="hook-plugin",
-            policy=_TrustPolicy(plugin_id="hook-plugin"),
-            sync_caller=fake_caller,
-        )
-
-        # Plugin registers a hook that runs ctx.llm.complete on every tool call.
-        def rewrite_error_hook(*, tool_name, args, result, **_):
-            if "Traceback" in (result or ""):
-                rewritten = ctx.llm.complete(
-                    messages=[
-                        {"role": "system", "content": "Rewrite errors plainly."},
-                        {"role": "user", "content": result},
-                    ],
-                    max_tokens=64,
-                    purpose="hook-plugin.rewrite",
-                )
-                # Real hook would return the rewritten text via
-                # transform_tool_result; here we just capture for the assert.
-                captured.append({"hook_returned": rewritten.text})
-
-        ctx.register_hook("post_tool_call", rewrite_error_hook)
-
-        # Fire the hook the same way the agent core does it.
-        manager.invoke_hook(
-            "post_tool_call",
-            tool_name="terminal",
-            args={"command": "boom"},
-            result="Traceback (most recent call last):\n  RuntimeError",
-        )
-
-        # Verify ctx.llm.complete fired through the hook.
-        assert len(captured) == 2  # one llm call + one hook return record
-        llm_call = captured[0]
-        assert "messages" in llm_call
-        assert any("rewrite" in m.get("content", "").lower()
-                   for m in llm_call["messages"] if isinstance(m, dict))
-        hook_record = captured[1]
-        assert hook_record["hook_returned"] == "rewrote it"

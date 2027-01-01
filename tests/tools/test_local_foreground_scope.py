@@ -19,6 +19,7 @@ from typing import cast
 import pytest
 
 from gateway import systemd_scope
+from hermes_cli._subprocess_compat import agent_job_prefix
 from terminal_backends import process_registry
 from terminal_backends import local as local_env
 
@@ -88,7 +89,7 @@ def test_gateway_command_is_wrapped_recorded_and_given_the_bus_env(monkeypatch, 
 
     argv, kwargs = seen["argv"], seen["kwargs"]
     if case not in ("scoped", "private_bus"):
-        assert argv == ["/bin/bash", "-c", "true"]
+        assert argv == [*agent_job_prefix(), "/bin/bash", "-c", "true"]
         assert getattr(proc, "_hermes_scope_unit", None) is None
         assert kwargs["env"] == local_env._make_run_env(env.env)
         assert local_env._foreground_scope_issued is False  # nothing for the host-exit sweep
@@ -101,7 +102,7 @@ def test_gateway_command_is_wrapped_recorded_and_given_the_bus_env(monkeypatch, 
     assert argv[0].endswith("systemd-run")
     # systemd-run reaches the user manager, but the command keeps the bus it was given.
     own_bus = ["env", "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/xfce-bus"] if case == "private_bus" else []
-    assert argv[argv.index("--") + 1:] == [*own_bus, "/bin/bash", "-c", "true"]
+    assert argv[argv.index("--") + 1:] == [*own_bus, *agent_job_prefix(), "/bin/bash", "-c", "true"]
     properties = [argv[i + 1] for i, token in enumerate(argv) if token == "--property"]
     assert "MemoryAccounting=yes" in properties
     # Own cgroup, but no background-worker cap: a big foreground build must not be OOM-killed.

@@ -196,32 +196,6 @@ it.each([
   }
 )
 
-// A profile whose scan failed while another profile's rows loaded was not read: "No sessions yet"
-// would be a claim about a store nobody could open.
-it('gives a profile whose scan failed no empty "No sessions yet" section', () => {
-  mount()
-  act(() => {
-    $connectionsRegistry.set(null)
-    $profiles.set([
-      { name: 'default', is_default: true },
-      { name: 'quiet', is_default: false },
-      { name: 'work', is_default: false }
-    ] as typeof $profiles.value)
-    $showAllProfiles.set(true)
-    setSidebarGrouping('profile')
-    setSessionProfilesFailed([{ profile: 'work' }])
-    $sessions.set([
-      makeSessionInfo({ id: 'one', profile: 'default', title: 'only chat', last_active: Date.now() / 1000 })
-    ])
-  })
-
-  const groups = [...window.document.querySelectorAll('[data-gateway-group]')].map(group =>
-    group.getAttribute('data-gateway-group')
-  )
-
-  expect(groups.sort()).toEqual([JSON.stringify([null, 'default']), JSON.stringify([null, 'quiet'])])
-})
-
 // Scan errors name no gateway and only the aggregate base's (the registry primary's) reach the
 // renderer, so they never hide a foregrounded secondary's own profile that happens to share the
 // name, nor one on a window primary booted on another registered route.

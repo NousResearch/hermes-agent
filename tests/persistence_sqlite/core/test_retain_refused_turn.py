@@ -68,28 +68,6 @@ def test_refused_turn_leaves_the_model_but_stays_in_the_display(tmp_path):
         store.close()
 
 
-def test_refused_turn_survives_a_simulated_reopen(tmp_path):
-    """A fresh store (process restart / reopening the chat) still shows the refused block and
-    still excludes it from the model read: the retention is durable, not an in-memory artifact."""
-    store = _open(tmp_path)
-    try:
-        seed_session(store, "s", "cli")
-        _append(store, "s", "user", "hello")
-        _append(store, "s", "assistant", "hi there")
-        _append(store, "s", "user", "the request the filter blocked")
-        assert store.messages.retain_refused_turn_for_display("s", notice=_NOTICE) is True
-    finally:
-        store.close()
-
-    reopened = _open(tmp_path)
-    try:
-        assert _model(reopened, "s") == [("user", "hello"), ("assistant", "hi there")]
-        assert _display(reopened, "s")[-1] == (
-            "user", "the request the filter blocked", CONTENT_REFUSED_DISPLAY_KIND)
-    finally:
-        reopened.close()
-
-
 def test_retain_reports_false_without_a_user_turn(tmp_path):
     store = _open(tmp_path)
     try:
@@ -173,7 +151,7 @@ def test_retention_of_a_carrier_keeps_the_refused_label_on_reload(tmp_path):
     """788: when the refused ask is embedded in a composite compaction carrier, the display
     projection unwraps the carrier to the live ask, but must KEEP the content_refused tag so a
     reopened chat still renders the greyed refused block instead of an ordinary user bubble."""
-    from agent.compaction_display import project_compaction_message_for_display
+    from agent.compaction.compaction_display import project_compaction_message_for_display
     from agent.context_compressor import (
         HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER)
 

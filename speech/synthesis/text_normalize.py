@@ -151,12 +151,18 @@ _HASH_PREFIX_HEX_RE = re.compile(
 _HEX_RUN_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{7,64}(?![0-9a-fA-F])")
 _IDENTIFIER_TOKEN_RE = re.compile(r"[A-Za-z0-9_./~@-]+")
 _DATE_TOKEN_RE = re.compile(r"\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?")
+_PHONE_TOKEN_RE = re.compile(r"(?:1[-.])?\d{3}[-.]\d{3}[-.]\d{4}\.?")
 
 
 def _is_dense_identifier(token: str) -> bool:
     """True for a machine token a voice would spell out character by character."""
     if "@" in token or _DATE_TOKEN_RE.fullmatch(token):
         return False  # email addresses, dates ("2026-09-28", "2026/06/02")
+    if _PHONE_TOKEN_RE.fullmatch(token):
+        return False  # phone numbers ("941-555-8319", "1-800.555.3135"); the two
+        # hyphens ARE the format, not an identifier — TTS backends speak them.
+        # One trailing period (sentence-final) is tolerated, matching speech-text.ts;
+        # "…" trailing dots stay identifier-silenced so both twins agree.
     if token.startswith(("~/", "./", "../", "/")):
         return True  # filesystem paths
     if "/" in token and (_FILENAME_EXT_RE.search(token) or any(char.isdigit() for char in token)):
@@ -248,8 +254,8 @@ def smooth_whitespace_for_tts(text: str) -> str:
 _THINK_BLOCK_RE = re.compile(r"<think[\s>].*?</think>", flags=re.DOTALL | re.IGNORECASE)
 _THINK_BLOCK_OPEN_RE = re.compile(r"<think[\s>].*\Z", flags=re.DOTALL | re.IGNORECASE)
 
-# run_agent.py's turn-end file-mutation verifier footer (a ``⚠️ File-mutation verifier:``
-# header line plus indented ``•`` bullets) is a UI affordance, not speech.
+# The retired turn-end file-mutation verifier footer (a ``⚠️ File-mutation verifier:`` header
+# plus indented ``•`` bullets) still sits in replies stored before its removal: never speak it.
 _VERIFIER_FOOTER_RE = re.compile(r"^\s*⚠️?\s*File-mutation verifier:.*(?:\n[ \t]+•.*)*", flags=re.MULTILINE)
 
 

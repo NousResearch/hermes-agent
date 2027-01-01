@@ -73,6 +73,7 @@ class CanonicalBotDeliverParams(Params):
     session_id: str | None = None
     author: dict[str, JsonValue] | None = None
     notification_category: str | None = None
+    presentation: str | None = None  # 'notice': a producer's (cron's) delivery; none: a person's words
 
 
 class CanonicalBotCancelParams(Params):

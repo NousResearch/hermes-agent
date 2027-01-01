@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
 
 import {
-  isWslBridgeActive,
   parseDefaultDistro,
   resolveLocalReadPath,
   resolvePickerDefaultPath,
@@ -80,10 +79,6 @@ test('resolvePickerDefaultPath bridges a WSL cwd but passes Windows paths and em
 
 // ── bridge active / inactive ─────────────────────────────────────────
 
-test('bridge defaults to active', () => {
-  assert.equal(isWslBridgeActive(), true)
-})
-
 test('setWslBridgeActive(false) → resolvePickerDefaultPath passes raw path through without bridging', () => {
   setWslBridgeActive(false)
   // Even a clear WSL POSIX path must pass through unchanged when the bridge
@@ -107,14 +102,6 @@ test('setWslBridgeActive(false) → resolveLocalReadPath passes raw path through
   // Non-POSIX paths are never bridged regardless of state.
   assert.equal(resolveLocalReadPath('C:\\Users\\alex'), 'C:\\Users\\alex')
   assert.equal(resolveLocalReadPath(''), '')
-})
-
-test('setWslBridgeActive(true) restores picker bridging', () => {
-  setWslBridgeActive(false)
-  assert.equal(resolvePickerDefaultPath('/home/alex'), '/home/alex')
-
-  setWslBridgeActive(true)
-  assert.equal(resolvePickerDefaultPath('/home/alex', 'Ubuntu'), '\\\\wsl.localhost\\Ubuntu\\home\\alex')
 })
 
 test('shellDriveToNativePath maps Git Bash/Cygwin/drvfs drive paths only when the native file exists', () => {

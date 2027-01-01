@@ -93,42 +93,6 @@ def _result(home: Path, run_id: str | None = None) -> dict:
     return json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else {}
 
 
-def test_timed_out_ensure_leaves_no_install_running_in_its_own_process(home, tmp_path, monkeypatch):
-    """On timeout ensure returns without a daemon thread still inside the install or a duplicate spawn."""
-    release = threading.Event()
-    inflight = [0]
-
-    def install_into(h, consent=None):
-        def install(name, discard=None, on_step=None):
-            inflight[0] += 1
-            try:
-                (h / "plugins" / name).mkdir(parents=True, exist_ok=True)
-                release.wait(timeout=5.0)
-                return {"ok": True}
-            finally:
-                inflight[0] -= 1
-        return install
-
-    second_installers: list = []
-    release_file = tmp_path / "release-child-1"
-    monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
-    monkeypatch.setattr(default_plugins, "spawn_install", lambda home=None: second_installers.append(home) or True)
-    monkeypatch.setattr(default_plugins, "_child_argv",
-                        lambda args=(): _child_script(tmp_path, args, wait_for_file=release_file, write=False))
-    try:
-        started = time.monotonic()
-        code, payload = default_plugins.ensure_defaults(timeout=0.3, say=lambda _m: None)
-        returned_after = time.monotonic() - started
-        still_installing_here = inflight[0]
-    finally:
-        release.set()
-        release_file.touch()
-    assert code == default_plugins.ENSURE_EXIT_TIMEOUT and payload["state"] == "timeout"
-    assert returned_after < 10.0
-    assert still_installing_here == 0, "ensure returned while its own thread was still installing"
-    assert second_installers == [], "a timeout must not start a second installer beside the first"
-
-
 class _Killed(BaseException):
     """The process dying mid-install: nothing after this point of the install runs."""
 

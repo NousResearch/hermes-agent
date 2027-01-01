@@ -17,13 +17,16 @@ import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import List, Optional, Tuple, TYPE_CHECKING
+from typing import Callable, List, Optional, Tuple, TYPE_CHECKING
 
 from hermes_cli.config import cfg_get
+from hermes_cli.plugin_sdk import memory_registration
 from plugins import plugin_loader as _loader
 
 if TYPE_CHECKING:
     from agent.memory_provider import MemoryProvider
+    from cron.execution_identity import CronExecution
+    from hermes_cli.plugin_events import PluginInventory, SubagentEvent
 
 logger = logging.getLogger(__name__)
 
@@ -349,6 +352,10 @@ def _load_provider_from_entry_point(entry_point, *, register_skills: bool = True
         except Exception:
             pass
     collector = None
+    if (collect := memory_registration(loaded)) is not None:
+        collector = _ProviderCollector(entry_point.name, register_skills=register_skills)
+        collect(collector)
+        return collector.provider
     if hasattr(loaded, "register"):
         collector = _ProviderCollector(entry_point.name, register_skills=register_skills)
         collector.collect(loaded.register, source=getattr(loaded, "__file__", None))
@@ -383,11 +390,15 @@ def _load_provider_from_dir(provider_dir: Path, *, register_skills: bool = True,
     if host is not None:
         return _ProviderCollector(name, register_skills=register_skills, manager=manager).collect_in_host(
             host, provider_dir, _module_name(provider_dir, name))
-    mod = _load_package(provider_dir, name)
+    mod = _load_package(provider_dir, name)  # adopts dependencies published since boot (load_plugin_module)
     if mod is None:
         return None
 
     collector = None
+    if (collect := memory_registration(mod)) is not None:
+        collector = _ProviderCollector(name, register_skills=register_skills, manager=manager)
+        collect(collector)
+        return collector.provider
     if hasattr(mod, "register"):
         collector = _ProviderCollector(name, register_skills=register_skills)
         try:
@@ -484,6 +495,16 @@ class _ProviderCollector:
             provider_dir, module_name=module_name, capture="register_memory_provider",
             base_ref="agent.memory_provider:MemoryProvider", ctx=self, before_reload=drop_hooks)
         return self.provider
+
+    def current_cron_execution(self) -> CronExecution | None:
+        return self._plugin_context().current_cron_execution()
+
+    def inventory(self) -> PluginInventory:
+        return self._plugin_context().inventory()
+
+    def register_subagent_observer(self, callback: Callable[[SubagentEvent], None]) -> None:
+        from hermes_cli.plugin_events import _Observer
+        _Observer(callback).attach(self.register_hook)
 
     def register_hook(self, hook_name, callback, *, hold_stream=False):
         context = self._plugin_context()

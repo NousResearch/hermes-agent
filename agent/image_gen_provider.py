@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 VALID_ASPECT_RATIOS: tuple[str, ...] = ("landscape", "square", "portrait")
 DEFAULT_ASPECT_RATIO = "landscape"
+"""The aspect ratio used when a request names none or an unknown one."""
 
 
 class ImageGenProvider(CatalogProviderBase):

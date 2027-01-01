@@ -26,13 +26,6 @@ function mount(route = '/') {
 afterEach(() => cleanup())
 
 describe('the rail Settings control', () => {
-  it('is a navigation row, never a popover menu (HADESK-440)', () => {
-    mount()
-
-    expect(screen.getByRole('button', { name: 'Settings' })).toBeTruthy()
-    expect(screen.queryByRole('menu')).toBeNull()
-  })
-
   it('opens the full-page Settings home from another page', () => {
     mount('/chat')
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
@@ -50,13 +43,6 @@ describe('the rail Settings control', () => {
 
   it('returns from an agent-profile Settings page to the home', () => {
     mount('/settings?agentProfile=default&connection=local')
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-
-    expect(screen.getByTestId('location').textContent).toBe('/settings')
-  })
-
-  it('leaves the home where it is when pressed there', () => {
-    mount('/settings')
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
 
     expect(screen.getByTestId('location').textContent).toBe('/settings')

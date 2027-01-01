@@ -1,0 +1,19 @@
+name: credits
+repo: https://github.com/AlvOps/hermes-credits-plugin
+sha: 295a5e7a482e3c851fabcf05ca012a569d7f969f
+title: Credits
+description: "Live OpenRouter spend in the Hermes Desktop app: the account credit balance, the API-key quota, the usage roll-up, and the focused chat's cost per model — including the calls its explicitly spawned subagents made. Balance and limits come from the gateway's scoped session.account_usage RPC (Hermes resolves the route and credential); spend comes from the plugin's own scoped backend route (dashboard/plugin_api.py) over the profile's conversation store, which it opens in the chat's owning profile. Delegate spend is attributed only through the store's lineage_kind == DELEGATE edges, never by a time bracket, and a delegate's own subagents roll up with it; the row cap is reported rather than hidden. Caches are keyed per connection/profile/session and lock-guarded. No .env reads, no shell.exec, no agent.log scraping, no OpenRouter call of the plugin's own, no borrowed sessions. Estimated costs are marked with a leading ~. Desktop-only renderer half plus a Python half gated by plugins.enabled (without it the pane falls back to the gateway's live session.usage figures). Disclosure — reads the usage records, title and subagent links of the chat you are viewing from that chat's own Hermes profile, read-only, and never its messages. While a chat is open, Hermes itself asks the chat's provider for balance and limits about every two minutes; the plugin sees no API key and sends nothing anywhere. Last-known balances and usage are kept in Desktop's local plugin storage. The Credits pane opens itself each time Desktop starts. Costs marked ~ are estimates."
+requires_hermes: ">=0.23.5"
+maintainer: AlvOps
+tier: community
+category: desktop
+version: "1.2.1"
+docs_url: https://github.com/AlvOps/hermes-credits-plugin#readme
+screenshots:
+  - https://raw.githubusercontent.com/AlvOps/hermes-credits-plugin/295a5e7a482e3c851fabcf05ca012a569d7f969f/assets/credits-pane.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

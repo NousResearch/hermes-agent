@@ -1,5 +1,35 @@
-import { type ProfileRouteOptions, resolveProfileBackendRoute } from './connection-config'
+import {
+  normalizeRemoteBaseUrl,
+  type ProfileRouteOptions,
+  resolveProfileApiRequest,
+  resolveProfileBackendRoute
+} from './connection-config'
+import type { ResolvedConnectionDescriptor } from './connection-registry'
+import type { DesktopRemoteRoute } from './desktop-remote-route'
 import { isStaleLocalGatewayError } from './local-gateway'
+import { checkRouteTransferSource, routeTransferSource } from './transfer-destination'
+
+type RouteOptionsFor = (profile: string | null, request: ProfileApiRouteRequest) => ProfileRouteOptions
+type RemoteRouteFor = (profile: string | null) => DesktopRemoteRoute | null
+
+export function backupSource(profile: string | null, options: RouteOptionsFor, resolve: RemoteRouteFor) {
+  return profileRequestSource(profile, '/api/ops/backup', options, resolve)
+}
+
+/** The backend an unpinned POST of `path` for `profile` goes to right now. */
+export function profileRequestSource(profile: string | null, path: string, options: RouteOptionsFor, resolve: RemoteRouteFor) {
+  const { backendProfile } = resolveProfileApiRequest(profile, path, options(profile, { method: 'POST', path }))
+  const route = resolve(backendProfile)
+  return routeTransferSource(route && route.kind !== 'ssh' ? { ...route, url: normalizeRemoteBaseUrl(route.url) } : route)
+}
+
+export function checkTransferBackend(expected: string | undefined, current: ResolvedConnectionDescriptor) {
+  if (expected === undefined) {
+    return
+  }
+  const remote = current.remoteKind === 'ssh' ? { kind: 'ssh', ssh: current.ssh } : { kind: 'remote', url: current.baseUrl }
+  checkRouteTransferSource(expected, current.mode === 'local' ? null : remote)
+}
 
 export interface ProfileApiFetchOptions {
   body?: unknown

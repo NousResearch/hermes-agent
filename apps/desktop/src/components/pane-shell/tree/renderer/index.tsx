@@ -21,10 +21,12 @@
  */
 
 import { useStore } from '@nanostores/react'
+import type { ReadableAtom } from 'nanostores'
 import { type ReactNode, useEffect } from 'react'
 
 import { useLayoutEditHotkey } from '../../edit-mode'
 import { publishWorkspaceGeometry } from '../../geometry'
+import type { LayoutNode } from '../model'
 import { $layoutTree, trackActiveTreeGroup } from '../store'
 import { useTabKeyHints } from '../tab-key-hint-state'
 import { ZoneEditor } from '../zone-editor'
@@ -35,8 +37,16 @@ import { KeepAlivePanes } from './keep-alive-panes'
 import { NarrowOverlays } from './narrow-overlays'
 import { TreeNode } from './tree-node'
 
-export function LayoutTreeRoot({ children, titlebar = false }: { children?: ReactNode; titlebar?: boolean }) {
-  const tree = useStore($layoutTree)
+interface LayoutTreeRootProps {
+  children?: ReactNode
+  titlebar?: boolean
+  /** The tree to draw when it differs from the saved one (a viewport's view of it, never written
+   *  back). Its zones must keep the saved tree's group ids, so zone actions land on the saved tree. */
+  view?: ReadableAtom<LayoutNode | null>
+}
+
+export function LayoutTreeRoot({ children, titlebar = false, view = $layoutTree }: LayoutTreeRootProps) {
+  const tree = useStore(view)
 
   useLayoutEditHotkey(true)
   useTabKeyHints()

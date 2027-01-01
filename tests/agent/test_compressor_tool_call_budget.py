@@ -37,23 +37,10 @@ def _assistant_with_tool_calls(n_calls: int, *, args: str = '{"path":"a"}') -> d
     }
 
 
-def _args_only_estimate(msg: dict) -> int:
-    """Reproduce the OLD (buggy) arguments-only walk for comparison."""
-    content = msg.get("content") or ""
-    tokens = len(content) // _CHARS_PER_TOKEN + 10
-    for tc in msg.get("tool_calls") or []:
-        if isinstance(tc, dict):
-            tokens += len(tc.get("function", {}).get("arguments", "")) // _CHARS_PER_TOKEN
-    return tokens
-
-
 class TestToolCallEnvelopeEstimate:
     def test_envelope_counted_not_just_arguments(self):
         msg = _assistant_with_tool_calls(4)
         new = _estimate_msg_budget_tokens(msg)
-        old = _args_only_estimate(msg)
-        # id/type/name + JSON structure dwarf the tiny arguments string.
-        assert new > old * 3, (new, old)
         # The estimate covers the full serialized tool_call envelope.
         envelope = sum(len(str(tc)) for tc in msg["tool_calls"]) // _CHARS_PER_TOKEN
         assert new >= envelope

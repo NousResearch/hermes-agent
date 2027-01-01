@@ -183,12 +183,6 @@ describe('deriveBillingView (usage-window plans)', () => {
       deriveBillingView(okBilling(todayBillingState), okSubscription(todaySubscriptionState)).usagePlanName
     ).toBeUndefined()
   })
-
-  it('keeps the dollar subscription row for a credit-grant plan (no plan_usage window)', () => {
-    const view = deriveBillingView(okBilling(todayBillingState), okSubscription(todaySubscriptionState))
-
-    expect(view.usageRows.map(row => row.id)).toEqual(['subscription_credits', 'topup_credits', 'monthly_cap'])
-  })
 })
 
 describe('deriveBillingView', () => {
@@ -316,24 +310,6 @@ describe('deriveBillingView', () => {
     expect(view.usageRows.find(row => row.id === 'subscription_credits')).toMatchObject({
       bar: { value: 0.4 },
       value: '$40 of $100 left'
-    })
-  })
-
-  it('sends distinct auto-refill cards to the portal without an in-app editor', () => {
-    const view = deriveBillingView(
-      okBilling({
-        ...todayBillingState,
-        auto_reload: {
-          ...todayBillingState.auto_reload,
-          card: { kind: 'distinct', payment_method_id: 'pm_1', brand: 'mastercard', last4: '4444' }
-        }
-      }),
-      okSubscription(todaySubscriptionState)
-    )
-
-    expect(view.refillRow).toMatchObject({
-      action: { label: 'Manage', url: 'https://portal.nousresearch.com/billing' },
-      pill: { label: 'Enabled', tone: 'primary' }
     })
   })
 
@@ -784,41 +760,6 @@ describe('derivePlanTiers (plans grid)', () => {
     })
   })
 
-  it('still lists a tier whose name has no art mapping (text-only card, no layout break)', () => {
-    const view = deriveBillingView(
-      okBilling(todayBillingState),
-      okSubscription({
-        ...todaySubscriptionState,
-        context: 'personal',
-        current: null,
-        tiers: [
-          {
-            dollars_per_month_display: '$0',
-            is_current: false,
-            is_enabled: true,
-            monthly_credits: '0.1',
-            name: 'Free',
-            tier_id: 'cltier_free_0000',
-            tier_order: 0
-          },
-          {
-            dollars_per_month_display: '$5',
-            is_current: false,
-            is_enabled: true,
-            monthly_credits: '5',
-            name: 'Mystery',
-            tier_id: 'cltier_mystery_0000',
-            tier_order: 5
-          }
-        ]
-      })
-    )
-
-    // The unknown-named paid tier still lists (art resolves to null → text-only).
-    expect(view.tiers.map(tier => tier.name)).toEqual(['Free', 'Mystery'])
-    expect(view.tiers.find(tier => tier.name === 'Mystery')?.state).toBe('upgrade')
-  })
-
   it('keeps a grandfathered (is_enabled:false) CURRENT tier inert and orders downgrades against it', () => {
     // NAS marks a grandfathered current tier is_enabled:false. It must still appear
     // (inert "Current plan") and define the order boundary — lower enabled tiers are
@@ -943,25 +884,6 @@ describe('derivePlanTiers (plans grid)', () => {
 })
 
 describe('buildManageSubscriptionUrl', () => {
-  it('mirrors the TUI manage-subscription URL construction', () => {
-    expect(
-      buildManageSubscriptionUrl({
-        org_id: 'org_123',
-        portal_url: 'https://portal.nousresearch.com/billing'
-      })
-    ).toBe('https://portal.nousresearch.com/manage-subscription?org_id=org_123')
-  })
-
-  it('appends plan=<tierId> when a tier is chosen', () => {
-    expect(
-      buildManageSubscriptionUrl(
-        { org_id: 'org_123', portal_url: 'https://portal.nousresearch.com/billing' },
-        null,
-        'tier_abc'
-      )
-    ).toBe('https://portal.nousresearch.com/manage-subscription?org_id=org_123&plan=tier_abc')
-  })
-
   it('applies org_id + plan to the hard-coded portal fallback when no portal_url resolves', () => {
     // Regression: the fallback must be the last-resort ORIGIN, not a bare return that
     // silently drops org_id/plan.

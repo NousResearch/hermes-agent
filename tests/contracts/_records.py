@@ -59,6 +59,7 @@ SESSION_RECORD_DEFAULTS: dict[str, Any] = {
     "last_activity_at": None,
     "last_activity_description": None,
     "last_activity_provenance": None,
+    "turn_started_at": None,
     "handoff_state": None,
     "handoff_platform": None,
     "handoff_error": None,

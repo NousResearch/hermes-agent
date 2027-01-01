@@ -24,7 +24,8 @@
  *     transcript oracle. The packaged app is pointed at THIS checkout's
  *     Python backend (HERMES_DESKTOP_HERMES_ROOT = repo root, selected PM interpreter), so
  *     this proves the packaged Electron shell + renderer, not a bundled
- *     backend/runtime install.
+ *     backend/runtime install. For Light, a separately sandboxed backend
+ *     is reached only through the connection form, never a local override.
  *
  * No packaged build: skipped with a reason locally; FAILS when CI is set and
  * HERMES_E2E_REQUIRE_PACKAGED=1 (the CI step that builds the pack sets it).
@@ -40,6 +41,7 @@ import * as path from 'node:path'
 import { _electron, type ElectronApplication, expect, type Page, test } from '@playwright/test'
 
 import {
+  backendProcesses,
   coreAppEnv,
   createCoreSandbox,
   currentSessionId,
@@ -53,6 +55,7 @@ import {
 } from './harness'
 import { assertTranscriptOracle, installDuplicateSampler } from './oracle'
 import { startScriptedProvider } from './provider'
+import { type RemoteBackend, startRemoteBackend } from './remote-helpers'
 
 const nonce = Math.random()
   .toString(36)
@@ -466,6 +469,19 @@ async function launchPackaged(
   return { app, page, logs }
 }
 
+async function connectLight(page: Page, remote: RemoteBackend): Promise<void> {
+  await test.step('Light offers three paths and connects without a local agent', async () => {
+    await expect(page.getByText('Sign in with Nous Portal', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Other ways to use Hermes', expanded: false }).click()
+    await expect(page.getByText('Run Hermes on this computer', { exact: true })).toBeVisible()
+    await page.getByText('Connect to a self-hosted agent', { exact: true }).click()
+    await page.getByLabel('Hermes gateway URL', { exact: true }).fill(remote.url)
+    await page.getByLabel('Session token', { exact: true }).fill(remote.token)
+    await page.getByRole('button', { name: 'Test connection', exact: true }).click()
+    await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  })
+}
+
 // ─── Specs ──────────────────────────────────────────────────────────────
 
 test('packaged build honours every declared asarUnpack pattern and ships its main entry', async () => {
@@ -487,11 +503,25 @@ test('packaged binary boots against a scripted provider and completes a first ch
   const build = packagedBuildOrSkip()
   const provider = await startScriptedProvider()
   const sandbox = createCoreSandbox('packaged')
-  writeProviderHome(sandbox.hermesHome, provider.url)
+  const light = process.env.HERMES_DESKTOP_VARIANT === 'light'
+  const backend = light ? createCoreSandbox('packaged-backend') : sandbox
+  writeProviderHome(backend.hermesHome, provider.url)
+  let remote: RemoteBackend | undefined
   let app: ElectronApplication | undefined
 
   try {
-    const launched = await launchPackaged(build, coreAppEnv(sandbox), sandbox.root)
+    const env = coreAppEnv(sandbox)
+
+    if (light) {
+      expect(JSON.parse(fs.readFileSync(path.join(build.resources, 'install-stamp.json'), 'utf8')).payload).toBe('light')
+      expect(fs.existsSync(path.join(build.resources, 'agent-payload'))).toBe(false)
+      delete env.HERMES_DESKTOP_HERMES_ROOT
+      delete env.HERMES_DESKTOP_PYTHON
+      delete env.HERMES_DESKTOP_IGNORE_EXISTING
+      remote = await startRemoteBackend(backend)
+    }
+
+    const launched = await launchPackaged(build, env, sandbox.root)
     const { app: electronApp, page, logs } = launched
     app = electronApp
     const ws = recordWebSockets(page)
@@ -502,12 +532,22 @@ test('packaged binary boots against a scripted provider and completes a first ch
       expect(facts, 'launched the packaged app, not a dev tree').toEqual({ isPackaged: true, appPath: build.asarPath })
     })
 
+    if (remote) {
+      await connectLight(page, remote)
+    }
+
     await test.step('boots to an interactive composer', async () => {
       // 60 s, not the harness default 180 s: a warm packaged boot is well under
       // that, and a broken renderer should fail fast with the main-process story.
-      await waitForInteractive(electronApp, page, 60_000).catch(error => {
+      await waitForInteractive(electronApp, page, 60_000, { discoverySplash: light ? 'dismiss' : 'forbid' }).catch(error => {
         throw new Error(`${(error as Error).message}\npackaged main-process log tail:\n${logTail()}`)
       })
+      const decline = page.getByRole('button', { name: 'No thanks', exact: true })
+
+      if (light && (await decline.isVisible())) {
+        await decline.click()
+      }
+
       await installDuplicateSampler(page)
     })
 
@@ -523,11 +563,37 @@ test('packaged binary boots against a scripted provider and completes a first ch
       await expect.poll(() => currentSessionId(page)).not.toBe('')
       const sessionId = await currentSessionId(page)
       await expect
-        .poll(() => storedSessionForMarker(sandbox, 'default', U(1)), { message: 'first turn persisted to state.db' })
+        .poll(() => storedSessionForMarker(backend, 'default', U(1)), { message: 'first turn persisted to state.db' })
         .toBe(sessionId)
       await expect(page.getByText(`${A(1)} packaged reply`)).toBeVisible()
       await assertTranscriptOracle(page, ws, provider, { sessionId, expectUserMarkers: [U(1)] }, 'packaged first turn')
     })
+
+    if (remote) {
+      const expectRemoteOnly = () => {
+        expect(backendProcesses(sandbox)).toHaveLength(0)
+        expect(fs.existsSync(path.join(sandbox.hermesHome, 'state.db'))).toBe(false)
+      }
+      const sessionId = await currentSessionId(page)
+      const { restart } = remote
+
+      expectRemoteOnly()
+      await electronApp.close()
+      await remote.kill()
+      const reopened = await launchPackaged(build, env, sandbox.root)
+
+      app = reopened.app
+
+      await test.step('Retry on a slow Light launch reopens the saved conversation', async () => {
+        await reopened.page.getByRole('button', { name: 'Retry', exact: true }).click()
+        await restart()
+        await waitForInteractive(reopened.app, reopened.page, 60_000)
+        await expect(reopened.page.getByText(`${A(1)} packaged reply`)).toBeVisible({ timeout: 15_000 })
+        expect(await currentSessionId(reopened.page)).toBe(sessionId)
+      })
+
+      expectRemoteOnly()
+    }
   } finally {
     await app?.close().catch(() => undefined)
 
@@ -538,6 +604,12 @@ test('packaged binary boots against a scripted provider and completes a first ch
       } catch {
         /* already gone */
       }
+    }
+
+    await remote?.kill()
+
+    if (backend !== sandbox) {
+      backend.cleanup()
     }
 
     await provider.close()

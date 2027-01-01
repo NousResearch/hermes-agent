@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 # Reviewed gateway handlers only: listing a command is not permission to run it. Each read was
-# run through its real handler against a local session (website/docs/developer-guide/
+# run through its real handler against a local session (apps/docs/content/en/developer-guide/
 # gateway-command-parity.md); a handler that reads messaging-only state or writes config is not here.
 _READ_COMMANDS = frozenset({'help', 'status', 'context', 'version', 'whoami',
                             'usage', 'insights', 'profile', 'diff', 'memory', 'kanban', 'billing',
@@ -161,9 +161,19 @@ def command_verdict(name, arg=''):
     return 'refused'
 
 
+# Commands whose handler runs an agent on the command's own text inside ``slash.exec`` (not a ``send``
+# the client submits): only these take ``attachments``, and their result always says whether that agent
+# took what the command carried (``attachments_used``: its files, or its expanded ``@`` references).
+# /review hands images to the reviewer natively; /refine's fork takes images, audio and video natively (it
+# has no tools to inspect them) and reads other files as path notes. A client that cannot see what a quick
+# alias resolves to sends its files anyway: any other command refuses them before anything runs.
+_ATTACHMENT_COMMANDS = frozenset({'review', 'refine'})
+
+
 def _parse(params, dispatch):
-    allowed = {'session_id', 'profile', 'name', 'arg'} if dispatch else {'session_id', 'profile', 'command', 'ask_owner'}
-    if (set(params) - allowed or any(not isinstance(v, str) for v in params.values())):
+    allowed = {'session_id', 'profile', 'name', 'arg'} if dispatch else {'session_id', 'profile', 'command', 'ask_owner',
+                                                                       'attachments'}
+    if (set(params) - allowed or any(not isinstance(v, str) for k, v in params.items() if k != 'attachments')):
         raise AuthorityRefusal('invalid_params')
     text = params.get('name', '') if dispatch else params.get('command', '')
     parts = text.strip().lstrip('/').split(None, 1)
@@ -259,17 +269,21 @@ def _skill_directive(name, arg, route):
     from agent.i18n import t
     from agent.skill_commands import (
         build_skill_invocation_message, build_stacked_skill_invocation_message,
-        get_interactive_skill_commands, resolve_slash_key, split_stacked_skill_commands,
+        get_interactive_skill_commands, resolve_slash_key, revoked_command_notice, split_stacked_skill_commands,
     )
     from session_rules.turns import describe_skill_invocation
     skills = get_interactive_skill_commands()
     key = resolve_slash_key(name, skills)
     if key is None:
+        if notice := revoked_command_notice(name):  # typed, or what a quick alias points at
+            return {'type': 'exec', 'output': notice}
         raise AuthorityRefusal('unsupported_command')
     extra, instruction = split_stacked_skill_commands(arg, interactive=True)
     stacked = build_stacked_skill_invocation_message([key, *extra], instruction, task_id=route) if extra else None
     message = stacked[0] if stacked else build_skill_invocation_message(key, arg, task_id=route)
     if not message:
+        if notice := revoked_command_notice(name):
+            return {'type': 'exec', 'output': notice}
         raise AuthorityRefusal('command_unavailable')
     missing = stacked[2] if stacked else []
     return {'type': 'skill', 'name': ', '.join(stacked[1]) if stacked else skills[key]['name'], 'message': message,
@@ -456,6 +470,35 @@ def _notice_only(name):
     return retired_command_notice(name)
 
 
+def _command_event(source, typed, files):
+    from gateway.platforms.base import MessageEvent
+    from gateway.platforms.event import MessageType
+    if not files:
+        return MessageEvent(text=typed, source=source)
+    return MessageEvent(text=typed, source=source, message_type=MessageType.DOCUMENT,
+                        media_urls=[path for path, _mime in files], media_types=[mime for _path, mime in files])
+
+
+async def _command_files(authority, params, canonical, registered):
+    """``slash.exec attachments`` (``prompt.submit``'s ``[{path, mime}]``: image/audio/video staged
+    uploads) -> ``[(path, mime)]`` of immutable retained copies, captured under ``prompt.submit``'s
+    own validation (``session_ingress_media.admit_attachments``, as ``/steer`` does) so no later change to
+    a staging file reaches the agent. Only for a command in ``_ATTACHMENT_COMMANDS``; refused for any
+    other command, so a named file is never dropped silently. Never the session's staged queue.
+    Non-media files ride the command text as ``@file:`` refs; an empty list (a client whose files are all
+    such refs) asks the same question — does the resolved command take files — and carries none."""
+    if params.get('attachments') is None:
+        return []
+    if not registered or canonical not in _ATTACHMENT_COMMANDS:
+        raise AuthorityRefusal('invalid_params', field='attachments',
+                               detail=f'/{canonical} does not take attachments')
+    if params['attachments'] == []:
+        return []
+    from gateway.session_busy_controls import steer_attachments
+    paths, mimes = await steer_attachments(authority, params['attachments'])
+    return list(zip(paths, mimes))
+
+
 def _ask_owner(params):
     """The viewer's ``slash.exec ask_owner`` token, echoed on its command's clarify requests (``owner``)."""
     owner = params.get('ask_owner')
@@ -511,6 +554,8 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         raise AuthorityRefusal('permission_denied')
     if capability != 'session:read':
         authority._require_admission_open()
+    # Checked before ``pre_command`` fires: a refused attachment runs nothing.
+    files = await _command_files(authority, params, canonical, definition is not None)
     if definition is not None and (canonical in _INFO_READS or canonical in _OWNER_COMMANDS
                                    or authority._handle(ref).execution_state == 'idle'):
         await before()  # mid-run the busy dispatcher fires it once it accepts the command (``BUSY_ACCEPTED``)
@@ -533,10 +578,9 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         from gateway.session_cron_commands import run_cron
         return await run_cron(authority, arg)
 
-    from gateway.platforms.base import MessageEvent
     from gateway.session_command_sink import capture
     typed = '/' + canonical + (' ' + arg if arg else '')
-    event = MessageEvent(text=typed, source=live.source)
+    event = _command_event(live.source, typed, files)
     runner = authority.runner
     prompt = None
     # Use the registry's existing busy contract, not a local approximation.
@@ -572,8 +616,10 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         # The client submits the turn with its own durable input id; the gateway never does.
         notice = '\n'.join(filter(None, [*sink.notices, str(output or '')]))
         return {'type': 'send', 'message': prompt, 'display': sink.display or typed,
+                **({'goal_resume': sink.goal_resume} if sink.goal_resume else {}),
                 **({'notice': notice} if notice else {})}
-    return {'type': 'exec', 'output': '\n'.join(filter(None, [*sink.notices, _text(output)]))}
+    used = {'attachments_used': sink.attachments_used} if canonical in _ATTACHMENT_COMMANDS else {}
+    return {'type': 'exec', 'output': '\n'.join(filter(None, [*sink.notices, _text(output)])), **used}
 
 
 def _text(output):

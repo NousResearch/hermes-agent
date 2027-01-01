@@ -85,7 +85,7 @@ def test_fallback_first_request_offloads_old_tool_output():
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
-        patch("agent.compaction_events.publish_prune"),
+        patch("agent.compaction.compaction_events.publish_prune"),
     ):
         agent.run_conversation("next question", conversation_history=history)
 

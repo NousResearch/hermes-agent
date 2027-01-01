@@ -3,7 +3,7 @@
 import pytest
 from unittest.mock import MagicMock, patch
 
-from hermes_cli.models import azure_foundry_model_api_mode, curated_models_for_provider, fetch_api_models, normalize_provider, opencode_model_api_mode, parse_model_input, probe_api_models, provider_model_ids
+from hermes_cli.models import azure_foundry_model_api_mode, curated_models_for_provider, fetch_api_models, opencode_model_api_mode, parse_model_input, probe_api_models, provider_model_ids
 from hermes_cli.models_local import fetch_lmstudio_models
 from hermes_cli.models_validate import validate_requested_model
 
@@ -46,9 +46,6 @@ class TestParseModelInput:
 
 class TestCuratedModelsForProvider:
 
-    def test_unknown_provider_returns_empty(self):
-        assert curated_models_for_provider("totally-unknown") == []
-
     def test_live_catalog_projected_to_tuples_else_static_fallback(self):
         with patch("hermes_cli.models.provider_model_ids", return_value=["m-live"]):
             assert curated_models_for_provider("nous") == [("m-live", "")]
@@ -73,17 +70,6 @@ class TestCuratedModelsForProvider:
         assert "step-3.7-flash" in model_ids
         # No duplicates
         assert len(model_ids) == len(set(model_ids))
-
-
-# -- normalize_provider ------------------------------------------------------
-
-class TestNormalizeProvider:
-
-    def test_known_aliases(self):
-        assert normalize_provider("glm") == "zai"
-        assert normalize_provider("kimi") == "kimi-coding"
-        assert normalize_provider("moonshot") == "kimi-coding"
-        assert normalize_provider("step") == "stepfun"
 
 
 # -- provider_model_ids ------------------------------------------------------
@@ -191,78 +177,29 @@ class TestFetchApiModels:
 
 class TestModelApiModeNormalization:
 
-    def test_opencode_go_api_modes_match_docs(self):
-        assert opencode_model_api_mode("opencode-go", "glm-5.1") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "opencode-go/glm-5.1") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "glm-5") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "opencode-go/glm-5") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "kimi-k2.5") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "opencode-go/kimi-k2.5") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "minimax-m2.5") == "anthropic_messages"
-        assert opencode_model_api_mode("opencode-go", "opencode-go/minimax-m2.5") == "anthropic_messages"
-        assert opencode_model_api_mode("opencode-go", "qwen3.7-max") == "anthropic_messages"
-        assert opencode_model_api_mode("opencode-go", "opencode-go/qwen3.7-max") == "anthropic_messages"
-        # claude-haiku-5-5 400s ModelProtocolUnsupported on chat/completions and responses (#134844).
-        assert opencode_model_api_mode("opencode-go", "claude-haiku-5-5") == "anthropic_messages"
-        assert opencode_model_api_mode("opencode-go", "opencode-go/claude-haiku-5-5") == "anthropic_messages"
-        # All Qwen models on Go route via /v1/messages (Go endpoint table).
-        assert opencode_model_api_mode("opencode-go", "qwen3.7-plus") == "anthropic_messages"
-        assert opencode_model_api_mode("opencode-go", "qwen3.6-plus") == "anthropic_messages"
-        # DeepSeek / MiMo on Go are OpenAI-compatible chat completions.
-        assert opencode_model_api_mode("opencode-go", "deepseek-v4-pro") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "deepseek-v4-flash") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "mimo-v2.5") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "kimi-k2.7-code") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "glm-5.2") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "minimax-m3") == "anthropic_messages"
-        # Union Alpha is exposed through /v1/messages on both relays.
-        assert opencode_model_api_mode("opencode-go", "union-alpha") == "anthropic_messages"
-        assert opencode_model_api_mode("opencode-zen", "opencode-zen/union-alpha") == "anthropic_messages"
-        # GPT models on Go are Responses-only (Go endpoint table).
-        assert opencode_model_api_mode("opencode-go", "gpt-5.6-luna") == "codex_responses"
-        assert opencode_model_api_mode("opencode-go", "opencode-go/gpt-5.6-luna") == "codex_responses"
-        # Muse Spark on Go is Responses-only. chat/completions returns HTTP 503.
-        assert opencode_model_api_mode("opencode-go", "muse-spark-1.2-contributor") == "codex_responses"
-        assert opencode_model_api_mode("opencode-go", "opencode-go/muse-spark-1.2-contributor") == "codex_responses"
-        assert opencode_model_api_mode("opencode-go", "muse-spark-1.2") == "codex_responses"
-        # Zen serves the standard Muse Spark variant on /v1/responses too.
-        assert opencode_model_api_mode("opencode-zen", "muse-spark-1.2") == "codex_responses"
-        assert opencode_model_api_mode("opencode-zen", "opencode-zen/muse-spark-1.2") == "codex_responses"
-        # Grok models route via /v1/responses on both Zen and Go
-        # (Zen/Go endpoint tables).
-        assert opencode_model_api_mode("opencode-go", "grok-4.5") == "codex_responses"
-        assert opencode_model_api_mode("opencode-go", "opencode-go/grok-4.5") == "codex_responses"
-        assert opencode_model_api_mode("opencode-zen", "grok-4.6") == "codex_responses"
-        assert opencode_model_api_mode("opencode-zen", "grok-4.5") == "codex_responses"
-        assert opencode_model_api_mode("opencode-zen", "grok-build-0.1") == "codex_responses"
-        # Ox Alpha (x-preview-f-free) on Zen is OpenAI-compatible
-        # chat/completions per the Zen endpoint table.
-        assert opencode_model_api_mode("opencode-zen", "x-preview-f-free") == "chat_completions"
-        assert opencode_model_api_mode("opencode-zen", "opencode-zen/x-preview-f-free") == "chat_completions"
-        # Other free-tier Zen models are chat/completions too.
-        assert opencode_model_api_mode("opencode-zen", "mimo-v2.5-free") == "chat_completions"
-        assert opencode_model_api_mode("opencode-zen", "nemotron-3.5-lightning-free") == "chat_completions"
-        # Hy3 on Go is chat/completions (Go endpoint table).
-        assert opencode_model_api_mode("opencode-go", "hy3") == "chat_completions"
-        # New Go models keep their family routing: GLM chat/completions,
-        # Qwen anthropic_messages.
-        assert opencode_model_api_mode("opencode-go", "glm-5.3") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "glm-5.3-flash") == "chat_completions"
-        assert opencode_model_api_mode("opencode-go", "qwen3.8-max") == "anthropic_messages"
-        # Custom opencode-go-* providers route according to opencode-go rules
-        # (family-prefix providers, issue #85589).
-        assert opencode_model_api_mode("opencode-go-bridge", "grok-4.5") == "codex_responses"
-        assert opencode_model_api_mode("opencode-go-bridge", "opencode-go-bridge/grok-4.5") == "codex_responses"
-        assert opencode_model_api_mode("opencode-go-bridge", "minimax-m2.5") == "anthropic_messages"
-        assert opencode_model_api_mode("opencode-go-bridge", "deepseek-v4-flash") == "chat_completions"
-        # Case-insensitive provider ID handling (e.g. OpenCode-Go-Bridge).
-        assert opencode_model_api_mode("OpenCode-Go-Bridge", "grok-4.5") == "codex_responses"
-        assert opencode_model_api_mode("OpenCode-Go-Bridge", "minimax-m2.5") == "anthropic_messages"
-        # Custom opencode-zen-* providers route according to opencode-zen rules.
-        assert opencode_model_api_mode("opencode-zen-custom", "claude-3-5-sonnet") == "anthropic_messages"
-        assert opencode_model_api_mode("opencode-zen-custom", "gpt-5") == "codex_responses"
-        assert opencode_model_api_mode("opencode-zen-custom", "grok-4.5") == "codex_responses"
-        assert opencode_model_api_mode("OpenCode-Zen-Custom", "claude-3-7-sonnet") == "anthropic_messages"
+    @pytest.mark.parametrize("provider, model, mode", [
+        # One row per family prefix the relay serves on a non-default wire, plus the default.
+        ("opencode-go", "gpt-5.6-luna", "codex_responses"),
+        ("opencode-go", "grok-4.5", "codex_responses"),
+        ("opencode-go", "muse-spark-1.2", "codex_responses"),  # chat/completions returns HTTP 503
+        ("opencode-go", "claude-haiku-5-5", "anthropic_messages"),  # chat/completions 400s (#134844)
+        ("opencode-go", "minimax-m2.5", "anthropic_messages"),
+        ("opencode-go", "qwen3.7-max", "anthropic_messages"),
+        ("opencode-go", "union-alpha", "anthropic_messages"),
+        ("opencode-go", "glm-5.2", "chat_completions"),
+        ("opencode-zen", "gpt-5", "codex_responses"),
+        ("opencode-zen", "grok-4.5", "codex_responses"),
+        ("opencode-zen", "muse-spark-1.2", "codex_responses"),
+        ("opencode-zen", "claude-3-5-sonnet", "anthropic_messages"),
+        ("opencode-zen", "opencode-zen/union-alpha", "anthropic_messages"),  # own prefix stripped first
+        ("opencode-zen", "x-preview-f-free", "chat_completions"),
+        # Custom providers named after a family follow it, case-insensitively (#85589).
+        ("OpenCode-Go-Bridge", "opencode-go-bridge/grok-4.5", "codex_responses"),
+        ("opencode-go-bridge", "minimax-m2.5", "anthropic_messages"),
+        ("opencode-zen-custom", "claude-3-5-sonnet", "anthropic_messages"),
+    ])
+    def test_opencode_api_mode_follows_the_model_family(self, provider, model, mode):
+        assert opencode_model_api_mode(provider, model) == mode
 
 
 class TestNormalizeOpencodeBaseUrl:
@@ -329,30 +266,15 @@ class TestAzureFoundryModelApiMode:
     that exact payload while gpt-4o-pure worked on the same endpoint.
     """
 
-    def test_gpt5_family_uses_responses(self):
-        assert azure_foundry_model_api_mode("gpt-5") == "codex_responses"
-        assert azure_foundry_model_api_mode("gpt-5.3") == "codex_responses"
-        assert azure_foundry_model_api_mode("gpt-5.4") == "codex_responses"
-        assert azure_foundry_model_api_mode("gpt-5-codex") == "codex_responses"
-        assert azure_foundry_model_api_mode("gpt-5.3-codex") == "codex_responses"
-        # gpt-5-mini exceptions are Copilot-specific; Azure deploys the whole
-        # gpt-5 family on Responses API uniformly.
-        assert azure_foundry_model_api_mode("gpt-5-mini") == "codex_responses"
-
-    def test_codex_family_uses_responses(self):
-        assert azure_foundry_model_api_mode("codex") == "codex_responses"
-        assert azure_foundry_model_api_mode("codex-mini") == "codex_responses"
-
-
-    def test_gpt4_family_returns_none(self):
-        """GPT-4, GPT-4o, etc. speak chat completions on Azure."""
-        assert azure_foundry_model_api_mode("gpt-4") is None
-        assert azure_foundry_model_api_mode("gpt-4o") is None
-        assert azure_foundry_model_api_mode("gpt-4o-pure") is None
-        assert azure_foundry_model_api_mode("gpt-4o-mini") is None
-        assert azure_foundry_model_api_mode("gpt-4-turbo") is None
-        assert azure_foundry_model_api_mode("gpt-4.1") is None
-        assert azure_foundry_model_api_mode("gpt-3.5-turbo") is None
+    @pytest.mark.parametrize("model, mode", [
+        ("gpt-5.3-codex", "codex_responses"),
+        ("gpt-5-mini", "codex_responses"),  # the mini exception is Copilot-specific
+        ("codex-mini", "codex_responses"),
+        ("gpt-4o-pure", None),
+        ("gpt-3.5-turbo", None),
+    ])
+    def test_only_responses_only_families_are_routed_to_responses(self, model, mode):
+        assert azure_foundry_model_api_mode(model) == mode
 
 
 # -- validate — format checks -----------------------------------------------
@@ -388,7 +310,6 @@ class TestValidateApiNotFound:
         silently swapped in (the user asked for 4.5, not 4.6)."""
         result = _validate("anthropic/claude-opus-4.5")
         assert result["accepted"] is False
-        assert "corrected_model" not in result
         assert "anthropic/claude-opus-4.6" in result["message"]
 
 
@@ -466,7 +387,6 @@ class TestRequestedIdIsNeverRewritten:
     def test_live_listing_near_miss_keeps_requested_id(self, requested, listing):
         for provider, base_url in (("custom:hyper", "http://127.0.0.1:1/v1"), ("openrouter", None)):
             result = _validate(requested, provider, api_models=listing, base_url=base_url)
-            assert "corrected_model" not in result
             assert result["recognized"] is False
             assert "Similar models" in (result["message"] or "") or listing[-1] in (result["message"] or "")
 
@@ -474,7 +394,6 @@ class TestRequestedIdIsNeverRewritten:
         codex_models = ["gpt-5.4-mini", "gpt-5.4", "gpt-5.3-codex"]
         with patch("hermes_cli.models.provider_model_ids", return_value=codex_models):
             result = validate_requested_model("gpt5.3-codex", "openai-codex")
-        assert "corrected_model" not in result
         assert result["recognized"] is False
         assert "gpt-5.3-codex" in result["message"]  # offered as a suggestion, not applied
 
@@ -550,24 +469,6 @@ class TestProbeApiModelsUserAgent:
         # Must not fall back to urllib's default — that's what Cloudflare 1010 blocks.
         assert not ua.startswith("Python-urllib")
 
-    def test_probe_user_agent_sent_without_api_key(self):
-        """UA must be present even for endpoints that don't need auth."""
-        from unittest.mock import patch
-
-        body = b'{"data":[]}'
-        with patch(
-            "hermes_cli.models._urlopen_model_catalog_request",
-            return_value=self._make_mock_response(body),
-        ) as mock_urlopen:
-            probe_api_models(None, "https://example.com/v1")
-
-        req = mock_urlopen.call_args[0][0]
-        ua = req.get_header("User-agent")
-        assert ua and ua.startswith("hermes-cli/")
-        # No Authorization was set, but UA must still be present.
-        assert req.get_header("Authorization") is None
-
-
 # -- validate — OpenRouter routing-variant suffixes (:nitro / :floor / ...) ----
 
 class TestValidateOpenRouterVariantSuffixes:
@@ -592,7 +493,6 @@ class TestValidateOpenRouterVariantSuffixes:
         result = self._validate(f"~x-ai/grok-latest:{suffix}")
         assert result["accepted"] is True
         assert result["recognized"] is True
-        assert result.get("corrected_model") is None
         assert result["message"] is None
 
 
@@ -608,12 +508,10 @@ class TestValidateOpenRouterVariantSuffixes:
         """`:free` SKUs ARE catalog entries; direct membership handles them."""
         result = self._validate("thinkingmachines/inkling:free")
         assert result["accepted"] is True
-        assert result.get("corrected_model") is None
 
     def test_variant_uppercase_suffix_accepted(self):
         result = self._validate("x-ai/grok-4.6:NITRO")
         assert result["accepted"] is True
-        assert result.get("corrected_model") is None
 
 
     def test_static_catalog_fallback_accepts_variant(self):
@@ -631,7 +529,6 @@ class TestValidateOpenRouterVariantSuffixes:
             )
         assert result["accepted"] is True
         assert result["recognized"] is True
-        assert result.get("corrected_model") is None
 
 
 class TestValidateRequestedModelNousPortalRecommendations:

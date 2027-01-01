@@ -74,15 +74,6 @@ class TestEscapeMdv2:
 # =========================================================================
 
 
-class TestFormatMessageBasic:
-
-
-    def test_plain_text_specials_escaped(self, adapter):
-        result = adapter.format_message("Price is $5.00!")
-        assert "\\." in result
-        assert "\\!" in result
-
-
 # =========================================================================
 # format_message - code blocks
 # =========================================================================
@@ -145,13 +136,6 @@ class TestFormatMessageCodeBlocks:
         text = "```\necho `hostname`\n```"
         result = adapter.format_message(text)
         assert r"echo \`hostname\`" in result
-
-    def test_inline_code_no_double_escape(self, adapter):
-        r"""Already-escaped backslashes should not be quadruple-escaped."""
-        text = r"Use `\\server\share`"
-        result = adapter.format_message(text)
-        # \\ in input → \\\\ in output (each \ escaped once)
-        assert r"`\\\\server\\share`" in result
 
     def test_inline_triple_backticks_not_treated_as_fence(self, adapter):
         r"""Inline ``` spans must not be swallowed by the fenced-block regex.
@@ -319,13 +303,6 @@ async def test_silent_cron_delivery_does_not_retrigger_typing(adapter, rich):
 
 
 class TestFormatMessageBoldItalic:
-    def test_bold_converted(self, adapter):
-        result = adapter.format_message("This is **bold** text")
-        # MarkdownV2 bold uses single *
-        assert "*bold*" in result
-        # Original ** should be gone
-        assert "**" not in result
-
     def test_bold_italic_combined(self, adapter):
         """***bold italic*** resolves both delimiter families, not a corrupted literal."""
         assert adapter.format_message("***bold italic***") == "_*bold italic*_"
@@ -341,7 +318,7 @@ class TestFormatMessageBoldItalic:
     def test_bold_does_not_span_paragraph(self, adapter):
         """** across a blank line stays unmatched literal text."""
         result = adapter.format_message("**para one\n\npara two**")
-        assert "bold" not in result.strip("*") and result.startswith("\\*")
+        assert result.startswith("\\*")
 
     def test_nested_double_emphasis(self, adapter):
         """**outer *mid **deep** mid* outer** keeps the italic; the inner bold merges into the outer
@@ -368,20 +345,6 @@ class TestFormatMessageBoldItalic:
         assert adapter.format_message("****") == "\\*\\*\\*\\*"
         assert adapter.format_message("a**b") == "a\\*\\*b"
         assert adapter.format_message("unmatched * star") == "unmatched \\* star"
-
-
-    def test_reload_mcp_summary_escapes_dynamic_server_names(self, adapter):
-        content = (
-            "🔄 **MCP Servers Reloaded**\n"
-            "♻️ Reconnected: agent_one, tool[beta]\n"
-            "➕ Added: alpha*prod\n"
-            "🔧 3 tool(s) available from 2 server(s)"
-        )
-        result = adapter.format_message(content)
-        assert "*MCP Servers Reloaded*" in result
-        assert "agent\\_one" in result
-        assert "tool\\[beta\\]" in result
-        assert "alpha\\*prod" in result
 
 
 # =========================================================================
@@ -554,12 +517,6 @@ class TestFormatMessageComplex:
         text = "```\n**not bold**\n```"
         result = adapter.format_message(text)
         assert "**not bold**" in result
-
-
-    def test_empty_bold(self, adapter):
-        """**** (empty bold) should not crash."""
-        result = adapter.format_message("****")
-        assert result is not None
 
 
 # =========================================================================

@@ -320,22 +320,6 @@ class TestTelegramClarifyPromptBinding:
         assert "cid-bind" in adapter._clarify_state
 
     @pytest.mark.asyncio
-    async def test_genuine_tap_on_the_prompt_still_resolves(self):
-        from approval import clarify_gateway as cm
-
-        adapter = _make_adapter()
-        self._ask(adapter)
-        update, _query = self._tap(self.ASK_CHAT_ID, self.ASK_MESSAGE_ID)
-
-        await self._deliver(adapter, update)
-
-        with cm._lock:
-            entry = cm._entries.get("cid-bind")
-        assert entry.event.is_set()
-        assert entry.response == "stop the worker"
-        assert "cid-bind" not in adapter._clarify_state
-
-    @pytest.mark.asyncio
     async def test_prompt_without_a_bound_message_stays_answerable(self):
         """A send that reported no message id leaves nothing to match — resolve rather than
         strand the prompt, since no caller-controlled input can reach that state."""

@@ -148,16 +148,13 @@ def test_feature_adoption_latches_once_per_install(tmp_path):
         store.record_feature_adoption("not_a_feature", "same_day", resource)
 
 
-def test_feature_used_mark_projection_and_disabled_gate(marks):
-    event = SimpleNamespace(kind="mark", name=contract.FEATURE_USED_MARK, data={"feature": "projects"})
+def test_feature_used_mark_and_disabled_gate(marks):
     signals.record_feature_used("projects")
     signals.record_feature_used("nope")
     assert marks.rows == [(contract.FEATURE_USED_MARK, {"feature": "projects"})]
     marks.policy["on"] = False
     signals.record_feature_used("projects")
     assert len(marks.rows) == 1
-    projected = signals.feature_used_counter(event)
-    assert projected in (None, (contract.FEATURE_USED_MARK, {"feature": "projects"}))
 
 
 # ---- provider setup ----

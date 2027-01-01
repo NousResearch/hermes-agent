@@ -9,17 +9,15 @@ import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { Loader2 } from '@/lib/icons'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { notifyError } from '@/store/notifications'
-import {
-  $deviceConsents,
-  answerDeviceConsent,
-  type DeviceConsentChoice,
-  type DeviceConsentRequest
-} from '@/store/user-device'
+import { profileLabel } from '@/store/profile'
+import { $deviceConsents, answerDeviceConsent, type DeviceConsentRequest } from '@/store/user-device'
 
 /**
- * "Run on your computer?" — the consent card `device.authorize` parks in Ask every time mode,
- * one per pending tool call of the chat on screen. Allow asks Electron main to mint the grant.
+ * "Let <agent> use this computer?": the card a remote agent's first reach for this computer parks in its chat,
+ * once per agent. Allow turns it On for that agent, Don't allow turns it Off (the agent's page switches it back).
  */
 export const DeviceConsentStack: FC = () => {
   const sessionId = useStore(useSessionView().$runtimeId)
@@ -39,28 +37,44 @@ export const DeviceConsentStack: FC = () => {
   )
 }
 
+/** The agent's name as the sidebar shows it, and the saved connection it runs on. */
+function useAgentNames({ agent }: DeviceConsentRequest): { machine: string; name: string } {
+  const roster = useStore($fleetRoster)
+  const registry = useStore($connectionsRegistry)
+  const profile = agent.profile || 'default'
+
+  const row = roster?.agents.find(
+    entry => entry.connectionId === agent.connectionId && (entry.targetProfile || entry.profile) === profile
+  )
+
+  const machine =
+    registry?.connections.find(entry => entry.id === agent.connectionId)?.label || row?.connectionLabel || ''
+
+  return {
+    machine,
+    name:
+      row?.profileMetadata?.title || profileLabel({ display_name: row?.profileMetadata?.display_name, name: profile })
+  }
+}
+
 function DeviceConsentCard({ request }: { request: DeviceConsentRequest }) {
   const { t } = useI18n()
   const copy = t.assistant.approval.device
-  const [submitting, setSubmitting] = useState<DeviceConsentChoice | null>(null)
+  const { machine, name } = useAgentNames(request)
+  const [submitting, setSubmitting] = useState<'allow' | 'deny' | null>(null)
+  const summary = request.summary.trim()
 
-  const respond = async (choice: DeviceConsentChoice) => {
-    setSubmitting(choice)
+  const respond = async (allowed: boolean) => {
+    setSubmitting(allowed ? 'allow' : 'deny')
 
     try {
-      if (!(await answerDeviceConsent(request, choice))) {
-        throw new Error(copy.sendFailed)
-      }
-
-      triggerHaptic(choice === 'deny' ? 'cancel' : 'submit')
+      await answerDeviceConsent(request, allowed)
+      triggerHaptic(allowed ? 'submit' : 'cancel')
     } catch (error) {
-      notifyError(error, copy.sendFailed)
+      notifyError(error, copy.askFailed)
       setSubmitting(null)
     }
   }
-
-  const busy = submitting !== null
-  const detail = request.detail.trim()
 
   return (
     <article
@@ -68,35 +82,27 @@ function DeviceConsentCard({ request }: { request: DeviceConsentRequest }) {
       data-request-id={request.requestId}
       data-slot="device-consent-card"
     >
-      <div className="flex items-center gap-2 px-2.5 pt-2 text-xs text-(--ui-text-secondary)">
+      <div className="flex items-center gap-2 px-2.5 pt-2 text-xs font-medium text-(--ui-text-primary)">
         <Codicon name="device-desktop" size="0.875rem" />
-        <span>{copy.title}</span>
-        <span className="ml-auto font-mono text-[0.6875rem] text-(--ui-text-tertiary)">{request.tool}</span>
+        <span>{copy.askTitle(name, machine || copy.badge)}</span>
       </div>
       <div className="grid gap-1.5 px-2.5 py-2 text-xs leading-relaxed">
-        {request.summary.trim() && (
-          <p className="m-0 min-w-0 break-words text-(--ui-text-primary)">{request.summary.trim()}</p>
-        )}
-        {/* The full command / path / patch: scrolls, never truncated. */}
-        {detail && detail !== request.summary.trim() && (
-          <pre
-            className="m-0 max-h-48 min-w-0 overflow-auto rounded-md border border-(--ui-stroke-tertiary) px-2 py-1.5 font-mono text-[0.6875rem] whitespace-pre-wrap break-words text-(--ui-text-primary)"
-            data-slot="device-consent-detail"
-            tabIndex={0}
+        {summary && (
+          <p
+            className="m-0 min-w-0 break-words font-mono text-[0.6875rem] text-(--ui-text-primary)"
+            data-slot="device-consent-summary"
           >
-            {detail}
-          </pre>
+            {summary}
+          </p>
         )}
+        <p className="m-0 min-w-0 text-(--ui-text-secondary)">{copy.askBody}</p>
       </div>
       <div className="flex items-center justify-end gap-1.5 px-2 pb-2 pt-1" data-slot="device-consent-actions">
-        <Button disabled={busy} onClick={() => void respond('deny')} size="sm" variant="text">
+        <Button disabled={submitting !== null} onClick={() => void respond(false)} size="sm" variant="text">
           {submitting === 'deny' ? <Loader2 className="size-3 animate-spin" /> : copy.deny}
         </Button>
-        <Button disabled={busy} onClick={() => void respond('session')} size="sm" variant="secondary">
-          {submitting === 'session' ? <Loader2 className="size-3 animate-spin" /> : copy.allowSession}
-        </Button>
-        <Button disabled={busy} onClick={() => void respond('once')} size="sm">
-          {submitting === 'once' ? <Loader2 className="size-3 animate-spin" /> : copy.allowOnce}
+        <Button disabled={submitting !== null} onClick={() => void respond(true)} size="sm">
+          {submitting === 'allow' ? <Loader2 className="size-3 animate-spin" /> : copy.allow}
         </Button>
       </div>
     </article>

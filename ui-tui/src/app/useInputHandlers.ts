@@ -36,6 +36,7 @@ import {
   SENSITIVE_PROMPTS
 } from './overlayStore.js'
 import { togglePasteSections } from './pasteStore.js'
+import { handlePromptSuggestionKey } from './promptSuggestionStore.js'
 import { respondToServerRequest } from './serverRequestStore.js'
 import { turnController } from './turnController.js'
 import { patchTurnState } from './turnStore.js'
@@ -153,7 +154,10 @@ function runDoubleEsc(o: {
   // swallow discarding an unsent draft. The interrupt does NOT — an approval/clarify overlay owns
   // Esc/Ctrl+C until answered, so it only fires with no overlay up.
   if (escAction === 'interrupt' && live.sid && !isBlocked) {
-    void turnController.interruptTurn({ appendMessage: actions.appendMessage, gw, sid: live.sid, sys: actions.sys })
+    void turnController.interruptTurn(
+      { appendMessage: actions.appendMessage, gw, sid: live.sid, sys: actions.sys },
+      { userStop: true }
+    )
 
     return true
   }
@@ -251,6 +255,26 @@ export function handleEscBacktrack(
   }
 
   return runBacktrackEsc(o)
+}
+
+/** A painted next-prompt suggestion answers Tab/→ first (its Esc hides it and falls through), then
+ * Esc backtrack. True when the key was consumed. */
+function handleLeadKeys(
+  key: Key,
+  composer: Pick<InputHandlerContext['composer'], 'liveInputRef' | 'suggestion'>,
+  o: Parameters<typeof handleEscBacktrack>[0]
+): boolean {
+  const suggestion = o.isVoiceKey ? null : composer.suggestion
+
+  return (
+    handlePromptSuggestionKey(
+      key,
+      suggestion,
+      o.cState.completions.length > 0,
+      o.cActions.setInput,
+      composer.liveInputRef?.current
+    ) || handleEscBacktrack(o)
+  )
 }
 
 /**
@@ -686,7 +710,25 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     []
   )
 
+  const promptOverlay =
+    overlay.approval ||
+    overlay.billing ||
+    overlay.clarify ||
+    overlay.confirm ||
+    overlay.connection ||
+    overlay.rewind ||
+    overlay.subscription
+
   useInput((ch, key, event) => {
+    const navigateCompletions =
+      (key.upArrow || key.downArrow) && cState.completions.length && cState.input && cState.historyIdx === null
+
+    // A local key can precede TextInput's batched onChange. Cancel a delayed
+    // Enter now, before a paste or restore can send through that window.
+    if (!key.return && cRefs.inputGeneration && (navigateCompletions || !shouldFallThroughForScroll(key))) {
+      cRefs.inputGeneration.current++
+    }
+
     const live = getUiState()
     const isVoiceKey = key.escape && isVoiceToggleKey(key, ch, voice.recordKey)
     const now = Date.now()
@@ -700,7 +742,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       lastEscRef.current = isDouble || isVoiceKey ? 0 : now
     }
 
-    const escHandled = handleEscBacktrack({
+    const leadHandled = handleLeadKeys(key, composer, {
       actions,
       cActions,
       cState,
@@ -713,7 +755,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       live
     })
 
-    if (escHandled) {
+    if (leadHandled) {
       return
     }
 
@@ -730,19 +772,10 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       // answering felt like the prompt had locked the entire UI.  Explicitly
       // skip the prompt-overlay early-return for scroll keys so they fall
       // through to the wheel / PageUp / Shift+arrow handlers below.
-      const promptOverlay =
-        overlay.approval ||
-        overlay.billing ||
-        overlay.clarify ||
-        overlay.confirm ||
-        overlay.connection ||
-        overlay.rewind ||
-        overlay.subscription
-
       const fallThroughForScroll = promptOverlay && shouldFallThroughForScroll(key)
 
       // Default-mode backtrack browses the real transcript: ↑↓/jk scroll it a row.
-      const browseRow = overlay.rewind && !NATIVE_MODE ? browseScrollRow(ch, key) : 0
+      const browseRow = $overlayState.get().rewind && !NATIVE_MODE ? browseScrollRow(ch, key) : 0
 
       if (browseRow) {
         return scrollTranscript(browseRow)
@@ -783,7 +816,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       }
     }
 
-    if (cState.completions.length && cState.input && cState.historyIdx === null && (key.upArrow || key.downArrow)) {
+    if (navigateCompletions) {
       const len = cState.completions.length
 
       cActions.setCompIdx(i => (key.upArrow ? (i - 1 + len) % len : (i + 1) % len))
@@ -953,7 +986,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
           gw: gateway.gw,
           sid: live.sid,
           sys: actions.sys
-        })
+        }, { userStop: true })
       }
 
       // An armed edit whose text was erased: this press cancels it and never exits.

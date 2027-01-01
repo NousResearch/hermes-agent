@@ -254,6 +254,63 @@ async def test_an_overlapping_retry_with_another_key_is_still_refused(owner, fir
 PROMPT = 'HERMES_EPHEMERAL_SYSTEM_PROMPT'  # kept by the rules of a client the gateway did not prove local
 
 
+SECRET = 'sk-never-echoed-4f2a'
+# An alias deriving ``provider`` against a retry sending it (either way): only the owner's provenance differs.
+ROUTE_DERIVED_CASES = [
+    ({'model': 'same-name'}, {'model': 'same-name', 'provider': 'custom'}, 'provider'),
+    ({'model': 'same-name', 'provider': 'custom'}, {'model': 'same-name'}, 'provider'),
+    ({'model': 'same-name'}, {'model': 'same-name', 'provider': 'custom', 'project_id': None}, 'project_id, provider'),
+    # An explicit endpoint skips alias resolution (and its ``model_requested`` stamp): only base_url moved.
+    ({'model': 'same-name'}, {'model': 'same-name', 'base_url': 'http://endpoint-1.invalid/v1'}, 'base_url'),
+    ({'model': 'same-name', 'base_url': 'http://endpoint-1.invalid/v1'}, {'model': 'same-name'}, 'base_url'),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('first, second, changed', [
+    ({'model': 'same-name'}, {'model': 'other-model'}, 'model, model_requested'),
+    ({'model': 'alias-key', 'client_env': {PROMPT: 'P'}}, {'model': 'alias-key', 'client_env': {PROMPT: SECRET}},
+     'client_env'),
+    ({'model': 'm'}, {'model': 'm', 'project_id': None}, 'project_id'),
+    ({'model': 'm', 'project_id': None}, {'model': 'm'}, 'project_id'),
+    ({'model': 'm'}, {'model': 'n', 'project_id': None, 'base_url': f'http://{SECRET}.invalid/v1'},
+     'base_url, model, project_id'),
+    ({'model': 'same-name'}, {'model': 'other-model', 'base_url': 'http://endpoint-1.invalid/v1'},
+     'base_url, model, model_requested'),  # a real model change beside an explicit endpoint stays named
+    *ROUTE_DERIVED_CASES,
+])
+async def test_a_refused_retry_names_every_changed_field_and_no_value(owner, first, second, changed):
+    """The refusal is the client's only clue (#167404): it names each divergent key, an explicit
+    ``null`` against an omitted key included, and never a value (one may be a credential)."""
+    from persistence.core.errors import AuthorityRefusal
+    home, authority, connection = owner
+    _create(authority, connection, _params(home, **first))
+    with pytest.raises(AuthorityRefusal) as refused:
+        _create(authority, connection, _params(home, **second))
+    assert (refused.value.reason, refused.value.field) == ('invalid_params', 'request_id')
+    assert refused.value.detail == f'a resumed request_id must carry the same frozen request; changed: {changed}'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('first, second, changed', [
+    ({'model': 'same-name', 'client_env': {PROMPT: 'P'}}, {'model': 'other-model', 'client_env': {PROMPT: 'Q'}},
+     'model, model_requested, client_env'),
+    *ROUTE_DERIVED_CASES,
+])
+async def test_a_refused_overlapping_retry_names_what_changed_too(owner, first, second, changed):
+    """Both attempts staged before either commits: the losing commit names the fields as a
+    sequential retry does, not a bare ``invalid_params`` (#167404)."""
+    from persistence.core.errors import AuthorityRefusal
+    home, authority, connection = owner
+    first = _stage(authority, connection, _params(home, **first))
+    second = _stage(authority, connection, _params(home, **second))
+    _commit(authority, first)
+    with pytest.raises(AuthorityRefusal) as refused:
+        _commit(authority, second)
+    assert (refused.value.reason, refused.value.field) == ('invalid_params', 'request_id')
+    assert refused.value.detail == f'a resumed request_id must carry the same frozen request; changed: {changed}'
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('first, second', [({PROMPT: 'P'}, {PROMPT: 'Q'}), ({PROMPT: 'P'}, None),
                                            (None, {PROMPT: 'P'}), ({PROMPT: 'P'}, {})])

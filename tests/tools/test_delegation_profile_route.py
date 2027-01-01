@@ -381,7 +381,17 @@ def test_profile_child_uses_the_target_profiles_persistent_container(two_profile
         clear_session_vars(tokens)
 
 
-def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(two_profiles):
+@pytest.fixture
+def room_profiles(two_profiles, monkeypatch):
+    from gateway import run as gateway_run
+
+    launch, _ = two_profiles
+    # The gateway snapshots its launch home on first import, possibly in an earlier pooled test.
+    monkeypatch.setattr(gateway_run, "_hermes_home", launch)
+    return two_profiles
+
+
+def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(room_profiles):
     """A Group Chat member turn (room policy ``smart``) delegating to ``coder`` (``approvals.mode: manual``):
     the child's dangerous command is gated at ``manual`` inside its profile scope, while the member's own
     turn keeps the room's ``smart``."""
@@ -390,7 +400,7 @@ def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(
     from approval import context as approval_context
     from agent.subagents.child_run import _ChildRun
 
-    launch, coder = two_profiles
+    launch, coder = room_profiles
     _set_config(launch, approvals={"mode": "smart"})
     _set_config(coder, approvals={"mode": "manual"})
     seen = {}
@@ -420,7 +430,7 @@ def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(
         reset_room_execution_policy(token)
 
 
-def test_room_members_session_grant_cannot_preapprove_a_profile_routed_child(two_profiles, monkeypatch):
+def test_room_members_session_grant_cannot_preapprove_a_profile_routed_child(room_profiles, monkeypatch):
     """A 'session' grant on the member's terminal must not authorize a different profile's terminal."""
     from gateway.hosted_room_execution_policy import (
         RoomExecutionPolicy, bind_room_execution_policy, execution_policy_mapping, reset_room_execution_policy)
@@ -429,7 +439,7 @@ def test_room_members_session_grant_cannot_preapprove_a_profile_routed_child(two
     from approval.detection.patterns import detect_dangerous_command
     from agent.subagents.child_run import _ChildRun
 
-    launch, coder = two_profiles
+    launch, coder = room_profiles
     _set_config(launch, approvals={"mode": "smart"})
     _set_config(coder, approvals={"mode": "manual"})
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")

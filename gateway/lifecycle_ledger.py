@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import os
+import shutil
 import time
 from contextlib import closing
 from functools import lru_cache
@@ -325,7 +326,8 @@ def _unclean_exit_evidence(sentinel: Optional[dict[str, Any]], home: Optional[Pa
     return evidence
 
 
-# Bound on the deferred post-connect scan: a pathological store cannot pin its thread forever.
+# Bound on the deferred post-connect scan: a pathological store cannot pin its thread forever. A search index
+# rebuild that follows it runs in short transactions for as long as it takes.
 STATE_DB_INTEGRITY_DEADLINE_S = 1800.0
 
 
@@ -487,7 +489,8 @@ def run_deferred_integrity_check(
     thread cannot be pinned forever.
 
     Appends ``{"tag": "gateway.state_db_integrity", "deferred": true, "state_db_integrity":
-    <verdict>, "prior_pid": ...}`` and logs the existing ERROR text on a bad verdict.  NEVER
+    <verdict>, "prior_pid": ...}`` and logs the existing ERROR text on a bad verdict. When the only damage is in
+    search indexes, the same thread then rebuilds them (:func:`_rebuild_damaged_search_index`).  NEVER
     raises -- a forensic scan must not disturb a running gateway (the alerting path is the
     bounded per-poll readiness probe ``gateway/readiness.py::_probe_state_db``).
 
@@ -527,12 +530,130 @@ def run_deferred_integrity_check(
         if isinstance(evidence, dict) and evidence.get("prior_pid") is not None:
             record["prior_pid"] = evidence.get("prior_pid")
         _append_exit_diag(record, home)
+        _rebuild_damaged_search_index(verdict, home=home, deadline_s=deadline_s)
         if isinstance(evidence, dict):
             evidence["state_db_integrity"] = verdict
         return verdict
     except Exception:
         logger.debug("Deferred state.db integrity check failed", exc_info=True)
         return "check-failed: deferred scan raised"
+
+
+def _search_index_rebuild_refusal(reader, path: Path, deadline_s: Optional[float], *,
+                                  resuming: bool) -> tuple[Optional[str], list[str]]:
+    """Why the search indexes must not be rebuilt now, or None; and the indexes a full check finds damaged (none
+    when an unfinished rebuild resumes on a sound store)."""
+    from storage_errors import fts_index_in_finding
+
+    findings = reader.integrity_findings(deadline_s=deadline_s, quick=False)
+    if findings == ("ok",) and not resuming:
+        return "the full check finds nothing to rebuild", []
+    other_finding = next((f for f in findings if f != "ok" and fts_index_in_finding(f) is None), None)
+    if other_finding is not None:
+        return f"the full check reports {other_finding}", []
+    indexes = sorted({name for finding in findings if (name := fts_index_in_finding(finding))})
+    size = reader.logical_size_bytes()
+    if size is None:
+        return "its size could not be read", []
+    # A fresh index is built beside the old one, which is only deleted afterwards.
+    if indexes and shutil.disk_usage(path.parent).free < size:
+        return f"the disk has less free space than the store's {size >> 20} MB", []
+    # Another process may keep the current file open, as the dashboard does; anything else it holds may be an
+    # older copy of the file, and a scan that cannot tell counts as such.
+    current = {os.path.realpath(f"{path}{suffix}") for suffix in ("", "-wal", "-shm")}
+    other = reader.deleted_sidecar_holders() + [h for h in reader.foreign_holders() if h[1] not in current]
+    if other:
+        return f"a process may hold an older copy of the file (pids {sorted({pid for pid, _ in other})})", []
+    return None, indexes
+
+
+def _rebuild_damaged_search_index(verdict: str, *, home: Optional[Path], deadline_s: Optional[float]) -> None:
+    """When the only damage the check finds is in search indexes, rebuild them from the messages, or resume such a
+    rebuild an earlier life did not finish.
+
+    Runs on the deferred scan's thread, or after a clean start on the resume thread, once the platforms connected.
+    The store's FTS storage optimizer does the work in short transactions, so the store stays in use. Logs one line
+    before and one after (indexes, seconds, result), or one line saying why it did not run, and appends a
+    ``gateway.state_db_fts_rebuild`` exit-diag record. Never raises."""
+    from storage_errors import fts_index_in_finding
+
+    first = fts_index_in_finding(verdict)
+    if first is None and verdict != "ok":
+        return
+    record: dict[str, Any] = {"ts": _now_iso(), "tag": "gateway.state_db_fts_rebuild"}
+    try:
+        from persistence.core.admin import AdminUnsupported
+        from persistence_assembly import open_store_admin, profile_scope, store_location
+
+        scope = profile_scope(home=_home_path(home))
+        path = store_location(scope)
+        # Everything before the rebuild reads through a read-only handle, which never opens the store's writer.
+        reader, admin = open_store_admin(scope), open_store_admin(scope, read_only=False)
+        if path is None or isinstance(reader, AdminUnsupported) or isinstance(admin, AdminUnsupported):
+            return
+        if first is None:
+            # A sound store, so only an earlier unfinished rebuild matters; a store that cannot say stays quiet.
+            try:
+                if not reader.fts_rebuild_interrupted():
+                    return
+            except Exception:  # health: allow BLE001 -- nothing to resume is the safe reading
+                logger.debug("Could not read whether a search index rebuild is pending", exc_info=True)
+                return
+        resuming = first is None
+        record["indexes"] = [first] if first else []
+        identity = (path.stat().st_dev, path.stat().st_ino)
+        refusal, indexes = _search_index_rebuild_refusal(reader, path, deadline_s, resuming=resuming)
+        if refusal is None and (path.stat().st_dev, path.stat().st_ino) != identity:
+            refusal = "the file was replaced while it was checked"
+        if refusal is not None:
+            record["result"] = f"not rebuilt: {refusal}"
+            if resuming:
+                logger.warning("state.db search index rebuild not resumed: %s", refusal)
+            else:
+                logger.warning("state.db search index %s not rebuilt: %s", first, refusal)
+            return
+        if resuming and not indexes:
+            logger.warning("state.db search index rebuild did not finish in an earlier run; resuming it")
+        else:
+            record["indexes"] = indexes
+            logger.warning("state.db search index %s is damaged and nothing else is; rebuilding the search indexes "
+                           "from the messages in short steps", ", ".join(indexes))
+        started = time.monotonic()
+        result = admin.rebuild_fts_indexes(restart=bool(indexes), expected_identity=identity)
+        record["seconds"] = round(time.monotonic() - started, 1)
+        if not result.get("ok"):
+            record["result"] = f"not rebuilt: {result.get('reason')}"
+            logger.error("state.db search index rebuild stopped after %.1fs (%s)",
+                         record["seconds"], result.get("reason"))
+            return
+        after = record["state_db_integrity"] = check_state_db_integrity(home=home, deadline_s=deadline_s)
+        record["result"] = "rebuilt" if after == "ok" else f"rebuilt, but the check still reports {after}"
+        (logger.warning if after == "ok" else logger.error)(
+            "state.db search indexes rebuilt from the messages in %.1fs; integrity check now: %s", record["seconds"],
+            after)
+    except Exception as exc:  # health: allow BLE001 -- the deferred scan never raises
+        record["result"] = f"not rebuilt: {exc}"
+        logger.error("state.db search index rebuild failed: %s", exc)
+    finally:
+        if "result" in record:
+            _append_exit_diag(record, home)
+
+
+def resume_interrupted_search_index_rebuild(home: Optional[Path] = None, *,
+                                            deadline_s: float = STATE_DB_INTEGRITY_DEADLINE_S) -> None:
+    """After a clean exit the deferred check does not run, so resume here a search index rebuild an earlier life did
+    not finish: one read of a marker when there is none, else the same checks and rebuild. WAL stores only, like
+    the scan. Never raises."""
+    try:
+        from persistence_assembly import profile_scope, store_location
+
+        path = store_location(profile_scope(home=_home_path(home)))
+        if path is None or not path.exists() or _state_db_journal_mode(path) != "wal":
+            return
+    except Exception:  # health: allow BLE001 -- nothing to resume is the safe reading
+        logger.debug("Could not look for an unfinished search index rebuild", exc_info=True)
+        return
+    _rebuild_damaged_search_index("ok", home=home, deadline_s=deadline_s)
 
 
 def mark_exited(exit_code: Optional[int] = None, reason: str = "graceful_shutdown", home: Optional[Path] = None,

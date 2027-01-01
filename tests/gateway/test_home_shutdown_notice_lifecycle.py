@@ -46,17 +46,6 @@ async def _stop_cycle(runner, adapter, *, adapters=None) -> None:
 
 
 @pytest.mark.asyncio
-async def test_respawn_loop_stops_posting_and_owes_no_online_notice(runner):
-    runner, adapter = runner
-    for _ in range(10):
-        await _stop_cycle(runner, adapter)
-
-    assert _home_sends(adapter) == 3  # restart_loop_guard.DEFAULT_MAX_RESTARTS
-    # The last (muted) cycle leaves no "back online" debt behind, so the loop is quiet on both ends.
-    assert not planned_restart_marker_path().exists()
-
-
-@pytest.mark.asyncio
 async def test_supervisor_restart_that_said_goodbye_owes_the_next_boot_a_hello(runner):
     runner, adapter = runner
     await _stop_cycle(runner, adapter)
@@ -112,7 +101,6 @@ async def test_respawn_loop_caps_home_notices_with_running_home_task(runner):
     assert not planned_restart_marker_path().exists()
 
 
-
 @pytest.mark.asyncio
 async def test_loop_cap_counts_delivered_notices_not_attempts(runner):
     """A respawn that dies before Telegram connects tells nobody, so it must not spend a slot."""
@@ -134,7 +122,8 @@ async def test_a_loop_longer_than_the_stored_history_stays_quiet(runner):
         await _stop_cycle(runner, adapter)
 
     assert _home_sends(adapter) == 3  # restart_loop_guard.DEFAULT_MAX_RESTARTS
-
+    # The last (muted) cycle leaves no "back online" debt behind, so the loop is quiet on both ends.
+    assert not planned_restart_marker_path().exists()
 
 
 class _KilledDuringDrain(Exception):

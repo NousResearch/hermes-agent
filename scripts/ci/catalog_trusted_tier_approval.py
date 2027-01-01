@@ -4,13 +4,20 @@
 ``tier: official`` and ``tier: verified`` are a trust claim Hermes shows at install time (and the
 only tiers that may set ``default: true``, which installs an entry in every home), so only Nous
 may grant them. A PR needs an approval from one of ``APPROVERS`` when it grants that trust: adds
-an entry at a trusted tier, moves an entry onto one, or newly sets ``default: true``. The same holds
+an entry at a trusted tier, moves an entry onto one, changes the ``name``, ``repo`` or ``subdir`` of an
+entry at a trusted tier (also while moving it off that tier), sets or changes ``default`` (``true`` or a
+version spec like ``">=0.24.0"``), changes ``platforms``, ``requires_hermes`` or ``category`` on an entry
+with ``default`` on (they decide which homes install it, and when), takes a plugin off ``removed.yaml``,
+or touches a catalog YAML file whose path is not all lower case (a checkout that ignores letter case writes
+``Plugin-Catalog/removed.yaml`` over the real list). The same holds
 for ``reviewed_scan_findings`` (scanner findings a maintainer read and let through at the pin): a PR
 that leaves an entry carrying the list and changes anything in it beyond display-only keys (the
 list itself, repo, sha, subdir, ...) is a maintainer's review statement about that content, so a
 named approver makes it. Pin bumps and other edits of an
-entry already at its tier do not. A rename counts as a new entry. An entry
-that cannot be read, or a PR file list GitHub truncated, is gated (fail closed).
+entry already at its tier, dropping a ``default`` and a move off a trusted tier that keeps the source do
+not, nor does adding a ``removed.yaml`` row or spelling a listed repo another way. A rename counts as a
+new entry. An entry or a ``removed.yaml`` that cannot be read, before or after the change, or a PR file
+list GitHub truncated, is gated (fail closed).
 
 The verdict is a commit status (``CONTEXT``) on the head commit, so it is shared by every open PR
 into the default branch with that head, and is judged across all of them (``verdict``). It is posted by
@@ -27,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import re
@@ -58,13 +66,24 @@ def github_fetch(token: str) -> Fetch:
             f"https://api.github.com{path}", method=method,
             data=None if body is None else json.dumps(body).encode(),
             headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                return response.status, json.load(response)
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                return 404, None
-            raise
+        # Reposting this exact commit/status/context has the same verdict; do not rerun
+        # the policy evaluation or retry permission errors and missing objects.
+        attempt = 0
+        while True:
+            try:
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    return response.status, json.load(response)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    return 404, None
+                if exc.code not in (502, 503, 504) or attempt == 2:
+                    raise
+                exc.close()
+            except http.client.RemoteDisconnected:
+                if attempt == 2:
+                    raise
+            time.sleep(2**attempt)
+            attempt += 1
     return fetch
 
 
@@ -94,24 +113,42 @@ def _entry(fetch: Fetch, repo: str, path: str, ref: str) -> dict | str | None:
         return None
     if status != 200 or not isinstance(data, dict) or data.get("encoding") != "base64":
         return _UNREADABLE
+    reader = YAML(typ="safe")
+    reader.version = (1, 1)  # as Hermes reads the catalog: ``default: yes`` is true
     try:
-        entry = YAML(typ="safe").load(base64.b64decode(data["content"]).decode("utf-8"))
+        entry = reader.load(base64.b64decode(data["content"]).decode("utf-8"))
     except (YAMLError, UnicodeDecodeError, ValueError):
         return _UNREADABLE
     return entry if isinstance(entry, dict) else _UNREADABLE
 
 
+def _changed(before: dict, new: dict, *keys: str) -> bool:
+    """Whether Hermes reads any of ``keys`` differently in ``new``: a missing key, ``""`` and ``[]`` are
+    one value, and an entry without a ``category`` is a ``desktop`` one."""
+    missing = {"category": "desktop"}
+    return any((before.get(key) or missing.get(key)) != (new.get(key) or missing.get(key)) for key in keys)
+
+
 def _grant(old: dict | str | None, new: dict | str) -> str | None:
-    """What trust the change grants: a move onto a trusted tier, or ``default: true`` (installed
-    in every home) newly set. None when it grants neither."""
-    if not isinstance(new, dict):
+    """What trust the change grants: a move onto a trusted tier, a trusted entry pointed at another
+    source, ``default`` (installed in every home) set or changed, or a default entry's reach changed.
+    None when it grants none."""
+    if isinstance(old, str) or isinstance(new, str):
         return f"{_UNREADABLE} entry"
-    before = old if isinstance(old, dict) else {}
+    before = old or {}
     tier, old_tier = str(new.get("tier", "community")), before.get("tier", "community")
     if tier in TRUSTED_TIERS and (tier != old_tier or not before):
         return f"{old_tier if before else 'new entry'} -> {tier}"
-    if new.get("default") is True and before.get("default") is not True:
-        return "default: true newly set"
+    # Judged by the tier it had: installs follow the entry by name, whatever its tier becomes.
+    if old_tier in TRUSTED_TIERS and _changed(before, new, "name", "repo", "subdir"):
+        return f"{old_tier} entry points at another name, repo or subdir"
+    default = new.get("default")
+    if default not in (None, False):
+        if default != before.get("default"):
+            return "default: true newly set" if default is True else "default: version spec set or changed"
+        # What ``hermes_cli.default_plugins`` reads, besides ``default`` and ``tier``, to pick the homes.
+        if _changed(before, new, "platforms", "requires_hermes", "category"):
+            return "default entry changes platforms, requires_hermes or category"
     if new.get("reviewed_scan_findings") and _beyond_display(before, new):
         return "reviewed_scan_findings applied at this pin"
     return None
@@ -131,16 +168,50 @@ def _beyond_display(before: dict, new: dict) -> bool:
     return any(before.get(key) != new.get(key) for key in (set(before) | set(new)) - DISPLAY_ONLY_KEYS)
 
 
+_REMOVED_LIST = "plugin-catalog/removed.yaml"
+
+
 def _is_entry(path: str) -> bool:
-    return (path.startswith("plugin-catalog/") and path.count("/") == 1
-            and path.endswith((".yaml", ".yml")) and path != "plugin-catalog/removed.yaml")
+    lowered = path.lower()  # Windows loads ``x.YAML`` too
+    return (lowered.startswith("plugin-catalog/") and path.count("/") == 1
+            and lowered.endswith((".yaml", ".yml")) and path != _REMOVED_LIST)
+
+
+_SCP_URL_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(?!//)(.+)$")  # git@host:owner/repo
+
+
+def _normalize_repo(url: str) -> str:
+    """``hermes_cli.plugin_catalog._normalize_repo``: which spellings of a repo URL Hermes blocks as one.
+    Copied because this script runs on its own, without the rest of the checkout; a test compares the two."""
+    text = url.strip()
+    scp = _SCP_URL_RE.match(text)
+    if scp:
+        host, path = scp.group(1), scp.group(2)
+    else:
+        try:
+            parts = urllib.parse.urlsplit(text) if "://" in text else None
+        except ValueError:
+            parts = None
+        host, path = (parts.hostname or "", parts.path) if parts else ("", text)
+    host = host.lower().removeprefix("www.")
+    path = path.strip("/").removesuffix(".git").rstrip("/").lower()
+    return f"{host}/{path}" if host else path
+
+
+def _blocked(removed_list: dict | str | None) -> set[str]:
+    """What ``removed.yaml`` refuses, as Hermes matches it: names exactly, repos in any spelling. A missing
+    or broken list refuses nothing."""
+    listed = removed_list.get("removed") if isinstance(removed_list, dict) else None
+    rows = [row for row in (listed if isinstance(listed, list) else []) if isinstance(row, dict) and row.get("name")]
+    return ({f"name {row['name']}" for row in rows}
+            | {f"repo {_normalize_repo(str(row['repo']))}" for row in rows if row.get("repo")})
 
 
 MAX_ENTRIES_READ = 300
 
 
 def gated_entries(fetch: Fetch, repo: str, pr: dict) -> list[str]:
-    """``path: grant`` for each entry the PR grants trust to (``_grant``)."""
+    """``path: grant`` for each entry the PR grants trust to (``_grant``) or takes off the removal list."""
     head = pr["head"]["sha"]
     compare = _get(fetch, f"/repos/{repo}/compare/{pr['base']['sha']}...{head}")
     base = compare["merge_base_commit"]["sha"]
@@ -149,6 +220,16 @@ def gated_entries(fetch: Fetch, repo: str, pr: dict) -> list[str]:
     # read as ungated, so an incomplete list is gated as a whole (fail closed).
     gated = [] if len(files) >= pr["changed_files"] else [
         f"the PR file list stops at {len(files)} of {pr['changed_files']} files"]
+    touched = {path for c in files for path in (c["filename"], c.get("previous_filename")) if path}
+    # A checkout that ignores letter case writes another spelling over the real file, whatever it says.
+    gated += [f"{path}: catalog file paths are lower case" for path in sorted(touched)
+              if _is_entry(path) and path != path.lower()]
+    if _REMOVED_LIST in touched:
+        listed = _entry(fetch, repo, _REMOVED_LIST, base)
+        if listed == _UNREADABLE:
+            gated.append(f"{_REMOVED_LIST}: {_UNREADABLE} before the change")
+        lifted = _blocked(listed) - _blocked(_entry(fetch, repo, _REMOVED_LIST, head))
+        gated += [f"{_REMOVED_LIST}: no longer blocks {item}" for item in sorted(lifted)]
     entries = [c["filename"] for c in files if c["status"] != "removed" and _is_entry(c["filename"])]
     # Each entry costs two API reads from the repository's shared hourly budget; a PR changing
     # more is gated as a whole rather than read (fail closed, bounded cost).
@@ -192,7 +273,7 @@ def verdict(fetch: Fetch, repo: str, prs: list[dict]) -> tuple[str, str]:
         # Paths are PR-controlled; printed plainly, never inside a workflow command.
         print(f"{judged[0]['head']['sha']} trusted tier: {line}")
     if not gated:
-        return "success", "No catalog entry moves onto a trusted tier, default: true or reviewed scan findings"
+        return "success", "No catalog change here needs a named approval"
     approvers = sorted({name for pr in judged for name in
                         approved_by(_pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/reviews"),
                                     pr["head"]["sha"])})
@@ -244,13 +325,34 @@ def find_prs(fetch: Fetch, repo: str, sha: str, base: str, number: int | None) -
             query = urllib.parse.urlencode({"state": "open", "head": f"{owner}:{named['head']['ref']}"})
             candidates += _pages(fetch, f"/repos/{repo}/pulls?{query}")
     def judged(pr: dict) -> bool:
-        return pr["state"] == "open" and pr["head"]["sha"] == sha and pr["base"]["ref"] == base
+        # The commit lookup also returns PRs filed in OTHER repos (a fork's own PR whose head is
+        # this branch); they are not ours to judge and `/repos/{repo}/pulls/<n>` 404s on them.
+        into_repo = (pr["base"].get("repo") or {}).get("full_name") == repo
+        return into_repo and pr["state"] == "open" and pr["head"]["sha"] == sha and pr["base"]["ref"] == base
 
     # The single-PR read carries changed_files (the lists omit it) and is the authoritative
     # state: a PR retargeted or pushed between the two reads drops out here.
     numbers = sorted({pr["number"] for pr in candidates if judged(pr)})
     fresh = [_get(fetch, f"/repos/{repo}/pulls/{n}") for n in numbers]
     return [pr for pr in fresh if judged(pr)]
+
+
+def _relayed_into_another_branch(fetch: Fetch, repo: str, sha: str, base: str, number: int | None) -> bool:
+    """Whether the relayed PR is open at ``sha`` into a branch other than ``base`` (a stacked PR).
+
+    Its run can only judge a PR into ``base`` that happens to share the head, and that PR's own
+    runs post for it. Anything unread (no number, a 404, another head, a failed request) answers
+    False, so the run posts pending first as before: skipping it on an error would keep an older
+    green after a maintainer withdrew the approval.
+    """
+    if number is None:
+        return False
+    try:
+        status, pr = fetch("GET", f"/repos/{repo}/pulls/{number}", None)
+    except (OSError, http.client.HTTPException):
+        return False
+    return (status == 200 and pr["state"] == "open" and pr["head"]["sha"] == sha
+            and (pr["base"].get("repo") or {}).get("full_name") == repo and pr["base"]["ref"] != base)
 
 
 def _post(fetch: Fetch, repo: str, sha: str, state: str, description: str) -> None:
@@ -271,14 +373,21 @@ def main(argv: list[str] | None = None, fetch: Fetch | None = None) -> int:
     repo = os.environ["GITHUB_REPOSITORY"]
     fetch = fetch or github_fetch(os.environ["GH_TOKEN"])
 
-    # Pending first, before any lookup: a run that dies mid-way (an API error, a relay title
-    # naming a missing PR) must leave the head blocked, never keep an older green.
-    _post(fetch, repo, args.sha, "pending", "Checking trusted-tier changes")
     named = re.fullmatch(r"Relay PR (\d+)", args.relay_title)
-    prs = find_prs(fetch, repo, args.sha, args.base, int(named[1]) if named else None)
+    number = int(named[1]) if named else None
+    side = _relayed_into_another_branch(fetch, repo, args.sha, args.base, number)
+    # Pending first, before any lookup: a run that dies mid-way (an API error, a relay title
+    # naming a missing PR) must leave the head blocked, never keep an older green. A run relayed
+    # for a PR into another branch posts nothing until it finds a PR into the base: it has no
+    # verdict to give, and a pending it never settles would hang that PR's checks forever.
+    if not side:
+        _post(fetch, repo, args.sha, "pending", "Checking trusted-tier changes")
+    prs = find_prs(fetch, repo, args.sha, args.base, number)
     if not prs:
         print("No open PR into the default branch has that head; a newer head's run sets its status.")
         return 0
+    if side:
+        _post(fetch, repo, args.sha, "pending", "Checking trusted-tier changes")
     state, description = verdict(fetch, repo, prs)
     print(f"{args.sha}: {state}: {description}")
     _post(fetch, repo, args.sha, state, description)

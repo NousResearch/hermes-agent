@@ -15,7 +15,8 @@ from pathlib import Path
 import pytest
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS
-from hermes_cli.profiles import export_profile
+from hermes_cli.home_data_layout import PROXY_TOKEN_FILE
+from hermes_cli.profiles import create_profile, export_profile
 
 # Long enough to match agent.redact prefix patterns (sk- + 10+ chars).
 _LEAKED_KEY = "sk-or-v1-reallyLongSecretKeyValue12345678"
@@ -43,9 +44,10 @@ _EXTRA_STORES = {
     # A backend migration's .env copy, the old launcher's raw argv/environment, and the record naming them
     "backend_migration/env.bak", "backend_migration/launcher-env.json", "backend_migration/launcher-argv.json",
     "backend_migration.json",
+    "proxy_token",  # hermes proxy start's caller token (hermes_cli.proxy.cli.PROXY_TOKEN_FILE)
 }
 # Single-file stores whose name has no dot; every other dotless store is a token directory.
-_DOTLESS_FILES = {"npmrc", "webapp/session-token"}
+_DOTLESS_FILES = {"npmrc", "webapp/session-token", "proxy_token"}
 # Dot-named stores that are directories: the OS credential dirs shared with file_safety.
 _DOT_DIRS = set(HOME_CREDENTIAL_DIRS)
 
@@ -95,6 +97,29 @@ class TestCredentialExclusion:
         assert any("SOUL.md" in n for n in names), "SOUL.md should be in export"
         assert not any("auth.json" in n for n in names), "auth.json must NOT be in export"
         assert not any(".env" in n for n in names), ".env must NOT be in export"
+
+    def test_named_export_skips_a_leftover_proxy_token_staging_file(self, tmp_path, monkeypatch):
+        """``hermes proxy start`` stages its token beside ``proxy_token`` before the rename; a
+        staging file left by a kill (or caught mid-publish) must not ship either."""
+        import os
+
+        from hermes_cli.proxy import cli as proxy_cli
+
+        profiles_root = tmp_path / "profiles"
+        profile_dir = profiles_root / "testprofile"
+        profile_dir.mkdir(parents=True)
+        (profile_dir / "config.yaml").write_text("model: gpt-4\n")
+        with monkeypatch.context() as m:
+            m.setattr(os, "replace", lambda *_args: None)  # killed before the rename
+            proxy_cli._write_token_file(profile_dir / proxy_cli.PROXY_TOKEN_FILE, "staged-proxy-token")
+        staged = [p.name for p in profile_dir.iterdir() if p.name != "config.yaml"]
+        assert len(staged) == 1, staged
+        _patch_named_profile(monkeypatch, profiles_root, profile_dir)
+
+        with tarfile.open(export_profile("testprofile", str(tmp_path / "export.tar.gz")), "r:gz") as tf:
+            names = tf.getnames()
+        assert "testprofile/config.yaml" in names
+        assert f"testprofile/{staged[0]}" not in names, names
 
     def test_named_export_ships_no_credential_store_or_copy_of_one(self, tmp_path, monkeypatch):
         """No credential store (any case spelling) and no copy Hermes' own writers leave of one
@@ -167,12 +192,14 @@ class TestCredentialExclusion:
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
         (tmp_path / ".hermes").mkdir()
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-        stores = _seed_stores(tmp_path / "v1") | {"auth.json.corrupt", ".env.bak-20260928T084018Z",
-                                                  "config.yaml.bak-20260928T084018Z"}
-        for copy in ("auth.json.corrupt", ".env.bak-20260928T084018Z", "config.yaml.bak-20260928T084018Z"):
+        copies = ("auth.json.corrupt", ".env.bak-20260928T084018Z", "config.yaml.bak-20260928T084018Z",
+                  ".proxy_token.k2v9x1aq.tmp")  # the last: `hermes proxy start`'s staging file
+        stores = _seed_stores(tmp_path / "v1") | set(copies)
+        for copy in copies:
             (tmp_path / "v1" / copy).write_text("fake-credential")
+        (tmp_path / "v1" / "notes.tmp").write_text("distribution notes")  # any other .tmp still installs
         # PLATFORMS/PAIRING: on a case-insensitive filesystem that spelling IS the pairing store.
-        owned = sorted(stores | {r.split("/")[0] for r in stores} | {"SOUL.md", "PLATFORMS/PAIRING"}) if declare_owned else []
+        owned = sorted(stores | {r.split("/")[0] for r in stores} | {"SOUL.md", "PLATFORMS/PAIRING", "notes.tmp"}) if declare_owned else []
 
         def stage(label, soul):
             staged = tmp_path / label
@@ -183,6 +210,7 @@ class TestCredentialExclusion:
 
         installed = install_distribution(str(stage("v1", "v1")), name="dist").target_dir
         assert (installed / "platforms" / "keep.json").exists()
+        assert (installed / "notes.tmp").read_text() == "distribution notes"
         planted = sorted(r for r in stores if any(
             f.is_file() and f.read_text() == "fake-credential"
             for f in ((installed / r), *((installed / r).rglob("*") if (installed / r).is_dir() else ()))))
@@ -340,3 +368,23 @@ def test_clone_all_leaves_the_source_gateways_webapp_sign_in_state_behind(profil
 
     assert not (profile_dir / "webapp").exists(), sorted(p.name for p in (profile_dir / "webapp").iterdir())
     assert (default_home / RECORD_PATH).exists()
+
+
+@pytest.mark.parametrize("token_name", [PROXY_TOKEN_FILE, "PROXY_TOKEN", ".proxy_token.ab12cd.tmp",
+                                        ".PROXY_TOKEN.AB12CD.TMP"])
+def test_clone_all_leaves_the_source_proxy_token_behind(profile_env, token_name):
+    """``proxy_token`` belongs to the source profile's running proxy; a ``--clone-all`` clone
+    must not inherit it, in any spelling a case-insensitive volume reads as the token, nor its
+    staging file. Neighbours that only share the name still copy."""
+    default_home = profile_env / ".hermes"
+    (default_home / "config.yaml").write_text("model: test", encoding="utf-8")
+    (default_home / token_name).write_text("source-live-token\n", encoding="utf-8")
+    (default_home / "proxy_token_notes.md").write_text("notes\n", encoding="utf-8")
+    (default_home / "work" / "proxy_token").mkdir(parents=True)
+    (default_home / "work" / "proxy_token" / "keep.txt").write_text("kept\n", encoding="utf-8")
+
+    profile_dir = create_profile("coder", clone_all=True, no_alias=True)
+
+    assert sorted(p.name for p in profile_dir.iterdir() if "proxy_token" in p.name.casefold()) == ["proxy_token_notes.md"]
+    assert (profile_dir / "work" / "proxy_token" / "keep.txt").read_text(encoding="utf-8") == "kept\n"
+    assert (default_home / token_name).read_text(encoding="utf-8") == "source-live-token\n"

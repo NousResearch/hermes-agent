@@ -22,6 +22,7 @@ __all__ = ["is_table_divider", "looks_like_table_row", "realign_markdown_tables"
 
 _DIVIDER_CELL_RE = re.compile(r"^\s*:?-{3,}:?\s*$")
 _MIN_COL_WIDTH = 3  # matches the divider's minimum dash run.
+_SPACED_PIPE_RE = re.compile(r"(?<=\s)\|(?=\s)")
 
 
 def _disp_width(s: str) -> int:
@@ -56,21 +57,41 @@ def _is_space(row: str, pos: int) -> bool:
     return pos < 0 or pos >= len(row) or row[pos].isspace()
 
 
-def _not_a_code_span(row: str, opener: int, opener_end: int, closing_end: int) -> bool:
-    """A backtick pair that crosses a spaced pipe without being code: an opener typed as an
-    apostrophe (``don`t | it`s``: code never opens mid-contraction), an opener ending the word
-    before it (``foo` | ``), a closer starting the word after it (`` | `x``), or both runs alone in
-    their cells (`` `` | x | `` ``). Code glued to the text outside it (``运行`ls | grep`即可``,
-    ``run`ls | grep x`now``) is still code: only ASCII contraction tails count as apostrophes."""
+def _crossing_span(row: str, opener: int, opener_end: int, closing_end: int) -> bool:
+    """A pair of non-apostrophe ticks across a spaced pipe is code unless a tick faces the wrong way:
+    an opener ending the word before it (``foo` | ``), a closer starting the word after it
+    (`` | `x``), or both runs alone in their cells (`` `` | x | `` ``). Symmetric padding
+    (``执行` ls | grep py `即可``) is legal inside a span whatever surrounds it."""
     closer = closing_end - (opener_end - opener)
-    return (_is_apostrophe(row, opener, opener_end)
-            or (_is_space(row, opener_end) and not _is_space(row, opener - 1) and row[opener - 1] != "|")
-            or (_is_space(row, closer - 1) and not _is_space(row, closing_end))
-            or (_fills_cell(row, opener, opener_end) and _fills_cell(row, closer, closing_end)))
+    if _fills_cell(row, opener, opener_end) and _fills_cell(row, closer, closing_end):
+        return False
+    left, right = opener_end, closer - 1
+    while left < closer and row[left].isspace():
+        left += 1
+    while right >= opener_end and row[right].isspace():
+        right -= 1
+    if (left > opener_end and right < closer - 1 and left < right
+            and row[left] != "|" and row[right] != "|"):
+        return True
+    return not ((_is_space(row, opener_end) and not _is_space(row, opener - 1) and row[opener - 1] != "|")
+                or (_is_space(row, closer - 1) and not _is_space(row, closing_end)))
+
+
+def _split_plain_row(row: str) -> list[str]:
+    """Every pipe separates cells. Remove only the optional outer borders."""
+    cells = [cell.strip() for cell in row.split("|")]
+    if len(cells) > 1 and not cells[-1]:
+        cells.pop()
+    if len(cells) > 1 and not cells[0]:
+        del cells[0]
+    return cells
 
 
 def split_table_row(row: str) -> list[str]:
     """Split a GFM row on unescaped pipes outside matched inline-code spans."""
+    if "`" not in row and "\\" not in row:
+        return _split_plain_row(row)
+
     # Pre-index runs by delimiter width: unmatched backticks must not rescan
     # the rest of a long, model-generated table row.
     next_run: dict[int, int] = {}
@@ -92,8 +113,27 @@ def split_table_row(row: str) -> list[str]:
         next_run[width] = end
 
     # A span may hold a spaced pipe (`` `ls | grep x` ``), but backticks used
-    # as apostrophes in two cells (``don`t | it`s``) never pair across one.
-    cell_edges = [m.start() + 1 for m in re.finditer(r" \| ", row)]
+    # as apostrophes in two cells (``don`t | it`s``) never pair across one. Any whitespace
+    # counts (tab, NBSP, ideographic space), and adjacent delimiters (`` | | ``) each count.
+    cell_edges = [m.start() for m in _SPACED_PIPE_RE.finditer(row)]
+
+    def pairs_as_code(opener: int, opener_end: int, closing_end: int) -> bool:
+        closer = closing_end - (opener_end - opener)
+        edge = bisect_left(cell_edges, opener_end)
+        if edge == len(cell_edges) or cell_edges[edge] >= closer:
+            return True  # no spaced pipe between them
+        if _is_apostrophe(row, closer, closing_end):
+            return not _is_apostrophe(row, opener, opener_end) and _crossing_span(row, opener, opener_end, closing_end)
+        if not _is_apostrophe(row, opener, opener_end):
+            return _crossing_span(row, opener, opener_end, closing_end)
+        # A closing tick must touch the code on its left. Its right side may
+        # be a suffix or the end of the cell. Prefer a valid following span.
+        if _is_space(row, closer - 1):
+            return False
+        following = matching_ends.get(closer)
+        return (following is None or _is_apostrophe(row, following - (opener_end - opener), following)
+                or not pairs_as_code(closer, closing_end, following))
+
     separators: list[int] = []
     i = 0
     while i < len(row):
@@ -109,12 +149,9 @@ def split_table_row(row: str) -> list[str]:
             while end < len(row) and row[end] == "`":
                 end += 1
             closing_end = matching_ends.get(i)
-            if closing_end is not None:
-                edge = bisect_left(cell_edges, end)
-                within_cell = edge == len(cell_edges) or cell_edges[edge] >= closing_end - (end - i)
-                if within_cell or not _not_a_code_span(row, i, end, closing_end):
-                    i = closing_end
-                    continue
+            if closing_end is not None and pairs_as_code(i, end, closing_end):
+                i = closing_end
+                continue
             i = end  # unmatched or cross-cell backticks are literal
             continue
         if row[i] == "|":

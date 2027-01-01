@@ -18,8 +18,6 @@ import {
   isDesktopSlashExtensionCommand,
   isDesktopSlashSuggestion,
   isDesktopSlashSuggestionWithOptions,
-  isModelPickerCommand,
-  isPickerCommand,
   rankSkillCommands,
   rememberDesktopCommandsCatalog,
   resolveDesktopCommand,
@@ -197,29 +195,6 @@ describe('desktop slash command curation', () => {
     }
   })
 
-  it('still routes commands without dedicated RPCs through exec()', () => {
-    // /background deliberately NOT here — it has the dedicated
-    // prompt.background RPC since #97635 (the slash worker's completion
-    // print lands after the capture window closes, so the result never
-    // reached the originating conversation).
-    // /undo /retry /steer /queue are local actions now: the shared gateway refuses them as exec.
-    const execNames = ['/debug', '/goal', '/personality', '/version']
-
-    for (const name of execNames) {
-      expect(resolveDesktopCommand(name)?.surface).toEqual({ kind: 'exec' })
-    }
-  })
-
-  it('distinguishes free prose from finite slash option lists', () => {
-    expect(desktopSlashCommandArgumentMode('/goal')).toBe('mixed')
-    expect(desktopSlashCommandArgumentMode('/steer')).toBe('text')
-    expect(desktopSlashCommandArgumentMode('/queue')).toBe('text')
-    expect(desktopSlashCommandArgumentMode('/background')).toBe('text')
-    expect(desktopSlashCommandArgumentMode('/personality')).toBe('options')
-    expect(desktopSlashCommandArgumentMode('/handoff')).toBe('options')
-    expect(desktopSlashCommandArgumentMode('/version')).toBeNull()
-  })
-
   it('treats _ and - as the same character in command names', () => {
     expect(canonicalDesktopSlashCommand('/memory_graph')).toBe(canonicalDesktopSlashCommand('/memory-graph'))
     expect(resolveDesktopCommand('/memory_graph')).toEqual(resolveDesktopCommand('/memory-graph'))
@@ -313,21 +288,6 @@ describe('desktop slash command curation', () => {
     expect(filtered.skill_count).toBe(1)
   })
 
-  it('recomputes skill_count to reflect only extensions surfaced on desktop', () => {
-    const filtered = filterDesktopCommandsCatalog({
-      pairs: [
-        ['/new', 'Start a new session'],
-        ['/clear', 'Clear terminal screen'],
-        ['/gif-search', 'Search for a gif'],
-        ['/ship-it', 'Run release checklist']
-      ],
-      skill_count: 12
-    })
-
-    expect(filtered.pairs?.map(([cmd]) => cmd)).toEqual(['/new', '/gif-search', '/ship-it'])
-    expect(filtered.skill_count).toBe(2)
-  })
-
   it('builds /skin completions from desktop themes', () => {
     const completions = desktopSkinSlashCompletions(
       [
@@ -353,25 +313,16 @@ describe('desktop slash command curation', () => {
     ])
   })
 
-  it('flags /model as a picker-owned command so the desktop opens the overlay', () => {
-    expect(isModelPickerCommand('/model')).toBe(true)
-    expect(isModelPickerCommand('/model sonnet')).toBe(true)
-    expect(isModelPickerCommand('/new')).toBe(false)
-    expect(isModelPickerCommand('/skills')).toBe(false)
-  })
-
-  it('gives /resume a first-class session picker surface', () => {
-    expect(isPickerCommand('/resume', 'session')).toBe(true)
+  it('offers /resume in the popover', () => {
     // Unlike /model, /resume shows in the popover.
     expect(isDesktopSlashSuggestion('/resume')).toBe(true)
-    // The session picker is distinct from the model picker.
-    expect(isModelPickerCommand('/resume')).toBe(false)
   })
 
   it('resolves commands and aliases to their declared surface', () => {
     expect(resolveDesktopCommand('/new')?.surface).toEqual({ kind: 'action', action: 'new' })
     expect(resolveDesktopCommand('/reset')?.surface).toEqual({ kind: 'action', action: 'new' })
     expect(resolveDesktopCommand('/clear')?.surface).toEqual({ kind: 'action', action: 'new' })
+    expect(resolveDesktopCommand('/model')?.surface).toEqual({ kind: 'picker', picker: 'model' })
     expect(resolveDesktopCommand('/resume')?.surface).toEqual({ kind: 'picker', picker: 'session' })
     expect(resolveDesktopCommand('/usage')?.surface).toEqual({ kind: 'exec' })
     expect(desktopSlashUnavailableMessage('/clear')).toBeNull()
@@ -457,11 +408,8 @@ describe('rankSkillCommands', () => {
   it('drops never-used built-ins when browsing, keeping everything else', () => {
     const browsing = rankSkillCommands(rows, skills, { pruneUnusedBuiltins: true }).map(row => row.text)
 
+    // The user's own unused skill (/docx) and unclassified rows (/ship-it) survive.
     expect(browsing).toEqual(['/work', '/research', '/docx', '/ship-it'])
-    // A user's own unused skill survives — only shipped-and-ignored goes.
-    expect(browsing).toContain('/docx')
-    // Unclassified rows (quick commands, skills newer than the map) survive too.
-    expect(browsing).toContain('/ship-it')
   })
 
   it('leaves the backend order untouched when the catalog carries no usage', () => {

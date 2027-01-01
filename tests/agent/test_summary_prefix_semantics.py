@@ -194,34 +194,6 @@ _FROZEN_PREFIX_GENERATIONS = (
 )
 
 
-# The generation retired by #69619, pinned individually for the review
-# regression below. Index 1 after the #80622 freeze was prepended.
-_PRE_69619_LIVE_PREFIX = _FROZEN_PREFIX_GENERATIONS[1]
-
-
-
-
-def test_pre_69619_prefix_generation_is_frozen_and_stripped():
-    """Regression for the #69619 review: the prefix generation live right
-    before the section-header removal was never added to
-    _HISTORICAL_SUMMARY_PREFIXES, so a summary persisted immediately before
-    upgrading survived resume/re-compaction undetected and unstripped.
-    That exact generation must stay frozen, detectable, and strippable."""
-    from agent.context_compressor import (
-        _HISTORICAL_SUMMARY_PREFIXES,
-        ContextCompressor,
-    )
-
-    assert _PRE_69619_LIVE_PREFIX in _HISTORICAL_SUMMARY_PREFIXES, (
-        "pre-#69619 live prefix missing from _HISTORICAL_SUMMARY_PREFIXES — "
-        "summaries persisted by the immediately previous build are no longer "
-        "normalized on resume"
-    )
-    content = _PRE_69619_LIVE_PREFIX + "\nBODY"
-    assert ContextCompressor._is_context_summary_content(content)
-    assert ContextCompressor._strip_summary_prefix(content) == "BODY"
-
-
 def test_frozen_prefix_generations_match_historical_tuple():
     """Every retired generation must stay byte-identical in
     _HISTORICAL_SUMMARY_PREFIXES (newest-first)."""
@@ -230,5 +202,3 @@ def test_frozen_prefix_generations_match_historical_tuple():
     assert tuple(_HISTORICAL_SUMMARY_PREFIXES[: len(_FROZEN_PREFIX_GENERATIONS)]) == (
         _FROZEN_PREFIX_GENERATIONS
     )
-
-

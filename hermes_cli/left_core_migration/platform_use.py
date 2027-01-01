@@ -12,6 +12,7 @@ from hermes_cli.left_core_migration.homes import (
     _block_on, _home_env, _layered_config, _merged_platform_block, _platform_config, _plugins_listed, _read_config,
     _toolset_listed, platform_configured_on, plugin_present,
 )
+from hermes_cli.profile_env import load_env_file
 
 
 def homeassistant_in_use(home: Path, *, process_env: bool = False) -> bool:
@@ -20,7 +21,6 @@ def homeassistant_in_use(home: Path, *, process_env: bool = False) -> bool:
     (:func:`platform_configured_on`), or the ``homeassistant`` / ``hermes-homeassistant`` toolset selected for
     another platform or in the top-level ``toolsets`` list. *process_env* (the active home at startup only)
     also counts a ``HASS_TOKEN`` the process received from its environment (systemd unit, Docker, shell export)."""
-    from agent.secret_scope import load_env_file
     if (load_env_file(home / ".env").get("HASS_TOKEN") or "").strip():
         return True
     if process_env:

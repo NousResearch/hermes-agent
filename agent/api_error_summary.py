@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, Optional
 
 from agent.redact import redact_sensitive_text
+from agent.redaction.cut import hidden_head
 
 # Substrings of the plain ``ValueError`` jiter (the openai/anthropic SDKs' SSE JSON parser)
 # raises for a truncated/corrupted event-stream frame — wire trouble, not local validation
@@ -210,7 +211,7 @@ class ApiErrorSummaryMixin:
 
         # GeminiAPIError already composes a clean one-liner with guidance; don't re-extract the raw body.
         if type(error).__name__ == "GeminiAPIError":
-            return redact_sensitive_text(raw[:1000])
+            return hidden_head(raw, 1000, redact_sensitive_text)
 
         # JSON body errors from OpenAI/Anthropic SDKs
         body = getattr(error, "body", None)
@@ -239,10 +240,10 @@ class ApiErrorSummaryMixin:
                 if isinstance(payload, dict):
                     err = payload.get("error")
                     if isinstance(err, dict) and err.get("message"):
-                        return redact_sensitive_text(f"{prefix}{str(err['message'])[:300]}")
+                        return hidden_head(f"{prefix}{err['message']}", len(prefix) + 300, redact_sensitive_text)
                     if payload.get("message"):
-                        return redact_sensitive_text(f"{prefix}{str(payload['message'])[:300]}")
-                return redact_sensitive_text(f"{prefix}{snippet[:300]}")
+                        return hidden_head(f"{prefix}{payload['message']}", len(prefix) + 300, redact_sensitive_text)
+                return hidden_head(f"{prefix}{snippet}", len(prefix) + 300, redact_sensitive_text)
 
         # Fallback: truncate the raw string but give more room than 200 chars
         return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{raw[:500]}")

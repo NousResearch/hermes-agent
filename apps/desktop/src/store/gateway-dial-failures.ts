@@ -3,18 +3,19 @@
 
 import { isGatewayReauthRequired, isRelayGatewayCloseCode, isStableOpen, reconnectBackoffDelayMs } from '@hermes/shared'
 
+import { errorKind } from '@/lib/identity-trace'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { noteCloudRowDialOutcome } from '@/store/cloud-dial-failure'
 import { gatewayState } from '@/store/gateway-registry-state'
 import type { Secondary } from '@/store/gateway-socket-entry'
 
+export const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error ?? ''))
+
 // Electron's getConnectionFor rejects with `No connection with id "…"` when
 // the registry entry is gone. That is a permanent condition for the scoped
 // socket, unlike transient transport errors.
 export function isMissingConnectionError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? '')
-
-  return message.includes('No connection with id')
+  return errorText(error).includes('No connection with id')
 }
 
 // Electron's spawn guard (assertLocalProfileCanStart) rejects with these when
@@ -27,6 +28,16 @@ export function isMissingProfileError(error: unknown): boolean {
   return message.includes('no longer exists') || message.includes('is being deleted')
 }
 
+/** The close reason when a secondary's dial failed for good, else null. The registry no longer
+ *  knows its connection (removed while it backed off), or Electron's deletion guard reports the
+ *  profile itself gone or mid-delete: retrying can never succeed and hammers the spawn guard every
+ *  backoff tick (#88769). */
+export function permanentDialLoss(entry: Pick<Secondary, 'connectionId'>, error: unknown): null | string {
+  const lost = (entry.connectionId && isMissingConnectionError(error)) || isMissingProfileError(error)
+
+  return lost ? `connection or profile gone: ${errorKind(error)}` : null
+}
+
 // Consecutive STALLED automatic dials (a pool-slot wait or the 20s dial
 // timeout, never a fast transport error) before a secondary parks. A
 // tile-pinned scope stays wantOpen for the tile's lifetime, so an owner
@@ -34,10 +45,50 @@ export function isMissingProfileError(error: unknown): boolean {
 // spawn on every backoff tick forever — the queue/timeout treadmill in
 // #103375. Fast failures (a gateway restarting, ECONNREFUSED) keep the
 // ordinary unbounded backoff: they cost nothing and the socket must come back
-// on its own. Parking keeps the entry; any explicit open of the scope
-// (requestGatewayForAgent, openGatewayForAgent, ensureGatewayForAgent,
-// ensureActiveGatewayOpen) re-arms it with a fresh budget.
+// on its own. Parking keeps the entry; an explicit open of the scope
+// (openGatewayForAgent foreground, ensureGatewayForAgent,
+// ensureActiveGatewayOpen) re-arms it with a fresh budget, and the keeper
+// retries it slowly (reviveDueStallPark).
 export const SECONDARY_STALLED_DIAL_BUDGET = 3
+
+// A stall-parked scope (remote powered off, VPN down) gets one fresh keeper attempt
+// on this doubling, capped cadence so it reconnects by itself once the host
+// answers. A permanently refused start never does: that needs the user's repair.
+const STALL_PARK_RETRY_BASE_MS = 60_000
+const STALL_PARK_RETRY_MAX_MS = 5 * 60_000
+
+/** Park a scope whose stall budget ran out, scheduling its next keeper attempt. */
+export function parkStalledSecondary(entry: Secondary): void {
+  entry.stallParks += 1
+  entry.stallRetryAt = Date.now() + Math.min(STALL_PARK_RETRY_MAX_MS, STALL_PARK_RETRY_BASE_MS * 2 ** (entry.stallParks - 1))
+  entry.wantOpen = false
+  entry.stalledDials = 0
+}
+
+/** A fresh stall budget with no slow retry pending: an explicit re-arm or a permanent park. */
+export function resetDialBudget(entry: Secondary, wantOpen: boolean): void {
+  entry.wantOpen = wantOpen
+  entry.stalledDials = 0
+  entry.stallRetryAt = null
+}
+
+/** An open socket: the next stall parking starts the slow retry from its shortest wait. */
+export function forgetStallParks(entry: Secondary): void {
+  entry.stalledDials = 0
+  entry.stallParks = 0
+  entry.stallRetryAt = null
+}
+
+/** Keeper tick: re-arm a stall-parked scope for ONE dial once its slow retry is due. */
+export function reviveDueStallPark(entry: Secondary): void {
+  if (entry.wantOpen || entry.stallRetryAt === null || Date.now() < entry.stallRetryAt) {
+    return
+  }
+
+  entry.stallRetryAt = null
+  entry.wantOpen = true
+  entry.stalledDials = SECONDARY_STALLED_DIAL_BUDGET - 1
+}
 
 // A dial that waited out its budget (or a backend slot) rather than failing fast. The secondary
 // ladder parks a scope after SECONDARY_STALLED_DIAL_BUDGET of these in a row (#103375).

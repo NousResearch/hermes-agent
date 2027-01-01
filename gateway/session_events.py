@@ -15,14 +15,53 @@ from session_rules.hosted_rooms import room_tool_name
 
 # Finished tool calls kept per execution for a hosted room's record; the room bounds it again on publication.
 _MAX_TOOL_RECORDS = 32
-# Reads ``read_then_lock`` makes before ``Overtaken``: each retry needs a durable frame to land during the
-# read before it (an admission, a completion, a prompt), never a streamed token or a busy lock.
+# Reads ``read_then_lock`` makes before ``Overtaken``: each retry needs a snapshot-changing frame to land
+# during the read before it (an admission, a completion, a prompt), never a streamed token or progress tick.
 READ_THEN_LOCK_READS = 8
 RETRY = object()
 
+# Ephemeral display/progress frames that never alter stored session state, pending admissions,
+# transcripts, or open approval/clarify prompts. They still receive replay sequence numbers and
+# stream to live viewers, but never invalidate an in-flight ``read_then_lock`` storage read.
+_EPHEMERAL_EVENT_TYPES = event_replay.STREAMING_EVENT_TYPES | frozenset({
+    'tool.generating',
+    'tool.progress',
+    'agent.step',
+    'agent.print',
+    'reaction',
+    'reasoning.available',
+    'moa.reference',
+    'moa.progress',
+    'moa.phase',
+    'moa.aggregating',
+    'prompt.suggestion',
+    'notification.show',
+    'notification.clear',
+    'preview.restart.progress',
+})
+
+# Mid-turn transcript/compaction frames that can follow a stored transcript write (invalidating
+# ``attach(history=True)``) without changing session handle, pending admissions, lineage tip, or
+# open approval/clarify prompts (so ``attach(history=False)`` and ``_publish_pending`` stay valid).
+_TRANSCRIPT_ONLY_EVENT_TYPES = frozenset({
+    'tool.start',
+    'tool.complete',
+    'todo.updated',
+    'message.interim',
+    'status.update',
+})
+
+def _is_ephemeral_event(event_type: object) -> bool:
+    return isinstance(event_type, str) and (
+        event_type in _EPHEMERAL_EVENT_TYPES or event_type.startswith('subagent.')
+    )
 
 class Overtaken(Exception):
     """Durable frames kept landing during every ``read_then_lock`` read."""
+
+#: Missed bytes past which ``since`` asks the reader to reload the transcript instead.
+#: Whole tool results are far larger in the ring than in the transcript, whose previews are cut.
+REPLAY_MAX_BYTES = 256 * 1024
 
 
 class SessionEvents:
@@ -37,14 +76,19 @@ class SessionEvents:
         weakref.finalize(self, event_replay.release_key, self._key, blocking=False).atexit = False
         self.epoch = uuid.uuid4().hex
         self.sequence = 0
-        # The seq of the newest frame that is not a display-only token (``durable_watermark``).
+        # The seq of the newest frame that can change a transcript snapshot (``durable_watermark``),
+        # and the newest frame that can change handle/pending/prompt state (``state_watermark``).
         self.durable_sequence = 0
+        self.state_sequence = 0
         self._public_id = None
         self.execution = {}
         # Active turn's ``(generation, TurnSegments)`` minted at ``message.start``; deltas and interim
         # seals share its ``turn_id`` (tui_gateway/stream_segments.py). Read and advanced only under
         # ``lock``, by ``SessionAuthority._stamp_claim`` and ``SessionAuthority.publish_execution``.
         self.turn_segments = None
+        # The last SETTLED turn's ``turn_segments`` (set by its settlement, voided by the next claim):
+        # what an idle session's next-prompt suggestion is anchored on (gateway/session_prompt_suggestion.py).
+        self.settled_turn = None
         # Synchronous same-thread recipients (API run projections): unlike fanout peers they
         # cannot lose a frame to a detach that races the writer thread.
         self.observers = set()
@@ -81,6 +125,15 @@ class SessionEvents:
                 progress['omitted'] = progress.get('omitted', 0) + 1
         progress['at'] = now
 
+    def turn_wire_id(self, generation):
+        """The wire id of ``generation``'s turn (``None`` when it is not the minted one).
+
+        ``SessionAuthority._stamp_claim`` publishes ``message.start`` with it, so a reader inside
+        the claim (``TurnContext.wire_turn_id``) shares the identity the start frame announced."""
+        with self.lock:
+            segments = self.turn_segments
+            return segments[1].turn_id if segments is not None and segments[0] == generation else None
+
     def progress_for(self, generation):
         """``{"tool", "progress_at"}`` for *generation*'s execution: the newest open tool call
         (absent between tools) and its last frame time; ``{}`` before its first frame."""
@@ -113,15 +166,20 @@ class SessionEvents:
                 # The shared bounded cache evicted this session. Never reuse a
                 # sequence in the old epoch, even if publication resumes later.
                 self.epoch = uuid.uuid4().hex
-                self.sequence = self.durable_sequence = 0
+                self.sequence = self.durable_sequence = self.state_sequence = 0
             return self.epoch, self.sequence
 
     def durable_watermark(self):
-        """``(epoch, seq)`` of the newest frame other than a per-token chunk (``STREAMING_EVENT_TYPES``):
-        unchanged across a storage read, no frame that changes what a snapshot shows landed meanwhile."""
+        """``(epoch, seq)`` of the newest non-ephemeral frame: unchanged across a storage read, no
+        frame that changes what a transcript snapshot shows landed meanwhile."""
         with self.lock:
             return self.epoch, self.durable_sequence
 
+    def state_watermark(self):
+        """``(epoch, seq)`` of the newest frame that can change session handle, pending admissions,
+        lineage target, or open prompts: mid-turn tool/interim rows do not advance it."""
+        with self.lock:
+            return self.epoch, self.state_sequence
     def _apply_if_fresh(self, fence, facts, apply):
         with self.lock:
             if self.durable_watermark() == fence:
@@ -161,22 +219,23 @@ class SessionEvents:
         with self.lock:
             self.watermark()
             frame_params: dict[str, Any] = {
-                **(self.execution if execution is None else execution), 'type': event_type, 'session_id': self._key,
-                'payload': deepcopy(payload), 'replay_epoch': self.epoch}
+                **(self.execution if execution is None else execution), 'type': event_type, 'session_id': session_id,
+                'payload': deepcopy(payload) if self.observers else payload, 'replay_epoch': self.epoch}
             frame: dict[str, Any] = {'jsonrpc': '2.0', 'method': 'event', 'params': frame_params}
-            event_replay._stamp_event(frame)
+            line = event_replay._stamp_event(frame, replay_key=self._key)
             if frame['params']['seq'] <= self.sequence:
                 # Another publisher may evict us after watermark's lookup.
                 self.epoch = uuid.uuid4().hex
                 frame['params']['replay_epoch'] = self.epoch
-            # The ring froze the frame under its private lookup key; live recipients see the
-            # canonical ID here and ``since`` restores it on the thawed replay copies.
-            frame['params']['session_id'] = session_id
+                line = None  # the envelope changed after stamping
             self._public_id = session_id
             self.sequence = frame['params']['seq']
-            if event_type not in event_replay.STREAMING_EVENT_TYPES:
+            if not _is_ephemeral_event(event_type):
                 self.durable_sequence = self.sequence
-
+                # Rotating compaction moves the session to a child transcript (``transcript_target``).
+                compacted = event_type == 'status.update' and isinstance(payload, dict) and payload.get('kind') == 'compacted'
+                if compacted or event_type not in _TRANSCRIPT_ONLY_EVENT_TYPES:
+                    self.state_sequence = self.sequence
             def overflow(transport):
                 # The peer's socket is healthy; only its event subscription ended. Same
                 # shape as the client's own synthetic gap so one consumer handles both.
@@ -185,7 +244,7 @@ class SessionEvents:
                 return {'jsonrpc': '2.0', 'method': 'event', 'params': {
                     'type': 'session.replay_gap', 'session_id': session_id,
                     'payload': {'replay_epoch': self.epoch, 'latest_seq': self.sequence}}}
-            delivered = self.fanout.write(frame, overflow=overflow)
+            delivered = self.fanout.write(frame, overflow=overflow, encoded=line)
             for observer in tuple(self.observers):
                 try:
                     observer(frame)
@@ -204,22 +263,37 @@ class SessionEvents:
         ``session.resume``; whatever the session published in between went to no live peer of this
         socket, and the replay was already over, so a reply's tail and ``message.complete`` were lost
         and the view stayed on its first chunk. Under the lock nothing can publish ahead of them."""
-        replay = self.since(epoch, sequence)
+        replay = self.since(epoch, sequence, reload_over=None)
         if replay['snapshot_required']:
             return
         for frame in replay['events']:
             transport.write({'jsonrpc': '2.0', 'method': 'event', 'params': frame})
 
-    def since(self, epoch, sequence):
+    def since(self, epoch, sequence, *, max_bytes=None, reload_over=REPLAY_MAX_BYTES):
+        """The frames after the cursor. *max_bytes*: at most about that much, with ``more`` telling the
+        reader to ask again from the last seq it got (a big window must not travel as one frame).
+        When the caller opts into paging (``max_bytes`` is set) and the unseen window exceeds
+        *reload_over* (default ``REPLAY_MAX_BYTES``) without open text deltas or terminal output, the
+        reader is told to reload instead. Callers omitting ``max_bytes`` keep full replay up to the
+        ring's normal retention caps."""
         with self.lock:
             current_epoch, latest = self.watermark()
-            frames = event_replay.events_since(self._key, sequence)
-            missing = (epoch != current_epoch or sequence > latest
-                       or event_replay.is_truncated(self._key, sequence)
-                       or event_replay.latest_seq(self._key) != latest)
+            over_reload_cap = False
+            effective_reload = reload_over if max_bytes is not None else None
+            if epoch == current_epoch and sequence <= latest and effective_reload is not None:
+                pending_bytes, has_unrestorable = event_replay.reload_state(self._key, sequence)
+                over_reload_cap = pending_bytes > effective_reload and not has_unrestorable
+            missing = epoch != current_epoch or sequence > latest or over_reload_cap
+            frames, more = [], False
+            if not missing:
+                # Read first, judge after: the shared ring can evict this session in between.
+                frames, more = event_replay.read_since(self._key, sequence, max_bytes)
+                missing = (event_replay.is_truncated(self._key, sequence)
+                           or event_replay.latest_seq(self._key) != latest)
             events = [] if missing else [
-                {**frame, 'session_id': self._public_id} if frame.get('session_id') == self._key else frame
+                {**frame, 'session_id': self._public_id} if frame.get('session_id') != self._public_id else frame
                 for frame in frames]
             return {'events': events, 'latest_seq': latest, 'last_sequence': latest,
                     'epoch': current_epoch, 'replay_epoch': current_epoch,
-                    'truncated': missing, 'snapshot_required': missing, 'count': len(events)}
+                    'truncated': missing, 'snapshot_required': missing, 'count': len(events),
+                    **({} if max_bytes is None else {'more': more and not missing})}

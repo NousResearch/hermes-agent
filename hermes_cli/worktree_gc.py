@@ -69,13 +69,13 @@ def _git(args: list, cwd: str, timeout: int = 15) -> subprocess.CompletedProcess
     on nonzero, so a slow ``git cherry`` on a huge repo degrades to keep instead of aborting the
     audit mid-list. :func:`noninteractive_repo_git_env` because ``status`` executes the repo's
     ``core.fsmonitor`` and clean filters (GHSA-7x36-8jrh-v4pw)."""
-    from hermes_cli._subprocess_compat import FILTER_DISCOVERY_FAILED, noninteractive_repo_git_env
-    env = noninteractive_repo_git_env(cwd)
-    if env is None:
+    from hermes_cli._subprocess_compat import FILTER_DISCOVERY_FAILED, workspace_git
+    guarded = workspace_git(cwd)
+    if guarded is None:
         return subprocess.CompletedProcess(args=["git", *args], returncode=1, stdout="",
                                            stderr=FILTER_DISCOVERY_FAILED)
     try:
-        return run_git(args, cwd=cwd, env=env, timeout=timeout)
+        return run_git(args, cwd=cwd, env=guarded[1], timeout=timeout, git=guarded[0])
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args=["git", *args], returncode=124, stdout="",
                                            stderr=f"timeout after {timeout}s")
@@ -238,6 +238,43 @@ def prune_missing_registrations(repo_root: str, *, dry_run: bool = False) -> lis
     if result.returncode != 0:
         return [f"failed to prune stale registrations: {result.stderr.strip()}"]
     return [f"pruned stale registration {r.path}" for r in stale]
+
+
+def reclaim_dependencies(repo_root: str, *, dry_run: bool = False) -> list[str]:
+    """Delete the reinstallable, git-ignored dependency directories of every tree under
+    ``.worktrees/`` that nothing is using. Unlike the sweep, age does not matter (none of it is
+    work) and no free space is needed, which is why an emergency reclaim starts here."""
+    from hermes_cli import worktree_ops as ops
+    from hermes_cli.worktree_archive import ArchiveError
+    from hermes_cli.worktree_retention import disposable_dirs
+    from hermes_cli.worktree_sweep import live_process_pids, pinned_now
+    actions: list[str] = []
+    for tree in sorted((Path(os.path.realpath(repo_root)) / ".worktrees").glob("*/")):
+        path = str(tree)
+        # A symlink or a Windows junction resolves elsewhere: another checkout's files, not this repo's.
+        if (os.path.realpath(path) != path or _KANBAN_RE.match(tree.name) or pinned_now(path)
+                or ops._worktree_lock_is_live(repo_root, path) == "live" or live_process_pids([path]).get(path)):
+            continue
+        try:
+            dirs = disposable_dirs(tree)
+        except ArchiveError:  # git could not list its ignored files: leave the tree alone
+            continue
+        for rel, keep in dirs:
+            if keep:
+                actions.append(f"kept {tree.name}/{rel} ({keep})")
+                continue
+            if dry_run:
+                actions.append(f"would delete {tree.name}/{rel} ({_tree_size_mb(tree / rel) or 0} MB)")
+                continue
+            parent = (tree / rel).parent
+            stamp = parent.stat()
+            shutil.rmtree(tree / rel, ignore_errors=True)
+            # The prune that follows ages trees by mtime. Setting it needs ownership, which deleting
+            # does not: on a tree we may empty but not own, that tree just reads as young.
+            with contextlib.suppress(OSError):
+                os.utime(parent, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            actions.append(f"{'could not delete' if (tree / rel).exists() else 'deleted'} {tree.name}/{rel}")
+    return actions
 
 
 def audit_worktrees(repo_root: str, *, with_sizes: bool = True,

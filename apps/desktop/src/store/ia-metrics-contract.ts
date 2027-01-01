@@ -78,12 +78,18 @@ export const IA_ACTIONS = {
   // An explicit Simple / Advanced switch in the redesigned shell (Settings, the layout picker, the
   // ⌘K toggle or its keybinding).
   interface_mode: ['simple', 'advanced'],
+  // Chats sidebar messaging-source filter and platform-icon tooltip (HADESK-611).
+  messaging_filter: ['hidden', 'shown', 'tooltip_shown'],
   // The check-in on a newcomer's landing ("How's Hermes going so far?"): the answer, Dismiss, its
   // return from the tray, and which suggestion was taken.
   check_in: ['going_well', 'could_be_better', 'dismissed', 'reopened', 'try_video', 'try_weekly', 'open_tour'],
   // The developer-view offer in a chat about code: offered, previewed (hover or focus), turned on, or
   // put away.
   developer_view: ['offered', 'previewed', 'accepted', 'declined'],
+  // The host's in-chat catalog card for plugins: a card for a plugin shown in a session, Install
+  // pressed (row, Advanced or Try again), or Not now / Skip remaining. Once per session per counter;
+  // skill-only cards do not count. Never the plugin's name or the session id.
+  chat_plugin_card: ['offered', 'install_clicked', 'declined'],
   // A ⌘K query that is one of the classic words, by word (never the query itself).
   alias_search: ['sessions', 'profiles', 'artifacts', 'cron', 'gateways'],
   // The free tier's sign-in dialog: shown, how it was started (the backend's timed offer, or a Sign in

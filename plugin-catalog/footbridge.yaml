@@ -1,0 +1,19 @@
+name: footbridge
+title: Footbridge
+repo: https://github.com/mrahmadt/footbridge
+sha: 874162cd30397576b3b24bc83231f067ae2a79a4
+subdir: integrations/hermes
+version: "0.2.0"
+description: "Apple apps on your Mac through the Footbridge menu-bar app: SMS and iMessage in Messages, iCloud Drive, Reminders, Notes, Mail, Calendar, Contacts, Shortcuts, Maps, Location and Weather (75 tools). Agent Plugins v1 package (plugin.json + mcp.json + skills/) with one workflow skill, configuration only. Needs the free Footbridge app (Apple silicon or Intel, macOS 14+) installed and running, and a per-client key from its Settings > Clients. Disclosure — Launches the separately installed Footbridge Mac app’s local relay and passes FOOTBRIDGE_API_KEY to it. The app updates separately. Enabled apps expose personal data; tools can send messages and mail, run Shortcuts, share iCloud links, modify files and permanently delete reminders and events. Maps and weather queries go to Apple. Results can enter model context. The server is marked untrusted; prior allowances may persist."
+maintainer: mrahmadt
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/mrahmadt/footbridge/tree/main/integrations/hermes
+platforms: [macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - FOOTBRIDGE_API_KEY

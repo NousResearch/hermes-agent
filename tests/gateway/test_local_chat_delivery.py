@@ -137,7 +137,7 @@ async def test_overdue_heartbeat_fires_once_with_a_classic_cli_also_polling(tmp_
 async def _attached_cli(tmp_path, monkeypatch, request):
     from gateway.session_controls import AuthorityConnection
     from gateway.session_local import create_local_session
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     from persistence_assembly import open_persistence
     runner, authority, _, _ = await _local(tmp_path, monkeypatch)
     # The RPC runs under the owner's profile scope, ``Path('default')`` here: keep it in tmp_path, on its db.

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from terminal_backends.environment import BaseEnvironment
+from terminal_backends.file_sync import SyncEntry
 from terminal_backends.modal import ModalEnvironment
 from terminal_backends.vercel_sandbox import VercelSandboxEnvironment
 from terminal_backends.lifecycle import _cleanup_env, _evict_environment_for_task, _teardown_env
@@ -247,7 +248,8 @@ def _skill_sync_manager(owner: Path, launch: Path):
 
     def files():
         skills = get_hermes_home() / "skills"
-        return [(str(p), f"/root/.hermes/skills/{p.relative_to(skills).as_posix()}") for p in sorted(skills.rglob("*.md"))]
+        return [SyncEntry(str(p), f"/root/.hermes/skills/{rel}", rel)
+                for p in sorted(skills.rglob("*.md")) for rel in (p.relative_to(skills).as_posix(),)]
 
     def download(dest):
         with tarfile.open(dest, "w") as tar:

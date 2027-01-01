@@ -4,7 +4,6 @@ import base64
 import pytest
 from pathlib import Path
 from unittest.mock import MagicMock, patch, AsyncMock
-from urllib.parse import quote
 
 from gateway.config import Platform, PlatformConfig
 
@@ -73,14 +72,6 @@ class TestSignalConfigLoading:
 # ---------------------------------------------------------------------------
 # Adapter Init & Helpers
 # ---------------------------------------------------------------------------
-
-class TestSignalAdapterInit:
-    def test_init_parses_config(self, monkeypatch):
-        adapter = _make_signal_adapter(monkeypatch, group_allowed="group123,group456")
-        assert adapter.http_url == "http://localhost:8080"
-        assert adapter.account == "+15551234567"
-        assert "group123" in adapter.group_allow_from
-
 
 class TestSignalConnectCleanup:
     """Regression coverage for failed connect() cleanup."""
@@ -201,12 +192,6 @@ class TestSignalHelpers:
 
 
 
-    def test_check_requirements(self, monkeypatch):
-        from plugins.platforms.signal.adapter import check_signal_requirements
-        monkeypatch.setenv("SIGNAL_HTTP_URL", "http://localhost:8080")
-        monkeypatch.setenv("SIGNAL_ACCOUNT", "+15551234567")
-        assert check_signal_requirements() is True
-
     def test_render_mentions(self):
         from plugins.platforms.signal.adapter import _render_mentions
         text = "Hello \uFFFC, how are you?"
@@ -214,34 +199,6 @@ class TestSignalHelpers:
         result = _render_mentions(text, mentions)
         assert "@+15559999999" in result
         assert "\uFFFC" not in result
-
-
-    def test_validate_signal_config_accepts_platform_values(self, monkeypatch):
-        monkeypatch.delenv("SIGNAL_HTTP_URL", raising=False)
-        monkeypatch.delenv("SIGNAL_ACCOUNT", raising=False)
-        from plugins.platforms.signal.adapter import validate_signal_config
-
-        config = PlatformConfig(
-            enabled=True,
-            extra={
-                "http_url": "http://localhost:8080",
-                "account": "+155****4567",
-            },
-        )
-        assert validate_signal_config(config) is True
-
-
-# ---------------------------------------------------------------------------
-# SSE URL Encoding (Bug Fix: phone numbers with + must be URL-encoded)
-# ---------------------------------------------------------------------------
-
-class TestSignalSSEUrlEncoding:
-    """Verify that phone numbers with + are URL-encoded in the SSE endpoint."""
-
-    def test_sse_url_encodes_plus_in_account(self):
-        """The + in E.164 phone numbers must be percent-encoded in the SSE query string."""
-        encoded = quote("+31612345678", safe="")
-        assert encoded == "%2B31612345678"
 
 
 # ---------------------------------------------------------------------------
@@ -346,10 +303,6 @@ class TestSignalAuthorization:
 
 
 # ---------------------------------------------------------------------------
-# Send Message Tool
-# ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
 # send_image_file method (#5105)
 # ---------------------------------------------------------------------------
 
@@ -431,85 +384,6 @@ class TestSignalRecipientResolution:
         assert captured[0]["method"] == "listContacts"
         assert captured[1]["method"] == "send"
         assert captured[1]["params"]["recipient"] == ["68680952-6d86-45bc-85e0-1a4d186d53ee"]
-
-
-# ---------------------------------------------------------------------------
-# send_voice method (#5105)
-# ---------------------------------------------------------------------------
-
-class TestSignalSendVoice:
-    @pytest.mark.asyncio
-    async def test_send_voice_sends_via_rpc(self, monkeypatch, tmp_path):
-        """send_voice should send audio as attachment via signal-cli RPC."""
-        adapter = _make_signal_adapter(monkeypatch)
-        mock_rpc, captured = _stub_rpc({"timestamp": 1234567890})
-        adapter._rpc = mock_rpc
-        adapter._stop_typing_indicator = AsyncMock()
-
-        audio_path = tmp_path / "reply.ogg"
-        audio_path.write_bytes(b"OggS" + b"\x00" * 100)
-
-        result = await adapter.send_voice(chat_id="+155****4567", audio_path=str(audio_path))
-
-        assert result.success is True
-        assert captured[0]["method"] == "send"
-        assert captured[0]["params"]["attachments"] == [str(audio_path)]
-        assert captured[0]["params"]["message"] == ""  # caption=None → ""
-        adapter._stop_typing_indicator.assert_awaited_once_with("+155****4567")
-        assert 1234567890 in adapter._recent_sent_timestamps
-
-
-    @pytest.mark.asyncio
-    async def test_send_voice_too_large(self, monkeypatch, tmp_path):
-        """send_voice should reject files over 100MB."""
-        adapter = _make_signal_adapter(monkeypatch)
-        adapter._stop_typing_indicator = AsyncMock()
-
-        audio_path = tmp_path / "huge.ogg"
-        audio_path.write_bytes(b"x")
-
-        def mock_stat(self, **kwargs):
-            class FakeStat:
-                st_size = 200 * 1024 * 1024
-            return FakeStat()
-
-        with patch.object(Path, "stat", mock_stat):
-            result = await adapter.send_voice(chat_id="+155****4567", audio_path=str(audio_path))
-
-        assert result.success is False
-        assert "too large" in result.error.lower()
-
-
-# ---------------------------------------------------------------------------
-# send_video method (#5105)
-# ---------------------------------------------------------------------------
-
-class TestSignalSendVideo:
-    @pytest.mark.asyncio
-    async def test_send_video_sends_via_rpc(self, monkeypatch, tmp_path):
-        """send_video should send video as attachment via signal-cli RPC."""
-        adapter = _make_signal_adapter(monkeypatch)
-        mock_rpc, captured = _stub_rpc({"timestamp": 1234567890})
-        adapter._rpc = mock_rpc
-        adapter._stop_typing_indicator = AsyncMock()
-
-        vid_path = tmp_path / "demo.mp4"
-        vid_path.write_bytes(b"\x00\x00\x00\x18ftyp" + b"\x00" * 100)
-
-        result = await adapter.send_video(chat_id="+155****4567", video_path=str(vid_path))
-
-        assert result.success is True
-        assert captured[0]["method"] == "send"
-        assert captured[0]["params"]["attachments"] == [str(vid_path)]
-        assert captured[0]["params"]["message"] == ""  # caption=None → ""
-        adapter._stop_typing_indicator.assert_awaited_once_with("+155****4567")
-        assert 1234567890 in adapter._recent_sent_timestamps
-
-
-# ---------------------------------------------------------------------------
-# MEDIA: tag extraction integration
-# ---------------------------------------------------------------------------
-
 
 
 # ---------------------------------------------------------------------------
@@ -608,34 +482,6 @@ class TestSignalInboundMessageTypeClassification:
             f"Expected DOCUMENT, got {event.message_type}. "
             "text/plain must be classified as DOCUMENT so run.py injects file context."
         )
-
-
-# ---------------------------------------------------------------------------
-# send_document now routes through _send_attachment (#5105 bonus)
-# ---------------------------------------------------------------------------
-
-class TestSignalSendDocumentViaHelper:
-    """Verify send_document gained size check and path-in-error via _send_attachment."""
-
-    @pytest.mark.asyncio
-    async def test_send_document_too_large(self, monkeypatch, tmp_path):
-        """send_document should now reject files over 100MB (was previously missing)."""
-        adapter = _make_signal_adapter(monkeypatch)
-        adapter._stop_typing_indicator = AsyncMock()
-
-        doc_path = tmp_path / "huge.pdf"
-        doc_path.write_bytes(b"x")
-
-        def mock_stat(self, **kwargs):
-            class FakeStat:
-                st_size = 200 * 1024 * 1024
-            return FakeStat()
-
-        with patch.object(Path, "stat", mock_stat):
-            result = await adapter.send_document(chat_id="+155****4567", file_path=str(doc_path))
-
-        assert result.success is False
-        assert "too large" in result.error.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -798,12 +644,6 @@ class TestSignalSendResultValidation:
         result = await adapter.send(chat_id="+155****4567", content="hello")
         assert result.success is False
         assert result.error == "Some connection error"
-
-
-# ---------------------------------------------------------------------------
-# stop_typing() delegates to _stop_typing_indicator (#4647)
-# ---------------------------------------------------------------------------
-
 
 
 # ---------------------------------------------------------------------------

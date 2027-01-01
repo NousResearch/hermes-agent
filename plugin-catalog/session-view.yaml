@@ -1,0 +1,24 @@
+name: session-view
+title: SessionView
+repo: https://github.com/filipkillander/session-view
+sha: "0876cd15f0013beb4f037814b3994aba0d9980e0"
+subdir: ""
+description: "Flat session list for the Hermes Desktop sidebar: one row per session across every gateway profile, agent and messaging platform, ordered needs-you, pinned, then last activity, with a live word for what each row is doing, counts for open kanban cards and bulk archive by category or age. A navigation tool; it reads the session store Hermes already keeps on the machine and nothing leaves it. Desktop-only (desktop/plugin.js inside the plugin SDK surface) plus one cross-profile, read-only route; no agent tools, hooks, middleware or env vars. Disclosure — shows session titles, or a message preview when a session has no title, from every Hermes profile on the gateway in one list. It reads each profile's session database and the kanban boards read-only, partly through internal Hermes functions that a later release may change. Pin, move to project and archive act on sessions in any profile. Bulk archive asks for confirmation first; it also archives and unpins pinned sessions in the chosen group, and can include a session that is still running but has been quiet for more than five minutes. Archived sessions keep their messages. The tab opens itself once after each update. No data leaves the machine beyond your own Hermes connection."
+maintainer: Filip Killander
+tier: community
+category: desktop
+requires_hermes: ">=1.0.3"
+version: "1.0.0"
+docs_url: https://github.com/filipkillander/session-view
+image: https://raw.githubusercontent.com/filipkillander/session-view/0876cd15f0013beb4f037814b3994aba0d9980e0/assets/cover.png
+screenshots:
+  - https://raw.githubusercontent.com/filipkillander/session-view/0876cd15f0013beb4f037814b3994aba0d9980e0/assets/screenshots/01-session-list.png
+  - https://raw.githubusercontent.com/filipkillander/session-view/0876cd15f0013beb4f037814b3994aba0d9980e0/assets/screenshots/02-needs-you.png
+  - https://raw.githubusercontent.com/filipkillander/session-view/0876cd15f0013beb4f037814b3994aba0d9980e0/assets/screenshots/03-recent-rows.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

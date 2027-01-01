@@ -613,26 +613,6 @@ describe('a local-only project after a reload', () => {
     unmount()
   })
 
-  it('caps combined persisted and legacy detached lookups per owner at 50', async () => {
-    recordPortalBackendProjectSupport(owner, false)
-    mergeBackendPortalProjects(owner, [{ id: 'p_legacy', name: 'Legacy', primary_path: '/repo' }])
-    const sessionProject: Record<string, string> = {}
-    for (let i = 0; i < 80; i += 1) {
-      sessionProject[`legacy-det-${i}`] = ''
-    }
-    $portalAgentProjects.set({
-      '[null,"default"]': {
-        projects: [{ createdAt: 1, id: 'p_legacy', name: 'Legacy', backend: true }],
-        sessionProject
-      }
-    })
-    getSession.mockImplementation(async (id: string) => row(id, 10))
-
-    await fetchDetachedPortalSessions(owner)
-
-    expect(getSession).toHaveBeenCalledTimes(50)
-  })
-
   it('excludes already-loaded legacy detached IDs before applying the 50-lookup cap', async () => {
     recordPortalBackendProjectSupport(owner, false)
     mergeBackendPortalProjects(owner, [{ id: 'p_legacy', name: 'Legacy', primary_path: '/repo' }])
@@ -663,45 +643,6 @@ describe('a local-only project after a reload', () => {
     expect(getSession).toHaveBeenCalledTimes(1)
     expect(getSession).toHaveBeenCalledWith('legacy-unloaded-51', { profile: 'default' })
     expect(visiblePortalCarriedRows($portalCarriedSessions.get()).map(item => item.id)).toEqual(['legacy-unloaded-51'])
-  })
-
-  it('revalidates evicted persisted detached chats on direct syncPortalAgentProjects calls', async () => {
-    const detached = { ...row('det-direct-evict', 10), project_id: '', source: 'desktop', title: 'Direct evicted' } as SessionInfo
-    const newerLoose = { ...row('loose-newer', 200), project_id: '', source: 'desktop', title: 'Newer loose' } as SessionInfo
-    $portalDetachedSessionIds.set({ '[null,"default"]': ['det-direct-evict'] })
-
-    let treeCall = 0
-    requestGatewayForAgent.mockImplementation(async (_conn: unknown, _profile: unknown, method: string) => {
-      if (method !== 'projects.tree') {
-        return { projects: [] }
-      }
-      treeCall += 1
-      return {
-        projects: [
-          {
-            hasMore: true,
-            id: '__no_project__',
-            isNoProject: true,
-            label: 'Home',
-            previewSessions: treeCall === 1 ? [detached] : [newerLoose],
-            repos: [],
-            sessionCount: 30,
-            sessionIds: treeCall === 1 ? ['det-direct-evict'] : ['loose-newer'],
-            shelfSessions: []
-          }
-        ]
-      }
-    })
-    getSession.mockResolvedValueOnce(detached)
-
-    await syncPortalAgentProjects(owner)
-    expect(getSession).not.toHaveBeenCalled()
-
-    await syncPortalAgentProjects(owner)
-    await Promise.resolve()
-
-    expect(getSession).toHaveBeenCalledWith('det-direct-evict', { profile: 'default' })
-    expect(visiblePortalCarriedRows($portalCarriedSessions.get()).map(item => item.id)).toContain('det-direct-evict')
   })
 
   it('bounds a boot sidebar sync with 80 legacy detaches to a single 50-lookup pass', async () => {

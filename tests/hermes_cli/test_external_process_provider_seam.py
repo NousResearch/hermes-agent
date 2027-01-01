@@ -3,8 +3,7 @@
 The known-provider gate, the binary, the argv and the env var names used to be
 spelled out for one vendor, so a profile registered from a plugin died with
 "Unknown provider" before any client was built. This registers a provider the
-way a standalone package does — before importing ``hermes_cli`` — and walks the
-real resolution path.
+way a home-installed plugin does and walks the real resolution path.
 """
 
 from __future__ import annotations
@@ -15,7 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from providers import register_provider
+from hermes_constants import get_hermes_home
+from providers import refresh_bound_home
 from providers.base import ProviderProfile
 
 
@@ -27,23 +27,33 @@ class _AcmeACPProfile(ProviderProfile):
         return None
 
 
-register_provider(
-    _AcmeACPProfile(
-        name="acme-acp",
-        aliases=("acme",),
-        display_name="Acme ACP",
-        base_url="acp://acme",
-        auth_type="external_process",
-        process_command="acme-cli",
-        process_args=("--acp",),
-        process_command_env_vars=("ACME_CLI_PATH",),
-        process_args_env_var="ACME_ACP_ARGS",
+def _install_acme(home):
+    plugin = home / "plugins" / "model-providers" / "acme-acp"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: acme-acp\nkind: model-provider\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text(
+        f"from {__name__} import ACME\nfrom providers import register_provider\nregister_provider(ACME)\n",
+        encoding="utf-8",
     )
+
+
+ACME = _AcmeACPProfile(
+    name="acme-acp",
+    aliases=("acme",),
+    display_name="Acme ACP",
+    base_url="acp://acme",
+    auth_type="external_process",
+    process_command="acme-cli",
+    process_args=("--acp",),
+    process_command_env_vars=("ACME_CLI_PATH",),
+    process_args_env_var="ACME_ACP_ARGS",
 )
 
 
 @pytest.fixture
 def fake_cli(tmp_path, monkeypatch):
+    _install_acme(get_hermes_home())
+    refresh_bound_home()
     bindir = tmp_path / "bin"
     bindir.mkdir()
     for name in ("acme-cli", "custom-acme"):
@@ -142,7 +152,7 @@ def test_a_named_profile_never_borrows_the_root_profiles_agent_cli_logins(fake_c
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     root = tmp_path / ".hermes"
     profile = root / "profiles" / "coder"
-    profile.mkdir(parents=True)
+    _install_acme(profile)
     monkeypatch.setenv("HERMES_HOME", str(profile))
     row = {"label": "root-login", "auth_type": "oauth", "priority": 0, "source": "manual:acme_login"}
     (root / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {

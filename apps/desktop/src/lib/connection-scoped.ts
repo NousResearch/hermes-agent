@@ -142,6 +142,16 @@ export function activeConnectionScopeSuffix(): string {
   return activeSuffix
 }
 
+/** The gateway-wide suffix (no profile) the window is on: the scope pin-style atoms load from. */
+export function activeGatewayScopeSuffix(): string {
+  return activeGatewaySuffix
+}
+
+/** Whether `$atom`'s current write is a rescope loading the new scope's stored value (not an edit). */
+export function isLoadingScopedValue($atom: WritableAtom<unknown>): boolean {
+  return registry.some(entry => entry.$value === $atom && entry.applying)
+}
+
 /** Observe gateway-identity changes (fires BEFORE scoped atoms that
  *  follow the connection reload, so pin-sync bookkeeping can reset).
  *  Profile-only switches do not fire: pin state is gateway-wide. */

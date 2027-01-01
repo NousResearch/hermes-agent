@@ -216,6 +216,7 @@ def _chain_runner_and_ctx(followup_return):
     runner._reply_anchor_for_event = MagicMock(return_value=None)
     runner._delivery_adapter_for = MagicMock(return_value=None)
     runner._refresh_agent_cache_message_count = AsyncMock()
+    runner._is_session_run_current = MagicMock(return_value=True)  # this turn still owns the session
     topic = _source(chat_id="-1001", thread_id="7", chat_type="supergroup")
     turn_ctx = SimpleNamespace(
         source=topic, session_id="sid", session_key=TOPIC_SESSION_KEY, run_generation=1,
@@ -244,6 +245,7 @@ async def test_a_chained_queued_turn_carries_its_own_inbound_id():
     runner._reply_anchor_for_event = MagicMock(return_value=None)   # forum topic: no anchor
     runner._delivery_adapter_for = MagicMock(return_value=None)
     runner._refresh_agent_cache_message_count = AsyncMock()
+    runner._is_session_run_current = MagicMock(return_value=True)  # this turn still owns the session
     topic = _source(chat_id="-1001", thread_id="7", chat_type="supergroup")
     turn_ctx = SimpleNamespace(
         source=topic, session_id="sid", session_key=TOPIC_SESSION_KEY, run_generation=1,

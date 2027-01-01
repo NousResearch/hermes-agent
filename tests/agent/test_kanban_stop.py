@@ -18,6 +18,31 @@ def clear_kanban_env(monkeypatch):
     return monkeypatch
 
 
+def test_worker_stop_nudge_is_not_the_user_request(clear_kanban_env):
+    from types import SimpleNamespace
+
+    from agent.conversation_compression import _ensure_compressed_has_user_turn
+    from agent.turn_context import _previous_user_message_text
+    from agent.turn_stop_gates import apply_stop_gates
+
+    clear_kanban_env.setenv("HERMES_KANBAN_TASK", "t_replay")
+    ask = "Review the release checklist"
+    history = [{"role": "user", "content": ask}]
+    verdict = apply_stop_gates(
+        SimpleNamespace(_interim_content_was_streamed=lambda _: False, _emit_diagnostic_status=lambda *a, **kw: None),
+        {"role": "assistant", "content": "Done"}, final_response="Done", messages=history,
+        conversation_history=[], pending_verification_response=None, pending_verification_response_previewed=False,
+    )
+    assert verdict.continue_turn and history[-1]["_kanban_stop_synthetic"]
+    compressed = [{"role": "assistant", "content": "Progress"}]
+    _ensure_compressed_has_user_turn(history, compressed)
+    assert [m["content"] for m in compressed if m["role"] == "user"] == [ask]
+    assert _previous_user_message_text(history) == ask
+    # The same words pasted by a person are still their message.
+    quoted = history[-1]["content"]
+    assert _previous_user_message_text([{"role": "user", "content": quoted}]) == quoted
+
+
 def test_env_can_disable(clear_kanban_env):
     clear_kanban_env.setenv("HERMES_KANBAN_TASK", "t_abc")
     clear_kanban_env.setenv("HERMES_KANBAN_STOP_NUDGE", "0")
@@ -113,7 +138,7 @@ def test_no_nudge_after_handoff_tool(clear_kanban_env, tool_name, who):
     """Handoff tools end the worker's turn just like complete/block.
 
     Both move the card out of ``running``, and the worker is told to call
-    them — goals.py's continuation/finalize prompts name
+    them — hermes_cli/goals/kanban_loop.py's continuation/finalize prompts name
     ``kanban_request_review``; the force-loaded sdlc-review skill names
     ``kanban_request_changes``. Nudging afterwards asks a worker that did
     the right thing to close a card it must not close.

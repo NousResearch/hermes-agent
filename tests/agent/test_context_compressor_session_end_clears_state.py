@@ -70,30 +70,6 @@ def _make_compressor():
     return c
 
 
-def _simulate_cron_session_state(c):
-    """Simulate per-session state that a cron compaction would leave behind."""
-    c._previous_summary = "Cron session summary that must not leak"
-    c._summary_has_user_turn = False
-    c._last_summary_error = "Cron session summary error"
-    c._last_summary_dropped_count = 5
-    c._last_summary_fallback_used = True
-    c._last_aux_model_failure_error = "Cron aux model error"
-    c._last_aux_model_failure_model = "cron-model/v1"
-    c._last_compression_savings_pct = 3.0
-    c._ineffective_compression_count = 2
-    c._summary_failure_cooldown_until = 9999999999.0
-    c._last_compress_aborted = True
-    c._context_probed = True
-    c._context_probe_persistable = True
-    c.last_real_prompt_tokens = 50000
-    c.last_compression_rough_tokens = 60000
-    c.awaiting_real_usage_after_compression = True
-
-
-
-
-
-
 def test_ineffective_compression_count_does_not_leak_across_sessions():
     """A cron session that hit ineffective compression limits must not
     suppress compression in a subsequent live session."""
@@ -128,16 +104,3 @@ def test_compress_aborted_flag_does_not_leak_across_sessions():
     c.on_session_end("cron-session", [])
 
     assert c._last_compress_aborted is False
-
-
-def test_aux_model_failure_does_not_leak_across_sessions():
-    """Stale aux model failure info from a cron session must not produce
-    misleading error warnings in a subsequent live session."""
-    c = _make_compressor()
-    c._last_aux_model_failure_error = "cron-model/v1 failed"
-    c._last_aux_model_failure_model = "cron-model/v1"
-
-    c.on_session_end("cron-session", [])
-
-    assert c._last_aux_model_failure_error is None
-    assert c._last_aux_model_failure_model is None

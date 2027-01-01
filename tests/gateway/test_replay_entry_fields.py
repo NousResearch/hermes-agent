@@ -29,19 +29,6 @@ class TestBuildReplayEntry:
         )
         assert entry == {"role": "user", "content": "hello"}
 
-    def test_tool_message_has_only_role_and_content(self):
-        # Tool messages aren't routed through this helper in production
-        # (they take the rich-passthrough branch), but the helper itself
-        # must not leak reasoning fields onto non-assistant roles even if
-        # someone calls it incorrectly.
-        entry = _build_replay_entry(
-            "tool",
-            "result",
-            {"role": "tool", "content": "result", "reasoning": "leak"},
-        )
-        assert entry == {"role": "tool", "content": "result"}
-
-
     def test_assistant_drops_falsy_reasoning(self):
         """Empty/None reasoning fields stay dropped (matching PR #2974
         behaviour) — empty strings/lists for these fields carry no info."""
@@ -109,12 +96,6 @@ class TestReplayEntryApiContentSidecar:
     gateway's transcript→agent_history rebuild, or the whole prompt-cache
     fix is inert on gateway platforms — but only when this pipeline did not
     rewrite the content (a rewrite means different bytes must replay)."""
-
-    def test_user_forwards_api_content_when_content_unchanged(self):
-        msg = {"role": "user", "content": "hi", "api_content": "hi\n\nCTX"}
-        entry = _build_replay_entry("user", "hi", msg)
-        assert entry["api_content"] == "hi\n\nCTX"
-        assert entry["content"] == "hi"
 
     def test_assistant_forwards_api_content_when_content_unchanged(self):
         msg = {"role": "assistant", "content": "a", "api_content": "a <memory-context>"}

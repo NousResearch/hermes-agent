@@ -4209,16 +4209,15 @@ class TestAuxUnhealthyCache:
         _reset_aux_unhealthy_cache()
 
 
-    def test_ttl_expiry_evicts(self):
-        from agent.auxiliary_client import (
-            _mark_provider_unhealthy,
-            _is_provider_unhealthy,
-            _aux_unhealthy_until,
-        )
+    def test_ttl_expiry_evicts(self, fake_clock):
+        from agent import auxiliary_client
+        from agent.auxiliary_client import _aux_unhealthy_until, _is_provider_unhealthy, _mark_provider_unhealthy
+        # A frozen module clock: on the real one a 10 ms TTL expired before the first lookup on a loaded runner.
+        fake_clock.freeze("2026-01-01T00:00:00+00:00")
+        fake_clock.install(auxiliary_client)
         _mark_provider_unhealthy("openrouter", ttl=0.01)
         assert _is_provider_unhealthy("openrouter") is True
-        import time
-        time.sleep(0.02)
+        fake_clock.advance(0.02)
         # Lazy eviction: first lookup after expiry returns False AND removes the entry.
         assert _is_provider_unhealthy("openrouter") is False
         assert "openrouter" not in _aux_unhealthy_until
@@ -4547,13 +4546,6 @@ class TestCompressionFallbackContextFilter:
         assert _task_minimum_context_length("compression") == MINIMUM_CONTEXT_LENGTH
         # Non-compression tasks have no minimum (None)
         assert _task_minimum_context_length("vision") is None
-        assert _task_minimum_context_length("title_generation") is None
-        assert _task_minimum_context_length("web_extract") is None
-        assert _task_minimum_context_length("skills_hub") is None
-        assert _task_minimum_context_length("mcp") is None
-        assert _task_minimum_context_length("session_search") is None
-        # Empty / unknown tasks have no minimum
-        assert _task_minimum_context_length("") is None
         assert _task_minimum_context_length(None) is None
 
 

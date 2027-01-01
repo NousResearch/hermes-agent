@@ -2,6 +2,7 @@ import { randomUuid } from '@hermes/shared'
 
 import type { ComposerAttachment } from '@/store/composer'
 import type { SessionOwnerScope } from '@/store/session-request-router'
+import { submissionJournal } from '@/store/submission-journal'
 
 import type { SubmissionDestination } from './submission-destination'
 import type { SubmitTextOptions } from './utils'
@@ -42,10 +43,8 @@ export interface PreparedSubmission {
 const SPENT_PREFIX = 'hermes.desktop.preparedSubmissions.spent.v2:'
 // The pre-v2 single blob: still honored, drained entry by entry as each tombstone clears.
 const LEGACY_SPENT_KEY = 'hermes.desktop.preparedSubmissions.spent.v1'
-const retired = new Map<string, string>()
-
 function readLegacySpent(): Record<string, string> {
-  const raw = window.localStorage.getItem(LEGACY_SPENT_KEY)
+  const raw = submissionJournal.read(LEGACY_SPENT_KEY)
   const parsed: unknown = raw ? JSON.parse(raw) : {}
 
   return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, string> : {}
@@ -59,8 +58,7 @@ type Listed = Record<(typeof PREFIXES)[number], string[]>
 function listPrefixed(): Listed {
   const listed = Object.fromEntries(PREFIXES.map(prefix => [prefix, []])) as unknown as Listed
 
-  for (let index = 0; index < window.localStorage.length; index += 1) {
-    const key = window.localStorage.key(index)
+  for (const key of submissionJournal.keys()) {
     const prefix = PREFIXES.find(candidate => key?.startsWith(candidate))
 
     if (key && prefix) { listed[prefix].push(key.slice(prefix.length)) }
@@ -74,7 +72,7 @@ function readPrefixed(prefix: string, keys: Iterable<string>): Record<string, st
   const values: Record<string, string> = {}
 
   for (const key of keys) {
-    const value = window.localStorage.getItem(prefix + key)
+    const value = submissionJournal.read(prefix + key)
 
     if (value) { values[key] = value }
   }
@@ -88,24 +86,24 @@ function readPrefixed(prefix: string, keys: Iterable<string>): Record<string, st
 function readSpent(listed: string[], journal: Record<string, PreparedSubmission>): Record<string, string> {
   const keys = new Set([...listed, ...Object.keys(journal)])
 
-  return { ...readLegacySpent(), ...readPrefixed(SPENT_PREFIX, keys), ...Object.fromEntries(retired) }
+  return { ...readLegacySpent(), ...readPrefixed(SPENT_PREFIX, keys) }
 }
 
 function writeSpent(key: string, id: string | undefined): void {
   if (id !== undefined) {
-    window.localStorage.setItem(SPENT_PREFIX + key, id)
+    submissionJournal.write(SPENT_PREFIX + key, id)
 
     return
   }
 
-  window.localStorage.removeItem(SPENT_PREFIX + key)
+  submissionJournal.write(SPENT_PREFIX + key, null)
   const legacy = readLegacySpent()
 
   if (!(key in legacy)) { return }
   delete legacy[key]
 
-  if (Object.keys(legacy).length) { window.localStorage.setItem(LEGACY_SPENT_KEY, JSON.stringify(legacy)) }
-  else { window.localStorage.removeItem(LEGACY_SPENT_KEY) }
+  if (Object.keys(legacy).length) { submissionJournal.write(LEGACY_SPENT_KEY, JSON.stringify(legacy)) }
+  else { submissionJournal.write(LEGACY_SPENT_KEY, null) }
 }
 
 // A journal, not an automatic outbox. Only an explicit retry may reuse an
@@ -115,7 +113,7 @@ async function readJournal(): Promise<Record<string, PreparedSubmission>> {
 
   const parsed: unknown = JSON.parse(native
     ? await native.read()
-    : window.localStorage.getItem(STORAGE_KEY) || '{}')
+    : submissionJournal.read(STORAGE_KEY) || '{}')
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Invalid prepared submission journal')
@@ -155,8 +153,10 @@ function readBrowserJournal(legacy: Record<string, PreparedSubmission>, listed: 
 }
 
 function clearSpent(key: string): void {
-  retired.delete(key)
-  writeSpent(key, undefined)
+  // A failed deletion still needs its durable tombstone on reload.
+  if (!submissionJournal.needsMirror(ENTRY_PREFIX + key) && !submissionJournal.needsMirror(LEGACY_RETIRED_PREFIX + key)) {
+    writeSpent(key, undefined)
+  }
 }
 
 async function retireJournalEntry(key: string, id: string): Promise<void> {
@@ -169,11 +169,11 @@ async function retireJournalEntry(key: string, id: string): Promise<void> {
   }
 
   // Remove first: under a full quota, the space this frees can let the marker write succeed.
-  window.localStorage.removeItem(ENTRY_PREFIX + key)
-  const legacy: Record<string, PreparedSubmission> = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || '{}')
+  submissionJournal.write(ENTRY_PREFIX + key, null)
+  const legacy: Record<string, PreparedSubmission> = JSON.parse(submissionJournal.read(STORAGE_KEY) || '{}')
 
   // Only the entry carrying this id: the blob may hold a different send an earlier-build tab wrote.
-  if (legacy[key]?.id === id) { window.localStorage.setItem(LEGACY_RETIRED_PREFIX + key, id) }
+  if (legacy[key]?.id === id) { submissionJournal.write(LEGACY_RETIRED_PREFIX + key, id) }
 }
 
 export function preparedSubmissionKey(
@@ -229,6 +229,23 @@ const owned = new Map<string, () => void>()
 
 const webLocks = () => (typeof navigator === 'undefined' ? undefined : navigator.locks)
 
+async function requestSubmissionLock(locks: LockManager, key: string, callback: LockGrantedCallback<Promise<void> | null>) {
+  const name = `${STORAGE_KEY}.${key}`
+
+  // Keep the same lock as older tabs wherever possible. A busy lock returns null,
+  // not a rejection: only retry WebKit's oversized-name refusal (#151619).
+  try {
+    return await locks.request(name, { ifAvailable: true }, callback)
+  } catch (error) {
+    if (name.length <= 1024 || !(error instanceof DOMException) || error.name !== 'NotSupportedError') { throw error }
+  }
+
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key))
+  const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+
+  return locks.request(`${STORAGE_KEY}.sha256:${hex}`, { ifAvailable: true }, callback)
+}
+
 function holdPreparedSubmission(key: string): Promise<boolean> {
   const locks = webLocks()
 
@@ -240,8 +257,8 @@ function holdPreparedSubmission(key: string): Promise<boolean> {
     return Promise.resolve(true)
   }
 
-  return new Promise<boolean>(acquired => {
-    void locks.request(`${STORAGE_KEY}.${key}`, { ifAvailable: true }, lock => {
+  return new Promise<boolean>((acquired, reject) => {
+    void requestSubmissionLock(locks, key, lock => {
       if (!lock) {
         acquired(false)
 
@@ -252,7 +269,7 @@ function holdPreparedSubmission(key: string): Promise<boolean> {
         owned.set(key, release)
         acquired(true)
       })
-    })
+    }).catch(reject)
   })
 }
 
@@ -312,19 +329,43 @@ export async function writePreparedSubmission(key: string, entry: PreparedSubmis
   }
 
   // Browser-only clients retain reload recovery, not a process-crash guarantee.
-  // Native write failures never fall back here: sending requires their ACK.
-  window.localStorage.setItem(ENTRY_PREFIX + key, JSON.stringify(entry))
+  // Native write failures never fall back here: a write the native journal refused is not retained.
+  submissionJournal.write(ENTRY_PREFIX + key, JSON.stringify(entry), entry.legacyAttempted)
   clearSpent(key)
+}
+
+/** Journal a send under its key (the retained one, else a new slot for `intent`) WITHOUT holding
+ *  the socket send behind it. Waiting for the IPC ACK first let the optimistic render run ahead of
+ *  `prompt.submit` on every Enter. The submit awaits this before sending only a payload nothing else
+ *  can rebuild (submit.ts sendSurvivesUnjournaled: a plain typed send is held whole by the composer
+ *  outbox until its outcome, a retried one is already on disk). Otherwise it awaits it only where
+ *  the entry must exist: before re-writing it (legacy downgrade), before retiring it (a retirement
+ *  racing ahead of its write would leave a stale entry), and before reporting a failed send (an
+ *  explicit retry adopts the entry by id). A write that fails after an accepted send never turns
+ *  that send into a failure: re-sending an admitted turn is the one outcome worse than a lost entry. */
+export function journalPreparedSubmission(
+  retainedKey: string | undefined,
+  intent: () => string,
+  entry: PreparedSubmission
+): Promise<string> {
+  const journaled = (async () => {
+    const key = retainedKey ?? (await preparedSubmissionSlot(intent()))
+    await writePreparedSubmission(key, entry)
+
+    return key
+  })()
+
+  // Observed by the caller at its first dependent step; never an unhandled rejection meanwhile.
+  journaled.catch(() => undefined)
+
+  return journaled
 }
 
 /** Retire an admitted entry. Its identity is spent — durably, in a separate store — before the
  *  journal removal is attempted, so a failed removal can only leave a stale file entry that every
  *  later read (this window, a reload, another window) hides and retries, never a reusable one. */
 export async function removePreparedSubmission(key: string, id: string): Promise<void> {
-  retired.set(key, id)
-
-  // The tombstone store failing too (quota) leaves the in-memory mark; the removal still runs.
-  try { writeSpent(key, id) } catch (error) { console.warn('[prepared-submission-tombstone]', error) }
+  writeSpent(key, id)
   await retireJournalEntry(key, id)
   clearSpent(key)
   owned.get(key)?.()

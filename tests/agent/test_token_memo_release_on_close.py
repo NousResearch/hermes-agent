@@ -90,7 +90,7 @@ def test_close_evicts_the_system_prompt_the_history_never_holds():
 
 
 def test_compression_telemetry_does_not_pin_the_one_shot_summary_prompt():
-    from agent.context_compressor_telemetry import CompressionTelemetryMixin
+    from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin
 
     recorder = CompressionTelemetryMixin()
     recorder._active_compression_telemetry = {"effective_aux_context": None}
@@ -120,3 +120,95 @@ def test_close_evicts_a_prompt_caching_split_system_prompt():
     agent.close()
 
     assert id(static) not in _pinned_ids()
+
+
+def test_equal_request_only_prompts_share_one_entry_until_their_agent_retires():
+    from agent.subagent_lifecycle import bind_subagent_parent
+
+    for retire in (AIAgent.release_clients, AIAgent.close):
+        history = [{"role": "user", "content": "restored before the turn " * 100}]
+        estimate_messages_tokens_rough(history)
+        agent = _closing_agent([{"role": "user", "content": history[0]["content"].encode().decode()}])
+        other = _closing_agent([])
+        prefix = "system prompt " * 500
+        with bind_subagent_parent(other):
+            unrelated = prefix + "other"
+            estimate_messages_tokens_rough([{"role": "system", "content": unrelated}])
+        with bind_subagent_parent(agent):
+            estimate_messages_tokens_rough(agent._session_messages)
+            copies = [prefix + "ephemeral" for _ in range(5)]
+            costs = {estimate_messages_tokens_rough([{"role": "system", "content": s}]) for s in copies}
+        assert len(costs) == 1
+        ids = set(map(id, copies))
+        assert len(ids & _pinned_ids()) == 1
+        retire(agent)
+        assert not ids & _pinned_ids()
+        assert id(history[0]["content"]) not in _pinned_ids()
+        assert id(unrelated) in _pinned_ids()
+        other.close()
+
+
+def test_estimate_tracks_new_provider_carrier_declarations(monkeypatch):
+    import json
+
+    import providers
+    from providers.base import ProviderProfile
+
+    rows = [{"role": "assistant", "content": "ok", "test_memo_blob": "x" * 10000}]
+    before = estimate_messages_tokens_rough(rows)
+    # Isolate registration in this test's home layer, not the global provider list.
+    layer = providers._home_layer()
+    monkeypatch.setattr(layer, "registry", dict(layer.registry))
+    token = providers._REGISTRATION_TARGET.set(layer)
+    try:
+        providers.register_provider(ProviderProfile(name="memo-test", base_url="https://example.invalid",
+                                                    message_carrier_opaque="test_memo_blob"))
+    finally:
+        providers._REGISTRATION_TARGET.reset(token)
+    warm = estimate_messages_tokens_rough(json.loads(json.dumps(rows)))
+    _MSG_TOKENS_CACHE.clear()
+    assert warm == estimate_messages_tokens_rough(rows) < before
+
+
+def test_in_flight_estimate_does_not_repin_after_agent_retires():
+    from agent.model_metadata_token_memo import MemoPins, message_fingerprint, remember_message_tokens
+    from agent.subagent_lifecycle import bind_subagent_parent
+
+    _MSG_TOKENS_CACHE.clear()
+    agent = _closing_agent([])
+    ephemeral = "in-flight prompt " * 100
+    pins = MemoPins()
+    key = (("home", 1), message_fingerprint({"role": "system", "content": ephemeral}, pins))
+    with bind_subagent_parent(agent):
+        agent.close()  # retirement lands while the estimate is between lookup and remember
+        remember_message_tokens(key, (pins, 42, 0))
+    assert id(ephemeral) not in _pinned_ids()
+
+
+def test_compaction_eviction_keeps_live_sibling_owned_entries():
+    from agent.model_metadata_token_memo import forget_message_token_memo
+    from agent.subagent_lifecycle import bind_subagent_parent
+
+    _MSG_TOKENS_CACHE.clear()
+    shared = "shared conversation body " * 50
+    sibling = _closing_agent([])
+    compacting = _closing_agent([])
+    with bind_subagent_parent(sibling):
+        estimate_messages_tokens_rough([{"role": "user", "content": shared}])
+    with bind_subagent_parent(compacting):
+        mine = shared.encode().decode() + " extra"
+        estimate_messages_tokens_rough([{"role": "user", "content": mine}])
+    # Compaction outside a bound turn (e.g. manual /compress) still evicts compacting's own entries
+    # without retiring it, while sparing sibling's owned entries.
+    forget_message_token_memo(
+        [{"role": "user", "content": shared}, {"role": "user", "content": mine}],
+        owner=compacting, retire=False,
+    )
+    assert id(shared) in _pinned_ids()
+    assert id(mine) not in _pinned_ids()
+    with bind_subagent_parent(compacting):
+        fresh = "after non-retiring compaction " * 40
+        estimate_messages_tokens_rough([{"role": "user", "content": fresh}])
+    assert id(fresh) in _pinned_ids()
+    sibling.close()
+    compacting.close()

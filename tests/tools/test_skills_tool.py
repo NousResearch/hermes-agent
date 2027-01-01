@@ -2,11 +2,13 @@
 
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from hypothesis import given, settings, strategies as hst
 
 import tools.skills_tool as skills_tool_module
 from tools.skills_tool import (
@@ -365,7 +367,6 @@ class TestSkillView:
 
         with (
             patch("tools.skills_tool.SKILLS_DIR", tmp_path),
-            patch("tools.skill_usage.bump_view") as bump_view,
             patch("tools.skill_usage.bump_use") as bump_use,
         ):
             _make_skill(tmp_path, "my-skill")
@@ -376,9 +377,9 @@ class TestSkillView:
             )
 
         assert json.loads(raw)["success"] is True
-        bump_view.assert_called_once_with("my-skill")
         bump_use.assert_called_once_with(
             "my-skill",
+            viewed=True,
             task_id="task-view",
             session_id="session-view",
         )
@@ -1134,3 +1135,443 @@ class TestTrustWarningSymlinkAware:
             self._log("sym", root / "sym" / "SKILL.md", [root], root)
 
         assert "outside the trusted" in caplog.text, caplog.text
+
+
+class TestDeclaredNameStatCache:
+    """``skill_view``'s lookup checks every SKILL.md's declared ``name:``. A settled, unchanged file
+    answers from one stat; any change, a file changed within the settle window, a swapped reader or
+    parser, an untrusted filesystem and ``clear_skills_cache()`` all go back to the file."""
+
+    @pytest.fixture(autouse=True)
+    def local_filesystem(self, monkeypatch):
+        """Pin the mount-table fact to a local POSIX filesystem (CI temp dirs vary) and start and end
+        with empty caches: device verdicts are keyed by st_dev, which every tmp_path shares."""
+        fs = {"type": "ext4"}
+        monkeypatch.setattr(skills_tool_module, "filesystem_type", lambda _path, _dev: fs["type"])
+        skills_tool_module.clear_skills_cache()
+        yield fs
+        skills_tool_module.clear_skills_cache()
+
+    @pytest.fixture
+    def counting_reader(self, monkeypatch):
+        """Count lookup reads per file. Installed before priming: the reader is part of the cache key."""
+        from tools import skills_tool_plugin
+        reads: dict[str, int] = {}
+        real = skills_tool_plugin._read_skill_text
+
+        def reader(path):
+            reads[Path(path).parent.name] = reads.get(Path(path).parent.name, 0) + 1
+            return real(path)
+
+        monkeypatch.setattr(skills_tool_plugin, "_read_skill_text", reader)
+        return reads
+
+    @staticmethod
+    def _advance_clock(monkeypatch, seconds=10):
+        """Every file in the fixture becomes older than the settle window."""
+        import time as time_module
+        real = time_module.time_ns
+        monkeypatch.setattr(skills_tool_module.time, "time_ns", lambda: real() + seconds * 1_000_000_000)
+
+    @staticmethod
+    def _skill(root, dirname, declared, body="Body."):
+        skill_dir = root / dirname
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: {declared}\ndescription: d.\n---\n\n{body}\n", encoding="utf-8")
+        return skill_dir / "SKILL.md"
+
+    @pytest.mark.platforms("posix")
+    def test_settled_unchanged_files_are_not_reread(self, tmp_path, monkeypatch, counting_reader):
+        for i in range(3):
+            self._skill(tmp_path, f"other-{i}", f"other-{i}")
+        self._skill(tmp_path, "alias-dir", "target")
+        self._advance_clock(monkeypatch)
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            first = json.loads(skill_view("target"))
+            primed = dict(counting_reader)
+            second = json.loads(skill_view("target"))
+        assert first["success"] and second["success"]
+        assert first == second
+        assert {f"other-{i}" for i in range(3)} <= set(primed)
+        assert counting_reader == primed  # the second lookup opened no SKILL.md to check its name
+
+    def test_windows_stat_attributes_bypass_stat_cache(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        self._advance_clock(monkeypatch)
+        real_stat = os.stat(skill_md)
+        win_stat = SimpleNamespace(
+            st_dev=real_stat.st_dev, st_ino=real_stat.st_ino,
+            st_mtime_ns=real_stat.st_mtime_ns, st_ctime_ns=real_stat.st_ctime_ns,
+            st_size=real_stat.st_size, st_file_attributes=0x20,
+        )
+        monkeypatch.setattr(os, "stat", lambda _p, *a, **k: win_stat)
+
+        def no_mount_lookup(_path, _dev):
+            raise AssertionError("Windows stamps are rejected before any filesystem lookup")
+
+        monkeypatch.setattr(skills_tool_module, "filesystem_type", no_mount_lookup)
+        assert skills_tool_module._settled_stamp(str(skill_md)) is None
+
+    @pytest.mark.platforms("posix")
+    def test_stat_cache_expires_after_ttl(self, tmp_path, monkeypatch, counting_reader):
+        skill_md = self._skill(tmp_path, "alias-dir", "target")
+        self._advance_clock(monkeypatch)
+        mono = [1000.0]
+        monkeypatch.setattr(skills_tool_module.time, "monotonic", lambda: mono[0])
+        assert skills_tool_module._declared_skill_name(skill_md) == "target"
+        primed = counting_reader["alias-dir"]
+        assert skills_tool_module._declared_skill_name(skill_md) == "target"
+        assert counting_reader["alias-dir"] == primed
+        mono[0] += skills_tool_module._NAME_STAT_TTL_S + 1.0
+        assert skills_tool_module._declared_skill_name(skill_md) == "target"
+        assert counting_reader["alias-dir"] == primed + 1
+
+    def test_in_place_same_size_rename_is_seen_on_the_next_view(self, tmp_path, monkeypatch):
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        self._skill(tmp_path, "unrelated", "unrelated")
+        self._advance_clock(monkeypatch)
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            assert json.loads(skill_view("alpha"))["success"]
+            assert json.loads(skill_view("alpha"))["success"]  # served from the stat cache
+            skill_md.write_text(skill_md.read_text(encoding="utf-8").replace("alpha", "omega"), encoding="utf-8")
+            renamed = json.loads(skill_view("omega"))
+            old = json.loads(skill_view("alpha"))
+        assert renamed["success"] and renamed["name"] == "omega"
+        assert old["success"] is False and "not found" in old["error"]
+
+    def test_unchanged_stamp_inside_settle_window_is_never_served(self, tmp_path, monkeypatch):
+        """A coarse-timestamp filesystem can keep (ino, mtime, ctime, size) across a same-size
+        rewrite within one tick; a file changed that recently must be read, not served."""
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        real_stat = os.stat
+        frozen = real_stat(skill_md)
+
+        def coarse_stat(path, *args, **kwargs):
+            st = real_stat(path, *args, **kwargs)
+            if os.fspath(path) != str(skill_md):
+                return st
+            fields = list(st)
+            fields[1], fields[2], fields[6] = frozen.st_ino, frozen.st_dev, frozen.st_size
+            fields[8], fields[9] = int(frozen.st_mtime), int(frozen.st_ctime)
+            return os.stat_result(fields, {
+                "st_mtime_ns": frozen.st_mtime_ns, "st_ctime_ns": frozen.st_ctime_ns,
+                "st_mtime": frozen.st_mtime, "st_ctime": frozen.st_ctime})
+
+        monkeypatch.setattr(os, "stat", coarse_stat)
+        assert skills_tool_module._declared_skill_name(skill_md) == "alpha"
+        skill_md.write_text(skill_md.read_text(encoding="utf-8").replace("alpha", "omega"), encoding="utf-8")
+        assert skills_tool_module._declared_skill_name(skill_md) == "omega"
+
+    def test_swapped_parser_never_sees_a_cached_block(self, tmp_path, monkeypatch):
+        """The cache keeps only the frontmatter block; a parser swapped in later (here one that
+        reads the body) must get the whole file, as it would with no cache."""
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha", body="from-body")
+        self._advance_clock(monkeypatch)
+        assert skills_tool_module._declared_skill_name(skill_md) == "alpha"
+
+        def body_parser(text):
+            return {"name": text.strip().splitlines()[-1]}, ""
+
+        monkeypatch.setattr(skills_tool_module, "_parse_frontmatter", body_parser)
+        assert skills_tool_module._declared_skill_name(skill_md) == "from-body"
+
+    def test_swapped_reader_is_used_after_priming(self, tmp_path, monkeypatch):
+        from tools import skills_tool_plugin
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        self._advance_clock(monkeypatch)
+        assert skills_tool_module._declared_skill_name(skill_md) == "alpha"
+
+        def unreadable(path):
+            raise PermissionError(path)
+
+        monkeypatch.setattr(skills_tool_plugin, "_read_skill_text", unreadable)
+        assert skills_tool_module._declared_skill_name(skill_md) is None
+
+    @pytest.mark.platforms("posix")
+    def test_clear_skills_cache_forces_a_read_even_mid_lookup(self, tmp_path, monkeypatch):
+        from tools import skills_tool_plugin
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        reads: list[str] = []
+        clear_during_read: list[bool] = []
+        real = skills_tool_plugin._read_skill_text
+
+        def reader(path):  # one reader object throughout: the cache key's reader identity holds
+            reads.append(str(path))
+            text = real(path)
+            if clear_during_read:
+                skills_tool_module.clear_skills_cache()
+            return text
+
+        monkeypatch.setattr(skills_tool_plugin, "_read_skill_text", reader)
+        self._advance_clock(monkeypatch)
+        skills_tool_module._declared_skill_name(skill_md)
+        skills_tool_module._declared_skill_name(skill_md)
+        assert len(reads) == 1
+        skills_tool_module.clear_skills_cache()
+        skills_tool_module._declared_skill_name(skill_md)
+        assert len(reads) == 2
+
+        # A clear landing while a read is in flight: that read must not republish its entry.
+        skills_tool_module.clear_skills_cache()
+        clear_during_read.append(True)
+        assert skills_tool_module._declared_skill_name(skill_md) == "alpha"
+        clear_during_read.clear()
+        assert skills_tool_module._declared_skill_name(skill_md) == "alpha"
+        assert len(reads) == 4
+
+    @staticmethod
+    def _frozen_stamp(monkeypatch, skill_md, lag_s=0):
+        """Report *skill_md*'s stat as a filesystem that cannot vouch for its contents does: FAT/exFAT
+        after an mtime-restoring rewrite (no independent ctime), or an NFS/SMB/FUSE server whose
+        clock lags ours (*lag_s*) inside one coarse server tick. The stamp never moves."""
+        real_stat = os.stat
+        frozen = real_stat(skill_md)
+        stamp_ns = frozen.st_mtime_ns - lag_s * 1_000_000_000
+
+        def server_stat(path, *args, **kwargs):
+            st = real_stat(path, *args, **kwargs)
+            if os.fspath(path) != str(skill_md):
+                return st
+            fields = list(st)
+            fields[1], fields[2], fields[6] = frozen.st_ino, frozen.st_dev, frozen.st_size
+            fields[8] = fields[9] = stamp_ns // 1_000_000_000
+            return os.stat_result(fields, {"st_mtime_ns": stamp_ns, "st_ctime_ns": stamp_ns,
+                                           "st_mtime": stamp_ns / 1e9, "st_ctime": stamp_ns / 1e9})
+
+        monkeypatch.setattr(os, "stat", server_stat)
+
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("fs_type, lag_s, fresh", [
+        ("vfat", 0, True), ("msdos", 0, True), ("exfat", 0, True), ("fat", 0, True),
+        ("nfs", 10, True), ("nfs4", 10, True), ("cifs", 10, True), ("smbfs", 10, True),
+        ("smb3", 10, True), ("fuse", 10, True), ("fuse.sshfs", 10, True), ("fuseblk", 0, True),
+        (None, 0, True), ("ntfs3", 0, True),
+        ("ext4", 0, False),  # control: on a trusted filesystem this stamp would be believed
+    ])
+    def test_unchanged_stamp_on_an_untrusted_filesystem_is_never_served(
+            self, tmp_path, monkeypatch, local_filesystem, fs_type, lag_s, fresh):
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        local_filesystem["type"] = fs_type
+        self._advance_clock(monkeypatch)
+        self._frozen_stamp(monkeypatch, skill_md, lag_s)
+        assert skills_tool_module._declared_skill_name(skill_md) == "alpha"
+        skill_md.write_text(skill_md.read_text(encoding="utf-8").replace("alpha", "omega"), encoding="utf-8")
+        assert (skills_tool_module._declared_skill_name(skill_md) == "omega") is fresh
+        assert (skills_tool_module._settled_stamp(str(skill_md)) is None) is fresh
+
+    @pytest.fixture(autouse=True)
+    def mount_watch(self, monkeypatch):
+        """The kernel's mount-change generation, driven by the test (a real remount needs privilege;
+        macOS has no signal at all)."""
+        class Watch:
+            value: int | None = 1
+
+            def generation(self):
+                return self.value
+
+        watch = Watch()
+        monkeypatch.setattr(skills_tool_module, "_MOUNT_WATCH", watch)
+        return watch
+
+    @pytest.fixture
+    def mount_table(self, monkeypatch):
+        """The filesystem behind each st_dev; ``"unreadable"`` makes the mount-table read fail."""
+        table = {"type": "ext4", "calls": []}
+
+        def filesystem_type(_path, dev):
+            table["calls"].append(dev)
+            if table["type"] == "unreadable":
+                raise OSError(24, "Too many open files")
+            return table["type"]
+
+        monkeypatch.setattr(skills_tool_module, "filesystem_type", filesystem_type)
+        return table
+
+    @staticmethod
+    def _trusted(dev, generation=1):
+        return skills_tool_module._device_stamps_trusted("/a", dev, generation)
+
+    def test_device_verdict_is_kept_until_the_mount_table_changes(self, mount_watch, mount_table):
+        """Same st_dev, other filesystem: the kernel's mount-change signal, not a clock, retires the
+        verdict, so a FAT mount reusing an ext4 device number is never trusted, and the next local
+        mount is trusted again."""
+        assert self._trusted(7) and self._trusted(7)
+        assert mount_table["calls"] == [7]
+        mount_table["type"] = "vfat"  # unmounted, FAT mounted on the same st_dev
+        mount_watch.value = 2
+        assert not self._trusted(7, 2) and not self._trusted(7, 2)
+        assert mount_table["calls"] == [7, 7]
+        mount_table["type"] = "ext4"
+        mount_watch.value = 3
+        assert self._trusted(7, 3)
+        assert mount_table["calls"] == [7, 7, 7]
+
+    def test_mount_change_across_the_stat_is_not_trusted(self, mount_watch, mount_table):
+        """The stamp was taken under generation 1 and the table changed before the verdict: it may
+        describe the old mount, so it is not trusted, whatever the new mount is."""
+        mount_watch.value = 2
+        assert not self._trusted(7, 1)
+        assert self._trusted(7, 2)
+
+    def test_unreadable_mount_table_is_untrusted_and_not_kept(self, mount_watch, mount_table):
+        mount_table["type"] = "unreadable"
+        assert not self._trusted(7) and not self._trusted(7)
+        mount_table["type"] = "ext4"  # recovers with no mount change and no clear
+        assert self._trusted(7) and self._trusted(7)
+        assert mount_table["calls"] == [7, 7, 7]
+
+    @pytest.mark.platforms("posix")
+    def test_no_mount_signal_vouches_for_no_stamp(self, tmp_path, monkeypatch, mount_watch, counting_reader):
+        """Without a mount-change signal nothing tells a remounted copy from the original, so no
+        stamp vouches for its file and every lookup reads it."""
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        self._advance_clock(monkeypatch)
+        mount_watch.value = None
+        assert skills_tool_module._settled_stamp(str(skill_md)) is None
+        assert [skills_tool_module._declared_skill_name(skill_md) for _ in range(2)] == ["alpha"] * 2
+        assert counting_reader == {"alias-dir": 2}
+        mount_watch.value = 1  # control: the same file is cached once the signal exists
+        assert [skills_tool_module._declared_skill_name(skill_md) for _ in range(2)] == ["alpha"] * 2
+        assert counting_reader == {"alias-dir": 3}
+
+    def test_signal_lost_after_the_stat_is_not_trusted(self, mount_watch, mount_table):
+        mount_watch.value = None
+        assert not self._trusted(7, 1)
+        assert mount_table["calls"] == []
+
+    def test_device_resolution_racing_a_clear_is_not_kept(self, mount_watch, monkeypatch):
+        calls: list[int] = []
+
+        def mount_table(_path, dev):
+            calls.append(dev)
+            if len(calls) == 1:
+                skills_tool_module.clear_skills_cache()  # lands while the mount table is read
+            return "ext4"
+
+        monkeypatch.setattr(skills_tool_module, "filesystem_type", mount_table)
+        assert self._trusted(9) and self._trusted(9)
+        assert calls == [9, 9]
+
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("new_fs", ["vfat", "ext4"])
+    def test_remount_onto_the_same_st_dev_is_seen_by_the_next_lookup(
+            self, tmp_path, monkeypatch, mount_watch, local_filesystem, new_fs):
+        """The #175757 follow-up: ext4 replaced on the same st_dev by FAT (an mtime-restoring
+        same-size rename) or by another ext4 image whose SKILL.md kept ino, timestamps and size. The
+        renamed skill answers under its new name with no clear_skills_cache()."""
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        self._advance_clock(monkeypatch)
+        self._frozen_stamp(monkeypatch, skill_md)
+        assert skills_tool_module._declared_skill_name(skill_md) == "alpha"
+        assert skills_tool_module._declared_skill_name(skill_md) == "alpha"  # cached on ext4
+        local_filesystem["type"] = new_fs
+        mount_watch.value = 2
+        skill_md.write_text(skill_md.read_text(encoding="utf-8").replace("alpha", "omega"), encoding="utf-8")
+        assert skills_tool_module._declared_skill_name(skill_md, "omega") == "omega"
+        assert skills_tool_module._declared_skill_name(skill_md, "alpha") is None
+
+    def test_clear_skills_cache_empties_name_and_device_caches(self, tmp_path, mount_watch):
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        skills_tool_module._device_stamps_trusted(str(skill_md), 12345, 1)
+        skills_tool_module._NAME_STAT_CACHE[str(skill_md)] = ("stamp", "identity", "", "alpha", 0.0)
+        assert skills_tool_module._DEVICE_STAMPS_TRUSTED and skills_tool_module._NAME_STAT_CACHE
+        skills_tool_module.clear_skills_cache()
+        assert not skills_tool_module._DEVICE_STAMPS_TRUSTED
+        assert not skills_tool_module._NAME_STAT_CACHE
+
+
+class TestFrontmatterBlock:
+    _piece = hst.sampled_from([
+        "---", "\n", "---\n", "\n---\n", "\n--- \n\n", "name: a\n", "name: 'it''s'\n", "\ufeff",
+        "description: d\n", "x: [1, 2]\n", "# heading\n", "body text\n", "name: |\n  folded\n", ":", " ",
+    ])
+
+    @given(hst.lists(_piece, max_size=12).map("".join), hst.sampled_from(["a", "it's", "folded", "", "b c"]))
+    @settings(max_examples=300, deadline=None)
+    def test_block_has_the_same_frontmatter_and_name_verdict(self, text, name):
+        from agent import skill_utils
+        block = skill_utils.frontmatter_block(text)
+        assert text.removeprefix("\ufeff").startswith(block)
+        assert skill_utils.parse_frontmatter(block)[0] == skill_utils.parse_frontmatter(text)[0]
+        assert skill_utils.may_declare_name(block, name) == skill_utils.may_declare_name(text, name)
+
+
+class TestLookupReadsTheTreeFresh:
+    """skill_view's lookup walks the tree for SKILL.md, reads declared names, then walks again for a
+    legacy ``<name>.md``. A change landing while the names are read must show in that second walk,
+    exactly as a fresh ``rglob`` would see it."""
+
+    @staticmethod
+    def _skill(root, rel):
+        d = root / rel
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "SKILL.md").write_text(f"---\nname: {d.name}\ndescription: d.\n---\nbody\n", encoding="utf-8")
+
+    def _tree(self, root):
+        self._skill(root, "aaa/first")  # the first declared name read: the change lands here
+        (root / "cat").mkdir(parents=True)
+        (root / "cat/target.md").write_text("flat\n", encoding="utf-8")
+        (root / "deep/a").mkdir(parents=True)
+        (root / "deep/a/target.md").write_text("deep\n", encoding="utf-8")
+        self._skill(root, "pkg")
+        (root / "pkg/sub").mkdir()
+        (root / "pkg/sub/target.md").write_text("owned by pkg until its SKILL.md goes\n", encoding="utf-8")
+
+    @staticmethod
+    def _link(link, target):
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"symlinks unavailable in test environment: {exc}")
+
+    def _category_becomes_symlink(self, root):
+        shutil.copytree(root / "deep", root.parent / "deep-copy")
+        shutil.rmtree(root / "deep")
+        self._link(root / "deep", root.parent / "deep-copy")
+
+    def _symlink_retargeted(self, root):
+        (root / "linked").unlink()
+        self._link(root / "linked", root.parent / "ext2")
+
+    @pytest.mark.parametrize("change, expected", [
+        ("delete_flat", ["deep/a/target.md"]),
+        ("new_category", ["cat/target.md", "deep/a/target.md", "newcat/target.md"]),
+        ("rename_category", ["cat/target.md", "moved/a/target.md"]),
+        ("remove_skill_md", ["cat/target.md", "deep/a/target.md", "pkg/sub/target.md"]),
+        ("category_becomes_symlink", ["cat/target.md"]),  # rglob never descends a symlink
+        ("symlink_retargeted", ["cat/target.md", "deep/a/target.md"]),
+    ])
+    def test_change_during_name_reads_is_seen_by_the_legacy_walk(self, tmp_path, monkeypatch, change, expected):
+        from tools import skills_tool_plugin
+        root = tmp_path / "skills"
+        self._tree(root)
+        if change == "symlink_retargeted":
+            (tmp_path / "ext1").mkdir()
+            (tmp_path / "ext2").mkdir()
+            (tmp_path / "ext2/target.md").write_text("behind the new link\n", encoding="utf-8")
+            self._link(root / "linked", tmp_path / "ext1")
+        changes = {
+            "delete_flat": lambda: (root / "cat/target.md").unlink(),
+            "new_category": lambda: ((root / "newcat").mkdir(),
+                                     (root / "newcat/target.md").write_text("new\n", encoding="utf-8")),
+            "rename_category": lambda: (root / "deep").rename(root / "moved"),
+            "remove_skill_md": lambda: (root / "pkg/SKILL.md").unlink(),
+            "category_becomes_symlink": lambda: self._category_becomes_symlink(root),
+            "symlink_retargeted": lambda: self._symlink_retargeted(root),
+        }
+        real = skills_tool_plugin._read_skill_text
+        fired: list[bool] = []
+
+        def reader(path):
+            if not fired:
+                fired.append(True)
+                changes[change]()
+            return real(path)
+
+        monkeypatch.setattr(skills_tool_plugin, "_read_skill_text", reader)
+        candidates = skills_tool_module._collect_skill_candidates("target", None, [root])
+        assert fired
+        legacy = sorted(Path(md).relative_to(root).as_posix() for skill_dir, md in candidates if skill_dir is None)
+        assert legacy == expected

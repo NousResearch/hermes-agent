@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 
+import { SAVED_STATE_REFUSED } from './backend-start-failure'
 import { profileCollectionRoute, profileRouteSuffix } from './profile-routes'
 import { mountFreeEnv } from './relaunch-target'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
@@ -93,6 +94,10 @@ export function gatewayOwnerProfile(endpoint: GatewayEndpoint): string {
 
   return path.basename(path.dirname(home)) === 'profiles' ? path.basename(home) : 'default'
 }
+
+// `hermes gateway restart` drains in-flight turns before the owner exits; the CLI client is
+// bounded so a wedged drain cannot hang Restart. The gateway's own drain is unaffected by the kill.
+export const GATEWAY_RESTART_CLIENT_TIMEOUT_MS = 120_000
 
 /** `hermes --profile P gateway restart --detach`: without a service, the CLI would otherwise run the
  *  replacement as this bounded client, a child its timeout kills. A runtime older than `--detach`
@@ -227,12 +232,23 @@ async function reensureDuringRestart(
     const payload = parseGatewayEnsureOutput(result)
     const restartWait = isRestartWait(payload)
     const replaced = payload.state === 'ready' && payload.endpoint?.instance_id !== staleInstance
+    const refused = payload.reason_code === SAVED_STATE_REFUSED // another ensure only starts it again
 
-    if (last || restartWait || replaced) {return { result, payload }}
+    if (last || restartWait || replaced || refused) {return { result, payload }}
     let timer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([done, new Promise(resolve => { timer = setTimeout(resolve, STALE_RESTART_POLL_MS) })])
     clearTimeout(timer)
   }
+}
+
+export function primaryGatewayLaunch(restartStale: StaleGatewayRestart, mode?: 'store-rollback') {
+  const args = ['gateway', 'ensure', '--json']
+
+  // A new owner may have won the race after the update marker was withdrawn. Neither
+  // Python's protocol upgrade nor Desktop's code-version check should restart it.
+  if (mode === 'store-rollback') {return { args: [...args, '--no-replace'], restartStale: undefined }}
+
+  return { args, restartStale }
 }
 
 export async function ensureLocalGateway(
@@ -264,10 +280,17 @@ export async function ensureLocalGateway(
     const detail = typeof payload.detail === 'string' && payload.detail.trim() ? ` ${payload.detail.trim().split(/\r?\n/)[0]}.` : ''
     const recovery = payload.reason_code === 'update_paused' ? 'restart' : 'status'
 
-    throw new Error(`Gateway ${payload.state || 'inaccessible'} (${payload.reason_code || 'ensure_failed'}).${detail} Use hermes gateway ${recovery} for recovery.`)
+    throw Object.assign(
+      new Error(`Gateway ${payload.state || 'inaccessible'} (${payload.reason_code || 'ensure_failed'}).${detail} Use hermes gateway ${recovery} for recovery.`),
+      { reasonCode: payload.reason_code }
+    )
   }
 
-  const endpoint: GatewayEndpoint = payload.endpoint
+  return localGatewayConnection(payload.endpoint)
+}
+
+/** The connection descriptor of this machine's gateway at `endpoint`, which must pass `assertLocalGatewayEndpoint`. */
+export function localGatewayConnection(endpoint: GatewayEndpoint) {
   assertLocalGatewayEndpoint(endpoint)
 
   return { baseUrl: endpoint.api_origin, wsUrl: `${endpoint.api_origin.replace(/^http/, 'ws')}/api/ws?native_dial=unminted`, mode: 'local', source: 'local', authMode: 'native', token: '', gatewayEndpoint: endpoint }
@@ -282,6 +305,17 @@ export async function ensureLocalGateway(
 // or left by an earlier owner, and a profile home moved since caching, may recover.
 // Unsafe path permissions or types require repair, not another ensure of the same home.
 const STALE_CONTROL_ERRORS = new Set(['Invalid gateway ticket response', 'Invalid gateway control pointer', 'Noncanonical gateway profile'])
+
+// The live owner refusing a profile it does not serve (`gateway.standalone: true`, a parked profile)
+// is an answer, not a stale owner: re-ensuring cannot make it serve that profile, and forgetting the
+// shared descriptor on every refused request re-ensures it in a loop and fails the requests of every
+// profile it does serve. gateway/runtime_bootstrap.py `TicketStore.mint`.
+const TICKET_BINDING_REJECTED = 'PermissionError: bootstrap binding rejected'
+// The same refusal as the runtime ticket client (Windows, a group-writable home) names it:
+// hermes_cli/gateway_client.py `_session_ticket`.
+const PYTHON_TICKET_BINDING_REJECTED = 'ticket_binding_rejected'
+
+const unservedProfileError = (home: string) => new Error(`The gateway does not serve profile '${path.basename(home)}' (${home})`)
 
 export function isStaleLocalGatewayError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
@@ -413,7 +447,7 @@ export function createLocalGatewayDials() {
 // cannot establish (no xattrs/NSS): a group-writable home returns true so the caller hands the
 // ticket to the Python bridge, which applies that exact policy. The socket, pointer and fallback
 // directory stay owner-only.
-async function privateNode(file: string, kind: 'directory' | 'socket' | 'file' | 'home'): Promise<boolean> {
+export async function privateNode(file: string, kind: 'directory' | 'socket' | 'file' | 'home'): Promise<boolean> {
   const node = await fs.lstat(file)
   const valid = { directory: node.isDirectory(), home: node.isDirectory(), socket: node.isSocket(), file: node.isFile() }[kind]
   const uid = process.getuid?.()
@@ -643,11 +677,21 @@ export function configurePythonGatewayTicketClient(client: NonNullable<typeof py
   pythonTicketClient = client
 }
 
+/** A Python-minted ticket, with the owner's refusal of an unserved profile named as the socket path names it. */
+async function mintThroughPython(client: NonNullable<typeof pythonTicketClient>, endpoint: GatewayEndpoint, purpose: GatewayTicketPurpose) {
+  try {
+    return await client(endpoint, purpose)
+  } catch (error) {
+    if ((error as { reason?: string })?.reason === PYTHON_TICKET_BINDING_REJECTED) {throw unservedProfileError(endpoint.profile_id)}
+    throw error
+  }
+}
+
 async function mintGroupWritableHome(endpoint: GatewayEndpoint, purpose: GatewayTicketPurpose, homes: string[]) {
   if (!pythonTicketClient) {throw new Error(`Unsafe gateway control path: profile home is group-writable and this Desktop cannot verify the group is private: run chmod g-w ${homes.map(shellQuote).join(' ')}`)}
 
   try {
-    return await pythonTicketClient(endpoint, purpose)
+    return await mintThroughPython(pythonTicketClient, endpoint, purpose)
   } catch (error) {
     if ((error as { reason?: string })?.reason !== 'unsafe_control_permissions') {throw error}
     const quoted = homes.map(shellQuote).join(' ')
@@ -707,7 +751,7 @@ export async function reservedHome(dir: string): Promise<string> {
   return process.platform === 'win32' ? fs.realpath(dir) : posixRealpath(dir)
 }
 
-async function resolveControlSocket(home: string): Promise<string> {
+export async function resolveControlSocket(home: string): Promise<string> {
   const socketPath = path.join(home, 'gateway.sock')
 
   try { await privateNode(socketPath, 'socket') } catch (error) {
@@ -740,7 +784,7 @@ export async function mintLocalGatewayTicket(endpoint: GatewayEndpoint, purpose:
   if (process.platform === 'win32') {
     if (!pythonTicketClient) {throw new Error('Gateway ticket client is not configured')}
 
-    return pythonTicketClient(endpoint, purpose)
+    return mintThroughPython(pythonTicketClient, endpoint, purpose)
   }
 
   const home = endpoint.profile_id
@@ -787,8 +831,13 @@ export async function mintLocalGatewayTicket(endpoint: GatewayEndpoint, purpose:
         const reply = JSON.parse(buffer.split('\n')[0])
         const grant = reply.result
 
-        if (!reply.ok || reply.protocol !== 1 || reply.id !== 1 || grant?.instance_id !== endpoint.instance_id || grant?.profile_id !== home || typeof grant?.ticket !== 'string') {throw new Error('Invalid gateway ticket')}
-        resolve(grant.ticket)
+        if (reply.ok === false && reply.error === TICKET_BINDING_REJECTED) {
+          reject(unservedProfileError(home))
+        } else if (!reply.ok || reply.protocol !== 1 || reply.id !== 1 || grant?.instance_id !== endpoint.instance_id || grant?.profile_id !== home || typeof grant?.ticket !== 'string') {
+          throw new Error('Invalid gateway ticket')
+        } else {
+          resolve(grant.ticket)
+        }
       } catch { reject(new Error('Invalid gateway ticket response')) }
 
       socket.destroy()

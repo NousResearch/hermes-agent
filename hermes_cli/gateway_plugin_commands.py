@@ -45,6 +45,7 @@ def _read(cli, connection):
     result is published only if neither moved during the call: a reply from epoch E that arrives after
     a concurrent redial is never relabelled E+1 (``call_tagged``)."""
     session = getattr(cli, "session_id", None)
+    rev = _skills_rev(connection)  # before the call: a change racing the reply leaves it stale
     catalog, epoch = _catalog(cli, connection, session)
     catalog = catalog or {}
     if catalog.get("plugin_discovery_error"):  # absent on older gateways: today's behaviour
@@ -70,7 +71,7 @@ def _read(cli, connection):
         cli._gateway_plugin_commands = (served, found)
         cli._gateway_busy_plugin_commands = (served, frozenset(
             name.lstrip("/") for name in catalog.get("plugin_busy_commands") or () if isinstance(name, str)))
-        cli._gateway_skills = (served, skills, str(catalog.get("warning") or ""))
+        cli._gateway_skills = ((*served, rev), skills, str(catalog.get("warning") or ""))
     return found
 
 
@@ -92,6 +93,12 @@ def invalidate(cli):
     """Drop ``cli``'s copy of the gateway's catalog after a skill rescan (``/reload skills``, ``/skills
     install``): the next read asks the gateway again."""
     cli._gateway_plugin_commands = cli._gateway_skills = None
+
+
+def _skills_rev(connection):
+    """How many ``skills.changed`` broadcasts this connection has seen (a skill installed or removed, or
+    an app or Kanban switch that changes which skills are offered)."""
+    return getattr(connection, "skills_rev", 0)
 
 
 def _hung_up(connection):
@@ -116,7 +123,7 @@ def skills(cli, *, notes=False):
     if connection is None:
         return None
     boundary, found, warning = getattr(cli, "_gateway_skills", None) or (None, None, "")
-    if _hung_up(connection) or boundary != _boundary(cli, connection):
+    if _hung_up(connection) or boundary != (*_boundary(cli, connection), _skills_rev(connection)):
         try:
             _read(cli, connection)
         except GatewayClientError as exc:

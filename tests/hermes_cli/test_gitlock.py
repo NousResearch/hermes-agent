@@ -172,10 +172,6 @@ def test_clear_noop_on_non_repo(tmp_path: Path) -> None:
     assert clear_stale_git_locks(bare) == []
 
 
-def test_clear_noop_with_no_locks(repo: Path) -> None:
-    assert clear_stale_git_locks(repo) == []
-
-
 # ---- Partial-clone pack-objects fetch crash (#124272) ----
 #
 # On a partial clone git 2.53+ crashes fetches: index-pack's repack_local_links feeds

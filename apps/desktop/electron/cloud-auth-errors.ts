@@ -8,6 +8,7 @@ import {
 } from '../../shared/src/cloud-signin-ipc'
 
 import { isExpectedApiNotFound } from './api-expected-404'
+import { TransferDestinationMismatch } from './transfer-destination'
 
 /**
  * The two Hermes Cloud auth verdicts every cloud surface must agree on:
@@ -226,6 +227,9 @@ export function withCloudSignInSentinel<A extends unknown[], R>(
     try {
       return ipcOk(await handler(...args))
     } catch (error) {
+      if (error instanceof TransferDestinationMismatch) {
+        return { hermesIpc: 'transfer-target-changed' }
+      }
       const sentinel = cloudSignInIpcSentinelOf(error)
 
       if (sentinel) {

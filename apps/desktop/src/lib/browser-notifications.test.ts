@@ -256,6 +256,32 @@ describe('showBrowserNotification', () => {
     expect(tags[2]).toBe(tags[3])
   })
 
+  it('tags a coalesced alert with its coalesceKey so repeats replace one OS entry', async () => {
+    FakeNotification.permission = 'granted'
+    const registration = new FakeRegistration()
+    stubServiceWorker(registration)
+
+    // Repeated terminal failures on one full disk (each names the same key) land on
+    // one entry: the tag, not the session, is what the OS replaces in place.
+    await notifications.showBrowserNotification({
+      coalesceKey: 'disk-full:homelab:work',
+      kind: 'turnError',
+      sessionId: 's1',
+      title: 'Disk full'
+    })
+    await notifications.showBrowserNotification({
+      coalesceKey: 'disk-full:homelab:work',
+      kind: 'turnError',
+      sessionId: 's2',
+      title: 'Disk full'
+    })
+
+    expect(registration.shown.map(entry => entry.options?.tag)).toEqual([
+      'hermes:disk-full:homelab:work',
+      'hermes:disk-full:homelab:work'
+    ])
+  })
+
   it('passes captured (connectionId, profile) through onBrowserFocusSession on click', async () => {
     FakeNotification.permission = 'granted'
     const events: { id: string; owner?: { connectionId?: null | string; profile?: null | string } }[] = []

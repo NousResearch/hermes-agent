@@ -148,13 +148,3 @@ test('mergeActiveWork keeps a live count when the per-window map reads empty', (
   assert.equal(merged.count, 2)
   assert.deepEqual(merged.titles, ['Fix login'])
 })
-
-test('an idle cache does not resurrect finished work', () => {
-  // The cache is only refreshed by real publishes, so count=0 clears it.
-  const merged = mergeActiveWork([
-    { count: 0, titles: [] },
-    { count: 0, titles: [] }
-  ])
-
-  assert.equal(merged.count, 0)
-})

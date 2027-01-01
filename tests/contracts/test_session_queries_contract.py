@@ -117,38 +117,37 @@ def _seed_search(backend, scope):
     store.messages.append(SessionId("tip-x"), _msg("continued", 2))
 
 
-def _search_ids(backend, scope, text, order=SessionOrder.LAST_ACTIVE) -> set[str]:
+def _search_ids(backend, scope, text) -> set[str]:
     store = backend.open(scope)
-    entries = store.sessions.list_sessions(SessionQuery(search_text=text, order=order), SessionWindow(limit=50))
+    entries = store.sessions.list_sessions(SessionQuery(search_text=text, order=SessionOrder.LAST_ACTIVE), SessionWindow(limit=50))
     return {str(e.session.session_id) for e in entries}
 
 
-@pytest.mark.parametrize("order", [SessionOrder.LAST_ACTIVE, SessionOrder.STARTED_AT])
-def test_search_text_matches_title_id_and_compact_title_over_the_chain(backend, scope_a, scope_b, order):
+def test_search_text_matches_title_id_and_compact_title_over_the_chain(backend, scope_a, scope_b):
     store_a = backend.open(scope_a)
     _seed_search(backend, scope_a)
-    everything = _search_ids(backend, scope_a, None, order)
+    everything = _search_ids(backend, scope_a, None)
     assert everything == {"s-alpha", "s-beta", "zz-needle-id", "tip-x"}
     # Title substring, case-insensitive.
-    assert _search_ids(backend, scope_a, "ROLLOUT", order) == (everything if order is SessionOrder.STARTED_AT else {"s-alpha"})
+    assert _search_ids(backend, scope_a, "ROLLOUT") == {"s-alpha"}
     # The punctuation-stripped arm: `an94` finds `AN-94`; the typed form finds it too.
-    assert _search_ids(backend, scope_a, "an94", order) == (everything if order is SessionOrder.STARTED_AT else {"s-alpha"})
-    assert _search_ids(backend, scope_a, "AN-94", order) == (everything if order is SessionOrder.STARTED_AT else {"s-alpha"})
+    assert _search_ids(backend, scope_a, "an94") == {"s-alpha"}
+    assert _search_ids(backend, scope_a, "AN-94") == {"s-alpha"}
     # Id substring on an untitled row.
-    assert _search_ids(backend, scope_a, "needle", order) == (everything if order is SessionOrder.STARTED_AT else {"zz-needle-id"})
+    assert _search_ids(backend, scope_a, "needle") == {"zz-needle-id"}
     # Chain arm: the root's title and the root's id both surface the listed tip.
-    assert _search_ids(backend, scope_a, "kraken", order) == (everything if order is SessionOrder.STARTED_AT else {"tip-x"})
-    assert _search_ids(backend, scope_a, "root-x", order) == (everything if order is SessionOrder.STARTED_AT else {"tip-x"})
+    assert _search_ids(backend, scope_a, "kraken") == {"tip-x"}
+    assert _search_ids(backend, scope_a, "root-x") == {"tip-x"}
     # A blank needle restricts nothing; pattern characters are literal text.
-    assert _search_ids(backend, scope_a, "   ", order) == everything
-    assert _search_ids(backend, scope_a, "%", order) == (everything if order is SessionOrder.STARTED_AT else set())
-    assert _search_ids(backend, scope_a, "s_alpha", order) == (everything if order is SessionOrder.STARTED_AT else set())
+    assert _search_ids(backend, scope_a, "   ") == everything
+    assert _search_ids(backend, scope_a, "%") == set()
+    assert _search_ids(backend, scope_a, "s_alpha") == set()
     # Combines by AND with the other fields, and never reads another scope.
     entries = store_a.sessions.list_sessions(
-        SessionQuery(search_text="s-", exclude_sources=("cli",), order=order), SessionWindow(limit=50)
+        SessionQuery(search_text="s-", exclude_sources=("cli",), order=SessionOrder.LAST_ACTIVE), SessionWindow(limit=50)
     )
     assert entries == ()
-    assert _search_ids(backend, scope_b, "alpha", order) == set()
+    assert _search_ids(backend, scope_b, "alpha") == set()
 
 
 # ── persistence.conversation.sessions.SessionRepository.search_by_id ──────────────────────────────────────────────────

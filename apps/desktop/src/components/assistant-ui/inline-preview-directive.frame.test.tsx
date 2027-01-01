@@ -1,8 +1,9 @@
-import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, render, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as FocusModule from '@/app/chat/composer/focus'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
+import { $currentCwd } from '@/store/session'
 
 import { InlinePreviewDirective, MAX_FRAME_WIDTH } from './inline-preview-directive'
 
@@ -15,20 +16,23 @@ vi.mock('@/app/chat/composer/focus', async importOriginal => ({
 
 const original = window.hermesDesktop
 
-// The frame reads its file through the desktop bridge, as it does in the app.
+const readFileText = vi.fn(async (path: string) => ({
+  path,
+  text: '<html><body><div style="width:300px">card</div></body></html>'
+}))
+
+// The frame reads its file through the desktop bridge, as it does in the app,
+// from a session whose workspace is /work.
 beforeEach(() => {
   submit.mockClear()
-  window.hermesDesktop = {
-    ...original,
-    readFileText: async (path: string) => ({
-      path,
-      text: '<html><body><div style="width:300px">card</div></body></html>'
-    })
-  }
+  readFileText.mockClear()
+  $currentCwd.set('/work')
+  window.hermesDesktop = { ...original, readFileText }
 })
 
 afterEach(() => {
   cleanup()
+  $currentCwd.set('')
   window.hermesDesktop = original
 })
 
@@ -57,10 +61,15 @@ async function mountFrame(target?: string) {
 
   const report = (size: { height: number; width?: number }) =>
     act(() => {
-      window.dispatchEvent(new MessageEvent('message', { data: { type: 'hermes-inline-preview-size', token, ...size } }))
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: iframe.contentWindow,
+          data: { type: 'hermes-inline-preview-size', token, ...size }
+        })
+      )
     })
 
-  return { box: iframe.parentElement, report }
+  return { box: iframe.parentElement, iframe, report, token }
 }
 
 // No pixel width taken from the content: the block spans the transcript
@@ -74,15 +83,122 @@ function expectColumnWide(box: HTMLElement | null) {
   expect(box?.parentElement?.style.maxWidth).toBe(`${MAX_FRAME_WIDTH}px`)
 }
 
+describe('inline preview file source', () => {
+  async function settle(file: string) {
+    const { container } = render(<InlinePreviewDirective attrs={{ file }} streaming={false} />)
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    return container
+  }
+
+  it('renders a workspace file live, by relative or absolute path', async () => {
+    for (const file of ['card.html', '/work/sub/card.html']) {
+      const container = await settle(file)
+
+      await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
+      cleanup()
+    }
+
+    expect(readFileText.mock.calls).toEqual([
+      ['/work/card.html', { automatic: true, workspaceRoot: '/work' }],
+      ['/work/sub/card.html', { automatic: true, workspaceRoot: '/work' }]
+    ])
+  })
+
+  it('leaves a share-backed workspace document for an explicit open', async () => {
+    $currentCwd.set('//nas/share')
+    const container = await settle('card.html')
+
+    expect(readFileText).not.toHaveBeenCalled()
+    expect(within(container).getByRole('button', { name: 'Open preview' })).toBeTruthy()
+  })
+
+  it('requests a workspace check and offers the card when the native reader declines', async () => {
+    const normalizePreviewTarget = vi.fn(async () => ({
+      kind: 'file' as const,
+      label: 'linked.html',
+      path: '/work/linked.html',
+      source: 'linked.html',
+      url: 'file:///work/linked.html'
+    }))
+    window.hermesDesktop = { ...window.hermesDesktop, normalizePreviewTarget }
+    readFileText.mockRejectedValueOnce(new Error('Outside workspace'))
+    const container = await settle('linked.html')
+
+    expect(readFileText).toHaveBeenCalledWith('/work/linked.html', { automatic: true, workspaceRoot: '/work' })
+    expect(normalizePreviewTarget).toHaveBeenCalledWith('linked.html', '/work', 'automatic')
+    expect(container.querySelector('iframe')).toBeNull()
+    expect(within(container).getByRole('button', { name: 'Open preview' })).toBeTruthy()
+  })
+
+  it('never reads or frames a file outside the session workspace', async () => {
+    for (const file of [
+      '/elsewhere/page.html',
+      'file:///elsewhere/page.html',
+      '../elsewhere/page.html',
+      '/work/../elsewhere/page.html',
+      '/workshop/page.html'
+    ]) {
+      const container = await settle(file)
+
+      expect.soft(container.querySelector('iframe'), file).toBeNull()
+      expect(within(container).getByRole('button', { name: 'Open preview' })).toBeTruthy()
+      cleanup()
+    }
+
+    expect(readFileText).not.toHaveBeenCalled()
+  })
+
+  it('renders live when the session workspace is the filesystem root', async () => {
+    $currentCwd.set('/')
+
+    const container = await settle('card.html')
+
+    await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
+    expect(readFileText.mock.calls.map(([path]) => path)).toEqual(['/card.html'])
+  })
+
+  it('does not frame anything when the session has no workspace', async () => {
+    $currentCwd.set('')
+
+    const container = await settle('card.html')
+
+    expect(container.querySelector('iframe')).toBeNull()
+    expect(within(container).getByRole('button', { name: 'Open preview' })).toBeTruthy()
+    expect(readFileText).not.toHaveBeenCalled()
+  })
+})
+
 describe('inline preview widget intents', () => {
+  it('ignores intents and size reports from another frame even with the right token', async () => {
+    const { box, token } = await mountFrame()
+    const { iframe } = await mountFrame()
+    const source = iframe.contentWindow
+    const height = box!.style.height
+
+    await act(async () => {
+      for (const data of [
+        { id: 1, prompt: 'refresh the chart', token, type: 'hermes-inline-preview-intent' },
+        { height: 437, token, type: 'hermes-inline-preview-size' }
+      ]) {
+        window.dispatchEvent(new MessageEvent('message', { data, source }))
+      }
+    })
+
+    expect.soft(submit).not.toHaveBeenCalled()
+    expect(box!.style.height).toBe(height)
+  })
+
   it("sends the widget's prompt to its own tile composer, not the active one", async () => {
-    const { box } = await mountFrame('tile:split-1')
-    const iframe = box!.querySelector('iframe')!
-    const token = /var t="([^"]+)"/.exec(iframe.getAttribute('srcdoc') ?? '')?.[1]
+    const { iframe, token } = await mountFrame('tile:split-1')
 
     await act(async () => {
       window.dispatchEvent(
         new MessageEvent('message', {
+          source: iframe.contentWindow,
           data: { id: 1, prompt: 'refresh the chart', token, type: 'hermes-inline-preview-intent' }
         })
       )
@@ -99,15 +215,6 @@ describe('inline preview frame width', () => {
     await report({ height: 400, width: 300 })
 
     expect(box?.style.height).toBe('400px')
-    expectColumnWide(box)
-  })
-
-  it('keeps filling the column when a later report is wider', async () => {
-    const { box, report } = await mountFrame()
-
-    await report({ height: 400, width: 300 })
-    await report({ height: 400, width: 900 })
-
     expectColumnWide(box)
   })
 })

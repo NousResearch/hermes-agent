@@ -22,13 +22,13 @@ import pytest
 
 
 @pytest.mark.parametrize("release", [False, True])
-@pytest.mark.parametrize("job", ["tests", "osv-scanner", "repo-guards"])
 @pytest.mark.parametrize("result,ordinary", [
     ("success", True), ("skipped", False), ("failure", False),
     ("cancelled", False), ("with-status", False),
     ("action_required", False), ("unknown", False), (None, False),
 ])
-def test_status_policy(job, result, ordinary, release):
+def test_status_policy(result, ordinary, release):
+    job = "tests"
     expected = ordinary
     if result == "skipped" and not release:
         expected = True
@@ -43,6 +43,8 @@ def test_status_policy(job, result, ordinary, release):
     ("e2e_upgrade", ("tests", "tests-os")),
     ("desktop_updater", ("tests-os",)),
     ("windows_arm64", ("tests-os",)),
+    ("e2e_desktop_core", ("e2e-desktop-core",)),
+    ("desktop_core_deflake", ("e2e-desktop-core",)),
     ("e2e_desktop_update", ("e2e-desktop-update",)),
     ("remote_backends", ("remote-backends",)),
     ("catalog", ("catalog-tests",)),

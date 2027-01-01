@@ -10,7 +10,10 @@ import shutil
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -85,6 +88,73 @@ class TestSkillManageBatch(unittest.TestCase):
         ])
         self.assertFalse(r["success"])
         self.assertFalse(os.path.exists(os.path.join(self.home, "skills", "fresh")))
+
+    def _seed(self, folder, label):
+        path = Path(self.home, "skills", folder)
+        path.mkdir(parents=True)
+        (path / "SKILL.md").write_text(SK.format(n=label), encoding="utf-8")
+        return path
+
+    def test_failed_batch_leaves_no_history_or_patch_count(self):
+        from tools import skill_ledger, skill_usage
+
+        self._seed("probe", "probe")
+        good = {"action": "patch", "old_string": "Step 1.", "new_string": "Step 2."}
+        # The second name is longer than a filesystem allows: the op raises instead of returning an error.
+        for bad in ("../escape.md", "references/" + "x" * 300):
+            r = self._call("probe", [good, {"action": "write_file", "file_path": bad, "file_content": "x"}])
+            self.assertEqual(r.get("failed_index"), 1, r)
+            self.assertEqual(skill_ledger.list_entries("probe"), [])
+            self.assertEqual(skill_usage.load_usage().get("probe", {}).get("patch_count", 0), 0)
+        r = self._call("probe", [good, {**good, "old_string": "Step 2.", "new_string": "Step 3."}])
+        self.assertTrue(r["success"], r)
+        self.assertEqual(skill_usage.load_usage()["probe"]["patch_count"], 2)
+        # Each committed step keeps its own rollback point.
+        marker = Path(self.home, "skills", "probe", "SKILL.md")
+        for entry, step in zip(skill_ledger.list_entries("probe"), ("Step 2.", "Step 1."), strict=True):
+            self.assertTrue(skill_ledger.rollback_entry(entry["id"])[0])
+            self.assertIn(step, marker.read_text(encoding="utf-8"))
+
+    def test_undoing_a_display_rename_keeps_untouched_files(self):
+        from tools import skill_ledger
+
+        folder = self._seed("alpha", "first")
+        note = folder / "references" / "note.md"
+        note.parent.mkdir()
+        note.write_text("before", encoding="utf-8")
+        rename = {"action": "patch", "old_string": "name: first", "new_string": "name: fresh"}
+        r = self._call("first", [rename, {"action": "write_file", "name": "alpha",
+                                          "file_path": "references/note.md", "file_content": "later"}])
+        self.assertTrue(r["success"], r)
+        entry, = skill_ledger.list_entries("first")
+        self.assertTrue(skill_ledger.rollback_entry(entry["id"])[0])
+        self.assertIn("name: first", (folder / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertEqual(note.read_text(encoding="utf-8"), "later")
+        # Without a before-image, undo would treat every file in the folder as new and delete it.
+        capture, calls = skill_ledger.capture_before, []
+
+        def fail_first(*args, **kwargs):
+            calls.append(args)
+            return None if len(calls) == 1 else capture(*args, **kwargs)
+
+        with patch.object(skill_ledger, "capture_before", fail_first):
+            self.assertTrue(self._call("first", [rename])["success"])
+        self.assertEqual([e["id"] for e in skill_ledger.list_entries("first") if e["action"] == "patch"],
+                         [entry["id"]])
+
+    def test_failed_batch_undoes_writes_made_through_a_new_display_name(self):
+        folder = Path(self.home, "skills", "cat", "foo")
+        create = {"action": "create", "name": "foo", "category": "cat", "content": SK.format(n="bar")}
+        write = {"action": "write_file", "file_path": "references/a.md", "file_content": "a"}
+        # The last write fails after making its folder: its name is longer than a filesystem allows.
+        for bad in ({"action": "patch", "old_string": "absent", "new_string": "x"},
+                    {**write, "file_path": "scripts/" + "x" * 300}):
+            folder.mkdir(parents=True, exist_ok=True)  # empty leftover: create adopts it
+            r = self._call("bar", [create, write, bad])
+            self.assertEqual(r["failed_index"], 2)
+            self.assertIn("all touched skills rolled back", r["error"])
+            self.assertFalse(folder.exists())
+        self.assertTrue(self._call("foo", [create])["success"])
 
     def test_validation_rules(self):
         # delete as SOLE op routes to the real delete (works)
@@ -176,6 +246,92 @@ class TestSkillManageBatch(unittest.TestCase):
             {"action": "patch", "old_string": "H.", "new_string": "I."},
         ])
         self.assertTrue(r["success"], r)
+
+    def test_alias_cannot_clobber_an_earlier_write_but_can_patch_it(self):
+        target = self._seed("work/sample", "display") / "references" / "a.md"
+        first = {"action": "write_file", "file_path": "references/a.md", "file_content": "first"}
+        for alias in ("work/sample", "display"):
+            result = self._call("sample", [first, {**first, "name": alias, "file_content": "last"}])
+            self.assertIn("silently discard", result.get("error", ""), result)
+            self.assertFalse(target.exists())
+        result = self._call("sample", [first, {"action": "patch", "name": "display",
+            "file_path": first["file_path"], "old_string": "first", "new_string": "second"}])
+        self.assertTrue(result["success"], result)
+        self.assertEqual(target.read_text(encoding="utf-8"), "second")
+
+    @pytest.mark.platforms("linux", "macos", "windows")
+    def test_alias_preflight_tracks_new_skills_and_display_transfers(self):
+        def create(name, label):
+            return {"action": "create", "category": "work", "name": name, "content": SK.format(n=label)}
+
+        def write(name, value, suffix=""):
+            return {"action": "write_file", "name": name, "file_path": "references/a.md" + suffix,
+                    "file_content": value}
+
+        root = Path(self.home) / "skills/work"
+        for alias in ("work/sample", "display"):
+            result = self._call("", [create("sample", "display"), write("sample", "first"), write(alias, "last")])
+            self.assertFalse(result["success"], result)
+            self.assertFalse((root / "sample").exists())
+        self.assertTrue(self._call("", [create("left", "oldalias"), create("right", "otheralias")])["success"])
+        transfer = [{"action": "patch", "name": "left", "content": SK.format(n="freshalias")},
+                    {"action": "patch", "name": "right", "content": SK.format(n="oldalias")}]
+        result = self._call("", [write("right", "first"), *transfer, write("oldalias", "last")])
+        self.assertFalse(result["success"], result)
+        result = self._call("", [write("left", "first"), *transfer, write("oldalias", "last")])
+        self.assertTrue(result["success"], result)
+        self.assertEqual((root / "left/references/a.md").read_text(), "first")
+        self.assertEqual((root / "right/references/a.md").read_text(), "last")
+        result = self._call("", [write("right", "one"), write("oldalias", "two", " ")])
+        if os.name == "nt":
+            self.assertIn("silently discard", result.get("error", ""))
+            self.assertEqual((root / "right/references/a.md").read_text(), "last")
+        else:
+            self.assertTrue(result["success"], result)
+            self.assertEqual((root / "right/references/a.md ").read_text(), "two")
+
+    def test_freed_display_name_cannot_reach_a_skill_the_batch_did_not_copy(self):
+        markers = [self._seed(name, "same") / "SKILL.md" for name in ("alpha", "beta")]
+        free = {"action": "patch", "name": "alpha", "old_string": "name: same", "new_string": "name: fresh"}
+        edit = {"action": "patch", "name": "same", "old_string": "Step 1", "new_string": "Step 2"}
+        r = self._call("", [free, edit])
+        self.assertEqual(r.get("failed_index"), 1, r)
+        self.assertIn("all touched skills rolled back", r["error"])
+        for marker in markers:
+            self.assertEqual(marker.read_text(encoding="utf-8"), SK.format(n="same"))
+        # Named by its folder as well, beta is copied up front: the same edit goes through.
+        note = {"action": "write_file", "name": "beta", "file_path": "references/a.md", "file_content": "a"}
+        self.assertTrue(self._call("", [note, free, edit])["success"])
+        self.assertIn("Step 2", markers[1].read_text(encoding="utf-8"))
+
+    def test_replaced_text_never_lands_on_a_similar_untouched_lesson(self):
+        lesson = "- Run the smoke tests with a 30 second timeout on the api service."
+        sibling = "- Run the smoke tests with a 90 second timeout on the web service."
+        path = self._seed("probe", "probe") / "SKILL.md"
+        start = path.read_text(encoding="utf-8") + f"{lesson}\n{sibling}\n"
+        later = {"action": "patch", "old_string": lesson, "new_string": lesson + " Record the result."}
+
+        def run(first, *more, start=start):
+            path.write_text(start, encoding="utf-8")
+            r = self._call("probe", [{"action": "patch", "old_string": lesson, "new_string": first}, *more])
+            return r, path.read_text(encoding="utf-8")
+
+        for gone in ("", "- The api service has no smoke tests; open its health page."):
+            r, text = run(gone, dict(later))
+            self.assertEqual((r["success"], r.get("failed_index"), text), (False, 1, start), r)
+        # An untouched lesson between two replacements is not part of either replacement.
+        repeated = start + lesson + "\n"
+        path.write_text(repeated, encoding="utf-8")
+        r = self._call("probe", [{**later, "new_string": "- Use CI.", "replace_all": True}, dict(later)])
+        self.assertEqual((r["success"], r.get("failed_index"), path.read_text(encoding="utf-8")), (False, 1, repeated), r)
+        # The batch's own reworded line, and a typo that never was the replaced text, still match.
+        tweaked = lesson.replace("30", "45")
+        r, text = run(tweaked, dict(later), start=start.replace(sibling, "- Stop."))
+        self.assertTrue(r["success"], r)
+        self.assertIn(later["new_string"], text)
+        r, text = run("- Gone.", {**later, "old_string": sibling.replace("second", "secnd")})
+        self.assertTrue(r["success"], r)
+        self.assertNotIn(sibling, text)
 
     def test_cross_skill_batch_and_rollback(self):
         """Ops may target DIFFERENT skills; a late failure rolls back

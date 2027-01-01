@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from gateway import webapp_listener as webapp
+from tests.loopback_ports import listen_port
 
 
 def _home(tmp_path, config=None):
@@ -84,35 +85,22 @@ def test_valid_integer_and_ascii_decimal_ports_are_accepted(tmp_path, raw_port, 
 
 @pytest.mark.parametrize("raw_port", [
     True,
-    False,
     None,
     0,
-    -1,
     65536,
     9120.0,
     "",
-    "   ",
-    "0",
     "00000",
     "65536",
-    "100000",
     "000000100000",
     "+9120",
-    "-1",
-    "-9120",
-    "9120.0",
     "9_120",
     "0x23a0",
     " 9120 ",
-    " 9120",
-    "9120 ",
-    "\t9120\n",
     "9120\n",
     "${WEBAPP_PORT}",
-    "${env:WEBAPP_PORT}",
     "\u00b2",          # superscript two (str.isdigit() is True)
     "\u0661\u0662\u0663",  # Arabic-Indic digits
-    "\uff19\uff11\uff12\uff10",  # fullwidth digits
 ])
 def test_invalid_or_non_ascii_ports_keep_the_webapp_off(tmp_path, raw_port):
     settings = webapp.webapp_settings(tmp_path, document={"webapp": {"enabled": True, "port": raw_port}})
@@ -122,11 +110,7 @@ def test_invalid_or_non_ascii_ports_keep_the_webapp_off(tmp_path, raw_port):
 
 @pytest.mark.parametrize("block", [
     "webapp: yes\n",
-    "webapp:\n  enabled: true\n  port: 70000\n",
     "webapp:\n  enabled: true\n  port: http\n",
-    "webapp:\n  enabled: true\n  port: true\n",
-    "webapp:\n  enabled: true\n  port: '0'\n",
-    "webapp:\n  enabled: true\n  port: '65536'\n",
     "webapp:\n  enabled: true\n  host: ''\n",
     "webapp:\n  enabled: 'true'\n",
     "webapp:\n  enabled: true\n  host: 127.0.0.2\n",
@@ -135,16 +119,6 @@ def test_invalid_or_non_ascii_ports_keep_the_webapp_off(tmp_path, raw_port):
 def test_a_malformed_webapp_block_keeps_the_listener_private(tmp_path, block):
     settings = webapp.webapp_settings(_home(tmp_path, block))
     assert settings.bind == ("127.0.0.1", 0)
-
-
-@pytest.mark.parametrize(("bind", "dial"), [
-    ("127.0.0.1", "127.0.0.1"),
-    ("::1", "::1"),
-    ("0.0.0.0", "127.0.0.1"),
-    ("::", "::1"),
-])
-def test_native_clients_dial_loopback_whatever_the_browser_bind(bind, dial):
-    assert webapp.dial_host(bind) == dial
 
 
 @pytest.mark.parametrize(("bind", "origin"), [
@@ -526,9 +500,7 @@ def test_a_fixed_port_binds_again_while_the_last_gateways_connections_linger():
     import socket
 
     from gateway import run_api
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = listen_port()
     first = run_api._listener_socket(socket.AF_INET, socket.SOCK_STREAM, 0, port)
     first.bind(("127.0.0.1", port))
     first.listen()

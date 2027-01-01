@@ -1,9 +1,9 @@
 import { Codicon, host } from '@hermes/plugin-sdk'
-import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { RowButton } from '@/components/ui/row-button'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { $lastRoster, botSelectionKey } from '@/plugins/hermes-bots/data'
 import { botsText, useBots } from '@/plugins/hermes-bots/i18n'
 import { displayRequest, type DisplayThumbnail } from '@/plugins/hermes-bots/screen-connection'
@@ -56,13 +56,16 @@ export async function openAgentScreen(connectionId: null | string, profile: stri
 }
 
 /** The roster row an agent's Screen stands on (the plugin's own-row-first resolver, which its
- *  palette action uses too), rebuilt with the roster, as classic's own Screen box does: the
- *  plugin's status hook then asks again for an agent whose status has not settled, which is what
- *  recovers a read made too early. */
+ *  palette action uses too). The same object while the agent's own row is: every other agent's news
+ *  replaces the roster too. */
 export function useScreenBot(connectionId: null | string, profile: string): RosterRow {
-  const roster = useStore($lastRoster)
+  const listed = useStoreSelector($lastRoster, roster => {
+    const bot = screenBotOwnFirst({ connectionId, profile }, roster)
 
-  return useMemo(() => screenBotOwnFirst({ connectionId, profile }, roster), [connectionId, profile, roster])
+    return roster.includes(bot) ? bot : null
+  })
+
+  return useMemo(() => listed ?? screenBotOwnFirst({ connectionId, profile }, []), [connectionId, listed, profile])
 }
 
 /** One agent's Screen (Bot Mode: its own desktop), from the plugin's state for it. Mounting this

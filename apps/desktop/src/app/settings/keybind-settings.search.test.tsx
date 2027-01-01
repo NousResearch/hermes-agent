@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -10,7 +7,6 @@ import { $shellChoice } from '@/store/shell-variant'
 
 import { KeybindSettings } from './keybind-settings'
 
-const PORTAL_CONTROLS = readFileSync(resolve(process.cwd(), 'src/app/redesign/portal-controls.css'), 'utf8')
 const initialChoice = $shellChoice.get()
 
 beforeEach(() => {
@@ -37,25 +33,6 @@ function renderPage() {
 }
 
 describe('Keyboard Shortcuts page search', () => {
-  it('draws the page field as the boxed Portal search, never the faint underline', () => {
-    const { container } = renderPage()
-
-    const field = container.querySelector('[data-slot="settings-page-search"] [data-slot="search-field"]')
-
-    expect(field?.getAttribute('data-variant')).toBe('box')
-    // The underline variant recedes to 30% opacity; the boxed one must not.
-    expect(field?.className).not.toContain('opacity-30')
-
-    // The glyph rule those attributes key on must keep matching this DOM, and must hold the hint
-    // ink whole (the 70% veil measures 4.1:1 dark / 3.4:1 light, under AA).
-    expect(
-      container.querySelector("[data-slot='settings-page-search'] [data-slot='search-field'][data-variant='box'] > svg")
-    ).toBeTruthy()
-    expect(PORTAL_CONTROLS.replace(/\s+/g, ' ')).toContain(
-      "[data-slot='settings-page-search'] [data-slot='search-field'][data-variant='box'] > svg { color: var(--portal-text-tertiary); }"
-    )
-  })
-
   it('searches from the top of the page and matches the command palette row', () => {
     renderPage()
 
@@ -98,7 +75,7 @@ describe('Keyboard Shortcuts page search', () => {
   })
 })
 
-describe('Keyboard Shortcuts search and the folded disclosures', () => {
+describe('Keyboard Shortcuts search and the folded gesture list', () => {
   afterEach(() => vi.unstubAllGlobals())
 
   function installBridge() {
@@ -118,30 +95,7 @@ describe('Keyboard Shortcuts search and the folded disclosures', () => {
     vi.stubGlobal('hermesDesktop', { hudModifier: hud, screenshot })
   }
 
-  it('opens the folded All shortcuts list when a binding inside it matches', () => {
-    const { container } = renderPage()
-    const field = screen.getByPlaceholderText('Search shortcuts…')
-
-    fireEvent.change(field, { target: { value: 'settings' } })
-
-    expect(screen.getByText('Open settings')).toBeTruthy()
-    expect(detailsWithSummary(container, 'All shortcuts')?.open).toBe(true)
-  })
-
-  it('finds the HUD gesture inside the folded Advanced list and opens it', () => {
-    installBridge()
-    const { container } = renderPage()
-    const field = screen.getByPlaceholderText('Search shortcuts…')
-
-    fireEvent.change(field, { target: { value: 'hud' } })
-
-    const advanced = detailsWithSummary(container, 'Advanced')
-
-    expect(advanced?.open).toBe(true)
-    expect(screen.getByText('Tap to summon HUD')).toBeTruthy()
-  })
-
-  it('finds the screenshot gesture and keyword matches inside the folded Advanced list', () => {
+  it('shows the screenshot control on the page and keeps it out of the folded gesture list', () => {
     installBridge()
     const { container } = renderPage()
     const field = screen.getByPlaceholderText('Search shortcuts…')
@@ -155,7 +109,8 @@ describe('Keyboard Shortcuts search and the folded disclosures', () => {
 
     fireEvent.change(field, { target: { value: 'screenshot' } })
 
-    expect(screen.getAllByText('Screenshot shortcut').length).toBeGreaterThan(0)
+    const toggle = screen.getByRole('switch', { name: 'Screenshot shortcut' })
+    expect(toggle.closest('details')).toBeNull()
   })
 
   it('folds the lists back closed when the query is cleared', () => {
@@ -169,7 +124,6 @@ describe('Keyboard Shortcuts search and the folded disclosures', () => {
     fireEvent.change(field, { target: { value: '' } })
 
     expect(detailsWithSummary(container, 'Advanced')?.open).toBe(false)
-    expect(detailsWithSummary(container, 'All shortcuts')?.open).toBe(false)
   })
 })
 

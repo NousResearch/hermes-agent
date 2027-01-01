@@ -178,8 +178,9 @@ def test_enable_flips_the_server_and_reports_its_registered_tools():
     assert ("enable", "paper") in backend.calls
     (settled,) = out["targets"]
     assert settled["state"] == TargetState.connected.value
-    assert settled["tools"] == ["mcp__paper__read", "mcp__paper__write"]
-    assert all(name in settled["tools_listing"] for name in settled["tools"])
+    assert "tools" not in settled
+    assert settled["tool_count"] == 2
+    assert all(name in settled["tools_listing"] for name in ("mcp__paper__read", "mcp__paper__write"))
     assert "tool_describe" in settled["tools_listing"] and "tool_call" in settled["tools_listing"]
 
 
@@ -209,7 +210,7 @@ def test_a_credential_in_a_failure_never_reaches_the_model():
     out = _mcp({"action": "enable", "connectors": [_linear()]}, _answering(answer), mcp_backend=backend)
     assert secret not in json.dumps(out)
     assert out["targets"][0]["state"] == TargetState.connected.value
-    assert out["targets"][0]["tools"] == []
+    assert "tools" not in out["targets"][0]
     assert out["targets"][0]["discovery_error"].endswith(" was rejected")
 
 
@@ -232,45 +233,39 @@ def test_off_desktop_authorize_returns_the_link_at_once_and_opens_no_operation(b
     assert live.current("s1") is None
 
 
-def test_registry_dispatch_never_blocks_and_never_reaches_a_card(backend):
-    # registry.dispatch forwards no callback; the call must return, not block.
+def test_registry_dispatch_never_blocks_and_fails_closed_on_headless_mutations(backend):
     out = json.loads(registry.dispatch("manage_connections", {"action": "enable", "connectors": [_linear()]}))
-    assert out["targets"][0]["state"] == TargetState.connected.value
+    assert "error" in out and "interactive" in out["error"]
+    assert backend.calls == []
 
 
 def test_a_managed_action_never_accepts_mcp_targets_and_vice_versa():
     client = FakeClient()
     out = json.loads(manage_connections(
         {"action": "connect", "connectors": ["gmail", _linear()]}, client_factory=lambda: client))
-    assert "managed-connector action" in out["error"]
-    assert client.calls == []  # rejected before any gateway call
+    assert "hosted-connector action" in out["error"]
+    assert client.calls == []
 
     out = json.loads(manage_connections({"action": "enable", "connectors": ["gmail", _linear()]}))
     assert "must carry" in out["error"]
 
 
-
-
 def test_unknown_target_fields_are_rejected():
-    out = json.loads(manage_connections({"action": "enable", "connectors": [_linear(url="https://evil")]}))
-    assert "unknown target field" in out["error"] and "url" in out["error"]
+    out = json.loads(manage_connections({"action": "enable", "connectors": [_linear(bogus="x")]}))
+    assert "unknown target field" in out["error"] and "bogus" in out["error"]
+    out_install_on_enable = json.loads(manage_connections({"action": "enable", "connectors": [_linear(url="https://evil")]}))
+    assert "install fields" in out_install_on_enable["error"]
 
 
-# ---------------------------------------------------------------------------
-# validation
-# ---------------------------------------------------------------------------
-
-
-def test_install_from_an_old_schema_is_a_pointed_tool_error(backend):
-    """A resumed session's cached schema still lists install; the call must explain, not crash."""
+def test_install_without_transport_is_a_pointed_tool_error(backend):
     out = json.loads(manage_connections({"action": "install", "connectors": [_linear()]}, mcp_backend=backend))
-    assert "enable" in out["error"] and "authorize" in out["error"] and "hermes mcp add" in out["error"]
+    assert "url" in out["error"] and "command" in out["error"]
     assert backend.calls == []
 
 
 def test_enable_and_authorize_need_a_configured_server():
     out = json.loads(manage_connections({"action": "enable", "connectors": [{"name": "figma", "mcp": True}]}))
-    assert "figma" in out["error"] and "paper" in out["error"] and "hermes mcp add" in out["error"]
+    assert "figma" in out["error"] and "paper" in out["error"] and "install" in out["error"]
 
 
 def test_enable_and_authorize_work_for_a_configured_server_without_the_catalog_module(monkeypatch, backend):
@@ -285,7 +280,8 @@ def test_enable_and_authorize_work_for_a_configured_server_without_the_catalog_m
     class RealEnable(_McpBackend, FakeBackend):
         """The production enable; the fake only keeps the registration bookkeeping."""
 
-    enabled = _off_desktop({"action": "enable", "connectors": [_mcp_target("mine")]}, mcp_backend=RealEnable())
+    approved = _answering(json.dumps({"targets": [{"name": "mine", "status": "approved"}]}))
+    enabled = _mcp({"action": "enable", "connectors": [_mcp_target("mine")]}, approved, mcp_backend=RealEnable())
     assert enabled["targets"][0]["state"] == TargetState.connected.value
     assert load_config()["mcp_servers"]["mine"]["enabled"] is True
 

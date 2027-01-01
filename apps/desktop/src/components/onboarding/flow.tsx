@@ -3,43 +3,51 @@ import { useRef, useState } from 'react'
 
 import { HandoffResult } from '@/components/free-tier/sign-in-dialog'
 import { ModelPickerDialog } from '@/components/model-picker'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ErrorIcon } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Loader } from '@/components/ui/loader'
 import { getGlobalModelOptions, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { ExternalLink, Loader2 } from '@/lib/icons'
+import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
+import { CheckCircle2, ExternalLink, Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import {
   cancelOnboardingFlow,
+  type CliLoginFlow,
+  closeManualOnboarding,
   copyDeviceCode,
   copyExternalCommand,
   type OnboardingContext,
   type OnboardingFlow,
   type OnboardingSignedIn,
   recheckExternalSignin,
+  reopenCliSignInPage,
+  retryFailedSignIn,
+  setCliSignInCode,
   setOnboardingCode,
   setOnboardingModel,
+  startCliSignIn,
   startManualOnboarding,
-  startProviderOAuth,
+  submitCliSignInCode,
   submitOnboardingCode
 } from '@/store/onboarding'
 import type { OAuthProvider } from '@/types/hermes'
 
 import { GatewayAutostartCheckbox, useGatewayAutostartOffer } from './gateway-autostart-offer'
-import { DecodedLabel, GlyphText, HackeryButton, useScramble } from './glyph'
 import { providerTitle } from './providers'
-
 export function FlowPanel({
   ctx,
   flow,
   leaving,
+  manual = false,
   onBegin
 }: {
   ctx: OnboardingContext
   flow: OnboardingFlow
   leaving: boolean
+  manual?: boolean
   onBegin: () => void
 }) {
   const { t } = useI18n()
@@ -54,11 +62,11 @@ export function FlowPanel({
   }
 
   if (flow.status === 'success') {
-    return <DecodedLabel text={t.onboarding.connectedPicking(title)} />
+    return <Status>{t.onboarding.connectedPicking(title)}</Status>
   }
 
   if (flow.status === 'confirming_model') {
-    return <ConfirmingModelPanel ctx={ctx} flow={flow} leaving={leaving} onBegin={onBegin} />
+    return <ConfirmingModelPanel ctx={ctx} flow={flow} leaving={leaving} manual={manual} onBegin={onBegin} />
   }
 
   if (flow.status === 'error') {
@@ -87,7 +95,7 @@ export function FlowPanel({
             {t.onboarding.useApiKeyInstead}
           </Button>
           {failedProvider ? (
-            <Button onClick={() => void startProviderOAuth(failedProvider, ctx)}>{t.onboarding.tryAgain}</Button>
+            <Button onClick={() => void retryFailedSignIn(failedProvider, ctx)}>{t.onboarding.tryAgain}</Button>
           ) : null}
         </div>
       </div>
@@ -118,6 +126,12 @@ export function FlowPanel({
         </FlowFooter>
       </Step>
     )
+  }
+
+  const cliStep = cliSignInStep(flow, ctx, title, t)
+
+  if (cliStep) {
+    return cliStep
   }
 
   if (flow.status === 'external_pending') {
@@ -158,6 +172,123 @@ export function FlowPanel({
           {t.onboarding.waitingAuthorize}
         </span>
         <CancelBtn size="sm" />
+      </FlowFooter>
+    </Step>
+  )
+}
+
+/** The steps of a CLI provider sign-in Hermes runs itself (`cli_login` on the card); null for any other flow. */
+function cliSignInStep(
+  flow: OnboardingFlow,
+  ctx: OnboardingContext,
+  title: string,
+  t: ReturnType<typeof useI18n>['t']
+): React.ReactNode {
+  if (flow.status === 'cli_login') {
+    return <CliSignInPanel ctx={ctx} flow={flow} title={title} />
+  }
+
+  if (flow.status === 'cli_account_done') {
+    const c = t.onboarding.cliSignIn
+
+    return (
+      <Step title={flow.account === 'new' ? c.accountAddedTitle : c.signedInAgainTitle}>
+        <p className="text-sm text-muted-foreground" data-slot="cli-sign-in-done">
+          {flow.account === 'new' ? c.accountAdded(title) : c.signedInAgain(title)}
+        </p>
+        <FlowFooter>
+          <Button onClick={closeManualOnboarding}>{t.common.done}</Button>
+        </FlowFooter>
+      </Step>
+    )
+  }
+
+  if (flow.status === 'external_pending' && flow.provider.cli_login) {
+    const c = t.onboarding.cliSignIn
+
+    return (
+      <Step title={t.onboarding.signInWith(title)}>
+        <p className="text-sm text-muted-foreground">{c.intro}</p>
+        <details className="text-xs text-muted-foreground">
+          <summary className="cursor-pointer select-none">{c.runYourself}</summary>
+          <div className="mt-2 grid gap-2">
+            <CodeBlock
+              copied={flow.copied}
+              onCopy={() => void copyExternalCommand()}
+              text={flow.provider.cli_command}
+            />
+            <Button className="justify-self-end" onClick={() => void recheckExternalSignin(ctx)} variant="outline">
+              {t.onboarding.signedIn}
+            </Button>
+          </div>
+        </details>
+        <FlowFooter
+          left={
+            flow.provider.docs_url ? (
+              <DocsLink href={flow.provider.docs_url}>{t.onboarding.docs(title)}</DocsLink>
+            ) : null
+          }
+        >
+          <CancelBtn />
+          <Button data-slot="cli-sign-in-start" onClick={() => void startCliSignIn(flow.provider, ctx)}>
+            {c.startButton}
+          </Button>
+        </FlowFooter>
+      </Step>
+    )
+  }
+
+  return null
+}
+
+function CliSignInPanel({ ctx, flow, title }: { ctx: OnboardingContext; flow: CliLoginFlow; title: string }) {
+  const { t } = useI18n()
+  const c = t.onboarding.cliSignIn
+  const submit = () => void submitCliSignInCode(ctx)
+
+  return (
+    <Step title={t.onboarding.signInWith(title)}>
+      <p className="text-sm text-muted-foreground" data-slot="cli-sign-in-status">
+        {flow.opened ? c.opened : c.starting}
+      </p>
+      {flow.opened ? (
+        <label className="grid gap-1.5 text-xs text-muted-foreground">
+          {c.codeLabel}
+          <Input
+            disabled={flow.submitting}
+            onChange={e => setCliSignInCode(e.target.value)}
+            onKeyDown={e => e.key === 'Enter' && !e.nativeEvent.isComposing && submit()}
+            placeholder={c.codePlaceholder}
+            value={flow.code}
+          />
+        </label>
+      ) : null}
+      {flow.message ? (
+        <p className="flex items-center gap-1.5 text-xs text-destructive" data-slot="cli-sign-in-message">
+          <ErrorIcon className="shrink-0" size="0.75rem" />
+          {flow.message}
+        </p>
+      ) : null}
+      <FlowFooter
+        left={
+          flow.opened ? (
+            <Button onClick={() => void reopenCliSignInPage()} size="inline" variant="text">
+              <ExternalLink className="size-3" />
+              {c.reopen}
+            </Button>
+          ) : null
+        }
+      >
+        <span className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Loader2 className="size-3 animate-spin" />
+          {c.waiting}
+        </span>
+        <CancelBtn size="sm" />
+        {flow.opened ? (
+          <Button disabled={!flow.code.trim() || flow.submitting} onClick={submit} size="sm">
+            {t.common.continue}
+          </Button>
+        ) : null}
       </FlowFooter>
     </Step>
   )
@@ -246,17 +377,17 @@ function CancelBtn({ size = 'default' }: { size?: 'default' | 'sm' }) {
 function ConfirmingModelPanel({
   flow,
   leaving,
+  manual,
   onBegin,
   ctx
 }: {
   flow: Extract<OnboardingFlow, { status: 'confirming_model' }>
   leaving: boolean
+  manual: boolean
   onBegin: () => void
   ctx: OnboardingContext
 }) {
   const { t } = useI18n()
-  const scrambledModel = useScramble(flow.currentModel, leaving)
-  const scrambledBegin = useScramble(t.onboarding.startChatting, leaving)
   // Local state controls whether the model picker dialog is open.
   // We reuse the existing ModelPickerDialog component (the same picker
   // available from the chat shell) rather than building an inline
@@ -266,7 +397,7 @@ function ConfirmingModelPanel({
   const changeButton = useRef<HTMLButtonElement>(null)
   const autostart = useGatewayAutostartOffer(ctx.scope?.connectionId)
 
-  // Pull pricing + tier for the just-picked default so the confirm card
+  // Pull pricing + tier for the displayed default so the confirm card
   // shows the same $/Mtok + Free/Pro info the picker and CLI do.
   const options = useQuery({
     queryKey: ['onboarding-model-options', profileScopeKey(ctx.scope ?? ctx.profile), flow.providerSlug],
@@ -277,79 +408,92 @@ function ConfirmingModelPanel({
     p => String(p.slug).toLowerCase() === flow.providerSlug.toLowerCase()
   )
 
-  const price = providerRow?.pricing?.[flow.currentModel]
+  // Usage-window plans cover requests under the plan allowance; keep pay-as-you-go Mtok rates off the onboarding confirm card.
+  const price =
+    providerRow?.plan_usage?.kind === 'usage_window' ? undefined : providerRow?.pricing?.[flow.currentModel]
   const freeTier = providerRow?.free_tier
+  const keepingDefault = Boolean(flow.keepExistingDefault)
 
   return (
-    <div className="grid place-items-center gap-7 py-6 text-center">
-      <DecodedLabel leaving={leaving} text={t.onboarding.connectedProvider(flow.label)} />
+    <div
+      className={cn(
+        'grid gap-5 p-1 text-left transition duration-200 ease-out',
+        leaving ? 'opacity-0' : 'opacity-100'
+      )}
+    >
+      <div className="flex items-start gap-3 pr-6">
+        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-ds-success/12 text-ds-success">
+          <CheckCircle2 className="size-4" />
+        </span>
+        <div className="grid min-w-0 gap-1">
+          <h2 className="text-base font-semibold tracking-tight text-foreground">
+            {t.onboarding.connectedProvider(flow.label)}
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            {keepingDefault ? t.onboarding.defaultUnchangedDesc : t.onboarding.defaultReadyDesc}
+          </p>
+        </div>
+      </div>
 
       {flow.signedIn ? <SignedInLines leaving={leaving} signedIn={flow.signedIn} /> : null}
 
-      <div
-        className={cn(
-          'grid justify-items-center gap-1.5 transition duration-[360ms] ease-out',
-          leaving ? 'opacity-0 saturate-0' : 'opacity-100 saturate-100'
-        )}
-      >
-        <div className="flex items-center gap-2">
-          <span className="font-mono text-[0.625rem] uppercase tracking-[0.2em] text-muted-foreground">
-            {t.onboarding.defaultModel}
-          </span>
-          {freeTier === true && (
-            <span className="rounded-sm bg-ds-success/15 px-1 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-ds-success">
-              {t.onboarding.freeTier}
-            </span>
-          )}
-          {freeTier === false && (
-            <span className="rounded-sm bg-primary/15 px-1 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-primary">
-              {t.onboarding.pro}
-            </span>
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-bg-tertiary)/40 px-4 py-3">
+        <div className="grid min-w-0 gap-0.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-medium text-muted-foreground">{t.onboarding.defaultModel}</span>
+            {freeTier === true && (
+              <Badge size="xs" variant="success">
+                {t.onboarding.freeTier}
+              </Badge>
+            )}
+            {freeTier === false && (
+              <Badge size="xs" variant="default">
+                {t.onboarding.pro}
+              </Badge>
+            )}
+          </div>
+          <p className="truncate font-mono text-sm font-medium text-foreground">{flow.currentModel}</p>
+          {price && (price.input || price.output) && (
+            <p className="text-xs text-muted-foreground">
+              {price.free ? t.onboarding.free : t.onboarding.price(price.input || '?', price.output || '?')}
+            </p>
           )}
         </div>
-        <p className="font-mono text-base">
-          <GlyphText text={scrambledModel} />
-        </p>
-        {price && (price.input || price.output) && (
-          <p className="font-mono text-xs text-muted-foreground">
-            {price.free ? t.onboarding.free : t.onboarding.price(price.input || '?', price.output || '?')}
-          </p>
-        )}
         <Button
-          className="mt-0.5 text-xs"
+          className="shrink-0"
           disabled={flow.saving}
           onClick={() => setPickerOpen(true)}
           ref={changeButton}
-          size="inline"
-          variant="text"
+          size="sm"
+          type="button"
+          variant="outline"
         >
           {t.onboarding.change}
         </Button>
       </div>
 
-      <div
-        className={cn(
-          'flex w-full flex-col items-center gap-5 transition duration-[360ms] ease-out',
-          leaving ? 'opacity-0 saturate-0' : 'opacity-100 saturate-100'
-        )}
-      >
-        <HackeryButton
+      {autostart.offered && (
+        <GatewayAutostartCheckbox
+          checked={autostart.keepRunning}
           disabled={flow.saving}
-          label={<GlyphText text={scrambledBegin} />}
-          loading={flow.saving}
+          onChange={autostart.setKeepRunning}
+        />
+      )}
+
+      <div className="flex items-center justify-end gap-2 pt-1">
+        <Button
+          autoFocus
+          disabled={flow.saving}
           onClick={() => {
             // Best-effort and not awaited: the login service never holds anyone out of chat.
             void autostart.apply()
             onBegin()
           }}
-        />
-        {autostart.offered && (
-          <GatewayAutostartCheckbox
-            checked={autostart.keepRunning}
-            disabled={flow.saving}
-            onChange={autostart.setKeepRunning}
-          />
-        )}
+          type="button"
+        >
+          {flow.saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+          {keepingDefault || manual ? t.common.done : t.onboarding.startChatting}
+        </Button>
       </div>
 
       {/*
@@ -399,8 +543,8 @@ function SignedInLines({ leaving, signedIn: { email, handoff } }: { leaving: boo
   return (
     <div
       className={cn(
-        'grid justify-items-center gap-1.5 transition duration-[360ms] ease-out',
-        leaving ? 'opacity-0 saturate-0' : 'opacity-100 saturate-100'
+        'grid gap-1.5 transition duration-200 ease-out',
+        leaving ? 'opacity-0' : 'opacity-100'
       )}
     >
       {email ? (
@@ -440,7 +584,13 @@ function ProviderAccountNotice({ provider }: { provider: OAuthProvider }) {
 export function DocsLink({ children, href }: { children: React.ReactNode; href: string }) {
   return (
     <Button asChild size="xs" variant="text">
-      <a href={href} rel="noreferrer" target="_blank">
+      <a
+        href={href}
+        onAuxClick={event => handleExternalAnchorAuxClick(event, href)}
+        onClick={event => handleExternalAnchorClick(event, href)}
+        rel="noreferrer"
+        target="_blank"
+      >
         <ExternalLink className="size-3" />
         {children}
       </a>

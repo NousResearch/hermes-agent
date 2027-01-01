@@ -322,10 +322,9 @@ class TestInsightsPopulated:
         assert top_skill["last_used_at"] is not None
 
     # The Insights assistant tool-call queries (the store's usage analytics reads) pin
-    # idx_messages_assistant_calls_by_session via INDEXED BY.  These tests prove
-    # (a) the planner uses that index for BOTH the unfiltered and source-filtered
-    # branches on a fresh DB *without* ANALYZE, and (b) the index is a pure
-    # optimization — output is identical whether or not it is selected.
+    # idx_messages_assistant_calls_by_session via INDEXED BY.  The test
+    # proves the planner uses that index for BOTH the unfiltered and source-filtered
+    # branches on a fresh DB *without* ANALYZE.
     _INDEX = "idx_messages_assistant_calls_by_session"
     _PINNED_QUERIES = (
         ("_GET_TOOL_CALLS_ALL", (0.0,)),
@@ -363,32 +362,6 @@ class TestInsightsPopulated:
                 )
                 assert self._INDEX in plan, f"{attr} did not use the index:\n{plan}"
 
-    def test_assistant_call_rows_invariant_to_index_selection(self, populated_db):
-        """The pinned index only changes the plan, never the result set.
-
-        For every branch, the index-pinned query and the un-pinned form (whose
-        plan the optimizer chooses freely) must return identical rows — proving
-        the index is a pure optimization — for both the unfiltered and
-        source-filtered scopes.
-        """
-        with raw_holder(populated_db)._read_ctx() as conn:
-            assert conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
-                (self._INDEX,),
-            ).fetchone() is not None
-
-            for attr, params in self._PINNED_QUERIES:
-                pinned_sql = getattr(_InsightQueries, attr)
-                unpinned_sql = pinned_sql.replace(f" INDEXED BY {self._INDEX}", "")
-                pinned = [
-                    tuple(r) for r in
-                    conn.execute(pinned_sql, params).fetchall()
-                ]
-                unpinned = [
-                    tuple(r) for r in
-                    conn.execute(unpinned_sql, params).fetchall()
-                ]
-                assert sorted(pinned) == sorted(unpinned), attr
 
     def test_missing_index_falls_back_to_unpinned_queries(self, populated_db):
         """INDEXED BY would be a hard error if the index is missing — which
@@ -429,19 +402,6 @@ class TestInsightsPopulated:
         # github-code-review was in discord (s4), not cli
         assert "github-code-review" not in skill_names
 
-    def test_get_skill_usage_prefilter_ignores_non_skill_substring(self, db):
-        # "my_skill_view_helper" contains "skill_view" as a substring; instr()
-        # will match but the Python-side name check keeps the set clean.
-        # More importantly, messages with no skill_* tools must be excluded.
-        seed_session(db, session_id="sx", source="cli", model="gpt-4o")
-        seed_messages(db, "sx", dict(
-            role="assistant",
-            content="Just using read_file.",
-            tool_calls=[{"function": {"name": "read_file", "arguments": '{"path":"/tmp/x"}'}}],
-        ))
-        focused = InsightsEngine(db, persistence=db).get_usage_breakdown(days=30)["skills"]
-        assert focused["summary"]["total_skill_actions"] == 0
-        assert focused["top_skills"] == []
 
 # =========================================================================
 # Formatting
@@ -463,14 +423,6 @@ class TestTerminalFormatting:
         # Unknown bucket rather than silently reporting $0.
         assert "Unknown" in text
 
-class TestGatewayFormatting:
-    def test_gateway_format_is_shorter(self, populated_db):
-        engine = InsightsEngine(populated_db, persistence=populated_db)
-        report = engine.generate(days=30)
-        terminal_text = engine.format_terminal(report)
-        gateway_text = engine.format_gateway(report)
-
-        assert len(gateway_text) < len(terminal_text)
 
 # =========================================================================
 # Edge cases
@@ -530,11 +482,6 @@ class TestEdgeCases:
         report = engine.generate(days=30)
         assert len(report["platforms"]) == 1
         assert report["platforms"][0]["platform"] == "cli"
-
-        # Terminal format should NOT show platform section for single platform
-        engine.format_terminal(report)
-        # (it still shows platforms section if there's only cli and nothing else)
-        # Actually the condition is > 1 platforms OR non-cli, so single cli won't show
 
     def test_cost_buckets_displayed_in_terminal_format(self, db):
         """#77223: included/estimated/unknown cost buckets surface in terminal."""

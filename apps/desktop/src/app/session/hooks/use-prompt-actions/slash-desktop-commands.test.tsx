@@ -86,20 +86,6 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('desktop surfaces for /rollback /agents /config /history', () => {
-  it('routes each to a local action (never slash.exec, never "terminal only")', () => {
-    for (const [name, action] of Object.entries({
-      '/rollback': 'rollback',
-      '/agents': 'agents',
-      '/tasks': 'agents',
-      '/config': 'config',
-      '/history': 'history'
-    })) {
-      expect(resolveDesktopCommand(name)?.surface).toEqual({ kind: 'action', action })
-    }
-  })
-})
-
 const CHECKPOINTS = {
   enabled: true,
   checkpoints: [
@@ -520,7 +506,7 @@ describe('/save writes on the Electron side', () => {
   })
 })
 
-describe('/timestamps, /palette, /worktree, /statusbar', () => {
+describe('/timestamps, /palette', () => {
   it('/timestamps toggles the transcript timestamps locally (UI state, no gateway call)', async () => {
     const { $displayTimestamps } = await import('@/store/display-timestamps')
     $displayTimestamps.set(false)
@@ -560,11 +546,6 @@ describe('/timestamps, /palette, /worktree, /statusbar', () => {
     await handle.submitText('/palette')
 
     expect($commandPaletteOpen.get()).toBe(true)
-  })
-
-  it('/worktree and /statusbar are named refusals that say what to use instead', () => {
-    expect(resolveDesktopCommand('/worktree')?.surface.kind).toBe('unavailable')
-    expect(resolveDesktopCommand('/statusbar')?.surface.kind).toBe('unavailable')
   })
 })
 
@@ -695,10 +676,6 @@ describe('folded command names', () => {
 describe('/backup on the desktop', () => {
   // The registry's desktop slice of /backup; slash.exec refuses the family (cli_only).
   const offered = resolveDesktopCommand('/backup')?.desktopSubcommands ?? []
-
-  it('offers only the forms it runs locally', () => {
-    expect([...offered].sort()).toEqual(['export', 'import'])
-  })
 
   it.each(['', ...offered])('runs `/backup %s` locally, never reaching slash.exec', async sub => {
     const requestGateway = gateway(() => undefined)

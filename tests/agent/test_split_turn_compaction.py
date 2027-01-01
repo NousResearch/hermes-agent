@@ -513,7 +513,7 @@ def _plain_text_oversized_region() -> list[dict]:
 @pytest.mark.parametrize(
     ("build", "allow_split_turn"),
     [
-        # Rolling micro-compaction consumes complete exchanges only (allow_split_turn=False).
+        # A caller that consumes complete exchanges only (allow_split_turn=False).
         (_textless_oversized_turn, False),
         # Stale thinking never reaches the wire on this route, so the escape must price the
         # region like the walk does (#84371) and not drop a reply that fits (#29824).

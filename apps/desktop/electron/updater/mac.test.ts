@@ -32,6 +32,13 @@ function fixture() {
     prepareInstall: vi.fn(async () => {
       events.push('verify')
     }),
+    verifyStateCompat: vi.fn(async () => ({
+      ok: true as const,
+      status: 'compatible' as const,
+      targetVersion: '0.29.0',
+      profilesChecked: 1,
+      reason: 'compatible'
+    })),
     beforeInstall: vi.fn(async () => {
       events.push('stop')
     }),
@@ -198,11 +205,12 @@ describe('native signature verification', () => {
     expect(native.listenerCount('update-downloaded')).toBe(0)
   })
 
-  it('pre-stages download and Squirrel verification in the background so apply jumps straight to stop and quitAndInstall', async () => {
+  it('pre-stages download in the background and defers Squirrel handoff until apply passes D7b', async () => {
     const { deps, strategy, events } = fixture()
 
     expect(await strategy.prepare()).toEqual({ version: '0.29.0' })
-    expect(events).toEqual(['check', 'download', 'verify'])
+    expect(events).toEqual(['check', 'download'])
+    expect(deps.prepareInstall).not.toHaveBeenCalled()
     expect(await strategy.check()).toMatchObject({
       updateAvailable: true,
       preparedVersion: '0.29.0',
@@ -212,8 +220,100 @@ describe('native signature verification', () => {
 
     events.length = 0
     expect(await strategy.apply()).toEqual({ ok: true, bundled: true, handedOff: true, mechanism: 'electron-updater' })
-    expect(events).toEqual(['check', 'stop', 'install'])
+    expect(events).toEqual(['check', 'verify', 'stop', 'install'])
     expect(deps.updater.downloadUpdate).toHaveBeenCalledTimes(1)
+    expect(deps.prepareInstall).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks bundled macOS installs before Squirrel preparation or teardown when saved-state compatibility fails or is omitted, and skips Light', async () => {
+    const { deps, events } = fixture()
+    vi.mocked(deps.updater.downloadUpdate).mockImplementationOnce(async () => {
+      events.push('download')
+
+      return ['/cache/Hermes-0.29.0-mac.zip']
+    })
+    const blockedStrategy = new MacStrategy({
+      ...deps,
+      verifyStateCompat: vi.fn(async () => ({
+        ok: false as const,
+        stopClass: 'incompatible_saved_state' as const,
+        status: 'incompatible_downgrade',
+        reason: 'default (incompatible_downgrade: future_mac_feat)',
+        explanation: { message: 'Hermes kept your install', detail: 'detail' },
+        blockedProfiles: []
+      }))
+    })
+    // Even after background prestage, Squirrel.Mac is never invoked when D7b blocks apply.
+    expect(await blockedStrategy.prepare()).toEqual({ version: '0.29.0' })
+    expect(deps.prepareInstall).not.toHaveBeenCalled()
+    const blockedRes = await blockedStrategy.apply()
+    expect(blockedRes).toMatchObject({
+      ok: false,
+      error: 'incompatible_saved_state',
+      stopClass: 'incompatible_saved_state'
+    })
+    expect(blockedRes.message).toContain('future_mac_feat')
+    expect(deps.prepareInstall).not.toHaveBeenCalled()
+    expect(events).toEqual(['check', 'download', 'check'])
+
+    // Omitted verifier on bundled build fails closed before prepareInstall.
+    const omitted = fixture()
+    const omittedRes = await new MacStrategy({ ...omitted.deps, verifyStateCompat: undefined }).apply()
+    expect(omittedRes).toMatchObject({ ok: false, error: 'state_compat_unverified' })
+    expect(omitted.deps.prepareInstall).not.toHaveBeenCalled()
+    expect(omitted.events).toEqual(['check', 'download'])
+
+    // Light build has no local agent payload and skips the gate.
+    const light = fixture()
+    const lightRes = await new MacStrategy({ ...light.deps, light: true, verifyStateCompat: undefined }).apply()
+    expect(lightRes).toMatchObject({ ok: true, handedOff: true })
+    expect(light.events).toEqual(['check', 'download', 'verify', 'stop', 'install'])
+  })
+
+  it('clears preparedVersion on prepareInstall failure so a retry re-downloads and re-verifies', async () => {
+    const { deps } = fixture()
+    const verifyDownload = vi.fn(async () => undefined)
+    const strategy = new MacStrategy({ ...deps, verifyDownload })
+
+    expect(await strategy.prepare()).toEqual({ version: '0.29.0' })
+    expect(strategy.preparedVersion()).toBe('0.29.0')
+
+    vi.mocked(deps.prepareInstall).mockRejectedValueOnce(new Error('squirrel rejected archive'))
+    await expect(strategy.apply()).rejects.toThrow('squirrel rejected archive')
+    expect(strategy.preparedVersion()).toBeUndefined()
+    expect((await strategy.check()).preparedVersion).toBeUndefined()
+
+    expect(await strategy.apply()).toMatchObject({ ok: true, handedOff: true })
+    expect(deps.updater.downloadUpdate).toHaveBeenCalledTimes(2)
+    expect(verifyDownload).toHaveBeenCalledTimes(2)
+    expect(deps.prepareInstall).toHaveBeenCalledTimes(2)
+  })
+
+  it('verifies Light builds with Squirrel during prepare() and refuses to advertise rejected archives', async () => {
+    const rejected = fixture()
+    vi.mocked(rejected.deps.prepareInstall).mockRejectedValueOnce(new Error('bad light signature'))
+    const rejectedStrategy = new MacStrategy({ ...rejected.deps, light: true, verifyStateCompat: undefined })
+
+    await expect(rejectedStrategy.prepare()).rejects.toThrow('bad light signature')
+    expect(rejected.deps.prepareInstall).toHaveBeenCalledTimes(1)
+    expect(rejectedStrategy.preparedVersion()).toBeUndefined()
+    expect((await rejectedStrategy.check()).preparedVersion).toBeUndefined()
+
+    const { deps, events } = fixture()
+    const lightStrategy = new MacStrategy({ ...deps, light: true, verifyStateCompat: undefined })
+    expect(await lightStrategy.prepare()).toEqual({ version: '0.29.0' })
+    expect(events).toEqual(['check', 'download', 'verify'])
+    expect(lightStrategy.preparedVersion()).toBe('0.29.0')
+    expect(deps.emitProgress).not.toHaveBeenCalled()
+
+    events.length = 0
+    expect(await lightStrategy.apply()).toEqual({
+      ok: true,
+      bundled: true,
+      handedOff: true,
+      mechanism: 'electron-updater'
+    })
+    expect(events).toEqual(['check', 'stop', 'install'])
     expect(deps.prepareInstall).toHaveBeenCalledTimes(1)
   })
 })

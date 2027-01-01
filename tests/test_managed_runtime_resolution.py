@@ -31,7 +31,6 @@ import json
 import os
 from pathlib import Path
 
-import pytest
 
 from hermes_agent.compat.paths import original_path
 
@@ -61,7 +60,7 @@ _EXEMPT_DIRS = (
     "optional-skills",
     "scripts",
     "evals",
-    "website",
+    "apps/docs",
     "node_modules",
     ".build",
     ".cache",
@@ -96,10 +95,6 @@ _ALLOWED: dict[tuple[str, str], str] = {
     ),
     ("hermes_cli/main_desktop.py", "pnpm"): (
         "Desktop build resolves pnpm inside the PM-prepared build_env PATH."
-    ),
-    ("pm/workspace.py", "npm"): (
-        "Plugin workspace installs resolve npm inside the PM runner env that "
-        "pm.ensure('npm') just composed."
     ),
     ("tools/mcp_tool_config.py", "node"): (
         "Looks up node only inside the sealed payload's own node dirs (an explicit "
@@ -222,11 +217,11 @@ def _source_files() -> list[Path]:
     # subtrees entirely.
     for dirpath, dirnames, filenames in os.walk(REPO_ROOT):
         rel_dir = Path(dirpath).relative_to(REPO_ROOT)
-        if rel_dir == Path("."):
-            dirnames[:] = [
-                d for d in dirnames
-                if d not in _EXEMPT_DIRS and not _is_packaging_copy(d)
-            ]
+        dirnames[:] = [
+            d for d in dirnames
+            if (rel_dir / d).as_posix() not in _EXEMPT_DIRS
+            and (rel_dir != Path(".") or not _is_packaging_copy(d))
+        ]
         for fname in filenames:
             if fname.endswith(".py"):
                 files.append(Path(dirpath) / fname)
@@ -296,6 +291,26 @@ def _format_resolution_sites(sites: set[tuple[str, str, str]]) -> str:
     )
 
 
+def test_source_scan_excludes_standalone_docs_but_not_product_apps(tmp_path, monkeypatch):
+    paths = {
+        "apps/docs/scripts/generate.py",
+        "apps/docs-extra/runtime.py",
+        "apps/desktop/runtime.py",
+        "hermes_cli/runtime.py",
+    }
+    for relative in paths:
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.touch()
+    monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
+    _is_packaging_copy.cache_clear()
+    try:
+        actual = {path.relative_to(tmp_path).as_posix() for path in _source_files()}
+        assert actual == paths - {"apps/docs/scripts/generate.py"}
+    finally:
+        _is_packaging_copy.cache_clear()
+
+
 def test_bare_which_and_known_path_tables_are_allowlisted():
     """New resolution sites must use the platform layer or be reviewed."""
     unlisted = _resolution_sites() - _resolution_allowlist()
@@ -350,29 +365,3 @@ def test_allowlist_has_no_stale_entries():
         "fixed or moved. Remove them:\n"
         + "\n".join(f"  {rel} ({cmd})" for rel, cmd in stale)
     )
-
-
-@pytest.mark.parametrize(
-    "helper",
-    [
-        "find_node_executable",
-        "iter_hermes_node_dirs",
-        "with_hermes_node_path",
-    ],
-)
-def test_managed_node_helpers_exist(helper):
-    """The alternatives this guard points contributors at must be importable."""
-    import hermes_constants
-
-    assert callable(getattr(hermes_constants, helper))
-
-
-def test_managed_uv_helpers_exist():
-    """The old managed_uv module is a retirement shim on the PM branch: it
-    exists only so the frozen historical updater fixture can import it, and
-    its entry points route to relaunch instead of doing venv work. PM owns
-    real uv resolution now; the module itself must keep the names live."""
-    from hermes_cli import managed_uv
-
-    assert callable(managed_uv.resolve_uv)
-    assert callable(managed_uv.ensure_uv)

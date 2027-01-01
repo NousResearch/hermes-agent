@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, List, Optional, Sequence, Set, Tuple, Union
 
+from hermes_cli.cli_typeahead import keep_as_draft
 from hermes_cli.colors import Colors, color
 
 # Rich radiolist rows: (text, style). style is None | "yellow" | "dim" | "green" | "red". Plain ``str`` works too.
@@ -317,7 +318,9 @@ def _handle_active_search_key(
 
 def flush_stdin() -> None:
     """Drain stray stdin bytes after ``curses.wrapper()`` and before the next ``input()``:
-    ``curses.endwin()`` restores the terminal but does NOT drain the OS input buffer."""
+    ``curses.endwin()`` restores the terminal but does NOT drain the OS input buffer. A menu shown before the
+    chat prompt is a startup question, so what a startup probe already read only becomes a draft."""
+    keep_as_draft()
     try:
         if sys.stdin.isatty():
             import termios
@@ -536,6 +539,9 @@ def _run_curses_menu(
     # (the numbered fallback is only for curses errors on a real TTY).
     if not sys.stdin.isatty():
         return cancel_value
+    # A menu before the chat prompt is a startup question, whether curses draws it, the numbered fallback
+    # asks it or Ctrl+C leaves it: what a startup probe already read only becomes a draft.
+    keep_as_draft()
     use_search = searchable and search_labels is not None and len(search_labels) == item_count
 
     def _run_fallback():

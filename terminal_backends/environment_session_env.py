@@ -84,6 +84,14 @@ def _cwd_fallback_marker(session_id: str) -> str:
     return f"__HERMES_CWDFB_{session_id}__"
 
 
+def _marker_line_printf(marker: str, value: str) -> str:
+    """Print ``<marker>value<marker>`` on its own line. The script spells the marker in two quoted
+    halves, so output that shows the wrapper's own command line (``ps``, ``pgrep -af``,
+    ``/proc/<pid>/cmdline``) never contains the marker and cannot be read as this line (#164977)."""
+    split = f"{marker[:8]}''{marker[8:]}"
+    return f"printf '\\n{split}%s{split}\\n' {value}"
+
+
 def _cd_with_fallback(quoted_cwd: str, fallback_marker: str) -> str:
     """The wrapper's ``cd``. A cwd removed inside the sandbox made it ``exit 126`` on every later
     command (#62169); instead walk up to the nearest existing ancestor, then ``$HOME``, then ``/``
@@ -98,7 +106,7 @@ def _cd_with_fallback(quoted_cwd: str, fallback_marker: str) -> str:
         '  case $__hermes_d in /*/*|[!/]*/*) __hermes_d=${__hermes_d%/*};; /?*) __hermes_d=/;; *) __hermes_d=;; esac\n'
         'done\n'
         '[ -n "$__hermes_d" ] || builtin cd -- "$HOME" 2>/dev/null || builtin cd / || exit 126\n'
-        f"printf '\\n{fallback_marker}%s{fallback_marker}\\n' \"$(pwd -P)\"; }}")
+        + _marker_line_printf(fallback_marker, '"$(pwd -P)"') + "; }")
 
 
 def _pipe_marker(session_id: str) -> str:
@@ -112,7 +120,7 @@ def _pipe_marker_printf(marker: str) -> str:
     passed. The array holds each segment's own status and is captured before anything
     else runs.
     """
-    return f"printf '\\n{marker}%s{marker}\\n' \"${{__hermes_ps[*]-}}\""
+    return _marker_line_printf(marker, '"${__hermes_ps[*]-}"')
 
 
 def _eval_capturing_pipestatus(escaped: str) -> str:
@@ -136,7 +144,7 @@ def _can_capture_pipestatus(command: str) -> bool:
 def _cwd_marker_printf(marker: str) -> str:
     """Emit the CWD marker on its own line (leading ``\\n`` guards against a
     command whose output lacks a trailing newline; ``_split_cwd_marker`` strips it)."""
-    return f"printf '\\n{marker}%s{marker}\\n' \"$(pwd -P)\""
+    return _marker_line_printf(marker, '"$(pwd -P)"')
 
 
 def _any_case(glob: str) -> str:
@@ -195,9 +203,25 @@ def _secret_restore_lines(restore_fd: str) -> str:
         "builtin unset __hermes_d __hermes_sgen")
 
 
+def _declared_exports_scan(declared: Iterable[str], numbered: Iterable[str], emit: str) -> str:
+    """``$( )`` running *emit* for each exported ``$__hermes_v`` that spells a *declared* name in any case,
+    or a *numbered* one with a ``_<digits>`` suffix. The shell matches its own exports, so this works where
+    the host cannot read the sandbox's snapshot. Patterns open with ``(``: bash 3.2 ends ``$( )`` at a bare ``)``."""
+    exact, base = ("|".join(sorted(n for n in names if _SHELL_ENV_NAME_RE.fullmatch(n))) or "''"
+                   for names in (declared, numbered))
+    return (
+        "$(builtin shopt -s nocasematch; IFS=$'\\n'; for __hermes_v in $(builtin compgen -A export); do "
+        "__hermes_b=; case ${__hermes_v##*_} in (*[!0-9]*) ;; (*) __hermes_b=${__hermes_v%_*} ;; esac; "
+        f"case $__hermes_v in ({exact}) {emit} ;; (*) case $__hermes_b in ('') ;; ({base}) {emit} ;; esac ;; esac; done)")
+
+
+_EMIT_UNSET = "builtin printf 'builtin export -n %s; builtin unset %s\\n' $__hermes_v $__hermes_v"
+
+
 def _export_dump_excluding_session_vars(
         tmp_path: str, excluded_names: Iterable[str] = (), *, secret_fd: str = "",
-        secret_names: Iterable[str] = (), secret_gen: str = "") -> str:
+        secret_names: Iterable[str] = (), secret_gen: str = "",
+        declared_keys: tuple[Iterable[str], Iterable[str]] | None = None) -> str:
     """Shell snippet dumping ``export -p`` to *tmp_path* minus the per-session bridged vars (see
     ``_SNAPSHOT_EXCLUDED_ENV_REGEX``) and *excluded_names*. The vars are ``unset`` in a subshell
     BEFORE ``export -p``: a line-based ``grep -vE`` is unsafe because bash 3.2 prints a value
@@ -210,7 +234,8 @@ def _export_dump_excluding_session_vars(
     ``curl … | bash #`` smuggled into a Matrix room/display name via ``HERMES_SESSION_CHAT_NAME``) land in
     the snapshot and execute on the next ``source`` (issue #71296). Unsetting first means ``export -p``
     never emits those vars — including any continuation lines. With *secret_fd* the secret exports
-    leave through that fd instead (``_secret_handoff_snippet``, #62336).
+    leave through that fd instead (``_secret_handoff_snippet``, #62336). *declared_keys*: the
+    ``(declared, numbered)`` names whose other spellings are dropped too (``_declared_exports_scan``).
     """
     # ${!PREFIX*} is bash 3.2+ name-prefix expansion; empty matches are ignored
     # under 2>/dev/null. Caller names are quoted so malformed config can never
@@ -218,6 +243,7 @@ def _export_dump_excluding_session_vars(
     safe_names = {name for name in excluded_names if isinstance(name, str) and name}
     extra_unset = "".join(f" {shlex.quote(name)}" for name in sorted(safe_names))
     handoff = _secret_handoff_snippet(secret_fd, secret_names, secret_gen) if secret_fd else ""
+    spellings = f'builtin eval "{_declared_exports_scan(*declared_keys, _EMIT_UNSET)}"; ' if declared_keys else ""
     return (
         "{ ( unset ${!HERMES_SESSION_*} ${!HERMES_CRON_AUTO_DELIVER_*} "
         # AI_AGENT / HERMES_AGENT are per-command attribution markers re-exported
@@ -237,7 +263,7 @@ def _export_dump_excluding_session_vars(
         # on ``source`` and an inherited errexit then ends every later command; options are not
         # environment the next command needs, so they stay out of the snapshot.
         "builtin export -n SHELLOPTS BASHOPTS 2>/dev/null; "
-        f"{handoff}export -p; ) || true; }} "
+        f"{spellings}{handoff}export -p; ) || true; }} "
         # ``>|``: the target is mktemp's existing file, which ``set -C`` would refuse with ``>``.
         f">| {tmp_path}")
 
@@ -245,7 +271,7 @@ def _export_dump_excluding_session_vars(
 def _snapshot_bootstrap_script(
     *, quoted_cwd: str, quoted_snap: str, snap_tmp_template: str, excluded_names: Iterable[str], cwd_marker: str,
     secret_fd: str = "", secret_names: Iterable[str] = (), secret_gen: str = "", secret_src: str = "",
-    secret_restore: str = "",
+    secret_restore: str = "", declared_keys: tuple[Iterable[str], Iterable[str]] | None = None,
 ) -> str:
     """Login-shell bootstrap that captures env/functions/aliases into the snapshot. Atomic publish:
     assemble in a ``mktemp`` file, then ``mv`` over the final path so a concurrent ``source`` never
@@ -258,7 +284,7 @@ def _snapshot_bootstrap_script(
     return (
         "umask 077\n"
         f"__hermes_snap_tmp=$(mktemp {snap_tmp_template}) || exit 1\n"
-        f"{_export_dump_excluding_session_vars(_SNAP_TMP, excluded_names, secret_fd=secret_fd, secret_names=secret_names, secret_gen=secret_gen)}\n"
+        f"{_export_dump_excluding_session_vars(_SNAP_TMP, excluded_names, secret_fd=secret_fd, secret_names=secret_names, secret_gen=secret_gen, declared_keys=declared_keys)}\n"
         "__hermes_fns=$(declare -F | awk '{print $3}' | grep -vE '^_[^_]') || true\n"
         f"[ -n \"$__hermes_fns\" ] && declare -f $__hermes_fns >> {_SNAP_TMP} 2>/dev/null || true\n"
         f"alias -p >> {_SNAP_TMP}\n"
@@ -292,7 +318,8 @@ def _wrap_command_script(
     passthrough_names: Iterable[str], snapshot_ready: bool, cwd_marker: str,
     pipe_marker: str = "", persist_env: bool = True, seed_snaps: Iterable[str] = (),
     cwd_fallback_marker: str = "", secret_fd: str = "", secret_names: Iterable[str] = (),
-    secret_gen: str = "", secret_src: str = "", secret_restore: str = "") -> str:
+    secret_gen: str = "", secret_src: str = "", secret_restore: str = "",
+    declared_keys: tuple[Iterable[str], Iterable[str]] | None = None) -> str:
     """Per-command bash script: source snapshot, cd, run, re-dump env, emit CWD marker.
     ``persist_env=False`` skips the re-dump, so every command starts from the login-time
     snapshot and exports from one command never reach the next (the CWD marker still runs).
@@ -309,11 +336,16 @@ def _wrap_command_script(
     closed for the user's command, so nothing it starts (``server &``) holds the channel open.
     With *secret_src* the backend already opened the snapshot to source (its own, else the first
     ancestor's) and the script reads that open file, never a newer one published meanwhile.
+    Any spelling of *declared_keys* keeps this command's own value, never the snapshot's.
     """
     escaped = command.replace("'", "'\\''")
     capture = bool(pipe_marker) and _can_capture_pipestatus(command)
     save, restore = _passthrough_save_restore(passthrough_names)
     parts = list(save)
+    if declared_keys:
+        parts.append(f'__hermes_keep="{_declared_exports_scan(*declared_keys, "builtin declare -p $__hermes_v")}"')
+        restore = [f'builtin eval "{_declared_exports_scan(*declared_keys, _EMIT_UNSET)}"',
+                   'builtin eval "$__hermes_keep"; builtin unset __hermes_keep', *restore]
     seeds = list(seed_snaps)
     if snapshot_ready and secret_src:
         parts += [f"source /dev/fd/{secret_src} >/dev/null 2>&1 || true", _secret_restore_lines(secret_restore)]
@@ -336,7 +368,8 @@ def _wrap_command_script(
         "umask 077"]
     if snapshot_ready and persist_env:
         dump = _export_dump_excluding_session_vars(
-            _SNAP_TMP, passthrough_names, secret_fd=secret_fd, secret_names=secret_names, secret_gen=secret_gen)
+            _SNAP_TMP, passthrough_names, secret_fd=secret_fd, secret_names=secret_names, secret_gen=secret_gen,
+            declared_keys=declared_keys)
         parts.append(
             f"__hermes_snap_tmp=$(mktemp {snap_tmp_template}) && "
             f"{{ {dump} "
@@ -346,6 +379,28 @@ def _wrap_command_script(
         parts.append(_pipe_marker_printf(pipe_marker))
     parts += [_cwd_marker_printf(cwd_marker), "exit $__hermes_ec"]
     return "\n".join(parts)
+
+
+def _cwd_fallback_path(line: str, marker: str) -> str | None:
+    """Only a complete wrapper line carrying absolute `pwd -P` output is a fallback."""
+    if line.startswith(marker + "/") and line.endswith(marker):
+        return line[len(marker):-len(marker)]  # preserve trailing spaces
+    return None
+
+
+def _split_cwd_fallback(output: str, marker: str) -> tuple[str, str] | None:
+    """Login noise can precede the fallback; command output can echo the wrapper afterwards."""
+    start = output.find(marker)
+    while start != -1:
+        end = output.find("\n", start)
+        if end == -1:
+            break  # the wrapper always terminates its line
+        if start == 0 or output[start - 1] == "\n":
+            path = _cwd_fallback_path(output[start:end], marker)
+            if path is not None:
+                return path, output[:max(0, start - 1)] + output[end + 1:]
+        start = output.find(marker, end + 1)
+    return None
 
 
 def _split_cwd_marker(output: str, marker: str) -> tuple[str | None, str] | None:

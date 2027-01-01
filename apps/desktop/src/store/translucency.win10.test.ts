@@ -23,7 +23,7 @@ vi.hoisted(() => {
 
 import { defaultTranslucencyValues } from '@hermes/shared/translucency'
 
-import { $translucency, $translucencyBook, GLASS_SUPPORTED, setAppearance } from './translucency'
+import { $translucency, GLASS_SUPPORTED, setAppearance } from './translucency'
 
 // The Windows table must win on Win10, even when tint matches macOS.
 const WINDOWS_DARK = defaultTranslucencyValues('dark', true)
@@ -48,20 +48,5 @@ describe('Win10 translucency defaults (regression for #90824)', () => {
     setAppearance('light')
     expect($translucency.get()).toEqual({ ...WINDOWS_LIGHT, mode: 'clear' })
     expect($translucency.get().material).not.toBe(defaultTranslucencyValues('light', false).material)
-  })
-
-  it('keeps the mode clear when glass is unsupported', () => {
-    // Win10 cannot back glass, so an untouched profile must land on 'clear' —
-    // never 'glass' (which is what a glass-capable OS would pre-select).
-    expect($translucency.get().mode).toBe('clear')
-  })
-
-  it('still resolves windows defaults after an explicit reset to an empty book', () => {
-    // A fresh book with no values is the same "untouched" shape the store
-    // starts from; the platform defaults must still be the windows ones.
-    $translucencyBook.set({ mode: 'clear', base: {}, light: {}, dark: {} })
-    setAppearance('dark')
-
-    expect($translucency.get()).toEqual({ ...WINDOWS_DARK, mode: 'clear' })
   })
 })

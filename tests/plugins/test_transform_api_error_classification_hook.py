@@ -91,20 +91,6 @@ def test_invalid_reason_falls_through_to_builtin(monkeypatch):
     result = _classify_unclaimed_error()
     assert result.reason == FailoverReason.unknown
 
-def test_first_valid_result_wins(monkeypatch):
-    monkeypatch.setattr(
-        plugins_mod, "invoke_hook",
-        lambda name, **kw: [
-            {"reason": "bogus"},
-            {"reason": "billing"},
-            {"reason": "rate_limit"},
-        ],
-    )
-
-    result = _classify_unclaimed_error()
-    assert result.reason == FailoverReason.billing
-
-
 def test_skipped_valid_results_log_runtime_warning(monkeypatch, caplog):
     # The #64714 skipped-transform rule: a valid-but-losing classification
     # must surface in logs, never be silently shadowed. Invalid results

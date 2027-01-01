@@ -1,0 +1,24 @@
+name: hermes-minimalist
+title: Hermes Minimalist
+repo: https://github.com/andreygargul/hermes-minimalist
+sha: d5a80f4756907451729ec66bdab96a2f391d443b
+description: "A quieter, flatter layout for Hermes Desktop's redesigned shell: a thin icon rail, one flat 60px header band with a single hairline across every screen, compact tabs and header controls, a flat chat list, a compact composer, system fonts and one highlight colour. Disclosure — layout-only plugin, on as soon as it is enabled: its stylesheet restyles native Desktop surfaces (navigation rail, chat list, conversation header and tabs, composer, full-page headers) by selecting the app's internal markup, so a Hermes update can break parts of the look. It hides some of the app's own controls: the large New chat row, the search button, labels and counts in the collapsed navigation rail, and the composer's drag handle. A small script reads the window zoom, background colour and conversation pane position once a second to keep the header band aligned. No network calls, no file access, no agent tools or hooks. Switch it off with ⌘K → Minimalist layout: on/off."
+maintainer: andreygargul
+tier: community
+category: desktop
+requires_hermes: ">=1.0.7"
+docs_url: https://github.com/andreygargul/hermes-minimalist#readme
+version: "0.1.0"
+screenshots:
+  - https://raw.githubusercontent.com/andreygargul/hermes-minimalist/d5a80f4756907451729ec66bdab96a2f391d443b/docs/overview-dark.png
+  - https://raw.githubusercontent.com/andreygargul/hermes-minimalist/d5a80f4756907451729ec66bdab96a2f391d443b/docs/overview-light.png
+  - https://raw.githubusercontent.com/andreygargul/hermes-minimalist/d5a80f4756907451729ec66bdab96a2f391d443b/docs/chats-collapsed.png
+  - https://raw.githubusercontent.com/andreygargul/hermes-minimalist/d5a80f4756907451729ec66bdab96a2f391d443b/docs/settings.png
+platforms: [macos]
+known_issues:
+  - "Styles target the app's internal markup; a Hermes update can break parts of the look until the plugin is updated. ⌘K → Minimalist layout: on/off switches it off."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

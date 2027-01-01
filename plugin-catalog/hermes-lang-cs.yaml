@@ -1,28 +1,31 @@
 name: hermes-lang-cs
 repo: https://github.com/ostravajih/hermes-lang-cs
-sha: 821e00b2f45e46e43a064f46c53a061be8f40722
+sha: 73de3605f8de2fa9b7922bdc87e0ed47b8408388
 title: Czech (Čeština) Language Pack
 description: >-
-  Czech (Čeština) language pack for Hermes Agent covering all three UI surfaces — core
-  CLI/gateway/platforms (3,577/3,577 keys), the Ink TUI (1,443 of 1,445) and the Desktop app (5,539 of
-  5,665). Core keys match the English source of `main` at 249dc60308 (2026-11-23) exactly: no
-  key upstream has since removed and no placeholder divergence, checked by flattening both sides.
-  The remaining TUI keys are 2 whose English value is a function with branching (image plural
-  counts), and the remaining 126 Desktop keys are 122 of the same kind (plural counts such as
-  `cron.count`, conditional labels such as `assistant.thread.errorSwitchToModel`) plus four array
-  values, which the pack format cannot express as one template — they are omitted so
-  they fall back to English instead of rendering a wrong Czech form. Ships the same text as upstream
-  PR #105503, so if that PR lands the bundled locale and this pack agree. Manifest-only
-  plugin: flat dotted YAML catalogs under locales/, no network, no dependencies. Disclosure — an
-  `__init__.py` whose `register()` is a no-op is included so the Desktop "Install from Git" flow
-  accepts the pack (#138118); registering the pack never changes display.language, the user opts in
-  via `hermes config set display.language cs`. Česká lokalizace rozhraní Hermes Agent.
+  Czech (Čeština) language pack for Hermes Agent covering all four surfaces the Desktop renders — core
+  CLI/gateway/platforms (3,586/3,586 keys), the Ink TUI (1,462 of 1,465) and the Desktop app (7,296 keys).
+  That Desktop count includes the redesigned shell's own copy, which lives in per-module dictionaries
+  rather than the catalog and is translated through the pack's `redesign.<namespace>.*` namespace: 1,171
+  strings for the Settings rail, page titles and descriptions, section headings and buttons, without which
+  the redesigned UI reads English even when the catalog is complete. Key sets match the English source of
+  `main` exactly — verified by flattening both sides, including the `redesign.*` tree the validator checks
+  against `locales/_keys.desktop.json` — so no key upstream has removed stays behind and no placeholder
+  diverges. The ~180 keys still left out are the ones the pack format cannot express: function-backed
+  entries with branching (plural counts such as `cron.count`, conditional labels such as
+  `assistant.thread.errorSwitchToModel`), array values, five `redesign.*` entries that need structured
+  arguments, and the field-copy keys the Desktop generates from `defineFieldCopy`; they fall back to
+  English rather than rendering a wrong Czech form. Manifest-only plugin: flat dotted YAML catalogs under
+  locales/, no network, no dependencies. Disclosure — an `__init__.py` whose `register()` is a no-op is
+  included so the Desktop "Install from Git" flow accepts the pack (#138118); registering the pack never
+  changes display.language, the user opts in via `hermes config set display.language cs`. Česká
+  lokalizace rozhraní Hermes Agent.
 maintainer: ostravajih
 tier: community
 category: general
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/ostravajih/hermes-lang-cs#readme
-version: "1.0.1"
+version: "1.0.4"
 platforms: []
 capabilities:
   provides_tools: []

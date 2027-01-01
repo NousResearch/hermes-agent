@@ -185,6 +185,7 @@ def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
     was frozen with. A held connection is reused; the last borrower closes it unless a viewer remains."""
     from tools.registry import registry, session_tool_scope
     from tools.mcp.manager import register_mcp_servers
+    from tools.mcp.models import session_owned_registration
     held = _held(authority, scope)
     # The cwd too: stdio servers run in it, so a committed workspace move respawns them there.
     wanted = fingerprint([servers, cwd])
@@ -198,7 +199,9 @@ def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
                 _disconnect(held, scope)
             connected = _connected(scope, names)
             if len(connected) != len(names):
-                register_mcp_servers(_configs(servers, names, cwd))
+                # The session's own editor servers: the one registration kept under its scope.
+                with session_owned_registration():
+                    register_mcp_servers(_configs(servers, names, cwd))
                 connected = _connected(scope, names)
             held.fingerprint = wanted
             held.users += 1
@@ -460,7 +463,8 @@ async def prepare_branch_editor(authority, ref, servers, gate):
     shares the parent's scope or connections. ``(None, None)`` when no editor servers are involved.
 
     Discovery starts every server, so *gate* (the branch's prepare-only fences: receipt, revision,
-    generation, idle) runs first; an exact retry's durable receipt comes back as ``prepared``."""
+    generation, no unknown turn, no compression) runs first; an exact retry's durable receipt comes
+    back as ``prepared``."""
     from gateway.session_policy import restore_policy
     from persistence.authority.bindings import local_session_id
     try:

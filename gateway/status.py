@@ -25,9 +25,10 @@ from hermes_dir_acl import make_user_dir
 
 from gateway.status_inline_source import command_line_runs_inline_source, inline_bootstrap_argv, inline_source_flag_index
 from gateway.status_launcher import resolve_cli_launcher_names
-from hermes_constants import _get_platform_default_hermes_home, get_hermes_home, get_process_hermes_home
+from hermes_constants import _get_platform_default_hermes_home, get_hermes_home, get_process_hermes_home, profile_layout_name
 from hermes_cli._subprocess_compat import pid_exists_stdlib, process_start_time_stdlib
 from gateway.status_lock_dir import unusable_lock_dir, unusable_lock_dir_recovered
+from gateway.status_pid_records import own_start_time
 from gateway.status_taskkill import taskkill_tree
 from utils import atomic_json_write
 
@@ -524,7 +525,7 @@ def _read_process_cmdline(pid: int) -> Optional[str]:
     return None
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=4096)  # a spawn-intent scan looks up every token; an LRU smaller than one scan never hits
 def _gateway_command_subcommand(command: str | None) -> str | None:
     """Hermes gateway lifecycle subcommand from a command line, or None. No loose substring matches
     (``"gateway" in cmdline`` also matched ``gateway status`` / ``python -m tui_gateway``): needs a
@@ -648,8 +649,8 @@ def _record_looks_like_gateway(record: dict[str, Any]) -> bool:
 
 
 def _profile_name_for_home(profile_home: Path) -> Optional[str]:
-    """Profile id for ``<root>/profiles/<name>``; None for the root/default home (bare gateway)."""
-    return profile_home.name if profile_home.parent.name == "profiles" else None
+    """Profile id for ``<root>/profiles/<name>`` (``..`` applied); None for the root/default home (bare gateway)."""
+    return profile_layout_name(profile_home)
 
 
 def profile_flag_value(command: str) -> Optional[str]:
@@ -902,11 +903,11 @@ def _cleanup_invalid_pid_path(
             path.unlink(missing_ok=True)
 
 
-def _try_acquire_file_lock(handle) -> bool:
-    try:
+def _try_acquire_file_lock(handle, initialize: bool = True) -> bool:
+    try:  # initialize: a Windows lock owner's empty file gets its one byte; a probe writes nothing
         if _IS_WINDOWS:
             handle.seek(0, os.SEEK_END)
-            if handle.tell() == 0:
+            if initialize and handle.tell() == 0:
                 handle.write("\n")
                 handle.flush()
             handle.seek(_WINDOWS_LOCK_OFFSET)
@@ -983,7 +984,7 @@ def owns_gateway_runtime_lock() -> bool:
 def _probe_lock_file(handle) -> bool:
     """True when another process holds the lock (a won probe is released); closes ``handle``."""
     try:
-        held = not _try_acquire_file_lock(handle)
+        held = not _try_acquire_file_lock(handle, initialize=False)
         if not held:
             _release_file_lock(handle)
         return held
@@ -997,10 +998,10 @@ def is_gateway_runtime_lock_active(lock_path: Optional[Path] = None) -> bool:
     resolved_lock_path = lock_path or _get_gateway_lock_path()
     if owns_gateway_runtime_lock() and resolved_lock_path == _get_gateway_lock_path():
         return True
-    if not resolved_lock_path.exists():
-        return False
     try:
-        handle = open(resolved_lock_path, "a+", encoding="utf-8")
+        handle = open(resolved_lock_path, "r+", encoding="utf-8")  # never creates it, unlike "a+"
+    except FileNotFoundError:
+        return False
     except PermissionError:
         # Unknown ownership is not permission to delete a potentially held inode.
         return True
@@ -1087,7 +1088,7 @@ def _prepare_runtime_status_update(
         # submit() copies again, so the previous snapshot can be handed out as-is.
         previous_payload = _runtime_status_state
         payload = copy.deepcopy(previous_payload)
-        current_record = _build_pid_record()
+        pid, start_time = os.getpid(), own_start_time(_get_process_start_time)
         payload.setdefault("platforms", {})
         if not isinstance(payload["platforms"], dict):
             payload["platforms"] = {}
@@ -1098,7 +1099,7 @@ def _prepare_runtime_status_update(
                 if not isinstance(k, str) or ":" not in k
                 or (drop_prefix is not None and not k.startswith(drop_prefix)) or k in keep_platforms
             }
-        payload.update({key: current_record[key] for key in ("kind", "pid", "argv", "start_time")})
+        payload.update(kind=_GATEWAY_KIND, pid=pid, argv=_record_argv(), start_time=start_time)
         payload["updated_at"] = _utc_now_iso()
         payload.update(_get_code_identity_fields())
         _apply_set_fields(payload, (
@@ -1129,8 +1130,7 @@ def _prepare_runtime_status_update(
                 ("listener_base", listener_base, None),
             ))
             platform_payload.update(
-                updated_at=_utc_now_iso(), writer_pid=current_record["pid"],
-                writer_start_time=current_record["start_time"])
+                updated_at=_utc_now_iso(), writer_pid=pid, writer_start_time=start_time)
             payload["platforms"][platform] = platform_payload
         _runtime_status_state = payload
         return path, payload, previous_payload

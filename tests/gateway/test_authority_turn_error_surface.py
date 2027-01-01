@@ -57,9 +57,8 @@ def _complete(response, captured):
     return completion_payload(row, {'outcome': outcome}, response, captured)
 
 
-@pytest.mark.parametrize('platform', [Platform.LOCAL, Platform.TELEGRAM])
-def test_free_tier_at_capacity_turn_completes_with_its_own_surface(platform):
-    complete = _complete(*_authority_turn(platform, _FREE_TIER_FULL))
+def test_free_tier_at_capacity_turn_completes_with_its_own_surface():
+    complete = _complete(*_authority_turn(Platform.LOCAL, _FREE_TIER_FULL))
     assert complete['status'] == 'error'
     assert complete['error_surface']['code'] == 'free_tier_at_capacity'
     assert complete['error_surface']['message'] == 'The free tier is full right now.'
@@ -266,6 +265,47 @@ def test_signed_out_oauth_resolution_failure_marks_oauth_sign_in_surface(
     assert 'api_key_env' not in surface
 
 
+@pytest.mark.allow_macos_keychain
+def test_oversized_claude_code_login_offers_renewal_then_retry(tmp_path, monkeypatch):
+    """Local refusal before a POST is not an API key rejection. Retry reads the owner's renewal."""
+    import time
+    from agent import anthropic_credentials as ac
+    from hermes_cli.auth import AuthError, format_auth_error
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    home = tmp_path / 'hermes'
+    home.mkdir()
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / 'claude'))
+    (home / 'config.yaml').write_text('model:\n  provider: anthropic\n  default: claude-sonnet-4-6\n')
+    for var in ('ANTHROPIC_API_KEY', 'ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'):
+        monkeypatch.delenv(var, raising=False)
+    oauth = {'accessToken': 'expired', 'refreshToken': 'original', 'expiresAt': 1}
+    item = {'claudeAiOauth': oauth, 'mcpOAuth': {'example': {'padding': 'x' * 4096}}}
+    monkeypatch.setattr(ac, '_find_claude_code_keychain_item', lambda: ('example', item))
+    monkeypatch.setattr(ac, '_read_claude_code_credentials_from_keychain',
+                        lambda: ac._claude_oauth_record(item, 'macos_keychain'))
+    monkeypatch.setattr(ac, '_post_oauth_token', lambda *a, **k: pytest.fail('must not spend this grant'))
+    monkeypatch.setattr(ac, '_write_claude_code_credentials', lambda *a, **k: pytest.fail('unexpected write'))
+    policy = _stub_policy('anthropic', 'claude-sonnet-4-6')
+
+    def resolve(**_kwargs):
+        return policy.model, resolve_runtime_provider(requested='anthropic', target_model=policy.model)
+
+    complete = _complete(*_resolution_failed_turn(Platform.LOCAL, resolve, monkeypatch=monkeypatch, policy=policy))
+    surface = complete['error_surface']
+    assert (surface['layer'], surface['auth_kind'], surface['provider']) == ('auth', 'oauth', 'anthropic')
+    assert surface['code'] == 'claude_code_refresh_blocked' and surface['retryable'] is False
+    assert 'api_key_env' not in surface
+    assert 'Claude Code' in surface['message'] and 'Keychain' in surface['message']
+    with pytest.raises(AuthError) as refusal:
+        resolve()
+    assert format_auth_error(refusal.value) == surface['message']
+    oauth.update(accessToken='renewed', refreshToken='replacement', expiresAt=int(time.time() * 1000) + 3600000)
+    assert resolve()[1]['api_key'] == 'renewed'
+
+
 def test_missing_api_key_resolution_failure_keeps_api_key_action_and_env(tmp_path, monkeypatch):
     """Control: an API-key provider failing resolution still directs Desktop to that provider's API key."""
     from pathlib import Path
@@ -402,6 +442,3 @@ def test_no_policy_resolution_failure_does_not_misattribute_to_stored_override()
     assert _resolution_failure_identity(AuthError('Not logged in', provider='nous'), None, runner) == {
         'provider': 'nous',
     }
-
-
-

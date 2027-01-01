@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, Optional
 
+from persistence.conversation.sessions import SessionCountQuery
+
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
 
@@ -489,7 +491,22 @@ def _listing_filters(*, source=None, sources=None, exclude_sources=None, cwd_pre
     return dict(
         sources=(source,) if source else (tuple(sources) if sources else None),
         exclude_sources=tuple(exclude_sources or ()), cwd_prefix=cwd_prefix, min_message_count=min_message_count,
-        include_archived=include_archived, archived_only=archived_only, include_subagents=include_subagents)
+        include_archived=include_archived, archived_only=archived_only, include_subagents=include_subagents,
+        include_hidden=False)
+
+
+def _session_count(store, **filters) -> int:
+    """Count the full listing, not just the rows in the current window."""
+    query = SessionCountQuery(**_listing_filters(**filters), exclude_children=True)
+    return store.sessions.count_sessions(query)
+
+
+def drop_dead_turn_clock(row: dict) -> None:
+    """After ``is_active`` is stamped: a row that is not active runs no turn, so it reports no
+    ``turn_started_at``. A running turn heartbeats at least once a minute; a process killed mid-turn
+    never cleared the clock it left in the row."""
+    if not row["is_active"] and row.get("turn_started_at") is not None:
+        row["turn_started_at"] = None
 
 
 def _session_rows(store, *, limit: Optional[int], offset: int = 0, order_by_last_active: bool = False,

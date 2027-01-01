@@ -102,7 +102,3 @@ class TestCostInResultEntry(unittest.TestCase):
         _, result = self._run(child)
         entry = result["results"][0]
         self.assertEqual(entry["cost_usd"], 0.0)
-
-
-if __name__ == "__main__":
-    unittest.main()

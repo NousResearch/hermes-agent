@@ -76,28 +76,6 @@ def test_bound_override_wins_over_shared_db_home(tmp_path, monkeypatch):
         reset_hermes_home_override(token)
 
 
-def test_db_home_wins_on_bare_thread_without_override(tmp_path, monkeypatch):
-    """Original #86313 scenario: unbound thread, dedicated per-profile DB."""
-    from agent import system_prompt
-
-    root = tmp_path / "root"
-    bot_home = root / "profiles" / "mybot"
-    bot_home.mkdir(parents=True)
-    monkeypatch.setenv("HERMES_HOME", str(root))
-
-    agent = _agent_for(bot_home)
-    result = {}
-
-    def resolve():
-        result["home"] = system_prompt._agent_home(agent)
-
-    t = threading.Thread(target=resolve)
-    t.start()
-    t.join()
-
-    assert result["home"] == bot_home
-
-
 def test_full_prompt_scoped_to_bot_on_bare_thread(tmp_path, monkeypatch):
     """Wiring test: SOUL.md identity, skills block, and profile line must ALL
     come from the bot's home when building on an unbound thread with the

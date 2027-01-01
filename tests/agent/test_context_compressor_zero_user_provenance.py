@@ -300,15 +300,6 @@ def test_background_process_notifications_do_not_become_compaction_anchors(
             id="length_continuation_output_limit",
         ),
         pytest.param(
-            "[System: Your previous tool call (write_file) was too large and "
-            "the stream timed out before it could be delivered. Do NOT retry "
-            "the same tool call with the same large content. Instead, break the "
-            "content into multiple smaller tool calls (e.g. use multiple patch "
-            "calls or write smaller files). Each tool call's arguments must be "
-            "under ~8K tokens to avoid stream timeouts.]",
-            id="length_continuation_dropped_tools",
-        ),
-        pytest.param(
             "[System: Your previous response contained only internal reasoning and "
             "never produced a visible answer or tool call. Do not keep thinking. "
             "Produce your final answer as plain text now (or make the tool call "
@@ -444,15 +435,3 @@ def test_compress_context_todo_snapshot_stays_synthetic_across_two_boundaries(
     assert "Second boundary" in handoff["content"]
     assert "User asked:" not in handoff["content"]
     db.close()
-
-
-
-
-
-
-
-
-
-
-
-

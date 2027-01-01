@@ -18,9 +18,35 @@ from tests.fakes.main_era_venv import main_era_venv
 # ---- per-extra platform gates ([tool.hermes.extras-platforms]) ----
 
 
-def test_extra_supported_ungated_extra_is_true():
-    extras._PLATFORM_GATES = None
-    assert extras.extra_supported("no-such-gate-for-this-one") is True
+def test_a_gate_lookup_under_another_tree_never_ungates_this_checkout(monkeypatch, tmp_path):
+    # A test (or builder) that points repo_root at a tree without the table used to
+    # cache {} for the whole process, so later lookups called every gated extra supported.
+    import pm.paths
+
+    monkeypatch.setattr(extras, "_PLATFORM_GATES", None)  # no injected override
+    win_arm = {"sys_platform": "win32", "platform_machine": "ARM64"}
+    with monkeypatch.context() as patched:
+        patched.setattr(pm.paths, "repo_root", lambda: tmp_path)
+        assert extras.extra_supported("google-chat", environment=win_arm, importable=lambda _: False) is True
+    assert extras.extra_supported("google-chat", environment=win_arm, importable=lambda _: False) is False
+
+
+def test_a_failed_gate_read_is_retried_not_cached(monkeypatch):
+    # A transient read failure must not pin {} for this checkout for the rest of the process.
+    from pathlib import Path
+
+    monkeypatch.setattr(extras, "_PLATFORM_GATES", None)
+    monkeypatch.setattr(extras, "_GATES_BY_ROOT", {})
+    real_open = Path.open
+    with monkeypatch.context() as patched:
+        def failing_open(self, *a, **kw):
+            if self.name == "pyproject.toml":
+                raise OSError("transient")
+            return real_open(self, *a, **kw)
+
+        patched.setattr(Path, "open", failing_open)
+        assert extras._platform_gates() == {}
+    assert extras._platform_gates().get("google-chat")
 
 
 def test_ensure_import_raises_on_gated_off_extra(monkeypatch, synced):
@@ -160,14 +186,6 @@ def test_available_missing_module():
     assert extras.available("no-such-extra-anywhere") is False
 
 
-@pytest.mark.parametrize(("extra", "module"), [
-    ("teams", "microsoft_teams.apps"),
-])
-def test_available_counts_sys_modules_fakes(monkeypatch, extra, module):
-    monkeypatch.setitem(sys.modules, module, SimpleNamespace())
-    assert extras.available(extra) is True
-
-
 def test_google_readiness_requires_its_oauth_imports(monkeypatch):
     present = {"googleapiclient", "google.auth", "google_auth_httplib2"}
     monkeypatch.setattr(extras, "_importable", lambda name: name in present)
@@ -236,16 +254,6 @@ def test_ensure_import_scoped_prompt_suppression_is_process_wide_and_restores(mo
     with pytest.raises(pm.InstallError, match="declined"):
         extras.ensure_import("fal")
     assert len(prompts) == 1
-
-
-def test_ensure_import_propagates_install_error(monkeypatch):
-    def boom(x=None):
-        raise pm.InstallError("venv", "lazy installs are disabled")
-
-    monkeypatch.setattr(client, "sync_venv", boom)
-    monkeypatch.setattr(extras, "available", lambda e: False)
-    with pytest.raises(pm.InstallError):
-        extras.ensure_import("fal")
 
 
 @pytest.mark.parametrize("failure", [None, "install", "import"])

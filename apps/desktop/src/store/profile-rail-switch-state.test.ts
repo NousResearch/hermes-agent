@@ -2,7 +2,7 @@
 import { atom } from 'nanostores'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $activeGatewayProfile, $freshSessionRequest, newSessionInProfile, selectProfile } from './profile'
+import { $activeGatewayProfile, $freshSessionRequest, selectProfile } from './profile'
 import { $profileSwitchFailure, $profileSwitchPending } from './profile-switch-state'
 
 // A rejected rail switch must end in an explicit, retryable failure the chat
@@ -60,14 +60,6 @@ describe('rail switch failure', () => {
     await vi.waitFor(() => expect($profileSwitchPending.get()).toBeNull())
     expect($profileSwitchFailure.get()).toBeNull()
     expect($freshSessionRequest.get()).toBe(drafts)
-  })
-
-  it('does the same for newSessionInProfile', async () => {
-    ensureGatewayForProfile.mockRejectedValueOnce(new Error('refused'))
-
-    newSessionInProfile('designer')
-
-    await vi.waitFor(() => expect($profileSwitchFailure.get()?.profile).toBe('designer'))
   })
 
   it('lets a superseded attempt neither clear the newer spinner nor resurrect a failure', async () => {

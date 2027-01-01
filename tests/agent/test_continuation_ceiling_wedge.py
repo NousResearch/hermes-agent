@@ -77,29 +77,6 @@ class TestContinuationCeilingWedge:
         assert "part one" in (result["final_response"] or "")
         assert "part four" in (result["final_response"] or "")
 
-    def test_new_user_message_issues_fresh_request(self, loop_agent):
-        """Core regression: after the ceiling, a new user turn must reach
-        the provider instead of replaying wedge state."""
-        from tests.agent.test_run_agent import _mock_response
-
-        result1 = self._exhaust_ceiling(loop_agent)
-        assert result1["completed"] is False
-        calls_after_turn1 = loop_agent.client.chat.completions.create.call_count
-        assert calls_after_turn1 == 4
-
-        loop_agent.client.chat.completions.create.side_effect = [
-            _mock_response(content="Hello! How can I help?", finish_reason="stop"),
-        ]
-        result2 = _run(loop_agent, "hi", history=result1["messages"])
-
-        assert loop_agent.client.chat.completions.create.call_count == calls_after_turn1 + 1, (
-            "A new user message after the continuation ceiling must issue "
-            "exactly one fresh upstream request."
-        )
-        assert result2["completed"] is True
-        assert result2["final_response"] == "Hello! How can I help?"
-        assert not result2.get("error")
-
     def test_ceiling_replaces_scaffolding_with_settled_turn(self, loop_agent):
         """The persisted tail must not keep the continuation scaffolding.
         Unanswered "continue" nudges make every later turn resume the

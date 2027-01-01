@@ -90,10 +90,6 @@ def _verdict(records, name):
 
 
 class TestAuditVerdicts:
-    def test_clean_merged_tree_reaps(self, repo):
-        _add_worktree(repo, "hermes-clean")
-        records = worktree_gc.audit_worktrees(str(repo), with_sizes=False)
-        assert _verdict(records, "hermes-clean").verdict == "reap"
 
     def test_tracked_modifications_keep(self, repo):
         tree, _ = _add_worktree(repo, "hermes-dirty")

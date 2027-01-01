@@ -1,0 +1,21 @@
+name: advanced-compression
+title: Advanced Compression by catduckgnaf
+repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
+sha: "efbbcafc7c71f2a82dd5326e9c09abcc7cb41c85"
+subdir: advanced-compression
+description: "Advanced plugins by catduckgnaf. Optional embedding and reranking are off by default. When enabled they send transcript excerpts directly to owner-configured endpoints. Old URLs are ignored. Compaction continues on failure, with one Advanced Inbox notice per profile and failure kind when installed. A context engine (context.engine: advanced-compression) that is Hermes' own ContextCompressor with one change, the summary call: rules build the facts (every action with its outcome, errors and fixes, files, the user's words verbatim) and the local model from auxiliary.advanced_compression writes only the four reasoning sections. Every candidate is checked (no tool calls, no reply to the user, the core headings present); a local failure goes to core's own auxiliary.compression route and fallback_chain. No core patches. Subclasses the privately imported core ContextCompressor; checks its interface at startup and falls back to stock compaction if incompatible. Disclosure — once you select it as the context engine, summaries of older turns are written by the model you set in auxiliary.advanced_compression, which receives a digest of the conversation or, in some settings, the whole compacted transcript. If that is a cloud provider, the text goes there. Hermes's own compression model remains the fallback. Embedding and reranking are off; if you turn them on, transcript excerpts, including tool results, are posted directly to the URLs you enter, without Hermes's connector data-use checks. The agent can change the plugin's other settings, such as mode and token limits, but not those switches or URLs. It overrides a private part of Hermes's compressor and returns to stock compaction if that part changes."
+maintainer: catduckgnaf
+tier: community
+category: automation
+requires_hermes: ">=0.23.5"
+docs_url: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-compression#readme
+version: "0.1.4"
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/efbbcafc7c71f2a82dd5326e9c09abcc7cb41c85/advanced-compression/assets/catalog-banner.png
+readme: true
+platforms: [linux, macos]
+capabilities:
+  provides_tools:
+  - advanced_compression_config
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

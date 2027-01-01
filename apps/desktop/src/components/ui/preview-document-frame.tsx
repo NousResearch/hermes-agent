@@ -1,15 +1,17 @@
-import { type IframeHTMLAttributes, useCallback, useEffect, useRef } from 'react'
+import { type IframeHTMLAttributes, type RefObject, useCallback, useEffect, useRef } from 'react'
 
 import { browserBootstrap, endpointUrl } from '@/lib/browser-transport'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 
 interface PreviewDocumentFrameProps extends IframeHTMLAttributes<HTMLIFrameElement> {
+  frameRef?: RefObject<HTMLIFrameElement | null>
   srcDoc: string
 }
 
 /** A served preview gets its own CSP; srcdoc would inherit the renderer's. */
-export function PreviewDocumentFrame({ srcDoc, sandbox, ...props }: PreviewDocumentFrameProps) {
-  const frame = useRef<HTMLIFrameElement>(null)
+export function PreviewDocumentFrame({ frameRef, srcDoc, sandbox, ...props }: PreviewDocumentFrameProps) {
+  const localFrame = useRef<HTMLIFrameElement>(null)
+  const frame = frameRef ?? localFrame
   const browser = isBrowserHostedDesktop()
   const src = browser ? endpointUrl('/assets/webapp-preview.html', browserBootstrap()?.basePath || '').href : undefined
   const scripts = sandbox === 'allow-scripts'
@@ -18,12 +20,12 @@ export function PreviewDocumentFrame({ srcDoc, sandbox, ...props }: PreviewDocum
     if (browser) {
       frame.current?.contentWindow?.postMessage({ type: 'hermes-preview-document', html: srcDoc, scripts }, '*')
     }
-  }, [browser, srcDoc, scripts])
+  }, [browser, frame, srcDoc, scripts])
 
   useEffect(send, [send])
 
   if (!browser) {
-    return <iframe {...props} sandbox={sandbox} srcDoc={srcDoc} />
+    return <iframe {...props} ref={frame} sandbox={sandbox} srcDoc={srcDoc} />
   }
 
   return <iframe {...props} onLoad={send} ref={frame}

@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from agent.i18n import t
 from gateway.run_agent_cache import _first_agent
-from gateway.slash_access import policy_for_runner_source
+from gateway.slash_access import is_private_chat, policy_for_runner_source
 from hermes_cli import anon_auth
 
 logger = logging.getLogger("gateway.run")
@@ -30,11 +30,6 @@ class _SignInAttempt:
     source: Any
     cancelled: bool = False
     saving: bool = False   # past the final cancel check: the save is committed, a replacement waits
-
-
-# These adapters use "dm" for a broadcast topic, a channel, or an agent peer. Sending a sign-in
-# link and code there would publish them rather than deliver them to one person.
-_LOGIN_BLOCKED_PLATFORMS = frozenset({"ntfy", "raft", "a2a"})
 
 
 def _publish_local_notice(runner, source, text: str) -> bool:
@@ -82,13 +77,8 @@ class GatewayLoginCommandsMixin:
 
     async def _handle_login_command(self, event) -> str:
         src = event.source
-        platform = str(getattr(src.platform, "value", src.platform)).lower()
-        paired_dm = (
-            getattr(src, "chat_type", None) in {"dm", "private"}
-            and bool(getattr(src, "chat_id", None))
-            and platform not in _LOGIN_BLOCKED_PLATFORMS
-        )
-        if not paired_dm:
+        # A sign-in link and code sent to a shared or broadcast chat would be published.
+        if not is_private_chat(src):
             return anon_auth.LOGIN_DM_ONLY
 
         policy = policy_for_runner_source(self, src)

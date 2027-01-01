@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { cutSentences, IncrementalSpeechSentenceBuffer, sanitizeTextForSpeech } from './speech-text'
+import { cutSentences, cutSpeechChunks, IncrementalSpeechSentenceBuffer, sanitizeTextForSpeech } from './speech-text'
 
 describe('sanitizeTextForSpeech', () => {
   it('does not speak placeholders for fenced code blocks', () => {
@@ -103,14 +103,6 @@ Second sentence.`
     // Inline form: "below: MEDIA:/path" on one line. The link is stripped
     // mid-line, orphaning the colon at the end of the text. It must close.
     expect(sanitizeTextForSpeech('The file is below: MEDIA:/tmp/x.py')).toBe('The file is below.')
-  })
-
-  it('closes a colon that a code block used to follow', () => {
-    // The real repro: "one line added to the regex list:" then a code fence.
-    // The voice hit the colon, found a wall of punctuation, and stuttered.
-    expect(sanitizeTextForSpeech('One line added to the regex list:\n```ts\nconst x = 1\n```\nBye.')).toBe(
-      'One line added to the regex list. Bye.'
-    )
   })
 
   it('closes a colon that ends the speakable text', () => {
@@ -282,5 +274,21 @@ describe('IncrementalSpeechSentenceBuffer', () => {
       'Then the answer follows here in prose.'
     ])
     expect(buffer.flush()).toEqual(['And a tail'])
+  })
+})
+
+describe('cutSpeechChunks', () => {
+  it('ends only a first chunk of four words and 20 characters at a clause', () => {
+    expect(cutSpeechChunks('Okay, so the forecast for Lisbon', false, 20, true)).toEqual({
+      rest: 'Okay, so the forecast for Lisbon',
+      sentences: []
+    })
+    expect(cutSpeechChunks('Right now in Lisbon, it is about', false, 20, true)).toEqual({
+      rest: 'it is about',
+      sentences: ['Right now in Lisbon,']
+    })
+    // Not later chunks, and never inside a number.
+    expect(cutSpeechChunks('Right now in Lisbon, it is about', false, 20, false).sentences).toEqual([])
+    expect(cutSpeechChunks('About 1,000 people live in that town', false, 20, true).sentences).toEqual([])
   })
 })

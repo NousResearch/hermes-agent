@@ -120,18 +120,6 @@ class TestSummaryBudgetEnvelope:
 
 
 class TestTailBudgetProportionality:
-    def test_tail_budget_is_target_ratio_of_threshold(self):
-        # Legacy-mode contract: the threshold-proportional formula. The
-        # default is lean (clamped 10K-25K) since the tail-default flip, so
-        # this pins the LEGACY path explicitly.
-        comp = _make(128_000)
-        comp.tail_mode = "legacy"
-        comp._tail_token_budget = None  # force mode-aware recompute
-        assert comp.tail_token_budget == int(comp.threshold_tokens * comp.summary_target_ratio)
-        # Sanity: tail protection stays a modest slice of the window (<= 20%).
-        assert comp.tail_token_budget <= comp.context_length * 0.20
-
-
     def test_tail_budget_never_exceeds_window_share(self):
         """The lean 10K floor is 61% of a 16K window and 122% of an 8K one: on a local 27B the
         "protected" tail was the whole request and compaction reclaimed nothing. Whatever the

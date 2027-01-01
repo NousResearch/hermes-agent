@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from contextlib import suppress
 import json
+import ntpath
 import os
 import shlex
 import sys
@@ -176,6 +177,67 @@ def _store_python(runtime: Path) -> Path | None:
     return None
 
 
+def _is_checkout(root: Path, *, is_file=os.path.isfile) -> bool:
+    return bool(is_file(os.path.join(root, "hermes_cli", "__init__.py"))
+                and is_file(os.path.join(root, "hermes_bootstrap.py")))
+
+
+def live_restart_runtime(
+    python: str | Path, project_root: str | Path, *, environ=None,
+    is_file=os.path.isfile, listdir=os.listdir,
+) -> tuple[Path, Path] | None:
+    """An ``(interpreter, checkout)`` pair a restart helper can actually run, or ``None``.
+
+    ``python``/``project_root`` are what this process runs. A Microsoft Store update replaces the
+    versioned package folder under ``WindowsApps`` and deletes the running gateway's interpreter;
+    a later ``/restart`` would spawn a helper that cannot execute. Fall back to this install's
+    live store Python while the checkout is intact, or -- when the package folder itself is gone
+    -- to the newest installed sibling of the SAME package family (same name, architecture and
+    publisher id under the same ``WindowsApps`` root), mapping the package-relative interpreter
+    and checkout into it. Every returned path exists. An unrelated package, another publisher's
+    build, or an unverified PATH entry is never used.
+    """
+    from hermes_constants import get_default_hermes_root
+
+    env = os.environ if environ is None else environ
+    root = Path(project_root)
+    candidate = Path(python)
+    checkout_live = _is_checkout(root, is_file=is_file)
+    if checkout_live and is_file(os.fspath(candidate)):
+        return candidate, root
+    if checkout_live:
+        store_python = resolve_store_python(root) or _store_python(get_default_hermes_root() / "tools")
+        if store_python is not None:
+            return store_python, root
+    from hermes_platform.resolver.windows_package import package_member, same_family_packages
+
+    location = package_member(os.fspath(candidate), env)
+    checkout_location = package_member(os.fspath(root), env)
+    if location is None or checkout_location is None:
+        return None
+    apps_root, full_name, python_member = location
+    checkout_root, checkout_name, checkout_member = checkout_location
+    if apps_root.casefold() != checkout_root.casefold() or full_name != checkout_name:
+        return None
+    try:
+        entries = list(listdir(apps_root))
+    except OSError:
+        return None
+    for package in same_family_packages(full_name, entries):
+        sibling_python = Path(ntpath.join(apps_root, package, python_member))
+        sibling_root = Path(ntpath.join(apps_root, package, checkout_member))
+        if not _is_checkout(sibling_root, is_file=is_file):
+            continue
+        if is_file(os.fspath(sibling_python)):
+            return sibling_python, sibling_root
+        # The update may have repinned the Python tool (``python-3.14`` -> ``python-3.15``):
+        # ask the new payload's own facts.json for the interpreter it ships.
+        store_python = resolve_store_python(sibling_root)
+        if store_python is not None:
+            return store_python, sibling_root
+    return None
+
+
 def _load_script_maker():
     """distlib's ScriptMaker — standalone first, then pip's vendored copy."""
     try:
@@ -334,6 +396,43 @@ def _install_staged_exe(candidate: Path, target: Path) -> tuple[Path | None, boo
     return target, False
 
 
+def _shuts_out_the_user(exe: Path) -> bool:
+    """Whether the user's normal processes cannot run ``exe`` although its folder lets them in."""
+    from pm.filesystem import denies_standard_user
+
+    return denies_standard_user(exe) and not denies_standard_user(exe.parent)
+
+
+def _publish_exe(candidate: Path, target: Path) -> tuple[Path | None, bool]:
+    """Install ``candidate``, still in its private staging folder, at ``target`` unless a runnable
+    copy is already there; returns as ``_install_staged_exe`` does.
+
+    distlib's exe ZIP records the current time, so byte equality cannot detect an unchanged
+    launcher. Compare its loader + shebang and script; leave an active executable alone when only
+    the ZIP timestamp changed.
+
+    A rename keeps the file's DACL, and the staging folder's is private: from an elevated install
+    it would deny the user's normal processes. So the user gets their access before the move.
+    """
+    from zipfile import BadZipFile, ZipFile
+
+    from pm.filesystem import denies_standard_user, let_user_run
+
+    try:
+        with ZipFile(target) as old, ZipFile(candidate) as new:
+            unchanged = (old.namelist() == new.namelist() == ["__main__.py"]
+                         and target.read_bytes()[:old.infolist()[0].header_offset]
+                         == candidate.read_bytes()[:new.infolist()[0].header_offset]
+                         and old.read("__main__.py") == new.read("__main__.py"))
+    except (OSError, BadZipFile, KeyError):
+        unchanged = False
+    if unchanged and not _shuts_out_the_user(target):
+        return target, False
+    if denies_standard_user(candidate):
+        let_user_run(candidate, target.parent)
+    return _install_staged_exe(candidate, target)
+
+
 def _has_deferred_windows_launcher(root: Path, directory: Path) -> bool:
     """Whether any published ``.exe`` kept a compatible older script due to a sharing lock."""
     from zipfile import BadZipFile, ZipFile
@@ -399,7 +498,6 @@ def mint_launcher(
                 return script
 
         import tempfile
-        from zipfile import BadZipFile, ZipFile
 
         def make(directory: Path) -> list[str]:
             maker = _PathedScriptMaker(None, str(directory), add_launchers=True)
@@ -408,9 +506,6 @@ def mint_launcher(
             maker.clobber = True
             return maker.make(f"{name} = {module}:{func}", {"interpreter_args": ["-I"]})
 
-        # distlib's exe ZIP records the current time, so byte equality cannot
-        # detect an unchanged launcher. Compare its loader + shebang and script;
-        # leave an active executable alone when only the ZIP timestamp changed.
         with tempfile.TemporaryDirectory(prefix=f".{name}-", dir=out_dir) as staging:
             try:
                 candidate = next((Path(p) for p in make(Path(staging))
@@ -418,16 +513,6 @@ def mint_launcher(
             except Exception:
                 candidate = None
             if candidate is not None:
-                target = out_dir / candidate.name
-                try:
-                    with ZipFile(target) as old, ZipFile(candidate) as new:
-                        if (old.namelist() == new.namelist() == ["__main__.py"]
-                                and target.read_bytes()[:old.infolist()[0].header_offset]
-                                == candidate.read_bytes()[:new.infolist()[0].header_offset]
-                                and old.read("__main__.py") == new.read("__main__.py")):
-                            return target
-                except (OSError, BadZipFile, KeyError):
-                    pass
                 # Publish atomically from the staged exe: rename directly when
                 # idle, or retire a mapped executable to a PID-unique .deleteme
                 # aside copy first. When a pre-fix updater holds a sharing lock
@@ -435,7 +520,8 @@ def mint_launcher(
                 # checkout), keep it so the update can finish and stamp, and let
                 # boot_bootstrap refresh it on the next launch once that parent
                 # exits.
-                installed, sharing_violation = _install_staged_exe(candidate, target)
+                target = out_dir / candidate.name
+                installed, sharing_violation = _publish_exe(candidate, target)
                 if installed is not None:
                     return installed
                 if (sharing_violation and site_packages is None
@@ -448,6 +534,7 @@ def mint_launcher(
     # embedded interpreter and script still match; replacing it with a cmd
     # would require unlinking the currently running exe on Windows.
     existing = out_dir / f"{name}.exe"
+    matches = False
     from zipfile import BadZipFile, ZipFile
     try:
         with ZipFile(existing) as archive:
@@ -460,19 +547,41 @@ def mint_launcher(
                 tail = prefix.rstrip(b"\r\n")
                 if (any(tail.endswith(shebang.rstrip(b"\r\n")) for shebang in shebangs)
                         and archive.read("__main__.py") == script.encode("utf-8")):
-                    return existing
+                    matches = True
     except (OSError, BadZipFile, KeyError):
         pass
+    if matches:
+        if _shuts_out_the_user(existing):
+            import shutil
+            import tempfile
+            with suppress(OSError), tempfile.TemporaryDirectory(prefix=f".{name}-", dir=out_dir) as staging:
+                _publish_exe(Path(shutil.copyfile(existing, Path(staging) / existing.name)), existing)
+        return existing
 
+    body = _cmd_launcher_body(python_exe, script)
+    return _write_atomic(out_dir / f"{name}.cmd", lambda p: p.write_text(body, encoding="utf-8"))
+
+
+def _cmd_launcher_body(python_exe: Path, script: str) -> str:
+    """Canonical Windows fallback shared by publication and read-only migration checks."""
     # The script is data to Python, not interpolated shell source.
     import base64
     encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
     code = f"import base64; exec(base64.b64decode('{encoded}'))"
-    body = (
+    return (
         "@echo off\r\n"
         f'"{python_exe}" -I -c "{code}" %*\r\n'
     )
-    return _write_atomic(out_dir / f"{name}.cmd", lambda p: p.write_text(body, encoding="utf-8"))
+
+
+# This is the one fragment that differs in the v0.23.6 launcher recognized by Desktop.
+_MODULE_EVICTION = """\
+    # Same atomic-snapshot eviction as plugins_loader._evict_modules: a comprehension
+    # walks the live dict and can race a concurrent import (#132259).
+    for name in list(sys.modules):
+        if name.split('.')[0] in ('hermes_cli', 'hermes_bootstrap', 'hermes_constants', 'pm'):
+            sys.modules.pop(name, None)
+"""
 
 
 # A killed move can tear the repair's own code (``hermes_bootstrap``, ``hermes_cli``). With the
@@ -553,11 +662,7 @@ def _hermes_closure_repair():
             shutil.rmtree(staging, ignore_errors=True)
         if not verified():
             return
-    # Same atomic-snapshot eviction as plugins_loader._evict_modules: a comprehension
-    # walks the live dict and can race a concurrent import (#132259).
-    for name in list(sys.modules):
-        if name.split('.')[0] in ('hermes_cli', 'hermes_bootstrap', 'hermes_constants', 'pm'):
-            sys.modules.pop(name, None)
+""" + _MODULE_EVICTION + """\
     tree = os.path.normcase(os.path.realpath(root))
     sys.path[:] = [str(closure)] + [p for p in sys.path if p and os.path.normcase(os.path.realpath(p)) != tree
                                     and not os.path.normcase(os.path.realpath(p)).startswith(tree + os.sep)]
@@ -1014,7 +1119,7 @@ def ensure_install_launchers(repo_root: Path, out_dir: Path) -> list[str]:
             continue
         if (path := stage_launcher(name, root, local)) is not None:
             written.append(str(path))
-    if Path(out_dir).resolve() == local:
+    if Path(out_dir).resolve() == local.resolve():  # a linked .hermes or bin: the same directory
         return written
     if len(written) != len(WINDOWS_BIN_LAUNCHERS):
         return []

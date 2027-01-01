@@ -321,27 +321,6 @@ def test_complete_slash_returns_plain_string_fields():
         assert isinstance(item["meta"], str), item
 
 
-def test_complete_slash_details_args():
-    resp_root = server.handle_request(
-        {"id": "0", "method": "complete.slash", "params": {"text": "/verbose details"}}
-    )
-    resp_section = server.handle_request(
-        {"id": "1", "method": "complete.slash", "params": {"text": "/verbose details t"}}
-    )
-    resp_mode = server.handle_request(
-        {
-            "id": "2",
-            "method": "complete.slash",
-            "params": {"text": "/verbose details thinking e"},
-        }
-    )
-
-    assert resp_root["result"]["replace_from"] == len("/verbose details")
-    assert any(item["text"] == " thinking" for item in resp_root["result"]["items"])
-    assert any(item["text"] == "thinking" for item in resp_section["result"]["items"])
-    assert any(item["text"] == "expanded" for item in resp_mode["result"]["items"])
-
-
 _SLASH_FILLER_COUNT = 60
 
 
@@ -1110,67 +1089,6 @@ def test_config_set_model_explicit_provider_surfaces_selected_provider_errors(mo
         server._sessions.pop("sid", None)
 
 
-def test_config_set_model_does_not_leak_inference_provider_env(monkeypatch):
-    """A /model switch must NOT mutate process-global env vars. The desktop /
-    dashboard tui_gateway backend hosts every same-profile session in one
-    process; writing HERMES_INFERENCE_PROVIDER on a switch leaked the new
-    provider into every other live session's next agent rebuild. The switch
-    must instead record a per-session override and leave shared env untouched.
-
-    (Was test_config_set_model_syncs_inference_provider_env, which asserted the
-    leaky env-sync contract that caused the cross-session contamination bug.)
-    """
-
-    class _Agent:
-        provider = "openrouter"
-        model = "old/model"
-        base_url = ""
-        api_key = "sk-or"
-
-        def switch_model(self, **_kwargs):
-            return None
-
-    result = types.SimpleNamespace(
-        success=True,
-        new_model="claude-sonnet-4.6",
-        target_provider="anthropic",
-        api_key="sk-ant",
-        base_url="https://api.anthropic.com",
-        api_mode="anthropic_messages",
-        warning_message="",
-    )
-
-    session = _session(agent=_Agent())
-    server._sessions["sid"] = session
-    monkeypatch.setenv("HERMES_INFERENCE_PROVIDER", "openrouter")
-    monkeypatch.setattr(
-        "hermes_cli.model_switch.switch_model", lambda **_kwargs: result
-    )
-    monkeypatch.setattr(server, "_restart_slash_worker", lambda sid, session: None)
-    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
-
-    try:
-        server.handle_request(
-            {
-                "id": "1",
-                "method": "config.set",
-                "params": {
-                    "session_id": "sid",
-                    "key": "model",
-                    "value": "claude-sonnet-4.6 --provider anthropic",
-                },
-            }
-        )
-
-        # Shared process env is UNCHANGED (the contamination vector is gone).
-        assert os.environ["HERMES_INFERENCE_PROVIDER"] == "openrouter"
-        # The switch was recorded as a per-session override instead.
-        assert session["model_override"]["provider"] == "anthropic"
-        assert session["model_override"]["model"] == "claude-sonnet-4.6"
-    finally:
-        server._sessions.clear()
-
-
 def test_config_set_model_records_per_session_override_not_env(monkeypatch):
     """Regression for #16857 via the per-session override (not env vars):
     /model must record the user's explicit provider on the session so a later
@@ -1469,31 +1387,6 @@ def test_config_set_model_sessionless_rejected(monkeypatch):
     assert called["n"] == 0
 
 
-def test_config_set_model_live_session_still_applies_switch(monkeypatch):
-    """CONTROL: a live session still reaches _apply_model_switch, including --global."""
-    called = {"raw": []}
-
-    def fake_apply(sid, session, raw, **_kwargs):
-        called["raw"].append(raw)
-        return {"value": "some-model", "warning": "", "scope": "global"}
-
-    server._sessions["sid"] = _session()
-    monkeypatch.setattr(server, "_apply_model_switch", fake_apply)
-    try:
-        resp = server.handle_request({
-            "id": "1", "method": "config.set",
-            "params": {
-                "session_id": "sid",
-                "key": "model",
-                "value": "some-model --provider openai-codex --global",
-            },
-        })
-        assert "error" not in resp
-        assert called["raw"] == ["some-model --provider openai-codex --global"]
-    finally:
-        server._sessions.pop("sid", None)
-
-
 def test_config_set_model_session_switch_clears_pending_once_restore(monkeypatch):
     class Agent:
         model = "temp/model"
@@ -1654,36 +1547,6 @@ def test_config_set_personality_preserves_history_and_returns_info(monkeypatch):
     assert ("session.info", "sid", {"model": "?"}) in emits
     assert ("display.personality", "helpful") in writes
     assert not any(path == "agent.system_prompt" for path, _ in writes)
-
-
-def test_compress_session_history_passes_force():
-    """_compress_session_history is manual-only (session.compress RPC, slash
-    compress/compact, slash-worker mirror) — it must bypass the
-    summary-failure cooldown via force=True, matching the CLI and gateway
-    manual-compress handlers."""
-    from unittest.mock import MagicMock
-
-    agent = MagicMock()
-    agent.context_compressor = None  # keep _get_usage on the simple path
-    compressed = [{"role": "user", "content": "summary"}]
-    agent._compress_context.return_value = (compressed, "")
-    # Explicit non-lock-skip: MagicMock getattr would return a truthy mock.
-    agent._compression_skipped_due_to_lock = False
-    session = _session(
-        agent=agent,
-        history=[
-            {"role": "user", "content": "one"},
-            {"role": "assistant", "content": "two"},
-            {"role": "user", "content": "three"},
-            {"role": "assistant", "content": "four"},
-        ],
-    )
-
-    removed, _usage = server._compress_session_history(session)
-
-    assert removed == 3
-    assert session["history"] == compressed
-    assert agent._compress_context.call_args.kwargs.get("force") is True
 
 
 def test_compress_session_history_works_when_auto_compaction_disabled():

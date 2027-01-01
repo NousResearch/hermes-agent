@@ -72,6 +72,9 @@ class NormalizedResponse:
     reasoning: str | None = None
     usage: Usage | None = None
     provider_data: dict[str, Any] | None = field(default=None, repr=False)
+    # Internal only: explicit Google thoughts and signed blocks are never final answers,
+    # even on routes that normally return answers in a reasoning field.
+    reasoning_promotion_veto: bool = field(default=False, repr=False)
 
     # Back-compat accessors so NormalizedResponse passes through where the old
     # _nr_to_assistant_message() shim mapped these from provider_data.

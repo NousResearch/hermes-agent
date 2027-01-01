@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from hermes_cli import main, update_cmd
-from hermes_cli.source_releases import resolve_source_release
+from hermes_cli.source_releases import resolve_source_target
 from hermes_cli.update_channel import set_install_channel
 
 # The fixture serves release metadata over loopback; stable's real GitHub path is the subject.
@@ -23,8 +23,8 @@ def git(root, *args):
     ).stdout.strip()
 
 
-@pytest.fixture(params=["utf-8", "utf-8-sig"])
-def releases(tmp_path, monkeypatch, request):
+@pytest.fixture
+def releases(tmp_path, monkeypatch):
     origin = tmp_path / "origin"
     origin.mkdir()
     git(origin, "init", "-b", "main")
@@ -56,20 +56,11 @@ def releases(tmp_path, monkeypatch, request):
     responses = {}
     requests = []
     for channel, tag in tags.items():
-        responses[f"/releases/{channel}/index.html"] = (
-            f'<meta name="hermes-build" content="{tag}">'
-        )
-        responses[f"/repos/NousResearch/hermes-agent/releases/tags/{tag}"] = {
-            "tag_name": tag, "draft": False, "prerelease": channel == "canary",
-        }
         responses[f"/repos/NousResearch/hermes-agent/commits/{tag}"] = {
             "sha": commits[1 if channel == "stable" else 2],
         }
     responses["/repos/NousResearch/hermes-agent/releases/latest"] = {
         "tag_name": tags["stable"], "draft": False, "prerelease": False,
-    }
-    responses["/releases/stable/release-candidates.json"] = {
-        "tag": tags["stable"], "commit": commits[1],
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -79,7 +70,7 @@ def releases(tmp_path, monkeypatch, request):
             self.send_response(404 if data is None else 200)
             self.end_headers()
             if data is not None:
-                self.wfile.write((data if isinstance(data, str) else json.dumps(data)).encode(request.param))
+                self.wfile.write((data if isinstance(data, str) else json.dumps(data)).encode("utf-8"))
 
         def log_message(self, format, *args):
             pass
@@ -115,14 +106,6 @@ def releases(tmp_path, monkeypatch, request):
     server.shutdown()
     server.server_close()
     thread.join()
-
-
-@pytest.mark.parametrize("git_cmd", [["git"], None], ids=["git", "no-git"])
-def test_stable_resolution_uses_promoted_pointer_not_highest_tag(releases, git_cmd):
-    assert resolve_source_release("stable", git_cmd, releases.root) == (
-        releases.tags["stable"], releases.commits[1],
-    )
-    assert releases.requests
 
 
 @pytest.mark.parametrize("channel", ["stable", "canary"])
@@ -189,7 +172,7 @@ def test_fork_origin_uses_its_own_published_release_not_the_official_pointer(rel
         "tag_name": tag, "draft": False, "prerelease": False,
     }
     releases.responses[f"/repos/Fixture/hermes-agent/commits/{tag}"] = {"sha": releases.commits[3]}
-    assert resolve_source_release("stable", ["git"], releases.root) == (tag, releases.commits[3])
+    assert resolve_source_target("stable", ["git"], releases.root).commit == releases.commits[3]
     assert not any(path.startswith("/releases/") for path in releases.requests)
 
 
@@ -212,13 +195,6 @@ def test_zip_fallback_keeps_selected_repository_and_commit(releases, monkeypatch
                      releases.commits[2])]
 
 
-@pytest.mark.parametrize("git_cmd", [["git"], None], ids=["git", "no-git"])
-def test_selected_draft_never_falls_back_to_other_tags(releases, git_cmd):
-    releases.responses[f"/repos/NousResearch/hermes-agent/releases/tags/{releases.tags['stable']}"]["draft"] = True
-    assert resolve_source_release("stable", git_cmd, releases.root) == (None, None)
-    assert not any("/tags?" in path for path in releases.requests)
-
-
 def test_main_check_still_uses_branch_without_release_requests(releases, capsys):
     set_install_channel("main", releases.root)
     update_cmd._cmd_update_check()
@@ -226,31 +202,12 @@ def test_main_check_still_uses_branch_without_release_requests(releases, capsys)
     assert releases.requests == []
 
 
-@pytest.mark.parametrize("channel", ["stable", "canary"])
-def test_origin_tag_cannot_substitute_a_fork_commit(releases, channel):
-    git(releases.origin, "tag", "-f", releases.tags[channel], releases.commits[3])
-    assert resolve_source_release(channel, ["git"], releases.root) == (None, None)
+def test_origin_tag_cannot_substitute_a_fork_commit(releases):
+    git(releases.origin, "tag", "-f", releases.tags["stable"], releases.commits[3])
+    with pytest.raises(ValueError, match="does not match the published release commit"):
+        resolve_source_target("stable", ["git"], releases.root)
     # Without git, the same selection remains pinned to the official commit.
-    assert resolve_source_release(channel) == (
-        releases.tags[channel], releases.commits[1 if channel == "stable" else 2],
-    )
-
-
-@pytest.mark.parametrize("channel", ["stable", "canary"])
-def test_missing_pointers_fall_back_only_to_published_releases(releases, channel):
-    releases.responses.pop("/releases/stable/release-candidates.json")
-    releases.responses.pop(f"/releases/{channel}/index.html")
-    published = releases.responses[f"/repos/NousResearch/hermes-agent/releases/tags/{releases.tags[channel]}"]
-    releases.responses["/repos/NousResearch/hermes-agent/releases/latest"] = published
-    releases.responses["/repos/NousResearch/hermes-agent/releases?per_page=100&page=1"] = [
-        {"tag_name": "canary.20260912T125822Z-v99.0.1", "draft": True, "prerelease": True},
-        published,
-    ]
-    assert resolve_source_release(channel, ["git"], releases.root) == (
-        releases.tags[channel], releases.commits[1 if channel == "stable" else 2],
-    )
-    assert not any("/tags?" in path for path in releases.requests)
-    assert f"/repos/NousResearch/hermes-agent/releases/tags/{releases.tags[channel]}" not in releases.requests
+    assert resolve_source_target("stable").commit == releases.commits[1]
 
 
 def _track_official_origin(releases):

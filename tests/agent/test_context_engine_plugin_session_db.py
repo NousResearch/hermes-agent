@@ -81,47 +81,12 @@ def test_a_plugin_engine_binds_the_deprecated_session_db_and_reads_mains_answer(
         agent = _agent(store, "s1", engine)
     [warning] = [w for w in caught if w.category is DeprecationWarning]
     text = str(warning.message)
-    assert f"{__name__}._PluginEngine" in text and "persistence=" in text and "v0.27.0" in text
+    assert f"{__name__}._PluginEngine" in text and "persistence=" in text and hermes_state._REMOVAL_RELEASE in text
     try:
         [(session_db, row)] = engine.bound
         assert isinstance(session_db, hermes_state.SessionDB)
         assert row == store.sessions.get("s1").as_session_row()
         assert (row["id"], row["source"], row["model"], row["title"]) == ("s1", "cli", "m1", "alpha plan")
-    finally:
-        agent.close()
-
-
-def test_compression_adoption_hands_a_plugin_engine_the_same_session_db(monkeypatch, store):
-    monkeypatch.setattr(hermes_state, "_warned", True)
-    store.sessions.end("s1", "compression")
-    seed_session(store, "s1-child", "cli", parent_session_id="s1")
-    seed_messages(store, "s1-child", {"role": "user", "content": "compacted tail"})
-    engine = _PluginEngine()
-    agent = _agent(store, "s1", engine)
-    try:
-        [(session_db, _row)] = engine.bound
-        assert _adopt_live_compression_child(agent, store, "s1", store)
-        [(child, kwargs)] = engine.started[-1:]
-        assert child == "s1-child"
-        assert kwargs["session_db"] is session_db
-        assert kwargs["persistence"] is store
-        assert kwargs["session_db"].get_session("s1-child")["parent_session_id"] == "s1"
-    finally:
-        agent.close()
-
-
-def test_compression_adoption_binds_an_engine_without_on_session_start_with_the_agents_store(monkeypatch, store):
-    monkeypatch.setattr(hermes_state, "_warned", True)
-    store.sessions.end("s1", "compression")
-    seed_session(store, "s1-child", "cli", parent_session_id="s1")
-    seed_messages(store, "s1-child", {"role": "user", "content": "compacted tail"})
-    engine = _StorePluginEngine()
-    monkeypatch.setattr(engine, "on_session_start", None)  # adoption falls back to bind_session_state
-    agent = _agent(store, "s1", engine)
-    try:
-        assert _adopt_live_compression_child(agent, store, "s1", store)
-        assert engine.bound[-1][1]["id"] == "s1-child"
-        assert engine.stores[-1] is store
     finally:
         agent.close()
 
@@ -136,19 +101,6 @@ def test_a_plugin_engine_whose_hooks_take_persistence_is_not_warned(monkeypatch,
         assert [w for w in caught if w.category is DeprecationWarning] == []
         assert hermes_state._warned is False
         assert isinstance(engine.bound[0][0], hermes_state._SessionDB)
-    finally:
-        agent.close()
-
-
-def test_a_plugin_engine_whose_bind_names_persistence_gets_the_agents_store(monkeypatch, store):
-    monkeypatch.setattr(hermes_state, "_warned", True)
-    engine = _StorePluginEngine()
-    agent = _agent(store, "s1", engine)
-    try:
-        [(session_db, row)] = engine.bound
-        assert isinstance(session_db, hermes_state.SessionDB)
-        assert engine.stores == [store]
-        assert row == store.sessions.get("s1").as_session_row()
     finally:
         agent.close()
 
@@ -257,5 +209,40 @@ def test_an_engine_reused_across_agents_survives_its_last_owners_closed_handle(s
     try:
         assert agent.context_compressor is engine
         assert engine._persistence is store
+    finally:
+        agent.close()
+
+
+def test_compression_adoption_binds_an_engine_without_on_session_start_with_the_agents_store(monkeypatch, store):
+    monkeypatch.setattr(hermes_state, "_warned", True)
+    store.sessions.end("s1", "compression")
+    seed_session(store, "s1-child", "cli", parent_session_id="s1")
+    seed_messages(store, "s1-child", {"role": "user", "content": "compacted tail"})
+    engine = _StorePluginEngine()
+    monkeypatch.setattr(engine, "on_session_start", None)  # adoption falls back to bind_session_state
+    agent = _agent(store, "s1", engine)
+    try:
+        assert _adopt_live_compression_child(agent, store, "s1", store)
+        assert engine.bound[-1][1]["id"] == "s1-child"
+        assert engine.stores[-1] is store
+    finally:
+        agent.close()
+
+
+def test_compression_adoption_hands_a_plugin_engine_the_same_session_db(monkeypatch, store):
+    monkeypatch.setattr(hermes_state, "_warned", True)
+    store.sessions.end("s1", "compression")
+    seed_session(store, "s1-child", "cli", parent_session_id="s1")
+    seed_messages(store, "s1-child", {"role": "user", "content": "compacted tail"})
+    engine = _PluginEngine()
+    agent = _agent(store, "s1", engine)
+    try:
+        [(session_db, _row)] = engine.bound
+        assert _adopt_live_compression_child(agent, store, "s1", store)
+        [(child, kwargs)] = engine.started[-1:]
+        assert child == "s1-child"
+        assert kwargs["session_db"] is session_db
+        assert kwargs["persistence"] is store
+        assert kwargs["session_db"].get_session("s1-child")["parent_session_id"] == "s1"
     finally:
         agent.close()

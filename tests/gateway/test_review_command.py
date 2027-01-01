@@ -56,6 +56,8 @@ def _make_runner(agent):
 
 class _Event:
     source = object()  # any non-None sentinel
+    media_urls = ()
+    media_types = ()
 
     def __init__(self, args=""):
         self._args = args

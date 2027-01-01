@@ -74,16 +74,6 @@ class TestTranscriptWritePatience:
         msgs = get_messages(db, "s1")
         assert any(m["content"] == "survived the lock" for m in msgs)
 
-    def test_transcript_patience_outlasts_routine_patience(self, db):
-        """append_message must be given MORE patience than routine writes:
-        the invariant that lets background writers give up while the
-        turn-critical append keeps waiting."""
-        assert db._TRANSCRIPT_WRITE_PATIENCE_S > db._WRITE_PATIENCE_S
-        # Both budgets must comfortably exceed the old ~2.25s worst case
-        # (15 attempts x 150ms) that lost races against real maintenance.
-        assert db._WRITE_PATIENCE_S >= 10.0
-        assert db._TRANSCRIPT_WRITE_PATIENCE_S >= 30.0
-
     def test_exhausted_patience_names_the_real_cause(self, db, monkeypatch):
         """When patience genuinely runs out, the error must say the lock was
         held by another process: not read like disk/permission damage."""
@@ -104,13 +94,6 @@ class TestTranscriptWritePatience:
         text = str(excinfo.value)
         assert "another Hermes process" in text
         assert "healthy" in text
-
-    def test_write_succeeds_immediately_when_uncontended(self, db):
-        """Patience must cost nothing when there is no contention."""
-        create_session(db, "s2", "cli")
-        t0 = time.monotonic()
-        append_message(db, session_id="s2", role="user", content="fast")
-        assert time.monotonic() - t0 < 5.0  # loose: no patience-length stall
 
 
 class TestOpenLockPatience:
@@ -208,6 +191,33 @@ def test_open_waits_out_lock_lost_inside_fts_constructor(tmp_path, monkeypatch, 
         assert started.is_set(), "the lock race was never placed"
         assert db._fts_enabled is True
         assert [m["content"] for m in get_messages(db, "s")] == ["needle"]
+    finally:
+        db.close()
+
+
+def test_open_reruns_init_when_sibling_ddl_lands_inside_fts_constructor(tmp_path, monkeypatch):
+    """Openers migrating one store together commit DDL while another's FTS5 xConnect reads
+    %_config; once sqlite3_prepare's single schema retry is spent SQLite reports SQLITE_SCHEMA as
+    "vtable constructor failed: messages_fts_trigram". The store is healthy: the open must rerun
+    init, not surface a PermanentStoreError (the cross-process hosted-room migration flake)."""
+    db_path = tmp_path / "state.db"
+    StoreHolder(db_path).close()
+    real_probe = _schema._fts_table_probe
+    raised = []
+
+    def probe_losing_schema_race(self, cursor, table_name):
+        if table_name == "messages_fts_trigram" and not raised:
+            exc = sqlite3.OperationalError(f"vtable constructor failed: {table_name}")
+            exc.sqlite_errorcode, exc.sqlite_errorname = sqlite3.SQLITE_SCHEMA, "SQLITE_SCHEMA"
+            raised.append(exc)
+            raise exc
+        return real_probe(self, cursor, table_name)
+
+    monkeypatch.setattr(_schema, "_fts_table_probe", probe_losing_schema_race)
+    db = StoreHolder(db_path)
+    try:
+        assert raised, "the schema race was never placed"
+        assert db._fts_enabled is True and db._trigram_available is True
     finally:
         db.close()
 

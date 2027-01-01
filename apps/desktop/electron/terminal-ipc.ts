@@ -460,7 +460,11 @@ export function registerTerminalIpc({
       return false
     }
 
-    sessionInfo.pty.write(String(data || ''))
+    try {
+      sessionInfo.pty.write(String(data || ''))
+    } catch {
+      return false
+    }
 
     return true
   })
@@ -475,7 +479,11 @@ export function registerTerminalIpc({
     const cols = Math.max(2, Number.parseInt(String(size?.cols || 80), 10) || 80)
     const rows = Math.max(2, Number.parseInt(String(size?.rows || 24), 10) || 24)
 
-    sessionInfo.pty.resize(cols, rows)
+    try {
+      sessionInfo.pty.resize(cols, rows)
+    } catch {
+      return false
+    }
 
     return true
   })

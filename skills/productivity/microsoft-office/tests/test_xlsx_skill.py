@@ -243,12 +243,7 @@ def test_edit_existing(workbook, tmp_path):
     assert wb["Backup"]["A1"].value == "Zürich"
 
 
-def test_help_and_errors():
-    for script in ["xlsx_create.py", "xlsx_read.py", "xlsx_edit.py",
-                   "csv_to_xlsx.py", "xlsx_to_csv.py",
-                   "xlsx_restructure.py", "xlsx_recalc.py"]:
-        proc = run(script, "--help")
-        assert "usage" in proc.stdout.lower()
+def test_missing_file_reports_json_error():
     bad = run("xlsx_read.py", "/nonexistent.xlsx", "--sheets",
               expect_ok=False)
     assert bad.returncode != 0

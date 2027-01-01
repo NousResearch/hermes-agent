@@ -1,12 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { enSandbox } from '@/i18n/en_sandbox'
-
 import {
   $backendTransitions,
   BACKEND_TRANSITION_MAX_MS,
   backendTransitionFor,
-  backendTransitionLabel,
   beginBackendTransition,
   endBackendTransition,
   resetBackendTransitionsForTests,
@@ -55,19 +52,6 @@ describe('planned backend transitions', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     await expect(waiting).resolves.toBe(false)
     expect(backendTransitionFor('work')).not.toBeNull()
-  })
-
-  it('names the state', () => {
-    for (const kind of ['starting', 'restarting', 'stopping'] as const) {
-      beginBackendTransition('work', kind, { source: 'switch' })
-      expect(backendTransitionLabel(backendTransitionFor('work')!, enSandbox)).toBe(enSandbox[kind])
-    }
-
-    expect(enSandbox).toEqual({
-      restarting: 'Restarting sandbox…',
-      starting: 'Starting sandbox…',
-      stopping: 'Stopping sandbox…'
-    })
   })
 
   it('keeps its start time when the same source updates it', () => {

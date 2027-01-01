@@ -19,13 +19,14 @@ import { ConnectorsDirectory } from './connectors-directory'
 import { $abandonedConnects } from './data/account-operations'
 import { claimRouteLink } from './data/deep-link'
 import { useHostedActions } from './data/hosted-actions'
-import { accountsFor, joinLocalServers } from './data/join'
+import { joinLocalServers } from './data/join'
 import { invalidateConnectors } from './data/keys'
-import { useRenameAccount, type WriteOutcome } from './data/mutations'
+import { disconnectConfirmed, readFreshAccounts, useRenameAccount, type WriteOutcome } from './data/mutations'
 import { seedLocalServers, startConnectorPersistence, storeLocalServers } from './data/persist'
 import { prefetchConnectorTools, usePrefetchConnectedTools } from './data/prefetch'
+import { startProviderAppSignIn, useProviderApps } from './data/provider-apps'
 import { useHostedConnectors, usePluginServers } from './data/queries'
-import { asConnectorError } from './data/rpc'
+import { asConnectorError, connectorAccounts, connectorOwner } from './data/rpc'
 import {
   cardKey,
   deriveCards,
@@ -39,6 +40,7 @@ import { HostedConnectorDialog, type PendingRename } from './hosted-dialog'
 import { HostedNotice } from './hosted-notice'
 import { LocalConnectorDialog } from './local-dialog'
 import { RemoveServerConfirm } from './local-slots'
+import { useConnectionsCopy } from './redesign/connections-copy'
 import { ConnectionsView } from './redesign/connections-view'
 import { openToolsList, resetOpenedTools } from './tools-summary'
 import type { AccountRow, ConnectorCardModel, ConnectorsFilter } from './types'
@@ -70,9 +72,13 @@ export function ConnectorsTab({
   const { t } = useI18n()
   const navigate = useNavigate()
   const copy = t.connectorsPage
+  const connectionsCopy = useConnectionsCopy()
   const agentCopy = useAgentCapabilityCopy()
 
+  const redesigned = redesignLayout && !agentLayout
   const hosted = useHostedConnectors(profile)
+  // Model providers (ChatGPT) list as apps on the redesigned Connections page only.
+  const providerApps = useProviderApps(profile, redesigned)
   const pluginServers = usePluginServers(profile)
   const mcp = useMcpServers({ gateway, pluginServers, profile })
   const abandoned = useStore($abandonedConnects)
@@ -119,13 +125,15 @@ export function ConnectorsTab({
   }, [local, mcp.configLoading, profile])
 
   const cards = useMemo(
-    () =>
-      deriveCards({
+    () => [
+      ...deriveCards({
         hosted: forgetAbandoned(hosted.rows, new Set(abandoned)),
         local: servers,
         titles: hosted.titles
       }),
-    [abandoned, hosted.rows, hosted.titles, servers]
+      ...providerApps.cards.map(card => ({ ...card, description: connectionsCopy.provider.descriptions[card.slug] }))
+    ],
+    [abandoned, connectionsCopy.provider.descriptions, hosted.rows, hosted.titles, providerApps.cards, servers]
   )
 
   useEffect(startConnectorPersistence, [])
@@ -144,6 +152,17 @@ export function ConnectorsTab({
   useOpenFromRoute(cards, profile, setOpenKey, setPendingRename)
 
   const runVerb = (card: ConnectorCardModel) => {
+    if (card.provider !== undefined) {
+      // Until the page's agent resolves, the drawer opens without acting: a sign-in needs its real owner.
+      if (card.verb === 'connect' && agentControls) {
+        startProviderAppSignIn(card, providerApps.owner)
+      } else {
+        setOpenKey(cardKey(card))
+      }
+
+      return
+    }
+
     if (!agentControls && card.verb === 'turnBackOn') {
       setOpenKey(cardKey(card))
 
@@ -177,28 +196,22 @@ export function ConnectorsTab({
       }
     : undefined
 
-  const redesigned = redesignLayout && !agentLayout
-
-  // The app-level disconnect speaks for every active account the summary names, one after another.
-  const disconnectApp = async (card: ConnectorCardModel): Promise<WriteOutcome> => {
-    const accounts = accountsFor(hosted.accounts, card.slug)
-
-    if (accounts.length === 0) {
-      return {
-        error: asConnectorError(new Error(copy.page.disconnectNoAccount)),
-        ok: false
-      }
+  // Every removal, one account or the whole app, signs out exactly the accounts the user confirmed, checked
+  // against a fresh read on each try: a retry neither resends one already gone nor reaches one added since.
+  // The read and every sign-out go to the machine the click happened on, even if the window moves mid-way.
+  const removeConfirmed = (card: ConnectorCardModel, connectionIds: readonly string[]): Promise<WriteOutcome> => {
+    if (connectionIds.length === 0) {
+      return Promise.resolve({ error: asConnectorError(new Error(copy.page.disconnectNoAccount)), ok: false })
     }
 
-    for (const account of accounts) {
-      const outcome = await remover.disconnect(account.connection_id)
+    const owner = connectorOwner(profile)
 
-      if (!outcome.ok) {
-        return outcome
-      }
-    }
-
-    return { ok: true }
+    return disconnectConfirmed(
+      card.slug,
+      connectionIds,
+      () => readFreshAccounts(profile, () => connectorAccounts(owner)),
+      connectionId => remover.disconnect(connectionId, owner)
+    )
   }
 
   const { pathname, search } = useLocation()
@@ -275,17 +288,18 @@ export function ConnectorsTab({
           onConnect={(card, alias) =>
             connectAccount(card, false, alias === undefined ? undefined : { alias })
           }
-          onDisconnectApp={disconnectApp}
+          onDisconnectApp={removeConfirmed}
           onGiveUp={opId => void write(connector.giveUp(opId))}
           onOpenCard={card => setOpenKey(cardKey(card))}
           onOpenPlugins={openPluginSettings}
           onPrefetch={card => prefetchConnectorTools(profile, card)}
           onReconnect={(card, account) => void startConnect(card, true, account)}
-          onRemoveAccount={(_, account) => remover.disconnect(account.connection_id)}
+          onRemoveAccount={(card, account) => removeConfirmed(card, [account.connection_id])}
           onRemoveLocalServer={setRemoveServer}
           onRenameAccount={renamer.rename}
           onRenameOpened={renameOpened}
           onRetryHosted={hosted.refetch}
+          onRetrySignIn={retry}
           onStopWaiting={card => {
             void hostedActions.runHostedVerb({ ...card, verb: 'stopWaiting' })
           }}
@@ -295,6 +309,7 @@ export function ConnectorsTab({
           openCard={openCard}
           pendingRename={pendingRename}
           profile={profile}
+          providerApps={providerApps}
           togglePendingKey={switcher.pending}
         />
       ) : (

@@ -33,6 +33,32 @@ export function liveTurnSettledDuringResume(
   return sameSession && turnSettledSince(resumed.session_id, startedAtS * 1000)
 }
 
+/** Only rows supplied by the owner count. Reconciliation can retain a live
+ * tail with receipt row IDs even when both history reads were empty. */
+export function missingSourceHistory(
+  painted: ChatMessage[] | null,
+  page: SessionMessage[] | undefined,
+  snapshot?: SessionMessage[]
+): boolean {
+  return Boolean(painted?.length && !page?.length && !snapshot?.length)
+}
+
+/** A live projection, journal tail or pending local row can be nonempty even
+ * when history was lost. Retry instead of replacing a painted conversation. */
+export function needsHistoryRetry({ painted, resumed, page, listed, preferred }: {
+  painted: ChatMessage[] | null
+  resumed: SessionResumeResult
+  page?: SessionMessage[]
+  listed: boolean
+  preferred: ChatMessage[]
+}): boolean {
+  if (missingSourceHistory(painted, page, resumed.messages)) {
+    return true
+  }
+
+  return !preferred.length && (listed || resumed.message_count > 0 || Boolean(page?.length))
+}
+
 export function reconcileAuthoritativeChatMessages(
   authoritativeMessages: ChatMessage[],
   previousMessages: ChatMessage[],

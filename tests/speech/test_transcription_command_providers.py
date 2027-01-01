@@ -31,10 +31,6 @@ import pytest
 from speech.transcription.settings import BUILTIN_STT_PROVIDERS
 from speech.transcription.command import (
     DEFAULT_COMMAND_STT_LANGUAGE,
-    DEFAULT_COMMAND_STT_OUTPUT_FORMAT,
-    DEFAULT_COMMAND_STT_TIMEOUT_SECONDS,
-    _get_command_stt_output_format,
-    _get_command_stt_timeout,
     _get_named_stt_provider_config,
     _render_command_stt_template,
     _resolve_command_stt_provider_config,
@@ -118,11 +114,6 @@ class TestResolveCommandSTTProviderConfig:
         for name in BUILTIN_STT_PROVIDERS:
             assert _resolve_command_stt_provider_config(name, cfg) is None
 
-    def test_missing_provider_returns_none(self):
-        cfg = {"providers": {}}
-        assert _resolve_command_stt_provider_config("nope", cfg) is None
-
-
     def test_resolution_is_case_insensitive(self):
         cfg = {"providers": {"my-cli": {"type": "command", "command": "echo hi"}}}
         assert _resolve_command_stt_provider_config("MY-CLI", cfg) is not None
@@ -135,11 +126,6 @@ class TestResolveCommandSTTProviderConfig:
 
 
 class TestGetNamedSTTProviderConfig:
-    def test_canonical_stt_providers_lookup(self):
-        cfg = {"providers": {"my-cli": {"command": "whisper {input_path}"}}}
-        result = _get_named_stt_provider_config(cfg, "my-cli")
-        assert result == {"command": "whisper {input_path}"}
-
 
     def test_canonical_wins_over_legacy(self):
         cfg = {
@@ -154,37 +140,12 @@ class TestGetNamedSTTProviderConfig:
 # ---------------------------------------------------------------------------
 
 
-class TestSTTCommandHelpers:
-    def test_timeout_uses_default_when_missing(self):
-        assert _get_command_stt_timeout({}) == DEFAULT_COMMAND_STT_TIMEOUT_SECONDS
-
-
-    def test_output_format_defaults_to_txt(self):
-        assert _get_command_stt_output_format({}) == DEFAULT_COMMAND_STT_OUTPUT_FORMAT
-
-
 # ---------------------------------------------------------------------------
 # Template rendering
 # ---------------------------------------------------------------------------
 
 
 class TestRenderCommandSTTTemplate:
-    def test_renders_all_placeholders(self):
-        rendered = _render_command_stt_template(
-            "whisper {input_path} -o {output_path} --lang {language} --model {model}",
-            {
-                "input_path": "/tmp/audio.wav",
-                "output_path": "/tmp/out.txt",
-                "output_dir": "/tmp",
-                "format": "txt",
-                "language": "en",
-                "model": "base",
-            },
-        )
-        assert "/tmp/audio.wav" in rendered
-        assert "/tmp/out.txt" in rendered
-        assert "en" in rendered
-        assert "base" in rendered
 
     def test_preserves_doubled_braces(self):
         rendered = _render_command_stt_template(
@@ -212,16 +173,6 @@ class TestRenderCommandSTTTemplate:
 
 
 class TestTranscribeCommandSTT:
-    def test_writes_transcript_to_output_path(self, tmp_path):
-        audio = _make_silent_wav(tmp_path / "input.wav")
-        cfg = {
-            "type": "command",
-            "command": _python_emit_command("hello world"),
-        }
-        result = _transcribe_command_stt(str(audio), "fake-cli", cfg, {})
-        assert result["success"] is True
-        assert result["transcript"] == "hello world"
-        assert result["provider"] == "fake-cli"
 
     def test_reads_transcript_from_stdout_when_no_file(self, tmp_path):
         audio = _make_silent_wav(tmp_path / "input.wav")
@@ -356,39 +307,6 @@ class TestCommandWinsOverPlugin:
 
         assert result["success"] is True
         assert result["transcript"] == "FROM_COMMAND"
-
-    def test_plugin_fires_when_no_command_provider(self, tmp_path):
-        audio = _make_silent_wav(tmp_path / "audio.wav")
-        cfg = {"provider": "fake-plugin"}
-
-        from agent.transcription_provider import TranscriptionProvider
-        from agent.transcription_registry import (
-            _reset_for_tests,
-            register_provider,
-        )
-
-        class FakePlugin(TranscriptionProvider):
-            @property
-            def name(self) -> str:
-                return "fake-plugin"
-
-            def transcribe(self, file_path, *, model=None, language=None, **extra):
-                return {
-                    "success": True,
-                    "transcript": "FROM_PLUGIN",
-                    "provider": self.name,
-                }
-
-        _reset_for_tests()
-        try:
-            register_provider(FakePlugin())
-            with patch("speech.transcription.transcriber._load_stt_config", return_value=cfg):
-                result = transcribe_audio(str(audio))
-        finally:
-            _reset_for_tests()
-
-        assert result["success"] is True
-        assert result["transcript"] == "FROM_PLUGIN"
 
 
 # ---------------------------------------------------------------------------

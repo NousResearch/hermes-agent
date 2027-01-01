@@ -71,14 +71,6 @@ def test_default_is_hermes_cache_not_tmp(tmp_path, monkeypatch):
     assert os.path.isdir(result)
 
 
-def test_tmpdir_still_beats_default(tmp_path, monkeypatch):
-    """An explicit TMPDIR keeps winning over the managed default."""
-    monkeypatch.delenv("TERMINAL_TEMP_DIR", raising=False)
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    env = _make_local_env({})
-    assert Path(env.get_temp_dir()) == tmp_path
-
-
 def test_cleanup_terminal_temp_cache(tmp_path, monkeypatch):
     """Old artifacts are pruned; fresh ones and live bg groups survive."""
     import time

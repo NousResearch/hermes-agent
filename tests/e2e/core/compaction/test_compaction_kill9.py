@@ -75,7 +75,7 @@ if point == "commit":
     setattr(module, insert_name, insert)
 
 from run_agent import AIAgent
-from agent.conversation_compression_manual import compress_now, parse_compress_args
+from agent.compaction.conversation_compression_manual import compress_now, parse_compress_args
 
 db = open_persistence(profile_scope(home=Path(db_path).parent))
 agent = AIAgent(provider="custom", base_url=base_url, api_key="sk-fake-e2e", model="fake-model",

@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { fmtMsgTimestamp, MessageLine } from '../components/messageLine.js'
 import { MAX_HISTORY } from '../config/limits.js'
 import { toTranscriptMessages } from '../domain/messages.js'
-import { appendTranscriptMessage, capTranscriptHistory, upsert } from '../lib/messages.js'
+import { appendTranscriptMessage, capTranscriptHistory } from '../lib/messages.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 describe('toTranscriptMessages', () => {
@@ -234,26 +234,6 @@ describe('MessageLine', () => {
 
     expect(rendered).toContain('step one')
     expect(rendered).toContain('step two')
-  })
-})
-
-describe('upsert', () => {
-  it('appends when last role differs', () => {
-    expect(upsert([{ role: 'user', text: 'hi' }], 'assistant', 'hello')).toHaveLength(2)
-  })
-
-  it('replaces when last role matches', () => {
-    expect(upsert([{ role: 'assistant', text: 'partial' }], 'assistant', 'full')[0]!.text).toBe('full')
-  })
-
-  it('appends to empty', () => {
-    expect(upsert([], 'user', 'first')).toEqual([{ role: 'user', text: 'first' }])
-  })
-
-  it('does not mutate', () => {
-    const prev = [{ role: 'user' as const, text: 'hi' }]
-    upsert(prev, 'assistant', 'yo')
-    expect(prev).toHaveLength(1)
   })
 })
 

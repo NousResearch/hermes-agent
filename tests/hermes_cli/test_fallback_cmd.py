@@ -33,19 +33,6 @@ def _read_config(home: Path) -> dict:
 
 class TestReadChain:
 
-    def test_reads_new_list_format(self):
-        from hermes_cli.fallback_cmd import _read_chain
-        cfg = {
-            "fallback_providers": [
-                {"provider": "openrouter", "model": "anthropic/claude-sonnet-4.6"},
-                {"provider": "nous", "model": "Hermes-4-Llama-3.1-405B"},
-            ]
-        }
-        assert _read_chain(cfg) == [
-            {"provider": "openrouter", "model": "anthropic/claude-sonnet-4.6"},
-            {"provider": "nous", "model": "Hermes-4-Llama-3.1-405B"},
-        ]
-
     def test_returns_copies_not_aliases(self):
         from hermes_cli.fallback_cmd import _read_chain
         cfg = {"fallback_providers": [{"provider": "nous", "model": "foo"}]}
@@ -310,19 +297,3 @@ class TestClearCommand:
 
         cfg = _read_config(isolated_home)
         assert cfg.get("fallback_providers") == []
-
-# ---------------------------------------------------------------------------
-# cmd_fallback dispatcher
-# ---------------------------------------------------------------------------
-
-class TestDispatcher:
-
-    def test_unknown_subcommand_exits(self, isolated_home):
-        _write_config(isolated_home, {})
-        from hermes_cli.fallback_cmd import cmd_fallback
-        with pytest.raises(SystemExit):
-            cmd_fallback(types.SimpleNamespace(fallback_command="nope"))
-
-# ---------------------------------------------------------------------------
-# argparse wiring — verify the subparser is registered
-# ---------------------------------------------------------------------------

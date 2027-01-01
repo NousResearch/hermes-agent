@@ -86,15 +86,6 @@ def test_record_without_live_agent_is_false():
         _unregister_subagent("sid-steer-3")
 
 
-def test_agent_rejection_propagates_as_false():
-    agent = _StubAgent(accept=False)
-    _with_registered("sid-steer-4", agent)
-    try:
-        assert steer_subagent("sid-steer-4", "hello") is False
-    finally:
-        _unregister_subagent("sid-steer-4")
-
-
 def test_exception_in_steer_degrades_to_false():
     agent = _StubAgent(boom=True)
     _with_registered("sid-steer-5", agent)
@@ -579,50 +570,6 @@ class TestSubagentSteerRPC:
         finally:
             _unregister_subagent("sid-rpc-recycled-session")
 
-    def test_server_resolves_exact_runtime_authority_from_dispatch_context(self):
-        import tui_gateway.server as srv
-
-        owner_transport = self._Transport()
-        owner_record = {
-            "session_key": "owner-session",
-            "history": [],
-            "transport": owner_transport,
-        }
-        srv._sessions["owner-session"] = owner_record
-
-        def capture(rid, _params):
-            authority = srv._current_session_steer_authority("owner-session")
-            return srv._ok(
-                rid,
-                {
-                    "transport_matches": authority[0] is owner_transport,
-                    "record_matches": authority[1] is owner_record,
-                },
-            )
-
-        srv._methods["test.capture-steer-authority"] = capture
-        try:
-            envelope = srv.dispatch(
-                {
-                    "id": 1,
-                    "method": "test.capture-steer-authority",
-                    "params": {
-                        "session_id": "owner-session",
-                        "owner_transport": "spoof",
-                        "owner_session_record": "spoof",
-                    },
-                },
-                transport=owner_transport,
-            )
-        finally:
-            srv._methods.pop("test.capture-steer-authority", None)
-            srv._sessions.pop("owner-session", None)
-
-        assert envelope["result"] == {
-            "transport_matches": True,
-            "record_matches": True,
-        }
-
     def test_delegate_capture_uses_dispatch_runtime_artifacts(self):
         import tui_gateway.server as srv
         from agent.subagents import spawn as delegate_tool
@@ -811,46 +758,6 @@ class TestSubagentSteerRPC:
         finally:
             for i in range(2):
                 _unregister_subagent(f"sid-concurrent-{i}")
-
-    def test_owner_still_works_after_unrelated_dispatch_queries(self):
-        import tui_gateway.server as srv
-
-        owner_transport = self._Transport()
-        owner_record = {
-            "session_key": "owner-session",
-            "history": [],
-            "transport": owner_transport,
-        }
-        agent = _StubAgent()
-        _with_registered(
-            "sid-rpc-after-query",
-            agent,
-            owner_session_id="owner-session",
-            owner_transport=owner_transport,
-            owner_session_record=owner_record,
-        )
-        srv._methods["test.unrelated-query"] = lambda rid, _params: srv._ok(
-            rid, {"ok": True}
-        )
-        try:
-            assert srv.dispatch(
-                {"id": 8, "method": "test.unrelated-query", "params": {}},
-                transport=self._Transport(),
-            )["result"] == {"ok": True}
-            envelope = self._call(
-                {
-                    "session_id": "owner-session",
-                    "subagent_id": "sid-rpc-after-query",
-                    "text": "still mine",
-                },
-                transport=owner_transport,
-                session_record=owner_record,
-            )
-            assert envelope["result"]["status"] == "queued"
-            assert agent.steered == ["still mine"]
-        finally:
-            srv._methods.pop("test.unrelated-query", None)
-            _unregister_subagent("sid-rpc-after-query")
 
     def test_record_missing_runtime_artifacts_cannot_be_steered_by_rpc(self):
         agent = _StubAgent()

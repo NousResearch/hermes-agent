@@ -7,7 +7,7 @@ Each verb converts its typed parameters to its body's arguments, runs one body (
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Optional
 
 from persistence.authority.runtime import HistoryActor
@@ -101,6 +101,10 @@ class SQLiteSessionBindingRepository:
         with refused():
             return [SessionId(sid) for sid in _local.local_session_ids(self._store.holder())]
 
+    def acp_session_ids(self) -> list[SessionId]:
+        with refused():
+            return [SessionId(sid) for sid in _local.acp_candidate_ids(self._store.holder())]
+
     def list_lineages(self) -> list[LocalLineage]:
         with refused():
             found = _local.local_lineages(self._store.holder())
@@ -164,6 +168,11 @@ class SQLiteSessionBindingRepository:
         holder = self._store.holder()
         with refused(), holder._read_ctx() as conn:
             return _binding_history.history_binding(conn, session_id)
+
+    def history_bindings(self, session_ids: Sequence[SessionId]) -> dict[SessionId, Optional[str]]:
+        holder = self._store.holder()
+        with refused(), holder._read_ctx() as conn:
+            return _binding_history.history_bindings(conn, session_ids)
 
     def handoff_head(self, session_id: SessionId) -> tuple[Optional[SessionId], SessionId]:
         with refused():

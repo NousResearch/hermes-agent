@@ -11,9 +11,10 @@ import logging
 import os
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
+from uuid import uuid4
 
 import psutil
 
@@ -31,6 +32,7 @@ from tools.mcp.auth import HermesTokenStorage, _oauth_interactive_enabled
 from tools.mcp.auth.flows import contextvar_set
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
 from tools.mcp.structured_output import install_lenient_output_validation
+from tools.mcp.call_failures import _unwrap_exception_group
 from tools.mcp.errors import (
     _MCP_HTTP_MAX_BODY_BYTES,
     McpCredentialsRejectedError,
@@ -40,7 +42,6 @@ from tools.mcp.errors import (
     _is_method_not_found_error,
     _is_streamable_http_rejection,
     _resolve_client_cert,
-    _unwrap_exception_group,
     liveness_for,
     node_abi_error,
 )
@@ -88,6 +89,16 @@ _store = get_runtime_store()
 
 
 _KEEPALIVE_RPC_TIMEOUT = 30.0
+
+
+def _ping_error_rules_out_fallback(exc: BaseException, ping_statuses: dict) -> bool:
+    """True when a failed keepalive ``ping`` must not fall back to ``list_tools``: rejected credentials
+    or a dead/expired transport need the reconnect/auth path, not a probe swap. ``ping_statuses`` holds the
+    HTTP status the response hook saw for this ping (Streamable HTTP folds a 401/403 into an opaque
+    ``Server returned an error response``, so the exception alone cannot show it)."""
+    return (any(status in (401, 403) for status in ping_statuses.values())
+            or any(_errors._is_auth_error(node) for node in _errors._iter_exception_nodes(exc))
+            or _errors._is_session_expired_error(exc))
 
 
 @dataclass
@@ -326,8 +337,14 @@ class MCPServerTask:
             await asyncio.wait_for(session.list_tools(), timeout=_KEEPALIVE_RPC_TIMEOUT)
 
         if not self._ping_unsupported:
+            # Fresh per-probe sink: the response hook records this ping's HTTP status under its JSON-RPC id.
+            ping_statuses: dict = {}
             try:
-                await asyncio.wait_for(session.send_ping(), timeout=_KEEPALIVE_RPC_TIMEOUT)
+                token = _errors._TOOL_CALL_STATUSES.set(ping_statuses)
+                try:
+                    await asyncio.wait_for(session.send_ping(), timeout=_KEEPALIVE_RPC_TIMEOUT)
+                finally:
+                    _errors._TOOL_CALL_STATUSES.reset(token)
                 return
             except Exception as exc:
                 if _is_method_not_found_error(exc):
@@ -338,16 +355,19 @@ class MCPServerTask:
                         "MCP server '%s': does not implement 'ping' (-32601); using 'list_tools' for keepalive.",
                         self.name,
                     )
-                elif isinstance(exc, (TimeoutError, asyncio.TimeoutError)) and self._advertises_tools():
+                elif self._advertises_tools() and not _ping_error_rules_out_fallback(exc, ping_statuses):
+                    # Some hosted servers time out or answer ``ping`` with a generic error while every
+                    # other RPC works; latch onto ``list_tools`` only once it proves the session alive.
                     try:
                         await list_tools()
                     except Exception:
-                        logger.debug("MCP server '%s': fallback list_tools failed after ping timeout", self.name, exc_info=True)
+                        logger.debug("MCP server '%s': fallback list_tools failed after ping error", self.name, exc_info=True)
                         raise exc from None
                     self._ping_unsupported = True
                     logger.info(
-                        "MCP server '%s': ping timed out but list_tools succeeded; using 'list_tools' for keepalive.",
+                        "MCP server '%s': ping failed (%s) but list_tools succeeded; using 'list_tools' for keepalive.",
                         self.name,
+                        type(exc).__name__,
                     )
                     return
                 else:
@@ -485,7 +505,7 @@ class MCPServerTask:
                         async with self._rpc_lock:
                             await self._keepalive_probe()
                     except Exception as exc:
-                        root = _errors._unwrap_exception_group(exc)
+                        root = _unwrap_exception_group(exc)
                         logger.warning(
                             "MCP server '%s' keepalive failed, triggering reconnect (state: connected → degraded): %s: %s",
                             self.name,
@@ -781,7 +801,7 @@ class MCPServerTask:
 
     async def _on_transport_error(self, exc: Exception, budget: _RetryBudget) -> bool:
         self._connect_failure_seq += 1
-        root = _errors._unwrap_exception_group(exc)
+        root = _unwrap_exception_group(exc)
         failure_class = _errors._classify_mcp_failure(root)
         if self._is_recycled_stdio():
             logger.warning(
@@ -1180,16 +1200,17 @@ class MCPServerTask:
         return _owned_client_streams()
 
     def _credentials_rejection_recorded(self) -> bool:
-        return (
-            self._auth_type != "oauth"
-            and self._sends_header_credentials
-            and self._http_rejection.get("status") in (401, 403)
-        )
+        """A 401/403 to configured header credentials, or a 401 to a server sent none: either way
+        every retry with the same inputs gets the same answer, so it is auth, not a transient fault."""
+        status = self._http_rejection.get("status")
+        if self._auth_type == "oauth":
+            return False
+        return status in (401, 403) if self._sends_header_credentials else status == 401
 
     def _credentials_rejection(self, handshake_before) -> Optional[McpCredentialsRejectedError]:
         if not self._credentials_rejection_recorded() or self.initialize_result is not handshake_before:
             return None
-        return _credentials_rejected_error(self.name, self._http_rejection)
+        return _credentials_rejected_error(self.name, self._http_rejection, sent=self._sends_header_credentials)
 
     async def _serve_sse(self, common: tuple, connect_timeout: float, handshake_before, *, read_timeout: Optional[float] = None):
         try:
@@ -1228,8 +1249,10 @@ class MCPServerTask:
         self._resolved_identity = _registration._identity_digest(inputs)
         command, safe_env, stdio_cwd = inputs
         command, args = await _preflight_stdio_command(self.name, command, config.get("args", []))
+        spawn_id = uuid4().hex
         server_params = StdioServerParameters(
-            command=command, args=args, env=safe_env or None, cwd=stdio_cwd, encoding_error_handler="replace",
+            command=command, args=args, env={**(safe_env or {}), _lifecycle._STDIO_SPAWN_ID: spawn_id},
+            cwd=stdio_cwd, encoding_error_handler="replace",
         )
         try:
             from hermes_cli.process_identity import attach_self_to_kill_on_close_job  # health: allow PLC0415 -- Windows-only lazy helper
@@ -1237,13 +1260,15 @@ class MCPServerTask:
         except Exception:
             logger.debug("job-object self-attach failed before stdio spawn", exc_info=True)
         await asyncio.to_thread(_lifecycle._kill_orphaned_mcp_children)
-        pids_before = _lifecycle._snapshot_child_pids()
         new_pids: set = set()
         _write_stderr_log_header(self.name)
         stderr = _StderrTee(_get_mcp_stderr_log())
         try:
-            async with stdio_client(server_params, errlog=stderr.sink) as (read_stream, write_stream):
-                new_pids = _lifecycle._filter_mcp_children(_lifecycle._snapshot_child_pids() - pids_before)
+            async with AsyncExitStack() as transport:
+                pids_before = _lifecycle._snapshot_child_pids()
+                read_stream, write_stream = await transport.enter_async_context(
+                    stdio_client(server_params, errlog=stderr.sink))
+                new_pids = await asyncio.to_thread(_lifecycle._stdio_spawn_pids, pids_before, spawn_id)
                 if new_pids:
                     _track_spawned_children(self.name, new_pids)
                 self._stdio_child_pids = set(new_pids)

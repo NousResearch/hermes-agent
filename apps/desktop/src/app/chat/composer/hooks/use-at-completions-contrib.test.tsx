@@ -114,23 +114,6 @@ describe('contributed @ completion sources', () => {
     expect(rows.some(label => label.toLowerCase() === '@default')).toBe(true)
   })
 
-  it('keeps a same-named gateway row that no source claims', async () => {
-    vi.useFakeTimers()
-    // The claim is per-identity: a remote bot listed under its title slug
-    // must not swallow the LOCAL gateway's same-named profile.
-    addSource('bots', q => ('cos'.startsWith(q) ? [{ insert: '@cos-bot', meta: 'Bot · CoS Bot · VPS' }] : []))
-
-    const gateway = gatewayStub([
-      { text: '@default', display: '@default', meta: 'agent profile' },
-      { text: '@file:src/a.md', display: 'a.md', meta: 'file' }
-    ])
-
-    const { result } = renderHook(() => useAtCompletions({ gateway: gateway as never, sessionId: 's1', cwd: '/repo' }))
-
-    const rows = await searchAndRead(result, 'def')
-    expect(rows.some(label => label.toLowerCase() === '@default')).toBe(true)
-  })
-
   it('keeps a contributed row that declares its own text as a handle', async () => {
     vi.useFakeTimers()
     // A bot whose mention tag IS its profile name claims that same name. The

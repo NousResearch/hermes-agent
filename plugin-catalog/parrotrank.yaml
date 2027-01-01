@@ -1,0 +1,20 @@
+name: parrotrank
+title: ParrotRank
+repo: https://github.com/coduy96/parrotrank-skills
+sha: 2df8ec747866578be37afabe1252b000d027c821
+subdir: hermes
+version: "0.5.0"
+description: "Live Google SERP rankings, ChatGPT/Perplexity/Google AI Mode/Gemini citation checks, Core Web Vitals, technical AEO audits, keyword intelligence, and competitor gap analysis through ParrotRank's hosted MCP server (Streamable HTTP at https://mcp.parrotrank.com/mcp, OAuth 2.1 via hermes mcp login parrotrank or Bearer API key; 20 free credits on signup, non-expiring PAYG). Bundles 14 skills covering citation analysis, SEO audits, keyword discovery, content briefs, ranking comparisons, pre-launch checks and traffic recovery. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — hosted ParrotRank MCP connector run by the plugin's author: tool calls go over HTTPS to mcp.parrotrank.com and spend your prepaid ParrotRank credits without a Hermes approval prompt (per-tool ranges are declared in plugin.json). track_site_state changes your saved tracked-domain settings and can run paid checks. The bundled skills load when you ask for ParrotRank; some of them also run the author's aeo-lint and parrotrank npm CLIs locally through npx at pinned versions. The remote tool set is served at runtime and can change without a plugin update."
+maintainer: coduy96
+tier: community
+category: web
+docs_url: https://github.com/coduy96/parrotrank-skills/tree/main/hermes
+image: https://raw.githubusercontent.com/coduy96/parrotrank-skills/2df8ec747866578be37afabe1252b000d027c821/assets/logo.png
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

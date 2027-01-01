@@ -2,6 +2,9 @@ import type { PluginUpdateTranslations } from './types_plugin_update'
 
 /** Copy for updating an installed plugin (Plugins tab): catalog re-pin consent and the security-scan override. */
 export const enPluginUpdate: PluginUpdateTranslations = {
+  capabilitiesTitle: 'Host capabilities',
+  pinInspectionFailed: (pin, reason) => `Could not inspect commit ${pin}: ${reason}`,
+  pinInspectionMismatch: pin => `Commit ${pin} has not been inspected. Retry the review before installing.`,
   folderAccess: {
     title: 'Folder access',
     hint: (name: string) => `${name} can read and change files in these folders. Revoking takes effect at once.`,
@@ -17,6 +20,8 @@ export const enPluginUpdate: PluginUpdateTranslations = {
   },
   updateToPin: (sha: string) => `Update to ${sha}`,
   updateFailed: (name: string) => `Could not update ${name}`,
+  updateDesktopHalfFailed: (name: string, reason: string) =>
+    `${name} was updated in Hermes, but its page in this app was not: ${reason}`,
   updated: (name: string) => `${name} updated to the current catalog pin. Restart the gateway to apply.`,
   updateConsentTitle: (name: string) => `${name} asks for more`,
   updateConsentBody: (name: string, sha: string) =>
@@ -29,5 +34,5 @@ export const enPluginUpdate: PluginUpdateTranslations = {
   updateScanConfirm: 'Update anyway',
   updateScanBlocked: (name: string) =>
     `The security scan blocked the update to ${name} (dangerous verdict). It cannot be overridden.`,
-  updatedGit: (name: string) => `${name} updated to the latest commit.`,
+  updatedGit: (name: string) => `${name} updated to the latest commit.`
 }

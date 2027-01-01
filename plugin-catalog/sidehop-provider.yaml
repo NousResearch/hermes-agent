@@ -1,0 +1,20 @@
+name: sidehop-provider
+repo: https://github.com/SidehopAI/sidehop-hermes-plugin
+sha: 457ae326ca40bf08cb01e1babe962661e3bb3294
+subdir: model-providers/sidehop
+title: "Sidehop"
+description: "Sidehop models (GLM, DeepSeek, Kimi, MiniMax, Qwen, Gemma, GPT OSS and uncensored variants) via the OpenAI-compatible API at api.sidehop.com/v1: live model list from the public /v1/models, minus models without full tool calling, GLM-5.3 as the default. Disclosure — Sidehop is a paid hosted service and this plugin comes from its maker. Your prompts, tool definitions and results, attachments and SIDEHOP_API_KEY go to api.sidehop.com, or to SIDEHOP_BASE_URL if you set it, and usage is charged to your Sidehop account. Hermes also uses Sidehop's gpt-oss-20b for background work such as summaries. The model list includes uncensored models with reduced safety filtering."
+maintainer: hotairbag
+tier: community
+category: models
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/SidehopAI/sidehop-hermes-plugin/blob/457ae326ca40bf08cb01e1babe962661e3bb3294/README.md
+readme: false
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - SIDEHOP_API_KEY

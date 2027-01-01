@@ -179,3 +179,102 @@ describe('sheet behaviour', () => {
     expect($shellSheet.get()).toBeNull()
   })
 })
+
+describe('Esc returns focus to the compact drawer opener (HADESK-999)', () => {
+  it('restores the opener even when a persisted rail/sessions sheet still holds activeElement', async () => {
+    render(<Shell />)
+    const menu = screen.getByRole('button', { name: 'menu' })
+    menu.focus()
+    act(() => openShellSheet('page'))
+    await flushFrame()
+    const panel = screen.getByRole('button', { name: 'default' }).parentElement!
+
+    // The persisted panel is hidden, not unmounted: the browser keeps activeElement on its row.
+    panel.style.display = 'none'
+    expect(globalThis.document.activeElement).not.toBe(globalThis.document.body)
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect($shellSheet.get()).toBeNull()
+    expect(globalThis.document.activeElement).toBe(menu)
+  })
+
+  it('returns focus for the chat combined sessions drawer, whose pane tree owns the Esc close', async () => {
+    const overlay = globalThis.document.createElement('div')
+    overlay.dataset.narrowOverlay = 'sessions'
+    const selected = globalThis.document.createElement('button')
+    selected.setAttribute('aria-current', 'page')
+    selected.textContent = 'Release checklist'
+    overlay.append(selected)
+    globalThis.document.body.append(overlay)
+
+    try {
+      render(<Shell />)
+      const menu = screen.getByRole('button', { name: 'menu' })
+      menu.focus()
+      act(() => $narrowOverlayPaneIds.set(new Set(['sessions'])))
+      await flushFrame()
+      expect(globalThis.document.activeElement).toBe(selected)
+
+      // Real browsers flush microtasks between capture and bubble listeners; close after a microtask
+      // checkpoint to verify the Escape marker survives until narrow-overlays.tsx commits the close.
+      fireEvent.keyDown(window, { key: 'Escape' })
+      await Promise.resolve()
+      act(() => $narrowOverlayPaneIds.set(new Set()))
+
+      expect($narrowOverlayPaneIds.get().size).toBe(0)
+      expect(globalThis.document.activeElement).toBe(menu)
+    } finally {
+      overlay.remove()
+    }
+  })
+
+  it('clears the pane-overlay Escape marker on pointer input when an inner menu kept the drawer open', async () => {
+    const overlay = globalThis.document.createElement('div')
+    overlay.dataset.narrowOverlay = 'sessions'
+    const selected = globalThis.document.createElement('button')
+    selected.setAttribute('aria-current', 'page')
+    selected.textContent = 'Release checklist'
+    overlay.append(selected)
+    globalThis.document.body.append(overlay)
+
+    try {
+      render(<Shell />)
+      const menu = screen.getByRole('button', { name: 'menu' })
+      menu.focus()
+      act(() => $narrowOverlayPaneIds.set(new Set(['sessions'])))
+      await flushFrame()
+
+      fireEvent.keyDown(window, { key: 'Escape' })
+      fireEvent.pointerDown(window)
+      act(() => $narrowOverlayPaneIds.set(new Set()))
+
+      expect(globalThis.document.activeElement).not.toBe(menu)
+    } finally {
+      overlay.remove()
+    }
+  })
+
+  it('does not steal focus on a later navigation click after an inner menu consumed Escape', async () => {
+    render(<Shell />)
+    const menu = screen.getByRole('button', { name: 'menu' })
+    menu.focus()
+    act(() => openShellSheet('page'))
+    await flushFrame()
+
+    const innerConsume = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+      }
+    }
+
+    // Radix menus/dialogs listen on document (before bubbling to window) and preventDefault().
+    globalThis.document.addEventListener('keydown', innerConsume)
+    fireEvent.keyDown(globalThis.document.body, { key: 'Escape' })
+    globalThis.document.removeEventListener('keydown', innerConsume)
+    await Promise.resolve()
+
+    expect($shellSheet.get()).toBe('page')
+    act(() => closeOpenSheet())
+    expect(globalThis.document.activeElement).not.toBe(menu)
+  })
+})

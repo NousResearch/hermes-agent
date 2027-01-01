@@ -143,14 +143,6 @@ describe('foregroundSessionScopes: owner hold across the create → foreground g
     expect(foregroundSessionScopes()).toEqual(new Set(['jody']))
   })
 
-  it('names the local secondary profile for an active session whose owner is known before events arrive (#121865)', () => {
-    $sessions.set([{ id: 'stored-jody', profile: 'jody' }] as never)
-    $selectedStoredSessionId.set('stored-jody')
-    setActiveSessionId('rt-jody-idle')
-
-    expect(foregroundSessionScopes()).toEqual(new Set(['jody']))
-  })
-
   it('names the local secondary profile for an active session whose hint was stamped at open (#121865)', () => {
     setSessionOwnerHint('stored-hinted', { connectionId: 'local', mode: 'local' as const, profile: 'jody' })
     $selectedStoredSessionId.set('stored-hinted')

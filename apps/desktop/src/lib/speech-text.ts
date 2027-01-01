@@ -35,10 +35,16 @@ const HASH_PREFIX_HEX_RE = /\b(?:sha(?:-?256|-?512|-?1|3)?|blake2[ab]?|md5|crc32
 const HEX_RUN_RE = /[0-9a-fA-F]{7,64}/
 const IDENTIFIER_TOKEN_RE = /[A-Za-z0-9_./~@-]+/g
 const DATE_TOKEN_RE = /^\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?$/
+const PHONE_TOKEN_RE = /^(?:1[-.])?\d{3}[-.]\d{3}[-.]\d{4}\.?$/
 
 function isDenseIdentifier(token: string): boolean {
   if (token.includes('@') || DATE_TOKEN_RE.test(token)) {
     return false // email addresses, dates ("2026-09-28", "2026/06/02")
+  }
+
+  if (PHONE_TOKEN_RE.test(token)) {
+    return false // phone numbers ("941-555-8319", "1-800.555.3135"); the two
+    // hyphens ARE the format, not an identifier — TTS backends speak them.
   }
 
   if (/^(?:~\/|\.\.?\/|\/)/.test(token)) {
@@ -296,6 +302,45 @@ export function cutSentences(
   return { sentences, rest }
 }
 
+// A clause ends on , ; : or a spaced dash, followed by whitespace ("1,000" and
+// "well-known" never cut).
+const CLAUSE_CUT_RE = /(?:[,;:，；、]|\s[—–-])\s+/g
+const FIRST_CLAUSE_MIN_WORDS = 4
+const FIRST_CLAUSE_MIN_CHARS = 20
+
+/**
+ * cutSentences, except the reply's FIRST chunk may end at a clause boundary
+ * once it holds at least four words and 20 characters: speech starts on
+ * "Right now in Lisbon," instead of waiting for the whole first sentence.
+ */
+export function cutSpeechChunks(
+  buffer: string,
+  flush: boolean,
+  minSentenceChars: null | number | undefined,
+  firstChunk: boolean
+): { sentences: string[]; rest: string } {
+  const cut = cutSentences(buffer, flush, minSentenceChars)
+
+  if (!firstChunk || cut.sentences.length > 0) {
+    return cut
+  }
+
+  CLAUSE_CUT_RE.lastIndex = 0
+
+  for (let match = CLAUSE_CUT_RE.exec(buffer); match; match = CLAUSE_CUT_RE.exec(buffer)) {
+    const end = match.index + match[0].length
+    const clause = buffer.slice(0, end).trim()
+
+    if (clause.length >= FIRST_CLAUSE_MIN_CHARS && clause.split(/\s+/).length >= FIRST_CLAUSE_MIN_WORDS) {
+      const rest = cutSentences(buffer.slice(end), flush, minSentenceChars)
+
+      return { sentences: [clause, ...rest.sentences], rest: rest.rest }
+    }
+  }
+
+  return cut
+}
+
 /** Incremental wrapper over cutSentences() for the sync (non-streaming
  *  provider) fallback. Deliberately a pure accumulator — like the streaming
  *  session's ingest (voice-playback.ts) — because the reply text it is fed is
@@ -318,10 +363,19 @@ export class IncrementalSpeechSentenceBuffer {
   }
 }
 
+// The agent loop's own status lines ("Operation interrupted: waiting for model response (3s).")
+// land in the reply bubble when a turn is interrupted. They are runtime state, not speech.
+const RUNTIME_STATUS_LINE_RE = /^[ \t]*Operation interrupted\b[^\n]*(?:\n|$)/gim
+
+/** The text without the agent runtime's status lines. */
+export function stripRuntimeStatusLines(text: string): string {
+  return text.replace(RUNTIME_STATUS_LINE_RE, '')
+}
+
 export function sanitizeTextForSpeech(text: string): string {
   // Tables first: their right-align marker is a trailing colon (":-"), and
   // closing colons before the table detector runs would mangle it.
-  const withoutTables = summarizeMarkdownTables(String(text))
+  const withoutTables = summarizeMarkdownTables(stripRuntimeStatusLines(String(text)))
 
   // Close line-final colons BEFORE newlines are flattened: "the regex list:"
   // followed by a code block keeps its colon if this runs after the flatten,

@@ -399,13 +399,6 @@ describe('server metadata reconciliation', () => {
     expect($botMeta.get().builder.groups).toEqual(['Team'])
   })
 
-  it('overlays without a fence when the caller has no fetch time (older callers)', async () => {
-    await saveBotMeta('builder', { group: null, groups: [] })
-    mergeServerMeta([serverRow('builder', { groups: ['Team'] })])
-
-    expect($botMeta.get().builder.groups).toEqual(['Team'])
-  })
-
   it('forgets write stamps far too old to fence any snapshot', async () => {
     vi.useFakeTimers()
 

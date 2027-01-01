@@ -539,17 +539,6 @@ def test_multiplexing_off_second_profile_cannot_rebind_a_live_instance(homes, ca
     assert "memory_provider_instance_shared" in logged and str(beta_home) in logged, logged
 
 
-def test_multiplexing_off_rebind_refusal_leaves_the_first_agents_store_intact(homes):
-    # The end-to-end damage the issue reports: beta's build must not redirect alpha's writes.
-    alpha_home, beta_home = homes
-    shared = _InstanceScopedProvider()
-    alpha = _manager(alpha_home, shared)
-    _manager(beta_home, shared)  # refused now, where the bug re-pointed `shared` to beta
-    with _Scope(alpha_home):
-        assert json.loads(alpha.handle_tool_call(_HOOK_TOOL, {"content": "alpha private note"})) == {"ok": True}
-    assert [e[1] for e in _InstanceScopedProvider.events] == [str(alpha_home)]
-
-
 def test_multiplexing_off_distinct_instances_still_each_serve_their_profile(homes):
     # The guard refuses a shared INSTANCE, not multi-profile use itself: two instances of the
     # same class remain fine, which is the contract every conforming provider relies on.

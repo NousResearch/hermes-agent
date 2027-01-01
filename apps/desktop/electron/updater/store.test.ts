@@ -104,4 +104,13 @@ describe('Microsoft Store update lifecycle', () => {
 
     await expect(broken.apply()).rejects.toThrow('install failed; cancel failed; restore failed')
   })
+
+  it('says it is waiting for background work while the gateways drain before the install', async () => {
+    const { deps, calls } = dependencies()
+    deps.emitProgress = progress => {
+      calls.push(`progress:${progress.stage}`)
+    }
+    await new StoreStrategy(deps).apply()
+    expect(calls).toEqual(['progress:fetch', 'download', 'progress:prepare', 'register', 'teardown', 'progress:restart', 'install', 'quit'])
+  })
 })

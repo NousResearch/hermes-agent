@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 GROUP_METHODS = {
     'groups.capabilities': 'session:read',
     'groups.list': 'session:read',
+    'groups.list_all': 'session:read',
     'groups.state': 'session:read',
     'groups.log': 'session:read',
     'groups.create': 'session:control',
@@ -34,10 +35,14 @@ GROUP_METHODS = {
     'groups.peer.register': 'session:control',
     'groups.peer.invite': 'session:operator',
     'groups.peer.revoke': 'session:operator',
+    # Both use this home's own sign-in to a machine in its saved list.
+    'groups.peer.seat': 'session:operator',
+    'groups.peer.reachable': 'session:operator',
 }
 _FIELDS = {
     'groups.capabilities': set(),
     'groups.list': {'limit', 'offset', 'include_disbanded'},
+    'groups.list_all': {'limit', 'offset', 'include_disbanded'},
     'groups.state': {'room_id', 'include_disbanded'},
     'groups.log': {'room_id', 'since_seq', 'limit', 'include_disbanded'},
     'groups.create': {'room_id', 'name', 'members'},
@@ -54,10 +59,13 @@ _FIELDS = {
     'groups.discard': {'room_id', 'member_id', 'task_id', 'execution_generation'},
     'groups.approve': {'room_id', 'member_id', 'task_id', 'execution_generation',
                        'choice', 'request_id'},
-    'groups.peer.register': {'room_id', 'member_id', 'target_url', 'target_profile', 'grant', 'catalog'},
+    'groups.peer.register': {'room_id', 'member_id', 'target_url', 'target_profile', 'grant', 'catalog',
+                             'connection_id'},
     'groups.peer.invite': {'room_id', 'home_install_id', 'authority_gateway_id', 'authority_epoch',
                            'member_id', 'ttl_seconds', 'status_ttl_seconds'},
     'groups.peer.revoke': {'grant'},
+    'groups.peer.seat': {'room_id', 'member_id', 'connection_id'},
+    'groups.peer.reachable': {'connection_ids', 'profiles'},
     'profiles.list': {'include_sessions'},
 }
 
@@ -94,6 +102,8 @@ async def dispatch_group_control(connection, method, params):
             try:
                 if method in peers.TARGET_METHODS:
                     return peers.dispatch_target(authority, method, supplied)
+                if method == 'groups.list_all':
+                    return _list_all_groups(authority, actor, supplied, host_scope=connection.host_scoped)
                 return _group(authority, actor, method, supplied, host_scope=connection.host_scoped)
             except AuthorityRefusal:
                 raise
@@ -123,6 +133,76 @@ def _store(authority):
     if store is None:
         raise StoreUnavailable('the authority has no storage interface handle')
     return store
+
+
+def _profile_room_rows(sibling, store, subject, include_disbanded) -> list[dict[str, Any]]:
+    from gateway import hosted_rooms as rooms
+    from gateway.owner_identity import same_owner
+
+    # Every page: the merge sorts across profiles, so one capped page could hide older rows.
+    rows: list[dict[str, Any]] = []
+    while True:
+        page = rooms.list_rooms(store, placement='profile', include_disbanded=include_disbanded,
+                                limit=rooms.MAX_ROOM_LIST_LIMIT, offset=len(rows))
+        rows.extend(page)
+        if len(page) < rooms.MAX_ROOM_LIST_LIMIT:
+            break
+    if getattr(sibling, 'hosted_room_service', None) is None:
+        return rows
+    # authorize_room takes an owner claim through a write transaction. Listing must only read.
+    return [room for room in rows if (owner := store.hosted_rooms.owner(room['room_id'])) is not None
+            and same_owner(owner, subject)]
+
+
+def _list_all_groups(authority, actor, params, *, host_scope=False):
+    """Merge the hosted room inventory of the local profiles this gateway serves (host scope only)."""
+    if not host_scope:
+        raise AuthorityRefusal('permission_denied')
+    from gateway import hosted_rooms as rooms
+    from gateway.session_authorities import local_bots, served_profile_name
+
+    limit = rooms._bounded_limit(params.get('limit', rooms.MAX_ROOM_LIST_LIMIT), rooms.MAX_ROOM_LIST_LIMIT)
+    offset = rooms._non_negative(params.get('offset', 0), 'offset')
+    include_disbanded = params.get('include_disbanded', False)
+    runner = getattr(authority, 'runner', None)
+    if getattr(runner, 'session_authorities', None) is None:
+        profiles = [(served_profile_name(authority.profile_id), authority)]
+    else:
+        profiles = [(bot.name, bot.authority) for bot in local_bots(runner)
+                    if not bot.problem and not bot.retiring]
+
+    newest: dict[str, dict[str, Any]] = {}
+    unread: list[str] = []
+    for profile, sibling in profiles:
+        store = getattr(sibling, 'persistence', None)
+        if store is None:
+            continue
+        try:
+            result = _profile_room_rows(sibling, store, actor.subject, include_disbanded)
+        except Exception:  # health: allow BLE001 -- one broken profile must not hide the others
+            logger.warning('groups.list_all could not read rooms for profile %s', profile, exc_info=True)
+            unread.append(profile)
+            continue
+        for room in result:
+            room_id = room['room_id']
+            previous = newest.get(room_id)
+            if previous is None or room['updated_at'] > previous['updated_at']:
+                newest[room_id] = {**room, 'profile': profile}
+    ordered = sorted(newest.values(), key=lambda room: (-room['updated_at'], room['room_id']))
+    end = offset + limit
+    return {'rooms': ordered[offset:end], 'next_offset': end if end < len(ordered) else None,
+            'unread_profiles': unread}
+
+
+def _join_peer(service, actor, method, params):
+    if method == 'groups.peer.seat':
+        if set(params) != _FIELDS[method] or not all(isinstance(v, str) and v for v in params.values()):
+            raise AuthorityRefusal('invalid_params')
+        return service.saved_routes.seat(**params)
+    if params.get('connection_id') is not None and 'session:operator' not in actor.capabilities:
+        raise AuthorityRefusal('permission_denied')
+    from gateway.session_group_peers import register
+    return register(service, params)
 
 
 def _group(authority, actor, method, params, *, host_scope=False):
@@ -177,11 +257,13 @@ def _group(authority, actor, method, params, *, host_scope=False):
             return {'room': service.replace_members(**params, eligible_profiles=homes, refused_profiles=refused)}
         except DiscussionValidationError as exc:
             raise AuthorityRefusal('invalid_params', field='members', detail=str(exc)) from exc
-    if method == 'groups.peer.register':
+    if method == 'groups.peer.reachable':
+        from tui_gateway.hosted_room_saved_routes import reachable
+        return reachable(params)
+    if method in {'groups.peer.register', 'groups.peer.seat'}:
         if service is None:
             raise AuthorityRefusal('runtime_coordination_required')
-        from gateway.session_group_peers import register
-        return register(service, params)
+        return _join_peer(service, actor, method, params)
 
     def capabilities():
         from gateway.session_group_peers import room_link
@@ -192,7 +274,8 @@ def _group(authority, actor, method, params, *, host_scope=False):
         return {'protocol_version': rooms.PROTOCOL_VERSION, 'driver': service is not None,
                 'persistent_process': True, 'authority_gateway_id': gateway_id,
                 'room_link': room_link(authority),
-                'features': ['room_identity', 'monotonic_log', 'replayable_disband', 'peer_renewal_horizon'],
+                'features': ['room_identity', 'monotonic_log', 'replayable_disband', 'peer_renewal_horizon',
+                             'saved_machine_link'],
                 'methods': list(GROUP_METHODS), 'max_log_limit': rooms.MAX_LOG_LIMIT,
                 'seatable_profiles': sorted(name for name in homes if name not in refused)}
 

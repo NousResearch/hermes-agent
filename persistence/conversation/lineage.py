@@ -56,8 +56,8 @@ class LineageAdoption:
 class LineageRepository(Protocol):
     """Lineage walks and the compression write side over one scope's session tree."""
 
-    def publish_compression_child(self, parent_session_id: SessionId, child: CompressionChild, handoff: Sequence[NewMessage], *, compression_lock_holder: Optional[str] = None, require_compression_lease: bool = True, require_lease_refresh: bool = False, lease_ttl_seconds: float = 300.0, watermark: Optional[MessageId] = None, watermark_ceiling: Optional[MessageId] = None) -> tuple[RowStamp, ...]:
-        """End the parent by compression and publish ``child`` carrying ``handoff`` as its transcript, plus the parent's active rows in ``(watermark, watermark_ceiling]`` cloned after it, in one transaction; returns one ``RowStamp`` per handoff row. A lease not held by ``compression_lock_holder`` (refreshed first with ``require_lease_refresh``) raises ``CompressionBusy``; a missing parent, a parent ended deliberately (an automatic end stamp is cleared instead), an empty handoff or a parent closed concurrently raises ``CompressionPublishRefused``; a child id that already exists raises ``Conflict`` on the session."""
+    def publish_compression_child(self, parent_session_id: SessionId, child: CompressionChild, handoff: Sequence[NewMessage], *, compression_lock_holder: Optional[str] = None, require_compression_lease: bool = True, require_lease_refresh: bool = False, lease_ttl_seconds: float = 300.0, watermark: Optional[MessageId] = None, watermark_ceiling: Optional[MessageId] = None, excluded_tail_ids: Optional[Sequence[MessageId]] = None, excluded_tail_uids: Optional[Sequence[str]] = None) -> tuple[RowStamp, ...]:
+        """End the parent by compression and publish ``child`` carrying ``handoff`` as its transcript, plus the parent's active rows in ``(watermark, watermark_ceiling]`` (unbounded above when ``watermark_ceiling`` is ``None``) excluding ``excluded_tail_ids`` and ``excluded_tail_uids``, cloned after it in one transaction; returns one ``RowStamp`` per handoff row. A lease not held by ``compression_lock_holder`` (refreshed first with ``require_lease_refresh``) raises ``CompressionBusy``; a missing parent, a parent ended deliberately (an automatic end stamp is cleared instead), an empty handoff or a parent closed concurrently raises ``CompressionPublishRefused``; a child id that already exists raises ``Conflict`` on the session."""
         ...
 
     def reopen_orphaned_compression(self, session_id: SessionId) -> bool:
@@ -110,6 +110,10 @@ class LineageRepository(Protocol):
 
     def tool_rotation_root(self, session_id: SessionId) -> SessionId:
         """The root of a ``tool``-sourced run's compression chain: climb from the session while it and its parent are both ``tool``-sourced and it would be the parent's compression continuation were it not ``tool``-sourced (no branch, delegate or reset marker naming the parent, parent ended by compression). The input for any other session and for an unknown id."""
+        ...
+
+    def rotation_lineage(self, session_id: SessionId) -> tuple[SessionId, ...]:
+        """``lineage``, except that a ``tool``-sourced run's rotations are one chain: from its ``tool_rotation_root`` forward through each oldest ``tool`` continuation ``tool_rotation_root`` would climb from. ``(session_id,)`` when the session is off that chain; ``()`` for an unknown id."""
         ...
 
     def is_fork_child(self, session_id: SessionId) -> bool:

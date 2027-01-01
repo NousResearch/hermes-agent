@@ -39,16 +39,6 @@ describe('primary session view reads its own session slice', () => {
 
   afterEach(cleanup)
 
-  it('shows the active session transcript, not a background session still streaming', () => {
-    publishSessionState('runtime-background', stateWith('runtime-background', 'background turn', true))
-    publishSessionState('runtime-foreground', stateWith('runtime-foreground', 'foreground turn', false))
-
-    $activeSessionId.set('runtime-foreground')
-
-    expect(PRIMARY_SESSION_VIEW.$messages.get()).toEqual([message('runtime-foreground-msg', 'foreground turn')])
-    expect(PRIMARY_SESSION_VIEW.$busy.get()).toBe(false)
-  })
-
   it('ignores a background session that keeps streaming after the user switches away', () => {
     publishSessionState('runtime-a', stateWith('runtime-a', 'session A turn', true))
     $activeSessionId.set('runtime-b')

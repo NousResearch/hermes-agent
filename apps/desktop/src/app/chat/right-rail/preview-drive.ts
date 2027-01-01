@@ -41,18 +41,22 @@ const KEY_MS = 7
 const WHEEL_STEPS = 12
 const WHEEL_MS = 240
 
-/** Where the pointer was left, so the next glide starts from there instead of
- *  jumping. Module-level because the pointer is a property of the pane, not of
- *  any one action. The origin is a placeholder, not a position — see below. */
-let pointer: DrivePoint = { x: 0, y: 0 }
-let placed = false
+/** Where the pointer was left on each page, so the next glide starts from there
+ *  instead of jumping. Per page, never shared: chats drive their pages at the
+ *  same time, and a scroll must stay over the spot ITS page's pointer is on. */
+const pointers = new WeakMap<PreviewInputHandle, DrivePoint>()
 
-/** Whether the pointer has ever been sent anywhere. Until it has, its notional
- *  spot is the top-left corner, which is a real coordinate a caller can wheel
- *  or click at by accident — so callers that only need it to be SOMEWHERE
- *  sensible have to know the difference. */
-export function pointerPlaced(): boolean {
-  return placed
+/** A placeholder, not a position — see `pointerPlaced`. */
+const ORIGIN: DrivePoint = { x: 0, y: 0 }
+
+const pointerOn = (input: PreviewInputHandle): DrivePoint => pointers.get(input.page ?? input) ?? ORIGIN
+
+/** Whether the pointer has ever been sent anywhere on this page. Until it has,
+ *  its notional spot is the top-left corner, which is a real coordinate a
+ *  caller can wheel or click at by accident — so callers that only need it to
+ *  be SOMEWHERE sensible have to know the difference. */
+export function pointerPlaced(input: PreviewInputHandle): boolean {
+  return pointers.has(input.page ?? input)
 }
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -62,7 +66,7 @@ const easeOut = (t: number) => 1 - Math.pow(1 - t, 3)
 
 /** Walk the pointer to `to`, letting the page hover everything on the way. */
 export async function glideTo(input: PreviewInputHandle, to: DrivePoint): Promise<void> {
-  const from = pointer
+  const from = pointerOn(input)
 
   for (let step = 1; step <= GLIDE_STEPS; step++) {
     const progress = easeOut(step / GLIDE_STEPS)
@@ -75,13 +79,14 @@ export async function glideTo(input: PreviewInputHandle, to: DrivePoint): Promis
     await wait(GLIDE_MS / GLIDE_STEPS)
   }
 
-  pointer = to
-  placed = true
+  pointers.set(input.page ?? input, to)
 }
 
 /** Press and release at the pointer's current spot. `clicks` of 3 selects the
  *  text under it, which is how a field gets cleared without a modifier key. */
 export async function clickAt(input: PreviewInputHandle, clicks = 1): Promise<void> {
+  const pointer = pointerOn(input)
+
   for (let click = 1; click <= clicks; click++) {
     input.send({ button: 'left', clickCount: click, type: 'mouseDown', x: pointer.x, y: pointer.y })
     input.send({ button: 'left', clickCount: click, type: 'mouseUp', x: pointer.x, y: pointer.y })
@@ -94,6 +99,7 @@ export async function clickAt(input: PreviewInputHandle, clicks = 1): Promise<vo
  *  moves the content down, i.e. scrolls UP — so it is the inverse of the number
  *  a caller asks for, and of DOM `WheelEvent.deltaY`. */
 export async function wheelBy(input: PreviewInputHandle, down: number): Promise<void> {
+  const pointer = pointerOn(input)
   let sent = 0
 
   for (let step = 1; step <= WHEEL_STEPS; step++) {

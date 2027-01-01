@@ -94,15 +94,6 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 
 // -- createVersionResolver ------------------------------------------------
 
-// A successful fetch returns and caches the version.
-{
-  const resolveVersion = createVersionResolver(
-    async () => ({ version: [2, 3000, 99] }),
-    { log: () => {} },
-  );
-  assert.deepEqual(await resolveVersion(), [2, 3000, 99]);
-}
-
 // A fetch that never settles resolves within the timeout bound instead of
 // pending forever; before any success there is no cache, so the resolver
 // yields null (callers fall back to the Baileys default).

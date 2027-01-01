@@ -5,7 +5,6 @@ import {
   buildSubagentTree,
   descendantIds,
   flattenTree,
-  fmtCost,
   fmtDuration,
   fmtTokens,
   formatSummary,
@@ -123,15 +122,7 @@ describe('hotnessBucket + peakHotness', () => {
   })
 })
 
-describe('fmtCost + fmtTokens', () => {
-  it('fmtCost handles ranges', () => {
-    expect(fmtCost(0)).toBe('')
-    expect(fmtCost(0.001)).toBe('<$0.01')
-    expect(fmtCost(0.42)).toBe('$0.42')
-    expect(fmtCost(1.23)).toBe('$1.23')
-    expect(fmtCost(12.5)).toBe('$12.5')
-  })
-
+describe('fmtTokens', () => {
   it('fmtTokens handles ranges', () => {
     expect(fmtTokens(0)).toBe('0')
     expect(fmtTokens(542)).toBe('542')

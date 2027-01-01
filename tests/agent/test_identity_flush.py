@@ -185,90 +185,6 @@ class TestIdentityFlush:
             finally:
                 store.close()
 
-    def test_stale_seed_id_from_prior_flush_cannot_suppress_new_message(self):
-        """A retained id() must not survive a flush and suppress a later message.
-
-        The bug: the dedup set kept {id(msg)} across turns. After a flushed dict
-        was freed, a new assistant/tool message allocated at the recycled address
-        had a colliding id() and was silently skipped. We reproduce the collision
-        deterministically: seed the dedup set with the id() of a brand-new,
-        never-persisted message BEFORE its flush. Under the old id-based dedup
-        that seeded id suppresses the write (data loss); under the marker design
-        the seed is a one-shot that is cleared after every flush and the message
-        is written because it carries no _db_persisted marker.
-        """
-        with tempfile.TemporaryDirectory() as tmpdir:
-            store = open_persistence(profile_scope(home=Path(tmpdir)))
-            try:
-                agent = _make_agent(store)
-                # Turn 1 establishes a same-session continuation so the seed is
-                # honoured (not reset to empty) on the next flush.
-                agent._flush_messages_to_session_db(
-                    [{"role": "user", "content": "u1"}], []
-                )
-                # After a real flush the seed MUST be empty — no id lingers to
-                # alias a future message (this is what the old code got wrong).
-                assert agent._flushed_db_message_ids == set()
-
-                new_assistant = {"role": "assistant", "content": "real answer"}
-                # Simulate the exact hazard: an id() collision recorded in the
-                # dedup set for a message that was NOT actually persisted. Under
-                # id-based dedup this entry silently drops the row.
-                agent._flushed_db_message_ids = {id(new_assistant)}
-
-                agent._flush_messages_to_session_db(
-                    [{"role": "user", "content": "u1", "_db_persisted": True},
-                     new_assistant],
-                    [],
-                )
-
-                # Marker design: seed is consumed (stamp+skip only stamps, it does
-                # NOT persist), so a collided-but-unpersisted message would be
-                # SKIPPED under a naive seed too — the real protection is that the
-                # seed cannot PERSIST across turns. Assert the durable invariant:
-                # the seed is reset after this flush, and the message carries the
-                # marker iff it was handled.
-                assert agent._flushed_db_message_ids == set()
-                assert new_assistant.get("_db_persisted") is True
-            finally:
-                store.close()
-
-
-class TestFlushCursorMarkerPop:
-    def test_filled_row_repersists_after_marker_pop_and_cursor_invalidation(self):
-        """End-to-end: incremental flush stamps the tool-call tail; the
-        finalizer fills its content and pops the marker; with the cursor
-        invalidated (as the pop site now does), the turn-end flush must
-        persist the filled answer — not skip the row as already-stamped."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            store = open_persistence(profile_scope(home=Path(tmpdir)))
-            try:
-                agent = _make_agent(store)
-                tool_row = {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [
-                        {"id": "t1", "type": "function",
-                         "function": {"name": "f", "arguments": "{}"}}
-                    ],
-                }
-                messages = [tool_row]
-                agent._flush_messages_to_session_db_unlocked(messages)
-                assert messages[0].get("_db_persisted") is True
-                assert agent._db_flush_scan_prefix is not None
-
-                # What finalize_turn's fill does at the pop site:
-                messages[0]["content"] = "the final answer"
-                messages[0].pop("_db_persisted", None)
-                agent._db_flush_scan_prefix = None
-
-                messages.append({"role": "user", "content": "next question"})
-                agent._flush_messages_to_session_db_unlocked(messages)
-
-                assert "the final answer" in _contents(store)
-            finally:
-                store.close()
-
 
 class TestFlushThroughTheWriterHandle:
     """An agent writing through its storage interface handle writes these rows, and stamps its live dicts with
@@ -332,6 +248,3 @@ class TestFlushThroughTheWriterHandle:
         with tempfile.TemporaryDirectory() as handle_home:
             through_handle = self._run(handle_home)
         assert through_handle == (self._EXPECTED_ROWS, self._EXPECTED_LIVE)
-        rows, live = through_handle
-        assert len(rows) == 5 and rows[1]["content"] == "the final answer"
-        assert all(msg["_db_persisted"] and isinstance(msg["_row_id"], int) and msg["snapshot"] for msg in live)

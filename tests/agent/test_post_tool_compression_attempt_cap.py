@@ -153,9 +153,19 @@ def _run_tool_loop(agent, n_tool_iterations: int):
 
 class TestPostToolCompressionAttemptCap:
     def test_post_tool_gate_waits_for_usage_after_native_checkpoint(self, agent):
-        agent.context_compressor.awaiting_real_usage_after_compression = True
+        """A native checkpoint is captured while its response is built (``build_assistant_message`` arms the
+        latch AFTER that response's usage was recorded), so the post-tool gate must wait for the next response.
+        Arming it before the response instead would be consumed by that response, as a real engine does."""
+        compressor = agent.context_compressor
+        build = agent._build_assistant_message
 
-        result, compress_calls = _run_tool_loop(agent, n_tool_iterations=1)
+        def build_capturing_checkpoint(assistant_message, finish_reason):
+            if finish_reason == "tool_calls":
+                compressor.awaiting_real_usage_after_compression = True  # note_native_compaction_checkpoint
+            return build(assistant_message, finish_reason)
+
+        with patch.object(agent, "_build_assistant_message", side_effect=build_capturing_checkpoint):
+            result, compress_calls = _run_tool_loop(agent, n_tool_iterations=1)
 
         assert result["completed"] is True
         assert compress_calls == []

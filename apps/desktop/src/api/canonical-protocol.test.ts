@@ -264,6 +264,51 @@ test('a message-level branch carries its durable boundary row; a whole-chat bran
   expect(protocol.prepare('session.branch', { session_id: 's' })).toMatchObject({ payload: {} })
 })
 
+test('a branch refused for a live compression lock is not retained for its retry', () => {
+  const protocol = new CanonicalDesktopProtocol()
+  protocol.result('session.resume', { session_id: 's' }, { session_id: 's', revision: 3, execution_generation: 1 })
+  const refused = protocol.prepare('session.branch', { session_id: 's', idempotency_key: 'k', count: 2, through_message_id: 41 })
+  protocol.failure(refused, { data: { reason: 'session_busy', revision: 3 } })
+  // The refusal wrote nothing: the next branch is a new request at the owner's fences, not a replay.
+  const retried = protocol.prepare('session.branch', { session_id: 's', idempotency_key: 'k', count: 2, through_message_id: 41 })
+  expect(retried.request_id).not.toBe(refused.request_id)
+})
+
+test('a refused branch retries once at a fresh revision_conflict, never on stale_generation', () => {
+  const protocol = new CanonicalDesktopProtocol()
+  for (const id of ['s', 'p']) {
+    protocol.result('session.resume', { session_id: id }, { session_id: id, revision: 3, execution_generation: 1 })
+  }
+  const branch = protocol.prepare('session.branch', { session_id: 's' })
+
+  // revision_conflict with the SAME execution generation proves neither /reset nor /compress re-pointed
+  // the transcript: the copied prefix is still there, so one retry at the owner's fresh revision is safe.
+  expect(protocol.retryableFence(branch, { data: { reason: 'revision_conflict', revision: 4, execution_generation: 1 } })).toBe(true)
+  // stale_generation means the target was re-pointed: the boundary must be derived again instead.
+  expect(protocol.retryableFence(branch, { data: { reason: 'stale_generation', revision: 4, execution_generation: 1 } })).toBe(false)
+  expect(protocol.retryableFence(branch, { data: { reason: 'session_busy', revision: 4 } })).toBe(false)
+  expect(protocol.retryableFence(branch, { data: { reason: 'revision_conflict' } })).toBe(false)
+  // A reset moved both fences: the revision alone says nothing, the generation does.
+  expect(protocol.retryableFence(branch, { data: { reason: 'revision_conflict', revision: 4, execution_generation: 2 } })).toBe(false)
+  // A refusal naming no generation cannot prove the copied prefix survived.
+  expect(protocol.retryableFence(branch, { data: { reason: 'revision_conflict', revision: 4 } })).toBe(false)
+
+  // The client's retry path: forget the refused request, prepare a new one at the adopted fences.
+  protocol.failure(branch, { data: { reason: 'revision_conflict', revision: 4, execution_generation: 1 } })
+  const retried = protocol.prepare('session.branch', { session_id: 's' })
+  expect(retried.request_id).not.toBe(branch.request_id)
+  expect(retried.expected_revision).toBe(4)
+  expect(protocol.retryableFence(retried, { data: { reason: 'stale_generation', revision: 5 } })).toBe(false)
+
+  // The legacy stored-parent forms ride the same operation.
+  const stored = protocol.prepare('session.branch_stored', { parent_session_id: 'p' })
+  expect(protocol.retryableFence(stored, { data: { reason: 'revision_conflict', revision: 4, execution_generation: 1 } })).toBe(true)
+  expect(protocol.retryableFence(stored, { data: { reason: 'revision_conflict', revision: 4, execution_generation: 2 } })).toBe(false)
+  const whole = protocol.prepare('session.branch_whole', { parent_session_id: 'p' })
+  expect(protocol.retryableFence(whole, { data: { reason: 'revision_conflict', revision: 4, execution_generation: 1 } })).toBe(true)
+  expect(protocol.retryableFence(whole, { data: { reason: 'stale_generation', revision: 4, execution_generation: 1 } })).toBe(false)
+})
+
 test('mints v4 create, submit and mutation ids where crypto.randomUUID is absent (plain-HTTP LAN origin)', () => {
   const V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
   vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) })
@@ -319,4 +364,16 @@ test('warm session.activate forwards omit_messages onto canonical session.resume
   expect(snapshot.messages).toEqual([])
   expect(snapshot.messages_omitted).toBe(true)
   expect(snapshot.message_count).toBe(140)
+})
+
+test("a voice-only chat's title rides the rename with its voice_chat flag", () => {
+  const protocol = new CanonicalDesktopProtocol()
+  protocol.result('session.resume', { session_id: 's' }, { session_id: 's', revision: 2 })
+  expect(protocol.prepare('session.title', { session_id: 's', title: 'Owls', voice_chat: true })).toMatchObject({
+    operation: 'rename',
+    payload: { title: 'Owls', voice_chat: true }
+  })
+  expect(protocol.prepare('session.archive', { session_id: 's', archived: true, voice_chat: true })).toMatchObject({
+    payload: { archived: true }
+  })
 })

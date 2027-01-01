@@ -69,6 +69,11 @@ export class StoreStrategy implements UpdaterStrategy {
           return { ok: true, updateAvailable: false, mechanism: this.mechanism }
         }
 
+        this.deps.emitProgress({
+          stage: 'prepare',
+          message: 'Waiting for Hermes background work to finish before installing.',
+          percent: null
+        })
         await stop()
         this.deps.emitProgress({
           stage: 'restart',

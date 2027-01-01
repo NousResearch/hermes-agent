@@ -27,25 +27,55 @@ export function SettingsOverview({ children, className }: SettingsOverviewProps)
 }
 
 interface SettingsGroupProps {
-  children: ReactNode
-  title: ReactNode
+  children?: ReactNode
+  /** Omitted, the header still renders for a `description`/`action` on a page whose own H1 names it. */
+  title?: ReactNode
   /** One line under the heading (895:17703 "Messages sent here reach this agent."). */
   description?: ReactNode
   /** Right-aligned note on the heading row ("Saved to this browser", a count). */
   meta?: ReactNode
+  /** Trailing action control on the heading row (a section-wide "Reset all to main"). */
+  action?: ReactNode
   id?: string
 }
 
 /** A titled section (856:3409): shared section header flush on the text edge, 12px to its cards. Classic shows no heading. */
-export function SettingsGroup({ children, description, id, meta, title }: SettingsGroupProps) {
+export function SettingsGroup({ action, children, description, id, meta, title }: SettingsGroupProps) {
   const redesign = usePortalShell()
 
   if (!redesign) {
     return <>{children}</>
   }
 
+  // A page whose route frame already names the section (a Settings sub-page's H1) still needs the
+  // description and its action on a header row; render that row on the same shared classes.
+  if (title === undefined) {
+    const hasHead = Boolean(description || meta !== undefined || action)
+
+    return (
+      <section className="global-settings-section" data-slot="portal-section" id={id}>
+        {hasHead && (
+          <div
+            className="global-settings-section-head-headless flex flex-wrap items-center justify-between gap-3"
+            data-slot="portal-section-head"
+          >
+            {description && <p className="portal-section-description min-w-0">{description}</p>}
+            {(meta !== undefined || action) && (
+              <div className="portal-section-trailing shrink-0">
+                {meta !== undefined && <span className="portal-section-meta">{meta}</span>}
+                {action}
+              </div>
+            )}
+          </div>
+        )}
+        {children}
+      </section>
+    )
+  }
+
   return (
     <PageSection
+      action={action}
       className="global-settings-section"
       description={description}
       headerClassName="global-settings-section-head"

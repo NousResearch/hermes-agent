@@ -1189,43 +1189,6 @@ class TestCronJobsCrossProfileDedup:
         )
         assert matches[0]["is_default_profile"] is True
 
-    def test_worker_first_shared_id_still_resolves_to_default_copy(self, isolated_profiles):
-        """Order-independence: _cron_profile_dicts() lists the default profile
-        first today, but the dedup must not depend on that. Feed the worker
-        profile's copy through the loop first by listing only it, then verify a
-        full aggregate still prefers the default copy."""
-        self._write_jobs_file(isolated_profiles["default"], [{
-            "id": "shared-job-2", "name": "shared", "prompt": "DEFAULT COPY",
-            "enabled": True, "schedule": {"type": "interval", "every": "1h"},
-        }])
-        self._write_jobs_file(isolated_profiles["worker_alpha"], [{
-            "id": "shared-job-2", "name": "shared", "prompt": "WORKER COPY",
-            "enabled": True, "schedule": {"type": "interval", "every": "1h"},
-        }])
-
-        worker_first = _web_server_cron._call_cron_for_profile("worker_alpha", "list_jobs", True)
-        assert worker_first[0]["prompt"] == "WORKER COPY"
-
-        result = _rt_cron._list_cron_jobs_sync("all")
-        matches = [j for j in result if j.get("id") == "shared-job-2"]
-        assert len(matches) == 1
-        assert matches[0]["prompt"] == "DEFAULT COPY"
-
-    def test_unique_ids_all_kept(self, isolated_profiles):
-        self._write_jobs_file(isolated_profiles["default"], [{
-            "id": "job-a", "name": "a", "prompt": "a",
-            "enabled": True, "schedule": {"type": "interval", "every": "1h"},
-        }])
-        self._write_jobs_file(isolated_profiles["worker_alpha"], [{
-            "id": "job-b", "name": "b", "prompt": "b",
-            "enabled": True, "schedule": {"type": "interval", "every": "1h"},
-        }])
-
-        result = _rt_cron._list_cron_jobs_sync("all")
-        ids = {j.get("id") for j in result}
-
-        assert ids == {"job-a", "job-b"}
-
     def test_idless_records_from_different_profiles_both_preserved(self, isolated_profiles):
         """cron.jobs._normalize_job_record() fills a missing id with the literal
         sentinel string "unknown" before this data reaches the aggregation

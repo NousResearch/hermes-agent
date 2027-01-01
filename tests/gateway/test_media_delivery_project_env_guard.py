@@ -23,16 +23,20 @@ from gateway.platforms.base import BasePlatformAdapter, validate_media_delivery_
 from agent import file_safety
 
 
-def test_dotenv_basename_has_no_suffix():
-    # Reachability of the extensionless ``MEDIA:`` branch hinges on this pathlib
-    # fact: a leading-dot name has no suffix, so ``.env`` / ``.envrc`` are
-    # extensionless and take the branch that calls validate_media_delivery_path.
-    # Verified empirically, not from memory.
-    assert Path("/home/u/app/.env").suffix == ""
-    assert Path("/home/u/app/.envrc").suffix == ""
-    # A real extension is still detected, so ``.env.production`` is NOT
-    # extensionless and does not reach that branch (scope caveat).
-    assert Path("/home/u/app/.env.production").suffix == ".production"
+@pytest.mark.parametrize("basename", file_safety.HOME_CREDENTIAL_FILES)
+def test_media_skips_home_credentials(tmp_path, monkeypatch, basename):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr("gateway.media_policy.media_delivery_strict", lambda: False)
+    project = tmp_path / "project"
+    project.mkdir()
+    for directory in (tmp_path, project):
+        (directory / basename).write_text("fixture")
+
+    media, _ = BasePlatformAdapter.extract_media(
+        f"MEDIA:{tmp_path / basename}\nMEDIA:{project / basename}\n"
+    )
+    assert [Path(path) for path, _ in media] == [(project / basename).resolve()]
 
 
 @pytest.mark.parametrize("basename", [".env", ".envrc"])

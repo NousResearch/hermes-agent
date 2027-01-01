@@ -4,6 +4,8 @@ Covers both driver generations: 0.21-era schemas that accept element_index besid
 0.3x+/0.5x strict schemas that accept only element_token (#134857, #135872)."""
 from __future__ import annotations
 
+import pytest
+
 
 class TestElementTokenAttachment:
     """Surface 6 (NousResearch/hermes-agent#47072): trycua/cua#1961 added
@@ -148,3 +150,152 @@ class TestElementTokenAttachment:
 
         # Stale 99 token is gone; only the two new tokens remain.
         assert backend._snapshot_tokens == {1: "snap2:1", 2: "snap2:2"}
+
+
+class TestForegroundElementMovedSinceCapture:
+    """Foreground element input is delivered at the position the capture saw. It only carries a token minted by a
+    repeat of the capture's request for the same window, behind the lease fence and after any focus change, in
+    which every addressed index still shows the row the ORIGINAL capture observed; anything else is refused before
+    input and disarms the target."""
+
+    LEFT, RIGHT = (308, 531, 180, 40), (508, 531, 180, 40)
+    INPUT = ("click", "drag", "scroll", "set_value")
+
+    def _backend(self, *reads, focus_relayout=False, window_bounds=None):
+        """``reads``: per get_window_state call (capture first), rows by index as (role, label, bounds), or an
+        Exception to raise."""
+        from unittest.mock import MagicMock
+        from tools.computer_use.cua_backend import CuaDriverBackend
+
+        backend = CuaDriverBackend()
+        backend._session = MagicMock()
+        backend._session.supports_input_property = lambda tool, prop: prop in {
+            "delivery_mode", "element_index", "element_token", "include_screenshot", "query"}
+        backend._session.supports_capability = lambda cap, tool=None: False
+        backend._session.supports_input_value = lambda tool, prop, value: prop in {"tree_format", "timeout_ms"}
+        backend._session._has_tool = lambda name: True
+        frames = iter(enumerate(reads, start=1))
+        self.reads = []
+        self.window_bounds = list(window_bounds or ({"x": 0, "y": 0, "width": 900, "height": 600},))
+
+        def fake_call_tool(name, args):
+            if name == "list_windows":
+                return {"data": "", "isError": False, "structuredContent": {"windows": [{
+                    "app_name": "GammaApp.exe", "pid": 9, "window_id": 1, "is_on_screen": True,
+                    "title": "CUA9 Gamma", "z_index": 0}]}}
+            if name == "bring_to_front":
+                assert len(self.reads) == 1, "focus must not follow a pre-focus re-read"
+                self.focused = True
+            if name == "get_window_state":
+                self.reads.append(dict(args))
+                n, rows = next(frames)
+                if focus_relayout and not getattr(self, "focused", False) and len(self.reads) > 1:
+                    raise AssertionError("re-read before focus")
+                if isinstance(rows, Exception):
+                    raise rows
+                return {"data": "", "isError": False, "images": [], "image_mime_types": [], "structuredContent": {
+                    "pid": 9, "window_id": 1, "snapshot_id": f"s{n}", "window_bounds": self.window_bounds.pop(0) if len(self.window_bounds) > 1 else self.window_bounds[0], "truncated": False, "elements_complete": True,
+                    "total_element_count": len(rows), "returned_element_count": len(rows), "elements": [
+                        {"element_index": i, "role": role, "label": label, "element_token": f"s{n}:{i}",
+                         "frame": dict(zip("xywh", bounds))} for i, (role, label, bounds) in enumerate(rows)]}}
+            return {"data": "ok", "isError": False, "structuredContent": None}
+
+        backend._session.call_tool.side_effect = fake_call_tool
+        return backend
+
+    def _inputs(self, backend):
+        return [c.args for c in backend._session.call_tool.call_args_list if c.args[0] in self.INPUT]
+
+    def test_only_a_verified_unmoved_control_gets_a_fresh_token(self):
+        a, b, c = ("Button", "Left Btn", self.LEFT), ("Button", "Right Btn", self.RIGHT), ("Button", "Delete", self.RIGHT)
+        backend = self._backend([a, b], [a, c], [a, c])
+        backend.capture(mode="ax")
+        assert backend.click(element=0, delivery_mode="foreground").ok
+        [(_, sent)] = self._inputs(backend)
+        assert sent["element_index"] == 0 and sent["element_token"] == "s2:0"
+        assert self.reads[1] == self.reads[0]  # the capture's own request: a screenshot iff it took one
+        # B became C at the same index: neither the superseded token nor a bare index is usable.
+        assert backend._snapshot_tokens == {0: "s2:0"}
+        assert backend.click(element=1).code == "stale_element"
+        # A foreground action on B compares against the capture's row, not the last re-read.
+        refused = backend.click(element=1, delivery_mode="foreground")
+        assert refused.code == "stale_element" and "No input was sent" in refused.message
+        from tools.computer_use.tool import _classify_action_result
+        verdict = _classify_action_result(refused)  # never steer a coordinate retry at the old position
+        assert verdict["decision"] == "verify_fresh_state" and "No input was sent" in verdict["hint"]
+        # The refusal disarms the target: no later index or point reuses the stale map.
+        assert not backend.set_value("x", element=1).ok and not backend.click(x=1, y=1).ok
+        assert len(self._inputs(backend)) == 1
+
+    @pytest.mark.parametrize("case", ["moved", "role", "label", "vanished", "read_failed", "foreign_window",
+                                      "relayout_on_focus", "drag_frameless_endpoint", "drag_moved_endpoint",
+                                      "scroll_moved", "lease_moved_during_read", "window_resized"])
+    def test_refused_before_any_input(self, case):
+        from bots.desktop.lease import HumanHasControl
+        a = ("Button", "Left Btn " + "x" * 400, self.LEFT)
+        b = ("Button", "Target", self.RIGHT)
+        changed = {"moved": ("Button", a[1], self.RIGHT), "role": ("Link", a[1], self.LEFT),
+                   "label": ("Button", "Delete", self.LEFT)}
+        reads = {"vanished": ([a, b], [b]), "read_failed": ([a, b], RuntimeError("secret window text")),
+                 "drag_frameless_endpoint": ([a, ("Button", "Target", (0, 0, 0, 0))],),
+                 "drag_moved_endpoint": ([a, b], [a, ("Button", "Target", self.LEFT)]), "window_resized": ([a, b], [a, b]),
+                 }.get(case, ([a, b], [changed.get(case, changed["moved"]), b]))
+        backend = self._backend(*reads, focus_relayout=case == "relayout_on_focus", **(
+            {"window_bounds": ({"x": 0, "y": 0, "width": 900, "height": 600}, {"x": 0, "y": 0, "width": 700, "height": 600})}
+            if case == "window_resized" else {}))
+        backend.capture(mode="ax")
+        state = {"epoch": 0}
+        backend.input_fence = lambda: (_ for _ in ()).throw(HumanHasControl("x")) if state["epoch"] else None
+        if case == "foreign_window":
+            backend._call_capture_tool = lambda n, a: {"structuredContent": {"pid": 9, "window_id": 2, "elements": []}}
+        if case == "lease_moved_during_read":
+            read = backend._call_capture_tool
+            backend._call_capture_tool = lambda *a: (state.update(epoch=1), read(*a))[1]
+            with pytest.raises(HumanHasControl):
+                backend.click(element=0, delivery_mode="foreground")
+        else:
+            act = {"drag_frameless_endpoint": lambda: backend.drag(from_element=0, to_element=1, delivery_mode="foreground"),
+                   "drag_moved_endpoint": lambda: backend.drag(from_element=0, to_element=1, delivery_mode="foreground"),
+                   "scroll_moved": lambda: backend.scroll(direction="down", element=0, delivery_mode="foreground"),
+                   "relayout_on_focus": lambda: backend.click(element=0, delivery_mode="foreground", bring_to_front=True),
+                   }.get(case, lambda: backend.click(element=0, delivery_mode="foreground"))
+            result = act()
+            assert result.code == "stale_element" and len(result.message) < 200 and "secret" not in result.message
+            assert backend._active_window_id is None  # disarmed until a fresh capture
+        assert self._inputs(backend) == []
+
+    def test_filtered_press_capture_is_reread_with_the_same_request(self):
+        row = ("Button", "Save", self.LEFT)
+        backend = self._backend([row], [row])
+        backend.capture_for_press(pid=9, window_id=1, app="GammaApp.exe", label="Save")
+        assert backend.click(element=0, delivery_mode="foreground").ok
+        capture, reread = self.reads
+        assert capture["query"] == "Save" and capture["timeout_ms"] == 4000 and reread == capture
+
+    def test_replaced_tokenless_sibling_cannot_be_clicked_or_dragged(self):
+        from tools.computer_use.backend import UIElement
+        from tools.computer_use.cua_backend import CuaDriverBackend
+        from tools.computer_use.cua_backend_input import _matching_rows
+
+        original = {i: UIElement(i, "button", label, bounds) for i, (label, bounds) in enumerate(
+            [("A", self.LEFT), ("B", self.RIGHT), ("Row6", (0, 0, 0, 0))])}
+        current = {**original, 1: UIElement(1, "button", "Delete", self.RIGHT)}
+        matches = _matching_rows(original, current, None)
+        assert set(matches) == {0, 2}
+        backend = CuaDriverBackend()
+        backend._set_active_target({"pid": 9, "window_id": 1})
+        backend._invalidated_indices = original.keys() - matches.keys()
+        assert backend.click(element=1).code == "stale_element"
+        for start, end in [(0, 1), (1, 0)]:
+            assert backend.drag(from_element=start, to_element=end).code == "stale_element"
+        backend._set_active_target({"pid": 9, "window_id": 1})
+        assert not backend._invalidated_indices
+
+    def test_unpositioned_control_keeps_the_driver_element_action(self):
+        """A row with no on-screen bounds (scrolled out) is acted on by the driver itself, never at a point: it goes
+        with the capture token and no re-read, as before (live on cua-driver 0.76.3: ax_fg path)."""
+        backend = self._backend([("Button", "Row6", (0, 0, 0, 0))])
+        backend.capture(mode="ax")
+        assert backend.click(element=0, delivery_mode="foreground").ok
+        [(_, sent)] = self._inputs(backend)
+        assert sent["element_token"] == "s1:0" and len(self.reads) == 1

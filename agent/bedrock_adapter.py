@@ -10,6 +10,7 @@ import base64
 import importlib
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -190,14 +191,18 @@ def _cached_client(cache: dict[tuple[str, Optional[float]], Any], service: str, 
     return client
 
 
-def _get_bedrock_runtime_client(region: str, model: Optional[str] = None):
+def _get_bedrock_runtime_client(region: str, model: Optional[str] = None, stream_stale: Optional[float] = None):
     """The ``bedrock-runtime`` client for *region* whose read timeout is *model*'s configured
     request timeout (``providers.bedrock.models.<model>.timeout_seconds`` over
     ``providers.bedrock.request_timeout_seconds``). Resolved per call, so a model switch or a
-    fallback to another Bedrock model gets that model's budget, not the one the session started with."""
-    from hermes_cli.timeouts import get_provider_request_timeout
-    return _cached_client(_bedrock_runtime_client_cache, "bedrock-runtime", region,
-                          read_timeout=get_provider_request_timeout("bedrock", model))
+    fallback to another Bedrock model gets that model's budget, not the one the session started with.
+    A stream passes its stale deadline as *stream_stale*: a profile's default never ends it sooner."""
+    from hermes_cli.timeouts import get_provider_request_timeout, get_stream_read_timeout
+    read = get_provider_request_timeout("bedrock", model)
+    if read is not None and stream_stale is not None and math.isfinite(stream_stale):
+        # Whole 5-minute steps: a run budget moves the deadline on every call, and each timeout is a cached client.
+        read = get_stream_read_timeout("bedrock", model, read, stale=math.ceil(stream_stale / 300) * 300.0, local=False)
+    return _cached_client(_bedrock_runtime_client_cache, "bedrock-runtime", region, read_timeout=read)
 
 
 def _get_bedrock_control_client(region: str):

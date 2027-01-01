@@ -69,14 +69,14 @@ async def test_internal_events_bypass_hook(monkeypatch):
 
     called = {"count": 0}
 
-    def _fake_hook(name, **kwargs):
+    async def _fake_hook(name, **kwargs):
         called["count"] += 1
         return [{"action": "skip"}]
 
     async def _capture(event, source, _quick_key, _run_generation):
         return "ok"
 
-    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", _fake_hook)
+    monkeypatch.setattr("hermes_cli.plugins.ainvoke_hook", _fake_hook)
 
     runner, _adapter = _make_runner(Platform.WHATSAPP)
     runner._handle_message_with_agent = _capture
@@ -87,39 +87,6 @@ async def test_internal_events_bypass_hook(monkeypatch):
     # Even though the hook would say skip, internal events bypass it.
     await runner._handle_message(event)
     assert called["count"] == 0
-
-@pytest.mark.asyncio
-async def test_hook_fires_without_session_store_attribute(monkeypatch):
-    """A runner missing session_store still delivers the event to plugins.
-
-    Regression: the hook kwargs read ``self.session_store`` directly, so a
-    partially-initialized runner raised AttributeError inside the dispatch
-    try-block — the hook never fired, and every message logged
-    "pre_gateway_dispatch invocation failed: 'GatewayRunner' object has no
-    attribute 'session_store'". Plugins must receive the event (with
-    session_store=None) instead.
-    """
-    _clear_auth_env(monkeypatch)
-
-    seen = {}
-
-    async def _fake_hook(name, **kwargs):
-        if name == "pre_gateway_dispatch":
-            seen["session_store"] = kwargs.get("session_store", "MISSING")
-            return [{"action": "skip", "reason": "plugin-handled"}]
-        return []
-
-    # The inbound path awaits the hook, so the seam is the async entry point.
-    monkeypatch.setattr("hermes_cli.plugins.ainvoke_hook", _fake_hook)
-
-    runner, adapter = _make_runner(Platform.WHATSAPP)
-    del runner.session_store
-
-    result = await runner._handle_message(_make_event("hi"))
-    assert result is None
-    # Hook actually fired (skip short-circuited before auth) with a None store.
-    assert seen == {"session_store": None}
-    adapter.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -250,8 +217,6 @@ async def test_webhook_delivery_fires_the_hook_once_at_ingress_before_commit():
     before anything ran. Receipt-only ingress (``admit_producer``) must keep that: a skip commits
     nothing, a rewrite is what gets committed and executed, the real drain's execution does not
     fire it again, and a provider retry of a committed delivery is not offered again."""
-    import hashlib
-    import hmac
     import json
 
     from aiohttp import web
@@ -259,7 +224,7 @@ async def test_webhook_delivery_fires_the_hook_once_at_ingress_before_commit():
 
     from gateway.platforms.webhook import WebhookAdapter
     from hermes_cli.plugins import get_plugin_manager
-    from tests.gateway.fixtures.webhook_route_authority import mount_authority
+    from tests.gateway.fixtures.webhook_route_authority import mount_authority, standard_webhook_headers
     from tests.waiting import async_wait_until
 
     fired = []
@@ -282,9 +247,8 @@ async def test_webhook_delivery_fires_the_hook_once_at_ingress_before_commit():
 
     async def post(client, text, delivery_id):
         body = json.dumps({"text": text}).encode()
-        signature = "sha256=" + hmac.new(b"owned-secret", body, hashlib.sha256).hexdigest()
-        return await client.post("/webhooks/fixture", data=body, headers={
-            "X-GitHub-Delivery": delivery_id, "X-Hub-Signature-256": signature})
+        return await client.post("/webhooks/fixture", data=body,
+                                 headers=standard_webhook_headers("owned-secret", delivery_id, body))
 
     async with TestClient(TestServer(app)) as client:
         runner = adapter._message_handler.__self__
@@ -337,14 +301,13 @@ def _webhook_app(prompt="{text}"):
 
 
 async def _post_webhook(client, text, delivery_id):
-    import hashlib
-    import hmac
     import json
 
+    from tests.gateway.fixtures.webhook_route_authority import standard_webhook_headers
+
     body = json.dumps(text if isinstance(text, dict) else {"text": text}).encode()
-    signature = "sha256=" + hmac.new(b"owned-secret", body, hashlib.sha256).hexdigest()
-    return await client.post("/webhooks/fixture", data=body, headers={
-        "X-GitHub-Delivery": delivery_id, "X-Hub-Signature-256": signature})
+    return await client.post("/webhooks/fixture", data=body,
+                             headers=standard_webhook_headers("owned-secret", delivery_id, body))
 
 
 @pytest.mark.asyncio

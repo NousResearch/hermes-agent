@@ -21,12 +21,14 @@ describe('stepReasoningEffort', () => {
     expect(stepReasoningEffort('none', -1)).toBe('none')
   })
 
-  it('never steps into the expensive tiers (max/ultra stay behind the menu)', () => {
+  it('never steps into the expensive tiers (max/ultra/persistent stay behind the menu)', () => {
     // From an expensive tier, stepping down rejoins the ladder at xhigh; up is
     // a no-op (callers compare and skip the RPC).
     expect(stepReasoningEffort('max', -1)).toBe('xhigh')
     expect(stepReasoningEffort('ultra', -1)).toBe('xhigh')
+    expect(stepReasoningEffort('persistent', -1)).toBe('xhigh')
     expect(stepReasoningEffort('max', 1)).toBe('max')
+    expect(stepReasoningEffort('persistent', 1)).toBe('persistent')
     // The ladder's top clamps — stepping up from xhigh never crosses into max.
     expect(stepReasoningEffort('xhigh', 1)).toBe('xhigh')
   })

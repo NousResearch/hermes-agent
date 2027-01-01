@@ -12,6 +12,7 @@ backstop for a model that ignores it (#96247).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 from collections import deque
@@ -21,7 +22,7 @@ from typing import Any, Mapping
 from utils import safe_json_loads
 from tools.results import (
     GUARDRAIL_REFUSAL_KEY, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited,
-    tool_may_have_side_effect)
+    is_user_decline, tool_may_have_side_effect)
 from agent.tool_dispatch_helpers import _append_subdir_hint_to_multimodal
 from session_rules.turns import _is_multimodal_tool_result
 
@@ -238,7 +239,7 @@ def classify_tool_failure(tool_name: str, result: str | None) -> tuple[bool, str
     # ``"error"`` for the model's benefit -- exactly what the substring test below keys
     # on -- but nothing failed; counting it lets the cheap refusal feed the streak that
     # fires the next, harder one. Mirrored in ``agent.display._detect_tool_failure``.
-    if is_guardrail_refusal(result):
+    if is_guardrail_refusal(result) or is_user_decline(result):
         return False, ""
 
     if tool_name == "terminal":
@@ -367,6 +368,8 @@ class ToolCallGuardrailController:
         self._identical_streak_result_hash: str = ""
         self._identical_streak_count: int = 0
         self._identical_streak_first_call_id: str = ""
+        self._identical_streak_result_len: int = 0
+        self._identical_streak_body_dropped = False  # context reduction removed the result a stub would name
         # Batch-cycle loop breaker (port of can1357/oh-my-pi#10521): sequence of
         # (signature, result_hash, repeatable) for every observed call this turn, so a repeating
         # multi-call cycle (A,B,A,B,...) is caught even though it resets the consecutive streak above.
@@ -545,6 +548,8 @@ class ToolCallGuardrailController:
         if is_plain_str and (signature, result_hash) == (self._identical_streak_sig, self._identical_streak_result_hash):
             self._identical_streak_count += 1
         else:
+            self._identical_streak_body_dropped = False
+            self._identical_streak_result_len = len(result) if is_plain_str else 0
             # New streak; non-string (multimodal) results never form one.
             self._identical_streak_sig = signature if is_plain_str else None
             self._identical_streak_result_hash = result_hash
@@ -586,7 +591,11 @@ class ToolCallGuardrailController:
 
         stub = None
         if is_plain_str and count >= 2 and not failed and len(result) >= IDENTICAL_RESULT_STUB_MIN_CHARS:
-            stub = self._build_result_reference_stub(tool_name, args)
+            if self._identical_streak_body_dropped:  # deliver this one whole; later repeats refer to it
+                self._identical_streak_body_dropped = False
+                self._identical_streak_first_call_id = tool_call_id or ""
+            else:
+                stub = self._build_result_reference_stub(tool_name, args)
         if steer is not None:
             notice = toolguard_note(steer)  # the steer supersedes the advisory notice it escalates
         return IdenticalCallObservation(notice=notice, stub=stub, kind=kind, steer=steer)
@@ -624,6 +633,23 @@ class ToolCallGuardrailController:
                 # A constant sub-cycle would already have fired at a smaller period.
                 return period, laps
         return None
+
+    def release_dropped_result(self, messages: list[dict[str, Any]] | None = None) -> None:
+        """After context reduction: when the result a stub would name is no longer whole in *messages*
+        (None: nothing earlier is replayed), the next identical one is delivered whole. A result saved to
+        a file keeps its stub, which names the file. Loop counters are kept, so repeating a call across
+        compactions is still steered."""
+        first_id = self._identical_streak_first_call_id
+        sig, size = self._identical_streak_sig, self._identical_streak_result_len
+        if sig is None or size < IDENTICAL_RESULT_STUB_MIN_CHARS or first_id in self._persisted_result_paths:
+            return
+        # The guard may append guidance to the original result. Compare the body, not just its size.
+        self._identical_streak_body_dropped = not any(
+            m.get("role") == "tool" and m.get("tool_call_id") == first_id
+            and isinstance(m.get("content"), str) and len(m["content"]) >= size
+            and _result_hash(m["content"][:size], sig.tool_name) == self._identical_streak_result_hash
+            for m in messages or () if first_id and isinstance(m, dict)
+        )
 
     def record_persisted_result(self, tool_call_id: str, file_path: str) -> None:
         """Remember the spillover path a persisted result was saved to."""
@@ -667,7 +693,7 @@ class ToolCallGuardrailController:
 def toolguard_synthetic_result(decision: ToolGuardrailDecision) -> str:
     """Build a synthetic role=tool content string for a blocked or steered tool call. A steer is a
     harness refusal (nothing failed), so failure classifiers never count it."""
-    body: dict[str, Any] = {"error": decision.message, "guardrail": decision.to_metadata()}
+    body: dict[str, Any] = {"error": decision.message, "guardrail": decision.to_metadata(), "executed": False}
     if decision.action == "steer":
         body.update({"error": toolguard_note(decision), GUARDRAIL_REFUSAL_KEY: True})
     return json.dumps(body, ensure_ascii=False)
@@ -818,3 +844,21 @@ def _sha256(value: str) -> str:
     # surrogatepass: web-scraped results can carry unpaired UTF-16 surrogates; a
     # strict encode would raise and take down the conversation loop.
     return hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _reset_read_dedup_caches(task_id: str, *, session_id: str = "", agent: Any = None, messages: Any = None) -> None:
+    """Reset file, skill and frame dedup after compaction, retaining mtimes but not stale result references.
+    The first reread can restore missing content; later reads still deduplicate (#84857)."""
+    if agent is not None:
+        with contextlib.suppress(Exception):
+            agent._tool_guardrails.release_dropped_result(messages)
+    with contextlib.suppress(Exception):
+        from tools.builtin.files.tracking import reset_file_dedup
+        reset_file_dedup(task_id)
+    if session_id:
+        with contextlib.suppress(Exception):
+            from tools.computer_use.tool import reset_screenshot_dedup
+            reset_screenshot_dedup(session_id)
+    with contextlib.suppress(Exception):
+        from tools.skills_tool import reset_skill_view_dedup
+        reset_skill_view_dedup(task_id)

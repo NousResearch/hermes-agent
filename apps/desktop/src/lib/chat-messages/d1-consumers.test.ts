@@ -45,7 +45,9 @@ describe('D1 settlement and presentation consumers', () => {
       2
     )
 
-    expect(deriveChangedFiles(normalize(parts))).toEqual([{ path: '/tmp/a.ts', name: 'a.ts', added: 1, removed: 1 }])
+    expect(deriveChangedFiles(normalize(parts))).toEqual([
+      { path: '/tmp/a.ts', diskPath: '/tmp/a.ts', name: 'a.ts', added: 1, removed: 1 }
+    ])
   })
   it('keeps envelope-only todo completion and explicit clearing after normalization', () => {
     const todos = [{ id: 'a', content: 'Do it', status: 'completed' }]

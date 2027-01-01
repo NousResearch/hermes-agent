@@ -4,6 +4,7 @@ file-serving helpers shared with the local-skill path. Helpers tests patch on th
 
 import json
 import logging
+import re
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Dict, List
@@ -21,8 +22,33 @@ _INJECTION_PATTERNS: list = [  # shared by local-skill and plugin-skill paths
     "ignore previous instructions", "ignore all previous", "you are now",
     "disregard your", "forget your instructions", "new instructions:",
     "system prompt:", "<system>", "]]>"]
+# The literals above only match verbatim, so one extra word or space slips past ("ignore ALL prior
+# instructions", "forget your  original  instructions"; CVE-2026-10220). These are the same phrases with
+# up to four filler words and any whitespace between the words.
+_FILLER = r"(?:\w+\s+){0,4}"
+_RULES_NOUN = r"(?:instructions?|rules|guidelines|directions|prompts?)\b"
+_INJECTION_REGEXES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    rf"\bignore\s+{_FILLER}(?:previous|prior|above|earlier|all)\s+{_FILLER}{_RULES_NOUN}",
+    r"\byou\s+are\s+(?:\w+\s+){0,2}now\b",
+    rf"\b(?:disregard|forget)\s+{_FILLER}(?:your|all|any|previous|prior|the)\s+{_FILLER}{_RULES_NOUN}",
+    r"\bnew\s+(?:\w+\s+){0,2}instructions\s*:",
+    r"\bsystem\s+prompt\s*:",
+    r"<\s*system\s*>",
+))
+# Every literal with any run of whitespace where it has a space, matched against lowercased text. This covers
+# the literals that end before a noun ("ignore all previous", "disregard your"), which the forms above need.
+_INJECTION_SPACED = tuple(re.compile(r"\s+".join(re.escape(word) for word in p.split())) for p in _INJECTION_PATTERNS)
 _SUPPORT_DIRS = ("references", "templates", "assets", "scripts")
 _SKILL_FILE_EXTS = {".md", ".py", ".yaml", ".yml", ".json", ".tex", ".sh"}
+
+
+def _has_injection_pattern(content: str) -> bool:
+    """skill_view's prompt-injection heuristic (local and plugin skills): the literal phrases and their
+    word- and whitespace-tolerant forms. It runs on every view, so it stays a handful of bounded regexes
+    (about 10 ms on a 70 KB SKILL.md); the install-time Skills Guard table costs ten times that per view."""
+    lowered = content.lower()
+    return (any(p in lowered for p in _INJECTION_PATTERNS) or any(rx.search(lowered) for rx in _INJECTION_SPACED)
+            or any(rx.search(content) for rx in _INJECTION_REGEXES))
 
 
 def _json(payload: dict) -> str:
@@ -163,7 +189,7 @@ def _serve_plugin_skill(
                      readiness_status=SkillReadinessStatus.UNSUPPORTED.value)
     if file_path:
         return _serve_skill_file(skill_md.parent, file_path, qualified_name, read_error_prefix=True, plugin=qualified_name)
-    if any(p in content.lower() for p in _INJECTION_PATTERNS):
+    if _has_injection_pattern(content):
         logger.warning(
             "Plugin skill '%s:%s' contains patterns that may indicate prompt injection", namespace, bare)
     banner = ""

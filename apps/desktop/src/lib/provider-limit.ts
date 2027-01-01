@@ -53,15 +53,16 @@ export interface UsageWindowView {
   resetMs: null | number
 }
 
-/** The provider's live usage windows (rolled-over ones dropped), tightest first, or null when it
- *  reports none. The first is the one you'll hit first, so it's the one the chip shows. */
+/** The provider's live usage windows (rolled-over ones dropped), in wire order, or null when it
+ *  reports none. The chip picks its representative with {@link tightestUsageWindow}; this order
+ *  is the tooltip's display order, so it must not be re-sorted here. */
 export function usageWindows(provider: ModelOptionProvider, nowMs = Date.now()): null | UsageWindowView[] {
   // A provider-scoped observation describes one credential, never its siblings.
   if (provider.usage?.accounts?.length) {
     return null
   }
 
-  const windows = liveUsageWindows(provider.usage?.windows ?? [], nowMs)
+  const windows = liveUsageViews(provider.usage?.windows ?? [], nowMs)
 
   return windows.length > 0 ? windows : null
 }
@@ -75,12 +76,14 @@ export interface LastKnownUsageView {
 }
 
 /** The provider's last good reading after a failed or throttled refresh (rolled-over windows
- *  dropped), tightest first, or null once it expired. A dated reference only: never a live gauge. */
+ *  dropped), in wire order, or null once it expired. A dated reference only: never a live gauge.
+ *  The chip picks its representative with {@link tightestUsageWindow}; this order is the
+ *  tooltip's display order, so it must not be re-sorted here. */
 export function lastKnownUsage(provider: ModelOptionProvider, nowMs = Date.now()): LastKnownUsageView | null {
   const last = provider.usage?.accounts?.length ? null : provider.usage?.last_known
   const asOfMs = parseMs(last?.as_of)
   const expiresAtMs = parseMs(last?.expires_at)
-  const windows = last ? liveUsageWindows(last.windows, nowMs) : []
+  const windows = last ? liveUsageViews(last.windows, nowMs) : []
 
   return last && asOfMs !== null && expiresAtMs !== null && expiresAtMs > nowMs && windows.length
     ? { asOfMs, expiresAtMs, reason: last.reason, retryAtMs: parseMs(last.retry_at), windows }
@@ -97,7 +100,8 @@ export function lastKnownChangeMs(last: LastKnownUsageView | null): null | numbe
   return Math.min(last.expiresAtMs, ...last.windows.flatMap(w => (w.resetMs === null ? [] : [w.resetMs])))
 }
 
-function liveUsageWindows(windows: ProviderUsageWindow[], nowMs: number): UsageWindowView[] {
+/** Live windows in wire order: non-finite percents and rolled-over resets dropped, nothing sorted. */
+function liveUsageViews(windows: ProviderUsageWindow[], nowMs: number): UsageWindowView[] {
   return windows
     .filter(w => Number.isFinite(w.used_percent))
     .map(w => ({
@@ -106,7 +110,46 @@ function liveUsageWindows(windows: ProviderUsageWindow[], nowMs: number): UsageW
       resetMs: parseMs(w.resets_at)
     }))
     .filter(w => w.resetMs === null || w.resetMs > nowMs)
-    .sort((a, b) => a.remaining - b.remaining)
+}
+
+/** Pool accounts keep their windows tightest-first by remaining: `PoolUsageTip` reads `[0]`. */
+function liveUsageWindows(windows: ProviderUsageWindow[], nowMs: number): UsageWindowView[] {
+  return liveUsageViews(windows, nowMs).sort((a, b) => a.remaining - b.remaining)
+}
+
+/** Tightest-first order for the chip's representative: least remaining, then the earliest
+ *  dated reset (undated windows last, so a null never beats a real reset), then label. */
+function compareTightestUsageWindow(a: UsageWindowView, b: UsageWindowView): number {
+  if (a.remaining !== b.remaining) {
+    return a.remaining - b.remaining
+  }
+
+  if (a.resetMs === null && b.resetMs !== null) {
+    return 1
+  }
+
+  if (a.resetMs !== null && b.resetMs === null) {
+    return -1
+  }
+
+  if (a.resetMs !== null && b.resetMs !== null && a.resetMs !== b.resetMs) {
+    return a.resetMs - b.resetMs
+  }
+
+  return a.label < b.label ? -1 : a.label > b.label ? 1 : 0
+}
+
+/** The window the chip represents: the tightest one, without reordering the tooltip list. */
+export function tightestUsageWindow(windows: readonly UsageWindowView[]): UsageWindowView | null {
+  let tightest: UsageWindowView | null = null
+
+  for (const window of windows) {
+    if (!tightest || compareTightestUsageWindow(window, tightest) < 0) {
+      tightest = window
+    }
+  }
+
+  return tightest
 }
 
 export interface PoolAccountView {

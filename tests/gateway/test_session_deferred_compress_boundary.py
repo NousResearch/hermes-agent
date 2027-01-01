@@ -89,3 +89,35 @@ async def test_queued_compress_always_ends_in_an_outcome(tmp_path, monkeypatch, 
     assert frames[-1][1]['outcome'] == outcome
     usage = [payload['usage']['context_used'] for kind, payload in frames if kind == 'session.usage']
     assert usage == ([0] if outcome == 'compacted' else [])  # the meter clears without waiting for a turn
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('running, outcome', [(False, 'compacted'), (True, 'failed')])
+async def test_queued_compress_on_a_messaging_chat_runs_ahead_of_a_waiting_message(tmp_path, monkeypatch, running, outcome):
+    from gateway import session_deferred_compress as deferred
+    from gateway.config import GatewayConfig, Platform
+    from gateway.run import GatewayRunner
+    from gateway.session import SessionSource
+    from gateway.session_authority import initialize_session_authority
+    from gateway.slash_commands_session import ManualCompressionOutcome
+    from tests.fixtures.storage_seed import seed_messages
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setattr(deferred, '_BUSY_RETRIES', 0)
+    runner = GatewayRunner(GatewayConfig())
+    authority = await initialize_session_authority(runner, profile_id='owned', instance_id='owner')
+    ref = authority.register(SessionSource(platform=Platform.TELEGRAM, chat_id='5150', user_id='u', chat_type='dm'))
+    store, live, frames = authority.persistence, authority.sessions[ref.session_id], []
+    seed_messages(store, ref.session_id, *({'role': ('user', 'assistant')[i % 2], 'content': f'turn {i}'} for i in range(6)))
+
+    async def compress(*_args, **_kwargs):
+        return ManualCompressionOutcome('Compressed: 6 → 2 messages', 'compressed', message_count=2)
+    monkeypatch.setattr(runner, '_run_manual_compression_outcome', compress)
+    monkeypatch.setattr(live.event_stream, 'publish', lambda sid, payload, event_type: frames.append(payload))
+    store.admissions.admit(epoch=authority.epoch, principal_id='messaging:u', session_id=ref.session_id,
+                           request_id='waiting', payload={'text': 'next'})
+    if running:
+        store.admissions.claim(epoch=authority.epoch, session_id=ref.session_id)
+    live.deferred_compress = {'actor': ACTOR, 'ref': ref, 'owner': ref, 'request_id': 'C',
+                              'payload': {'focus': 'dates'}, 'compactions': 0}
+    await deferred.apply_deferred_compress(authority, ref, live)
+    assert frames[-1]['outcome'] == outcome, frames[-1]

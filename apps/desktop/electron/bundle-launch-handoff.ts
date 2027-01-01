@@ -86,6 +86,7 @@ import {
   unverifiedStateCompat
 } from './state-compat-guard'
 import { relaunchUpdatedAppImage } from './updater/appimage-client'
+import { PENDING_RELAUNCH_FILENAME } from './updater/relaunch'
 import {
   type PackageActivation,
   repairSourceDesktopShortcuts,
@@ -701,6 +702,7 @@ function createLinuxGuardOptions(
     },
     relaunchTarget: target => relaunchUpdatedAppImage(target, process.env),
     checkStateCompat: buildPayloadStateCompatChecker(deps),
+    updatePending: fs.existsSync(path.join(userDataDir, PENDING_RELAUNCH_FILENAME)),
     log: deps.log
   }
 }
@@ -804,7 +806,8 @@ async function verifySupervisedCliReplacementCompat(
   homeDir: string,
   linuxPlan: PayloadCopyPlan | null,
   inspectPayload: PayloadInfo | null,
-  suppressed: boolean
+  suppressed: boolean,
+  guard: LinuxAppImageGuardResult | null
 ): Promise<boolean> {
   if (suppressed || !inspectPayload || !process.env[APPIMAGE_ROLLBACK_BACKUP_ENV]) {
     return true
@@ -824,7 +827,8 @@ async function verifySupervisedCliReplacementCompat(
         shouldProvisionBundledCliLinks(inspectPayload.root, deps.log) &&
         wouldReplaceBundledCliLink(inspectPayload.commands, binDir))
 
-    if (!mayReplace) {
+    // A guard that still has to take over checked saved state for the links it will switch.
+    if (!mayReplace || pendingTakeover(guard)) {
       return true
     }
   }
@@ -1066,6 +1070,25 @@ async function followAppImageStart(
   }
 }
 
+function pendingTakeover(guard: LinuxAppImageGuardResult | null) {
+  return guard?.action === 'continue' ? guard.activate : undefined
+}
+
+/** Only once nothing brings the old version back any more. A launch that dies in here is finished by the next one. */
+async function takeOverInstall(
+  guard: LinuxAppImageGuardResult | null
+): Promise<{ guard: LinuxAppImageGuardResult | null; failed: boolean }> {
+  const activate = pendingTakeover(guard)
+
+  if (!activate) {
+    return { guard, failed: false }
+  }
+
+  const failure = await activate()
+
+  return { guard: failure ?? ({ ...guard, activate: undefined } as LinuxAppImageGuardResult), failed: Boolean(failure) }
+}
+
 /**
  * Full primary-instance startup guard sequence (ordered strictly AFTER macOS relocation
  * and BEFORE ensureLocalGateway / window creation):
@@ -1262,7 +1285,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
     }
   }
 
-  const finalSuppressCliProvision = suppressCliProvision || sourceMigrationResult?.reason === 'migration-deferred'
+  let finalSuppressCliProvision = suppressCliProvision || sourceMigrationResult?.reason === 'migration-deferred'
 
   if (process.platform === 'linux') {
     const cliCompatOk = await verifySupervisedCliReplacementCompat(
@@ -1270,7 +1293,8 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
       homeDir,
       linuxPlan,
       inspectPayload,
-      finalSuppressCliProvision
+      finalSuppressCliProvision,
+      linuxGuardResult
     )
 
     if (!cliCompatOk) {
@@ -1286,6 +1310,9 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
     }
 
     await followAppImageStart(deps, userDataDir, linuxGuardResult, superseded)
+    const takeover = await takeOverInstall(linuxGuardResult)
+    linuxGuardResult = takeover.guard
+    finalSuppressCliProvision ||= takeover.failed
     delete process.env[APPIMAGE_IN_APP_UPDATE_ENV]
   }
 

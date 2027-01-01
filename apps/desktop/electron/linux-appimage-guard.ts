@@ -89,6 +89,12 @@ export type LinuxAppImageGuardResult =
       error?: string
       /** Where the running AppImage is now, when a step after moving it failed. */
       activeAppImage?: string
+      /**
+       * Makes this version the installed one (CLI links, gateway unit, active record) and removes the old payload.
+       * Left to the caller while the launch supervisor can still bring the old AppImage back: until then the old
+       * version has to find its own install untouched, or it refuses to open as a downgrade.
+       */
+      activate?: () => Promise<LinuxAppImageContinue | null>
     }
 
 type LinuxAppImageContinue = Extract<LinuxAppImageGuardResult, { action: 'continue' }>
@@ -140,6 +146,8 @@ export interface LinuxAppImageGuardDeps {
   pruneStalePayloads?: (bundlesRoot: string, currentBuildDir: string, supersededBuildKey: string | null) => Promise<void>
   /** Fail-closed D7b saved-state compatibility check; receives the staged payload root when available. */
   checkStateCompat?: (payloadRoot?: string | null) => Promise<StateCompatCheckResult>
+  /** An in-app update was started and this launch is the first to open since. */
+  updatePending?: boolean
   log: (message: string) => void
 }
 
@@ -925,31 +933,49 @@ async function performLinuxUpgrade(
     ? { activeAppImage: runningAppImage, replacedInPlace: false }
     : await swapPreviousAppImage(deps, runningAppImage, existing.appImagePath, runningVersion)
 
-  if (prepared) {
-    const finalizeFailure = await finalizeLinuxUpgradeAfterSwap(deps, {
-      existing,
-      runningVersion,
-      activeAppImage,
-      prepared
-    })
+  let pruned: Promise<void> | undefined
 
-    if (finalizeFailure) {
-      return { ...finalizeFailure, activeAppImage }
+  const activate = async (): Promise<LinuxAppImageContinue | null> => {
+    if (prepared) {
+      const finalizeFailure = await finalizeLinuxUpgradeAfterSwap(deps, {
+        existing,
+        runningVersion,
+        activeAppImage,
+        prepared
+      })
+
+      if (finalizeFailure) {
+        return { ...finalizeFailure, activeAppImage }
+      }
     }
+
+    deps.log(
+      `[install] upgraded Linux AppImage from ${existing.version} to ${runningVersion} (active: ${activeAppImage})`
+    )
+
+    pruned = prepared?.payloadRoot
+      ? pruneSupersededPayload(deps, env, prepared.buildDir, existing.buildKey)
+      : undefined
+
+    return null
   }
 
-  deps.log(
-    `[install] upgraded Linux AppImage from ${existing.version} to ${runningVersion} (active: ${activeAppImage})`
-  )
+  const relaunchTarget = replacedInPlace || deps.isSecondaryHandoff ? deps.relaunchTarget : undefined
 
-  const pruned = prepared?.payloadRoot
-    ? pruneSupersededPayload(deps, env, prepared.buildDir, existing.buildKey)
-    : undefined
+  if (!relaunchTarget && pendingAppImageRollback(deps.execPath, env)) {
+    return { action: 'continue', reason: 'upgraded', activate }
+  }
 
-  if ((replacedInPlace || deps.isSecondaryHandoff) && deps.relaunchTarget) {
+  const failure = await activate()
+
+  if (failure) {
+    return failure
+  }
+
+  if (relaunchTarget) {
     // This process exits now, which would cut the deletion short.
     await pruned
-    deps.relaunchTarget(activeAppImage)
+    relaunchTarget(activeAppImage)
 
     return { action: 'relaunching', target: activeAppImage, upgraded: true }
   }
@@ -993,40 +1019,44 @@ async function adoptStagedSoleInstall(
     return stagedBlocked
   }
 
-  if (stagedUpgrade) {
-    const refreshFailure = await runPendingUpgradeRefresh(
-      deps,
-      payloadRoot,
-      stagedUpgrade.previousPayloadDir,
-      'staged sole AppImage upgrade resume failed before activation'
-    )
+  const activate = async (): Promise<LinuxAppImageContinue | null> => {
+    if (stagedUpgrade) {
+      const refreshFailure = await runPendingUpgradeRefresh(
+        deps,
+        payloadRoot,
+        stagedUpgrade.previousPayloadDir,
+        'staged sole AppImage upgrade resume failed before activation'
+      )
 
-    if (refreshFailure) {
-      return refreshFailure
+      if (refreshFailure) {
+        return refreshFailure
+      }
     }
-  }
 
-  const syncMarker = deps.updateCompletedAppImagePath ?? updateCompletedAppImagePath
-  const activated = await syncMarker(buildDir, runningAppImage).catch(() => false)
+    const syncMarker = deps.updateCompletedAppImagePath ?? updateCompletedAppImagePath
+    const activated = await syncMarker(buildDir, runningAppImage).catch(() => false)
 
-  if (!activated) {
-    deps.log(`[install] could not adopt staged sole AppImage build at ${buildDir} for ${runningAppImage}`)
+    if (!activated) {
+      deps.log(`[install] could not adopt staged sole AppImage build at ${buildDir} for ${runningAppImage}`)
 
-    return {
-      action: 'continue',
-      reason: 'upgrade-failed',
-      suppressCliProvision: true,
-      error: 'could not adopt staged AppImage payload marker'
+      return {
+        action: 'continue',
+        reason: 'upgrade-failed',
+        suppressCliProvision: true,
+        error: 'could not adopt staged AppImage payload marker'
+      }
     }
+
+    if (stagedUpgrade) {
+      void pruneSupersededPayload(deps, env, buildDir, stagedUpgrade.previousBuildKey)
+    }
+
+    return null
   }
 
-  if (stagedUpgrade) {
-    void pruneSupersededPayload(deps, env, buildDir, stagedUpgrade.previousBuildKey)
+  const adopted = { action: 'continue', reason: stagedUpgrade ? 'upgraded' : 'no-existing-bundle' } as const
 
-    return { action: 'continue', reason: 'upgraded' }
-  }
-
-  return null
+  return pendingAppImageRollback(deps.execPath, env) ? { ...adopted, activate } : ((await activate()) ?? adopted)
 }
 
 async function repairActiveGatewayService(
@@ -1127,7 +1157,10 @@ export async function guardLinuxAppImageLaunch(deps: LinuxAppImageGuardDeps): Pr
     }
 
     if (deps.runningBuildKey && existing.buildKey === deps.runningBuildKey) {
-      return await repairActiveGatewayService(deps, existing)
+      // The update did not land, but the version that failed may have saved something this one cannot read.
+      const blocked = deps.updatePending ? await verifyLinuxStateCompat(deps, null, existing.payloadDir) : null
+
+      return blocked ?? (await repairActiveGatewayService(deps, existing))
     }
 
     return await dispatchLinuxBundleComparison(deps, existing, runningAppImage, runningVersion, env)

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -23,6 +24,7 @@ from tools.results import (
     _write_to_sandbox,
     cleanup_spillover_cache,
     enforce_turn_budget,
+    expired_archive_fields,
     extract_persisted_path,
     generate_preview,
     get_spillover_dir,
@@ -656,6 +658,109 @@ class TestSpillover:
         assert expired["error"].startswith("File not found:")
         assert expired.get("expired") is True and "expired" in expired["hint"]
         assert "expired" not in plain and "expired" not in (plain.get("hint") or "")
+
+    def test_miscopied_pruned_archive_suggests_readable_candidate(self):
+        from tools.builtin.files.tool import read_file_tool
+
+        real_path, _ = write_pruned_original("pruned payload\n" * 10, "sess1", "browser_exec", "call_abc")
+        wrong_ts = re.sub(r"_\d{8}T\d{6}Z_", "_20990101T000000Z_", real_path)
+        wrong_ext = real_path[:-4] + ".json"
+
+        for idx, bad_path in enumerate((wrong_ts, wrong_ext)):
+            reply = json.loads(read_file_tool(bad_path, task_id=f"t_pruned_cand_{idx}"))
+            assert "expired" not in reply and reply["archive_candidates"] == [real_path]
+            assert "read_file" in reply["hint"] and "archive_candidates" in reply["hint"]
+
+        recovered = json.loads(read_file_tool(reply["archive_candidates"][0], task_id="t_pruned_retry"))
+        assert "pruned payload" in recovered["content"]
+
+    def test_miscopied_spillover_archive_suggests_candidate(self):
+        from tools.builtin.files.tool import read_file_tool
+
+        real_path = extract_persisted_path(
+            maybe_persist_tool_result("spill data\n" * 4_000, "terminal", "tc_miscopy_1", env=None, threshold=1_000))
+        assert real_path
+        wrong_ext = real_path[:-4] + ".json"
+        wrong_digest = re.sub(r"_[0-9a-f]{16}\.txt$", "_0000000000000000.txt", real_path)
+
+        for idx, bad_path in enumerate((wrong_ext, wrong_digest)):
+            reply = json.loads(read_file_tool(bad_path, task_id=f"t_spill_cand_{idx}"))
+            assert "expired" not in reply and reply["archive_candidates"] == [real_path]
+
+    def test_expired_and_unrelated_archives_stay_expired_and_plain_misses_stay_empty(self, tmp_path):
+        from tools.builtin.files.tool import read_file_tool
+
+        gone_pruned, _ = write_pruned_original("same body\n" * 20, "sess1", "terminal", "call_gone")
+        write_pruned_original("same body\n" * 20, "sess1", "terminal", "call_other")
+        os.remove(gone_pruned)
+
+        gone_spill = extract_persisted_path(
+            maybe_persist_tool_result("spill body\n" * 4_000, "terminal", "tc_gone", env=None, threshold=1_000))
+        maybe_persist_tool_result("spill body\n" * 4_000, "terminal", "tc_other", env=None, threshold=1_000)
+        assert gone_spill
+        os.remove(gone_spill)
+
+        for idx, missing in enumerate((gone_pruned, gone_spill)):
+            reply = json.loads(read_file_tool(missing, task_id=f"t_gone_{idx}"))
+            assert reply.get("expired") is True and "archive_candidates" not in reply
+
+        plain = json.loads(read_file_tool(str(tmp_path / "missing.txt"), task_id="t_plain_miss"))
+        assert "expired" not in plain and "archive_candidates" not in plain
+
+    def test_archive_candidates_capped_newest_first_windows_path_and_no_symlinks(self, tmp_path):
+        paths = []
+        for i in range(7):
+            p, _ = write_pruned_original(f"body {i}\n" * 20, "sess_cap", "browser_exec", "call_many")
+            os.utime(p, (10_000 + i, 10_000 + i))
+            paths.append(p)
+        link_name = re.sub(r"_\d{8}T\d{6}Z_", "_20990102T000000Z_", os.path.basename(paths[0]))
+        if sys.platform != "win32":
+            outside = tmp_path / "outside.txt"
+            outside.write_text("secret", encoding="utf-8")
+            os.symlink(outside, tmp_path / ".hermes" / "cache" / "pruned" / link_name)
+
+        # Timestamp typo carrying the oldest archive's digest keeps that digest match first before the 5-item cap.
+        win_req = "C:\\Users\\alice\\.hermes\\cache\\pruned\\" + re.sub(
+            r"_\d{8}T\d{6}Z_", "_20990101T000000Z_", os.path.basename(paths[0]))
+        fields = expired_archive_fields(win_req)
+        assert "expired" not in fields
+        assert fields["archive_candidates"] == [paths[0], *reversed(paths[-4:])]
+        assert "only matched by call ID" not in fields["hint"]
+        assert all(link_name not in c for c in fields["archive_candidates"])
+
+        # When neither stem nor digest matches, weaker call-ID matches sort newest-first and say so.
+        wrong_digest = re.sub(r"_[0-9a-f]{16}\.txt$", "_0000000000000000.txt", win_req)
+        weak = expired_archive_fields(wrong_digest)
+        assert "expired" not in weak and weak["archive_candidates"] == list(reversed(paths[-5:]))
+        assert "only matched by call ID" in weak["hint"]
+
+    def test_repeated_spillover_call_id_ranks_strong_matches_and_flags_id_only_hint(self):
+        from tools.builtin.files.tool import read_file_tool
+
+        paths = []
+        for i in range(7):
+            path = extract_persisted_path(
+                maybe_persist_tool_result(f"session {i} output\n" * 400, "terminal", "call_0", env=None, threshold=1_000))
+            assert path
+            os.utime(path, (20_000 + i, 20_000 + i))
+            paths.append(path)
+
+        # Exact-stem (wrong extension) on the oldest file ranks it first ahead of newer same-ID spills.
+        wrong_ext = paths[0][:-4] + ".json"
+        strong_reply = json.loads(read_file_tool(wrong_ext, task_id="t_repeat_strong"))
+        assert "expired" not in strong_reply
+        assert strong_reply["archive_candidates"] == [paths[0], *reversed(paths[-4:])]
+        assert "only matched by call ID" not in strong_reply["hint"]
+        assert "session 0 output" in json.loads(
+            read_file_tool(strong_reply["archive_candidates"][0], task_id="t_repeat_open"))["content"]
+
+        # Call-ID-only miss (wrong digest across sessions sharing call_0) warns that matches may be unrelated.
+        wrong_digest = re.sub(r"_[0-9a-f]{16}\.txt$", "_0000000000000000.txt", paths[0])
+        weak_reply = json.loads(read_file_tool(wrong_digest, task_id="t_repeat_weak"))
+        assert "expired" not in weak_reply
+        assert weak_reply["archive_candidates"] == list(reversed(paths[-5:]))
+        assert "only matched by call ID" in weak_reply["hint"]
+        assert "unrelated" in weak_reply["hint"]
 
 # ── recovery hint in the persisted preview ────────────────────────────
 

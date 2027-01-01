@@ -13,7 +13,6 @@ from contextlib import contextmanager
 import json
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-import signal
 import sqlite3
 import threading
 
@@ -22,6 +21,7 @@ import pytest
 from tests.gateway.fixtures.local_recovery_probe import Model, child_env, daemon
 from tests.gateway.test_cli_plugin_command_in_gateway import _Wire
 from tests.gateway.test_pre_command_in_gateway import _ProfileWire
+from tests.gateway.test_unified_gateway_native_live import planned_stop
 from tests.waiting import wait_until
 
 _PLUGIN = '''import json
@@ -97,9 +97,10 @@ def keyless_gateway(tmp_path, *, isolation=None, beta=False):
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1')
     try:
         with daemon(root, home, env, barrier=False) as (proc, desc):
-            yield desc, home, work, log, peer
-            proc.send_signal(signal.SIGINT)
-            proc.wait(timeout=20)
+            try:
+                yield desc, home, work, log, peer
+            finally:
+                assert planned_stop(home, proc, desc) == 0
     finally:
         peer.release.set()
         peer.shutdown()

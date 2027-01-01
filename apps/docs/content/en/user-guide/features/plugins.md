@@ -1323,6 +1323,7 @@ In gateway mode with a key:
 - `session_key` must identify an existing gateway session. It is the stable routing key, not the CLI session ID.
 - Hermes reuses that session's stored platform, chat, thread, agent, and conversation history. Plugins cannot change that route through `session_key`.
 - The session must belong to the plugin's own agent: the key of another agent's chat or local session gets `False` right away, with the reason in the gateway log.
+- A running gateway can wake a closed local CLI, TUI, or Desktop conversation even after a restart. It checks the saved session identity, launch policy, and history in the plugin's own agent before restoring the conversation and queuing the turn. Suspended sessions and invalid creation receipts are refused.
 - Hermes rechecks the stored route against the gateway's current authorisation rules before dispatch.
 - Routes that relied only on an adapter-time or upstream authorisation decision are rejected unless Hermes can revalidate them from current core allowlists, pairing, or explicit allow-all configuration.
 - Injected text is always conversational input. It cannot invoke slash commands, approve tools, or resolve pending confirmation and clarification prompts.

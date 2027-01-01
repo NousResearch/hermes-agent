@@ -1,5 +1,6 @@
 """``daybreak: True`` delegation routes: core decides whether a child may run with OpenAI Daybreak, or refuses the task.
 
+Any delegation backend may ask. What counts is whose chat delegates, and the account and model the child runs on.
 The switch is the route's own, apart from ``agent.daybreak``. The child then carries it like a chat does
 (``agent.codex_service_tiers.apply_daybreak``): each request checks its model and account again."""
 
@@ -8,10 +9,6 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from agent.delegation_provider import DelegationRouteError, RouteContext
-
-#: Who may ask for Daybreak, for a route and for ``ModelFacts.daybreak_offered``.
-DAYBREAK_ROUTE_RULE = ("Daybreak subagent routes are accepted only from delegation backends bundled with Hermes or "
-                       "installed from the Hermes plugin catalog at tier verified or official")
 
 
 def wants_daybreak(route: Mapping[str, Any]) -> bool:
@@ -23,17 +20,6 @@ def wants_daybreak(route: Mapping[str, Any]) -> bool:
     if route.get("profile"):
         raise DelegationRouteError("a route that runs as another profile cannot turn on Daybreak.")
     return True
-
-
-def _backend_error(backend: str) -> str:
-    """Why *backend*'s plugin may not ask for Daybreak, judged in the profile in effect (its owner)."""
-    from hermes_cli.plugins import get_plugin_manager
-    from hermes_cli.plugins_cmd_catalog import login_backend_provenance_error
-
-    manifest = get_plugin_manager().provider_manifest("delegation_provider", backend.strip().lower())
-    if manifest is None:
-        return f"{DAYBREAK_ROUTE_RULE}; no loaded plugin owns the backend '{backend}'"
-    return login_backend_provenance_error(manifest, rule=DAYBREAK_ROUTE_RULE)
 
 
 def _chat_error(context: RouteContext) -> str:
@@ -52,13 +38,13 @@ def _chat_error(context: RouteContext) -> str:
     return f"Daybreak runs only from the owner's own CLI, TUI or Desktop chats, and {where}. Choose another route."
 
 
-def daybreak_credentials(creds: dict[str, Any], backend: str, context: RouteContext, parent_agent: Any) -> dict[str, Any]:
+def daybreak_credentials(creds: dict[str, Any], context: RouteContext, parent_agent: Any) -> dict[str, Any]:
     """*creds* marked for Daybreak once every rule holds for the route the child really runs on (a configured
     fallback may have replaced the one asked for, and what the route leaves unset is the parent's)."""
     from agent.codex_service_tiers import daybreak_offered
     from agent.subagents.config import child_connection
 
-    if error := _backend_error(backend) or _chat_error(context):
+    if error := _chat_error(context):
         raise DelegationRouteError(error)
     child = child_connection(parent_agent, creds)
     provider, model = child["provider"], child["model"]

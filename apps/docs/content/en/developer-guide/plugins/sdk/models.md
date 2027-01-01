@@ -400,9 +400,8 @@ ModelFacts.service_tier(provider: str, model: str, tier: str, *, base_url: str |
 Whether a delegation route on *provider* and *model* may set `daybreak`: the ChatGPT/Codex subscription,
 when the signed-in account's Codex catalog lists OpenAI Daybreak for the model.
 
-False when the catalog cannot be read, and always for a plugin that is neither bundled nor installed from
-the plugin catalog at tier verified or official. Hermes checks again when the subagent starts, and then
-also that the chat is the owner's own.
+Any plugin may ask, about the profile it runs in. False when the catalog cannot be read. Hermes checks
+again when the subagent starts, and then also that the chat is the owner's own.
 
 ```python
 ModelFacts.daybreak_offered(provider: str, model: str, *, base_url: str | None = None) -> bool

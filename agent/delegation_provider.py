@@ -26,10 +26,9 @@ Route vocabulary (:meth:`DelegationProvider.route_task` returns a dict with any 
 * ``service_tier`` - ``normal``, ``fast`` or ``ultrafast``, checked like ``/fast`` against the
   resolved route (and, for ultrafast, the Codex account); a tier the route does not offer refuses
   the task, and the tier is re-applied after the child is built.
-* ``daybreak`` - ``True`` runs the child with OpenAI Daybreak, whatever ``agent.daybreak`` says. Accepted from
-  bundled backends and catalog installs at tier verified or official. Core refuses the task unless the
-  delegating chat is the owner's own (never cron), the route resolves to ``openai-codex`` and the account's
-  Codex catalog lists Daybreak for the model. Refused beside ``profile``.
+* ``daybreak`` - ``True`` runs the child with OpenAI Daybreak, whatever ``agent.daybreak`` says. Any backend
+  may ask. Core refuses the task unless the delegating chat is the owner's own (never cron), the route resolves
+  to ``openai-codex`` and the account's Codex catalog lists Daybreak for the model. Refused beside ``profile``.
 * ``profile`` - the name of a Hermes profile. Core runs the child as that profile: its config,
   primary model and credentials, skills, ``SOUL.md`` and terminal policy, bound through the same
   scope helpers a multiplexed gateway uses for a routed turn. A profile route ignores the other

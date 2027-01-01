@@ -362,7 +362,7 @@ A route's `instructions` go into the system prompt of every subagent on that rou
 
 A route can follow a [model alias](../configuring-models.md) instead of naming a provider and model: `model_alias: coder` runs on whatever the `model_aliases` entry `coder` says when the subagent starts, with that entry's key. The Desktop route editor keeps `model_alias` until you pick a provider for the route. The backend has to support it by passing `model_alias` on; a plain `model` is never read as an alias by Hermes itself.
 
-A route with `daybreak: true` runs its subagents with OpenAI Daybreak, whatever the main chat's switch says. Hermes starts it only from your own CLI, TUI or Desktop chats, on the ChatGPT/Codex subscription, for a model your account lists Daybreak for, and only for a backend that is bundled or installed from the plugin catalog as verified or official. Otherwise the task is refused.
+A route with `daybreak: true` runs its subagents with OpenAI Daybreak, whatever the main chat's switch says. Hermes starts it only from your own CLI, TUI or Desktop chats, on the ChatGPT/Codex subscription, for a model your account lists Daybreak for. Otherwise the task is refused. Any backend can offer such a route.
 
 The model only ever sees the names and descriptions you configured, never raw provider, model or key fields. Each result of a backend-routed task carries `route`: the backend, the option or agent name, and the provider, model, reasoning effort and speed tier the child actually ran on (`fallback_activated: true` when a fallback provider took over). Writing your own: [Delegation Provider Plugins](../../developer-guide/delegation-provider-plugin.md).
 

@@ -1,4 +1,6 @@
-"""Delegation routes that ask for OpenAI Daybreak: who may ask, from which chat, on which route, and what is sent.
+"""Delegation routes that ask for OpenAI Daybreak: from which chat, on which route and account, and what is sent.
+
+Any plugin may ask, so the plugin here is a community install unless a test says otherwise.
 
 Both SDK loaders, the real installer record, sign-in file, resolver and child build; only the Codex catalog
 response and the child's `AIAgent` are stand-ins."""
@@ -23,6 +25,7 @@ from agent.subagent_lifecycle import bind_subagent_parent, get_active_subagent_p
 from agent.subagents import spawn
 from agent.subagents.routes import TaskRoute, resolve_task_routes, route_context
 from hermes_cli import plugins
+from hermes_cli.plugin_sdk.facts import HostModels
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 from tools.calls import handle_function_call
 
@@ -63,9 +66,14 @@ _CATALOG = [
 ]
 
 
-def _token() -> str:
-    claims = {"exp": int(time.time()) + 86400, "https://api.openai.com/auth": {"chatgpt_account_id": "A"}}
+def _token(account: str = "A") -> str:
+    claims = {"exp": int(time.time()) + 86400, "https://api.openai.com/auth": {"chatgpt_account_id": account}}
     return "test." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".test"
+
+
+def _sign_in(home: Path, account: str = "A") -> None:
+    (home / "auth.json").write_text(json.dumps({"version": 1, "providers": {"openai-codex": {
+        "tokens": {"access_token": _token(account), "refresh_token": "refresh"}, "auth_mode": "chatgpt"}}}))
 
 
 def _record(home: Path, **catalog: str) -> None:
@@ -82,9 +90,8 @@ def _config(home: Path, **sections: Any) -> None:
 @pytest.fixture(params=["in_process", "host"])
 def home(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     path = _home_with_plugins(tmp_path, monkeypatch, {"router": _ROUTER}, isolation=request.param)
-    _record(path, tier="official", pin="a" * 40)
-    (path / "auth.json").write_text(json.dumps({"version": 1, "providers": {"openai-codex": {
-        "tokens": {"access_token": _token(), "refresh_token": "refresh"}, "auth_mode": "chatgpt"}}}))
+    _record(path, tier="community", pin="a" * 40)
+    _sign_in(path)
     monkeypatch.setattr(mm, "_codex_oauth_context_cache", {})
     monkeypatch.setattr(tiers, "_catalogs", {})
     monkeypatch.setattr(mm.model_metadata_http, "get", lambda url, **kwargs: SimpleNamespace(
@@ -221,17 +228,48 @@ def test_a_subagent_started_outside_a_turn_keeps_its_chats_verdict(home: Path, m
     assert error is None and allowed.daybreak is allowed.daybreak_surface is True
 
 
-@pytest.mark.parametrize("catalog", [
-    {}, {"tier": "community", "pin": "a" * 40}, {"tier": "official", "pin": ""},
+@pytest.mark.parametrize("install", [
+    pytest.param({"tier": "community", "pin": "a" * 40}, id="community"),
+    pytest.param({"tier": "official", "pin": ""}, id="unreviewed-commit"),
+    pytest.param({"tier": "official", "pin": "a" * 40}, id="official"),
+    pytest.param({}, id="git-url"),
+    pytest.param(None, id="local"),
 ])
-def test_an_ungated_plugin_can_neither_ask_nor_run(home: Path, catalog: dict[str, str]) -> None:
+def test_any_installed_plugin_can_ask_for_daybreak_and_query_it(
+    home: Path, monkeypatch: pytest.MonkeyPatch, install: dict[str, str] | None,
+) -> None:
+    if install is None:
+        (home / "plugins" / ".install-metadata.json").unlink()
+    else:
+        _record(home, **install)
     ask = {"routes": [["openai-codex", "gpt-6-sol", ""], ["", "gpt-6-sol", _CODEX], ["openai-codex", "gpt-6.1-sol", ""],
                       ["openrouter", "gpt-6-sol", ""], ["openai-codex", "gpt-6-sol", "https://proxy.example/codex"]]}
     assert json.loads(handle_function_call("offered", ask)) == [True, True, False, False, False]
-    _record(home, **catalog)
-    assert json.loads(handle_function_call("offered", ask)) == [False] * 5
-    assert "tier verified or official" in (_route(_SOL).error or "")
-    assert _route({**_SOL, "daybreak": False}).error is None
+    route = _route(_SOL)
+    assert route.error is None, route.error
+    (child,), error = _build(route, _parent(), monkeypatch)
+    assert error is None and _sent(child) == {"cyber": "daybreak_blue"}
+
+
+@pytest.mark.parametrize(("launch", "served"), [("A", "B"), ("B", "A")])
+def test_the_lookup_answers_for_the_served_profiles_own_account(
+    home: Path, monkeypatch: pytest.MonkeyPatch, launch: str, served: str,
+) -> None:
+    """Only account A has Daybreak. The answer is a bare bool, so it names no account."""
+    asked = []
+
+    def catalog(url: str, **kwargs: Any) -> SimpleNamespace:
+        asked.append(kwargs["headers"]["ChatGPT-Account-ID"])
+        return SimpleNamespace(status_code=200, json=lambda: {"models": _CATALOG if asked[-1] == "A" else _CATALOG[1:]})
+
+    monkeypatch.setattr(mm.model_metadata_http, "get", catalog)
+    profile = home / "profiles" / "work"
+    profile.mkdir(parents=True)
+    (profile / "config.yaml").write_text("{}", encoding="utf-8")
+    _sign_in(home, launch)
+    _sign_in(profile, served)
+    assert HostModels(lambda: profile).daybreak_offered("openai-codex", "gpt-6-sol") is (served == "A")
+    assert asked == [served]
 
 
 @pytest.mark.asyncio

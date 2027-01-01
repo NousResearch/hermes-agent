@@ -116,7 +116,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def models(self) -> HostModels:
         """Model providers, models, account limits and call prices in the profile owning this plugin."""
         from hermes_cli.plugin_sdk.facts import HostModels
-        return HostModels(lambda: self._manager.owner_home, self.manifest)
+        return HostModels(lambda: self._manager.owner_home)
 
     def has_provider(self, family: str, name: str) -> bool:
         """Check a profile-scoped provider registration without loading or calling it."""

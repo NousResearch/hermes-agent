@@ -37,7 +37,7 @@ import { readUpdatesFeedBaseFromConfig } from '../updater/feed-config'
 import { DAMAGED, type LifecycleResult, LocalAgent } from './manager'
 import { fetchAgentRelease, findAgentRelease, LocalAgentFailure, releaseOrigin } from './release'
 import { announceAdded, currentRemote, leaveRemoved, type LocalAgentRouting, openAsPrimary } from './routing'
-import { agentStoreRoot, isIsolatedStore, linkedPayloads, readPayload } from './store'
+import { agentStoreRoot, linkedPayloads, readPayload } from './store'
 import type { LocalAgentAction, LocalAgentAutostart } from './types'
 
 const ACTIONS: readonly LocalAgentAction[] = ['cancel', 'install', 'remove', 'repair', 'start', 'state']
@@ -81,10 +81,14 @@ function parseLifecycle({ code, stdout, stderr }: { code: number; stdout: string
   return { status: 'broken', detail: stderr.trim().slice(-500) || `The helper exited with ${code}` }
 }
 
-async function otherBundle(root: string): Promise<null | string> {
+async function otherBundle(root: string, skip: readonly string[]): Promise<null | string> {
   const builds = await listCompletedAppImageBuilds(root)
   const usable = builds.find(
-    build => !build.staged && (!build.appImagePath || fs.existsSync(build.appImagePath)) && readPayload(build.dir)
+    build =>
+      !build.staged &&
+      !skip.includes(build.dir) &&
+      (!build.appImagePath || fs.existsSync(build.appImagePath)) &&
+      readPayload(build.dir)
   )
 
   return usable?.dir ?? null
@@ -113,7 +117,6 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
   const { hermesHome, log, routing } = deps
   const home = os.homedir()
   const root = agentStoreRoot(process.env, home, hermesHome)
-  const isolated = isIsolatedStore(root, process.env, home)
   const binDir = path.join(home, '.local', 'bin')
   const unitDirs = gatewayUnitDirs(process.env, home)
   const origin = () =>
@@ -152,8 +155,8 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
 
       return base ? fetchAgentRelease(base, next, process.arch) : null
     },
-    findExisting: async () =>
-      (await otherBundle(payloadCopiesRoot(process.env, home))) ?? ((await hasSourceInstall()) ? '' : null),
+    findExisting: async (skip = []) =>
+      (await otherBundle(payloadCopiesRoot(process.env, home), skip)) ?? ((await hasSourceInstall()) ? '' : null),
     hasSourceInstall,
     holdBorrowed: dir => {
       if (borrowed !== dir) {
@@ -189,7 +192,7 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
         { plan: { appimage: '', source: '', root, key: '' }, binDir, log, serviceUnitDirs: unitDirs },
         key
       ),
-    linkCli: payload => (isolated ? undefined : provisionCliLinks(payload.commands, binDir, log)),
+    linkCli: payload => provisionCliLinks(payload.commands, binDir, log),
     unlinkCli: () => linkedPayloads(root, binDir).forEach(payload => removeBundleCliLinks(payload, binDir)),
     freeBytes: async dir => {
       const stats = await fs.promises.statfs(dir)

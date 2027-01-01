@@ -46,6 +46,7 @@ describe.skipIf(process.platform !== 'linux')('perf first-spawn display selectio
     ['proprietary NVIDIA', wayland, true, '', 'x11'],
     ['X11 environment hint', { ...wayland, ELECTRON_OZONE_PLATFORM_HINT: 'x11' }, false, '', 'x11'],
     ['configured X11', wayland, false, 'desktop:\n  electron_flags: [--ozone-platform=x11]\n', 'x11'],
+    ['configured X11 hint', wayland, false, 'desktop:\n  ozone_platform_hint: x11\n', 'x11'],
     ['forwarded X11', { ...wayland, DISPLAY: 'localhost:10.0' }, false, '', null],
     ['local X11', { DISPLAY: ':0' }, false, '', null]
   ])('honors %s without a CDP-port relaunch', async (_label, env, nvidia, config, ozone) => {

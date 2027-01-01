@@ -124,6 +124,8 @@ function patchPortalEntry(
     nextEntry: {
       ...entry,
       ...(shelfChanged ? { shelfSessions } : {}),
+      // Running in another client: the row's own flag alone does not count ($portalRunningChats).
+      ...(updated.is_running ? { runningIds: [...new Set([...(entry.runningIds ?? []), updated.id])] } : {}),
       sessionIds,
       sessions
     }

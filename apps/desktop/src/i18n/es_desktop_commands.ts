@@ -47,5 +47,7 @@ export const esDesktopCommands = {
   timestampsOn:
     'Marcas de tiempo: activadas (esta ventana; configura display.timestamps en config.yaml para conservarlo)',
   timestampsOff:
-    'Marcas de tiempo: desactivadas (esta ventana; configura display.timestamps en config.yaml para conservarlo)'
+    'Marcas de tiempo: desactivadas (esta ventana; configura display.timestamps en config.yaml para conservarlo)',
+  voiceChat: (button: string, shortcuts: string) =>
+    `Para iniciar un chat de voz, haz clic en «${button}» al final del cuadro de mensaje vacío o usa el atajo de voz de Ajustes → ${shortcuts}.`
 }

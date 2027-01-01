@@ -113,9 +113,14 @@ async def get_config_issues(profile: Optional[str] = None):
     section Hermes ignores (a custom provider missing its URL, a bad timezone) is not silent there.
     """
     from hermes_cli.config import validate_config_structure
+    from hermes_cli.config_read_errors import unreadable_config_issue
+
+    def _read():
+        unreadable = unreadable_config_issue()
+        return [unreadable] if unreadable else validate_config_structure()
 
     try:
-        issues = await config_scoped_to_thread(profile, validate_config_structure)
+        issues = await config_scoped_to_thread(profile, _read)
     except ConfigBackendUnavailable as exc:  # a SystemExit: `except Exception` below the route misses it
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {"issues": [{"severity": i.severity, "message": i.message, "hint": i.hint} for i in issues]}
@@ -168,6 +173,32 @@ def _drop_carried_route_state(existing: dict, merged: dict) -> None:
     if isinstance(old_aux, dict) and isinstance(new_aux, dict):
         for task, block in new_aux.items():
             drop_carried_route_state(old_aux.get(task), block, merged)
+
+
+def _drop_gateway_flag_under_new_pick(existing: dict, incoming: dict, merged: dict) -> None:
+    """A stored ``<section>.use_gateway: true`` overrides the section's provider pick (#171208), so a
+    pick drops it. A form that sends the flag back sends the record it read: only a provider other than
+    the one stored (or shown for it: the default, an expanded ``${VAR}``) is a pick. Without the flag the
+    body holds just what the user changed, and a flag sent as false is Desktop's pick of the engine
+    already stored."""
+    from tools.tool_backend_helpers import drop_overriding_gateway_flag, selection_name_keys
+    from utils import is_truthy_value
+
+    def _name(section, key) -> str:
+        return str((section.get(key) if isinstance(section, dict) else None) or "").strip().lower()
+
+    for section, sent in incoming.items():
+        stored = existing.get(section)
+        if not (isinstance(sent, dict) and isinstance(stored, dict) and is_truthy_value(stored.get("use_gateway"))):
+            continue
+        named = [key for key in selection_name_keys(section) if _name(sent, key)]
+        if is_truthy_value(sent.get("use_gateway")):
+            shown = load_config().get(section)
+            picked = any(_name(sent, key) not in (_name(stored, key), _name(shown, key)) for key in named)
+        else:
+            picked = bool(named) or "use_gateway" in sent
+        if picked:
+            drop_overriding_gateway_flag(merged[section])
 
 
 def _without_paths(config: dict, paths: list[list[str]]) -> dict:
@@ -226,6 +257,7 @@ async def update_config(
                 # One layout on both sides: the form's model block has ``api_base``/root ``base_url`` moved already.
                 merged = _normalize_root_model_keys(_deep_merge(_without_paths(existing, body.unset), incoming))
                 _drop_carried_route_state(_normalize_root_model_keys(existing), merged)
+                _drop_gateway_flag_under_new_pick(existing, incoming, merged)
                 # Compare normalized approvals.mode across the in-memory
                 # documents, not config blocks and not cache re-reads: the page
                 # PUTs the defaulted GET record while disk holds sparse YAML (a
@@ -958,7 +990,7 @@ def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> t
 
     if body.make_default:
         from hermes_cli.model_assignment import apply_main_model_assignment, drop_model_key
-        result = _validated_main_model_selection(cfg, endpoint_id, model, base_url)
+        result = _validated_main_model_selection(cfg, endpoint_id, model, base_url, saving_endpoint=True)
         cfg["model"] = apply_main_model_assignment(cfg.get("model", {}), result)
         if entry.get("key_env") and isinstance(cfg["model"], dict):
             cfg["model"]["key_env"] = entry["key_env"]

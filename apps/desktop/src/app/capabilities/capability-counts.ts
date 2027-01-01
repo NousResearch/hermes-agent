@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { $pluginRecords } from '@/contrib/plugins-store'
 import { getMessagingPlatforms, type ProfileScope, profileScopeKey } from '@/hermes'
 import { getServers, serverEnabled } from '@/lib/mcp-servers'
+import { platformInUse } from '@/lib/platform-status'
 import {
   $agentPlugins,
   $agentPluginsOwnerKey,
@@ -120,7 +121,7 @@ export function useMessagingCount(scope: ProfileScope, enabled = true): Capabili
       getMessagingPlatforms(scopeRef.current)
         .then(result => {
           if (!cancelled) {
-            setValue(result.platforms.filter(platform => platform.configured).length)
+            setValue(result.platforms.filter(platformInUse).length)
             setFailed(false)
           }
         })

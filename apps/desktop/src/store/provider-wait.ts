@@ -83,11 +83,25 @@ export function clearAllProviderWaits(): void {
 export function providerWaitText(text: string): string {
   const value = text.trim()
 
-  return /^(?:⏳|⚠|↻|⚙)\s*(?:(?:still\s+)?waiting on|loading|processing prompt|no (?:output|response)|model returned|rate limited|provider (?:overloaded|temporarily unavailable))/i.test(
+  return /^(?:⏳|⚠|↻|⚙|🌐)\s*(?:(?:still\s+)?waiting on|waiting for network|loading|processing prompt|no (?:output|response)|model returned|rate limited|provider (?:overloaded|temporarily unavailable))/i.test(
     value
   )
     ? value
     : ''
+}
+
+/** The host a `🌐 Waiting for network` frame names (agent/turn_recovery_autorecover._announce_wait), or null for every
+ * other frame. The surface words the wait itself: the frame's own hint is a terminal's, in English. */
+export function parseNetworkWait(text: string): null | string {
+  return /^🌐\s*waiting for network\s+—\s+can't reach (\S+?)\.(?:\s|$)/iu.exec(text.trim())?.[1] ?? null
+}
+
+/** A chat was attached: `notice` is the wait its running turn is in now (`CanonicalSnapshot.wait_notice`). This window
+ * may have missed the frame that said so, or the one that ended it. An older gateway sends no field: keep what we have. */
+export function adoptSnapshotWait(sessionId: string, notice: unknown): void {
+  if (notice !== undefined) {
+    setSessionProviderWait(sessionId, typeof notice === 'string' ? providerWaitText(notice) : '')
+  }
 }
 
 /** Parse a managed-local progress frame into bar-renderable parts, or null

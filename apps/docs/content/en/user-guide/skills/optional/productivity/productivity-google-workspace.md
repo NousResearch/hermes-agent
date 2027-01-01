@@ -172,13 +172,14 @@ browser redirect only.
 ### Step 5: Verify
 
 ```bash
-$GSETUP --check
+$GSETUP --check --services email,calendar   # the set chosen in Step 1
 ```
 
-Should print `AUTHENTICATED`. Setup is complete — token refreshes automatically from now on.
+Should print `AUTHENTICATED`. `NOT_GRANTED` lists what the user left unticked: repeat Steps 3-5. Setup is complete — token refreshes automatically from now on.
 
 ### Notes
 
+- To add a service later, repeat Steps 3-5 with it in `--services`; the link also asks for what is already granted, so nothing is lost. To drop one, run `$GSETUP --revoke` first.
 - Token is stored at `~/.hermes/google_token.json` and auto-refreshes.
 - Pending OAuth session state/verifier are stored temporarily at `~/.hermes/google_oauth_pending.json` until exchange completes.
 - If `gws` is installed, `google_api.py` points it at the same `~/.hermes/google_token.json` credentials file. Users do not need to run a separate `gws auth login` flow.

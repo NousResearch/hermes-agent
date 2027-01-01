@@ -1,5 +1,5 @@
-import { Box, Text, useInput, useStdout } from '@hermes/ink'
-import { useEffect, useState } from 'react'
+import { Box, Text, useInput, useStdout, wrapAnsi } from '@hermes/ink'
+import { useEffect, useRef, useState } from 'react'
 
 import { noSkillsInstalled } from '../app/userMessages.js'
 import type { GatewayClient } from '../gatewayClient.js'
@@ -15,7 +15,7 @@ const VISIBLE = 12
 const MIN_WIDTH = 40
 const MAX_WIDTH = 90
 
-export function SkillsHub({ gw, maxWidth, onClose, t }: SkillsHubProps) {
+export function SkillsHub({ gw, maxWidth, onClose, onReport, t }: SkillsHubProps) {
   const { list: L, skills: T } = useT().hubs
   const [skillsByCat, setSkillsByCat] = useState<Record<string, string[]>>({})
   const [selectedCat, setSelectedCat] = useState('')
@@ -26,6 +26,9 @@ export function SkillsHub({ gw, maxWidth, onClose, t }: SkillsHubProps) {
   const [installing, setInstalling] = useState(false)
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(true)
+
+  // Ctrl+C closes the hub while an install runs: its late answer must not touch what the user opened since.
+  const open = useRef(true)
 
   const { stdout } = useStdout()
   const terminalWidth = Math.max(1, (stdout?.columns ?? 80) - 6)
@@ -44,6 +47,14 @@ export function SkillsHub({ gw, maxWidth, onClose, t }: SkillsHubProps) {
         setLoading(false)
       })
   }, [gw])
+
+  useEffect(() => {
+    open.current = true
+
+    return () => {
+      open.current = false
+    }
+  }, [])
 
   const cats = Object.keys(skillsByCat).sort()
   const skills = selectedCat ? (skillsByCat[selectedCat] ?? []) : []
@@ -83,8 +94,25 @@ export function SkillsHub({ gw, maxWidth, onClose, t }: SkillsHubProps) {
     setInstalling(true)
     setErr('')
 
-    gw.request<{ installed?: boolean; name?: string }>('skills.manage', { action: 'install', query: name })
-      .then(() => onClose())
+    // The name is looked up again and may answer from a hub, so the installer's report is handed on, not dropped.
+    gw.request<{ installed?: boolean; log?: null | string; name?: string }>('skills.manage', {
+      action: 'install',
+      query: name
+    })
+      .then(r => {
+        if (!open.current) {
+          return
+        }
+
+        if (!r?.log) {
+          return onClose()
+        }
+
+        // The pager scrolls by line, so wrap to the screen as it is now; borders and padding take 6 cells.
+        const columns = Math.max(20, (stdout?.columns ?? 80) - 6)
+
+        onReport(r.log.split('\n').flatMap(line => wrapAnsi(line, columns, { hard: true, trim: false }).split('\n')))
+      })
       .catch((e: unknown) => setErr(rpcErrorMessage(e)))
       .finally(() => setInstalling(false))
   }
@@ -300,5 +328,7 @@ interface SkillsHubProps {
   gw: GatewayClient
   maxWidth?: number
   onClose: () => void
+  /** An install succeeded and the gateway sent what the installer printed: wrapped to the screen. */
+  onReport: (lines: string[]) => void
   t: Theme
 }

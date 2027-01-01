@@ -926,7 +926,7 @@ describe('the full-title tooltip on truncated chat rows', () => {
     )
   }
 
-  it('shows the whole title after a settled hover once the row title is truncated', () => {
+  it('shows a truncated title in full beside the row, not over the row above', () => {
     vi.useFakeTimers()
     mountRow()
 
@@ -939,7 +939,9 @@ describe('the full-title tooltip on truncated chat rows', () => {
       vi.advanceTimersByTime(400)
     })
 
-    expect(screen.getByRole('tooltip').textContent).toContain(longTitle)
+    const tip = screen.getByRole('tooltip')
+    expect(tip.textContent).toContain(longTitle)
+    expect(tip.closest('[data-slot="tooltip-content"]')!.getAttribute('data-side')).toBe('right')
   })
 
   it('keeps row activation and its context menu working beneath the title tooltip', () => {

@@ -15,6 +15,7 @@ from agent.credential_pool_errors import (
 )
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from hermes_cli.auth import _decode_jwt_claims
+from hermes_cli.nous_auth.stored_url import usable_inference_url
 from utils.text import sanitize_display_text
 
 # --- Status and type constants ---
@@ -178,9 +179,15 @@ class PooledCredential:
     # kind ("entitlement" | "window"), recorded so it is never guessed from the time left (#156399).
     model_cooldowns: Optional[dict[str, float]] = None
     model_cooldown_kinds: Optional[dict[str, str]] = None
+    # Whether each model cooldown's deadline came from the provider (a reset timestamp or Retry-After).
+    # Only those are recorded resets; a local backoff timer, and a legacy row that carries no source,
+    # must not be promoted to a provider window (#179999).
+    model_cooldown_provider_dated: Optional[dict[str, bool]] = None
     extra: dict[str, Any] = field(default_factory=dict)
     # Runtime binding for the borrowed login. Never copy account IDs into auth.json.
     claude_owner: Optional[tuple[str, str]] = field(default=None, repr=False)
+    # What auth.json keeps while ``base_url`` is only a fallback ("" for no address); None: ``base_url`` itself.
+    saved_base_url: Optional[str] = field(default=None, repr=False)
 
     def __post_init__(self):
         if self.extra is None:
@@ -218,11 +225,15 @@ class PooledCredential:
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for field_def in fields(self):
-            if field_def.name in {"provider", "extra", "claude_owner"}:
+            if field_def.name in {"provider", "extra", "claude_owner", "saved_base_url"}:
                 continue
             value = getattr(self, field_def.name)
             if value is not None or field_def.name in _CLEAR_STATUS:
                 result[field_def.name] = value
+        if self.saved_base_url is not None:
+            result.pop("base_url", None)
+            if self.saved_base_url:
+                result["base_url"] = self.saved_base_url
         for k, v in self.extra.items():
             if v is not None:
                 result[k] = v
@@ -251,7 +262,9 @@ class PooledCredential:
     @property
     def runtime_base_url(self) -> Optional[str]:
         if self.provider == "nous":
-            return self.inference_base_url or self.base_url
+            guest = {"auth_method": getattr(self, "auth_method", None)}
+            return (usable_inference_url({**guest, "inference_base_url": self.inference_base_url})
+                    or usable_inference_url({**guest, "inference_base_url": self.base_url}) or None)
         if self.provider in ("openai-codex", "openrouter", "xai-oauth"):
             # Rows keep the canonical URL; the profile's route override (HERMES_CODEX_BASE_URL, a regional
             # OpenRouter model.base_url) wins for every reader: first pick AND a 401/429 rotation (_swap_credential).

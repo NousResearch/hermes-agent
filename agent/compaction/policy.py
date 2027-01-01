@@ -1,12 +1,13 @@
-"""``compression.*`` and the context window parsed once into a frozen ``CompactionPolicy``, and the
-pure cut planner that turns a transcript snapshot plus that policy into a ``CutPlanFact``."""
+"""``compression.*`` and the context window parsed once into a frozen ``CompactionPolicy``; re-exports the
+pure cut planner (``agent.compaction._cut_planner``) that turns a transcript snapshot plus that policy into a
+``CutPlanFact``."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 # Re-exported API; in-tree callers import agent.compaction._in_place directly (its docstring says why).
 from agent.compaction._in_place import (
     IN_PLACE_DEPRECATION_WARNING,
@@ -21,15 +22,13 @@ from agent.compaction._tail_limits import (
     min_tail_rows,
     tail_soft_ceiling,
 )
-from agent.compaction.cut_plan import (
-    align_boundary_backward,
-    align_boundary_forward,
-    find_last_assistant_idx,
-    find_last_user_idx,
-    is_real_user_turn,
-    walk_tail_budget,
+# Re-exported API; in-tree callers import agent.compaction._cut_planner directly (its docstring says why).
+from agent.compaction._cut_planner import (
+    ROW_OVERHEAD_TOKENS,
+    CutPlanFact,
+    plan_compaction_cut,
+    plan_head_end,
 )
-from session_rules import turns as _turns
 
 FALLBACK_CONTEXT_LENGTH = 256_000  # when neither config nor the provider row knows the window
 _MIN_CONTEXT = 64_000  # trigger never sits below this unless the window is smaller
@@ -37,9 +36,9 @@ _SMALL_WINDOW, _SMALL_WINDOW_RATIO = 512_000, 0.75
 _MIN_TRIGGER_RATIO = 0.85
 _TAIL_FLOOR, _TAIL_CAP = 10_000, 25_000
 _SUMMARY_CEILING = 10_000
-# Wire overhead one empty row costs in the tail walk (``_estimate_msg_budget_tokens({})``).
-ROW_OVERHEAD_TOKENS = 10
 DEFAULT_IMAGE_COST = 1_500  # tokens per picture until provider usage teaches a better price
+
+_Number = TypeVar("_Number", int, float)
 
 
 def _parse_bool(value: Any, default: bool) -> bool:
@@ -54,32 +53,24 @@ def _parse_bool(value: Any, default: bool) -> bool:
     return default
 
 
-def _parse_int(value: Any, default: int, *, lo: int | None = None, hi: int | None = None) -> int:
+def _parse_number(
+    cast: type[_Number], value: Any, default: _Number, *, lo: _Number | None = None, hi: _Number | None = None,
+) -> _Number:
+    """*value* read as *cast*; *default* for a bool, a non-number or one outside ``lo..hi``."""
     if isinstance(value, bool) or value is None:
         return default
     try:
-        parsed = int(value)
+        parsed = cast(value)
     except (TypeError, ValueError):
         return default
-    if lo is not None and parsed < lo:
-        return default
-    if hi is not None and parsed > hi:
+    if (lo is not None and parsed < lo) or (hi is not None and parsed > hi):
         return default
     return parsed
 
 
-def _parse_float(value: Any, default: float, *, lo: float | None = None, hi: float | None = None) -> float:
-    if isinstance(value, bool) or value is None:
-        return default
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError):
-        return default
-    if lo is not None and parsed < lo:
-        return default
-    if hi is not None and parsed > hi:
-        return default
-    return parsed
+def _section(config: Mapping[str, Any], name: str) -> Mapping[str, Any]:
+    section = config.get(name)
+    return section if isinstance(section, Mapping) else {}
 
 
 def compute_threshold(effective: int, ratio: float) -> int:
@@ -109,6 +100,7 @@ def compute_tail_budget(context_length: int, threshold: int) -> int:
 
 
 def _require_int(owner: object, name: str, value: object, lo: int) -> None:
+    # Not imported from ``_cut_planner``: a policy cached before the update validates without that module.
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"{type(owner).__name__}.{name} must be int, got {type(value).__name__}")
     if value < lo:
@@ -131,9 +123,9 @@ class CompactionPolicy:
     image_cost: int = DEFAULT_IMAGE_COST  # tokens one picture costs on this route
 
     def __post_init__(self) -> None:
-        for name in ("enabled", "abort_on_failure"):
-            if not isinstance(getattr(self, name), bool):
-                raise TypeError(f"CompactionPolicy.{name} must be bool, got {type(getattr(self, name)).__name__}")
+        for name, value in (("enabled", self.enabled), ("abort_on_failure", self.abort_on_failure)):
+            if not isinstance(value, bool):
+                raise TypeError(f"CompactionPolicy.{name} must be bool, got {type(value).__name__}")
         for name, lo in _POLICY_INT_FLOORS.items():
             _require_int(self, name, getattr(self, name), lo)
 
@@ -149,33 +141,26 @@ class CompactionPolicy:
         """Parse ``compression.*`` over *window*; ``model.context_length`` overrides *window*,
         and a provider-*stated* overflow window wins over both."""
         cfg = config if isinstance(config, Mapping) else {}
-        section_raw = cfg.get("compression")
-        section = section_raw if isinstance(section_raw, Mapping) else {}
-        model_raw = cfg.get("model")
-        model_cfg = model_raw if isinstance(model_raw, Mapping) else {}
-        agent_raw = cfg.get("agent")
-        agent_cfg = agent_raw if isinstance(agent_raw, Mapping) else {}
-
-        cfg_ctx = _parse_int(model_cfg.get("context_length"), 0, lo=1)
+        section = _section(cfg, "compression")
+        cfg_ctx = _parse_number(int, _section(cfg, "model").get("context_length"), 0, lo=1)
         resolved_window = stated or cfg_ctx or (window if window and window > 0 else 0) or FALLBACK_CONTEXT_LENGTH
-        reserve = _parse_int(agent_cfg.get("max_tokens"), 0, lo=0)
+        reserve = _parse_number(int, _section(cfg, "agent").get("max_tokens"), 0, lo=0)
         effective = resolved_window - reserve if resolved_window - reserve > 0 else resolved_window
-        ratio = _parse_float(section.get("threshold"), 0.5, lo=0.01, hi=1.0)
+        ratio = _parse_number(float, section.get("threshold"), 0.5, lo=0.01, hi=1.0)
         if resolved_window < _SMALL_WINDOW:  # a smaller window would compact with half of it still free
             ratio = max(ratio, _SMALL_WINDOW_RATIO)
         threshold = compute_threshold(effective, ratio)
-        cap = _parse_int(section.get("threshold_tokens"), 0, lo=1)
+        cap = _parse_number(int, section.get("threshold_tokens"), 0, lo=1)
         if cap:
-            threshold = min(threshold, min(cap, resolved_window))
-        tail = compute_tail_budget(resolved_window, threshold)
+            threshold = min(threshold, cap, resolved_window)
         return cls(
             enabled=_parse_bool(section.get("enabled", True), True),
             context_length=resolved_window,
             threshold=threshold,
-            tail_budget=tail,
-            protect_first_n=_parse_int(section.get("protect_first_n"), 3, lo=0),
-            protect_last_n=_parse_int(section.get("protect_last_n"), 20, lo=1),
-            max_attempts=_parse_int(section.get("max_attempts"), 3, lo=1, hi=10),
+            tail_budget=compute_tail_budget(resolved_window, threshold),
+            protect_first_n=_parse_number(int, section.get("protect_first_n"), 3, lo=0),
+            protect_last_n=_parse_number(int, section.get("protect_last_n"), 20, lo=1),
+            max_attempts=_parse_number(int, section.get("max_attempts"), 3, lo=1, hi=10),
             abort_on_failure=_parse_bool(section.get("abort_on_summary_failure", False), False),
             input_window=effective,
             image_cost=max(1, image_cost),
@@ -200,171 +185,6 @@ _POLICY_INT_FLOORS: dict[str, int] = {
     "context_length": 0, "threshold": 0, "tail_budget": 0, "protect_first_n": 0, "protect_last_n": 0,
     "max_attempts": 1, "input_window": 0, "image_cost": 1,
 }
-
-
-@dataclass(frozen=True, slots=True)
-class CutPlanFact:
-    """Where one transcript snapshot is cut: head ``[0, head_end)``, summarized middle
-    ``[head_end, tail_start)``, verbatim tail ``[tail_start, n_messages)``. Pure data, no row references."""
-
-    n_messages: int
-    head_end: int
-    tail_start: int
-    min_tail: int = 0  # rows the tail keeps whatever their price
-    soft_ceiling: int = 0  # token ceiling for optional tail rows
-    split_active_turn: bool = False  # an oversized active turn was cut mid-turn instead of anchoring its request
-
-    def __post_init__(self) -> None:
-        for name in ("n_messages", "head_end", "tail_start", "min_tail", "soft_ceiling"):
-            _require_int(self, name, getattr(self, name), 0)
-        if not isinstance(self.split_active_turn, bool):
-            raise TypeError("CutPlanFact.split_active_turn must be bool")
-        if not self.head_end <= self.tail_start <= self.n_messages:
-            raise ValueError(
-                f"CutPlanFact needs 0 <= head_end <= tail_start <= n_messages, got "
-                f"{self.head_end}, {self.tail_start}, {self.n_messages}"
-            )
-
-    @property
-    def middle_range(self) -> range:
-        return range(self.head_end, self.tail_start)
-
-    @property
-    def middle_count(self) -> int:
-        return self.tail_start - self.head_end
-
-    @property
-    def is_empty(self) -> bool:
-        return self.tail_start == self.head_end
-
-
-Row = dict[str, Any]
-Pricer = Callable[[int], int]
-
-
-def plan_head_end(messages: Sequence[Row], protect_first_n: int) -> int:
-    """First compressible index: the system prompt plus *protect_first_n* rows, pushed past orphan tool results;
-    ``len(messages)`` when the protected head covers the whole transcript."""
-    n = len(messages)
-    head = (1 if messages and messages[0].get("role") == "system" else 0) + max(0, protect_first_n)
-    return n if head >= n else align_boundary_forward(messages, head)
-
-
-def _turn_pair_end(messages: Sequence[Row], user_idx: int) -> int:
-    idx = user_idx + 1
-    if idx >= len(messages) or messages[idx].get("role") != "assistant":
-        return idx
-    return align_boundary_forward(messages, idx + 1)
-
-
-def _user_anchored_cut(messages: Sequence[Row], cut: int, head_end: int) -> int:
-    """Keep the latest actionable user turn in the tail; when the ``head_end + 1`` clamp would strand it without
-    its reply, push past the whole turn pair so the completed pair is summarized together (#22523)."""
-    last_user = find_last_user_idx(messages, head_end)
-    if last_user < 0 or last_user >= cut:
-        return cut
-    adjusted = max(last_user, head_end + 1)
-    return max(_turn_pair_end(messages, last_user), head_end + 1) if adjusted > last_user else adjusted
-
-
-def _assistant_anchored_cut(
-    messages: Sequence[Row], cut: int, head_end: int, price: Pricer, *,
-    allow_split_turn: bool, soft_ceiling: int, is_summary: Callable[[Any], bool],
-) -> int:
-    """Keep the latest visible assistant reply in the tail, unless (under *allow_split_turn*) the reply turn's
-    tool-call span is over the soft ceiling (#131412)."""
-    # Circular at module level: transcript_anchors -> model_metadata -> error_classifier -> policy.
-    from agent.compaction.transcript_anchors import _reply_turn_start_candidates
-
-    last_asst = find_last_assistant_idx(messages, head_end, is_summary=is_summary)
-    if last_asst < 0:
-        return cut
-    for anchor in _reply_turn_start_candidates(
-        list(messages), last_asst, is_summary, lower_bound=head_end, is_real_user=is_real_user_turn,
-    ):
-        if anchor >= cut:
-            return cut
-        new_cut = max(align_boundary_backward(messages, anchor), head_end + 1)
-        if not (
-            new_cut < cut and allow_split_turn
-            and any(messages[i].get("tool_calls") for i in range(new_cut, cut))
-            and sum(map(price, range(new_cut, cut))) > soft_ceiling
-        ):
-            return new_cut
-    return cut
-
-
-def _progress_floor(messages: Sequence[Row], head_end: int, cut: int, is_summary: Callable[[Any], bool]) -> int:
-    """Lowest cut that leaves the window a row the handoff scan keeps (else ``empty_post_handoff_window``)."""
-    floor = head_end + 1
-    newest = next((i for i in range(len(messages) - 1, head_end - 1, -1) if is_summary(messages[i])), -1)
-    if newest < 0 or not all(map(is_summary, messages[head_end:max(cut, newest + 1)])):
-        return floor
-    raised = align_boundary_forward(messages, newest + 2)
-    last_user = find_last_user_idx(messages, newest + 1)
-    return floor if raised >= len(messages) or 0 <= last_user < raised else raised
-
-
-def plan_compaction_cut(
-    messages: Sequence[Row],
-    policy: CompactionPolicy,
-    *,
-    price: Pricer,
-    protect_first_n: int | None = None,
-    lean: bool = True,
-    allow_split_turn: bool = True,
-    row_overhead: int = ROW_OVERHEAD_TOKENS,
-    is_summary: Callable[[Any], bool] = _turns._is_context_summary_message,
-) -> CutPlanFact:
-    """Cut *messages* by *policy*: a pure function of the snapshot, the policy and the per-row *price*.
-
-    *protect_first_n* overrides ``policy.protect_first_n`` (the compressor decays it after the first
-    compaction); *lean* applies the lean trigger share to optional tail rows. The tail walk keeps
-    ``min_tail_rows`` rows, accepts optional rows up to the soft ceiling, never splits an
-    ``assistant(tool_calls)`` from its results, keeps the latest user turn and visible assistant reply,
-    and always leaves the newest row in the tail. Covers the single-user-anchor configuration
-    (``min_tail_user_messages == 1``) without unread delegation results.
-    """
-    # Circular at module level: attempt -> context_compressor -> policy.
-    from agent.compaction.attempt import _is_text_only_content
-
-    n = len(messages)
-    head_end = plan_head_end(messages, policy.protect_first_n if protect_first_n is None else protect_first_n)
-    if head_end >= n:
-        return CutPlanFact(n_messages=n, head_end=n, tail_start=n)
-    budget = policy.tail_budget
-    min_tail = min_tail_rows(n, head_end, policy.protect_last_n)
-    soft = tail_soft_ceiling(budget, policy.context_length)
-    optional = lean_trigger_limit(soft, policy.threshold) if lean else soft
-    # The continuity floor wins when even the wire overhead of empty rows exceeds the ceiling.
-    walk_floor = 0 if soft >= min_tail * row_overhead else min_tail
-    cut, accumulated = walk_tail_budget(messages, head_end, optional, walk_floor, cut_at_break=False, price=price)
-    if cut <= head_end and 0 < accumulated <= soft:
-        # The whole transcript fits the soft ceiling: re-cut by the raw budget so a worthwhile middle exists (#40803).
-        cut, _ = walk_tail_budget(messages, head_end, budget, min_tail, cut_at_break=True, price=price)
-    cut = min(cut, n - max(walk_floor, 1))  # the newest row never leaves the tail
-    if cut <= head_end:
-        cut = max(n - min_tail, head_end + 1)
-    cut = align_boundary_backward(messages, cut)
-    last_user = find_last_user_idx(messages, head_end)
-    user_cut = _user_anchored_cut(messages, cut, head_end)
-    split = (
-        allow_split_turn
-        and user_cut < cut
-        and _is_text_only_content(messages[last_user].get("content"))
-        and price(last_user) <= soft
-        and any(messages[i].get("tool_calls") for i in range(last_user, cut))
-        and walk_tail_budget(messages, user_cut, soft, 0, cut_at_break=False, price=price)[0] > user_cut
-    )
-    if not split:
-        cut = _assistant_anchored_cut(
-            messages, user_cut, head_end, price,
-            allow_split_turn=allow_split_turn, soft_ceiling=soft, is_summary=is_summary,
-        )
-    cut = min(n, align_boundary_forward(messages, max(cut, _progress_floor(messages, head_end, cut, is_summary))))
-    return CutPlanFact(
-        n_messages=n, head_end=head_end, tail_start=cut, min_tail=min_tail, soft_ceiling=soft, split_active_turn=split,
-    )
 
 
 # Where providers state their window in an overflow error, most specific first (vLLM's

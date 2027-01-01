@@ -1,5 +1,6 @@
-import { type ReactNode, useId } from 'react'
+import { type ReactNode, useId, useMemo } from 'react'
 
+import { type SessionStatusDotProps, useSessionDotState } from '@/app/chat/session-status-dot'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { Codicon } from '@/components/ui/codicon'
 import { RowButton } from '@/components/ui/row-button'
@@ -9,15 +10,19 @@ import { qualifiedAgentLabel } from '@/lib/machine-label'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { $openBotChat, $pendingBotOpen } from '@/plugins/hermes-bots/bot-state'
 import { CANONICAL_CHAT_TITLE } from '@/plugins/hermes-bots/canonical-chat'
-import { $lastRoster, botRosterKey } from '@/plugins/hermes-bots/data'
+import { $lastRoster, botRosterKey, botSourceStatus } from '@/plugins/hermes-bots/data'
+import { $confirmedBotTurns, $lostBotFeeds, botUnreadKey } from '@/plugins/hermes-bots/remote-roster'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import { botWorkspaceOwnerKey } from '@/plugins/hermes-bots/routing'
-import { hydrateRosterBot, listedRosterBot } from '@/plugins/hermes-bots/row-helpers'
+import { botChatPresentation, hydrateRosterBot, listedRosterBot } from '@/plugins/hermes-bots/row-helpers'
 import { ID as BOT_MODE_ID } from '@/plugins/hermes-bots/shared'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { recordIaAction } from '@/store/ia-metrics'
+import type { SessionDotState } from '@/store/session-dot-state'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
+import { $unseenBotReplies, ownerUnreadId } from '@/store/session-unread'
+import { $groupChatInFront } from '@/store/workspace-focus'
 
 import { startSimplifiedAgentSession } from './simplified-new-session-model'
 import type { SimplifiedAgent } from './use-simplified-agents'
@@ -26,6 +31,56 @@ import type { SimplifiedAgent } from './use-simplified-agents'
  *  (or has not finished) loading has nothing to route into, so the sidebar treats it as off. */
 export function useBotModeLoaded(): boolean {
   return useStoreSelector($pluginRecords, records => records[BOT_MODE_ID]?.status === 'loaded')
+}
+
+/** The agent as the roster keys it, before what the roster knows of it is filled in. */
+function rosterRowOf(agent: SimplifiedAgent): RosterRow {
+  return {
+    name: agent.profile,
+    connectionId: agent.connectionId ?? undefined,
+    connectionKind: agent.connectionKind,
+    connectionLabel: agent.gateway,
+    targetProfile: agent.targetProfile || agent.profile,
+    sourceScoped: Boolean(agent.connectionId)
+  }
+}
+
+interface BotChatSource extends Pick<
+  SessionStatusDotProps,
+  'logicalSessionId' | 'ownerMarker' | 'remoteStatus' | 'storedSessionId'
+> {
+  key: string
+}
+
+/** What the agent's own Bot Chat is doing. No list shows that chat, so its card has to: the same state
+ *  the Bots pane's row marks, but unread only for a reply known to be there. Idle while Bot Mode is off, when the card opens no Bot Chat. */
+export function useAgentBotChat(agent: SimplifiedAgent): { id: null | string; state: SessionDotState } {
+  const botMode = useBotModeLoaded()
+
+  // Read as one key: the roster changes with every message, the chat it names hardly ever.
+  const source = useStoreSelector($lastRoster, roster => {
+    const bot = hydrateRosterBot(rosterRowOf(agent), roster)
+    const chat = botChatPresentation(bot, botSourceStatus(bot).available)
+
+    return JSON.stringify({
+      key: botUnreadKey(bot),
+      logicalSessionId: bot.canonical_session?.id,
+      ownerMarker: chat.ownerMarker,
+      remoteStatus: chat.remoteStatus,
+      storedSessionId: chat.canonicalSessionId
+    } satisfies BotChatSource)
+  })
+
+  const chat = useMemo(() => JSON.parse(source) as BotChatSource, [source])
+  const confirmedTurn = useStoreSelector($confirmedBotTurns, turns => turns[chat.key])
+  const feedLost = useStoreSelector($lostBotFeeds, lost => lost[chat.key])
+  const state = useSessionDotState({ ...chat, confirmedTurn, feedLost })
+  const { ownerMarker } = chat
+  const marker = ownerMarker && ownerUnreadId(ownerMarker.id, ownerMarker.profile, ownerMarker.connectionId)
+  const replied = useStoreSelector($unseenBotReplies, replies => Boolean(marker && replies[marker]))
+  const known = botMode && (state !== 'unread' || replied)
+
+  return { id: chat.storedSessionId, state: known ? state : 'idle' }
 }
 
 function botChatAriaProps(ariaLabel: string | undefined, nameId: string, subtitleId: string, hasSubtitle: boolean) {
@@ -86,31 +141,23 @@ export function SimplifiedBotChatRow({
   const botMode = useBotModeLoaded()
   const nameId = useId()
   const subtitleId = useId()
-
-  const own: RosterRow = {
-    name: agent.profile,
-    connectionId: agent.connectionId ?? undefined,
-    connectionKind: agent.connectionKind,
-    connectionLabel: agent.gateway,
-    targetProfile: agent.targetProfile || agent.profile,
-    sourceScoped: Boolean(agent.connectionId)
-  }
+  const own = rosterRowOf(agent)
   // This agent's own roster row: one agent's news must not redraw every agent's row.
   const listed = useStoreSelector($lastRoster, roster => listedRosterBot(own, roster))
   const bot = hydrateRosterBot(own, listed ? [listed] : [])
-
   const key = botRosterKey(bot)
   const subtitle = summary || restingSubtitle(appearance, count, bot.description, fallbackSummary)
   const loading = useStoreSelector($pendingBotOpen, pending => pending?.key === key)
 
   // This row's own flag, not the focused id: opening any chat re-renders only the rows it lights.
-  const selected = useStoresSelector([$focusedStoredSessionId, $sessionTiles, $openBotChat], () => {
+  const selected = useStoresSelector([$focusedStoredSessionId, $groupChatInFront, $sessionTiles, $openBotChat], () => {
     const focused = $focusedStoredSessionId.get()
     const opened = $openBotChat.get()
     const tile = $sessionTiles.get().find(item => item.storedSessionId === focused)
 
     return (
       Boolean(focused) &&
+      !$groupChatInFront.get() &&
       ((tile?.workspaceMode === 'bots' &&
         tile.workspaceOwnerKey === botWorkspaceOwnerKey(bot) &&
         tile.workspaceTabTitle === CANONICAL_CHAT_TITLE) ||
@@ -142,14 +189,17 @@ export function SimplifiedBotChatRow({
       >
         {appearance !== 'hidden' &&
           (loading ? (
-            <span className="portal-agent-avatar">
+            <span className="portal-agent-avatar grid place-items-center">
               <Codicon className="animate-spin" name="loading" />
             </span>
           ) : (
             <AgentOrb className="portal-agent-avatar" connectionId={agent.connectionId} profile={agent.profile} />
           ))}
         <span className="portal-agent-text">
-          <OverflowTip label={appearance === 'hidden' ? undefined : agent.label}>
+          <OverflowTip
+            label={appearance === 'hidden' ? undefined : agent.label}
+            rowSelector="[data-slot='agent-heading']"
+          >
             <span className="portal-agent-name" id={nameId}>
               {agent.label}
             </span>

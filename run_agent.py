@@ -216,6 +216,9 @@ class AIAgent(
     """AI Agent with tool calling capabilities."""
 
     _pre_agent_fallback: bool = False
+    # The live endpoint, "" until the runtime binds one; the class default keeps the property
+    # readable on instances built with object.__new__ (tests, resumed turns).
+    _base_url: str = ""
     max_tokens: Optional[int] = None  # the user's output cap; None sends the route's default (which compaction reserves)
     _inherited_sender_id: Optional[str] = None  # a delegated child: who asked for it ("" nobody), for hooks only
 
@@ -272,14 +275,14 @@ class AIAgent(
         skip_memory: bool = False, skip_background_review: bool = False,
         session_db=None, persistence=None, parent_session_id: str | None = None,
         iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
-        fallback_model: dict[str, Any] | None = None, credential_pool=None,
+        fallback_model: dict[str, Any] | None = None, credential_pool=None, credential_source: str | None = None,
         checkpoints_enabled: bool = False, checkpoint_max_snapshots: int = 20,
         checkpoint_max_total_size_mb: int = 500, checkpoint_max_file_size_mb: int = 10,
         pass_session_id: bool = False, requested_provider: str | None = None,
         capabilities: dict[str, bool] | None = None, cwd: str | None = None,
         side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
         tool_result_metadata_callback: Optional[Callable[..., dict]] = None,
-        *, child_identity: Optional[ChildIdentity] = None,
+        *, child_identity: Optional[ChildIdentity] = None, skip_memory_prompt: bool = False,
     ):
         """Forwarder — see ``agent.agent_init.init_agent`` (same keyword parameters, minus ``tool_delay``)."""
         init_kwargs = {k: v for k, v in locals().items() if k not in ("self", "tool_delay")}
@@ -843,6 +846,8 @@ class AIAgent(
         if media:  # /refine evidence ((path, mime) pairs) the fork reads natively; explicit, never deferred
             from agent.background_review import _media_arg
             kwargs["media"] = _media_arg(media)  # keeps parts prepare_review_media built
+        if review_skills and focus is None and not explicit and getattr(self, "_ask_before_skill_review", False):
+            kwargs["ask_first"] = True
         from agent.voice_turn_route import review_reasoning_scope
         with review_reasoning_scope(self):
             if focus is None and not explicit and _review_should_defer(self, task_cfg):
@@ -854,11 +859,13 @@ class AIAgent(
     def _spawn_background_review_now(self, messages_snapshot: list[dict], review_memory: bool = False,
                                      review_skills: bool = False, focus: Optional[str] = None,
                                      task_cfg: Optional[dict[str, Any]] = None, _requeue_attempts: int = 0,
-                                     explicit: bool = False, media: Optional[list[tuple[str, str]]] = None) -> None:
+                                     explicit: bool = False, media: Optional[list[tuple[str, str]]] = None,
+                                     ask_first: bool = False) -> None:
         """Spawn the background memory/skill review thread.
 
         ``threading.Thread`` is constructed here so tests patching ``run_agent.threading.Thread`` keep working.
         ``focus`` is /refine steering text; ``task_cfg`` is the pre-loaded config block (None on direct calls).
+        ``ask_first``: due only because the user replied or had a file redone, so a small model call decides first.
         ``explicit`` (/refine) forks under the ``refine_review`` write origin, keeping the full
         memory operation set. A deferred review preempted by a live turn is requeued (bounded)
         rather than lost.
@@ -879,14 +886,16 @@ class AIAgent(
             target, _prompt = spawn_background_review_thread(
                 self, messages_snapshot, review_memory=review_memory, review_skills=review_skills,
                 focus=focus, task_cfg=task_cfg, review_run=review_run, explicit=explicit, media=media,
+                ask_first=ask_first,
             )
 
             def _target_with_requeue() -> None:
                 target()
                 self._maybe_requeue_preempted_review(review_run, dict(
-                    messages_snapshot=messages_snapshot, review_memory=review_memory, review_skills=review_skills,
-                    focus=focus, task_cfg=task_cfg, _requeue_attempts=_requeue_attempts + 1,
-                    explicit=explicit, media=media))
+                    messages_snapshot=messages_snapshot, review_memory=review_memory,
+                    review_skills=review_skills and not review_run.skills_settled,
+                    ask_first=ask_first and not review_run.skills_settled, focus=focus,
+                    task_cfg=task_cfg, _requeue_attempts=_requeue_attempts + 1, explicit=explicit, media=media))
 
             # Carry the active profile into the review thread so MEMORY.md / skill review writes land in the
             # right profile.
@@ -896,6 +905,7 @@ class AIAgent(
             raise
 
     _REVIEW_REQUEUE_MAX_ATTEMPTS = 3
+    _ask_before_skill_review = False  # set by agent.review_signals.reviews_due
 
     def _maybe_requeue_preempted_review(self, review_run, kwargs) -> None:
         """Requeue a deferred-mode review that a live turn cancelled.
@@ -1042,6 +1052,7 @@ class AIAgent(
         _quietly(release_for_agent, self)
         _quietly(self._drop_shared_client, lambda c: self._close_openai_client(c, reason="agent_close", shared=True))
         self._close_request_clients("agent_close")
+        _quietly(self._close_retired_wire_clients)
         _quietly(self._close_codex_session)
         # Free conversation history proactively: callers may still hold the closed agent. The DB-flush
         # settled-prefix snapshot and the streamed-text accumulator are shadow copies of the same transcript;

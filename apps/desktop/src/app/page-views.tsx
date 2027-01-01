@@ -13,6 +13,7 @@ export const CommandCenterView = lazyView(async () => (await import('./command-c
 export const CronView = lazyView(async () => (await import('./cron')).CronView)
 export const DesignSystemView = lazyView(async () => (await import('./redesign/design-system')).DesignSystemView)
 export const InboxView = lazyView(async () => (await import('./inbox')).InboxView)
+export const MailView = lazyView(async () => (await import('./mail')).MailView)
 export const MessagingView = lazyView(async () => (await import('./messaging')).MessagingView)
 export const ProfilesView = lazyView(async () => (await import('./profiles')).ProfilesView)
 export const SettingsView = lazyView(async () => (await import('./agent-settings/entry')).SettingsView)
@@ -47,6 +48,7 @@ const RAIL_PAGE_PRELOADS: Record<string, (() => Promise<unknown>)[]> = {
     async () => (await import('./routines/routine-held-delete')).commitAbandonedRoutineDeletes()
   ],
   inbox: [InboxView.preload],
+  mail: [MailView.preload],
   messaging: [MessagingView.preload],
   settings: [SettingsView.preload]
 }

@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any, Dict, Generator, Optional
 
 from agent.browser_page_backend import BrowserBackend, PageValue, is_page_value
 from agent.vault_store import normalize_origin
+from browser import session_cdp
 from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
 
 if TYPE_CHECKING:
@@ -246,22 +247,24 @@ def _eval_js(task_id: str, expression: str) -> dict[str, Any]:
 
 def _ensure_supervisor(task_id: str):
     """The supervisor for ``task_id`` (browser_exec attaches one on every call), attaching one on demand to
-    the task's session CDP endpoint when none is running. None when no endpoint is known; a fill then
-    refuses rather than touching argv."""
+    the task's session CDP endpoint — or, only when the task has no session yet, to the configured
+    ``browser.cdp_url``/override endpoint that browser_cdp and browser_dialog drive. A task that HAS a
+    session never borrows the override: a session without a CDP endpoint refuses instead. None when no
+    endpoint is known; a fill then refuses rather than touching argv."""
     from browser.supervisor import SUPERVISOR_REGISTRY
 
-    supervisor = SUPERVISOR_REGISTRY.get(task_id)
+    supervisor = SUPERVISOR_REGISTRY.get(task_id, touch=True)  # a fill is using it: not idle
     if supervisor is not None:
         return supervisor
     from browser.session import session_for_task
-    from browser.session_cdp import get_dialog_policy_config, resolve_cdp_override
 
-    cdp_url = str(session_for_task(task_id).get("cdp_url") or "")
+    session = session_for_task(task_id)
+    cdp_url = str(session.get("cdp_url") or "") if session else session_cdp.get_cdp_override_raw()
     if not cdp_url:
         return None
-    policy, timeout_s = get_dialog_policy_config()
+    policy, timeout_s = session_cdp.get_dialog_policy_config()
     try:
-        return SUPERVISOR_REGISTRY.get_or_start(task_id=task_id, cdp_url=resolve_cdp_override(cdp_url),
+        return SUPERVISOR_REGISTRY.get_or_start(task_id=task_id, cdp_url=session_cdp.resolve_cdp_override(cdp_url),
                                                 dialog_policy=policy, dialog_timeout_s=timeout_s)
     except Exception as exc:  # health: allow BLE001 -- a failed attach is reported as supervisor_required
         logger.debug("vault fill: supervisor attach to the task's session failed (%s)", exc)
@@ -592,8 +595,12 @@ def browser_vault_save_login(label: str = "", task_id: Optional[str] = None) -> 
                                      f"`hermes vault add` or use Desktop → Settings → Passwords & Logins for {origin}.")})
     host = origin.split("://", 1)[-1]
     site = label.strip() or host
+    # health: allow PLC0415 -- the lifecycle module is heavy and only a blocking prompt needs the pin
+    from browser.session_lifecycle import pin_session_activity
     try:
-        answer = prompt(origin, host)  # the prompt names the site by host: the user recognises URLs, not agent labels
+        # The user may take minutes: hold the supervisor out of the idle reaper while the prompt waits.
+        with pin_session_activity(effective_task_id):
+            answer = prompt(origin, host)  # the prompt names the site by host: the user recognises URLs, not labels
     except VaultPromptUnavailable:
         return _prompt_unavailable("save-login", "run `hermes vault add` or use Desktop → Settings → "
                                                  f"Passwords & Logins for {origin}")
@@ -724,8 +731,13 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
         return json.dumps({"success": False, "error_type": "prompt_unavailable",
                            "error": (f"{site} asks for a one-time code and this session cannot ask the user (headless/cron/API). "
                                      "Save an authenticator key for this login so codes can be generated automatically.")})
+    # health: allow PLC0415 -- the lifecycle module is heavy and only a blocking prompt needs the pin
+    from browser.session_lifecycle import pin_session_activity
     try:
-        code = (prompt(site, "") or "").strip().replace(" ", "").replace("-", "")
+        # A user can take minutes to find the code: hold the standalone supervisor out of the idle reaper
+        # while this waits, and restart its clock when the prompt returns.
+        with pin_session_activity(effective_task_id):
+            code = (prompt(site, "") or "").strip().replace(" ", "").replace("-", "")
     except VaultPromptUnavailable:
         return _prompt_unavailable("one-time-code", "enter the code on the page themselves, or save an "
                                                     "authenticator key for this login")
@@ -778,9 +790,14 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
     page = _bound_page_origin(effective_task_id, meta, meta.kind)
     if isinstance(page, dict):
         return json.dumps(page)
-    if meta.kind == "payment" and not _confirm_payment_fill(meta.label, page.origin):
-        return json.dumps({"success": False, "error_type": "payment_declined",
-                           "error": "The user did not confirm filling this payment card. Do not retry; ask them instead."})
+    if meta.kind == "payment":
+        # health: allow PLC0415 -- the lifecycle module is heavy and only a blocking prompt needs the pin
+        from browser.session_lifecycle import pin_session_activity
+        with pin_session_activity(effective_task_id):  # an unanswered card confirmation is not idle
+            confirmed = _confirm_payment_fill(meta.label, page.origin)
+        if not confirmed:
+            return json.dumps({"success": False, "error_type": "payment_declined",
+                               "error": "The user did not confirm filling this payment card. Do not retry; ask them instead."})
 
     with backend.fill_context(), _pinned_page_session(effective_task_id, page) as unpinned:
         refusal = unpinned or snapshot_refusal(backend, handle, meta, page.origin)

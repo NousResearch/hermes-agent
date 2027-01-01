@@ -143,7 +143,11 @@ def _client(base_url: str, create):
 def test_call_llm_walk_serves_alias_named_provider_after_ambient_lane_fails():
     """E2E through call_llm: fallback_chain [vllm, ollama]. vllm's client 429s and is
     quarantined under the ambient endpoint's key; the ollama lane (named entry at
-    b.example) must still be walked — pre-fix it shares that key and is skipped."""
+    b.example) must still be walked — pre-fix it shares that key and is skipped.
+
+    The fallback resolver and provider router run for real; only the HTTP transport
+    (``_create_openai_client``) is stubbed, so this also fails if the health key and
+    the endpoint routing precedence drift apart again."""
     (get_hermes_home() / "config.yaml").write_text(
         "model:\n"
         "  provider: custom\n"
@@ -163,18 +167,22 @@ def test_call_llm_walk_serves_alias_named_provider_after_ambient_lane_fails():
                     "'type': 'rate_limit_exceeded'}}")
     err.status_code = 429
     primary = _client("https://p.example/v1", MagicMock(side_effect=err))
-    lane_vllm = _client(AMBIENT, MagicMock(side_effect=err))
-    lane_ollama = _client(OLLAMA_ENTRY, MagicMock(return_value=_ok_response("OK")))
+    sent_to = []
 
-    def _resolve_entry(entry):
-        return (lane_vllm if entry.get("provider") == "vllm" else lane_ollama,
-                entry.get("model"))
+    def _fake_create_openai_client(*, api_key, base_url, **kwargs):
+        def _create(**request):
+            sent_to.append(base_url)
+            if base_url == OLLAMA_ENTRY:
+                return _ok_response("OK")
+            raise err
+        return _client(base_url, MagicMock(side_effect=_create))
 
     patches = (
         patch("agent.auxiliary_client._resolve_task_provider_model",
               return_value=("auto", None, None, None, None)),
         patch("agent.auxiliary_client._get_cached_client", return_value=(primary, "modelA")),
-        patch("agent.auxiliary_client._resolve_fallback_entry", side_effect=_resolve_entry),
+        patch("agent.auxiliary_client._create_openai_client",
+              side_effect=_fake_create_openai_client),
         patch("agent.auxiliary_client._try_main_fallback_chain", return_value=(None, None, "")),
         patch("agent.auxiliary_client._try_payment_fallback", return_value=(None, None, "")),
     )
@@ -182,5 +190,4 @@ def test_call_llm_walk_serves_alias_named_provider_after_ambient_lane_fails():
         result = call_llm(task="title_generation", messages=[{"role": "user", "content": "hi"}])
 
     assert result.choices[0].message.content == "OK"
-    assert lane_vllm.chat.completions.create.call_count == 1
-    assert lane_ollama.chat.completions.create.call_count == 1
+    assert sent_to == [AMBIENT, OLLAMA_ENTRY]

@@ -809,7 +809,7 @@ Skills with very long descriptions are truncated to 40 characters in the Telegra
    scp ~/hermes-backup-<timestamp>.zip newmachine:~/
 
    # On the new machine
-   hermes import ~/hermes-backup-<timestamp>.zip
+   hermes -p default import ~/hermes-backup-<timestamp>.zip
    ```
 
 4. On the new machine, run `hermes setup` to verify API keys and provider config are working.

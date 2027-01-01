@@ -9,6 +9,7 @@ hook and the secrets that hook forwards must still come from B.
 from __future__ import annotations
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 import pytest
@@ -253,7 +254,7 @@ def test_release_during_warm_still_releases_after_the_warm(monkeypatch, timers):
     monkeypatch.setattr(tts_tool_lifecycle, "_lookup_plugin_provider", lambda name: Provider())
     monkeypatch.setattr(tts_tool, "_load_tts_config", lambda: {"provider": "custom", "keep_warm_seconds": 0})
     tts_tool_lifecycle.acquire_tts_lease("tui:voice-tts")
-    assert calls[-2:] == ["warm-end", "release"]
+    assert calls == ["warm-start", "release", "warm-end", "release"]
     assert tts_tool_lifecycle._tts_owners == {}
 
 
@@ -394,6 +395,47 @@ def _resident(**counts):
     for name, n in counts.items():
         tts_tool_local._LOCAL_TTS_MODEL_CACHES[name].update({f"m{i}": object() for i in range(n)})
     return tts_tool_local._LOCAL_TTS_MODEL_CACHES
+
+
+@pytest.mark.parametrize("window", [0, 30], ids=["already-unloaded", "timer-pending"])
+def test_superseded_slow_local_warm_respects_newer_unload(
+        homes, signals, monkeypatch, tts_keep_warm_timers, window):
+    """A slow local load finishes after a newer lease on the same home has come and gone."""
+    _dirs, as_profile = homes
+    started, finish = threading.Event(), threading.Event()
+    caches = _resident()
+
+    def load(_cfg):
+        started.set()
+        assert finish.wait(5)
+        _resident(piper=1)
+
+    def slow_acquire():
+        with as_profile("b"):
+            return tts_tool_lifecycle.acquire_tts_lease("slow", {"provider": "piper"})
+
+    monkeypatch.setattr(tts_tool_lifecycle, "_local_tts_warmers", lambda: {"piper": load})
+    monkeypatch.setattr(tts_tool, "_load_tts_config", lambda: {"provider": "srv", "keep_warm_seconds": window})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        slow = pool.submit(slow_acquire)
+        try:
+            assert started.wait(5)
+            with as_profile("b"):
+                tts_tool_lifecycle.acquire_tts_lease("new")
+                tts_tool_lifecycle.release_tts_lease("slow")
+                tts_tool_lifecycle.release_tts_lease("new")
+        finally:
+            finish.set()
+        assert slow.result()["warmed"]
+
+    if window:
+        [timer] = tts_keep_warm_timers
+        assert timer.pending and caches["piper"]
+        timer.fire()
+    else:
+        assert not tts_keep_warm_timers
+    assert not caches["piper"]
+    assert signals == [("warm", "srv", "b"), ("release", "srv", "b")]
 
 
 @pytest.mark.parametrize("provider", [None, "", "   "], ids=["none", "blank", "whitespace"])
@@ -544,15 +586,21 @@ def test_reentrant_reacquire_skips_only_superseded_owner(
     assert sorted(k for k in tts_tool_lifecycle._tts_owners) == [hermes_home_key(dirs[n]) for n in expected_owners]
 
 
-def test_reentrant_reacquire_and_zero_window_release_does_not_resignal_stale_owner(homes, monkeypatch, timers):
+@pytest.mark.parametrize("during_warm", [False, True], ids=["after-warm", "during-warm"])
+def test_reentrant_reacquire_and_zero_window_release_does_not_resignal_stale_owner(
+        homes, monkeypatch, timers, during_warm):
     """If A's release hook reacquires B and immediately releases B with keep_warm_seconds=0, the
-    nested teardown already signalled B under its new context; the outer loop must not signal B a
-    second time under the stale acquisition context."""
+    nested teardown already signalled B under its new context. Neither the outer unload nor a
+    later cycle after B's original warm returns should signal B under the stale context."""
     from agent import secret_scope as ss
 
     _dirs, as_profile = homes
     events: list = []
     reacquired = False
+
+    def drop_holders():
+        tts_tool_lifecycle.release_tts_lease("lease-a")
+        tts_tool_lifecycle.release_tts_lease("lease-b")
 
     class PluginA:
         def warm(self):
@@ -573,7 +621,12 @@ def test_reentrant_reacquire_and_zero_window_release_does_not_resignal_stale_own
 
     class PluginB:
         def warm(self):
-            events.append(("B:warm", ss.get_secret("B_VER")))
+            version = ss.get_secret("B_VER")
+            events.append(("B:warm", version))
+            if during_warm and version == "old":
+                with as_profile("a"):
+                    drop_holders()
+                    tts_tool_lifecycle.acquire_tts_lease("later")
 
         def release(self):
             events.append(("B:release", ss.get_secret("B_VER")))
@@ -592,8 +645,12 @@ def test_reentrant_reacquire_and_zero_window_release_does_not_resignal_stale_own
             tts_tool_lifecycle.acquire_tts_lease("lease-b")
         finally:
             ss.reset_secret_scope(tok)
+    expected = ["A:warm", ("B:warm", "old"), "A:release", ("B:warm", "new"), ("B:release", "new")]
     with as_profile("a"):
-        tts_tool_lifecycle.release_tts_lease("lease-a")
-        tts_tool_lifecycle.release_tts_lease("lease-b")
-    assert events == ["A:warm", ("B:warm", "old"), "A:release", ("B:warm", "new"), ("B:release", "new")]
+        if during_warm:
+            tts_tool_lifecycle.release_tts_lease("later")
+            expected.extend(["A:warm", "A:release"])
+        else:
+            drop_holders()
+    assert events == expected
     assert tts_tool_lifecycle._tts_owners == {}

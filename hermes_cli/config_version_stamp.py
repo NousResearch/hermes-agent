@@ -207,6 +207,22 @@ def shown_config(config: dict) -> dict:
     return config
 
 
+def working_config(config: dict) -> dict:
+    """A loaded *config* that a wizard may save more than once. Only a first stamp makes its stale `base`
+    look chosen; under an older stamp the seed stays for the runtime fallback until migration."""
+    return shown_config(config) if config.get("_config_version") == DEFAULT_CONFIG["_config_version"] else config
+
+
+def settle_form_whisper(config: dict, sent: dict, raw: dict) -> None:
+    """Apply the local model a settings form *sent* into *config*. An echoed default leaves the seed in
+    place for the runtime fallback; an unstamped file drops it on this save anyway."""
+    default = DEFAULT_CONFIG["stt"]["local"]["model"]
+    if _local_stt_model(sent.get("stt")) == default and "_config_version" in raw and holds_seeded_whisper(raw):
+        config["stt"] = {**config["stt"], "local": {**config["stt"]["local"], "model": "base"}}
+    else:
+        record_whisper_choice(config, sent, raw)
+
+
 def record_whisper_choice(config: dict, sent: dict, raw: dict | None = None) -> None:
     """Keep a `base` that *sent* puts into *config*, about to replace *raw* (default: the file), as the
     user's choice. Only this key is settled: a form saved again would undo what else a full migration changed."""

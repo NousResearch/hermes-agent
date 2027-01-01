@@ -750,7 +750,7 @@ _select_plugin_video_gen_provider = partial(_select_plugin_gen_provider, "video_
 
 def _configure_stt_model(stt_provider: str, config: dict) -> None:
     """Prompt for the STT model after a provider pick (static catalog, or DeepInfra's live one)."""
-    from hermes_cli.config_version_stamp import record_whisper_choice
+    from hermes_cli.config_version_stamp import record_whisper_choice, shown_config
     from hermes_cli.tools_config import _cfg_section, _prompt_choice
 
     catalog = STT_MODEL_CATALOG.get(stt_provider)
@@ -761,7 +761,7 @@ def _configure_stt_model(stt_provider: str, config: dict) -> None:
         return
     prov_cfg = _cfg_section(_cfg_section(config, "stt"), stt_provider)
     model_key = STT_MODEL_CONFIG_KEY.get(stt_provider, "model")
-    current = str(prov_cfg.get(model_key) or "").strip()
+    current = str(shown_config(dict(config))["stt"][stt_provider].get(model_key) or "").strip()
     ordered = list(catalog)
     chosen = ordered[_prompt_choice("  Select STT model:", ordered, ordered.index(current) if current in ordered else 0)]
     prov_cfg[model_key] = chosen

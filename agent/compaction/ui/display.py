@@ -94,7 +94,7 @@ _TOKEN_COUNT_METHODS = frozenset({"estimate_rough"})
 # empty transcript, and summary-model failures.
 _EXTRA_FAILURE_CLASSES = frozenset({
     "blocked:cooldown", "blocked:structural_backoff", "blocked:ineffective", "blocked:unknown",
-    "codex_auto_native", "codex_auto_off", "codex_no_thread", "codex_compaction_failed",
+    "codex_auto_native", "codex_auto_off", "codex_no_thread", "codex_compaction_failed", "codex_session_changed",
     "session_ownership_lost", "session_ownership_unreadable", "cooldown_state_unreadable", "empty_transcript",
     "summary_model_benched", "summary_server_failure",
 })

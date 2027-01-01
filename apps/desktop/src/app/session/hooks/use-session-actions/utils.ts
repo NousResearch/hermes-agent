@@ -79,6 +79,7 @@ import {
   replyAfterLastTool,
   settledReplyPastTool
 } from './committed-reply'
+import { withEarlierRows } from './earlier-rows'
 import { listedSliceTarget } from './listed-rows'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
 import {
@@ -1309,16 +1310,14 @@ export function removeRepresentedLocalLiveProjection(
   )
 }
 
-/**
- * Overlay messages that changed while activation waited on REST. Existing ids
- * replace the older activation row; only rows added or changed since the warm
- * cache baseline are appended. This is identity-based, never text-based.
- */
+/** Overlay messages that changed while activation waited on REST, by identity, never by text: a known id
+ *  replaces the older activation row, and rows new since the warm cache baseline are appended. */
 export function overlayConcurrentMessageChanges(
-  nextMessages: ChatMessage[],
+  page: ChatMessage[],
   baselineMessages: ChatMessage[],
   currentMessages: ChatMessage[]
 ): ChatMessage[] {
+  const nextMessages = withEarlierRows(page, baselineMessages, currentMessages)
   const baselineById = new Map(baselineMessages.map(message => [message.id, message]))
   const nextIndexById = new Map(nextMessages.map((message, index) => [message.id, index]))
   let changed = false

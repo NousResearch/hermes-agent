@@ -150,6 +150,17 @@ export function diffConfig(base: HermesConfigRecord, next: HermesConfigRecord): 
   return patch
 }
 
+/** The user's edit of a list (*before* became *typed*) applied to the list as it is *now*: only the
+ *  entries they removed go, only the ones they typed are added. */
+export function applyListEdit(now: readonly string[], before: readonly string[], typed: readonly string[]): string[] {
+  return JSON.stringify(now) === JSON.stringify(before)
+    ? [...typed]
+    : [
+        ...now.filter(item => typed.includes(item) || !before.includes(item)),
+        ...typed.filter(item => !before.includes(item) && !now.includes(item))
+      ]
+}
+
 /** *patch* merged over *base* as `PUT /api/config` merges it onto the file: objects key by key,
  *  every other value whole, and a null never blanks a section. */
 export function mergeConfig(base: HermesConfigRecord, patch: HermesConfigRecord): HermesConfigRecord {

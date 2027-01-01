@@ -297,9 +297,16 @@ test('only Light clears a saved default gateway that left the list while closed'
 test('Light rejects This device before it can join an in-flight remote dial for the same profile', async () => {
   await artifact('light', 'electron-updater')
   const { BackendDialClaims } = await import('./backend-dial-claim')
-  const { backendDialKey } = await import('./desktop-remote-route')
-  const claims = new BackendDialClaims()
-  const dial = async (id: string | null) => claims.run(backendDialKey(id, 'work'), () => 'remote')
+  const { createBackendDials } = await import('./backend-dials')
+
+  const dials = createBackendDials({
+    claims: new BackendDialClaims(),
+    localRoute: () => ({ delegate: true, poolKey: 'work' }),
+    primaryProfile: () => 'default',
+    ridesRemote: () => true
+  })
+
+  const dial = (id: string | null) => dials.run(id, 'work', () => 'remote')
   const pending = dial(null)
   await expect(dial('local')).rejects.toThrow(/remote-only/)
   await expect(pending).resolves.toBe('remote')
@@ -309,11 +316,10 @@ test.each(['electron-updater', 'microsoft-store'] as const)(
   'bundled %s still starts local profiles',
   async mechanism => {
     const { host, options, start } = await artifact('bundled', mechanism)
-    const { availableConnections, backendDialKey, requestedConnectionMode } = await import('./desktop-remote-route')
+    const { availableConnections, requestedConnectionMode } = await import('./desktop-remote-route')
     const { normalizeRegistry } = await import('./connection-registry')
     expect(requestedConnectionMode(undefined)).toBe('local')
     expect(availableConnections(normalizeRegistry(null)).primary).toBe('local')
-    expect(backendDialKey('local', 'work')).toBe('work')
     await expect(start()).resolves.toEqual({ backend: 'runtime', kind: 'local' })
     expect(options.ensureLocalRuntime).toHaveBeenCalledWith({ kind: 'python' })
     await expect(host.startLocally('work', () => 'gateway')).resolves.toBe('gateway')

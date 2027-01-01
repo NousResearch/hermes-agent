@@ -381,6 +381,7 @@ def _route_single_query_images(cli, query, effective_query, single_query_images,
         _img_mode = decide_image_input_mode(
             (cli.provider or "").strip(), (cli.model or "").strip(), load_config(),
             requested_provider=(cli.requested_provider or "").strip(),
+            base_url=(getattr(cli, "base_url", "") or "").strip() or None,
         )
     except Exception:
         _img_mode = "text"

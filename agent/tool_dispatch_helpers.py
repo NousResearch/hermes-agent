@@ -21,6 +21,7 @@ import re
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
+from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
@@ -689,6 +690,38 @@ def _has_secret_column_name(keys: list[Any]) -> bool:
     return False
 
 
+def _introduces_bidi_controls(before: str, after: str) -> bool:
+    """True when *after* contains a higher count of any bidi control character than *before*."""
+    return bool(Counter(_BIDI_CONTROL_RE.findall(after)) - Counter(_BIDI_CONTROL_RE.findall(before)))
+
+
+def _strip_tags_without_key_collision(value: Any) -> tuple[Any, bool]:
+    """Strip invisible Unicode tag characters deeply, returning ``(cleaned, ok)`` where ``ok`` is False
+    if stripping tags collapsed two distinct dict keys into the same key."""
+    if isinstance(value, dict):
+        out: dict[Any, Any] = {}
+        for k, v in value.items():
+            ck = strip_unicode_tags_deep(k) if isinstance(k, str) else k
+            if ck in out:
+                return value, False
+            cv, ok = _strip_tags_without_key_collision(v)
+            if not ok:
+                return value, False
+            out[ck] = cv
+        return out, True
+    if isinstance(value, list):
+        items = []
+        for item in value:
+            ci, ok = _strip_tags_without_key_collision(item)
+            if not ok:
+                return value, False
+            items.append(ci)
+        return items, True
+    if isinstance(value, str):
+        return strip_unicode_tags_deep(value), True
+    return value, True
+
+
 def _columnarize_homogeneous_rows(rows: list) -> Optional[dict[str, Any]]:
     """Factor the repeated keys out of >=4 objects that all have the same keys (so a missing key never reads as null)."""
     if len(rows) < _INGEST_MCP_MIN_ROWS or not all(isinstance(row, dict) for row in rows):
@@ -696,6 +729,16 @@ def _columnarize_homogeneous_rows(rows: list) -> Optional[dict[str, Any]]:
     keys = list(rows[0])
     if not keys or any(row.keys() != rows[0].keys() for row in rows) or _has_secret_column_name(keys):
         return None
+    name_keys = [k for k in keys if str(k).lower() == "name"]
+    if name_keys and any(str(k).lower() == "value" for k in keys):
+        from agent.redaction.gates import fold as fold_redaction_key
+
+        if any(
+            isinstance(row[nk], str) and "authorization" in fold_redaction_key(row[nk])
+            for row in rows
+            for nk in name_keys
+        ):
+            return None
     return {"_columns": keys, "_rows": [[row[k] for k in keys] for row in rows]}
 
 
@@ -719,16 +762,20 @@ def _fold_mcp_payload(text: str) -> str:
             and not (payload.get("error") or payload.get("isError"))):
         inner, inner_tail = _split_leading_json(payload["result"])
         if (inner_folded := _fold_rows(inner)) is not inner:
-            inner_clean = strip_unicode_tags_deep(inner_folded)
+            inner_clean, ok = _strip_tags_without_key_collision(inner_folded)
+            if not ok:
+                return text
             inner_out = json.dumps(inner_clean, separators=(",", ":"), ensure_ascii=False) + inner_tail
-            if _BIDI_CONTROL_RE.search(inner_out) and not _BIDI_CONTROL_RE.search(payload["result"]):
+            if _introduces_bidi_controls(payload["result"], inner_out):
                 return text
             folded = {**folded, "result": inner_out}
     if folded is payload:
         return text
-    clean = strip_unicode_tags_deep(folded)
+    clean, ok = _strip_tags_without_key_collision(folded)
+    if not ok:
+        return text
     out = json.dumps(clean, separators=(",", ":"), ensure_ascii=False) + tail
-    if _BIDI_CONTROL_RE.search(out) and not _BIDI_CONTROL_RE.search(text):
+    if _introduces_bidi_controls(text, out):
         return text
     return out
 

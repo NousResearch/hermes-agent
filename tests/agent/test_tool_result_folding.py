@@ -144,11 +144,42 @@ def test_escaped_unicode_tags_are_stripped_escaped_bidi_refuses_fold_and_cjk_sti
     shown_bidi = _shown(raw_bidi)
     assert "\u202e" not in shown_bidi and "\u202c" not in shown_bidi
 
+    # Escaped bidi override (\u202e) refuses folding even when another row has a literal bidi mark (\u200e)
+    mixed_bidi_rows = [
+        {"id": 0, "title": "Literal \u200e mark", "owner": "alice"},
+        *[{"id": i, "title": f"Item {i} \u202eevil\u202c", "owner": "alice"} for i in range(1, 10)],
+    ]
+    raw_mixed = _handler_json(json.dumps(mixed_bidi_rows, ensure_ascii=True).replace("\\u200e", "\u200e"))
+    shown_mixed = _shown(raw_mixed)
+    assert "\u202e" not in shown_mixed and "\u202c" not in shown_mixed
+
+    # Tag-stripping key collision refuses folding instead of silently overwriting a field
+    tag_key = "items" + chr(0xE0069)
+    raw_collide = _handler_json(json.dumps({"items": ROWS, tag_key: "keep-me"}, ensure_ascii=True))
+    assert _shown(raw_collide) == raw_collide
+
     # Literal CJK listings still fold cleanly
     cjk_rows = [{"id": i, "title": f"問題レポート {i}", "status": "未解決", "owner": "田中"} for i in range(20)]
     raw_cjk = _handler_json(json.dumps(cjk_rows, ensure_ascii=False))
     shown_cjk = _shown(raw_cjk)
     assert "_columns" in shown_cjk and len(shown_cjk) < len(raw_cjk)
+
+
+def test_har_name_value_authorization_headers_stay_unfolded_and_redacted():
+    secret = "Token super-secret-har-token-12345"
+    headers = [
+        {"name": "Accept", "value": "application/json"},
+        {"name": "User-Agent", "value": "hermes/1.0"},
+        {"name": "X-Trace-Id", "value": "abc-123"},
+        {"name": "Authorization", "value": secret},
+    ]
+    shown = _shown(_handler_json(json.dumps(headers)))
+    assert "_columns" not in shown
+    assert "super-secret-har-token-12345" not in redact_derived_text(shown)
+
+    harmless = [{"name": f"X-Header-{i}", "value": f"val-{i}"} for i in range(8)]
+    shown_harmless = _shown(_handler_json(json.dumps(harmless)))
+    assert "_columns" in shown_harmless
 
 
 def test_terminal_and_non_mcp_tools_are_never_folded():

@@ -1266,8 +1266,8 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         # Public endpoints should still work
         resp = unauth_client.get("/api/status")
         assert resp.status_code == 200
-        resp = unauth_client.get("/api/dashboard/plugins")
-        assert resp.status_code == 200
+        for path in ("/api/dashboard/plugins", "/api/model/info"):  # this install's setup: token only
+            assert (unauth_client.get(path).status_code, self.client.get(path).status_code) == (401, 200), path
         resp = unauth_client.get("/api/dashboard/plugins/rescan")
         assert resp.status_code == 401
         resp = self.client.get("/api/dashboard/plugins/rescan")
@@ -3357,8 +3357,8 @@ class TestModelInfoEndpoint:
             from starlette.testclient import TestClient
         except ImportError:
             pytest.skip("fastapi/starlette not installed")
-        from hermes_cli.web_server import app
-        self.client = TestClient(app)
+        from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
+        self.client = TestClient(app, headers={_SESSION_HEADER_NAME: _SESSION_TOKEN})
 
 
     def test_model_info_with_dict_config(self, monkeypatch):

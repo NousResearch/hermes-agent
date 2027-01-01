@@ -126,16 +126,14 @@ def test_gated_status_is_public(gated_app):
     "/api/health",
     "/api/config/defaults",
     "/api/config/schema",
-    "/api/model/info",
     "/api/dashboard/themes",
-    "/api/dashboard/plugins",
 ])
 def test_other_public_api_paths_are_public_under_gate(gated_app, path):
     """The remaining ``PUBLIC_API_PATHS`` entries must also bypass the
     gate. They're documented as non-sensitive read-only endpoints that
-    the SPA pre-loads before login (themes, config schema, model
-    metadata). A 401 / 302-to-login here would block the dashboard
-    shell from rendering pre-auth.
+    the SPA pre-loads before login (themes, config schema). A 401 /
+    302-to-login here would block the dashboard shell from rendering
+    pre-auth.
 
     Accept any non-auth-failure status: 200 when the route succeeds,
     or any route-specific error (e.g. 400 / 404 / 500 from a missing
@@ -151,6 +149,18 @@ def test_other_public_api_paths_are_public_under_gate(gated_app, path):
             f"{path} redirected to {location} — should be public, "
             "not bounced to /login"
         )
+
+
+@pytest.mark.parametrize("path", ["/api/model/info", "/api/dashboard/plugins"])
+def test_model_and_plugin_routes_need_a_sign_in(gated_app, path):
+    """The configured model and the installed plugins describe this install: a signed-out caller
+    gets the 401 every other API route gives, and the signed-in page reads them as before."""
+    signed_out = gated_app.get(path, follow_redirects=False)
+    assert signed_out.status_code == 401
+    assert signed_out.json()["error"] == "unauthenticated"
+
+    _complete_stub_login(gated_app)
+    assert gated_app.get(path, follow_redirects=False).status_code == 200
 
 
 @pytest.mark.parametrize("gated", [True, False], ids=["sign-in-gate", "session-token"])

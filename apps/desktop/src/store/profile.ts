@@ -331,26 +331,29 @@ export function refreshProfiles(options?: RefreshProfilesOptions): Promise<Profi
 // Source changes can keep the same profile name (default → default), including
 // direct agent activations that never run the connection-switch wipe. The
 // first published descriptor adopts whatever list is already loaded; a null
-// descriptor is a reconnect blip and keeps the current owner (setConnection).
-let profileListOwner: null | string = null
+// descriptor is a reconnect blip and keeps the current owner (setConnection), so
+// `$profiles` always describes this source, whatever `$connection` says.
+export const $profilesSource = atom<null | string>(null)
 
 $connection.subscribe(connection => {
   const source = profileListSource(connection)
 
-  if (source === null || source === profileListOwner) {
+  if (source === null || source === $profilesSource.get()) {
     return
   }
 
-  const adopting = profileListOwner === null
-  profileListOwner = source
+  if ($profilesSource.get() === null) {
+    $profilesSource.set(source)
 
-  if (adopting) {
     return
   }
 
   invalidateProfileListFetches()
-  $profiles.set($profilesByConnection.get().get(source) ?? NO_PROFILES)
-  $unfinishedProfileDeletes.set($unfinishedDeletesByConnection.get().get(source) ?? NO_UNFINISHED_DELETES)
+  batch(() => {
+    $profilesSource.set(source)
+    $profiles.set($profilesByConnection.get().get(source) ?? NO_PROFILES)
+    $unfinishedProfileDeletes.set($unfinishedDeletesByConnection.get().get(source) ?? NO_UNFINISHED_DELETES)
+  })
 })
 
 // ── Rail order ─────────────────────────────────────────────────────────────
@@ -396,6 +399,42 @@ export function setProfileColor(name: string, color: null | string): void {
   }
 
   $profileColors.set(next)
+}
+
+// Carry the rail preferences keyed by profile name across a rename. The stored
+// order is what ⌘N resolves against, so a name that stops matching drops the
+// profile into the alphabetical tail and silently reassigns every slot below it
+// (#130397) — rewrite the entry in place so the position, and the shortcut, hold.
+// A new name that already holds a slot absorbs the old one instead of duplicating it.
+export function renameProfileInRailPrefs(from: string, to: string): void {
+  if (from === to) {
+    return
+  }
+
+  const order = $profileOrder.get()
+  const at = order.indexOf(from)
+
+  if (at >= 0) {
+    setProfileOrder(
+      order.includes(to) ? order.filter(name => name !== from) : [...order.slice(0, at), to, ...order.slice(at + 1)]
+    )
+  }
+
+  const colors = $profileColors.get()
+  const color = colors[normalizeProfileKey(from)]
+
+  if (color !== undefined) {
+    const next = { ...colors }
+
+    delete next[normalizeProfileKey(from)]
+
+    // The surviving name is the surviving identity, so a colour it already carries wins.
+    if (next[normalizeProfileKey(to)] === undefined) {
+      next[normalizeProfileKey(to)] = color
+    }
+
+    $profileColors.set(next)
+  }
 }
 
 interface ActiveProfileResponse {
@@ -942,6 +981,42 @@ async function resolveConnectionForProfile(profile: string): Promise<HermesConne
   }
 }
 
+/** Whether the socket in front already serves this profile. The renderer-side $activeGatewayProfile mirror alone is
+ *  not proof of the socket (#89206): see the fast path in `ensureGatewayProfile`. */
+function profileRouteAgrees(target: string, forceLegacyRoute = false): boolean {
+  // A saved legacy default names a door, not just a profile. A registry
+  // source can serve the SAME name without being that legacy backend.
+  if (forceLegacyRoute && activeGatewayConnectionId() !== null) {
+    return false
+  }
+
+  if (normalizeProfileKey($activeGatewayProfile.get()) !== target || $gateway.get()?.connectionState !== 'open') {
+    return false
+  }
+
+  if (normalizeProfileKey(activeGatewayProfileKey()) === target) {
+    return true
+  }
+
+  const descriptor = $connection.get()
+
+  return Boolean(descriptor && descriptor.sharedPrimary === true && normalizeProfileKey(descriptor.profile) === target)
+}
+
+/** Whether `ensureGatewayAgent(connectionId, profile)` would have nothing to do right now. */
+export function gatewayAgentReady(connectionId: null | string | undefined, profile: string): boolean {
+  const target = normalizeProfileKey(profile)
+  const connection = (connectionId ?? '').trim()
+
+  if (gatewaySwitch) {
+    return false
+  }
+
+  return connection
+    ? $gatewayActivationEpoch.get() === frontActivationEpoch && agentIsInFront(connection, target)
+    : profileRouteAgrees(target)
+}
+
 // Make `profile`'s backend the active gateway, lazily opening its socket if it
 // isn't live yet. Unlike the old single-socket swap, background profiles keep
 // their sockets — so their sessions keep streaming concurrently. A null/empty
@@ -979,29 +1054,7 @@ export async function ensureGatewayProfile(
   // registry route stays on the primary while the atom carries the request
   // scope — recognized via the active descriptor so global-remote keeps its
   // fast path instead of re-running the swap on every create.
-  const routeAgrees = (): boolean => {
-    // A saved legacy default names a door, not just a profile. A registry
-    // source can serve the SAME name without being that legacy backend.
-    if (forceLegacyRoute && activeGatewayConnectionId() !== null) {
-      return false
-    }
-
-    if (normalizeProfileKey($activeGatewayProfile.get()) !== target || $gateway.get()?.connectionState !== 'open') {
-      return false
-    }
-
-    const routeKey = normalizeProfileKey(activeGatewayProfileKey())
-
-    if (routeKey === target) {
-      return true
-    }
-
-    const descriptor = $connection.get()
-
-    return Boolean(
-      descriptor && descriptor.sharedPrimary === true && normalizeProfileKey(descriptor.profile) === target
-    )
-  }
+  const routeAgrees = () => profileRouteAgrees(target, forceLegacyRoute)
 
   if (!gatewaySwitch && routeAgrees()) {
     return
@@ -1249,12 +1302,7 @@ export async function ensureGatewayAgent(
   // Another chat of the agent already in front: nothing to activate. Re-running the switch asked
   // main for the same descriptor and republished $connection, which redrew every mounted chat.
   // A caller with a commit hook still gets its serialized section.
-  if (
-    !gatewaySwitch &&
-    !beforeActivate &&
-    $gatewayActivationEpoch.get() === frontActivationEpoch &&
-    agentIsInFront(connection, target)
-  ) {
+  if (!beforeActivate && gatewayAgentReady(connection, target)) {
     if (!preserveFailureRetry) {
       dismissProfileSwitchFailure()
     }

@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { computed, type ReadableAtom } from 'nanostores'
-import { type ComponentType, type ReactNode, useEffect } from 'react'
+import { type ComponentType, type ReactNode, type RefObject, useEffect, useRef } from 'react'
 
 import { subscribePaneLayoutFrame } from '@/components/pane-shell/geometry'
 import { layoutRect, onBrowserZoomSettled } from '@/lib/browser-zoom'
@@ -97,6 +97,36 @@ export function observeSplashesShown(): () => void {
  *  chat sidebar (docked, or as a sheet). */
 const NAV_REGIONS = '[data-slot="global-nav"], [data-zone-pane="sessions"], [data-narrow-overlay]'
 
+/** Focus is in a field with text in it, outside the nav a splash leaves live: the message box, or the
+ *  answer to a question card. */
+function writingInChat(): boolean {
+  const field = document.activeElement
+
+  if (!(field instanceof HTMLElement) || field.closest(NAV_REGIONS)) {
+    return false
+  }
+
+  const isInput = field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement
+
+  const text = isInput ? field.value : field.isContentEditable ? field.textContent : ''
+
+  return Boolean(text?.trim())
+}
+
+/** Let each splash decide on the verdict. It can arrive long after the chat is usable, and a splash makes
+ *  the chat inert: opening over someone who is writing would drop the rest of what they type, so then
+ *  every splash is `held` until the next launch. */
+function settleSplashes(verdict: ExistingUserVerdict, held: RefObject<boolean>): void {
+  held.current ||= verdict !== 'unknown' && !$shownSplash.get() && writingInChat()
+
+  // The rename splash first: a `fresh` verdict records the newcomer the first-time splash reads.
+  if (!held.current) {
+    SPLASHES.forEach(splash => splash.consider(verdict))
+  } else if (verdict === 'fresh') {
+    considerRenameSplash(verdict)
+  }
+}
+
 /** Settles the splashes from what the machine has told this window, as it arrives, and closes the
  *  open one on any click in the nav (the click still goes where it was going). Renders nothing, so
  *  the session list's churn re-renders only this. */
@@ -118,8 +148,9 @@ function SplashTriggers() {
     routines: routines.length
   })
 
-  // The rename splash first: a `fresh` verdict records the newcomer the first-time splash reads.
-  useEffect(() => SPLASHES.forEach(splash => splash.consider(verdict)), [verdict])
+  const held = useRef(false)
+
+  useEffect(() => settleSplashes(verdict, held), [verdict])
 
   useEffect(() => {
     if (!open) {

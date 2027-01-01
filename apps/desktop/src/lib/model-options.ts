@@ -1,7 +1,7 @@
 import type { ModelCapabilities, ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
 import type { QueryFunctionContext } from '@tanstack/react-query'
 
-import { getGlobalModelOptions, type HermesGateway } from '@/hermes'
+import { getGlobalModelOptions, type HermesGateway, type ProfileScope } from '@/hermes'
 import { contextPickBase } from '@/lib/context-variant'
 import { queryClient } from '@/lib/query-client'
 
@@ -240,6 +240,12 @@ export interface ModelOptionsRequest {
 /** Provider setup needs the Desktop route alias, not the gateway's resolved catalog profile. */
 export function modelSetupOwner(connectionId: null | string | undefined, catalogProfile: string, setupProfile?: string) {
   return { connectionId, profile: setupProfile ?? catalogProfile }
+}
+
+/** The same owner as a setup request takes it. With no machine given, the name alone: it stays on the machine the
+ *  catalog was read from, where an explicit blank would mean the primary one. */
+export function setupScope(owner: { connectionId?: null | string; profile: string }): ProfileScope {
+  return owner.connectionId === undefined ? owner.profile : owner
 }
 
 export function modelOptionsQueryKey(

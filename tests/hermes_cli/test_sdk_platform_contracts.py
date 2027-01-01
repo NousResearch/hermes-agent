@@ -20,7 +20,7 @@ from gateway.outbound.send import _send_to_platform, send_message_tool
 from gateway.outbound.targets import entry_parsed_target
 from gateway.platform_registry import platform_registry
 from gateway.platforms._shared import NONE, PARTIAL, UNCERTAIN, delivery_state
-from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
 from gateway.platform_adapter import Receipt
 from gateway.platforms.plugin import PluginAdapter, credential_digest, send_result
@@ -217,7 +217,7 @@ class Pair:
 
     async def send(self, message):
         sent.append(["live", len(message.text), None if message.payload is None else message.payload.kind])
-        return Receipt(True, message_id="live")
+        return Receipt(True, message_id=json.dumps([message.thread_id, dict(message.metadata or {})]))
 
 
 def seed(services):
@@ -692,6 +692,7 @@ def test_cron_does_not_queue_text_the_transport_took_over(load, monkeypatch, tmp
     target = SimpleNamespace(
         job={"id": "j1"}, platform=Platform("beacon"), platform_name="beacon", chat_id=chat, thread_id=None,
         transport=None, pconfig=config, where=f"beacon:{chat}", is_relay=False, notify_delivery=False,
+        run_session_id=None,
         force_document=False, live_error="Not connected", live_retryable=True, standalone_in_flight=False,
         mirror_this_target=False, mirror_text="", origin_user_id=None)
     errors: list[str] = []
@@ -783,10 +784,52 @@ def test_standalone_send_without_a_policy_takes_files_and_cron_facts(load, tmp_p
     for name in ("left", "right"):
         target = SimpleNamespace(
             job={"id": "j1"}, platform=Platform(name), platform_name=name, chat_id="c", thread_id=None, pconfig=config,
-            where=name, notify_delivery=True, force_document=False, standalone_in_flight=False)
+            where=name, notify_delivery=True, run_session_id=None, force_document=False, standalone_in_flight=False)
         for files in ([], media):
             result, error = scheduler_delivery_standalone._standalone_send(target, "brief", files)
             assert error is None and json.loads(result["message_id"]) == {"notify": True, "job_id": "j1"}
+
+
+class _Legacy:
+    """An adapter of its own class, not one built from an SDK platform."""
+
+    def __init__(self):
+        self.seen = []
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None):
+        self.seen.append(metadata)
+        return SendResult(success=True, message_id="1")
+
+    async def send_document(self, chat_id, file_path, caption=None, reply_to=None, metadata=None):
+        return await self.send(chat_id, caption, reply_to, metadata)
+
+
+def _cron_fallback(monkeypatch, platform, adapter, config, thread_id, files):
+    runner = SimpleNamespace(adapters={platform: adapter}, _gateway_loop=None)
+    monkeypatch.setattr("gateway.run._gateway_runner_ref", lambda: runner)
+    target = SimpleNamespace(
+        job={"id": "j1"}, platform=platform, chat_id="c", thread_id=thread_id, pconfig=config,
+        where="home", notify_delivery=False, run_session_id="cron_run_7", force_document=False,
+        standalone_in_flight=False)
+    result, error = scheduler_delivery_standalone._standalone_send(target, "brief", files)
+    assert error is None and result["success"]
+    return result
+
+
+@pytest.mark.parametrize("attach", [False, True])
+def test_cron_fallback_gives_its_facts_only_to_a_live_sdk_adapter(load, monkeypatch, tmp_path, attach):
+    load(_PAIR_OWN, pair=_PAIR)
+    config = load_gateway_config().platforms[Platform("left")]
+    (tmp_path / "report.txt").write_text("report")
+    files = [(str(tmp_path / "report.txt"), False)] if attach else []
+    adapter = platform_registry.create_adapter("left", config)
+    result = _cron_fallback(monkeypatch, Platform("left"), adapter, config, "topic", files)
+    assert json.loads(result["message_id"]) == [
+        "topic", {"job_id": "j1", "notify": False, "session_id": "cron_run_7"}]
+    legacy = _Legacy()
+    for thread_id in ("topic", None):
+        _cron_fallback(monkeypatch, Platform.MATTERMOST, legacy, config, thread_id, files)
+    assert legacy.seen == [{"thread_id": "topic"}, None]
 
 
 def test_text_is_split_for_the_transport_that_sends_it(load, monkeypatch, tmp_path):

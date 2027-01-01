@@ -52,6 +52,7 @@ import {
 import {
   ackComposerInsert,
   type ComposerInsertMode,
+  type ComposerTarget,
   focusComposerInput,
   getActiveComposer,
   markActiveComposer,
@@ -59,10 +60,12 @@ import {
   onComposerFocusRequest,
   onComposerInsertRefsRequest,
   onComposerInsertRequest,
+  onComposerReplaceDraftRequest,
   releaseActiveComposer,
   takeUnclaimedTypedChars
 } from '../focus'
 import { type InlineRefInput, insertInlineRefsIntoEditor } from '../inline-refs'
+import { forgetLandedWords, noteInsertedWords } from '../land-dictation'
 import {
   caretOffsetInEditor,
   composerPlainText,
@@ -81,6 +84,13 @@ interface SavedDraft {
   attachments: string[]
   text: string
 }
+
+/** Placing a caret focuses the editor, and on a phone raises the keyboard: touch keeps it only if focused. */
+const canPlaceDraftCaret = (editor: HTMLElement, visible: boolean, target: ComposerTarget) =>
+  visible &&
+  getActiveComposer('caret') === target &&
+  !isElementInHiddenPane(editor) &&
+  (!isTouchInteraction() || editor.contains(document.activeElement))
 
 const attachmentOccurrence = (attachment: ComposerAttachment) => attachment.occurrenceId ?? attachment.id
 
@@ -114,6 +124,57 @@ function noteAttachmentsNotRestored(retry: ComposerDraftRetry | undefined) {
       persistent: true
     })
   }
+}
+
+interface ComposerReplaceDraftArgs {
+  draftScopeRef: RefObject<string | null>
+  editorRef: RefObject<HTMLDivElement | null>
+  inputDisabled: boolean
+  paintDraft: (next: string) => void
+  syncDraftFromEditor: (typing?: boolean, editor?: HTMLDivElement | null) => string
+  target: ComposerTarget
+}
+
+/** Guarded starter-draft replacement: fills this composer only while its live text allows it. */
+function useComposerReplaceDraft({
+  draftScopeRef,
+  editorRef,
+  inputDisabled,
+  paintDraft,
+  syncDraftFromEditor,
+  target
+}: ComposerReplaceDraftArgs) {
+  useEffect(() => {
+    if (inputDisabled) {
+      return undefined
+    }
+
+    return onComposerReplaceDraftRequest(detail => {
+      if (detail.claimed || detail.target !== target) {
+        return
+      }
+
+      const editor = editorRef.current
+
+      if (!editor || !editor.isConnected || isElementInHiddenPane(editor)) {
+        return
+      }
+
+      detail.claimed = true
+      const current = sanitizeComposerInput(composerPlainText(editor)).trim()
+
+      if (detail.allowedCurrent && current && !detail.allowedCurrent.has(current)) {
+        detail.ok = false
+        syncDraftFromEditor(false, editor)
+
+        return
+      }
+
+      noteInsertedWords(draftScopeRef.current, detail.text)
+      paintDraft(detail.text)
+      detail.ok = true
+    })
+  }, [draftScopeRef, editorRef, inputDisabled, paintDraft, syncDraftFromEditor, target])
 }
 
 /**
@@ -215,8 +276,15 @@ export function useComposerDraft({
 
   const [focusRequestId, setFocusRequestId] = useState(0)
 
+  // Set while late words land in a chat the user is no longer in (`landLate`).
+  const quietRef = useRef(false)
+
   const focusInput = useCallback(() => {
     const editor = editorRef.current
+
+    if (quietRef.current) {
+      return
+    }
 
     if (!visibleRef.current || (editor && (!editor.isConnected || isElementInHiddenPane(editor)))) {
       return
@@ -227,15 +295,36 @@ export function useComposerDraft({
   }, [target])
 
   const requestMainFocus = useCallback(() => {
-    setFocusRequestId(id => id + 1)
+    if (!quietRef.current) {
+      setFocusRequestId(id => id + 1)
+    }
   }, [])
+
+  /** Run a write whose words arrive some time after the user asked for them. It takes the keyboard, and
+   *  makes this the active composer, only while the user is still here: the editor has the focus, or no
+   *  other composer became the active one meanwhile. */
+  const landLate = useCallback(
+    (write: () => void) => {
+      quietRef.current = document.activeElement !== editorRef.current && getActiveComposer('caret') !== target
+
+      try {
+        write()
+      } finally {
+        quietRef.current = false
+      }
+    },
+    [target]
+  )
 
   // The single write path for programmatic draft mutations: mirror → AUI state →
   // repaint the editor (caret to end). Repaints even while focused — inserts /
   // restores run mid-focus, and the runtime sync only repaints an unfocused
   // editor — so the visible text never lags the store.
   const paintDraft = useCallback(
-    (next: string, focus = true, preserveFocusedCaret = false) => {
+    (text: string, focus = true, preserveFocusedCaret = false) => {
+      // An older build saved the break an emptied editor keeps; it is not a line the person typed.
+      const next = text === '\n' ? '' : text
+
       draftRef.current = next
       setComposerText(next)
 
@@ -272,7 +361,7 @@ export function useComposerDraft({
 
           if (caretOffset !== null) {
             placeCaretAtOffset(editor, Math.min(caretOffset, composerPlainText(editor).length))
-          } else if (visibleRef.current && getActiveComposer('caret') === target && !isElementInHiddenPane(editor)) {
+          } else if (canPlaceDraftCaret(editor, visibleRef.current, target)) {
             // Selection is document-global: a keep-alive composer in a hidden tab
             // may repaint when its background session updates, but moving its caret
             // here steals the selection from the visible composer without changing
@@ -297,6 +386,8 @@ export function useComposerDraft({
       if (!value) {
         return false
       }
+
+      noteInsertedWords(draftScopeRef.current, value)
 
       // 'prefix' puts the value at the START of the draft — slash commands
       // only route when they lead the message.
@@ -431,6 +522,9 @@ export function useComposerDraft({
     stashSessionDraft(scope, text, attachments)
   }
 
+  const stashAtRef = useRef(stashAt)
+  stashAtRef.current = stashAt
+
   // The automatic saves (debounce, session switch, HUD flush): a draft this
   // window has not edited since it loaded or saved it is left to the stash,
   // which may hold a newer value (or none, once sent) from another window.
@@ -490,12 +584,26 @@ export function useComposerDraft({
         isActive: () => getActiveComposer('draft') === target
       },
       {
-        read: () => {
+        read: held => {
+          if (held && queueEditRef.current) {
+            return queueEditRef.current.draft
+          }
+
           const editor = editorRef.current
 
           return editor ? composerPlainText(editor) : draftRef.current
         },
-        write: text => {
+        write: (text, held) => {
+          const editing = held ? queueEditRef.current : null
+
+          if (editing) {
+            // In place: a save the owner is answering is matched by this edit's identity.
+            editing.draft = text
+            stashAtRef.current(editing.sessionKey, text, editing.attachments)
+
+            return true
+          }
+
           const editor = editorRef.current
 
           // Hidden keep-alive panes still answer: multi-session plugins route
@@ -505,13 +613,19 @@ export function useComposerDraft({
             return false
           }
 
-          paintDraft(text)
+          // `held` marks dictated words that arrive after their chat was left.
+          if (held) {
+            landLate(() => paintDraft(text))
+          } else {
+            noteInsertedWords(draftScopeRef.current, text)
+            paintDraft(text)
+          }
 
           return true
         }
       }
     )
-  }, [inputDisabled, paintDraft, target])
+  }, [inputDisabled, landLate, paintDraft, queueEditRef, target])
 
   const loadIntoComposer = (text: string, attachments: ComposerAttachment[], preserveFocusedCaret = false) => {
     // Diagnostic breadcrumb for #59305-class reports: identifies WHAT kind of
@@ -534,20 +648,15 @@ export function useComposerDraft({
   }
 
   const clearDraft = useCallback(() => {
+    forgetLandedWords(draftScopeRef.current)
     setComposerText('')
     draftRef.current = ''
 
     if (editorRef.current) {
       renderComposerContents(editorRef.current, '')
 
-      // A caret placed inside a send tap focuses the editor, and on a phone
-      // raises the keyboard the user put away. Touch keeps it only if focused.
-      if (
-        visibleRef.current &&
-        getActiveComposer('caret') === target &&
-        !isElementInHiddenPane(editorRef.current) &&
-        (!isTouchInteraction() || editorRef.current.contains(document.activeElement))
-      ) {
+      // Inside a send tap this must not bring back a keyboard the user put away.
+      if (canPlaceDraftCaret(editorRef.current, visibleRef.current, target)) {
         placeCaretEnd(editorRef.current)
       }
     }
@@ -659,6 +768,8 @@ export function useComposerDraft({
     },
     [storeWriter]
   )
+
+  useComposerReplaceDraft({ draftScopeRef, editorRef, inputDisabled, paintDraft, syncDraftFromEditor, target })
 
   // Imperative draft sync — the spine of the "work only when work is to be
   // performed" model. Subscribing to the composer runtime directly (not
@@ -1039,6 +1150,7 @@ export function useComposerDraft({
     insertText,
     isHelpHint,
     isSteerableText,
+    landLate,
     loadIntoComposer,
     rememberDraftRetry,
     requestMainFocus,

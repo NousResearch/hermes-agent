@@ -4,9 +4,11 @@ import { useState } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { NotificationStack, ToastAskButton } from '@/components/notifications'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $hermesQuestions, $onlyAgent } from '@/store/ask-hermes'
-import { $billingBlock } from '@/store/billing-block'
+import { $billingBlocks, setBillingBlock } from '@/store/billing-block'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
@@ -56,7 +58,7 @@ afterEach(() => {
   cleanup()
   clearNotifications()
   $hermesQuestions.set([])
-  $billingBlock.set(null)
+  $billingBlocks.set({})
   $providerAuthHealth.set(EMPTY_PROVIDER_AUTH_HEALTH_STATE)
   $visitorAccess.set(access)
   $desktopOnboarding.set(ready)
@@ -76,6 +78,32 @@ it('hands the error to a new chat as an unsent message, for the agent and page i
   expect(question).toMatchObject({ owner: here, unsent: true })
   expect(question.text).toMatch(/What failed: Could not save settings\nWhere I was: Settings › Voice/)
   expect(question.text).toContain('> EACCES: ~/x')
+})
+
+it('closes the dialog and the sheet it came up over before the chat opens', async () => {
+  notifyError(new Error('It broke'), 'Could not save')
+  show()
+  const page = render(
+    <Sheet defaultOpen>
+      <SheetContent aria-describedby={undefined}>
+        <SheetTitle>Agent</SheetTitle>
+        <Dialog defaultOpen>
+          <DialogContent aria-describedby={undefined}>
+            <DialogTitle>Name</DialogTitle>
+          </DialogContent>
+        </Dialog>
+      </SheetContent>
+    </Sheet>
+  )
+  const open = () => page.baseElement.querySelectorAll('[role=dialog]').length
+  expect(open()).toBe(2)
+  let left = -1
+  const stop = $hermesQuestions.listen(() => (left = open()))
+
+  fireEvent.click(button()!)
+  await waitFor(() => expect($hermesQuestions.get()).toHaveLength(1))
+  stop()
+  expect(left).toBe(0)
 })
 
 it('goes to the machine that reported the error when that is known', async () => {
@@ -110,7 +138,7 @@ describe('stays away when it cannot help', () => {
 
   it.each<[string, () => void]>([
     ['the connection is down', () => $gatewayState.set('closed')],
-    ['the agent is out of credits', () => $billingBlock.set({ at: 1, block: {} as never, sessionId: 's' })],
+    ['the agent is out of credits', () => void setBillingBlock('s', { provider: 'nous' } as never)],
     [
       "the agent's sign-in has expired",
       () => {
@@ -127,6 +155,16 @@ describe('stays away when it cannot help', () => {
     expect(button()).not.toBeNull()
     act(change)
     expect(button()).toBeNull()
+  })
+
+  it('but not while only another agent, or the same name on another machine, is out of credits', () => {
+    notifyError(new Error('It broke'), 'Failed')
+    show()
+    act(() => {
+      setBillingBlock('s', { provider: 'nous' } as never, { profile: 'scout' })
+      setBillingBlock('t', { provider: 'nous' } as never, { connectionId: 'studio' })
+    })
+    expect(button()).not.toBeNull()
   })
 
   it('while the machine the error came from is out of reach', () => {

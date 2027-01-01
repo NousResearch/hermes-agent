@@ -290,6 +290,22 @@ describe('camera and microphone', () => {
     expect(callback).not.toHaveBeenCalled()
   })
 
+  it('keeps its question while the page refuses to be left, and ends it once the page is really left', async () => {
+    const tab = openTab()
+    const callback = tab.ask(['video'])
+    const { request } = tab.last()!
+
+    // What a refused navigation looks like: it never starts, and its load is aborted.
+    tab.guest.emit('will-prevent-unload', { preventDefault: vi.fn() })
+    tab.guest.emit('did-fail-load', {}, -3, '', 'https://other.test/', true)
+    expect(callback).not.toHaveBeenCalled()
+    expect(tab.last()?.request).toEqual(request)
+
+    tab.guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: 'https://other.test/' })
+    expect(callback).toHaveBeenCalledExactlyOnceWith(false)
+    expect(tab.last()?.request).toBeNull()
+  })
+
   describe('Stop', () => {
     const live = async () => {
       const tab = openTab()

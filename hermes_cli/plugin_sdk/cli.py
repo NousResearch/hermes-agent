@@ -15,6 +15,8 @@ from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from hermes_sdk.commands import _absolute_cli_path
+
 if TYPE_CHECKING:
     from hermes_sdk.commands import CliUI
 
@@ -109,7 +111,7 @@ def _add_field(parser: argparse.ArgumentParser | argparse._MutuallyExclusiveGrou
     if field["flag"]:
         options["action"] = argparse.BooleanOptionalAction if field["negatable"] else "store_true"
     else:
-        options["type"] = _KINDS[field["kind"]]
+        options["type"] = _absolute_cli_path if field.get("absolute_path") else _KINDS[field["kind"]]
         if field["repeat"]:
             options["action"] = "append"
         if field["choices"]:

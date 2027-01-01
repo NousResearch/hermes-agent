@@ -22,7 +22,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Never, Self, get_args
 from urllib.parse import urlsplit
 
-from .commands import CliCommand, CliContext, CliUI, CliValue, SlashCommand
+from .commands import CliCommand, CliContext, CliUI, CliValue, SlashCommand, _absolute_cli_path
 from .hooks import Hook, lower
 from .invocation import CommandContext, HookContext, ToolCall
 from .models import ModelFacts
@@ -1014,7 +1014,7 @@ def _parse_cli_args(
             else:
                 kwargs.update(
                     action="append" if spec.repeat else "store",
-                    type=spec.kind,
+                    type=_absolute_cli_path if spec.absolute_path else spec.kind,
                     choices=spec.choices or None,
                     default=list(spec.default) if spec.repeat and isinstance(spec.default, tuple) else spec.default,
                     nargs="+" if spec.one_or_more else "?" if spec.optional else None,
@@ -1210,7 +1210,11 @@ class TestHost:
         name: str,
         args: Sequence[str] | Mapping[str, CliValue] | str = (),
     ) -> object:
-        """Invoke a declared CLI command or slash command by name."""
+        """Invoke a declared CLI command or slash command by name.
+
+        For CLI commands, argv uses the current working directory for
+        `absolute_path` operands; a mapping supplies already-parsed values.
+        """
         self._ensure_ready()
         cli_commands = {
             ext.name: ext

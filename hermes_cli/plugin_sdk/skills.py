@@ -26,13 +26,15 @@ def require_skill_discovery() -> None:
 
 def _context() -> tuple[SkillDiscoveryContext, list[tuple[int, Path]]]:
     from agent.runtime_cwd import resolve_agent_cwd
-    from hermes_constants import get_hermes_home
+    from hermes_constants import assert_named_profile_home_live, get_hermes_home
     from tools.skills_tool import skill_search_dirs
 
+    home = get_hermes_home()
+    assert_named_profile_home_live(home)
     cwd = resolve_agent_cwd()
     roots, active = skill_search_dirs()
     context = SkillDiscoveryContext(
-        get_hermes_home(), active, tuple(SkillRoot(tier, path) for tier, path in roots), cwd,
+        home, active, tuple(SkillRoot(tier, path) for tier, path in roots), cwd,
     )
     return context, roots
 

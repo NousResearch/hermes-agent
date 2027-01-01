@@ -9,8 +9,10 @@ import pytest
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
 from agent.runtime_scope import push_state
 from hermes_cli import plugins
+from hermes_cli.plugin_host_wire import PluginHostError
 from hermes_cli.plugin_sdk.policy import HostPolicy
-from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from hermes_cli.plugins_loader import PluginHomeMoved
+from hermes_constants import profile_tombstone_path, reset_hermes_home_override, set_hermes_home_override
 from hermes_scope import Principal, Scope
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 from tools.registry import registry
@@ -27,8 +29,15 @@ from hermes_sdk import Plugin, ToolCall
 plugin = Plugin()
 
 @plugin.tool
-def skill_discovery_probe(ctx: ToolCall, selector: str = ""):
+def skill_discovery_probe(ctx: ToolCall, selector: str = "", initialize_after: str = ""):
     services = ctx.services
+    if initialize_after:
+        if initialize_after == "resolve":
+            services.resolve_skill(selector)
+        else:
+            services.skill_discovery()
+        services.data_dir.mkdir(parents=True)
+        return {"pid": os.getpid()}
     discovery = services.skill_discovery()
     assert isinstance(discovery.selectors, tuple)
     match = services.resolve_skill(selector) if selector else None
@@ -52,30 +61,46 @@ def _skill(root: Path, relative: str, name: str, body: str = "A fixture skill.")
     return md
 
 
+@pytest.fixture
+def owner_layout(request):
+    return getattr(request, "param", "default")
+
+
 @pytest.fixture(params=["in_process", "host"])
-def discovery_probe(request, tmp_path, monkeypatch):
+def discovery_probe(request, tmp_path, monkeypatch, owner_layout):
     tmp_path = tmp_path.resolve()
     home = _home_with_plugins(tmp_path, monkeypatch, {"skill-discovery": _PROBE}, isolation=request.param)
+    if owner_layout == "named":
+        owner = tmp_path / "root" / ".hermes" / "profiles" / "owner"
+        owner.parent.mkdir(parents=True)
+        home.rename(owner)
+        home = owner
+    elif owner_layout == "custom":
+        owner = tmp_path / "custom-home"
+        home.rename(owner)
+        home = owner
+    monkeypatch.setenv("HERMES_HOME", str(home))
     plugins.discover_plugins(force=True)
     manager = plugins.get_plugin_manager()
     launch = tmp_path / "different-profile"
     _skill(launch / "skills", "unrelated", "unrelated")
 
-    def probe(selector="", *, cwd=tmp_path):
+    def probe(selector="", *, cwd=tmp_path, initialize_after=""):
         entry = registry.get_entry("skill_discovery_probe", scope=manager.scope_key)
         assert entry is not None
         token = set_hermes_home_override(launch)
         cwd_token = set_session_cwd(str(cwd))
         try:
             # Invoke the registered SDK handler for this manager with a different ambient home.
-            result = entry.handler({"selector": selector})
+            result = entry.handler({"selector": selector, "initialize_after": initialize_after})
             if isinstance(result, str):
                 result = json.loads(result)
         finally:
             reset_session_cwd(cwd_token)
             reset_hermes_home_override(token)
-        assert "error" not in result, result
-        assert (result["pid"] == os.getpid()) == (request.param == "in_process")
+        if not initialize_after:
+            assert "error" not in result, result
+            assert (result["pid"] == os.getpid()) == (request.param == "in_process")
         return result
 
     try:
@@ -85,6 +110,45 @@ def discovery_probe(request, tmp_path, monkeypatch):
         manager.unload()
         if request.param == "host":
             manager._plugin_host().shutdown()
+
+
+@pytest.mark.parametrize("owner_layout", ["named"], indirect=True)
+# The hosted child starts with the owner as its cwd, which prevents renaming it on Windows.
+@pytest.mark.parametrize("retirement", ["tombstoned", pytest.param("missing", marks=pytest.mark.platforms("posix"))])
+@pytest.mark.parametrize("operation", ["discover", "resolve"])
+def test_fresh_skill_operations_refuse_retired_owner(discovery_probe, retirement, operation):
+    base, home, probe = discovery_probe
+    skill = _skill(home / "skills", "example", "example")
+    assert probe("example")["match"]["path"] == str(skill)
+    storage = home / "plugin-data" / "skill-discovery"
+    assert not storage.exists()
+
+    if retirement == "tombstoned":
+        marker = profile_tombstone_path(home)
+        marker.parent.mkdir()
+        marker.touch()
+        with pytest.raises(FileNotFoundError, match="Named profile home does not exist") as exc:
+            probe("example", initialize_after=operation)
+        assert str(home) in str(exc.value)
+    else:
+        home.rename(base / "removed-owner")
+        # The manager already refuses a vanished owner before binding its profile.
+        with pytest.raises((PluginHomeMoved, PluginHostError), match="no profile name leads to"):
+            probe("example", initialize_after=operation)
+
+    assert not storage.exists()
+    assert home.exists() == (retirement == "tombstoned")
+
+
+@pytest.mark.parametrize("owner_layout", ["default", "custom"], indirect=True)
+def test_live_non_named_owner_keeps_skill_discovery(discovery_probe):
+    _, home, probe = discovery_probe
+    skill = _skill(home / "skills", "example", "example")
+    result = probe("example")
+    assert result["context"]["profile_home"] == str(home)
+    assert result["selectors"] == ["example"]
+    assert result["match"]["path"] == str(skill)
+    assert not (home / "plugin-data" / "skill-discovery").exists()
 
 
 def test_empty_external_root_changes_discovery_context(discovery_probe):

@@ -43,6 +43,15 @@ The handler receives a tuple, with `kind` and `choices` applied
 to each value. For an omittable option, omission gives `None` or its nonempty
 tuple default; supplying the option replaces, rather than extends, that default.
 
+`absolute_path=True` binds an explicitly supplied string operand to the invoking
+CLI's working directory before dispatch, even when the plugin runs in a separate
+host. The handler receives an absolute string, or `None` if omitted. Absolute
+spellings are unchanged; relative spellings are prefixed without expanding,
+resolving or probing the operand, or collapsing `..`. Relative paths require an
+available working directory; Windows paths with only a drive or root are refused.
+This does not grant file access. It supports a single `str` value (including an
+`exclusive_group` member), not flags, defaults, choices, `repeat` or `one_or_more`.
+
 `from hermes_sdk import CliArgument` or `from hermes_sdk.commands import CliArgument`
 
 ```python
@@ -62,6 +71,7 @@ CliArgument(
     exclusive_group: str | None = None,
     one_or_more: bool = False,
     inherited: bool = False,
+    absolute_path: bool = False,
 )
 ```
 

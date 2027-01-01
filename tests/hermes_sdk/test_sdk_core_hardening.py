@@ -450,6 +450,21 @@ def test_tool_guards_non_mapping_keys_bytes_local_params_and_availability() -> N
 # --- CliArgument + cli.py ---
 
 
+@pytest.mark.parametrize("kwargs", [
+    {"flag": True}, {"flag": True, "negatable": True}, {"flag": True, "inherited": True},
+    {"default": "edit.md"}, {"choices": ("edit.md",)}, {"kind": int}, {"kind": float},
+    {"repeat": True}, {"one_or_more": True},
+])
+def test_absolute_path_cli_argument_requires_a_single_explicit_string(kwargs) -> None:
+    with pytest.raises(ValueError, match="absolute_path"):
+        CliArgument("--file", absolute_path=True, **kwargs)
+
+
+def test_absolute_path_cli_argument_requires_a_boolean() -> None:
+    with pytest.raises(TypeError, match="absolute_path must be a boolean"):
+        CliArgument("--file", absolute_path=1)
+
+
 def test_cli_argument_validation_and_tuple_defaults() -> None:
     from hermes_cli.plugin_sdk.cli import add_actions, run_action
 

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -108,6 +109,90 @@ def test_declared_argument_shapes_use_the_real_cli(activate, monkeypatch, capsys
     assert values("reporting", "configure")["profiles"] == ("a",)
     assert values("approve", "123", "456")["code"] == ("123", "456")
     assert values("confirm", "--confirmed")["confirmed"] is True
+
+
+_FILE_OPERAND = """
+import os
+from pathlib import Path
+from hermes_sdk import CliArgument, Plugin
+
+plugin = Plugin()
+@plugin.cli_command('desk resolve', arguments=(
+    CliArgument('--file', absolute_path=True, exclusive_group='input', aliases=('-f',)),
+    CliArgument('--take', exclusive_group='input'),
+    CliArgument('--label'),
+))
+def resolve(ctx, args):
+    file = args['file']
+    return repr((os.getcwd(), args, Path(file).read_text() if file is not None else None))
+"""
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_absolute_path_operand_uses_the_invoking_cli_directory(tmp_path, mode):
+    caller = (tmp_path / "caller").resolve()
+    caller.mkdir()
+    profile = (tmp_path / "profile").resolve()
+    package = profile / "plugins" / "desk"
+    package.mkdir(parents=True)
+    empty = profile / "empty"
+    empty.mkdir()
+    (profile / "config.yaml").write_text(f"plugins:\n  enabled: [desk]\n  isolation: {mode}\n")
+    (package / "plugin.yaml").write_text("name: desk\nversion: 1.0.0\n")
+    (package / "__init__.py").write_text(_FILE_OPERAND)
+    (caller / "edit.md").write_text("caller file")
+    (profile / "edit.md").write_text("profile file")
+    child = subprocess.run(
+        [sys.executable, "-m", "hermes_cli.main", "desk", "resolve", "-f", "edit.md", "--label", "edit.md"],
+        cwd=caller,
+        env={**os.environ, "HERMES_HOME": str(profile), "HERMES_BUNDLED_PLUGINS": str(empty),
+             "PYTHONPATH": str(Path(main.__file__).resolve().parents[1])},
+        capture_output=True, text=True, timeout=60,
+    )
+    assert child.returncode == 0, child.stderr
+    cwd, args, text = ast.literal_eval(child.stdout.strip())
+    assert Path(cwd) == (profile if mode == "host" else caller)
+    assert args == {"file": str(caller / "edit.md"), "take": None, "label": "edit.md"}
+    assert text == "caller file"
+
+
+def _path_operand_host():
+    plugin = Plugin()
+    plugin.cli_command("desk", arguments=(CliArgument("--file", absolute_path=True),))(
+        lambda ctx, args: args)
+    return TestHost(plugin)
+
+
+def test_absolute_path_operand_offline_preserves_spelling_without_access(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with _path_operand_host() as host:
+        # Neither component exists. The parser must neither probe the target nor collapse '..'.
+        for operand in ("link/../missing.md", "~/$FILE.md", "./missing.md"):
+            assert host.run_command("desk", ["--file", operand]) == {
+                "file": os.path.join(os.getcwd(), operand),
+            }
+
+
+def test_absolute_path_operand_offline_only_needs_cwd_for_relative_input(tmp_path, monkeypatch):
+    def unavailable():
+        raise FileNotFoundError("cwd unavailable")
+
+    with _path_operand_host() as host:
+        absolute = os.path.join(str(tmp_path), "link/../missing.md")
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "getcwd", unavailable)
+            assert host.run_command("desk") == {"file": None}
+            assert host.run_command("desk", ["--file", absolute]) == {"file": absolute}
+            with pytest.raises(argparse.ArgumentError, match="working directory"):
+                host.run_command("desk", ["--file", "relative.md"])
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("operand", [r"C:edit.md", r"\edit.md", "/edit.md"])
+def test_absolute_path_operand_refuses_ambiguous_windows_paths(operand):
+    with _path_operand_host() as host:
+        with pytest.raises(argparse.ArgumentError, match="fully qualified"):
+            host.run_command("desk", ["--file", operand])
 
 
 _INHERITED_FLAG = """

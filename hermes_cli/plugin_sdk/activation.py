@@ -344,6 +344,7 @@ class Activation:
                         "exclusive_group": arg.exclusive_group,
                         "one_or_more": arg.one_or_more,
                         "inherited": arg.inherited,
+                        "absolute_path": arg.absolute_path,
                     }
                     for arg in item.arguments
                 ]

@@ -1069,13 +1069,14 @@ def _command_findings(command: str) -> list[tuple[str, str]]:
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
     if not is_dangerous:
         return []
-    first = [(pattern_key, description)] if pattern_key != MIRROR_DESCRIPTION else [
-        (key, key) for key in _mirror_push_keys(command, _is_permanently_approved)]
     chained = detect_chained_command_keys(command) if pattern_key not in DISK_WIPE_DESCRIPTIONS else []
-    keys = [*chained, *detect_content_rule_keys(command)]
+    keys: list[str] = []
+    for key in (pattern_key, *chained):
+        keys += [key] if key != MIRROR_DESCRIPTION else _mirror_push_keys(command, _is_permanently_approved)
+    keys += detect_content_rule_keys(command)
     if hardline_scan_incomplete(command):
         keys.append(_SCAN_INCOMPLETE_DESCRIPTION)
-    return first + [(key, key) for key in dict.fromkeys(keys) if key != pattern_key]
+    return [(key, description if key == pattern_key else key) for key in dict.fromkeys(keys)]
 
 
 def _pending_findings(findings: list[tuple[str, str]], approved) -> tuple[list[str], str] | None:

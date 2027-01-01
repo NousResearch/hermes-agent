@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import re
+from itertools import islice
 
+from approval.detection.git_discard import with_git_discard
 from approval.detection.parser_budget import (
     ParserBudgetExceeded, _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, parser_budget)
 from approval.detection.patterns import _SCAN_INCOMPLETE_DESCRIPTION, _iter_dangerous_descriptions
+from approval.detection.shell_commands import read_shell
 from approval.detection.shell_heredoc import heredoc_body_spans
 
 _HEREDOC_SUBST_RE = re.compile(r"\\.|\$\(|`", re.DOTALL)
@@ -58,18 +61,29 @@ def _iter_chained_commands(command: str):
     yield from dict.fromkeys((command[start:], "".join(outer[start:])))
 
 
+def _shell_texts(command: str) -> list[str]:
+    """*command* and every text it hands to another shell (``bash -c``, ``eval``, ``su -c``, ssh)."""
+    texts = [command]
+    for text in texts:  # grows while it is read: read_shell stops three levels down
+        texts += [inner for inner, _ in islice(read_shell(text, remote=True), 1, None) if inner not in texts]
+    return texts
+
+
 def detect_chained_command_keys(command: str) -> list[str]:
     """Pattern key of each command in a list, judged on its own; empty for a single command. The
     approval gates require consent for these on top of the first match, so an approved
-    ``docker restart`` cannot wave through the ``git push --force`` chained after it."""
+    ``docker restart`` cannot wave through the ``git push --force`` chained after it, plain or
+    inside ``bash -c '...'``."""
     try:
         with parser_budget(command):
-            chained = list(dict.fromkeys(_iter_chained_commands(command)))
+            chained = list(dict.fromkeys(
+                part for text in _shell_texts(command) for part in _iter_chained_commands(text)))
             if len(chained) == 1:
                 return []
             # The newline keeps a long part under the length rule the whole command already passed
             # (_MAX_SEPARATOR_FREE_COMMAND_CHARS applies only to text without a separator).
-            firsts = [next(_iter_dangerous_descriptions(part + "\n"), None) for part in chained]
+            firsts = [with_git_discard(part, next(_iter_dangerous_descriptions(part + "\n"), None))
+                      for part in chained]
     except (ParserBudgetExceeded, RecursionError):
         return [_SCAN_INCOMPLETE_DESCRIPTION]
     return list(dict.fromkeys(key for key in firsts if key))

@@ -1,3 +1,5 @@
+import { arReportExport } from './ar_report_export'
+import { arVersionHistory } from './ar_version_history'
 import type { TranslationOverrides } from './define-locale'
 
 export const arArtifacts = {
@@ -79,9 +81,10 @@ export const arArtifacts = {
     binaryTitle: 'يبدو هذا ملفا ثنائيا',
     binaryBody: label => `قد تعرض معاينة ${label} نصا غير قابل للقراءة.`,
     largeTitle: 'هذا الملف كبير',
-    largeBody: (label, size) => `حجم ${label} هو ${size}. سيعرض Hermes أول 512 KB فقط.`,
+    largeBody: (label, size) => `حجم ${label} هو ${size}. قد يستغرق تحميل الملفات الكبيرة لحظة.`,
     previewAnyway: 'معاينة على أي حال',
-    truncated: 'عرض أول 512 KB.',
+    truncated: 'تم اقتطاع المعاينة عند الحد الأقصى للحجم.',
+    notUtf8: 'هذا الملف ليس بترميز UTF-8، لذا لا يمكن عرض بعض الأحرف وهو هنا للقراءة فقط.',
     noInlineTitle: 'لا توجد معاينة مضمّنة',
     noInlineBody: mimeType => `${mimeType || 'هذا النوع من الملفات'} لا يزال بالإمكان إرفاقه كسياق.`,
     edit: 'تحرير',
@@ -91,6 +94,9 @@ export const arArtifacts = {
     saveScopeChanged: 'عُد إلى الاتصال والملف الشخصي الأصليين لحفظ هذه المسودة.',
     diskChangedTitle: 'تغيّر الملف على القرص',
     diskChangedBody: 'تغيّر هذا الملف منذ أن فتحته. هل تريد الكتابة فوقه بنسختك، أم تجاهل تعديلاتك وإعادة التحميل؟',
+    diskChangedKeepBoth:
+      'غيّر Hermes أو برنامج آخر هذا الملف أثناء تحريرك له. التغييرات في مواضع مختلفة، لذا يمكن الاحتفاظ بكليهما.',
+    keepBoth: 'الاحتفاظ بكليهما',
     overwrite: 'الكتابة فوقه',
     discardReload: 'تجاهل وإعادة التحميل',
     console: {
@@ -114,8 +120,60 @@ export const arArtifacts = {
       sentMessage: count => `أُضيف ${count} ${count === 1 ? 'إدخال سجل' : 'إدخالات سجل'} إلى المُنشئ`
     },
     web: {
+      embeddedPreviewHint: 'تمنع بعض المواقع المعاينات المضمّنة. افتح الصفحة الأصلية في علامة تبويب بالمتصفح.',
       appFailedToBoot: 'فشل إقلاع تطبيق المعاينة',
       serverNotFound: 'الخادم غير موجود',
+      siteSignInTitle: 'تسجيل الدخول إلى هذا الموقع',
+      siteSignInBody: 'يطلب هذا الموقع اسم مستخدم وكلمة مرور. الطلب صادر عن الموقع وليس عن Hermes.',
+      siteSignInUser: 'اسم المستخدم',
+      siteSignInPassword: 'كلمة المرور',
+      siteSignInRetry: 'لم يقبل الموقع اسم المستخدم وكلمة المرور. حاول مرة أخرى.',
+      siteSignInSubmit: 'تسجيل الدخول',
+      siteSignInPopup: 'الطلب صادر عن النافذة التي فتحتها هذه الصفحة.',
+      leaveTitle: 'مغادرة هذه الصفحة؟',
+      commentsAdded: (count, chat) =>
+        count === 1 ? `أُضيف التعليق إلى «${chat}»` : `أُضيفت ${count} تعليقات إلى «${chat}»`,
+      leaveAsk: {
+        back: 'قد يؤدي الرجوع إلى فقدان ما أدخلته في هذه الصفحة.',
+        chat: 'حذف هذه المحادثة يغلق صفحتها، وقد تفقد ما أدخلته فيها.',
+        close: 'قد يؤدي إغلاق علامة التبويب هذه إلى فقدان ما أدخلته في هذه الصفحة.',
+        forward: 'قد يؤدي التقدم إلى فقدان ما أدخلته في هذه الصفحة.',
+        move: 'تُحمَّل الصفحة من جديد في النافذة الأخرى، وقد تفقد ما أدخلته فيها.',
+        open: address => `قد يؤدي فتح ${address} إلى فقدان ما أدخلته في هذه الصفحة.`,
+        reload: 'قد تؤدي إعادة التحميل إلى فقدان ما أدخلته في هذه الصفحة.'
+      },
+      leaveConfirm: 'مغادرة',
+      leaveGone: 'الصفحة التي كنت تنتقل إليها لم تعد في سجل علامة التبويب هذه. ما زلت في الصفحة نفسها.',
+      printPart: 'تطبع هذه الصفحة جزءًا منها فقط، ولا يستطيع Hermes ذلك. افتحها في متصفحك لطباعته.',
+      printFailed: 'تعذّرت طباعة هذه الصفحة',
+      leaveStay: 'بقاء',
+      permissionAsk: {
+        camera: 'يريد هذا الموقع استخدام الكاميرا.',
+        microphone: 'يريد هذا الموقع استخدام الميكروفون.',
+        both: 'يريد هذا الموقع استخدام الكاميرا والميكروفون.'
+      },
+      permissionAllow: 'سماح',
+      permissionBlock: 'حظر',
+      permissionLasts: 'يسري السماح لهذا الموقع حتى تغلق التطبيق.',
+      permissionSystemRefused:
+        'لا يسمح هذا الكمبيوتر لـ Hermes باستخدام الكاميرا أو الميكروفون. اسمح بذلك في إعدادات الخصوصية في النظام، ثم أعد تحميل الصفحة.',
+      captureAway: {
+        camera: (site: string) => `يمكن لـ ${site} استخدام الكاميرا`,
+        microphone: (site: string) => `يمكن لـ ${site} استخدام الميكروفون`,
+        both: (site: string) => `يمكن لـ ${site} استخدام الكاميرا والميكروفون`
+      },
+      captureShow: 'عرض الصفحة',
+      captureEnd: 'إيقاف',
+      captureStop: {
+        camera: 'يمكن لهذه الصفحة استخدام الكاميرا. انقر لإيقاف ذلك وإعادة تحميل الصفحة.',
+        microphone: 'يمكن لهذه الصفحة استخدام الميكروفون. انقر لإيقاف ذلك وإعادة تحميل الصفحة.',
+        both: 'يمكن لهذه الصفحة استخدام الكاميرا والميكروفون. انقر لإيقاف ذلك وإعادة تحميل الصفحة.'
+      },
+      certificateTitle: 'شهادة هذا الموقع غير موثوقة',
+      certificateBody: 'لا شيء على هذا الكمبيوتر يؤكد هوية هذا الموقع، لذلك لم تُفتح الصفحة.',
+      certificateLocalBody:
+        'لا شيء على هذا الكمبيوتر يضمن هذه الشهادة. هذا شائع لخادم على جهازك أو شبكتك. افتحه فقط إذا كنت تعرف الخادم؛ يستمر ذلك حتى إغلاق التطبيق.',
+      certificateOpenAnyway: 'فتح على أي حال',
       remoteLoopback:
         'يشير هذا العنوان إلى الجهاز الذي يشغّل الوكيل، وليس هذا الجهاز. تحمّل لوحة المتصفح الصفحات محليًا، لذا يحتاج خادم التطوير البعيد إلى إعادة توجيه منفذ أو اسم مضيف يمكن الوصول إليه.',
       failedToLoad: 'فشل تحميل المعاينة',
@@ -131,11 +189,23 @@ export const arArtifacts = {
       showConsole: 'إظهار كونسول المعاينة',
       hideDevTools: 'إخفاء DevTools المعاينة',
       openDevTools: 'فتح DevTools المعاينة',
+      zoom: 'التكبير',
+      zoomIn: 'تكبير',
+      annotateLost: 'لم تحدد الصفحة مكان هذا العنصر، لذلك لم يُضف أي تعليق. جرّب عنصرًا بجانبه.',
+      zoomOut: 'تصغير',
+      resetZoom: (percent: number) => `إعادة ضبط التكبير (${percent}%)`,
       goBack: 'رجوع',
       goForward: 'تقدم',
+      expand: 'ملء مساحة العمل',
+      restoreSize: 'استعادة الحجم',
       reload: 'إعادة تحميل الصفحة',
       address: 'العنوان',
-      addressPlaceholder: 'أدخل العنوان',
+      addressPlaceholder: 'ابحث أو أدخل العنوان',
+      stopLoading: 'إيقاف التحميل',
+      searchWeb: text => `البحث في الويب عن «${text}»`,
+      recentPages: 'الصفحات الأخيرة',
+      clearRecentPages: 'مسح الكل',
+      removeRecentPage: page => `إزالة ${page}`,
       blankPageBody: 'اكتب عنوانًا في الأعلى للتصفح، أو اطلب من Hermes فتح صفحة.',
       finishedRestarting: message => `أنهى Hermes إعادة تشغيل خادم المعاينة${message ? `: ${message}` : ''}`,
       failedRestarting: message => `فشلت إعادة تشغيل الخادم: ${message}`,
@@ -155,7 +225,19 @@ export const arArtifacts = {
       loadFailedConsole: (code, message) => `فشل التحميل${code ? ` (${code})` : ''}: ${message}`,
       unreachableDescription: 'تعذّر الوصول إلى صفحة المعاينة.',
       openTarget: url => `فتح ${url}`,
-      fallbackTitle: 'معاينة'
-    }
+      fallbackTitle: 'معاينة',
+      vaultFill: 'ملء بيانات دخول محفوظة',
+      vaultTitle: site => `بيانات الدخول المحفوظة لـ ${site}`,
+      vaultLoading: 'جارٍ تحميل بيانات الدخول المحفوظة…',
+      vaultEmpty: 'لا توجد بيانات دخول محفوظة لهذا الموقع',
+      vaultUnlock: name => `فتح قفل ${name}`,
+      vaultOpenSettings: 'فتح إعدادات خزنة بيانات الاعتماد',
+      vaultFilled: label => `تم ملء ${label}. راجع النموذج ثم سجّل الدخول.`,
+      vaultFillFailed: 'تعذّر ملء بيانات الدخول',
+      vaultLoadFailed: 'تعذّر تحميل بيانات الدخول المحفوظة',
+      vaultPageNotReady: 'لا تزال الصفحة قيد التحميل. أعد المحاولة عند اكتمالها.'
+    },
+    reportExport: arReportExport,
+    versionHistory: arVersionHistory
   }
 } satisfies Pick<TranslationOverrides, 'artifacts' | 'artifactCard' | 'artifactPreview' | 'preview'>

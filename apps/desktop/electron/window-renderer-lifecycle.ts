@@ -104,9 +104,9 @@ export interface WindowRendererLifecycleOptions {
    *  handoff). A renderer killed then is expected teardown even though its
    *  window may still report live, so it is never reloaded or surfaced. */
   isIntentionalTeardown?: () => boolean
-  /** Rolling crash-loop window, ms. Defaults to 60_000 (RENDERER_RELOAD_WINDOW_MS). */
+  /** Rolling crash-loop window, ms. Defaults to 60_000. */
   reloadWindowMs?: number
-  /** Max reloads per rolling window. Defaults to 3 (RENDERER_RELOAD_MAX). */
+  /** Max reloads per rolling window. Defaults to 3. */
   reloadMax?: number
   /** Shared per-process reload budget. Omitted → per-window budget (tests). */
   recentReloadTimesRef?: { current: number[] }
@@ -122,16 +122,17 @@ export interface WindowRendererLifecycleOptions {
 
 /** Minimal structural surface of BrowserWindow / webContents used here. */
 export interface LifecycleWindowLike {
-  isDestroyed: () => boolean
+  isDestroyed(): boolean
   webContents: {
-    on: (event: string, listener: (...args: any[]) => void) => unknown
-    reload?: () => void
-    removeListener?: (event: string, listener: (...args: any[]) => void) => unknown
+    on(event: string, listener: (...args: any[]) => void): unknown
+    reload?(): void
+    removeListener?(event: string, listener: (...args: any[]) => void): unknown
   }
 }
 
 const DEFAULT_RELOAD_WINDOW_MS = 60_000
 const DEFAULT_RELOAD_MAX = 3
+const TERMINATED_SURFACE_COOLDOWN_MS = 10_000
 
 const RECOVERABLE_REASONS = new Set(['crashed', 'oom', 'killed'])
 
@@ -286,6 +287,36 @@ export function installWindowRendererLifecycle(
   const now = options.now
   const budgetRef = options.recentReloadTimesRef ?? { current: [] }
   const contents = win.webContents
+  let lastSurfaceAt: number | null = null
+
+  // One recovery surface per cooldown window. The caller's hooks load an error
+  // page with `loadURL`; when the renderer cannot launch (`launch-failed`, e.g.
+  // the zygote is gone) or crashes on that page too, the load emits
+  // `render-process-gone` again, so surfacing on every event is an unbounded
+  // hot loop. A suppressed event starts no load, which ends it.
+  const surfaceTerminated = (details?: RendererLifecycleDetails, crashLoop = false) => {
+    const nowMs = safeNow(now)
+
+    if (lastSurfaceAt !== null && nowMs - lastSurfaceAt < TERMINATED_SURFACE_COOLDOWN_MS) {
+      log(`[renderer:${kind}] the recovery page's own renderer was lost too; not loading it again`)
+
+      return
+    }
+
+    lastSurfaceAt = nowMs
+
+    if (crashLoop) {
+      onCrashLoopSuppressed?.(details)
+    }
+
+    onRendererTerminated?.(details)
+  }
+
+  // A page actually finished loading: the next renderer loss is a new episode
+  // and may surface immediately, not after the cooldown.
+  const onDidFinishLoad = () => {
+    lastSurfaceAt = null
+  }
 
   const onRendererGone = (_event: unknown, details?: RendererLifecycleDetails) => {
     const destroyed = win.isDestroyed() || options.isIntentionalTeardown?.() === true
@@ -320,10 +351,9 @@ export function installWindowRendererLifecycle(
         log(
           `[renderer:${kind}] suppressing reload: ${budgetRef.current.length} crashes within ${reloadWindowMs}ms (likely a crash loop)`
         )
-        onCrashLoopSuppressed?.(details)
         // The budget is spent and the window is still live: end on the caller's
         // recovery affordance, not a dead window (#85048).
-        onRendererTerminated?.(details)
+        surfaceTerminated(details, true)
 
         return
       }
@@ -335,7 +365,7 @@ export function installWindowRendererLifecycle(
           `[renderer:${kind}] renderer terminated while live (reason=${String(details?.reason || 'unknown')}` +
             `${details?.exitCode === undefined ? '' : `, exitCode=${String(details.exitCode)}`}); not reloading`
         )
-        onRendererTerminated?.(details)
+        surfaceTerminated(details)
       }
 
       return
@@ -446,6 +476,7 @@ export function installWindowRendererLifecycle(
   contents.on('render-process-gone', onRendererGone)
   contents.on('unresponsive', onUnresponsive)
   contents.on('did-fail-load', onDidFailLoad)
+  contents.on('did-finish-load', onDidFinishLoad)
 
   let disposed = false
 
@@ -460,6 +491,7 @@ export function installWindowRendererLifecycle(
       contents.removeListener('render-process-gone', onRendererGone)
       contents.removeListener('unresponsive', onUnresponsive)
       contents.removeListener('did-fail-load', onDidFailLoad)
+      contents.removeListener('did-finish-load', onDidFinishLoad)
     }
   }
 }

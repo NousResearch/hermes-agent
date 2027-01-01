@@ -7,6 +7,9 @@ rescue-served response, or the one-shot rescue becomes sticky for a whole TTL. L
 """
 
 import logging
+from typing import Any
+
+from agent.redact import redact_sensitive_text
 
 logger = logging.getLogger("tools.web_tools")
 
@@ -15,6 +18,19 @@ _RING_KEY_VARS = {
     "exa": "EXA_API_KEY", "parallel": "PARALLEL_API_KEY",
     "firecrawl": "FIRECRAWL_API_KEY", "keenable": "KEENABLE_API_KEY",
 }
+
+
+def _mask_keys(error: Any) -> str:
+    """A backend's error with key shapes masked. The text can quote our own request header and becomes the
+    tool result, also inside ``backend_error``. Mask before any cut: a short rest of a key has no known shape."""
+    return redact_sensitive_text(str(error), force=True)
+
+
+def _mask_result_error(result: dict) -> dict:
+    """*result* (a failed search or one extract entry) with its ``error``, if any, masked."""
+    if result.get("error"):
+        result["error"] = _mask_keys(result["error"])
+    return result
 
 
 def _keyless_rescue_enabled() -> bool:
@@ -57,14 +73,18 @@ def _managed_search_fallback(provider, original_error: str, query: str, limit: i
         return None
     logger.warning("web_search managed Perplexity failed (%s); serving this call from managed Firecrawl", (original_error or "")[:200])
     try:
-        from agent.web_search_registry import get_provider
-        resp = get_provider("firecrawl").search(query, limit)
+        from agent.web_search_registry import get_provider  # ty: ignore[missing-module-member]  # dynamically exported by ProviderRegistry.export(globals())
+        resp: dict[str, Any] = get_provider("firecrawl").search(query, limit)
     except Exception as exc:
         resp = {"success": False, "error": str(exc)}
     if not resp.get("success"):
         logger.warning("managed Firecrawl fallback failed too: %s", str(resp.get("error", ""))[:200])
         return None
-    resp.setdefault("data", {}).update(
+    data = resp.get("data")
+    if not isinstance(data, dict):
+        data = {}
+        resp["data"] = data
+    data.update(
         fallback_from="managed_primary",
         backend_error=f"Primary managed search failed this call ({(original_error or 'unknown error')[:300]}); "
                       "result served by the managed fallback. The next call will use the primary again.",

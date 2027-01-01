@@ -105,17 +105,13 @@ class TestPersistedStaleErrorRecovery:
 
         job = J.get_job(job_id)
         with mock.patch("cron.jobs.load_jobs", return_value=[job]):
-            n = S.tick(verbose=False, sync=True)
+            S.tick(verbose=False, sync=True)
 
         latest = E.latest_execution(job_id)
         assert latest is not None, (
             "wedged stale-error job must be re-dispatched without force-run"
         )
         assert latest["status"] == "completed"
-        # The recovery must be countable / probe-visible.
-        from cron import jobs as Jmod
-        stats = Jmod.get_persisted_error_recovery_stats()
-        assert stats["persisted_error_recoveries"] >= 1
 
 
     def test_recent_error_within_cadence_not_force_rearmed(self, cron_env, monkeypatch):

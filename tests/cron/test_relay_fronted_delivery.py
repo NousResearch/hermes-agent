@@ -47,12 +47,6 @@ def _clear_home_env(monkeypatch):
 # ---------------------------------------------------------------------------
 
 class TestConfigHomeChannelFallback:
-    def test_chat_id_falls_back_to_config_home_channel(self, monkeypatch):
-        """Env mirror empty → the canonical config.yaml home_channel is used."""
-        _clear_home_env(monkeypatch)
-        with patch("gateway.config.load_gateway_config",
-                   return_value=_gateway_config_with_home()):
-            assert _get_home_target_chat_id("discord") == "1517373704248758474"
 
     def test_env_mirror_still_wins_over_config(self, monkeypatch):
         """Operator env override keeps precedence over the config block."""

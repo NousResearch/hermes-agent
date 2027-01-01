@@ -1,8 +1,20 @@
+import { computed } from 'nanostores'
+
 import { paletteToggle } from '@/app/command-palette/contrib'
-import { isPaneVisible, togglePaneVisible } from '@/components/pane-shell/tree/store'
+import { hideDeveloperToolPanel, prepareDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
+import { $expandedPane, restoreExpandedPane } from '@/components/pane-shell/tree/expanded-pane'
+import { $paneVisible, isPaneVisible, restoreTreePane, togglePaneVisible } from '@/components/pane-shell/tree/store'
 import { Terminal } from '@/lib/icons'
 import { isFocusWithin } from '@/lib/keybinds/combo'
 import { trackArea } from '@/store/desktop-metrics'
+
+import { releaseTerminalFocus } from './focus-hold'
+
+/** The terminal pane is shown and no expanded page lies over it. */
+export const $terminalOnScreen = computed(
+  [$paneVisible('terminal'), $expandedPane],
+  (visible, grown) => visible && grown === null
+)
 
 const TERMINAL_FOCUS_SCOPE = '[data-terminal]'
 
@@ -48,12 +60,24 @@ function scheduleFocusAttempt(attempts: number): void {
 
 /**
  * User toggle of the terminal pane. The reveal direction claims keyboard
- * focus; the hide direction does not.
+ * focus; the hide direction does not. A terminal under an expanded page is not on
+ * screen: asking for it gives the layout back and shows it.
  */
 export function toggleTerminalPane(): void {
-  const revealed = !isPaneVisible('terminal')
+  const revealed = !$terminalOnScreen.get()
 
-  togglePaneVisible('terminal')
+  if (revealed) {
+    releaseTerminalFocus()
+    restoreExpandedPane()
+
+    if (!isPaneVisible('terminal')) {
+      prepareDeveloperToolPanel('terminal')
+      restoreTreePane('terminal')
+    }
+  } else if (!hideDeveloperToolPanel('terminal')) {
+    togglePaneVisible('terminal')
+  }
+
   trackArea('terminal_pane', revealed)
 
   if (revealed) {
@@ -77,6 +101,6 @@ export const terminalPaletteToggle = paletteToggle({
   action: 'view.showTerminal',
   icon: Terminal,
   keywords: ['terminal', 'shell', 'console', 'pty'],
-  get: () => isPaneVisible('terminal'),
+  get: () => $terminalOnScreen.get(),
   set: () => toggleTerminalPane()
 })

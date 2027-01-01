@@ -3,8 +3,8 @@
  * once per backend connection from the local-models status + catalog.
  *
  * Two surfaces read it: the "Run locally" row at the top of the model menu
- * (until setup is done) and the handoff tour's model-pill step. A machine with
- * a runtime and a staged model no longer qualifies, so both hide.
+ * (until setup is done) and the handoff tour's model-pill step. A staged
+ * model needs no recommendation, even if its runtime needs reinstalling.
  */
 
 import { atom, computed } from 'nanostores'
@@ -54,8 +54,8 @@ function pickLocalSetupFit(
     return { checkedAt: at, fit: null, reason: 'no local-models status or catalog' }
   }
 
-  if (status.runtime_installed && status.models.length > 0) {
-    return { checkedAt: at, fit: null, reason: 'local models already set up' }
+  if (status.models.length > 0) {
+    return { checkedAt: at, fit: null, reason: 'local models already downloaded' }
   }
 
   // The offer names the model the catalog recommends. A machine without a recommendation does not
@@ -72,6 +72,22 @@ export function readLocalSetupEligibility(): Promise<Eligibility> {
   const cached = $localSetupEligibility.get()
 
   return cached && !cached.transient ? Promise.resolve(cached) : refreshLocalSetupEligibility()
+}
+
+/** The answer once a connection is up: before that there is no machine to read, so it waits for one. */
+export function readConnectedLocalSetupEligibility(): Promise<Eligibility> {
+  if ($connection.get()?.mode) {
+    return readLocalSetupEligibility()
+  }
+
+  return new Promise(resolve => {
+    const stop = $connection.listen(connection => {
+      if (connection?.mode) {
+        stop()
+        resolve(readLocalSetupEligibility())
+      }
+    })
+  })
 }
 
 /** Read again, keeping the current answer on screen until the new one lands. */
@@ -101,8 +117,9 @@ export function refreshLocalSetupEligibility(): Promise<Eligibility> {
       transient: true
     }))
     .then(result => {
+      // The connection changed while reading: the answer describes a machine this window has left.
       if (generation !== eligibilityGeneration) {
-        return result
+        return { checkedAt: Date.now(), fit: null, reason: 'connection changed while reading', transient: true }
       }
 
       eligibilityRead = null

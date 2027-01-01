@@ -38,6 +38,24 @@ import {
   toggleModelVisibility
 } from '@/store/model-visibility'
 import { $collapsedProviders, toggleCollapsedProvider } from '@/store/provider-collapse'
+import { ambientRequestFor } from '@/store/session-gone-latch'
+import { sessionOwnerIsKnown } from '@/store/session-owner-resolution'
+import { knownOwnerForSession, requestForOwnedSession } from '@/store/session-states'
+
+/** A session-scoped `model.options` goes to the session's OWNER: the ambient
+ *  socket refuses a secondary profile's session_id and the dialog fell back to
+ *  the launch profile's REST catalog. An owner nothing names yet keeps the
+ *  ambient path (and its REST recovery) — this is a settings view, not a write. */
+function ownerModelOptionsRequest(gw: HermesGateway | undefined, sessionId: null | string | undefined) {
+  if (!gw || !sessionId || !sessionOwnerIsKnown(knownOwnerForSession(sessionId))) {
+    return undefined
+  }
+
+  const ambient = ambientRequestFor(gw)
+
+  return <T,>(method: string, params?: Record<string, unknown>) =>
+    requestForOwnedSession<T>(sessionId, ambient, method, params)
+}
 
 interface ModelVisibilityDialogProps {
   gw?: HermesGateway
@@ -46,6 +64,8 @@ interface ModelVisibilityDialogProps {
   open: boolean
   ownerConnectionId?: string
   profile?: string
+  /** Sends `model.options` to the listed owner when that is not the window's own. */
+  request?: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
   sessionId?: string | null
 }
 
@@ -56,6 +76,7 @@ export function ModelVisibilityDialog({
   open,
   ownerConnectionId,
   profile = 'default',
+  request,
   sessionId
 }: ModelVisibilityDialogProps) {
   const { t } = useI18n()
@@ -67,7 +88,14 @@ export function ModelVisibilityDialog({
 
   const modelOptions = useQuery({
     queryKey: modelOptionsQueryKey(profile, sessionId, ownerConnectionId),
-    queryFn: (): Promise<ModelOptionsResult> => requestModelOptions({ gateway: gw, profile, sessionId }),
+    queryFn: (catalog): Promise<ModelOptionsResult> =>
+      requestModelOptions({
+        catalog,
+        gateway: gw,
+        profile,
+        request: request ?? ownerModelOptionsRequest(gw, sessionId),
+        sessionId
+      }),
     enabled: open
   })
 
@@ -108,13 +136,13 @@ export function ModelVisibilityDialog({
   const q = normalize(search)
 
   const matches = (provider: ModelOptionProvider, model: string) =>
-    !q || foldIncludes(`${model} ${provider.name} ${provider.slug} ${displayModelName(model)}`, q)
+    !q || foldIncludes(`${model} ${provider.name} ${provider.slug} ${displayModelName(model, provider.models)}`, q)
 
   // Typing an id no provider lists offers to add it — same gesture as the
   // pickers, minus the switch — and the new row lands visible. Only once the
   // query matches nothing, so a partial search isn't shadowed by the offer.
   const hasMatches = providers.some(provider =>
-    collapseModelFamilies(provider.models ?? []).some(family => matches(provider, family.id))
+    collapseModelFamilies(provider).some(family => matches(provider, family.id))
   )
 
   const customSlug = hasMatches ? null : customModelCandidate(search, providers)
@@ -130,7 +158,7 @@ export function ModelVisibilityDialog({
           <Search className="pointer-events-none size-3.5 shrink-0 text-muted-foreground/70" />
           <input
             autoFocus
-            className="h-5 w-full bg-transparent text-xs text-foreground placeholder:text-(--ui-text-tertiary) focus:outline-none"
+            className="h-5 w-full bg-transparent text-xs text-foreground placeholder:text-(--ui-text-tertiary)"
             onChange={event => setSearch(event.target.value)}
             placeholder={copy.search}
             type="text"
@@ -145,13 +173,13 @@ export function ModelVisibilityDialog({
             </div>
           ) : (
             providers.map(provider => {
-              const models = collapseModelFamilies(provider.models ?? []).filter(family => matches(provider, family.id))
+              const models = collapseModelFamilies(provider).filter(family => matches(provider, family.id))
 
               if (models.length === 0) {
                 return null
               }
 
-              const allFamilies = collapseModelFamilies(provider.models ?? [])
+              const allFamilies = collapseModelFamilies(provider)
 
               const onCount = allFamilies.filter(family =>
                 visible.has(modelVisibilityKey(provider.slug, family.id))
@@ -185,7 +213,7 @@ export function ModelVisibilityDialog({
                   </div>
                   {!collapsed &&
                     models.map(family => {
-                      const { name, tag } = modelDisplayParts(family.id)
+                      const { name, tag } = modelDisplayParts(family.id, provider.models)
                       const key = modelVisibilityKey(provider.slug, family.id)
 
                       return (

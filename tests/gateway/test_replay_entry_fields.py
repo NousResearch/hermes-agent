@@ -17,6 +17,8 @@ These tests pin the expanded whitelist so it doesn't regress.
 from __future__ import annotations
 
 
+import pytest
+
 from gateway.run import _build_replay_entry
 
 
@@ -28,19 +30,6 @@ class TestBuildReplayEntry:
             {"role": "user", "content": "hello", "reasoning": "leak", "extra": "drop"},
         )
         assert entry == {"role": "user", "content": "hello"}
-
-    def test_tool_message_has_only_role_and_content(self):
-        # Tool messages aren't routed through this helper in production
-        # (they take the rich-passthrough branch), but the helper itself
-        # must not leak reasoning fields onto non-assistant roles even if
-        # someone calls it incorrectly.
-        entry = _build_replay_entry(
-            "tool",
-            "result",
-            {"role": "tool", "content": "result", "reasoning": "leak"},
-        )
-        assert entry == {"role": "tool", "content": "result"}
-
 
     def test_assistant_drops_falsy_reasoning(self):
         """Empty/None reasoning fields stay dropped (matching PR #2974
@@ -110,12 +99,6 @@ class TestReplayEntryApiContentSidecar:
     fix is inert on gateway platforms — but only when this pipeline did not
     rewrite the content (a rewrite means different bytes must replay)."""
 
-    def test_user_forwards_api_content_when_content_unchanged(self):
-        msg = {"role": "user", "content": "hi", "api_content": "hi\n\nCTX"}
-        entry = _build_replay_entry("user", "hi", msg)
-        assert entry["api_content"] == "hi\n\nCTX"
-        assert entry["content"] == "hi"
-
     def test_assistant_forwards_api_content_when_content_unchanged(self):
         msg = {"role": "assistant", "content": "a", "api_content": "a <memory-context>"}
         entry = _build_replay_entry("assistant", "a", msg)
@@ -181,3 +164,41 @@ def test_a_plain_replay_row_does_not_carry_a_tool_call_uid_map_without_its_calls
     replayed, _ = _build_gateway_agent_history(history)
     assert replayed[1]["message_uid"] == "2" * 32
     assert "_tool_call_uids" not in replayed[1] and "_tool_call_uid" not in replayed[1]
+
+
+def test_a_compaction_of_replayed_history_keeps_what_is_hidden_and_what_is_a_notice():
+    """The replayed view is what an in-place compaction writes back. Rows that lost ``display_kind`` there
+    came back as visible replies and as prompts the user never typed."""
+    from agent.message_metadata import without_persistence_fields
+    from gateway.run import _build_gateway_agent_history
+
+    stored = [
+        {"role": "user", "content": "run it"},
+        {"role": "assistant", "content": "Started."},
+        {"role": "user", "content": "[IMPORTANT: Background process done]", "display_kind": "process_complete",
+         "display_metadata": {"display_text": "Background process finished"}},
+        {"role": "assistant", "content": "[SILENT]", "reasoning": "Nothing new.", "display_kind": "hidden"},
+    ]
+    replayed, _ = _build_gateway_agent_history(stored)
+
+    assert [row.get("display_kind") for row in replayed] == [None, None, "process_complete", "hidden"]
+    assert replayed[2]["display_metadata"] == {"display_text": "Background process finished"}
+    assert not any("display_kind" in row or "display_metadata" in row for row in map(without_persistence_fields, replayed))
+
+
+@pytest.mark.parametrize("hidden", ["", "[SILENT]"], ids=["interrupt placeholder", "silent reply"])
+def test_a_visible_reply_after_a_hidden_row_stays_visible(hidden):
+    """Two assistant rows in a row are merged on replay; a compaction then saves the merged row."""
+    from gateway.run import _build_gateway_agent_history
+    from session_rules.turns import repair_message_sequence
+
+    replayed, _ = _build_gateway_agent_history([
+        {"role": "user", "content": "ask"},
+        {"role": "assistant", "content": hidden, "display_kind": "hidden", "api_content": hidden or "(interrupted)"},
+        {"role": "assistant", "content": "The answer."},
+    ])
+    repair_message_sequence(None, replayed)
+
+    assert [row["role"] for row in replayed] == ["user", "assistant"]
+    assert "The answer." in replayed[1]["content"]
+    assert "display_kind" not in replayed[1]

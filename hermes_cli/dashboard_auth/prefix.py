@@ -21,7 +21,7 @@ _log = logging.getLogger(__name__)
 _MAX_PREFIX_LENGTH = 256
 # Any of these in a public_url / prefix means a typo or a header-injection attempt: reject the
 # whole value, never sanitise.
-_REJECT_CHARS = frozenset(('"', "'", "<", ">", " ", "\n", "\r", "\t"))
+_REJECT_CHARS = frozenset(('"', "'", "<", ">", " ", "\n", "\r", "\t", "\\"))
 # ``resolve_public_url`` runs on every authenticated request, so warnings are de-duplicated per
 # distinct (source, value) — a changed value warns afresh.
 _warned_malformed_public_urls: set = set()
@@ -81,6 +81,18 @@ def prefix_from_request(request) -> str:
     return normalise_prefix(request.headers.get("x-forwarded-prefix"))
 
 
+def browser_base(conn) -> str:
+    """Where a browser on this request, or on this chat WebSocket, reaches this server: the configured
+    public URL, else the host and scheme it connected with. A provider's OAuth redirect is sent there."""
+    public_url = resolve_public_url(conn.app.state)
+    if public_url:
+        return public_url
+    base = urllib.parse.urlparse(str(conn.base_url))
+    return urllib.parse.urlunparse(base._replace(
+        scheme={"ws": "http", "wss": "https"}.get(base.scheme, base.scheme),
+        path=prefix_from_request(conn), params="", query="", fragment=""))
+
+
 # --- HERMES_DASHBOARD_PUBLIC_URL / dashboard.public_url --------------------
 
 def _normalise_public_url(raw: Optional[str]) -> str:
@@ -114,10 +126,17 @@ def _load_dashboard_section() -> dict:
     return section if isinstance(section, dict) else {}
 
 
-def resolve_public_url() -> str:
+def resolve_public_url(state=None) -> str:
     """Operator-declared dashboard public URL, or ``""`` (reconstruct from request). Precedence:
     ``HERMES_DASHBOARD_PUBLIC_URL`` env (blank counts as unset so a provisioned-but-blank secret
-    cannot shadow config.yaml), then ``dashboard.public_url``; malformed warns and falls through."""
+    cannot shadow config.yaml), then ``dashboard.public_url``; malformed warns and falls through.
+
+    *state* is the serving app's state. A listener that declares its own public URL there
+    (``listener_public_url``, ``""`` for none: the gateway's Webapp listener, from ``webapp.public_url``)
+    gets that, and the dashboard's setting is never read for it."""
+    own = getattr(state, "listener_public_url", None)
+    if own is not None:
+        return own
     env_raw = os.environ.get("HERMES_DASHBOARD_PUBLIC_URL", "")
     env_clean = _normalise_public_url(env_raw)
     if env_clean:

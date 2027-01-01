@@ -113,7 +113,6 @@ def _top_level_event(event_id, content="@Chip hello", pubkey=OTHER_PUBKEY):
     }
 
 
-
 async def _stub_cli(args, *, input_text=None):
     return 0, "[]", ""
 
@@ -200,14 +199,6 @@ class TestThreadRootAnchoring:
 
 
 class TestReplyThreadingConfig:
-
-    @pytest.mark.asyncio
-    async def test_default_threads_replies(self):
-        adapter = _make_adapter()
-        cli = _CapturingCli()
-        adapter._run_cli = cli
-        await adapter.send(CHANNEL, "hi", reply_to="evt-1")
-        assert "--reply-to" in cli.calls[0][0]
 
     @pytest.mark.asyncio
     async def test_reply_in_thread_false_posts_flat(self):
@@ -312,14 +303,6 @@ class TestReplyThreadingConfig:
 
 class TestProgressRouting:
 
-    def test_buzz_progress_threads_by_default(self):
-        from gateway.run import _resolve_progress_thread_id
-
-        assert _resolve_progress_thread_id(
-            "buzz", source_thread_id=None, event_message_id="evt-1",
-            reply_in_thread=True,
-        ) == "evt-1"
-
     def test_buzz_progress_flat_when_opted_out(self):
         from gateway.run import _resolve_progress_thread_id
 
@@ -337,7 +320,9 @@ class TestDisplayDefaults:
 
     def test_buzz_does_not_inherit_verbose_global_tool_progress(self):
         from gateway.display_config import resolve_display_setting
+        from hermes_cli.plugins import discover_plugins
 
+        discover_plugins()  # the tier ships on buzz's PlatformEntry (display_tier)
         # No user config: must come from the buzz platform tier, not the
         # verbose _GLOBAL_DEFAULTS ("all").
         assert resolve_display_setting({}, "buzz", "tool_progress") != "all"

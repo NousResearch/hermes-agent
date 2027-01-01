@@ -56,8 +56,20 @@ def _err(code: int, stderr: str):
 
 
 def _environment_row(name: str, value: str, *, concealed: bool = True) -> dict:
-    """One entry from op 2.42.0 environment secret list --reveal --format=json."""
+    """Single object from op 2.43.0 environment secret get --reveal --format=json."""
     return {"name": name, "value": value, "concealed": concealed}
+
+
+def _assert_env_get_cmd(cmd: list[str], *, account: str = "") -> tuple[str, str]:
+    assert cmd[1:4] == ["environment", "secret", "get"]
+    assert "list" not in cmd
+    variable = cmd[4]
+    assert cmd[5] == "--environment"
+    assert "--reveal" in cmd
+    assert "--format=json" in cmd
+    if account:
+        assert cmd[cmd.index("--account") + 1] == account
+    return cmd[6], variable
 
 
 # ---------------------------------------------------------------------------
@@ -89,28 +101,33 @@ def test_validate_references_filters_bad_names_and_refs():
 def test_environment_refs_apply_and_cache_only_mapped_values(monkeypatch, tmp_path):
     refs = {
         "APP_KEY": "environment:///abc123/APP_KEY",
+        "APP_KEY_ALIAS": "environment:///abc123/APP_KEY",
         "APP_TOKEN": "environment:///abc123/SERVICE_TOKEN",
         "VAULT_KEY": "op://Private/App/key",
     }
-    expected = {"APP_KEY": "mock-key", "APP_TOKEN": "mock-token", "VAULT_KEY": "mock-vault"}
+    expected = {
+        "APP_KEY": "mock-key",
+        "APP_KEY_ALIAS": "mock-key",
+        "APP_TOKEN": "mock-token",
+        "VAULT_KEY": "mock-vault",
+    }
     for name in (*refs, "SERVICE_TOKEN", "UNRELATED"):
         monkeypatch.setenv(name, "original")
     monkeypatch.setattr(op, "find_op", lambda binary_path: tmp_path / "op")
     calls = []
+    env_values = {
+        ("abc123", "APP_KEY"): _environment_row("APP_KEY", "mock-key", concealed=False),
+        ("abc123", "SERVICE_TOKEN"): _environment_row("SERVICE_TOKEN", "mock-token"),
+    }
 
     def fake_run(cmd, **kwargs):
-        calls.append(cmd[1])
         if cmd[1] == "read":
+            calls.append(("read", cmd[-1]))
             assert cmd[-1] == refs["VAULT_KEY"]
             return _ok("mock-vault\n")
-        assert cmd[1:4] == ["environment", "secret", "list"]
-        assert "abc123" in cmd and "--reveal" in cmd
-        assert "--format=json" in cmd or ("--format" in cmd and cmd[cmd.index("--format") + 1] == "json")
-        return _ok(json.dumps([
-            _environment_row("APP_KEY", "mock-key", concealed=False),
-            _environment_row("SERVICE_TOKEN", "mock-token"),
-            _environment_row("UNRELATED", "mock-unselected"),
-        ]))
+        env_id, variable = _assert_env_get_cmd(cmd)
+        calls.append(("get", env_id, variable))
+        return _ok(json.dumps(env_values[(env_id, variable)]))
 
     monkeypatch.setattr(op.subprocess, "run", fake_run)
     result = op.apply_onepassword_secrets(enabled=True, env=refs, home_path=tmp_path)
@@ -118,19 +135,27 @@ def test_environment_refs_apply_and_cache_only_mapped_values(monkeypatch, tmp_pa
     assert result.secrets == expected
     assert {key: os.environ[key] for key in expected} == expected
     assert os.environ["SERVICE_TOKEN"] == os.environ["UNRELATED"] == "original"
-    assert sorted(calls) == ["environment", "read"]
+    assert sorted(calls) == [
+        ("get", "abc123", "APP_KEY"),
+        ("get", "abc123", "SERVICE_TOKEN"),
+        ("read", refs["VAULT_KEY"]),
+    ]
     assert json.loads((tmp_path / "op_cache.json").read_text())["secrets"] == expected
     cached, warnings = op.fetch_onepassword_secrets(references=refs, home_path=tmp_path)
     assert cached == expected and not warnings
-    assert len(calls) == 2
+    assert len(calls) == 3
 
 
 def test_environment_zero_ttl_preserves_literal_multiline_values(monkeypatch, tmp_path):
     value = "  café '\"$HOME#=\\path\r\nsecond line\n"
-    run = mock.Mock(side_effect=[
-        _ok(json.dumps([_environment_row("KEY", current)])) for current in (value, "updated")
-    ])
-    monkeypatch.setattr(op.subprocess, "run", run)
+    responses = iter([value, "updated"])
+
+    def fake_run(cmd, **kwargs):
+        env_id, variable = _assert_env_get_cmd(cmd)
+        assert (env_id, variable) == ("abc123", "KEY")
+        return _ok(json.dumps(_environment_row("KEY", next(responses))))
+
+    monkeypatch.setattr(op.subprocess, "run", fake_run)
     monkeypatch.setattr(op, "find_op", lambda binary_path: tmp_path / "op")
     monkeypatch.setenv("APP_KEY", "before")
     for expected in (value, "updated"):
@@ -143,9 +168,46 @@ def test_environment_zero_ttl_preserves_literal_multiline_values(monkeypatch, tm
         assert not (tmp_path / "op_cache.json").exists()
 
 
+def test_environment_zero_ttl_overrides_populated_default_cache(monkeypatch, tmp_path):
+    refs = {"APP_KEY": "environment:///abc123/KEY"}
+    monkeypatch.setattr(op, "find_op", lambda binary_path: tmp_path / "op")
+    monkeypatch.setenv("APP_KEY", "before")
+    responses = iter(["cached-value", "fresh-value"])
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        env_id, variable = _assert_env_get_cmd(cmd)
+        assert (env_id, variable) == ("abc123", "KEY")
+        calls.append((env_id, variable))
+        return _ok(json.dumps(_environment_row("KEY", next(responses))))
+
+    monkeypatch.setattr(op.subprocess, "run", fake_run)
+    first = op.apply_onepassword_secrets(enabled=True, env=refs, home_path=tmp_path)
+    assert not first.warnings and os.environ["APP_KEY"] == "cached-value"
+    cache_path = tmp_path / "op_cache.json"
+    prior_content = cache_path.read_bytes()
+    assert json.loads(prior_content)["secrets"] == {"APP_KEY": "cached-value"}
+    assert len(calls) == 1
+
+    # Sanity-check the populated default-TTL cache is still valid.
+    cached, warnings = op.fetch_onepassword_secrets(references=refs, home_path=tmp_path)
+    assert cached == {"APP_KEY": "cached-value"} and not warnings
+    assert len(calls) == 1
+
+    # Switching to TTL 0 must bypass cache, win with the fresh CLI value, and leave the file unchanged.
+    second = op.apply_onepassword_secrets(
+        enabled=True, env=refs, cache_ttl_seconds=0, home_path=tmp_path,
+    )
+    assert not second.warnings and os.environ["APP_KEY"] == "fresh-value"
+    assert len(calls) == 2
+    assert cache_path.read_bytes() == prior_content
+
+
 def test_environment_swapping_same_name_bindings_invalidates_cache(monkeypatch, tmp_path):
     def fake_run(cmd, **kwargs):
-        return _ok(json.dumps([_environment_row("KEY", f"from-{cmd[-1]}")]))
+        env_id, variable = _assert_env_get_cmd(cmd)
+        assert variable == "KEY"
+        return _ok(json.dumps(_environment_row("KEY", f"from-{env_id}")))
 
     monkeypatch.setattr(op.subprocess, "run", fake_run)
     for first, second in (("alpha", "beta"), ("beta", "alpha")):
@@ -160,41 +222,89 @@ def test_environment_swapping_same_name_bindings_invalidates_cache(monkeypatch, 
 
 def test_environment_refs_missing_key_keeps_successes_without_caching(monkeypatch, tmp_path):
     refs = {"APP_KEY": "environment:///abc123/APP_KEY", "APP_TOKEN": "environment:///abc123/MISSING"}
-    response = _ok(json.dumps([
-        _environment_row("APP_KEY", "mock-key"),
-        _environment_row("OTHER", "mock-unselected"),
-    ]))
-    run = mock.Mock(return_value=response)
-    monkeypatch.setattr(op.subprocess, "run", run)
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        env_id, variable = _assert_env_get_cmd(cmd)
+        calls.append((env_id, variable))
+        if variable == "MISSING":
+            return subprocess.CompletedProcess(cmd, 1, stdout="mock-secret-leak", stderr="mock-stderr-leak")
+        return _ok(json.dumps(_environment_row("APP_KEY", "mock-key")))
+
+    monkeypatch.setattr(op.subprocess, "run", fake_run)
     for _ in range(2):
         secrets, warnings = op.fetch_onepassword_secrets(
             references=refs, binary=tmp_path / "op", home_path=tmp_path,
         )
         assert secrets == {"APP_KEY": "mock-key"}
-        assert warnings and "mock-unselected" not in str(warnings)
+        assert warnings
+        assert "mock-secret-leak" not in str(warnings) and "mock-stderr-leak" not in str(warnings)
         assert not (tmp_path / "op_cache.json").exists()
-    assert run.call_count == 2
+    assert calls == [
+        ("abc123", "APP_KEY"), ("abc123", "MISSING"),
+        ("abc123", "APP_KEY"), ("abc123", "MISSING"),
+    ]
 
 
-@pytest.mark.parametrize("failure", ["exit", "timeout", "json", "shape", "duplicate", "empty", "nul"])
+def test_environment_failure_deduplicates_aliases_with_no_list_fallback(monkeypatch, tmp_path):
+    refs = {
+        "APP_A": "environment:///abc123/FAIL_KEY",
+        "APP_B": "environment:///abc123/FAIL_KEY",
+    }
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        env_id, variable = _assert_env_get_cmd(cmd)
+        calls.append((env_id, variable))
+        return subprocess.CompletedProcess(cmd, 1, stdout="mock-stdout-secret", stderr="mock-stderr-secret")
+
+    monkeypatch.setattr(op.subprocess, "run", fake_run)
+    secrets, warnings = op.fetch_onepassword_secrets(
+        references=refs, binary=tmp_path / "op", home_path=tmp_path,
+    )
+    assert secrets == {}
+    assert calls == [("abc123", "FAIL_KEY")]
+    assert len(warnings) == 1
+    assert "APP_A" in warnings[0] and "APP_B" in warnings[0]
+    assert "mock-stdout-secret" not in warnings[0] and "mock-stderr-secret" not in warnings[0]
+    assert not (tmp_path / "op_cache.json").exists()
+
+
+@pytest.mark.parametrize("failure", [
+    "exit", "timeout", "stdout_none", "json", "shape_list", "shape_scalar",
+    "missing_name", "missing_value", "missing_concealed", "bad_concealed", "bad_value_type",
+    "mismatch_name", "mismatch_case", "mismatch_ws", "empty", "nul", "surrogate",
+])
 def test_environment_failure_is_private_and_other_groups_still_resolve(monkeypatch, tmp_path, caplog, failure):
     marker = "mock-sensitive-output"
 
     def fake_run(cmd, **kwargs):
-        assert cmd[-2] == "--"
-        if cmd[-1] == "other":
-            return _ok(json.dumps([_environment_row("KEY", "  good  ")]))
+        env_id, variable = _assert_env_get_cmd(cmd)
+        assert variable == "KEY"
+        if env_id == "other":
+            return _ok(json.dumps(_environment_row("KEY", "  good  ")))
         if failure == "exit":
             return subprocess.CompletedProcess(cmd, 1, stdout=marker, stderr=marker)
         if failure == "timeout":
             raise subprocess.TimeoutExpired(cmd, kwargs["timeout"], output=marker, stderr=marker)
+        if failure == "stdout_none":
+            return mock.Mock(returncode=0, stdout=None, stderr=marker)
         row = _environment_row("KEY", marker)
         return _ok({
             "json": marker,
-            "shape": json.dumps(row),
-            "duplicate": json.dumps([row, row]),
-            "empty": json.dumps([_environment_row("KEY", " ")]),
-            "nul": json.dumps([_environment_row("KEY", marker + "\x00")]),
+            "shape_list": json.dumps([row]),
+            "shape_scalar": json.dumps(marker),
+            "missing_name": json.dumps({"value": marker, "concealed": True}),
+            "missing_value": json.dumps({"name": "KEY", "concealed": True}),
+            "missing_concealed": json.dumps({"name": "KEY", "value": marker}),
+            "bad_concealed": json.dumps({"name": "KEY", "value": marker, "concealed": "true"}),
+            "bad_value_type": json.dumps({"name": "KEY", "value": 123, "concealed": True}),
+            "mismatch_name": json.dumps(_environment_row("OTHER", marker)),
+            "mismatch_case": json.dumps(_environment_row("key", marker)),
+            "mismatch_ws": json.dumps(_environment_row(" KEY ", marker)),
+            "empty": json.dumps(_environment_row("KEY", " ")),
+            "nul": json.dumps(_environment_row("KEY", marker + "\x00")),
+            "surrogate": json.dumps(_environment_row("KEY", marker + "\ud800")),
         }[failure])
 
     monkeypatch.setattr(op.subprocess, "run", fake_run)
@@ -220,11 +330,12 @@ def test_environment_profile_cache_and_mcp_headers(monkeypatch, tmp_path):
     calls = []
 
     def fake_run(cmd, **kwargs):
-        assert cmd[cmd.index("--account") + 1] == "demo"
+        env_id, variable = _assert_env_get_cmd(cmd, account="demo")
+        assert (env_id, variable) == ("abc123", "KEY")
         child = kwargs["env"]
         assert "APP_TOKEN" not in child and "CUSTOM_TOKEN" not in child
         calls.append(child["OP_SERVICE_ACCOUNT_TOKEN"])
-        return _ok(json.dumps([_environment_row("KEY", f"response-{len(calls)}")]))
+        return _ok(json.dumps(_environment_row("KEY", f"response-{len(calls)}")))
 
     monkeypatch.setattr(op.subprocess, "run", fake_run)
     for profile, auth, expected in [

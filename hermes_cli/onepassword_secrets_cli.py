@@ -91,7 +91,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
         Panel.fit(
             "[bold]1Password secret source setup[/bold]\n\n"
             "Hermes resolves [cyan]op://vault/item/field[/cyan] and [cyan]environment:///ID/VARIABLE[/cyan] through your\n"
-            "already-installed, already-authenticated 1Password CLI (`op`).\n\n"
+            "already-installed, already-authenticated 1Password CLI (`op`).\n"
+            "For Environments (op 2.43.0+), Hermes requests one variable at a time so only\n"
+            "requested values are returned to Hermes; your account still needs Environment\n"
+            "access. Mappings do not limit account permissions.\n\n"
             f"Don't have it yet? Install + sign in: [cyan]{_DOCS_URL}[/cyan]",
             border_style="cyan",
         )

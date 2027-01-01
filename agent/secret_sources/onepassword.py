@@ -1,8 +1,8 @@
 """1Password (`op` CLI) secret source.
 
 In ``secrets.onepassword.env``, Vault references use ``op read``. Hermes resolves
-``environment:///<id>/<variable>`` mappings with one list call per Environment,
-keeping only selected values. Both use the user's existing ``op`` auth (``OP_SERVICE_ACCOUNT_TOKEN``
+each distinct ``environment:///<id>/<variable>`` pair once per fetch with
+``op environment secret get``. Both use the user's existing ``op`` auth (``OP_SERVICE_ACCOUNT_TOKEN``
 headless, ``OP_SESSION_*`` interactive) — Hermes never authenticates on the
 user's behalf, and failures never block startup. Complete pulls are cached
 in-process and under ``<hermes_home>/op_cache.json`` (values only; auth
@@ -165,42 +165,40 @@ def _run_op_read(op: Path, reference: str, *, account: str = "", token_value: st
     return value
 
 
-def _read_environment(op: Path, environment_id: str, selected: set[str], *,
-                      account: str, token_value: str) -> dict[str, str]:
-    """Keep the full CLI response local. Neither output stream is safe for diagnostics."""
-    cmd = [str(op), "environment", "secret", "list", "--reveal", "--format=json"]
+def _read_environment_secret(op: Path, environment_id: str, variable: str, *,
+                             account: str, token_value: str) -> str:
+    """Resolve one Environment variable. Neither output stream is safe for diagnostics."""
+    cmd = [
+        str(op), "environment", "secret", "get", variable,
+        "--environment", environment_id, "--reveal", "--format=json",
+    ]
     if account:
         cmd += ["--account", account]
-    cmd += ["--", environment_id]
     proc = run_cli(cmd, env=_op_child_env(token_value), timeout=_OP_RUN_TIMEOUT, label="op",
-                   timeout_message=f"op environment secret list timed out after {_OP_RUN_TIMEOUT}s")
+                   timeout_message=f"op environment secret get timed out after {_OP_RUN_TIMEOUT}s")
     if proc.returncode:
-        raise RuntimeError(f"op environment secret list exited {proc.returncode}. "
-                           "Check CLI support and Environment access.")
-    invalid = "Invalid response from op environment secret list"
-    try:
-        rows = json.loads(proc.stdout)
-    except (ValueError, RecursionError):
-        raise RuntimeError(invalid) from None
-    if not isinstance(rows, list):
+        raise RuntimeError(f"op environment secret get exited {proc.returncode}. "
+                           "Check CLI support (op 2.43.0+) and Environment access.")
+    invalid = "Invalid response from op environment secret get"
+    if not isinstance(proc.stdout, str):
         raise RuntimeError(invalid)
-
-    values = {}
-    seen = set()
-    for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("name"), str):
-            raise RuntimeError(invalid)
-        name = row["name"]
-        if name not in selected:
-            continue
-        if name in seen:
-            raise RuntimeError(invalid)
-        seen.add(name)
-        value = row.get("value")
-        # JSON can encode NUL and lone surrogates that cannot be exported safely.
-        if isinstance(value, str) and value.strip() and not re.search(r"[\x00\ud800-\udfff]", value):
-            values[name] = value
-    return values
+    try:
+        row = json.loads(proc.stdout)
+    except (TypeError, ValueError, RecursionError):
+        raise RuntimeError(invalid) from None
+    if (
+        not isinstance(row, dict)
+        or not isinstance(row.get("name"), str)
+        or row["name"] != variable
+        or not isinstance(row.get("value"), str)
+        or not isinstance(row.get("concealed"), bool)
+    ):
+        raise RuntimeError(invalid)
+    value = row["value"]
+    # JSON can encode NUL and lone surrogates that cannot be exported safely.
+    if not value.strip() or re.search(r"[\x00\ud800-\udfff]", value):
+        raise RuntimeError(invalid)
+    return value
 
 
 def fetch_onepassword_secrets(
@@ -234,30 +232,27 @@ def fetch_onepassword_secrets(
                            "secrets.onepassword.binary_path to its absolute location.")
 
     secrets: dict[str, str] = {}
-    environments: dict[str, dict[str, str]] = {}
+    env_bindings: dict[tuple[str, str], list[str]] = {}
     for name in sorted(valid):
         match = _ENVIRONMENT_REF.fullmatch(valid[name])
         if match:
             environment_id, variable = match.groups()
-            environments.setdefault(environment_id, {})[name] = variable
+            env_bindings.setdefault((environment_id, variable), []).append(name)
             continue
         try:
             secrets[name] = _run_op_read(op, valid[name], account=account, token_value=token_value)
         except RuntimeError as exc:
             warnings.append(str(exc))
 
-    for environment_id, bindings in environments.items():
+    for (environment_id, variable), targets in env_bindings.items():
         try:
-            values = _read_environment(op, environment_id, set(bindings.values()),
-                                       account=account, token_value=token_value)
+            value = _read_environment_secret(op, environment_id, variable,
+                                             account=account, token_value=token_value)
         except RuntimeError as exc:
-            warnings.append(f"Skipping {', '.join(bindings)}: {exc}")
+            warnings.append(f"Skipping {', '.join(targets)}: {exc}")
             continue
-        for target, variable in bindings.items():
-            if variable in values:
-                secrets[target] = values[variable]
-            else:
-                warnings.append(f"Skipping {target}: missing or invalid 1Password Environment value")
+        for target in targets:
+            secrets[target] = value
 
     if use_cache and secrets and len(secrets) == len(valid):
         _STORE.store(cache_key, CachedFetch(secrets=dict(secrets), fetched_at=time.time()),

@@ -103,11 +103,14 @@ def test_onepassword_environment_set_and_preview(monkeypatch, tmp_path, capsys):
     save.assert_called_once_with(cfg)
     assert cfg["secrets"]["onepassword"]["env"] == {"APP_TOKEN": ref}
     monkeypatch.setattr(op_src, "find_op", lambda binary_path: tmp_path / "op")
-    response = mock.Mock(returncode=0, stdout='[{"name":"KEY","value":"mock-private","concealed":true}]', stderr="")
+    response = mock.Mock(returncode=0, stdout='{"name":"KEY","value":"mock-private","concealed":true}', stderr="")
     run = mock.Mock(return_value=response)
     monkeypatch.setattr(op_src.subprocess, "run", run)
     assert op_cli.cmd_sync(argparse.Namespace(apply=False)) == 0
     run.assert_called_once()
+    cmd = run.call_args.args[0]
+    assert cmd[1:7] == ["environment", "secret", "get", "KEY", "--environment", "abc123"]
+    assert "--reveal" in cmd and "--format=json" in cmd and "list" not in cmd
     assert "APP_TOKEN" not in os.environ
     output = capsys.readouterr().out
     assert "would export" in output and "mock-private" not in output

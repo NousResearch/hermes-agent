@@ -6,7 +6,7 @@ Load API keys and service tokens from [1Password](https://1password.com/) at sta
 
 1. You install the official [1Password CLI](https://developer.1password.com/docs/cli/get-started/) (`op`) and authenticate it — either with a **service-account token** (headless servers) or an **interactive/desktop session** (your laptop).
 2. Map each Hermes variable to a Vault field or an Environment variable in `secrets.onepassword.env` in your profile's `config.yaml`.
-3. After loading `.env`, Hermes checks the profile cache. On a cache miss, it runs `op read` for each Vault reference and fetches each referenced Environment once.
+3. After loading `.env`, Hermes checks the profile cache. On a cache miss, it runs `op read` for each Vault reference and `op environment secret get` once per distinct Environment `(ID, VARIABLE)` pair.
 4. By default, mapped values override existing shell and `.env` values. Set `override_existing: false` to keep existing values. Protected startup variables and the authentication token cannot be overwritten.
 
 Hermes never authenticates on your behalf and never downloads `op`: it shells out to your already-installed, already-trusted CLI. If `op` is missing, your session is locked, or a reference is wrong, Hermes prints a one-line warning and continues with whatever credentials `.env` already had — it never blocks startup.
@@ -71,7 +71,7 @@ hermes secrets onepassword setup \
 
 ### 3. Map your credentials
 
-Use `op://vault/item/field` for a Vault field. For **1Password Environments**, the minimum supported 1Password CLI version is **2.42.0**. Hermes uses its own reference format, `environment:///ID/VARIABLE`, with three slashes. Replace `ID` with the Environment ID and `VARIABLE` with the exact source variable name. Pass this reference to Hermes. The 1Password CLI does not use it as an `op read` reference.
+Use `op://vault/item/field` for a Vault field. For **1Password Environments**, the minimum supported 1Password CLI version is **2.43.0**. Hermes uses its own reference format, `environment:///ID/VARIABLE`, with three slashes. Replace `ID` with the Environment ID and `VARIABLE` with the exact source variable name. Pass this reference to Hermes. The 1Password CLI does not use it as an `op read` reference.
 
 ```bash
 hermes secrets onepassword set OPENAI_API_KEY    "op://Private/OpenAI/api key"
@@ -95,7 +95,7 @@ mcp_servers:
       Authorization: "Bearer ${MCP_TOKEN}"
 ```
 
-**Access boundary.** For each referenced Environment, `op environment secret list --reveal --format=json` returns the entire Environment, including concealed values. The full response is briefly present in memory. Hermes selects only the mapped variables for injection and caching. Adding another variable in 1Password does not automatically expose it to Hermes tools or MCP servers. Grant access only to Environments whose full contents this process may read.
+**Access boundary.** Hermes runs `op environment secret get VARIABLE --environment ID --reveal --format=json` on a cache miss. The CLI returns only the requested variable to Hermes. Multiple aliases for the same variable share one call, but each distinct variable adds a CLI invocation and may increase latency and API usage. The mapping does not restrict account permissions: grant access only to Environments the account may read in full.
 
 ### 4. Preview and confirm
 
@@ -159,8 +159,8 @@ secrets:
 | `op read failed for 'op://…': …` | Locked session, expired token, or no vault access | `op signin`, run `hermes secrets onepassword token` to rotate the service-account token, or grant the service account access |
 | `op read returned an empty value for 'op://…'` | The referenced field exists but is empty | Fix the item/field in 1Password (an empty value is never applied — your existing env var is left intact) |
 | `expected op://vault/item/field or environment:///ID/VARIABLE` | Invalid reference | Check the scheme, slash count and variable name |
-| `op environment secret list exited …` | Unsupported CLI or inaccessible Environment | Check the CLI version, account, Environment ID and read access |
-| `missing or invalid 1Password Environment value` | The selected name is missing or the value is unusable | Check the exact source name and set a nonempty value |
+| `op environment secret get exited …` | Unsupported CLI (needs `op` 2.43.0+), missing variable, or inaccessible Environment | Check the CLI version (2.43.0+), account, Environment ID, variable name and read access |
+| `Invalid response from op environment secret get` | Malformed JSON, mismatched name/schema, or unusable value (empty/NUL/surrogate) | Check the CLI version (2.43.0+), exact source name and that the value is nonempty |
 | `op read timed out` | Network blocked or 1Password slow | Check connectivity / the desktop app integration |
 
 Startup warnings now include a `→` remediation line telling you exactly which command fixes the failure.
@@ -190,7 +190,7 @@ secrets:
 - Hermes refuses to let a resolved value overwrite the token env var itself, even with `override_existing: true`.
 - `OP_SERVICE_ACCOUNT_TOKEN` is stripped from the processes the agent and its tools spawn (terminal, `execute_code`, background processes, cron scripts, CLI helpers). `terminal.env_passthrough` and skill `required_environment_variables` cannot re-allow it, so `op` run by the agent never sees the token. Hermes's own processes for the same agent still get it: its `op` child, a gateway it starts or restarts, and `key_cmd` helpers such as `op read`. To run `op` with the service account yourself, use your own shell; for `op` in the agent's terminal, use the desktop app integration or a Connect server.
 - The `op` child process gets a minimal allowlisted environment (auth/session vars + `PATH`/`HOME` and the `op` config-location vars `OP_CONFIG_DIR`/`XDG_CONFIG_HOME`), not a copy of the full `os.environ`, so post-dotenv provider credentials aren't all inherited by the child. Set `OP_CONFIG_DIR` when `~/.config` is not writable by the Hermes user (common in containers).
-- Hermes passes Vault references and Environment IDs after the `--` option terminator. It matches Environment variable names locally.
+- Hermes passes Vault references after the `--` option terminator. For Environments, it passes validated variable names and Environment IDs (via `--environment`) to `op environment secret get` and verifies the returned name matches exactly.
 
 ## When NOT to use this
 

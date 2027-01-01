@@ -1,4 +1,5 @@
-"""Secret detection for URLs a tool is about to open (browser_navigate, web_extract).
+"""Secret detection for URLs a tool is about to open (browser_navigate, web_extract) and for web
+search queries (``query_carries_secret``).
 
 ``agent.redact._PREFIX_RE`` was built to mask key-shaped text, where an over-match costs a masked
 word. As a URL blocklist an over-match refuses a public page: a news slug such as
@@ -36,6 +37,14 @@ _MIN_HELD_CHARS = 8
 # A longer held value matches on any run of this many of its chars, so a slug carrying only part of
 # a key (the rest sent in another segment or request) still refuses.
 _HELD_WINDOW = 12
+# A run of 8+ chars mixing letters and digits: a UUID-bodied key or a short random body, not a name.
+_MIXED_RUN_RE = re.compile(r"(?<![A-Za-z0-9])(?=[A-Za-z]*[0-9])(?=[0-9]*[A-Za-z])[A-Za-z0-9]{8,}")
+# A letters-only run spelled as camelCase words (``setSocketDescription``): each word after the first is
+# a capital plus lowercase letters with a vowel among them, which random mixed-case letters rarely are.
+# The vowel test is one lookahead: as alternatives, a capital vowel matched twice and doubled the work.
+_CAMEL_WORDS_RE = re.compile(r"[a-z]*(?:(?=[AEIOUY]|[A-Z][a-z]*[aeiouy])[A-Z][a-z]+)+")
+# Distinctive on the prefix alone, as in ``redact._is_glued_identifier``.
+_GOOGLE_OAUTH_PREFIXES = ("GOCSPX-", "ya29.", "1//0")
 
 
 def _reads_as_words(token: str) -> bool:
@@ -169,3 +178,36 @@ def url_carries_secret(url: str) -> bool:
     Shared by every tool that refuses secret-bearing URLs, so they agree on one rule."""
     held = _HeldSecrets()
     return any(_form_carries_secret(form, held) for form in (url, unquote(url)))
+
+
+def _has_random_run(token: str) -> bool:
+    """The redactor's opaque-body test, minus runs that read as camelCase words."""
+    return any(redact._is_opaque_prefixed_token(run) and not _CAMEL_WORDS_RE.fullmatch(run)
+               for run in redact._LONG_ALNUM_RUN_RE.findall(token))
+
+
+def _query_form_carries_secret(query: str, held: _HeldSecrets) -> bool:
+    # Matchers are read at call time: plugins extend the set.
+    plugins = redact._plugin_patterns()
+    if plugins and redact._compile_prefix_matcher(plugins).search(query):
+        return True
+    alone = [m.group(1) for m in redact._PREFIX_RE.finditer(query)]
+    # Also keys glued to a name by ``-``/``_``. A short mixed run is no evidence there: product and
+    # package names (``linux-sk-hynix-m15x-abc12345``) carry one. Scanned on top of ``alone``, since a
+    # glued name can swallow a key that starts after a ``.`` inside it.
+    glued = [m.group(1) for m in redact._PREFIX_SUB_RE.finditer(query)]
+    return (any(_MIXED_RUN_RE.search(t) for t in alone)
+            or any(t.startswith(_GOOGLE_OAUTH_PREFIXES) or _has_random_run(t) or held.found_in(t)
+                   for t in (*alone, *glued)))
+
+
+def query_carries_secret(query: str) -> bool:
+    """True when a web search query embeds an API key or token.
+
+    A query is free text, where kernel symbols (``sk_stream_alloc_skb``), package names
+    (``pypi-attestation-models``) and product names (``sk-hynix-m15x``) also start like a key. So
+    a prefix match counts only when its body looks random, it carries a value the active profile
+    holds, or its format is distinctive by itself (Google OAuth, plugin-registered). The
+    percent-decoded query is checked too, for text copied from a URL (``Bearer%20<key>``)."""
+    held = _HeldSecrets()
+    return any(_query_form_carries_secret(form, held) for form in (query, unquote(query)))

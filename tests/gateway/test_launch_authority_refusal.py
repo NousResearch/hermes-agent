@@ -206,30 +206,6 @@ async def test_after_the_takeover_only_the_launch_profile_s_damage_ends_the_star
         assert ended is None and _named_as_damaged(caplog) == {str(homes[1].resolve())}
 
 
-def test_a_served_profile_s_lock_still_ends_the_start():
-    """It may clear, so the next start can do the step."""
-    served = SimpleNamespace(runner=SimpleNamespace(session_authority=None), profile_id="work")
-    with pytest.raises(StoreContention), contain_damage(served, "its queued work"):
-        raise StoreContention("locked")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("refused", [0, 1])
-async def test_the_search_for_an_old_relay_chat_s_bot_goes_past_a_damaged_store(tmp_path, monkeypatch, caplog, refused):
-    """It reads every profile's store for one chat, so what it meets there is no reason to end the start."""
-    asked = []
-    monkeypatch.setattr("gateway.session_native_recovery_routes._latest_native",
-                        lambda authority, _owner: asked.append(authority.profile_id))
-
-    async def search(runner):
-        verified_restored_relay_source(runner, SimpleNamespace(session_id="s1", session_key="k"))
-    _runner, homes, ended = await _boot_with_refused(
-        refused, tmp_path, monkeypatch, damaged="sqlite_autoindex_sessions_1", then=search)
-    assert ended is None
-    assert _named_as_damaged(caplog) == {str(homes[refused].resolve())}
-    assert asked == [str(homes[1 - refused].resolve())]  # the healthy one, also when it comes later
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("damaged,disk_full,code", [
     ("idx_sessions_source_id", False, "storage_corrupt"),

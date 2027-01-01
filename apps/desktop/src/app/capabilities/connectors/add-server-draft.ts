@@ -51,6 +51,11 @@ export const EMPTY_ADD_DRAFT: AddServerDraft = {
   url: ''
 }
 
+/** Something was typed. An empty added row, or another choice of type or sign-in, is nothing to lose. */
+export const isDraftTouched = ({ args, bearer, command, cwd, env, headers, name, passthrough, url }: AddServerDraft) =>
+  [bearer, command, cwd, name, url, ...[...args, ...passthrough].map(row => row.value)].some(text => text.trim() !== '') ||
+  [...env, ...headers].some(row => `${row.key}${row.value}`.trim() !== '')
+
 export const isDraftComplete = (draft: AddServerDraft): boolean =>
   draft.name.trim() !== '' && (draft.transport === 'stdio' ? draft.command.trim() !== '' : draft.url.trim() !== '')
 

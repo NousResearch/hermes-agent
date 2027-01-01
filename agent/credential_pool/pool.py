@@ -29,6 +29,7 @@ from agent.credential_pool.entries import (
     STATUS_DEAD,
     STATUS_EXHAUSTED,
     STATUS_OK,
+    STRATEGY_FILL_FIRST,
     PooledCredential,
     _codex_entry_tracks_singleton,
     _exhausted_until,
@@ -1713,10 +1714,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     def acquire_lease(self, credential_id: Optional[str] = None) -> Optional[str]:
         """Acquire a soft lease on a credential.
 
-        With *credential_id*, lease that entry directly. Otherwise prefer the
-        least-leased available credential (priority as tie-breaker); when
-        every credential is at the soft cap, still return the least-leased
-        one instead of blocking.
+        With *credential_id*, lease that entry directly. ``fill_first`` leases
+        the first healthy credential; other strategies prefer the least-leased
+        one (priority as tie-breaker) and, when all are at the soft cap, still
+        return the least-leased one instead of blocking.
         """
         chosen_id, pending_refresh = self._acquire_lease_under_lock(credential_id)
         if pending_refresh:
@@ -1746,7 +1747,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 return None, pending_refresh
 
             below_cap = [e for e in available if self._active_leases.get(e.id, 0) < self._max_concurrent]
-            chosen = min(
+            chosen = available[0] if self._strategy == STRATEGY_FILL_FIRST else min(
                 below_cap or available,
                 key=lambda entry: (self._active_leases.get(entry.id, 0), entry.priority),
             )

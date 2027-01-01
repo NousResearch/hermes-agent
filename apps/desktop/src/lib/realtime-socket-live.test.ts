@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $bargeInEnabled } from '@/store/voice-prefs'
+import { $bargeInEnabled, $liveNoiseSuppression } from '@/store/voice-prefs'
 
 import { fakeGainParam } from './pcm-player.fixture'
 import { heardPrefix, RealtimeSocketLiveSession } from './realtime-socket-live'
@@ -909,6 +909,60 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     await expect(openRealtimeMic(24_000, io)).rejects.toThrow('sample rate')
     expect(tracks).toHaveLength(2)
     expect(tracks.every(track => track.stopped)).toBe(true)
+  })
+
+  it('keeps the browser suppressor on the uplink by default', async () => {
+    const calls: Array<MediaTrackConstraints> = []
+    Object.defineProperty(window.navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: async ({ audio }: { audio: MediaTrackConstraints }) => {
+          calls.push(audio)
+
+          return { getAudioTracks: () => [], getTracks: () => [] }
+        }
+      }
+    })
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        constructor() {
+          throw new DOMException('The sample rate is not supported', 'NotSupportedError')
+        }
+      }
+    )
+
+    const io = { onFrame: () => undefined, onTalkOver: () => undefined, voicePlaying: () => false }
+    await expect(openRealtimeMic(24_000, io)).rejects.toThrow('sample rate')
+    expect(calls.at(0)).toEqual({ autoGainControl: true, echoCancellation: true, noiseSuppression: true })
+  })
+
+  it('records the uplink without the browser suppressor when voice.live_noise_suppression is false', async () => {
+    const calls: Array<MediaTrackConstraints> = []
+    Object.defineProperty(window.navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: async ({ audio }: { audio: MediaTrackConstraints }) => {
+          calls.push(audio)
+
+          return { getAudioTracks: () => [], getTracks: () => [] }
+        }
+      }
+    })
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        constructor() {
+          throw new DOMException('The sample rate is not supported', 'NotSupportedError')
+        }
+      }
+    )
+
+    $liveNoiseSuppression.set(false)
+    const io = { onFrame: () => undefined, onTalkOver: () => undefined, voicePlaying: () => false }
+    await expect(openRealtimeMic(24_000, io)).rejects.toThrow('sample rate')
+    expect(calls.at(0)).toEqual({ autoGainControl: true, echoCancellation: true, noiseSuppression: false })
+    $liveNoiseSuppression.set(true)
   })
 
   it('silenced early, a barge-in still cuts the tail the user never heard after it finished playing', () => {

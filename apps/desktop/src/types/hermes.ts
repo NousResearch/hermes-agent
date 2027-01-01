@@ -621,6 +621,7 @@ export interface HermesConfig {
     barge_in?: unknown
     barge_in_threshold_multiplier?: unknown
     silence_duration?: unknown
+    live_noise_suppression?: unknown
   }
 }
 

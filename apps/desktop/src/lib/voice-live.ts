@@ -14,6 +14,7 @@ import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
 import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
 import { decodeServerEvent, encodeClientEvent, type LiveWireProtocol, parseWireProtocol } from '@/lib/voice-live-wire'
 import { openTalkOverTap, TalkOverHold, type TalkOverTap } from '@/lib/voice-talk-over'
+import { $liveNoiseSuppression } from '@/store/voice-prefs'
 
 /**
  * GPT-Live voice chat: the full-duplex voice frontend that DELEGATES to Hermes.
@@ -702,7 +703,9 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     const microphone = await openVoiceMicrophone({
       autoGainControl: true,
       echoCancellation: true,
-      noiseSuppression: true
+      // `voice.live_noise_suppression` (default on): false drops the browser suppressor, which on
+      // iOS travels with the voice-processing unit that some sessions band-limit (#179954).
+      noiseSuppression: $liveNoiseSuppression.get()
     })
 
     // A hangup during any await below already ran finish(): stop what arrived late, go no further.

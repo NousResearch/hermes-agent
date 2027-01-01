@@ -135,6 +135,21 @@ export function applyBargeInThresholdFromConfig(config: ConfigPayload) {
   $bargeInThresholdMultiplier.set(Number.isFinite(value) && value > 0 ? value : null)
 }
 
+// `voice.live_noise_suppression` — the browser noise suppressor on the Desktop live engines' mic
+// uplink (GPT-Live, Gemini Live, the Grok/ElevenLabs Realtime socket) while it feeds the voice
+// backend's STT. On iOS the suppressor travels with the hardware voice-processing unit, which
+// some sessions band-limit near telephone bandwidth and gate the noise floor (#179954). false
+// records the uplink without the suppressor (echo cancellation stays on); the other capture
+// paths (wake, the talk-over twin, voice notes) keep their own constraints. Absent, a
+// non-boolean, or malformed → suppressor on, because a gateway older than the key must not
+// change a capture that works.
+export const $liveNoiseSuppression = atom<boolean>(true)
+
+/** Seed the live uplink suppressor switch from a loaded config payload. */
+export function applyLiveNoiseSuppressionFromConfig(config: ConfigPayload) {
+  $liveNoiseSuppression.set(voiceValue(config, 'live_noise_suppression') !== false)
+}
+
 // `voice.silence_duration` (seconds) — how long the user must stay quiet
 // before the conversation loop treats the utterance as finished. Documented
 // default 3.0 (hermes_cli/config_defaults.py), honoured by the CLI/TUI/gateway

@@ -1,3 +1,5 @@
+import { $liveNoiseSuppression } from '@/store/voice-prefs'
+
 import { openVoiceMicrophone } from './voice-input-device'
 import { cutMicFrames, openUncancelled } from './voice-talk-over'
 
@@ -28,7 +30,9 @@ export interface RealtimeMicIO {
 
 /** Open the mic at `rate` Hz, cut into ~100 ms frames. */
 export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<RealtimeMic> {
-  const cancelled = await openVoiceMicrophone(CANCELLED)
+  // `voice.live_noise_suppression` (default on): false drops the browser suppressor, which on iOS
+  // travels with the voice-processing unit that some sessions band-limit (#179954).
+  const cancelled = await openVoiceMicrophone({ ...CANCELLED, noiseSuppression: $liveNoiseSuppression.get() })
   const streams = [cancelled]
   let context: AudioContext | null = null
   let node: ScriptProcessorNode | null = null

@@ -1,4 +1,5 @@
 import type { OwnerScope } from '@/api/client'
+import { $liveNoiseSuppression } from '@/store/voice-prefs'
 
 import { GeminiCaptionFilter } from './gemini-live-captions'
 import { base64FromBytes, bytesFromBase64, float32ToPcm16, resampleLinear } from './live-pcm'
@@ -629,7 +630,9 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       autoGainControl: true,
       channelCount: 1,
       echoCancellation: true,
-      noiseSuppression: true
+      // `voice.live_noise_suppression` (default on): false drops the browser suppressor, which on
+      // iOS travels with the voice-processing unit that some sessions band-limit (#179954).
+      noiseSuppression: $liveNoiseSuppression.get()
     })
 
     // start() stops this stream; building the capture graph for a dead call is wasted work.

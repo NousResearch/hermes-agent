@@ -92,6 +92,12 @@ VOICE_DEFAULTS = {
     # and Desktop); null = system default. Wake word has its own wake_word.input_device.
     "input_device": None,
     "output_device": None,
+    # Desktop live engines' mic uplink (GPT-Live, Gemini Live, Grok/ElevenLabs Realtime): the
+    # browser noise suppressor. On iOS it travels with the hardware voice-processing unit, which
+    # some sessions band-limit near telephone bandwidth and gate the noise floor, so the voice
+    # backend's STT mishears consonant-distinct words (#179954). false records the uplink without
+    # the suppressor (echo cancellation stays on); every other capture keeps its own constraints.
+    "live_noise_suppression": True,
     "auto_tts": False,
     "auto_tts_mode": "all",  # all (legacy) | voice_only (audio only after voice input)
     # Desktop remote clients call STT/TTS providers DIRECTLY (config + key fetched over

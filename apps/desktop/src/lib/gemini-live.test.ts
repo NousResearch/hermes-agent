@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
-import { $bargeInEnabled } from '@/store/voice-prefs'
+import { $bargeInEnabled, $liveNoiseSuppression } from '@/store/voice-prefs'
 
 import { GeminiLiveSession } from './gemini-live'
 import { GeminiCaptionFilter } from './gemini-live-captions'
@@ -641,6 +641,44 @@ describe('GeminiLiveSession', () => {
     expect(ws.readyState).toBe(FakeWebSocket.CLOSED)
     expect(track.stop).toHaveBeenCalled()
     expect(session.connected).toBe(false)
+  })
+})
+
+// The uplink constraint contract: the browser noise suppressor is on by default and only dropped
+// when `voice.live_noise_suppression` is explicitly false (#179954). Same lock as the GPT-Live
+// and Realtime mic tests: a silent re-enable fails here instead of re-degrading iOS captures.
+describe('Gemini Live uplink mic constraints', () => {
+  afterEach(() => {
+    $liveNoiseSuppression.set(true)
+  })
+
+  it('records the constraints the mic is opened with, suppressor on by default', async () => {
+    const { getUserMedia, track } = makeFakeMic()
+    const session = new GeminiLiveSession(createHandlers())
+    void session.start([]).catch(() => undefined)
+
+    await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalled())
+    expect(getUserMedia).toHaveBeenCalledWith({
+      audio: { autoGainControl: true, channelCount: 1, echoCancellation: true, noiseSuppression: true }
+    })
+
+    session.close()
+    await vi.waitFor(() => expect(track.stop).toHaveBeenCalled())
+  })
+
+  it('drops the browser suppressor when voice.live_noise_suppression is false', async () => {
+    $liveNoiseSuppression.set(false)
+    const { getUserMedia, track } = makeFakeMic()
+    const session = new GeminiLiveSession(createHandlers())
+    void session.start([]).catch(() => undefined)
+
+    await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalled())
+    expect(getUserMedia).toHaveBeenCalledWith({
+      audio: { autoGainControl: true, channelCount: 1, echoCancellation: true, noiseSuppression: false }
+    })
+
+    session.close()
+    await vi.waitFor(() => expect(track.stop).toHaveBeenCalled())
   })
 })
 

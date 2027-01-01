@@ -20,7 +20,7 @@ def _walk(parser: argparse.ArgumentParser) -> dict[str, Any]:
                 if name in subcommands or subparser is None:
                     continue
                 subcommands[name] = {**_walk(subparser), "help": _clean(pseudo.help or "")}
-        elif action.option_strings:
+        elif action.option_strings and action.help is not argparse.SUPPRESS:
             flags.extend(o for o in action.option_strings if o.startswith("-"))
     return {"flags": flags, "subcommands": subcommands}
 

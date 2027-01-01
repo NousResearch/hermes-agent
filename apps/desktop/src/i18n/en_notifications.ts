@@ -26,6 +26,10 @@ export const enNotifications = {
       label: 'Background task finished',
       description: 'A backgrounded terminal command completed.'
     },
+    inbox: {
+      label: 'Scheduled job results',
+      description: 'A scheduled job finished and its result is in the Inbox.'
+    },
     credits: {
       label: 'Credit alerts',
       description: 'Credit access is paused or restored.'
@@ -66,5 +70,7 @@ export const enNotifications = {
     'Silences automatic completion, wake-word and thinking cues, haptic feedback, and OS notification sounds. Sound previews and spoken replies still play.',
   completionSoundTitle: 'Completion Sound',
   completionSoundDesc: 'Plays when an agent turn finishes. Pick a preset and preview it here.',
-  completionSoundPreview: 'Preview'
+  completionSoundPreview: 'Preview',
+  completionSoundVolumeTitle: 'Completion sound volume',
+  completionSoundVolumeDesc: 'Adjusts how loud the turn-end completion sound plays.'
 }

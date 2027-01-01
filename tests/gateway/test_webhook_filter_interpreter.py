@@ -5,7 +5,7 @@ import stat
 import pytest
 
 from gateway.platforms.webhook_filters import WebhookRouteProcessor
-from tools.environments import local
+from terminal_backends import local
 
 
 def _filter_script(body: str):

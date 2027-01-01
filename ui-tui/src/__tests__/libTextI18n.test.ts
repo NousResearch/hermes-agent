@@ -52,7 +52,6 @@ describe('libText catalog swap', () => {
 
     const totals = {
       activeCount: 0,
-      costUsd: 0,
       descendantCount: 1,
       filesTouched: 0,
       hotness: 0,

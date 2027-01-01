@@ -64,7 +64,7 @@ function startInstallerSampler(facts: InstallFacts): { stop: () => string[] } {
 }
 
 test('a healthy local install opens straight to chat on every launch: no setup chooser, no bootstrap installer', async () => {
-  const session = await startInstallSession()
+  const session = await startInstallSession({ seedDiscoverySplashes: false })
   const { facts, provider, env } = session
 
   try {
@@ -82,7 +82,9 @@ test('a healthy local install opens straight to chat on every launch: no setup c
         try {
           await installFirstRunSampler(page)
           const ws = recordWebSockets(page)
-          await waitForInteractive(app, page, 180_000).catch(error => {
+          await waitForInteractive(app, page, 180_000, {
+            discoverySplash: launch === 1 ? 'dismiss' : 'forbid'
+          }).catch(error => {
             throw new Error(`${(error as Error).message}\n${diagnostics(facts, logTail())}`)
           })
 

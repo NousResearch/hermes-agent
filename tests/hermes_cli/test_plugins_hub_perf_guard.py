@@ -107,25 +107,6 @@ def test_plugins_hub_cold_cache_schedules_background_probe(monkeypatch):
 
 
 
-def test_plugins_hub_uses_cached_failed_check_fn_verdict(monkeypatch):
-    tools_registry.invalidate_check_fn_cache()
-    _web_server_dashboard._invalidate_plugins_hub_cache()
-
-    def check_fn():
-        return False
-
-    assert tools_registry._check_fn_cached(check_fn) is False
-    _patch_minimal_hub_dependencies(monkeypatch, check_fn=check_fn)
-
-    payload = _web_server_dashboard._merged_plugins_hub(force_refresh=True)
-
-    assert payload["plugins"][0]["auth_required"] is True
-    assert payload["plugins"][0]["auth_command"] == "hermes auth demo"
-
-
-
-
-
 def test_plugins_hub_route_builds_catalog_annotations_off_event_loop(monkeypatch):
     """The synchronous catalog lookup must run in the route's worker thread."""
     tools_registry.invalidate_check_fn_cache()

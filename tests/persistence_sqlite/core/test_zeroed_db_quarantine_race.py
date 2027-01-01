@@ -3,7 +3,7 @@
 Two processes (gateway + CLI) starting on a zeroed state.db: the preflight lists ``state.db``
 with ``is_file()``, the other opener's quarantine renames it aside, and ``os.access`` then
 fails with ENOENT. That used to be reported as "state.db is not writable ... read-only for
-this user" (flaky ``test_concurrent_quarantine_no_clobber`` on CI). Event-driven, no sleeps.
+this user" (a flaky CI failure). Event-driven, no sleeps.
 """
 
 import os

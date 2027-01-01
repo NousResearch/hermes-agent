@@ -7,7 +7,7 @@
 
 import { hermesApiAs } from '@/api/client'
 import type { DesktopCloudAgent, DesktopCloudDiscoverResult, DesktopCloudStatus } from '@/global'
-import { runBackup, type TransferEndpoint, type TransferRequestFn } from '@/lib/agent-transfer'
+import { cloudDashboardKey, runBackup, type TransferEndpoint, type TransferRequestFn } from '@/lib/agent-transfer'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 
 export const PORTAL_AGENTS_URL = 'https://portal.nousresearch.com/agents'
@@ -62,8 +62,6 @@ export const cloudLogin = (): Promise<DesktopCloudStatus> => bridge().cloud.logi
 
 export const discoverCloudAgents = (org?: string): Promise<DesktopCloudDiscoverResult> => bridge().cloud.discover(org)
 
-const trimUrl = (url?: string) => (url ?? '').replace(/\/+$/, '').toLowerCase()
-
 /** Sign in to one cloud agent silently through the portal session and save it as a gateway, so
  *  REST can reach it. Returns the saved connection id. */
 export async function connectCloudAgent(agent: DesktopCloudAgent, org?: string): Promise<string> {
@@ -86,7 +84,7 @@ export async function connectCloudAgent(agent: DesktopCloudAgent, org?: string):
 
   // Read after the sign-in: on the Webapp the sign-in itself saves the connection.
   const registry = await desktop.connections.list()
-  const saved = registry.connections.find(c => c.kind === 'cloud' && trimUrl(c.url) === trimUrl(url))
+  const saved = registry.connections.find(c => c.kind === 'cloud' && cloudDashboardKey(c.url) === cloudDashboardKey(url))
 
   if (saved) {
     return saved.id

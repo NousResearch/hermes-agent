@@ -1,0 +1,1 @@
+"""Compaction persistence: ``store`` (durable reads, archive rows, checkpoint gate, watermarks), ``locks`` (attestation, deadlines, commit fence, lease, timeout guard) and ``recovery`` (rotated-session recovery)."""

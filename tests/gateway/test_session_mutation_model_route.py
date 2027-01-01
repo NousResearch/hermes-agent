@@ -164,6 +164,77 @@ async def test_a_bare_pick_on_a_named_provider_keeps_its_launch_key(home, endpoi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('success', [False, True])
+async def test_model_refusal_reaches_rpc_client_with_expired_target(home, monkeypatch, success):
+    from hermes_cli import model_switch
+    from hermes_cli.gateway_client import rpc_error
+
+    _configure(home, 'original', 'http://127.0.0.1:9/v1', 'local')
+    store, runner, authority, owner = _owner(home)
+    _bind_resolver(runner)
+    try:
+        await _create(owner, authority, home, 'create')
+        sid = next(iter(authority.sessions))
+        slug = 'google-ai-ultra'
+        (home / 'auth.json').write_text(json.dumps({'credential_pool': {slug: [
+            {'id': 'a', 'auth_type': 'oauth', 'source': 'manual', 'label': 'test@gmail.com',
+             'last_error_reason': 'invalid_grant'}, {'id': 'b', 'auth_type': 'oauth', 'last_status': 'dead'}]}}))
+        monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
+            success=success, target_provider=slug, provider_label='Google AI Ultra', new_model='picked'))
+        response = await _pick(owner, authority, sid, {'model': 'picked'})
+        error = json.loads(json.dumps(response))['error']
+        assert error['message'] == 'provider_reauth_required'
+        refusal = rpc_error(error)
+        assert refusal.code == 4001 and refusal.data == {
+            'reason': 'provider_reauth_required', 'field': slug,
+            'detail': 'Session for test@gmail.com expired. Reconnect to resume.'}
+        assert session_row(authority.persistence, sid)['model'] == 'original'
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+_DEAD_ANTHROPIC = {'credential_pool': {'anthropic': [{
+    'id': 'a', 'auth_type': 'oauth', 'source': 'manual:hermes_pkce', 'label': 'test@gmail.com',
+    'access_token': 'dead-access', 'refresh_token': 'dead-refresh', 'last_status': 'dead',
+    'last_error_reason': 'invalid_grant'}]}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('route_key', ['foundry-key', 'dead-access', ''])
+async def test_a_dead_anthropic_login_refuses_only_routes_that_use_it(home, monkeypatch, route_key):
+    """An ``anthropic`` route on Azure Foundry resolved with its own ``model.api_key``/``key_env``
+    key is picked beside a dead Anthropic OAuth row; a route left on that login asks for sign-in."""
+    from hermes_cli import model_switch
+
+    for key in ('ANTHROPIC_API_KEY', 'ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr('agent.credential_pool.seeding.adopt_claude_code_login_enabled', lambda: False)
+    _configure(home, 'original', 'http://127.0.0.1:9/v1', 'local')
+    store, runner, authority, owner = _owner(home)
+    _bind_resolver(runner)
+    try:
+        await _create(owner, authority, home, 'create')
+        sid = next(iter(authority.sessions))
+        (home / 'auth.json').write_text(json.dumps(_DEAD_ANTHROPIC), encoding='utf-8')
+        monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
+            success=True, target_provider='anthropic', provider_label='Anthropic', new_model='picked',
+            base_url='https://example.services.ai.azure.com/anthropic', api_key=route_key,
+            api_mode='anthropic_messages'))
+        response = await _pick(owner, authority, sid, {'model': 'picked'})
+        if route_key == 'foundry-key':
+            assert 'result' in response, response
+            assert session_row(authority.persistence, sid)['model'] == 'picked'
+        else:
+            assert response['error']['data'] == {'reason': 'provider_reauth_required', 'field': 'anthropic',
+                                                 'detail': 'Session for test@gmail.com expired. Reconnect to resume.'}
+            assert session_row(authority.persistence, sid)['model'] == 'original'
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_a_pick_never_switches_from_the_fallback_route(home, endpoints):
     """While the session's own route cannot authenticate, a turn lands on its fallback; a pick still
     switches from the session's own route, so it never commits the fallback's endpoint."""
@@ -183,6 +254,7 @@ async def test_a_pick_never_switches_from_the_fallback_route(home, endpoints):
         response = await _pick(owner, authority, sid, {'model': 'picked', 'provider': 'custom'})
 
         assert response.get('error', {}).get('message') == 'model_resolution_failed', response
+        assert response['error']['data']['detail']
         assert fallback.received == []
         assert _route(runner, live) == ('current', url, 'key-fallback')
     finally:
@@ -215,6 +287,72 @@ async def test_a_route_that_cannot_authenticate_does_not_block_switching_away(ho
         assert (model, base_url, key) == ('picked', url, 'key-loopback')
     finally:
         await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['removed', 'removed-legacy', 'new-key', 'model-block'])
+async def test_a_chat_can_leave_a_provider_whose_key_is_gone(home, endpoints, case):
+    """#177866: the key a chat runs on was removed from config.yaml (or changed there). It never runs on that
+    provider again, but the user can pick another one, as in any chat, and the choice survives a restart."""
+    from gateway.session_policy import restore_policy
+    from hermes_cli.fallback_config import get_fallback_chain
+    from persistence.core.errors import AuthorityRefusal
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_messages
+    from tests.gateway.test_session_resume_config_refresh import _call, _connect, _owner_authority
+
+    (a, url_a), (b, url_b) = endpoints
+    path = home / 'config.yaml'
+    old = {'base_url': url_a, 'api_key': 'key-a', 'api_mode': 'anthropic_messages'}
+    model, entries = {'provider': 'previous', 'default': 'original'}, {'providers': {'previous': old}}
+    if case == 'removed-legacy':
+        entries = {'custom_providers': [dict(old, name='previous')]}
+    elif case == 'model-block':
+        model, entries = {'provider': 'custom', 'default': 'original', **old}, {}
+    backup = {'model': 'other', 'provider': 'custom', 'base_url': url_b, 'api_key': 'backup-token'}
+    fallback = [{'model': 'original', 'provider': 'previous'}, backup] if entries else [backup]
+    path.write_text(json.dumps({'model': model, 'fallback_providers': fallback, **entries}))
+    store, first = await _owner_authority(home, 'first')
+    owner = _connect(first)
+    try:
+        sid = (await _call(owner, 'session.create', request_id='chat', source='gui', cwd=str(home)))['session_id']
+        seed_messages(store.persistence, sid, {'role': 'user', 'content': 'hello'}, {'role': 'assistant', 'content': 'hi'})
+        history = conversation(store.persistence, sid)
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+    providers = {'next': {'base_url': url_b, 'api_key': 'key-b', 'api_mode': 'chat_completions'}}
+    if case == 'new-key':
+        providers['previous'] = dict(old, api_key='key-a2')
+    path.write_text(json.dumps({'model': {'provider': 'next', 'default': 'current'}, 'providers': providers,
+                                'fallback_providers': fallback}))
+    store, cold = await _owner_authority(home, 'cold')
+    viewer = _connect(cold)
+    _bind_resolver(cold.runner)
+    try:
+        await _call(viewer, 'session.resume', session_id=sid)
+        with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable'):
+            _route(cold.runner, cold.sessions[sid])
+        a.received.clear()
+        b.received.clear()
+        stay = 'custom' if case == 'model-block' else 'custom:previous'
+        for label, blocked in [('bare', {'model': 'picked'}), ('same', {'model': 'picked', 'provider': stay})]:
+            refused = await _pick(viewer, cold, sid, blocked, label)
+            assert refused['error']['data']['reason'] == 'launch_credentials_unavailable', refused
+        done = await _pick(viewer, cold, sid, {'model': 'picked', 'provider': 'next'}, 'leave')
+        assert done.get('result', {}).get('session_id') == sid, done
+        assert conversation(store.persistence, sid) == history
+        assert a.received == [] and set(b.received) == {'Bearer key-b'}
+        # A restarted owner reads the same key from the profile, and no fallback uses the provider that was left.
+        switched = restore_policy(store.persistence.bindings.receipt(sid).policy)
+        cold._local_config_secrets.clear()
+        assert not {'key-a', 'key-b'} & set(switched.config_json.split('"'))
+        assert get_fallback_chain(switched.config(cold)) == [backup]
+        assert _route(cold.runner, cold.sessions[sid]) == ('picked', url_b, 'key-b')
+    finally:
+        await viewer.close()
         store.close_all_db_handles()
 
 

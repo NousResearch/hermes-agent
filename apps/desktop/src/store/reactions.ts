@@ -36,10 +36,35 @@ function writeReactions(messageId: string, reactions: MessageReaction[], rowId?:
   // ChatMessage identity, so a mutation in place renders stale.
   // Keyed by the renderer id, not rowId: a live message has no rowId yet.
   setMessages(messages =>
-    messages.map(message =>
-      message.id === messageId ? { ...message, reactions, ...(rowId === undefined ? {} : { rowId }) } : message
-    )
+    messages.map(message => {
+      if (message.id !== messageId) {
+        return message
+      }
+
+      // A reply joined from several rows keeps its first row's id; only its reactions live on another.
+      const row = message.rowId === undefined ? { rowId } : { reactionRowId: rowId }
+
+      return { ...message, reactions, ...(rowId === undefined || rowId === message.rowId ? {} : row) }
+    })
   )
+}
+
+/** The gateway answers with ONE row's reactions. On a reply joined from several rows, the other
+ *  author's may be stored on another row, so what is shown of theirs stays. */
+function rowAnswer(
+  message: ChatMessage | undefined,
+  { reactions, row_id }: MessageReactResponse,
+  author: MessageReaction['author']
+): MessageReaction[] {
+  const joined = message?.rowId !== undefined && (message.reactionRowId !== undefined || row_id !== message.rowId)
+
+  if (!joined) {
+    return reactions
+  }
+
+  const answered = new Set([author, ...reactions.map(reaction => reaction.author)])
+
+  return [...(message.reactions ?? []).filter(reaction => !answered.has(reaction.author)), ...reactions]
 }
 
 /**
@@ -105,7 +130,8 @@ export async function toggleMessageReaction(
     })
 
     // Learn the row id from the response so later toggles address it directly.
-    writeReactions(message.id, result?.reactions ?? [], result?.row_id)
+    const shown = $messages.get().find(m => m.id === message.id)
+    writeReactions(message.id, result ? rowAnswer(shown, result, author) : [], result?.row_id)
   } catch (err) {
     // Be optimistic, THEN honest: a rejected write rolls back visibly and says
     // why, instead of the reaction quietly vanishing (desktop AGENTS.md).

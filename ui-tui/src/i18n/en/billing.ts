@@ -1,10 +1,10 @@
-// Billing overlay (`/topup`, credit purchases, card step-up). Owned namespace: `billing`.
+// Billing overlay (`/billing topup`, credit purchases, card step-up). Owned namespace: `billing`.
 // Leaves are strings or `(...args) => string`; packs supply `{0}`, `{1}` positional
 // placeholders, so keep argument order stable and comment it when >1 arg.
 //
 // Amounts passed in are already formatted (`$25`, `$12.00`) — currency formatting
 // is a value, not a translatable literal. Hotkey chords (Enter/Esc/↑/↓) and
-// slash commands (/topup) stay as-is inside the surrounding keyed sentence.
+// slash commands (/billing topup) stay as-is inside the surrounding keyed sentence.
 
 export const billingEn = {
   billing: {
@@ -79,8 +79,8 @@ export const billingEn = {
         "! Couldn't allow Remote Spending — someone with billing permissions (owner, admin, or finance admin) has to approve it. Your card was not charged.",
       allowedResuming: '✓ Remote Spending allowed — resuming your purchase.',
       stillNeedsApproval:
-        '! Remote Spending still needs approval — run /topup to try again. Your card was not charged.',
-      declined: 'No charge made. Run /topup when you want to allow Remote Spending.',
+        '! Remote Spending still needs approval — run /billing topup to try again. Your card was not charged.',
+      declined: 'No charge made. Run /billing topup when you want to allow Remote Spending.',
       title: 'Allow Remote Spending',
       waitingForBrowser: 'Waiting for your browser…',
       approveInPage: 'Approve in the page that just opened.',

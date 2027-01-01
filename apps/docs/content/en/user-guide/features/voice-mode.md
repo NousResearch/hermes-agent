@@ -226,7 +226,7 @@ Both `silence_threshold` and `silence_duration` are configurable in `config.yaml
 
 ### Ending a voice chat by voice
 
-Say **"stop"** — and nothing else — to end the voice conversation hands-free. The match is deliberately strict: the whole utterance (case-insensitive, surrounding punctuation ignored) must equal a configured phrase, so "stop doing that and try X instead" still reaches the agent normally. Customize the phrase list with `voice.stop_phrases` in `config.yaml` (e.g. `["stop", "goodbye hermes"]`), or set it to `[]` to disable. Phrases can be in any language (e.g. `["отбой", "стоп"]` with `stt.language: ru`). The desktop app honours the same list; while `voice.stop_phrases` is left at its default it also accepts a few English extras ("goodbye", "never mind", "cancel", …), and a customised list replaces them. A voice chat also ends on its own after three consecutive silent cycles (no speech detected).
+Say **"stop"** — and nothing else — to end the voice conversation hands-free. Repeating it ("Stop. Stop.") or addressing Hermes ("Hey Hermes, stop") works too. The match is deliberately strict: the whole utterance (case and punctuation ignored) must be a configured phrase, so "stop doing that and try X instead" still reaches the agent normally. Customize the phrase list with `voice.stop_phrases` in `config.yaml` (e.g. `["stop", "goodbye hermes"]`), or set it to `[]` to disable. Phrases can be in any language (e.g. `["отбой", "стоп"]` with `stt.language: ru`). The desktop app honours the same list; while `voice.stop_phrases` is left at its default it also accepts a few English extras ("goodbye", "never mind", "cancel", …), and a customised list replaces them. A voice chat also ends on its own after three consecutive silent cycles (no speech detected).
 
 **Typing** a bare stop phrase while a voice chat is active works the same way on every surface (CLI, TUI, desktop): the message ends the voice chat instead of being sent to the agent. Outside a voice chat, typed "stop" is an ordinary message.
 
@@ -647,7 +647,7 @@ voice:
   streaming_stt: "auto"            # Desktop Voice Chat live STT: auto | on (also dictation) | off
   endpoint_ms: 600                 # Desktop Voice Chat hold once the live transcript reads finished
   endpoint_max_ms: 1400            # ...and while it trails off ("and", "um")
-  stop_phrases: ["stop"]           # Saying exactly one of these ends the voice chat; [] disables
+  stop_phrases: ["stop"]           # Saying one of these and nothing else ends the voice chat; [] disables
 
 # Speech-to-Text
 stt:

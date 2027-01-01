@@ -9,11 +9,13 @@ import type { DesktopConnectionsRegistry, HermesApiRequest } from '@/global'
 
 import { parseUiPreferencesWrite, readUiPreferences, writeUiPreferences } from '../../electron/ui-preferences'
 
+import { $portalAgentChatOrder } from './agent-sidebar-preferences'
 import { $connectionsRegistry } from './connection-registry-state'
-import { $followGatewayOrder, startGatewaySidebarOrder } from './gateway-sidebar-order'
+import { $followGatewayOrder, forgetGatewayOrderBase, startGatewaySidebarOrder } from './gateway-sidebar-order'
 import { $portalAgentOrderByMachine, $portalProjectOrderByAgent, $portalSectionOrder } from './portal-agent-order'
 
 const AGENTS = 'hermes.desktop.portalSidebar.agentOrderByMachine.v1'
+const CHATS = 'hermes.desktop.portalSidebar.agentChatOrder.v1'
 const PROJECTS = 'hermes.desktop.portalSidebar.projectOrderByAgent.v1'
 const SECTIONS = 'hermes.desktop.portalSidebar.sectionOrder.v1'
 const BASE = 'hermes.desktop.portalSidebar.gatewayOrderBase.v1'
@@ -77,8 +79,10 @@ beforeEach(() => {
 afterEach(() => {
   $followGatewayOrder.set(false)
   stop()
+  forgetGatewayOrderBase()
   $connectionsRegistry.set(null)
   $portalAgentOrderByMachine.set({})
+  $portalAgentChatOrder.set({})
   $portalProjectOrderByAgent.set({})
   $portalSectionOrder.set([])
   window.localStorage.clear()
@@ -198,6 +202,7 @@ it('leaves a machine alone that keeps one order for all its accounts', async () 
 it('connected with another account, the first one\'s order is not passed on', async () => {
   $portalAgentOrderByMachine.set({ local: there('me'), studio: here('bo', 'ada') })
   $portalProjectOrderByAgent.set({ [here('ada')[0]!]: ['p2', 'p1'] })
+  $portalAgentChatOrder.set({ [here('ada')[0]!]: { at: 1, ids: ['c2', 'c1'] } })
   $portalSectionOrder.set(['work', 'home'])
   stop = startGatewaySidebarOrder()
   await round()
@@ -208,8 +213,44 @@ it('connected with another account, the first one\'s order is not passed on', as
   await round()
   await round()
   expect($portalAgentOrderByMachine.get()).toEqual({ local: there('me') })
+  expect([$portalProjectOrderByAgent.get(), $portalAgentChatOrder.get()]).toEqual([{}, {}])
+  expect([remote(AGENTS), remote(PROJECTS), remote(CHATS)]).toEqual([null, null, null])
+})
+
+it('the order of an agent\'s chats goes both ways, each agent on its own', async () => {
+  const [ada, bo] = there('ada', 'bo') as [string, string]
+  const [adaHere, boHere] = here('ada', 'bo') as [string, string]
+  const mine = { [there('me')[0]!]: { at: 5, ids: ['m'] } }
+  await store({ [CHATS]: { [ada]: { at: 1, ids: ['c2', 'c1'] } } })
+  $portalAgentChatOrder.set({ ...mine, [adaHere]: { at: 2, ids: ['c1', 'c2'] }, [boHere]: { at: 3, ids: ['d2', 'd1'] } })
+  stop = startGatewaySidebarOrder()
+  await round()
+
+  // First contact: the machine's order of ada's chats counts, and bo's, which it lacked, reaches it.
+  expect($portalAgentChatOrder.get()).toEqual({
+    ...mine,
+    [adaHere]: { at: 1, ids: ['c2', 'c1'] },
+    [boHere]: { at: 3, ids: ['d2', 'd1'] }
+  })
+  expect(remote(CHATS)).toEqual({ [ada]: { at: 1, ids: ['c2', 'c1'] }, [bo]: { at: 3, ids: ['d2', 'd1'] } })
+
+  // Dragged on both sides, in different agents.
+  await store({ [CHATS]: { [ada]: { at: 7, ids: ['c3', 'c2', 'c1'] }, [bo]: { at: 3, ids: ['d2', 'd1'] } } })
+  $portalAgentChatOrder.set({ ...$portalAgentChatOrder.get(), [boHere]: { at: 8, ids: ['d1', 'd2'] } })
+  await round()
+  const both = [{ at: 7, ids: ['c3', 'c2', 'c1'] }, { at: 8, ids: ['d1', 'd2'] }]
+  expect($portalAgentChatOrder.get()).toEqual({ ...mine, [adaHere]: both[0], [boHere]: both[1] })
+  expect(remote(CHATS)).toEqual({ [ada]: both[0], [bo]: both[1] })
+})
+
+it('takes no order it cannot read', async () => {
+  const [ada, bo] = there('ada', 'bo') as [string, string]
+  await store({ [CHATS]: { [ada]: { ids: 'c1' }, [bo]: { at: 1, ids: ['d1'] } }, [PROJECTS]: { [ada]: 'p1' } })
+  stop = startGatewaySidebarOrder()
+  await round()
+
+  expect($portalAgentChatOrder.get()).toEqual({ [here('bo')[0]!]: { at: 1, ids: ['d1'] } })
   expect($portalProjectOrderByAgent.get()).toEqual({})
-  expect([remote(AGENTS), remote(PROJECTS)]).toEqual([null, null])
 })
 
 it('is quiet once both sides agree', async () => {

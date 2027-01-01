@@ -41,7 +41,8 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.agentsGroupedByWorkspace',
   // Agents hidden from the chat list; each entry names its connection and profile.
   'hermes.desktop.hiddenSidebarAgents.v1',
-  // Hand-made order of the redesigned sidebar: machines, agents, their projects and the user's sections.
+  // Hand-made order of the redesigned sidebar: machines, agents, their chats and projects, and the user's sections.
+  'hermes.desktop.portalSidebar.agentChatOrder.v1',
   'hermes.desktop.portalSidebar.agentOrderByMachine.v1',
   'hermes.desktop.portalSidebar.followGatewayOrder.v1',
   'hermes.desktop.portalSidebar.machineOrder.v1',
@@ -121,6 +122,7 @@ const SHARED_PREFIXES: readonly string[] = ['hermes.desktop.sidebar.gatewayGroup
  *  one never received it. Its atom must store its empty value: removing the key would bring a value back. */
 export const LATE_SHARED_KEYS: readonly string[] = [
   'hermes.desktop.hiddenSidebarAgents.v1',
+  'hermes.desktop.portalSidebar.agentChatOrder.v1',
   'hermes.desktop.portalSidebar.agentOrderByMachine.v1',
   'hermes.desktop.portalSidebar.machineOrder.v1',
   'hermes.desktop.portalSidebar.projectOrderByAgent.v1'

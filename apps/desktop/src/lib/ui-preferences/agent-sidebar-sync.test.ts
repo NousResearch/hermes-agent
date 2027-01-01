@@ -179,7 +179,7 @@ it('a store with no room for the list does not cost this browser its hidden agen
   expect(window.localStorage.getItem(HIDDEN)).toBe(list)
 })
 
-it('the order of machines, agents, projects and sections made in one browser shows in another', async () => {
+it('the order of machines, agents, chats, projects and sections made in one browser shows in another', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-ui-agents-'))
   dirs.push(dir)
   const file = path.join(dir, 'ui-preferences.json')
@@ -190,6 +190,7 @@ it('the order of machines, agents, projects and sections made in one browser sho
   first.order.persistAgentOrder('local', ['ada', 'bo'], ['bo', 'ada'])
   first.order.persistProjectOrder('ada', ['p1', 'p2'], ['p2', 'p1'])
   first.order.persistSectionOrder(['home', 'work'], ['work', 'home'])
+  first.prefs.setAgentChatOrder({ connectionId: null, profile: 'ada' }, { at: 1, ids: ['c2', 'c1'] })
   await tick()
   first.stop()
 
@@ -201,6 +202,7 @@ it('the order of machines, agents, projects and sections made in one browser sho
   expect(second.order.$portalAgentOrderByMachine.get()).toEqual({ local: ['bo', 'ada'] })
   expect(second.order.$portalProjectOrderByAgent.get()).toEqual({ ada: ['p2', 'p1'] })
   expect(second.order.$portalSectionOrder.get()).toEqual(['work', 'home'])
+  expect(second.prefs.$portalAgentChatOrder.get()).toEqual({ '[null,"ada"]': { at: 1, ids: ['c2', 'c1'] } })
 })
 
 it('an order made before it was shared is kept and reaches the browsers that had none', async () => {

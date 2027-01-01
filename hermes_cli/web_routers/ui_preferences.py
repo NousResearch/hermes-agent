@@ -29,6 +29,7 @@ _ORDER = "hermes.desktop.portalSidebar."
 #: The keys kept per account, with the value one without an order of its own reads: stated, not
 #: left out, so a browser that changes accounts neither keeps nor uploads the previous one's.
 _ACCOUNT_KEYS = {
+    f"{_ORDER}agentChatOrder.v1": "{}",
     f"{_ORDER}agentOrderByMachine.v1": "{}",
     f"{_ORDER}machineOrder.v1": "[]",
     f"{_ORDER}projectOrderByAgent.v1": "{}",

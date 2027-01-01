@@ -6,7 +6,7 @@ import type { UiPreferencesSnapshot, UiPreferencesWrite } from '@/lib/ui-prefere
 
 import { rebaseWrite } from '../../../shared/src/ui-preferences-merge'
 
-import { agentSidebarKey } from './agent-sidebar-preferences'
+import { $portalAgentChatOrder, type AgentChatOrder, agentSidebarKey, isAgentChatOrder } from './agent-sidebar-preferences'
 import { $connectionsRegistry } from './connection-registry-state'
 import { $portalAgentOrderByMachine, $portalProjectOrderByAgent, $portalSectionOrder } from './portal-agent-order'
 
@@ -25,6 +25,7 @@ const CHANGE_DELAY_MS = 300
 const TIMEOUT_MS = 10_000
 
 const AGENTS = 'hermes.desktop.portalSidebar.agentOrderByMachine.v1'
+const CHATS = 'hermes.desktop.portalSidebar.agentChatOrder.v1'
 const PROJECTS = 'hermes.desktop.portalSidebar.projectOrderByAgent.v1'
 const SECTIONS = 'hermes.desktop.portalSidebar.sectionOrder.v1'
 const LOCAL = 'local'
@@ -40,11 +41,31 @@ export const $followGatewayOrder = persistentAtom(
 export const sharesSidebarOrder = (row: { kind: DesktopConnectionKind }): boolean =>
   row.kind !== 'local' && row.kind !== 'ssh'
 
-type Lists = Record<string, string[]>
+type ByAgent = Record<string, unknown>
+type Kind = typeof AGENTS | typeof CHATS | typeof PROJECTS | typeof SECTIONS
 /** An order as written in the store; `account` with what both sides had last, per connection. */
-type Common = Partial<Record<'account' | typeof AGENTS | typeof PROJECTS | typeof SECTIONS, string>>
+type Common = Partial<Record<'account' | Kind, string>>
 
 const $common = persistentAtom<Record<string, Common>>('hermes.desktop.portalSidebar.gatewayOrderBase.v1', {})
+
+/** Test seam. */
+export const forgetGatewayOrderBase = (): void => $common.set({})
+
+/** The orders kept per agent, each in a record keyed by `agentSidebarKey`. */
+const PER_AGENT = {
+  [CHATS]: {
+    get: (): ByAgent => $portalAgentChatOrder.get(),
+    isOrder: isAgentChatOrder,
+    set: (all: ByAgent) => $portalAgentChatOrder.set(all as Record<string, AgentChatOrder>)
+  },
+  [PROJECTS]: {
+    get: (): ByAgent => $portalProjectOrderByAgent.get(),
+    isOrder: (value: unknown) => Array.isArray(value) && value.every(id => typeof id === 'string'),
+    set: (all: ByAgent) => $portalProjectOrderByAgent.set(all as Record<string, string[]>)
+  }
+}
+
+const PER_AGENT_KINDS = [CHATS, PROJECTS] as const
 
 const parse = <T extends object>(raw: null | string | undefined, fallback: T): T => {
   try {
@@ -68,57 +89,73 @@ function rekey(key: string, from: string, to: string): null | string {
 const rekeyAll = (keys: string[], from: string, to: string) =>
   keys.map(key => rekey(key, from, to)).filter((key): key is string => key !== null)
 
-const ownProjects = (all: Lists, from: string, to: string): Lists =>
+/** One machine's agents out of a per-agent record, under their keys for `to`. */
+const agentsOf = (all: ByAgent, from: string, to: string): ByAgent =>
   Object.fromEntries(
-    Object.entries(all).flatMap(([key, ids]) => {
-      const mine = rekey(key, from, to)
+    Object.entries(all).flatMap(([key, order]) => {
+      const own = rekey(key, from, to)
 
-      return mine ? [[mine, ids]] : []
+      return own ? [[own, order]] : []
     })
   )
+
+/** The same record without them. */
+const othersThan = (all: ByAgent, machine: string): ByAgent =>
+  Object.fromEntries(Object.entries(all).filter(([key]) => !rekey(key, machine, LOCAL)))
+
+const written = (kind: Kind, order: object | undefined): Common =>
+  order && Object.keys(order).length > 0 ? { [kind]: JSON.stringify(order) } : {}
 
 /** This client's order for `connectionId`, as that machine's own store writes it. */
 function mineFor(connectionId: string): Common {
   const agents = $portalAgentOrderByMachine.get()[connectionId]
-  const projects = ownProjects($portalProjectOrderByAgent.get(), connectionId, LOCAL)
-  const sections = $portalSectionOrder.get()
 
   return {
-    ...(agents ? { [AGENTS]: JSON.stringify(rekeyAll(agents, connectionId, LOCAL)) } : {}),
-    ...(Object.keys(projects).length > 0 ? { [PROJECTS]: JSON.stringify(projects) } : {}),
-    ...(sections.length > 0 ? { [SECTIONS]: JSON.stringify(sections) } : {})
+    ...written(AGENTS, agents && rekeyAll(agents, connectionId, LOCAL)),
+    ...written(CHATS, agentsOf(PER_AGENT[CHATS].get(), connectionId, LOCAL)),
+    ...written(PROJECTS, agentsOf(PER_AGENT[PROJECTS].get(), connectionId, LOCAL)),
+    ...written(SECTIONS, $portalSectionOrder.get())
   }
 }
+
+/** The remote store's own record of one kind, without entries this version cannot read. */
+const theirRecord = (kind: (typeof PER_AGENT_KINDS)[number], raw: string | undefined): ByAgent =>
+  agentsOf(
+    Object.fromEntries(Object.entries(parse<ByAgent>(raw, {})).filter(([, order]) => PER_AGENT[kind].isOrder(order))),
+    LOCAL,
+    LOCAL
+  )
 
 /** The same out of the remote machine's store. */
 function theirsIn(values: UiPreferencesSnapshot['values']): Common {
-  const agents = parse<Lists>(values[AGENTS], {})[LOCAL]
-  const projects = ownProjects(parse<Lists>(values[PROJECTS], {}), LOCAL, LOCAL)
-  const sections = parse<string[]>(values[SECTIONS], [])
-
   return {
-    ...(agents ? { [AGENTS]: JSON.stringify(agents) } : {}),
-    ...(Object.keys(projects).length > 0 ? { [PROJECTS]: JSON.stringify(projects) } : {}),
-    ...(sections.length > 0 ? { [SECTIONS]: JSON.stringify(sections) } : {})
+    ...written(AGENTS, parse<Record<string, string[]>>(values[AGENTS], {})[LOCAL]),
+    ...written(CHATS, theirRecord(CHATS, values[CHATS])),
+    ...written(PROJECTS, theirRecord(PROJECTS, values[PROJECTS])),
+    ...written(SECTIONS, parse<string[]>(values[SECTIONS], []))
   }
 }
 
-/** Both sides merged. On first contact the order already on the machine counts. */
+/** Both sides merged. On first contact the order already on the machine counts, for each agent it has one for. */
 function merge(base: Common | undefined, theirs: Common, mine: Common): Common {
   const merged: Common = {}
 
-  for (const key of [AGENTS, PROJECTS, SECTIONS] as const) {
-    const remote = theirs[key]
-    const local = mine[key]
-    const last = base?.[key]
+  for (const kind of [AGENTS, CHATS, PROJECTS, SECTIONS] as const) {
+    const remote = theirs[kind]
+    const local = mine[kind]
+    const last = base?.[kind]
     let value = remote ?? local
 
-    if (remote !== undefined && local !== undefined && last !== undefined) {
-      value = rebaseWrite(last, remote, local) ?? undefined
+    if (remote !== undefined && local !== undefined) {
+      if (last !== undefined) {
+        value = rebaseWrite(last, remote, local) ?? undefined
+      } else if (kind === CHATS || kind === PROJECTS) {
+        value = JSON.stringify({ ...parse<ByAgent>(local, {}), ...parse<ByAgent>(remote, {}) })
+      }
     }
 
     if (value) {
-      merged[key] = value
+      merged[kind] = value
     }
   }
 
@@ -131,10 +168,11 @@ function adopt(connectionId: string, merged: Common, mine: Common): void {
     $portalAgentOrderByMachine.set({ ...$portalAgentOrderByMachine.get(), [connectionId]: agents })
   }
 
-  if (merged[PROJECTS] && merged[PROJECTS] !== mine[PROJECTS]) {
-    const others = Object.entries($portalProjectOrderByAgent.get()).filter(([key]) => !rekey(key, connectionId, LOCAL))
-    const own = ownProjects(parse<Lists>(merged[PROJECTS], {}), LOCAL, connectionId)
-    $portalProjectOrderByAgent.set({ ...Object.fromEntries(others), ...own })
+  for (const kind of PER_AGENT_KINDS) {
+    if (merged[kind] && merged[kind] !== mine[kind]) {
+      const { get, set } = PER_AGENT[kind]
+      set({ ...othersThan(get(), connectionId), ...agentsOf(parse<ByAgent>(merged[kind], {}), LOCAL, connectionId) })
+    }
   }
 
   if (merged[SECTIONS] && merged[SECTIONS] !== mine[SECTIONS]) {
@@ -147,12 +185,16 @@ function writeFor(values: UiPreferencesSnapshot['values'], theirs: Common, merge
   const next: Record<string, string> = {}
 
   if (merged[AGENTS] && merged[AGENTS] !== theirs[AGENTS]) {
-    next[AGENTS] = JSON.stringify({ ...parse<Lists>(values[AGENTS], {}), [LOCAL]: parse<string[]>(merged[AGENTS], []) })
+    next[AGENTS] = JSON.stringify({ ...parse<ByAgent>(values[AGENTS], {}), [LOCAL]: parse<string[]>(merged[AGENTS], []) })
   }
 
-  if (merged[PROJECTS] && merged[PROJECTS] !== theirs[PROJECTS]) {
-    const others = Object.entries(parse<Lists>(values[PROJECTS], {})).filter(([key]) => !rekey(key, LOCAL, LOCAL))
-    next[PROJECTS] = JSON.stringify({ ...Object.fromEntries(others), ...parse<Lists>(merged[PROJECTS], {}) })
+  for (const kind of PER_AGENT_KINDS) {
+    if (merged[kind] && merged[kind] !== theirs[kind]) {
+      next[kind] = JSON.stringify({
+        ...othersThan(parse<ByAgent>(values[kind], {}), LOCAL),
+        ...parse<ByAgent>(merged[kind], {})
+      })
+    }
   }
 
   if (merged[SECTIONS] && merged[SECTIONS] !== theirs[SECTIONS]) {
@@ -168,10 +210,13 @@ function writeFor(values: UiPreferencesSnapshot['values'], theirs: Common, merge
 /** Drop the order kept here for a connection's agents. The sections' order also serves the other machines. */
 function forget(connectionId: string): void {
   const { [connectionId]: _agents, ...agents } = $portalAgentOrderByMachine.get()
-  const projects = Object.entries($portalProjectOrderByAgent.get()).filter(([key]) => !rekey(key, connectionId, LOCAL))
 
   $portalAgentOrderByMachine.set(agents)
-  $portalProjectOrderByAgent.set(Object.fromEntries(projects))
+
+  for (const kind of PER_AGENT_KINDS) {
+    const { get, set } = PER_AGENT[kind]
+    set(othersThan(get(), connectionId))
+  }
 }
 
 async function syncOne(connectionId: string): Promise<void> {
@@ -262,6 +307,7 @@ export function startGatewaySidebarOrder(): () => void {
   const sources: ReadableAtom<unknown>[] = [
     $followGatewayOrder,
     $connectionsRegistry,
+    $portalAgentChatOrder,
     $portalAgentOrderByMachine,
     $portalProjectOrderByAgent,
     $portalSectionOrder

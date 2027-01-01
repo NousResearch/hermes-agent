@@ -1,8 +1,8 @@
 name: obs-rust
 repo: https://github.com/MCPVOT/obs-rust-omarchy
-sha: 671c1eb3fe89a8867f75042e6ea0f6ca787cf1cf
+sha: 9d53b8b0ef95351244969e5a4f7c1725053bd86e
 subdir: hermes-plugin
-description: "OBS-Studio-Rust companion for Omarchy/Linux: 100% Rust CLI + zero-port Tauri v2 Studio HUD + lean 2-tool stdio MCP server over local obs-websocket v5, Cyan HUD theme, hardware-neutral encoder presets (VAAPI/NVENC/QSV), portal repair, instant window resize, live chapters, and GPU VAAPI clip post-processing (autocut, trim, bundle, captions). Local only, zero servers."
+description: "OBS-Studio-Rust companion for Omarchy/Linux: 100% Rust CLI + zero-port Tauri v2 Studio HUD + lean 2-tool stdio MCP server over local obs-websocket v5, Cyan HUD theme, hardware-neutral encoder presets (VAAPI/NVENC/QSV), portal repair, instant window resize, live chapters, audio mixer mute, disk-space guard, and GPU VAAPI clip post-processing (autocut, trim, bundle, captions). Local only, zero servers."
 maintainer: MCPVOT
 tier: community
 category: tools

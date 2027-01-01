@@ -479,6 +479,51 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
   }
 }
 
+// `filePath` as git is given it, or null when it leads out of the repository holding `cwd` (out of `cwd`
+// itself where there is none). It is normalized first: the system follows a folder link before the `..`
+// after it, the check does not. Then its folder is resolved; its own name is not, because git shows a link
+// to a file as the path it points to, never that file's text. A folder is refused: it has no diff of its
+// own, and git would show a file named `null` in it. Remote twin: hermes_cli/web_routers/git.py::_diff_target.
+async function pathInRepo(git, cwd: string, filePath: string): Promise<null | string> {
+  try {
+    const base = await fs.realpath(cwd)
+    const root = await fs.realpath((await git.revparse(['--show-toplevel']).catch(() => '')) || base)
+    const target = path.resolve(base, filePath)
+    const landing = path.join(await fs.realpath(path.dirname(target)), path.basename(target))
+    const rel = path.relative(root, landing)
+    const folder = (await fs.stat(target).catch(() => null))?.isDirectory()
+
+    if (folder || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      return null
+    }
+
+    return path.normalize(filePath).split(path.sep).join('/')
+  } catch {
+    return null
+  }
+}
+
+// Untracked file: no worktree diff exists, so synthesize an all-add diff via
+// --no-index (exits non-zero by design when files differ, so go around
+// simple-git's reject-on-nonzero with a raw execFile). --no-index reads any
+// path on this machine, so only one inside the repository gets here.
+async function allAddDiff({ env, git }, cwd: string, filePath: string, gitBin): Promise<string> {
+  const file = await pathInRepo(git, cwd, filePath)
+
+  if (file === null) {
+    return ''
+  }
+
+  return execGit(gitBin || 'git', readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', file]), {
+    cwd,
+    env,
+    timeoutMs: 30_000
+  }).then(
+    result => result.stdout,
+    () => ''
+  )
+}
+
 async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
   if (gitBin === null) {
     return ''
@@ -498,7 +543,7 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
     return ''
   }
 
-  const { env, git } = read
+  const { git } = read
   const safe = args => git.diff([...NO_DRIVER_DIFF_FLAGS, ...args]).catch(() => '')
 
   if (scope === 'branch') {
@@ -521,17 +566,7 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
     return worktree
   }
 
-  // Untracked file: no worktree diff exists, so synthesize an all-add diff via
-  // --no-index (exits non-zero by design when files differ, so go around
-  // simple-git's reject-on-nonzero with a raw execFile).
-  return execGit(gitBin || 'git', readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', filePath]), {
-    cwd,
-    env,
-    timeoutMs: 30_000
-  }).then(
-    result => result.stdout,
-    () => ''
-  )
+  return allAddDiff(read, cwd, filePath, gitBin)
 }
 
 // Working-tree-vs-HEAD diff for ONE file — the "what changed since the last
@@ -557,7 +592,7 @@ async function fileDiffVsHead(repoPath, filePath, gitBin) {
     return ''
   }
 
-  const { env, git } = read
+  const { git } = read
   const head = await git.diff([...NO_DRIVER_DIFF_FLAGS, 'HEAD', '--', literalPathspec(filePath)]).catch(() => '')
 
   if (head.trim()) {
@@ -572,14 +607,7 @@ async function fileDiffVsHead(repoPath, filePath, gitBin) {
     return ''
   }
 
-  return execGit(gitBin || 'git', readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', filePath]), {
-    cwd,
-    env,
-    timeoutMs: 30_000
-  }).then(
-    result => result.stdout,
-    () => ''
-  )
+  return allAddDiff(read, cwd, filePath, gitBin)
 }
 
 async function reviewStage(repoPath, filePath, gitBin) {

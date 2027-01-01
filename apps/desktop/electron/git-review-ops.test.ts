@@ -1504,3 +1504,79 @@ test('gitBin=null degrades reads and refuses mutations without spawning git or g
   assert.equal(mockExecFile.mock.calls.length, 0)
   assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'modified\n')
 })
+
+test('reviewDiff does not expose files outside the repository', async () => {
+  const repo = makeRepo()
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-review-outside-'))
+  const outsideFile = path.join(outsideDir, 'secret.txt')
+
+  tempDirs.push(outsideDir)
+  fs.writeFileSync(outsideFile, 'HERMES_OUTSIDE_REPO_SECRET\n')
+
+  const diff = await reviewDiff(repo, outsideFile, 'uncommitted', null, false, 'git')
+
+  assert.equal(diff, '')
+})
+
+test('an untracked file is shown from a subfolder, and a path leading past the repository is not', async () => {
+  const repo = makeRepo()
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-review-outside-'))
+  const sub = path.join(repo, 'sub')
+
+  tempDirs.push(outside)
+  fs.mkdirSync(sub)
+  fs.writeFileSync(path.join(repo, 'new.txt'), 'inside\n')
+  fs.writeFileSync(path.join(sub, 'deep.txt'), 'deep\n')
+  fs.writeFileSync(path.join(repo, '..odd.txt'), 'odd\n')
+  fs.writeFileSync(path.join(outside, 'notes.txt'), 'outside\n')
+
+  const review = (cwd: string, file: string) => reviewDiff(cwd, file, 'uncommitted', null, false, 'git')
+
+  assert.ok((await review(repo, 'sub/deep.txt')).includes('+deep'))
+  assert.ok((await review(repo, '..odd.txt')).includes('+odd'))
+  assert.ok((await review(sub, '../new.txt')).includes('+inside'))
+  assert.ok((await fileDiffVsHead(sub, path.join(repo, 'new.txt'), 'git')).includes('+inside'))
+  assert.equal(await review(repo, `../${path.basename(outside)}/notes.txt`), '')
+
+  // No repository: the folder itself is the limit.
+  assert.ok((await review(outside, 'notes.txt')).includes('+outside'))
+  assert.equal(await review(outside, `../${path.basename(repo)}/new.txt`), '')
+})
+
+test.skipIf(process.platform === 'win32')('a review diff follows no folder link out of the repository', async () => {
+  const repo = makeRepo()
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-review-outside-'))
+  const review = (file: string) => reviewDiff(repo, file, 'uncommitted', null, false, 'git')
+
+  tempDirs.push(outside)
+  fs.mkdirSync(path.join(outside, 'folder'))
+  fs.writeFileSync(path.join(outside, 'folder', 'notes.txt'), 'outside\n')
+  fs.writeFileSync(path.join(outside, 'new.txt'), 'outside\n')
+  fs.writeFileSync(path.join(repo, 'new.txt'), 'inside\n')
+  fs.symlinkSync(path.join(outside, 'folder'), path.join(repo, 'link'))
+  fs.symlinkSync(path.join(outside, 'new.txt'), path.join(repo, 'file-link'))
+  fs.symlinkSync(repo, path.join(outside, 'alias'))
+
+  assert.equal(await review('link/notes.txt'), '')
+  // Next to /dev/null, git reads a folder as the file `null` in it.
+  fs.writeFileSync(path.join(outside, 'folder', 'null'), 'outside\n')
+  assert.equal(await review('link'), '')
+  assert.equal(await fileDiffVsHead(repo, 'link', 'git'), '')
+  // The system reads `link/../new.txt` next to the linked folder; the file checked is the repository's.
+  assert.ok((await review('link/../new.txt')).includes('+inside'))
+  assert.ok((await fileDiffVsHead(repo, 'link/../new.txt', 'git')).includes('+inside'))
+  // A link is shown as git shows it: where it points, not what is there.
+  assert.ok((await review('file-link')).includes(`+${path.join(outside, 'new.txt')}`))
+  // The repository itself, and a folder of it, opened through a link.
+  fs.mkdirSync(path.join(repo, 'sub'))
+  fs.symlinkSync(path.join(repo, 'sub'), path.join(outside, 'sub-alias'))
+
+  for (const [alias, file] of [
+    ['alias', 'new.txt'],
+    ['sub-alias', '../new.txt']
+  ]) {
+    const diff = await reviewDiff(path.join(outside, alias), file, 'uncommitted', null, false, 'git')
+
+    assert.ok(diff.includes('+inside'))
+  }
+})

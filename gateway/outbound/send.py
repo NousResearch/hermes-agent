@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 from gateway import platform_registry as _registry
 from gateway.config_env import seeded_platform_config
+from gateway.early_attach import still_connecting
 from gateway.outbound.targets import (
     _HOME_CHANNEL_ENV_OVERRIDES, resolve_send_target, unknown_platform_error,
 )
@@ -22,6 +23,7 @@ from gateway.outbound.senders import (
     _optional_sender_kwargs, _plugin_standalone_sender, _registry_standalone_send, _resolve_slack_user_target,
     _sanitize_error_text, _send_matrix_via_adapter)
 from gateway.platform_adapter import AdapterFactory
+from gateway.platforms._shared import PARTIAL, is_peer_wait
 from gateway.platforms.docker_media_paths import stage_docker_media
 from gateway.platforms.plugin_send import StandaloneSender
 from tools.context import run_async
@@ -484,7 +486,9 @@ async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, th
                     unconfirmed.append(index + 1)
                 continue
             detail = _bounded_send_error(last_result.error or "media send failed")
-        return {"error": f"Adapter media send failed after {index}/{total} files: {detail}"}
+        landed = is_peer_wait(detail) and (index or (separate_text and separate_text.strip()))
+        return {"error": f"Adapter media send failed after {index}/{total} files: {detail}",
+                **({"delivery": PARTIAL} if landed else {})}
     if last_result is None:
         return {"error": _NO_DELIVERABLE}
     result = {"success": True, "message_id": last_result.message_id, "media_delivered": True}
@@ -551,6 +555,8 @@ async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None
     except Exception:
         sender = None
     if sender is None:
+        if waiting := still_connecting(platform):
+            return {"error": waiting}
         return {"error": (f"No live adapter for platform '{platform_name}'. Is the gateway running with this platform "
                           f"connected? For out-of-process delivery (e.g. cron in a separate process), the platform "
                           f"plugin must register a standalone_sender_fn on its PlatformEntry.")}

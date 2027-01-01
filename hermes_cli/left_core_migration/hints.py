@@ -11,7 +11,7 @@ from typing import Optional
 from hermes_cli.memory_provider_migration import _install_command
 from hermes_cli.left_core_migration import rows as table
 from hermes_cli.left_core_migration.homes import (
-    _host_isolated, _installed_for_good, _isolation_remedy, _plugin_lists, plugin_present,
+    _host_isolated, _installed_for_good, adapter_isolation_notice, _isolation_remedy, _plugin_lists, plugin_present,
 )
 from hermes_cli.left_core_migration.provider_use import _at_host
 from hermes_cli.left_core_migration.rows import LeftCoreFeature
@@ -54,6 +54,8 @@ def platform_install_hint(platform: str, home: Optional[Path] = None) -> str:
         return f". {_install_sentence(feature, home)}"
     install = _install_command(feature.plugin, home)
     enabled, disabled = _plugin_lists(home, feature.plugin)
+    if enabled and not disabled and (off := adapter_isolation_notice(home, feature.label)):
+        return f". {off.rstrip('.')}"
     if enabled and not disabled:
         return (f". {feature.label} moved out of core into the '{feature.plugin}' plugin, which is enabled but "
                 f"did not load: see `{install.replace(f' plugins install {feature.plugin}', ' logs')}` for the cause")

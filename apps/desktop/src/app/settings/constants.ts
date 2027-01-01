@@ -281,7 +281,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   // installed plugin backend, and a static list here offered `singularity` (a catalog plugin) on
   // machines without it. host-gated-config-field.tsx dims the ones its probes say cannot run.
   'stt.elevenlabs.model_id': ['scribe_v2', 'scribe_v1'],
-  'stt.local.model': ['tiny', 'base', 'small', 'medium', 'large-v3', 'turbo'],
+  'stt.local.model': ['tinyasr', 'tiny', 'base', 'small', 'medium', 'large-v3', 'turbo'],
   // Speech-to-text backends — kept in sync with BUILTIN_STT_PROVIDERS in
   // speech/transcription/settings.py (local_command is auto-detected, not picked).
   'stt.provider': ['local', 'groq', 'openai', 'nous', 'mistral', 'xai', 'elevenlabs', 'deepinfra', 'gemini'],
@@ -317,7 +317,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   ],
   // OpenAI TTS voices — the union across models (per the OpenAI TTS API
   // docs). Model-specific narrowing happens in enumOptionsFor():
-  // tts-1 / tts-1-hd support 9 voices; gpt-4o-mini-tts supports all 13.
+  // tts-1 / tts-1-hd support 9 voices, gpt-realtime-* 10; gpt-4o-mini-tts supports all 13.
   // Free-input field — the list is suggestions, not a gate (FREE_INPUT_KEYS).
   'tts.openai.voice': [
     'alloy',
@@ -343,7 +343,12 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
     'en-US-GuyNeural',
     'en-GB-SoniaNeural'
   ],
-  'tts.gemini.model': ['gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts'],
+  'tts.gemini.model': [
+    'gemini-3.8-flash-tts',
+    'gemini-3.8-flash-lite-tts',
+    'gemini-2.5-flash-preview-tts',
+    'gemini-2.5-pro-preview-tts'
+  ],
   // Gemini TTS prebuilt voice set.
   'tts.gemini.voice': GEMINI_VOICES,
   'tts.xai.voice_id': ['eve'],
@@ -386,7 +391,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   'stt.xai.model': ['grok-voice-transcribe-2.0', 'grok-voice-transcribe-1.0'],
   'stt.gemini.model': ['gemini-transcribe-1'],
   'stt.gemini.mode': ['verbatim', 'smart'],
-  'tts.openai.model': ['gpt-4o-mini-tts', 'tts-1', 'tts-1-hd'],
+  'tts.openai.model': ['gpt-4o-mini-tts', 'gpt-realtime-2.1-mini', 'tts-1', 'tts-1-hd'],
   'tts.elevenlabs.model_id': [
     'eleven_v3',
     'eleven_ttv_v3',
@@ -703,7 +708,9 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
   },
   memory: {
     memoryEnabled: 'Save durable memories that can help future sessions.',
-    userProfileEnabled: 'Maintain a compact profile of user preferences.'
+    userProfileEnabled: 'Maintain a compact profile of user preferences.',
+    memoryCharLimit: 'What Hermes notes about its work and your setup. Counted in characters.',
+    userCharLimit: 'What Hermes knows about you. Counted in characters.'
   },
   context: {
     engine: 'Strategy for managing long conversations near the context limit.'

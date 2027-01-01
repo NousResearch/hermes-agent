@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopConnectionsRegistry, DesktopRegistryConnection, HermesApiRequest } from '@/global'
 import { CLOUD_SNAPSHOT_POLL_MS } from '@/lib/cloud-machines-client'
+import { $onlyAgent } from '@/store/ask-hermes'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -17,6 +18,7 @@ import { ConnectionsRegistrySection } from './connections-registry'
 import { SettingsPageHeaderActionsHost, SettingsPageHeaderSlot } from './page-header-slot'
 
 const copy = cloudMachinesCopy('en')
+const ACCOUNT_REFUSALS = ['insufficient_balance', 'portal_signin_required']
 
 const alphaRow: DesktopRegistryConnection = {
   authMode: 'oauth',
@@ -148,6 +150,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  $onlyAgent.set(null)
   vi.useRealTimers()
   $shellChoice.set(null)
   clearNotifications()
@@ -300,7 +303,8 @@ describe('Hermes Cloud on the Machines page', () => {
       copy.errors.portal_signin_required
     ],
     ['busy', '503: {"detail":{"code":"busy","message":"Locked","retryAfterSeconds":5}}', copy.errors.busy]
-  ])('tells what to do when Start is refused with %s', async (_code, failure, message) => {
+  ])('tells what to do when Start is refused with %s', async (code, failure, message) => {
+    $onlyAgent.set({ connectionId: 'local', profile: 'default' })
     install(snap([account('u1:org-a', 'Alpha', [machine({ id: 'm9', name: 'Napper', status: 'STOPPED' })])]))
     gateway.start.mockRejectedValue(new Error(failure))
     renderPanel([])
@@ -311,6 +315,25 @@ describe('Hermes Cloud on the Machines page', () => {
       expect($notifications.get().at(-1)).toMatchObject({ kind: 'error', message, title: copy.startFailed })
     )
     expect(message).not.toBe(copy.errors.unknown)
+    // Hermes cannot pay or sign in for them; it can look into the rest.
+    expect(Boolean($notifications.get().at(-1)?.origin)).toBe(!ACCOUNT_REFUSALS.includes(code))
+  })
+
+  it('offers no Ask Hermes when Reconnect is refused for a payment', async () => {
+    $onlyAgent.set({ connectionId: 'local', profile: 'default' })
+    install(
+      snap([
+        account('u1:org-a', 'Alpha', [
+          machine({ dashboardUrl: 'https://alpha.example', disconnected: true, id: 'm1', name: 'Napper' })
+        ])
+      ])
+    )
+    gateway.connect.mockRejectedValue(new Error('402: {"detail":{"code":"insufficient_balance","minBalanceUsd":5}}'))
+    renderPanel([])
+    fireEvent.click(await screen.findByRole('button', { name: copy.reconnect }))
+
+    await waitFor(() => expect($notifications.get().at(-1)?.title).toBe(copy.reconnectFailed))
+    expect($notifications.get().at(-1)?.origin).toBeUndefined()
   })
 
   it('shows the machine serving this window as This device, never as a saved copy to use', async () => {

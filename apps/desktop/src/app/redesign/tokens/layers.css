@@ -3,6 +3,8 @@
 :root[data-shell='portal'] {
   /* The notifications tray's scroll veil, over the list but under its pinned header (HADESK-1076). */
   --portal-layer-tray-veil: 2;
+  /* Layout-tree corner-spandrel masks: over layout-cover's z-index: 1 top highlight without clipping. */
+  --portal-layer-frame-corners: 2;
   /* The docked composer's own top layer (its spectrum edge over the card). */
   --portal-layer-dock: 5;
   /* What floats over the transcript inside the stage (the conversation header row). */

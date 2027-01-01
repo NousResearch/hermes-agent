@@ -1,11 +1,13 @@
 import { SLASH_COMMAND_RE } from '@hermes/shared'
 import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
 
+import { isUnfinishedCronRun } from '@/app/cron/open-cron-run'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { translateNow, useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
 import { isSideTaskSlashCommand, queueSlashPrompt } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
+import { warnIfTooManyPromptImages } from '@/lib/prompt-image-limit'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { type BackendTransitionKind, changesBackend } from '@/store/backend-transition'
 import type { BusyInputMode } from '@/store/busy-input-mode'
@@ -43,6 +45,7 @@ import { composerPlainText } from '../rich-editor'
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
 
+import { refuseLibraryChipsInQueue } from './library-chip-queue'
 import { returnSlashFiles } from './return-slash-files'
 import { freezeQueuedDraftText } from './use-composer-queue'
 
@@ -187,6 +190,10 @@ export function useComposerSubmit({
   const replyPaused = queueableReplyPause(useReplyPaused(activeQueueSessionKey, sessionId), connectionUnusable, backendTransition)
 
   const heldEnterRef = useRef<HeldEnter | null>(null)
+  const exceedsImageLimit = () =>
+    warnIfTooManyPromptImages(attachments, serverOwnsComposerQueue(activeQueueSessionKey ?? sessionId))
+
+  const cannotSendNow = (hold: boolean) => (disabled && !hold) || exceedsImageLimit()
 
   // Shared send primitive: fire onSubmit, and if the gateway rejects (accepted
   // === false) or throws, re-stash the draft so the words survive. Repaint it
@@ -198,7 +205,8 @@ export function useComposerSubmit({
     attachments?: ComposerAttachment[],
     displayKind?: 'hidden',
     target?: Parameters<ChatBarProps['onSubmit']>[1],
-    onRejected?: (scope: string | null, submissionId: string) => void
+    onRejected?: (scope: string | null, submissionId: string) => void,
+    onSettled?: (accepted: boolean) => void
   ) => {
     // A new chat rotates the active draft key. Keep the sending chat's key for
     // late results while the submit contract still uses null before session creation.
@@ -348,8 +356,13 @@ export function useComposerSubmit({
         if (accepted === false) {
           rejected()
         }
+
+        onSettled?.(accepted !== false)
       })
-      .catch(rejected)
+      .catch(() => {
+        rejected()
+        onSettled?.(false)
+      })
       .finally(() => outgoing?.retire())
   }
 
@@ -360,16 +373,17 @@ export function useComposerSubmit({
   //
   // Busy: a request from a card the user just clicked must not be dropped
   // because the agent is mid-sentence — that gap is exactly when they click.
-  // Steer the live turn (the same stop-and-correct a typed message gets), and
-  // if the turn has already ended, or a steer is not possible, queue it so it
-  // runs next. This holds for hidden setup notes and for visible messages a
-  // button sends on the user's behalf alike.
-  const externalSubmitRef = useRef({ busy, dispatchSubmit, onSteer, onSteerHidden })
-  externalSubmitRef.current = { busy, dispatchSubmit, onSteer, onSteerHidden }
+  // A visible message follows the user's busy-input policy exactly as a typed
+  // one does (interrupt / steer / queue); a hidden setup note is steered. If the
+  // turn has already ended, or a steer is not possible, it queues and runs next.
+  const externalSubmitRef = useRef({ busy, busyInputMode, dispatchSubmit, onSteer, onSteerHidden })
+  externalSubmitRef.current = { busy, busyInputMode, dispatchSubmit, onSteer, onSteerHidden }
 
   useLayoutEffect(
     () =>
-      onComposerSubmitRequest(({ surfaceId: requestedSurfaceId, target, text, displayKind }) => {
+      onComposerSubmitRequest(detail => {
+        const { surfaceId: requestedSurfaceId, target, text, displayKind } = detail
+
         if (
           target === scope.target &&
           surfaceId !== null &&
@@ -380,6 +394,7 @@ export function useComposerSubmit({
         ) {
           const current = externalSubmitRef.current
           const queueKey = activeQueueSessionKeyRef.current
+          detail.accepted = true
 
           // External requests contain only text; the unsent draft and its attachments stay in the composer.
           const enqueue = (key: string | null = queueKey, id?: string) =>
@@ -405,13 +420,13 @@ export function useComposerSubmit({
             // visible request goes to the queue (sendable, editable), never over the user's draft:
             // under its own submission id (a rejection can follow an uncertain delivery, and the
             // owner dedupes by id) and in the scope the send landed in.
-            current.dispatchSubmit(
-              text,
-              [],
-              displayKind,
-              undefined,
-              displayKind ? () => {} : (scope, id) => enqueue(scope ?? queueKey, id)
-            )
+            if (displayKind) {
+              detail.accepted = new Promise(resolve =>
+                current.dispatchSubmit(text, [], displayKind, undefined, () => {}, resolve)
+              )
+            } else {
+              current.dispatchSubmit(text, [], undefined, undefined, (scope, id) => enqueue(scope ?? queueKey, id))
+            }
 
             return
           }
@@ -419,28 +434,35 @@ export function useComposerSubmit({
           // A hidden note never becomes a user turn: it rides session.steer into
           // the model's next tool result, and keeps its kind if it has to queue.
           if (displayKind) {
-            if (current.onSteerHidden) {
-              void Promise.resolve(current.onSteerHidden(text))
-                .then(accepted => {
-                  if (!accepted) {
-                    enqueue()
-                  }
-                })
-                .catch(() => enqueue())
-            } else {
+            const queueHidden = () => {
+              // A scheduled run still working refuses whatever waited behind it: say so now.
+              if (isUnfinishedCronRun(queueKey)) {
+                return false
+              }
+
               enqueue()
+
+              return true
             }
+
+            detail.accepted = current.onSteerHidden
+              ? Promise.resolve(current.onSteerHidden(text)).then(accepted => accepted || queueHidden(), queueHidden)
+              : queueHidden()
 
             return
           }
 
+          // Unread policy (null): the queue neither interrupts the turn nor drops the words.
+          const mode = current.busyInputMode ?? 'queue'
+
           if (
+            mode !== 'queue' &&
             current.onSteer &&
             !hasBlockingPromptRequest(sessionId) &&
             text.trim() &&
             !SLASH_COMMAND_RE.test(text.trim())
           ) {
-            void Promise.resolve(current.onSteer(text))
+            void Promise.resolve(current.onSteer(text, mode))
               .then(accepted => {
                 if (!accepted) {
                   enqueue()
@@ -514,6 +536,11 @@ export function useComposerSubmit({
   }
 
   const holdForRestart = (text: string, sent: ComposerAttachment[], id?: string, replyTo?: ReplyTarget) => {
+    // A Library chip is not held either (its send must recheck the file): the words come back.
+    if (refuseLibraryChipsInQueue(sent)) {
+      return false
+    }
+
     const frozen = freezeQueuedDraftText(text, t.composer)
     const held = Boolean(
       frozen &&
@@ -744,7 +771,7 @@ export function useComposerSubmit({
 
     const hold = holdsForContinuation(text, payloadPresent)
 
-    if (disabled && !hold) {
+    if (cannotSendNow(hold)) {
       return
     }
 
@@ -858,6 +885,10 @@ export function useComposerSubmit({
       return false
     }
 
+    if (exceedsImageLimit()) {
+      return true
+    }
+
     if (busy || replyPaused) {
       void queueCurrentDraft(undefined, prompt)
     } else {
@@ -968,7 +999,7 @@ export function useComposerSubmit({
     }
 
     // Nothing is queued across a backend change either (staysInComposer).
-    if (blockPendingPaste?.() || changesBackend(backendTransition)) {
+    if (blockPendingPaste?.() || changesBackend(backendTransition) || exceedsImageLimit()) {
       return
     }
 

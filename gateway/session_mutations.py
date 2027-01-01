@@ -6,6 +6,7 @@ branch/compress/model still require their own prepared runtime publication.
 """
 import asyncio
 import logging
+import time
 from contextlib import nullcontext
 from functools import partial
 
@@ -80,8 +81,17 @@ def _authorize_control(authority, actor, ref, params, owner=None):
         if not cold_history:
             operation = params.get('operation')
             if operation in {'delete', 'archive', 'sidebar'}:
+                from gateway.session_local_recovery import LocalSessionGone, _ReceiptRefused
                 # The read gate mounts a cold row first, so the checks below see what it is.
-                authority.authorize(actor, ref, 'session:read')
+                try:
+                    authority.authorize(actor, ref, 'session:read')
+                except _ReceiptRefused as exc:
+                    # Only a receipt that cannot be read back (``storage_unavailable``) leaves delete as the way out;
+                    # any other refusal (a stale epoch, a conflict) is the answer for the delete too.
+                    if operation != 'delete' or isinstance(exc, LocalSessionGone) or exc.reason != 'storage_unavailable':
+                        raise
+                    _require_unopenable_owner(authority, actor, ref, exc)
+                    return False
             from gateway.session_history_mount import is_history_mount
             if operation == 'delete':
                 from gateway.session_history_mount import require_history_leaf
@@ -91,6 +101,38 @@ def _authorize_control(authority, actor, ref, params, owner=None):
                 # archiving or pinning it flags that lineage's rows only.
                 authority.authorize(actor, ref, 'session:control')
     return cold_history
+
+
+def _require_unopenable_owner(authority, actor, ref, refused):
+    """A local chat whose stored receipt no longer opens (a legacy binding without its receipt, a row that no longer
+    matches it) stays deletable by its owner, as an opened chat is by its source's user (#155582): nothing can repair
+    it, so delete is the one way out. The delete write still runs every ledger fence.
+
+    Its owner is who the stored receipt names, as far as it can still be read: its ``principal_id`` (an operator may
+    delete any), and its ``route`` must be in this profile's namespace, or *refused* stands. Only a chat whose receipt
+    names no principal is its stored row's user's."""
+    from gateway.owner_identity import same_owner
+    store = authority_persistence(authority)
+    row = store.sessions.get(ref.session_id)
+    if row is None:
+        raise AuthorityRefusal('not_found')
+    named = store.bindings.delete_owner(ref.session_id)
+    if named.route is not None and not _local_route_of_this_profile(authority, ref.session_id, named.route):
+        raise refused
+    owner = named.principal_id if named.principal_id is not None else row.user_id
+    if not same_owner(owner, actor.subject) and 'session:operator' not in actor.capabilities:
+        raise AuthorityRefusal('permission_denied')
+
+
+def _local_route_of_this_profile(authority, sid, route):
+    """Whether *route* is a local route in this authority's session-key namespace. A served secondary may still hold
+    the default namespace's ``agent:main:local:`` route its standalone build wrote (``_promote_legacy_local_route``)."""
+    from gateway.session import _session_key_namespace
+    from gateway.session_local_recovery import _LEGACY_LOCAL_PREFIX, local_source
+    profile = local_source(authority, sid, None).profile
+    if route.startswith(_session_key_namespace(profile) + ':local:'):
+        return True
+    return profile not in (None, '', 'default') and route.startswith(_LEGACY_LOCAL_PREFIX)
 
 
 def _owner_ref(authority, ref, params):
@@ -116,7 +158,12 @@ def _owner_ref(authority, ref, params):
     if params.get('operation') not in _OWNER_AUTHORIZED:
         return ref
     from gateway.session_contract import SessionRef
-    owner = authority_persistence(authority).bindings.lineage_owner(ref.session_id)
+    bindings = authority_persistence(authority).bindings
+    if params.get('operation') == 'delete':
+        # A damaged chat's segment answers for its owner, whose delete takes the whole chat or refuses (#155582).
+        owner = bindings.delete_owner(ref.session_id).owner
+    else:
+        owner = bindings.lineage_owner(ref.session_id)
     if owner == ref.session_id and params.get('operation') == 'delete':
         from gateway.session_route_recovery import messaging_owner_ref
         return messaging_owner_ref(authority, ref)
@@ -311,12 +358,14 @@ def _runtime_owns_authority(authority) -> bool:
 
 
 async def write_mutation(authority, ref, params, editor_servers, *, principal_id, history=None, commit_lock=None,
-                         owner=None):
+                         owner=None, editor_found=None, prepare=None):
     """The writer phase of ``session.mutate``, and of the admission-start editor MCP re-freeze
     (``refreeze_editor_mcp``): fenced prepare, the receipt commit, then its runtime projections.
     The caller authorized the change and holds the session's locks; this takes neither. *history* is the
     history-control write the receipt transaction runs (a cold-history claim or an import's binding).
-    *owner*: ``_owner_ref``'s answer, the live session whose viewers an archive parks."""
+    *owner*: ``_owner_ref``'s answer, the live session whose viewers an archive parks.
+    *editor_found*: what the re-freeze already discovered (``rebind_editor_mcp``'s *found*).
+    *prepare*: the owner's own, in place of *operation*'s."""
     from persistence.authority.admissions import GateRefusal
     from persistence.authority.runtime import LocalSnapshot, MutationOutcome, PreparedMutation, parse_mutation
     operation = params['operation']
@@ -352,6 +401,7 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
         return {'snapshot': {'receipt': snapshot.receipt, 'target': snapshot.target,
                              'target_revision': snapshot.target_revision}}
 
+    started = time.monotonic()
     prepared = None
     if operation == 'branch':
         from gateway.session_local_mcp import prepare_branch_editor
@@ -365,9 +415,15 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
             from gateway.session_mutation_compress import prepare_compress
             from gateway.session_mutation_policy import PREPARE
             from gateway.session_local_mcp import prepare_editor_mcp
-            prepare = {'model': prepare_model, 'compress': prepare_compress, **PREPARE,
-                       'editor_mcp': partial(prepare_editor_mcp, servers=editor_servers)}[operation]
+            prepare = prepare or {'model': prepare_model, 'compress': prepare_compress, **PREPARE,
+                       'editor_mcp': partial(prepare_editor_mcp, servers=editor_servers, found=editor_found)}[operation]
             prepared = await prepare(authority, live, params['payload'], prepared)
+            if operation == 'model' and prepared.get('status') == 'noop' and live is not None and live.local_pick:
+                # ``/model reset`` onto the model the chat still runs: the user's choice replaces the local pick.
+                stored = await store.aio.runtime.deferred_pick(ref.session_id)
+                if stored is not None:
+                    await store.aio.runtime.forget_deferred_pick(ref.session_id, stored=stored.stored)
+                live.local_pick = None
             if prepared.get('status') in {'preview', 'noop', 'confirmation_required'}:
                 # ``--preview`` and a compress that removes nothing are read-only reports, and a
                 # guarded model target awaits the user's confirmation: no receipt, no publication,
@@ -407,6 +463,12 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                 with protect_branch_secrets(authority, ref.session_id) if operation == 'branch' else nullcontext():
                     outcome = await asyncio.to_thread(commit)
                 result, applied = outcome.result, not outcome.replayed
+                if applied and operation == 'compress':
+                    # The summary call logs nothing while it runs: mark the commit so a long /compress
+                    # reads as finished in agent.log, not hung (#161602). Exact retries replay silently.
+                    logger.info('context compression done: session=%s target=%s revision=%s messages=%d in %.1fs',
+                                ref.session_id, result.get('target_session_id'), result.get('revision'),
+                                len((prepared or {}).get('messages') or ()), time.monotonic() - started)
             finally:
                 if operation == 'compress':
                     # Before the projection's boundary eviction ends the resident agent's engine
@@ -457,7 +519,7 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
     if operation == 'compress' and applied and owns_projection and live is not None:
         # Before the boundary evicts the agent whose compressor holds the running count.
         from gateway.session_usage import note_compression
-        note_compression(authority, ref, live)
+        note_compression(authority, ref, live, committed_target=result['target_session_id'])
     elif operation == 'reset' and applied and live is not None:
         live.compression_count = 0  # a fresh conversation, as main's /new builds a fresh agent
     if editor_servers is not None and (operation == 'branch' or owns_projection):
@@ -497,6 +559,8 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
 
 def _project_committed(authority, ref, operation, result):
     """Publish a committed receipt's runtime projections (safe to repeat on exact retry)."""
+    if operation == 'model' and ref.session_id in authority.sessions:
+        authority.sessions[ref.session_id].local_pick = None  # this commit replaced (or is) the waiting pick
     if operation in _POLICY:
         from gateway.session_local import publish_local_policy
         # The edit policy is read per edit, never by the built agent: it keeps its agent (and prompt cache).
@@ -527,7 +591,7 @@ def _project_committed(authority, ref, operation, result):
         route = authority.sessions[ref.session_id].route
         if operation == 'reset':
             # The user ended this chat: its prepared summary must not be saved for it as the agent closes.
-            from agent.prepared_compaction import forget_for_agent, forget_saved
+            from agent.compaction.modes.prepared import forget_for_agent, forget_saved
             from gateway.run import _cached_agent_for_hygiene
             forget_for_agent(_cached_agent_for_hygiene(authority.runner, route))
             # A summary an evicted agent already saved goes too. Agents save on the transcript row they ran

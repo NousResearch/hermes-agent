@@ -57,7 +57,7 @@ tts:
     voice_id: "pNInz6obpgDQGcFmaJgB"  # Adam
     model_id: "eleven_multilingual_v2"
   openai:
-    model: "gpt-4o-mini-tts"
+    model: "gpt-4o-mini-tts"    # retires 2027-01-06; Hermes then uses gpt-realtime-2.1-mini (see below)
     voice: ""                   # unset: marin for gpt-*-tts on OpenAI or Nous, alloy for tts-1/tts-1-hd and a custom base_url. gpt-4o-mini-tts: marin, cedar, alloy, ash, ballad, coral, echo, fable, nova, onyx, sage, shimmer, verse (tts-1 has no marin/cedar)
     instructions: "Speak warmly and conversationally, at a natural, relaxed pace."  # Delivery direction for gpt-*-tts models only; "" sends nothing
     base_url: "https://api.openai.com/v1"  # Override for OpenAI-compatible TTS endpoints
@@ -79,10 +79,11 @@ tts:
     model: "voxtral-mini-tts-2603"
     voice_id: "c69964a6-ab8b-4f8a-9465-ec0925096ec8"  # Paul - Neutral (default)
   gemini:
-    model: "gemini-2.5-flash-preview-tts"  # or gemini-3.1-flash-tts-preview
+    model: "gemini-3.8-flash-tts"  # or gemini-3.8-flash-lite-tts
     voice: "Kore"               # 30 prebuilt voices: Zephyr, Puck, Kore, Enceladus, Gacrux, etc.
     audio_tags: false           # Enable hidden Gemini 3.1 TTS audio-tag insertion
     persona_prompt_file: ""      # Optional Markdown/text file with Gemini voice direction
+    style: ""                    # Gemini 3.8: optional concise delivery style
   xai:
     voice_id: "eve"             # or a custom voice ID — see docs below
     language: "en"              # BCP-47 code (e.g. "en", "pt-BR") or "auto" for detection
@@ -131,6 +132,12 @@ Gemini TTS can follow natural-language performance direction. Set `tts.gemini.pe
 
 If the file contains `{transcript}` or `{{ transcript }}`, Hermes replaces that placeholder with the live TTS text. Otherwise, Hermes appends a labeled `TRANSCRIPT` section automatically. The persona prompt stays local and is not shown in the chat reply.
 
+**Gemini 3.8 Flash and Flash-Lite** use a different request format: `parts[].text` is only the spoken transcript, while voice direction goes into `parts[].speech_metadata.style`. The `persona_prompt_file` is used as style, including existing scene/director notes; `tts.gemini.style` overrides that file, and non-empty per-call `instructions` override both. For best results, migrate long persona descriptions to [Voice design](https://ai.google.dev/gemini-api/docs/voice-design) and use the resulting `voice_...` ID in `tts.gemini.voice` with short style direction. A file written for 2.5/3.1 with `{transcript}` / `{{ transcript }}` keeps working: Hermes leaves out the placeholder and a `TRANSCRIPT` heading above it. Legacy 2.5/3.1 prompt composition is unchanged.
+
+Gemini 3.8 supports point-in-time angle-bracket events (`<laugh>`, `<sigh>`, `<short pause>`) in the transcript; sustained directions belong in style. When `audio_tags` is enabled, Hermes uses an auxiliary model to insert only supported momentary events for 3.8 and rejects any rewrite that changes the spoken text or adds unsupported tags. The existing square-bracket rewrite remains limited to 3.1. Unary 3.8 returns WAV by default; Hermes also accepts L16 PCM by response MIME.
+
+**Retirement:** Google shuts down `gemini-2.5-flash-preview-tts`, `gemini-2.5-pro-preview-tts` and `gemini-3.1-flash-tts-preview` on 2027-01-30 ([Gemini deprecations](https://ai.google.dev/gemini-api/docs/deprecations)); `gemini-3.8-flash-tts` is the default. A config still holding the old seeded default (`gemini-2.5-flash-preview-tts`) is moved to the new default automatically on update. The 3.1 square-bracket tag example below also stops working on that date.
+
 ```yaml
 tts:
   provider: gemini
@@ -156,6 +163,16 @@ tts:
 The rewrite uses `auxiliary.tts_audio_tags` and defaults to your main chat model. Override that auxiliary task if you want tag insertion handled by a cheaper or faster model.
 
 **Streaming sample rate (OpenAI-compatible endpoints)**: streaming playback receives headerless raw PCM, so Hermes must know its sample rate. The official OpenAI API emits 24 kHz. A compatible server that reports its rate — the `X-Audio-Sample-Rate` response header, or `rate=` in the `Content-Type` (`audio/pcm; rate=44100`) — is honored automatically: the speaker, the temp-WAV player and the gateway audio stream all open at the reported rate once the response arrives. For servers that report nothing, set `tts.openai.pcm_sample_rate` to the endpoint's output rate (e.g. `22050` for Piper-backed servers); otherwise speech plays at the wrong speed and pitch. Invalid values log a warning and fall back to `24000`. The Desktop's client-direct speech honours the same header and key.
+
+**OpenAI speech models retire on January 6, 2027**: OpenAI [shuts down](https://developers.openai.com/api/docs/deprecations#2026-10-01-text-to-speech-models) `gpt-4o-mini-tts`, `tts-1` and `tts-1-hd` that day. With your own OpenAI key you don't have to change anything: they keep speaking until OpenAI refuses them, then Hermes speaks with the replacement, `gpt-realtime-2.1-mini`, and logs one warning. To switch earlier, set `tts.openai.model: gpt-realtime-2.1-mini`. Three things differ on the new model:
+
+- `onyx`, `fable` and `nova` don't exist there. Hermes speaks with `cedar`, `ballad` and `coral` instead.
+- `speed` stops at 1.5.
+- It is a conversational model told to read your text aloud, so on rare occasions a word can differ from the text.
+
+A custom `tts.openai.base_url` is never switched.
+
+With **Nous Subscription** speech you don't have to change anything either. Once the gateway stops serving the OpenAI models, Hermes speaks with Microsoft's MAI-Voice-2.1 Flash on the same Nous plan (the audio is generated through FAL) and logs one warning. Your voice becomes the closest one there, `speed` and `instructions` have no effect, and each clip takes a few seconds to arrive. Every spoken sentence counts as one FAL job, and a finished job keeps its place in your plan's limit of simultaneous jobs for a few minutes. On plans with a low limit, sentence-by-sentence voice chat can pause; a voice message uses one job per reply.
 
 **Language (OpenAI-compatible endpoints)**: `tts.openai.language` is forwarded to the endpoint as a `lang_code` request parameter. It is intended for OpenAI-compatible TTS servers that support `lang_code` — for example [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI), where `language: "es"` selects the Spanish phonemizer instead of the English default. Leave it unset when using the official OpenAI API, which does not accept this parameter. When unset, nothing extra is sent.
 
@@ -294,7 +311,7 @@ tts:
 
 Local engines (Piper, KittenTTS) load their model lazily, so without help the *first* spoken reply after you turn speech on pays the whole model load — and on a fresh install the voice download — as silence before the first word. Hermes treats the speech-output toggles as the signal that TTS is about to be needed:
 
-- **Desktop** — **Read replies aloud** (the composer button, or **Read replies aloud in this app** in Settings → Voice) is a desktop preference that every open Desktop window follows; turning it off also stops a reply that is being read. **Read Responses Aloud** in Settings → Voice is `voice.auto_tts` for messaging and the CLI of the agent you are editing; it migrates into the desktop toggle once, and later changes to it do not override the desktop toggle. If local storage is full or unavailable, the choice still lasts for this window; persistence across a reload remains best-effort. Turning on **Read replies aloud**, or starting a **voice conversation**, pre-loads the configured engine in the background right away. Turning both off again unloads the resident model (a Piper voice is tens of MB; KittenTTS up to ~80MB) so it isn't parked in RAM for nothing.
+- **Desktop** — **Read replies aloud** (the composer button, or **Read replies aloud in this app** in Settings → Voice) is a desktop preference that every open Desktop window follows; turning it off also stops a reply that is being read. In the Webapp, a browser may refuse sound until you have touched the page: the bar above the message box then says "Tap to hear the reply", and your next tap plays it. **Read Responses Aloud** in Settings → Voice is `voice.auto_tts` for messaging and the CLI of the agent you are editing; it migrates into the desktop toggle once, and later changes to it do not override the desktop toggle. If local storage is full or unavailable, the choice still lasts for this window; persistence across a reload remains best-effort. Turning on **Read replies aloud**, or starting a **voice conversation**, pre-loads the configured engine in the background right away. Turning both off again unloads the resident model (a Piper voice is tens of MB; KittenTTS up to ~80MB) so it isn't parked in RAM for nothing.
 - **CLI / TUI** — `/voice tts` (and `/voice on` when `voice.auto_tts` is set) do the same; `/voice off` releases. A TUI attached to the shared gateway turns speech output on for itself only: it reads each finished reply aloud through the gateway's speaker on the same machine, without a warm-up lease.
 
 Each toggle holds a *lease* on the engine; the model is only unloaded when the last lease across surfaces is released, so switching off read-aloud in one Desktop window never pulls the voice out from under a conversation running in another. The unload waits `tts.keep_warm_seconds` (default `60`) after the last release, and any toggle turning speech back on within that window keeps the loaded model, so a wake-word loop or a quickly restarted voice conversation doesn't reload the voice each time. Set it to `0` to unload immediately. For cloud providers there is no model to hold — the toggle only makes sure a lazily-installed SDK (edge-tts, ElevenLabs, Mistral) is present. Warm-up is best-effort: if the engine can't load, the toggle still succeeds and the first reply falls back to loading on demand as before.
@@ -414,7 +431,12 @@ Command-type providers run whatever shell command you configure, with your user'
 
 ### Python plugin providers
 
-For TTS engines that can't be expressed as a single shell command — Python SDKs without a CLI, streaming engines, voice-listing APIs, OAuth-refreshing auth — register a Python plugin via `ctx.register_tts_provider()`. The plugin **coexists with** (does not replace) the [Custom command providers](#custom-command-providers) registry; pick the surface that fits your engine.
+:::caution[Legacy native API]
+`ctx.register_tts_provider` is deprecated for Python plugins. Use `plugin.speech(...)` with [`TTSProvider`](../../developer-guide/plugins/sdk/providers.md#ttsprovider); start with [Bind speech providers to a profile](../../developer-guide/plugins/sdk-guide.md#bind-speech-providers-to-a-profile).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](../../developer-guide/plugins/sdk-guide.md#migrate-a-native-plugin).
+:::
+
+For TTS engines that can't be expressed as a single shell command — Python SDKs without a CLI, streaming engines, voice-listing APIs, OAuth-refreshing auth — write a Python plugin. The plugin **coexists with** (does not replace) the [Custom command providers](#custom-command-providers) registry; pick the surface that fits your engine.
 
 #### When to pick which
 
@@ -502,13 +524,13 @@ Voice messages sent on Telegram, Discord, WhatsApp, Slack, or Signal are automat
 
 | Provider | Quality | Cost | API Key |
 |----------|---------|------|---------| 
-| **Local Whisper** (default) | Good | Free | None needed |
-| **Nous Subscription** (default when signed in) | Good–Best | Included with your Nous Portal plan | Nous Portal sign-in |
+| **Local transcription** (default) | Good | Free | None needed |
+| **Nous Subscription** | Good–Best | Included with your Nous Portal plan | Nous Portal sign-in |
 | **Groq Whisper API** | Good–Best | Free tier | `GROQ_API_KEY` |
 | **OpenAI Whisper API** | Good–Best | Paid | `VOICE_TOOLS_OPENAI_KEY` or `OPENAI_API_KEY` |
 
 :::info[Zero Config]
-Local transcription needs no setup: if `faster-whisper` is missing, Hermes installs it into its own environment on the first transcription (and downloads the model once). If it can't be installed, Hermes can also use a local `whisper` CLI from common install locations (like `/opt/homebrew/bin`) or a custom command via `HERMES_LOCAL_STT_COMMAND`.
+Local transcription needs no setup: the engine comes with Hermes, and the model for your language (about 35 MB) downloads with your first voice message. If the engine can't be installed, Hermes can also use a local `whisper` CLI from common install locations (like `/opt/homebrew/bin`) or a custom command via `HERMES_LOCAL_STT_COMMAND`.
 :::
 
 ### Configuration
@@ -519,8 +541,8 @@ stt:
   provider: "local"           # "local" | "groq" | "openai" | "mistral" | "xai" | "elevenlabs" | "deepinfra"
   language: "en"              # Global hint; blank falls back to HERMES_LOCAL_STT_LANGUAGE, then auto-detect
   local:
-    model: "base"             # tiny, base, small, medium, large-v3, turbo
-    language: ""              # blank inherits stt.language, then HERMES_LOCAL_STT_LANGUAGE
+    model: "tinyasr"          # tinyasr, or a Whisper size: tiny, base, small, medium, large-v3, turbo
+    language: ""              # blank: detected per clip (Whisper inherits stt.language)
   groq:
     language: ""              # blank inherits stt.language, then HERMES_LOCAL_STT_LANGUAGE
   openai:
@@ -532,16 +554,18 @@ stt:
     language: ""              # blank inherits stt.language, then HERMES_LOCAL_STT_LANGUAGE
 ```
 
-Blank provider language settings in this example inherit the global `"en"`; they do not select auto-detection. See [STT language resolution](../configuration.mdx#speech-to-text-stt) for precedence, an auto-detection example, and command-backend limits.
+Blank provider language settings in this example inherit the global `"en"`; they do not select auto-detection. TinyASR is the exception: it detects the language unless you set one other than `"en"`. See [STT language resolution](../configuration.mdx#speech-to-text-stt) for precedence, an auto-detection example, and command-backend limits.
 
 ### Provider Details
 
-**Local (faster-whisper)** — Runs Whisper locally via [faster-whisper](https://github.com/SYSTRAN/faster-whisper). Uses the GPU when the NVIDIA CUDA runtime (cuBLAS/cuDNN) loads, otherwise the CPU: if loading or the first transcription fails on a missing CUDA library (for example `cublas64_12.dll` on Windows), Hermes switches to CPU (`int8`) for the rest of the process and logs it once. Pin a device with `stt.local.device` / `stt.local.compute_type`. Model sizes:
+**Local (TinyASR, default)** — Runs on your machine on Windows, macOS, Linux and Android (Termux), on the CPU, usually in well under a second for a voice message. It covers 75 languages and detects which one you spoke, so you can switch languages between messages. Very short clips (a word or two) are judged among English, your interface or system language, and the languages you have recently spoken. To always use one language, set `stt.local.language`. Downloads: about 1 MB for the engine, then about 35 MB for each language group you use, kept in `~/.hermes/models/speech` and shared by all profiles.
+
+**Local (Whisper, optional)** — Set `stt.local.model` to a Whisper size, for example `hermes config set stt.local.model small`, to run it through [faster-whisper](https://github.com/SYSTRAN/faster-whisper), installed on first use. Uses the GPU when the NVIDIA CUDA runtime (cuBLAS/cuDNN) loads, otherwise the CPU: if loading or the first transcription fails on a missing CUDA library (for example `cublas64_12.dll` on Windows), Hermes switches to CPU (`int8`) for the rest of the process and logs it once. Pin a device with `stt.local.device` / `stt.local.compute_type`. Model sizes:
 
 | Model | Size | Speed | Quality |
 |-------|------|-------|---------|
 | `tiny` | ~75 MB | Fastest | Basic |
-| `base` | ~150 MB | Fast | Good (default) |
+| `base` | ~150 MB | Fast | Good |
 | `small` | ~500 MB | Medium | Better |
 | `medium` | ~1.5 GB | Slower | Great |
 | `large-v3` | ~3 GB | Slowest | Best |
@@ -599,9 +623,9 @@ Hermes writes the incoming voice message to `{input_path}`, runs the command, an
 An **explicit** `stt.provider` selection (written in `config.yaml`, e.g. via `hermes tools`) is honored strictly — if that provider can't run, transcription fails with a clear error (`stt is configured to use <provider> (set via hermes tools), but <failure>. Run 'hermes tools' to change it.`) instead of silently switching engines. Note that `stt.provider: local` written in your config counts as an explicit selection.
 
 When **no provider has ever been selected**, Hermes uses a default that costs nothing extra:
-- **Signed in to Nous Portal** (a plan that includes speech-to-text) → the Nous Subscription route, billed to your plan
-- **Otherwise** → Local Whisper (faster-whisper, installed on first use), then a local `whisper` CLI or `HERMES_LOCAL_STT_COMMAND`
-- **An API key alone never selects a paid API.** A `GROQ_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `ELEVENLABS_API_KEY`, `DEEPINFRA_API_KEY` or `GEMINI_API_KEY` set for chat or TTS is not used for transcription until you pick that provider (`hermes tools` → Speech-to-Text, Desktop Voice settings, or `hermes config set stt.provider groq`). Before this release Hermes fell back to those keys when Local Whisper was missing; set `stt.provider` to keep that behaviour.
+- **Local transcription** on your machine (or `HERMES_LOCAL_STT_COMMAND`, when you set one), signed in to Nous Portal or not
+- **Where no local engine can run** → a local `whisper` CLI, or the Nous Subscription route if your plan includes speech-to-text
+- **An API key alone never selects a paid API.** A `GROQ_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `ELEVENLABS_API_KEY`, `DEEPINFRA_API_KEY` or `GEMINI_API_KEY` set for chat or TTS is not used for transcription until you pick that provider (`hermes tools` → Speech-to-Text, Desktop Voice settings, or `hermes config set stt.provider groq`).
 - **Nothing available** → Voice messages pass through with an accurate note to the user
 
 ### STT custom command providers
@@ -640,7 +664,7 @@ Your command template can reference these placeholders. Hermes substitutes them 
 
 | Placeholder       | Meaning                                                              |
 |-------------------|----------------------------------------------------------------------|
-| `{input_path}`    | Absolute path to the input audio file (original location, read-only; a 16 kHz mono m4a when `normalize: true`) |
+| `{input_path}`    | Absolute path to the input audio: a private copy of the received file named `input-<random>.<ext>`, alone in a temporary directory of its own (a 16 kHz mono m4a in `{output_dir}` when `normalize: true`). The file name is different for every transcription. It is no longer the file's original cache path, and it is gone when the command exits. |
 | `{output_path}`   | Absolute path the command should write the transcript to             |
 | `{output_dir}`    | Parent directory of `{output_path}` (handy for whisper-style tools)  |
 | `{format}`        | Configured output format: `txt` / `json` / `srt` / `vtt`             |
@@ -683,7 +707,12 @@ The shell command runs under the same user as Hermes with full filesystem access
 
 ### Python plugin providers (STT)
 
-For STT engines that aren't built-in AND can't be expressed as a shell command (need a Python SDK, OAuth-refreshing auth, streaming chunks, etc.), register a Python plugin via `ctx.register_transcription_provider()`. The plugin **coexists with** the 8 built-in providers (`local`, `local_command`, `groq`, `openai`, `mistral`, `xai`, `elevenlabs`, `deepinfra`) and the `stt.providers.<name>: type: command` registry — built-ins keep their native implementations and always win on name collision; command providers win over plugins of the same name (config is more local than plugin install).
+:::caution[Legacy native API]
+`ctx.register_transcription_provider` is deprecated for Python plugins. Use `plugin.speech(...)` with [`TranscriptionProvider`](../../developer-guide/plugins/sdk/providers.md#transcription-provider); start with [Bind speech providers to a profile](../../developer-guide/plugins/sdk-guide.md#bind-speech-providers-to-a-profile).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](../../developer-guide/plugins/sdk-guide.md#migrate-a-native-plugin).
+:::
+
+For STT engines that aren't built-in AND can't be expressed as a shell command (need a Python SDK, OAuth-refreshing auth, streaming chunks, etc.), write a Python plugin. The plugin **coexists with** the 8 built-in providers (`local`, `local_command`, `groq`, `openai`, `mistral`, `xai`, `elevenlabs`, `deepinfra`) and the `stt.providers.<name>: type: command` registry — built-ins keep their native implementations and always win on name collision; command providers win over plugins of the same name (config is more local than plugin install).
 
 #### When to pick which (STT)
 
@@ -757,6 +786,8 @@ class MySTTProvider(TranscriptionProvider):
     def transcribe(self, file_path, *, model=None, language=None, **extra):
         # Return the standard transcribe envelope:
         #   {"success": bool, "transcript": str, "provider": str, "error": str}
+        # Optional: "language" (a code such as "en") and "language_probability"
+        # (0 to 1, only when your backend detected the language itself).
         # Do NOT raise — convert exceptions to the error envelope so the
         # gateway/CLI caller sees a consistent shape on failure.
         try:

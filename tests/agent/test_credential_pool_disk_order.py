@@ -206,8 +206,8 @@ def test_env_seed_on_load_keeps_concurrent_operator_reorder(root, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-env-seeded")
     seed_from_env = pool_mod._seed_from_env
 
-    def seed_then_operator_moves(provider, entries):
-        result = seed_from_env(provider, entries)
+    def seed_then_operator_moves(provider, entries, *, offline=False):
+        result = seed_from_env(provider, entries, offline=offline)
         _operator_moves_gamma_first(root, provider)  # lands after load_pool read the rows
         return result
 
@@ -231,8 +231,8 @@ def test_prune_on_load_keeps_concurrent_operator_reorder(root, monkeypatch):
     (root / "auth.json").write_text(json.dumps(store))
     seed_from_env = pool_mod._seed_from_env
 
-    def seed_then_operator_moves(provider, entries):
-        result = seed_from_env(provider, entries)
+    def seed_then_operator_moves(provider, entries, *, offline=False):
+        result = seed_from_env(provider, entries, offline=offline)
         _operator_moves_gamma_first(root, provider)
         return result
 
@@ -278,8 +278,8 @@ def test_non_tail_prune_on_load_keeps_concurrent_operator_reorder(root, monkeypa
     (root / "auth.json").write_text(json.dumps(store))
     seed_from_env = pool_mod._seed_from_env
 
-    def seed_then_operator_moves(provider, entries):
-        result = seed_from_env(provider, entries)
+    def seed_then_operator_moves(provider, entries, *, offline=False):
+        result = seed_from_env(provider, entries, offline=offline)
         _operator_moves_gamma_first(root, provider)
         return result
 

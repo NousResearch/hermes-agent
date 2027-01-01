@@ -35,8 +35,11 @@ def settle_home_online_notice_debt(runner) -> None:
             planned_restart_marker_path().unlink(missing_ok=True)
         except OSError:
             logger.debug("Could not drop the planned-restart marker after a loop-muted stop", exc_info=True)
-    elif outcome == HOME_NOTICE_SENT and not runner._restart_requested:
-        write_planned_restart_marker()
+    elif outcome == HOME_NOTICE_SENT and not (runner._restart_requested and runner._restart_command_source):
+        # An in-chat /restart answers its own chat instead. Any other restart is owed one from here on: the
+        # CLI's manual restart kills a drain that outlasts its wait, before the exit write below runs.
+        write_planned_restart_marker(via_service=bool(getattr(runner, "_restart_via_service", False)),
+                                     detached=bool(getattr(runner, "_restart_detached", False)))
     if outcome == HOME_NOTICE_SENT and getattr(runner, "_home_notice_loop_checked", False):
         # The loop cap counts goodbyes users saw, not stops that tried (a cycle with no adapter up).
         from gateway import restart_loop_guard as rlg

@@ -14,6 +14,11 @@ export const zhOnboarding: TranslationOverrides['onboarding'] = {
   haveApiKey: '我有 API 密钥',
   chooseLater: '稍后再选择提供方',
   recommended: '推荐',
+  otherProvider: {
+    title: provider => `${provider} 目前无法使用`,
+    message: other => `${other} 仍处于连接状态。选择它的一个模型即可继续聊天。`,
+    chooseModel: '选择模型'
+  },
   connected: '已连接',
   featuredPitch: '一个订阅，300+ 前沿模型 — 运行 Hermes 的推荐方式',
   fireworksPitch: '直接模型 API — Fireworks 托管的前沿模型',
@@ -60,6 +65,7 @@ export const zhOnboarding: TranslationOverrides['onboarding'] = {
   pasteAuthCode: '粘贴授权码或回调 URL',
   reopenAuthPage: '重新打开授权页面',
   waitingAuthorize: '等待你授权...',
+  runOnMachine: machine => `请在 ${machine} 上运行，而不是在这台电脑上。`,
   externalPending: provider => `${provider} 通过自己的 CLI 登录。请在终端运行此命令，然后回来选择“我已登录”：`,
   qwenOAuthDiscontinued:
     'Qwen OAuth 登录已停用。请在终端运行此命令，选择使用 API 密钥的 Qwen 提供商，然后回来选择“我已登录”：',

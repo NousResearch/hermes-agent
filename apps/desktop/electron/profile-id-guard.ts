@@ -28,3 +28,14 @@ export function backendProfileArg(profile: unknown): string | null {
   // `default` is the RE-legal alias for ~/.hermes itself; every other id is a slug.
   return name === 'default' || PROFILE_ID_ARG_RE.test(name) ? name : null
 }
+
+/**
+ * Refuse a named profile that cannot be pinned via `--profile <name>` before a
+ * child process is started for it. A blank value is a start without the flag
+ * and passes.
+ */
+export function assertBackendProfileArg(profile: unknown): void {
+  if (profile !== null && profile !== undefined && String(profile).trim() && backendProfileArg(profile) === null) {
+    throw new Error('Invalid profile name.')
+  }
+}

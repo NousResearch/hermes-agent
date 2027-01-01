@@ -100,8 +100,11 @@ def _replay_reasoning(message: Any) -> tuple[str, str]:
     return "reasoning_content", ""
 
 
-def typed_block_reasoning(content: Any, *, include_signed: bool = False) -> str:
-    """Decode inline thinking (#21944). Never strip signatures into plain replay fields."""
+def typed_block_reasoning(content: Any, *, include_signed: bool = False, fragment: bool = False) -> str:
+    """Decode inline thinking (#21944). Never strip signatures into plain replay fields.
+
+    ``fragment`` reads one streamed delta (Mistral's native /v1 streams its reasoning as typed ``thinking``
+    parts of ``delta.content``): the text is kept exact, unstripped and unjoined, so fragments concatenate."""
     from agent.reasoning_promotion import is_signed_thinking_block
     from session_rules.turns import flatten_message_text
 
@@ -113,10 +116,10 @@ def typed_block_reasoning(content: Any, *, include_signed: bool = False) -> str:
             return ""
         if isinstance(block, dict) and block.get("type") in ("thinking", "reasoning"):
             # Some compatible backends send an array rather than a string (#106006).
-            text = flatten_message_text(block.get("thinking") or block.get("text") or "", sep="").strip()
-            if text and text not in parts:
+            text = flatten_message_text(block.get("thinking") or block.get("text") or "", sep="")
+            if fragment or ((text := text.strip()) and text not in parts):
                 parts.append(text)
-    return "\n\n".join(parts)
+    return ("" if fragment else "\n\n").join(parts)
 
 
 def replay_message_parts(message: Any) -> tuple[str, str]:
@@ -172,7 +175,8 @@ class StreamCarriers:
         self.text_parts: dict[str, list[str]] = {}
 
     def feed(self, delta: Any, reasoning: Optional[str]) -> Optional[str]:
-        """Absorb one delta; returns ``reasoning``, else its first declared text-carrier fragment (readable reasoning)."""
+        """Absorb one delta; returns ``reasoning``, else its first declared text-carrier fragment, else the typed
+        ``thinking`` parts of ``delta.content`` (Mistral's native /v1 streams its reasoning there): readable reasoning."""
         self.signature = thought_signature(field(delta, _GEMINI_KEY)) or self.signature
         for key in self.opaque_keys:
             opaque = field(delta, key)
@@ -183,7 +187,7 @@ class StreamCarriers:
             if isinstance(text, str) and text:
                 self.text_parts.setdefault(key, []).append(text)
                 reasoning = text if reasoning is None else reasoning
-        return reasoning
+        return reasoning if reasoning is not None else typed_block_reasoning(field(delta, "content"), fragment=True) or None
 
     def apply(self, response: Any) -> None:
         choices = getattr(response, "choices", None)
@@ -307,6 +311,20 @@ def _shape(msg: Any, route: _WireRoute) -> Any:
     if fn_sig:
         out["tool_calls"] = _strip_function_signature(tool_calls)
     return out
+
+
+def chat_wire_messages(agent, api_messages):
+    """Resolve the same carrier profile for projection and dispatch."""
+    import contextlib
+
+    _profile = None
+    with contextlib.suppress(Exception):
+        from providers import get_provider_profile
+        _profile = get_provider_profile(agent.provider)
+
+    api_messages = shape_wire_carriers(api_messages, model=agent.model, base_url=agent.base_url,
+        provider=getattr(_profile, "name", None) or agent.provider, scope=agent)
+    return _profile, api_messages
 
 
 def shape_wire_carriers(messages: list, *, model: Any, base_url: Any, provider: Any = None, scope: Any = None) -> list:

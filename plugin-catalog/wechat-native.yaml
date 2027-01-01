@@ -1,0 +1,27 @@
+name: wechat-native
+repo: https://github.com/Linteresting/hermes-agent-wechat
+sha: "9661cd7304a30e7d17c2bcce69a0b843c36fe695"
+subdir: hermes_wechat
+description: "Non-interactive, allowlisted personal WeChat text and opt-in media bridge for Hermes Agent over a local Agent WeChat Native daemon (loopback HTTP, single-account scoped token, native @ / own-reply quote group triggers, SQLite idempotent delivery ledger, zero extra Python dependencies). Disclosure — Connects to an unofficial WeChat client you run on the same machine. The owner, and any friends or group members you allow, can use Hermes's default tools, including terminal and files, unless you set `platform_toolsets.wechat_native: [no_mcp]`. Their messages, quoted text and up to 12 recent messages from allowed group members go to your model provider. Approvals and questions cannot be answered from WeChat. Setup writes the connection values to the profile's .env."
+maintainer: Linteresting
+tier: community
+category: platform
+requires_hermes: ">=1.1.0"
+version: "0.5.2"
+docs_url: https://github.com/Linteresting/hermes-agent-wechat#readme
+platforms:
+  - linux
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - WECHAT_NATIVE_URL
+    - WECHAT_NATIVE_ACCOUNT
+    - WECHAT_NATIVE_OWNER
+    - WECHAT_NATIVE_TOKEN
+known_issues:
+  - "Non-interactive only. No mid-turn questions, approvals, passwords or gateway control via WeChat. Use workflows that need no human input."
+  - "Linux only; supports one WeChat account and one active consumer instance per state directory (cross-chat turns run with bounded concurrency while each chat stays strictly serial)."
+  - "Requires a separate local Agent WeChat Native daemon on loopback HTTP (no built-in auto-login or daemon management)."
+  - "Video messages and voice/video calls are not supported yet; proactive/cron delivery is opt-in and restricted to the owner DM only."

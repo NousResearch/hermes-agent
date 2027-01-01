@@ -54,8 +54,8 @@ def test_retry_during_unfinished_fallback_still_gets_a_link(tmp_path, monkeypatc
     body = "same retry\n" * 500
     claimed, release = Event(), Event()
 
-    def pause_after_create(path, mode):
-        stream = open(path, mode)
+    def pause_after_create(path, mode, **kwargs):
+        stream = open(path, mode, **kwargs)
         if not claimed.is_set():
             claimed.set()
             assert release.wait(10)

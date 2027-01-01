@@ -17,6 +17,8 @@ import textwrap
 
 import pytest
 
+from hermes_cli import update_finish
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -534,3 +536,27 @@ def test_pre_pull_restart_enters_current_cli_with_original_arguments(completion,
     assert "usage:" in output and "update" in output
     assert not (source / "build-environment.json").exists()
     assert json.loads(result.read_text()) == {"resume_handled": True, "receipt_handled": True}
+
+
+@pytest.mark.parametrize("payload", [
+    pytest.param(b"{bad", id="truncated"),
+    pytest.param(b"", id="empty"),
+    pytest.param(b"\xff\xfe", id="cut-mid-character"),
+    pytest.param(b"[]", id="not-an-object"),
+    pytest.param(b"null", id="null"),
+    pytest.param(b"{}", id="no-root"),
+    pytest.param(b'{"root": 7}', id="root-not-a-path"),
+    pytest.param(b'{"root": ""}', id="empty-root"),
+    pytest.param(None, id="missing-file"),
+])
+def test_corrupt_takeover_context_exits_1_without_writing_a_result(tmp_path, capsys, payload):
+    """The hand-off writes this context itself: a torn or foreign file must fail before
+    any work and never write result.json, so the parent's ``_record_failure`` bookkeeping
+    stays in charge instead of reading an acknowledgement for a completion that never ran."""
+    context, result = tmp_path / "context.json", tmp_path / "result.json"
+    if payload is not None:
+        context.write_bytes(payload)
+
+    assert update_finish.main(context, result) == 1
+    assert "unreadable takeover context" in capsys.readouterr().err
+    assert not result.exists()

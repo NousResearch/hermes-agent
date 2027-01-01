@@ -14,6 +14,7 @@ import threading
 import time
 from typing import Optional
 
+from terminal_backends.process_owner import started_in_this_profile
 from tools.context import is_interrupted
 
 logger = logging.getLogger("terminal_backends.process_registry")
@@ -93,7 +94,7 @@ class ProcessLingerMixin:
             pending = [
                 s for store in (self._running, self._finished) for s in store.values()
                 if s.notify_on_complete and not s._completion_event.is_set()
-                and (task_id is None or s.owner_task_id == task_id)
+                and (task_id is None or (s.owner_task_id == task_id and started_in_this_profile(s)))
             ]
         if not pending or timeout <= 0:
             return result

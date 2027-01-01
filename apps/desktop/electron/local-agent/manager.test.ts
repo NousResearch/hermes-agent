@@ -214,6 +214,10 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     const padded = zlib.zstdCompressSync(Buffer.concat([tar, Buffer.alloc(1_000_000)]))
     fs.writeFileSync(archive, padded.subarray(0, padded.length - 4))
     await expect(unpackAgent(archive, into[0])).rejects.toMatchObject({ code: 'verify' })
+
+    const whole = fs.readFileSync(archive)
+    fs.writeFileSync(archive, whole.subarray(0, 100_000))
+    await expect(unpackAgent(archive, into[1])).rejects.toThrow(/Unpacking failed|could not be unpacked/)
   })
 
   test('a cancelled or dropped download resumes where it stopped', async () => {

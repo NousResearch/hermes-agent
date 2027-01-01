@@ -4169,3 +4169,7 @@ commands:
   platforms_messaging_only: "`/platforms {action}` werk op 'n lopende gateway se adapter: stuur dit vanuit 'n boodskapklets."
   backup_usage: "Gebruik: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — toestand-momentopnames van Hermes se konfigurasie/toestand\n/backup export [profile] [-o output.tar.gz] — voer 'n profiel uit na 'n deelbare argief\n/backup import <archive.tar.gz> [--name <name>] — voer 'n gedeelde profielargief in as 'n nuwe profiel"
   reload_usage: "Gebruik: /reload <mcp|skills>\n/reload mcp — Herlaai MCP-bedieners vanaf konfigurasie\n/reload skills — Skandeer ~/.hermes/skills/ weer vir nuut geïnstalleerde of verwyderde vaardighede"
+local_models:
+  engine_in_use: "'n Ander Hermes op hierdie rekenaar gebruik die plaaslike model, daarom kan die enjin nie nou opgedateer word nie. Maak daardie Hermes toe (byvoorbeeld 'n terminaal) en probeer weer."
+  restart_failed: "Die plaaslike bediener kon nie weer begin word nie. Skakel dit aan onder plaaslike modelle."
+  stop_failed: "Die plaaslike bediener kon nie gestop word nie. Beëindig die llama-server-proses en probeer weer."

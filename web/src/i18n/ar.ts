@@ -147,6 +147,7 @@ export const ar = defineLocale({
     noMatch: "لا توجد جلسات تطابق بحثك",
     startConversation: "ابدأ محادثة لتظهر هنا",
     noMessages: "لا توجد رسائل",
+    showEarlier: "عرض الرسائل السابقة",
     untitledSession: "جلسة بدون عنوان",
     deleteSession: "حذف الجلسة",
     confirmDeleteTitle: "حذف الجلسة؟",

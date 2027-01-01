@@ -24,7 +24,7 @@
     [data-zone-pane='review'],
     [data-zone-pane^='preview-tile']
   ) {
-  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil));
+  background: var(--artwork-stage-noise), linear-gradient(in srgb, var(--artwork-veil));
 }
 
 :root[data-shell='portal'] [data-tree-group][data-zone-pane='sessions'] {

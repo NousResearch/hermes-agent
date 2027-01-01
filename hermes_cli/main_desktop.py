@@ -1597,8 +1597,9 @@ def _desktop_launch_env(args: argparse.Namespace) -> tuple[dict, list[str]]:
         _desktop_launch_options())
     if config_disable_gpu != "auto" and "HERMES_DESKTOP_DISABLE_GPU" not in os.environ:
         env["HERMES_DESKTOP_DISABLE_GPU"] = config_disable_gpu
-    if config_ozone_hint != "auto" and "ELECTRON_OZONE_PLATFORM_HINT" not in os.environ:
-        env["ELECTRON_OZONE_PLATFORM_HINT"] = config_ozone_hint
+    # health: allow HX002 -- not a setting: marks the hint as config's, so an app restart reads config again
+    if "ELECTRON_OZONE_PLATFORM_HINT" not in os.environ or "HERMES_DESKTOP_OZONE_HINT" in os.environ:
+        env["HERMES_DESKTOP_OZONE_HINT"] = env["ELECTRON_OZONE_PLATFORM_HINT"] = config_ozone_hint
 
     # Renderer accessibility tree (composer exposure to OS dictation/IME
     # tools, #118271/#92607) defaults to ON inside the app; bridge only the

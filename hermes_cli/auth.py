@@ -1035,7 +1035,7 @@ def _merge_disk_cooldown_state(
         from agent.credential_pool_selection import with_disk_status
         cleared_ts = _parse_absolute_timestamp(disk_entry.get("status_cleared_at")) or 0.0
         if cleared_ts > (_parse_absolute_timestamp(entry.get("status_cleared_at")) or 0.0):
-            reset_fields = ("model_cooldowns", "model_cooldown_kinds", "status_cleared_at")
+            reset_fields = ("model_cooldowns", "model_cooldown_kinds", "status_cleared_at", "model_cooldown_provider_dated")
             entry = {**entry, **{f: disk_entry.get(f) for f in reset_fields}}
         merged, reauthed = merge_row_model_cooldowns(entry, disk_entry, base_fingerprint)
 

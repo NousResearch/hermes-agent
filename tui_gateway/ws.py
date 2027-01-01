@@ -132,8 +132,10 @@ _WS_OWNER_READ_METHODS = frozenset({
 # What may leave the ordered chain (``_WSDispatchLanes._place``): requests that name one chat this authority
 # owns and can neither save a default nor change the connection or another chat, so only that chat's
 # frames wait for them. Anything not listed, new methods included, keeps main's order. Besides these: a
-# manual compress and a slash command that only reads or only changes this chat's goal or loop, which may wait
-# for a model (``/goal draft``) (``_harmless``). Turns and reopens read the profile's settings, so all of them still wait for the chain's newest possible change (``_WS_CHANGES`` in ``last``).
+# manual compress, a chat's own picks (``_WS_CHAT_MUTATIONS``) and a slash command that only reads or only
+# changes this chat's goal or loop, which may wait for a model (``/goal draft``) (``_harmless``). Turns and
+# reopens read the profile's settings, so all of them still wait for the chain's newest possible change
+# (``_WS_CHANGES`` in ``last``).
 _WS_CHAT_METHODS = frozenset({
     "prompt.submit",  # admits into this chat's queue
     "shell.exec",  # one captured ``!cmd`` in this chat's folder
@@ -142,6 +144,9 @@ _WS_CHAT_METHODS = frozenset({
     "rollback.file_restore",  # one file in this chat's folder; may wait for the checkpoint store
     "session.control",  # this chat's goal, loop or heartbeat, as /goal and /loop (``_WS_AUTOMATION_COMMANDS``)
 })
+# ``session.mutate`` operations that rewrite only the named chat's own frozen policy. They can wait a minute on a
+# provider, an MCP server or a git call; the others touch the session list or another chat and keep the chain.
+_WS_CHAT_MUTATIONS = frozenset({"model", "reasoning", "workspace", "editor_mcp", "edit_policy"})
 _WS_CHANGES = object()
 # With its session id, the key in ``last`` of what may change one chat's goal, loop or heartbeat, and of the
 # reads of them. A client opens a chat with that read, and shows its controls as unavailable once it misses
@@ -212,10 +217,16 @@ def _answers_open_request(req: Any) -> bool:
     return isinstance(req, dict) and (req.get("method") in _WS_ANSWER_METHODS or is_response_frame(req))
 
 
+def _mutation(req: Any) -> str | None:
+    """The operation of a ``session.mutate`` request."""
+    params = req.get("params") if isinstance(req, dict) and req.get("method") == "session.mutate" else None
+    operation = params.get("operation") if isinstance(params, dict) else None
+    return operation if isinstance(operation, str) else None
+
+
 def _starts_compress(req: Any) -> bool:
     """A manual compress: the one mutation that waits for a model (its summary takes minutes)."""
-    params = req.get("params") if isinstance(req, dict) and req.get("method") == "session.mutate" else None
-    return isinstance(params, dict) and params.get("operation") == "compress"
+    return _mutation(req) == "compress"
 
 
 def _harmless(req: Any, method: Any, params: dict) -> bool:
@@ -223,7 +234,7 @@ def _harmless(req: Any, method: Any, params: dict) -> bool:
     if method == "session.resume" and not params.keys().isdisjoint({"title", "latest"}):
         return False  # opens another chat than the one named, maybe an unloaded one
     if method not in ("slash.exec", "command.dispatch"):
-        return method in _WS_CHAT_METHODS or _starts_compress(req)
+        return method in _WS_CHAT_METHODS or _starts_compress(req) or _mutation(req) in _WS_CHAT_MUTATIONS
     name, verdict = _slash(method, params)
     return verdict == "read" or name in _WS_AUTOMATION_COMMANDS
 
@@ -816,7 +827,9 @@ class _WSDispatchLanes:
         # A session list writes nothing; one by title may restore the chat it finds.
         reads = "title" not in params if method == "session.list" else (
             self._concurrent_read(req, method) and self._runs_beside(req, method))
-        holds = {sid} if harmless else {sid, None} if reads else {sid, None, _WS_CHANGES}
+        # What a client polls of a chat whose pick is running waits for it, and must not hold the others meanwhile.
+        own = harmless or (reads and sid and self._picking(sid))
+        holds = {sid} if own else {sid, None} if reads else {sid, None, _WS_CHANGES}
         if sid and not reads and _changes_controls(req, method, params):
             holds.add(controls)
         waits = {self.last[key] for key in holds | {_WS_CHANGES} if key in self.last}
@@ -829,6 +842,11 @@ class _WSDispatchLanes:
                 return waits - newest | open_waits, holds - {sid}
         # A manual compress and what queues behind it hold only their own chat: the summary takes minutes.
         return waits, holds & {sid, controls} if summary or _starts_compress(req) else holds
+
+    def _picking(self, sid: str) -> bool:
+        """Is one of the chat's own picks (``_WS_CHAT_MUTATIONS``) unfinished?"""
+        return any(_mutation(req) in _WS_CHAT_MUTATIONS and self._params(req).get("session_id") == sid
+                   for req in self.frames.values())
 
     def _owned(self, req: Any, params: dict) -> bool:
         """The chat *req* names is live on the authority dispatch routes it to: a sibling profile's when
@@ -1066,13 +1084,15 @@ class _WSDispatchLanes:
         is_control = stage == "control_pending.put"
         oldest = next(iter(self.frames.values()), None)  # running: it waits for nothing older
         serial_req = (oldest.get("id"), oldest.get("method")) if isinstance(oldest, dict) else None
+        operation = None if is_control else _mutation(oldest)
+        change = f" operation={operation} session_id={self._params(oldest).get('session_id')}" if operation else ""
         active_req = self.active_control_req if is_control else serial_req
         queue_depth = self.control_pending.qsize() if is_control else self.pending.qsize()
         head_id, head_method = active_req if active_req is not None else (None, None)
         _log.warning(
             "ws dispatch lane stalled peer=%s stage=%s elapsed=%.2fs queue_depth=%d "
-            "head_method=%s head_id=%s — closing",
-            self.peer, stage, elapsed, queue_depth, head_method, head_id,
+            "head_method=%s%s head_id=%s — closing",
+            self.peer, stage, elapsed, queue_depth, head_method, change, head_id,
         )
         self._fail()
         if self.transport is not None:

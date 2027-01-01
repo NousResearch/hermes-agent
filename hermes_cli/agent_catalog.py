@@ -286,7 +286,7 @@ def _reviewed_plugins(
         if live
         else plugin_catalog.cached_removed_entries()
     )
-    result = []
+    items = []
     cached = None
     for plugin in plugins:
         # Avoid loading thousands of unrelated entries on every offline card read.
@@ -298,8 +298,23 @@ def _reviewed_plugins(
         )
         if not item or item.name != plugin.name:
             if cached is None:
-                cached = {p.name: p for p in plugin_catalog.load_catalog_cached() or []}
+                # A live read accepts the copy Setup reads, up to a day old after a failed refresh.
+                entries = (
+                    plugin_catalog.load_catalog_live()
+                    if live
+                    else plugin_catalog.load_catalog_cached()
+                )
+                cached = {p.name: p for p in entries or []}
             item = cached.get(plugin.name)
+        items.append(item)
+    if live and not all(items):
+        # A fresh copy can predate the plugin. Look once more, and judge every plugin by that copy.
+        plugin_catalog.fetch_live_catalog(force=True)
+        removed = plugin_catalog.resolved_removed_entries()
+        cached = {p.name: p for p in plugin_catalog.load_catalog_live()}
+        items = [item or cached.get(p.name) for p, item in zip(plugins, items)]
+    result = []
+    for plugin, item in zip(plugins, items):
         if not item and keep_unknown:
             if plugin_catalog.match_removed(plugin.name, removed):
                 raise ValueError("Plugin is not in the reviewed catalog")

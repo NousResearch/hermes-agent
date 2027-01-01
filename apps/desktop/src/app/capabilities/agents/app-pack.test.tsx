@@ -284,7 +284,13 @@ it.each([
   expect(actions.verifyInstall).toHaveBeenCalledExactlyOnceWith(owner, plugin, outcome)
 })
 
-it.each([true, false])('only reminds about missing keys on leaving unfinished setup (save: %s)', async save => {
+it.each([
+  [true, false],
+  [false, false],
+  [true, true],
+  [false, true]
+])('only reminds about missing keys on leaving unfinished setup (save: %s, catalog moved: %s)', async (save, moved) => {
+  const later = moved ? { ref: 'b'.repeat(40), installedRef: ref, acceptedInstall: true } : {}
   const view = render(<AppPack {...props} />)
   click(c.review)
   await screen.findByText('Post cards')
@@ -292,7 +298,7 @@ it.each([true, false])('only reminds about missing keys on leaving unfinished se
   click('Install')
   await waitFor(() => expect(actions.refresh).toHaveBeenCalledWith(owner))
   const item = { ...plugin, status: 'needsCredentials', action: 'configure', missingEnv: ['ART_KEY'] } as const
-  view.rerender(<AppPack {...props} dependencies={[item]} />)
+  view.rerender(<AppPack {...props} dependencies={[save ? item : { ...item, ...later }]} />)
   const warnings = () => $notifications.get().filter(note => note.kind === 'warning')
   expect.soft(warnings().map(note => note.message)).toEqual(['Other warning'])
   if (save) {
@@ -304,7 +310,7 @@ it.each([true, false])('only reminds about missing keys on leaving unfinished se
     await waitFor(() => expect(screen.queryByPlaceholderText('ART_KEY')).toBeNull())
     click('Done')
     await waitFor(() => expect(actions.refresh).toHaveBeenCalledTimes(2))
-    view.rerender(<AppPack {...props} dependencies={[{ ...plugin, status: 'ready', action: undefined }]} />)
+    view.rerender(<AppPack {...props} dependencies={[{ ...plugin, ...later, status: 'ready', action: undefined }]} />)
     expect(screen.getByText('1 of 1 set up')).toBeTruthy()
     expect.soft(warnings().map(note => note.message)).toEqual(['Other warning'])
   }
@@ -312,6 +318,7 @@ it.each([true, false])('only reminds about missing keys on leaving unfinished se
   if (save) {
     expect(warnings().map(note => note.message)).toEqual(['Other warning'])
   } else {
+    expect(warnings().filter(note => note.message.includes('ART_KEY'))).toHaveLength(1)
     warnings()
       .find(note => note.message.includes('ART_KEY'))
       ?.action?.onClick()

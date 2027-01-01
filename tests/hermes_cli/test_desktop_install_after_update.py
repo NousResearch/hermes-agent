@@ -232,8 +232,13 @@ def test_staging_left_after_the_final_rename_is_removed_by_the_next_run(rebuilt,
 def test_staging_left_by_the_in_app_updater_is_removed(rebuilt, tmp_path):
     """scripts/desktop-update/swap-selftest.sh pins the same folder on the hand-off's side."""
     app = _bundle(tmp_path / "Applications", b"rebuilt")
-    (app.parent / ".Hermes.app.hermes-update-new").mkdir()
+    staging = app.parent / ".Hermes.app.update-new"
+    (staging / "Hermes.app").mkdir(parents=True)
 
+    main_desktop._install_rebuilt_macos_bundles(rebuilt, [app], running=set())
+    assert (staging / "Hermes.app").is_dir()  # a copy in progress stays
+
+    (staging / "Hermes.app").rmdir()
     assert main_desktop._install_rebuilt_macos_bundles(rebuilt, [app], running=set()) == ([], [])
     assert list(app.parent.iterdir()) == [app]
 

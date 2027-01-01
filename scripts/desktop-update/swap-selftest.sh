@@ -182,8 +182,8 @@ swap_st_staged_name() {
   staged="$(cat "$SWAP_ST_ROOT/staged" 2>/dev/null)"
   [ "${staged##*/}" = Hermes.app ] || { swap_st_fail "the new bundle was staged as '${staged##*/}'"; return; }
   # hermes_cli/macos_app_swap clears this folder when the hand-off dies after installing.
-  [ "$staged" = "$root/Applications/.Hermes.app.hermes-update-new/Hermes.app" ] \
-    || { swap_st_fail "staged outside the shared folder: $staged"; return; }
+  [ "$staged" = "$root/Applications/.Hermes.app.update-new/Hermes.app" ] \
+    || { swap_st_fail "staged outside the folder the CLI clears: $staged"; return; }
   [ "$(swap_st_digest "$root/Applications/Hermes.app")" = "$SWAP_ST_NEW" ] \
     || { swap_st_fail "the new bundle was not installed"; return; }
   [ "$(ls -A "$root/Applications")" = Hermes.app ] \

@@ -610,13 +610,13 @@ linux_gate() {
   GATE=manual GATE_MSG="Update complete, but the rebuilt app can't relaunch itself (its sandbox helper needs root ownership). Reopen Hermes to finish."
 }
 
-mac_stage_dir() { # bundle path -> hidden folder beside it for the staged copy; hermes_cli/macos_app_swap shares it
-  printf '%s/.%s.hermes-update-new' "${1%/*}" "${1##*/}"
+mac_stage_dir() { # bundle path [suffix] -> hidden folder beside it, which holds the staged copy
+  printf '%s/.%s.%s' "${1%/*}" "${1##*/}" "${2:-update-new}"
 }
 
 MAC_LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-mac_stage_drop() { # bundle path -- nonzero when there was nothing to remove
-  local stage; stage="$(mac_stage_dir "$1")"
+mac_stage_drop() { # bundle path [suffix] -- nonzero when there was nothing to remove
+  local stage; stage="$(mac_stage_dir "$@")"
   [ -e "$stage" ] || [ -L "$stage" ] || return 1
   # Launchers register the copy while it is written, and the record outlives the folder.
   [ ! -x "$MAC_LSREGISTER" ] || run_bounded 15 "$MAC_LSREGISTER" -u "$stage/${1##*/}" >/dev/null 2>&1
@@ -624,8 +624,8 @@ mac_stage_drop() { # bundle path -- nonzero when there was nothing to remove
 }
 
 mac_bundle_recover() { # bundle path -- finish or roll back an interrupted swap
-  # Start-of-run recovery for BOTH bundle swappers (this script's .old, `hermes desktop`'s
-  # .hermes-update-old, their staging folder and older releases' .new copies). The update marker serialises
+  # Start-of-run recovery for BOTH bundle swappers (this script's .old/.update-new and
+  # `hermes desktop`'s .hermes-update-old/-new, plus older releases' .new). The update marker serialises
   # swappers, so anything left here belongs to a dead run. A missing bundle
   # with its aside copy present means the swap died between its two renames:
   # put the previous app back (the staged copy may be partial). A present
@@ -647,7 +647,9 @@ mac_bundle_recover() { # bundle path -- finish or roll back an interrupted swap
       rm -rf "$staged" 2>/dev/null && log "removed a leftover $staged"
     fi
   done
-  if mac_stage_drop "$target"; then log "removed a leftover $(mac_stage_dir "$target")"; fi
+  for staged in update-new hermes-update-new; do
+    if mac_stage_drop "$target" "$staged"; then log "removed a leftover $(mac_stage_dir "$target" "$staged")"; fi
+  done
 }
 
 # Test seams of mac_swap, inert in a real run: --self-test-swap-interrupt

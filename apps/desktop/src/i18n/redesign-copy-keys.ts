@@ -39,6 +39,7 @@ import { libraryTextCopy } from '@/app/library/library-text-copy'
 import { pageFrameCopy } from '@/app/overlays/page-frame-copy'
 import { designSystemCopy } from '@/app/redesign/design-system/design-system-copy'
 import { portalStatusBarCopy } from '@/app/redesign/portal-status-bar-copy'
+import { routineAskCopy } from '@/app/routines/routine-ask-copy'
 import { routinesCopy } from '@/app/routines/routines-copy'
 import { appearanceAdvancedCopy } from '@/app/settings/appearance-advanced-copy'
 import { readingWidthLabels } from '@/app/settings/appearance-advanced-copy'
@@ -97,6 +98,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   rareFieldsCopy,
   readingWidthLabels,
   redesignNavigationCopy,
+  routineAskCopy,
   routinesCopy,
   settingDirectiveCopy,
   settingsHomeCopy,

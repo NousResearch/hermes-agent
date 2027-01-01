@@ -183,6 +183,40 @@ def login_inherited_from_root(provider_id: str) -> bool:
         _load_global_auth_store(), provider_id, pool=not pool_is_per_profile(provider_id))
 
 
+def profile_inherits_login(
+    home: str | Path, provider_id: str, *, require_root: bool = True
+) -> bool:
+    """Whether the profile at ``home`` shows the default profile's *provider_id* login.
+
+    *require_root*: also require root to still hold the login. An ``ABSENT`` withdrawal drops
+    that entry, so a profile that borrows it is matched by its own empty store instead.
+    """
+    from agent.runtime_scope import bind_profile_scope
+
+    slug = (provider_id or "").strip().lower()
+    if slug == "anthropic" and (Path(home) / ".anthropic_oauth.json").is_file():
+        return False
+    try:
+        with bind_profile_scope(home, hydrate_secrets=False, defer_terminal=True):
+            if require_root:
+                return inherits_health_login(slug)
+            from hermes_cli.auth import _global_auth_file_path, _load_auth_store, pool_is_per_profile
+
+            return (
+                _global_auth_file_path() is not None
+                and not pool_is_per_profile(slug)
+                and not store_holds_login(_load_auth_store(), slug)
+            )
+    except SystemExit as exc:
+        from hermes_cli.config_backend import ConfigBackendUnavailable
+
+        if not isinstance(exc, ConfigBackendUnavailable):
+            raise
+        return False
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
+
+
 def lent_row_ids(provider_id: str, entries: list[PooledCredential], read: Mapping[str, str]) -> frozenset[str]:
     """Ids of the pool *entries* that are the default profile's, in a profile whose store has no rows for
     *provider_id*. *read*: row id -> token as read through the root fallback, before this profile's own sources
@@ -219,3 +253,18 @@ def reads_default_profile_login(provider_id: str) -> bool:
         return login_inherited_from_root(provider_id)
     entries.sort(key=lambda entry: entry.priority)
     return (eligible_pool_entries(entries) or entries)[0].id in lent_row_ids(provider_id, entries, read)
+
+
+def inherits_health_login(provider_id: str) -> bool:
+    """Whether the login the bound profile uses for *provider_id* is the default profile's.
+
+    Anthropic additionally requires the profile to actually read root's login: a profile with its
+    own ``.anthropic_oauth.json`` or ``ANTHROPIC_TOKEN`` in its ``.env`` keeps its own health even
+    while root also holds an Anthropic login.
+    """
+    from hermes_constants import get_hermes_home
+
+    slug = (provider_id or "").strip().lower()
+    if slug == "anthropic" and (get_hermes_home() / ".anthropic_oauth.json").is_file():
+        return False
+    return login_inherited_from_root(slug) and (slug != "anthropic" or reads_default_profile_login(slug))

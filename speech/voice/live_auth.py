@@ -110,6 +110,22 @@ class VendorUnreachable(VendorRefusal):
         super().__init__(0, detail)
 
 
+def read_json_object(response: Any, engine: str) -> dict[str, Any]:
+    """The JSON object a vendor's 2xx answer carries.
+
+    A body that is not one is the vendor's failure, never the caller's: raise ``RuntimeError`` (the
+    route's 502) rather than let a decode error (``ValueError``, which the route reads as a 400) or
+    an ``AttributeError`` on the wrong shape escape.
+    """
+    try:
+        payload = json.loads(response.read().decode("utf-8"))
+    except ValueError as exc:  # JSONDecodeError, or UnicodeDecodeError for bytes that are not UTF-8
+        raise RuntimeError(f"{engine} sent a response that is not readable JSON ({exc})") from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"{engine} sent a {type(payload).__name__} where a JSON object was expected")
+    return payload
+
+
 def auth_preference(section: dict[str, Any], modes: tuple[str, ...] = AUTH_MODES) -> str:
     """``voice.<engine>.auth`` among the engine's ``modes``; unset or unknown means ``auto``."""
     raw = str(section.get("auth") or "").strip().lower().replace("-", "_")

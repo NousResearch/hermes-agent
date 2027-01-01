@@ -29,6 +29,7 @@ def _apply(agent, flag: str | None, restart_count: int, response=None):
         final_response=None, retry_count=0, max_retries=MAX_RETRIES, api_call_count=1,
         restart_count=restart_count, length_continue_retries=0,
         _preflight_compression_blocked=True, _turn_exit_reason="unknown",
+        _iteration_start=(0, False), _iteration_budget_charged=True,
     )
 
 

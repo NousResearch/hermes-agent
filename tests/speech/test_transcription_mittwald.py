@@ -100,7 +100,10 @@ def test_base_url_precedence(monkeypatch, tmp_path, fake_openai, section, env_va
     audio = tmp_path / "speech.wav"
     audio.write_bytes(b"\x00" * 16)
     module, captured = fake_openai
-    monkeypatch.setattr("hermes_cli.config.get_env_value", lambda name: env_values.get(name))
+    for name in ("MITTWALD_STT_BASE_URL", "MITTWALD_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env_values.items():
+        monkeypatch.setenv(name, value)
 
     with patch.dict("sys.modules", {"openai": module}), \
          patch("speech.transcription.transcriber._load_stt_config", return_value={"mittwald": section}):

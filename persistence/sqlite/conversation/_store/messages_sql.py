@@ -70,7 +70,12 @@ DISPLAY_VISIBLE_SQL = (
     f" AND COALESCE({_sql_json_extract('display_metadata', '$.' + MODEL_ONLY_DISPLAY_METADATA_KEY)}, 0) = 0")
 
 
-_DISPLAY_META_ROW_SQL = "SELECT display_metadata FROM messages WHERE id = ? AND session_id IN ({ids})" + _DISPLAY_ACTIVE_CLAUSE
+# The addressed row first, then the message's other copies: a compaction re-inserts a message under a new row id, while
+# a client may hold the old id and a later compaction may show the old row again.
+_DISPLAY_META_ROW_SQL = (
+    "SELECT id, display_metadata FROM messages WHERE session_id IN ({ids})" + _DISPLAY_ACTIVE_CLAUSE
+    + " AND (id = ? OR (message_uid != '' AND (message_uid, role) = (SELECT message_uid, role FROM messages WHERE id = ?)))"
+      " ORDER BY id != ?")
 
 
 _DISPLAY_INDEX_MISSING_SQL = ("SELECT 1 FROM messages WHERE session_id = ?" + _DISPLAY_ACTIVE_CLAUSE

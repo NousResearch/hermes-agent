@@ -9,6 +9,7 @@
 import { useStore } from '@nanostores/react'
 import { type CSSProperties, type MouseEventHandler, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { useCloseOnBack } from '@/app/hooks/use-close-on-back'
 import { useTitlebarHeight } from '@/app/shell/use-touch-titlebar'
 import { PaneTab, PaneTabLabel, PaneTabStrip } from '@/components/ui/pane-tab'
 import { usePaneTabKeyboard } from '@/components/ui/pane-tab-keyboard'
@@ -398,6 +399,8 @@ export function NarrowOverlays() {
 
   const revealed = reveal ? collapsibles.find(p => p.id === reveal.id) : undefined
   const sides = [...new Set(collapsibles.map(sideOf))]
+  const closeReveal = useCallback(() => setReveal(null), [])
+  useCloseOnBack(revealed !== undefined, closeReveal)
 
   // Size the overlay the way the pane's zone is sized while docked: declared
   // width refined by the user's drag override (fixedTrackSize), so a pane the

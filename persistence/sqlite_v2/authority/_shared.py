@@ -4,7 +4,8 @@ keyed by, the compression relatives of a session, and the idle guard every hando
 A turn lease is keyed by the conversation: the root reached by walking up continuation links while the parent was ended
 by compression and the child is no ``tool`` or ``subagent`` row (a branch, delegation or reset child stands alone). The
 walk reads each parent's end reason as it stands now. A session's compression relatives are the sessions one such edge
-away, either direction, expanded to a fixed point (capped).
+away, either direction, expanded to a fixed point. Each walk ends at a session it already visited, so a malformed cycle
+cannot loop. The key walk has no length limit; the relatives walk is bounded by ``CHAIN_CAP`` steps.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from process_identity import holder_process_is_dead
 
 from .. import sql_registry
 from .._backend import translated
-from .._lineage import MAX_DEPTH
+from .._lineage import CHAIN_CAP
 
 __all__ = [
     "CONVERSATION_KEY_REASON", "LEDGER_PATIENCE_S", "compression_relatives", "conversation_key", "conversation_key_of",
@@ -39,23 +40,25 @@ def conversation_key_of(raw: str) -> str:
     chain seeded by the session the id names (an id naming no session is its own seed; the seed is the stored id, so
     its text form is the row's), so a statement keyed by the conversation costs no separate resolve or walk. The CTE
     sits inside the subquery, so a keyed UPDATE still starts with ``UPDATE`` (sqlite3 reports a rowcount only for a
-    statement that does)."""
-    return f"""(WITH RECURSIVE key_up(id, depth) AS (
-            SELECT COALESCE((SELECT ks.id FROM sessions ks WHERE ks.id = {raw}), {raw}), 0
-            UNION ALL
-            SELECT l.from_session_id, key_up.depth + 1 FROM key_up
+    statement that does). The walk's queue holds one session at a time, so its rows come in chain order and the last one
+    is the root; UNION drops a session already visited, which ends a malformed cycle before it repeats. There is no
+    length limit, as in the current store's ``_session_turn_lease_key_on_conn``: a cut walk would split the key."""
+    return f"""(WITH RECURSIVE key_up(id) AS (
+            SELECT COALESCE((SELECT ks.id FROM sessions ks WHERE ks.id = {raw}), {raw})
+            UNION
+            SELECT l.from_session_id FROM key_up
               CROSS JOIN links l ON l.session_id = key_up.id
               CROSS JOIN sessions c ON c.id = key_up.id
               CROSS JOIN sessions p ON p.id = l.from_session_id
             WHERE l.kind = 'continuation' AND p.end_reason = 'compression'
-              AND c.created_via NOT IN {_STANDALONE_SOURCES} AND key_up.depth < {MAX_DEPTH})
-        SELECT id FROM key_up ORDER BY depth DESC LIMIT 1)"""
+              AND c.created_via NOT IN {_STANDALONE_SOURCES})
+        SELECT last_value(id) OVER () FROM key_up LIMIT 1)"""
 
 
 #: The plan-gate reason of every statement embedding :func:`conversation_key_of`.
 CONVERSATION_KEY_REASON = ("recursive walk up one compression chain by the links primary key, seeded by one primary-key "
-                           "resolve; the queue holds the chain only (at most MAX_DEPTH rows), so its scan and the final "
-                           "sort are bounded by the chain length")
+                           "resolve; the queue holds the chain's sessions only, each once, so its scan is bounded by the "
+                           "chain length")
 
 _CONVERSATION_KEY = sql_registry.declare(
     "authority.conversation_key", "hot read",
@@ -66,30 +69,31 @@ _CONVERSATION_KEY = sql_registry.declare(
 
 # Every session a chain of compression edges joins to the seeds (the JSON array), either direction, in one walk: each
 # step goes up to the compression parent or down to the continuation children, never straight back to the session it
-# came from (``prev``), so a linear chain is walked once per seed. The depth cap matches the old frontier loop's.
+# came from (``prev``). UNION drops a step already taken, so walks that meet share the rest and a cycle ends. The steps
+# are returned; ``compression_relatives`` follows them from the seeds, CHAIN_CAP rounds at most.
 _COMPRESSION_RELATIVES = sql_registry.declare(
     "authority.compression_relatives", "hot read",
-    f"""WITH RECURSIVE rel(id, prev, depth) AS (
-            SELECT j.value, NULL, 0 FROM json_each(?1) j
+    f"""WITH RECURSIVE rel(id, prev) AS (
+            SELECT j.value, NULL FROM json_each(?1) j
             UNION
-            SELECT l.from_session_id, rel.id, rel.depth + 1 FROM rel
+            SELECT l.from_session_id, rel.id FROM rel
               CROSS JOIN links l ON l.session_id = rel.id
               CROSS JOIN sessions c ON c.id = l.session_id
               CROSS JOIN sessions p ON p.id = l.from_session_id
             WHERE l.kind = 'continuation' AND p.end_reason = 'compression'
               AND c.created_via NOT IN {_STANDALONE_SOURCES}
-              AND l.from_session_id IS NOT rel.prev AND rel.depth < {MAX_DEPTH}
+              AND l.from_session_id IS NOT rel.prev
             UNION
-            SELECT l.session_id, rel.id, rel.depth + 1 FROM rel
+            SELECT l.session_id, rel.id FROM rel
               CROSS JOIN sessions p ON p.id = rel.id
               CROSS JOIN links l ON l.from_session_id = p.id AND l.kind = 'continuation'
               CROSS JOIN sessions c ON c.id = l.session_id
             WHERE p.end_reason = 'compression' AND c.created_via NOT IN {_STANDALONE_SOURCES}
-              AND l.session_id IS NOT rel.prev AND rel.depth < {MAX_DEPTH})
-        SELECT DISTINCT id FROM rel WHERE id IS NOT NULL""",
+              AND l.session_id IS NOT rel.prev)
+        SELECT prev, id FROM rel WHERE prev IS NOT NULL""",
     reason="the json_each seed is the few lineage ids the caller holds; every step seeks links by primary key or "
-           "links_from, so the queue holds the seeds' compression chains only (at most MAX_DEPTH hops each) and the "
-           "DISTINCT is over that set",
+           "links_from, so the queue and its final scan hold the seeds' compression chains only, each "
+           "step once",
     expect="SEARCH l USING",
 )
 
@@ -138,12 +142,21 @@ def conversation_key(conn: Any, session_id: str) -> str:
 
 def compression_relatives(conn: Any, session_ids: Iterable[str]) -> set[str]:
     """``session_ids`` with every session a chain of compression edges joins to them, either direction (one
-    statement; none for no ids)."""
+    statement; none for no ids). ``storage_unavailable`` when CHAIN_CAP rounds of steps do not reach the end, as the
+    current store's ``runtime_lineage`` refuses."""
     found = {sid for sid in session_ids if sid}
     if not found:
         return found
-    found.update(row[0] for row in conn.execute(_COMPRESSION_RELATIVES, (json.dumps(sorted(found)),)).fetchall())
-    return found
+    steps: dict[str, list[str]] = {}
+    for prev, sid in conn.execute(_COMPRESSION_RELATIVES, (json.dumps(sorted(found)),)).fetchall():
+        steps.setdefault(prev, []).append(sid)
+    frontier = set(found)
+    for _ in range(CHAIN_CAP):
+        frontier = {sid for prev in frontier for sid in steps.get(prev, ())} - found
+        if not frontier:
+            return found
+        found |= frontier
+    raise AuthorityRefusal("storage_unavailable")
 
 
 def idle_refusal(conn: Any, session_ids: Iterable[str], *, now: Optional[float] = None) -> Optional[str]:

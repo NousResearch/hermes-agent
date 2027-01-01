@@ -1,14 +1,15 @@
 """sqlite-v2 ``state_meta`` and ``health``: the plain key/value door on ``state_meta`` with its compare-and-set
 ``replace`` and rowid-ordered ``list_prefix``, the health facade on a handle, their statement budgets and their access
-paths."""
+paths; and the engine's own rules a handle relies on (lineage walks, the usage buffer, the registry, the schema guards)."""
 
 from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 import pytest
 
@@ -16,8 +17,9 @@ import persistence_assembly
 from persistence import PermanentStoreError, PersistenceError
 from persistence.core.health import StorageHealth, StorageState
 from persistence.housekeeping.state_meta import StateMetaEntry, StateMetaRepository
-from persistence.sqlite_v2 import _holder, _registry, health, sql_registry
+from persistence.sqlite_v2 import _holder, _lineage, _registry, health, sql_registry
 from persistence.sqlite_v2._backend import SQLiteV2Backend, SQLiteV2Store
+from persistence.sqlite_v2.authority import _shared
 from persistence.sqlite_v2.housekeeping import state_meta
 from tests.persistence_sqlite_v2 import statement_counting
 
@@ -76,6 +78,19 @@ def _rows(home: Path) -> list[tuple]:
         return conn.execute("SELECT rowid, key, value, updated_at FROM state_meta ORDER BY rowid").fetchall()
     finally:
         conn.close()
+
+
+def _add_chain(conn: Any, ids: list[str]) -> None:
+    """A sqlite-v2 compression chain, oldest first; the last session is live."""
+    conn.execute("INSERT INTO principals(id, kind, created_at) VALUES ('p', 'person', 1)")
+    last = len(ids) - 1
+    conn.executemany(
+        "INSERT INTO sessions(id, owner_principal_id, created_via, created_at, ended_at, end_reason) "
+        "VALUES (?, 'p', 'cli', ?, ?, ?)",
+        [(sid, i, None if i == last else i, None if i == last else "compression") for i, sid in enumerate(ids)])
+    conn.executemany(
+        "INSERT INTO links(session_id, kind, from_session_id, created_at) VALUES (?, 'continuation', ?, ?)",
+        [(ids[i], ids[i - 1], i) for i in range(1, len(ids))])
 
 
 # ------------------------------------------------------------------ wiring
@@ -316,3 +331,44 @@ def test_usage_queued_before_close_is_written_by_close(tmp_path: Path):
     with sqlite3.connect(tmp_path / "state.db") as conn:
         assert conn.execute("SELECT input_tokens FROM usage").fetchall() == [(7,)]
     conn.close()
+
+
+# ------------------------------------------------------------------ lineage walks
+
+def test_a_long_chain_keeps_one_key_and_shows_its_live_lease(store: SQLiteV2Store):
+    ids = [f"s{i}" for i in range(200)]
+    now = time.time()
+    with store.holder().write_txn() as conn:
+        _add_chain(conn, ids)
+        conn.execute("INSERT INTO leases(session_id, resource, holder, acquired_at, expires_at) "
+                     "VALUES ('s0', 'turn', 'someone', ?, ?)", (now, now + 300))
+    with store.holder().read() as conn:
+        assert {
+            "key": _shared.conversation_key(conn, "s199"),
+            "refusal": _shared.idle_refusal(conn, ["s199"]),
+            "lineage": list(_lineage.lineage_session_ids(conn, "s199")),
+            "relatives": _shared.compression_relatives(conn, ["s199"]),
+        } == {"key": "s0", "refusal": "session_busy", "lineage": ids, "relatives": set(ids)}
+
+
+def test_a_capped_walk_stops_after_1000_steps(store: SQLiteV2Store):
+    ids = [f"s{i}" for i in range(1002)]
+    with store.holder().write_txn() as conn:
+        _add_chain(conn, ids)
+    with store.holder().read() as conn:
+        assert list(_lineage.lineage_session_ids(conn, "s1001")) == ids[1:]
+        assert list(_lineage.lineage_session_ids(conn, "s0")) == ids[:-1]
+        assert _shared.compression_relatives(conn, ["s999"]) == set(ids)
+        with pytest.raises(PersistenceError, match="storage_unavailable"):
+            _shared.compression_relatives(conn, ["s1000"])
+
+
+def test_a_cycle_of_continuations_ends_every_walk(store: SQLiteV2Store):
+    with store.holder().write_txn() as conn:
+        _add_chain(conn, ["a", "b"])
+        conn.execute("UPDATE sessions SET ended_at = 1, end_reason = 'compression' WHERE id = 'b'")
+        conn.execute("INSERT INTO links(session_id, kind, from_session_id, created_at) VALUES ('a', 'continuation', 'b', 2)")
+    with store.holder().read() as conn:
+        assert _shared.conversation_key(conn, "a") == "b"
+        assert _lineage.lineage_session_ids(conn, "a") == ("b", "a")
+        assert _shared.compression_relatives(conn, ["a"]) == {"a", "b"}

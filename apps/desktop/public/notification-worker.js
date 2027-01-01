@@ -284,6 +284,11 @@ async function recordedNotifierTab(notifierId) {
 // An update takes over at once: there is no page state to hand over.
 self.addEventListener('install', () => self.skipWaiting())
 
+// Browsers only offer to install the Webapp once a service worker answers `fetch`. This worker
+// deliberately serves no page (it must never hand back a stale shell after an update), so the
+// handler is a pass-through: it does not call respondWith and the browser fetches as usual.
+self.addEventListener('fetch', () => {})
+
 self.addEventListener('message', event => {
   if (event.data?.type !== CLIENT_ID_QUERY) {
     return

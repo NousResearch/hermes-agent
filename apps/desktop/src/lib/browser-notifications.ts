@@ -342,9 +342,12 @@ export function installBrowserNotifications(base: string, profile: () => null | 
     messageListenerTarget = navigator.serviceWorker
   }
 
-  if (browserNotificationPermission() === 'granted') {
-    void notificationWorker().then(reg => (reg ? resolveClientId(reg) : null))
-  }
+  // Register on every load: the browser offers to install the Webapp only while a service
+  // worker with a `fetch` handler is registered, and that has to hold before the user ever
+  // turns notifications on. Idempotent (workerRegistration is memoised).
+  void notificationWorker().then(reg =>
+    reg && browserNotificationPermission() === 'granted' ? resolveClientId(reg) : null
+  )
 }
 
 export interface BrowserNotifyPayload {

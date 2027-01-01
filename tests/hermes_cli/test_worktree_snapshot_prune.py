@@ -61,7 +61,7 @@ def _idle(path, hours=100):
     """Age the tree AND its activity (files, HEAD, reflog) so the sweep sees it as idle."""
     stamp = time.time() - hours * 3600
     git_dir = Path(_git(["rev-parse", "--absolute-git-dir"], path))
-    for item in [*path.rglob("*"), git_dir / "HEAD", git_dir / "logs" / "HEAD", path]:
+    for item in [*path.rglob("*"), git_dir / "HEAD", git_dir / "COMMIT_EDITMSG", git_dir / "logs" / "HEAD", path]:
         if item.exists():
             os.utime(item, (stamp, stamp), follow_symlinks=False)
 
@@ -385,6 +385,51 @@ def test_prune_older_than_bounds_what_the_sweep_removes(repo, capsys):
     assert cmd_worktree(args) == 0
     assert dirty.exists() and clean.exists()
     assert _archives(repo) == []
+
+
+@pytest.mark.parametrize("by", ["sweep", "sweep without a reflog", "classic sweep", "prune --older-than 2"])
+def test_a_commit_today_keeps_a_pushed_tree_until_it_is_idle_again(repo, by):
+    """A commit in a subfolder leaves the date of the tree's own folder as it was. Taken for idle,
+    a tree in daily use lost its ignored files (``.env``, a local database) at the next start."""
+    import argparse
+
+    from hermes_cli import worktree_sweep
+    from hermes_cli.worktree_cmd import cmd_worktree
+
+    def reclaim():
+        if by.startswith("prune"):
+            cmd_worktree(argparse.Namespace(repo=str(repo), worktree_action="prune", dry_run=False, json=True,
+                                            older_than=2, trees_only=True, branches_only=False))
+        else:
+            worktree_ops._prune_stale_worktrees(str(repo))
+
+    if by == "classic sweep":
+        _set_worktrees_config("worktrees:\n  archive_dirty: false\n")
+    if by == "sweep without a reflog":
+        _git(["config", "core.logAllRefUpdates", "false"], repo)
+    wt = _tree(repo, "lane-pushed")
+    (_mkdirs(wt / "src") / "app.py").write_text("v = 1\n", encoding="utf-8")
+    _git(["add", "src"], wt)
+    _idle(wt)
+    _git(["commit", "-qm", "today"], wt)
+    _git(["push", "-q", "origin", "HEAD"], wt)
+
+    reclaim()
+    assert wt.exists()
+    assert worktree_sweep.plan_sweep(str(repo))[0].age_hours < 1  # what ``prune --dry-run`` shows
+    _idle(wt)
+    reclaim()
+    assert not wt.exists()
+
+
+def test_git_gc_does_not_make_an_idle_tree_look_used(repo, monkeypatch):
+    """``git gc`` rewrites the reflog of every worktree, so that file's date is no sign of work."""
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{int(time.time()) - 100 * 3600} +0000")
+    wt = _tree(repo, "lane-merged")
+    _idle(wt)
+    _git(["gc", "-q"], repo)
+    worktree_ops._prune_stale_worktrees(str(repo))
+    assert not wt.exists()
 
 
 def test_archive_dirty_false_keeps_the_classic_never_delete_dirty_pruner(repo):

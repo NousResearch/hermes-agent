@@ -268,7 +268,7 @@ def plan_sweep(repo_root: str, max_age_hours: int = 24, settings: Optional[dict]
         if not entry.is_dir() or entry.name in doomed_names:
             continue
         try:
-            age = (now - entry.stat().st_mtime) / 3600
+            age = (now - ops.tree_last_used(entry)) / 3600
         except OSError:
             continue
         kanban = re.match(r"^t_[0-9a-f]+$", entry.name)

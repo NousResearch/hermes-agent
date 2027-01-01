@@ -811,6 +811,8 @@ export const zhHant: Translations = {
     badgeVerified: "已驗證",
     disclosure: "揭露：",
     lazyInstallsOff: "自動安裝外掛已關閉（security.allow_lazy_installs）。",
+    pluginNeedsPackage: (module: string) => `此外掛需要 Python 套件 ${module}，但尚未安裝。請更新或重新安裝外掛，然後重新啟動閘道。`,
+    pluginNotLoaded: "無法載入此外掛。原因請查看閘道日誌。",
     run: "執行：",
     install: "安裝",
     installing: "正在安裝…",

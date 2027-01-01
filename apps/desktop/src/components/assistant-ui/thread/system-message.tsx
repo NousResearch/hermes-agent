@@ -1,6 +1,7 @@
 import { MessagePrimitive, useAuiState } from '@assistant-ui/react'
+import type { ReplySegment, ReplyStyle } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type FC, useCallback, useRef, useState } from 'react'
+import { type FC, Fragment, useCallback, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { failedTurnRetryAllowed } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -20,7 +21,7 @@ import { ToolIcon } from '@/components/ui/tool-icon'
 import { useI18n } from '@/i18n'
 import type { FailedTurnRetry } from '@/lib/chat-messages'
 import type { ScheduledReportContent } from '@/lib/chat-messages/scheduled-report'
-import { LinkifiedText } from '@/lib/external-link'
+import { ExternalLink, LinkifiedText } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import { cn } from '@/lib/utils'
 import { $cronRunReadOnlyVerdicts, $readOnlyStoredTranscripts, isReadOnlyRuntimeId } from '@/store/read-only-transcript'
@@ -28,7 +29,10 @@ import { isWatchWindow } from '@/store/windows'
 
 const SLASH_STATUS_RE = /^slash:(?<command>\/[^\n]+)\n(?<output>[\s\S]*)$/
 const STEER_NOTE_RE = /^steer:(?<text>[\s\S]+)$/
-const REVIEW_NOTE_RE = /^review:(?<label>[^:\n]+):?\s*(?<detail>[\s\S]*)$/
+// The label ends at a colon — the backend's English summary uses an ASCII one,
+// but a localized summary may use its script's own (zh "自我改进回顾：…"). Accept
+// both, or the whole line reads as the label.
+const REVIEW_NOTE_RE = /^review:(?<label>[^:\n：]+)[：:]?\s*(?<detail>[\s\S]*)$/
 // A usage-window plan gauge exactly as the backend renders it: `[` + 10 cells of
 // `|` then spaces + `]`. Only a window plan's /usage output carries one.
 const USAGE_WINDOW_GAUGE_RE = /\[(?=[| ]{10}\])\|* *\]/
@@ -220,6 +224,50 @@ const FailedTurnRetryNotice: FC<{
   )
 }
 
+const SEGMENT_CLASS: Record<Exclude<ReplyStyle, 'link'>, string> = {
+  code: 'font-mono text-[0.9em]',
+  em: 'italic',
+  strong: 'font-semibold'
+}
+
+/** A command's answer. Styled runs come from the gateway, which knows Hermes' own words from the user's;
+ *  the text itself is never read for formatting or for links: a chat title may hold an address. */
+const SlashOutput: FC<{ className: string; segments?: readonly ReplySegment[]; text: string }> = ({
+  className,
+  segments,
+  text
+}) => {
+  if (!segments) {
+    return <LinkifiedText className={className} explicitOnly pretty={false} text={text} />
+  }
+
+  return (
+    <span className={className}>
+      {segments.map(({ style, text: run }, index) => {
+        if (style === 'link' && /^https?:\/\//.test(run)) {
+          return (
+            <ExternalLink href={run} key={index}>
+              {run}
+            </ExternalLink>
+          )
+        }
+
+        if (!style || style === 'link') {
+          return <Fragment key={index}>{run}</Fragment>
+        }
+
+        const Tag = style
+
+        return (
+          <Tag className={SEGMENT_CLASS[style]} key={index}>
+            {run}
+          </Tag>
+        )
+      })}
+    </span>
+  )
+}
+
 const SystemMessageBody: FC = () => {
   const { t } = useI18n()
   const text = useAuiState(s => messageContentText(s.message.content))
@@ -231,6 +279,8 @@ const SystemMessageBody: FC = () => {
   const scheduledReport = useAuiState(s => s.message.metadata.custom?.scheduledReport) as
     | ScheduledReportContent
     | undefined
+
+  const slashSegments = useAuiState(s => s.message.metadata.custom?.slashSegments) as ReplySegment[] | undefined
 
   const contentRefused = useAuiState(s => s.message.metadata.custom?.contentRefused as undefined | { notice?: string })
 
@@ -322,20 +372,19 @@ const SystemMessageBody: FC = () => {
       >
         <span className="font-mono text-muted-foreground/55">{slashStatus.groups.command}</span>
         {multiline ? (
-          <LinkifiedText
+          <SlashOutput
             className={cn(
               'mt-0.5 block whitespace-pre-wrap',
               tabular &&
                 'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-[calc(1.15rem*var(--conversation-meta-scale,1))]'
             )}
-            explicitOnly
-            pretty={false}
+            segments={slashSegments}
             text={output}
           />
         ) : (
           <>
             <span className="mx-1.5 text-muted-foreground/35">·</span>
-            <LinkifiedText className="whitespace-pre-wrap" explicitOnly pretty={false} text={output} />
+            <SlashOutput className="whitespace-pre-wrap" segments={slashSegments} text={output} />
           </>
         )}{' '}
         <MessageTimelineTimestamp className={cn(multiline ? 'mt-0.5 block' : 'ml-1.5')} />

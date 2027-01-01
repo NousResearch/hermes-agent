@@ -187,6 +187,8 @@ const _REDACTIONS: Array<[RegExp, string]> = [
   [/(X-Hermes-Session-Token["']?\s*[:=]\s*["']?)([^\s"'&]+)/gi, '$1<redacted>'],
   [/(Authorization["']?\s*:\s*Bearer\s+)(\S+)/gi, '$1<redacted>'],
   [/([?&](?:token|ticket)=)([^\s&"']+)/gi, '$1<redacted>'],
+  // Tailscale's browser check: the link signs in whoever opens it first.
+  [/(https:\/\/login\.tailscale\.com\/)[^\s"']+/gi, '$1<redacted>'],
   // SSH target with a non-numeric segment where a port belongs
   // (user@host:SECRET or user@host:SECRET:22). A mistyped password in the
   // host field must never reach logs / debug shares verbatim.
@@ -544,8 +546,9 @@ function classifySshError(stderr) {
   return SSH_ERROR.UNKNOWN
 }
 
-function sshErrorMessage(kind, conn, stderr?) {
+function sshErrorMessage(kind, conn, rawStderr?) {
   const host = target(conn.user, conn.host)
+  const stderr = redactSecrets(rawStderr)
 
   switch (kind) {
     case SSH_ERROR.HOST_KEY_CHANGED:
@@ -905,7 +908,10 @@ class SshConnection {
 
     if (err?.kind !== 'superseded') {
       const code = raw && typeof raw === 'object' && 'code' in raw ? String(raw.code) : '?'
-      const stderr = String(sshCloseStderr(raw)).trim().slice(-500) || '(empty)'
+      // A browser challenge can include a one-time URL even when ssh exits immediately.
+      const stderr = err.kind === SSH_ERROR.INTERACTIVE_AUTH
+        ? '(interactive check required)'
+        : String(sshCloseStderr(raw)).trim().slice(-500) || '(empty)'
 
       this._logLine(
         `connect to ${target(this.user, this.host)}:${this.port} failed ` +
@@ -961,12 +967,13 @@ class SshConnection {
       }
     }
 
-    if (await this.isAlive({ signal })) {
+    // Without a master, isAlive() would repeat the one-shot exec below and discard its error.
+    if (this._mux && (await this.isAlive({ signal }))) {
       // -O check passing is not proof the master works: a ControlPersist master
       // can survive a failed teardown with wedged channels (observed on macOS
       // after a mode switch — check succeeds, every exec times out). Verify with
       // a real exec before trusting it; on failure, evict and dial fresh.
-      if (!this._mux || (await this._verifyMuxChannel({ signal }))) {
+      if (await this._verifyMuxChannel({ signal })) {
         this._opened = true
 
         return
@@ -1196,7 +1203,10 @@ class SshConnection {
       stdio: ['pipe', 'pipe', 'pipe']
     })
 
-    const stream = createChildLineStream(child, posix ? { startMarker: EXEC_OUT_BEGIN } : {})
+    const stream = createChildLineStream(child, {
+      redact: redactSecrets,
+      startMarker: posix ? EXEC_OUT_BEGIN : undefined
+    })
     this._lineStreams.add(stream)
     stream.onClose(() => this._lineStreams.delete(stream))
 

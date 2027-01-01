@@ -31,6 +31,7 @@ import { ComboboxInput } from './combobox-input'
 import { EmptyState, Pill, SectionHeading, SettingsContent, SettingsSkeleton } from './primitives'
 import { SettingsProfileScope, useCredentialScope } from './profile-scope'
 import { SettingsCard, SettingsGroup, SettingsOverview } from './settings-card'
+import { useUnsavedProviderEdits } from './unsaved-provider-edits'
 
 interface CustomEndpointsSettingsProps {
   /** The standalone Providers page's sub-view switcher (Portal only). */
@@ -396,6 +397,15 @@ export function CustomEndpointsSettings({
   // Alias metadata from the last Test; the backend resolves a picked alias to its
   // canonical model + reasoning effort on Save (#93622).
   const [discoveredDetails, setDiscoveredDetails] = useState<CustomEndpointModelDetail[]>([])
+
+  // `makeDefault` alone is no typed text, and activating an endpoint changes it behind the form.
+  const { makeDefault: _shown, ...typed } = form
+  const saved = endpoints.find(endpoint => endpoint.id === editingId)
+  const stored = saved ? formFromEndpoint(saved) : EMPTY_FORM
+
+  useUnsavedProviderEdits(
+    !loading && Object.entries(typed).some(([field, value]) => value !== stored[field as keyof EndpointForm])
+  )
 
   async function refresh() {
     const data = await getCustomEndpoints(scopeProfile)

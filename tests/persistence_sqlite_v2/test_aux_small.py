@@ -7,7 +7,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -17,7 +17,7 @@ import persistence_assembly
 from persistence import CorruptStoreError, PermanentStoreError, PersistenceError
 from persistence.core.health import StorageHealth, StorageState
 from persistence.housekeeping.state_meta import StateMetaEntry, StateMetaRepository
-from persistence.sqlite_v2 import _ddl, _holder, _lineage, _registry, health, sql_registry
+from persistence.sqlite_v2 import _ddl, _holder, _lineage, _registry, health, long_read, sql_registry
 from persistence.sqlite_v2._backend import SQLiteV2Backend, SQLiteV2Store
 from persistence.sqlite_v2.authority import _shared
 from persistence.sqlite_v2.ddl import projections
@@ -518,6 +518,84 @@ def test_deleting_a_session_deletes_its_runtime_row_only(store: SQLiteV2Store):
                          [("gone",), ("kept",)])
         conn.execute("DELETE FROM sessions WHERE id = 'gone'")
         assert conn.execute("SELECT session_id FROM session_runtime").fetchall() == [("kept",)]
+
+
+# ------------------------------------------------------------------ the process's budget of open readers
+
+@pytest.fixture
+def ten_stores(tmp_path: Path) -> Iterator[list[_holder.StoreHolder]]:
+    with ExitStack() as opened:
+        yield [opened.enter_context(closing(_holder.StoreHolder(tmp_path / str(n) / "state.db"))) for n in range(10)]
+
+
+def _set_soft_nofile(monkeypatch: pytest.MonkeyPatch, soft: int) -> None:
+    import resource
+
+    monkeypatch.setattr(resource, "getrlimit", lambda _which: (soft, resource.RLIM_INFINITY))
+
+
+def _open_readers(stores: list[_holder.StoreHolder]) -> list[int]:
+    return [len(store._readers) for store in stores]
+
+
+@pytest.mark.platforms("posix")
+def test_readers_of_many_stores_share_one_process_budget(
+        ten_stores: list[_holder.StoreHolder], monkeypatch: pytest.MonkeyPatch):
+    _set_soft_nofile(monkeypatch, 384)                       # an eighth of it is eight readers of six descriptors
+    for store in ten_stores:
+        with store.read() as conn:
+            conn.execute("SELECT 1")
+    assert _open_readers(ten_stores) == [0, 0] + [1] * 8     # the stores read longest ago gave theirs up
+
+    served = []
+
+    def read_when_one_returns() -> None:
+        with ten_stores[8].read(patience_s=30) as conn:
+            served.append(conn.execute("SELECT 1").fetchone())
+
+    with ExitStack() as lent:
+        first = lent.enter_context(ExitStack())
+        first.enter_context(ten_stores[0].read(patience_s=0))
+        for store in ten_stores[1:8]:
+            lent.enter_context(store.read(patience_s=0))
+        with pytest.raises(sqlite3.OperationalError, match="database is locked"), ten_stores[8].read(patience_s=0):
+            pass
+        path = ten_stores[8].db_path
+        with pytest.raises(sqlite3.OperationalError, match="process read budget exhausted"):
+            _holder.StoreHolder(path, read_only=True, read_patience_s=0)
+        with _backend(path.parent) as writer:                # a long read's side reader is outside the budget
+            writer.ready()
+            with long_read.side_reader(path, lambda: _backend(path.parent, read_only=True), lambda r: r) as side:
+                assert side is not None
+                with side.holder().read(patience_s=0) as conn:
+                    assert conn.execute("SELECT 1").fetchone() == (1,)
+        assert sum(_open_readers(ten_stores)) == 8
+        waiting = threading.Thread(target=read_when_one_returns)
+        waiting.start()
+        first.close()
+        waiting.join(30)
+        assert served == [(1,)] and sum(_open_readers(ten_stores)) == 8
+
+    _set_soft_nofile(monkeypatch, 480)                       # raised while the process runs: room for ten
+    for store in ten_stores:
+        with store.read():
+            pass
+    assert _open_readers(ten_stores) == [1] * 10
+
+
+@pytest.mark.platforms("posix")
+def test_reads_go_on_with_two_readers_when_no_descriptor_is_spare(
+        ten_stores: list[_holder.StoreHolder], monkeypatch: pytest.MonkeyPatch):
+    _set_soft_nofile(monkeypatch, 4096)
+    for store in ten_stores:
+        with store.read():
+            pass
+    assert _open_readers(ten_stores) == [1] * 10
+    _set_soft_nofile(monkeypatch, 64)
+    for store in ten_stores:
+        with store.read(patience_s=0) as outer, store.read(patience_s=0) as inner:
+            assert outer.execute("SELECT 1").fetchone() == inner.execute("SELECT 1").fetchone() == (1,)
+        assert sum(_open_readers(ten_stores)) == 2
 
 
 # ------------------------------------------------------------------ production connections

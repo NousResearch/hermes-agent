@@ -276,6 +276,7 @@ class SQLiteV2Backend:
         self._read_patience_s = read_patience_s
         self._check_drift = check_drift
         self._record_init_error = record_init_error
+        self._budgeted = True
         self.executor = _store_executor()
         self._lock = threading.Lock()
         self._holders: dict[str, StoreHolder] = {}
@@ -323,7 +324,7 @@ class SQLiteV2Backend:
         try:
             with translated(), _home_bound(path.parent):
                 fresh = (StoreHolder(path, read_only=True, read_patience_s=self._read_patience_s,
-                                     check_drift=self._check_drift)
+                                     check_drift=self._check_drift, budgeted=self._budgeted)
                          if self.read_only else _registry.acquire(path))
         except BaseException as exc:
             if self._record_init_error and not self._check_drift:   # a drift probe reports to its caller only
@@ -405,6 +406,11 @@ class SQLiteV2Store:
         """The open holder for this profile's store, acquired on first touch."""
         self._held = self._backend._holder(self.scope.hermes_home_key, held=self._held)
         return self._held
+
+    def leave_read_budget(self) -> None:
+        """Open this read-only handle's store outside the process's read budget. Only ``long_read.side_reader`` calls
+        it, before the store opens and after its own admission."""
+        self._backend._budgeted = False
 
     def ready(self) -> None:
         """Open the store now, so an unopenable store raises its typed error here instead of on the first verb."""

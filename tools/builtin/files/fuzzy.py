@@ -1106,9 +1106,19 @@ def find_closest_lines(old_string: str, content: str, context_lines: int = 2, ma
     if not anchor:
         return ""
 
-    scored = sorted(((SequenceMatcher(None, anchor, line.strip()).ratio(), i)
-                     for i, line in enumerate(content_lines) if line.strip()), key=lambda x: -x[0])
-    top = [s for s in scored if s[0] > 0.3][:max_results]
+    # Exact stripped lines score 1.0 and ties retain file order. Once they
+    # fill the result, no similarity comparison can change the selection.
+    top = []
+    if max_results > 0:
+        for i, line in enumerate(content_lines):
+            if line.strip() == anchor:
+                top.append((1.0, i))
+                if len(top) == max_results:
+                    break
+    if len(top) != max_results:
+        scored = sorted(((SequenceMatcher(None, anchor, line.strip()).ratio(), i)
+                         for i, line in enumerate(content_lines) if line.strip()), key=lambda x: -x[0])
+        top = [s for s in scored if s[0] > 0.3][:max_results]
     if not top:
         return ""
 

@@ -85,6 +85,28 @@ _permanent_approved: set = set()
 # Routed multiplex profiles: one permanent allowlist per profile home (see ``_permanent_set``).
 _permanent_approved_by_home: dict[str, set] = per_home({}, _lock)
 
+# --- Script-execution steering hint (message content only, no logic change) -----------------------------------------
+# Inline-interpreter classes (heredoc / -e/-c) are graded on invocation SHAPE, not content: an agent
+# that rephrases the inline form only earns another denial. Where a guardian DENY for exactly this
+# class strands the agent (unattended block text, or a pending card nobody can answer), append the
+# required fix so the stall converts to a script-file-by-path retry. Append-only: existing block/
+# STOP text is unchanged. Suppressed when any non-steer key co-fires (compound guard) — a co-tagged
+# destructive command must not be made to look cheaply fixable.
+_SCRIPT_STEER_KEYS = frozenset({"script execution via heredoc", "script execution via -e/-c flag"})
+_SCRIPT_STEER_HINT = (
+    " Required fix: write the code to a script file and execute it by absolute path — this"
+    " class is graded on invocation shape, not content, so rephrasing the inline form will"
+    " not help."
+)
+
+
+def _script_steer_hint(pattern_key: str, pattern_keys: list[str]) -> str:
+    keys = {pattern_key, *(pattern_keys or [])}
+    if _SCRIPT_STEER_KEYS & keys and not (keys - _SCRIPT_STEER_KEYS):
+        return _SCRIPT_STEER_HINT
+    return ""
+
+
 # --- Consecutive-denial circuit breaker for smart approvals ---------------------------------------------------------
 # Each retry of a smart-denied command burns another guardian LLM call. After ``approvals.denial_breaker_threshold``
 # consecutive guardian DENY verdicts in one session (default 3; 0 disables) the deny message escalates to a hard-stop
@@ -963,6 +985,7 @@ def _pending_result(spec, session_key: str, *, command: str, description: str,
     }
     if smart_denied:
         result.update(smart_denied=True, allow_permanent=False)
+        result["message"] += _script_steer_hint(pattern_key, pattern_keys)
     if one_shot:
         result.update(allow_session=False, allow_permanent=False)
     return result
@@ -1312,7 +1335,8 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
         # config. Resolves instantly — never a pending approval nobody can answer (#37284, #87509).
         "approved": False,
         "message": (f"BLOCKED by smart approval: {description}. The command was assessed as genuinely "
-                    f"dangerous. Do NOT retry.{_denial_breaker_addendum(session_key)}"),
+                    f"dangerous. Do NOT retry.{_denial_breaker_addendum(session_key)}"
+                    + _script_steer_hint(pattern_key, pattern_keys)),
         "smart_denied": True,
     }, True
 

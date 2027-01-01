@@ -12,7 +12,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 import hermes_yaml as yaml
-from agent.skill_utils import EXCLUDED_SKILL_DIRS
+from agent.skill_utils import EXCLUDED_SKILL_DIRS, _frontmatter_end
 
 logger = logging.getLogger("tools.skills_hub")
 
@@ -196,7 +196,7 @@ class GuardedFetchMixin:
 def _parse_frontmatter(content: str) -> dict:
     """Parse YAML frontmatter from SKILL.md content ({} when absent/invalid)."""
     content = content.lstrip("\ufeff")  # tolerate UTF-8 BOM (Windows editors)
-    match = re.search(r'\n---\s*\n', content[3:]) if content.startswith("---") else None
+    match = _frontmatter_end(content)
     if not match:
         return {}
     try:

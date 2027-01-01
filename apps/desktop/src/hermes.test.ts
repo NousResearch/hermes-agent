@@ -704,6 +704,21 @@ describe('Hermes REST helpers', () => {
     })
   })
 
+  // Safari before iOS 18.4 and macOS 15.4 decodes MP3 but not Ogg (#181559).
+  it.each([
+    ['plays Ogg', 'probably', { text: 'Hi' }],
+    ['cannot play Ogg', '', { plays_ogg: false, text: 'Hi' }]
+  ] as const)('a browser that %s asks for a spoken reply it can play', async (_name, ogg, body) => {
+    const canPlayType = vi
+      .spyOn(HTMLMediaElement.prototype, 'canPlayType')
+      .mockImplementation(type => (type.startsWith('audio/ogg') ? ogg : 'maybe'))
+
+    await speakText('Hi')
+    canPlayType.mockRestore()
+
+    expect(api).toHaveBeenCalledWith(expect.objectContaining({ body, path: '/api/audio/speak' }))
+  })
+
   it('bounds blocking transcription timeouts by payload length', () => {
     expect(audioTranscribeRequestTimeoutMs('data:audio/webm;base64,AA==')).toBe(AUDIO_TRANSCRIBE_MIN_REQUEST_TIMEOUT_MS)
     expect(audioTranscribeRequestTimeoutMs('x'.repeat(750_000))).toBeGreaterThan(

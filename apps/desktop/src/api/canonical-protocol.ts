@@ -397,7 +397,12 @@ export class CanonicalDesktopProtocol {
     // A confirmed fence refusal did not mutate. Ambiguous transport failures keep
     // the original revision/id so a retry cannot overwrite another user's edit.
     this.forgetMutation(params)
-    // The owner names its current fences on the refusal: adopt them so the next attempt presents them.
+
+    // The owner names its CURRENT fences on a mutation's refusal: adopt them so the next attempt
+    // presents them. A refused turn control (Stop, steer, redirect, prompt answer) names its own
+    // fence too, but adopting that one would move a cache no turn announcement backs, so the very
+    // next control would present a generation the client never saw.
+    if (typeof params.operation !== 'string') { return }
     const { revision, execution_generation } = refusalData(error)
     const owner = canonicalSessionKey(params.session_id, params.profile)
 

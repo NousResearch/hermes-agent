@@ -51,8 +51,7 @@ function Harness({
   )
 }
 
-const FAILED_TURN_NOTICE =
-  'Your request was not processed. Send it again if you still want me to carry it out.'
+const FAILED_TURN_NOTICE = 'Your request was not processed. Send it again if you still want me to carry it out.'
 
 const noticeMessage = (): ThreadMessage =>
   ({
@@ -130,6 +129,69 @@ afterEach(() => {
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
   $cronRunReadOnlyVerdicts.set(new Map())
+})
+
+const DUMP = Array.from({ length: 13 }, (_, n) => `line ${n + 1}`).join('\n')
+
+/** jsdom measures every block as 0 tall; this one reports a tall one. */
+class TallResizeObserver {
+  constructor(private readonly callback: ResizeObserverCallback) {}
+
+  observe(target: Element) {
+    if (!target.classList.contains('scrollbar-overlay')) {
+      return
+    }
+
+    Object.defineProperty(target, 'scrollHeight', { configurable: true, value: 260 })
+    this.callback([{ target } as ResizeObserverEntry], this as unknown as ResizeObserver)
+  }
+
+  unobserve() {}
+  disconnect() {}
+}
+
+function SlashHarness({ movedOn }: { movedOn: boolean }) {
+  const slash = {
+    id: 'slash-1',
+    role: 'system',
+    content: [{ type: 'text', text: `slash:/memory approve all\n${DUMP}` }],
+    createdAt: timestamp,
+    metadata: { custom: {} }
+  } as unknown as ThreadMessage
+
+  const runtime = useExternalStoreRuntime<ThreadMessage>({
+    messages: movedOn ? [slash, ...laterTurnMessages()] : [slash],
+    isRunning: false,
+    onNew: async () => {}
+  })
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <Thread />
+    </AssistantRuntimeProvider>
+  )
+}
+
+// #174384: a command's long answer stayed fully open for the rest of the chat, with no way to fold it.
+describe('long command output', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('is open until the next message, then folds in place, and the reader can open and fold it', async () => {
+    vi.stubGlobal('ResizeObserver', TallResizeObserver)
+    const { container, findByRole, getByRole, queryByRole, rerender } = render(<SlashHarness movedOn={false} />)
+
+    expect(getByRole('button', { name: 'Collapse' })).toBeTruthy()
+
+    rerender(<SlashHarness movedOn />)
+    fireEvent.click(await findByRole('button', { name: 'Expand' }))
+    fireEvent.click(getByRole('button', { name: 'Collapse' }))
+    expect(queryByRole('button', { name: 'Collapse' })).toBeNull()
+
+    // Folding hides nothing from search or copy, and the row keeps its place above the later turn.
+    const text = container.textContent ?? ''
+    expect(text).toContain('line 13')
+    expect(text.indexOf('line 13')).toBeLessThan(text.indexOf('a newer prompt'))
+  })
 })
 
 describe('background report inline code', () => {
@@ -396,9 +458,7 @@ describe('failed-turn retry notice', () => {
   it('leaves a notice without prompt payload as plain text', () => {
     const onRetryFailedTurn = vi.fn(async () => {})
     const empty = { ...noticeMessage(), metadata: { custom: {} } } as unknown as ThreadMessage
-    const { queryByRole } = render(
-      <RetryHarness notice={empty} onRetryFailedTurn={onRetryFailedTurn} />
-    )
+    const { queryByRole } = render(<RetryHarness notice={empty} onRetryFailedTurn={onRetryFailedTurn} />)
 
     expect(queryByRole('button', { name: 'Send it again' })).toBeNull()
   })

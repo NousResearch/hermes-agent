@@ -3,6 +3,7 @@
 import { type ReactNode, useCallback, useRef, useState } from 'react'
 
 import { useResizeObserver } from '@/hooks/use-resize-observer'
+import { useI18n } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
 import { ChevronDown } from '@/lib/icons'
 import { cn } from '@/lib/utils'
@@ -10,11 +11,17 @@ import { cn } from '@/lib/utils'
 interface ExpandableBlockProps {
   children: ReactNode
   className?: string
+  /** Show the whole block until the reader folds it. The reader's own choice always wins. */
+  defaultExpanded?: boolean
+  /** Told before the block changes height because the reader opened or folded it. */
+  onToggle?: (opening: boolean) => void
 }
 
-export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
+export function ExpandableBlock({ children, className, defaultExpanded = false, onToggle }: ExpandableBlockProps) {
+  const { t } = useI18n()
   const innerRef = useRef<HTMLDivElement>(null)
-  const [expanded, setExpanded] = useState(false)
+  const [choice, setChoice] = useState<boolean | null>(null)
+  const expanded = choice ?? defaultExpanded
   const [overflowing, setOverflowing] = useState(false)
   const [verticalAtEnd, setVerticalAtEnd] = useState(false)
   const [horizontalOverflowing, setHorizontalOverflowing] = useState(false)
@@ -57,7 +64,12 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
 
   useResizeObserver(measure, innerRef)
 
-  const toggleLabel = expanded ? 'Collapse' : 'Expand'
+  const toggle = () => {
+    onToggle?.(!expanded)
+    setChoice(!expanded)
+  }
+
+  const toggleLabel = expanded ? t.common.collapse : t.common.expand
 
   return (
     <>
@@ -109,7 +121,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
               aria-expanded={expanded}
               aria-label={toggleLabel}
               className="pointer-events-auto flex h-7 w-9 cursor-pointer items-end justify-center pb-1 text-muted-foreground/70 transition-colors hover:text-foreground"
-              onClick={() => setExpanded(v => !v)}
+              onClick={toggle}
               type="button"
             >
               <ChevronDown className="size-3.5 transition-transform" />
@@ -126,7 +138,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
             aria-expanded={expanded}
             aria-label={toggleLabel}
             className="flex h-7 w-9 cursor-pointer items-center justify-center text-muted-foreground/70 transition-colors hover:text-foreground"
-            onClick={() => setExpanded(v => !v)}
+            onClick={toggle}
             type="button"
           >
             <ChevronDown className="size-3.5 rotate-180 transition-transform" />

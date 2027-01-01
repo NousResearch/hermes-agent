@@ -365,6 +365,27 @@ def test_an_update_that_imports_badly_after_a_contract_change_reports_a_failure(
     assert registry.get_entry("reload_alpha_one") is old
 
 
+def test_a_swallowed_contract_refusal_does_not_hide_a_broken_registration(active):
+    manager, root = active
+    _publish(root, "reload_alpha", 2,
+             "    try:\n        ctx.register_hook('on_session_start', handler)\n    except ValueError:\n        pass\n"
+             "    ctx.register_tool('extra', 'reload_alpha', {}, handler=None)\n")
+    assert activate_published(manager, "reload_alpha") is False
+    assert registry.get_entry("reload_alpha_one").handler({}) == 1
+
+
+def test_an_update_that_moves_to_the_sdk_goes_live(active):
+    manager, root = active
+    directory = root / "reload_alpha"
+    (directory / "__init__.py").write_text(
+        "from hermes_sdk import Plugin\nplugin = Plugin()\n"
+        "@plugin.tool\ndef reload_alpha_one() -> str:\n    \"\"\"One.\"\"\"\n    return 'sdk'\n", encoding="utf-8")
+    _write_receipt(root, "reload_alpha", 2)
+    assert activate_published(manager, "reload_alpha") is None
+    manager.discover_and_load(force=True)
+    assert "sdk" in str(registry.get_entry("reload_alpha_one", scope=manager.scope_key).handler({}))
+
+
 def test_data_written_after_an_update_does_not_block_its_activation(active):
     manager, root = active
     _publish(root, "reload_alpha", 2)

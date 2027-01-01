@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 # Never source: bytecode and vendored front-end packages.
 _SKIP_DIRS = frozenset({"__pycache__", "node_modules"})
 _MANIFESTS = frozenset({"plugin.yaml", "plugin.yml", "manifest.json", "pyproject.toml"})
+_MAX_ATTESTED_BYTES = 64 * 1024 * 1024
 
 
 def source_digest(root: Any) -> str:
@@ -146,10 +147,22 @@ def installed_sources(root: Path, version: tuple[int, str]) -> tuple[dict[str, b
     sources: dict[str, bytes] = {}
     try:
         reload_revision(root, sources=sources)
-        attested = tree_digest(root) == version[1]
+        attested = _cheap_to_hash(root) and tree_digest(root) == version[1]
     except OSError:
         return None
     return (sources, attested) if "__init__.py" in sources else None
+
+
+def _cheap_to_hash(root: Path) -> bool:
+    """Every start hashes the tree, so gigabytes of plugin data (or a pipe, which never ends) only cost hot replacement."""
+    total = 0
+    for directory, _dirs, files in os.walk(root):
+        for name in files:
+            info = os.lstat(os.path.join(directory, name))
+            total += info.st_size
+            if total > _MAX_ATTESTED_BYTES or not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+                return False
+    return True
 
 
 class UnfreezablePluginLayout(OSError):

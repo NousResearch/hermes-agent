@@ -97,8 +97,8 @@ def _fingerprint(plugin_dir: Path) -> str:
 
 
 class HostedRevision:
-    """Pin Python and manifests for a held proxy. Other resources are copied on
-    first use and a detected change aborts the call to avoid mixing revisions.
+    """Pin Python and manifests for a held proxy. Other resources are copied on first use. If they changed by
+    then, unchanged code takes them as they are now; changed code aborts the call to avoid mixing revisions.
     """
 
     def __init__(self, directory: Path):
@@ -190,10 +190,15 @@ class HostedRevision:
             try:
                 self._address = str(_snapshot(path, module_name, self._restore))
             except OSError:
-                # A read-only runtime can serve only an exact match. Never cache the mutable path.
-                if HostedRevision(path).digest != self.digest:
+                current = HostedRevision(path)
+                if current._sources != self._sources:
                     raise
-                return directory
+                # Same code, so this is the plugin's own data (a cache file), not another release.
+                self._resources = current._resources
+                try:
+                    self._address = str(_snapshot(path, module_name, self._restore))
+                except OSError:
+                    return directory  # read-only runtime, and the directory holds this code; never cache the mutable path
         return self._address
 
 

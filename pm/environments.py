@@ -35,6 +35,18 @@ def _metadata_records(data: bytes | None) -> dict:
     return records
 
 
+def _publication_pending(journal: Path) -> bool:
+    """Whether *journal* may cover plugin code. An interrupted settings change leaves one that swapped none; it must
+    not keep every plugin from loading until it is recovered. Anything unreadable or unknown counts as pending."""
+    try:
+        row = json.loads(journal.read_bytes())
+    except FileNotFoundError:
+        return journal.is_symlink()
+    except (OSError, ValueError):
+        return True
+    return not (isinstance(row, dict) and "kind" not in row and ("config" in row or "configs" in row))
+
+
 def published_plugin_records(home: Path) -> dict:
     """Read a profile's installation index for a reload, without taking the installer lock.
 
@@ -53,9 +65,7 @@ def published_plugin_records(home: Path) -> dict:
     metadata = home / "plugins" / ".install-metadata.json"
     state = get_default_hermes_root(home=home) / "installs" / install_key(paths.repo_root())
     data = read_bytes_or_none(metadata)
-    try:
-        (state / "publication.json").lstat()
-    except FileNotFoundError:
+    if not _publication_pending(state / "publication.json"):
         if data == read_bytes_or_none(metadata):
             try:
                 return _metadata_records(data)

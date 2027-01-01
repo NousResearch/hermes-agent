@@ -1,8 +1,10 @@
 """The first activation has the same isolation guarantees as every later generation."""
 
 import gc
+import importlib
 import json
 import sys
+from importlib import resources
 from importlib.machinery import PathFinder
 from pathlib import Path
 
@@ -349,6 +351,90 @@ def test_enabling_a_plugin_again_applies_a_revoked_override(active, monkeypatch)
     finally:
         manager.unload()
         registry.deregister("stock_tool")
+
+
+_COUNTER = (
+    "import pickle\nfrom pathlib import Path\nfrom .parts.counter import Counter\n"
+    "def handler(args):\n"
+    "    state = Path(__file__).with_name('state.pkl')\n"
+    "    counter = pickle.loads(state.read_bytes()) if state.exists() else Counter()\n"
+    "    assert type(counter) is Counter\n"
+    "    counter.n += 1\n    state.write_bytes(pickle.dumps(counter))\n    return counter.n\n"
+    "def register(ctx):\n"
+    "    ctx.register_tool('reload_alpha_one', 'reload_alpha', {'name': 'reload_alpha_one'}, handler)\n")
+
+
+def _publish_counter(root: Path, generation: int) -> None:
+    directory = root / "reload_alpha"
+    (directory / "parts").mkdir(exist_ok=True)
+    (directory / "parts" / "__init__.py").touch()
+    (directory / "parts" / "counter.py").write_text("class Counter:\n    n = 0\n", encoding="utf-8")
+    (directory / "__init__.py").write_text(_COUNTER + f"# {generation}\n", encoding="utf-8")
+    index = root / ".install-metadata.json"
+    records = json.loads(index.read_bytes())
+    records["reload_alpha"] = {"generation": generation, "published_digest": tree_digest(directory)}
+    index.write_text(json.dumps(records), encoding="utf-8")
+
+
+def test_a_plugin_reads_what_it_pickled_before_an_update_and_a_restart(active):
+    """A pickle names its class's module, and every activation has another module name."""
+    manager, root = active
+    _publish_counter(root, 2)
+    manager.discover_and_load(force=True)
+
+    def call() -> int:
+        return registry.get_entry("reload_alpha_one", scope=manager.scope_key).handler({})
+
+    assert (call(), call()) == (1, 2)
+    state = root / "reload_alpha" / "state.pkl"
+    written = state.read_bytes()
+    state.unlink()
+    _publish_counter(root, 3)
+    assert manager.reload_changed_plugins({"reload_alpha"}) == {"reload_alpha"}
+    state.write_bytes(written)
+    assert call() == 3
+    manager.unload()
+    _restarted, tools = _tools_after_start(root)
+    assert tools["reload_alpha_one"] == 4
+
+
+def test_an_earlier_name_never_reaches_another_plugin(active):
+    manager, _root = active
+    name = plugins_loader._stable_name(manager._plugins["reload_alpha"].module.__name__)
+    other = plugins_loader._stable_name(manager._plugins["reload_beta"].module.__name__)
+    assert importlib.import_module(f"{name}__attempt_gone").handles is manager._plugins["reload_alpha"].module.handles
+    assert importlib.import_module(name) is manager._plugins["reload_alpha"].module
+    assert importlib.import_module(f"{other}.helper").VERSION == 1
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module(f"{name}_more")
+
+
+def test_a_managed_plugin_imports_a_module_it_wrote_itself(active):
+    manager, root = active
+    directory = root / "reload_alpha"
+    (directory / "templates").mkdir()
+    (directory / "templates" / "skeleton.py").write_text("x = 1\n", encoding="utf-8")
+    (directory / "templates" / "page.txt").write_text("page", encoding="utf-8")
+    _publish(root, "reload_alpha", 2)
+    manager.discover_and_load(force=True)
+    package = manager._plugins["reload_alpha"].module.__name__
+    (directory / "generated.py").write_text("VALUE = 7\n", encoding="utf-8")
+    assert importlib.import_module(f"{package}.generated").VALUE == 7
+    assert resources.files(f"{package}.templates").joinpath("page.txt").read_text(encoding="utf-8") == "page"
+
+
+def test_a_large_data_file_only_costs_hot_replacement(active, monkeypatch):
+    from hermes_cli import plugins_revision
+
+    _manager, root = active
+    monkeypatch.setattr(plugins_revision, "_MAX_ATTESTED_BYTES", 4096)
+    (root / "reload_alpha" / "data.bin").write_bytes(b"0" * 8192)
+    _publish(root, "reload_alpha", 2)
+    sources, attested = plugins_revision.installed_sources(
+        root / "reload_alpha", plugins_revision.publication_versions(root.parent)["reload_alpha"])
+    assert "__init__.py" in sources and not attested
+    _restarted, tools = _tools_after_start(root)
+    assert tools["reload_alpha_one"] == 2
 
 
 def test_a_receipt_only_vouches_for_the_plugin_in_its_own_home(active, tmp_path):

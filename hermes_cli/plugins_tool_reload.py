@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 from uuid import uuid4
 
+from hermes_cli.plugin_sdk import registration
 from hermes_cli.plugins_context import PluginContext
 from hermes_cli.plugins_discovery import _get_disabled_plugins, _get_enabled_plugins, gate_manifest, resolve_manifest_winners
 from hermes_cli.plugins_ledger import PluginRegistration
@@ -235,6 +236,9 @@ def _replace_tool_plugin(manager: PluginManager, key: str, manifests: dict, vers
     def prepare():
         module = load_package(root, module_name, category=True, expected_revision=revision)
         try:
+            if not callable(getattr(module, "register", None)) and registration(module) is not None:
+                ctx.refused = True  # an SDK Plugin() owns services that only a full activation sets up
+                raise ValueError("Hot replacement requires a register() function")
             module.register(ctx)
             return module
         except BaseException:

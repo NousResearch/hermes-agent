@@ -617,14 +617,15 @@ def test_the_update_watch_refreshes_each_profiles_own_provider(tmp_path, monkeyp
             assert served(home) == "v1"
         _write(homes[1] / "plugins" / "demo-provider", 2)
         # Discovery's own periodic check would hide a watch that refreshed the wrong home.
-        monkeypatch.setattr("providers._STAMP_CHECK_INTERVAL", 10**6, raising=False)
+        monkeypatch.setattr("providers._PLUGIN_DIR_STAMP_TTL_SECONDS", 10**6)
         _watch_plugin_updates(homes, True, False)
         assert (served(homes[0]), served(homes[1])) == ("v1", "v2")
     finally:
         _reset_providers()
 
 
-def test_held_hosted_revision_rejects_changed_resources_before_first_call(tmp_path):
+@pytest.mark.parametrize("code_changed", [False, True])
+def test_a_held_hosted_revision_takes_changed_resources_only_with_the_same_code(tmp_path, code_changed):
     from hermes_cli.plugin_host_profiles import HostedRevision
 
     directory = tmp_path / "demo"
@@ -634,8 +635,12 @@ def test_held_hosted_revision_rejects_changed_resources_before_first_call(tmp_pa
     resource.write_bytes(b"[]")
     held = HostedRevision(directory)
     resource.write_bytes(b"[2]")
-    with pytest.raises(OSError, match="resource changed before first call"):
-        held.for_call(str(directory), held.digest)
+    if code_changed:
+        (directory / "__init__.py").write_text("VERSION = 2")
+        with pytest.raises(OSError, match="resource changed before first call"):
+            held.for_call(str(directory), held.digest)
+    else:
+        assert (Path(held.for_call(str(directory), held.digest)) / "data.json").read_bytes() == b"[2]"
     current = HostedRevision(directory)
     restored = Path(current.for_call(str(directory), current.digest))
     assert (restored / "data.json").read_bytes() == b"[2]"

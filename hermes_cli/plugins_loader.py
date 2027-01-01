@@ -176,6 +176,7 @@ def _evict_modules(module_name: str, *, forget_checks: bool = True) -> None:
     for name in list(sys.modules):  # snapshot first — never iterate the live mapping
         if name == module_name or name.startswith(prefix):
             sys.modules.pop(name, None)
+    _EarlierName.forget(_stable_name(module_name))
     if forget_checks:
         from tools.registry import forget_checks_of
         forget_checks_of(module_name)
@@ -185,6 +186,11 @@ def _home_module_suffix(scope_key: str) -> str:
     return f"__home_{hashlib.sha256(scope_key.encode('utf-8')).hexdigest()[:12]}"
 
 
+def _stable_name(package: str) -> str:
+    """The package name without what tells one activation of a managed plugin from the next."""
+    return package.partition("__rev_")[0].partition("__attempt_")[0]
+
+
 def evict_home_modules(scope_key: str) -> None:
     """Drop every plugin package a home imported, whichever loader step kept it, and the bare names it had claimed."""
     suffix = _home_module_suffix(scope_key)
@@ -192,7 +198,7 @@ def evict_home_modules(scope_key: str) -> None:
         bare = {name for name, scope in _BARE_MODULE_SCOPE.items() if scope == scope_key}
         for name in list(sys.modules):  # snapshot, as in _evict_modules
             package = ".".join(name.split(".", 2)[:2])
-            base = package.partition("__rev_")[0].partition("__attempt_")[0]
+            base = _stable_name(package)
             if base in bare or (package.startswith(f"{_NS_PARENT}.") and base.endswith(suffix)):
                 module = sys.modules.pop(name, None)
                 archive = vars(module).get("__plugin_archive__") if isinstance(module, types.ModuleType) else None
@@ -314,13 +320,15 @@ class _FrozenPackage:
             return importlib.util.spec_from_file_location(
                 fullname, path, loader=loader,
                 submodule_search_locations=[self._path(relative)] if package else None)
-        if relative and any(key.startswith(prefix) for key in self.sources):
+        if not relative:
+            return None
+        if any(key.startswith(prefix) for key in self.sources):
             spec = importlib.machinery.ModuleSpec(fullname, None, is_package=True)
-            spec.submodule_search_locations = [self._path(relative)]
+            # The directory itself second: importlib.resources reads the data files next to that code.
+            spec.submodule_search_locations = [self._path(relative), str(self.directory / relative)]
             return spec
-        if relative and (self.directory / relative).is_dir():  # data only (importlib.resources): no code to pin
-            return importlib.machinery.PathFinder.find_spec(fullname, [str((self.directory / relative).parent)])
-        return None
+        # Nothing was pinned under this name: a module the plugin wrote itself, bytecode only, or a data directory.
+        return _PackageFinder(str((self.directory / relative).parent)).find_spec(fullname)
 
 
 class _FrozenPath:
@@ -344,6 +352,57 @@ class _FrozenPath:
             elif not rest and head.endswith(".py") and head != "__init__.py":
                 found.setdefault(head.removesuffix(".py"), False)
         return [(prefix + name, is_package) for name, is_package in sorted(found.items())]
+
+
+class _EarlierName:
+    """Resolves the module name an earlier activation of a managed plugin had to the package loaded now.
+
+    Each activation gets its own name, and a pickle records the name its classes had when it was written: in the
+    previous process, before a live update, or by a release that did not rename. On ``sys.meta_path`` from the
+    first managed load on."""
+
+    loaded: dict[str, list[str]] = {}  # stable name -> package names, newest last
+    resolved: dict[str, str] = {}  # earlier name placed in sys.modules -> its stable name
+
+    @classmethod
+    def record(cls, package: str) -> None:
+        stable = _stable_name(package)
+        cls.forget(stable)
+        cls.loaded[stable] = [name for name in cls.loaded.get(stable, ()) if name in sys.modules] + [package]
+        if cls not in sys.meta_path:
+            # First: the path finders would import a second copy of a submodule under the earlier name.
+            sys.meta_path.insert(0, cls)  # ty: ignore[invalid-argument-type] -- a class is a valid finder
+
+    @classmethod
+    def forget(cls, stable: str) -> None:
+        for name in [name for name, owner in cls.resolved.copy().items() if owner == stable]:
+            cls.resolved.pop(name, None)
+            sys.modules.pop(name, None)
+
+    @classmethod
+    def find_spec(cls, fullname: str, path: Any = None, target: Any = None) -> importlib.machinery.ModuleSpec | None:
+        if not fullname.startswith(f"{_NS_PARENT}."):
+            return None
+        package = ".".join(fullname.split(".", 2)[:2])
+        present = sys.modules.get(package)
+        if present is not None and package not in cls.resolved:
+            return None
+        names = cls.loaded.get(_stable_name(package), ())
+        current = next((name for name in reversed(names) if name in sys.modules), None)
+        if current is None or current == package:
+            return None
+        return importlib.machinery.ModuleSpec(fullname, cls(current + fullname[len(package):]))
+
+    def __init__(self, target: str):
+        self.target = target
+
+    def create_module(self, spec: importlib.machinery.ModuleSpec) -> None:
+        return None
+
+    def exec_module(self, module: types.ModuleType) -> None:
+        name = module.__name__
+        sys.modules[name] = importlib.import_module(self.target)
+        self.resolved[name] = _stable_name(".".join(name.split(".", 2)[:2]))
 
 
 def _versioned_package(plugin_dir: Path, base_name: str, expected_revision: str | None) -> types.ModuleType:
@@ -377,6 +436,7 @@ def _import_frozen(directory: Path, name: str, sources: dict[str, bytes]) -> typ
             module = importlib.util.module_from_spec(spec)
             vars(module)["__plugin_archive__"] = archive
             sys.modules[name] = module
+            _EarlierName.record(name)
         except BaseException:
             # Until publication, _evict_modules cannot find the archive to release its paths.
             archive.discard()

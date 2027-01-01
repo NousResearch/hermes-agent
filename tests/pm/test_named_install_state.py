@@ -99,6 +99,9 @@ def test_plugin_records_follow_the_requested_profile_not_the_launch_home(tmp_pat
     (state / "publication.json").touch()
     with pytest.raises(BlockingIOError):
         environments.published_plugin_records(home)
+    # An interrupted settings change swapped no plugin code: every plugin would stay off until it is recovered.
+    (state / "publication.json").write_text('{"configs": []}', encoding="utf-8")
+    assert environments.published_plugin_records(home) == {"example": {"generation": 2}}
 
 
 def test_a_process_with_a_named_state_folder_does_not_repair_the_install(tmp_path, monkeypatch):

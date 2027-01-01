@@ -3581,10 +3581,14 @@ one minute and double the delay up to 15 minutes. Once import or registration fa
 the running manager waits for an explicit activation request or another published
 version. Keep registration free of external side effects because the host cannot undo them.
 
+Each activation has its own module name. A pickle of your plugin's classes still loads after an update or a
+restart, as long as the class keeps its module and name inside the plugin.
+
 Version isolation covers Python source loaded by package-relative imports. It does not
 freeze a file reopened by path, an external service, a native extension or a process
 started by the plugin. Store version-dependent data separately when old calls need it.
 
 Hosted provider proxies pin Python source and manifests when discovered. Other resource files
-are copied on first use. If a resource disappears or its file metadata changes before that copy,
-the old proxy can fail its first call. Obtain a fresh provider profile after the update.
+are copied on first use, as they are at that time. If an update changed the code as well, the old proxy
+fails its first call: obtain a fresh provider profile after the update. The copy is private to one process,
+so keep data that must survive a restart outside the plugin directory.

@@ -37,3 +37,20 @@ def test_category_versions_freeze_lazy_imports_and_survive_broken_update(tmp_pat
     finally:
         for module in modules:
             _evict_modules(module.__name__)
+
+
+def test_an_sdk_package_is_imported_again_when_only_its_bytes_changed(tmp_path):
+    """Same size and modification time, as a restored backup can leave: the metadata fingerprint does not move."""
+    init = tmp_path / "__init__.py"
+    source = "from hermes_sdk import Plugin\nplugin = Plugin()\nVALUE = 1\n"
+    init.write_text(source, encoding="utf-8")
+    before = init.stat()
+    name = "hermes_plugins.sdk_same_metadata"
+    try:
+        first = load_package(tmp_path, name)
+        assert load_package(tmp_path, name) is first
+        init.write_text(source.replace("1", "2"), encoding="utf-8")
+        os.utime(init, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert load_package(tmp_path, name).VALUE == 2
+    finally:
+        _evict_modules(name)

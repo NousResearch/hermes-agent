@@ -61,6 +61,77 @@ const renderMath = (text: string): ReactNode => {
 // A backtick fence's info string cannot contain a backtick, so "```a``` is inline" is a code span.
 export const FENCE_RE = /^\s*(`{3,}(?![^`]*`)|~{3,})(.*)$/
 export const FENCE_CLOSE_RE = /^\s*(`{3,}|~{3,})\s*$/
+
+/** A fence label that makes the block a markdown document: a README or SKILL.md written out to be copied. */
+export const isDocumentLabel = (info: string) => /^\s*(?:md|markdown)(?!\S)/i.test(info)
+
+// The line that really closes the markdown document opened at `open` when its own code blocks use the
+// same fence, or -1 to keep the plain reading (the first bare fence closes). A labeled fence can only
+// open and the next bare one closes it, so a bare fence left over after such a pair is the document's
+// own. Two bare fences before the next labeled one are an unlabeled block inside the document; any
+// other count could be read two ways.
+const nestedDocumentEnd = (lines: string[], open: number, marker: string): number => {
+  const fences: { bare: boolean; line: number; same: boolean }[] = []
+
+  for (let line = open + 1; line < lines.length; line++) {
+    const [, run = '', info = ''] = lines[line]!.match(FENCE_RE) ?? []
+
+    if (run.startsWith(marker)) {
+      fences.push({ bare: !info.trim(), line, same: run === marker })
+    }
+  }
+
+  let at = 0
+
+  while (at < fences.length) {
+    const { bare, line, same } = fences[at]!
+
+    if (!same || (at === 0 && bare)) {
+      return -1
+    }
+
+    if (!bare) {
+      const close = fences[at + 1]
+
+      if (close && !(close.bare && close.same)) {
+        return -1
+      }
+
+      at += 2
+
+      continue
+    }
+
+    const labeled = fences.findIndex((fence, index) => index > at && !fence.bare)
+    const bareRun = (labeled < 0 ? fences.length : labeled) - at
+
+    if (bareRun === 1) {
+      return line
+    }
+
+    if (labeled < 0 || bareRun % 2) {
+      return -1
+    }
+
+    at = labeled
+  }
+
+  return -1
+}
+
+// The line that closes the block opened at `open`, or `lines.length` when nothing does.
+const fenceEnd = (lines: string[], open: number, marker: string, info: string): number => {
+  const documentEnd = isDocumentLabel(info) ? nestedDocumentEnd(lines, open, marker) : -1
+
+  if (documentEnd >= 0) {
+    return documentEnd
+  }
+
+  const end = lines.findIndex((line, index) => index > open && line.match(FENCE_CLOSE_RE)?.[1]!.startsWith(marker))
+
+  return end < 0 ? lines.length : end
+}
+
 const HR_RE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/
 const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+\s*)?$/
 const SETEXT_RE = /^\s{0,3}(=+|-+)\s*$/
@@ -888,24 +959,11 @@ function MdImpl({ cols, compact, t, text }: MdProps) {
       const fence = line.match(FENCE_RE)
 
       if (fence) {
-        const char = fence[1]![0] as '`' | '~'
-        const len = fence[1]!.length
         const lang = fence[2]!.trim().toLowerCase()
-        const block: string[] = []
+        const end = fenceEnd(lines, i, fence[1]!, lang)
+        const block = lines.slice(i + 1, end)
 
-        for (i++; i < lines.length; i++) {
-          const close = lines[i]!.match(FENCE_CLOSE_RE)?.[1]
-
-          if (close && close[0] === char && close.length >= len) {
-            break
-          }
-
-          block.push(lines[i]!)
-        }
-
-        if (i < lines.length) {
-          i++
-        }
+        i = Math.min(end + 1, lines.length)
 
         if (['md', 'markdown'].includes(lang)) {
           start('paragraph')

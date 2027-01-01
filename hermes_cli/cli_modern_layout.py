@@ -133,13 +133,88 @@ def _next_fence(source: str, fence: Fence | None) -> tuple[bool, Fence | None]:
     return is_delimiter or fence is not None or bool(_CODE_ROW_RE.match(source)), fence
 
 
+# A fence that opens a whole markdown document: a README or SKILL.md written out to be copied.
+_DOCUMENT_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})[ \t]*(?:markdown|md)(?!\S)[^`]*$", re.IGNORECASE)
+
+
+def _nested_document_end(lines: list[str], opened: int, marker: str) -> int | None:
+    """The row that really closes the markdown document opened at row ``opened`` when its own code
+    blocks use the same fence, or None to keep the plain reading (the first bare fence closes).
+
+    A labeled fence can only open and the next bare one closes it, so a bare fence left over after
+    such a pair is the document's own. Two bare fences before the next labeled one are an unlabeled
+    block inside the document; any other count could be read two ways."""
+    from agent.markdown_tables import markdown_fence_step
+    fences: list[tuple[int, bool, bool]] = []  # row, labeled, same length as the document's
+    for row in range(opened + 1, len(lines)):
+        inner = markdown_fence_step(lines[row], None)[1]
+        if inner and inner[0].startswith(marker):
+            fences.append((row, not markdown_fence_step(lines[row], (marker, False))[0], inner[0] == marker))
+    at = 0
+    while at < len(fences):
+        row, labeled, same = fences[at]
+        if not same or not (at or labeled):
+            return None
+        if labeled:
+            if at + 1 < len(fences) and fences[at + 1][1:] != (False, True):
+                return None
+            at += 2
+            continue
+        following = next((i for i in range(at, len(fences)) if fences[i][1]), None)
+        bare_run = (len(fences) if following is None else following) - at
+        if bare_run == 1:
+            return row
+        if following is None or bare_run % 2:
+            return None
+        at = following
+    return None
+
+
+def keep_nested_documents_whole(text: str) -> str:
+    """``text`` with a longer outer fence on each markdown document whose own code blocks use the
+    document's fence, so every later reader closes it where it ends. Anything else comes back as is."""
+    lines, fence, end = text.split("\n"), None, -1
+    for row, line in enumerate(lines):
+        if row <= end:
+            continue
+        opened = _DOCUMENT_FENCE_RE.match(line) if fence is None else None
+        close = _nested_document_end(lines, row, opened.group(1)) if opened else None
+        if close is None:
+            fence = _next_fence(line, fence)[1]
+            continue
+        for edge in (row, close):
+            lines[edge] = re.sub(r"`{3,}|~{3,}", lambda m: m[0] + m[0][0], lines[edge], count=1)
+        end = close
+    return "\n".join(lines)
+
+
+# The block a streamed row leaves open, and how many blocks deep a markdown document is, counting
+# itself (0 for any other block).
+StreamFence = tuple["Fence", int]
+
+
+def next_stream_fence(source: str, fence: StreamFence | None) -> tuple[bool, StreamFence | None]:
+    """``_next_fence`` for the stream. Rows print before the rest of the answer exists, so a markdown
+    document is followed by depth instead of ``keep_nested_documents_whole``: a labeled fence like its
+    own opens a block inside it, and the next bare one closes that block, not the document."""
+    block, depth = fence or (None, 0)
+    is_code, after = _next_fence(source, block)
+    if block is None:
+        depth = int(bool(_DOCUMENT_FENCE_RE.match(source)))
+    elif after is None and depth > 1:
+        after, depth = block, depth - 1
+    elif depth and after and (inner := _next_fence(source, None)[1]) and inner[0] == block[0]:
+        depth += 1
+    return is_code, (after, depth) if after else None
+
+
 def wrap_stream_row(printed_row: str, width: int, *, source_row: str | None = None,
-                    fence: Fence | None = None) -> tuple[list[str], Fence | None]:
+                    fence: StreamFence | None = None) -> tuple[list[str], StreamFence | None]:
     """Rows for one streamed answer line, plus the fenced-block state after it.
 
     ``source_row`` is the row before markdown stripping (``final_response_markdown: strip`` removes
     the fence markers, and code must still be recognised as code)."""
-    is_code, fence = _next_fence(printed_row if source_row is None else source_row, fence)
+    is_code, fence = next_stream_fence(printed_row if source_row is None else source_row, fence)
     return ([printed_row] if is_code else wrap_prose(printed_row, width)), fence
 
 
@@ -168,15 +243,16 @@ def wrap_answer_rows(text: str, width: int, *, strip: bool = False) -> list[str]
         rows.extend(shown if run_is_code else [r for row in shown for r in wrap_prose(row, width)])
         run.clear()
 
-    for source in (text or "").split("\n"):
-        is_code, fence = _next_fence(source, fence)
+    text = text or ""
+    for source, marked in zip(text.split("\n"), keep_nested_documents_whole(text).split("\n")):
+        is_code, fence = _next_fence(marked, fence)
         if is_code != run_is_code or (not is_code and not source.strip()):
             flush()
             run_is_code = is_code
         if not is_code and not source.strip():
             rows.append(source)
             continue
-        run.append(source)
+        run.append(marked if strip else source)
     flush()
     return rows
 

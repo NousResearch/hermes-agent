@@ -514,10 +514,11 @@ class CLIStreamMixin:
         code or markdown is shown raw."""
         from agent.latex_macros import math_row_as_unicode
         from agent.markdown_tables import mark_line_breaks
-        from hermes_cli.cli_modern_layout import _next_fence
+        from hermes_cli.cli_modern_layout import next_stream_fence
         fence = getattr(self, "_stream_fence", None)
-        is_code, self._stream_fence = _next_fence(line, fence)
-        self._stream_row_fenced = fence is not None and self._stream_fence == fence  # not a fence line
+        is_code, self._stream_fence = next_stream_fence(line, fence)
+        after = self._stream_fence  # the same block: a row of code, or a document's own fence line
+        self._stream_row_fenced = fence is not None and after is not None and fence[0] == after[0]
         return line if is_code or self.final_response_markdown == "raw" else mark_line_breaks(math_row_as_unicode(line))
 
     def _emit_answer_line(self, line: str) -> None:

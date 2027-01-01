@@ -37,22 +37,35 @@ unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS DISPLAY XAUTHORITY WAYLAND_DISPLA
 mkdir -p "$XDG_CONFIG_HOME/xfce4/xfconf/xfce-perchannel-xml" "$XDG_CONFIG_HOME/autostart" \
          "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$(dirname "$HERMES_BD_SOCKET")"
 
-export DISPLAY=":$HERMES_BD_DISPLAY_NUM"
 export XAUTHORITY="$HERMES_BD_XAUTH"
 
-# Stale lock files from a crashed server block restart; a lock whose pid is alive belongs to a
-# running server (another profile may have taken this number) and is never touched — Xvnc then
-# fails to start on it and runtime.py reports that instead of us disrupting the other desktop.
+auto_display=false
 rm -f "$HERMES_BD_SOCKET"
-# no-tmp: ok — the X11 protocol fixes its lock and socket under /tmp; this is not our scratch dir
-xlock="/tmp/.X${HERMES_BD_DISPLAY_NUM}-lock"
-if [[ -e "$xlock" ]] && ! kill -0 "$(tr -d ' ' < "$xlock" 2>/dev/null)" 2>/dev/null; then
-  rm -f "$xlock" "/tmp/.X11-unix/X${HERMES_BD_DISPLAY_NUM}"  # no-tmp: ok — X11 display socket, fixed by the protocol
+
+if [[ "$HERMES_BD_DISPLAY_NUM" == "auto" ]]; then
+  auto_display=true
+  auth_display=":0"
+  display_args=(-displayfd 3)
+else
+  export DISPLAY=":$HERMES_BD_DISPLAY_NUM"
+  auth_display="$DISPLAY"
+  display_args=("$DISPLAY")
+
+  # no-tmp: ok — the X11 protocol fixes its lock and socket under /tmp; this is not our scratch dir
+  xlock="/tmp/.X${HERMES_BD_DISPLAY_NUM}-lock"
+  if [[ -e "$xlock" ]] && ! kill -0 "$(tr -d ' ' < "$xlock" 2>/dev/null)" 2>/dev/null; then
+    rm -f "$xlock" "/tmp/.X11-unix/X${HERMES_BD_DISPLAY_NUM}"  # no-tmp: ok — X11 display socket, fixed by the protocol
+  fi
 fi
-: > "$XAUTHORITY"; chmod 600 "$XAUTHORITY"
-# The cookie goes in on stdin, not argv: a command line is readable by every local user via ps.
+
+# Create authentication before Xvnc starts.
+: > "$XAUTHORITY"
+chmod 600 "$XAUTHORITY"
+
+cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+
 xauth -q -f "$XAUTHORITY" source - <<COOKIE
-add $DISPLAY MIT-MAGIC-COOKIE-1 $(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+add $auth_display MIT-MAGIC-COOKIE-1 $cookie
 COOKIE
 
 # ---- look: dark theme from whatever the host ships (first match wins), Hermes wallpaper ----
@@ -265,7 +278,12 @@ fi
 # -SendCutText=0: watchers must never receive the holder's clipboard; -AcceptCutText stays on so
 # paste INTO the screen keeps working. -MaxCutText caps a client cut-text at 256 KiB — the same bound
 # the bridge enforces (bots/desktop/rfb_filter.py _MAX_CUT_TEXT); keep the two in sync.
-Xvnc "$DISPLAY" -geometry "$GEOM" -depth "$DEPTH" -dpi 96 \
+if $auto_display; then
+  display_file="$HERMES_BD_ENV_FILE.display"
+  exec 3>"$display_file"
+fi
+
+Xvnc "${display_args[@]}" -geometry "$GEOM" -depth "$DEPTH" -dpi 96 \
   -rfbport -1 -rfbunixpath "$HERMES_BD_SOCKET" -rfbunixmode 0600 \
   -SecurityTypes None -AlwaysShared -AcceptSetDesktopSize -FrameRate 30 -SendCutText=0 -MaxCutText 262144 \
   -desktop "hermes:$HERMES_BD_PROFILE" -auth "$XAUTHORITY" -nolisten tcp \
@@ -274,6 +292,44 @@ XVNC_PID=$!
 # runtime.py's screen.lock stays with Xvnc alone: a program that outlives the screen must not hold it.
 if [[ -n "${HERMES_BD_LOCK_FD:-}" ]]; then exec {HERMES_BD_LOCK_FD}>&-; fi
 trap 'kill "$XVNC_PID" 2>/dev/null || true' EXIT
+
+if $auto_display; then
+  exec 3>&-
+
+  allocated=""
+  for _ in $(seq 1 100); do
+    allocated=""
+    IFS= read -r allocated < "$display_file" || true  # Xvnc writes digits without a trailing newline
+    if [[ "$allocated" =~ ^[0-9]+$ ]]; then
+      break
+    fi
+    kill -0 "$XVNC_PID" 2>/dev/null || {
+      echo "Xvnc exited before -displayfd reported a display — check sandbox logs for why Xvnc failed to start" >&2
+      exit 1
+    }
+    sleep 0.1
+  done
+
+  [[ "$allocated" =~ ^[0-9]+$ ]] || {
+    echo "Xvnc did not report a display via -displayfd within 10s — use TigerVNC with -displayfd support and ensure free X displays exist" >&2
+    exit 1
+  }
+
+  HERMES_BD_DISPLAY_NUM="$allocated"
+  export DISPLAY=":$allocated"
+
+  xauth -q -f "$XAUTHORITY" source - <<COOKIE
+add $DISPLAY MIT-MAGIC-COOKIE-1 $cookie
+COOKIE
+
+  if [[ "$DISPLAY" != "$auth_display" ]]; then
+    xauth -q -f "$XAUTHORITY" remove "$auth_display"
+  fi
+
+  rm -f "$display_file"
+fi
+
+unset cookie
 for _ in $(seq 1 100); do
   xdpyinfo -display "$DISPLAY" >/dev/null 2>&1 && break
   kill -0 "$XVNC_PID" 2>/dev/null || { echo "Xvnc exited during startup" >&2; exit 1; }

@@ -331,6 +331,11 @@ _COMMENT_BOUNDARY_THREATS_BLOCK = [
     "echo hi\r#x; reboot",
     "echo hi\xa0#x; reboot",
     "echo a$(true)#x; reboot",
+]
+
+# Disk wipes are a dedicated approval floor, not a hardline refusal: the tail
+# behind a mid-word ``#`` must still reach ``disk_wipe`` / the dangerous check.
+_COMMENT_BOUNDARY_DISK_WIPES = [
     "echo hi\r#x; mkfs /dev/sda",
     "echo hi\r#x; dd if=/dev/zero of=/dev/sda",
 ]
@@ -347,6 +352,13 @@ def test_mid_word_hash_tail_still_blocked(command):
     is_hl, desc = detect_hardline_command(command)
     assert is_hl, f"tail hidden behind mid-word '#': {command!r}"
     assert desc
+
+
+@pytest.mark.parametrize("command", _COMMENT_BOUNDARY_DISK_WIPES)
+def test_mid_word_hash_tail_still_reaches_the_disk_wipe_floor(command):
+    key, disks = disk_wipe(command)
+    assert disks.startswith("/dev/"), f"tail hidden behind mid-word '#': {command!r}"
+    assert detect_dangerous_command(command) == (True, key, f"{key}: {disks}")
 
 
 @pytest.mark.parametrize("command", _COMMENT_BOUNDARY_ALLOW)

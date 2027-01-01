@@ -4,6 +4,7 @@ import {
   type CSSProperties,
   type FocusEvent,
   isValidElement,
+  type MouseEvent,
   type ReactNode,
   useEffect,
   useRef,
@@ -221,6 +222,13 @@ export function ToolRunTrail({
     }
   }
 
+  const handleStepsClick = (event: MouseEvent<HTMLDivElement>) => {
+    pointerDownRef.current = false
+    if (event.currentTarget.contains(event.currentTarget.ownerDocument.activeElement)) {
+      setRowFocused(true)
+    }
+  }
+
   return (
     <div
       className={
@@ -243,10 +251,14 @@ export function ToolRunTrail({
           }
           data-tool-steps=""
           onBlurCapture={handleStepsBlur}
-          onClickCapture={() => {
+          onClickCapture={handleStepsClick}
+          onFocusCapture={handleStepsFocus}
+          onKeyDownCapture={() => {
             pointerDownRef.current = false
           }}
-          onFocusCapture={handleStepsFocus}
+          onPointerCancelCapture={() => {
+            pointerDownRef.current = false
+          }}
           onPointerDownCapture={() => {
             pointerDownRef.current = true
           }}

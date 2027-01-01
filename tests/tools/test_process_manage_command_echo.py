@@ -31,6 +31,7 @@ def _call(registry, action: str, command: str) -> str:
 def test_status_actions_bound_the_launch_command_and_log_keeps_it(registry, action):
     echoed = _call(registry, action, _LONG)
     assert len(echoed) < len(_LONG) / 4
-    assert echoed.startswith(_LONG[:80]) and "log" in echoed[80:]  # says where the rest is
+    assert echoed.startswith(_LONG[:80])
+    assert echoed.endswith("; action='log' shows the full command]")  # says where the rest is
     assert _call(registry, "log", _LONG) == _LONG
     assert _call(registry, action, "echo hello") == "echo hello"

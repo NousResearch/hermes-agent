@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from agent.redact import redact_sensitive_text
+
 _MAX_HANDOFFS_PER_CHILD = 3
 
 
@@ -34,6 +36,7 @@ def handoff_process(session_id: str, args: dict, task_id: Optional[str]) -> dict
     note = str(args.get("data") or "").strip()
     if not note:
         return {"error": "handoff requires `data`: one sentence saying what the process is for and what the parent should do with its result."}
+    note = redact_sensitive_text(note)  # the parent reads this in its result entry and in the completion notice
     session = process_registry.transfer_ownership(
         session_id, from_owner=str(task_id or ""), to_owner=parent_owner,
         to_task_id=_resolve_container_task_id(parent_owner),
@@ -41,7 +44,8 @@ def handoff_process(session_id: str, args: dict, task_id: Optional[str]) -> dict
     if session is None:
         return {"error": f"cannot hand off {session_id}: not a running process you own (already exited? read its result "
                          "with poll/log and report it instead)."}
-    handed.append({"session_id": session.id, "command": session.command, "note": note})
+    handed.append({"session_id": session.id, "command": redact_sensitive_text(session.command, code_file=True),
+                   "note": note})
     return {"status": "handed_off", "session_id": session.id, "command": session.command,
             "note": "Your parent now owns this process and will receive its completion; you will not. Mention the handoff "
                     "in your final answer."}

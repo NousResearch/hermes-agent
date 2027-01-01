@@ -1,6 +1,7 @@
-"""A call dropped by the turn guardrails (dedup, delegate cap) must leave the native replay
-sidecars too: Converse replays ``bedrock_content_blocks`` / ``anthropic_content_blocks`` ahead of
-``tool_calls`` and rejects a ``toolUse`` with no ``toolResult``."""
+"""The native replay sidecars name exactly the calls that get a result: Converse replays
+``bedrock_content_blocks`` / ``anthropic_content_blocks`` ahead of ``tool_calls`` and rejects a
+``toolUse`` with no ``toolResult``. A call over the delegate cap gets none and leaves them; a
+repeated call is answered without running and stays."""
 
 from __future__ import annotations
 
@@ -96,17 +97,16 @@ def _assert_every_tool_use_answered(row):
     return wire[1]["content"]
 
 
-def test_duplicate_call_in_parallel_batch_leaves_bedrock_sidecar(monkeypatch):
+def test_repeated_call_in_parallel_batch_stays_in_bedrock_sidecar(monkeypatch):
     message = _converse(_SIGNED, {"text": "Reading both."}, _tool_use("tu_a", path="a"),
                         _tool_use("tu_dup", path="a"), _tool_use("tu_b", path="b"))
     captured = copy.deepcopy(message.provider_data["bedrock_content_blocks"])
 
     row = _run_round(monkeypatch, message)
 
-    assert [tc["id"] for tc in row["tool_calls"]] == ["tu_a", "tu_b"]
+    assert [tc["id"] for tc in row["tool_calls"]] == ["tu_a", "tu_dup", "tu_b"]
     blocks = _assert_every_tool_use_answered(row)  # the Converse ValidationException shape
-    # Exactly the dropped call's block goes; reasoning/text/order survive byte-for-byte.
-    assert row["bedrock_content_blocks"] == [captured[0], captured[1], captured[2], captured[4]]
+    assert row["bedrock_content_blocks"] == captured  # reasoning/text/order survive byte-for-byte
     assert blocks[0] == {"reasoningContent": {"reasoningText": {"text": "plan", "signature": "sig-1"}}}
 
 
@@ -143,12 +143,13 @@ def test_mixed_invalid_batch_keeps_the_invalid_calls_block(monkeypatch):
 
     row = _run_round(monkeypatch, message)
 
-    assert [tc["id"] for tc in row["tool_calls"]] == ["tu_a", "tu_bad"]
-    assert [b["toolUse"]["toolUseId"] for b in row["bedrock_content_blocks"] if "toolUse" in b] == ["tu_a", "tu_bad"]
+    ids = ["tu_a", "tu_bad", "tu_dup"]
+    assert [tc["id"] for tc in row["tool_calls"]] == ids
+    assert [b["toolUse"]["toolUseId"] for b in row["bedrock_content_blocks"] if "toolUse" in b] == ids
     _assert_every_tool_use_answered(row)
 
 
-def test_duplicate_call_leaves_anthropic_sidecar(monkeypatch):
+def test_repeated_call_stays_in_anthropic_sidecar(monkeypatch):
     from agent.transports.anthropic import AnthropicTransport
 
     def _block(**fields):
@@ -164,9 +165,9 @@ def test_duplicate_call_leaves_anthropic_sidecar(monkeypatch):
 
     row = _run_round(monkeypatch, message)
 
-    assert [tc["id"] for tc in row["tool_calls"]] == ["toolu_a"]
+    assert [tc["id"] for tc in row["tool_calls"]] == ["toolu_a", "toolu_dup"]
     assert [(b["type"], b.get("id")) for b in row["anthropic_content_blocks"]] == [
-        ("thinking", None), ("tool_use", "toolu_a")]
+        ("thinking", None), ("tool_use", "toolu_a"), ("tool_use", "toolu_dup")]
     assert row["anthropic_content_blocks"][0]["signature"] == "sig-1"
     # The AnthropicBedrock -> Converse fallback replays this sidecar for Claude.
     blocks = _assert_every_tool_use_answered(row)

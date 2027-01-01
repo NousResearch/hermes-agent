@@ -1302,9 +1302,13 @@ class AIAgent(
         return truncated
 
     @staticmethod
-    def _deduplicate_tool_calls(tool_calls: list) -> list:
-        """Drop duplicate (tool_name, arguments) pairs in one turn (first wins). Valid JSON arguments are
-        canonicalized so key order/whitespace can't evade dedup; returns the original list when nothing was removed."""
+    def _deduplicate_tool_calls(tool_calls: list, valid_names=None) -> list:
+        """Drop a (tool_name, arguments) pair repeated in one turn (first wins), unless another tool that may
+        change something runs between the two: in "open A, read, open B, read" the second read is a new request.
+        Calls of the same tool don't count, so "send X, send Y, send X" still sends X once. Names outside
+        ``valid_names`` never run, so they change nothing. Valid JSON arguments are canonicalized so key
+        order/whitespace can't evade dedup; returns the original list when nothing was removed."""
+        from session_rules.recovery import called_tool_names, tool_may_have_side_effect
         seen, unique = set(), []
         for tc in tool_calls:
             arguments = tc.function.arguments
@@ -1312,10 +1316,14 @@ class AIAgent(
                 arguments = json.dumps(json.loads(arguments), separators=(",", ":"), sort_keys=True)
             except (TypeError, ValueError):
                 pass
-            key = (tc.function.name, arguments)
+            tools = called_tool_names(tc)
+            key = (tools, arguments)
             if key in seen:
-                logger.warning("Removed duplicate tool call: %s", tc.function.name)
+                logger.info("Repeated tool call not run, and the model told so: %s", tc.function.name)
                 continue
+            runs = valid_names is None or tc.function.name in valid_names
+            if runs and any(tool_may_have_side_effect(name) for name in tools):
+                seen = {earlier for earlier in seen if earlier[0] == tools}
             seen.add(key)
             unique.append(tc)
         return unique if len(unique) < len(tool_calls) else tool_calls

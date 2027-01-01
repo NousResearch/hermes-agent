@@ -55,6 +55,11 @@ def _bridged_target_names(tc) -> tuple[str, ...]:
     return tuple(entry["name"] for entry in entries)
 
 
+def called_tool_names(tc) -> tuple[str, ...]:
+    """The tool(s) a call really asks for, looking through the ``tool_call`` bridge."""
+    return _bridged_target_names(tc) or (_call_name(tc) or "",)
+
+
 def _call_names(tc) -> frozenset[str]:
     """Return all legitimate result tool names for *tc*, including bridged targets and legacy aliases."""
     name = _call_name(tc)

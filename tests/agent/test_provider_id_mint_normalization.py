@@ -104,13 +104,19 @@ def _blank_call_id(calls):
     calls[0].call_id = " "
 
 
-def _mixed_until_dedup(calls):
-    # Mixed at validation; dedup then drops call_c, leaving an all-provider batch.
-    calls.append(_tool_call("call_c", "a"))
+def _mixed_until_capped(calls):
+    # Mixed at validation; the delegate cap then drops call_c, leaving an all-provider batch.
+    calls.append(_tool_call("call_c", "c"))
+    calls[-1].function.name = "delegate_task"
 
 
-@pytest.mark.parametrize("shape", [None, _padded, _blank_call_id, _mixed_until_dedup],
-                         ids=["plain", "padded", "blank_call_id", "mixed_until_dedup"])
+def _allow_no_delegates(agent, monkeypatch):
+    agent.valid_tool_names = {"read_file", "delegate_task"}
+    monkeypatch.setattr("agent.subagents.spawn._get_max_concurrent_children", lambda: 0)
+
+
+@pytest.mark.parametrize("shape", [None, _padded, _blank_call_id, _mixed_until_capped],
+                         ids=["plain", "padded", "blank_call_id", "mixed_until_capped"])
 def test_final_staged_batch_never_reaches_wire_all_provider_prefixed(shape, monkeypatch):
     import agent.turn_tool_round as round_module
     from agent.transports.chat_completions import ChatCompletionsTransport
@@ -126,6 +132,7 @@ def test_final_staged_batch_never_reaches_wire_all_provider_prefixed(shape, monk
 
     monkeypatch.setattr(round_module, "stage_tool_call_message", _capture)
     agent = _agent()
+    _allow_no_delegates(agent, monkeypatch)
     agent.quiet_mode, agent.verbose_logging = True, False
     calls = [_tool_call("chatcmpl-tool-a", "a"), _tool_call("chatcmpl-tool-b", "b")]
     if shape:
@@ -220,11 +227,11 @@ def test_real_responses_cross_turn_collisions_are_uniquified_at_both_mint_sites(
         )
         assert verdict.action == "ok"
     else:
-        # Keep validation's batch mixed, then let post-validation dedup expose an
+        # Keep validation's batch mixed, then let the post-validation delegate cap expose an
         # all-provider batch for turn_tool_round's second normalization site.
+        _allow_no_delegates(agent, monkeypatch)
         second_message.tool_calls.append(ToolCall(
-            id="call_ordinary", name="read_file",
-            arguments=second_message.tool_calls[0].arguments,
+            id="call_ordinary", name="delegate_task", arguments='{"goal": "x"}',
         ))
 
         class _Staged(Exception):

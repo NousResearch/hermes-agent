@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import datetime, UTC
 
 import httpx
 import pytest
 
-from agent import account_usage
+from agent import account_usage, account_usage_cache
 from agent.account_usage import fetch_account_usage
 
 _URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
@@ -31,6 +32,12 @@ def requests(monkeypatch, tmp_path):
 
     monkeypatch.setattr(account_usage, "_get_json", get)
     return seen
+
+
+@pytest.fixture
+def usage_cache():
+    account_usage_cache._snapshots.clear()
+    account_usage_cache._last_try.clear()
 
 
 def _store(tmp_path, *tokens):
@@ -88,12 +95,9 @@ def test_a_rejected_login_reports_nothing(requests, monkeypatch):
     assert fetch_account_usage("xai-oauth", api_key="login-a", read_only=True) is None
 
 
-def test_every_pooled_login_gets_its_own_row_in_the_model_list(requests, monkeypatch, tmp_path):
-    from agent import account_usage_cache as cache
+def test_every_pooled_login_gets_its_own_row_in_the_model_list(requests, usage_cache, monkeypatch, tmp_path):
     from hermes_cli.inventory import _apply_usage
 
-    cache._snapshots.clear()
-    cache._last_try.clear()
     _store(tmp_path, "login-a", "login-b")
 
     def get(url, headers, *, timeout):
@@ -108,9 +112,57 @@ def test_every_pooled_login_gets_its_own_row_in_the_model_list(requests, monkeyp
         return row["usage"]["accounts"]
 
     assert [a["state"] for a in accounts()] == ["unknown", "unknown"]
-    import threading
     for worker in threading.enumerate():
         if worker.name.startswith("hermes-account-usage"):
             worker.join(10)
     assert [(a["label"], a["state"], a["windows"][0]["used_percent"]) for a in accounts()] == [
         ("login-a", "ready", 10.0), ("login-b", "limited", 100.0)]
+
+
+def _picker_usage(api_key, base_url):
+    """The Grok row of the model list opened from a chat that runs on this login, before and after the background read."""
+    from types import SimpleNamespace
+
+    from hermes_cli.inventory import _apply_usage
+    from tui_gateway.methods_complete_helpers import _model_picker_context
+
+    agent = SimpleNamespace(provider="xai-oauth", model="grok-4.3", api_key=api_key, base_url=base_url)
+    for _ in range(2):
+        row: dict = {"slug": "xai-oauth", "authenticated": True}
+        _apply_usage([row], context=_model_picker_context(agent))
+        for worker in threading.enumerate():
+            if worker.name.startswith("hermes-account-usage"):
+                worker.join(10)
+    row.pop("slug"), row.pop("authenticated")
+    return row
+
+
+_PROXY, _API = "https://cli-chat-proxy.grok.com/v1", "https://api.x.ai/v1"
+
+
+@pytest.mark.parametrize("api_key, base_url", [
+    ("login-a", _PROXY),  # replaced by login-b while this chat was open
+    ("login-b", "https://mirror.example/v1"), ("login-b", "http://api.x.ai/v1"), ("", _PROXY)])
+def test_a_chat_on_another_login_never_shows_or_reads_the_stored_one(requests, usage_cache, tmp_path, api_key, base_url):
+    _store(tmp_path, "login-b")
+    assert account_usage_cache.refresh_account_usage_async(["xai-oauth"])  # login-b's reading is cached already
+    for worker in threading.enumerate():
+        if worker.name.startswith("hermes-account-usage"):
+            worker.join(10)
+    requests.clear()
+
+    assert _picker_usage(api_key, base_url) == {}
+    assert requests == []
+
+
+@pytest.mark.parametrize("base_url", [_PROXY, _API])
+@pytest.mark.parametrize("pooled", [True, False])
+def test_a_chat_on_the_stored_login_shows_its_own_allowance(requests, usage_cache, tmp_path, pooled, base_url):
+    path = _store(tmp_path, *(["login-a"] if pooled else []))
+    if not pooled:
+        path.write_text(json.dumps({"version": 1, "providers": {"xai-oauth": {
+            "tokens": {"access_token": "login-a", "refresh_token": "refresh-login-a"}}}}), encoding="utf-8")
+
+    [window] = _picker_usage("login-a", base_url)["usage"]["windows"]
+    assert window["used_percent"] == 1.0
+    assert [(url, headers["Authorization"]) for url, headers in requests] == [(_URL, "Bearer login-a")]

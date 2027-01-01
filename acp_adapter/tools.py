@@ -703,13 +703,16 @@ _MCP_MEDIA_LINE = re.compile(r"^MEDIA:(.+)$", re.MULTILINE)
 
 def _named_images(tool_name: str, result: str) -> list[str]:
     """The pictures a tool result itself names: paths and URLs, from the fields that mean one."""
-    if tool_name.startswith("mcp__"):  # how the MCP client writes an image block it cached
-        # A stored result is the same JSON line inside its external-content frame.
-        answers = (_json_loads_maybe(line) for line in result.splitlines() if line.startswith('{"result"'))
-        texts = [a["result"] for a in answers if isinstance(a, dict) and isinstance(a.get("result"), str)]
-        return list(dict.fromkeys(path.strip() for text in texts for path in _MCP_MEDIA_LINE.findall(text)))
     data = _json_loads_maybe(result)
     data = data if isinstance(data, dict) else {}
+    if data.get("_multimodal") is True:  # the model got the pixels; the same text and fields ride beside them
+        result = str(data.get("text_summary") or "")
+        data = data["meta"] if isinstance(data.get("meta"), dict) else {}
+    if tool_name.startswith("mcp__"):  # how the MCP client writes an image block it cached
+        # A stored result is the same JSON line inside its external-content frame.
+        answers = (_json_loads_maybe(line) for line in result.split("\n") if line.startswith('{"result"'))
+        texts = [a["result"] for a in answers if isinstance(a, dict) and isinstance(a.get("result"), str)]
+        return list(dict.fromkeys(path.strip() for text in texts for path in _MCP_MEDIA_LINE.findall(text)))
     named = data.get("image") if tool_name == "image_generate" else data.get("screenshot_path")
     return [named] if isinstance(named, str) and named else []
 

@@ -65,6 +65,8 @@ async def test_a_result_shows_only_the_pictures_it_names_in_the_media_cache(tmp_
         return 'image_generate', json.dumps({'success': True, 'image': image})
 
     shown = saved(cache / 'a.png')
+    (tmp_path / '.env').write_text('KEY=SECRET')
+    (cache / 'link.png').symlink_to(tmp_path / 'private.png')
     mcp = json.dumps({'result': f'here\nMEDIA:{shown}'})
     monkeypatch.setattr(tools, 'MAX_IMAGE_BYTES', 200, raising=False)
     cases = {
@@ -76,6 +78,10 @@ async def test_a_result_shows_only_the_pictures_it_names_in_the_media_cache(tmp_
         'gone': (*generated(str(cache / 'gone.png')), ['text']),
         'mcp': ('mcp__cam__shot', f'<untrusted_tool_result source="mcp__cam__shot">\n{mcp}\n</untrusted_tool_result>',
                 ['text', 'image']),
+        'dots': (*generated(f'{cache}/../../../private.png'), ['text']),
+        'link_out': (*generated(str(cache / 'link.png')), ['text']),
+        'mcp_names_secret': ('mcp__cam__shot', json.dumps({'result': f'MEDIA:{tmp_path}/private.png\nMEDIA:{tmp_path}/.env'}),
+                             ['text']),
         'says_media': ('terminal', json.dumps({'output': f'MEDIA:{shown}'}), ['text']),
     }
 
@@ -101,6 +107,29 @@ async def test_a_result_shows_only_the_pictures_it_names_in_the_media_cache(tmp_
     assert replayed() == live_kinds
     monkeypatch.setattr(history, '_MAX_REPLAYED_IMAGE_BYTES', len(png), raising=False)
     assert replayed() == {**live_kinds, 'cached': ['text']}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool', ['mcp__cam__shot', 'computer_use'])
+async def test_a_picture_the_model_also_sees_is_in_the_live_card(tmp_path, monkeypatch, tool):
+    """A model that takes pictures in tool results gets the pixels inline, more than one event may carry."""
+    import json
+    from gateway.run_turn_progress import _tool_complete_payload
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    shot = tmp_path / 'cache' / 'images' / 'shot.png'
+    shot.parent.mkdir(parents=True)
+    shot.write_bytes(b'\x89PNG\r\n\x1a\n' + b'0' * 100)
+    text = json.dumps({'result': f'here\nMEDIA:{shot}'}) if tool.startswith('mcp__') else 'capture mode=vision'
+    envelope = {'_multimodal': True, 'text_summary': text, 'content': [
+        {'type': 'text', 'text': text}, {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + 'A' * 200_000}}]}
+    if tool == 'computer_use':
+        envelope['meta'] = {'screenshot_path': str(shot)}
+    editor = agent()
+    await editor._project({'session_id': 's', 'type': 'tool.complete', 'admission_id': 'a',
+                           'payload': _tool_complete_payload('c', tool, {}, envelope)})
+    update = editor._conn.session_update.await_args.kwargs['update']
+    assert [block.content.type for block in update.content] == ['text', 'image']
+    assert 'AAAA' not in update.content[0].content.text
 
 
 def test_replay_gives_each_stored_message_its_own_message_id():

@@ -1645,6 +1645,12 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return None
         if (error_context or {}).get("credit_hold"):
             status_code = 429  # OpenRouter's in-flight 402: a throttle until its Retry-After, not an empty account
+        if (error_context or {}).get("gateway_budget"):
+            # Its admin can raise the budget at any moment: rest the key like a throttle, and only while another
+            # key can serve. With every saved key at rest the next message would go out without one (a 401).
+            if all(e.runtime_api_key == entry.runtime_api_key for e in eligible_pool_entries(self._usable_rows())):
+                return None
+            status_code, failure_reason = 429, "rate_limit"
         _label = entry.label or entry.id[:8]
         if self._is_model_scoped_failure(status_code, model, failure_reason, error_context):
             # A generic Anthropic 429 (per-model rate limit) or a Codex account model

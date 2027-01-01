@@ -582,10 +582,12 @@ def _classified_context(classified: Any) -> dict[str, Any]:
 
 def _pool_error_context(agent, classified: Any, error_context: Any) -> Any:
     """What the credential pool sees: a plan limit (usage-window 402) benches only the refused model on the
-    credential, until its reset; every other failure passes the error context through unchanged."""
+    credential, until its reset; a model that needs credits and a spent gateway budget add the classifier's
+    verdict; every other failure passes the error context through unchanged."""
     context = _classified_context(classified)
     if not context.get("usage_window"):
-        return {**(error_context or {}), **context} if context.get("model_credits") else error_context
+        named = context.get("model_credits") or context.get("gateway_budget")
+        return {**(error_context or {}), **context} if named else error_context
     return {**(error_context if isinstance(error_context, dict) else {}), "usage_window": True,
             **_usage_window_reset_context(agent)}
 

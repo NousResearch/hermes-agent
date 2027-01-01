@@ -593,3 +593,17 @@ def test_f_worker_names_the_refused_row_and_the_owner_drops_only_it(f_pristine, 
             asyncio.run(_finalize_managed_refusal(owner, _f_SID, {**accepted,
                                                                   "refused_turn_boundary_row_id": refusal.unsent_row_id}))
             assert [r["id"] for r in transcript_rows(store, _f_SID)] == before
+
+
+@pytest.mark.parametrize("compacts", [False, True])
+def test_f_aliased_multimodal_override_never_duplicates_plugin_context(f_llm, f_pristine, compacts):
+    """When the caller passes the live multimodal list as persist_user_message, added plugin context is stored once."""
+    live = [{"type": "text", "text": f"{_f_LIVE} [Audio attached]"}, _f_IMAGE]
+    with _f_chat(f_llm, f_pristine, _f_FITS) as chat, _f_pre_llm_call(lambda **_kw: {"context": "PLUGIN CONTEXT"}):
+        if not compacts:
+            chat.agent.compression_enabled = False
+        chat.turn(live, persist_user_message=live)
+        with open_persistence(profile_scope(home=chat.home)) as fresh:
+            (row,) = [r for r in transcript_rows(fresh, _f_SID) if _f_LIVE in str(r["content"])]
+        stored = str(row["content"]) + str(row["api_content"] or "")
+        assert stored.count("PLUGIN CONTEXT") == 1, stored

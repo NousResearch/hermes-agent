@@ -1,6 +1,7 @@
 import { hermesApiAs, type OwnerScope, ownerScoped, type ResolvedOwner } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, hermesApi } from '@/hermes'
 import { unlessNobodySpoke } from '@/lib/voice-speech-check'
+import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 
 /**
  * Client-direct voice: call the active profile's STT/TTS providers straight
@@ -349,7 +350,7 @@ export function isSttSilenceHallucination(
   }
 
   // A configured `voice.stop_phrases` entry, matched like the relay's `is_voice_stop_phrase`.
-  if (filter.keep?.includes(cleaned.replace(/^[.,!?;:\s"']+|[.,!?;:\s"']+$/g, ''))) {
+  if (filter.keep && isVoiceStopCommand(transcript, { mode: 'custom', phrases: filter.keep })) {
     return false
   }
 

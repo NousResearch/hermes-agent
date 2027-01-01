@@ -174,6 +174,18 @@ test('a restart that does not help is not repeated, not even for a reopened wind
   expect(log).not.toHaveBeenCalled()
 })
 
+test('a late fifth reply cannot restart a replacement page', async () => {
+  const { contents } = launch(STUCK)
+
+  // The fifth probe has started but its reply still belongs to the old page.
+  await vi.advanceTimersByTimeAsync(5_500)
+  contents.setPage(HEALTHY)
+  contents.emit('did-finish-load')
+  await vi.advanceTimersByTimeAsync(10_000)
+
+  expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled()
+})
+
 test.each(['destroyed', 'teardown'] as const)('nothing restarts once the window is in %s', async key => {
   const { contents, state } = launch(STUCK)
 

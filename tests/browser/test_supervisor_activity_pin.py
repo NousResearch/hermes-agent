@@ -44,6 +44,52 @@ def test_read_only_supervisor_lookups_do_not_refresh_the_janitor_clock(monkeypat
         assert bs._session_last_activity["idle-task"] > last
 
 
+def test_inactive_cleanup_keeps_no_selection_without_a_cdp_override(monkeypatch):
+    """Only a task on a configured CDP override (the user's own browser) may keep its driven tab across an
+    idle close: a managed browser (``bu-named-<name>``, ``<task>@<home>``, a ``::local`` sidecar) has no
+    override and its endpoint dies with it, so remembering that tab would leak a dead entry into
+    ``_idle_tabs`` and steal browser_vault's preview default for good."""
+    from agent import inline_tool_executors as executors
+    from browser import session_cdp
+    from browser import supervisor as supervisor_mod
+    from browser.supervisor import CDPSupervisor, SUPERVISOR_REGISTRY
+
+    class _Clock:
+        now = 1_000.0
+
+        def time(self) -> float:
+            return self.now
+
+    monkeypatch.setattr(lifecycle, "time", _Clock())
+    monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 10)
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr(bs, "_session_last_activity", {"managed": 0.0})
+    monkeypatch.setattr(bs, "_session_owner_homes", {})
+    monkeypatch.setattr(bs, "_cleanup_failures", {})
+    monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+    monkeypatch.setattr(lifecycle, "_sweep_shared_browser_tabs", lambda: None)
+    monkeypatch.setattr(lifecycle, "_stop_idle_named_daemons", lambda: None)
+    monkeypatch.setattr("browser.session.session_for_task", lambda task_id: {})
+    monkeypatch.setattr("agent.browser_page_registry.backend_for_task", lambda task_id: None)
+    # No override configured (BROWSER_CDP_URL unset, no live ``/browser connect``).
+    monkeypatch.setattr(session_cdp, "get_cdp_override_raw", lambda: "")
+    monkeypatch.setattr(supervisor_mod, "hermes_home_key", lambda: "/profile/home")
+    monkeypatch.setattr(supervisor_mod, "_touch_activity", lambda task_id: None)  # keep the fake clock
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {})
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_home_by_task", {})
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_idle_tabs", {})
+    sup = CDPSupervisor(task_id="managed", cdp_url="ws://127.0.0.1:1/devtools/browser/x")
+    sup.set_driven_target("T-managed")
+    SUPERVISOR_REGISTRY._by_task["managed"] = sup
+    SUPERVISOR_REGISTRY._home_by_task["managed"] = "/profile/home"  # a selection COULD be kept
+
+    lifecycle.cleanup_inactive_sessions()
+    assert SUPERVISOR_REGISTRY.get("managed") is None  # torn down like any managed browser
+    assert SUPERVISOR_REGISTRY._idle_tabs == {}  # no dead endpoint remembered
+    agent = SimpleNamespace(valid_tool_names=("drive_preview",))
+    assert executors._preview_is_default_vault_target(agent, "managed") is True
+
+
 def test_idle_override_keeps_selection_without_holding_the_socket(monkeypatch):
     """The janitor closes a standalone supervisor's socket on idle but KEEPS the tab browser_exec drove
     (``_idle_tabs``): the next call on the same endpoint restores that selection, so a fill never falls back

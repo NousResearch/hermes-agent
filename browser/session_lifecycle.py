@@ -774,10 +774,15 @@ def _cleanup_one_inactive(cache_key: str, elapsed: int) -> None:
     logger.info("Cleaning up inactive session %s (inactive for %ss)", cache_key, elapsed)
     try:
         with _session_owner_scope(cache_key):
-            # A task with no session record but a supervisor that drove a page keeps that tab when only the
-            # socket goes idle (``retire_idle_tab``): the next fill/browser_exec reattaches to the same tab
-            # instead of landing on the first page of a shared browser.
-            if bs.session_for_task(cache_key) or not SUPERVISOR_REGISTRY.retire_idle_tab(cache_key):
+            # Only a task on a configured CDP override (``/browser connect``, ``BROWSER_CDP_URL``,
+            # ``browser.cdp_url``: the user's OWN browser) may keep its driven tab across an idle close
+            # (``retire_idle_tab``): the next fill/browser_exec reattaches to the same tab instead of the
+            # first page of a shared browser. A managed browser (``bu-named-<name>``, ``<task>@<home>``, a
+            # ``::local`` sidecar) has no override and its endpoint dies with it: remembering it would leak
+            # a dead tab into ``_idle_tabs`` and steal browser_vault's preview default for good.
+            if (bs.session_for_task(cache_key)
+                    or not _session_cdp.get_cdp_override_raw()
+                    or not SUPERVISOR_REGISTRY.retire_idle_tab(cache_key)):
                 cleanup_single_session(cache_key)
         _forget_session_tracking(cache_key)
     except Exception as e:  # health: allow BLE001 -- counted; force-reaped after MAX_INACTIVITY_CLEANUP_FAILURES

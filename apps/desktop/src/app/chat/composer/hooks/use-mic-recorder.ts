@@ -117,9 +117,21 @@ function micErrorCopy({ message, name }: DOMException, copy: MicRecorderErrorCop
   return name === 'NotSupportedError' ? unsupportedMicrophone(copy) : copy.microphoneStartFailed
 }
 
+// Chromium records speech at 128 kbit/s unless told otherwise, which fills the 25 MB upload limit in
+// half an hour. Opus speech transcribes the same at 32; other codecs (Safari's AAC) keep their default.
+const OPUS_SPEECH_BITS_PER_SECOND = 32_000
+
+function recorderOptions(mimeType: string): MediaRecorderOptions | undefined {
+  if (!mimeType) {
+    return undefined
+  }
+
+  return mimeType.includes('opus') ? { audioBitsPerSecond: OPUS_SPEECH_BITS_PER_SECOND, mimeType } : { mimeType }
+}
+
 function createMicRecorder(stream: MediaStream, mimeType: string, copy: MicRecorderErrorCopy, owned: boolean) {
   try {
-    return new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
+    return new MediaRecorder(stream, recorderOptions(mimeType))
   } catch (error) {
     if (owned) {
       stream.getTracks().forEach(track => track.stop())

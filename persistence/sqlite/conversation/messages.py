@@ -11,10 +11,10 @@ from persistence import (
     CooldownRestoreRefused, PersistenceError, RewindRefused, RowVisibility, SessionRowMissing,
 )
 from persistence.conversation.messages import (
-    AnchoredView, AnchoredWindow, BatchAppendProgress, BatchAppendResult, CompactionResult, CompressionCooldown, ConversationMessage,
+    CONTENT_JSON_PREFIX, AnchoredView, AnchoredWindow, BatchAppendProgress, BatchAppendResult, CompactionResult, CompressionCooldown, ConversationMessage,
     ConversationPeer, ConversationRequest, ConversationRevision, CooldownSnapshot, DelegationDelivery,
     HeldCoverage, HeldMessage, MarkerPurgeReport, MessageRecord, MessageStorageState, NewMessage, PagedMessage, PromptPage,
-    PrUrlHit, PrunedRowChange, PruneRewriteResult, Reaction, ReadCheck, ReplaceMode, ReplaceResult, ResumeConversations,
+    PrUrlHit, PrunedRowChange, PruneRewriteResult, Reaction, ReadCheck, ReplaceMode, ReplaceResult, ReplyRow, ResumeConversations,
     RewindPlan, RowDisposition, RowOutcome, RowStamp, RowUids, SegmentPage, SessionTimeline, TimelineEntry,
     TranscriptPage, TranscriptRead, TranscriptRow, TranscriptView,
     UnseenReaction, UserTurnRewind, Watermark,
@@ -246,6 +246,14 @@ def _message_record(row: Mapping[str, Any]) -> MessageRecord:
         finish_reason=row.get("finish_reason"), reasoning=row.get("reasoning"),
         reasoning_content=row.get("reasoning_content"),
         **{name: _sidecar(row.get(name)) for name in _SIDECARS}, message_uid=row.get("message_uid"))
+
+
+def _stored_tool_calls(stored: Any) -> tuple[JsonValue, ...]:
+    try:
+        calls = json.loads(stored) if isinstance(stored, str) and stored else ()
+    except ValueError:
+        return ()
+    return tuple(calls) if isinstance(calls, list) else ()
 
 
 def _conversation(messages: Sequence[Mapping[str, Any]]) -> tuple[ConversationMessage, ...]:
@@ -705,6 +713,24 @@ class SQLiteMessageRepository:
         with _refusals(holder):
             hits = find_pr_url_messages(holder, list(session_ids))
         return tuple(PrUrlHit(session_id=SessionId(h["session_id"]), content=h["content"]) for h in hits)
+
+    def read_reply_rows(self, session_ids: Sequence[SessionId]) -> tuple[ReplyRow, ...]:
+        holder = self._store.holder()
+        ids = list(dict.fromkeys(str(s) for s in session_ids if s))
+        rows: list[Any] = []
+        with _refusals(holder):
+            # role is tested first: it sits at the front of a row, so a tool row is passed over without walking
+            # its content to reach the columns behind it.
+            for start in range(0, len(ids), 900):  # SQLite's bound-variable ceiling.
+                chunk = ids[start:start + 900]
+                rows.extend(holder._read_all(
+                    f"""SELECT id, session_id, content, tool_calls, timestamp FROM messages
+                        WHERE session_id IN ({", ".join("?" * len(chunk))}) AND role = 'assistant'
+                          AND (active = 1 OR compacted = 1) AND _compressed_summary = 0""", chunk))
+        return tuple(ReplyRow(
+            id=MessageId(int(row[0])), session_id=SessionId(row[1]),
+            content=row[2] if isinstance(row[2], str) and not row[2].startswith(CONTENT_JSON_PREFIX) else "",
+            tool_calls=_stored_tool_calls(row[3]), timestamp=float(row[4])) for row in sorted(rows, key=lambda row: row[0]))
 
     def latest_todo_result(self, session_id: SessionId, *, max_chars: int) -> Optional[str]:
         holder = self._store.holder()

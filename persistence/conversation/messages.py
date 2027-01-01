@@ -816,6 +816,18 @@ class PrUrlHit:
 
 
 @dataclass(frozen=True, slots=True)
+class ReplyRow:
+    """One assistant row as a scan of what a chat produced reads it: the text and the stored tool calls, without
+    reasoning or any tool result."""
+
+    id: MessageId
+    session_id: SessionId
+    content: str
+    tool_calls: tuple[JsonValue, ...]
+    timestamp: float
+
+
+@dataclass(frozen=True, slots=True)
 class ConversationPeer:
     """The routing peer a conversation generation belongs to: ``(session_key, source)``."""
 
@@ -1362,6 +1374,10 @@ class MessageRepository(Protocol):
 
     def find_pr_url_hits(self, session_ids: Sequence[SessionId]) -> tuple[PrUrlHit, ...]:
         """Tool rows of the named sessions whose content contains ``/pull/``, oldest first."""
+        ...
+
+    def read_reply_rows(self, session_ids: Sequence[SessionId]) -> tuple[ReplyRow, ...]:
+        """The assistant rows of the named sessions that a transcript displays (active or compacted, never rewound), compaction summaries left out, in insertion order. ``content`` is the row's text, ``""`` for a row with none or with structured content. No tool row is read, so the cost follows the replies and not the tool results between them; empty and duplicate ids collapse."""
         ...
 
     def latest_todo_result(self, session_id: SessionId, *, max_chars: int) -> Optional[str]:

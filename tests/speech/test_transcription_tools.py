@@ -1653,6 +1653,8 @@ class TestTranscribeOpenaiModelShutdown:
             body = request.read().decode("latin-1")
             model = body.split('name="model"')[1].split("\r\n\r\n")[1].split("\r\n")[0]
             sent.append(model)
+            if model == "refuses-ogg":
+                return httpx.Response(400, json={"error": {"message": "Unsupported file format"}})
             if model != "gpt-transcribe":
                 return httpx.Response(404, json={"error": {"message": f"The model `{model}` has been deprecated",
                                                            "code": "model_not_found"}})
@@ -1670,6 +1672,14 @@ class TestTranscribeOpenaiModelShutdown:
             result = _transcribe_openai(sample_wav, "whisper-1", api_key="sk-test", base_url=base_url)
             assert result == {"success": True, "transcript": "hello there", "provider": "openai"}
         assert server == ["whisper-1", "gpt-transcribe", "gpt-transcribe"]
+
+    def test_a_failed_replacement_is_not_remembered(self, server, sample_wav, monkeypatch):
+        from speech.transcription import cloud
+        monkeypatch.setattr(cloud, "OPENAI_SUCCESSOR_MODEL", "refuses-ogg")
+        monkeypatch.setattr(cloud, "_transcode_audio_for_stt", lambda *_a: (None, "ffmpeg not installed"))
+        for _ in range(2):
+            assert cloud._transcribe_openai(sample_wav, "whisper-1", api_key="sk-test")["success"] is False
+        assert server == ["whisper-1", "refuses-ogg"] * 2
 
     @pytest.mark.parametrize("model,base_url", [("whisper-1", "http://speech.example/v1"), ("my-typo", None)])
     def test_other_404s_are_reported_unchanged(self, server, sample_wav, model, base_url):

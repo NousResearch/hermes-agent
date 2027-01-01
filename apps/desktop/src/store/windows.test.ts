@@ -333,4 +333,16 @@ describe('reloadWithoutLaunchRoute', () => {
     const moved = restart(href, () => restartInPlace('b', 'home'), { ...route, profile: 'home' })
     expect(String(moved.replace.mock.calls[0]?.[0])).toBe('file:///app/index.html?peer=1&restarted=1#/c')
   })
+
+  it('restarts in place on a profile whose remote has no saved id', () => {
+    const href = 'file:///app/index.html?peer=1&profile=work&connectionId=&profileWindow=1#/c'
+    const pinned = { href, search: new URL(href).search, reload: vi.fn(), replace: vi.fn() }
+    vi.stubGlobal('location', pinned)
+    restartInPlace(null, 'work')
+    expect(pinned.reload).toHaveBeenCalledOnce()
+
+    const route = { connectionId: null, profile: 'home', registryScoped: false }
+    const moved = restart(href, () => restartInPlace(null, 'home'), route)
+    expect(String(moved.replace.mock.calls[0]?.[0])).toBe('file:///app/index.html?peer=1#/c')
+  })
 })

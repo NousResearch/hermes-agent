@@ -1050,6 +1050,32 @@ def get_profiles_sessions_sidebar(
     return _sidebar_sessions_payload.response(request, **kwargs)
 
 
+def _library_items_fingerprint(arguments: dict[str, Any]) -> tuple[Any, ...]:
+    return _sidebar_targets_fingerprint(
+        "GET /api/profiles/library-items", arguments.get("profile"), include_storage_state=True)
+
+
+@_sidebar_singleflight_cache(fingerprint=_library_items_fingerprint)
+def _library_items_payload(profile: str = "all") -> dict[str, Any]:
+    from hermes_cli.library_items import profile_library_items
+
+    items: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    for name, home in _scoped_profile_targets("GET /api/profiles/library-items", profile):
+        items.extend(_read_profile_db(name, home, errors, functools.partial(profile_library_items, name)) or [])
+    items.sort(key=lambda item: item["timestamp"], reverse=True)
+    return {"items": items, "errors": errors}
+
+
+@sessions_router.get("/api/profiles/library-items")
+def get_profiles_library_items(request: Request, profile: str = "all"):
+    """What Hermes made in every listed chat, newest first (``hermes_cli.library_items`` holds the rule).
+
+    One request lists everything, and an unchanged list answers 304: the payload is built once per store
+    change and the ETag covers its exact bytes, as ``/api/profiles/sessions/sidebar`` does."""
+    return _library_items_payload.response(request, profile=profile)
+
+
 def _merge_by_id(into: dict[str, dict[str, Any]], entries: list[dict[str, Any]], child_key: str) -> None:
     """Fold ``entries`` into ``into`` by id, recursing through one child list (repos merge
     their lanes, lanes merge their sessions). Counts add up; everything else is

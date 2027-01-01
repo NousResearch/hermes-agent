@@ -9,6 +9,7 @@ const PROFILE_COLLECTION_ROUTES: Readonly<Record<string, readonly string[]>> = {
   'catalog/setup': ['GET', 'POST'],
   'catalog/update': ['POST'],
   import: ['POST'],
+  'library-items': ['GET'],
   'projects/tree': ['GET'],
   sessions: ['GET'],
   'sessions/pull-requests': ['POST'],

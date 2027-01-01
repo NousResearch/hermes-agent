@@ -941,7 +941,6 @@ from hermes_cli.web_routers import (
     webapp_relay_proxy as _webapp_relay_proxy_routes,
     peer as _peer_routes,
     room_link as _room_link_routes,
-    library_items as _library_items_routes,
 )
 
 import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
@@ -975,7 +974,6 @@ app.include_router(_messaging_routes.router)
 app.include_router(_messaging_relay_routes.router)
 app.include_router(_oauth_routes.router)
 app.include_router(_sessions_routes.manage_router)
-app.include_router(_library_items_routes.router)
 app.include_router(_status_routes.logs_router)
 app.include_router(_cron_routes.router)
 app.include_router(_mcp_routes.router)

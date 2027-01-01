@@ -63,7 +63,13 @@ async def mattermost(tmp_path, monkeypatch):
             pass
         return resp
 
-    app = web.Application()
+    @web.middleware
+    async def record_unrouted(request, handler):
+        if request.match_info.http_exception is not None:
+            hits.append(request.path)
+        return await handler(request)
+
+    app = web.Application(middlewares=[record_unrouted])
     app.router.add_get("/api/v4/users/{user_id}", user)
     app.router.add_get("/api/v4/files/{fid}/info", info)
     app.router.add_get("/api/v4/files/{fid}", body)
@@ -114,6 +120,20 @@ async def test_attachments_are_fetched_only_for_authorized_senders(mattermost):
     allowed = await dm("p2", OWNER, {"owner_doc": 1024})
     assert len(allowed.media_urls) == 1
     assert Path(allowed.media_urls[0]).stat().st_size == 1024
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("file_id", ["../users/peer_bot", "%2e%2e/users/peer_bot", "doc?x=1", "doc/..", "..", ""])
+async def test_only_a_plain_file_id_reaches_the_server(mattermost, file_id):
+    """A file id is one path segment: anything the HTTP client could resolve to another endpoint is
+    skipped before a request carries the bot token, and the post's other files still arrive."""
+    dm, hits, user_lookups, *_ = mattermost
+
+    event = await dm("p1", OWNER, {file_id: 1024, "owner_doc": 1024})
+
+    assert user_lookups == []
+    assert hits == ["/api/v4/files/owner_doc/info", "/api/v4/files/owner_doc"]
+    assert len(event.media_urls) == 1
 
 
 @pytest.mark.asyncio

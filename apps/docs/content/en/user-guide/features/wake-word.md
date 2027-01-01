@@ -35,6 +35,15 @@ spoken command ends the conversation instead of being sent to the agent. Only a
 whole-utterance stop command matches, so a real request like "stop the docker
 container" still goes through normally.
 
+On the desktop app the wake phrase does not stop after one utterance: it starts
+the same hands-free voice conversation as the call button, so follow-up
+questions need no second "Hey Hermes". A conversation the wake phrase started
+ends by itself after about 30 seconds in which nobody speaks, and the listener
+then waits for the next wake word. The time Hermes spends working or talking
+does not count. This keeps a false detection from leaving the microphone (and,
+with a live voice engine, a paid call) open. A conversation you start with the
+call button has no such limit and stays open until you end it.
+
 
 
 ## Remote desktop (client capture)
@@ -176,7 +185,8 @@ is a display label; their model or keyword selects the detection phrase.
 
 `input_device` is passed directly to the wake listener's PortAudio
 (`sounddevice`) stream. Use either a numeric device index or an unambiguous
-device-name substring. This setting only changes wake-word capture; desktop
+device-name substring; on Windows one device listed under several audio systems
+counts as one. This setting only changes wake-word capture; desktop
 push-to-talk still uses the desktop application's microphone path.
 
 ### Reducing false triggers on ambient speech
@@ -299,8 +309,10 @@ degrade accuracy — tune per-agent `sensitivity` if needed.
 ### Option B — openWakeWord (free, trained model)
 
 For a different phrase, obtain or train a compatible openWakeWord TFLite model.
-Set its absolute path in the configuration. Hermes does not resolve built-in
-names such as `hey_jarvis` or download their models for you.
+Set its absolute path in the configuration. The names openWakeWord ships also
+work without a file: `okay_nabu`, `hey_jarvis`, `hey_mycroft`, `alexa` and
+`hey_rhasspy`. If the file is missing or damaged, the wake word stays off and
+Hermes tells you which path it could not load.
 
 ```yaml
 wake_word:
@@ -346,7 +358,7 @@ PORCUPINE_ACCESS_KEY=your-key-here
 
 - A working microphone and the `sounddevice` + `numpy` audio stack (shared with
   voice mode).
-- An STT provider for transcribing the spoken command — local `faster-whisper`
+- An STT provider for transcribing the spoken command — the default local engine
   works out of the box; see [Voice Mode](./voice-mode.md) for the
   full provider list.
 - A TTS provider for speaking the reply (the default `edge-tts` works with no

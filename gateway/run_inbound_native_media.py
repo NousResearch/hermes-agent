@@ -17,20 +17,21 @@ from typing import Any, Optional
 logger = logging.getLogger("gateway.run")
 
 
-def _session_route(runner, source, session_key: Optional[str], cfg: dict) -> tuple[str, str, str, str]:
-    """``(provider, model, requested_provider, api_mode)`` the upcoming turn will use."""
+def _session_route(runner, source, session_key: Optional[str], cfg: dict) -> tuple[str, str, str, str, str]:
+    """``(provider, model, requested_provider, api_mode, base_url)`` the upcoming turn will use."""
     from agent.auxiliary_client import _read_main_model, _read_main_provider
 
-    provider = model = requested = api_mode = ""
+    provider = model = requested = api_mode = base_url = ""
     try:
         turn_model, runtime_kwargs = runner._resolve_session_agent_runtime(
             source=source, session_key=session_key, user_config=cfg)
         rk = runtime_kwargs if isinstance(runtime_kwargs, dict) else {}
         model = turn_model.strip() if isinstance(turn_model, str) else ""
-        provider, requested, api_mode = (str(rk.get(k) or "").strip() for k in ("provider", "requested_provider", "api_mode"))
+        provider, requested, api_mode, base_url = (
+            str(rk.get(k) or "").strip() for k in ("provider", "requested_provider", "api_mode", "base_url"))
     except Exception as exc:
         logger.debug("media_input: session runtime resolution failed, falling back to config: %s", exc, exc_info=True)
-    return provider or _read_main_provider(), model or _read_main_model(), requested, api_mode
+    return provider or _read_main_provider(), model or _read_main_model(), requested, api_mode, base_url
 
 
 def _settle_video_kind(audio_file_paths: list[str], video_paths: list[str]) -> tuple[list[str], list[str]]:
@@ -52,9 +53,10 @@ class GatewayInboundNativeMediaMixin:
             from hermes_cli.config import load_config
 
             cfg = load_config()
-            provider, model, requested, api_mode = _session_route(self, source, session_key, cfg)
+            provider, model, requested, api_mode, base_url = _session_route(self, source, session_key, cfg)
             audio, video = (decide_media_input_mode(kind, provider, model, cfg, requested_provider=requested,
-                                                    api_mode=api_mode) for kind in ("audio", "video"))
+                                                    api_mode=api_mode, base_url=base_url or None)
+                            for kind in ("audio", "video"))
             return audio, video
         except Exception as exc:
             logger.debug("media_input: decision failed, falling back to text: %s", exc, exc_info=True)

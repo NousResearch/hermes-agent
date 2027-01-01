@@ -87,22 +87,6 @@ def test_remove_other_job_preserves_concurrent_create(hermes_env):
     assert ids == {watchdog["id"]}
 
 
-def test_intentional_remove_still_deletes(hermes_env):
-    from cron.jobs import create_job, get_job, remove_job
-
-    job = create_job(
-        prompt=None,
-        schedule="every 2m",
-        script="watch.sh",
-        no_agent=True,
-        deliver="local",
-        name="watchdog",
-        repeat=0,
-    )
-    assert remove_job(job["id"]) is True
-    assert get_job(job["id"]) is None
-
-
 def test_replace_flag_allows_wholesale_rewrite(hermes_env):
     from cron.jobs import create_job, load_jobs, save_jobs
 

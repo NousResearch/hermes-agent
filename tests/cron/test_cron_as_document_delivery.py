@@ -115,24 +115,16 @@ def test_standalone_lane_passes_force_document(monkeypatch):
     assert seen == {"force_document": True, "media": ["chart.png"]}
 
 
-@pytest.mark.parametrize(
-    ("name", "force_document", "expected"),
-    [
-        ("chart.png", False, "send_image_file"),
-        ("chart.png", True, "send_document"),
-        # As in the gateway, [[as_document]] changes only how images go; video keeps its own route.
-        ("clip.mp4", True, "send_video"),
-    ],
-)
-def test_live_media_routing(loop, name, force_document, expected):
+def test_as_document_leaves_video_on_its_own_route(loop):
+    # As in the gateway, [[as_document]] changes only how images go.
     adapter = _FakeTelegram()
 
     errors = _send_media_via_adapter(
-        adapter, "-100123", [(_media(name), False)], None, loop, {"id": "j1"},
-        platform=Platform.TELEGRAM, force_document=force_document)
+        adapter, "-100123", [(_media("clip.mp4"), False)], None, loop, {"id": "j1"},
+        platform=Platform.TELEGRAM, force_document=True)
 
     assert errors == []
-    assert adapter.calls == [(expected, name)]
+    assert adapter.calls == [("send_video", "clip.mp4")]
 
 
 def test_directive_in_the_job_name_does_not_force_a_document(loop):

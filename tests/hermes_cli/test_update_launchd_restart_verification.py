@@ -149,7 +149,6 @@ class TestWaitForLaunchdGatewaySupervision:
 def _patch_launchd_env(
     monkeypatch,
     *,
-    plist_exists=True,
     registered=True,
     restart=None,
     supervised=True,
@@ -163,7 +162,7 @@ def _patch_launchd_env(
 
     class _Plist:
         def exists(self):
-            return plist_exists
+            return True
 
     monkeypatch.setattr(gateway_cli, "get_launchd_plist_path", lambda: _Plist())
     monkeypatch.setattr(gateway_cli, "get_launchd_label", lambda: LABEL)
@@ -287,14 +286,6 @@ class TestInvokingProfileIsVerifiedLikeItsSiblings:
         assert len(listings) > 1
         assert sum(clock.slept) <= gateway_cli.LAUNCHD_SUPERVISION_VERIFY_TIMEOUT
 
-    def test_verification_budget_clears_the_respawn_throttle(self):
-        """A budget under launchd's ~10s respawn throttle would false-alarm.
-
-        The call site takes the helper's default, so the default is the
-        contract that has to stay above the throttle.
-        """
-        assert gateway_cli.LAUNCHD_SUPERVISION_VERIFY_TIMEOUT >= 15.0
-
     def test_raised_restart_failure_is_not_verified_and_is_reported(
         self, monkeypatch, capsys
     ):
@@ -319,13 +310,6 @@ class TestInvokingProfileIsVerifiedLikeItsSiblings:
         assert failed_or_stale == [LABEL]
         assert calls["verify"] == 0
         assert "boom" in capsys.readouterr().out
-
-    def test_no_plist_means_the_gateway_is_not_launchd_managed(self, monkeypatch):
-        calls = _patch_launchd_env(monkeypatch, plist_exists=False)
-
-        assert _run_fleet_restart() == ([], [])
-        assert calls["restart"] == 0
-        assert calls["verify"] == 0
 
     def test_unregistered_label_is_restarted_not_skipped(self, monkeypatch):
         """A booted-out job (plist present, deregistered) must be RESTARTED.

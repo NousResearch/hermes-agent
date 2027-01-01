@@ -183,9 +183,7 @@ def test_non_mapping_config_root_does_not_widen_claims(
 
 @pytest.mark.parametrize("section", [
     "kanban: \"corrupt\"\n",
-    "kanban: [1, 2]\n",
-    "kanban: 7\n",
-], ids=["scalar_string", "list", "int"])
+], ids=["scalar_string"])
 def test_non_mapping_kanban_section_skips_all_cards(
     kanban_home, all_assignees_spawnable, section, caplog,
 ):

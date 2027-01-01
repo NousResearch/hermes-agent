@@ -5,7 +5,7 @@ from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
 method = _registry.method
-_CONNECTOR_RPC_METHODS = frozenset({"connectors.list", "connectors.connect", "connection.respond"})
+_CONNECTOR_RPC_METHODS = frozenset({"connectors.list", "connectors.connect", "connection.respond", "connection.sign_in"})
 _connector_rpc_origin: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("connector_rpc_origin", default=None)
 
 
@@ -72,12 +72,22 @@ def _session_owner(rid, owner):
     return session, None
 
 
+def _account_signed_out():
+    """Connectors are on, and there is no Nous bearer to ask the portal's rollout about."""
+    from tools.connectors.gateway.config import load_config
+    from tools.managed_tool_gateway import peek_nous_access_token
+
+    return load_config().enabled and not peek_nous_access_token()
+
+
 def _account_gate_closed(rid):
     from tools.connectors import connectors_available
     from tui_gateway.contracts.connectors import ConnectorErrorReason
 
     if connectors_available():
         return None
+    if _account_signed_out():
+        return _connector_rpc_error(rid, 4032, ConnectorErrorReason.needs_nous_auth, "Sign in to use connectors.")
     return _connector_rpc_error(rid, 4031, ConnectorErrorReason.connectors_unavailable, "Connectors are not available.")
 
 
@@ -244,7 +254,12 @@ def _connector_rpc(rid, params, action):
     if request.owner.type == "account":
         with _account_scope(request):
             if closed := _account_gate_closed(rid):
-                return _ok(rid, {"available": False, "connectors": []}) if action == "status" else closed
+                if action != "status":
+                    return closed
+                # The list stays a successful empty read: Desktops already installed show an error here as
+                # a failed count with no way into the page. Newer ones read ``reason`` and ask for sign-in.
+                why = {"reason": ConnectorErrorReason.needs_nous_auth} if _account_signed_out() else {}
+                return _ok(rid, {"available": False, "connectors": [], **why})
             if _ACCOUNT_CREATES_GUEST[action] and (setup_error := _account_identity_error(rid)):
                 return setup_error
             return _account_connector_list(rid) if action == "status" else _account_connector_connect(rid, request)
@@ -382,6 +397,25 @@ def _(rid, params):
             return _apply_connection_answer(rid, answer, operation)
     with _session_profile_runtime_scope({"profile_home": session.get("profile_home") or str(_hermes_home)}):
         return _apply_connection_answer(rid, answer, operation)
+
+
+@method("connection.sign_in")
+@_connector_guard
+def _(rid, params):
+    from tui_gateway.contracts.connectors_operation import ConnectionSignInParams
+    from tui_gateway.transport import current_transport
+
+    request, session, error = _connector_params(rid, params, ConnectionSignInParams)
+    if error:
+        return error
+    operation, error = _operation_for_request(rid, request, session)
+    if error:
+        return error
+    public_base = "" if request.client_redirect_uri else _refusals().socket_browser_base(getattr(current_transport(), "ws", None))
+    home = session.get("profile_home") if session else _account_home(request)
+    with _session_profile_runtime_scope({"profile_home": home or str(_hermes_home)}):  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        result, refusal = _refusals().sign_in(operation, request, public_base)
+    return _connector_rpc_error(rid, *refusal) if refusal else _ok(rid, result)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 def _apply_connection_answer(rid, answer, operation):

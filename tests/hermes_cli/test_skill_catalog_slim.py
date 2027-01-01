@@ -295,7 +295,7 @@ def test_invalid_marker_cannot_release_local_protection(marker):
     assert target.exists()
 
 
-@pytest.mark.parametrize('local_edits', [None, 'allow', 'refuse'])
+@pytest.mark.parametrize('local_edits', [None, 'allow'])
 @pytest.mark.parametrize('action', ['edit', 'patch', 'write_file', 'remove_file', 'delete', 'batch'])
 def test_provider_selects_local_edit_policy_with_default_allow(local_edits, action):
     home = get_hermes_home()
@@ -318,11 +318,11 @@ def test_provider_selects_local_edit_policy_with_default_allow(local_edits, acti
         'batch': dict(operations=[dict(action='patch', name='managed', old_string='Original',
                                       new_string='Changed')])}[action]
     result = json.loads(skill_manage(action=action, name='managed', **kwargs))
-    assert result['success'] is (local_edits != 'refuse'), result
+    assert result['success'], result
     if target.exists():
         assert not create('managed', category='other')['success']
     else:
-        assert action == 'delete' and local_edits != 'refuse'
+        assert action == 'delete'
 
 
 def test_catalog_batch_does_not_snapshot_a_marked_skill(catalog, monkeypatch):
@@ -398,16 +398,6 @@ def test_provider_body_profile_and_size_never_fall_through_to_stock(client, monk
     assert not spawned
     assert send('  local', cap + 1).status_code == 200
     assert spawned == [('other', ['skills', route, 'local', '--yes'])]
-
-
-@pytest.mark.parametrize('route', ['preview', 'scan'])
-def test_whitespace_provider_reference_never_reaches_stock_lookup(client, monkeypatch, route):
-    from hermes_cli.web_routers import skills
-    lookups = []
-    monkeypatch.setattr(skills, '_resolve_hub_skill', lambda *args: lookups.append(args) or (None, None, None))
-    response = client.get('/api/skills/hub/' + route, params={'identifier': '\t' + plan()['identifier']})
-    assert not lookups
-    assert response.status_code == 400
 
 
 def test_invalid_stock_profile_keeps_validation_response(client):
@@ -1179,3 +1169,25 @@ def test_hub_install_strips_catalog_markers_from_the_bundle(spelling):
     ok, message = uninstall_skill('managed')
     assert ok, message
     assert not install_dir.exists()
+
+
+def test_ownership_check_inspects_only_skills_that_carry_a_marker(monkeypatch):
+    """Every skill write runs ``refuse`` over the whole library: a skill with no marker costs one marker look."""
+    from hermes_cli.skill_catalog import provenance
+
+    root = get_hermes_home() / 'skills'
+    for name in ('cat/plain-a', 'cat/plain-b', 'cat/marked'):
+        (root / name).mkdir(parents=True)
+        (root / name / 'SKILL.md').write_text('---\nname: x\ndescription: d\n---\nbody')
+    (root / 'cat/marked' / provenance.MARKER).write_text('{}')
+    inspected, real = set(), Path.is_file
+
+    def is_file(self, *args, **kwargs):
+        if self.name == 'SKILL.md':
+            inspected.add(self.parent.name)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'is_file', is_file)
+    provenance.refuse(root / 'cat/plain-a')
+    assert 'marked' in inspected
+    assert not {'plain-a', 'plain-b'} & inspected

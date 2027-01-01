@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { responseTurnWorkFoldSignature, type StretchWorkFold } from './response-group'
-import { ALL_PARTS, type TurnWorkFold } from './turn-work-fold'
+import type { TurnWorkFold } from './turn-work-fold'
 
 const call = (id: string) => ({ args: {}, toolCallId: id, toolName: 'terminal', type: 'tool-call' })
 const thought = { text: 'thinking', type: 'reasoning' }
@@ -18,9 +18,10 @@ const delegation = (id: string) => ({
 })
 
 const processNotice = (id: string) => ({
-  content: [said('[IMPORTANT: Background process proc_1 finished with exit code 0]')],
+  content: [said('Background process proc_1 finished with exit code 0')],
   id,
-  role: 'user'
+  metadata: { custom: { asyncResultKind: 'process' } },
+  role: 'system'
 })
 
 function stretches(messages: { id: string; role: string; content: unknown }[]): StretchWorkFold[] {
@@ -43,13 +44,10 @@ function fold(messages: { id: string; role: string; content: unknown }[]): null 
 }
 
 describe('a response fold across background deliveries', () => {
-  it('folds a plain turn up to its last thought or call, its answer left out', () => {
-    expect(fold([reply('a', [thought, call('t1'), thought, said('FINAL')])])?.cutoffs).toEqual({ a: 2 })
-    // The live view spreads the same turn over two bubbles.
-    expect(fold([reply('a', [thought, call('t1')]), reply('b', [thought, said('FINAL')])])?.cutoffs).toEqual({
-      a: ALL_PARTS,
-      b: 0
-    })
+  it('respects a settled turn receipt even if the background start was missed', () => {
+    const first = { ...reply('a', [call('t1'), said('ANSWER A')]), metadata: { custom: { turnRowIds: [1, 2] } } }
+
+    expect(fold([first, reply('b', [call('t2'), said('ANSWER B')])])?.cutoffs).toEqual({ a: 0, b: 0 })
   })
 
   it('keeps the answer written before a delegation result visible, and folds the turn it woke', () => {
@@ -98,7 +96,7 @@ describe('a response fold across background deliveries', () => {
 
     expect(
       stretches([timed('a', [call('t1'), said('A')], 12), delegation('bg'), timed('b', [call('t2'), said('B')], 30)]).map(
-        f => [f.startId, f.durationS]
+        f => [f.runs[0]!.id, f.durationS]
       )
     ).toEqual([
       ['a', 12],
@@ -109,7 +107,7 @@ describe('a response fold across background deliveries', () => {
     // wrote anything: its calls keep a line of their own under the answer, not the earlier turn's.
     const woken = { ...reply('w', [call('t2'), call('t3')]), metadata: { custom: { afterHiddenPrompt: true } } }
 
-    expect(stretches([reply('a', [call('t1'), said('A')]), woken]).map(f => [f.startId, f.cutoffs])).toEqual([
+    expect(stretches([reply('a', [call('t1'), said('A')]), woken]).map(f => [f.runs[0]!.id, f.cutoffs])).toEqual([
       ['a', { a: 0 }],
       ['w', { w: 1 }]
     ])
@@ -122,25 +120,6 @@ describe('a response fold across background deliveries', () => {
     expect(live.map(f => f.ordinal)).toEqual(stored.map(f => f.ordinal))
     // Back-to-back deliveries open empty stretches; they do not shift the count either.
     expect(stretches([reply('a', [call('t1'), said('A')]), delegation('bg1'), delegation('bg2'), woken]).map(f => f.ordinal)).toEqual(live.map(f => f.ordinal))
-  })
-
-  it('leaves a turn that called no tool unfolded', () => {
-    expect(fold([reply('a', [thought, said('FINAL')])])).toBeNull()
-  })
-
-  it('keeps the answer visible when a late thought or call lands after it', () => {
-    // A new bubble of reasoning after the answer.
-    expect(fold([reply('a', [thought, call('t1'), said('FINAL')]), reply('b', [thought])])?.cutoffs).toEqual({
-      a: 1,
-      b: ALL_PARTS
-    })
-    // A new bubble holding a late tool call.
-    expect(fold([reply('a', [call('t1'), said('FINAL')]), reply('b', [call('late')])])?.cutoffs).toEqual({
-      a: 0,
-      b: ALL_PARTS
-    })
-    // A late thought in the same bubble, after the text.
-    expect(fold([reply('a', [call('t1'), said('FINAL'), thought])])?.cutoffs).toEqual({ a: 0 })
   })
 
   it("folds late calls merged into the answer's bubble, per stretch", () => {

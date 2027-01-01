@@ -257,7 +257,7 @@ hermes config set terminal.backend ssh       # 远程服务器
 # ~/.hermes/hermes-agent，在 Windows 上为 %LOCALAPPDATA%\hermes\hermes-agent）：
 cd ~/.hermes/hermes-agent
 python -c "import pm; pm.sync_venv(['voice'], explicit=True)"
-# 包含 faster-whisper，用于免费的本地语音转文字
+# 麦克风录音与播放；本地语音转文字已随 Hermes 提供，免费
 ```
 
 然后在 CLI 中输入：`/voice on`。按 `Ctrl+B` 开始录音。参阅 [语音模式](../user-guide/features/voice-mode.md)。

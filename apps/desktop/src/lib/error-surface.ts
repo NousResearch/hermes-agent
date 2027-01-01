@@ -42,6 +42,7 @@ export const ERROR_CODE_KEYS = [
   // A firewall/CDN in front of the endpoint refused the request (usually by
   // User-Agent) before it reached the model: not a key problem, and not retryable.
   'upstream_blocked',
+  'compression_deferred',
   'context_overflow',
   'payload_too_large',
   'model_not_found',
@@ -70,6 +71,11 @@ export const ERROR_CODE_KEYS = [
   // The managed local model server is down (starting, or switched off): named as itself, not as
   // the custom-server endpoint copy, and with no Desktop-only pane (the Webapp shares this card).
   'local_runtime_unavailable',
+  // The user switched to the local model, and the switch still waits for an answer or failed: the
+  // message was held back instead of going to the previous model.
+  'local_pick_pending',
+  // The local server runs, but the picked model is not on this computer: only another model helps.
+  'local_model_not_found',
   // The owner did not confirm a forwarded send in time; it may already be queued: no Retry.
   'SESSION_OWNER_UNCONFIRMED',
   'agent_init_failed',
@@ -114,6 +120,9 @@ export interface ErrorSurface {
    *  (OPENAI_API_KEY). Deep-links Settings → Keys to that row. Absent from
    *  older backends. */
   apiKeyEnv?: string
+  /** Auth layer only: no provider was ever set up, so the fix is setup, not a
+   *  new key. Absent from older backends. */
+  providerMissing?: boolean
   /** Free-tier codes: the backend's own plain sentence for this failure (it
    *  names the wait, the model, the way forward). Shown as the card body. */
   message?: string
@@ -261,6 +270,10 @@ function toolsMayHaveRunField(raw: { tools_may_have_run?: unknown }): Pick<Error
   return raw.tools_may_have_run === true ? { toolsMayHaveRun: true } : {}
 }
 
+function providerMissingField(raw: { provider_missing?: unknown }): Pick<ErrorSurface, 'providerMissing'> {
+  return raw.provider_missing === true ? { providerMissing: true } : {}
+}
+
 /** Validate a wire payload into an ErrorSurface, or null when absent/garbled. */
 // health: allow CC -- usage-window: one branch for the optional usageLimit payload (parsed in parseUsageLimit); over target on main
 export function parseErrorSurface(value: unknown, errorText?: string): ErrorSurface | null {
@@ -280,6 +293,7 @@ export function parseErrorSurface(value: unknown, errorText?: string): ErrorSurf
     org_id?: unknown
     provider?: unknown
     provider_label?: unknown
+    provider_missing?: unknown
     resets_at?: unknown
     retryable?: unknown
     tools_may_have_run?: unknown
@@ -310,6 +324,7 @@ export function parseErrorSurface(value: unknown, errorText?: string): ErrorSurf
       : {}),
     ...(usageLimit ? { usageLimit } : {}),
     ...freeModelField(raw),
+    ...providerMissingField(raw),
     ...toolsMayHaveRunField(raw)
   }
 
@@ -439,10 +454,10 @@ export function errorSurfaceRouteLeft(surface: ErrorSurface | null | undefined, 
   return Boolean(failedProvider && currentProvider && failedProvider !== currentProvider)
 }
 
-/** Open logs / Send diagnostics / Copy details. Off for a plan limit: it is not a fault,
- *  and those links would bury the actions that fix it. */
+/** Open logs / Send diagnostics / Copy details. A plan limit or deferred compression
+ *  needs no fault report. */
 export function errorCardShowsDiagnostics(surface: ErrorSurface | null | undefined): boolean {
-  return surface?.code !== 'usage_window'
+  return surface?.code !== 'usage_window' && surface?.code !== 'compression_deferred'
 }
 
 /** Plain-text error-details blob for the error card's "Copy error details". */
@@ -490,6 +505,7 @@ export type ErrorActionId =
   | 'sign_in_again'
   | 'sign_in_free_tier'
   | 'connect_provider'
+  | 'set_up_provider'
   | 'switch_provider'
   | 'choose_model'
   | 'compress'
@@ -553,6 +569,8 @@ const CODE_ACTIONS: Partial<Record<ErrorCodeKey, ErrorCardActions>> = {
   cron_session_read_only: { primary: 'start_new_session' },
   session_read_only: { primary: 'start_new_session' },
   workspace_unavailable: { primary: 'retry', secondary: 'start_new_session' },
+  local_pick_pending: { primary: 'retry', secondary: 'switch_provider' },
+  local_model_not_found: { primary: 'choose_model' },
   launch_credentials_unavailable: { primary: 'start_new_session' },
   loop_error: { primary: 'retry', secondary: 'start_new_session' }
 }
@@ -615,17 +633,28 @@ function stripBlindRetryActions(actions: ErrorCardActions): ErrorCardActions {
   return kept[1] ? { primary: kept[0], secondary: kept[1] } : { primary: kept[0] ?? null }
 }
 
+function authCardActions(surface: ErrorSurface): ErrorCardActions {
+  if (surface.providerMissing) {
+    return { primary: 'set_up_provider', secondary: 'retry' }
+  }
+
+  if (!isOAuthReauthSurface(surface)) {
+    return { primary: 'update_api_key', secondary: 'retry' }
+  }
+
+  // An external renewal needs a retry, not a new grant. Signing in to Hermes is optional.
+  return surface.code === 'claude_code_refresh_blocked'
+    ? { primary: 'retry', secondary: 'sign_in_again' }
+    : { primary: 'sign_in_again', secondary: 'retry' }
+}
+
 function rawErrorCardActions(surface: ErrorSurface | null | undefined): ErrorCardActions {
   if (!surface) {
     return { primary: 'retry' }
   }
 
-  // Fixing the credential changes the outcome, so Retry stays as the follow-up click.
   if (surface.layer === 'auth') {
-    return {
-      primary: surface.authKind === 'oauth' && surface.provider ? 'sign_in_again' : 'update_api_key',
-      secondary: 'retry'
-    }
+    return authCardActions(surface)
   }
 
   const key = errorCardKey(surface)
@@ -674,10 +703,11 @@ function rawErrorCardActions(surface: ErrorSurface | null | undefined): ErrorCar
   return { primary: SWITCH_PROVIDER_LAYERS.includes(surface.layer) ? 'switch_provider' : null }
 }
 
-export function errorCardActions(surface: ErrorSurface | null | undefined): ErrorCardActions {
+/** `canRerun` false: the failed turn has no prompt to resend, so the card offers no retry. */
+export function errorCardActions(surface: ErrorSurface | null | undefined, canRerun = true): ErrorCardActions {
   const actions = rawErrorCardActions(surface)
 
-  return surface?.toolsMayHaveRun === true ? stripBlindRetryActions(actions) : actions
+  return !canRerun || surface?.toolsMayHaveRun === true ? stripBlindRetryActions(actions) : actions
 }
 
 /** Whether the card for this failure offers `action` (as its main action or second option). */
@@ -699,7 +729,7 @@ export type ErrorCardSeverity = 'blocking' | 'degraded'
 const DEGRADED_ACTIONS: ReadonlySet<ErrorActionId> = new Set(['retry', 'retry_at_reset', 'continue'])
 
 export function errorCardSeverity(surface: ErrorSurface | null | undefined): ErrorCardSeverity {
-  if (surface?.code === 'free_tier_model_not_free') {
+  if (surface?.code === 'free_tier_model_not_free' || surface?.code === 'compression_deferred') {
     return 'degraded'
   }
 

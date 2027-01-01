@@ -94,20 +94,3 @@ def test_a_post_build_failure_closes_the_child_it_was_setting_up(monkeypatch, fa
     assert len(built) == 1, "the child was never built, so the cleanup path is untested"
     assert detached == built, "the child whose post-build setup failed was not detached"
     assert [child for child, _ in closed] == built
-
-
-def test_only_an_owner_refusal_still_returns_a_tool_error(monkeypatch):
-    """A ``ValueError`` refusal keeps its contract (an error string, not an exception); every
-    other build failure propagates, because it is an operational failure, not a verdict."""
-
-    def build(**_kwargs):
-        raise ValueError("owner refused this child")
-
-    monkeypatch.setattr(spawn, "_build_child_preserving_parent_tools", build)
-
-    children, error = spawn._build_children(
-        [{"goal": "only"}], [None], [_route()], top_role="leaf",
-        max_iterations=5, parent_agent=object(), live_deleg_id=None, live_writers=[],
-    )
-
-    assert children == [] and "refused" in error

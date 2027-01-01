@@ -10,6 +10,7 @@ import { settlePendingClarifyToolCall, textPart } from '@/lib/chat-messages'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
 import {
   type ConnectionRequest,
+  hasConnectionRequest,
   normalizeConnectionRequest,
   setConnectionRequest,
   updateConnectionRequest
@@ -24,15 +25,16 @@ import {
   $vaultUnlockRequests,
   accessTarget,
   type ApprovalRequest,
-  clearApprovalRequest,
   clearSecretRequest,
   clearSudoRequest,
   clearVaultCodeRequest,
   clearVaultSaveLoginRequest,
   clearVaultUnlockRequest,
+  hasBlockingPromptRequest,
   networkTarget,
   networkTargetName,
   sessionApprovalRequests,
+  withdrawApprovalRequest,
   withSpaceRuns
 } from '@/store/prompts'
 import { requestRoute, SAFETY_SETTINGS_ROUTE } from '@/store/recovery-requests'
@@ -44,6 +46,16 @@ import { clearDeviceConsent } from '@/store/user-device'
 import type { GatewayEventContext } from './types'
 
 /** Settings → Safety, where `approvals.timeout` lives (settings/constants.ts). */
+
+// A timed-out new-job card says the job was not created, not that a command did not run.
+const TIMED_OUT_LINE_KEYS: Partial<Record<string, string>> = {
+  schedule: 'assistant.approval.schedule.timedOutSystemLine',
+  schedule_edit: 'assistant.approval.schedule.editTimedOutSystemLine',
+  spend: 'assistant.approval.spend.timedOutSystemLine'
+}
+
+const timedOutLine = (kind?: string): string =>
+  translateNow((kind && TIMED_OUT_LINE_KEYS[kind]) || 'assistant.approval.timedOutSystemLine')
 
 type ConnectionRequestEvent = GatewayEvent<'connection.request'> & { payload: ConnectionRequestPayload }
 type ConnectionUpdateEvent = GatewayEvent<'connection.update'> & { payload: ConnectionUpdatePayload }
@@ -89,7 +101,7 @@ function handlePromptSettledEvent(ctx: GatewayEventContext): boolean {
     .find(request => request.serverRequestId === promptId)
 
   if (approval) {
-    clearApprovalRequest(sessionId, approval.requestId)
+    withdrawApproval(ctx, approval, promptId)
   }
 
   return true
@@ -119,7 +131,39 @@ function approvalTimeoutNotice(approval: ApprovalRequest) {
           label: translateNow('assistant.approval.openSafetySettings'),
           onClick: () => requestRoute(SAFETY_SETTINGS_ROUTE)
         },
-    line: notGranted ?? translateNow('assistant.approval.timedOutSystemLine')
+    line: notGranted ?? timedOutLine(approval.kind)
+  }
+}
+
+/** Take down the card of an approval that ended without this window's answer. The card vanishing is
+ *  the only thing the user would otherwise see after a timeout: say what happened in the chat, and
+ *  point at the setting that controls the wait. */
+function withdrawApproval(ctx: GatewayEventContext, approval: ApprovalRequest, id: string): void {
+  const { deps, occurredAt, payload, sessionId } = ctx
+
+  withdrawApprovalRequest(sessionId, approval.requestId)
+
+  if (!sessionId) {
+    return
+  }
+
+  if ((payload as { reason?: unknown } | undefined)?.reason === 'timeout') {
+    const { action, line } = approvalTimeoutNotice(approval)
+
+    deps.flushQueuedDeltas(sessionId)
+    deps.updateSessionState(sessionId, state => ({
+      ...state,
+      messages: [
+        ...state.messages,
+        { id: `approval-timeout-${id}`, role: 'system', parts: [textPart(line, occurredAt)], timestamp: occurredAt }
+      ]
+    }))
+    notify({ kind: 'warning', message: line, action })
+  }
+
+  // Another request in this chat still needs the user: its mark stays.
+  if (!hasBlockingPromptRequest(sessionId) && !$clarifyRequests.get()[sessionId] && !hasConnectionRequest(sessionId)) {
+    deps.updateSessionState(sessionId, state => ({ ...state, needsInput: false }))
   }
 }
 
@@ -237,28 +281,7 @@ export function handleInputRequestEvent(ctx: GatewayEventContext): boolean {
     .find(request => request.serverRequestId === id)
 
   if (approval) {
-    clearApprovalRequest(sessionId, approval.requestId)
-
-    // The Run/Reject bar vanishing is the only thing the user would otherwise
-    // see; the tool row then shows a model-facing "BLOCKED" result. Say what
-    // happened in human terms and point at the setting that controls the wait.
-    if (payload?.reason === 'timeout' && sessionId) {
-      const { action, line } = approvalTimeoutNotice(approval)
-
-      deps.flushQueuedDeltas(sessionId)
-      deps.updateSessionState(sessionId, state => ({
-        ...state,
-        messages: [
-          ...state.messages,
-          { id: `approval-timeout-${id}`, role: 'system', parts: [textPart(line, occurredAt)], timestamp: occurredAt }
-        ]
-      }))
-      notify({
-        kind: 'warning',
-        message: line,
-        action
-      })
-    }
+    withdrawApproval(ctx, approval, id)
   } else {
     cancelParkedCredentialRequest(ctx, key, id)
   }

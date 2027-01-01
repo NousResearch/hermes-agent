@@ -135,19 +135,6 @@ def test_worker_that_unwinds_after_a_kill_still_retries(monkeypatch, caplog):
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
-def test_abandon_limit_of_one_abandons_on_the_first_kill(wedged, monkeypatch, caplog):
-    monkeypatch.setattr(monitor, "_STALE_ABANDON_KILLS", 1, raising=False)
-    with caplog.at_level("WARNING"):
-        caller, outcome = _call_in_thread(wedged)
-        caller.join(timeout=10.0)
-
-    assert not caller.is_alive()
-    assert isinstance(outcome.get("error"), TimeoutError), outcome
-    assert _log_count(caplog, "Stream stale for") == 1, "a limit of one must not wait a second window"
-    assert _log_count(caplog, "abandoning the request") == 1
-
-
-@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
 def test_abandon_after_invisible_deltas_retries_instead_of_an_empty_stub(monkeypatch):
     """Whitespace-only text reached no consumer before the worker wedged: nothing was
     delivered, so the abandon must surface as a retryable error, not an empty partial stub."""

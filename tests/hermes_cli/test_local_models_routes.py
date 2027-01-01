@@ -12,6 +12,7 @@ import json
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -133,18 +134,6 @@ def test_status_renders_degraded_when_config_cannot_be_read(client, monkeypatch)
     assert r.status_code == 200 and r.json()["enabled"] is False
 
 
-def test_status_lists_staged_models_with_labels(client, tmp_path):
-    from hermes_cli.local_runtime.bootstrap import models_dir
-
-    _write_fake_gguf(models_dir() / "Some-Model.gguf", size=2048)
-    data = client.get("/api/local-models/status").json()
-    ids = [m["id"] for m in data["models"]]
-    assert "Some-Model" in ids
-    row = data["models"][ids.index("Some-Model")]
-    assert row["size_bytes"] > 0
-    assert row["size_label"].endswith("GB")
-
-
 def test_status_sizes_a_split_model_by_all_its_parts(client):
     """A split's first file can be a metadata stub of a few MB. The row reports the model the user
     has on disk, so a side-loaded split outside the catalog is every part, not part 1."""
@@ -159,7 +148,6 @@ def test_status_sizes_a_split_model_by_all_its_parts(client):
 
 def test_status_tracks_preset_spill_and_restored_window(client, tmp_path, monkeypatch):
     from dataclasses import replace
-    from types import SimpleNamespace
 
     from hermes_cli.local_runtime import bootstrap, presets
     from hermes_cli.local_runtime.binaries import runtimes_root
@@ -409,7 +397,7 @@ def test_catalog_download_restarts_the_selected_engine(client, recovery_profile,
     cuda = lm.binaries.Engine("cuda", "b12969", Path("unused"))
     monkeypatch.setattr(lm.binaries, "installed_engine", lambda backend: cuda if backend == "cuda" else None)
     monkeypatch.setattr(lm, "_run_download_plan", download)
-    monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", object())
+    monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", SimpleNamespace(proc=None))
     monkeypatch.setattr(lm.bootstrap, "shutdown_local_runtime", lambda: events.append("stop"))
     monkeypatch.setattr(lm.bootstrap, "ensure_local_runtime", restart)
     response = client.post("/api/local-models/download?profile=work", json={"model_id": lm.catalog.CATALOG[0].id})
@@ -434,7 +422,7 @@ def test_catalog_download_preserves_running_server_when_engine_is_missing(
     engine = lm.binaries.Engine(installed, "b12969", Path("unused"))
     monkeypatch.setattr(lm.binaries, "installed_engine", lambda backend: engine if backend == installed else None)
     monkeypatch.setattr(lm, "_run_download_plan", lambda *args: None)
-    supervisor = object()
+    supervisor = SimpleNamespace(proc=None)
     events = []
 
     def stop():
@@ -458,7 +446,7 @@ def test_browsed_download_and_sideload_preserve_running_server_for_missing_profi
 
     cpu = lm.binaries.Engine("cpu", "b12969", Path("unused"))
     monkeypatch.setattr(lm.binaries, "installed_engine", lambda backend="auto": cpu if backend == "cpu" else None)
-    supervisor = object()
+    supervisor = SimpleNamespace(proc=None)
     events = []
 
     def stop():
@@ -555,6 +543,8 @@ def test_activate_unknown_model_does_not_stop_server_when_profile_engine_is_miss
         monkeypatch.setattr(lm, "_router_request", lambda *a, **k: {"data": [{"id": "known-model"}]})
     else:
         class _FakeSup:
+            proc = None
+
             def models(self):
                 return {"known-model": "loaded"}
 
@@ -672,13 +662,13 @@ def test_stop_during_catalog_refresh_leaves_the_shared_server_off(client, recove
         stops.append(pool.submit(stop))
         if attempted.wait(5):
             restarts.append(config["local_runtime"]["backend"])
-            monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", object())
+            monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", SimpleNamespace(proc=None))
         return lm.bootstrap.get_supervisor()
 
     cuda = lm.binaries.Engine("cuda", "b12969", Path("unused"))
     monkeypatch.setattr(lm.binaries, "installed_engine", lambda backend: cuda if backend == "cuda" else None)
     monkeypatch.setattr(lm, "lock_path", observe_contention)
-    monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", object())
+    monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", SimpleNamespace(proc=None))
     monkeypatch.setattr(lm.bootstrap, "shutdown_local_runtime", lambda: setattr(lm.bootstrap, "_SUPERVISOR", None))
     monkeypatch.setattr(lm.bootstrap, "ensure_local_runtime", restart)
     monkeypatch.setattr(lm, "_terminate_state_pid", lambda: None)
@@ -786,7 +776,7 @@ def test_delete_model_still_stops_server_when_engine_is_missing(client, monkeypa
     _write_fake_gguf(lm.bootstrap.models_dir() / "Doomed.gguf")
     stopped = Event()
     monkeypatch.setattr(lm.binaries, "installed_engine", lambda backend="auto": None)
-    monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", object())
+    monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", SimpleNamespace(proc=None))
     monkeypatch.setattr(lm.bootstrap, "shutdown_local_runtime", stopped.set)
     monkeypatch.setattr(lm.bootstrap, "ensure_local_runtime", lambda config, force: None)
     assert client.delete("/api/local-models/models/Doomed").status_code == 200

@@ -81,6 +81,8 @@ export interface GatewayClientOptions {
    *  attribution: the gateway never grants anything on it. */
   client?: ClientIdentity
   replySurface?: JsonRpcRequestChannelOptions['replySurface']
+  /** Which client this is, announced once per connection (`client.capabilities`) and stamped on the turns it submits. */
+  clientIdentity?: JsonRpcRequestChannelOptions['clientIdentity']
 }
 
 const truncateLine = (line: string) =>
@@ -177,6 +179,7 @@ export class GatewayClient extends EventEmitter {
     this.options = options
     this.text = options.text ?? gatewayText
     this.channel = new JsonRpcRequestChannel({
+      clientIdentity: options.clientIdentity,
       replySurface: options.replySurface,
       // A mid-turn socket streams deltas every second; killing the only
       // transport that carried live traffic split sessions that completed

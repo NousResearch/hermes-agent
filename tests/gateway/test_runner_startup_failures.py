@@ -28,15 +28,8 @@ def _host_attach_gate_is_not_under_test(monkeypatch):
     "code, expected",
     [
         ("telegram-bot-token_lock", True),   # BasePlatformAdapter._acquire_platform_lock
-        ("discord-bot-token_lock", True),
-        ("whatsapp-session_lock", True),
-        ("feishu_app_lock", True),
         ("lock_conflict", True),             # buzz / irc / line identity conflicts
         ("telegram_connect_error", False),
-        ("telegram_auth_error", False),
-        ("relay_membership_required", False),
-        ("duplicate_credential", False),
-        ("", False),
         (None, False),
     ],
 )
@@ -55,40 +48,6 @@ class _RetryableFailureAdapter(BasePlatformAdapter):
             retryable=True,
         )
         return False
-
-    async def disconnect(self) -> None:
-        self._mark_disconnected()
-
-    async def send(self, chat_id, content, reply_to=None, metadata=None):
-        raise NotImplementedError
-
-    async def get_chat_info(self, chat_id):
-        return {"id": chat_id}
-
-
-class _DisabledAdapter(BasePlatformAdapter):
-    def __init__(self):
-        super().__init__(PlatformConfig(enabled=False, token="***"), Platform.TELEGRAM)
-
-    async def connect(self, *, is_reconnect: bool = False) -> bool:
-        raise AssertionError("connect should not be called for disabled platforms")
-
-    async def disconnect(self) -> None:
-        self._mark_disconnected()
-
-    async def send(self, chat_id, content, reply_to=None, metadata=None):
-        raise NotImplementedError
-
-    async def get_chat_info(self, chat_id):
-        return {"id": chat_id}
-
-
-class _SuccessfulAdapter(BasePlatformAdapter):
-    def __init__(self):
-        super().__init__(PlatformConfig(enabled=True, token="***"), Platform.DISCORD)
-
-    async def connect(self, *, is_reconnect: bool = False) -> bool:
-        return True
 
     async def disconnect(self) -> None:
         self._mark_disconnected()

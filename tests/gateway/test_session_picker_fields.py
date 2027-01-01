@@ -19,7 +19,7 @@ async def test_live_rows_carry_picker_fields_and_filter_by_workspace(tmp_path, m
     store, db, authority, owner, ref = _owner(tmp_path, monkeypatch, handle)
     try:
         target = transcript_target(authority, ref)
-        from agent.context_compressor import SUMMARY_PREFIX
+        from agent.compaction.context_compressor import SUMMARY_PREFIX
         seed_messages(db, target, {'role': 'user', 'content': 'where is the bug?'},
                       {'role': 'assistant', 'content': 'in the parser'},
                       {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'c1', 'type': 'function',
@@ -41,6 +41,13 @@ async def test_live_rows_carry_picker_fields_and_filter_by_workspace(tmp_path, m
         assert (row['cwd'], row['workspace'], row['pinned']) == (str(tmp_path), str(tmp_path), False)
         assert row['last_activity_at'] == stamp
         assert row['last_active_at'] >= session_row(db, target)['started_at']
+        assert (row['unread'], row['last_read_at']) == (False, None)  # no device has opened it (#171466)
+        db.sessions.set_read(target, False)
+        [row] = await listing(picker=True)
+        assert (row['unread'], row['last_read_at']) == (True, 0)
+        db.sessions.set_read(target)
+        [row] = await listing(picker=True)
+        assert row['unread'] is False and row['last_read_at'] > 0
         assert row['git_repo_root'] is None
         assert await listing(workspace_cwd=str(tmp_path.parent)) == []
         assert [r['id'] for r in await listing(workspace_cwd=str(tmp_path))] == [ref.session_id]
@@ -95,6 +102,7 @@ async def test_stored_rows_carry_picker_fields_and_filter_by_repo_root(tmp_path,
         assert exact['result']['sessions'][0]['git_repo_root'] is None
         assert row['git_repo_root'] == str(repo)
         assert (row['preview'], row['last_reply']) == ('in-repo question', 'in-repo answer')
+        assert (row['unread'], row['last_read_at']) == (False, None)
         ambiguous = await native.dispatch({'id': 4, 'method': 'session.list', 'params': {
             'workspace': str(repo), 'workspace_cwd': str(tmp_path / 'other')}})
         assert 'error' in ambiguous

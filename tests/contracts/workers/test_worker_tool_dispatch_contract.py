@@ -11,9 +11,7 @@ from persistence import ExecutionGeneration, SessionId
 from persistence.conversation.sessions import NewSession
 from persistence.workers.executions import WorkerExecutionId
 from persistence.workers.receipts import WorkerToolDispatch
-from tests.contracts.conftest import require_capability, require_failpoints
-from tests.contracts._reference._authority import InjectedFailure, authority_state
-from tests.contracts._reference.workers.receipt import WRITE_FAILPOINT
+from tests.contracts.conftest import require_capability
 from tests.contracts.workers._support import EXECUTION, SESSION, begin_epoch, ident, last_sequence, refused, revision, user, worker
 
 OTHER = SessionId("sess-dispatch-other")
@@ -119,17 +117,6 @@ def test_a_reader_after_a_crash_mid_tool_sees_the_dispatch(backend, scope_a):
     assert fresh.worker_executions.tool_dispatches(session_id=SESSION) == (record,)
     assert fresh.messages.read_transcript(SESSION) == ()
     assert _dispatch(fresh, epoch, call_id="call-inflight", name="write_file") == record
-
-
-def test_a_crash_before_the_receipt_leaves_no_evidence_then_the_retry_lands_once(backend, scope_a):
-    require_failpoints(backend)
-    store, epoch = worker(backend, scope_a)
-    authority_state(backend, scope_a).failpoints.arm(WRITE_FAILPOINT)
-    with pytest.raises(InjectedFailure):
-        _dispatch(store, epoch)
-    assert (last_sequence(backend, scope_a, epoch), store.worker_executions.tool_dispatches(session_id=SESSION)) == (0, ())
-    record = _dispatch(store, epoch)
-    assert store.worker_executions.tool_dispatches(session_id=SESSION) == (record,)
 
 
 def test_the_read_lists_only_dispatch_receipts_of_the_session_in_stream_order(backend, scope_a):

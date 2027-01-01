@@ -117,7 +117,7 @@ def test_prepare_video_for_responses_real_ffmpeg(tmp_path: Path, with_audio: boo
     note = prepared.format_note()
     if with_audio:
         assert len(audio_parts) == 1
-        assert audio_parts[0]["audio_url"].startswith("data:audio/wav;base64,")
+        assert audio_parts[0]["input_audio"]["format"] == "wav" and audio_parts[0]["input_audio"]["data"]
         assert "audio included" in note
     else:
         assert audio_parts == []

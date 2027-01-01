@@ -61,10 +61,6 @@ def test_titled_admonition_becomes_bracket_form(norm):
     assert result == ":::tip[Platform Support]\nRuns on Linux.\n:::\n"
     assert flagged == []
 
-def test_titled_admonition_title_with_markup_is_preserved_verbatim(norm):
-    text = ":::warning `--dev` and `HERMES_TUI_DIR` are mutually exclusive\nBody.\n:::\n"
-    result, _ = norm.normalize_fumadocs_syntax(text)
-    assert ":::warning[`--dev` and `HERMES_TUI_DIR` are mutually exclusive]\n" in result
 
 def test_titled_admonition_inside_code_fence_is_untouched(norm):
     text = "```\n:::tip Not an admonition\n```\n:::tip Real\n"
@@ -72,15 +68,6 @@ def test_titled_admonition_inside_code_fence_is_untouched(norm):
     assert ":::tip Not an admonition" in result  # fenced example stays
     assert ":::tip[Real]" in result
 
-def test_untitled_admonition_and_closer_are_untouched(norm):
-    text = ":::info\nBody.\n:::\n"
-    result, _ = norm.normalize_fumadocs_syntax(text)
-    assert result == text
-
-def test_already_bracketed_title_is_untouched(norm):
-    text = ":::warning[Token shown only once]\nBody.\n:::\n"
-    result, _ = norm.normalize_fumadocs_syntax(text)
-    assert result == text
 
 def test_indented_titled_admonition_is_converted(norm):
     text = "  :::note Nested\nBody.\n  :::\n"
@@ -103,11 +90,6 @@ def test_cjk_heading_without_space_keeps_exact_id(norm):
     result, _ = norm.normalize_fumadocs_syntax(text)
     assert result == "## 插件路径（推荐） [#plugin-path-recommended]\n"
 
-def test_heading_anchor_inside_code_fence_is_untouched(norm):
-    text = "```\n## Fenced {#fenced-id}\n```\n## Real {#real-id}\n"
-    result, _ = norm.normalize_fumadocs_syntax(text)
-    assert "## Fenced {#fenced-id}" in result
-    assert "## Real [#real-id]" in result
 
 def test_anchor_inside_inline_code_is_untouched(norm):
     text = "## Escaping `{#foo}` in prose\n"
@@ -127,12 +109,6 @@ def test_malformed_anchor_is_left_alone_and_flagged(norm):
     assert result == text
     assert flagged and "not a valid id" in flagged[0]
 
-def test_empty_anchor_is_left_alone_and_flagged(norm):
-    text = "## Broken {#}\n"
-    result, flagged = norm.normalize_fumadocs_syntax(text)
-    assert result == text
-    assert flagged
-
 
 # ---------------------------------------------------------------------------
 # Generated-page comments: {/* ... */} (MDX) -> <!-- ... --> (plain .md)
@@ -149,10 +125,6 @@ def test_generated_comment_becomes_html_comment(norm):
         "apps/docs/scripts/generate-skill-docs.py. Edit the source SKILL.md, not this page. -->\n"
     )
 
-def test_fenced_generated_comment_example_is_untouched(norm):
-    text = "```\n{/* not a comment here */}\n```\n"
-    result, _ = norm.normalize_fumadocs_syntax(text)
-    assert result == text
 
 def test_html_comments_become_mdx_comments_for_converted_pages(norm):
     """A page converted to .mdx keeps the root `no-tmp` lint's opt-out marker

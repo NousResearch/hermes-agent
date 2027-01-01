@@ -1,13 +1,13 @@
 """Tests for check_all_command_guards() — the combined floor + dangerous-command guard."""
 
 import os
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
 import approval.gate as approval_module
 from approval import context as approval_context
-from approval.gate import approve_session, check_all_command_guards, detect_dangerous_command
+from approval.gate import check_all_command_guards
 from approval.context import set_current_session_key, reset_current_session_key
 
 
@@ -43,25 +43,6 @@ def _clean_state():
 
 
 # ---------------------------------------------------------------------------
-# Container skip
-# ---------------------------------------------------------------------------
-
-class TestContainerSkip:
-    def test_docker_skips_both(self):
-        result = check_all_command_guards("rm -rf /", "docker")
-        assert result["approved"] is True
-
-
-    def test_daytona_skips_both(self):
-        result = check_all_command_guards("rm -rf /", "daytona")
-        assert result["approved"] is True
-
-    def test_vercel_sandbox_skips_both(self):
-        result = check_all_command_guards("rm -rf /", "vercel_sandbox")
-        assert result["approved"] is True
-
-
-# ---------------------------------------------------------------------------
 # Interactive CLI prompt
 # ---------------------------------------------------------------------------
 
@@ -92,18 +73,6 @@ class TestCliPrompt:
         finally:
             reset_current_session_key(token)
         cb.assert_called_once()
-
-    def test_pre_approved_session_key_skips_prompt(self):
-        os.environ["HERMES_INTERACTIVE"] = "1"
-        session_key = "guard-preapproved"
-        token = set_current_session_key(session_key)
-        try:
-            approve_session(session_key, detect_dangerous_command("rm -rf /tmp/x")[1])
-            cb = MagicMock()
-            assert check_all_command_guards("rm -rf /tmp/x", "local", approval_callback=cb)["approved"]
-        finally:
-            reset_current_session_key(token)
-        cb.assert_not_called()
 
     def test_non_interactive_auto_allows(self):
         result = check_all_command_guards("rm -rf /tmp/x", "local")

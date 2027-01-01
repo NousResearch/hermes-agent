@@ -48,6 +48,16 @@
   pointer-events: none;
 }
 
+/* A photo has an edge of its own: no rim, and the white behind a see-through picture stops short of
+   the edge, where it would show around the photo as a light ring. */
+.portal-agent-orb[data-photo] {
+  background: radial-gradient(closest-side, var(--portal-raw-pure-white, Canvas) calc(100% - 1.5px), transparent calc(100% - 1px));
+}
+
+.portal-agent-orb[data-photo]::after {
+  content: none;
+}
+
 .portal-agent-orb-photo {
   width: 100%;
   height: 100%;

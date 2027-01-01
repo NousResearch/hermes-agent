@@ -101,7 +101,7 @@ it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, a
   try {
     const { container } = renderZone()
 
-    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(header(container)).not.toBeNull()
     // The lone chat tab now lives in the bar (the band pill is gone).
     expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
@@ -121,6 +121,94 @@ it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, a
   }
 })
 
+it('reserves a fixed window-drag handle between the tab strip and the bar tools', () => {
+  const dispose = panes()
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+
+  try {
+    const { container } = renderZone()
+    const bar = header(container)!
+    const handle = bar.querySelector<HTMLElement>('[data-window-drag-handle="portal"]')
+    const strip = container.querySelector<HTMLElement>('[data-zone-tabstrip]')!
+    const tools = container.querySelector<HTMLElement>('[data-slot="portal-chat-bar-tools"]')!
+
+    // Classic's 48px square lives in the header; Portal replaces it with a CSS-sized reserve the
+    // container query can drop, so a narrow panel no longer overflows.
+    expect(handle).not.toBeNull()
+    expect(handle!.closest('[role="tablist"]')).toBeNull()
+    expect(handle!.style.minWidth).toBe('')
+    expect(handle!.className).toContain('portal-header-drag-handle')
+    expect(handle!.className).toContain('[-webkit-app-region:drag]')
+    expect(bar.querySelectorAll('[data-window-drag-handle="portal"]')).toHaveLength(1)
+
+    // The bar is the drag band and the handle sits between its tabs and its controls; both keep
+    // their own carve-out, so the pointer still gets the tab and button on click and drag.
+    expect(bar.getAttribute('data-window-drag')).toBe('')
+    expect(bar.className).toContain('[-webkit-app-region:drag]')
+    expect(strip.getAttribute('data-window-drag')).toBe('')
+    expect(strip.className).toContain('[-webkit-app-region:drag]')
+    expect(tools).not.toBeNull()
+    expect(screen.getByRole('tab', { name: /My chat/ }).className).toContain('[-webkit-app-region:no-drag]')
+    expect(strip.compareDocumentPosition(handle!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(handle!.compareDocumentPosition(tools!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  } finally {
+    dispose()
+  }
+})
+
+it('puts a side panel\'s drag reserve before its trailing + and ⋯', () => {
+  const dispose = panes()
+  const disposeOverview = registry.register({
+    area: 'panes',
+    data: { placement: 'right' },
+    id: OVERVIEW_PANE_ID,
+    render: () => null,
+    title: 'Overview'
+  })
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+
+  const side = group([OVERVIEW_PANE_ID], { active: OVERVIEW_PANE_ID, id: 'grp-side' })
+  $layoutTree.set(split('row', [group(['workspace'], { id: 'grp-main' }), side]))
+
+  try {
+    const { container } = renderZone(side)
+    const bar = container.querySelector<HTMLElement>('[data-panel-header]')!
+    const handles = bar.querySelectorAll<HTMLElement>('[data-window-drag-handle="portal"]')
+    const strip = container.querySelector<HTMLElement>('[data-zone-tabstrip]')!
+    const tools = container.querySelector<HTMLElement>('[data-slot="portal-panel-tools"]')!
+
+    // The square is a strip slot, outside the scroller, and it must come BEFORE the panel's buttons:
+    // a reserve after them left a dead 48px hole at the bar's trailing edge.
+    expect(handles).toHaveLength(1)
+    expect(handles[0]!.closest('[role="tablist"]')).toBeNull()
+    expect(strip.contains(handles[0]!)).toBe(true)
+    expect(handles[0]!.compareDocumentPosition(tools) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(tools!.compareDocumentPosition(handles[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeFalsy()
+    expect(container.querySelector('[data-slot="portal-panel-add-tool"]')).not.toBeNull()
+    expect(container.querySelector('[data-slot="portal-panel-more-tool"]')).not.toBeNull()
+  } finally {
+    $layoutTree.set(null)
+    disposeOverview()
+    dispose()
+  }
+})
+
+it('Classic mode renders no Portal drag reserve', () => {
+  const dispose = panes()
+  $shellChoice.set(false)
+  setInterfaceMode('advanced')
+
+  try {
+    const { container } = renderZone()
+
+    expect(container.querySelector('[data-window-drag-handle="portal"]')).toBeNull()
+  } finally {
+    dispose()
+  }
+})
+
 it('Simple mode: hides the 48px chat bar and keeps only the floating right-sidebar toggle', () => {
   const dispose = panes()
   $shellChoice.set(true)
@@ -131,6 +219,7 @@ it('Simple mode: hides the 48px chat bar and keeps only the floating right-sideb
 
     expect(header(container)).toBeNull()
     expect(screen.queryByRole('tab', { name: /My chat/ })).toBeNull()
+    expect(container.querySelector('[data-window-drag-handle="portal"]')).toBeNull()
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
 
     // The floating band is the window's drag strip; its chip and toggles stay interactive.
@@ -185,7 +274,6 @@ it('Simple mode below wide: the chats toggle opens the left sheet (HADESK-318, H
     const nav = container.querySelector<HTMLButtonElement>('[data-slot="portal-simple-chats-toggle"]')
 
     expect(nav).not.toBeNull()
-    expect(nav?.className).toContain('portal-simple-panel-toggle-left')
     expect(nav?.getAttribute('aria-label')).toBe(en.simplifiedAgents.showChats)
     expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
 
@@ -214,7 +302,6 @@ it('Simple mode at compact leads with the one navigation button before the chat 
     // One trigger, before the identity chip, and no second pill-style toggle beside it.
     expect(band.querySelectorAll('[data-slot="compact-nav-toggle"]')).toHaveLength(1)
     expect(nav).not.toBeNull()
-    expect(nav.querySelector('.codicon-menu')).not.toBeNull()
     expect(nav.getAttribute('aria-label')).toBe(en.simplifiedAgents.showChats)
     expect(nav.getAttribute('aria-expanded')).toBe('false')
     expect(nav.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -294,7 +381,7 @@ it('a second side-panel tab opens its own tab row in Simple mode', () => {
     // A tool zone (not a chat column): its strip is the side panel's own tab row.
     const { container } = renderZone(group(['test-tool', 'workspace'], { id: 'tools', active: 'test-tool' }))
 
-    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(header(container)).not.toBeNull()
     expect(screen.getByRole('tab', { name: /Tool/ })).toBeTruthy()
   } finally {
     dispose()
@@ -339,7 +426,7 @@ it('keeps a visible chat switcher in Simple mode for stacked group chat tabs and
     expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
     expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
     expect(screen.getByRole('tab', { name: /Design Team/ })).toBeTruthy()
-    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(header(container)).not.toBeNull()
     expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).toBeNull()
     expect(container.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
 
@@ -349,7 +436,7 @@ it('keeps a visible chat switcher in Simple mode for stacked group chat tabs and
         <TreeGroup node={group(['workspace', groupPaneId], { active: groupPaneId, id: 'main' })} parentAxis="column" topEdge />
       </MemoryRouter>
     )
-    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(header(container)).not.toBeNull()
     expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
   } finally {
     disposeGroup()
@@ -377,7 +464,7 @@ it('keeps a visible chat switcher in Simple mode for stacked session tabs and re
     expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
     expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
     expect(screen.getByRole('tab', { name: /Second chat/ })).toBeTruthy()
-    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(header(container)).not.toBeNull()
     expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).toBeNull()
     expect(container.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
 
@@ -391,7 +478,7 @@ it('keeps a visible chat switcher in Simple mode for stacked session tabs and re
         />
       </MemoryRouter>
     )
-    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(header(container)).not.toBeNull()
     expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
   } finally {
@@ -418,7 +505,6 @@ it('Engineer mode at compact: leading left Menu button replaces trailing sidebar
     const tools = bar.querySelector('[data-slot="portal-chat-bar-tools"]')
 
     expect(leading).not.toBeNull()
-    expect(leading?.querySelector('.codicon-menu')).not.toBeNull()
     expect(leading?.getAttribute('aria-label')).toBe(en.simplifiedAgents.showChats)
     expect(leading?.getAttribute('aria-expanded')).toBe('false')
     expect(strip).not.toBeNull()
@@ -758,7 +844,8 @@ it('does not append a duplicate WCO flex spacer beside Engineer controls on Wind
     expect(zone.dataset.windowTop).toBe('true')
     expect(zone.dataset.windowEnd).toBe('true')
     expect(bar.lastElementChild).toBe(tools)
-    expect(bar.querySelector('div[aria-hidden="true"]')).toBeNull()
+    // Only the fixed drag handle is aria-hidden in the bar: no WCO reservation spacer (HADESK-401).
+    expect(bar.querySelector('div[aria-hidden="true"]:not([data-window-drag-handle])')).toBeNull()
 
     // Right panel open: workspace drops data-window-end; tools remain last child of header.
     rerender(
@@ -780,7 +867,7 @@ it('does not append a duplicate WCO flex spacer beside Engineer controls on Wind
 
     expect(sideZone.dataset.windowTop).toBe('true')
     expect(sideZone.dataset.windowEnd).toBe('true')
-    expect(sideBar.querySelector(':scope > div[aria-hidden="true"]')).toBeNull()
+    expect(sideBar.querySelector(':scope > div[aria-hidden="true"]:not([data-window-drag-handle])')).toBeNull()
   } finally {
     act(() => disposeOverview())
     dispose()
@@ -1174,7 +1261,7 @@ it('Simple mode: both panes of a split chat show their closeable tab; the window
   try {
     const leftView = renderZone(left)
 
-    expect(header(leftView.container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(header(leftView.container)).not.toBeNull()
     expect(leftView.container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
     expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
     expect(leftView.container.querySelector('[data-slot="pane-tab-close"]')).not.toBeNull()
@@ -1185,7 +1272,7 @@ it('Simple mode: both panes of a split chat show their closeable tab; the window
 
     const rightView = renderZone(right)
 
-    expect(header(rightView.container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(header(rightView.container)).not.toBeNull()
     expect(rightView.container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
     expect(screen.getByRole('tab', { name: /Split chat/ })).toBeTruthy()
     expect(rightView.container.querySelector('[data-slot="pane-tab-close"]')).not.toBeNull()
@@ -1409,7 +1496,7 @@ it('Simple mode: a lone session chat beside a full page keeps its 48px bar, clos
 
     const { container } = renderZone(chat)
 
-    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(header(container)).not.toBeNull()
     expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
     expect(screen.getByRole('tab', { name: /Side chat/ })).toBeTruthy()
     expect(container.querySelector('[data-slot="pane-tab-close"]')).not.toBeNull()

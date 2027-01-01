@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const frRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      "Cette boîte de réception affiche les résultats que les routines de cet agent envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une routine dans Routines.",
+      "Cette boîte de réception affiche les résultats que les routines envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une routine dans Routines.",
     newResultsTitle: (count: number) => `${count} nouveaux résultats de routines`
   },
   sharedMetrics: {
@@ -349,6 +349,11 @@ export const frRedesign: RedesignOverlay = {
       webappHostTitle: 'Machine Hermes',
       envOverrideTitle: 'Cette connexion a été imposée par la façon dont Hermes a été lancé.'
     },
+    providers: {
+      openDefaultProfile: 'Ouvrir les comptes de l’agent par défaut',
+      removeInherited: (provider, command) =>
+        `${provider} est connecté via l’agent par défaut ; déconnectez-le là-bas. \`${command}\` donne à cet agent une connexion qui lui est propre.`
+    },
     profileScope: {
       editsProfile: profile => `Les modifications de cette page s’appliquent à l’agent « ${profile} ».`
     },
@@ -416,11 +421,11 @@ export const frRedesign: RedesignOverlay = {
       },
       browserRealProfile: {
         prompt: {
-          body: 'Autorisez l’agent à naviguer avec un instantané de votre profil de navigateur par défaut afin que les sites s’ouvrent avec vos sessions déjà connectées, pour l’agent et dans le navigateur intégré.'
+          body: 'Autorisez l’agent à naviguer avec un instantané de votre profil de navigateur afin que les sites s’ouvrent avec vos sessions déjà connectées, pour l’agent et dans le navigateur intégré.'
         },
         description:
-          'Copie les identifiants de connexion et les cookies de votre navigateur par défaut dans un instantané géré que l’agent utilise pour naviguer, et connecte aussi le navigateur intégré avec eux. Votre profil actif n’est jamais ouvert directement. S’applique aux nouvelles discussions.',
-        enabledMessage: 'Les nouvelles discussions utiliseront un instantané de votre profil de navigateur par défaut.',
+          'Copie les identifiants de connexion et les cookies de votre navigateur dans un instantané géré que l’agent utilise pour naviguer, et connecte aussi le navigateur intégré avec eux. Votre profil actif n’est jamais ouvert directement. S’applique aux nouvelles discussions.',
+        enabledMessage: 'Les nouvelles discussions utiliseront un instantané de votre profil de navigateur.',
         disabledMessage:
           'L’instantané du profil sera supprimé et le navigateur intégré en sera déconnecté ; les nouvelles discussions utiliseront un navigateur vierge.'
       },
@@ -532,6 +537,11 @@ export const frRedesign: RedesignOverlay = {
     sharedListenerUrl: 'Servi sur le point d’écoute partagé de Hermes à',
     hintGatewayStopped: "Démarrez Hermes depuis la barre d'état pour vous connecter.",
     gatewayStopped: 'La messagerie est arrêtée',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `Ce plugin a besoin du paquet Python ${module}, qui n’est pas installé. Mettez à jour ou réinstallez le plugin, puis redémarrez Hermes.`,
+      pluginNotLoaded: 'Impossible de charger ce plugin. Consultez les journaux de Hermes pour en connaître la cause.'
+    },
     restartToApply: 'Ce changement prend effet après un redémarrage de Hermes.',
     restartToReconnect: 'Les nouveaux identifiants prennent effet après un redémarrage de Hermes.',
     appliedLive: 'Appliqué à Hermes en cours d’exécution.',
@@ -718,6 +728,8 @@ export const frRedesign: RedesignOverlay = {
       showAllCount: count => `Afficher les ${count} discussions`
     },
     row: {
+      pinFailed: 'Impossible d’épingler la discussion',
+      unpinFailed: 'Impossible de désépingler la discussion',
       ownedByProfile: profile => `Agent : ${profile}`,
       copyIdFailed: 'Impossible de copier l’ID de discussion',
       sessionActions: 'Actions de discussion',
@@ -928,7 +940,10 @@ export const frRedesign: RedesignOverlay = {
         'Le délai d’approbation a expiré — la commande n’a pas été exécutée. Demandez à l’agent de réessayer ou augmentez la limite dans Paramètres → Sécurité → Délai d’approbation.',
       alwaysDescription: pattern =>
         `Cela ajoute le motif « ${pattern} » à votre liste d’autorisation permanente (~/.hermes/config.yaml). L’agent ne redemandera plus pour ce type de commande — que ce soit dans cette discussion ou dans une discussion future.`,
-      allowSession: 'Autoriser pour cette discussion'
+      allowSession: 'Autoriser pour cette discussion',
+      spoken: {
+        allowedSession: target => `Autorisé pour cette discussion : ${target}`
+      }
     },
     clarify: {
       gatewayDisconnected: "Hermes n'est pas connecté"
@@ -945,6 +960,21 @@ export const frRedesign: RedesignOverlay = {
         'Serveur enregistré, mais le rechargement des outils MCP a échoué — ils seront chargés dans la prochaine discussion'
     },
     tool: {
+      cronRow: {
+        running: 'Configuration d’une routine en cours',
+        leftOutUnnamed: 'Routine écartée',
+        done: {
+          create: name => `« ${name} » configurée`,
+          update: name => `« ${name} » mise à jour`
+        },
+        unnamed: {
+          create: 'Routine configurée',
+          update: 'Routine mise à jour',
+          remove: 'Routine supprimée',
+          pause: 'Routine en pause',
+          resume: 'Routine reprise'
+        }
+      },
       titles: {
         cronjob: {
           done: 'Routine',

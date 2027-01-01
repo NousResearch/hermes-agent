@@ -4,7 +4,7 @@ Location (``cwd``, ``git_repo_root``, ``workspace``) comes from the conversation
 by (the listing filters root rows, as ``hermes -c`` does), and the row a workspace move rewrites with every
 other one. The rest comes from its current segment (a local receipt's entry, else the compression tip), as
 the listing projects a compressed chain onto its tip: the first prompt there (``preview``), its branch,
-pin, activity stamp, computed recency and newest reply. The stored feed passes its listing entry; the live
+pin, activity stamp, read state, computed recency and newest reply. The stored feed passes the listing entry it already read; the live
 feed reads the columns here. Either way a page is one store read in a worker thread
 (``sessions.picker_session_facts``).
 """
@@ -17,7 +17,7 @@ from gateway.session_persistence import authority_persistence
 
 def fill_picker_fields(store, items):
     """Set the picker fields on each ``(row, root, segment, listed)``: *listed* is the segment's listing entry
-    (``SessionListEntry``: its ``preview`` / ``last_active`` / branch / pin), None to read them."""
+    (``SessionListEntry``: its ``preview`` / ``last_active`` / branch / pin / read state), None to read them."""
     facts = store.sessions.picker_session_facts(
         [root for _, root, _, _ in items], [segment for _, _, segment, listed in items if listed is None],
         [segment for _, _, segment, _ in items])
@@ -28,16 +28,18 @@ def fill_picker_fields(store, items):
                 continue  # deleted since it was listed: the row keeps what the feed read
             preview, branch, last_active, pinned = columns.preview, columns.git_branch, columns.last_active, columns.pinned
             last_activity = columns.last_activity_at
+            unread, last_read_at = columns.unread, columns.last_read_at
         else:
             preview, branch, last_active, pinned = (listed.preview, listed.session.git_branch, listed.last_active,
                                                     listed.session.pinned)
             last_activity = listed.session.last_activity_at
+            unread, last_read_at = listed.unread, listed.session.last_read_at
         first = facts.roots.get(root)
         location = {'cwd': first.cwd, 'git_repo_root': first.git_repo_root} if first is not None else {}
         row.update(preview=preview or None, cwd=location.get('cwd') or None, workspace=workspace_key(location),
                    git_repo_root=location.get('git_repo_root') or None, last_activity_at=last_activity,
                    git_branch=branch or None, last_active_at=last_active, pinned=bool(pinned),
-                   last_reply=facts.last_replies.get(segment))
+                   last_reply=facts.last_replies.get(segment), unread=unread, last_read_at=last_read_at)
 
 
 def current_segments(authority, session_ids):

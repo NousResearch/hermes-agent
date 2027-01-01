@@ -37,9 +37,15 @@ export const enBoot = {
         'Still trying to reconnect. You can keep reading and drafting. If this keeps up, reconnect now or check your connection settings.',
       reconnectNow: 'Reconnect now',
       connectionSettings: 'Connection settings',
+      machineUpdating: machine => `Hermes on ${machine} is being updated`,
+      machineUpdatingDetail: 'Its chats open again when the update finishes. Hermes reconnects by itself.',
+      gatewayStopped: machine => (machine ? `Hermes is stopped on ${machine}` : 'Hermes is stopped on that machine'),
+      gatewayStoppedDetail: 'Someone stopped it there, so Hermes did not start it again by itself. Start it when you need its chats.',
+      startStoppedGateway: 'Start Hermes',
       gatewaySignInRequired: 'Your remote Hermes signed you out',
       gatewaySignInRequiredDetail: 'Sign in again to reconnect. Your chats and settings are safe.',
       signInAgain: 'Sign in again',
+      machineSignedOut: machine => `Signed out of ${machine}`,
       ipcBridgeUnavailable: "Hermes Desktop couldn't talk to its own background layer. Restart the app."
     },
     // Plain causes for a local backend boot failure (`classifyBootFailure`);
@@ -50,7 +56,8 @@ export const enBoot = {
       permission: "Hermes couldn't write to its data folder (permission problem).",
       diskFull: 'The disk is full, so Hermes could not start.',
       portInUse: 'Another program is using the network port Hermes needs.',
-      installMissing: "Part of Hermes' installation is missing. Choose Repair install to put it back."
+      installMissing: "Part of Hermes' installation is missing. Choose Repair install to put it back.",
+      savedState: "This version of Hermes can't read some of your saved work, so it didn't start."
     },
     failure: {
       title: "Hermes couldn't start",
@@ -72,6 +79,9 @@ export const enBoot = {
       bundledReinstallHint:
         'This bundled install can’t repair itself from inside the app — reinstall the app to restore its backend.',
       reinstallApp: 'Reinstall the app',
+      savedStateGuide: 'Open recovery guide',
+      savedStateHint:
+        'If you recently moved to an older version of Hermes, install the newer one again. Otherwise, use the guide to restore your chats from before the update.',
       remoteSignInHint: signInLabel =>
         `Signs out of the saved remote browser session, then opens ${signInLabel}. Use local gateway to switch to the bundled backend instead.`,
       signOutAndSignIn: 'Sign out & sign in',

@@ -105,20 +105,26 @@ def test_killed_runner_frees_its_slot(tmp_path):
         assert "holder" in _slots_module().describe_holders(pool, 1)
 
         # Ctrl-C on a run whose workers wait for a slot: it exits now and starts nothing.
+        # The signal goes out only once every job is queued, so it lands in the slot wait,
+        # not inside executor startup (Thread.start), and the check reads whole output lines
+        # because a traceback through threading.py names `self._started`.
         queued = _runner(pool, 1, """
             def work(_):
                 print("waiting", flush=True)
                 with slots.worker_slot("queued"):
-                    print("started", flush=True)
+                    print("SLOT-TAKEN", flush=True)
             with slots.executor(2) as ex:
                 futures = [ex.submit(work, i) for i in range(4)]
+                print("submitted", flush=True)
                 for future in futures:
                     future.result()
         """)
-        assert [queued.stdout.readline().strip() for _ in range(2)] == ["waiting", "waiting"]
+        ready = sorted(queued.stdout.readline().strip() for _ in range(3))
+        assert ready == ["submitted", "waiting", "waiting"], ready
         queued.send_signal(signal.SIGINT)
         output = queued.communicate(timeout=10)[0]
-        assert "KeyboardInterrupt" in output and "started" not in output, output
+        assert "KeyboardInterrupt" in output, output
+        assert "SLOT-TAKEN" not in output.splitlines(), output
 
         waiter = _runner(pool, 1, """
             with slots.worker_slot("waiter"):

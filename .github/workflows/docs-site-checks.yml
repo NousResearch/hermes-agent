@@ -27,6 +27,9 @@ jobs:
           node-package-manager: npm
           node-cache-dependency-path: apps/docs/package-lock.json
 
+      - name: Check the Python plugin reference without importing plugins
+        run: python -m scripts.ci.python_packages griffelib==2.4.1 -- apps/docs/scripts/generate-sdk-docs.py --check
+
       - name: Install docs app dependencies
         uses: ./.github/actions/retry
         with:

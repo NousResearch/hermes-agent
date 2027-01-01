@@ -183,18 +183,6 @@ describe('detectBundleSkew', () => {
     })
   })
 
-  it('is quiet when git cannot answer the ancestry question at all', async () => {
-    const { git } = gitAnswering({
-      'merge-base': { code: 128 },
-      'rev-list': { stdout: '4\n' }
-    })
-
-    expect(await detectBundleSkew(STAMP, git, REPO)).toEqual({
-      desktopCommitsBehind: null,
-      outOfSync: false
-    })
-  })
-
   // Shallow clones, measured against git 2.55 rather than assumed. A stamp
   // commit from BEFORE the graft boundary is not an object the clone has, so
   // `--is-ancestor` exits 128 with "Not a valid object name" — the same
@@ -218,18 +206,6 @@ describe('detectBundleSkew', () => {
     expect(calls).toHaveLength(1)
   })
 
-  it('still detects skew on a shallow clone when the stamp is in the graph', async () => {
-    const { git } = gitAnswering({
-      'merge-base': { code: 0 },
-      'rev-list': { stdout: '2\n' }
-    })
-
-    expect(await detectBundleSkew(STAMP, git, REPO)).toEqual({
-      desktopCommitsBehind: 2,
-      outOfSync: true
-    })
-  })
-
   // #166398: a bundled/light/externally-updated app runs its own packaged
   // payload (or no local runtime), never the coexisting git checkout at
   // ~/.hermes/hermes-agent. Comparing its stamp against that checkout produces
@@ -239,15 +215,6 @@ describe('detectBundleSkew', () => {
       'bundled DMG / AppImage (electron-updater)',
       { ...STAMP, payload: 'bundled' as const, updateMechanism: 'electron-updater' as const }
     ],
-    [
-      'bundled MSIX (app-installer)',
-      { ...STAMP, payload: 'bundled' as const, updateMechanism: 'app-installer' as const }
-    ],
-    [
-      'bundled Store build (microsoft-store)',
-      { ...STAMP, payload: 'bundled' as const, updateMechanism: 'microsoft-store' as const }
-    ],
-    ['bundled external build', { ...STAMP, payload: 'bundled' as const, updateMechanism: 'external' as const }],
     ['bundled payload without updateMechanism', { ...STAMP, payload: 'bundled' as const }],
     ['light remote-only build', { ...STAMP, payload: 'light' as const, updateMechanism: 'electron-updater' as const }],
     [

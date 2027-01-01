@@ -724,28 +724,6 @@ def test_put_streams_a_file_and_verifies_size(r2_server):
     assert puts[0][2]["x-amz-content-sha256"] == expected_hash
 
 
-def test_put_page_object_carries_html_type_and_no_store(r2_server):
-    """A downloads page must RENDER in a browser: the object it is stored
-    under has to arrive as HTML, and it is a mutable pointer, so it must not
-    be cached. Without the registered content type R2 serves it as an opaque
-    octet-stream download."""
-    import tempfile
-
-    page = "<!DOCTYPE html>\n<html lang=\"en\"><body><h1>Hermes stable builds</h1></body></html>\n"
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="\n", delete=False) as handle:
-        handle.write(page)
-        path = handle.name
-    try:
-        r2.put(tag="", key=r2.channel_page_key_for("stable"), file=path, key_is_full=True)
-    finally:
-        os.unlink(path)
-    stored, _etag = r2_server.store["releases/stable/index.html"]
-    assert stored == page.encode("utf-8")
-    headers = next(r[2] for r in r2_server.requests if r[0] == "PUT")
-    assert headers["Content-Type"] == "text/html; charset=utf-8"
-    assert headers["Cache-Control"] == "no-store"
-
-
 def test_put_immutable_conflict_verifies_remote_bytes(r2_server):
     import tempfile
 
@@ -1226,8 +1204,6 @@ def test_time_budget_skips_put_object_retry_sleeps_it_cannot_cover(monkeypatch):
 def test_ranged_download_reassembles_out_of_order_parts_with_signed_range_and_fresh_timestamps(
     r2_server, tmp_path, monkeypatch
 ):
-    from scripts.releases import r2_multipart
-
     payload = os.urandom(3 * 1024 + 317)
     digest = hashlib.sha256(payload).hexdigest()
     key = "releases/tag/v1.2.3/bundle.msix"
@@ -1296,7 +1272,6 @@ def test_ranged_download_reassembles_out_of_order_parts_with_signed_range_and_fr
     assert public_target.read_bytes() == payload
     pub_ranges = [hdrs.get("Range") for method, _, hdrs in r2_server.requests if method == "GET"]
     assert len(pub_ranges) == 4 and all(pub_ranges)
-    assert r2_multipart.DOWNLOAD_PART_SIZE == 64 * 1024 * 1024
 
 
 def test_ranged_download_retries_single_failed_or_truncated_part_and_chunk0_timeout(

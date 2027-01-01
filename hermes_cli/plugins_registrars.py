@@ -153,6 +153,15 @@ def _register_with_row(ctx, provider, kind, registry_mod, base_ref, label, optio
     return handle
 
 
+def has_scoped_provider(family: str, name: str, scope: str) -> bool:
+    """Use the registrar's registry and exact profile slot, without returning the provider."""
+    row = _ROWS_BY_METHOD.get(f"register_{family}_provider")
+    if row is None:
+        raise ValueError(f"Unknown scoped provider family: {family}")
+    registry = importlib.import_module(row[2])
+    return registry.snapshot_registration(name, scope=scope) is not None
+
+
 def register_scoped_provider(ctx, method_name: str, provider: Any):
     """Run ``ctx.<method_name>(provider)`` from its ``_SCOPED_PROVIDER_REGISTRARS`` row."""
     _name, kind, registry_mod, base_ref, label, _doc, options = _ROWS_BY_METHOD[method_name]

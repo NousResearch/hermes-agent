@@ -1,5 +1,5 @@
 import type { ToolCallMessagePartProps } from '@assistant-ui/react'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -13,7 +13,7 @@ import {
   setConnectionRequest
 } from '@/store/connection-request'
 import { $gateway, setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
-import { setSessionOwnerHint } from '@/store/session'
+import { forgetSessionOwnerHintsForConnection, setSessionOwnerHint } from '@/store/session'
 
 const en = resolveTranslations('en')
 const SESSION_ID = 'session-1'
@@ -232,7 +232,7 @@ describe('the MCP setup card', () => {
     expect(line?.hasAttribute('title')).toBe(false)
   })
 
-  it('lists every target once settled, in the same three words as the connector card', () => {
+  it('lists every target once settled, in the same three words as the connector card, and why one failed', () => {
     const { container } = renderTool({
       settled_by: 'continue',
       status: 'settled',
@@ -254,10 +254,7 @@ describe('the MCP setup card', () => {
     expect(screen.getAllByText('2 tools')).toHaveLength(2)
     expect(screen.getByText('1 tool')).toBeTruthy()
 
-    // Only the status word carries the success ink; a tool count never does.
-    expect(screen.getAllByText('Connected').every(span => span.className.includes('text-ds-success'))).toBe(true)
-    expect(screen.getByText('Not connected').className.includes('text-ds-success')).toBe(false)
-    expect(screen.queryByText(/catalog write failed/)).toBeNull()
+    expect(screen.getByText('catalog write failed')).toBeTruthy()
     expect(screen.queryAllByRole('button').filter(button => !button.hasAttribute('disabled'))).toHaveLength(0)
   })
 
@@ -394,5 +391,146 @@ describe('the MCP setup card', () => {
     const githubRow = container.querySelector('[data-connector-row="github"]')!
     expect(githubRow.querySelector('[role="status"]')?.textContent).toContain('Connected')
     expect(githubRow.querySelector('[role="status"]')?.textContent).toContain('Authorized. Tools unavailable.')
+  })
+
+  describe('signing in on a gateway that runs on another machine', () => {
+    const OWN = 'http://127.0.0.1:45991/callback'
+    const link = (redirect: string) => `https://idp.example/authorize?state=s1&redirect_uri=${encodeURIComponent(redirect)}`
+
+    // What the gateway minted before any client was asked: its own loopback, dead in this browser.
+    const row: ConnectionTarget = {
+      ...LINEAR,
+      connectUrl: link('http://127.0.0.1:9001/callback'),
+      state: 'initiated'
+    }
+
+    function remote(signIn: (params: Record<string, unknown>) => unknown, connectionId = 'studio') {
+      const openExternal = vi.fn(async () => {})
+      let deliver: (value: unknown) => void = () => {}
+
+      const mcpOauth = {
+        cancel: vi.fn(async () => true),
+        listen: vi.fn(async () => ({ id: 'l1', redirectUri: OWN })),
+        wait: vi.fn(() => new Promise(resolve => (deliver = resolve)))
+      }
+
+      const rpc = vi.fn(async (method: string, params: Record<string, unknown>) => {
+        if (method === 'connection.sign_in') {
+          return signIn(params)
+        }
+
+        return method === 'mcp.servers.oauth.poll' ? { ok: true, status: 'pending' } : { ok: true }
+      })
+
+      Object.defineProperty(window, 'hermesDesktop', {
+        configurable: true,
+        value: { getConnectionConfig: async () => ({ mode: 'local' }), mcpOauth, openExternal }
+      })
+      // One chat, one machine: hints of the other tests in this file would make its owner ambiguous.
+      forgetSessionOwnerHintsForConnection('local')
+      forgetSessionOwnerHintsForConnection('studio')
+      setSessionOwnerHint(SESSION_ID, { connectionId, profile: 'default' })
+      // SAFETY: the card calls only `request`; the rest of the client is never touched in this test.
+      setPrimaryGateway({ connectionState: 'open', request: rpc } as never)
+      setPrimaryGatewayConnectionId(connectionId)
+      setConnectionRequest({ ...REQUEST, targets: [row] })
+
+      return { deliver: (value: unknown) => deliver(value), mcpOauth, openExternal, rpc }
+    }
+
+    async function open() {
+      const button = await screen.findByRole('button', { name: en.connectors.openInBrowser })
+      // The machine that owns the chat resolves right after the first paint.
+      await act(async () => {})
+      fireEvent.click(button)
+    }
+
+    it('opens a link that returns to this computer and hands the answer to the same sign-in', async () => {
+      const { deliver, openExternal, rpc } = remote(() => ({ connect_url: link(OWN), flow_id: 'flow-1' }))
+
+      renderTool()
+      await open()
+
+      await waitFor(() => expect(openExternal).toHaveBeenCalledWith(link(OWN)))
+      expect(rpc.mock.calls.find(([method]) => method === 'connection.sign_in')?.[1]).toMatchObject({
+        client_redirect_uri: OWN,
+        name: 'linear',
+        op_id: 'operation-1',
+        owner: { session_id: SESSION_ID, type: 'session' }
+      })
+      await act(async () => deliver({ code: 'c1', error: null, iss: null, state: 's1' }))
+      await waitFor(() =>
+        expect(rpc.mock.calls.find(([method]) => method === 'mcp.servers.oauth.callback')?.[1]).toMatchObject({
+          code: 'c1',
+          name: 'linear',
+          session_id: 'flow-1',
+          state: 's1'
+        })
+      )
+    })
+
+    it('says why, opens nothing and stays open for another try when that gateway is too old', async () => {
+      const { mcpOauth, openExternal } = remote(() => {
+        throw Object.assign(new Error('unknown method: connection.sign_in'), { code: -32601 })
+      })
+
+      renderTool()
+      await open()
+
+      expect(await screen.findByText(en.assistant.mcpSetup.signInGatewayOld)).toBeTruthy()
+      expect(openExternal).not.toHaveBeenCalled()
+      expect(mcpOauth.cancel).toHaveBeenCalledWith('l1')
+      expect(screen.getByRole('button', { name: en.connectors.openInBrowser }).hasAttribute('disabled')).toBe(false)
+    })
+
+    it('says why inside the setup form when the server also needs details', async () => {
+      remote(() => {
+        throw Object.assign(new Error('unknown method: connection.sign_in'), { code: -32601 })
+      })
+      const requiredEnv = [{ default: 'workspace', name: 'LINEAR_TEAM', prompt: 'Team', required: true, secret: false }]
+      setConnectionRequest({ ...REQUEST, targets: [{ ...LINEAR, requiredEnv }] })
+
+      renderTool()
+      fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+      await act(async () => setConnectionRequest({ ...REQUEST, seq: 2, targets: [{ ...row, requiredEnv: [] }] }))
+
+      const form = within(screen.getByRole('dialog'))
+      fireEvent.click(form.getByRole('button', { name: en.connectors.openInBrowser }))
+
+      expect(await form.findByText(en.assistant.mcpSetup.signInGatewayOld)).toBeTruthy()
+    })
+
+    it('opens the link as it is for a gateway on this device', async () => {
+      const { mcpOauth, openExternal, rpc } = remote(() => ({}), 'local')
+
+      renderTool()
+      await open()
+
+      await waitFor(() => expect(openExternal).toHaveBeenCalledWith(row.connectUrl))
+      expect(mcpOauth.listen).not.toHaveBeenCalled()
+      expect(rpc).not.toHaveBeenCalled()
+    })
+  })
+
+  it('keeps why a server did not connect once the card has settled', () => {
+    const failed = (name: string, detail: string) => ({
+      action: 'install',
+      detail,
+      kind: 'mcp',
+      name,
+      state: 'not_connected'
+    })
+
+    renderTool({
+      targets: [
+        failed('linear', 'OAuth authorization failed: access_denied'),
+        failed('postgres', 'The server refused the sign-in.'),
+        { action: 'install', detail: 'Updates existing server', kind: 'mcp', name: 'figma', state: 'connected' }
+      ]
+    })
+
+    expect(screen.getByText(en.assistant.mcpSetup.signInDeclined)).toBeTruthy()
+    expect(screen.getByText('The server refused the sign-in.')).toBeTruthy()
+    expect(screen.queryByText('Updates existing server')).toBeNull()
   })
 })

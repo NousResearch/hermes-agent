@@ -2,7 +2,7 @@
 
 Exercises acp_adapter.provenance against a real session store — no mocks — covering
 the acceptance-criteria matrix: root session, compression-split continuation,
-multi-depth chains, rotation flagging, and graceful handling of unknown ids.
+multi-depth chains, and graceful handling of unknown ids.
 """
 
 import time
@@ -39,7 +39,6 @@ def test_root_session_no_compression(db, persistence):
     assert prov["parentHermesSessionId"] is None
     assert prov["sessionKind"] == "root"
     assert prov["compressionDepth"] == 0
-    assert "reason" not in prov  # no rotation signalled
 
 
 def test_compression_split_continuation(db, persistence):
@@ -49,17 +48,11 @@ def test_compression_split_continuation(db, persistence):
     time.sleep(0.001)
     _mk(db, "new", parent="old")
 
-    prov = build_session_provenance(
-        persistence, "acp-1", "new", previous_hermes_session_id="old"
-    )
+    prov = build_session_provenance(persistence, "acp-1", "new")
     assert prov["sessionKind"] == "continuation"
     assert prov["parentHermesSessionId"] == "old"
     assert prov["rootHermesSessionId"] == "old"
     assert prov["compressionDepth"] == 1
-    assert prov["previousHermesSessionId"] == "old"
-    # Head rotated this turn → reason/creatorKind flagged.
-    assert prov["reason"] == "compression"
-    assert prov["creatorKind"] == "compression"
 
 
 

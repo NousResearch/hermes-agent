@@ -183,3 +183,43 @@ def test_absolute_glob_inside_the_root_finds_its_files(tmp_path, path):
     matched = [m.path for m in ops.search("hello", path=path, file_glob=glob).matches]
     assert [os.path.normpath(f) for f in listed] == ["repo/src/a.py"]
     assert [os.path.normpath(f) for f in matched] == ["repo/src/a.py"]
+
+
+@pytest.mark.parametrize("native", ["1", "0"])
+@pytest.mark.parametrize(("path", "glob", "expected"), [
+    ("src", "src/**/*.ts", {"src/top.ts", "src/ui/a.ts"}),
+    ("src", "**/src/**/*.ts", {"src/top.ts", "src/ui/a.ts"}),
+    ("src", "{src,lib}/ui/*.ts", {"src/ui/a.ts"}),
+    ("src", "ui/*.ts", {"src/ui/a.ts"}),
+    ("src/ui", "src/**/*.ts", {"src/ui/a.ts"}),
+    ("src/ui", "src/ui/*.ts", {"src/ui/a.ts"}),
+    ("src/ui", "lib/**/*.ts", set()),
+    (".", "src/**/*.ts", {"src/top.ts", "src/ui/a.ts"}),
+    ("src,lib", "src/**/*.ts", {"src/top.ts", "src/ui/a.ts"}),
+])
+def test_glob_repeating_the_search_path_still_finds_its_files(tmp_path, monkeypatch, native, path, glob, expected):
+    """Results are printed from the session folder, so callers write globs from there too."""
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    for name in ("src/top.ts", "src/ui/a.ts", "lib/ui/b.ts"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("needle\n", encoding="utf-8")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)))
+    for root in {path, ",".join(str(tmp_path / part) for part in path.split(","))}:
+        found = [m.path for m in ops.search("needle", path=root, file_glob=glob).matches]
+        listed = ops.search(glob, path=root, target="files").files
+        for paths in (found, listed):
+            assert {os.path.relpath(tmp_path / p, tmp_path) for p in paths} == expected
+    if "," not in path:
+        assert len(ops.searcher.hidden_match_counts("needle", path, glob)) == len(expected)
+        hint = ops.searcher._zero_match_probe("NEEDLE", path, glob)
+        assert {os.path.relpath(tmp_path / p, tmp_path) for p, _n in (hint.hits if hint else ())} == expected
+
+
+def test_repeated_search_path_covers_folders_and_exclusions(tmp_path):
+    for name in ("src/ui/notes.ts", "src/gen/notes.ts"):
+        (tmp_path / name).mkdir(parents=True)
+    for name in ("src/a.ts", "src/gen/b.ts"):
+        (tmp_path / name).write_text("needle\n", encoding="utf-8")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)))
+    assert ops.search("src/ui/*.ts", path="src", target="files").files == ["src/ui/notes.ts"]
+    assert [m.path for m in ops.search("needle", path="src", file_glob="!src/gen/**").matches] == ["src/a.ts"]

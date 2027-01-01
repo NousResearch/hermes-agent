@@ -18,10 +18,12 @@ Every probe failure answers "no": ownership claims are certainties, never guesse
 
 from __future__ import annotations
 
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
 
+from home_retirement import in_use_while, retire
 from hermes_constants import get_hermes_home, hermes_home_key
 
 # Home key -> home path for every profile this process ticks, republished each ticker cycle so a
@@ -51,6 +53,7 @@ def register_ticked_homes(homes) -> None:
     with _ticked_lock:
         departed = set(_ticked_homes) - set(resolved)
         # A store another still-ticked profile reaches (cron/ symlinked to one place) keeps its state.
+        departed_homes = [_ticked_homes[k] for k in departed]
         departed_stores = {_ticked_stores[k] for k in departed if k in _ticked_stores} - set(stores.values())
         _ticked_homes.clear()
         _ticked_homes.update(resolved)
@@ -61,6 +64,18 @@ def register_ticked_homes(homes) -> None:
         from cron.scheduler import discard_parallel_pools
         discard_parallel_pools(departed)
         forget_stores(departed_stores)
+        # Its jobs loaded its plugins here, and those may hold the locks its own gateway waits for (#148333).
+        for home in departed_homes:
+            retire(home)
+
+
+@in_use_while
+def _runs_a_job_of(home_key: str) -> bool:
+    scheduler = sys.modules.get("cron.scheduler")
+    if scheduler is None:
+        return False
+    with scheduler._running_lock:
+        return any(key[0] == home_key for key in scheduler._running_job_ids | scheduler._running_fire_owners.keys())
 
 
 def ticked_homes() -> dict:
@@ -149,10 +164,13 @@ def live_gateway_ticking(home: Optional[Path | str] = None) -> Optional[dict]:
 
 
 def _claim_owner_is_dead(claim: dict[str, Any]) -> bool:
-    """True when the claim's ``by`` names a process on THIS host that provably no longer exists.
-    ``_machine_id()`` stamps ``host:pid[:token]``; a foreign host, an explicit HERMES_MACHINE_ID,
-    or any liveness-probe failure returns False (fail safe: only a proven death shortens the TTL)."""
-    parts = str(claim.get("by") or "").split(":")
+    """True when the claim's live owner names a process on THIS host that provably no longer
+    exists. ``_machine_id()`` stamps ``host:pid[:token]``; a foreign host, an explicit
+    HERMES_MACHINE_ID, or any liveness-probe failure returns False (fail safe: only a proven
+    death shortens the TTL). ``adopted_by`` overrides ``by`` for liveness (#136188): a
+    restart-safe worker that adopted the fire outlives the dispatching gateway, so the claim
+    must die with the WORKER, not with the gateway pid ``by`` still names."""
+    parts = str(claim.get("adopted_by") or claim.get("by") or "").split(":")
     if len(parts) < 2 or not parts[1].isdigit():
         return False
     try:

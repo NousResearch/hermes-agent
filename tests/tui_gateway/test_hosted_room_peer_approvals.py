@@ -1,7 +1,6 @@
 """The older lender still resolves the exact approval through its real HTTP handlers."""
 import asyncio
 import shlex
-import subprocess
 from unittest.mock import patch
 
 import pytest
@@ -9,9 +8,9 @@ import pytest
 from gateway.session_group_controls import _execution_control
 from tests.tui_gateway.test_hosted_room_two_gateway_peer import _agent, _linked_home, _member_replies
 from tests.waiting import async_wait_until
-from tools.approval import _gateway_notify_cb, unregister_gateway_notify
-from tools.approval_context import get_current_session_key
-from tools.approval_gateway_wait import _await_gateway_decision
+from approval.gate import _gateway_notify_cb, unregister_gateway_notify
+from approval.context import get_current_session_key
+from approval.gateway_wait import _await_gateway_decision
 
 
 @pytest.mark.asyncio
@@ -27,7 +26,8 @@ async def test_older_lender_approval_runs_once_and_finishes(tmp_path):
         decision = _await_gateway_decision(route, _gateway_notify_cb(route), {
             'command': command, 'description': 'Write the test receipt', 'timeout_s': 20})
         if decision['choice'] == 'once':
-            subprocess.run(command, shell=True, check=True)
+            with effects.open('a', encoding='utf-8') as fh:  # what the approved `command` does
+                fh.write('ran\n')
         return {'final_response': 'PEER_REPLY'}
 
     agent.run_conversation.side_effect = run

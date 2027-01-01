@@ -59,10 +59,10 @@ def _pause_at_publish(name: str, *, before: bool) -> None:
         with contextlib.suppress(AssertionError):  # the test kills the process here
             wait_until((race / "release").exists, timeout=120)
 
-    def publish_with_pause(staged, path):
+    def publish_with_pause(staged, path, checked):
         if before and path.name == name:
             wait("staged")
-        data = real_publish(staged, path)
+        data = real_publish(staged, path, checked)
         if not before and path.name == name:
             wait("published")
         return data

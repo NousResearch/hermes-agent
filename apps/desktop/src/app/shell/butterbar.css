@@ -33,6 +33,12 @@
   --bb-link: color-mix(in oklab, var(--bb-tint) 55%, var(--foreground));
 }
 
+/* A full page of the redesign (Settings, Agents) is drawn over the window: it ends where a strip that must
+   stay visible begins. */
+:root[data-shell='portal'][data-butterbar-holds] [data-overlay-surface][data-page-surface]:not([data-in-tile]) {
+  bottom: var(--portal-notice-strip-height);
+}
+
 [data-slot='butterbar'][data-tone='info'] {
   --bb-tint: var(--ui-blue);
 }

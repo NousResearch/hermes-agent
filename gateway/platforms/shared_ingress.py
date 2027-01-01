@@ -21,6 +21,10 @@ if TYPE_CHECKING:  # aiohttp is an optional dependency of every adapter using th
 
 logger = logging.getLogger(__name__)
 
+# ``(profile, path)`` -> the plugin adapter whose webhook Hermes serves there. Claimed before the adapter is
+# published: a profile's adapters connect at the same time.
+_plugin_paths: dict[tuple[str, str], Any] = {}
+
 _WILDCARD_HOSTS = frozenset({"", "0.0.0.0", "::", "*"})
 
 
@@ -111,17 +115,52 @@ def publish_shared_ingress(adapter: Any, app: web.Application, ingress_path: str
         write("shared_ingress", ingress_url=adapter._shared_ingress_url)
 
 
+def _routes_path(app: web.Application, path: str) -> bool:
+    for resource in app.router.resources():
+        info = resource.get_info()
+        pattern = info.get("pattern")
+        if info.get("path") == path or (pattern is not None and pattern.fullmatch(path)):
+            return True
+    return False
+
+
+def claim_shared_path(adapter: Any, path: str) -> bool:
+    """Reserve *path* for a plugin's webhook in *adapter*'s profile. False when another platform of the profile
+    has it. A new adapter of the same platform takes it over. Always True outside shared-listener mode."""
+    profile = shared_ingress_profile(adapter)
+    if profile is None:
+        return True
+    holder = _plugin_paths.get((profile, path))
+    if holder is not None and holder.platform != adapter.platform:
+        return False
+    if any(other.platform != adapter.platform and _routes_path(app, path)
+           for other, app in shared_ingress_apps(adapter.gateway_runner, profile)):
+        return False
+    _plugin_paths[profile, path] = adapter
+    return True
+
+
+def release_shared_path(adapter: Any) -> None:
+    """Withdraw a plugin's webhook from the shared listener."""
+    adapter._shared_ingress_app = None
+    for key in [key for key, holder in _plugin_paths.items() if holder is adapter]:
+        del _plugin_paths[key]
+
+
 def shared_ingress_apps(runner: Any, profile: Optional[str]) -> list[tuple[Any, web.Application]]:
     """``(adapter, app)`` for every shared-listener adapter of a NAMED served profile. ``default`` and
     unknown profiles yield nothing: the default's port-binders own their own ports, and a profile
-    without a live adapter must never fall back to another profile's."""
+    without a live adapter must never fall back to another profile's. Plugin webhooks come last, so one never
+    takes a path from an adapter that published it later."""
     if not profile or profile == "default":
         return []
     adapters = (getattr(runner, "_profile_adapters", None) or {}).get(profile) or {}
-    return [
+    published = [
         (adapter, app) for adapter in adapters.values()
         if (app := getattr(adapter, "_shared_ingress_app", None)) is not None
     ]
+    plugins = {id(holder) for holder in _plugin_paths.values()}
+    return sorted(published, key=lambda entry: id(entry[0]) in plugins)
 
 
 async def dispatch_profile_ingress(

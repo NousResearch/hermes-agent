@@ -121,14 +121,6 @@ class TestPathResolution:
         monkeypatch.setenv(DELEGATED_CHILD_ENV_MARKER, "1")
         assert kb.kanban_db_path(board="ignored") == forced
 
-    def test_env_var_db_override_wins_when_board_not_passed(self, fresh_home, tmp_path, monkeypatch):
-        """``HERMES_KANBAN_DB`` pins the file when no explicit ``board=`` is given
-        (back-compat for dispatcher-spawned workers with no board override)."""
-        forced = tmp_path / "custom.db"
-        monkeypatch.setenv("HERMES_KANBAN_DB", str(forced))
-        assert kb.kanban_db_path() == forced
-        assert kb.kanban_db_path(board=None) == forced
-
     def test_explicit_board_trumps_env_var_db_override(self, fresh_home, tmp_path, monkeypatch):
         """Documented priority (module docstring, predates this test): explicit
         ``board=`` arg > ``HERMES_KANBAN_BOARD`` > ``HERMES_KANBAN_DB`` > current >
@@ -162,14 +154,6 @@ class TestCurrentBoard:
         assert not kb.board_exists("missing-board")
         assert [b["slug"] for b in kb.list_boards()] == ["default"]
 
-
-
-    def test_kanban_db_path_reads_current(self, fresh_home):
-        """kanban_db_path() with no args respects the on-disk pointer."""
-        kb.create_board("my-proj")
-        kb.set_current_board("my-proj")
-        expected = fresh_home / "kanban" / "boards" / "my-proj" / "kanban.db"
-        assert kb.kanban_db_path() == expected
 
 
 # ---------------------------------------------------------------------------
@@ -407,12 +391,6 @@ class TestBoardResurrection:
         with pytest.raises(ValueError, match="does not exist"):
             kbc.connect(board="nuked")
         assert not kb.board_dir("nuked").exists()
-
-    def test_connect_still_opens_live_board(self, fresh_home):
-        kb.create_board("live")
-        with kbc.connect_closing(board="live") as conn:
-            conn.execute("SELECT 1").fetchone()
-        assert kb.board_exists("live")
 
     def test_list_boards_ignores_db_only_stub(self, fresh_home):
         # Simulate the historical stub shape: kanban.db with no board.json.

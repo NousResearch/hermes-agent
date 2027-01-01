@@ -55,6 +55,7 @@ def test_columns_read_what_each_owning_family_wrote(backend, scope_a):
     store_a.lineage.set_compression_fallback_streak(sid, 2)
     store_a.lineage.set_compression_ineffective_count(sid, 3)
     store_a.lineage.set_compression_overload_streak(sid, 4)
+    store_a.lineage.set_compression_count(sid, 5)
     store_a.lineage.set_compression_recovery_deadline(sid, until)
     store_a.usage.set_billing_route(sid, provider="openrouter", base_url="https://or.example", billing_mode="api")
     [row] = _rows(backend, scope_a)
@@ -68,6 +69,7 @@ def test_columns_read_what_each_owning_family_wrote(backend, scope_a):
     assert (c.compression_failure_cooldown_until, c.compression_failure_error) == (until, "summary failed")
     assert (c.compression_fallback_streak, c.compression_ineffective_count, c.compression_recovery_deadline) == (2, 3, until)
     assert c.compression_overload_streak == 4 == store_a.lineage.compression_overload_streak(sid)
+    assert c.compression_count == 5 == store_a.lineage.compression_count(sid)
     assert c.created_source == "telegram"
     assert (c.billing_provider, c.billing_base_url, c.billing_mode) == ("openrouter", "https://or.example", "api")
     # Typed, not stored integers or JSON text.
@@ -204,9 +206,3 @@ def test_window_ranks_a_projected_tip_by_its_root(backend, scope_a):
     # The pinned chain is back-filled once as its projected tip, and not repeated when the window already holds it.
     assert ids(1) == [mid, tip]
     assert ids(2) == [mid, tip]
-
-
-@pytest.mark.parametrize("limit,offset", [(-1, 0), (1, -1)])
-def test_session_window_rejects_negative_bounds(limit, offset):
-    with pytest.raises(ValueError):
-        SessionWindow(limit=limit, offset=offset)

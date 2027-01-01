@@ -67,4 +67,9 @@ def test_floor_builder_derives_pre_staged_tools_from_package_minimum_glibc(tmp_p
     assert native._tools_for_builder(['llamacpp-cpu', 'llamacpp-vulkan'], store, target) == ['llamacpp-cpu']
     from scripts.bundles.stage_x64_gpu import _x64_gpu_tools
 
-    assert 'llamacpp-vulkan' in _x64_gpu_tools()
+    bundled_pkg = get_package('ripgrep')
+    monkeypatch.setattr(bundled_pkg, 'minimum_glibc', {target: (2, 38)})
+    assert 'ripgrep' in _x64_gpu_tools()
+    # Light has no payload to carry them.
+    monkeypatch.setenv('HERMES_DESKTOP_VARIANT', 'light')
+    assert _x64_gpu_tools() == []

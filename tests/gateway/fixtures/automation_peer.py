@@ -118,7 +118,8 @@ async def probe(root, base, mode):
                 # follow-up redirects the running turn instead of taking its own FIFO row.
                 'display': {'busy_input_mode': 'queue'},
                 'approvals': {'mode': 'off'},
-                'auxiliary': {'title_generation': {'enabled': False}}}
+                # The last model requests are checked: no title or background review may add one.
+                'auxiliary': {'title_generation': {'enabled': False}, 'background_review': {'enabled': False}}}
             (home / 'config.yaml').write_text(json.dumps(cfg))
             env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
             env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
@@ -152,9 +153,11 @@ async def probe(root, base, mode):
                     await send('human-follower', 'HUMAN_FIFO_FOLLOWER')
                     await wait_for(lambda: any(r['request_id'] == 'human-follower' for r in rows()))
                     model.gate.touch()
-                    # Real cadence: process polls every five seconds; heartbeat interval is one minute.
+                    if mode != 'terminal':
+                        _due_now(home, sid)
+                    # Real cadence: the process watcher and the loop watcher each scan every five seconds.
                     # Poll for the producer's commit instead of sleeping out the whole bound.
-                    deadline = time.monotonic() + (8 if mode == 'terminal' else 70)
+                    deadline = time.monotonic() + (8 if mode == 'terminal' else 30)
                     while (time.monotonic() < deadline
                            and not any(r['principal_id'].startswith('automation:') for r in rows())):
                         await asyncio.sleep(.1)
@@ -196,6 +199,17 @@ async def probe(root, base, mode):
             proc.kill(); proc.wait(timeout=10)
         model.shutdown(); model.server_close()
 
+
+
+def _due_now(home, sid):
+    """Bring the one-minute loop due now, as its interval elapsing would. The tick must come due only
+    behind the held turn and the human follower; the real loop watcher still fires it into the FIFO.
+    Same out-of-band store write as ``_change_loop``; waiting out the real minute cost ~60 s per mode."""
+    with sqlite3.connect(home / 'state.db') as db:
+        key = 'loop:' + sid
+        state = json.loads(db.execute('SELECT value FROM state_meta WHERE key = ?', (key,)).fetchone()[0])
+        state['next_due_at'] = time.time()
+        db.execute('UPDATE state_meta SET value = ? WHERE key = ?', (json.dumps(state), key))
 
 
 async def _change_loop(mode, send, wait_for, outgoing, home, sid):

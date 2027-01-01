@@ -226,7 +226,7 @@ def _nvidia_vram() -> tuple[int, int, str, int | None] | None:
     return query["total_bytes"], query["free_bytes"], query["gpu_name"], query.get("gpu_pci_id")
 
 
-_gpu_query_cache: tuple[float, dict | None] | None = None
+_gpu_query_cache: tuple[float, list[dict | None]] | None = None
 # The statusbar polls /api/local-models/hardware every 5s and the endpoint needs
 # name/util/vram; the budget probe needs total/free. One shared query (with a TTL
 # shorter than the poll) serves both, so one poll = one nvidia-smi spawn (#120262)
@@ -235,50 +235,66 @@ _gpu_query_cache: tuple[float, dict | None] | None = None
 _GPU_QUERY_TTL_S = 4.0
 
 
-def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
-    """One nvidia-smi read shared by the budget probe and the hardware endpoint.
+def _nvidia_card(index: int, row: list[str]) -> dict | None:
+    """One nvidia-smi row; a figure the card does not report (``[N/A]``) is None. None: not a card row."""
+    if len(row) != 6:
+        return None
+    total_mib, free_mib, name, raw_id, used_mib, util = row
 
-    Returns ``dict(gpu_name=, total_bytes=, free_bytes=, used_bytes=, gpu_util_percent=,
-    gpu_pci_id=)`` or None when nvidia-smi is absent, fails, or is not an NVIDIA card.
-    Cached for ``ttl_s`` (failures too — a missing smi must not spawn per poll).
-    """
-    global _gpu_query_cache
-    now = time.monotonic()
-    if _gpu_query_cache is not None and now - _gpu_query_cache[0] < ttl_s:
-        return _gpu_query_cache[1]
-
-    exe = _nvidia_smi_path()
-    if exe is None:
-        _gpu_query_cache = (now, None)
+    def number(text: str, *, base: int = 10, shift: int = 0) -> int | None:
+        with suppress(ValueError):
+            return int(text, base) << shift
         return None
 
+    return {
+        "index": index,
+        "gpu_name": name.strip(),
+        "total_bytes": number(total_mib, shift=20),
+        "free_bytes": number(free_mib, shift=20),
+        "used_bytes": number(used_mib, shift=20),
+        "gpu_util_percent": number(util),
+        "gpu_pci_id": number(raw_id, base=16),  # N/A or unsupported identity must not lose memory data.
+    }
+
+
+def _read_nvidia_cards(exe: str) -> list[dict | None]:
     from hermes_cli._subprocess_compat import windows_hide_flags
-    with suppress(OSError, ValueError, subprocess.TimeoutExpired):
+    with suppress(OSError, ValueError, csv.Error, subprocess.TimeoutExpired):
         out = subprocess.run(
             [exe, "--query-gpu=memory.total,memory.free,name,pci.device_id,memory.used,utilization.gpu",
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
             creationflags=windows_hide_flags(), check=False)
-        if out.returncode != 0 or not out.stdout.strip():
-            _gpu_query_cache = (now, None)
-            return None
-        total_mib, free_mib, name, raw_id, used_mib, util = next(
-            csv.reader(out.stdout.strip().splitlines(), skipinitialspace=True))
-        pci_id = None
-        with suppress(ValueError):  # N/A or unsupported identity must not lose memory data.
-            pci_id = int(raw_id, 16)
-        data = {
-            "gpu_name": name.strip(),
-            "total_bytes": int(total_mib) << 20,
-            "free_bytes": int(free_mib) << 20,
-            "used_bytes": int(used_mib) << 20,
-            "gpu_util_percent": int(util),
-            "gpu_pci_id": pci_id,
-        }
-        _gpu_query_cache = (now, data)
-        return data
-    _gpu_query_cache = (now, None)
-    return None
+        if out.returncode == 0:
+            rows = csv.reader(out.stdout.strip().splitlines(), skipinitialspace=True)
+            return [_nvidia_card(index, row) for index, row in enumerate(rows)]
+    return []
+
+
+def nvidia_cards(ttl_s: float = _GPU_QUERY_TTL_S) -> list[dict | None]:
+    """Every card of one shared nvidia-smi read, in its order ([] when it is absent or fails).
+    Cached for ``ttl_s`` (failures too — a missing smi must not spawn per poll)."""
+    global _gpu_query_cache
+    now = time.monotonic()
+    if _gpu_query_cache is not None and now - _gpu_query_cache[0] < ttl_s:
+        return _gpu_query_cache[1]
+    exe = _nvidia_smi_path()
+    cards = _read_nvidia_cards(exe) if exe is not None else []
+    _gpu_query_cache = (now, cards)
+    return cards
+
+
+def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S, *, cards: list[dict | None] | None = None) -> dict | None:
+    """The FIRST card, which the budget probe and the hardware endpoint's flat fields describe.
+
+    Returns ``dict(gpu_name=, total_bytes=, free_bytes=, used_bytes=, gpu_util_percent=,
+    gpu_pci_id=)`` or None when nvidia-smi is absent, fails, is not an NVIDIA card, or does not
+    report that card's memory and load. ``cards`` is a read the caller already holds.
+    """
+    card = next(iter(nvidia_cards(ttl_s) if cards is None else cards), None)
+    if card is None or any(card[key] is None for key in ("total_bytes", "free_bytes", "used_bytes", "gpu_util_percent")):
+        return None
+    return {key: value for key, value in card.items() if key != "index"}
 
 
 def _cuda_driver_pool() -> tuple[int, bool | None] | None:
@@ -410,12 +426,12 @@ def _unified_pool_bytes(smi_total: int, ram_total: int) -> int | None:
     return None
 
 
-def _uma_budget(base: int, total: int, *, gpu_name: str = "",
-                gpu_pci_id: int | None = None, lazy_reads: bool = True) -> HardwareBudget:
+def _uma_budget(base: int, total: int, *, gpu_name: str = "", gpu_pci_id: int | None = None,
+                lazy_reads: bool = True, cpu_engine: bool = False) -> HardwareBudget:
     usable = max(0, int(base * (1 - _UMA_HEADROOM_FRACTION)))
     return HardwareBudget(usable_vram_bytes=usable, total_device_bytes=total,
                           ram_available_bytes=0, uma=True, gpu_name=gpu_name, platform=sys.platform,
-                          gpu_pci_id=gpu_pci_id, lazy_reads=lazy_reads)
+                          gpu_pci_id=gpu_pci_id, lazy_reads=lazy_reads, cpu_engine=cpu_engine)
 
 
 def _windows_commit_room(own_bytes: int = 0) -> int | None:
@@ -459,39 +475,42 @@ def prompt_cache_bytes(live: HardwareBudget | None, model_bytes: int, residents:
 def usable_beside_prompt_cache(live: HardwareBudget, residents: int = 1) -> int:
     """Device memory a model may plan with on Windows unified memory and still leave each of the
     ``residents`` models the smallest useful prompt cache: the inverse of ``prompt_cache_bytes``."""
+    if live.commit_room_bytes is None:
+        return live.usable_vram_bytes
     share = live.commit_room_bytes // max(1, residents) - _PROMPT_CACHE_MIN
     return min(live.usable_vram_bytes, max(0, int(share * (1 - _UMA_HEADROOM_FRACTION))))
 
 
-def _gpu_engine_runs_the_model() -> bool:
-    """Whether a Vulkan/HIP engine runs the model: the serving or installed engine, else the one
-    setup would install for ``local_runtime.backend``. False when the engine can't be resolved."""
+def _model_engine_backend() -> str | None:
+    """Backend of the engine that runs the model: the serving or installed engine, else the one
+    setup would install for ``local_runtime.backend``. None when the engine can't be resolved."""
     with suppress(Exception):
         engine = _configured_engine()
         if engine is not None:
-            return engine.backend in _GPU_ENGINE_BACKENDS
+            return engine.backend
         from hermes_cli.config import load_config_readonly
         from hermes_cli.local_runtime.binaries import resolve_backend
 
         section = load_config_readonly().get("local_runtime") or {}
-        return resolve_backend(section.get("backend") or "auto") in _GPU_ENGINE_BACKENDS
-    return False
+        return resolve_backend(section.get("backend") or "auto")
+    return None
 
 
-def _windows_igpu_bytes(device: dict | None) -> int | None:
+def _windows_igpu_bytes(device: dict | None, engine_backend: str | None) -> int | None:
     """What Windows lets the integrated GPU allocate (Task Manager's GPU memory), or None.
 
     The adapter is the one the engine named, else the only non-NVIDIA hardware adapter when a
-    Vulkan/HIP engine will run the model; the CPU engine (chosen, or the only build for a Snapdragon)
-    keeps the model in system RAM. Not the engine's own figure: ggml-vulkan sums every memory heap
-    of an integrated GPU, host-visible ones included, so it can exceed what Windows grants.
+    Vulkan/HIP engine will run the model (``engine_backend``, read only when no device is named);
+    the CPU engine (chosen, or the only build for a Snapdragon) keeps the model in system RAM. Not
+    the engine's own figure: ggml-vulkan sums every memory heap of an integrated GPU, host-visible
+    ones included, so it can exceed what Windows grants.
     """
     from hermes_platform.host.gpu_adapters import windows_gpu_adapters
 
     hardware = [a for a in windows_gpu_adapters() if not a.software]
     named = [a for a in hardware if device is not None and a.description == device["description"]]
     candidates = named or [a for a in hardware if a.vendor_id != _NVIDIA_VENDOR_ID]
-    if len(candidates) != 1 or (device is None and not _gpu_engine_runs_the_model()):
+    if len(candidates) != 1 or (device is None and engine_backend not in _GPU_ENGINE_BACKENDS):
         return None
     return candidates[0].memory_bytes
 
@@ -513,6 +532,9 @@ def probe_budget(*, planning: bool = False) -> HardwareBudget:
     # memory is invisible to GlobalMemoryStatusEx, so a RAM clamp would throw away exactly that
     # capacity. On Windows, commit narrows the launch window instead (``launch_budget``).
     unified = _unified_pool_bytes(vram[0] if vram else 0, ram_total)
+    # The driver lists the card whichever engine runs; the CPU engine keeps the model in system RAM.
+    if (vram is not None or unified is not None) and _model_engine_backend() == "cpu":
+        vram = unified = None
     if unified is not None:
         logger.info(
             "unified-memory NVIDIA device: allocator pool %.1f GiB "
@@ -543,10 +565,13 @@ def probe_budget(*, planning: bool = False) -> HardwareBudget:
         # Integrated GPU, Metal, CPU, or no answer: budget from RAM as unified memory, capped at what
         # Windows lets an integrated GPU allocate (18 GB of 31.5 on an Arc B390). llama.cpp loads
         # lazy tensors up front on an AMD/Intel integrated GPU, where reading them on demand halved
-        # prefill (#28160).
-        pool = min(ram_total, _windows_igpu_bytes(device) or ram_total)
+        # prefill (#28160). Its CPU engine reads them from disk on those machines too. A named
+        # device comes from a Vulkan/HIP engine, so the engine is asked only when there is none.
+        engine = _model_engine_backend() if device is None else None
+        on_cpu = engine == "cpu"
+        pool = min(ram_total, _windows_igpu_bytes(device, engine) or ram_total)
         return _uma_budget(pool if planning else min(pool, ram_avail), pool,
-                           lazy_reads=gpu_class() not in ("amd", "intel"))
+                           lazy_reads=on_cpu or gpu_class() not in ("amd", "intel"), cpu_engine=on_cpu)
 
     total, free, gpu_name, gpu_pci_id = vram
     margin = max(_MARGIN_FLOOR, int(total * _MARGIN_FRACTION))

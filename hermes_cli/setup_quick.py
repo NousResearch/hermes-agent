@@ -28,11 +28,12 @@ def _blank_slate_done(config: dict, hermes_home, tools_line: str, *extra: str, i
 def _reload_config_into(config: dict, *, dict_only: bool = False) -> None:
     """Re-sync the in-memory config dict from disk after a sub-flow that saved via its own
     load/save cycle, so a later save_config(config) can't clobber it."""
+    from hermes_cli.config_version_stamp import working_config
     from hermes_cli.setup import load_config
     refreshed = load_config()
     if not dict_only or isinstance(refreshed, dict):
         config.clear()
-        config.update(refreshed)
+        config.update(working_config(refreshed))
 
 
 def _run_nous_flow(config: dict, *, context: str, cancel_exc: tuple, cancel_lines: tuple, print_error) -> bool:
@@ -140,9 +141,9 @@ def _claim_free_tier(config: dict) -> None:
         print_success(f"Free tier ready: {anon_auth.GUEST_MODEL}. No account or API key needed.")
         return
     print_warning(reason)
-    rest = [key for key, _label in _POWER_ROWS[2:]]
-    pick = prompt_choice("Set up a model another way:", [label for _key, label in _POWER_ROWS[2:]], 0)
-    _POWER_FLOWS[rest[pick]](config)
+    rest = [(key, label) for key, label in _POWER_ROWS if key in ("portal", "own")]
+    pick = prompt_choice("Set up a model another way:", [label for _key, label in rest], 0)
+    _POWER_FLOWS[rest[pick][0]](config)
 
 
 def _own_provider(config: dict) -> None:
@@ -152,16 +153,23 @@ def _own_provider(config: dict) -> None:
     setup_model_provider(config)
 
 
-# "How do you want to power Hermes?": (key, label), in menu order. ``imported`` and ``free`` are
-# offered only when they can work (``first_run_power_rows``).
+def _use_detected_key(config: dict) -> None:
+    from hermes_cli.key_only_route import detected_key_model, set_model
+    set_model(config, *detected_key_model())
+
+
+# "How do you want to power Hermes?": (key, label), in menu order. ``imported``, ``detected`` and
+# ``free`` are offered only when they can work (``first_run_power_rows``).
 _POWER_ROWS: tuple[tuple[str, str], ...] = (
     ("imported", "Keep my imported model ({label})"),
+    ("detected", "Use the {provider} key you already have ({model})"),
     ("free", "Free, start now — no account, no API key"),
     ("portal", "Sign in to Nous Portal — 300+ models + web, image, browser tools"),
     ("own", "Use my own API key or a subscription (ChatGPT, OpenCode Go, …)"),
 )
 _POWER_FLOWS = {
     "imported": lambda config: None,
+    "detected": _use_detected_key,
     "free": _claim_free_tier,
     "portal": lambda config: _quick_setup_nous_portal(config),
     "own": _own_provider,
@@ -170,12 +178,18 @@ _POWER_FLOWS = {
 
 def first_run_power_rows(config: dict, imported_from: str = "") -> list[tuple[str, str]]:
     """The power choices a first run can offer here: a model an agent import brought (with working
-    credentials), the free tier when this person can claim it, then the two sign-up routes."""
+    credentials), else an API key already set, the free tier when this person can claim it, then the
+    two sign-up routes."""
+    from hermes_cli.key_only_route import detected_key_model, unset_model_route
+    from hermes_cli.models import provider_label
     from hermes_cli.welcome_trial import claim_blocker
 
     imported = _imported_model_label(config) if imported_from else ""
-    offered = {"imported": bool(imported), "free": claim_blocker(surface="cli_setup") is None}
-    return [(key, label.format(label=imported)) for key, label in _POWER_ROWS if offered.get(key, True)]
+    provider, model = ("", "") if imported or not unset_model_route(config)[0] else detected_key_model()
+    offered = {"imported": bool(imported), "detected": bool(provider),
+               "free": claim_blocker(surface="cli_setup") is None}
+    names = {"label": imported, "provider": provider_label(provider) if provider else "", "model": model}
+    return [(key, label.format(**names)) for key, label in _POWER_ROWS if offered.get(key, True)]
 
 
 _PRIMER_ROWS = (
@@ -261,8 +275,8 @@ def _blank_slate_minimal_toolsets(config: dict):
     keep = {"file", "terminal", "vision", "skills"}
     config.setdefault("platform_toolsets", {})["cli"] = sorted(keep)
     try:
-        from toolsets import TOOLSETS, resolve_toolset
-        from hermes_cli.tools_config import CONFIGURABLE_TOOLSETS, _get_plugin_toolset_keys
+        from tools.toolsets import TOOLSETS, resolve_toolset
+        from tools.toolsets import CONFIGURABLE_TOOLSETS, _get_plugin_toolset_keys
         all_keys = {k for k, _, _ in CONFIGURABLE_TOOLSETS}
         all_keys.update(_get_plugin_toolset_keys())
         # Tools reachable through a checklist row. A plain TOOLSETS entry fully inside one of these (e.g.
@@ -293,13 +307,11 @@ def _blank_slate_minimal_toolsets(config: dict):
 
 def _blank_slate_minimize_config(config: dict):
     """Turn OFF every optional config feature; all opt back in via ``hermes setup agent``."""
-    config.setdefault("agent", {})["max_turns"] = 90
     config.setdefault("compression", {})["enabled"] = False
     mem = config.setdefault("memory", {})
     mem["memory_enabled"] = False
     mem["user_profile_enabled"] = False
     config.setdefault("checkpoints", {})["enabled"] = False
-    config.setdefault("smart_model_routing", {})["enabled"] = False
 
 
 def _set_bundled_skills_opt_out(opt_out: bool, log_label: str, on_success=None, on_error=None) -> None:
@@ -500,6 +512,8 @@ def _run_quick_setup(config: dict, hermes_home):
         _info(None, f"Adding {len(missing_config)} new config option(s) with defaults...")
         for field in missing_config:
             print_success(f"  Added {field['key']} = {field['default']}")
+        from hermes_cli.config_version_stamp import shown_config
+        shown_config(config)  # this stamp skips v67
         config["_config_version"] = latest_ver
         save_config(config)
     _print_setup_summary(config, hermes_home)

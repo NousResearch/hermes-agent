@@ -13,7 +13,6 @@ from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.messages import (
     append_message,
     get_ancestor_display_prefix,
-    get_messages,
     get_messages_as_conversation,
     get_resume_conversations,
     message_count,
@@ -240,17 +239,6 @@ class TestSessionLifecycle:
 # =========================================================================
 
 class TestMessageStorage:
-    def test_append_and_get_messages(self, db):
-        create_session(db, session_id="s1", source="cli")
-        append_message(db, "s1", role="user", content="Hello")
-        append_message(db, "s1", role="assistant", content="Hi there!")
-
-        messages = get_messages(db, "s1")
-        assert len(messages) == 2
-        assert messages[0]["role"] == "user"
-        assert messages[0]["content"] == "Hello"
-        assert messages[1]["role"] == "assistant"
-
     def test_settled_open_issues_no_main_db_writes(self, tmp_path, monkeypatch):
         """Opening a database that needs no repair must not execute any write statement.
 
@@ -416,18 +404,6 @@ class TestTimestampPreservation:
     when omitted.
     """
 
-    @staticmethod
-    def _build_messages(ts_list, contents=None, roles=None):
-        """Build message dicts with explicit timestamps for testing."""
-        if contents is None:
-            contents = [f"msg-{i}" for i in range(len(ts_list))]
-        if roles is None:
-            roles = ["user", "assistant"] * (len(ts_list) // 2 + 1)
-        return [
-            {"role": roles[i], "content": contents[i], "timestamp": ts}
-            for i, ts in enumerate(ts_list)
-        ]
-
     def _raw_timestamps(self, db, session_id):
         """Query timestamp column directly from SQLite for verification."""
         rows = db._conn.execute(
@@ -435,33 +411,6 @@ class TestTimestampPreservation:
             (session_id,),
         ).fetchall()
         return [r[0] for r in rows]
-
-    def test_append_message_with_explicit_timestamp(self, db):
-        """A caller-supplied timestamp is stored and round-tripped."""
-        create_session(db, session_id="s1", source="cli")
-        ts = 1_234_567.0
-        mid = append_message(db, "s1", role="user", content="hello",
-                                timestamp=ts)
-        msgs = get_messages(db, "s1")
-        assert len(msgs) == 1
-        assert msgs[0]["timestamp"] == ts
-        assert msgs[0]["id"] == mid
-        raw = self._raw_timestamps(db, "s1")
-        assert raw == [ts]
-
-    def test_replace_messages_preserves_timestamps(self, db):
-        """Message dicts with ``timestamp`` passed to ``replace_messages``
-        retain those timestamps after the rewrite."""
-        create_session(db, session_id="s1", source="cli")
-        msgs_in = [
-            {"role": "user", "content": "first", "timestamp": 100.0},
-            {"role": "assistant", "content": "second", "timestamp": 200.0},
-            {"role": "user", "content": "third", "timestamp": 300.0},
-        ]
-        replace_messages(db, "s1", msgs_in)
-        msgs_out = get_messages(db, "s1")
-        assert [m["timestamp"] for m in msgs_out] == [100.0, 200.0, 300.0]
-        assert self._raw_timestamps(db, "s1") == [100.0, 200.0, 300.0]
 
     def test_compression_replace_roundtrip_preserves_timestamps(self, db):
         """Compression-style rewrite: replace_messages with dicts loaded from

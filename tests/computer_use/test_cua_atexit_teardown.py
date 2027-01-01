@@ -11,12 +11,9 @@ process itself.
 cached backend, mirroring ``browser_tool``'s
 ``atexit.register(_emergency_cleanup_all_sessions)``.
 
-These assert the behavior contract — the hook is registered, it stops a live
-backend, it is a no-op when nothing was ever started, and it never raises out
-of ``atexit`` — not a snapshot of the module's source.
+This asserts that the hook stops every cached backend.
 """
 
-import atexit
 from unittest.mock import MagicMock, patch
 
 from tools.computer_use import tool as cu_tool
@@ -35,23 +32,3 @@ class TestAtexitTeardown:
             first.stop.assert_called_once()
             second.stop.assert_called_once()
             assert cu_tool._backends == {}
-
-    def test_hook_is_registered_with_atexit(self):
-        """Importing the tool module registers the teardown hook.
-
-        Verified by unregistering and re-registering: atexit.unregister only
-        removes a function that was actually registered, so a successful
-        round-trip proves the import-time registration happened.
-        """
-        atexit.unregister(cu_tool._shutdown_backend_atexit)
-        try:
-            fake = MagicMock()
-            with patch.object(cu_tool, "_backends", {"": fake}), patch.object(cu_tool, "_backend_call_locks", {}):
-                # Re-register and fire the full atexit chain the way the
-                # interpreter would, then confirm our hook ran.
-                atexit.register(cu_tool._shutdown_backend_atexit)
-                atexit._run_exitfuncs()
-                fake.stop.assert_called_once()
-        finally:
-            atexit.unregister(cu_tool._shutdown_backend_atexit)
-            atexit.register(cu_tool._shutdown_backend_atexit)

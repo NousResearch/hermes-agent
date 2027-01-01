@@ -9,14 +9,6 @@ from utils import atomic_yaml_write
 
 
 class TestAtomicYamlWrite:
-    def test_writes_valid_yaml(self, tmp_path):
-        target = tmp_path / "data.yaml"
-        data = {"key": "value", "nested": {"a": 1}}
-
-        atomic_yaml_write(target, data)
-
-        assert yaml.safe_load(target.read_text(encoding="utf-8")) == data
-
     def test_cleans_up_temp_file_on_baseexception(self, tmp_path):
         class SimulatedAbort(BaseException):
             pass

@@ -4,6 +4,7 @@ receipts in the file ``placement`` names, each write one transaction and each re
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import sqlite3
 from collections.abc import Collection, Mapping, Sequence
@@ -15,9 +16,10 @@ from persistence.gateway import hosted_rooms as _bounds  # the owed-revoke bound
 from persistence.gateway.hosted_rooms import (
     AuthorityConflictError, HostedPlacement,
     HostedRoomError, OwedRevokesFullError, RemoteRunIdentity, RemoteRunReceipt, RoomGrantClaims, RoomLinkRecord,
-    grant_digest, room_grant_hard_expiry,
+    RoomNotFoundError, grant_digest, room_grant_hard_expiry,
 )
-from session_rules.hosted_rooms import _claim_values, clock as _now, room_grant_scope_key
+from session_rules.hosted_rooms import (
+    _claim_values, _validate_members, clock as _now, repin_peer_member, room_grant_scope_key)
 
 from .._backend import SQLiteStore, register_repository, translated
 from ._hosted_rooms_schema import ROOMS_STEP
@@ -32,7 +34,7 @@ _REMOTE_RUN_IDENTITY_COLUMNS = (
     "target_profile", "task_id", "execution_generation")
 _LINK_COLUMNS = (
     "room_id", "member_id", "target_url", "target_profile", "grant", "catalog_json", "cancellation_scope_id",
-    "trace_id", "transport_security", "status", "updated_at")
+    "trace_id", "transport_security", "status", "updated_at", "connection_id")
 _REMOTE_RUN_WHERE = " AND ".join(f"{column}=?" for column in _REMOTE_RUN_IDENTITY_COLUMNS)
 _SELECT_REMOTE_RUN = f"SELECT * FROM hosted_room_remote_runs WHERE {_REMOTE_RUN_WHERE}"
 _LIVE_RESERVATION_WHERE = ("WHERE room_id=? AND target_profile=? AND expires_at>? AND revoked_at IS NULL")
@@ -102,7 +104,7 @@ class SQLiteHostedRoomPeerRepository:
     # Inserts or replaces the member's link, refusing a new link once ``max_links`` are stored; with ``hold_replaced``
     # a replaced grant that outlives the new one is held as an owed revoke. The new grant's held row goes, and the
     # file holding the grant is then owner-only.
-    def upsert_room_link_record(self, *, placement: HostedPlacement, record: RoomLinkRecord, max_links: int, hold_replaced: bool = False) -> None:
+    def upsert_room_link_record(self, *, placement: HostedPlacement, record: RoomLinkRecord, max_links: int, hold_replaced: bool = False, repin_member: bool = False) -> None:
         def write(conn: sqlite3.Connection) -> None:
             existing = conn.execute(
                 "SELECT target_url, grant FROM hosted_room_links WHERE room_id=? AND member_id=?",
@@ -118,8 +120,8 @@ class SQLiteHostedRoomPeerRepository:
             conn.execute("""INSERT INTO hosted_room_links(
                        room_id, member_id, target_url, target_profile, grant,
                        catalog_json, cancellation_scope_id, trace_id,
-                       transport_security, status, updated_at
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       transport_security, status, updated_at, connection_id
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(room_id, member_id) DO UPDATE SET
                        target_url=excluded.target_url,
                        target_profile=excluded.target_profile,
@@ -129,11 +131,21 @@ class SQLiteHostedRoomPeerRepository:
                        trace_id=excluded.trace_id,
                        transport_security=excluded.transport_security,
                        status=excluded.status,
-                       updated_at=excluded.updated_at""",
+                       updated_at=excluded.updated_at,
+                       connection_id=excluded.connection_id""",
                 tuple(getattr(record, column) for column in _LINK_COLUMNS))
             conn.execute("""DELETE FROM hosted_room_owed_revokes
                     WHERE room_id=? AND member_id=? AND grant_digest=? AND held=1""",
                 (record.room_id, record.member_id, grant_digest(record.grant)))
+            if repin_member:
+                room = _room_row(conn, "SELECT members_json, disbanded_at FROM hosted_rooms WHERE room_id=?",
+                                 (record.room_id,), record.room_id)
+                if room["disbanded_at"] is not None:
+                    raise RoomNotFoundError("hosted room not found")
+                members = repin_peer_member(json.loads(room["members_json"]), record)
+                if members is not None:
+                    conn.execute("UPDATE hosted_rooms SET members_json=?, revision=revision+1 WHERE room_id=?",
+                                 (_validate_members(members)[1], record.room_id))
         with translated():
             self._files._hosted_write(placement, write, immediate=True)
         if os.name == "posix":
@@ -375,7 +387,7 @@ class SQLiteHostedRoomPeerRepository:
             rows = self._files._hosted_read(placement, lambda conn: conn.execute(
                 """SELECT room_id, member_id, target_url, target_profile, grant,
                           catalog_json, cancellation_scope_id, trace_id,
-                          transport_security, status, updated_at
+                          transport_security, status, updated_at, connection_id
                      FROM hosted_room_links
                  ORDER BY room_id, member_id""").fetchall())
         return [dict(row) for row in rows]

@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 
 import pm
+from hermes_cli.image_provenance import reads_image_markers
+from hermes_platform.host.facts import os_family
 
 # Written by the Docker image build with the pm Chromium binary it staged. The binary's path differs
 # per architecture, so the build resolves it
@@ -35,7 +37,14 @@ def _pm_executable() -> str | None:
     return str(installed.binary) if installed and installed.binary is not None else None
 
 
+def baked_marker_present() -> bool:
+    """The Docker image's baked-path file is here (never on Windows: see ``reads_image_markers``)."""
+    return reads_image_markers(os_family()) and BAKED_EXECUTABLE_FILE.exists()
+
+
 def _baked_executable() -> str | None:
+    if not reads_image_markers(os_family()):
+        return None
     try:
         value = BAKED_EXECUTABLE_FILE.read_text(encoding="utf-8-sig").strip()
     except OSError:  # not a Hermes Docker image: nothing baked
@@ -72,6 +81,18 @@ def chromium_executable(*, allow_override: bool = True) -> str | None:
     return _system_executable() if _pm_has_no_chromium() else None
 
 
+def resolved_chromium_executable() -> str | None:
+    """The file ``chromium_executable()`` names, or ``None`` when there is none or a pinned
+    ``browser.executable_path`` is neither a file nor a command on PATH."""
+    exe = chromium_executable()
+    if not exe or os.path.isfile(exe):
+        return exe or None
+    from hermes_platform.resolver import locate_command
+
+    found = locate_command(exe).command  # a bare command name pinned in browser.executable_path
+    return found[0] if found else None
+
+
 def chromium_missing_hint() -> str:
     """One actionable line for "no Chromium" on this machine. Never suggests npm."""
     from hermes_platform.host.runtime import is_termux
@@ -82,7 +103,7 @@ def chromium_missing_hint() -> str:
     if is_termux():
         return ("No Chromium found: pm builds none for Termux. Install one with "
                 "`pkg install x11-repo && pkg install chromium`, or set browser.executable_path.")
-    if BAKED_EXECUTABLE_FILE.exists():
+    if baked_marker_present():
         return ("The image's Chromium is missing: pull the current Hermes image and recreate the "
                 "container (a volume mounted over the image's tool store hides it).")
     if _pm_has_no_chromium():

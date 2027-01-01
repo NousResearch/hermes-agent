@@ -1,4 +1,4 @@
-"""MCP Events deliveries on routes that ``tools/mcp_tool_events.py`` created (the route carries an
+"""MCP Events deliveries on routes that ``tools/mcp/events.py`` created (the route carries an
 ``mcp_event`` block). The endpoint-verification echo and the ``terminated`` / ``gap`` control
 envelopes are answered here without an agent run; an event occurrence continues through the normal
 route pipeline, keyed for idempotency by its ``eventId``. Signatures (Standard Webhooks, ``whsec_``)
@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 _MAX_CHALLENGE_CHARS = 512
 _MAX_NOTICE_DETAIL_CHARS = 200
-_MAX_EVENT_DATA_CHARS = 32_000
+_MAX_EVENT_DATA_CHARS = 32_000  # what a deliver_only route posts to a chat
 
 
 def _json(body: dict, status: int = 200):
@@ -27,22 +27,21 @@ def _mcp_event(route_config: dict) -> Optional[dict]:
 
 
 def render_mcp_event_prompt(adapter, route_config: dict, payload: Any, event_type: str,
-                            route_name: str) -> Optional[str]:
+                            route_name: str, reader: str, limit: Optional[int] = None) -> Optional[str]:
     """The prompt for an occurrence on an MCP event route whose template uses ``{data}``; None otherwise.
-    ``{data}`` takes the whole payload (up to ``_MAX_EVENT_DATA_CHARS``, with a note when cut) instead of
-    the 2,000-character cap other placeholders get, and the JSON goes in after the rest of the template
-    renders, so text inside the payload is never read as a placeholder."""
+    ``{data}`` is the event's whole ``data`` (non-ASCII text kept readable). An agent (*reader*) gets it by
+    the prompt's own size rule; a chat gets up to ``_MAX_EVENT_DATA_CHARS``, with a note when cut."""
     if _mcp_event(route_config) is None or not isinstance(payload, dict):
         return None
     template = route_config.get("prompt")
     if not isinstance(template, str) or "{data}" not in template:
         return None
     data = json.dumps(payload.get("data"), indent=2, ensure_ascii=False)
-    if len(data) > _MAX_EVENT_DATA_CHARS:
+    if reader != "agent" and len(data) > _MAX_EVENT_DATA_CHARS:
         data = (f"{data[:_MAX_EVENT_DATA_CHARS]}\n[truncated: the first {_MAX_EVENT_DATA_CHARS:,} of "
                 f"{len(data):,} characters]")
-    return data.join(adapter._render_prompt(part, payload, event_type, route_name) if part else ""
-                     for part in template.split("{data}"))
+    return adapter._render_prompt(template, payload, event_type, route_name, reader=reader, values={"data": data},
+                                  limit=limit)
 
 
 def mcp_event_delivery_id(route_config: dict, payload: Any) -> Optional[str]:
@@ -57,13 +56,13 @@ def mcp_event_delivery_id(route_config: dict, payload: Any) -> Optional[str]:
 def _store_cursor(route_name: str, cursor: str) -> None:
     # Subscription state lives beside the route, never in it: an admitted run's reply is checked against
     # a digest of the route config, so a cursor written there would strand every run still in flight.
-    from tools.mcp_tool_events import store_cursor
+    from tools.mcp.events import store_cursor
     store_cursor(route_name, cursor)
 
 
 def _remove_route(route_name: str) -> None:
     from hermes_cli.webhook import _mutate_subscriptions
-    from tools.mcp_tool_events import drop_state
+    from tools.mcp.events import drop_state
     _mutate_subscriptions(lambda subscriptions: subscriptions.pop(route_name, None))
     drop_state(route_name)
 

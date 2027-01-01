@@ -123,10 +123,12 @@ def _fetch_monitor_url(url: str) -> tuple[bool, str]:
 
     The URL can come from the agent's own cronjob tool call and the body is fed back into the
     agent's prompt, so every hop (initial URL and each redirect target) passes the shared SSRF
-    policy, and the connection itself goes through the connect-time-guarded client.
+    policy and ``security.website_blocklist``, as a ``web_extract`` of the same URL would, and the
+    connection itself goes through the connect-time-guarded client.
     """
     from urllib.parse import urljoin
 
+    from tools.website_policy import check_website_access
     from utils.url_safety import create_ssrf_safe_client, is_safe_url
 
     current_url = str(url)
@@ -140,6 +142,8 @@ def _fetch_monitor_url(url: str) -> tuple[bool, str]:
                 if not is_safe_url(current_url):
                     return False, ("monitor_url blocked: private/internal or unsafe destination "
                                    "(intranet monitors need security.allow_private_urls: true)")
+                if check_website_access(current_url):
+                    return False, "monitor_url blocked: the site is on security.website_blocklist"
                 with client.stream("GET", current_url) as resp:
                     if resp.is_redirect:
                         location = resp.headers.get("location")

@@ -256,7 +256,8 @@ _PLAIN_PATH = re.compile(
 _FIXED_DIAGNOSTIC = re.compile(
     r"monitor_url exceeded \d+ redirects"
     r"|monitor_url redirect without a Location header|monitor_url blocked: private/internal or unsafe "
-    r"destination \(intranet monitors need security\.allow_private_urls: true\)")
+    r"destination \(intranet monitors need security\.allow_private_urls: true\)"
+    r"|monitor_url blocked: the site is on security\.website_blocklist")
 
 
 def _vetted_detail(text: str) -> str:

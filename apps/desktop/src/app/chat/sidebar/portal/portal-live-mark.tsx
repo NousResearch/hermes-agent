@@ -68,7 +68,7 @@ export function useCollapsedLiveSummary(
 interface PortalRowMarkProps {
   state: SessionDotState
   slot: 'collapsed-live-status' | 'session-status'
-  /** The settled dot's resolved color (override → project); the live states paint their own. */
+  /** The chat's resolved color (override → project): a bar beside the state's own mark, in every state. */
   color?: null | string
   className?: string
 }
@@ -78,16 +78,16 @@ interface PortalRowMarkProps {
 export function PortalRowMark({ state, slot, color, className }: PortalRowMarkProps) {
   const markClassName = cn('portal-row-mark', className)
 
-  // A settled row draws no dot unless the user picked a session color; the empty mark keeps
-  // the title inset (HADESK-443).
+  // The color is a category, not a state, so it is never a dot (#171058).
+  const bar = color ? (
+    <span className="portal-row-color" data-slot="session-color" style={{ backgroundColor: color }} />
+  ) : null
+
+  // A settled row draws no dot; the empty mark keeps the title inset (HADESK-443).
   if (state === 'idle') {
     return (
       <span aria-hidden="true" className={markClassName} data-slot={slot} data-state="idle">
-        {color ? (
-          <span>
-            <span style={{ backgroundColor: color }} />
-          </span>
-        ) : null}
+        {bar}
       </span>
     )
   }
@@ -95,6 +95,7 @@ export function PortalRowMark({ state, slot, color, className }: PortalRowMarkPr
   if (state === 'draft') {
     return (
       <span aria-hidden="true" className={markClassName} data-slot={slot} data-state="draft">
+        {bar}
         <span>
           <span />
         </span>
@@ -104,6 +105,7 @@ export function PortalRowMark({ state, slot, color, className }: PortalRowMarkPr
 
   return (
     <span aria-hidden="true" className={markClassName} data-slot={slot} data-state={state}>
+      {bar}
       <PortalStatusGlyph state={state} />
     </span>
   )

@@ -55,9 +55,9 @@ function mount(sessions: SessionInfo[], activeSessionId: null | string = null, b
 const idleMark = (container: HTMLElement) =>
   container.querySelector<HTMLElement>('.portal-row-mark[data-state="idle"]')!
 
-/** The innermost span of the settled mark — the element the session color paints. */
-const idleInk = (container: HTMLElement) =>
-  container.querySelector<HTMLElement>('.portal-row-mark[data-state="idle"] > span > span')!
+/** The bar the session color paints, beside whatever the state draws. */
+const colorBar = (container: HTMLElement) =>
+  container.querySelector<HTMLElement>('.portal-row-mark > [data-slot="session-color"]')!
 
 /** jsdom normalizes whatever color it is handed, so compare against that same form. */
 function painted(color: string) {
@@ -120,9 +120,11 @@ describe('the settled row mark', () => {
     expect(expected).not.toBe('')
 
     act(() => setSessionColorOverride(sessionPinId(session), SWATCH))
-    expect(idleInk(container).style.backgroundColor).toBe(expected)
+    expect(colorBar(container).style.backgroundColor).toBe(expected)
+    // A read chat still draws no dot: that is how an unread one looks (#171058).
+    expect(idleMark(container).childElementCount).toBe(1)
 
-    // Clearing drops the dot again.
+    // Clearing drops the bar again.
     act(() => setSessionColorOverride(sessionPinId(session), null))
     expect(idleMark(container).childElementCount).toBe(0)
   })
@@ -176,10 +178,10 @@ describe('the settled row mark', () => {
     setSessionColorOverride(sessionPinId(session), SWATCH)
     const { container } = mount([session])
 
-    expect(idleInk(container).style.backgroundColor).toBe(painted(SWATCH))
+    expect(colorBar(container).style.backgroundColor).toBe(painted(SWATCH))
   })
 
-  it('yields to a live semantic mark: an unread row keeps its own dot, not the session color', () => {
+  it('shows an unread colored row as both: its own unread dot, and the color bar beside it', () => {
     const session: SessionInfo = {
       ...makeCwdSession('/www/app', {
         connection_id: 'local',
@@ -197,8 +199,9 @@ describe('the settled row mark', () => {
     const mark = container.querySelector('.portal-row-mark')!
 
     expect(mark.getAttribute('data-state')).toBe('unread')
-    // SessionStatusDot owns this dot; the session color never overpaints it.
-    expect(mark.querySelector<HTMLElement>('[style*="background"]')).toBeNull()
+    // The state owns the dot; the session color never overpaints it.
+    expect(mark.querySelector<HTMLElement>('.portal-indicator-dot--unread')?.style.backgroundColor).toBe('')
+    expect(colorBar(container).style.backgroundColor).toBe(painted(SWATCH))
   })
 
   it('HADESK-284: marks a delegating chat with a dotted ring and Simple/Advanced label', () => {

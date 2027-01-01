@@ -33,6 +33,7 @@ class FakeRemote:
     def __init__(self):
         self.challenges: dict[str, str] = {}
         self.refresh_status = 200
+        self.web_filter = False  # a network filter answers the refresh with its own page
         self.calls: list[tuple[str, dict]] = []
         self.serial = 0
         self.login_header: str | None = None  # a v1.1.0 remote has the login id only in the body, an older one nowhere
@@ -67,6 +68,8 @@ class FakeRemote:
                 return httpx.Response(400, json={"detail": "Invalid or expired authorization code."})
             return self._tokens(3600)
         if path == "/auth/native/refresh":
+            if self.web_filter:
+                return httpx.Response(self.refresh_status, html="<html>Access blocked</html>")
             if self.refresh_status != 200:
                 return httpx.Response(self.refresh_status, json={"error": "session_expired"})
             return self._tokens(3600)
@@ -262,7 +265,11 @@ def test_an_expiring_access_token_is_rotated_and_a_rejected_refresh_drops_the_si
     with pytest.raises(oauth.OAuthSignInError):
         reach.resolve_target(cid, rejected_token="at-3")
     assert store.read_tokens(cid)["accessToken"] == "at-3"  # kept through an outage
-    remote.refresh_status = 401
+    remote.refresh_status, remote.web_filter = 401, True
+    with pytest.raises(oauth.OAuthSignInError, match="web filter"):
+        reach.resolve_target(cid, rejected_token="at-3")
+    assert store.read_tokens(cid)["accessToken"] == "at-3"  # a web page is not the gateway's verdict
+    remote.web_filter = False
     with pytest.raises(oauth.NotSignedIn):
         reach.resolve_target(cid, rejected_token="at-3")
     assert store.read_tokens(cid) is None

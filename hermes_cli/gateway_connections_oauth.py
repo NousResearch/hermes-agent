@@ -13,7 +13,7 @@ completes the same flight by pasting that address (:func:`complete_from_url`).
 Tokens go to the store's token file (:func:`gateway_connections.write_tokens`), keyed by the
 connection id, as the ``NativeTokenSet`` Desktop stores. :func:`ensure_access_token` refreshes them
 through the remote's ``/auth/native/refresh`` (single flight per connection, as
-``electron/native-access-token.ts``): a 401 there drops the sign-in, anything else keeps it.
+``electron/native-access-token.ts``): the gateway's own (JSON) 401 there drops the sign-in, anything else keeps it.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import httpx
 
 from hermes_cli import gateway_connections as store
+from hermes_cli.auth_constants import is_json_answer, renewal_blocked_message
 
 NATIVE_FLOW_ID = "native_pkce"
 CALLBACK_PATH = "/webapp/gateway-connections/oauth/callback"
@@ -380,6 +381,8 @@ def _refresh(connection_id: str, headers: dict, tokens: dict) -> Grant:
                               headers)
     except httpx.HTTPError as exc:
         raise OAuthSignInError(f"Could not reach {base_url} to renew the sign-in: {exc}") from exc
+    if response.status_code in (401, 403) and not is_json_answer(response):
+        raise OAuthSignInError(renewal_blocked_message(base_url, response.status_code))
     if response.status_code == 401:
         _drop_if_unchanged(connection_id, tokens)
         raise NotSignedIn("The gateway ended this sign-in; sign in again.")

@@ -27,7 +27,8 @@ from hermes_cli.auth_constants import (
     DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_SCOPE, DEFAULT_NOUS_WELCOME_URL,
     DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS, MODEL_RATE_LIMITED_CODE, NOUS_AUTH_PATH_INVOKE_JWT,
     NOUS_BILLING_MANAGE_SCOPE, NOUS_CLOUD_AGENTS_MANAGE_SCOPE, NOUS_DEVICE_CODE_SOURCE, NOUS_INFERENCE_INVOKE_SCOPE,
-    NOUS_INVOKE_JWT_MIN_TTL_SECONDS, WELCOME_CLAIM_FLAG, _nous_err, httpx)
+    NOUS_INVOKE_JWT_MIN_TTL_SECONDS, WELCOME_CLAIM_FLAG, _nous_err, httpx, is_json_answer,
+    renewal_blocked_message)
 from hermes_cli.guest_handoff import drain, note_replacement, result_lines
 from hermes_cli.auth_store_read import read_store_text
 from hermes_cli.login_inheritance import (
@@ -872,14 +873,15 @@ def _refresh_access_token(
             provider="nous", code="temporarily_unavailable", retryable=True)
     # Vercel's Security Checkpoint in front of the Portal answers non-browser clients with a
     # 403 (``x-vercel-mitigated: deny``) or 429 (``challenge``) page (#120602). That is the edge
-    # refusing the request, not the token endpoint rejecting the grant, so keep the credentials
-    # instead of forcing a re-login.
+    # refusing the request, not the grant, so the credentials stay. So is any other page that is not
+    # JSON (web filter, proxy, captive portal); a 429 keeps its own rate-limit answer below.
     mitigated = response.headers.get("x-vercel-mitigated") if response.status_code in {403, 429} else None
-    if mitigated:
+    if mitigated or (response.status_code != 429 and not is_json_answer(response)):
         from agent.retry_utils import parse_retry_after_seconds
         raise AuthError(
             f"Nous Portal's edge firewall challenged the token refresh (HTTP {response.status_code}, "
-            f"x-vercel-mitigated={mitigated}). Credentials kept; try again shortly.",
+            f"x-vercel-mitigated={mitigated}). Credentials kept; try again shortly."
+            if mitigated else renewal_blocked_message("Nous Portal", response.status_code),
             provider="nous", code="upstream_blocked", retryable=True,
             retry_after=parse_retry_after_seconds(response.headers))
     if response.status_code == 429:
@@ -897,7 +899,7 @@ def _refresh_access_token(
         error_payload = {}
     # Only an explicit OAuth grant-dead code is terminal: a 429/404 gateway body without an
     # ``error`` key says nothing about the refresh token, so it must not wipe credentials.
-    # A 401/403 without an ``error`` code still means the token endpoint rejected the refresh
+    # A JSON 401/403 without an ``error`` code still means the token endpoint rejected the refresh
     # token, so it is reported as ``invalid_grant`` (terminal) rather than left unclassified.
     raw_code = error_payload.get("error")
     if raw_code is None and response.status_code in {401, 403}:

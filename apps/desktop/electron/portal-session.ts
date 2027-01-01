@@ -23,7 +23,7 @@
 
 import type http from 'node:http'
 
-import { readStatusCode } from './api-transport'
+import { isJson401, readStatusCode } from './api-transport'
 import { cloudAgentAccessLostError, cloudExchangeRateLimitedError, cloudLoginRequiredError } from './cloud-auth-errors'
 import {
   createNativeAccessTokenCoordinator,
@@ -85,13 +85,14 @@ export interface PortalLoginResult {
 }
 
 // §3 failures that mean the refresh token is dead (revoked, reused, expired,
-// or the client itself was refused). Anything else — network, 5xx — keeps the
-// token for the next attempt.
+// or the client itself was refused). Anything else — network, 5xx, a web
+// filter's page — keeps the token for the next attempt.
 function isRefreshRejection(error: unknown): boolean {
-  const status = readStatusCode(error)
   const code = oauthErrorCode(error)
 
-  return status === 401 || (status === 400 && (code === 'invalid_grant' || code === 'unauthorized_client'))
+  return (
+    isJson401(error) || (readStatusCode(error) === 400 && (code === 'invalid_grant' || code === 'unauthorized_client'))
+  )
 }
 
 // Canonical Nous portal base URL, overridable for staging/dev. Mirrors the CLI

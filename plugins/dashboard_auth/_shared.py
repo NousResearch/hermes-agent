@@ -224,9 +224,10 @@ def exchange_token(
     idp: str, endpoint: str, token_key: str, missing_msg: str) -> tuple[str, dict[str, Any]]:
     """POST a token grant and return ``(token, payload)``.
 
-    A 400 (OAuth-shaped error envelope) raises ``bad_request_exc`` — ``InvalidCodeError``
+    A 400 with an OAuth ``error`` raises ``bad_request_exc`` — ``InvalidCodeError``
     for the auth-code path, ``RefreshExpiredError`` for refresh — so the middleware's
-    distinct handling is preserved. Any other non-200, transport failure, missing
+    distinct handling is preserved. A 400 without one did not come from the token endpoint (a web
+    filter or proxy page) and, like any other non-200, transport failure, missing
     ``token_key`` or non-bearer ``token_type`` raises ``ProviderError``. Redirects are
     deliberately NOT followed: the body carries an auth code / refresh token.
     """
@@ -235,8 +236,12 @@ def exchange_token(
     except httpx.RequestError as exc:
         raise ProviderError(f"{endpoint} unreachable: {exc}") from exc
     if response.status_code == 400:
-        error_code = parse_json_body(response).get("error", "invalid_request")
-        raise bad_request_exc(f"{idp} rejected token request: {error_code}")
+        try:
+            body = response.json()  # whatever content type it is labelled with
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and body.get("error"):
+            raise bad_request_exc(f"{idp} rejected token request: {body['error']}")
     if response.status_code != 200:
         raise ProviderError(f"{endpoint} returned {response.status_code}: {response.text[:200]!r}")
     payload = parse_json_body(response)

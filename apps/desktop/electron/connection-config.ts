@@ -40,6 +40,7 @@ import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
 import { readStatusCode } from './api-transport'
 import { cloudSignInIpcSentinelOf } from './cloud-auth-errors'
 import { sharesHostBackend } from './host-backend-singleton'
+import { NativeRenewalBlockedError } from './native-access-token'
 import { profileCollectionRoute, profileRouteSuffix } from './profile-routes'
 import { shellMessages } from './shell-wording'
 
@@ -140,6 +141,10 @@ function isStaleAppTokenRejection(error: unknown) {
  * connection a stopped gateway, DNS a wrong hostname.
  */
 export function gatewayTicketTransportMessage(error: unknown): string {
+  if (error instanceof NativeRenewalBlockedError) {
+    return error.message
+  }
+
   const code =
     error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
       ? (error as { code: string }).code

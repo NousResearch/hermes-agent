@@ -10,7 +10,7 @@ import { expect, test } from 'vitest'
 import { httpStatusError } from './api-transport'
 import { createCloudAgentAuth, createCloudAgentRegistry } from './cloud-agent-auth'
 import { AGENT_URL, agentTokens, EVIL_URL, gatewayTokens, memoryIo } from './cloud-agent-auth.test-helpers'
-import { normalizeRemoteBaseUrl } from './connection-config'
+import { gatewayTicketTransportMessage, isGatewayAuthRejection, normalizeRemoteBaseUrl } from './connection-config'
 import { createNativeAccessTokenCoordinator, NativeAuthChangedError } from './native-access-token'
 import { type NativeTokenSet, parseTokenResponse, tokenNeedsRefresh } from './native-oauth'
 import { createNativeTokenCoordinatorDeps, isNativeRefreshAuthRejection } from './native-token-coordinator-deps'
@@ -75,7 +75,7 @@ function makeWiring(
           return opts.refreshGateway(baseUrl, tokens)
         }
 
-        throw httpStatusError(401, 'gateway refresh rejected')
+        throw httpStatusError(401, JSON.stringify({ error: 'session_expired' }))
       },
       isCloudAgentUrl: url => registry.agentIdFor(url) !== null,
       confirmedCloudAgentId: url => auth.confirmedAgentIdFor(url),
@@ -158,13 +158,35 @@ test('a gateway token set rotates through the gateway refresher; with no refresh
 
 // --- real isRefreshAuthRejection wiring ---
 
-test('isNativeRefreshAuthRejection: 401, signed-out and access-lost clear; transient failures do not', () => {
-  expect(isNativeRefreshAuthRejection(httpStatusError(401, 'x'))).toBe(true)
+test('isNativeRefreshAuthRejection: a JSON 401, signed-out and access-lost clear; transient failures do not', () => {
+  expect(isNativeRefreshAuthRejection(httpStatusError(401, JSON.stringify({ error: 'session_expired' })))).toBe(true)
+  expect(isNativeRefreshAuthRejection(httpStatusError(401, '<html>blocked</html>'))).toBe(false)
   expect(isNativeRefreshAuthRejection(Object.assign(new Error('x'), { needsCloudLogin: true }))).toBe(true)
   expect(isNativeRefreshAuthRejection(Object.assign(new Error('x'), { cloudAgentAccessLost: true }))).toBe(true)
   expect(isNativeRefreshAuthRejection(httpStatusError(503, 'x'))).toBe(false)
   expect(isNativeRefreshAuthRejection(new Error('network'))).toBe(false)
 })
+
+test.each([401, 403])(
+  'a web page answering a gateway renewal with %i keeps the login and names the block',
+  async status => {
+    const { coordinator, store } = makeWiring({
+      discovered: {},
+      refreshGateway: async () => {
+        throw httpStatusError(status, '<html>Access blocked by network policy</html>')
+      }
+    })
+
+    store.set(EVIL_URL, gatewayTokens({ expiresAt: 1 }))
+
+    const error = await coordinator.ensure(EVIL_URL).catch(e => e)
+
+    expect(store.has(EVIL_URL)).toBe(true)
+    // Not a sign-in prompt (no 401/403 on the error), and the connect screen shows the cause.
+    expect(isGatewayAuthRejection(error)).toBe(false)
+    expect(gatewayTicketTransportMessage(error)).toContain(`answered instead of the server (HTTP ${status})`)
+  }
+)
 
 test('losing the portal session or agent access during re-exchange signs the connection out', async () => {
   for (const failure of [
@@ -327,7 +349,7 @@ function makeCloud(opts: { disk?: ReturnType<typeof memoryIo>; rows?: any[]; sav
         nowSeconds: () => Math.floor(clock.ms / 1_000),
         tokenNeedsRefresh,
         refreshGatewayTokens: async () => {
-          throw httpStatusError(401, 'gateway refresh rejected')
+          throw httpStatusError(401, JSON.stringify({ error: 'session_expired' }))
         },
         isCloudAgentUrl: url => registry.agentIdFor(url) !== null,
         confirmedCloudAgentId: url => auth.confirmedAgentIdFor(url),

@@ -312,6 +312,14 @@ function readJsonErrorBody(error: unknown): null | Record<string, unknown> {
 }
 
 /**
+ * A 401 the server itself sent (its body is JSON): the only 401 that may end a
+ * login. A web filter, proxy or captive portal answers 401 with a web page.
+ */
+function isJson401(error: unknown): boolean {
+  return readStatusCode(error) === 401 && readJsonErrorBody(error) !== null
+}
+
+/**
  * Error for a JSON endpoint that did not answer JSON. A 2xx HTML body is the
  * SPA index.html for an unregistered /api path, and downstream capability
  * probes (isMissingHealthEndpointError, gateway-rpc) key on the "endpoint is
@@ -780,6 +788,7 @@ export {
   htmlResponseError,
   httpStatusError,
   isIdempotentMethod,
+  isJson401,
   isTransientTransportError,
   jsonAgentFor,
   jsonConditionalCache,

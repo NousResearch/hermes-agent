@@ -19,7 +19,7 @@ from hermes_cli.auth_constants import (
     AUTH_LOCK_TIMEOUT_SECONDS, AuthError, DEFAULT_XAI_API_BASE_URL, DEFAULT_XAI_GROK_CLIENT_VERSION,
     DEFAULT_XAI_OAUTH_BASE_URL, DEVICE_CODE_GRANT_TYPE, XAI_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
     XAI_GROK_PROXY_HOST, XAI_OAUTH_CLIENT_ID, XAI_OAUTH_DEVICE_CODE_URL, XAI_OAUTH_DISCOVERY_URL,
-    XAI_OAUTH_SCOPE, _FORM_JSON_HEADERS, _xai_err, httpx,
+    XAI_OAUTH_SCOPE, _FORM_JSON_HEADERS, _xai_err, httpx, is_json_answer, renewal_blocked_message,
 )
 from utils import env_float
 
@@ -367,7 +367,8 @@ def _xai_oauth_discovery(timeout_seconds: float = 15.0) -> dict[str, str]:
         raise error from exc
     if response.status_code != 200:
         error = _xai_err(f"xAI OIDC discovery returned status {response.status_code}.", "xai_discovery_failed")
-        error.retryable = response.status_code >= 500
+        # An outage, or a web filter's page: like a 5xx, neither says anything about the grant.
+        error.retryable = response.status_code >= 500 or not is_json_answer(response)
         raise error
     try:
         payload = response.json()
@@ -437,6 +438,10 @@ def refresh_xai_oauth_pure(
             endpoint, headers={"Content-Type": "application/x-www-form-urlencoded"},
             data={"grant_type": "refresh_token", "client_id": XAI_OAUTH_CLIENT_ID, "refresh_token": refresh_token},
         )
+    if 300 <= response.status_code < 500 and not is_json_answer(response):
+        raise AuthError(
+            renewal_blocked_message("xAI", response.status_code),
+            provider="xai-oauth", code="upstream_blocked", retryable=True)
     if response.status_code != 200:
         detail = response.text.strip()
         suffix = f" Response: {detail}" if detail else ""

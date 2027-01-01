@@ -191,7 +191,8 @@ def test_a_steer_the_stopping_turn_never_absorbed_still_reaches_the_model():
         s.release.set()
 
     assert [t["user"] for t in s.turns[1:]] == [INTERRUPT]
-    assert s.cli._pending_input_items() == [steer], "the steer the stopping turn handed back was dropped"
+    assert [str(item) for item in s.cli._pending_input_items()] == [steer], \
+        "the steer the stopping turn handed back was dropped"
 
 
 def test_a_message_typed_during_the_wait_is_answered_after_the_waited_message():
@@ -240,4 +241,4 @@ def test_a_turn_that_ends_between_abandonment_and_render_hands_its_steer_on_once
     finally:
         s.release.set()
 
-    assert s.cli._pending_input_items() == [steer], "the leftover steer was queued twice"
+    assert [str(item) for item in s.cli._pending_input_items()] == [steer], "the leftover steer was queued twice"

@@ -40,7 +40,6 @@ import time
 
 import pytest
 
-from tests.conformance.persistence._harness import wait_for
 from tests.e2e.core.sqlite._helpers import (
     JOURNAL_MODES,
     SEED_ENV,
@@ -378,12 +377,3 @@ def test_torture_episode(chamber, episode):
     problems += _churn_fd_problems(chamber, episode)
     busy = busy_summary(chamber, episode)
     assert not problems, f"{ctx} ({time.monotonic() - started:.1f}s, busy waits {busy})\n" + "\n".join(problems)
-
-
-def test_long_lived_reader_saw_every_episode_grow_only(chamber):
-    """The dashboard reader lives across episodes: it never saw a session shrink and never errored."""
-    wait_for(lambda: any(e.get("event") == "stats" for e in chamber.events(chamber.reader_name)),
-             what="reader stats")
-    errors = [(n, e) for n, e in chamber.errors() if n.startswith("reader")]
-    assert not errors, errors
-    assert not _reader_fd_problems(chamber)

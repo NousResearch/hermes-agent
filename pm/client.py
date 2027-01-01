@@ -12,9 +12,9 @@ import threading
 import uuid
 
 from pm import paths, plugin_inputs
-from pm.package import InstallError, Runner, StatePackage
+from pm.package import InstallBusy, InstallError, Runner, StatePackage
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection
-from pm.runtime import is_runtime, runtime_command, runtime_environment
+from pm.runtime import is_runtime, runtime_command, runtime_environment, start_runtime
 from pm.worker_operations import OPERATIONS
 
 
@@ -96,7 +96,7 @@ def _raise_worker_error(error: dict):
     """Re-raise a worker failure as the caller-side exception it names."""
     if "package" in error:
         from pm.workspace import ResolutionConflict
-        kind = ResolutionConflict if error["type"] == "ResolutionConflict" else InstallError
+        kind = {"ResolutionConflict": ResolutionConflict, "InstallBusy": InstallBusy}.get(error["type"], InstallError)
         raise kind(error["package"], error["cause"], error["remedy"])
     if error["type"] == "DownloadPaused":
         from pm.downloader import DownloadPaused
@@ -107,11 +107,18 @@ def _raise_worker_error(error: dict):
     raise _WORKER_ERRORS.get(error["type"], RuntimeError)(error["message"])
 
 
+def _start_worker(command: list[str], environment: dict, *, explicit: bool, realize: bool) -> subprocess.Popen:
+    return start_runtime(command, lambda argv: subprocess.Popen(
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=environment),
+        explicit=explicit, realize=realize)
+
+
 class _SharedWorker:
     """The worker process that serves every request of a :func:`one_worker` block, one at a time."""
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.ended = False  # the block is over: a thread that copied its context starts its own worker
         self._commands: dict[tuple, list[str]] = {}
         self._process: subprocess.Popen | None = None
         self._command: list[str] | None = None
@@ -124,12 +131,11 @@ class _SharedWorker:
             self._commands[key] = runtime_command(script, bootstrap=bootstrap, cache=cache)
         return list(self._commands[key])
 
-    def process(self, command: list[str], environment: dict) -> subprocess.Popen:
+    def process(self, command: list[str], environment: dict, **consent: bool) -> subprocess.Popen:
         if self._process is not None and (self._command != command or self._process.poll() is not None):
             self.close()
         if self._process is None:
-            self._process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                             text=True, encoding="utf-8", env=environment)
+            self._process = _start_worker(command, environment, **consent)
             self._command = command
         return self._process
 
@@ -177,6 +183,7 @@ def one_worker():
     finally:
         _worker_session.reset(token)
         with session.lock:
+            session.ended = True
             session.close()
 
 
@@ -192,9 +199,20 @@ def _exchange(process, message, *, callbacks, pause_event):
 
     def send(data):
         with write_lock:
+            if writer.closed:
+                return
             cancelled = pause_event is not None and pause_event.is_set()
-            writer.write(json.dumps({"id": request_id, "cancel": cancelled, **data}) + "\n")
-            writer.flush()
+            try:
+                writer.write(json.dumps({"id": request_id, "cancel": cancelled, **data}) + "\n")
+                writer.flush()
+            except OSError:
+                # The worker is gone (it can die before reading its request): the read loop reports
+                # that as the transport failure, as when its death shows at the read. Close the pipe
+                # now so no later close re-flushes the stuck bytes into another BrokenPipeError.
+                try:
+                    writer.close()
+                except OSError:
+                    pass
 
     def watch_pause():
         assert pause_event is not None
@@ -258,26 +276,32 @@ def _request(operation, arguments, *, callbacks=None, pause_event=None, project_
     session = _worker_session.get()
     if session is not None and not session.lock.acquire(blocking=False):
         session = None  # another request holds the shared worker: this one gets its own
+    elif session is not None and session.ended:
+        session.lock.release()
+        session = None
     try:
         command = _worker_command(spec, arguments, worker, environment,
                                   launch=session.launch if session is not None else None)
+        # "always" operations run whatever the lazy-install policy says, as an explicit request does.
+        consent = {"realize": spec.bootstrap != "never", "explicit": bool(
+            spec.bootstrap == "always" or arguments.get("explicit") or arguments.get("repair"))}
         if session is not None:
             # The shared worker was started with an earlier request's environment (another profile's
             # HERMES_HOME): this request's own travels with it and replaces it for the request.
             message["environment"] = environment
-            process = session.process(command, environment)
+            process = session.process(command, environment, **consent)
             try:
                 response, callback_error = _exchange(process, message, callbacks=callbacks, pause_event=pause_event)
             except BaseException:
                 session.close(terminate=True)  # mid-request: its protocol state is unknown
                 raise
         else:
-            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  text=True, encoding="utf-8", env=environment) as process:
+            with _start_worker(command, environment, **consent) as process:
                 try:
                     response, callback_error = _exchange(process, message, callbacks=callbacks,
                                                          pause_event=pause_event)
-                    process.stdin.close()
+                    if process.stdin is not None:
+                        process.stdin.close()
                     if process.wait(timeout=5):
                         raise InstallError("pm", "worker exited unsuccessfully")
                 finally:
@@ -340,20 +364,36 @@ def sync_venv(extras=None, *, explicit=False, plugins: PluginInput | None = None
             f"{list(extras)}: this process is not running from the install's dependency environment "
             f"({sys.prefix}); only an explicit install may change what later processes boot into",
         )
-    if isinstance(plugins, Selection) and "expected_config" not in plugins.data:
-        from pm.filesystem import file_digest
-        plugins = Selection({**plugins.data,
-                             "expected_config": file_digest(Path(plugins.data["home"]) / "config.yaml") or "missing"})  # config-reader: ok — pm publication: byte-level compare-and-swap rewrite of the local file
+    pinned_notices: list[str] = []
+    notice_home: Path | None = None
+    if isinstance(plugins, Selection):
+        data = dict(plugins.data)
+        config_path = Path(data["home"]) / "config.yaml"
+        if "expected_config" not in data:
+            from pm.filesystem import file_digest
+            data["expected_config"] = file_digest(config_path) or "missing"  # config-reader: ok — pm publication: byte-level compare-and-swap rewrite of the local file
+        if data["expected_config"] == "missing" and "created_config" not in data:
+            notice_home = Path(data["home"])
+            created_config: dict = {}
+            from hermes_cli.config_version_stamp import stamp_new_config
+            stamp_new_config(notice_home, created_config, pinned_out=pinned_notices)
+            data["created_config"] = created_config
+        plugins = Selection(data)
     foreign = project_root is not None and Path(project_root).resolve() != paths.repo_root().resolve()
     if is_runtime() and not foreign:
         from pm.install import sync_venv as direct
-        return direct(extras, explicit=explicit, plugins=plugins, repair=repair,
-                      evict_incompatible_plugins=evict_incompatible_plugins, automatic=automatic, carried=carried)
-    _request("sync_venv", {"extras": extras, "explicit": explicit, "repair": repair,
-                          "plugins": plugin_inputs.encode(plugins),
-                          "evict_incompatible_plugins": evict_incompatible_plugins, "automatic": automatic,
-                          "carried": carried},
-             project_root=project_root)
+        direct(extras, explicit=explicit, plugins=plugins, repair=repair,
+               evict_incompatible_plugins=evict_incompatible_plugins, automatic=automatic, carried=carried)
+    else:
+        _request("sync_venv", {"extras": extras, "explicit": explicit, "repair": repair,
+                               "plugins": plugin_inputs.encode(plugins),
+                               "evict_incompatible_plugins": evict_incompatible_plugins, "automatic": automatic,
+                               "carried": carried},
+                 project_root=project_root)
+    if pinned_notices and notice_home is not None:
+        from hermes_cli.left_core_migration import defer_startup_notice
+        for note in pinned_notices:
+            defer_startup_notice(note, home=notice_home)
 
 
 def ensure_tools_for_sync() -> None:
@@ -453,13 +493,19 @@ def ensure_environment(
 
 def ensure_project_environment(
     name: str, project: Path, *, extras: Sequence[str] = (), groups: Sequence[str] = (),
-    root: Path | None = None, explicit: bool = False, timeout: int = 1800,
+    root: Path | None = None, env: Mapping[str, str] | None = None,
+    explicit: bool = False, timeout: int = 1800, pool: Path | None = None,
 ) -> Path:
     """Select an isolated environment of the project's locked dependencies."""
-    return Path(_python_operation("ensure_project_environment", {
+    arguments = {
         "name": name, "project": Path(project), "extras": list(extras), "groups": list(groups),
         "root": root, "explicit": explicit, "timeout": timeout,
-    }))
+    }
+    if pool is not None:
+        arguments["pool"] = Path(pool)
+    if env is not None:
+        arguments["env"] = dict(env)
+    return Path(_python_operation("ensure_project_environment", arguments))
 
 
 def ensure_python_tool(

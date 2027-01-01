@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 
 import { httpStatusError } from './api-transport'
 import { cookiesHaveSession } from './connection-config'
-import { loginFlightKey, OauthLoginFlights } from './oauth-login-flights'
+import { loginFlightKey, OauthLoginFlights, SilentLoginSuppressedError } from './oauth-login-flights'
 import { type OauthLoginWindowLike, startOauthLoginWindow } from './oauth-login-window'
 import { requestWithSessionCookieRecovery, unreadSessionCookieNames } from './oauth-session-recovery'
 import { RemoteSessionCookieStore } from './remote-session-cookies'
@@ -97,6 +97,8 @@ type FakeJar = ReturnType<typeof fakeJar>
  * before its answer arrives.
  */
 function desktop(opts: {
+  /** False for an address that signs in with bearers only (a Hermes Cloud agent). */
+  cookieLoginAllowed?: boolean
   /** Another saved connection on this host keeps cookies in the same jar. */
   hostShared?: boolean
   jar: FakeCookie[]
@@ -173,6 +175,7 @@ function desktop(opts: {
 
           return { ticket: 't-1' }
         },
+        cookieLoginAllowed: opts.cookieLoginAllowed,
         hostShared: () => opts.hostShared ?? false,
         log: () => {},
         login: () => openLoginWindow(true),
@@ -227,6 +230,22 @@ test('cookies from the backend this address used to serve are deleted once the g
 
   expect(unreadSessionCookieNames(notTheGate, 'hermes_session_rt=old-rt')).toEqual([])
   expect(unreadSessionCookieNames(refusal('no_cookie'), 'hermes_session_rt=old-rt')).toEqual(['hermes_session_rt'])
+})
+
+test('an address that never signs in with cookies gets its 401 back without a login window', async () => {
+  const names = [`hermes_session_at_${GATEWAY}`, `hermes_session_rt_${GATEWAY}`]
+
+  const app = desktop({
+    cookieLoginAllowed: false,
+    jar: [cookie(names[0], 'live-at'), cookie(names[1], 'live-rt')],
+    readsCookie: name => name.endsWith(`_${GATEWAY}`)
+  })
+
+  app.dropJarFromNetwork()
+
+  await expect(app.mintTicket()).rejects.toMatchObject({ statusCode: 401 })
+  expect(app.windows).toHaveLength(0)
+  expect(app.sentCookieHeaders).toEqual([null])
 })
 
 test('a valid cookie the network did not attach still recovers through the re-login, and nothing is deleted', async () => {
@@ -375,4 +394,32 @@ test('a sign-in that landed in another partition is retried with that partition\
   expect(app.sentCookieHeaders).toEqual([null, `${fresh[0]}=new-at; ${fresh[1]}=new-rt`])
   expect(app.mirror.cookieHeaderFor(PARTITION, TICKET_URL)).toBeNull()
   expect(jarNames(app)).toEqual(['hermes_session_at', 'hermes_session_rt'])
+})
+
+test('suppressed silent re-login keeps rejecting 401 without flooding the log (#178429)', async () => {
+  const logs: string[] = []
+  const jar = fakeJar([])
+  const mirror = new RemoteSessionCookieStore()
+
+  await expect(
+    requestWithSessionCookieRecovery(
+      TICKET_URL,
+      {},
+      {
+        attempt: async () => {
+          throw refusal('no_cookie')
+        },
+        hostShared: () => false,
+        log: message => logs.push(message),
+        login: async () => {
+          throw new SilentLoginSuppressedError(Number.POSITIVE_INFINITY)
+        },
+        loginRunning: () => false,
+        mirror,
+        owner: () => ({ jar, partition: PARTITION })
+      }
+    )
+  ).rejects.toMatchObject({ statusCode: 401 })
+
+  expect(logs).toEqual([])
 })

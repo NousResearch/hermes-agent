@@ -107,7 +107,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
   // flag in setup (not only clearing it in cleanup) keeps ordinary completions
   // working after the rehearsal. The guard drops late completions from an
   // already-unmounted profile owner.
-  // eslint-disable-next-line no-restricted-syntax -- lifecycle ownership flag, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- lifecycle ownership flag, not an atom mirror
   useEffect(() => {
     ownerActive.current = true
 
@@ -475,7 +475,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
               {visible.map(sub => (
                 <PanelListRow
                   active={selectedSub?.name === sub.name}
-                  dotClassName={sub.enabled ? 'bg-emerald-500' : 'bg-muted-foreground/50'}
+                  dotClassName={sub.enabled ? 'bg-ds-success' : 'bg-muted-foreground/50'}
                   key={sub.name}
                   menuItems={[
                     {

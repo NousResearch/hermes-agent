@@ -27,7 +27,7 @@ import { SETTINGS_ROUTE } from '../routes'
 import { SettingsOwnerContext, useSettingsOwner } from '../settings/profile-scope'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 
-import { type CapabilityCount, useConnectorsCount, usePluginsCount } from './capability-counts'
+import { type CapabilityCount, useConnectorsCount, useMessagingCount, usePluginsCount } from './capability-counts'
 import { syncCatalogArcs } from './catalog/catalog-arc'
 import { prefetchCatalogWhenIdle } from './catalog/catalog-data'
 import { CatalogSkeleton } from './catalog/catalog-skeleton'
@@ -118,6 +118,8 @@ export function CapabilitiesView({
 
   const [query, setQuery] = useState('')
   const [connectorsSubview, setConnectorsSubview] = useState(false)
+  // A category page owns the shell's header (HADESK-387); it belongs to the tab it was opened on.
+  const [catalogDrilldown, setCatalogDrilldown] = useState(false)
 
   // A drill-down belongs to the tab it was opened on; leaving Connectors forgets it.
   useEffect(() => {
@@ -127,6 +129,11 @@ export function CapabilitiesView({
   }, [mode])
 
   const scope = useCapabilityScope({ fixedConnection, fixedProfile })
+
+  // A scope switch remounts the tab's browser: the shell must not keep hiding its header.
+  useEffect(() => {
+    setCatalogDrilldown(false)
+  }, [mode, scope.key])
 
   const pluginsReachable = usePluginsReachable(scope)
 
@@ -171,7 +178,8 @@ export function CapabilitiesView({
 
   // Plugins is small enough to warm from a sibling tab when this surface actually carries Plugins.
   usePluginCatalogWarmup(mode, presentation.installedPlugins || !wantsPlugins)
-  useEffect(syncCatalogArcs, [])
+  // The redesign's cards are flat portal surfaces (catalog.css); only Classic runs the sweep.
+  useEffect(() => syncCatalogArcs(!redesign), [redesign])
 
   // Rotating placeholder nudges from the user's own data — teach that search
   // understands tool names, not just titles.
@@ -224,8 +232,10 @@ export function CapabilitiesView({
         <PluginsTab
           agentControls={agentControls}
           agentLayout={presentation.agentLayout}
+          drilldownActive={catalogDrilldown}
           installedOnly={presentation.installedPlugins}
           key={`plugins-${scope.key}`}
+          onDrilldownChange={setCatalogDrilldown}
           onQueryChange={setQuery}
           profile={scope.profile}
           query={query}
@@ -237,9 +247,11 @@ export function CapabilitiesView({
       <SkillsTab
         agentControls={agentControls}
         agentLayout={presentation.agentLayout}
+        drilldownActive={catalogDrilldown}
         installedError={skillsError}
         installedPending={!skills || skillsFailed}
         key={`skills-${scope.key}`}
+        onDrilldownChange={setCatalogDrilldown}
         onQueryChange={setQuery}
         onRefresh={() => void refreshCapabilities()}
         profile={scope.profile}
@@ -277,6 +289,7 @@ export function CapabilitiesView({
     connectorsSubview
   )
   const meta = capabilitiesShellMeta({
+    catalogDrilldown,
     connCopy,
     connectorsDrilldown,
     connectorsFrame,
@@ -290,12 +303,11 @@ export function CapabilitiesView({
     toolsets
   })
 
-  const { secondary: secondaryAction, trailing: searchTrailingAction } = capabilitiesHeaderActions(
-    presentation,
-    mode,
-    scope,
-    agentControls
-  )
+  const {
+    header: pageHeaderActions,
+    secondary: secondaryAction,
+    trailing: searchTrailingAction
+  } = capabilitiesHeaderActions(presentation, mode, scope, agentControls)
 
   const shellProps: React.ComponentProps<typeof PageSearchShell> & { 'data-capabilities-v2'?: true } = {
     ...props,
@@ -303,6 +315,7 @@ export function CapabilitiesView({
     'data-capabilities-v2': presentation.pageFrame || undefined,
     hideHeader: meta.hideHeader,
     onTabChange: id => setMode(id as CapabilityMode),
+    pageActions: pageHeaderActions,
     pageDescription: meta.pageDescription,
     pageTitle: meta.pageTitle,
     // Every tab renders the shared CapabilitySearch beside its own results.
@@ -327,7 +340,12 @@ export function CapabilitiesView({
   }
 
   return presentation.pageFrame ? (
-    <CountedCapabilitiesShell {...shellProps} pluginsReachable={pluginsReachable} scope={scope.profile} />
+    <CountedCapabilitiesShell
+      {...shellProps}
+      pluginsReachable={pluginsReachable}
+      providerApps={redesignedInventory && !presentation.agentLayout}
+      scope={scope.profile}
+    />
   ) : (
     <PageSearchShell {...shellProps} />
   )
@@ -336,18 +354,29 @@ export function CapabilitiesView({
 interface CountedCapabilitiesShellProps extends React.ComponentProps<typeof PageSearchShell> {
   scope: ProfileScope
   pluginsReachable: boolean
+  /** The Connections page lists model provider apps (ChatGPT); its Apps count includes them. */
+  providerApps: boolean
 }
 
 /** The redesigned page also counts Plugins and Connectors on their tabs (919:9095); `null` reserves a
  *  count still loading. Their reads mount with this frame only, so classic and embedded views,
  *  which show no such counts, never fetch them. */
-function CountedCapabilitiesShell({ pluginsReachable, scope, tabs, ...props }: CountedCapabilitiesShellProps) {
+function CountedCapabilitiesShell({
+  pluginsReachable,
+  providerApps,
+  scope,
+  tabs,
+  ...props
+}: CountedCapabilitiesShellProps) {
   const hasPluginsTab = Boolean(tabs?.some(tab => tab.id === 'plugins'))
   const hasConnectorsTab = Boolean(tabs?.some(tab => tab.id === 'connectors'))
+  const hasMessagingTab = Boolean(tabs?.some(tab => tab.id === 'messaging'))
   const plugins = usePluginsCount(scope, pluginsReachable && hasPluginsTab)
-  const connectors = useConnectorsCount(scope, hasConnectorsTab)
+  const connectors = useConnectorsCount(scope, hasConnectorsTab, providerApps)
+  const messaging = useMessagingCount(scope, hasMessagingTab)
   const counts: Partial<Record<string, CapabilityCount>> = {
     ...(hasConnectorsTab && { connectors }),
+    ...(hasMessagingTab && { messaging }),
     ...(pluginsReachable && hasPluginsTab && { plugins })
   }
   const counted = tabs?.map((tab): PageShellTab => {
@@ -545,6 +574,7 @@ interface CapabilitiesShellMeta {
 }
 
 interface CapabilitiesShellMetaInput {
+  catalogDrilldown: boolean
   connCopy: ConnectionsCopy
   connectorsDrilldown: boolean
   connectorsFrame: boolean
@@ -561,6 +591,7 @@ interface CapabilitiesShellMetaInput {
 /** The shell's own title, description and tabs: a drill-down hides the header (its surface draws the
  *  back link), the inventory names Connections, and a pinned agent editor drops the tabs. */
 function capabilitiesShellMeta({
+  catalogDrilldown,
   connCopy,
   connectorsDrilldown,
   connectorsFrame,
@@ -574,7 +605,9 @@ function capabilitiesShellMeta({
   toolsets
 }: CapabilitiesShellMetaInput): CapabilitiesShellMeta {
   const tabs =
-    fixedMode || connectorsDrilldown ? [] : capabilityTabs(modes, t, skills, toolsets, connectorsLabel)
+    fixedMode || connectorsDrilldown || catalogDrilldown
+      ? []
+      : capabilityTabs(modes, t, skills, toolsets, connectorsLabel)
 
   if (connectorsFrame) {
     return {
@@ -586,22 +619,25 @@ function capabilitiesShellMeta({
   }
 
   return {
-    hideHeader: false,
-    pageDescription: presentation.pageTitle ? description : undefined,
-    pageTitle: presentation.pageTitle ? 'Plugins & skills' : undefined,
+    // Hermes Market's category page draws the HADESK-387 breadcrumb/H1 itself, like Connections'
+    // category page; the shell hides its header and tabs while it is open.
+    hideHeader: catalogDrilldown,
+    pageDescription: presentation.pageTitle && !catalogDrilldown ? description : undefined,
+    pageTitle: presentation.pageTitle && !catalogDrilldown ? 'Hermes Market' : undefined,
     tabs
   }
 }
 
-/** Classic keeps the scope selector beside the search; the catalog tabs hand the scope to their own
- *  tools row (HADESK-336). Connections and Messaging keep it beside their one-row toolbar, so those
- *  pages never grow a second row. */
+/** Classic keeps the scope selector beside the search; the catalog tabs hand the inventory's scope
+ *  to the page header (HADESK-624) — above the tab row, so it visibly governs both tabs — while the
+ *  tools row below stays the tab's own. Connections and Messaging keep it beside their one-row
+ *  toolbar, so those pages never grow a second row. */
 function capabilitiesHeaderActions(
   presentation: CapabilitiesPresentation,
   mode: CapabilityMode,
   scope: CapabilityScope,
   agentControls: boolean
-): { secondary?: React.ReactNode; trailing?: React.ReactNode } {
+): { header?: React.ReactNode; secondary?: React.ReactNode; trailing?: React.ReactNode } {
   if (presentation.headerScope) {
     return { trailing: mode === 'plugins' ? undefined : <CapabilityScopeSelector scope={scope} /> }
   }
@@ -610,16 +646,17 @@ function capabilitiesHeaderActions(
     return {}
   }
 
-  const scopeEl = (
-    <div className="capability-header-scope" data-slot="capability-scope">
-      <CapabilityScopeSelector quiet scope={scope} />
-    </div>
-  )
+  const scopeEl =
+    scope.options.length > 1 ? (
+      <div className="capability-header-scope" data-slot="capability-scope">
+        <CapabilityScopeSelector align="start" quiet scope={scope} />
+      </div>
+    ) : undefined
 
-  // Passing `secondary` is what mounts the row below the tabs: only Plugins and Skills have tools
-  // of their own to put there. Every other tab keeps the header it had before HADESK-336.
+  // `secondary: null` still mounts the tools row: the catalog portals its toolbar into it even when
+  // the page itself has no action left to place there.
   if (mode === 'plugins' || mode === 'skills') {
-    return { secondary: scopeEl }
+    return { header: scopeEl, secondary: null }
   }
 
   return { trailing: scopeEl }

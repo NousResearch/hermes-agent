@@ -13,16 +13,15 @@ import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
+import { $hermesStarting } from '@/store/boot'
 import { $activeConnectionId } from '@/store/connections'
 import { $gateway } from '@/store/gateway'
-import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $freshDraftReady, $gatewayState } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
-import { $statusbarVisible } from '@/store/statusbar-prefs'
 
 import { ChatView } from '../chat'
 import { ChatSidebar } from '../chat/sidebar'
@@ -37,7 +36,6 @@ import {
   InboxView,
   MessagingView
 } from '../page-views'
-import { PortalGatewayMenuPanel } from '../redesign/portal-gateway-menu-panel'
 import { PortalStatusBarItems, PortalSystemStatus } from '../redesign/portal-status-bar'
 import { TerminalPaneChrome } from '../right-sidebar/terminal/chrome'
 import {
@@ -160,7 +158,7 @@ export const StatusbarSurface = memo(function StatusbarSurface({
   chatOpen,
   chatStatus,
   commandCenterOpen,
-  onClose
+  variant
 }: {
   actions: WiringActions
   agentsOpen: boolean
@@ -168,16 +166,14 @@ export const StatusbarSurface = memo(function StatusbarSurface({
   /** The redesign's status bar chips, in place of the classic bar. */
   chatStatus?: boolean
   commandCenterOpen: boolean
-  onClose?: () => void
+  /** The Settings ▸ System readout: the status items only, without the bar's chrome. */
+  variant?: 'system'
 }) {
   const portal = usePortalShell()
-  const advanced = useStore($showsAdvancedChrome)
-  // The mode-resolved bar visibility: in Simple it is up exactly when the bar carries something
-  // that must stay reachable (the free tier's Sign in, onboarding progress).
-  const statusbarVisible = useStore($statusbarVisible)
   const activeConnectionId = useStore($activeConnectionId)
   const activeGatewayProfile = useStore($activeGatewayProfile)
   const gatewayState = useStore($gatewayState)
+  const starting = useStore($hermesStarting)
   const setupGuide = useStore($setupGuideOnboarding)
   // The classic first run's demo layout hides the bar: behaviour, so it follows the preference.
   const demoLayout = useStore($chatOnboardingSolo) && !setupGuide
@@ -198,7 +194,8 @@ export const StatusbarSurface = memo(function StatusbarSurface({
     extraLeftItems,
     extraRightItems,
     freshDraftReady,
-    gatewayState,
+    // Not dialled yet, and not offline either.
+    gatewayState: starting && gatewayState === 'idle' ? 'connecting' : gatewayState,
     inferenceStatus,
     openAgents: actions.openAgents,
     openCommandCenterSection: actions.openCommandCenterSection,
@@ -218,38 +215,18 @@ export const StatusbarSurface = memo(function StatusbarSurface({
     return <PortalStatusBarItems contributed={contributed} items={portalItems} />
   }
 
-  if (onClose) {
-    return (
-      <>
-        <PortalGatewayMenuPanel
-          gatewayState={gatewayState}
-          inferenceStatus={inferenceStatus}
-          key={gatewayScope}
-          onClose={onClose}
-          onOpenSystem={() => actions.openCommandCenterSection('system')}
-          statusSnapshot={statusSnapshot}
-        />
-        {(advanced || statusbarVisible) && (
-          <PortalSystemStatus contributed={contributed} items={portalItems} />
-        )}
-      </>
-    )
+  if (variant === 'system') {
+    return <PortalSystemStatus contributed={contributed} items={portalItems} />
   }
 
   return <StatusbarControls items={statusbarItems} leftItems={leftStatusbarItems} sidebar={portal} />
 })
 
 /** The workspace pane: the real route table (chat + full-page views + plugin
- *  routes). Subscribes to the gateway instance/state and ROUTES_AREA itself;
- *  the voice cap arrives as a prop. ChatView subscribes to its own session
- *  atoms, so streaming never round-trips through the controller. */
-export const ChatRoutesSurface = memo(function ChatRoutesSurface({
-  actions,
-  maxVoiceRecordingSeconds
-}: {
-  actions: WiringActions
-  maxVoiceRecordingSeconds?: number
-}) {
+ *  routes). Subscribes to the gateway instance/state and ROUTES_AREA itself.
+ *  ChatView subscribes to its own session atoms, so streaming never
+ *  round-trips through the controller. */
+export const ChatRoutesSurface = memo(function ChatRoutesSurface({ actions }: { actions: WiringActions }) {
   const activeConnectionId = useStore($activeConnectionId)
   const activeGatewayProfile = useStore($activeGatewayProfile)
   const gateway = useStore($gateway)
@@ -292,7 +269,6 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
   const chatView = (
     <ChatView
       gateway={gateway}
-      maxVoiceRecordingSeconds={maxVoiceRecordingSeconds}
       modelMenuContent={modelMenuContent}
       modelOptionsOwnerConnectionId={activeConnectionId || undefined}
       modelOptionsProfile={activeGatewayProfile}
@@ -363,9 +339,13 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
       {routeContributions.map(route => (
         <Route
           element={page(
-            <ContribBoundary id={route.key}>
-              <ContribRender render={route.render} />
-            </ContribBoundary>
+            <div className="flex h-full min-h-0 w-full flex-col" data-plugin-page="">
+              <div className="relative flex min-h-0 w-full flex-1 flex-col">
+                <ContribBoundary id={route.key}>
+                  <ContribRender render={route.render} />
+                </ContribBoundary>
+              </div>
+            </div>
           )}
           key={route.key}
           path={route.path.slice(1)}

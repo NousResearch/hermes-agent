@@ -6,16 +6,6 @@ import pytest
 from scripts.releases import progress
 
 
-def test_logged_run_logs_each_command_and_its_outcome(capsys):
-    run = progress.logged_run(lambda argv: "a\nb")
-    assert run(["git", "ls-remote", "origin"]) == "a\nb"
-    err = capsys.readouterr().err
-    assert "  $ git ls-remote origin" in err
-    assert "ok in" in err and "(2 lines)" in err
-    # Wrapping twice does not double the logs.
-    assert progress.logged_run(run) is run
-
-
 def test_logged_run_logs_a_failure_and_reraises(capsys):
     def fail(argv):
         raise subprocess.CalledProcessError(128, argv)

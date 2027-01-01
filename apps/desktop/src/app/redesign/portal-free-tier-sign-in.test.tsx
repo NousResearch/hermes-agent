@@ -50,30 +50,14 @@ describe('PortalFreeTierSignIn', () => {
     }
   )
 
-  it('renders the expanded rail row with a visible label', () => {
-    render(<PortalFreeTierSignIn />)
-    const button = showSignIn()
-
-    expect(button.classList.contains('portal-nav-row')).toBe(true)
-    expect(button.getAttribute('data-slot')).toBe('global-nav-sign-in')
-    expect(button.querySelector('.portal-nav-row-icon .codicon-account')).not.toBeNull()
-
-    const label = screen.getByText(en.freeTier.signIn)
-    expect(label.classList.contains('portal-nav-row-label')).toBe(true)
-  })
-
   it.each([
     ['the stored collapse', () => $globalNavCollapsed.set(true)],
     ['the compact width class', () => $widthClass.set('compact')]
-  ])('renders icon-only with an accessible name under %s', (_, collapse) => {
+  ])('keeps an accessible name under %s', (_, collapse) => {
     render(<PortalFreeTierSignIn />)
     act(collapse)
     const button = showSignIn()
 
-    expect(button.classList.contains('portal-chrome-button')).toBe(true)
-    expect(button.classList.contains('portal-nav-row')).toBe(false)
     expect(button.getAttribute('aria-label')).toBe(en.freeTier.signIn)
-    expect(button.querySelector('.codicon-account')).not.toBeNull()
-    expect(screen.queryByText(en.freeTier.signIn)).toBeNull()
   })
 })

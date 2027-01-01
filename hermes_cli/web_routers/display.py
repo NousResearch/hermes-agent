@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -85,6 +85,12 @@ async def display_ws(ws: WebSocket) -> None:
         return
     await ws.accept()
     info = _consume_display_ticket(ws)
+    relay = getattr(ws.app.state, "session_relay", None)
+    if info is None and relay is not None and ws.query_params.get("display_ticket"):
+        # A standalone serve that relays ``/api/ws``: ``display.observe`` ran on the gateway, which holds
+        # the ticket. A ticket this process minted (the attach-only local path) was consumed above.
+        await relay.relay_display(ws, ws.query_params["display_ticket"])
+        return
     if info is None:
         await ws.close(code=_CLOSE_BAD_TICKET, reason="display ticket missing, expired or used")
         return
@@ -95,11 +101,9 @@ async def display_ws(ws: WebSocket) -> None:
 
 
 def _signed_out(ws: WebSocket, info: dict) -> bool:
-    """True when the browser tab that asked for this viewer has signed out since (the ticket's
-    browser credential generation is no longer current); otherwise the viewer is tracked with that
-    tab's sockets, so signing out closes it too. A ticket a native client minted carries no browser
-    credential and is left alone."""
-    from hermes_cli.browser_credential import is_current
+    """A viewer follows its browser or native login, including sign-out while viewing.
+    Other grants have no login binding and are left alone."""
+    from hermes_cli.webapp_sign_in import is_current
     from hermes_cli.web_session_sockets import track
     admitted = info.get("admitted_with")
     if admitted is None:
@@ -110,24 +114,29 @@ def _signed_out(ws: WebSocket, info: dict) -> bool:
     return False
 
 
+def _dial_sandbox(profile_home: Path):
+    """The sandbox relay Popen for ``profile_home``'s screen, or None when the screen is gateway-hosted. Runs
+    under the profile's whole scope (home, secrets, terminal policy), the one every ``display.*`` RPC gets:
+    with the home alone the sandbox was looked up under the launch process's terminal settings, missed the
+    container ``display.start`` registered, and the viewer stayed black. Blocking (config reads, ``docker
+    inspect``, a re-attach), so the caller runs it off the event loop."""
+    from agent.runtime_scope import bind_profile_scope
+    from bots.desktop import runtime as _bd_runtime
+    with bind_profile_scope(profile_home, hydrate_secrets=False):
+        return _bd_runtime.open_rfb_stream() if _bd_runtime.sandbox_screen_running() else None
+
+
 async def _open_rfb(profile_home: Path):
     """``(reader, writer, relay)`` for THIS profile's Xvnc. Gateway-hosted screen: its unix socket. Screen inside
     the terminal backend: a ``docker exec`` / ``ssh`` relay whose stdio IS the RFB stream (``relay`` is that
-    Popen; None for a socket). Raises OSError when nothing is running."""
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from bots.desktop import runtime as _bd_runtime
-    token = set_hermes_home_override(profile_home)
-    try:
-        if _bd_runtime.sandbox_screen_running():
-            relay = _bd_runtime.open_rfb_stream()
-        else:
-            sock = profile_home / "bot-desktop" / "rfb.sock"
-            if not sock.exists():
-                raise OSError("rfb.sock missing")
-            reader, writer = await asyncio.open_unix_connection(str(sock))
-            return reader, writer, None
-    finally:
-        reset_hermes_home_override(token)
+    Popen; None for a socket). Raises OSError / RuntimeError when nothing is reachable."""
+    relay = await asyncio.to_thread(_dial_sandbox, profile_home)  # to_thread copies the context
+    if relay is None:
+        sock = profile_home / "bot-desktop" / "rfb.sock"
+        if not sock.exists():
+            raise OSError("rfb.sock missing")
+        reader, writer = await asyncio.open_unix_connection(str(sock))
+        return reader, writer, None
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader()
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), relay.stdout)
@@ -144,13 +153,16 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     from hermes_constants import hermes_home_key
     from bots.desktop import lease as _lease
     from bots.desktop.rfb_filter import RfbClientFilter
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable
 
     profile_home = str(info["hermes_home"])
     profile_key = hermes_home_key(profile_home)
     viewer_id = str(info.get("viewer_id") or info.get("user_id") or "viewer")
     try:
         reader, writer, relay = await _open_rfb(Path(profile_home))
-    except OSError as exc:
+    except (OSError, RuntimeError, TerminalPolicyUnavailable) as exc:
+        # An unreachable sandbox is "screen is gone" (4001), never an unhandled error: that dropped the
+        # socket (1006), left the pane black with nothing logged, and the mobile viewer reconnecting forever.
         _log.warning("display ws: cannot reach RFB endpoint for %s: %s", profile_home, exc)
         await ws.close(code=_CLOSE_DESKTOP_GONE, reason="Bot Desktop is not running")
         return
@@ -161,7 +173,7 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     # Input gate cache: reading lease.json per client message (a stat + read on the event loop for
     # every pointer move) is replaced by a decision refreshed on this process's on_change callback
     # and by a file re-read at most every _LEASE_REFRESH_S, so another process's takeover still lands.
-    allowed = {"input": held["ever"], "at": loop.time()}
+    allowed: dict[str, Any] = {"input": held["ever"], "at": loop.time()}
 
     def _refresh_allowed(lease=None) -> None:
         if lease is None:
@@ -172,7 +184,7 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     def _may_send_input() -> bool:
         if loop.time() - allowed["at"] > _LEASE_REFRESH_S:
             _refresh_allowed()
-        return allowed["input"]
+        return bool(allowed["input"])
 
     def _on_lease(key: str, lease) -> None:
         if key != profile_key:

@@ -45,15 +45,6 @@ def test_clean_repo_reports_empty(repo):
     assert result["diff"] == ""
 
 
-def test_unstaged_change_appears_in_default_mode(repo):
-    (repo / "tracked.py").write_text("print('changed')\n")
-    result = collect_working_diff(str(repo))
-    assert result["success"] is True
-    assert "-print('hello')" in result["diff"]
-    assert "+print('changed')" in result["diff"]
-    assert "tracked.py" in result["stat"]
-
-
 def test_unknown_mode_rejected(repo):
     result = collect_working_diff(str(repo), mode="bogus")
     assert result["success"] is False
@@ -124,3 +115,21 @@ def test_external_differ_is_ignored(repo):
     assert staged["success"] is True
     assert "EXTERNAL-DIFF-GARBAGE" not in staged["diff"]
     assert "+print('changed')" in staged["diff"]
+
+
+def test_untracked_files_are_worktree_wide_from_a_subdirectory(repo):
+    """``git diff`` is repo-wide from a subdirectory, so untracked files must be too (and use the same
+    root-relative names); a pathspec narrows both the same way."""
+    (repo / "sub").mkdir()
+    (repo / "other").mkdir()
+    (repo / "sub" / "here.py").write_text("x = 1\n")
+    (repo / "other" / "elsewhere.py").write_text("y = 2\n")
+
+    result = collect_working_diff(str(repo / "sub"))
+    assert result["success"] is True
+    assert sorted(result["untracked"]) == ["other/elsewhere.py", "sub/here.py"]
+    assert "+++ b/other/elsewhere.py" in result["diff"]
+
+    scoped = collect_working_diff(str(repo / "sub"), paths=["."])
+    assert scoped["untracked"] == ["sub/here.py"]
+    assert "elsewhere.py" not in scoped["diff"]

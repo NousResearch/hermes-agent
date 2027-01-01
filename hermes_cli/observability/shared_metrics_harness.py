@@ -94,7 +94,7 @@ def note_edit_match(strategy: str | None, miss: str | None = None) -> None:
 
 
 def _strategy_rank() -> dict[str, int]:
-    from tools.fuzzy_match import STRATEGIES
+    from tools.builtin.files.fuzzy import STRATEGIES
 
     return {name: index for index, (name, _fn) in enumerate(STRATEGIES)}
 

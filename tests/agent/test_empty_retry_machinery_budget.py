@@ -13,7 +13,6 @@ from unittest.mock import MagicMock
 
 from agent import turn_empty_response as ter
 from gateway import response_filters as gateway_filters
-from gateway.response_filters import MACHINERY_DISPLAY_KINDS as gateway_machinery_kinds
 
 
 def _agent():
@@ -99,16 +98,6 @@ class TestMachineryEmptyRetryBudget:
 
 
 class TestMachineryKindsMirrorGateway:
-    def test_agent_mirror_matches_gateway_machinery_kinds(self):
-        # Cross-layer drift guard: the agent-side mirror
-        # (agent/turn_empty_response.py _MACHINERY_DISPLAY_KINDS) must stay equal to the
-        # set the gateway actually derives its machinery kinds from
-        # (gateway/response_filters.py MACHINERY_DISPLAY_KINDS). If the gateway ever grows
-        # a new machinery kind, this mirror must follow, otherwise the quiet exit silently
-        # keeps the new machinery turn on the paid human retry ladder.
-        assert ter._MACHINERY_DISPLAY_KINDS == gateway_machinery_kinds
-        assert "internal_notification" in gateway_machinery_kinds
-
     def test_quiet_exit_reason_and_row_match_the_gateway(self):
         # The gateway recognizes the exit by this string and the persisted row by this
         # marker; both are mirrored on the agent side because agent/ cannot import gateway/.

@@ -23,7 +23,7 @@ import { HighlightMatches } from '@/components/ui/highlight-matches'
 import { KbdCombo } from '@/components/ui/kbd'
 import { getHermesConfigRecord, listAllProfileSessions } from '@/hermes'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import {
   Activity,
@@ -70,14 +70,24 @@ import {
   setCommandPaletteOpen
 } from '@/store/command-palette'
 import { completeFlow, recordAction } from '@/store/desktop-metrics'
+import { recordIaAction } from '@/store/ia-metrics'
+import { themeModePick } from '@/store/ia-metrics-contract'
+import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $bindings, bindingsFor } from '@/store/keybinds'
-import { $dismissedAutoProjectIds, $pinnedSessionIds, filterVisibleProjects } from '@/store/layout'
+import { $dismissedAutoProjectIds, filterVisibleProjects } from '@/store/layout'
 import { openPetGenerate } from '@/store/pet-generate'
 import { toggleBrowserTab } from '@/store/preview'
 import { $activeGatewayProfile, requestFreshSession } from '@/store/profile'
-import { $projectTree, goToProject, openFolderAsProject, projectRootCwd, requestStartWorkSession } from '@/store/projects'
-import { $cronSessions, $messagingSessions, $sessions } from '@/store/session'
-import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
+import {
+  $projectTree,
+  goToProject,
+  openFolderAsProject,
+  projectRootCwd,
+  refreshProjectTree,
+  requestStartWorkSession,
+  scanAndRecordRepos
+} from '@/store/projects'
+import { $cronSessions, $gatewayState, $messagingSessions, $sessions } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
@@ -88,8 +98,10 @@ import { luminance } from '@/themes/color'
 import { type ThemeMode, useTheme } from '@/themes/context'
 import { isUserTheme, resolveTheme } from '@/themes/user-themes'
 
+import { drawableProjectIcon } from '../chat/sidebar/projects/project-appearance'
 import type { SidebarProjectTree } from '../chat/sidebar/projects/workspace-groups'
-import { buildSessionByAnyId, resolvePinnedSessions } from '../chat/sidebar/session-index'
+import { buildSessionByAnyId } from '../chat/sidebar/session-index'
+import { useResolvedPins } from '../chat/sidebar/use-resolved-pins'
 import { openSessionFromPicker, openSessionIntentFromModifiers } from '../open-session'
 import {
   AGENTS_ROUTE,
@@ -100,22 +112,28 @@ import {
   CRON_ROUTE,
   MESSAGING_ROUTE,
   navigateToWorkspacePage,
-  NEW_CHAT_ROUTE,
   PROFILES_ROUTE,
   SETTINGS_ROUTE,
   STARMAP_ROUTE
 } from '../routes'
+import { runNewSessionCommand } from '../session/new-session-command'
 import { BACKUP_SETTINGS_HREF, backupPaletteEntries } from '../settings/backup-palette'
+import { settingsEntryRoute } from '../settings/last-page'
 import { redesignNavigationCopy } from '../settings/redesign-navigation-copy'
 import { type SettingsSearchEntry, settingsSearchTargetQuery } from '../settings/settings-search'
 import { useSettingsSearchCatalog } from '../settings/use-settings-search'
 
-import { usePaletteContributions } from './contrib'
+import { AfterOpeningFrame } from './after-opening-frame'
+import { useAgentSettingsItems } from './agent-settings-items'
+import { useWithAskHermes } from './ask-hermes'
+import { type PaletteContributionRow, usePaletteContributions } from './contrib'
 import { HighlightWatcher } from './highlight-watcher'
+import { interfaceModePaletteRow } from './interface-mode-rows'
 import { MarketplaceThemePage } from './marketplace-theme-page'
 import { useOldNameRows } from './old-name-rows'
 import { PetInlineToggle, PetPalettePage } from './pet-palette-page'
 import { settingsDestinationItems } from './settings-destinations'
+import { useTopRow } from './use-top-row'
 import { useUpdateRowLabel } from './use-update-row-label'
 
 /** Portal has no project scope to enter: its sidebar never shows `$projectScope`, so a project row
@@ -157,6 +175,8 @@ interface PaletteItem {
   detail?: string
   /** `state` when the row will change what `detail` says (a toggle's on/off). */
   detailVariant?: keyof typeof HUD_NOTE_VARIANT
+  /** Listed, but not to be marked or chosen yet. */
+  disabled?: boolean
   icon: IconComponent
   id: string
   /** Keep the palette open after running (live-preview pickers like theme/mode). */
@@ -189,6 +209,22 @@ interface PaletteGroup {
   items: PaletteItem[]
 }
 
+// A color-mode row in the palette records only a real change, and only while the redesign's IA
+// counters collect. Re-picking the current mode is a no-op, like the Settings segment.
+function recordPaletteModePick(next: ThemeMode, current: ThemeMode, setMode: (mode: ThemeMode) => void): void {
+  if (next === current) {
+    return
+  }
+
+  setMode(next)
+
+  const pick = themeModePick(next)
+
+  if (pick) {
+    recordIaAction(pick, 'palette')
+  }
+}
+
 // Nested page → its parent, so Back / Esc step up one level instead of closing
 // the palette. Pages absent here go straight back to the root list.
 const PAGE_PARENTS: Record<string, string> = { 'install-theme': 'theme' }
@@ -198,6 +234,33 @@ interface PalettePage {
   groups: PaletteGroup[]
   placeholder: string
   title: string
+}
+
+/** The Commands group: the verb-led interface-mode row first, then every registry contribution. */
+function commandPaletteGroup(
+  interfaceMode: InterfaceMode,
+  t: Translations,
+  contributedItems: readonly PaletteContributionRow[]
+): PaletteGroup {
+  return {
+    heading: t.commandCenter.commands,
+    items: [
+      interfaceModePaletteRow(interfaceMode, t),
+      ...contributedItems.map(item => ({
+        action: item.action,
+        // Read on open and after every selecting row, so a row that reports state can't show the
+        // state it just left.
+        detail: item.detail?.(),
+        detailVariant: item.detailVariant,
+        icon: item.icon ?? Zap,
+        id: item.key,
+        keepOpen: item.keepOpen,
+        keywords: item.keywords,
+        label: item.label,
+        run: item.run
+      }))
+    ]
+  }
 }
 
 interface SessionEntry {
@@ -289,8 +352,6 @@ const rankGroups = (groups: PaletteGroup[], search: string): PaletteGroup[] => {
 // field and a session can share a title). The id suffix disambiguates.
 const paletteValue = (item: PaletteItem): string => `${item.label}\u0001${item.id}`
 
-const EMPTY_GROUPS: PaletteGroup[] = []
-
 // Backstop only. The palette normally retires on the content's real
 // `animationend`, so the CSS owns the close duration; this just guarantees the
 // body can't stay mounted forever somewhere animations never run (jsdom,
@@ -298,43 +359,64 @@ const EMPTY_GROUPS: PaletteGroup[] = []
 // races the real signal and truncates the fade.
 const EXIT_FALLBACK_MS = 1000
 
-/**
- * The palette's row list, split out so an OPENING palette paints before it
- * renders rows. This component mounts with the portal, so `useDeferredValue`'s
- * initial value applies per open: the first commit is the frame + input
- * (instant), and the several-hundred-row list arrives in an interruptible
- * follow-up render. Opening ⌘K must never wait on building the list.
- */
-const PaletteGroups = memo(function PaletteGroups({
-  bindings,
-  groups,
-  modHeld,
-  noResultsLabel,
-  onSelectItem,
-  onSelectMods,
-  search
-}: {
+interface PaletteGroupsProps {
   bindings: Record<string, string[]>
   groups: PaletteGroup[]
   modHeld: boolean
   noResultsLabel: string
+  /** Other rows are on screen, or another one is on top. */
+  onRows: (page: string | null, search: string) => void
   onSelectItem: (item: PaletteItem) => void
   onSelectMods: (event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => void
+  page: string | null
+  /** Enter is waiting: show the rows for the typed text at once. */
+  rowsNow: boolean
   search: string
-}) {
-  const deferred = useDeferredValue(groups, EMPTY_GROUPS)
+}
+
+/** The palette's row list, mounted one frame after the palette itself. */
+function PaletteGroups(props: PaletteGroupsProps) {
+  return (
+    <AfterOpeningFrame>
+      <PaletteGroupList {...props} />
+    </AfterOpeningFrame>
+  )
+}
+
+/** Changes to the rows are deferred, so typing stays ahead of them. `onRows` keeps
+ *  the top row marked (use-top-row.ts). */
+const PaletteGroupList = memo(function PaletteGroupList({
+  bindings,
+  groups,
+  modHeld,
+  noResultsLabel,
+  onRows,
+  onSelectItem,
+  onSelectMods,
+  page,
+  rowsNow,
+  search
+}: PaletteGroupsProps) {
+  const latest = useMemo(() => ({ groups, page, search }), [groups, page, search])
+  const following = useDeferredValue(latest)
+  const shown = rowsNow ? latest : following
+
+  const topId = shown.groups[0]?.items[0]?.id
+
+  useEffect(() => onRows(shown.page, shown.search), [onRows, shown.page, shown.search, topId])
+
   // While the rows are still catching up, an empty list means "not rendered
-  // yet", not "nothing matched" — don't flash the empty state on open.
-  const pending = deferred !== groups
+  // yet", not "nothing matched" — don't flash the empty state.
+  const pending = shown !== latest
 
   return (
     <>
       {/* Filtering happens in rankGroups, so cmdk's own CommandEmpty
           (keyed to its internal filter count) would never fire. */}
-      {deferred.length === 0 && !pending && (
+      {shown.groups.length === 0 && !pending && (
         <div className="py-6 text-center text-sm text-muted-foreground">{noResultsLabel}</div>
       )}
-      {deferred.map((group, index) => (
+      {shown.groups.map((group, index) => (
         <CommandGroup className={HUD_HEADING} heading={group.heading} key={group.heading ?? `palette-group-${index}`}>
           {group.items.map(item => (
             <PaletteRow
@@ -381,6 +463,7 @@ const PaletteRow = memo(function PaletteRow({
   return (
     <CommandItem
       className={cn(HUD_ITEM, HUD_TEXT)}
+      disabled={item.disabled}
       keywords={item.keywords}
       onMouseDown={onSelectMods}
       onSelect={() => onSelectItem(item)}
@@ -441,6 +524,9 @@ const toSessionEntry = (session: SessionRow): SessionEntry => ({
 const sessionKeywords = (session: SessionEntry, ...tags: string[]): string[] =>
   [...tags, 'chat', 'session', session.preview, session.git_branch].filter((word): word is string => !!word)
 
+/** The redesign's rail name for the destination classic calls "Capabilities". */
+const REDESIGN_CAPABILITIES_LABEL = 'Hermes Market'
+
 interface ConnectionsSearchTermsOptions {
   /** The Capabilities heading the row sits under. */
   capLabel: string
@@ -453,9 +539,10 @@ interface ConnectionsSearchTermsOptions {
 
 /**
  * The rows that talk about connections in the root palette. The redesign has two destinations:
- * Connections owns the word (apps, MCP, messaging) and Capabilities owns skills and plugins; classic
+ * Connections owns the word (apps, MCP, messaging) and Hermes Market owns skills and plugins; classic
  * keeps its single Capabilities row, whose Connectors tab is what "connections" has always found.
- * `title` names the destination's own row, `label` the deep-link row under the Capabilities heading.
+ * `title` names the destination's own row; `label` names the redesign's plain Connections page and
+ * classic's deep-link row under the Capabilities heading.
  */
 export function connectionsSearchTerms({
   capLabel,
@@ -479,7 +566,7 @@ export function connectionsSearchTerms({
         'messaging',
         'model context protocol'
       ],
-      label: `${capLabel}: ${portal ? redesignTitle : classicTitle}`,
+      label: portal ? redesignTitle : `${capLabel}: ${classicTitle}`,
       title: portal ? redesignTitle : classicTitle
     },
     gateways: [
@@ -554,6 +641,18 @@ export function CommandPalette() {
   const open = useStore($commandPaletteOpen)
   const [mounted, setMounted] = useState(open)
   const [openCount, setOpenCount] = useState(0)
+  const [wasOpen, setWasOpen] = useState(open)
+
+  // During render, not in an effect: the body mounts in the same pass that opens the palette, so its
+  // box has focus before the shortcut's key event ends (see openForTyping).
+  if (open !== wasOpen) {
+    setWasOpen(open)
+
+    if (open) {
+      setOpenCount(count => count + 1)
+      setMounted(true)
+    }
+  }
 
   const retire = useCallback(() => {
     // Only retire the body if the palette is still closed — a reopen mid-fade
@@ -565,9 +664,6 @@ export function CommandPalette() {
 
   useEffect(() => {
     if (open) {
-      setOpenCount(count => count + 1)
-      setMounted(true)
-
       return
     }
 
@@ -589,7 +685,7 @@ export function CommandPalette() {
 function useConnectionsPaletteTerms(portal: boolean) {
   const { t } = useI18n()
   const connCopy = useConnectionsCopy()
-  const capLabel = t.commandCenter.nav.capabilities.title
+  const capLabel = portal ? REDESIGN_CAPABILITIES_LABEL : t.commandCenter.nav.capabilities.title
   const classicTitle = t.connectorsPage.title
   const redesignTitle = connCopy.page.title
 
@@ -621,12 +717,60 @@ function useModHeld(): boolean {
   return modHeld
 }
 
+/** Ensure Projects (including host-scanned repos) are loaded even when the
+ *  sidebar is collapsed (narrow/tablet viewports) or ⌘K opens from another view. */
+export function useEnsurePaletteProjects(): void {
+  useEffect(() => {
+    if ($gatewayState.get() !== 'open') {
+      return
+    }
+
+    if ($projectTree.get().length === 0) {
+      void refreshProjectTree().finally(() => void scanAndRecordRepos())
+    } else {
+      void scanAndRecordRepos()
+    }
+  }, [])
+}
+
+/** The palette's live inputs that outlast a selecting row: the mode row reads the mode, and a
+ *  reopened page reads the stashed page. */
+function usePaletteInputs() {
+  return {
+    interfaceMode: useStore($interfaceMode),
+    pendingPage: useStore($commandPalettePage)
+  }
+}
+
+/** The nested page on screen (`null` = the root list). Esc steps back through pages the user
+ *  entered, and closes from the page a deep link opened on, until Back leaves that page. */
+function usePalettePage(pendingPage: string | null) {
+  const [page, setPage] = useState(pendingPage)
+  const [openedOn, setOpenedOn] = useState(pendingPage)
+
+  // Deep-link into a nested page (e.g. `/pet list` → pets picker).
+  useEffect(() => {
+    if (pendingPage) {
+      setPage(pendingPage)
+      setOpenedOn(pendingPage)
+      $commandPalettePage.set(null)
+    }
+  }, [pendingPage])
+
+  const stepBack = useCallback(() => {
+    setPage(page ? (PAGE_PARENTS[page] ?? null) : null)
+    setOpenedOn(prev => (prev === page ? null : prev))
+  }, [page])
+
+  return { escCloses: page === null || page === openedOn, page, setPage, stepBack }
+}
+
 function CommandPaletteBody({ onExited }: { onExited: () => void }) {
+  useEnsurePaletteProjects()
   const { t, locale } = useI18n()
   const portal = usePortalShell()
   const connections = useConnectionsPaletteTerms(portal)
-  const pendingPage = useStore($commandPalettePage)
-  const pendingSeed = useStore($commandPaletteSeed)
+  const { interfaceMode, pendingPage } = usePaletteInputs()
   const bindings = useStore($bindings)
   const worktrees = useStore($repoWorktrees)
   const projectTree = useStore($projectTree)
@@ -646,9 +790,12 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     [systemDark]
   )
 
-  const [search, setSearch] = useState('')
-  const [page, setPage] = useState<string | null>(null)
+  // The first render already has the page and the seed (the key typed on Settings that opened the
+  // palette): the next letters can arrive before an effect's update would.
+  const [search, setSearch] = useState(() => $commandPaletteSeed.get() ?? '')
+  const { escCloses, page, setPage, stepBack } = usePalettePage(pendingPage)
   const inputRef = useRef<HTMLInputElement>(null)
+  const { command, isUnasked, rows } = useTopRow(search, page)
 
   const updateVersionLabel = useUpdateRowLabel()
 
@@ -698,8 +845,6 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const liveSessions = useStore($sessions)
   const liveCronSessions = useStore($cronSessions)
   const liveMessagingSessions = useStore($messagingSessions)
-  const pinnedSessionIds = useStore($pinnedSessionIds)
-  const unconfirmedPinWrites = useStore($unconfirmedPinWrites)
   const removedSessionIds = useStore($removedSessionIds)
 
   // getServers is the shared choke point that also drops malformed (null/
@@ -726,11 +871,9 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
   // Same resolution as the sidebar's Pinned section: local pin order first,
   // then server-flagged pins, minus our own in-flight unpins.
-  const pinnedSessions = useMemo(() => {
-    const byAnyId = buildSessionByAnyId(liveRows, [], [])
-
-    return resolvePinnedSessions(pinnedSessionIds, byAnyId, liveRows, unconfirmedPinWrites).map(toSessionEntry)
-  }, [liveRows, pinnedSessionIds, unconfirmedPinWrites])
+  const rowsByAnyId = useMemo(() => buildSessionByAnyId(liveRows, [], []), [liveRows])
+  const pinnedRows = useResolvedPins(rowsByAnyId, liveRows)
+  const pinnedSessions = useMemo(() => pinnedRows.map(toSessionEntry), [pinnedRows])
 
   const sessions = useMemo(() => {
     const pinned = new Set(pinnedSessions.map(session => session.id))
@@ -738,18 +881,14 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     return liveRows.filter(session => !pinned.has(session.id)).map(toSessionEntry)
   }, [liveRows, pinnedSessions])
 
-  const archivedSessions = useMemo(() => (archivedQuery.data?.sessions ?? []).map(toSessionEntry), [archivedQuery.data])
+  // Archived-only pages also backfill active pins; those belong in Pinned, not Archived chats.
+  const archivedSessions = useMemo(
+    () => (archivedQuery.data?.sessions ?? []).filter(session => session.archived).map(toSessionEntry),
+    [archivedQuery.data]
+  )
 
   // Search/sub-page are local to a mount, and this component remounts per open
   // (keyed by open count), so each open starts clean without a reset effect.
-
-  // Deep-link into a nested page (e.g. `/pet list` → pets picker).
-  useEffect(() => {
-    if (pendingPage) {
-      setPage(pendingPage)
-      $commandPalettePage.set(null)
-    }
-  }, [pendingPage])
 
   // Landing on a page (deep-link open onto Settings, drilling into a submenu,
   // stepping back out) must leave the filter typeable immediately — the whole
@@ -760,16 +899,12 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     inputRef.current?.focus()
   }, [page])
 
-  // Type-to-search hand-off: the keystroke that opened the palette (typing on
-  // the Settings page) prefills the filter so the first character isn't lost.
-  useEffect(() => {
-    if (pendingSeed !== null) {
-      setSearch(pendingSeed)
-      $commandPaletteSeed.set(null)
-    }
-  }, [pendingSeed])
+  useEffect(() => $commandPaletteSeed.set(null), [])
 
   const go = useCallback((path: string) => () => navigateToWorkspacePage(navigate, path), [navigate])
+
+  // The active agent's own settings pages: ⌘K is the settings search everywhere.
+  const agentSettingsItems = useAgentSettingsItems(go, locale, t, portal)
 
   // Sessions: plain select = open beside what's already loaded (focus existing
   // tile/main, else a new tab — main only when it's a blank draft);
@@ -786,8 +921,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // the parent page doesn't reopen mid-search.
   const goBack = useCallback(() => {
     setSearch('')
-    setPage(prev => (prev ? (PAGE_PARENTS[prev] ?? null) : null))
-  }, [])
+    stepBack()
+  }, [stepBack])
 
   // Running a keepOpen row (a toggle) changes state the rows themselves report,
   // so the groups have to rebuild without the palette closing. A counter keeps
@@ -846,16 +981,18 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
           label: cc.openFolder,
           run: () => void openFolderAsProject()
         },
-        ...filterVisibleProjects(projectTree, dismissedAutoProjects).map(project => ({
-          comboHint: 'mod+enter',
-          icon: codiconIcon(project.icon || (project.isNoProject ? 'home' : 'folder-library')),
-          id: `project-${project.id}`,
-          keywords: ['project', 'workspace', 'go to', project.label, ...(project.path ? [project.path] : [])],
-          label: project.label,
-          modLabel: cc.newSessionInProject(project.label),
-          runWithEvent: (event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) =>
-            runProjectRow(portal, project, event)
-        }))
+        ...filterVisibleProjects(projectTree, dismissedAutoProjects)
+          .filter(project => !project.inArchivedProject)
+          .map(project => ({
+            comboHint: 'mod+enter',
+            icon: codiconIcon(drawableProjectIcon(project.icon) ?? (project.isNoProject ? 'home' : 'folder-library')),
+            id: `project-${project.id}`,
+            keywords: ['project', 'workspace', 'go to', project.label, ...(project.path ? [project.path] : [])],
+            label: project.label,
+            modLabel: cc.newSessionInProject(project.label),
+            runWithEvent: (event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) =>
+              runProjectRow(portal, project, event)
+          }))
       ]
     }
 
@@ -873,7 +1010,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             id: 'nav-new',
             keywords: ['chat', 'create'],
             label: cc.nav.newChat.title,
-            run: go(NEW_CHAT_ROUTE)
+            run: () => runNewSessionCommand()
           },
           ...(canOpenNewWindow()
             ? [
@@ -892,7 +1029,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             icon: Settings,
             id: 'nav-settings',
             label: cc.nav.settings.title,
-            run: go(SETTINGS_ROUTE)
+            run: () => navigateToWorkspacePage(navigate, settingsEntryRoute())
           },
           ...(portal
             ? [
@@ -908,8 +1045,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
                   action: 'nav.capabilities' as const,
                   icon: Wrench,
                   id: 'nav-capabilities',
-                  keywords: ['skills', 'plugins', 'tools', 'capabilities'],
-                  label: cc.nav.capabilities.title,
+                  keywords: ['skills', 'plugins', 'tools', 'capabilities', 'hermes market', 'market'],
+                  label: REDESIGN_CAPABILITIES_LABEL,
                   run: go(CAPABILITIES_ROUTE)
                 }
               ]
@@ -959,38 +1096,23 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
         ]
       },
       projectGroup,
-      // Registry-contributed rows (core features + plugins) — one group,
-      // omitted while nothing contributes.
-      ...(contributedItems.length > 0
-        ? [
-            {
-              heading: cc.commands,
-              items: contributedItems.map(item => ({
-                action: item.action,
-                // Read on mount and after every select (the deps below), so a
-                // row that reports state can't show the state it just left.
-                detail: item.detail?.(),
-                detailVariant: item.detailVariant,
-                icon: item.icon ?? Zap,
-                id: item.key,
-                keepOpen: item.keepOpen,
-                keywords: item.keywords,
-                label: item.label,
-                run: item.run
-              }))
-            }
-          ]
-        : []),
+      commandPaletteGroup(interfaceMode, t, contributedItems),
       {
         heading: cc.commandCenter,
         items: [
-          {
-            icon: Archive,
-            id: 'cc-sessions',
-            keywords: ['command center', 'sessions', 'pin'],
-            label: cc.sections.sessions,
-            run: go(`${COMMAND_CENTER_ROUTE}?section=sessions`)
-          },
+          // The redesign's Command Center panels live in Settings (Usage, System) and Chats, which
+          // its own Settings destinations already search — so these three rows retire with it.
+          ...(portal
+            ? []
+            : [
+                {
+                  icon: Archive,
+                  id: 'cc-sessions',
+                  keywords: ['command center', 'sessions', 'pin'],
+                  label: cc.sections.sessions,
+                  run: go(`${COMMAND_CENTER_ROUTE}?section=sessions`)
+                }
+              ]),
           {
             icon: Download,
             id: 'session-import',
@@ -998,26 +1120,30 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             label: t.sessionImport.action,
             run: go(SESSION_IMPORT_ROUTE)
           },
-          {
-            icon: Activity,
-            id: 'cc-system',
-            keywords: ['command center', 'system', 'status', 'logs'],
-            label: cc.sections.system,
-            run: go(`${COMMAND_CENTER_ROUTE}?section=system`)
-          },
-          {
-            icon: BarChart3,
-            id: 'cc-usage',
-            keywords: ['command center', 'usage', 'tokens', 'cost'],
-            label: cc.sections.usage,
-            run: go(`${COMMAND_CENTER_ROUTE}?section=usage`)
-          },
+          ...(portal
+            ? []
+            : [
+                {
+                  icon: Activity,
+                  id: 'cc-system',
+                  keywords: ['command center', 'system', 'status', 'logs'],
+                  label: cc.sections.system,
+                  run: go(`${COMMAND_CENTER_ROUTE}?section=system`)
+                },
+                {
+                  icon: BarChart3,
+                  id: 'cc-usage',
+                  keywords: ['command center', 'usage', 'tokens', 'cost'],
+                  label: cc.sections.usage,
+                  run: go(`${COMMAND_CENTER_ROUTE}?section=usage`)
+                }
+              ]),
           {
             icon: RefreshCw,
             id: 'cc-restart-gateway',
             keywords: ['machine', 'hermes', 'gateway', 'restart', 'messaging', 'reconnect', 'system'],
             label: cc.restartGateway,
-            run: () => void runGatewayRestart()
+            run: () => void runGatewayRestart(undefined, { confirm: true })
           },
           // Hermes Cloud updates its agents itself.
           ...(updateVersionLabel === null
@@ -1114,6 +1240,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     contributedItems,
     dismissedAutoProjects,
     go,
+    interfaceMode,
     locale,
     portal,
     projectTree,
@@ -1190,7 +1317,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     // Deep-link straight to a Capabilities sub-tab. The root "Go to" entry only
     // lands on the top-level Skills view; typing "mcp"/"tools"/"skills" should
     // jump to the exact tab (matches the "not just the top lvl" ask).
-    const capLabel = t.commandCenter.nav.capabilities.title
+    const capLabel = portal ? REDESIGN_CAPABILITIES_LABEL : t.commandCenter.nav.capabilities.title
 
     result.push({
       heading: capLabel,
@@ -1206,7 +1333,9 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
           icon: SlidersHorizontal,
           id: 'cap-toolsets',
           keywords: ['tools', 'toolsets', 'capabilities'],
-          label: `${capLabel}: ${t.skills.tabToolsets}`,
+          label: portal
+            ? `${t.simplifiedAgents.settings}: ${t.skills.tabToolsets}`
+            : `${capLabel}: ${t.skills.tabToolsets}`,
           run: go(toolsRoute(portal, $activeGatewayProfile.get()))
         },
         {
@@ -1271,7 +1400,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
         keywords: ['appearance', 'color mode', 'brightness', entry.mode, t.settings.modeOptions[entry.mode].label],
         label: t.settings.modeOptions[entry.mode].label,
         onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
-        run: () => setMode(entry.mode)
+        run: () => recordPaletteModePick(entry.mode, mode, setMode)
       }))
     })
 
@@ -1311,6 +1440,10 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
     if (fieldItems.length > 0) {
       result.push({ heading: t.commandCenter.settingsFields, items: fieldItems })
+    }
+
+    if (portal && agentSettingsItems.length > 0) {
+      result.push({ heading: t.settings.pluginPages.agentSettings, items: agentSettingsItems })
     }
 
     if (settingsCatalog.pluginEntries.length > 0) {
@@ -1362,6 +1495,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
     return result
   }, [
+    agentSettingsItems,
     archivedSessions,
     availableThemes,
     connections,
@@ -1442,10 +1576,14 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
           items: settingsCatalog.credentialEntries.map(settingsEntryItem)
         })
       }
+
+      if (portal && agentSettingsItems.length > 0) {
+        result.push({ heading: t.settings.pluginPages.agentSettings, items: agentSettingsItems })
+      }
     }
 
     return result
-  }, [connections, go, locale, portal, search, settingsCatalog, settingsEntryItem, t])
+  }, [agentSettingsItems, connections, go, locale, portal, search, settingsCatalog, settingsEntryItem, t])
 
   // Nested palette pages (VS Code-style submenus). Reusable: add an entry here
   // and point a root item at it via `to`.
@@ -1479,7 +1617,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
               keywords: ['appearance', 'brightness', 'color mode', t.settings.modeOptions[entry.mode].label],
               label: t.settings.modeOptions[entry.mode].label,
               onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
-              run: () => setMode(entry.mode)
+              run: () => recordPaletteModePick(entry.mode, mode, setMode)
             }))
           },
           // Every palette once, applied on top of the selected mode. An import
@@ -1528,7 +1666,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
               keywords: ['appearance', 'brightness', t.settings.modeOptions[entry.mode].label],
               label: t.settings.modeOptions[entry.mode].label,
               onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
-              run: () => setMode(entry.mode)
+              run: () => recordPaletteModePick(entry.mode, mode, setMode)
             }))
           }
         ]
@@ -1569,9 +1707,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   )
 
   const activePage = page ? subPages[page] : null
-  const unrankedGroups = activePage ? activePage.groups : groups
-  const visibleGroups = useMemo(() => rankGroups(unrankedGroups, search), [unrankedGroups, search])
-  const placeholder = activePage ? activePage.placeholder : t.commandCenter.searchPlaceholder
+  const matches = useMemo(() => rankGroups(activePage?.groups ?? groups, search), [activePage, groups, search])
+  const visibleGroups: PaletteGroup[] = useWithAskHermes(matches, search, page)
 
   // The HighlightWatcher inside <Command> reports the highlighted row (arrows
   // or hover) from the cmdk store. Resolve it back to its PaletteItem so
@@ -1593,13 +1730,13 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     (value: string) => {
       const item = itemByValue.get(value)
 
-      if (item?.onHighlight) {
+      if (!isUnasked(value) && item?.onHighlight) {
         item.onHighlight()
       } else {
         clearThemePreview()
       }
     },
-    [clearThemePreview, itemByValue]
+    [clearThemePreview, isUnasked, itemByValue]
   )
 
   // A preview lives only while its rows show. If the page changes, give the
@@ -1677,9 +1814,22 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             onExited()
           }
         }}
+        onEscapeKeyDown={event => {
+          // The dialog hears Esc before the input does, so stepping back is handled here.
+          if (!escCloses) {
+            event.preventDefault()
+            goBack()
+          }
+        }}
+        // Radix would select the box's text, and the next letter would replace a seed.
+        onOpenAutoFocus={event => {
+          event.preventDefault()
+          inputRef.current?.focus({ preventScroll: true })
+          inputRef.current?.setSelectionRange(search.length, search.length)
+        }}
       >
         <DialogPrimitive.Title className="sr-only">{t.commandCenter.paletteTitle}</DialogPrimitive.Title>
-        <Command className="bg-transparent" loop shouldFilter={false}>
+        <Command className="bg-transparent" loop shouldFilter={false} {...command}>
           <HighlightWatcher onValue={handleHighlight} />
           {activePage && (
             <button
@@ -1704,9 +1854,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
                 return
               }
 
-              // In a submenu: Esc and empty-input Backspace step back out
-              // instead of closing the whole palette.
-              if (event.key === 'Escape' || (event.key === 'Backspace' && search === '')) {
+              // In a submenu, empty-input Backspace steps back out too.
+              if (event.key === 'Backspace' && search === '') {
                 event.preventDefault()
                 event.stopPropagation()
                 goBack()
@@ -1715,7 +1864,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
               }
             }}
             onValueChange={setSearch}
-            placeholder={placeholder}
+            placeholder={activePage ? activePage.placeholder : t.commandCenter.searchPlaceholder}
             ref={inputRef}
             right={page === 'pets' ? <PetInlineToggle /> : undefined}
             value={search}
@@ -1740,7 +1889,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
                 noResultsLabel={t.commandCenter.noResults}
                 onSelectItem={handleSelect}
                 onSelectMods={noteSelectMods}
-                search={search}
+                {...rows}
               />
             )}
           </CommandList>

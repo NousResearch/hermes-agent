@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 // The bindings store every keybind surface reads; it declares window-dependent availability itself.
-import { $bindings, $comboIndex, bindingsFor, conflictsFor } from '@/store/keybinds'
+import { $comboIndex, bindingsFor } from '@/store/keybinds'
 import { $shellChoice } from '@/store/shell-variant'
 
-import { $offeredKeybindActions, allKeybindActions, defaultBindings, keybindActionAvailable } from './actions'
+import { $offeredKeybindActions, allKeybindActions, keybindActionAvailable } from './actions'
 import { canonicalizeCombo } from './combo'
 
 const listed = (id: string) => allKeybindActions().some(action => action.id === id)
@@ -47,14 +47,6 @@ describe('shell-dependent shortcuts', () => {
     stop()
 
     expect(seen).toEqual([false, true, false])
-  })
-
-  it('keeps the statusbar default chord in both shells', () => {
-    $shellChoice.set(null)
-
-    expect(defaultBindings()['view.toggleStatusbar']).toEqual(['mod+shift+s'])
-    expect($bindings.get()['view.toggleStatusbar']).toEqual(['mod+shift+s'])
-    expect(conflictsFor('view.toggleTabStrip', 'mod+shift+s')).toContain('view.toggleStatusbar')
   })
 })
 

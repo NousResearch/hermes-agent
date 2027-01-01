@@ -120,7 +120,7 @@ async function stageDroppedEntries(entries: DroppedEntry[]): Promise<string[]> {
       try {
         return (await stage?.(entry)) ?? ''
       } catch (error) {
-        notifyError(error, translateNow('rightSidebar.terminalDropUploadFailed', entry.name))
+        notifyError(error, translateNow('rightSidebar.terminalDropUploadFailed', entry.name), { durationMs: 0 })
 
         return ''
       }
@@ -130,6 +130,7 @@ async function stageDroppedEntries(entries: DroppedEntry[]): Promise<string[]> {
   if (tooLarge.length) {
     notify({
       kind: 'warning',
+      durationMs: 0,
       title: translateNow('rightSidebar.terminalDropTooLargeTitle'),
       message: translateNow(
         'rightSidebar.terminalDropTooLarge',
@@ -191,15 +192,14 @@ function quotePathForShell(path: string, shellName: string): null | string {
     return `'${path.replace(/[\\']/g, '\\$&')}'`
   }
 
-  const quoted = `'${path.replace(/'/g, "'\\''")}'`
-
   if (name === 'csh' || name === 'tcsh') {
-    // csh and tcsh expand !-history even inside single quotes; \! is the escape there.
-    return quoted.replace(/!/g, '\\!')
+    // History needs \! even in single quotes. Escape literal backslashes outside the quotes
+    // like apostrophes: inside, tcsh's backslash_quote setting changes how \\ is read.
+    return `'${path.replace(/[\\'!]/g, char => (char === '!' ? '\\!' : `'\\${char}'`))}'`
   }
 
   if (POSIX_SHELLS.has(name)) {
-    return quoted
+    return `'${path.replace(/'/g, "'\\''")}'`
   }
 
   return PLAIN_PATH.test(path) ? path : null
@@ -283,6 +283,7 @@ export function bindTerminalDrop(
       if (refused.length) {
         notify({
           kind: 'warning',
+          durationMs: 0,
           title: translateNow('rightSidebar.terminalDropControlTitle'),
           message: translateNow('rightSidebar.terminalDropControl', refused.map(printablePath).join(', '))
         })
@@ -291,6 +292,7 @@ export function bindTerminalDrop(
       if (unquotable.length) {
         notify({
           kind: 'warning',
+          durationMs: 0,
           title: translateNow('rightSidebar.terminalDropControlTitle'),
           message: translateNow('rightSidebar.terminalDropUnquotable', shellProgram(shellName), unquotable.join(', '))
         })

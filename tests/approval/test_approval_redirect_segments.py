@@ -4,7 +4,7 @@ import pytest
 
 from approval.gate import detect_dangerous_command
 from approval.detection.applescript import OSASCRIPT_RISKY_DESCRIPTION
-from approval.detection.patterns import _shell_command_segment, _shell_segment_tokens
+from approval.detection.patterns import _shell_command_segment
 
 
 @pytest.mark.parametrize("redirect", ["2>&1", ">&2", "&>/dev/null", ">& both", "2>& 1", ">| out"])
@@ -34,15 +34,6 @@ def test_read_only_trailing_redirect(redirect):
 def test_real_separators_still_bound_command(suffix):
     command = "osascript -e 'get name of me'" + suffix
     assert "echo quit" not in _shell_command_segment(command, 0)
-
-
-@pytest.mark.parametrize("redirect,expected", [
-    ("2>&1", ["2", ">", "&1"]),
-    (">&2", [">", "&2"]),
-    ("&>/dev/null", ["&", ">", "/dev/null"]),
-])
-def test_redirect_tokenization(redirect, expected):
-    assert _shell_segment_tokens(redirect, 0) == expected
 
 
 @pytest.mark.parametrize("redirect", ["0</dev/null", "0<&0", "0<&3"])

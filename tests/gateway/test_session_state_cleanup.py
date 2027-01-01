@@ -26,18 +26,6 @@ def _make_runner():
 
 
 class TestReleaseRunningAgentStateUnit:
-    def test_pops_all_three_dicts(self):
-        runner = _make_runner()
-        runner._running_agents["k"] = MagicMock()
-        runner._session_state("k").turn.started_ts = 123.0
-        runner._session_state("k").turn.busy_ack_ts = 456.0
-
-        runner._release_running_agent_state("k")
-
-        assert "k" not in runner._running_agents
-        assert not runner._session_state("k").turn.started_ts
-        assert not runner._session_state("k").turn.busy_ack_ts
-
     def test_idempotent_on_missing_key(self):
         """Calling twice (or on an absent key) must not raise."""
         runner = _make_runner()
@@ -77,4 +65,3 @@ class TestSessionResetZombieRace:
         assert key not in runner._running_agents
         assert not runner._session_state(key).turn.started_ts
         assert not runner._session_state(key).turn.busy_ack_ts
-

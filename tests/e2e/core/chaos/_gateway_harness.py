@@ -192,10 +192,10 @@ class GatewayProc:
         self._conn.sendall((json.dumps({"op": "msg", "text": text, "chat": chat, "id": msg_id}) + "\n").encode())
         return msg_id
 
-    def send_op(self, op: str) -> None:
-        """A control command for the fake adapter (``audit`` / ``audit_reset``)."""
+    def send_op(self, op: str, **fields: Any) -> None:
+        """A control command for the fake adapter (``audit`` / ``audit_reset`` / ``hold_send`` / ``release_send``)."""
         assert self._conn is not None
-        self._conn.sendall((json.dumps({"op": op}) + "\n").encode())
+        self._conn.sendall((json.dumps({"op": op, **fields}) + "\n").encode())
 
     def mark(self) -> int:
         with self._cond:

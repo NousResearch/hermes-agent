@@ -68,6 +68,7 @@ def _make_backend(session: _FakeSession):
     backend._session = session
     backend._session_id = "hermes-session"
     backend._snapshot_tokens = {}
+    backend._snapshot_elements, backend._snapshot_read = {}, None
     backend._active_pid = 42
     backend._active_window_id = 7
     return backend

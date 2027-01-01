@@ -31,6 +31,15 @@ logger = logging.getLogger(__name__)
 CORE_RUNTIME_KEYS: dict[str, str] = {
     "computer_use.backend": "plugins/computer_use/__init__.py configured_backend_name() (unset = cua)",
     "dashboard.kanban": "plugins/kanban/dashboard/plugin_api.py (bundled dashboard tab preferences)",
+    # Open dict read by available_personalities(); root ``personalities`` is the schema twin.
+    "agent.personalities": "hermes_cli/personality.py available_personalities()",
+    "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = gateway, legacy on Hermes Cloud)",
+    "agent.reasoning_effort": "hermes_constants.py resolve_reasoning_config() and every surface's session build",
+    "display.busy_ack_enabled": "gateway/run.py _DISPLAY_ENV_BRIDGE",
+    "display.busy_text_mode": "gateway/run.py _DISPLAY_ENV_BRIDGE",
+    **{f"terminal.{key}": "hermes_cli/terminal_env.py TERMINAL_CONFIG_ENV_MAP" for key in (
+        "docker_orphan_reaper", "docker_persist_across_processes", "lifetime_seconds", "sandbox_dir",
+        "ssh_host", "ssh_key", "ssh_port", "ssh_user")},
 }
 
 
@@ -81,8 +90,9 @@ def _active_manifests() -> Iterator:
     directory_keys = {manifest_key(m) for m in manifests}
     manifests += [m for m in discover_entrypoint_manifests() if manifest_key(m) not in directory_keys]
     disabled, enabled = _get_disabled_plugins(), _get_enabled_plugins()
-    for manifest in resolve_manifest_winners(manifests).values():
-        verdict = gate_manifest(manifest, disabled, enabled)
+    winners = resolve_manifest_winners(manifests)
+    for manifest in winners.values():
+        verdict = gate_manifest(manifest, disabled, enabled, frozenset(winners))
         if (verdict.action != "placeholder" or verdict.enabled) and requires_hermes_error(manifest) is None:
             yield manifest
     memory = _selected_memory_provider_manifest()

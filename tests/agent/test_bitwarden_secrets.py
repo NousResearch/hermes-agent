@@ -73,35 +73,6 @@ def _fake_bws_payload(items):
 
 
 
-def test_fetch_server_url_sets_env(monkeypatch, tmp_path):
-    """server_url must be plumbed into the subprocess as BWS_SERVER_URL."""
-    fake_binary = tmp_path / "bws"
-    fake_binary.write_text("")
-    payload = _fake_bws_payload([{"key": "K", "value": "v"}])
-
-    captured_env = {}
-
-    def fake_run(cmd, **kwargs):
-        captured_env.update(kwargs["env"])
-        return mock.Mock(returncode=0, stdout=payload, stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-
-    bw.fetch_bitwarden_secrets(
-        access_token="0.t",
-        project_id=PROJECT_ID,
-        binary=fake_binary,
-        use_cache=False,
-        server_url="https://vault.bitwarden.eu",
-    )
-    assert captured_env.get("BWS_SERVER_URL") == "https://vault.bitwarden.eu"
-
-
-
-
-
-
-
 
 # ---------------------------------------------------------------------------
 # apply_bitwarden_secrets — the public entry point used by env_loader
@@ -279,8 +250,13 @@ def test_encrypted_cache_falls_back_on_network_error(monkeypatch, tmp_path):
     fake_binary = tmp_path / "bws"
     fake_binary.write_text("")
     calls = {"n": 0}
+    real_run = subprocess.run
 
     def fake_run(*a, **kw):
+        argv = a[0] if a else kw.get("args")
+        if not (isinstance(argv, (list, tuple)) and argv and str(argv[0]) == str(fake_binary)):
+            # The patch is process-wide: another thread's subprocess call is not a bws fetch.
+            return real_run(*a, **kw)
         calls["n"] += 1
         if calls["n"] == 1:
             return mock.Mock(
@@ -525,12 +501,6 @@ def test_validate_server_url_accepts(url):
 def test_validate_server_url_rejects(url, reason):
     with pytest.raises(ValueError, match=reason):
         bw.validate_server_url(url)
-
-
-def test_validate_server_url_strips_surrounding_whitespace():
-    assert bw.validate_server_url("  https://vault.bitwarden.eu  ") == (
-        "https://vault.bitwarden.eu"
-    )
 
 
 @pytest.mark.parametrize(

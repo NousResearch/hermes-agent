@@ -1,11 +1,11 @@
 name: doctorpack
 repo: https://github.com/godhiraj-code/hermes-doctorpack
-sha: ac00ace14ea9210e2e02a7b978cf4bc51eec2d8f
+sha: 6e30359599a1b530388e88cf60069a258cf7ef47
 description: Local-first diagnostics, safety audit, and incident postmortems for Hermes Agent.
 maintainer: godhiraj-code
 tier: community
 category: tools
-version: "0.1.0"
+version: "0.1.1"
 capabilities:
   provides_tools:
     - doctorpack_config_audit

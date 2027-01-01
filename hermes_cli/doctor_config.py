@@ -2,8 +2,10 @@
 Split out of ``hermes_cli/doctor.py``."""
 
 from __future__ import annotations
+from typing import Any, Callable, Optional
 
 import os
+from utils import is_truthy_value
 from hermes_cli.doctor_report import (
     Finding, _fail_and_issue, _section, check_bool, check_fail, check_info, check_ok, check_warn, doctor_check,
     warn_on_error,
@@ -76,6 +78,11 @@ def report_deprecated_config_and_env(raw_config: dict | None = None, env_map: di
     """Emit non-failing doctor warnings for deprecated config keys and env vars; returns the findings reported.
     Does not mutate config/env and does not append to the blocking ``issues`` list."""
     deprecated = collect_deprecated_config_keys(raw_config) + collect_deprecated_env_vars(env_map)
+    # Unlike obsolete key names, the opt-in depends on expansion and managed overrides.
+    from hermes_cli.config import cfg_get, load_config_readonly
+    with warn_on_error("Could not check the effective micro-compaction setting"):
+        if is_truthy_value(cfg_get(load_config_readonly(), "compression", "micro_compact")):
+            deprecated.append(("compression.micro_compact", "compression.micro_compact: false"))
     relay_cutover = collect_relay_plugin_cutover_findings(raw_config, env_map)
     findings = deprecated + relay_cutover
     if not findings:
@@ -193,7 +200,7 @@ def _check_env_file(should_fix: bool, f: Finding) -> None:
             f.issues.append("Run 'hermes setup' to create .env")
 
 
-def _known_provider_ids(cfg: dict) -> tuple[set, list, object, object, object]:
+def _known_provider_ids(cfg: dict) -> tuple[set, list, Optional[Callable[..., Any]], Optional[Callable[..., Any]], Optional[Callable[..., Any]]]:
     """Return (known ids, custom providers, resolve_auth, normalize, resolve_full); any import failure leaves
     the matching resolver as None so validation degrades to "unavailable" rather than crashing doctor."""
     known: set = set()
@@ -406,11 +413,12 @@ def _validate_model_config(config_path, issues: list) -> None:
     known_providers, custom_providers, resolve_auth, normalize, resolve_full = _known_provider_ids(cfg)
     valid_provider_ids = set(known_providers)
     accept = {provider} if provider else set()
-    for known_provider in known_providers if normalize is not None else ():
-        try:
-            valid_provider_ids.add(normalize(known_provider))
-        except Exception:
-            continue
+    if normalize is not None:
+        for known_provider in known_providers:
+            try:
+                valid_provider_ids.add(normalize(known_provider))
+            except Exception:
+                continue
     runtime_provider = catalog_provider = provider
     if provider and provider not in {"auto", "custom"}:
         if resolve_auth is not None:
@@ -552,10 +560,13 @@ def _drift_config_version(f: Finding, should_fix: bool, config_path) -> None:
         check_warn(f"Config version v{current_ver} is newer than this build (v{latest_ver})", "(read as is)")
         f.manual_issues.append(newer_stamp_message(current_ver))
         return
+    from hermes_cli.config_migrations import migration_due
     failing = _failing_boot_migration()
-    outdated = (f"Config version outdated (v{current_ver} → v{latest_ver})",
-                f"(the last start's migration stopped: {failing})" if failing else "(new settings available)")
-    if check_bool(current_ver >= latest_ver, f"Config version up to date (v{current_ver})", outdated):
+    outdated = (f"Config version outdated (v{current_ver} → v{latest_ver})" if current_ver < latest_ver
+                else f"Config v{current_ver} still holds keys a migration step retires",
+                f"(the last start's migration stopped: {failing})" if failing
+                else "(new settings available)" if current_ver < latest_ver else "(a migration step is due)")
+    if check_bool(not migration_due(current_ver, latest_ver), f"Config version up to date (v{current_ver})", outdated):
         return
     if not should_fix:
         f.issues.append("Run 'hermes doctor --fix' or 'hermes setup' to migrate config")
@@ -705,8 +716,53 @@ _CONFIG_DRIFT_STEPS = (
 )
 
 
+def _warn_ignored_profile_channel_records() -> None:
+    """Warn (read-only) when a named profile's config.yaml contains ignored ``update.installs``.
+
+    A warning, never an issue: clones made before channels moved to the root copied its records
+    verbatim, so most hits are harmless duplicates that must not turn doctor's exit status red."""
+    from hermes_cli.config import require_readable_config_before_write
+    from hermes_cli.config_backend import supports_file_tooling
+    from hermes_cli.update_channel import _install_records, channel_config_path, install_id
+    from hermes_constants import get_hermes_home
+
+    if not supports_file_tooling():
+        return  # an effective remote document can't say which records the profile itself holds
+    active_home = get_hermes_home()
+    root_cfg_path = channel_config_path(active_home)
+    profile_cfg_path = active_home / "config.yaml"
+    try:  # resolve() raises RuntimeError on a symlink loop before Python 3.13
+        if profile_cfg_path.resolve() == root_cfg_path.resolve():
+            return  # the root itself, or a profile config linked to the root's: its records are the root's
+        profile_cfg = require_readable_config_before_write(profile_cfg_path)
+    except (OSError, RuntimeError, ValueError):
+        return
+    records = _install_records(profile_cfg)
+    if not records:
+        return
+    here = install_id()
+    for sha16, record in records.items():
+        record = record if isinstance(record, dict) else {}
+        channel = record.get("channel")
+        named = isinstance(channel, str) and channel.strip()
+        if sha16 != here:  # --set-channel sets the checkout it runs from: a bare command would retarget this one
+            reapply = f"It names the checkout at {record.get('path') or '<no path>'}" + (
+                f" on channel {channel}; set it there with that checkout's own `hermes update --set-channel` "
+                "if intended, and " if named else "; ")
+        elif named:
+            reapply = f"Run `hermes update --set-channel {channel}` to apply it at the root if intended, and "
+        else:
+            reapply = ""
+        detail = (
+            f"(update.installs.{sha16} in {profile_cfg_path} is ignored; update channels are "
+            f"install-wide in {root_cfg_path}. {reapply}"
+            f"Remove `update.installs` (or `update:`) from {profile_cfg_path} to clear this warning.)"
+        )
+        check_warn(f"Ignored profile channel record: {sha16}", detail)
+
+
 def _check_channel_record_hygiene() -> None:
-    """Stale per-install channel records (``update.installs.<sha16>``).
+    """Report stale ``update.installs.<sha16>`` records in root config.yaml.
 
     Same report-don't-delete posture as the state sweep. Three shapes
     (hermes_cli.update_channel.stale_channel_records): a record whose path
@@ -717,16 +773,15 @@ def _check_channel_record_hygiene() -> None:
     the record it names can hold a non-default channel, and dropping it
     makes ``resolve_update_channel()`` fall back to the default channel.
     """
-    try:
-        from hermes_cli.config import load_config
-        from hermes_cli.update_channel import stale_channel_records
+    from hermes_cli.config_backend import ConfigBackendUnavailable
 
-        stale = stale_channel_records(load_config() or {})
-    except Exception as exc:
+    try:
+        from hermes_cli.update_channel import read_channel_config, stale_channel_records
+
+        stale = stale_channel_records(read_channel_config())
+    except (Exception, ConfigBackendUnavailable) as exc:  # health: allow BLE001 -- a report line, never the end of doctor (the outage is a SystemExit)
         check_warn("Channel-record hygiene unreadable", f"({exc})")
-        return
-    if not stale:
-        return
+        stale = []
     for sha16, record, reason in stale:
         recorded = record.get("path") or "<no path>"
         if reason == "replaced":
@@ -739,6 +794,7 @@ def _check_channel_record_hygiene() -> None:
                 f"also drops its recorded channel; the install then follows the default channel)"
             )
         check_warn(f"Stale channel record: {sha16}", detail)
+    _warn_ignored_profile_channel_records()
 
 
 @doctor_check()
@@ -763,15 +819,18 @@ def _check_config_drift(should_fix: bool, f: Finding) -> None:
 @doctor_check("xAI retirement check skipped", "({e})")
 def _check_xai_retirement(should_fix: bool, f: Finding) -> None:
     from hermes_cli.config import load_config
-    from hermes_cli.xai_retirement import MIGRATION_GUIDE_URL, find_retired_xai_refs, format_issue
+    from hermes_cli.xai_retirement import find_retired_xai_refs, format_issue, guide_urls
     retired_refs = find_retired_xai_refs(load_config())
     if not retired_refs:
         check_ok("No retired xAI models in config")
         return
     for ref in retired_refs:
         check_warn(format_issue(ref))
-    check_info(f"Migration guide: {MIGRATION_GUIDE_URL}")
-    f.manual_issues.append(f"Update {len(retired_refs)} retired xAI model reference(s) in config.yaml — see {MIGRATION_GUIDE_URL}")
+    guides = guide_urls(retired_refs)
+    for guide_url in guides:
+        check_info(f"Migration guide: {guide_url}")
+    f.manual_issues.append(
+        f"Update {len(retired_refs)} retired xAI model reference(s) in config.yaml — see {', '.join(guides)}")
 
 
 @doctor_check("Retired-model check skipped", "({e})")

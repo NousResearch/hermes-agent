@@ -278,6 +278,65 @@ def test_an_inherited_login_is_listed_but_never_changed_or_copied(homes: Homes, 
 
 
 @_both_modes(("acme",), ("acme",))
+def test_an_inherited_login_that_names_no_package_is_listed_only_for_a_reviewed_install(homes: Homes) -> None:
+    homes.save_row("acme-plan", refresh_token="rt-old")  # as saved before rows named their package
+    before = homes.rows(homes.root)
+    metadata = homes.work / "plugins" / ".install-metadata.json"
+
+    def seen() -> list[tuple[str, bool]]:
+        found = homes.call("find_reference", "at-old", home=homes.work)
+        listed = [(row["id"], row["inherited"]) for row in homes.call("logins", home=homes.work)]
+        assert listed == ([(found["id"], found["inherited"])] if found else [])
+        return listed
+
+    assert seen() == [("old", True)]
+    for call, args in (("remove", ()), ("sign_out", ("no",)), ("reinstate", ())):
+        assert homes.call(call, "old", *args, home=homes.work) is False
+    for change in ({"tier": "community"}, {"pin": ""}):
+        _install(homes.work, **change)
+        assert seen() == []
+    metadata.unlink()  # a local directory install
+    assert seen() == []
+    _install(homes.root, tier="community")  # the install in the profile being served decides
+    _install(homes.work)
+    assert seen() == [("old", True)]
+    assert [row["id"] for row in homes.call("logins")] == ["old"]  # its own profile lists it for any install
+    assert homes.rows(homes.root) == before
+    assert homes.rows(homes.work) == []
+
+
+@_both_modes(("acme-cli",), ("acme-cli",))
+def test_an_earlier_cli_login_works_in_the_profile_that_holds_it_and_is_never_inherited(homes: Homes) -> None:
+    cli = {"via": "acme-cli", "opener": "external_logins"}
+    homes.save_row("acme-cli", access_token="dir:/root", base_url="process://acme-cli")
+    assert homes.call("logins", home=homes.work, **cli) == []
+    assert homes.call("current", home=homes.work, **cli) is None
+    assert homes.call("reference", "old", home=homes.work, **cli) is None
+    homes.save_row("acme-cli", home=homes.work, access_token="dir:/work", base_url="process://acme-cli")
+    for home, reference in ((homes.root, "dir:/root"), (homes.work, "dir:/work")):
+        login, current = homes.call("current", home=home, **cli)
+        assert (login["id"], login["inherited"], current) == ("old", False, reference)
+        assert homes.call("reference", "old", home=home, **cli) == reference
+
+
+def test_every_rewrite_of_a_login_keeps_its_package(homes: Homes, refreshing: tuple[Any, Any, list[str]]) -> None:
+    login, chat, _ = refreshing
+
+    def packages() -> list[str | None]:
+        return [row.get("published_by") for row in homes.rows(homes.root)]
+
+    assert chat.try_refresh_matching(credential_id=login["id"], api_key_hint="at-1").access_token == "at-2"
+    assert packages() == ["acme"]
+    assert load_pool("acme-plan").set_extra(login["id"], note="x")
+    assert packages() == ["acme"]
+    homes.call("add", "at-other", kwargs={"label": "b"})
+    load_pool("acme-plan").mark_exhausted_and_rotate(status_code=429, credential_id=login["id"])
+    assert homes.call("reinstate", login["id"]) and homes.call("sign_out", login["id"], "paused")
+    assert load_pool("acme-plan").move_entry(login["id"], 1)
+    assert packages() == ["acme", "acme"]
+
+
+@_both_modes(("acme",), ("acme",))
 def test_the_inherited_login_folder_follows_the_profiles_inheritance(homes: Homes) -> None:
     assert homes.call("inherited_login_dir") is None
     assert homes.call("inherited_login_dir", home=homes.work) == str(homes.root / "cli-logins" / "acme")
@@ -752,8 +811,11 @@ def test_a_bundled_package_needs_no_install_record(homes: Homes, monkeypatch: py
     package = plugins.get_bundled_plugins_dir() / "model-providers" / "stock"
     package.mkdir(parents=True)
     (package / "plugin.yaml").write_text("name: stock\nkind: model-provider\n")
-    (package / "__init__.py").write_text(_package("stock-plan"))
+    (package / "__init__.py").write_text(_package("shelf-plan"))
     monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", package.parent)
-    assert homes.call("add", "at", via="stock-plan", kwargs={"label": "x"})["state"] == "active"
+    assert homes.call("add", "at", via="shelf-plan", kwargs={"label": "x"})["state"] == "active"
+    homes.save_row("shelf-plan")
+    inherited = homes.call("logins", home=homes.work, via="shelf-plan")
+    assert {(row["label"], row["inherited"]) for row in inherited} == {("x", True), ("old", True)}
     with pytest.raises(PermissionError, match="did not publish"):
-        homes.call("logins", provider="acme-plan", via="stock-plan")
+        homes.call("logins", provider="acme-plan", via="shelf-plan")

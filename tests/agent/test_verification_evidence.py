@@ -476,7 +476,7 @@ def test_file_tool_stales_evidence_by_session_id_for_absolute_edit(tmp_path, mon
         output="green",
     )
 
-    from tools.file_tools import write_file_tool
+    from tools.builtin.files.tool import write_file_tool
 
     result = json.loads(
         write_file_tool(
@@ -598,34 +598,38 @@ def test_windows_exe_interpreter_records_ad_hoc_evidence(tmp_path, monkeypatch, 
     assert _find_ad_hoc_match(f"{interpreter} {win_script}", tmp_path) == []
 
 
-def test_windows_backslash_ad_hoc_script_path_is_matched(tmp_path, monkeypatch):
-    """Ad-hoc verification scripts with Windows backslash paths must be
-    matched by ``_find_ad_hoc_match`` trying ``posix=False`` in addition to
-    the default ``posix=True``. (#53553 / #65919)
+def test_commit_keeps_a_pass_and_an_unrecorded_change_ends_it(tmp_path, monkeypatch):
+    import subprocess
 
-    On Linux, ``Path`` doesn't parse Windows backslash paths, so we mock
-    ``_is_temp_script_path`` to simulate the Windows environment where the
-    path resolves correctly. The test verifies the posix=False splitting
-    fallback — the actual fix from #53553.
-    """
-    from agent.verification_evidence import _find_ad_hoc_match
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _node_project(repo)
 
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(repo), *args],
+                       check=True, capture_output=True)
 
-    # On Windows, shlex.split(posix=True) eats backslashes as escape chars;
-    # posix=False preserves them. Mock _is_temp_script_path so the test
-    # focuses on the splitting fallback without needing a real Windows FS.
-    def mock_is_temp_script(token, root):
-        return "hermes-ad-hoc" in token and ".py" in token
+    def status():
+        return verification_status(session_id="s1", cwd=repo)["status"]
 
-    monkeypatch.setattr(
-        "agent.verification_evidence._is_temp_script_path",
-        mock_is_temp_script,
-    )
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "start")
+    source = repo / "app.js"
+    source.write_text("one\n")
+    mark_workspace_edited(session_id="s1", cwd=repo, paths=[str(source)])
+    record_terminal_result(command="scripts/run_tests.sh", cwd=repo, session_id="s1", exit_code=0)
+    index = (repo / ".git" / "index").read_bytes()
+    assert status() == "passed"
+    assert (repo / ".git" / "index").read_bytes() == index  # reading must not stage the user's files
 
-    win_script = r"C:\Users\test\AppData\Local\Temp\hermes-ad-hoc-check.py"
-    result = _find_ad_hoc_match(f"python {win_script}", tmp_path)
-    assert result is not None, (
-        "Windows backslash path should be matched via posix=False fallback"
-    )
+    git("add", "-A")
+    assert status() == "passed"
+    git("commit", "-qm", "checked work")
+    assert status() == "passed"
+
+    source.write_text("two\n")  # as ``sed -i`` would: no file tool, nothing recorded
+    assert status() == "stale"
+    git("commit", "-qam", "unchecked work")
+    assert status() == "stale"

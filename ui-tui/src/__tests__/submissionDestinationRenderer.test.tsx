@@ -98,7 +98,10 @@ it('submits interpolated queued input only to its captured owner and removes it 
   }
 })
 
-it('refuses the whole submit when a {!cmd} cannot run instead of sending a placeholder to the model', async () => {
+it.each([
+  { input: 'summarize {!rm -rf /}', shell: false },
+  { input: '!pwd', shell: true }
+])('never submits rejected $input as a prompt and marks only standalone shell echoes', async ({ input, shell }) => {
   const home = mkdtempSync(join(tmpdir(), 'ink-submit-'))
   vi.stubEnv('HERMES_HOME', home)
   resetUiState()
@@ -112,11 +115,12 @@ it('refuses the whole submit when a {!cmd} cannot run instead of sending a place
   let queue!: ReturnType<typeof useQueue>
   let submission!: ReturnType<typeof useSubmission>
   const sys = vi.fn()
+  const appendMessage = vi.fn()
 
   function Harness() {
     queue = useQueue()
     submission = useSubmission({
-      appendMessage: vi.fn(),
+      appendMessage,
       composerActions: { ...queue, prependQueue: queue.prependQ, takeQueue: queue.takeQ } as any,
       composerRefs: { queueRef: queue.queueRef, queueEditRef: queue.queueEditRef, tokensRef: { current: [] } } as any,
       composerState: { input: '', inputBuf: [], completions: [] } as any,
@@ -140,12 +144,17 @@ it('refuses the whole submit when a {!cmd} cannot run instead of sending a place
   })
 
   try {
-    queue.enqueue('summarize {!rm -rf /}')
+    queue.enqueue(input)
     const item = queue.dequeue()!
     submission.sendQueued(item)
     await expect.poll(() => sys.mock.calls.length).toBe(1)
     expect(request.mock.calls.map(([method]) => method)).not.toContain('prompt.submit')
     expect(String(sys.mock.calls[0]![0])).toContain('dangerous_command')
+    if (shell) {
+      expect(appendMessage).toHaveBeenCalledWith({ role: 'user', text: input, userSource: 'shell' })
+    } else {
+      expect(appendMessage).not.toHaveBeenCalled()
+    }
     // Retained for Alt+K / an edit, never silently dropped.
     expect(item.failed).toBe(true)
     expect(queue.queueRef.current).toContain(item)

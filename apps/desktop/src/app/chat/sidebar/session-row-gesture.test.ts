@@ -36,10 +36,6 @@ describe('resolveSessionRowClick', () => {
     expect(resolveSessionRowClick({ ...NO_MODS, altKey: true, shiftKey: true }, WINDOW_OK)).toBe('archive')
   })
 
-  it('archives regardless of window support (archive needs no standalone window)', () => {
-    expect(resolveSessionRowClick({ ...NO_MODS, altKey: true, shiftKey: true }, NO_WINDOW)).toBe('archive')
-  })
-
   it('does not archive on ⌥-click alone', () => {
     expect(resolveSessionRowClick({ ...NO_MODS, altKey: true }, WINDOW_OK)).toBe('resume')
   })

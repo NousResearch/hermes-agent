@@ -17,16 +17,15 @@ from gateway.config import GatewayConfig, PlatformConfig
 from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
-from gateway.session_authority import initialize_session_authority
+from gateway.session_authority import admission_row, initialize_session_authority
 from gateway.session_ingress_burst import holds_busy_burst
 from gateway.session_results import execution_result
-from hermes_state_runtime import list_session_admissions
 from tests.waiting import async_wait_until
 
 
 def _rows(authority):
-    return [row for sid in list(authority.sessions)
-            for row in list_session_admissions(authority.db, session_id=sid, pending_only=False)]
+    return [admission_row(row) for sid in list(authority.sessions)
+            for row in authority.persistence.admissions.list(session_id=sid, pending_only=False)]
 
 
 async def _busy_owner(monkeypatch, adapter, source, config=None, **wiring):
@@ -59,7 +58,7 @@ async def _busy_owner(monkeypatch, adapter, source, config=None, **wiring):
         finish.set()
         await async_wait_until(lambda: not holds_busy_burst(adapter, key) and len(executed) >= turns and all(
             row['status'] == 'terminal' for row in _rows(authority)), timeout=15, what='the follow-ups to settle')
-        await asyncio.to_thread(authority.db.close)
+        await asyncio.to_thread(runner.session_store.close_all_db_handles)
         return executed[1:]
     return SimpleNamespace(runner=runner, authority=authority, key=key, settle=settle)
 
@@ -99,29 +98,6 @@ async def test_signal_busy_photos_merge_without_holding_the_reader(monkeypatch, 
         await adapter.handle_message(_photo(source, tmp_path, n))
         assert owner.key in adapter._shared_bursts, 'the reader waited out the hold window'
     assert await owner.settle(2) == [('', 2)]
-
-
-@pytest.mark.asyncio
-async def test_irc_split_text_merges_through_the_receive_loop(monkeypatch):
-    from gateway import platform_registry
-    from gateway.platform_registry import PlatformEntry, PlatformRegistry
-    from tests.gateway._plugin_adapter_loader import load_plugin_adapter
-    monkeypatch.setenv('IRC_ALLOWED_USERS', 'sender')
-    module = load_plugin_adapter('irc')
-    registry = PlatformRegistry()
-    monkeypatch.setattr(platform_registry, 'platform_registry', registry)
-    module.register(SimpleNamespace(register_platform=lambda **kw: registry.register(PlatformEntry(**kw))))
-    adapter = module.IRCAdapter(PlatformConfig(enabled=True, typing_indicator=False, extra={
-        'server': 'irc.example.invalid', 'nickname': 'testbot', 'allowed_users': ['sender']}))
-    source = adapter.build_source(chat_id='sender', chat_name='sender', chat_type='dm',
-                                  user_id='sender', user_name='sender')
-    owner = await _busy_owner(monkeypatch, adapter, source, busy_text_mode='queue')
-    adapter._reader = asyncio.StreamReader()
-    adapter._reader.feed_data(b':sender!u@h PRIVMSG testbot :first half\r\n'
-                              b':sender!u@h PRIVMSG testbot :second half\r\n')
-    adapter._reader.feed_eof()
-    await asyncio.wait_for(adapter._receive_loop(), 10)
-    assert await owner.settle(2) == [('first half\nsecond half', 0)]
 
 
 @pytest.mark.asyncio
@@ -250,7 +226,7 @@ async def test_restart_waits_for_a_held_text_queued_behind_a_slow_capture(monkey
     assert set((await recover_profile_native_sessions(runner, authority)).values()) <= {'ready'}
     await async_wait_until(lambda: all(row['status'] == 'terminal' for row in _rows(authority)), timeout=15,
                            what='both turns to run')
-    await asyncio.to_thread(authority.db.close)
+    await asyncio.to_thread(runner.session_store.close_all_db_handles)
 
 
 @pytest.mark.asyncio

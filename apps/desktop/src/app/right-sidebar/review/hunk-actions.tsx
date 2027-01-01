@@ -1,15 +1,11 @@
-import { useStore } from '@nanostores/react'
-
 import type { DiffHunkRef } from '@/components/chat/diff-lines'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Tip } from '@/components/ui/tooltip'
 import type { HermesReviewFile } from '@/global'
 import { useI18n } from '@/i18n'
-import { displayPath } from '@/lib/display-path'
 import { notifyError } from '@/store/notifications'
-import { $reviewRevertTarget, applyReviewHunk, cancelRevert, confirmRevert, requestRevert } from '@/store/review'
+import { applyReviewHunk, requestRevert } from '@/store/review'
 
 const ACTION_BTN = 'size-5'
 
@@ -61,41 +57,5 @@ function ReviewHunkActions({ hunk, path, staged }: { hunk: string; path: string;
         </Tip>
       )}
     </>
-  )
-}
-
-/** The destructive confirm for revert all / one file / one change of a file. */
-export function ReviewRevertDialog() {
-  const c = useI18n().t.statusStack.coding
-  const target = useStore($reviewRevertTarget)
-  const all = target?.path == null
-  const label = all ? c.revertAll : target?.hunk ? c.revertHunk : c.revert
-  const prompt = all ? c.revertAllConfirm : target?.hunk ? c.revertHunkConfirm : c.revertConfirm
-
-  return (
-    <ConfirmDialog
-      confirmLabel={label}
-      description={
-        <>
-          {prompt}
-          {!all && target?.path && (
-            <span
-              className="mt-2 block truncate font-mono text-[0.7rem] text-(--ui-text-secondary)"
-              title={displayPath(target.path)}
-            >
-              {displayPath(target.path)}
-            </span>
-          )}
-        </>
-      }
-      destructive
-      // confirmRevert closes the dialog itself, then reverts in the
-      // background — so the failure lands in a toast, not inline.
-      dismissOnConfirm
-      onClose={cancelRevert}
-      onConfirm={() => confirmRevert().catch(err => void notifyError(err, c.revert))}
-      open={target !== undefined}
-      title={label}
-    />
   )
 }

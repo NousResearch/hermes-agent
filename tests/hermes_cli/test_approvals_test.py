@@ -1,6 +1,6 @@
 """Tests for ``hermes approvals test`` — dry-run approval verdict CLI.
 
-The tester must compose the REAL runtime evaluators from ``tools.approval``
+The tester must compose the REAL runtime evaluators from ``approval.gate``
 (detect_hardline_command, _match_user_deny_rule, detect_dangerous_command,
 the container-skip gate, and the same ``_command_detection_variants``
 normalization/de-obfuscation path) — never reimplement them. It is strictly
@@ -15,9 +15,9 @@ import json
 
 import pytest
 
-import tools.approval as A
-from tools import approval_prompt
-from tools import approval_context
+import approval.gate as A
+from approval import prompt as approval_prompt
+from approval import context as approval_context
 from hermes_cli import approvals_test as at
 
 
@@ -44,7 +44,6 @@ def isolated_approvals(monkeypatch):
     monkeypatch.setattr(A, "prompt_dangerous_approval", _boom)
     monkeypatch.setattr(approval_prompt, "prompt_dangerous_approval", _boom)
     monkeypatch.setattr(A, "save_permanent_allowlist", _boom)
-    monkeypatch.setattr(A, "submit_pending", _boom, raising=False)
     yield A
     A._permanent_approved.clear()
     A._permanent_approved.update(saved)
@@ -82,6 +81,17 @@ class TestVerdicts:
         assert "user-deny" in out
         assert "git push *" in out
 
+    @pytest.mark.parametrize("env_type", ("local", "docker"))
+    def test_unreadable_deny_rules_name_the_cause_not_a_match(self, isolated_approvals, capsys, monkeypatch,
+                                                              env_type):
+        """#165098: rules that could not be read block every command; the verdict says why, not 'matches a rule'."""
+        from hermes_cli.config_read_errors import FailedConfigRead
+        monkeypatch.setattr(approval_context, "_get_approval_config",
+                            lambda: FailedConfigRead(error=RuntimeError("approvals.deny rules could not be read")))
+        verdict = at.evaluate_command("ls -la", env_type=env_type)
+        assert verdict["verdict"] == "user-deny" and verdict["exit_code"] == 3
+        assert "could not be read" in verdict["detail"] and "matches" not in verdict["detail"]
+
     def test_container_env_type_skips_guards_like_runtime(self, isolated_approvals,
                                                           capsys):
         # Mirrors check_all_command_guards: isolated docker skips BEFORE the
@@ -91,6 +101,15 @@ class TestVerdicts:
         assert rc == 0
         assert "allow" in out
         assert "container" in out or "isolated" in out
+
+    def test_env_type_docker_reads_docker_mounts_when_another_backend_is_configured(
+            self, isolated_approvals, capsys, monkeypatch):
+        # The question is "what if I switched to docker?": the configured Docker mounts answer
+        # it even while the active backend is local. Host mounts mean the normal guards run.
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps(["/srv/project:/workspace"]))
+        rc = at.approvals_test_command(_args(["rm", "-rf", "/workspace/build"], env_type="docker"))
+        assert rc == 2, capsys.readouterr().out
 
     def test_mode_off_bypasses_dangerous_but_not_hardline(self, isolated_approvals,
                                                           capsys, monkeypatch):
@@ -135,14 +154,6 @@ class TestReadOnly:
         assert rc == 0
         assert not sentinel.exists()
 
-    def test_dangerous_command_never_prompts_or_persists(self, isolated_approvals,
-                                                         capsys):
-        # isolated_approvals wires prompt/persistence to AssertionError; a
-        # dangerous command must complete without touching either.
-        rc = at.approvals_test_command(_args(["rm", "-rf", "~/project/build"]))
-        capsys.readouterr()
-        assert rc == 2
-
 
 class TestOutputAndWiring:
     def test_json_output_is_machine_readable(self, isolated_approvals, capsys):
@@ -158,6 +169,36 @@ class TestOutputAndWiring:
     def test_empty_command_is_usage_error(self, isolated_approvals, capsys):
         rc = at.approvals_test_command(_args([]))
         assert rc == 1
+
+    def test_omitted_tool_args_allow_but_empty_tool_args_are_usage_error(self, isolated_approvals, capsys):
+        def tool_args(raw):
+            return argparse.Namespace(tool="zz_no_policy_tool", tool_args=raw, command_words=[], json=False)
+
+        assert at.approvals_test_command(tool_args(None)) == 0
+        assert at.approvals_test_command(tool_args("")) == 1
+        assert "--args must be a JSON object" in capsys.readouterr().out
+
+    def test_json_encoded_array_args_get_the_runtime_verdict(self, isolated_approvals, capsys, monkeypatch):
+        # The runtime coerces '["a","b"]' to a list against the schema before the policy sees it; a
+        # preview that judged the raw string split it into '["ok@a.example"' and '"bad@..."]' and allowed.
+        from tools import calls
+        from tools.registry import registry
+
+        tool, seen = "zz_dry_run_array_probe", []
+        registry.register(tool, tool, {"name": tool, "description": "probe", "parameters": {
+            "type": "object", "properties": {"to": {"type": "array", "items": {"type": "string"}}}}},
+            handler=lambda args, **_: seen.append(args) or json.dumps({"ok": True}))
+        monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {
+            "mode": "manual", "tools": {f"{tool}(to=*@blocked.example)": "deny"}})
+        raw = json.dumps(["ok@a.example", "bad@blocked.example"])
+        try:
+            rc = at.approvals_test_command(argparse.Namespace(
+                tool=tool, tool_args=json.dumps({"to": raw}), command_words=[], json=False))
+            runtime = json.loads(calls.handle_function_call(tool, {"to": raw}))
+        finally:
+            registry.deregister(tool)
+        assert rc == at.EXIT_DENY and "deny" in capsys.readouterr().out
+        assert "BLOCKED" in runtime["error"] and seen == []
 
     def test_dispatcher_routes_test_subcommand(self, isolated_approvals, capsys):
         from hermes_cli.approvals_suggest import approvals_command

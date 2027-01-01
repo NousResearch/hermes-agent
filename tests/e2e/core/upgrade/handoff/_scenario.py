@@ -37,6 +37,7 @@ _TASK_RE = re.compile(r"work kanban task (t_[0-9a-f]+)")
 _PORT_IN_USE = re.compile(r"address already in use|port \d+ is (already )?in use|errno 98", re.IGNORECASE)
 REPLY = "handoff reply"
 _IMPORT_ERR = re.compile(r"ModuleNotFoundError|ImportError|No module named|cannot import name")
+_CANNOT_IMPORT = re.compile(r"cannot import name '([^']+)' from '([^']+)'")
 
 # Open issues behind a property, per column (a fix PR deletes its entry). Each pattern matches only the
 # verdict text its bug produces; any other failure of the same property propagates.
@@ -51,6 +52,12 @@ DASHBOARD_GATES = {"n1": [_FOREIGN_UNIT_GATE]}
 CRON_GATES = {
     "n1": (r"fired into the update swap window and failed importing",
            "gated on #113293: a cron job due during an update fires into the swap window, fails, and loses its slot"),
+}
+# Fixed at HEAD by preload_turn_completion_modules; drop once a release carrying it is N-1.
+WORKER_HANDOFF_GATES = {
+    "n1": (r"the held worker crashed importing across the update swap window",
+           "gated: pre-preload n1 worker crashed importing across the update swap window "
+           "(fixed at HEAD by preload_turn_completion_modules; drop once N-1 carries it)"),
 }
 
 # ``hermes update``'s own line for each systemd unit it restarted (or tried to) after stopping a dashboard.
@@ -183,6 +190,31 @@ def cron_outputs(inst: X.Install, job_id: str) -> list[str]:
     return sorted(p.name for p in d.iterdir()) if d.is_dir() else []
 
 
+def held_session(inst: X.Install, tid: str) -> str | None:
+    """The managed session the gateway admitted the card's current run into (its ``owner_admitted`` receipt)."""
+    rows = _kanban(inst, "SELECT e.payload FROM task_events e JOIN tasks t ON t.id = e.task_id AND "
+                         "t.current_run_id = e.run_id WHERE e.task_id = ? AND e.kind = 'owner_admitted' "
+                         "ORDER BY e.id DESC LIMIT 1", (tid,))
+    try:
+        return json.loads(rows[0]["payload"])["session_id"] if rows else None
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def gateway_boot_time(inst: X.Install, pid: int) -> float | None:
+    """Epoch seconds of gateway ``pid``'s ``gateway.start`` record in ``logs/gateway-exit-diag.log``."""
+    p = inst.hermes_home / "logs" / "gateway-exit-diag.log"
+    boot = None
+    for line in (p.read_text(errors="replace").splitlines() if p.exists() else []):
+        try:
+            rec = json.loads(line)
+            if rec.get("tag") == "gateway.start" and int(rec.get("pid") or 0) == pid:
+                boot = dt.datetime.fromisoformat(rec["ts"]).timestamp()
+        except (ValueError, KeyError, TypeError):
+            continue
+    return boot
+
+
 def worker_logs(inst: X.Install) -> str:
     return "\n".join(f"--- {p.relative_to(inst.hermes_home)} ---\n{p.read_text(errors='replace')[-2500:]}"
                      for p in sorted(inst.hermes_home.rglob("t_*.log")))
@@ -204,6 +236,14 @@ def cron_failure(inst: X.Install, name: str, job: dict | None) -> str:
 def _run_segments(log: str) -> list[str]:
     """A card's worker log, one segment per worker run (each starts with its ``Query:`` line)."""
     return [s for s in re.split(r"(?m)^(?=Query: work kanban task )", log) if s.strip()]
+
+
+def _first_run_segment(log: str) -> str:
+    """First worker attempt from a card log (bounded by ``[kanban-worker-exit]`` or ``Query:``)."""
+    segs = _run_segments(log)
+    head = segs[0] if segs else log
+    m = re.search(r"\[kanban-worker-exit\][^\n]*\n?", head)
+    return head[:m.end()] if m else head
 
 
 def _overlap(runs: list[dict]) -> list[tuple[int, int]]:
@@ -299,6 +339,7 @@ def run(column: str, root: Path) -> SimpleNamespace:
                 f"{worker_logs(inst)}\n{inst.diagnostics()}")
 
             o.boots = len(X.gateway_starts(inst))
+            o.held_session = held_session(inst, o.card1)
             o.target = X.publish_target(inst)
             due = dt.datetime.now(dt.UTC).replace(microsecond=0) + dt.timedelta(seconds=CRON_DUE_S + 5)
             cp = inst.cli("cron", "create", due.isoformat(), f"Reply with the word done. {model.cron_marker}",
@@ -310,11 +351,17 @@ def run(column: str, root: Path) -> SimpleNamespace:
             assert not model.cron_calls, "premise: the job ran before it was due"
 
             o.up = inst.update()
+            # Still mid-turn here: the gateway must be the one that started it, its restart pending.
+            o.old_alive_after_update = inst.host.alive(o.old_pid)
             o.sha_after = inst.sha()
             o.layout_after = {rel: (inst.checkout / rel).is_file() for rel in X.NEXT_MOVE}
 
-            o.ident = X.settle_gateway(inst, o.old_pid)
+            # The held worker has now spanned the whole update. A non-forced update never interrupts
+            # live work (#155532): the gateway stays up with its restart pending and relaunches on
+            # the new commit once that worker finishes, so let it finish before looking for the
+            # relaunched gateway.
             model.release.set()
+            o.ident = X.settle_gateway(inst, o.old_pid)
             o.chat_after = X.chat(inst.port, "hello after the update") if o.ident else (0, "")
             o.card2 = create_card(inst, "created after the update")
 
@@ -351,7 +398,8 @@ def run(column: str, root: Path) -> SimpleNamespace:
             time.sleep(2)  # let the pid-file watch see what the status probes did
         o.pid_history = watch.history
         o.relaunch = X.relaunch_verdict(inst, o.old_pid, o.boots, o.ident, o.up)
-        o.restart_wait = X.restart_wait_verdict(inst)
+        o.restart_pending = X.restart_pending_verdict(o.up.stdout + o.up.stderr, o.old_pid, o.held_session or "?")
+        o.relaunch_boot = gateway_boot_time(inst, o.ident["pid"]) if o.ident else None
         o.pid_file = X.pid_file_verdict(inst, o.ident["pid"], watch.history) if o.ident else "no gateway"
         o.dash_listener = listener_pid(inst, o.dash_port)
         o.dash_roots = dashboards(inst)
@@ -369,6 +417,9 @@ def run(column: str, root: Path) -> SimpleNamespace:
         card_log = {t: next((p.read_text(errors="replace") for p in inst.hermes_home.rglob(f"{t}.log")), "")
                     for t in (o.card1, o.card2)}
         # Workers spawned after the update: every run of the new card, and every re-run of the in-flight one.
+        o.held_worker_first_log = _first_run_segment(card_log[o.card1])
+        errors_log = inst.hermes_home / "logs" / "errors.log"
+        o.errors_log = errors_log.read_text(errors="replace") if errors_log.is_file() else ""
         o.post_update_worker_logs = "\n".join(_run_segments(card_log[o.card2]) + _run_segments(card_log[o.card1])[1:])
         inst.logs.append(restart_log)
         # bwrap keeps the caller's cgroup: the sandbox's processes (the dashboard too) live in ours.
@@ -413,10 +464,26 @@ class HandoffProperties:
             assert fleet.layout_after == {old: False, new: True}, (
                 f"NEXT moved {old} to {new}; the checkout has {fleet.layout_after}\n{fleet.diag}")
 
-    def test_restart_wait_ends_within_its_cap(self, fleet):
-        """A gateway that will not drain is stopped at ``agent.restart_after_turn_timeout``: the update
-        moves on in minutes and the report names what held it, instead of the job timing out."""
-        assert not fleet.restart_wait, f"{fleet.restart_wait}\n{fleet.diag}"
+    def test_update_leaves_busy_gateway_pending_and_relaunches_after_the_work(self, fleet):
+        """#155532: a normal update never stops live work on a timer. While the held kanban worker runs,
+        ``hermes update`` leaves the gateway running, reports its restart as pending and names the
+        worker's managed session as what it waits on; once that worker finishes, the gateway
+        relaunches on the new commit."""
+        o = fleet
+        if not X.restarts_when_idle(o.column):
+            pytest.skip(f"the {o.column} gateway predates restart-when-idle (#155532): its own cap stops the wait")
+        assert o.held_session, f"premise: no owner_admitted session for the held card {o.card1}\n{o.diag}"
+        assert o.old_alive_after_update, (f"the update stopped gateway PID {o.old_pid} while its kanban worker was "
+                                          f"still mid-turn\n{o.diag}")
+        assert not o.restart_pending, f"{o.restart_pending}\n{o.diag}"
+        self._relaunched(o)
+        done = [r for r in o.runs[o.card1] if r["outcome"] == "completed"]
+        assert done, f"the held worker never completed: runs {o.runs[o.card1]}\n{o.diag}"
+        with known_gate(WORKER_HANDOFF_GATES, o.column):
+            assert len(o.runs[o.card1]) == 1, f"{worker_handoff_verdict(o)}\n{o.diag}"
+        assert o.relaunch_boot is not None and o.relaunch_boot >= done[0]["ended_at"] - 1, (
+            f"the gateway relaunched (boot {o.relaunch_boot}) before the held worker finished "
+            f"(ended {done[0]['ended_at']})\n{o.diag}")
 
     def test_gateway_is_relaunched_once_on_the_new_commit(self, fleet):
         o = fleet
@@ -506,3 +573,31 @@ def cron_verdict(o) -> str:
         return (f"the job due mid-update fired into the update swap window and failed importing "
                 f"({o.cron_error[:240]}); it never reached the provider")
     return f"the job due mid-update ran {n} times" + (f" (last error: {o.cron_error[:240]})" if o.cron_error else "")
+
+
+def _has_tool_executor_import_trace(errors_log: str, session_id: str, name: str, module: str) -> bool:
+    """True when ``errors_log`` has a traceback for ``session_id`` importing ``name`` from ``module`` via
+    ``agent/tool_executor.py``."""
+    needle = f"ImportError: cannot import name '{name}' from '{module}'"
+    tag = f"[{session_id}]"
+    for record in re.split(r"(?m)^(?=\d{4}-\d{2}-\d{2} )", errors_log):
+        if tag in record and "agent/tool_executor.py" in record and needle in record:
+            return True
+    return False
+
+
+def worker_handoff_verdict(o) -> str:
+    """Why the held worker did not finish in a single run, in words a gate can key on."""
+    first = o.runs[o.card1][0] if o.runs[o.card1] else {}
+    first_log = o.held_worker_first_log or ""
+    if first.get("outcome") == "crashed":
+        m = _CANNOT_IMPORT.search(first_log)
+        sid = re.search(r"(?m)^Session:\s*(\S+)", first_log)
+        if m:
+            name, module = m.group(1), m.group(2)
+            inline = "agent/tool_executor.py" in first_log and f"ImportError: {m.group(0)}" in first_log
+            correlated = bool(sid) and _has_tool_executor_import_trace(o.errors_log or "", sid.group(1), name, module)
+            if inline or correlated:
+                return (f"the held worker crashed importing across the update swap window "
+                        f"({m.group(0)}); runs {o.runs[o.card1]}")
+    return f"the held worker was interrupted instead of waited for: runs {o.runs[o.card1]}"

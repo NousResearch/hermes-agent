@@ -28,12 +28,24 @@ from agent.secret_sources._cache import (
 )
 from agent.secret_sources.base import (
     ErrorKind, FetchResult, SecretSource, classify_cli_error, coerce_float,
-    is_valid_env_name as _is_valid_env_name, get_source_environment, run_cli, source_child_env,
+    is_valid_env_name as _is_valid_env_name, build_minimal_provider_env, get_source_environment, run_cli,
 )
 
 logger = logging.getLogger(__name__)
 
+# bws's global env options (besides the token, which callers pass explicitly).
+# BWS_CONFIG_FILE / BWS_PROFILE can select a self-hosted server; dropping them
+# would send the token to the default (US Cloud) endpoint instead.
+BWS_ENV_ALLOW = ("BWS_SERVER_URL", "BWS_CONFIG_FILE", "BWS_PROFILE")
+
 _BWS_RUN_TIMEOUT = 30
+
+# Rate-limit retry: gateways of several profiles share one machine account and
+# start together, so Bitwarden answers the burst with "429 ... Try again in Ns"
+# (#126831). Bounded retries honour that hint instead of failing the profile.
+_BWS_RATE_LIMIT_RETRIES = 2
+_RETRY_AFTER_RE = re.compile(r"try again in (\d+)\s*s", re.IGNORECASE)
+_BWS_RETRY_MAX_DELAY = 5.0
 
 # <hermes_home>/bws_cache.json holds only secret VALUES (never the access
 # token); kept out of .env so users editing .env don't commit BSM-sourced secrets.
@@ -162,20 +174,61 @@ def apply_server_url_to_env(env: dict[str, str], server_url: str) -> Optional[st
     return None
 
 
-# First matching rule wins. The BSM identity endpoint rejects a revoked /
-# expired machine-account token with an OAuth-style
-# `[400 Bad Request] {"error":"invalid_client"}`, hence those AUTH tokens.
+# HTTP failures classify on bws's status field alone: the SDK reports a server
+# answer as `[<code> <reason>]` at the start of a cause ("...from server: [429 Too
+# Many Requests] {...}"). Response bodies, request ids, URLs and retry hints are
+# free text, so no number or phrase inside them may change the kind: a
+# `[503 ...] request-id abc-403-def` stays NETWORK, a 429 body that mentions the
+# access token stays RATE_LIMITED.
+# Auth statuses outrank transient ones because RATE_LIMITED, TIMEOUT and NETWORK
+# may be answered from the stale cache: a chain that also carries an auth reject
+# must fail closed instead of serving last-good secrets over a revoked token. The
+# BSM identity endpoint rejects a revoked / expired machine-account token with an
+# OAuth-style `[400 Bad Request] {"error":"invalid_client"}`, hence 400. The burst
+# answer to profiles sharing one machine account is `[429 Too Many Requests] ...
+# Try again in 1s` (#126831); a 5xx is as transient as a DNS blip.
+_BWS_HTTP_STATUS = re.compile(r"(?:^|[:;]\s*)\[(\d{3})(?=[ \]])", re.MULTILINE)
+_BWS_STATUS_RULES = (
+    (ErrorKind.AUTH_FAILED, lambda code: code in (400, 401, 403)),
+    (ErrorKind.RATE_LIMITED, lambda code: code == 429),
+    (ErrorKind.NETWORK, lambda code: 500 <= code <= 599),
+)
+
+# Text rules apply only to a chain without a classified status (local and
+# transport failures); first matching rule wins.
 _BWS_ERROR_RULES = (
-    (ErrorKind.TIMEOUT, ("timed out",)),
     (ErrorKind.BINARY_MISSING, ("binary not available", "failed to invoke")),
-    (ErrorKind.AUTH_FAILED, ("unauthorized", "invalid token", "access token", "401", "403",
-                             "invalid_client", "invalid_grant", "400 bad request")),
+    (ErrorKind.AUTH_FAILED, ("unauthorized", "invalid token", "access token",
+                             "invalid_client", "invalid_grant")),
+    (ErrorKind.RATE_LIMITED, ("too many requests", "slow down", "rate limit")),
+    (ErrorKind.TIMEOUT, ("timed out",)),
     (ErrorKind.NETWORK, ("network", "connection", "resolve", "download", "dns")),
 )
 
 
+class BwsCommandError(RuntimeError):
+    """A failed ``bws`` run. The message carries a display-length excerpt; ``detail``
+    keeps the WHOLE error summary, which classification and the retry hint read."""
+
+    def __init__(self, message: str, detail: str) -> None:
+        super().__init__(message)
+        self.detail = detail
+
+
 def _classify_bws_error(message: str) -> ErrorKind:
+    codes = {int(code) for code in _BWS_HTTP_STATUS.findall(message)}
+    for kind, matches in _BWS_STATUS_RULES:
+        if any(matches(code) for code in codes):
+            return kind
     return classify_cli_error(message, _BWS_ERROR_RULES)
+
+
+def _bws_error_detail(exc: BaseException) -> str:
+    return exc.detail if isinstance(exc, BwsCommandError) else str(exc)
+
+
+def _bws_error_kind(exc: BaseException) -> ErrorKind:
+    return _classify_bws_error(_bws_error_detail(exc))
 
 
 # --- Binary discovery + lazy install ----------------------------------------
@@ -280,6 +333,31 @@ def _read_encrypted_disk_cache(*, cache_key: _CacheKey, access_token: str, max_a
 # --- Secret fetch -----------------------------------------------------------
 
 
+def _fetch_with_rate_limit_retry(
+    bws: Path, access_token: str, project_id: str, server_url: str,
+) -> tuple[dict[str, str], list[str]]:
+    """One ``bws secret list`` with bounded retries on server-side 429s.
+
+    A RATE_LIMITED failure sleeps per the server's "Try again in Ns" hint
+    (capped at ``_BWS_RETRY_MAX_DELAY``) and retries up to
+    ``_BWS_RATE_LIMIT_RETRIES`` times; any other failure raises immediately,
+    and an exhausted budget re-raises so the stale-cache fallback can apply.
+    """
+    for attempt in range(_BWS_RATE_LIMIT_RETRIES + 1):
+        try:
+            return _run_bws_list(bws, access_token, project_id, server_url)
+        except RuntimeError as exc:
+            if (attempt >= _BWS_RATE_LIMIT_RETRIES
+                    or _bws_error_kind(exc) != ErrorKind.RATE_LIMITED):
+                raise
+            match = _RETRY_AFTER_RE.search(_bws_error_detail(exc))
+            delay = min(float(match.group(1)) + 0.5, _BWS_RETRY_MAX_DELAY) if match else 1.0
+            logger.warning("bws rate-limited (attempt %d/%d), retrying in %.1fs",
+                           attempt + 1, _BWS_RATE_LIMIT_RETRIES + 1, delay)
+            time.sleep(delay)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def fetch_bitwarden_secrets(
     *, access_token: str, project_id: str, binary: Optional[Path] = None,
     cache_ttl_seconds: float = 300, use_cache: bool = True, server_url: str = "",
@@ -292,9 +370,11 @@ def fetch_bitwarden_secrets(
     and ``server_url`` are validated first (:func:`validate_project_id`,
     :func:`validate_server_url`). With
     ``encrypted_cache_enabled`` fresh entries are written AES-GCM encrypted and a
-    last-good entry may be served after NETWORK/TIMEOUT failures for up to
-    ``encrypted_cache_max_stale_seconds`` — independent of the fresh TTL, so
+    last-good entry may be served after NETWORK/TIMEOUT/RATE_LIMITED failures for
+    up to ``encrypted_cache_max_stale_seconds`` — independent of the fresh TTL, so
     ``cache_ttl_seconds: 0`` can coexist with a break-glass offline cache.
+    RATE_LIMITED failures are first retried with backoff (see
+    ``_fetch_with_rate_limit_retry``).
     Raises ``RuntimeError`` on fatal conditions (missing binary, auth failure,
     unparseable output); env_loader catches, the setup wizard lets it propagate.
     """
@@ -331,14 +411,15 @@ def fetch_bitwarden_secrets(
                            "`hermes secrets bitwarden setup`.")
 
     try:
-        secrets, warnings = _run_bws_list(bws, access_token, project_id, server_url)
+        secrets, warnings = _fetch_with_rate_limit_retry(bws, access_token, project_id, server_url)
     except RuntimeError as exc:
         # Stale fallback ONLY for transport failures — never AUTH_FAILED / INTERNAL,
         # where old secrets would mask a real problem (without it a fleet sharing
         # one project all stops on a network blip). With the encrypted cache on it
         # is the ONLY fallback (at-rest payload must never be plaintext); else the
         # plain DiskCache is read with ttl=inf, but only when the real TTL > 0.
-        if use_cache and _classify_bws_error(str(exc)) in (ErrorKind.NETWORK, ErrorKind.TIMEOUT):
+        if use_cache and _bws_error_kind(exc) in (
+                ErrorKind.NETWORK, ErrorKind.TIMEOUT, ErrorKind.RATE_LIMITED):
             stale = label = None
             if encrypted_cache_enabled:
                 stale = _read_encrypted(encrypted_cache_max_stale_seconds)
@@ -383,11 +464,10 @@ def _run_bws_list(bws: Path, access_token: str, project_id: str, server_url: str
     # `--` terminates option parsing so the project id can never be read as a
     # bws flag, whatever it contains. Matches `op read` in onepassword.py.
     cmd = [str(bws), "secret", "list", "--output", "json", "--", project_id]
-    # The bws child intentionally receives the access token; a profile-local
-    # fetch must not inherit sibling credentials (source_child_env).
-    env = source_child_env()
-    env["BWS_ACCESS_TOKEN"] = access_token
-    env.setdefault("NO_COLOR", "1")
+    # The bws child gets its access token and an allowlisted env, never the
+    # post-dotenv provider credentials (or, under multiplex, a sibling's).
+    env = build_minimal_provider_env(allow_env=BWS_ENV_ALLOW,
+                                     extra_env={"BWS_ACCESS_TOKEN": access_token})
     # Empty server_url keeps whatever BWS_SERVER_URL the shell already had (manual
     # overrides keep working), but only once it validates — see apply_server_url_to_env.
     env_warnings: list[str] = []
@@ -400,7 +480,7 @@ def _run_bws_list(bws: Path, access_token: str, project_id: str, server_url: str
 
     if proc.returncode != 0:
         err = _summarize_bws_stderr(proc.stderr or proc.stdout or "")
-        raise RuntimeError(f"bws exited {proc.returncode}: {err[:200]}")
+        raise BwsCommandError(f"bws exited {proc.returncode}: {err[:200]}", err)
 
     raw = proc.stdout.strip()
     if not raw:
@@ -454,7 +534,7 @@ class BitwardenSource(SecretSource):
             "project_id": {"description": "BSM project UUID", "default": ""},
             "cache_ttl_seconds": {"description": "Fresh disk+memory cache TTL; 0 disables fresh-cache reuse",
                                   "default": 300},
-            "encrypted_cache": {"description": "Encrypted last-good cache for network/timeout fallback",
+            "encrypted_cache": {"description": "Encrypted last-good cache for network/timeout/rate-limit fallback",
                                 "default": {"enabled": False, "max_stale_seconds": 0}},
             "override_existing": {"description": "BSM values overwrite .env/shell values", "default": True},
             "auto_install": {"description": "Auto-download the pinned bws binary", "default": True},
@@ -495,7 +575,7 @@ class BitwardenSource(SecretSource):
         except BitwardenConfigError as exc:  # refused before any spawn: not a token or network failure
             return result.fail(str(exc), ErrorKind.NOT_CONFIGURED)
         except RuntimeError as exc:
-            result.fail(str(exc), _classify_bws_error(str(exc)))
+            result.fail(str(exc), _bws_error_kind(exc))
             if result.error_kind == ErrorKind.AUTH_FAILED:  # say what the raw OAuth reject means first
                 result.error = ("Bitwarden rejected the machine-account access token "
                                 f"({access_token_env}) — it was likely revoked, expired, "

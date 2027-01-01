@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shutil
 import threading
@@ -187,34 +188,139 @@ def _store_lock(path: Path) -> Iterator[Callable[[], bool]]:
             _release(lock_dir, token)
 
 
-def _merge(current: Mapping[str, str], changes: Mapping[str, Optional[str]], seed: bool) -> dict[str, str]:
+_UNMERGEABLE = object()
+
+
+def _parse_json_container(raw: Optional[str]) -> object:
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return _UNMERGEABLE
+    return value if isinstance(value, (dict, list)) else _UNMERGEABLE
+
+
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _canonical_json(value: object) -> str:
+    raw = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    return _LONE_SURROGATE_RE.sub(lambda m: f"\\u{ord(m.group(0)):04x}", raw)
+
+
+def _same_json(left: object, right: object) -> bool:
+    return _canonical_json(left) == _canonical_json(right)
+
+
+def _rebase_list(base: list, theirs: list, mine: list) -> list:
+    base_keys = [_canonical_json(item) for item in base]
+    theirs_keys = [_canonical_json(item) for item in theirs]
+    mine_keys = [_canonical_json(item) for item in mine]
+    base_set = set(base_keys)
+    theirs_set = set(theirs_keys)
+    mine_set = set(mine_keys)
+
+    def reordered(keys: list[str], key_set: set[str]) -> bool:
+        return [k for k in keys if k in base_set] != [k for k in base_keys if k in key_set]
+
+    if reordered(theirs_keys, theirs_set) and not reordered(mine_keys, mine_set):
+        first, first_keys, second, second_keys = theirs, theirs_keys, mine, mine_keys
+    else:
+        first, first_keys, second, second_keys = mine, mine_keys, theirs, theirs_keys
+
+    removed = {k for k in base_set if k not in theirs_set or k not in mine_set}
+    merged = [item for item, k in zip(first, first_keys) if k not in removed]
+    merged_set = {k for k in first_keys if k not in removed}
+    return [*merged, *(item for item, k in zip(second, second_keys) if k not in merged_set and k not in base_set)]
+
+
+def _rebase_record(base: dict, theirs: dict, mine: dict) -> dict:
+    result = dict(theirs)
+    for name in dict.fromkeys((*base.keys(), *mine.keys())):
+        in_base = name in base
+        in_mine = name in mine
+        if in_base != in_mine or (in_base and not _same_json(base[name], mine[name])):
+            if in_mine:
+                result[name] = mine[name]
+            else:
+                result.pop(name, None)
+    return result
+
+
+def _rebase_write(base: Optional[str], theirs: Optional[str], mine: Optional[str]) -> Optional[str]:
+    """Mirror ``apps/shared/src/ui-preferences-merge.ts::rebaseWrite`` under the store lock."""
+    if theirs == base:
+        return mine
+    sides = (_parse_json_container(base), _parse_json_container(theirs), _parse_json_container(mine))
+    shape = next((side for side in sides if side is not None), None)
+    if shape is None or any(
+        side is _UNMERGEABLE or (side is not None and isinstance(side, list) != isinstance(shape, list))
+        for side in sides
+    ):
+        return mine
+    if isinstance(shape, list):
+        rebased: list | dict = _rebase_list(
+            sides[0] if isinstance(sides[0], list) else [],
+            sides[1] if isinstance(sides[1], list) else [],
+            sides[2] if isinstance(sides[2], list) else [],
+        )
+    else:
+        rebased = _rebase_record(
+            sides[0] if isinstance(sides[0], dict) else {},
+            sides[1] if isinstance(sides[1], dict) else {},
+            sides[2] if isinstance(sides[2], dict) else {},
+        )
+    if mine is None and len(rebased) == 0:
+        return None
+    return _canonical_json(rebased)
+
+
+def _merge(
+    current: Mapping[str, str],
+    changes: Mapping[str, Optional[str]],
+    seed: bool,
+    bases: Optional[Mapping[str, Optional[str]]] = None,
+) -> dict[str, str]:
     values = dict(current)
     for key, value in changes.items():
         if seed:
             # A client's first contact: fill what the store lacks, never overwrite or delete.
             if value is not None:
                 values.setdefault(key, value)
-        elif value is None:
+            continue
+        if value is None:
+            values.pop(key, None)
+            continue
+        next_value = _rebase_write(bases[key], values.get(key), value) if bases and key in bases else value
+        if next_value is None:
             values.pop(key, None)
         else:
-            values[key] = value
+            if len(next_value) > MAX_VALUE_CHARS:
+                raise PreferencesError(f"unsupported value for {key}")
+            values[key] = next_value
     return values
 
 
 def write_preferences(changes: Mapping[str, Optional[str]], *, seed: bool = False,
+                      bases: Optional[Mapping[str, Optional[str]]] = None,
                       path: Optional[Path] = None) -> dict:
     """Merge *changes* per key (``None`` deletes) and return the resulting snapshot.
 
     ``seed=True`` is a client's first contact with this store generation: it only adds the keys
     the store lacks (and creates no store from nothing), so a client that has data fills a store
     an empty client created and no client's values are overwritten or deleted.
+    ``bases`` carries the last value the caller knew for JSON list/record keys so concurrent
+    writes inside the poll/watcher interval 3-way rebase atomically under ``_store_lock``.
     """
     _validate(changes)
+    if bases:
+        _validate(bases)
     path = path or store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with _store_lock(path) as still_ours:
         current, corrupt = _read(path)
-        values = _merge(current["values"], changes, seed)
+        values = _merge(current["values"], changes, seed, bases=bases)
         if len(values) > MAX_KEYS or sum(len(k) + len(v) for k, v in values.items()) > MAX_TOTAL_CHARS:
             raise PreferencesError("preferences store is full")
         if values == current["values"] and (current["exists"] or not values):

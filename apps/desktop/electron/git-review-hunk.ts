@@ -8,7 +8,7 @@ import path from 'node:path'
 
 import { singleHunkPatch } from '../../shared/src/diff-hunks'
 
-import { gitFor } from './git-review-ops'
+import { gitFor, literalPathspec, requireGit } from './git-review-ops'
 import { resolveRequestedPathForIpc } from './hardening'
 
 export type ReviewHunkAction = 'revert' | 'stage' | 'unstage'
@@ -31,7 +31,7 @@ async function reviewHunk(repoPath, filePath, hunk, action: ReviewHunkAction, gi
   }
 
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review hunk' })
-  const git = gitFor(cwd, gitBin)
+  const git = gitFor(cwd, requireGit(gitBin))
 
   // Fixed a/ b/ prefixes: `git apply` strips one level, whatever diff.noprefix
   // or diff.mnemonicPrefix the user configured for the displayed diff.
@@ -43,7 +43,7 @@ async function reviewHunk(repoPath, filePath, hunk, action: ReviewHunkAction, gi
     '--dst-prefix=b/',
     ...(action === 'unstage' ? ['--cached'] : []),
     '--',
-    filePath
+    literalPathspec(filePath)
   ])
 
   const patch = singleHunkPatch(diff, hunk)

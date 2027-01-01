@@ -1,9 +1,10 @@
-import { Command as CommandPrimitive } from 'cmdk'
+import { Command as CommandPrimitive, useCommandState } from 'cmdk'
 import * as React from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { usePointerQuiet } from '@/components/ui/keyboard-first'
 import { menuItemClass } from '@/components/ui/menu'
+import { useI18n } from '@/i18n'
 import { SearchIcon } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
@@ -13,6 +14,51 @@ type CommandVariant = 'default' | 'menu'
 // `menu` is a picker list inside `<PopoverContent variant="menu">`: the parts
 // read the DropdownMenu/Select rows, so a combobox looks like every other menu.
 const CommandVariantContext = React.createContext<CommandVariant>('default')
+
+interface CommandIds {
+  activeId?: string
+  listId?: string
+}
+
+/** The ids of the list and of its highlighted row, read from the page after each change. cmdk makes both itself
+ *  (an `id` passed to its parts is overwritten), and the active id it publishes on its own input moves only with
+ *  the arrow keys: a list that just opened or was just filtered shows a row Enter takes that it never names. */
+function useCommandIds(root: () => Element | null | undefined): CommandIds {
+  const value = useCommandState(state => state.value)
+  const search = useCommandState(state => state.search)
+  const count = useCommandState(state => state.filtered.count)
+  const [ids, setIds] = React.useState<CommandIds>({})
+  const rootRef = React.useRef(root)
+
+  React.useLayoutEffect(() => {
+    rootRef.current = root
+  })
+
+  React.useLayoutEffect(() => {
+    const command = rootRef.current()
+    const activeId = command?.querySelector('[cmdk-item][aria-selected="true"]')?.id
+    const listId = command?.querySelector('[cmdk-list]')?.id
+
+    setIds(current => (current.activeId === activeId && current.listId === listId ? current : { activeId, listId }))
+  }, [count, search, value])
+
+  return ids
+}
+
+/** For a text field that drives a `<Command>` from outside it: reports the ids the field has to name. */
+function CommandIdsReporter({
+  onChange,
+  root
+}: {
+  onChange: (ids: CommandIds) => void
+  root: React.RefObject<HTMLElement | null>
+}) {
+  const ids = useCommandIds(() => root.current)
+
+  React.useLayoutEffect(() => onChange(ids), [ids, onChange])
+
+  return null
+}
 
 function Command({
   className,
@@ -41,6 +87,22 @@ interface CommandInputProps extends React.ComponentProps<typeof CommandPrimitive
 
 function CommandInput({ className, right, ...props }: CommandInputProps) {
   const variant = React.useContext(CommandVariantContext)
+  const wrapperRef = React.useRef<HTMLDivElement>(null)
+  const { activeId } = useCommandIds(() => wrapperRef.current?.closest('[cmdk-root]'))
+
+  // cmdk names its input after a label element that is empty unless `<Command label>` is given, which leaves the
+  // field with no name at all. Rendering the input ourselves (`asChild`) keeps cmdk's wiring and lets the caller's
+  // own label, else the placeholder, name it.
+  const field = (inputClass: string) => (
+    <CommandPrimitive.Input asChild className={cn(inputClass, className)} data-slot="command-input" {...props}>
+      <input
+        aria-activedescendant={activeId}
+        aria-label={props['aria-label'] ?? props.placeholder}
+        aria-labelledby={props['aria-labelledby']}
+        spellCheck={props.spellCheck ?? false}
+      />
+    </CommandPrimitive.Input>
+  )
 
   if (variant === 'menu') {
     // Same row as DropdownMenuSearch + its hairline: no icon, no box.
@@ -48,16 +110,11 @@ function CommandInput({ className, right, ...props }: CommandInputProps) {
       <div
         className="mb-1 flex items-center gap-2 border-b border-(--ui-stroke-tertiary) px-2 py-1.5 has-[>input:focus]:border-ring"
         data-slot="command-input-wrapper"
+        ref={wrapperRef}
       >
-        <CommandPrimitive.Input
-          className={cn(
-            'h-4 w-full bg-transparent text-xs leading-none text-foreground focus:outline-hidden forced-colors:focus:-outline-offset-2 placeholder:text-(--ui-text-tertiary) disabled:cursor-not-allowed disabled:opacity-50',
-            className
-          )}
-          data-slot="command-input"
-          spellCheck={false}
-          {...props}
-        />
+        {field(
+          'h-4 w-full bg-transparent text-xs leading-none text-foreground focus:outline-hidden forced-colors:focus:-outline-offset-2 placeholder:text-(--ui-text-tertiary) disabled:cursor-not-allowed disabled:opacity-50'
+        )}
         {right}
       </div>
     )
@@ -67,22 +124,19 @@ function CommandInput({ className, right, ...props }: CommandInputProps) {
     <div
       className="flex h-11 items-center gap-2 border-b border-border px-3 has-[>input:focus]:border-ring"
       data-slot="command-input-wrapper"
+      ref={wrapperRef}
     >
       <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
-      <CommandPrimitive.Input
-        className={cn(
-          'flex h-10 w-full rounded-md bg-transparent py-3 text-sm focus:outline-hidden forced-colors:focus:-outline-offset-2 placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50',
-          className
-        )}
-        data-slot="command-input"
-        {...props}
-      />
+      {field(
+        'flex h-10 w-full rounded-md bg-transparent py-3 text-sm focus:outline-hidden forced-colors:focus:-outline-offset-2 placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50'
+      )}
       {right}
     </div>
   )
 }
 
 function CommandList({ className, ...props }: React.ComponentProps<typeof CommandPrimitive.List>) {
+  const { t } = useI18n()
   const variant = React.useContext(CommandVariantContext)
   // cmdk selects on pointer-enter, so a list that opens under a parked cursor —
   // or re-flows under one as the query narrows — hands the selection to
@@ -99,6 +153,7 @@ function CommandList({ className, ...props }: React.ComponentProps<typeof Comman
         className
       )}
       data-slot="command-list"
+      label={t.common.suggestions}
       {...props}
     />
   )
@@ -152,11 +207,18 @@ function CommandSeparator({ className, ...props }: React.ComponentProps<typeof C
   )
 }
 
-function CommandItem({ className, ...props }: React.ComponentProps<typeof CommandPrimitive.Item>) {
+interface CommandItemProps extends React.ComponentProps<typeof CommandPrimitive.Item> {
+  /** The row is the field's current value (it wears `CommandItemCheck`). `aria-selected` is taken: cmdk uses it
+   *  for the highlighted row. */
+  checked?: boolean
+}
+
+function CommandItem({ checked, className, ...props }: CommandItemProps) {
   const variant = React.useContext(CommandVariantContext)
 
   return (
     <CommandPrimitive.Item
+      aria-checked={checked || undefined}
       className={cn(
         variant === 'menu'
           ? cn(
@@ -192,6 +254,8 @@ export {
   Command,
   CommandEmpty,
   CommandGroup,
+  type CommandIds,
+  CommandIdsReporter,
   CommandInput,
   CommandItem,
   CommandItemCheck,

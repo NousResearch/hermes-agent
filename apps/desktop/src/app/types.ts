@@ -229,6 +229,9 @@ export interface ClientSessionState {
   /** The owner admission stamped on that message.start (null: unstamped): with `turnAnchorId`, where
    *  each admission's turn begins in `messages` (a live voice request's reply window). */
   turnAnchorAdmissionId?: null | string
+  /** Rows of messages this window sent that wait behind the live turn, which another client started
+   *  first: that turn is drawn above them (use-message-stream/waiting-sends.ts). */
+  waitingSendIds?: string[]
   failedTurnMessageId?: null | string
   /** A blocking clarify prompt is waiting on the user for this session. Drives
    *  the sidebar "needs input" indicator; cleared when the turn resumes/ends. */

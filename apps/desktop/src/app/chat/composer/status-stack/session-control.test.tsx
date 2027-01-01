@@ -247,7 +247,7 @@ describe('ComposerStatusStack session-control UI', () => {
     fireEvent.click(screen.getByRole('button', { name: /Goal active/ }))
     expect(screen.getByText('Incoming goal')).toBeTruthy()
     expect(screen.queryByText('Obsolete legacy goal')).toBeNull()
-    expect(screen.queryByRole('button', { name: /loop actions/i })).toBeNull()
+    expect(screen.queryByRole('group', { name: /loop actions/i })).toBeNull()
     expectGoalActionsDisabled(true)
     fireEvent.contextMenu(screen.getByRole('button', { name: /Goal active/ }))
     const previewMenuItems = await screen.findAllByRole('menuitem')
@@ -534,36 +534,45 @@ describe('ComposerStatusStack session-control UI', () => {
     expect(screen.queryByText('Legacy Goal Title')).toBeNull()
   })
 
-  // 11. loop pause/resume/stop calls exact action
-  it('calls loop.pause when pause loop is clicked', async () => {
-    mockRunSessionControlAction.mockResolvedValue({
-      type: 'exec',
-      output: 'Paused loop',
-      notice: null,
-      message: null,
-      display: null
-    })
-
+  // 11. loop and heartbeat actions are one click away in the bar, by state
+  it.each([
+    ['loop', 'active', ['Pause loop', 'Stop loop'], 'loop.pause'],
+    ['loop', 'paused', ['Resume loop', 'Stop loop'], 'loop.resume'],
+    ['loop', 'done', ['Dismiss loop'], 'loop.stop'],
+    ['heartbeat', 'active', ['Pause heartbeat', 'Clear heartbeat'], 'heartbeat.pause'],
+    ['heartbeat', 'paused', ['Resume heartbeat', 'Clear heartbeat'], 'heartbeat.resume']
+  ] as const)('runs a %s (%s) action straight from its bar', async (kind, status, labels, action) => {
+    mockRunSessionControlAction.mockResolvedValue({ type: 'exec', output: '', notice: null, message: null, display: null })
     $sessionControlBySession.set({
       [SID]: mockEntry({
         snapshot: sampleSnapshot({
           goal: null,
-          loop: sampleLoop({ status: 'active' })
+          ...(kind === 'loop'
+            ? { loop: sampleLoop({ status }) }
+            : { heartbeat: sampleHeartbeat({ status: status as SessionControlHeartbeat['status'] }) })
         })
       })
     })
 
     renderStack()
 
-    const loopMenuTrigger = screen.getByRole('button', { name: /loop actions/i })
-    fireEvent.click(loopMenuTrigger)
+    const buttons = within(screen.getByRole('group', { name: new RegExp(`${kind} actions`, 'i') })).getAllByRole('button')
+    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(labels)
+    fireEvent.click(buttons[0])
 
-    const pauseItem = await screen.findByRole('menuitem', { name: /pause loop/i })
-    fireEvent.click(pauseItem)
+    await waitFor(() => expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, action, undefined))
+  })
 
-    await waitFor(() => {
-      expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'loop.pause', undefined)
-    })
+  it('asks before stopping a loop from its bar', async () => {
+    $sessionControlBySession.set({ [SID]: mockEntry({ snapshot: sampleSnapshot({ goal: null, loop: sampleLoop() }) }) })
+    renderStack()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop loop' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop loop' }))
+
+    await waitFor(() => expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'loop.stop', undefined))
   })
 
   // 12. heartbeat interval/next/fire count and controls

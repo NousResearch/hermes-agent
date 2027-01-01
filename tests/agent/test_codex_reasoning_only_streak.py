@@ -74,6 +74,33 @@ def test_reasoning_only_streak_reaches_fallback_with_one_grace_call(monkeypatch,
     assert agent._budget_grace_call is False
 
 
+def test_lock_defer_on_fallback_does_not_refund_a_completed_iteration(monkeypatch):
+    agent = _build_agent(monkeypatch)
+    agent.compression_enabled = True
+    agent.context_compressor.context_length = 262_144
+    agent.context_compressor.threshold_tokens = 196_608
+    agent.max_iterations = 3
+    agent.iteration_budget = run_agent.IterationBudget(3)
+    calls = _spy_fallback(agent, monkeypatch)
+    api_calls = _drive(agent, monkeypatch, [
+        _codex_reasoning_only_response(encrypted_content=token) for token in ("enc_a", "enc_b", "enc_c")
+    ] + [_codex_message_response("Unexpected fallback call.")])
+
+    def busy(messages, system_message, **kwargs):
+        agent._compression_skipped_due_to_lock = True
+        return messages, system_message
+
+    monkeypatch.setattr(agent, "_compress_context", busy)
+    monkeypatch.setattr("agent.turn_request_assembly.anchored_context_tokens",
+                        lambda *_: 264_936 if calls else 100)
+    result = agent.run_conversation("keep thinking")
+
+    assert calls == [FailoverReason.incomplete_response]
+    assert result["compression_deferred"] is True
+    assert result["api_calls"] == api_calls["n"] == 3
+    assert agent.iteration_budget.used == 3
+
+
 def test_visible_partial_resets_reasoning_only_streak(monkeypatch):
     agent = _build_agent(monkeypatch)
     agent.max_iterations = 6

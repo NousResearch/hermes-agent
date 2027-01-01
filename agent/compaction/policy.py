@@ -194,6 +194,7 @@ _POLICY_INT_FLOORS: dict[str, int] = {
 # never mistaken for the window.
 _MODEL_VALUE = r"\s*(?:is\s*)?[:=(]?\s*(\d{4,})"
 _MODEL_LEN = ("max_model_len" + _MODEL_VALUE, "maximum model length" + _MODEL_VALUE)
+_PROMPT_WINDOW = r"\bthe prompt does not fit: it is \d+ tokens and the context is (\d{4,8})\b(?![.,]\d)"
 _QUOTA_WORDS = re.compile(r"\b(?:output\s+(?:limits?|tokens?)|tokens?\s*(?:per\s+minute|/\s*min(?:ute)?)|tpm)\b")
 _Q_VALUE = r"\s*(?:(?:is|of)\s*)?[:=]?\s*(\d{4,8})\b"
 _Q_MAXIMUM = r"\bmax(?:imum)?\s+context(?:\s+(?:length|size|window|limit))?"
@@ -202,9 +203,10 @@ _Q_END = r"(?=\s*(?:$|[.;,\n]))"
 _STATED_WITH_QUOTA = tuple(re.compile(p) for p in (*_MODEL_LEN, *(
     _Q_MAXIMUM + _Q_VALUE, r"\bcontext\s+limit" + _Q_VALUE,
     r"(?:^|[.:;,\n])\s*(?:model\s+)?context\s+window" + _Q_VALUE,
-    _Q_PROMPT + _Q_MAXIMUM + _Q_END, _Q_PROMPT + r"(?P<bare>max(?:imum)?)" + _Q_END,
+    _PROMPT_WINDOW + _Q_END, _Q_PROMPT + _Q_MAXIMUM + _Q_END, _Q_PROMPT + r"(?P<bare>max(?:imum)?)" + _Q_END,
 )))
 _STATED = tuple(re.compile(p) for p in (*_MODEL_LEN, *(
+    _PROMPT_WINDOW,
     r"(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})",
     r"context\s*(?:length|size|window)\s*(?:is|of|:)?\s*(\d{4,})",
     r"(\d{4,})\s*(?:token)?\s*(?:context|limit)",

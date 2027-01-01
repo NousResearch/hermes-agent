@@ -541,7 +541,7 @@ def test_a_refused_fit_writes_nothing(case: Any) -> None:
 
 @settings(max_examples=300, deadline=None)
 @given(prompt=st.integers(1_000, 9_999_999), maximum=st.integers(1_000, 9_999_999), out=st.integers(1, 99_999),
-       commas=st.booleans(), wording=st.integers(0, 3))
+       commas=st.booleans(), wording=st.integers(0, 4))
 def test_the_quoted_prompt_size_is_the_prompt_never_the_maximum(
         prompt: int, maximum: int, out: int, commas: bool, wording: int) -> None:
     from agent.turn_overflow import _quoted_prompt_tokens
@@ -553,6 +553,7 @@ def test_the_quoted_prompt_size_is_the_prompt_never_the_maximum(
         f"This model's maximum context length is {maximum} tokens. However, your messages resulted in {n} tokens.",
         f"This model's maximum context length is {maximum} tokens. However, you requested {prompt + out} tokens "
         f"({n} in the messages, {out} in the completion).",
+        f"the prompt does not fit: it is {prompt} tokens and the context is {maximum}",
     )[wording]
     assert _quoted_prompt_tokens(message) == prompt
     assert _quoted_prompt_tokens(f"This model's maximum context length is {maximum} tokens.") == 0

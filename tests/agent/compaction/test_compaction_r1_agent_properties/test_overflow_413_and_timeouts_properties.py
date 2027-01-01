@@ -229,7 +229,8 @@ def _usage_less_answer(text: str) -> Raw:
 @_slow(1)
 @example(kind="413_vision")
 @example(kind="400_limit")
-@given(kind=st.sampled_from(["413_vision", "400_limit"]))
+@example(kind="400_prompt")
+@given(kind=st.sampled_from(["413_vision", "400_limit", "400_prompt"]))
 def test_provider_overflow_recovers_the_turn(_llm: FakeLLMServer, kind: str) -> None:
     """A 413 that compression cannot shrink (too few rows) strips the retained vision payload and retries with the
     text kept. A context-length 400 naming a smaller window
@@ -238,7 +239,8 @@ def test_provider_overflow_recovers_the_turn(_llm: FakeLLMServer, kind: str) -> 
     vision = kind == "413_vision"
     _configure(_llm, model_extra="  supports_vision: true\n" if vision else "")
     events: list = []
-    first = Raw(_TOO_LARGE, status=413) if vision else Error(400, _LIMIT_400)
+    limit = "the prompt does not fit: it is 271877 tokens and the context is 262144" if kind == "400_prompt" else _LIMIT_400
+    first = Raw(_TOO_LARGE, status=413) if vision else Error(400, limit)
     answer = "Recovered after image eviction" if vision else "Recovered without usage metadata"
     _llm.reset(script=[first, Text(answer) if vision else _usage_less_answer(answer)], aux=_aux(events))
     history = [] if vision else _history(30, 3_000)

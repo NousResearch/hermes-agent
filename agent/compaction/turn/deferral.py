@@ -74,6 +74,11 @@ def wait_out_running_compaction(agent: Any) -> bool:
     return True
 
 
+def _restore_iteration(agent: Any, state: Any) -> None:
+    state.api_call_count = take_back_iteration(agent, state._iteration_start, state._iteration_budget_charged)
+    state._iteration_budget_charged = False
+
+
 def resume_after_compaction(agent: Any, state: Any, result: dict[str, Any]) -> bool:
     """True when the turn that ended with *result* should run its next iteration instead: it deferred to another
     path's compaction, and that one has finished (or the user pressed Stop, which the iteration start handles)."""
@@ -87,13 +92,28 @@ def resume_after_compaction(agent: Any, state: Any, result: dict[str, Any]) -> b
     if not wait_out_running_compaction(agent):
         return False
     # The next iteration makes the call this one got no answer for (a refused unsent request has its charge back).
-    state.api_call_count = take_back_iteration(agent, state._iteration_start, state._iteration_budget_charged)
-    state._iteration_budget_charged = False
+    _restore_iteration(agent, state)
     return True
 
 
 def resume_deferred_preflight(agent: Any, state: Any, verdict: Any) -> Any:
     """The preflight *verdict*, turned into ``continue`` when the turn it ended may go on."""
-    if verdict.action == "return" and resume_after_compaction(agent, state, verdict.result):
+    if verdict.action == "defer_unsent":
+        if resume_after_compaction(agent, state, {"compression_deferred_reason": "lock"}):
+            verdict.action = "continue"
+            return verdict
+
+        # No retry left. Only now hand back the corrections the model never saw.
+        from agent.conversation_loop import _compression_deferred_result
+        from agent.interrupt_control import take_back_undispatched_steers
+        from agent.turn_finalizer import _settle_leftover_steer
+
+        _restore_iteration(agent, state)
+        take_back_undispatched_steers(agent, state.messages)
+        agent._persist_session(state.messages, state.conversation_history)
+        verdict.action = "return"
+        verdict.result = _compression_deferred_result(agent, state.messages, state.api_call_count)
+        _settle_leftover_steer(agent, verdict.result)
+    elif verdict.action == "return" and resume_after_compaction(agent, state, verdict.result):
         verdict.action, verdict.result = "continue", None
     return verdict

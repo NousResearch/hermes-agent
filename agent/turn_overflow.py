@@ -601,6 +601,7 @@ def _refused_recovery(st: _Recovery, decision: GuardDecision) -> Optional[Overfl
 # limit: N + K > M", OpenAI "your messages resulted in N tokens" and "(N in the messages, K in the completion)",
 # llama.cpp "request (N tokens) exceeds the available context size (M tokens)".
 _QUOTED_PROMPT_TOKENS = tuple(re.compile(p) for p in (
+    r"\bthe prompt does not fit: it is (\d{1,9}) tokens and the context is \d+\b",
     r"\bprompt\s+(?:is\s+)?too\s+long\s*:\s*(\d[\d,]*)\s+tokens?\s*>",
     r"\binput\s+length\s+and\s+`?max_tokens`?\s+exceed\s+context\s+limit\s*:\s*(\d[\d,]*)\s*\+",
     r"\bmessages\s+resulted\s+in\s+(\d[\d,]*)\s+tokens?\b",

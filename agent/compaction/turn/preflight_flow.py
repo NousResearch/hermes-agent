@@ -174,11 +174,12 @@ class PreflightGateVerdict:
     """``action``: ``"fallthrough"`` (make the API call), ``"continue"`` (window grown or
     history compacted — the call/budget was refunded, re-enter the turn loop and
     re-measure), ``"break"`` (turn ends: compression timeout or non-actionable compaction
-    handoff — ``final_response``/``failed``/``_turn_exit_reason`` set) or ``"return"``
+    handoff — ``final_response``/``failed``/``_turn_exit_reason`` set), ``"defer_unsent"``
+    (wait for another pass before returning an unsent turn), or ``"return"``
     (``result`` is the turn's result dict). The other fields are the loop locals the gate
     rebinds; ``_last_preflight_pressure`` is re-armed only by a compression pass."""
 
-    action: Literal["fallthrough", "continue", "break", "return"]
+    action: Literal["fallthrough", "continue", "break", "defer_unsent", "return"]
     pending_moa_prepared_request: Any
     messages: Any
     active_system_prompt: Any

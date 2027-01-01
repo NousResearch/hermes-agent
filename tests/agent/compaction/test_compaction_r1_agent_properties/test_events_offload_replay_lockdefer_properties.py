@@ -547,7 +547,8 @@ def test_merged_summary_keeps_the_carriers_native_blocks(llm, wire, tasks):
 # -- 4. a lock-contended overflow pass defers; a lock loser keeps the attempt ------------------------------------
 
 _SID = "lock-session"
-_RIVAL = "pid=4242:tid=1:agent=deadbeef:nonce=abcd1234"
+# A made-up PID can be reclaimed as dead when the turn appends its first message.
+_RIVAL = f"pid={os.getpid()}:tid=1:agent=deadbeef:nonce=abcd1234"
 _SKIP_LOG = "compression skipped: another path is compressing"
 
 
@@ -647,6 +648,42 @@ def _prefills(draw: st.DrawFn) -> list[Row]:
     for i in range(draw(st.integers(1, 3))):
         rows += [{"role": "user", "content": f"question {i}"}, {"role": "assistant", "content": f"answer {i}"}]
     return rows
+
+
+@pytest.mark.parametrize("pressure,window,provider_rejects", [
+    (264_936, 262_144, False),  # #170623
+    (262_144, 262_144, False),
+    (200_000, 262_144, False),
+    (264_936, 0, False),
+    (262_144, 262_144, True),
+])
+@_SLOW
+@given(prefill=_prefills())
+def test_lock_skip_defers_before_send_only_above_a_known_window(llm, pressure, window, provider_rejects, prefill):
+    with pytest.MonkeyPatch.context() as mp, _lock_world(llm, threshold=196_608) as (w, log):
+        mp.setattr("agent.compaction.turn.deferral._MAX_WAITS", 0)
+        def estimate(*_):
+            # Another pass takes the lock after the user turn is durable.
+            if w.lock_holder() is None:
+                w.hold_rival()
+            return pressure
+
+        mp.setattr("agent.turn_request_assembly.anchored_context_tokens", estimate)
+        w.engine.context_length = window
+        reply = Error(400, "the prompt does not fit: it is 264933 tokens and the context is 262144")
+        llm.reset(script=[reply if provider_rejects else Text("ok")], aux=_Summarizer(Path(os.environ["HERMES_HOME"])))
+        result = w.agent.run_conversation("hello", conversation_history=copy.deepcopy(prefill))
+        assert w.lock_holder() == _RIVAL
+        assert any(_SKIP_LOG in m for m in log.messages)
+        assert w.engine.calls == []
+        over = 0 < window < pressure
+        assert len(llm.main_requests()) == (0 if over else 1)
+        if over or provider_rejects:
+            assert result["compression_deferred"] is True and result["failed"] is False
+            assert not result.get("compression_exhausted")
+            assert result["messages"][-1]["content"] == "hello"
+        else:
+            assert result["completed"] is True and result["final_response"] == "ok"
 
 
 @pytest.mark.parametrize("contention", ["rival-holds", "claim-lost-then-free"])

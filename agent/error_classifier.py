@@ -789,11 +789,11 @@ _404_RULES = (
     (_MODEL_NOT_FOUND_MATCHERS, _V_MODEL_NOT_FOUND),
 )
 
-# 400 tail after the deterministic request-shape checks. Some providers return
-# model-not-found / rate-limit / billing as 400 instead of 404/429/402.
+# After request-shape checks, handle providers that use 400 for missing models, rate limits or billing.
 _400_TAIL_RULES = _OVERFLOW_AS_5XX_RULES + (
     (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED), (_MODEL_NOT_FOUND_MATCHERS, _V_MODEL_NOT_FOUND),
     (_RATE_LIMIT_PATTERNS, _V_RATE_LIMIT), (_BILLING_PATTERNS, _billing_hints),
+    ((re.compile(r"\bthe prompt does not fit: it is \d+ tokens and the context is \d+\b"),), _V_CONTEXT_OVERFLOW),
 )
 
 # LM Studio / llama.cpp raise a bare status-less ``APIError`` when chat-template Jinja rendering

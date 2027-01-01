@@ -68,12 +68,14 @@ def run_preflight_compression(
     the loop locals on ``v`` and setting ``v.action``. A compression pass that never reaches the provider refunds
     the call/budget in every branch (skip, re-run, timeout) so ``api_call_count`` never over-reports; a
     lock/transient skip, or a proactive pass that timed out on a request that fits the window (sent
-    uncompressed), refunds the attempt and leaves the progress blocker unarmed. A forced provider-overflow
+    uncompressed), refunds the attempt and leaves the progress blocker unarmed. A lock skip above a
+    known window lets the turn wait for the other pass before sending. A forced provider-overflow
     preflight that any gate blocks fails closed while still over the window (llama.cpp may silently truncate).
     ``turn_compaction_guard`` may pause the elective pass for the rest of the turn (#163542); a provider-proven
     overflow pass never consults it."""
     from agent.compaction._feasibility import ensure_compression_feasibility_checked
     from agent.compaction.modes.prepared import defer_for_running_prepared
+    from agent.compaction.persistence.locks import request_exceeds_model_window
     from agent.compaction.turn.admission import RequestFacts, is_latch_block
     from agent.turn_context import _review_fork_first_request_pending
 
@@ -111,6 +113,9 @@ def run_preflight_compression(
             if deferred is None:
                 return v
             held = deferred.reason
+            if not r.overflow and held == "lock" and request_exceeds_model_window(agent, r.tokens) is True:
+                # Keep the provisional iteration and staged corrections until the turn knows whether it can resume.
+                v.action = "defer_unsent"
     if r.overflow:
         _settle_overflow(r, held or cooldown_reason, cooldown)
     return v
@@ -118,7 +123,7 @@ def run_preflight_compression(
 
 def _compact_before_send(r: _Request) -> Deferred | None:
     """Relieve or compact the admitted request. None: ``v.action`` says what the loop does next. ``Deferred``: no
-    summary was committed and the turn goes on with the request as it is."""
+    summary was committed and the caller decides whether the unchanged request can go ahead."""
     from agent.interrupt_control import detach_undispatched_steer_rows, reattach_undispatched_steer_rows
 
     agent, v = r.agent, r.v

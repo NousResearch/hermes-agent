@@ -51,6 +51,7 @@ def test_stated_window_overrides_config_and_route(window: int, stated: int):
     template=st.sampled_from([
         "maximum context length is {n} tokens",
         "max_model_len={n}",
+        "the prompt does not fit: it is 264933 tokens and the context is {n}",
         "prompt is 999999 > {n} maximum",
         "model supports up to {n} tokens",
     ]),

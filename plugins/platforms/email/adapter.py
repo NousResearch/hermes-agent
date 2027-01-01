@@ -297,6 +297,10 @@ _BROWSER = ("(?:browser|navegador|navigateur|przeglądar|webbläsar|nettleser|se
             "|online|enligne|enlínea)")
 _WEB_VERSION_RE = re.compile(f".{_BROWSER}|{_BROWSER}.|webversion|versionweb|versiónweb")
 _MAX_STUB_LETTERS, _MAX_STUB_LINKS, _MIN_RICH_LETTERS = 300, 10, 80
+# Earlier mail in an HTML body: the containers mail apps put it in (``border-top:solid`` is Outlook's, in every language),
+# then "-----Original Message-----" and "From: ... Sent: ..." in its text.
+_QUOTE_TAG_RE = re.compile(r"<[^<>]*(?:quote|moz-cite|rplyfwd|appendonsend|reference-message|border-top:\s*solid)", re.IGNORECASE)
+_QUOTE_TEXT_RE = re.compile(r"-{5}[^\n-]+-{5}|\bwrote\s?:|\bfrom:(?:(?!from:).){0,300}?\b(?:sent|subject):", re.IGNORECASE | re.DOTALL)
 
 
 def _decoded_text(part: email_lib.message.Message) -> str:
@@ -304,13 +308,22 @@ def _decoded_text(part: email_lib.message.Message) -> str:
     return _safe_decode(payload, part.get_content_charset()) if isinstance(payload, bytes) else ""
 
 
+def _quotes_mail(markup: str, text: str) -> bool:
+    """Whether an HTML body (*text* is what it shows) may hold another person's words, which lose their quote marks with
+    the tags. Any line like "<date>, <name> <address> wrote:" counts, whatever its language."""
+    return bool(_QUOTE_TAG_RE.search(markup) or _QUOTE_TEXT_RE.search(text)) or any(
+        line.rstrip().endswith((":", "：")) and re.search(r"@|\d:\d\d", line) for line in text.splitlines())
+
+
 def _readable_text(part: email_lib.message.Message) -> str:
     """The text of a leaf part, without markup when it is HTML or an HTML page mislabelled as plain text
     (``format=flowed`` marks text a person typed)."""
     text = _decoded_text(part)
-    is_html = part.get_content_type() == "text/html" or (
-        _HTML_PAGE_RE.match(text) and text[-200:].rstrip().lower().endswith("</html>") and part.get_param("format") is None)
-    return _strip_html(text) if is_html else text
+    if part.get_content_type() == "text/html":
+        return _strip_html(text)
+    if _HTML_PAGE_RE.match(text) and text[-200:].rstrip().lower().endswith("</html>") and part.get_param("format") is None:
+        return text if _quotes_mail(text, shown := _strip_html(text)) else shown
+    return text
 
 
 def _letters(text: str) -> str:
@@ -320,9 +333,9 @@ def _letters(text: str) -> str:
 def _is_stub(plain: str, rich: str, markup: str) -> bool:
     """Whether *plain* only points at the HTML version ("view this email in your browser: <link>").
 
-    What a person types is also in the HTML their mail app builds, however much history or signature that adds, so
-    *plain* is a stub only when none of its lines are there, or when it ends in the HTML's own link to its web
-    version and the HTML quotes no earlier mail."""
+    What a person types is also in the HTML their mail app builds, however much signature that adds, so *plain* is a
+    stub only when none of its lines are there, or when all of it is the HTML's own link to its web version. Never when
+    the HTML quotes earlier mail."""
     urls = _URL_RE.findall(plain)
     # Split at links, whose address the HTML may or may not show. ``[cid:logo.png]`` / ``[Acme logo]`` stand for
     # images, which the HTML text does not have.
@@ -336,9 +349,7 @@ def _is_stub(plain: str, rich: str, markup: str) -> bool:
         return False  # a link the reader sees is one the sender typed
     if not any(line in shown for line in lines):
         return bool(urls) or "html" in said
-    links = map(_letters, map(_strip_html, _LINK_RE.findall(markup)))
-    return bool(urls) and "<blockquote" not in markup.lower() and any(
-        _WEB_VERSION_RE.search(link) and said.endswith(link) for link in links)
+    return bool(urls and _WEB_VERSION_RE.search(said)) and said in map(_letters, map(_strip_html, _LINK_RE.findall(markup)))
 
 
 def _plain_or_rich(part: email_lib.message.Message, text: str, others: list[email_lib.message.Message]) -> str:
@@ -350,7 +361,7 @@ def _plain_or_rich(part: email_lib.message.Message, text: str, others: list[emai
     if text != plain:  # an HTML page as the plain version, unless the reader sees its tags too: pasted code
         return plain if "</html" in rich.lower() else text
     markup = "".join(_decoded_text(leaf) for other in others for leaf in other.walk() if leaf.get_content_type() == "text/html")
-    return f"{text.strip()}\n\n{rich}" if _is_stub(plain, rich, markup) else text
+    return f"{text.strip()}\n\n{rich}" if not _quotes_mail(markup, rich) and _is_stub(plain, rich, markup) else text
 
 
 def _body_text(part: email_lib.message.Message) -> str:

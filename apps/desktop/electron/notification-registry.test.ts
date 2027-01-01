@@ -69,3 +69,26 @@ it('dismisses an expired notification before releasing it and releases failed de
   expect(failed.close).not.toHaveBeenCalled()
   expect(vi.getTimerCount()).toBe(0)
 })
+
+it('closes the notifications of the chat on screen and no others', () => {
+  const registry = createNotificationRegistry()
+  const shown = (sessionId?: string) => {
+    const notification = Object.assign(new EventEmitter(), { close: vi.fn() })
+    registry.retain(notification, sessionId)
+
+    return notification
+  }
+  const seen = [shown('chat-1'), shown('chat-1')]
+  const kept = [shown('chat-2'), shown()]
+
+  registry.closeFor('chat-1')
+
+  expect(seen.map(one => [one.close.mock.calls.length, registry.has(one)])).toEqual([
+    [1, false],
+    [1, false]
+  ])
+  expect(kept.map(one => [one.close.mock.calls.length, registry.has(one)])).toEqual([
+    [0, true],
+    [0, true]
+  ])
+})

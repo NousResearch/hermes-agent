@@ -29,6 +29,9 @@ from hermes_constants import assert_named_profile_home_live, get_hermes_home
 
 # No survival across backend restart. Disconnects retain a bounded ANSI tail.
 RETENTION_SECONDS = 15 * 60
+# A detached shell whose program is still running (a build, an agent, an SSH session) is kept this long:
+# closing the app must not kill the work in its terminal.
+BUSY_RETENTION_SECONDS = 24 * 60 * 60
 _MAX_SHELLS = 16
 # Inbound input buffered while one batch is written (backpressure bound): full only once it holds
 # both ``_INPUT_QUEUE_FRAMES`` frames and ``_INPUT_QUEUE_BYTES`` bytes, each frame also costing
@@ -132,6 +135,12 @@ class HostTerminalRegistry(PtySessionRegistry):
         # Retention is a promise, not an LRU hint; never evict a live shell to
         # make room for a different pane, even if its viewer just disconnected.
         raise RegistryFull()
+
+    def expired(self, s: PtySession, now: float | None = None) -> bool:
+        now = time.monotonic() if now is None else now
+        if not super().expired(s, now) or s.last_detached_at is None:
+            return False
+        return now - s.last_detached_at > BUSY_RETENTION_SECONDS or not _runs_program(s)
 
     async def create(self, ws: WebSocket, identity: tuple[str, str]):
         from hermes_cli.web_host_terminal import query_dimension, resolve_argv
@@ -242,6 +251,12 @@ def _exited(session: PtySession) -> bool:
     """Whether a session still in the registry lost its shell: the server pops a session before
     it closes one, so only the shell's own exit leaves a dead one behind."""
     return not session.alive or not session.bridge.is_alive()
+
+
+def _runs_program(session: PtySession) -> bool:
+    """False for a bridge that cannot tell (Windows): its shells keep the plain retention."""
+    probe = getattr(session.bridge, "runs_program", None)
+    return bool(probe and probe())
 
 
 def get_host_terminals(app) -> HostTerminalRegistry:

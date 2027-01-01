@@ -175,6 +175,17 @@ class PtyBridge:
         except Exception:
             return False
 
+    def runs_program(self) -> bool:
+        """Whether the shell started a program that now has the terminal's foreground (an interactive shell
+        gives every job its own process group and takes the foreground back at its prompt)."""
+        if self._closed:
+            return False
+        try:
+            foreground = os.tcgetpgrp(self._fd)
+        except OSError:
+            return False
+        return foreground > 0 and foreground != self._proc.pid  # 0: nothing holds the foreground
+
     def read(self, timeout: float = 0.2) -> Optional[bytes]:
         """Read up to 64 KiB from the PTY master, blocking at most ``timeout`` seconds.
 

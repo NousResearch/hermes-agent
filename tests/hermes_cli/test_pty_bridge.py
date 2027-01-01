@@ -21,6 +21,7 @@ import pytest
 pytest.importorskip("ptyprocess", reason="ptyprocess not installed")
 
 from hermes_cli.pty_bridge import PtyBridge
+from tests.waiting import wait_until
 
 skip_on_windows = pytest.mark.skipif(
     sys.platform.startswith("win"), reason="PTY bridge is POSIX-only"
@@ -436,3 +437,18 @@ class TestPtyBridgeEnv:
             assert str(tmp_path).encode() in output
         finally:
             bridge.close()
+
+
+@pytest.mark.platforms("posix")
+def test_runs_program_follows_the_terminal_foreground():
+    bridge = PtyBridge.spawn(["/bin/sh", "-i"])
+    try:
+        wait_until(lambda: bridge.read(0.05))  # the prompt
+        assert not bridge.runs_program()
+        os.write(bridge._fd, b"sleep 60\n")
+        wait_until(bridge.runs_program)
+        os.write(bridge._fd, b"\x03")
+        wait_until(lambda: not bridge.runs_program())
+    finally:
+        bridge.close()
+    assert not bridge.runs_program()

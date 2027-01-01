@@ -10,7 +10,7 @@ prerequisites:
 metadata:
   hermes:
     tags: [mlops, multimodal, rag, vector-search, data-pipeline]
-    related_skills: [chroma, qdrant-vector-search, qmd]
+    related_skills: [chroma, faiss, qmd]
     requires_toolsets: [terminal]
 ---
 
@@ -37,7 +37,7 @@ How this installed release behaves (flags, defaults, errors, known issues) is `p
 - User wants an HTTP API over those tables (`FastAPIRouter` plus `pxt service update`)
 - User asks about incremental pipelines that skip rows already computed
 
-For a plain-text-only search job, `chroma`, `qdrant-vector-search`, or `qmd` are simpler. Once the user is building in Pixeltable, search with its embedding index. Do not add Pinecone, Chroma, or Qdrant beside it.
+For a plain-text-only search job, `chroma`, `faiss`, or `qmd` are simpler. Once the user is building in Pixeltable, search with its embedding index. Do not add Pinecone, Chroma, or Qdrant beside it.
 
 ## Prerequisites
 
@@ -190,6 +190,12 @@ t = pxt.create_table('images.local_gallery', {'image': pxt.Image}, if_exists='ig
 embed_fn = clip.using(model_id='openai/clip-vit-base-patch32')
 t.add_embedding_index('image', embedding=embed_fn, if_exists='ignore')
 
+if t.count() == 0:
+    t.insert([
+        {'image': '/path/to/sunset.jpg'},
+        {'image': '/path/to/city.jpg'},
+    ])
+
 sim = t.image.similarity(string='a sunset over mountains')
 results = t.order_by(sim, asc=False).limit(5).select(t.image, sim).collect()
 print(results)
@@ -221,7 +227,10 @@ from pixeltable.functions.video import frame_iterator
 from pixeltable.functions.openai import chat_completions
 
 pxt.create_dir('video', if_exists='ignore')
-videos = pxt.create_table('video.raw', {'video': pxt.Video}, if_exists='ignore')
+videos = pxt.create_table('video.raw', {
+    'video': pxt.Video,
+    'title': pxt.String,
+}, if_exists='ignore')
 frames = pxt.create_view(
     'video.frames', videos,
     iterator=frame_iterator(videos.video, fps=1.0),
@@ -237,8 +246,8 @@ frames.add_computed_column(
     ).choices[0].message.content,
     if_exists='ignore',
 )
-videos.insert([{'video': '/path/to/video.mp4'}])
-print(frames.select(frames.frame, frames.caption).limit(5).collect())
+videos.insert([{'video': '/path/to/video.mp4', 'title': 'Demo'}])
+print(frames.select(frames.frame, frames.caption, videos.title).limit(5).collect())
 ```
 
 Model ids in examples go stale. Check the provider's current list. Extra request fields (`temperature`, `max_tokens`, OpenAI `language` on transcriptions) go in `model_kwargs={}`. An unknown top-level keyword fails. Anthropic `messages` is the exception: it requires top-level `max_tokens=`.
@@ -253,7 +262,10 @@ from pixeltable.functions.document import document_splitter
 from pixeltable.functions.huggingface import sentence_transformer
 
 pxt.create_dir('rag', if_exists='ignore')
-docs = pxt.create_table('rag.docs', {'doc': pxt.Document}, if_exists='ignore')
+docs = pxt.create_table('rag.docs', {
+    'doc': pxt.Document,
+    'source': pxt.String,
+}, if_exists='ignore')
 chunks = pxt.create_view(
     'rag.chunks', docs,
     iterator=document_splitter(docs.doc, separators='token_limit', limit=300),
@@ -261,9 +273,14 @@ chunks = pxt.create_view(
 )
 embed_fn = sentence_transformer.using(model_id='intfloat/e5-large-v2')
 chunks.add_embedding_index('text', embedding=embed_fn, if_exists='ignore')
-docs.insert([{'doc': '/path/to/document.pdf'}])
+docs.insert([
+    {'doc': '/path/to/paper.pdf', 'source': 'arxiv'},
+    {'doc': '/path/to/report.pdf', 'source': 'internal'},
+])
 sim = chunks.text.similarity(string='What is the main conclusion?')
-print(chunks.order_by(sim, asc=False).limit(5).select(chunks.text, sim).collect())
+print(chunks.order_by(sim, asc=False).limit(5).select(
+    chunks.text, sim, docs.source
+).collect())
 ```
 
 More notebook recipes: `references/multimodal-pipeline-examples.md`.
@@ -342,17 +359,27 @@ Cloud sign-in, secrets, and the hosted wait: `references/apps-and-cloud.md`. Ask
 
 ## Verification
 
+Run from the installed skill directory. The helper creates a uuid-suffixed scratch directory, inserts two rows, then drops only that directory. Existing tables stay in place.
+
 ```bash
-python3 -c "
+python3 scripts/verify.py
+```
+
+The same check as a pasteable snippet:
+
+```python
+import uuid
 import pixeltable as pxt
-pxt.create_dir('pxtverify', if_exists='ignore')
-t = pxt.create_table('pxtverify.test', {'text': pxt.String}, if_exists='replace')
+
+existing = set(pxt.list_tables())
+ns = 'pxtverify_' + uuid.uuid4().hex
+pxt.create_dir(ns)
+t = pxt.create_table(ns + '.probe', {'text': pxt.String})
 t.insert([{'text': 'hello'}, {'text': 'world'}])
-assert len(t.collect()) == 2
-pxt.drop_table('pxtverify.test')
-pxt.drop_dir('pxtverify')
+assert t.count() == 2
+pxt.drop_dir(ns, force=True)
+assert existing <= set(pxt.list_tables())
 print('Pixeltable verification passed')
-"
 ```
 
 ## Where to look

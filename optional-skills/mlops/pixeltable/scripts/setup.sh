@@ -47,16 +47,8 @@ fi
 
 echo ""
 echo "--- Running verification ---"
-python3 -c "
-import pixeltable as pxt
-pxt.create_dir('pxtverify', if_exists='ignore')
-t = pxt.create_table('pxtverify.test', {'text': pxt.String}, if_exists='replace')
-t.insert([{'text': 'hello'}, {'text': 'world'}])
-assert len(t.collect()) == 2
-pxt.drop_table('pxtverify.test')
-pxt.drop_dir('pxtverify')
-print('Verification passed')
-"
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+python3 "$SCRIPT_DIR/verify.py"
 
 echo ""
 echo "=== Setup complete ==="

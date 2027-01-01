@@ -5,6 +5,7 @@ Copy-paste notebook recipes. Run each via `terminal` with Python 3.11 or newer. 
 Shared rules:
 
 - Pass `if_exists='ignore'` on `create_*` and `add_*`. It does not update an expression that already exists. Change one with `alter_computed_column`.
+- `rag.docs` and `video.raw` use the same columns as the matching recipes in `SKILL.md`. `if_exists='ignore'` does not add a missing column.
 - Call `.where()` once. Combine predicates with `&` and `|`.
 - `similarity` takes `string=`, `image=`, `audio=`, `video=`, `document=`, or `vector=`.
 - Extra provider fields go in `model_kwargs={}`. Anthropic `messages` still needs top-level `max_tokens=`. Whisper `language` is a `model_kwargs` entry, not a top-level argument.

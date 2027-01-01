@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from agent.memory_provider import spawn_context_thread
 from agent.runtime_scope import bind_profile_scope
@@ -20,6 +20,9 @@ from cron import jobs
 from gateway.app_events import AppEvent, AppItem, AppItems, AppMissed, AppNotice
 from hermes_constants import get_hermes_home
 from hermes_time import now as hermes_now
+
+if TYPE_CHECKING:
+    from gateway.session import SessionSource
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +45,8 @@ def _when(at: str) -> float:
 class _Batch:
     """One hand-over sorted into what it asks for, before anything is written."""
 
-    def __init__(self) -> None:
+    def __init__(self, source_of: Callable[[str], SessionSource | None]) -> None:
+        self.source_of = source_of
         self.watched = {account.key: account for account in consent.watched()}
         self.made = {row["id"]: row for row in store.triggers()}
         self.changed: set[str] = set()
@@ -89,19 +93,19 @@ class _Batch:
                 self.asked.append(self._told(session_key, notice.id, notice.app, "to hear from this account", {
                     "account": notice.account, "event": text.format(app=notice.app)}, (), notice.at))
 
-    @staticmethod
-    def _told(session_key: str | None, item_id: str, app: str, what: str, summary: dict[str, str],
+    def _told(self, session_key: str | None, item_id: str, app: str, what: str, summary: dict[str, str],
               data_use: tuple[str, ...], at: str) -> tuple[dict[str, str], tuple[Any, ...]]:
-        chat = asked.chat_of(session_key)
+        chat = asked.chat_of(self.source_of(session_key) if session_key else None)
         return chat, (asked.chat_key(chat), item_id, app, what[:300], summary, data_use, _when(at))
 
 
-def save(waiting: AppItems) -> list[str]:
+def save(waiting: AppItems, source_of: Callable[[str], SessionSource | None]) -> list[str]:
     """Keep what *waiting* asks for and return the jobs to run now. An error means that nothing may be confirmed.
+    *source_of* gives the chat behind a session key, None when the gateway does not know it.
     Runs outside a turn, so it binds the home the items are for."""
     with bind_profile_scope(waiting.home or get_hermes_home(), hydrate_secrets=False):
         with jobs._jobs_lock():  # turning an account off takes it too, so nothing is kept of one just turned off
-            batch = _Batch()
+            batch = _Batch(source_of)
             for item in waiting.items:
                 try:
                     batch.add(item)

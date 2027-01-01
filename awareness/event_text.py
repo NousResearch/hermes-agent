@@ -24,10 +24,21 @@ def _words(event: Mapping[str, Any], path: str) -> str:
     return str(value).strip() if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
 
 
+def _rest(value: Any, told: set[str]) -> Any:
+    """*value* without what is told already and without line breaks, which JSON would hide from cron's text scan."""
+    if isinstance(value, Mapping):
+        return {key: kept for key, entry in value.items() if (kept := _rest(entry, told)) not in (None, "", [], {})}
+    if isinstance(value, (list, tuple)):
+        return [kept for entry in value if (kept := _rest(entry, told)) not in (None, "", [], {})]
+    if isinstance(value, str):
+        return "" if value.strip() in told else " ".join(value.split())
+    return value
+
+
 def short(event: Mapping[str, Any]) -> dict[str, str]:
     found = {name: next((words for path in paths if (words := _words(event, path))), "") for name, paths in _FACTS.items()}
     shown = {name: clean_body(words[:_READ_CHARS])[:_TEXT_CHARS] if name == "text" else words[:200]
              for name, words in found.items() if words}
-    if rest := {key: value for key, value in event.items() if value not in (None, "", [], {}) and str(value) not in found.values()}:
+    if rest := _rest(event, set(found.values())):
         shown["details"] = json.dumps(rest, ensure_ascii=False, default=str)[:_REST_CHARS]
     return shown

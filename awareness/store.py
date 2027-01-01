@@ -19,6 +19,7 @@ import time
 from contextlib import closing, contextmanager
 from typing import Any, Iterable, Iterator, Mapping, Optional
 
+from agent.message_sanitization import _sanitize_surrogates
 from cron import executions
 from cron.jobs import _ensure_cron_dir
 from hermes_cli.sqlite_util import open_db, transaction, write_txn
@@ -74,6 +75,11 @@ def _erase() -> Iterator[sqlite3.Connection]:
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
 
 
+def _json(value: Any) -> str:
+    """*value* as text SQLite takes: an app that cuts by UTF-16 length can leave half an emoji at the end."""
+    return _sanitize_surrogates(json.dumps(value, ensure_ascii=False))
+
+
 def _rows(sql: str, *args: Any) -> list[dict[str, Any]]:
     with transaction(_open()) as conn:
         return [dict(row) for row in conn.execute(sql, args)]
@@ -92,7 +98,7 @@ def commit_check(account: str, page: Any, day: str) -> None:
             "INSERT OR IGNORE INTO items (account, item_id, app, state, reason, summary, data_use, happened_at, seen_at)"
             " VALUES (?,?,?,?,?,?,?,?,?)",
             [(account, item.id, page.app, "done" if item.skip else "digest" if item.unread else "new", item.skip,
-              "{}" if item.skip else json.dumps(item.summary, ensure_ascii=False), json.dumps(sorted(page.data_use)),
+              "{}" if item.skip else _json(item.summary), json.dumps(sorted(page.data_use)),
               item.at or now, now) for item in page.items])
         conn.execute(
             "INSERT INTO accounts (account, app, cursor, last_ok_at, last_check_at) VALUES (?,?,?,?,?)"
@@ -144,6 +150,11 @@ def items(state: str, limit: int, run_id: Optional[str] = None, account: Optiona
     rows = _rows("SELECT * FROM items WHERE state=? AND (? IS NULL OR run_id=?) AND (? IS NULL OR account=?)"
                  " ORDER BY happened_at LIMIT ?", state, run_id, run_id, account, account, limit)
     return [{**row, "summary": json.loads(row["summary"]), "data_use": json.loads(row["data_use"])} for row in rows]
+
+
+def run_data_use(run_id: str) -> set[str]:
+    """What the apps require of a model that reads what *run_id* was given, also after the run ended."""
+    return {use for row in _rows("SELECT data_use FROM items WHERE run_id=?", run_id) for use in json.loads(row["data_use"])}
 
 
 def count(state: str) -> int:
@@ -278,7 +289,7 @@ def note_sender(item: Mapping[str, Any]) -> None:
     """Keep what *item*'s summary and ``data_use`` became once its sender was checked."""
     with _write() as conn:
         conn.execute("UPDATE items SET summary=?, data_use=? WHERE account=? AND item_id=?",
-                     (json.dumps(item["summary"], ensure_ascii=False), json.dumps(sorted(item["data_use"])),
+                     (_json(item["summary"]), json.dumps(sorted(item["data_use"])),
                       item["account"], item["item_id"]))
 
 
@@ -289,5 +300,5 @@ def save_asked(rows: Iterable[tuple[str, str, str, str, Mapping[str, str], Itera
         conn.executemany(
             "INSERT OR IGNORE INTO items (account, item_id, app, state, reason, summary, data_use, happened_at, seen_at)"
             " VALUES (?,?,?,'asked',?,?,?,?,?)",
-            [(chat, item_id, app, what, json.dumps(summary, ensure_ascii=False), json.dumps(sorted(data_use)), at, now)
+            [(chat, _sanitize_surrogates(item_id), app, _sanitize_surrogates(what), _json(summary), json.dumps(sorted(data_use)), at, now)
              for chat, item_id, app, what, summary, data_use, at in rows])

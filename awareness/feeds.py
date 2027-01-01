@@ -147,19 +147,24 @@ def _is_bulk(labels: list[str], headers: Mapping[str, str], sender: str, mailbox
             or headers.get("precedence", "").strip().lower() in ("bulk", "junk"))
 
 
-# A one-time code is only of use where it was asked for, and is no model's business. All three must be there, so a
-# person's "the door code is 4821" and "new sign-in to your account" still get sorted.
+# A one-time code is only of use where it was asked for, and is no model's business. All three must be there, the
+# number right beside the word for it, so a person's "the door code is 4821" and a warning that holds a year or a
+# card number still get sorted. So does a code that moves money: it can be the only sign of a theft.
 _CODE = re.compile(r"\b(?:(?:sign|log)[- ]?in|verification|one[- ]time|authentication|security) (?:pass)?code\b"
                    r"|\bone[- ]time pass(?:word|code)\b|\bOTP\b", re.IGNORECASE)
-_CODE_VALUE = re.compile(r"(?<![\w$€£.,-])(?:[A-Z]{1,3}-)?\d(?:[ -]?\d){3,7}(?![\w,-]|\.\d)")
+_DIGITS = r"(?<![\w$€£.,-])(?:[A-Z]{1,3}-)?\d(?:[ -]?\d){3,7}(?![\w,-]|\.\d)"
+_CODE_VALUE = re.compile(rf"\b(?:(?:pass)?code|password|OTP)\b(?: (?:to|for) [\w ]{{1,30}}?)?(?: is)?[\s:.]*{_DIGITS}"
+                         rf"|{_DIGITS} (?:is|as) your\b", re.IGNORECASE)
 _CODE_TERMS = re.compile(r"\b(?:expires? in|valid for|(?:did not|didn[’']t) (?:request|ask for|try to)"
                          r"|(?:do not|don[’']t|never) share)\b", re.IGNORECASE)
+_MOVES_MONEY = re.compile(r"\b(?:wire|transfer|payment|purchase|transaction)\b", re.IGNORECASE)
 _CODE_MAIL_CHARS = 600
 
 
 def _is_code_mail(subject: str, text: str) -> bool:
     both = f"{subject}\n{text}"
-    return len(text) <= _CODE_MAIL_CHARS and all(part.search(both) for part in (_CODE, _CODE_VALUE, _CODE_TERMS))
+    return len(text) <= _CODE_MAIL_CHARS and not _MOVES_MONEY.search(both) and all(
+        part.search(both) for part in (_CODE, _CODE_VALUE, _CODE_TERMS))
 
 
 def _user_wrote_in(read: Reader, thread_id: str) -> bool:
@@ -286,6 +291,8 @@ def gmail(read: Reader, cursor: Optional[str], since: float) -> Page:
         if not token:
             latest = str(page.get("historyId") or cursor)
             break
+    if token and not records:  # only other changes, such as archiving: read by date, or the next read ends here again
+        return _mail_since(read, {"query": f"in:inbox after:{int(since)}", "then": _mailbox_position(read)})
     items: dict[str, Item] = {}
     done = cursor
     for record in records:  # oldest first: the cursor only passes a record whose messages were all read

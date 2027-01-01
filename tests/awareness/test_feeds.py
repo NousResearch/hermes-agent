@@ -66,6 +66,12 @@ def test_mail_through_a_group_of_the_users_own_domain_is_not_bulk(sender, label,
     ("Door", "I'm outside, the security code is 4821", True),
     ("New sign-in to your account", "Lagos, 2026. If you did not request this, secure your account.", True),
     ("Was this you?", "A security code was used to pay $2,480.00. If you didn't ask for it, call us.", True),
+    ("Security alert: OTP disabled", "Two-factor OTP authentication was removed from your account on Jan 15, 2026. "
+     "If you did not request this, secure your account immediately.", True),
+    ("Was this you?", "A security code was used on card ending in 4242 to pay $2,480.00. If you didn't ask for it, call us.", True),
+    ("Wire transfer verification code", "Verification code 847291 is valid for 15 minutes to confirm your $50,000 wire "
+     "transfer. If you did not request this, freeze your account.", True),
+    ("Your login code", "Enter this code to sign in: 482 917. It expires in 10 minutes.", False),
 ])
 def test_only_a_sign_in_code_is_dropped_before_the_sorting(subject, text, kept):
     item = feeds._mail(_reader(lambda *_: {}), "m", {"labelIds": ["INBOX"], "subject": subject, "messageText": text})
@@ -256,3 +262,17 @@ def test_only_googles_own_result_verifies_a_sender(lines, expected):
     """Anyone can put an Authentication-Results line in a mail; Google adds its own above them."""
     headers = [{"name": "Authentication-Results", "value": line} for line in lines]
     assert feeds.sender_check({"payload": {"headers": headers}}) == expected
+
+
+def test_history_pages_without_a_new_mail_do_not_keep_gmail_at_the_same_place():
+    """Thousands of archived mails can fill more pages than one read takes."""
+    def answer(tool, args):
+        if tool == "GMAIL_LIST_HISTORY":
+            return {"history": [], "nextPageToken": "more", "historyId": "900"}
+        if tool == "GMAIL_GET_PROFILE":
+            return {"historyId": "900"}
+        assert args["query"] == "in:inbox after:1000"
+        return {"messages": [{"messageId": "new", "labelIds": ["INBOX"], "subject": "Hi", "messageText": "hello"}]}
+
+    page = feeds.gmail(_reader(answer), "1", 1000.0)
+    assert ([item.id for item in page.items], page.cursor, page.rest) == (["new"], "900", "")

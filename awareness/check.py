@@ -210,7 +210,7 @@ def _decide(run_id: str, now: datetime, day: str) -> str:
 
 def run_data_use(run_id: str) -> set[str]:
     """What the apps require of a model that reads the items *run_id* was given."""
-    return {use for item in store.items("handed", _ALL, run_id) for use in item["data_use"]}
+    return store.run_data_use(run_id)
 
 
 def run_check(job: Mapping[str, Any], cancel_event: Optional[Any] = None) -> str:

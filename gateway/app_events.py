@@ -7,7 +7,6 @@ this module at every call, so replacing it here is enough.
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,8 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from gateway.run import GatewayRunner
-
-logger = logging.getLogger(__name__)
+    from gateway.session import SessionSource
 
 
 @dataclass(frozen=True)
@@ -93,10 +91,11 @@ async def take_app_items(runner: GatewayRunner | None, waiting: AppItems) -> boo
     from awareness import events  # health: allow PLC0415 -- it imports the types above
     from gateway.app_event_runs import start_jobs  # health: allow PLC0415 -- the cron stack, only once events arrive
 
-    try:
-        job_ids = await asyncio.to_thread(events.save, waiting)
-    except Exception:  # health: allow BLE001 -- whatever kept them from being saved, they are offered again
-        logger.exception("%d app items could not be saved; they are offered again", len(waiting.items))
-        return False
+    def source_of(session_key: str) -> SessionSource | None:
+        entry = runner.session_store.lookup_by_session_key(session_key) if runner is not None else None
+        return runner._restored_source(entry) if runner is not None and entry is not None else None
+
+    # An error is left to the caller: it counts the failure, and then offers a bad item alone and lets the rest through.
+    job_ids = await asyncio.to_thread(events.save, waiting, source_of)
     start_jobs(runner, waiting.home, job_ids)
     return True

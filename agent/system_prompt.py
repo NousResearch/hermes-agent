@@ -402,7 +402,10 @@ def _auto_load_parts(agent: Any) -> list[str]:
         try:
             if not is_truthy_value(os.environ.get("HERMES_IGNORE_RULES")):
                 from agent.skill_commands import build_auto_load_prompt
-                result = build_auto_load_prompt(task_id=getattr(agent, "session_id", None), home_override=_agent_home(agent))
+                result = build_auto_load_prompt(
+                    task_id=getattr(agent, "session_id", None), home_override=_agent_home(agent),
+                    platform=getattr(agent, "platform", None),
+                )
             if result[2]:
                 logger.warning("skills.auto_load: skill(s) not found or disabled, skipped: %s", ", ".join(result[2]))
         except Exception:

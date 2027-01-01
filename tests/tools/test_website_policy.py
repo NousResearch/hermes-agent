@@ -38,6 +38,8 @@ def _policy(tmp_path, rule):
         ("straße.de", "https://xn--strae-oqa.de/"),
         ("straße.de", "https://straße.de/"),
         ("user:pw@evil.com:8443", "https://evil.com/"),
+        ("https://evil.com/login?next=https://notevil.com/", "https://evil.com/"),
+        ("evil.com/login?next=https://notevil.com/", "https://evil.com/"),
         ("*.cdn?.evil.com", "https://a.cdn1.evil.com/"),
     ],
 )

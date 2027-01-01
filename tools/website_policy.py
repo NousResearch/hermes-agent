@@ -59,8 +59,8 @@ def _normalize_rule(rule: Any) -> Optional[str]:
         return None
     # Requests match on bare hostname, so a rule must drop any port/userinfo or it can never match. Cut by hand:
     # urlparse would end a ``*.cdn?.example.com`` wildcard at its ``?``.
-    _, is_url, rest = value.rpartition("://")
-    authority = re.split(r"[/?#]" if is_url else "/", rest, maxsplit=1)[0].rpartition("@")[2].strip()
+    scheme = re.match(r"[a-z][a-z0-9+.-]*://", value)  # only its own: a path or query can hold another URL
+    authority = re.split(r"[/?#]" if scheme else "/", value[scheme.end() if scheme else 0:], maxsplit=1)[0].rpartition("@")[2].strip()
     if authority.startswith("["):
         host = authority[1:].partition("]")[0]
     elif authority.count(":") == 1:

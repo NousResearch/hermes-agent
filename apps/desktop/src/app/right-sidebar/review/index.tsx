@@ -21,6 +21,7 @@ import {
   $reviewDiffFromTurn,
   $reviewDiffLoading,
   $reviewDiffProblem,
+  $reviewDiffStaged,
   $reviewFallbackMode,
   $reviewFiles,
   $reviewIsRepo,
@@ -38,6 +39,7 @@ import {
   confirmRevert,
   refreshReview,
   requestRevert,
+  selectReviewFile,
   stageReviewFile,
   toggleReviewTreeMode,
   unstageReviewFile
@@ -199,6 +201,8 @@ function ReviewSelectedDiff({
   const { t } = useI18n()
   const c = t.statusStack.coding
   const problem = useStore($reviewDiffProblem)
+  const stagedSide = useStore($reviewDiffStaged)
+  const showStaged = selectedFile.staged && (!selectedFile.unstaged || stagedSide)
 
   return (
     <div className={cn('flex flex-col border-t border-(--ui-stroke-secondary)', diffSize)} data-slot="review-diff">
@@ -217,21 +221,32 @@ function ReviewSelectedDiff({
             {c.turnDiffLabel}
           </span>
         )}
+        {canMutate && selectedFile.staged && selectedFile.unstaged && (
+          <Button
+            aria-pressed={showStaged}
+            className={cn(showStaged && 'bg-accent text-foreground')}
+            onClick={() => void selectReviewFile(selectedFile, showStaged ? 'unstaged' : 'staged')}
+            size="xs"
+            variant="ghost"
+          >
+            {c.staged}
+          </Button>
+        )}
         <DiffCount added={selectedFile.added} className="text-[0.64rem] leading-4" removed={selectedFile.removed} />
         {canMutate && (
-          <Tip label={selectedFile.staged ? c.unstage : c.stage}>
+          <Tip label={showStaged ? c.unstage : c.stage}>
             <Button
-              aria-label={selectedFile.staged ? c.unstage : c.stage}
+              aria-label={showStaged ? c.unstage : c.stage}
               className={ACTION_BTN}
               onClick={() =>
                 void (
-                  selectedFile.staged ? unstageReviewFile(selectedFile.path) : stageReviewFile(selectedFile.path)
+                  showStaged ? unstageReviewFile(selectedFile.path) : stageReviewFile(selectedFile.path)
                 ).catch(err => notifyError(err, c.stage))
               }
               size="icon-xs"
               variant="ghost"
             >
-              <Codicon name={selectedFile.staged ? 'remove' : 'add'} size="0.8rem" />
+              <Codicon name={showStaged ? 'remove' : 'add'} size="0.8rem" />
             </Button>
           </Tip>
         )}
@@ -255,7 +270,7 @@ function ReviewSelectedDiff({
             className="mx-0 mb-0 h-full max-h-none"
             diff={diff}
             path={selectedFile.path}
-            renderHunkActions={hunkActionsFor(selectedFile, canMutate && !showTurnDiffBadge)}
+            renderHunkActions={hunkActionsFor(selectedFile, canMutate && !showTurnDiffBadge, showStaged)}
             virtualized
           />
         ) : problem ? (

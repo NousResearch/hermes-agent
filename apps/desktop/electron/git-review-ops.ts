@@ -462,7 +462,8 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
         added: sc.added + uc.added,
         removed: sc.removed + uc.removed,
         status: statusLetter(file),
-        staged: isStaged(file)
+        staged: isStaged(file),
+        unstaged: Boolean(file.working_dir?.trim())
       }
     })
 

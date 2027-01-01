@@ -44,5 +44,8 @@ export function singleHunkPatch(diff: string, hunk: string): null | string {
     return null
   }
 
-  return `${header}\n${hunk}\n`
+  // A permission change beside the edit is not part of the chosen block.
+  const content = header.replace(/^(?:old|new) mode \d+\n/gm, '')
+
+  return `${content}\n${hunk}\n`
 }

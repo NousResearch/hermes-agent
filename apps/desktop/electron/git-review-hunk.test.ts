@@ -8,7 +8,7 @@ import { afterEach, test } from 'vitest'
 
 import { splitDiffHunks } from '../../shared/src/diff-hunks'
 
-import { reviewHunk, STALE_HUNK_ERROR } from './git-review-hunk'
+import { FILTERED_FILE_ERROR, reviewHunk, STALE_HUNK_ERROR } from './git-review-hunk'
 
 const tempDirs: string[] = []
 
@@ -65,4 +65,17 @@ test('a change the file no longer holds is refused and the file is left untouche
 
   await assert.rejects(reviewHunk(dir, 'sub/f.txt', hunks[0], 'revert', 'git'), { message: STALE_HUNK_ERROR })
   assert.equal(fs.readFileSync(file, 'utf8'), before)
+})
+
+test('a permission change stays out of the chosen block, and a file git converts is refused', async () => {
+  const { dir, file, hunks } = twoHunkRepo()
+
+  git(dir, 'config', 'core.fileMode', 'true')
+  fs.chmodSync(file, 0o755)
+  await reviewHunk(dir, 'sub/f.txt', hunks[0], 'stage', 'git')
+  assert.match(git(dir, 'diff', '--cached'), /\+three/)
+  assert.doesNotMatch(git(dir, 'diff', '--cached'), /mode 100755/)
+
+  fs.writeFileSync(path.join(dir, '.gitattributes'), '*.txt filter=crypt\n')
+  await assert.rejects(reviewHunk(dir, 'sub/f.txt', hunks[1], 'stage', 'git'), { message: FILTERED_FILE_ERROR })
 })

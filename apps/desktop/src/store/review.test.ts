@@ -327,6 +327,20 @@ describe('$reviewMaxChurn', () => {
 })
 
 describe('selectReviewFile', () => {
+  it('opens a file with both sides on what is not staged yet, and keeps the side picked for it', async () => {
+    const review = stubReview({ diff: vi.fn(async () => 'diff') })
+    const both = file('a.ts', { staged: true, unstaged: true })
+    const side = () => review.diff.mock.lastCall?.at(-1)
+
+    await selectReviewFile(both)
+    expect(side()).toBe(false)
+    await selectReviewFile(both, 'staged')
+    await selectReviewFile(both)
+    expect(side()).toBe(true)
+    await selectReviewFile(file('a.ts', { staged: false, unstaged: true }))
+    expect(side()).toBe(false)
+  })
+
   it('sets the selected path and fetches its diff', async () => {
     const review = stubReview({ diff: vi.fn(async () => 'the diff') })
 

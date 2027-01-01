@@ -2190,6 +2190,8 @@ export interface HermesReviewFile {
   // M(odified) A(dded) D(eleted) R(enamed) C(opied) U(nmerged) ?(untracked)
   status: string
   staged: boolean
+  // Changes not staged yet; a file can have both. Absent from a gateway that predates per-change actions.
+  unstaged?: boolean
 }
 
 export type HermesReviewHunkAction = 'revert' | 'stage' | 'unstage'

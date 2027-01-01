@@ -57,3 +57,23 @@ def test_a_hunk_the_file_no_longer_holds_is_refused_untouched(repo):
     with pytest.raises(RuntimeError, match="no longer matches"):
         web_git.review_hunk(sub, "f.txt", first, "revert")
     assert read(target) == before
+
+
+def test_a_hunk_keeps_carriage_returns_and_leaves_the_permission_change(repo):
+    sub, target = str(repo / "sub"), repo / "sub" / "f.txt"
+    target.write_bytes(b"".join(b"%d\r\n" % n for n in range(1, 31)))
+    git(repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-qam", "crlf")
+    target.write_bytes(target.read_bytes().replace(b"3\r\n", b"three\r\n", 1).replace(b"25\r\n", b"twentyfive\r\n"))
+    target.chmod(0o755)
+
+    web_git.review_hunk(sub, "f.txt", _hunks(sub)[0], "stage")
+    assert subprocess.run(["git", "-C", sub, "show", ":./f.txt"], capture_output=True, check=True, timeout=10).stdout.count(b"three\r\n") == 1
+    assert "mode" not in git(repo, "diff", "--cached")
+    [row] = web_git.review_list(sub, "uncommitted", None)["files"]
+    assert row["staged"] and row["unstaged"]
+
+
+def test_a_file_git_converts_is_left_to_the_whole_file_actions(repo):
+    (repo / ".gitattributes").write_text("*.txt filter=crypt\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="whole file"):
+        web_git.review_hunk(str(repo / "sub"), "f.txt", "@@ -1 +1 @@", "stage")

@@ -13,13 +13,14 @@ const ACTION_BTN = 'size-5'
  *  no hunk git can apply (read-only scopes, an untracked file's all-add diff). */
 export function hunkActionsFor(
   file: HermesReviewFile | undefined,
-  uncommitted: boolean
+  uncommitted: boolean,
+  staged: boolean
 ): ((hunk: DiffHunkRef) => React.ReactNode) | undefined {
   if (!uncommitted || !file || file.status === '?') {
     return undefined
   }
 
-  return hunk => <ReviewHunkActions hunk={hunk.text} path={file.path} staged={file.staged} />
+  return hunk => <ReviewHunkActions hunk={hunk.text} path={file.path} staged={staged} />
 }
 
 // The small row above each change in the selected file's diff: stage or revert

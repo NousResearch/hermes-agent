@@ -21,6 +21,8 @@ const APPLY_FLAGS: Record<ReviewHunkAction, string[]> = {
   unstage: ['--cached', '-R']
 }
 
+export const FILTERED_FILE_ERROR = 'Git converts this file when it is stored. Stage or revert the whole file instead.'
+
 export const STALE_HUNK_ERROR = 'This change no longer matches the file. Refresh the review and try again.'
 
 async function reviewHunk(repoPath, filePath, hunk, action: ReviewHunkAction, gitBin) {
@@ -32,6 +34,14 @@ async function reviewHunk(repoPath, filePath, hunk, action: ReviewHunkAction, gi
 
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review hunk' })
   const git = gitFor(cwd, requireGit(gitBin))
+
+  // A clean filter (Git LFS, encryption) stores something other than the shown text, and a patch to the
+  // index skips it.
+  const filter = (await git.raw(['check-attr', '-z', 'filter', '--', filePath])).split('\0')[2]
+
+  if (filter && filter !== 'unspecified' && filter !== 'unset') {
+    throw new Error(FILTERED_FILE_ERROR)
+  }
 
   // Fixed a/ b/ prefixes: `git apply` strips one level, whatever diff.noprefix
   // or diff.mnemonicPrefix the user configured for the displayed diff.

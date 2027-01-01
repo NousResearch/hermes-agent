@@ -468,6 +468,23 @@ class TestGatewayRuntimeStatus:
         assert status._command_line_belongs_to_profile("HERMES_HOME=/opt/hermes-data/ hermes gateway run", Path("/opt/hermes-data"))
         assert not status._command_line_belongs_to_profile("FOO=hermes_home=/fixture/profiles/ops hermes gateway run", home)
 
+    def test_command_line_belongs_to_profile_matches_symlinked_home(self, tmp_path):
+        """A profile home symlinked outside the profiles tree (#160648): the gateway runs with
+        the resolved HERMES_HOME, so matching only the symlink spelling reports it as not
+        running. Both spellings count; a sibling home still does not."""
+        real_home = tmp_path / "estate" / "orchestrator"
+        real_home.mkdir(parents=True)
+        profiles = tmp_path / ".hermes" / "profiles"
+        profiles.mkdir(parents=True)
+        link_home = profiles / "orchestrator"
+        link_home.symlink_to(real_home, target_is_directory=True)
+        assert status._command_line_belongs_to_profile(
+            f"HERMES_HOME={real_home} hermes gateway run", link_home)
+        assert status._command_line_belongs_to_profile(
+            f"HERMES_HOME={link_home} hermes gateway run", link_home)
+        assert not status._command_line_belongs_to_profile(
+            f"HERMES_HOME={real_home}-2 hermes gateway run", link_home)
+
 
     def test_write_runtime_status_explicit_none_clears_stale_fields(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))

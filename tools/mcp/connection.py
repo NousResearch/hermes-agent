@@ -1741,7 +1741,7 @@ def _ensure_mcp_sdk() -> bool:
         LATEST_PROTOCOL_VERSION = getattr(types_mod, "LATEST_PROTOCOL_VERSION", LATEST_PROTOCOL_VERSION)
         LATEST_HANDSHAKE_VERSION = getattr(session_mod, "LATEST_HANDSHAKE_VERSION", LATEST_PROTOCOL_VERSION)
         _JSONRPC_METHOD_NOT_FOUND = getattr(types_mod, "METHOD_NOT_FOUND", _JSONRPC_METHOD_NOT_FOUND)
-        # A lone surrogate in one server reply must not drop it and stall its request to the timeout.
+        # One malformed server reply must not be dropped and stall its request to the timeout.
         install_lenient_json()
         for sym in _MCP_TYPE_EXPORTS:
             if hasattr(types_mod, sym):

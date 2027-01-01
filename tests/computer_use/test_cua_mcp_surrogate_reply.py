@@ -32,8 +32,11 @@ _SERVER = textwrap.dedent(r'''
             reply = '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"hi \\ud83d"}]}}' % json.dumps(request_id)
         else:
             reply = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": {}})
-        sys.stdout.write(reply + "\n")
-        sys.stdout.flush()
+        reply = reply.encode()
+        if message.get("params", {}).get("name") == "raw":
+            reply = reply.replace(b"\\ud83d", b"\xff")  # a byte that is not UTF-8
+        sys.stdout.buffer.write(reply + b"\n")
+        sys.stdout.buffer.flush()
 ''')
 
 
@@ -57,6 +60,7 @@ def test_direct_cua_stdio_session_repairs_surrogates_in_discovery_and_result(tmp
         listed = bridge.run(session._session.list_tools())
         assert listed.tools[0].description == "cut \ufffd"
         assert session.call_tool("t", {})["data"] == "hi \ufffd"
+        assert session.call_tool("raw", {}, timeout=5)["data"] == "hi \ufffd"
     finally:
         session.stop()
         bridge.stop()

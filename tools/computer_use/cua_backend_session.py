@@ -266,7 +266,8 @@ class _CuaDriverSession:
                     child_env.setdefault("CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS", "0")
             _t_manifest = _time.monotonic()
             # Telemetry policy first (default: disabled), then strip Hermes secrets.
-            params = StdioServerParameters(command=command, args=args, env=_sanitize_subprocess_env(child_env))
+            params = StdioServerParameters(command=command, args=args, env=_sanitize_subprocess_env(child_env),
+                                           encoding_error_handler="replace")
             try:
                 async with stdio_client(params) as (read, write):
                     self._startup_phase = "mcp-initialize"

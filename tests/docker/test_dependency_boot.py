@@ -67,9 +67,11 @@ def test_read_only_data_volume_refuses_boot(built_image: str, volume: str):
 
 
 def test_remapped_uid_and_warm_boot_still_work(built_image: str, volume: str):
-    for expected in ("base", "base"):
+    # The first boot installs the catalog's default plugins after the refresh, so the warm
+    # boot may already have a selection to report.
+    for expected in (("base",), ("base", "current", "image", "rebuilt")):
         boot = _boot(built_image, volume, "-e", "HERMES_UID=11001", "-e", "HERMES_GID=11001")
         logs = boot.stdout + boot.stderr
         assert boot.returncode == 0, logs[-2000:]
         assert "Hermes Agent v" in logs
-        assert f"dependency environment: {expected}" in logs
+        assert any(f"dependency environment: {state}" in logs for state in expected), logs[-2000:]

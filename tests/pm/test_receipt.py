@@ -134,7 +134,7 @@ def test_sync_failure_does_not_persist_index_credentials(homed, monkeypatch):
     assert data is not None
     assert data["outcome"] == "failed"
     assert data["steps"][0]["name"] == "dependency-sync"
-    assert data["steps"][0]["detail"] == "RuntimeError"
+    assert data["steps"][0]["detail"] == "RuntimeError: No solution found at https://***:***@index.invalid/simple"
 
 
 def test_receipt_details_always_redact_url_credentials(homed, monkeypatch):

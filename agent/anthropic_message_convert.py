@@ -10,8 +10,12 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.image_eviction_policy import outbound_image_retire_count
+from agent.image_eviction_policy import images_all_within_many_image_limit, outbound_image_retire_count
+from agent.anthropic_endpoints import _is_nous_portal_endpoint
 from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
+from session_rules.replay_blocks import without_closed_summary_reasoning
+
+_SIGNED_ROUTES = ("native", "minimax")  # routes that verify thinking signatures (anthropic_thinking_route)
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +116,13 @@ def normalize_model_name(model: str, preserve_dots: bool = False) -> str:
     return model
 
 
+def wire_model_name(model: str, base_url: Optional[str], *, preserve_dots: bool) -> str:
+    """The id a Messages request to ``base_url`` sends for ``model``."""
+    # Nous Portal routes on its own catalog ids (``anthropic/claude-opus-4.8``); normalizing would
+    # make the model unresolvable there (prefix AND dots kept).
+    return model if _is_nous_portal_endpoint(base_url) else normalize_model_name(model, preserve_dots=preserve_dots)
+
+
 def _sanitize_tool_id(tool_id: str) -> str:
     """Anthropic requires ids matching [a-zA-Z0-9_-]; replace the rest, never empty."""
     return (re.sub(r"[^a-zA-Z0-9_-]", "_", tool_id) if tool_id else "") or "tool_0"
@@ -165,14 +176,23 @@ def convert_tools_to_anthropic(tools: list[dict]) -> list[dict]:
 
 
 def _image_block_from_openai_url(url: str) -> dict[str, Any]:
-    """OpenAI image URL / data URL -> Anthropic ``image`` block. An inline subtype the API rejects
-    (svg+xml, bmp, tiff) 400s every replay once in history: an SVG is rasterized to PNG when a
-    rasterizer is installed, anything else unsupported becomes a text placeholder."""
-    from tools.vision_tools_image_prep import rasterize_svg_data_url, unsupported_inline_image_media_type
+    """OpenAI image URL / data URL -> Anthropic ``image`` block. The API checks ``media_type`` against
+    the payload's magic bytes, so the bytes win over the label: a JPEG screenshot embedded under a
+    caller's ``image/png`` hint 400s every replay once in history. So does an inline format the API
+    rejects (svg+xml, bmp, tiff), by label or by bytes: an SVG is rasterized to PNG when a rasterizer
+    is installed, anything else unsupported becomes a text placeholder."""
+    from agent.image_routing import _sniff_mime_from_base64
+    from tools.vision_tools_image_prep import (_ANTHROPIC_SUPPORTED_MEDIA_TYPES, rasterize_svg_data_url,
+                                               unsupported_inline_image_media_type)
     url = str(url or "").strip()
     if not url.startswith("data:"):
         return {"type": "image", "source": {"type": "url", "url": url}}
     unsupported = unsupported_inline_image_media_type(url)
+    if unsupported is None:  # the label alone is acceptable, so the request was refused only if the bytes disagree
+        data = url.partition(",")[2]
+        if (sniffed := _sniff_mime_from_base64(data)) in _ANTHROPIC_SUPPORTED_MEDIA_TYPES:
+            return {"type": "image", "source": {"type": "base64", "media_type": sniffed, "data": data}}
+        unsupported = sniffed
     if unsupported == "image/svg+xml" and (png_url := rasterize_svg_data_url(url)) is not None:
         url, unsupported = png_url, None
     if unsupported is not None:
@@ -240,9 +260,15 @@ def _to_plain_data(value: Any, *, _depth: int = 0, _path: Optional[set] = None) 
 
 
 def _extract_preserved_thinking_blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
-    """Deep-copied thinking/redacted_thinking blocks from ``reasoning_details``."""
+    """Deep-copied thinking/redacted_thinking blocks from ``reasoning_details``; none from a turn a non-Claude
+    Bedrock Converse model stamped (a GPT -> Claude switch or fallback): Claude rejects another family's
+    sealed blobs (``Invalid `data` in `redacted_thinking` block``), and no Anthropic route signed them."""
     raw_details = message.get("reasoning_details")
     if not isinstance(raw_details, list):
+        return []
+    from agent.bedrock_adapter import reasoning_minted_outside_claude
+
+    if reasoning_minted_outside_claude(message):
         return []
     return [
         copy.deepcopy(d)
@@ -444,7 +470,8 @@ def _tool_result_content(m: dict[str, Any]) -> Any:
             multimodal_blocks = [_text_block(str(content["text_summary"]))]
     elif isinstance(content, list):
         converted = _content_parts_to_anthropic_blocks(content)
-        if _has_block_type(converted, {"image"}):
+        # A rejected image leaves a placeholder; dumping the source parts instead resends its payload as text.
+        if _has_block_type(converted, {"image"}) or _has_block_type(content, {"image_url", "input_image"}):
             multimodal_blocks = converted
     if multimodal_blocks is None:  # back-compat: blocks stashed under a private key
         stashed = m.get("_anthropic_content_blocks")
@@ -622,32 +649,57 @@ def _manage_thinking_signatures(result: list[dict[str, Any]], base_url: str | No
         m.pop("_thinking_signature_invalidated", None)  # internal flag, never on the wire
 
 
+def _image_source_data(block: Any) -> Optional[str]:
+    """Base64 payload of a wire ``image`` block, or None for a URL/native source (unmeasurable)."""
+    source = block.get("source") if isinstance(block, dict) else None
+    data = source.get("data") if isinstance(source, dict) else None
+    return data if isinstance(data, str) else None
+
+
 def _evict_old_screenshots(result: list[dict[str, Any]]) -> None:
     """Retire screenshot payloads once the request would cross the API's per-request image limit.
 
-    Mutates ``result`` in place. This wire pass has no byte sizes, so it enforces the block
-    ceiling only; the auxiliary Anthropic client (``agent.auxiliary_client`` via
-    ``anthropic_adapter.build_anthropic_kwargs``) reaches it without the compressor's
-    send-path pass, so it must hold the invariant alone. Policy: :mod:`agent.image_eviction_policy`.
+    Mutates ``result`` in place. The block ceiling is conditional on the request's actual image
+    dimensions (the strict 20 only when some image exceeds the many-image per-side cap), so this
+    pass reads the headers of the ``source.data`` payloads it already holds. It sizes the block
+    budget AND the byte budget, the latter because the auxiliary Anthropic client
+    (``agent.auxiliary_client`` via ``anthropic_adapter.build_anthropic_kwargs``) reaches this pass
+    without the compressor's send-path pass, so it must hold the invariant alone -- previously with
+    no request-size guard at all (post-#113953 review). Policy and rationale:
+    :mod:`agent.image_eviction_policy`.
     """
-    reserved = sum(
-        1
+    reserved = [
+        (block, _image_source_data(block))
         for msg in result
         for block in (msg.get("content") if isinstance(msg.get("content"), list) else [])
         if _block_type(block) == "image"
-    )
+    ]
     # Parallel tool calls land as sibling tool_result blocks inside ONE user message
     # (oldest first), so the inner walk must also run newest -> oldest or a batch that
     # ends mid-message retires the newest frames instead of the oldest (#103217).
     carriers = [
-        (block, sum(1 for b in block["content"] if _block_type(b) == "image"))
+        (block, [(b, _image_source_data(b)) for b in block["content"] if _block_type(b) == "image"])
         for msg in reversed(result)
         for block in reversed(msg.get("content") if isinstance(msg.get("content"), list) else [])
         if _block_type(block) == "tool_result"
         and isinstance(block.get("content"), list)
         and _has_block_type(block["content"], {"image"})
     ]
-    retire = outbound_image_retire_count([n for _, n in carriers], reserved)
+    many_image_safe = images_all_within_many_image_limit(
+        [
+            *(data for _, data in reserved),
+            *(data for _, images in carriers for _, data in images),
+        ]
+    )
+    retire = outbound_image_retire_count(
+        [len(images) for _, images in carriers],
+        len(reserved),
+        carrier_bytes_newest_first=[
+            sum(len(data) for _, data in images if data) for _, images in carriers
+        ],
+        reserved_bytes=sum(len(data) for _, data in reserved if data),
+        many_image_safe=many_image_safe,
+    )
     for block, _ in carriers[len(carriers) - retire:]:
         placeholder = _text_block("[screenshot removed to save context]")
         block["content"] = [
@@ -734,7 +786,10 @@ def convert_messages_to_anthropic(
     extracted into its own param (a string, or a block list when cache_control is present).
     ``base_url``/``model`` drive thinking-signature policy — unknown third-party relays strip
     signatures (they cannot verify them); Kimi-family endpoints/models keep unsigned
-    reasoning_content-derived blocks, which Kimi requires even when empty."""
+    reasoning_content-derived blocks, which Kimi requires even when empty. On signed routes a summary
+    carrier whose tool loop has closed sends no thinking (``without_closed_summary_reasoning``)."""
+    if anthropic_thinking_route(base_url, model) in _SIGNED_ROUTES:
+        messages = without_closed_summary_reasoning(messages)
     system = None
     result: list[dict[str, Any]] = []
     for m in messages:

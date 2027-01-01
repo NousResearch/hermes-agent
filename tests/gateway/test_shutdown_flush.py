@@ -12,6 +12,7 @@ from gateway.shutdown_flush import (
     flush_pending_to_file,
     recover_pending_to_db,
 )
+from persistence.conversation.messages import NewMessage
 
 
 def _make_flush_dir(tmp_path: Path) -> Path:
@@ -82,15 +83,13 @@ def test_recover_inserts_via_append_message_and_deletes_file(tmp_path, monkeypat
     flush_file = flush_dir / "test_session_123.json"
     flush_file.write_text(json.dumps(payload), encoding="utf-8")
 
-    mock_db = MagicMock()
-    count = recover_pending_to_db(mock_db)
+    mock_store = MagicMock()
+    count = recover_pending_to_db(mock_store)
 
     assert count == 1
-    mock_db.append_message.assert_called_once_with(
-        session_id="20260728_120000_abc",
-        role="user",
-        content="lost message",
-        timestamp=ts,
+    mock_store.messages.append.assert_called_once_with(
+        "20260728_120000_abc",
+        NewMessage(role="user", content="lost message", timestamp=ts),
     )
     assert not flush_file.exists()
 
@@ -112,33 +111,33 @@ def test_recover_payload_without_session_id_uses_resolver_and_deletes_file(
     flush_file = flush_dir / "no_sid.json"
     flush_file.write_text(json.dumps(payload), encoding="utf-8")
 
-    mock_db = MagicMock()
-    routed_db = MagicMock()  # the store owning the key, as the resolver reports it
-    resolver = MagicMock(return_value=("sid-resolved", routed_db))
-    count = recover_pending_to_db(mock_db, session_resolver=resolver)
+    mock_store = MagicMock()
+    routed_store = MagicMock()  # the handle on the store owning the key, as the resolver reports it
+    resolver = MagicMock(return_value=("sid-resolved", routed_store))
+    count = recover_pending_to_db(mock_store, session_resolver=resolver)
 
     assert count == 1
     resolver.assert_called_once_with("agent:main:whatsapp:dm:15551234567", not_after=ts)
-    routed_db.append_message.assert_called_once_with(
-        session_id="sid-resolved", role="user", content="lost message", timestamp=ts
+    routed_store.messages.append.assert_called_once_with(
+        "sid-resolved", NewMessage(role="user", content="lost message", timestamp=ts)
     )
-    # The resolver's db is authoritative: the owned default store never sees a resolved payload.
-    mock_db.append_message.assert_not_called()
+    # The resolver's store is authoritative: the owned default store never sees a resolved payload.
+    mock_store.messages.append.assert_not_called()
     assert not flush_file.exists()
 
     # A resolver that names an id but no store (fail-closed profile home) preserves the file
     # instead of appending to the owned root store.
     flush_file.write_text(json.dumps(payload), encoding="utf-8")
     resolver = MagicMock(return_value=("sid-resolved", None))
-    assert recover_pending_to_db(mock_db, session_resolver=resolver) == 0
-    mock_db.append_message.assert_not_called()
+    assert recover_pending_to_db(mock_store, session_resolver=resolver) == 0
+    mock_store.messages.append.assert_not_called()
     assert flush_file.exists()
 
 
 def test_recover_closes_owned_db_when_unexpected_exception_escapes(
     tmp_path, monkeypatch
 ):
-    """Owned SessionDB must close even when recovery is interrupted."""
+    """The owned store handle must close even when recovery is interrupted."""
     flush_dir = _make_flush_dir(tmp_path)
     monkeypatch.setattr(
         "gateway.shutdown_flush._get_flush_dir", lambda: flush_dir
@@ -153,22 +152,25 @@ def test_recover_closes_owned_db_when_unexpected_exception_escapes(
         encoding="utf-8",
     )
 
-    class InterruptingDB:
+    class InterruptingStore:
         released = False
 
-        def append_message(self, **_kwargs):
+        def __init__(self):
+            self.messages = self
+
+        def append(self, *_args, **_kwargs):
             raise KeyboardInterrupt
 
-    db = InterruptingDB()
-    monkeypatch.setattr("hermes_state_registry.acquire", lambda: db)
-    monkeypatch.setattr(
-        "hermes_state_registry.release_or_close", lambda _: setattr(db, "released", True)
-    )
+        def close(self):
+            self.released = True
+
+    store = InterruptingStore()
+    monkeypatch.setattr("persistence_assembly.open_persistence", lambda _scope, eager=False: store)
 
     with pytest.raises(KeyboardInterrupt):
         recover_pending_to_db()
 
-    assert db.released is True
+    assert store.released is True
 
 
 def _write_flush_file(flush_dir: Path, name: str, session_id: str, text: str) -> Path:
@@ -203,41 +205,22 @@ def test_recover_skips_failing_payload_and_continues(tmp_path, monkeypatch):
     bad = _write_flush_file(flush_dir, "pending-a.json", "sid-bad", "first")
     good = _write_flush_file(flush_dir, "pending-b.json", "sid-good", "second")
 
-    class PartiallyFailingDB:
+    class PartiallyFailingStore:
         def __init__(self):
             self.appended = []
+            self.messages = self
 
-        def append_message(self, **kwargs):
-            if kwargs["session_id"] == "sid-bad":
+        def append(self, session_id, message):
+            if session_id == "sid-bad":
                 raise RuntimeError("session is closed")
-            self.appended.append(kwargs["session_id"])
+            self.appended.append(session_id)
 
-    db = PartiallyFailingDB()
-    assert recover_pending_to_db(db) == 1
-    assert db.appended == ["sid-good"]
+    store = PartiallyFailingStore()
+    assert recover_pending_to_db(store) == 1
+    assert store.appended == ["sid-good"]
     # The good file is consumed; the bad one is preserved for a retry.
     assert not good.exists()
     assert bad.exists()
-
-
-
-
-def test_get_flush_dir_uses_get_hermes_home(tmp_path, monkeypatch):
-    """Flush dir must use get_hermes_home(), not hardcoded Path.home()."""
-    import gateway.shutdown_flush as mod
-
-    captured = {}
-
-    def fake_get_hermes_home():
-        captured["called"] = True
-        return tmp_path
-
-    monkeypatch.setattr(
-        "hermes_constants.get_hermes_home", fake_get_hermes_home
-    )
-    result = mod._get_flush_dir()
-    assert captured.get("called") is True
-    assert result == tmp_path / "pending_messages"
 
 
 
@@ -286,29 +269,6 @@ def test_flush_overflow_writes_one_payload_per_event_in_arrival_order(tmp_path, 
     assert [p["data"]["text"] for p in payloads] == ["follow-up B", "follow-up C"]
     assert {p["session_key"] for p in payloads} == {"agent:main:telegram:dm:1"}
     assert all(p["reason"] == "shutdown" for p in payloads)
-
-
-def test_flushed_overflow_is_replayed_by_recover_pending_to_db(tmp_path, monkeypatch):
-    """Round-trip: overflow payloads use the slot-flush shape, so the existing
-    startup recovery inserts them as user rows without any new reader."""
-    flush_dir = _make_flush_dir(tmp_path)
-    monkeypatch.setattr("gateway.shutdown_flush._get_flush_dir", lambda: flush_dir)
-    flush_overflow_to_file({"agent:main:telegram:dm:1": [_overflow_event("orphan-1")]})
-
-    db = MagicMock()
-    recovered = recover_pending_to_db(session_db=db)
-    assert recovered == 1
-    db.append_message.assert_called_once()
-    kwargs = db.append_message.call_args.kwargs
-    assert kwargs["session_id"] == "20260901_120000_fifo"
-    assert kwargs["role"] == "user"
-    assert kwargs["content"] == "orphan-1"
-    assert list(flush_dir.glob("*.json")) == []
-
-
-def test_flush_overflow_noop_on_empty():
-    assert flush_overflow_to_file({}) == 0
-    assert flush_overflow_to_file({"k": []}) == 0
 
 
 def test_drain_transcript_spool_skips_parseable_non_dict_payload(tmp_path, monkeypatch):

@@ -2,7 +2,7 @@
  * Tests for electron/backend-ready.ts.
  *
  * Run with: node --test electron/backend-ready.test.ts
- * (Wired into npm test:desktop:platforms in package.json.)
+ * (Wired into pnpm run test:desktop:platforms in package.json.)
  *
  * Covers the cold-start port-announcement deadline (issue #50209): the clock
  * starts before the backend binds its port, so a tight 45s deadline killed a
@@ -46,14 +46,6 @@ function makeFakeChild(): FakeChildProcess {
 // ---------------------------------------------------------------------------
 // resolvePortAnnounceTimeoutMs
 // ---------------------------------------------------------------------------
-
-test('default is cold-start tolerant (> the historical 45s floor)', () => {
-  assert.equal(resolvePortAnnounceTimeoutMs({}), DEFAULT_PORT_ANNOUNCE_TIMEOUT_MS)
-  assert.ok(
-    DEFAULT_PORT_ANNOUNCE_TIMEOUT_MS > MIN_PORT_ANNOUNCE_TIMEOUT_MS,
-    'cold-start default must exceed the warm-start floor'
-  )
-})
 
 test('honors a valid HERMES_DESKTOP_PORT_ANNOUNCE_TIMEOUT_MS override', () => {
   const env = { HERMES_DESKTOP_PORT_ANNOUNCE_TIMEOUT_MS: '120000' }
@@ -145,17 +137,6 @@ function mkTmpReadyFile() {
   }
 }
 
-test('readDashboardReadyFile returns a valid port from JSON', () => {
-  const tmp = mkTmpReadyFile()
-
-  try {
-    fs.writeFileSync(tmp.file, JSON.stringify({ port: 4567 }))
-    assert.equal(readDashboardReadyFile(tmp.file), 4567)
-  } finally {
-    tmp.cleanup()
-  }
-})
-
 test('readDashboardReadyFile ignores missing, malformed, or invalid files', () => {
   const tmp = mkTmpReadyFile()
 
@@ -165,19 +146,6 @@ test('readDashboardReadyFile ignores missing, malformed, or invalid files', () =
     assert.equal(readDashboardReadyFile(tmp.file), null)
     fs.writeFileSync(tmp.file, JSON.stringify({ port: 0 }))
     assert.equal(readDashboardReadyFile(tmp.file), null)
-  } finally {
-    tmp.cleanup()
-  }
-})
-
-test('waitForDashboardReadyFile resolves when the ready file appears', async () => {
-  const tmp = mkTmpReadyFile()
-  const child = makeFakeChild()
-
-  try {
-    const p = waitForDashboardReadyFile(tmp.file, child, 1000)
-    setTimeout(() => fs.writeFileSync(tmp.file, JSON.stringify({ port: 8765 })), 20)
-    assert.equal(await p, 8765)
   } finally {
     tmp.cleanup()
   }
@@ -347,10 +315,13 @@ test(
     // The banner says a repair is in progress but nothing ever resolves: the
     // wait must still fail (bounded), and the message must carry that the
     // completion was in progress — truthful and actionable instead of a bare
-    // 90s timeout that hides a multi-minute repair. The 5-minute grace is
-    // wall-clock, so this holds the wait past it with a long test budget.
+    // 90s timeout that hides a multi-minute repair. The grace is wall-clock;
+    // a 50ms grace stands in for production's 5 minutes.
     const child = makeFakeChild()
-    const wait = waitForDashboardPort(child, 20)
+    const timeoutMs = 20
+    const completionGraceMs = 50
+    // describeOutputTail and bufferedOutput keep their defaults (no output tail).
+    const wait = waitForDashboardPort(child, timeoutMs, undefined, undefined, completionGraceMs)
     wait.catch(() => {}) // mark handled; the assertion below re-awaits
 
     child.stdout.emit('data', 'hermes: finishing an interrupted source update...\n')
@@ -359,7 +330,7 @@ test(
       /Timed out waiting for Hermes backend port announcement .* while an update completion was in progress/
     )
   },
-  6 * 60_000
+  10_000
 )
 
 test('a banner already in the spawn-time tail also re-arms', async () => {

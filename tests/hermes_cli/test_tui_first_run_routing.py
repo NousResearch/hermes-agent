@@ -45,10 +45,19 @@ def _run_chat(monkeypatch, argv, *, provider_configured):
     fake_cli = types.ModuleType("cli")
     fake_cli.main = classic_main
     monkeypatch.setitem(sys.modules, "cli", fake_cli)
+    from hermes_cli import gateway_chat
+
+    # The classic CLI rides the gateway client: it must still front the guard and never reach
+    # a session (no gateway, no admission) when no provider is configured.
+    monkeypatch.setattr(gateway_chat, "run_gateway_chat", lambda *_a, **_k: calls.append("gateway"))
+    monkeypatch.setattr(gateway_chat, "_register_terminal_process", lambda: None, raising=False)
     try:
         main_mod.cmd_chat(args)
     except _Launched:
         pass
+    except SystemExit as exc:
+        # launch_gateway_chat returns 0 after the guard; anything else is a refusal we did not expect.
+        assert exc.code == 0, f"cmd_chat exited {exc.code} after {calls}"
     return calls
 
 
@@ -63,3 +72,12 @@ def test_blank_install_tui_skips_classic_guard_and_offer(monkeypatch):
 
 def test_blank_install_classic_cli_still_gets_the_guard(monkeypatch):
     assert _run_chat(monkeypatch, ["chat", "--cli"], provider_configured=False) == ["guard"]
+
+
+def test_a_classic_chat_that_ignores_config_gets_no_setup_offer(monkeypatch):
+    """Under HERMES_IGNORE_USER_CONFIG=1 a provider saved only in config.yaml is invisible, and `hermes setup`
+    is refused: the explicit route (--provider/--model/--base-url) goes on to the launch."""
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    calls = _run_chat(monkeypatch, ["chat", "--cli", "--provider", "custom", "--base-url", "http://127.0.0.1:9/v1",
+                                    "--api-key", "k", "-m", "m"], provider_configured=False)
+    assert calls == ["classic"]

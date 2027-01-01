@@ -20,6 +20,9 @@ describe('segmentTranscriptDirectives', () => {
         source: `::vis{file="a b.html" height='480'}`
       }
     })
+    expect(directive('::vis{"file": "a.html","height":"480"}')).toMatchObject({
+      directive: { attrs: { file: 'a.html', height: '480' } }
+    })
   })
 
   it('lowercases attribute keys but preserves values', () => {
@@ -41,5 +44,17 @@ describe('segmentTranscriptDirectives', () => {
 
   it('bounds pathological input instead of scanning it', () => {
     expect(segmentTranscriptDirectives(`::x{${'a="b" '.repeat(1000)}}`)).toBeNull()
+  })
+})
+
+describe('segmentTranscriptDirectives / long attribute values', () => {
+  it('parses a directive carrying two signed URLs', () => {
+    // Signed CDN URLs run 500-1,000 chars; a model card names a model and its thumbnail.
+    const signed = (name: string) => `https://cdn.example.com/${name}?Signature=${'s'.repeat(800)}&Key-Pair-Id=K`
+    const text = `::model{url="${signed('m.glb')}" thumb="${signed('t.png')}" title="Fox"}`
+
+    expect(directive(text)).toMatchObject({
+      directive: { attrs: { url: signed('m.glb'), thumb: signed('t.png'), title: 'Fox' } }
+    })
   })
 })

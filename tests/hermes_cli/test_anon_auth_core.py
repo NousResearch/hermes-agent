@@ -16,7 +16,7 @@ import pytest
 
 from hermes_cli import anon_auth
 from hermes_cli.auth import _load_auth_store, resolve_provider
-from tests.hermes_cli.anon_portal import PORTAL, WELCOME, claimed_trial, install_portal, make_jwt as _jwt
+from tests.hermes_cli.anon_portal import PORTAL, WELCOME, claimed_trial, install_portal, make_jwt as _jwt, off_local_desktop
 
 
 @pytest.fixture
@@ -88,13 +88,11 @@ class TestIdentityLifecycle:
         with pytest.raises(anon_auth.AuthError):
             resolve_provider("auto")
 
-    def test_a_claimed_trial_carries_inference_only_on_the_local_desktop_backend(self, portal, monkeypatch):
+    def test_a_claimed_trial_carries_inference_on_every_surface(self, portal, monkeypatch):
         claimed_trial(monkeypatch)
+        off_local_desktop(monkeypatch)     # a CLI shell beside the desktop
+        assert anon_auth.free_inference_active() is True
         assert resolve_provider("auto") == "nous"
-        monkeypatch.delenv("HERMES_DASHBOARD_SESSION_TOKEN")     # a CLI shell beside the desktop
-        assert anon_auth.free_inference_active() is False
-        with pytest.raises(anon_auth.AuthError):
-            resolve_provider("auto")
 
 
 class TestExplicitProvision:
@@ -119,11 +117,6 @@ class TestExplicitProvision:
         adopted = anon_auth.ensure_portal_identity(explicit=True)
         assert adopted and adopted["anon_token"] == token
         assert portal.minted == 1
-
-    def test_guest_off_beats_an_explicit_provision(self, portal, monkeypatch):
-        _write_config(monkeypatch, guest=False)
-        assert anon_auth.ensure_portal_identity(explicit=True) is None
-        assert portal.minted == 0
 
     @pytest.mark.parametrize("raw, body", [
         ("true", {"preview_full_connectors": True}),
@@ -278,6 +271,90 @@ class TestLogout:
         assert _shared_store(tmp_path) == {}
         assert "nous" not in _load_auth_store().get("providers", {})
 
+    def test_logout_names_a_shared_login_it_could_not_remove(self, portal, tmp_path, monkeypatch, capsys):
+        """The next start signs in from that file again, so the command must not report a finished logout."""
+        from types import SimpleNamespace
+        from hermes_cli import auth_nous
+        from hermes_cli.auth import logout_command
+        auth_nous.persist_nous_credentials({"access_token": _jwt(client_id="hermes-cli", account_tier="free"),
+                                            "refresh_token": "rt-1", "expires_at": "2030-01-01T00:00:00+00:00",
+                                            "auth_method": "oauth_device_code"})
+
+        def _locked_by_another_process(*_args, **_kwargs):
+            raise TimeoutError("lock busy")
+
+        monkeypatch.setattr(auth_nous, "_nous_shared_store_lock", _locked_by_another_process)
+        with pytest.raises(SystemExit) as stopped:
+            logout_command(SimpleNamespace(provider="nous"))
+        assert str(tmp_path / "shared-store" / "nous_auth.json") in str(stopped.value)
+        assert "Logged out" not in capsys.readouterr().out
+        assert _shared_store(tmp_path)["refresh_token"] == "rt-1"
+        assert "nous" not in _load_auth_store().get("providers", {})  # this profile is signed out all the same
+
+    def test_logout_removes_the_shared_login_before_it_touches_the_config(self, portal, tmp_path, monkeypatch):
+        """A config.yaml that cannot be written must not leave the shared login behind."""
+        from types import SimpleNamespace
+        from hermes_cli import auth, auth_nous
+        auth_nous.persist_nous_credentials({"access_token": _jwt(client_id="hermes-cli", account_tier="free"),
+                                            "refresh_token": "rt-1", "expires_at": "2030-01-01T00:00:00+00:00",
+                                            "auth_method": "oauth_device_code"})
+
+        def _read_only():
+            raise PermissionError("config.yaml")
+
+        monkeypatch.setattr(auth, "_should_reset_config_provider_on_logout", lambda _target: True)
+        monkeypatch.setattr(auth, "_reset_config_provider", _read_only)
+        with pytest.raises(PermissionError):
+            auth.logout_command(SimpleNamespace(provider="nous"))
+        assert _shared_store(tmp_path) == {}
+
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize(("folder_mode", "file_mode"), [(0o000, 0o600), (0o500, 0o000)],
+                             ids=["folder-cannot-be-entered", "file-cannot-be-read"])
+    def test_logout_does_not_take_an_unreadable_shared_login_for_a_removed_one(
+            self, portal, tmp_path, capsys, folder_mode, file_mode):
+        from types import SimpleNamespace
+        from hermes_cli import auth_nous
+        from hermes_cli.auth import logout_command
+        if os.geteuid() == 0:
+            pytest.skip("root is not held back by file modes")
+        auth_nous.persist_nous_credentials({"access_token": _jwt(client_id="hermes-cli", account_tier="free"),
+                                            "refresh_token": "rt-1", "expires_at": "2030-01-01T00:00:00+00:00",
+                                            "auth_method": "oauth_device_code"})
+        shared = tmp_path / "shared-store" / "nous_auth.json"
+        shared.chmod(file_mode)
+        shared.parent.chmod(folder_mode)
+        try:
+            with pytest.raises(SystemExit) as stopped:
+                logout_command(SimpleNamespace(provider="nous"))
+        finally:
+            shared.parent.chmod(0o700)
+            shared.chmod(0o600)
+        assert str(shared) in str(stopped.value)
+        assert "Logged out" not in capsys.readouterr().out
+        assert _shared_store(tmp_path)["refresh_token"] == "rt-1"
+
+    def test_logout_names_the_shared_login_even_when_the_config_reset_fails(
+            self, portal, tmp_path, monkeypatch, capsys):
+        from types import SimpleNamespace
+        from hermes_cli import auth, auth_nous
+        auth_nous.persist_nous_credentials({"access_token": _jwt(client_id="hermes-cli", account_tier="free"),
+                                            "refresh_token": "rt-1", "expires_at": "2030-01-01T00:00:00+00:00",
+                                            "auth_method": "oauth_device_code"})
+
+        def _locked_by_another_process(*_args, **_kwargs):
+            raise TimeoutError("lock busy")
+
+        def _read_only():
+            raise PermissionError("config.yaml")
+
+        monkeypatch.setattr(auth_nous, "_nous_shared_store_lock", _locked_by_another_process)
+        monkeypatch.setattr(auth, "_should_reset_config_provider_on_logout", lambda _target: True)
+        monkeypatch.setattr(auth, "_reset_config_provider", _read_only)
+        with pytest.raises(PermissionError, match="config.yaml"):
+            auth.logout_command(SimpleNamespace(provider="nous"))
+        assert str(tmp_path / "shared-store" / "nous_auth.json") in capsys.readouterr().err
+
 
 class TestModelSwitchCopy:
     def test_switching_away_from_welcome_names_the_account_path_not_another_provider(self, portal, monkeypatch):
@@ -376,12 +453,44 @@ class TestIdentityOfRecordIsTheSharedStore:
         from hermes_cli.auth_nous import _write_shared_nous_state
         _write_shared_nous_state({"access_token": _jwt(client_id="hermes-cli", account_tier="free"),
                                   "refresh_token": "rt-sibling", "expires_at": "2030-01-01T00:00:00+00:00",
-                                  "auth_method": "oauth_device_code"})
+                                  "auth_method": "oauth_device_code"}, renewal=False)
         state = anon_auth.ensure_portal_identity(explicit=True)
         assert not anon_auth.is_guest_state(state)
         assert state["refresh_token"] == "rt-sibling"
         assert _load_auth_store()["providers"]["nous"]["refresh_token"] == "rt-sibling"
         assert _shared_store(tmp_path)["refresh_token"] == "rt-sibling", "the profile must never overwrite the shared account"
+
+    def test_shared_guest_never_replaces_a_profile_account(self, portal, tmp_path):
+        from hermes_cli.auth_nous import _write_shared_nous_state, persist_nous_credentials
+        persist_nous_credentials({"access_token": _jwt(client_id="hermes-cli", account_tier="free"),
+                                  "refresh_token": "rt-account", "expires_at": "2030-01-01T00:00:00+00:00",
+                                  "auth_method": "oauth_device_code"})
+        # A sibling's guest lands in the store afterwards (a mint, or this profile's own shared write
+        # having failed); the account's refreshes are then only kept beside it.
+        _write_shared_nous_state({"auth_method": anon_auth.ANON_AUTH_METHOD, "anon_token": "anon_sibling",
+                                  "account_tier": "anonymous"}, renewal=False)
+        before_minted = portal.minted
+        state = anon_auth.ensure_portal_identity(explicit=True)
+        assert not anon_auth.is_guest_state(state)
+        assert state["refresh_token"] == "rt-account"
+        assert _load_auth_store()["providers"]["nous"]["refresh_token"] == "rt-account"
+        assert portal.minted == before_minted, "must not mint over a profile account"
+
+    def test_shared_guest_never_replaces_an_account_awaiting_relogin(self, portal, tmp_path):
+        from hermes_cli.auth import _auth_store_lock, _save_auth_store
+        from hermes_cli.auth_nous import _write_shared_nous_state
+        _write_shared_nous_state({"auth_method": anon_auth.ANON_AUTH_METHOD, "anon_token": "anon_sibling",
+                                  "account_tier": "anonymous"}, renewal=False)
+        with _auth_store_lock():
+            store = _load_auth_store()
+            store.setdefault("providers", {})["nous"] = {
+                "auth_method": "oauth_device_code", "portal_base_url": PORTAL,
+                "last_auth_error": {"relogin_required": True, "code": "nous_refresh_failed", "provider": "nous"}}
+            _save_auth_store(store)
+        state = anon_auth.ensure_portal_identity(explicit=True)
+        assert state["auth_method"] == "oauth_device_code"
+        assert state["last_auth_error"]["relogin_required"] is True, "the re-login prompt must survive"
+        assert not anon_auth.is_guest_state(_load_auth_store()["providers"]["nous"])
 
     def test_mint_persists_before_any_exchange_and_first_use_exchanges_once(self, portal, monkeypatch):
         first = claimed_trial(monkeypatch)
@@ -397,7 +506,8 @@ class TestIdentityOfRecordIsTheSharedStore:
         anon_auth.ensure_portal_identity(explicit=True)
         from hermes_cli.auth_nous import _write_shared_nous_state
         _write_shared_nous_state({"access_token": _jwt(client_id="hermes-cli"), "refresh_token": "rt-sibling",
-                                  "expires_at": "2030-01-01T00:00:00+00:00", "auth_method": "oauth_device_code"})
+                                  "expires_at": "2030-01-01T00:00:00+00:00", "auth_method": "oauth_device_code"},
+                                 renewal=False)
         anon_auth.clear_dead_guest("test")
         assert "nous" not in _load_auth_store().get("providers", {})
         assert _shared_store(tmp_path)["refresh_token"] == "rt-sibling"

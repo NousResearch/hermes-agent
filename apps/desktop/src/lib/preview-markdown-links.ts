@@ -49,6 +49,7 @@ function nextHeadingId(text: string, counts: Map<string, number>): string | null
 
 interface HastNode {
   children?: HastNode[]
+  position?: { start?: { line?: number } }
   properties?: Record<string, unknown>
   tagName?: string
   type: string
@@ -81,6 +82,25 @@ export function rehypePreviewHeadingIds() {
       for (const child of node.children ?? []) {
         visit(child)
       }
+    }
+
+    visit(tree)
+  }
+}
+
+const SOURCE_LINE_TAGS = /^(?:h[1-6]|p|li|pre|tr|blockquote|hr)$/
+
+/** Rehype attacher: the line each block starts on in the file, so Edit can open where the reader is. */
+export function rehypePreviewSourceLines() {
+  return (tree: HastNode) => {
+    const visit = (node: HastNode) => {
+      const line = node.position?.start?.line
+
+      if (line && SOURCE_LINE_TAGS.test(node.tagName ?? '')) {
+        node.properties = { ...node.properties, dataSourceLine: line }
+      }
+
+      node.children?.forEach(visit)
     }
 
     visit(tree)

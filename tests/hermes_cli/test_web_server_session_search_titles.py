@@ -9,47 +9,45 @@ the whole compression chain — and the endpoint never called it. The fix
 backfills remaining result slots through that existing helper via the same
 add_lineage_result dedup path (content hits keep BM25 priority).
 
-These tests drive the real SessionDB through the real route handler (no fake
+These tests drive a real state.db through the real route handler (no fake
 DB) so the title lane is exercised end to end, including the SQLite
 read-only connection the endpoint opens.
 """
 
 import asyncio
-import threading
 
 import pytest
 
 import hermes_cli.web_server_sessions as _web_server_sessions
 import hermes_cli.web_routers.sessions as _rt_sessions
-from hermes_state import SessionDB
+from persistence.conversation.lineage import CompressionChild
+from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import SessionLineageKind
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_seed import seed_messages, seed_session
 
 
 @pytest.fixture
 def real_db(tmp_path):
-    db = SessionDB(db_path=tmp_path / "state.db")
-    # A session whose message content never contains the search needle —
-    # only its (manually set) title does.
-    db.create_session(session_id="titled_session", source="cli", model="m")
-    db.set_session_title("titled_session", "Building the Modpack Server")
-    db.append_message("titled_session", role="user", content="hello world")
-    # A content-matching session: the needle appears in message text only.
-    db.create_session(session_id="content_session", source="cli", model="m")
-    db.append_message("content_session", role="user", content="modpack build notes")
-    # An unrelated session that must never surface.
-    db.create_session(session_id="other_session", source="cli", model="m")
-    db.append_message("other_session", role="user", content="completely unrelated")
-    yield db
-    try:
-        db.close()
-    except Exception:
-        pass
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        # A session whose message content never contains the search needle:
+        # only its (manually set) title does.
+        seed_session(db, "titled_session", "cli", model="m", title="Building the Modpack Server")
+        seed_messages(db, "titled_session", {"role": "user", "content": "hello world"})
+        # A content-matching session: the needle appears in message text only.
+        seed_session(db, "content_session", "cli", model="m")
+        seed_messages(db, "content_session", {"role": "user", "content": "modpack build notes"})
+        # An unrelated session that must never surface.
+        seed_session(db, "other_session", "cli", model="m")
+        seed_messages(db, "other_session", {"role": "user", "content": "completely unrelated"})
+        yield db
 
 
 @pytest.fixture
-def db_path_for_profile(real_db, monkeypatch):
+def db_path_for_profile(real_db, tmp_path, monkeypatch):
     """Point the endpoint's profile DB opener at the real temp state.db."""
     monkeypatch.setattr(
-        _web_server_sessions, "_session_db_path_for_profile", lambda profile: real_db.db_path
+        _web_server_sessions, "_session_db_path_for_profile", lambda profile: tmp_path / "state.db"
     )
 
 
@@ -62,6 +60,13 @@ def test_search_finds_session_by_partial_title(db_path_for_profile):
     row = next(r for r in response["results"] if r["session_id"] == "titled_session")
     assert row["snippet"]  # preview or the title-match fallback text
     assert row["title"] == "Building the Modpack Server"
+
+
+@pytest.mark.parametrize("query", ["modpack notes.\n", '"modpack build".', "build `modp`..."])
+def test_search_ignores_a_closing_full_stop_and_backticks(db_path_for_profile, query):
+    """The route adds a prefix star to each word, which would leave them inside the query (#146747)."""
+    response = asyncio.run(_rt_sessions.search_sessions(q=query, limit=20))
+    assert [row["session_id"] for row in response["results"]] == ["content_session"]
 
 
 def test_search_title_lane_keeps_content_hits_priority(db_path_for_profile):
@@ -80,19 +85,26 @@ def test_search_title_lane_respects_limit(db_path_for_profile):
     assert len(response["results"]) == 1
 
 
-def test_search_title_lane_runs_off_event_loop(db_path_for_profile, monkeypatch):
-    """The title backfill runs on the endpoint's worker thread, not the loop
-    thread (#60747 discipline): the whole _search body already runs in
-    asyncio.to_thread, so the real SessionDB calls must never land on the loop."""
-    loop_thread = threading.get_ident()
-    db_threads: list[int] = []
-    real_search_messages = SessionDB.search_messages
+def test_search_lists_a_rotated_chat_once(real_db, db_path_for_profile):
+    """Rotation writes the continuation before it ends the parent, so start and end times cannot link the two."""
+    seed_session(real_db, "chat", "cli")
+    seed_messages(real_db, "chat", {"role": "user", "content": "quokka plan"})
+    real_db.lineage.publish_compression_child("chat", CompressionChild("chat-2", "cli"),
+                                              [NewMessage("user", "quokka summary")], require_compression_lease=False)
+    results = asyncio.run(_rt_sessions.search_sessions(q="quokka", limit=10))["results"]
+    assert [(row["session_id"], row["lineage_root"]) for row in results] == [("chat-2", "chat")]
 
-    def spy(self, *args, **kwargs):
-        db_threads.append(threading.get_ident())
-        return real_search_messages(self, *args, **kwargs)
 
-    monkeypatch.setattr(SessionDB, "search_messages", spy)
-    asyncio.run(_rt_sessions.search_sessions(q="Modpack", limit=20))
-    assert db_threads
-    assert all(tid != loop_thread for tid in db_threads)
+def test_search_keeps_the_live_segment_and_the_subagents_of_an_old_rotated_chat(real_db, db_path_for_profile):
+    """Later segments copy the /new marker, which stops the tip walk: the live one must still be listed."""
+    seed_session(real_db, "mon", "cli")
+    real_db.sessions.end("mon", "session_reset")
+    seed_session(real_db, "tue", "cli", parent_session_id="mon", lineage_kind=SessionLineageKind.RESET)
+    seed_session(real_db, "worker", "subagent", parent_session_id="tue")
+    for sid in ("tue", "worker"):
+        seed_messages(real_db, sid, {"role": "user", "content": "quokka plan"})
+    real_db.lineage.publish_compression_child("tue", CompressionChild("tue-2", "cli", model_config={"_reset_from": "mon"}),
+                                              [NewMessage("user", "quokka summary")], require_compression_lease=False)
+    rows = {row["session_id"]: row["lineage_root"] for row in
+            asyncio.run(_rt_sessions.search_sessions(q="quokka", limit=10))["results"]}
+    assert rows == {sid: sid for sid in ("tue", "tue-2", "worker")}

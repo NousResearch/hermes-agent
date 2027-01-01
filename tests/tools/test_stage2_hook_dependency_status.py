@@ -33,7 +33,7 @@ def dependency_block():
     # so host UID remapping and absolute container paths are never touched.
     text = STAGE2_HOOK.read_text(encoding="utf-8")
     start = text.index("if dependency_output=$(")
-    end = text.index("\n# auth.json: bootstrap", start)
+    end = text.index("\n# --- Ensure default catalog plugins", start)
     return text[start:end]
 
 
@@ -43,11 +43,11 @@ def _run_mapper(block: str, tmp_path: Path, stdout: str, exit_code: int):
         pytest.skip("sh required")
     (tmp_path / "stdout").write_text(stdout, encoding="utf-8")
     (tmp_path / "stderr").write_text(NOISE, encoding="utf-8")
-    shim = tmp_path / "s6-setuidgid"
+    shim = tmp_path / "as-hermes"
     shim.write_text(
         '#!/bin/sh\nset -eu\n'
-        '[ "$#" = 4 ] && [ "$1" = hermes ] && '
-        '[ "$2" = /opt/hermes/.venv/bin/python ] && [ "$3" = -c ] || exit 99\n'
+        '[ "$#" = 3 ] && '
+        '[ "$1" = /opt/hermes/.venv/bin/python ] && [ "$2" = -c ] || exit 99\n'
         'cat "$PROBE_ROOT/stdout"\ncat "$PROBE_ROOT/stderr" >&2\n'
         'exit "$PROBE_EXIT"\n',
         encoding="utf-8",
@@ -60,7 +60,7 @@ def _run_mapper(block: str, tmp_path: Path, stdout: str, exit_code: int):
         "PROBE_EXIT": str(exit_code),
     }
     return subprocess.run(
-        [shell, "-c", 'set -eu\nINSTALL_DIR=/opt/hermes\n' + block +
+        [shell, "-c", 'set -eu\nINSTALL_DIR=/opt/hermes\nas_hermes() { as-hermes "$@"; }\n' + block +
          '\nprintf "mapper-complete\\n"\n'],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10, check=False,
     )
@@ -71,6 +71,7 @@ def _run_mapper(block: str, tmp_path: Path, stdout: str, exit_code: int):
     ("current", "current"),
     ("base", "base"),
     ("rebuilt", "rebuilt"),
+    ("image", "image"),
     ("fallback", "fallback"),
 ])
 def test_known_state_emits_only_fixed_status(dependency_block, tmp_path, state, expected):

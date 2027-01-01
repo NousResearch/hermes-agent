@@ -140,6 +140,7 @@ def test_extras_only_refresh_failure_keeps_selection_and_logs_safe_category(
         '[project.optional-dependencies]\nhindsight=[]\nall=[]\nmessaging=[]\n',
         encoding="utf-8",
     )
+    (core / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     from pm.lock import Facts
     store = tmp_path / "store"
     store.mkdir()
@@ -166,9 +167,9 @@ def test_extras_only_refresh_failure_keeps_selection_and_logs_safe_category(
 
     monkeypatch.setattr("pm.client.sync_venv", offline)
     assert recovery.refresh_dependencies(core) == "fallback"
-    assert calls == [(requested_extras, {"explicit": True})]
+    assert calls == [(requested_extras, {"explicit": True, "automatic": requested_extras or []})]
     recorded = json.loads(facts.read_text())["packages"]["venv"]
-    assert recorded["stamp"] == "recorded-stamp"
+    assert recorded["stamp"] == "stale"
     assert recorded["extras"] == expected_extras
     assert "environment" not in recorded
     log = home / "logs" / "dependency-refresh.log"
@@ -195,3 +196,24 @@ def test_incompatible_selected_plugin_refuses_before_build(tmp_path, monkeypatch
     recovery.record_boot_dependency_failure(home, excinfo.value)
     assert "category=plugin-incompatible" in (home / "logs" / "dependency-refresh.log").read_text()
     assert not (home / "installs").exists()
+
+
+def test_selected_plugin_without_room_refuses_instead_of_falling_back(tmp_path, monkeypatch):
+    core = tmp_path / "core"
+    core.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    _plugin(home, "alpha")
+    (home / "config.yaml").write_text("memory:\n  provider: alpha\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr("pm.paths.repo_root", lambda: core)
+    monkeypatch.setattr("pm.install.venv_is_current", lambda **kw: False)
+    monkeypatch.setattr(recovery, "_image_covers_selection", lambda *a: False)
+    monkeypatch.setattr(recovery, "_rebuild_shortfall",
+                        lambda: "1 MB free on the data volume, a rebuild needs 300 MB")
+    monkeypatch.setattr("pm.client.sync_venv", lambda **kw: pytest.fail("must not build"))
+    with pytest.raises(Exception, match="MB free") as excinfo:
+        recovery.refresh_dependencies(core)
+    recovery.record_boot_dependency_failure(home, excinfo.value)
+    log = (home / "logs" / "dependency-refresh.log").read_text()
+    assert "category=volume-permission-or-space" in log

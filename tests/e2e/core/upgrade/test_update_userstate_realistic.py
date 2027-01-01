@@ -247,6 +247,8 @@ def test_broken_profiles_warn_but_do_not_fail_the_update(world):
     sb, up = world["sb"], world["update"]
     out = up.stdout + up.stderr
     assert up.returncode == 0, "a broken profile under ~/.hermes/profiles/ failed the whole update:\n" + I.describe(up)
+    ghost = str(sb.hermes_home / "profiles" / "ghost")
+    assert ghost in out, "the update did not warn about the profile whose folder is gone:\n" + I.describe(up)
     bad = str(sb.hermes_home / "profiles" / "badyaml" / "config.yaml")
     assert bad in out, "the update did not warn about the profile whose config.yaml is broken:\n" + I.describe(up)
     assert (sb.hermes_home / "profiles" / "badyaml" / "config.yaml").read_bytes() == world["snap"]["badyaml"], (

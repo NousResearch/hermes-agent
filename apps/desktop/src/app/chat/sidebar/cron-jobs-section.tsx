@@ -18,10 +18,10 @@ import { updateCronJobs } from '@/store/cron'
 import { $changeEventsAvailable, $cronChangeTick } from '@/store/live-sync'
 import { notify, notifyError } from '@/store/notifications'
 import { $selectedStoredSessionId } from '@/store/session'
-import type { CronJob } from '@/types/hermes'
+import type { CronJob } from '@/types/cron'
 
 import { jobState, jobTitle, nextRunOverdueMs, STATE_DOT } from '../../cron/job-state'
-import { openCronRun, reconcileCronRunVerdicts } from '../../cron/open-cron-run'
+import { isCronRunRow, openCronRun, reconcileCronRunVerdicts } from '../../cron/open-cron-run'
 import { SidebarPanelLabel } from '../../shell/sidebar-label'
 
 import { SidebarRowBody, SidebarRowLabel, SidebarRowLead, SidebarRowShell } from './chrome'
@@ -67,13 +67,6 @@ function formatRunTime(seconds?: null | number): string {
   return Number.isNaN(date.valueOf()) ? '—' : fmtDayTime.format(date)
 }
 
-// Script-only (no_agent) jobs have no agent sessions; the runs endpoint
-// surfaces their per-fire output docs as rows with source='cron_output'
-// (see _list_cron_output_runs in hermes_cli/web_routers/cron.py).
-function isSyntheticCronOutputRun(run: SessionInfo): boolean {
-  return run.source === 'cron_output'
-}
-
 interface SidebarCronJobsSectionProps {
   jobs: CronJob[]
   label: string
@@ -85,8 +78,8 @@ interface SidebarCronJobsSectionProps {
   onOpenRun: (sessionId: string, session?: SessionInfo) => void
   // Open the full Cron page focused on this job (manage / full history).
   onManageJob: (jobId: string) => void
-  // Fire the job now.
-  onTriggerJob: (jobId: string) => Promise<void>
+  // Fire the job now, in its own agent's store.
+  onTriggerJob: (jobId: string, ownerProfile?: string) => Promise<void>
   onToggle: () => void
   open: boolean
 }
@@ -109,7 +102,7 @@ export function SidebarCronJobsSection({
   const [triggeringJobIds, setTriggeringJobIds] = useState<ReadonlySet<string>>(() => new Set())
   const triggerControllerRef = useRef<CronTriggerController | null>(null)
 
-  // eslint-disable-next-line no-restricted-syntax -- controller mount identity, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- controller mount identity, not an atom mirror
   useEffect(() => {
     const controller = createCronTriggerController((jobId, running) => {
       if (triggerControllerRef.current !== controller) {
@@ -136,14 +129,14 @@ export function SidebarCronJobsSection({
     }
   }, [])
 
-  const triggerJob = (jobId: string) => {
+  const triggerJob = (job: CronJob) => {
     const controller = triggerControllerRef.current
 
     if (!controller) {
       return
     }
 
-    void controller.run(jobId, () => onTriggerJob(jobId)).catch(() => undefined)
+    void controller.run(job.id, () => onTriggerJob(job.id, job.profile)).catch(() => undefined)
   }
 
   const visible = usePaneVisible()
@@ -214,7 +207,7 @@ export function SidebarCronJobsSection({
               onManage={() => onManageJob(job.id)}
               onOpenRun={onOpenRun}
               onTogglePeek={() => setPeekJobId(prev => (prev === job.id ? null : job.id))}
-              onTrigger={() => triggerJob(job.id)}
+              onTrigger={() => triggerJob(job)}
             />
           ))}
           {hiddenCount > 0 && (
@@ -269,7 +262,9 @@ function CronJobSidebarRow({
   // row updates in place.
   const togglePause = async () => {
     try {
-      const updated = isPaused ? await resumeCronJob(job.id) : await pauseCronJob(job.id)
+      const updated = isPaused
+        ? await resumeCronJob(job.id, { listed: true, profile: job.profile })
+        : await pauseCronJob(job.id, { listed: true, profile: job.profile })
       updateCronJobs(rows => rows.map(row => (row.id === job.id ? updated : row)))
       notify({ kind: 'success', title: isPaused ? c.resumed : c.paused, message: label })
     } catch (err) {
@@ -290,7 +285,7 @@ function CronJobSidebarRow({
     }
 
     try {
-      await deleteCronJob(job.id)
+      await deleteCronJob(job.id, { listed: true, profile: job.profile })
       updateCronJobs(rows => rows.filter(row => row.id !== job.id))
       notify({ kind: 'success', title: c.deleted, message: label })
     } catch (err) {
@@ -369,7 +364,7 @@ function CronJobSidebarRow({
             <SidebarRowBody
               aria-expanded={expanded}
               aria-label={expanded ? c.hideRuns : c.showRuns}
-              className="focus-visible:bg-(--chrome-action-hover) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="focus-visible:bg-(--chrome-action-hover) focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
               onClick={onTogglePeek}
             >
               <SidebarRowLead>
@@ -394,17 +389,19 @@ function CronJobSidebarRow({
           </Tip>
         </SidebarRowShell>
       </ActionsContextMenu>
-      {expanded && <CronJobSidebarRuns jobId={job.id} onOpenRun={onOpenRun} />}
+      {expanded && <CronJobSidebarRuns jobId={job.id} onOpenRun={onOpenRun} ownerProfile={job.profile} />}
     </div>
   )
 }
 
 function CronJobSidebarRuns({
   jobId,
-  onOpenRun
+  onOpenRun,
+  ownerProfile
 }: {
   jobId: string
   onOpenRun: (sessionId: string, session?: SessionInfo) => void
+  ownerProfile?: string
 }) {
   const { t } = useI18n()
   const c = t.cron
@@ -418,7 +415,7 @@ function CronJobSidebarRuns({
     let cancelled = false
 
     const load = () =>
-      getCronJobRuns(jobId, PEEK_RUN_LIMIT)
+      getCronJobRuns(jobId, PEEK_RUN_LIMIT, ownerProfile ? { listed: true, profile: ownerProfile } : undefined)
         .then(result => {
           // A fresh poll re-evaluates every run already opened (#88443).
           reconcileCronRunVerdicts(result)
@@ -458,7 +455,7 @@ function CronJobSidebarRuns({
       window.clearInterval(intervalId)
     }
     // cronChangeTick: a fired run reloads the peek immediately.
-  }, [changeEventsAvailable, cronChangeTick, jobId, visible])
+  }, [changeEventsAvailable, cronChangeTick, jobId, ownerProfile, visible])
 
   return (
     <div className="mb-1 ml-[1.375rem] flex flex-col gap-px">
@@ -471,7 +468,7 @@ function CronJobSidebarRuns({
       ) : (
         <>
           {runs.map(run =>
-            isSyntheticCronOutputRun(run) ? (
+            !isCronRunRow(run) ? (
               // Output-doc rows have no backing session to open.
               <div
                 className="truncate rounded-md px-1.5 py-0.5 text-[0.6875rem] text-(--ui-text-secondary) tabular-nums"
@@ -484,7 +481,7 @@ function CronJobSidebarRuns({
               // closed (watchdog kill / crash) opens view-only (#88443).
               <button
                 className={cn(
-                  'truncate rounded-md px-1.5 py-0.5 text-left text-[0.6875rem] tabular-nums focus-visible:bg-(--chrome-action-hover) focus-visible:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+                  'truncate rounded-md px-1.5 py-0.5 text-left text-[0.6875rem] tabular-nums focus-visible:bg-(--chrome-action-hover) focus-visible:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40',
                   run.id === selectedSessionId
                     ? 'bg-(--ui-row-active-background) text-foreground'
                     : 'text-(--ui-text-secondary) hover:bg-(--chrome-action-hover) hover:text-foreground'

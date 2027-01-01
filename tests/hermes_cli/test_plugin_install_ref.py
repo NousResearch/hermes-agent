@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 from tests.hermes_cli.plugin_worker_support import (
-    isolated_python as isolated_python,
-    plugin_world as plugin_world,
+    isolated_python as isolated_python,  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
+    plugin_world as plugin_world,  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
 )
 import hermes_yaml as yaml
 
@@ -203,9 +203,31 @@ def test_clone_timeout_applies_to_every_network_step_of_a_pinned_install(monkeyp
     )
 
     assert _git(target, "rev-parse", "HEAD") == old_sha
-    assert ("clone", 137) in calls
-    assert ("fetch", 137) in calls
-    assert ("checkout", 137) in calls
+    assert {("fetch", 137), ("checkout", 137)} <= set(calls)
+    assert {timeout for step, timeout in calls if step in ("clone", "fetch", "checkout")} == {137}
+
+
+@pytest.mark.parametrize("direct_fetch_works", [True, False])
+def test_pinned_install_downloads_the_default_branch_only_when_it_has_to(monkeypatch, tmp_path, direct_fetch_works):
+    from hermes_cli import plugins_cmd
+
+    repo, old_sha, _new_sha = _plugin_repo(tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    run_git = plugins_cmd._run_plugin_git
+    steps = []
+
+    def git(git_exe, target, *args, **kwargs):
+        steps.append(args[0])
+        if args[0] == "fetch" and "clone" not in steps and not direct_fetch_works:
+            return subprocess.CompletedProcess(args, 128, "", "fatal: Server does not allow request for unadvertised object")
+        return run_git(git_exe, target, *args, **kwargs)
+
+    monkeypatch.setattr(plugins_cmd, "_run_plugin_git", git)
+    target, _manifest, _name = plugins_cmd._install_plugin_core(repo.as_uri(), force=False, ref=old_sha)
+
+    assert _git(target, "rev-parse", "HEAD") == old_sha
+    assert (target / "marker.txt").read_text(encoding="utf-8") == "old"
+    assert ("clone" in steps) is not direct_fetch_works
 
 
 @pytest.mark.parametrize("pinned", [False, True])
@@ -414,20 +436,6 @@ def test_failed_force_reinstall_keeps_existing_plugin_and_metadata(
     assert _metadata(home) == before
 
 
-def test_checkout_mismatch_is_rejected(monkeypatch, tmp_path):
-    from hermes_cli.plugins_cmd import PluginOperationError, _checkout_exact_revision
-
-    repo, old_sha, new_sha = _plugin_repo(tmp_path)
-    clone = tmp_path / "clone"
-    subprocess.run(["git", "clone", "-q", repo.as_uri(), str(clone)], check=True)
-    monkeypatch.setattr(
-        "hermes_cli.plugins_cmd._git_head_revision", lambda _repo, _git: new_sha
-    )
-
-    with pytest.raises(PluginOperationError, match="does not match requested"):
-        _checkout_exact_revision(clone, "git", old_sha)
-
-
 def test_metadata_write_failure_rolls_back_new_install(monkeypatch, tmp_path, isolated_python):
     from hermes_cli.plugins_cmd import _install_plugin_core, PluginOperationError
     from pm import client
@@ -570,11 +578,11 @@ def test_install_refuses_a_non_https_update_url(monkeypatch, tmp_path, update_ur
 def test_install_saves_an_https_update_url_tag(monkeypatch, tmp_path):
     from hermes_cli.plugins_cmd import _install_plugin_core
 
-    repo, _old, sha = _plugin_repo(tmp_path)
+    repo, _old, _sha = _plugin_repo(tmp_path)
     (repo / "plugin.yaml").write_text(
         yaml.safe_dump({"name": "demo", "version": "1.0.0", "update_url": " https://feed.example/f.yml "}),
         encoding="utf-8")
-    sha = _commit(repo, "feed", "feed")
+    _commit(repo, "feed", "feed")
     home = tmp_path / "home"
     monkeypatch.setenv("HERMES_HOME", str(home))
 

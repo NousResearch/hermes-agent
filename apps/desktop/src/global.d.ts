@@ -490,6 +490,9 @@ declare global {
       }) => Promise<string>
       savePastedText: (text: string) => Promise<string>
       saveClipboardImage: () => Promise<string>
+      /** The clipboard holds a copied file that is not on this computer (Remote Desktop). Native
+       *  app only: a browser cannot tell. */
+      clipboardHoldsPathlessFile?: () => Promise<boolean>
       getPathForFile: (file: File) => string
       /** Browser-hosted drag/drop stages File bytes in authenticated,
        *  profile-scoped host storage. Native shells already expose real paths. */

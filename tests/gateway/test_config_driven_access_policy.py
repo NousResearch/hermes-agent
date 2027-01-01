@@ -328,7 +328,12 @@ def test_durable_admission_honours_listed_groups(monkeypatch, tmp_path):
     assert not admits(_G2, "bob")
     # A user allowlist still decides who may write in a listed group.
     adapter._group_policy, adapter._groups = "allowlist", {}
-    monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", "carol")
+    for key in ("allow_from", "allowed_users"):  # in config.yaml ...
+        adapter.config.extra[key] = ["carol"]
+        assert admits(_G1, "carol")
+        assert not admits(_G1, "alice")
+        del adapter.config.extra[key]
+    monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", "carol")  # ... or in .env
     assert admits(_G1, "carol")
     assert not admits(_G1, "alice")
 

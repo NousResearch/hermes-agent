@@ -664,6 +664,18 @@ class GatewayAuthorizationMixin:
             return None
         return adapter.group_access_grant(source)
 
+    def _config_user_list_permits(self, source, user_id, adapter_profile) -> bool:
+        """Whether config.yaml's user list (``allowed_users`` / ``allow_from``), the twin of the
+        ``<PLATFORM>_ALLOWED_USERS`` env list, leaves *user_id* in. True when there is none."""
+        adapter = self._authorization_adapter(source.platform, adapter_profile)
+        extra = _adapter_config_extra(adapter)
+        listed = {str(item).strip() for item in getattr(adapter, "_allow_from", None) or ()}.union(
+            *(_coerce_allow_set(extra.get(key)) for key in ("allow_from", "allowFrom", "allowed_users")))
+        if not listed or "*" in listed or _principal_matches_allowlist(source, user_id, listed):
+            return True
+        matches = getattr(adapter, "_entry_matches", None)  # the platform's own spelling of an ID
+        return callable(matches) and bool(matches(listed, user_id))
+
     def _pairing_store_for(self, source: SessionSource):
         """Per-profile PairingStore for a source; the global ``self.pairing_store`` serves unstamped
         sources and the launch profile. Another named profile gets None until its own store is
@@ -983,7 +995,7 @@ class GatewayAuthorizationMixin:
 
         if not (platform_allowlist or group_user_allowlist or group_chat_allowlist or global_allowlist):
             # A listed group admits its members; a user allowlist, when set, still decides who.
-            if group_grant == "chat":
+            if group_grant == "chat" and self._config_user_list_permits(source, user_id, adapter_profile):
                 return True
             # No env allowlist: own-policy adapters gate at intake (see _own_policy_authorizes).
             if allow_adapter_delegation and self._adapter_flag(source.platform, "enforces_own_access_policy", adapter_profile):

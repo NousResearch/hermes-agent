@@ -512,7 +512,8 @@ const setProfileColor = typeof sdk !== 'undefined' && 'setProfileColor' in sdk ?
 export function mirrorOrbAppearanceToPortal(
   name: string,
   patch: Pick<BotMeta, 'color' | 'image' | 'shape'>,
-  connectionId?: null | string
+  connectionId?: null | string,
+  edited?: true
 ): void {
   if (!name) {
     return
@@ -545,7 +546,8 @@ export function mirrorOrbAppearanceToPortal(
         ...colorPatch,
         ...imagePatch
       },
-      connectionId
+      connectionId,
+      ...(edited ? [edited] : [])
     )
   }
 }
@@ -565,7 +567,7 @@ export async function saveBotMeta(
     route,
     deleted && deleted > (prevMeta.localDeletionRevision ?? 0) ? { ...patch, localDeletionRevision: deleted } : patch
   )
-  mirrorOrbAppearanceToPortal(name, patch, route?.connectionId || bot.connectionId || undefined)
+  mirrorOrbAppearanceToPortal(name, patch, route?.connectionId || bot.connectionId || undefined, true)
 
   // Server-side (source of truth when supported): profile.yaml ui_meta,
   // namespaced under this plugin's id — every client machine sees the same

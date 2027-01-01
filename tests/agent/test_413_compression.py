@@ -27,10 +27,9 @@ from tests.fixtures.storage_seed import seed_messages, seed_session
 
 @pytest.fixture(autouse=True)
 def _no_compression_sleep(monkeypatch):
-    """Zero every sleep and the compression-retry pause; tests assert behavior, not timing."""
+    """Zero every sleep; tests assert behavior, not timing."""
     import time as _time
     monkeypatch.setattr(_time, "sleep", lambda *_a, **_k: None)
-    monkeypatch.setattr("agent.turn_interrupt_exit.COMPRESSION_RETRY_PAUSE_S", 0)
     from agent import retry_utils as _retry_utils
     monkeypatch.setattr(_retry_utils, "jittered_backoff", lambda *a, **k: 0.0)
 

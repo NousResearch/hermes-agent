@@ -21,7 +21,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional, Dict, Any
 
-from hermes_cli.config_version_stamp import without_seeded_whisper
+from hermes_cli.config_version_stamp import without_seeded_nous_stt, without_seeded_whisper
 from tools.tool_backend_helpers import read_selection
 from utils import is_truthy_value
 from speech.transcription.settings import (
@@ -36,7 +36,8 @@ from speech.transcription.audio import (
 from speech.transcription.chunking import exceeds_upload_limit, transcribe_oversized, upload_limit
 from speech.transcription.local import (
     _get_idle_unload_seconds, _has_local_command, _join_confident_segments,
-    _load_local_whisper_model, _looks_like_cuda_lib_error, _normalize_local_model, mark_cuda_unusable,
+    _load_local_whisper_model, _normalize_local_model, cuda_failure_falls_back_to_cpu, keep_faulted_model,
+    mark_cuda_unusable, refuse_faulted_model,
     _normalize_local_stt_language, _transcribe_local_command, _try_lazy_install_stt,
     _whisper_model, build_local_transcribe_kwargs, lazy_install_failure)
 from speech.transcription import speech_check, tinyasr, whisper_cpp
@@ -89,9 +90,12 @@ _IDLE_UNLOAD_CHECK_INTERVAL = 30  # seconds between idle checks
 
 # ---- Config helpers -----------------------------------------------------
 def runtime_stt_config(stt: dict) -> dict:
-    """*stt* as this machine runs it: a seeded Whisper `base` stays while Whisper is installed and TinyASR
+    """*stt* as this machine runs it, old defaults a migration has yet to unset left out. A seeded Whisper `base` stays while Whisper is installed and TinyASR
     can neither run nor be installed. Never save the result, or that fallback becomes a choice."""
     effective = without_seeded_whisper(stt)
+    local = without_seeded_nous_stt(effective)
+    if local is not effective:
+        return local  # only where TinyASR takes over
     if effective is stt or not _HAS_FASTER_WHISPER:
         return effective
     try:
@@ -428,13 +432,13 @@ def _get_or_load_local_model(model_name: str, local_cfg: dict[str, Any]):
     return model
 
 
-def _replace_cached_model_on_cpu(model_name: str):
-    """Load *model_name* on CPU/int8 and make it the cached singleton."""
+def _replace_cached_model_on_cpu(failed: object, model_name: str):
+    """Evict *failed*; the cached CPU/int8 model replaces it (loaded once when recordings fail together)."""
     global _local_model, _local_model_name
-    model = _load_local_whisper_model(model_name, device="cpu", compute_type="int8")
     with _local_model_lock:
-        _local_model, _local_model_name = model, model_name
-    return model
+        if _local_model is failed:
+            _local_model = _local_model_name = None
+    return _get_or_load_local_model(model_name, {"device": "cpu", "compute_type": "int8"})
 
 
 def _transcribe_local(
@@ -476,6 +480,7 @@ def _transcribe_local(
         if prompt:
             transcribe_kwargs["initial_prompt"] = prompt
         try:
+            refuse_faulted_model(model)
             segments, info = model.transcribe(file_path, **transcribe_kwargs)
             # faster-whisper's transcribe() is lazy: the decode (and with it the
             # dlopen-on-first-use of the CUDA runtime on Windows) happens while
@@ -484,12 +489,13 @@ def _transcribe_local(
             # retries on CPU exactly like a load-time failure does.
             segments = list(segments)
         except Exception as exc:
-            # CUDA libs can fail at dlopen-on-first-use, AFTER loading: evict the poisoned
-            # cached model, reload on CPU and retry once, else every later message fails.
-            if not _looks_like_cuda_lib_error(exc):
+            # CUDA libs can fail at dlopen-on-first-use, AFTER loading, and a CUDA fault poisons the
+            # model: evict it, reload on CPU and retry once, else every later message fails.
+            keep_faulted_model(model, exc)
+            if not cuda_failure_falls_back_to_cpu(exc, local_cfg.get("device", "auto")):
                 raise
             mark_cuda_unusable(exc)
-            model = _replace_cached_model_on_cpu(model_name)
+            model = _replace_cached_model_on_cpu(model, model_name)
             segments, info = model.transcribe(file_path, **transcribe_kwargs)
             segments = list(segments)
         transcript = _join_confident_segments(segments, local_cfg)

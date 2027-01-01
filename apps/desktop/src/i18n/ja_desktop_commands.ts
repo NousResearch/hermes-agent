@@ -47,5 +47,11 @@ export const jaDesktopCommands = {
   timestampsOn: 'タイムスタンプ: オン（このウィンドウのみ。維持するには config.yaml で display.timestamps を設定）',
   timestampsOff: 'タイムスタンプ: オフ（このウィンドウのみ。維持するには config.yaml で display.timestamps を設定）',
   voiceChat: (button: string, shortcuts: string) =>
-    `音声チャットを始めるには、空のメッセージ欄の端にある「${button}」をクリックするか、設定 → ${shortcuts} の音声ショートカットを使ってください。`
+    `音声チャットを始めるには、空のメッセージ欄の端にある「${button}」をクリックするか、設定 → ${shortcuts} の音声ショートカットを使ってください。`,
+  restartNotTyped:
+    '/restart は、ファイルを付けずに、自分でメッセージ全体として入力したときだけ機能します。何も再起動していません。',
+  restartOtherMachine: (machine: string) =>
+    `このチャットは ${machine} で動いていますが、このウィンドウは別の接続先につながっています。何も再起動していません。先に ${machine} に切り替えてから、もう一度送信してください。`,
+  restartUnknownMachine: (entry: string) =>
+    `このチャットがどこで動いているか分からないため、何も再起動していません。動いている接続先に切り替えて、そのメニューから「${entry}」を選んでください。`
 }

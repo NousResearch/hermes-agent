@@ -17,7 +17,7 @@ import {
   $voiceEndpointMs,
   $voiceSilenceMs,
   $voiceSilenceOverrideMs,
-  knownVoiceMaxRecordingSeconds
+  subscribeVoiceRecordingCap
 } from '@/store/voice-prefs'
 
 import { type MicRecorderErrorCopy, openSharedMic } from './use-mic-recorder'
@@ -64,10 +64,21 @@ export function voiceTurnCapMs(seconds: number): number {
   return seconds > 0 ? Math.max(1, Math.trunc(seconds)) * 1000 : 0
 }
 
-export function armVoiceTurnCap(owner: ResolvedOwner, onLimit: () => void): null | number {
-  const ms = voiceTurnCapMs(knownVoiceMaxRecordingSeconds(owner))
+export function armVoiceTurnCap(owner: ResolvedOwner, onLimit: () => void): () => void {
+  // A late setting changes the deadline, not when the take started.
+  const startedAt = performance.now()
+  let timer: number | undefined
+  const unsubscribe = subscribeVoiceRecordingCap(owner, seconds => {
+    window.clearTimeout(timer)
+    const limit = voiceTurnCapMs(seconds)
 
-  return ms ? window.setTimeout(onLimit, ms) : null
+    timer = limit ? window.setTimeout(onLimit, Math.max(0, startedAt + limit - performance.now())) : undefined
+  })
+
+  return () => {
+    unsubscribe()
+    window.clearTimeout(timer)
+  }
 }
 
 function legacyHold(): number {

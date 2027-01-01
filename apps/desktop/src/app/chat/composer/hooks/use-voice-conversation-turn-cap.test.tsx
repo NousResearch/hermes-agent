@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $autoSpeakReplies } from '@/store/voice-prefs'
+import { $autoSpeakReplies, rememberVoiceMaxRecordingSeconds } from '@/store/voice-prefs'
 
 import { useVoiceConversation } from './use-voice-conversation'
 import { voiceTurnCapMs } from './voice-conversation-listener'
@@ -11,7 +11,7 @@ import { voiceTurnCapMs } from './voice-conversation-listener'
 // past a minute is no longer cut and submitted mid-sentence (#140482).
 
 const mocks = vi.hoisted(() => ({
-  capSeconds: { value: 120 },
+  owner: { connectionId: 'local', profile: 'default' },
   mic: {
     cancel: vi.fn(),
     // Never calls onSilence: the speaker keeps talking for the whole test.
@@ -24,10 +24,6 @@ const mocks = vi.hoisted(() => ({
   }
 }))
 
-vi.mock('@/store/voice-prefs', async importOriginal => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  knownVoiceMaxRecordingSeconds: () => mocks.capSeconds.value
-}))
 vi.mock('./use-mic-recorder', async () => ({
   openSharedMic: (await import('@/test/fake-shared-mic')).openFakeSharedMic,
   useMicRecorder: () => ({
@@ -42,9 +38,11 @@ vi.mock('@/lib/thinking-sound', () => ({ startThinkingSound: vi.fn(), stopThinki
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: { notifications: { voice: {} } } }) }))
 vi.mock('../scope', () => ({ useComposerScope: () => ({ connectionId: undefined, profile: undefined }) }))
-vi.mock('@/hermes', () => ({ resolveOwnerNow: () => ({ connectionId: 'local', profile: 'default' }) }))
+vi.mock('@/hermes', () => ({ resolveOwnerNow: () => mocks.owner }))
 
-beforeEach(() => {
+beforeEach(({ task }) => {
+  // Each test starts with a fresh owner, without resetting the real preference store.
+  mocks.owner = { connectionId: 'local', profile: task.id }
   $autoSpeakReplies.set(false)
   vi.useFakeTimers()
 })
@@ -55,8 +53,15 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-async function listen(capSeconds: number) {
-  mocks.capSeconds.value = capSeconds
+function loadCap(seconds: number, owner = mocks.owner) {
+  rememberVoiceMaxRecordingSeconds(owner, { voice: { max_recording_seconds: seconds } })
+}
+
+async function listen(capSeconds?: number) {
+  if (capSeconds !== undefined) {
+    loadCap(capSeconds)
+  }
+
   const onSubmit = vi.fn(async () => undefined)
 
   const hook = renderHook(() =>
@@ -83,7 +88,7 @@ async function listen(capSeconds: number) {
   await advance(0)
   expect(mocks.mic.start).toHaveBeenCalledTimes(1)
 
-  return { advance, onSubmit }
+  return { advance, onSubmit, unmount: hook.unmount }
 }
 
 describe('voiceTurnCapMs', () => {
@@ -102,6 +107,39 @@ describe('voiceTurnCapMs', () => {
 })
 
 describe('hands-free turn ceiling', () => {
+  it('drops the default deadline when the first config arrives with no limit', async () => {
+    const { advance, onSubmit } = await listen()
+
+    await advance(1000)
+    loadCap(0)
+    await advance(120_000)
+    expect(mocks.mic.stop).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('counts a late limit from mic-open and ignores other profiles and machines', async () => {
+    const { advance, onSubmit } = await listen(120)
+
+    loadCap(1, { ...mocks.owner, profile: 'other' })
+    loadCap(1, { ...mocks.owner, connectionId: 'remote' })
+    await advance(10_000)
+    loadCap(15)
+    await advance(4_999)
+    expect(mocks.mic.stop).not.toHaveBeenCalled()
+    await advance(1)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not arm a timer for a closed take when its limit arrives', async () => {
+    const { unmount } = await listen(0)
+
+    unmount()
+    const timers = vi.getTimerCount()
+
+    loadCap(10)
+    expect(vi.getTimerCount()).toBe(timers)
+  })
+
   it('keeps listening past a minute when the setting allows it', async () => {
     const { advance, onSubmit } = await listen(300)
 
@@ -112,7 +150,7 @@ describe('hands-free turn ceiling', () => {
     await advance(299_000 - 61_000)
     expect(onSubmit).not.toHaveBeenCalled()
 
-    await advance(2_000)
+    await advance(1_000)
     expect(mocks.mic.stop).toHaveBeenCalledTimes(1)
     expect(onSubmit).toHaveBeenCalledWith('a long thought that keeps going')
   })
@@ -123,7 +161,7 @@ describe('hands-free turn ceiling', () => {
     await advance(44_000)
     expect(onSubmit).not.toHaveBeenCalled()
 
-    await advance(2_000)
+    await advance(1_000)
     expect(mocks.mic.stop).toHaveBeenCalledTimes(1)
     expect(onSubmit).toHaveBeenCalledTimes(1)
   })

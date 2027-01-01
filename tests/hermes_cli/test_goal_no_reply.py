@@ -87,5 +87,13 @@ def test_a_blank_goal_turn_pauses_and_a_failed_or_quiet_one_does_not(judge, monk
         assert finish(*turn) == 0
         assert GoalManager(sid).state.status == "paused" and any("without a reply" in n for n in notices)
         GoalManager(sid).resume()
+    # A turn that failed after its own retries pauses too, naming the cause. One you stopped does not get that notice.
+    notices.clear()
+    assert finish("", NOTICE, failed=True, completed=False, failure_reason="session_busy") == 0
+    assert GoalManager(sid).state.status == "active" and notices == []  # the turn never ran
+    assert finish("", NOTICE, failed=True, completed=False, failure_reason="overloaded") == 0
+    assert GoalManager(sid).state.status == "paused" and any("overloaded right now" in n for n in notices)
+    assert "overloaded right now" in GoalManager(sid).status_line()
+    GoalManager(sid).resume()
     judge.assert_not_called()
     assert finish("text_response", "wrote half of it") == 1  # a real reply is judged and continues

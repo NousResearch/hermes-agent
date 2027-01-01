@@ -21,6 +21,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional, Dict, Any
 
+from hermes_cli.config_version_stamp import without_seeded_nous_stt, without_seeded_whisper
 from tools.tool_backend_helpers import read_selection
 from utils import is_truthy_value
 from speech.transcription.settings import (
@@ -87,11 +88,30 @@ _IDLE_UNLOAD_CHECK_INTERVAL = 30  # seconds between idle checks
 
 
 # ---- Config helpers -----------------------------------------------------
+def runtime_stt_config(stt: dict) -> dict:
+    """*stt* as this machine runs it, old defaults a migration has yet to unset left out. A seeded Whisper `base` stays while Whisper is installed and TinyASR
+    can neither run nor be installed. Never save the result, or that fallback becomes a choice."""
+    effective = without_seeded_whisper(stt)
+    local = without_seeded_nous_stt(effective)
+    if local is not effective:
+        return local  # only where TinyASR takes over
+    if effective is stt or not _HAS_FASTER_WHISPER:
+        return effective
+    try:
+        # A missing local command never installs an engine on first use.
+        available = tinyasr.engine_path() is not None or (
+            tinyasr.installable() and stt.get("provider") != "local_command")
+    except Exception:  # health: allow BLE001 -- a failed engine lookup must not discard the user's settings
+        logger.debug("TinyASR lookup failed", exc_info=True)
+        return stt
+    return effective if available else stt
+
+
 def _load_stt_config() -> dict:
     """Load the ``stt`` section from user config, falling back to defaults."""
     try:
         from hermes_cli.config import load_config
-        return load_config().get("stt") or {}
+        return runtime_stt_config(load_config().get("stt") or {})
     except Exception:
         return {}
 

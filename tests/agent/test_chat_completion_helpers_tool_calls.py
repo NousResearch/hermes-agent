@@ -38,3 +38,19 @@ def test_same_name_fresh_id_splits_only_after_complete_arguments():
         ("terminal", '{"command": "ls"}'),
         ("read_file", "{}"),
     ]
+
+
+def test_delta_without_index_continues_the_call_that_has_its_id():
+    def calls(*deltas):
+        acc = _ToolCallAccumulator()
+        for index, tc_id, name, args in deltas:
+            acc.feed(SimpleNamespace(index=index, id=tc_id, function=SimpleNamespace(name=name, arguments=args)))
+        return [(e["id"], e["function"]["name"], e["function"]["arguments"]) for _, e in sorted(acc.materialize().items())]
+
+    opened = ((0, "a", "read_file", '{"path": '), (1, "b", "terminal", ""))
+    assert calls(*opened, (None, "b", None, '{"command": "ls"}'), (None, "a", None, '"notes"}')) == [
+        ("a", "read_file", '{"path": "notes"}'), ("b", "terminal", '{"command": "ls"}')]
+    # Neither index nor id: index 0, as before. A new call that reuses an id still opens its own.
+    assert calls(*opened, (None, None, None, '"notes"}'))[0] == ("a", "read_file", '{"path": "notes"}')
+    assert calls((None, "x", "read_file", "{}"), (None, "y", "terminal", "{}"), (None, "x", "read_file", '{"n": 1}')) == [
+        ("x", "read_file", "{}"), ("y", "terminal", "{}"), ("x", "read_file", '{"n": 1}')]

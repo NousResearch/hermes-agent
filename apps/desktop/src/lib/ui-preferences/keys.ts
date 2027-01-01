@@ -103,6 +103,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   // visible-models is a diff against known-models: they only make sense together.
   'hermes.desktop.known-models',
   'hermes.desktop.model-presets',
+  'hermes.desktop.modelPicker.filters.v1',
   'hermes.desktop.modelPicker.sort.v1',
   'hermes.desktop.visible-models'
 ])

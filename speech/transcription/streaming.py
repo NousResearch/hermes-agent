@@ -201,6 +201,7 @@ class _WebSocketSession(StreamingSession):
     def _loop(self, ws: Any) -> dict[str, Any]:
         self._open(ws)
         ending_since: Optional[float] = None
+        ended = False
         while True:
             if self._cancelled.is_set():
                 return self._error("cancelled")
@@ -208,6 +209,11 @@ class _WebSocketSession(StreamingSession):
                 ending_since = self._drain_audio(ws)
             elif time.monotonic() - ending_since > _FINALIZE_TIMEOUT_S:
                 return self._error("provider never finalized the transcript")
+            if ending_since is not None and not ended and self._ready():
+                # Held audio goes out before the end signal; xAI holds it until transcript.created.
+                self._flush_backlog(ws)
+                self._end(ws)
+                ended = True
             try:
                 raw = ws.recv(timeout=0.02)
             except TimeoutError:
@@ -222,11 +228,10 @@ class _WebSocketSession(StreamingSession):
                 self._flush_backlog(ws)
 
     def _drain_audio(self, ws: Any) -> Optional[float]:
-        """Send queued audio; on end-of-audio send the provider's flush and return its time."""
+        """Send queued audio, or hold it until the provider is ready; on end-of-audio return its time."""
         while True:
             chunk = self._take_audio(block=False)
             if chunk is None:
-                self._end(ws)
                 return time.monotonic()
             if not chunk:
                 if self._audio.empty():
@@ -339,8 +344,6 @@ class XAIStreamingSession(_WebSocketSession):
         ws.send(chunk)
 
     def _end(self, ws: Any) -> None:
-        if not self._created:
-            self._backlog.clear()
         ws.send(json.dumps({"type": "audio.done"}))
 
     def _text(self) -> str:
@@ -512,7 +515,7 @@ def _builtin_session(provider: str, stt_config: dict[str, Any], language: Option
         api_key = tt._resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs")
         if not api_key:
             return None
-        base = str(section.get("base_url") or tc.ELEVENLABS_STT_BASE_URL)
+        base = str(section.get("base_url") or tc.env_base_url("ELEVENLABS_STT_BASE_URL", tc.ELEVENLABS_STT_BASE_URL))
         return ElevenLabsRealtimeSession(api_key, base, language, on_partial)
     return None
 

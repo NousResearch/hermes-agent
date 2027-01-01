@@ -67,6 +67,7 @@ import {
   CRON_ROUTE,
   isOverlayView,
   isWorkspaceRevealInProgress,
+  MAIL_ROUTE,
   NEW_CHAT_ROUTE,
   PROFILES_ROUTE,
   sessionRoute,
@@ -940,6 +941,16 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       route: ARTIFACTS_ROUTE,
       active: view === 'artifacts',
       metric: 'ia.rail.artifacts',
+      spot: undefined
+    },
+    {
+      id: 'mail',
+      label: 'Mail',
+      icon: 'mail',
+      area: 'mail',
+      route: MAIL_ROUTE,
+      active: view === 'mail',
+      metric: 'ia.rail.capabilities',
       spot: undefined
     },
     // Figma's Routines glyph is a clock (16292:15264).

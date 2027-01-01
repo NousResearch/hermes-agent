@@ -81,7 +81,7 @@ Creates a new agent.
 |-------------------|-------------|
 | `<name>` | Name for the new agent. Must be a valid directory name (alphanumeric, hyphens, underscores). |
 | `--clone` | Copy `config.yaml`, `.env`, `SOUL.md`, skills, the curated `memories/MEMORY.md` / `memories/USER.md`, and the active `memory.provider`'s own config (`<provider>/` or `<provider>.json`, e.g. `hindsight/config.json`) from the current agent. Sessions, `state.db` and cron jobs are not copied. Messaging bot tokens and allowlists are left behind unless you add `--clone-channels`. |
-| `--clone-all` | Copy everything (config, memories, skills, plugins) from the current agent. Excludes per-agent history: sessions, `state.db`, backups, state-snapshots, checkpoints — and cron jobs, which stay bound to the source agent (a clone that inherited them would fire every job twice). When the source is the default agent, the machine-scoped local-model trees (`models/`, `runtimes/`, `node/`) are also skipped — the same trees `hermes backup` excludes — and so are the host's own `portal-recovery/` and `lost+found/` at the root of `~/.hermes` (Hermes Cloud's recovery snapshots and the volume's `lost+found/`, often unreadable by the agent). |
+| `--clone-all` | Copy everything (config, memories, skills, plugins) from the current agent. Excludes per-agent history: sessions, `state.db`, backups, state-snapshots, checkpoints — and cron jobs, which stay bound to the source agent (a clone that inherited them would fire every job twice). When the source is the default agent, the machine-scoped local-model trees (`models/`, `runtimes/`, `node/`) are also skipped — the same trees `hermes backup` excludes — and so are the host's own `portal-recovery/` and `lost+found/` at the root of `~/.hermes` (Hermes Cloud's recovery snapshots and the volume's `lost+found/`, often unreadable by the agent). `shared-plugin-data/` is skipped too, because every agent already uses the one copy at the root. |
 | `--clone-from <profile>` | Clone config/skills/SOUL from a specific agent instead of the current one. Implies `--clone` unless paired with `--clone-all`. |
 | `--clone-channels` | Also copy the source agent's messaging channels (bot tokens, allowlists, platform sections). Two agents holding one bot token collide, so this is refused while a running multiplexed gateway serves the source. See [Messaging channels are never cloned](../user-guide/profiles.md#messaging-channels-are-never-cloned---clone-channels-to-opt-in). |
 | `--sync-imports` | With `--clone` / `--clone-from`: also carry over the [`hermes import-agent`](../user-guide/import-from-other-agents.md) sync manifest, so the new agent stays registered against the same Claude Code / Codex trees (`hermes -p <name> import-agent --sync`). Config is never synced from the source agent. |
@@ -259,6 +259,15 @@ when it is running the CLI delegates to it. Checkpoint (`/rollback`) history of 
 live inside the agent directory is rekeyed to their new path as well, so it stays reachable
 after the rename; `hermes profile migrate-identity` retries that step too if it was reported as
 failed.
+
+The agent keeps its seat in the group chats of every agent of the installation, with its tag, its memory of the
+group and its pending work. An agent you create later under the old name is a new one: it gets none of them.
+A group that still has the seat of a deleted agent with the new name stays as it is, and the command names it:
+remove that seat in Manage members, then run `hermes profile migrate-identity <old-name> <new-name>`.
+The same command finishes the move when `hosted_rooms.profiles` already maps the new name to another home (the
+rename never overwrites that entry; change or remove it first) or when a running gateway could not make it.
+Group chats left with the old name by a rename made before this version are repaired when the gateway starts, if
+no agent has that name now and only one agent had it before.
 
 ## `hermes profile migrate-identity`
 

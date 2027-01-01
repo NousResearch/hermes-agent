@@ -247,6 +247,20 @@ def _candidate(plugin_dir: Path, base_name: str, live: tuple[str, str] | None, v
     return stamp, name, config, archive
 
 
+def readable(plugin_dir: Path) -> bool:
+    """Whether a package an earlier scan could not read would load now."""
+    from hermes_cli.plugins_revision import UnfreezablePluginLayout, reload_revision
+
+    try:
+        tree_fingerprint(plugin_dir)
+        reload_revision(long_root(plugin_dir), skip_dirs=_SKIP_DIRS)
+    except UnfreezablePluginLayout:
+        return True  # links: loaded from its own directory
+    except OSError:
+        return False
+    return True
+
+
 def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
     """Import *plugin_dir* into the layer being scanned unless that exact tree is already live there; an
     updated tree replaces the live one only once it imported completely.
@@ -270,7 +284,7 @@ def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
             plugin_dir, base_name, layer.trees.get(base_name), scan.verify)
     except OSError as exc:
         layer.errors[plugin_dir.name] = f"{type(exc).__name__}: {exc}"
-        scan.repeat = True
+        scan.unread.append(plugin_dir)
         return  # An unreadable candidate cannot supersede the published tree.
     with _in_flight_lock:  # guards the table only; never held across an import or a wait
         live = layer.trees.get(base_name)
@@ -285,9 +299,11 @@ def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
         done, importer = in_flight
         # The importer is this thread when the plugin's own import re-enters the scan of its home: that
         # outer import publishes on completion.
-        if importer != threading.get_ident() and not done.wait(_IMPORT_WAIT_SECONDS):
-            logger.warning("Provider plugin %s is still importing on another thread after %ss; continuing "
-                           "without it for this lookup", plugin_dir.name, _IMPORT_WAIT_SECONDS)
+        if importer != threading.get_ident():
+            scan.waited = True
+            if not done.wait(_IMPORT_WAIT_SECONDS):
+                logger.warning("Provider plugin %s is still importing on another thread after %ss; continuing "
+                               "without it for this lookup", plugin_dir.name, _IMPORT_WAIT_SECONDS)
         return
     try:
         _import_and_publish(layer, plugin_dir, source, base_name, module_name, fingerprint, live, config, archive)

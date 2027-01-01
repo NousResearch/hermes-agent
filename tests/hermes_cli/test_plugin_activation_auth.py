@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import secrets
 import urllib.error
 import urllib.request
@@ -17,6 +18,7 @@ from hermes_cli import plugins, plugins_activation, web_server
 from hermes_cli.dashboard_auth import clear_providers, register_provider
 from hermes_cli.dashboard_auth.cookies import SESSION_AT_COOKIE
 from hermes_cli.dashboard_auth.token_auth import clear_token_routes, register_token_route
+from pm.store import tree_digest
 from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
 
 ACTIVATE = "/api/dashboard/agent-plugins/activate"
@@ -163,6 +165,29 @@ def test_plugin_load_failure_is_visible_after_successful_gateway_reload(backend,
     (root / "config.yaml").write_text(
         "plugins:\n  enabled: [activation-probe]\n  disabled: [activation-probe]\n", encoding="utf-8")
     assert plugins_activation.notify_serve_backend("activation-probe", root) == {"ok": True, "activation": None}
+
+
+def test_the_backend_says_when_it_kept_the_previous_release(backend):
+    _client, root, _secondary, token = backend
+    plugin = root / "plugins" / "activation-probe"
+
+    def publish(generation: int, extra: str = "") -> None:
+        (plugin / "__init__.py").write_text(
+            "def register(ctx):\n"
+            "    ctx.register_tool('probe', 'activation-probe', {'name': 'probe'}, lambda args: 1)\n" + extra,
+            encoding="utf-8")
+        (root / "plugins" / ".install-metadata.json").write_text(json.dumps(
+            {"activation-probe": {"generation": generation, "published_digest": tree_digest(plugin)}}),
+            encoding="utf-8")
+
+    publish(1)
+    plugins.discover_plugins()
+    publish(2, "    raise RuntimeError('broken release')\n")
+    assert host_rendezvous.publish_record(
+        host_rendezvous.ROLE_SERVE, host="127.0.0.1", port=9231, token=token)
+    response = plugins_activation.notify_serve_backend("activation-probe", root)
+    assert response is not None and response["ok"] is False
+    assert "previous version is still running" in response["error"]
 
 
 @pytest.mark.parametrize("gateway_reloaded", [False, True])

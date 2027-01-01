@@ -14,6 +14,7 @@ from hermes_cli import plugins, plugins_loader, plugins_revision
 from hermes_cli.plugins_revision import activate_published, reconcile_publications
 from pm import store
 from pm.store import tree_digest
+from tests.waiting import wait_until
 from tools.registry import registry
 
 
@@ -201,6 +202,18 @@ def test_watcher_retries_failed_registration_only_on_request_or_update(active, t
     _publish(root, "reload_alpha", 3)
     reconcile_publications(manager, audit=False)
     assert _live_tool("reload_alpha_one").handler({}) == 3
+
+
+def test_a_request_after_a_failed_release_can_still_move_it_to_full_discovery(active, tmp_path):
+    manager, root = active
+    ready = tmp_path / "ready"
+    _publish(root, "reload_alpha", 2,
+             f"    from pathlib import Path\n    if not Path({str(ready)!r}).exists():\n"
+             "        raise RuntimeError('sign in first')\n"
+             "    ctx.register_hook('post_tool_call', lambda **kwargs: None)\n")
+    assert activate_published(manager, "reload_alpha") is False
+    ready.touch()
+    assert activate_published(manager, "reload_alpha") is None
 
 
 def test_failed_explicit_preflight_does_not_rearm_rejected_registration(active, tmp_path, monkeypatch):
@@ -623,3 +636,218 @@ def test_published_mixed_standalone_plugin_returns_none_from_activate_published(
     assert not manager.can_reload_tools("reload_alpha")
     _publish(root, "reload_alpha", 3, extra="    ctx.register_hook('post_tool_call', lambda **kw: None)\n")
     assert activate_published(manager, "reload_alpha") is None
+
+
+def test_an_updated_plugin_can_still_register_after_it_loaded(active):
+    """From a handler's first call, and from the plugin's own thread while the versions are being switched."""
+    manager, root = active
+    late = ("    def connect(args):\n"
+            "        ctx.on_unload(lambda: None)\n"
+            "        return 'connected'\n"
+            "    ctx.register_tool('reload_alpha_connect', 'reload_alpha', {'name': 'connect'}, connect)\n"
+            "    import threading\n"
+            "    def discover():\n"
+            "        ctx.register_tool('reload_alpha_late', 'reload_alpha', {'name': 'late'}, handler)\n"
+            "    threads.append(threading.Thread(target=lambda: (returned.wait(30), discover())))\n"
+            "    threads[-1].start()\n")
+    head = "import threading\nthreads, returned = [], threading.Event()\n"
+
+    def publish(version: int) -> None:
+        _publish(root, "reload_alpha", version, late)
+        init = root / "reload_alpha" / "__init__.py"
+        init.write_text(head + init.read_text(encoding="utf-8"), encoding="utf-8")
+        index = root / ".install-metadata.json"
+        records = json.loads(index.read_bytes())
+        records["reload_alpha"]["published_digest"] = tree_digest(root / "reload_alpha")
+        index.write_text(json.dumps(records), encoding="utf-8")
+
+    def late_tool() -> int:
+        module = manager._plugins["reload_alpha"].module
+        module.returned.set()
+        module.threads[0].join(30)
+        return registry.get_entry("reload_alpha_late", scope=manager.scope_key).handler({})
+
+    publish(2)
+    manager.discover_and_load(force=True)
+    assert late_tool() == 2
+    running = registry.get_entry("reload_alpha_late", scope=manager.scope_key)
+    publish(3)
+    assert manager.reload_changed_plugins({"reload_alpha"}) == {"reload_alpha"}
+    assert running.handler({}) == 2  # a call to the late tool that is still running keeps its own version
+    assert late_tool() == 3
+    assert registry.get_entry("reload_alpha_connect", scope=manager.scope_key).handler({}) == "connected"
+
+
+def test_a_registration_made_during_the_switch_lands_after_it(active, monkeypatch):
+    from hermes_cli import plugins_tool_reload
+
+    manager, root = active
+    _publish(root, "reload_alpha", 2)
+    publish, threads = plugins_tool_reload._publish_tool_replacement, []
+
+    def switch(manager, key, old, loaded, ctx, prior):
+        threads.append(threading.Thread(target=lambda: ctx.register_tool(
+            "reload_alpha_late", "reload_alpha", {"name": "late"}, loaded.module.handler)))
+        threads[0].start()
+        return publish(manager, key, old, loaded, ctx, prior)
+
+    monkeypatch.setattr(plugins_tool_reload, "_publish_tool_replacement", switch)
+    assert manager.reload_changed_plugins({"reload_alpha"}) == {"reload_alpha"}
+    threads[0].join(40)
+    assert registry.get_entry("reload_alpha_late", scope=manager.scope_key).handler({}) == 2
+def _grant_override(root: Path, granted: bool) -> None:
+    (root.parent / "config.yaml").write_text(
+        "plugins:\n  enabled: [reload_alpha, reload_beta]\n  isolation: in_process\n"
+        f"  entries:\n    reload_alpha:\n      allow_tool_override: {str(granted).lower()}\n", encoding="utf-8")
+
+
+@pytest.fixture
+def stock_tool():
+    registry.register(name="stock_tool", toolset="stock", schema={"name": "stock_tool"}, handler=lambda args: "stock")
+    yield "stock_tool"
+    registry.deregister("stock_tool")
+
+
+_TAKE_STOCK_TOOL = ("registry.register('stock_tool', 'reload_alpha', {'name': 'stock_tool'},\n"
+                    "                      lambda args: 'plugin', override=True)\n")
+
+
+@pytest.mark.parametrize("granted", [True, False], ids=["granted", "revoked"])
+def test_a_replaced_plugin_runs_with_the_operators_current_override_permission(active, stock_tool, granted):
+    """The permission has to hold after publication too: handlers use it long after register() returned."""
+    manager, root = active
+    _grant_override(root, not granted)
+    manager.discover_and_load(force=True)
+    _grant_override(root, granted)
+    _publish(root, "reload_alpha", 2,
+             "def handler(args):\n    from tools.registry import registry\n    " + _TAKE_STOCK_TOOL)
+    assert manager.reload_changed_plugins({"reload_alpha"}) == {"reload_alpha"}
+    try:
+        registry.get_entry("reload_alpha_one", scope=manager.scope_key).handler({})
+    except Exception:
+        assert not granted  # a refused override may raise
+    try:
+        expected = "plugin" if granted else "stock"
+        assert registry.get_entry(stock_tool, scope=manager.scope_key).handler({}) == expected
+    finally:
+        registry.deregister(stock_tool, scope=manager.scope_key)
+
+
+@pytest.mark.parametrize("meanwhile", [
+    "config.write_text(config.read_text().replace('[reload_alpha, ', '['))",
+    "index.write_text(index.read_text().replace('\"generation\": 2', '\"generation\": 3'))",
+], ids=["disabled", "superseded"])
+def test_a_replacement_overtaken_while_it_registers_is_not_published(active, meanwhile):
+    manager, root = active
+    previous = _live_tool("reload_alpha_one")
+    _publish(root, "reload_alpha", 2,
+             "    from pathlib import Path\n"
+             f"    config = Path({str(root.parent / 'config.yaml')!r})\n"
+             f"    index = Path({str(root / '.install-metadata.json')!r})\n"
+             f"    {meanwhile}\n")
+    assert manager.reload_changed_plugins({"reload_alpha"}) == set()
+    assert _live_tool("reload_alpha_one") is previous
+
+
+def test_an_update_that_drops_a_tool_needs_a_fresh_activation(active):
+    manager, root = active
+    one, two = _live_tool("reload_alpha_one"), _live_tool("reload_alpha_two")
+    _publish(root, "reload_alpha", 2,
+             "def register(ctx):\n"
+             "    ctx.register_tool('reload_alpha_one', 'reload_alpha', {'name': 'reload_alpha_one'}, handler)\n")
+    assert manager.reload_changed_plugins({"reload_alpha"}) == set()
+    assert (_live_tool("reload_alpha_one"), _live_tool("reload_alpha_two")) == (one, two)
+    assert activate_published(manager, "reload_alpha") is None
+
+
+def _events(monkeypatch, *names):
+    events = SimpleNamespace(**{name: threading.Event() for name in names})
+    monkeypatch.setitem(sys.modules, "reload_test_events", events)
+    return events
+
+
+def test_disabling_a_plugin_while_its_replacement_registers_keeps_it_unloaded(active, monkeypatch):
+    manager, root = active
+    events = _events(monkeypatch, "entered", "release")
+    monkeypatch.setattr(plugins_loader, "_LOAD_TIMEOUT_SECS", 60)
+    _publish(root, "reload_alpha", 2,
+             "    from reload_test_events import entered, release\n"
+             "    entered.set()\n"
+             "    assert release.wait(timeout=30)\n")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        update = pool.submit(manager.reload_changed_plugins, {"reload_alpha"})
+        try:
+            assert events.entered.wait(timeout=10)
+            manager.unload("reload_alpha")
+        finally:
+            events.release.set()
+        assert update.result(timeout=10) == set()
+    assert registry.get_entry("reload_alpha_one") is None
+    assert registry.get_entry("reload_alpha_two") is None
+
+
+def test_a_replacement_that_overruns_its_deadline_gets_no_permission_and_leaves_nothing(
+        active, stock_tool, monkeypatch):
+    manager, root = active
+    events = _events(monkeypatch, "release", "finished")
+    _grant_override(root, True)
+    manager.discover_and_load(force=True)
+    previous = _live_tool("reload_alpha_one")
+    _publish(root, "reload_alpha", 2,
+             "    from reload_test_events import release, finished\n"
+             "    from tools.registry import registry\n"
+             "    release.wait(timeout=30)\n"
+             "    try:\n        " + _TAKE_STOCK_TOOL +
+             "    except Exception:\n        pass\n"  # the abandoned register() carries on to the end
+             "    finally:\n        finished.set()\n")
+    stable = plugins_loader._stable_name(manager._plugins["reload_alpha"].module.__name__)
+
+    def packages() -> set[str]:
+        return {name for name in list(sys.modules)
+                if name.count(".") == 1 and plugins_loader._stable_name(name) == stable}
+
+    gc.collect()
+    known = packages()
+    monkeypatch.setattr(plugins_loader, "_LOAD_TIMEOUT_SECS", 2)
+    try:
+        assert manager.reload_changed_plugins({"reload_alpha"}) == set()
+    finally:
+        events.release.set()
+    assert events.finished.wait(timeout=10)
+    wait_until(lambda: packages() <= known, what="the abandoned candidate's modules to be dropped")
+    try:
+        assert _live_tool("reload_alpha_one") is previous and previous.handler({}) == 1
+        assert registry.get_entry(stock_tool, scope=manager.scope_key).handler({}) == "stock"
+    finally:
+        registry.deregister(stock_tool, scope=manager.scope_key)
+
+
+@pytest.mark.parametrize("change", ["replaced", "disabled", "reinstalled"])
+def test_a_call_in_flight_finishes_on_its_own_version(active, monkeypatch, change):
+    manager, root = active
+    events = _events(monkeypatch, "entered", "release")
+    _publish(root, "reload_alpha", 2,
+             "def handler(args):\n"
+             "    from reload_test_events import entered, release\n"
+             "    entered.set()\n"
+             "    assert release.wait(timeout=30)\n"
+             "    from .lazy import VALUE\n"
+             "    return VALUE\n")
+    assert manager.reload_changed_plugins({"reload_alpha"}) == {"reload_alpha"}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        # Nothing but the running call keeps the version it started in.
+        call = pool.submit(lambda: _live_tool("reload_alpha_one").handler({}))
+        try:
+            assert events.entered.wait(timeout=10)
+            if change == "replaced":
+                _publish(root, "reload_alpha", 3)
+                assert manager.reload_changed_plugins({"reload_alpha"}) == {"reload_alpha"}
+            else:
+                manager.unload("reload_alpha")
+            if change == "reinstalled":
+                _publish(root, "reload_alpha", 1)
+                manager.discover_and_load(force=True)
+            gc.collect()
+        finally:
+            events.release.set()
+        assert call.result(timeout=10) == 2

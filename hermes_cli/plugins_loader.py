@@ -18,10 +18,12 @@ import re
 import sys
 import threading
 import types
+import weakref
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Union
+from uuid import uuid4
 
 from home_retirement import per_home
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
@@ -187,7 +189,8 @@ def _home_module_suffix(scope_key: str) -> str:
 
 
 _ACTIVATION_SUFFIX = re.compile(
-    r"(?:__attempt_[0-9a-f]{32}(?:__rev_[0-9a-f]+_[0-9a-f]{16,64})?|__rev_[0-9a-f]{16}_[0-9a-f]{64})\Z")
+    r"(?:__attempt_[0-9a-f]{32}(?:__rev_[0-9a-f]+_[0-9a-f]{16,64})?|__rev_[0-9]+_[0-9a-f]{16}"
+    r"|(?:__load_[0-9]+(?:__[0-9]+)?)?__rev_[0-9a-f]{16}_[0-9a-f]{64})\Z")
 
 
 def _stable_name(package: str) -> str:
@@ -303,6 +306,12 @@ class _FrozenPackage:
         self.directory = directory
         self.name = name
         self.sources = sources
+        self.version: tuple[int, str] | None = None  # the install receipt, once a managed plugin runs this package
+        self.fingerprint = ""  # of the installed files, for an SDK package only
+        # For a tool-only SDK package, which its next load may take back: whether it is unloaded, and the handlers
+        # its activations registered. A call may still be running in one.
+        self.unloaded = False
+        self.handlers: list[weakref.ref] = []
         self.paths: set[str] = set()
 
     def _path(self, relative: str) -> str:
@@ -328,14 +337,14 @@ class _FrozenPackage:
         if filename in self.sources:
             path = self.directory / filename
             loader = _FrozenSource(fullname, path, self.sources[filename])
+            # The directory itself second: resource loaders (importlib.resources, Jinja2) read the data files there.
             return importlib.util.spec_from_file_location(
                 fullname, path, loader=loader,
-                submodule_search_locations=[self._path(relative)] if package else None)
+                submodule_search_locations=[self._path(relative), str(path.parent)] if package else None)
         if not relative:
             return None
         if any(key.startswith(prefix) for key in self.sources):
             spec = importlib.machinery.ModuleSpec(fullname, None, is_package=True)
-            # The directory itself second: importlib.resources reads the data files next to that code.
             spec.submodule_search_locations = [self._path(relative), str(self.directory / relative)]
             return spec
         # Nothing was pinned under this name: a module the plugin wrote itself, bytecode only, or a data directory.
@@ -379,7 +388,8 @@ class _EarlierName:
     def record(cls, package: str) -> None:
         stable = _stable_name(package)
         cls.forget(stable)
-        cls.loaded[stable] = [name for name in cls.loaded.get(stable, ()) if name in sys.modules] + [package]
+        cls.loaded[stable] = [
+            name for name in cls.loaded.get(stable, ()) if name in sys.modules and name != package] + [package]
         if cls not in sys.meta_path:
             # First: the path finders would import a second copy of a submodule under the earlier name.
             sys.meta_path.insert(0, cls)  # ty: ignore[invalid-argument-type] -- a class is a valid finder
@@ -391,15 +401,15 @@ class _EarlierName:
             module = sys.modules.pop(name, None)
             # The import system also set the package on its parent, which would keep every old version alive.
             parent, _, leaf = name.rpartition(".")
-            namespace = sys.modules.get(_NS_PARENT)
-            if module is not None and namespace is not None and parent == _NS_PARENT and vars(namespace).get(leaf) is module:
+            namespace = sys.modules.get(parent) if name.count(".") == 1 else None
+            if module is not None and namespace is not None and vars(namespace).get(leaf) is module:
                 vars(namespace).pop(leaf, None)
 
     @classmethod
     def find_spec(cls, fullname: str, path: Any = None, target: Any = None) -> importlib.machinery.ModuleSpec | None:
-        if not fullname.startswith(f"{_NS_PARENT}."):
-            return None
         package = ".".join(fullname.split(".", 2)[:2])
+        if _stable_name(package) not in cls.loaded:
+            return None
         present = sys.modules.get(package)
         if present is not None and package not in cls.resolved:
             return None
@@ -419,6 +429,32 @@ class _EarlierName:
         name = module.__name__
         sys.modules[name] = importlib.import_module(self.target)
         self.resolved[name] = _stable_name(".".join(name.split(".", 2)[:2]))
+
+
+# Package names whose load timed out: that thread may still run their code, so no later load takes the name.
+_HUNG_LOADS: set[str] = set()
+
+
+def _activation_name(base_name: str, directory: Path, version: tuple[int, str],
+                     sources: dict[str, bytes]) -> tuple[str, bool]:
+    """The name to load a managed package under, and whether its module can be bound again as it is.
+
+    One version has one name, in every process and through every reload: plugins key log levels, caches and
+    files by ``__name__``. Only other code running under that name, or a hot replacement, needs a different one. A reload of unchanged
+    code imports it again, except an SDK ``Plugin()``: as :func:`load_package` does for an unmanaged one, it is kept
+    with the state in its modules until its files are written again."""
+    from providers.plugin_reload import tree_fingerprint
+
+    names = _EarlierName.loaded.get(_stable_name(base_name), ())
+    newest = next((name for name in reversed(names) if name in sys.modules), "")
+    archive = vars(sys.modules[newest]).get("__plugin_archive__") if newest else None
+    if (isinstance(archive, _FrozenPackage) and archive.version == version and archive.directory == directory
+            and archive.sources == sources):
+        return newest, bool(archive.fingerprint) and archive.fingerprint == tree_fingerprint(directory)
+    name = f"__rev_{version[0]}_{version[1][:16]}"
+    if base_name + name in sys.modules or base_name + name in _HUNG_LOADS:
+        name = f"__attempt_{uuid4().hex}{name}"
+    return base_name + name, False
 
 
 def _versioned_package(plugin_dir: Path, base_name: str, expected_revision: str | None) -> types.ModuleType:
@@ -1084,18 +1120,12 @@ class PluginLoaderMixin:
                 and not self._is_manifest_only_language_pack(manifest))
             else None
         )
-        running = self._unchanged_sdk_package(base_module_name, pinned)
-        if running is not None:
-            self._idle_sdk_packages.pop(plugin_key, None)
-            module_name = running
-        elif pinned is not None:
-            from uuid import uuid4
-
-            version = pinned[1]
-            module_name = f"{base_module_name}__attempt_{uuid4().hex}__rev_{version[0]}_{version[1][:16]}"
-        else:
-            module_name = base_module_name
-        self._retire_idle_sdk_package(plugin_key)
+        module_name, kept = base_module_name, False
+        if pinned is not None:
+            module_name, kept = _activation_name(base_module_name, *pinned[:3])
+            if not kept:
+                _evict_modules(module_name)
+            self._settle_unloaded_packages(base_module_name, module_name)
         self._track_tool_override_policy(manifest, module_name)
         ctx = PluginContext(manifest, self)
 
@@ -1139,7 +1169,7 @@ class PluginLoaderMixin:
                     self.legacy_notices.report(plugin_key, manifest.source)
                 return True
             finally:
-                if pinned is not None and ctx._load_abandoned:
+                if pinned is not None and not kept and ctx._load_abandoned:
                     _evict_modules(module_name)
 
         try:
@@ -1160,6 +1190,8 @@ class PluginLoaderMixin:
             self._forget_registrations(owned)
             loaded.error = _load_error_text(exc)
             loaded.load_failed = True
+            if ctx._load_abandoned:
+                _HUNG_LOADS.add(module_name)
             loaded.missing_module = missing_module_name(exc)
             # register() may have subscribed before raising; a failed plugin must leave no callable reachable
             # from later event dispatch.
@@ -1175,7 +1207,8 @@ class PluginLoaderMixin:
         # outlive the load attempt (#78050).
         if not loaded.enabled:
             self._predeclared_tools.pop(plugin_key, None)
-            if pinned is not None:
+            # A failed setup() costs a kept package nothing, and a library without register() stays importable.
+            if pinned is not None and not kept and loaded.load_failed:
                 _evict_modules(module_name)
         self._plugins[plugin_key] = loaded
 
@@ -1370,23 +1403,18 @@ class PluginLoaderMixin:
         return None if pinned is None else (*package, *pinned)
 
     @staticmethod
-    def _unchanged_sdk_package(base_name: str, pinned: tuple[Path, tuple[int, str], dict[str, bytes], bool] | None) -> str | None:
-        """The loaded module of an SDK ``Plugin()`` whose version and code are still the ones on disk. Every
-        discovery binds it again without importing it, so what it keeps in its modules outlives a change to
-        another plugin, as :func:`load_package` does for an unmanaged one."""
-        from hermes_cli.plugin_sdk import _declaration
+    def _settle_unloaded_packages(base_name: str, current: str) -> None:
+        """Every unloaded SDK package but *current* was replaced: it goes once its last handler does."""
+        from hermes_cli.plugins_tool_reload import retire_package
 
-        if pinned is None:
-            return None
-        directory, version, sources, _attested = pinned
-        names = _EarlierName.loaded.get(_stable_name(base_name), ())
-        name = next((n for n in reversed(names) if n in sys.modules), "")
-        module = sys.modules.get(name)
-        archive = vars(module).get("__plugin_archive__") if isinstance(module, types.ModuleType) else None
-        if (isinstance(archive, _FrozenPackage) and name.endswith(f"__rev_{version[0]}_{version[1][:16]}")
-                and archive.directory == directory and archive.sources == sources and _declaration(module) is not None):
-            return name
-        return None
+        for name in tuple(_EarlierName.loaded.get(_stable_name(base_name), ())):
+            module = sys.modules.get(name)
+            archive = vars(module).get("__plugin_archive__") if module is not None else None
+            if module is None or not isinstance(archive, _FrozenPackage) or not archive.unloaded:
+                continue
+            archive.unloaded = False
+            if name != current:
+                retire_package(module, [handler for ref in archive.handlers if (handler := ref()) is not None])
 
     def _initial_package(self, manifest: PluginManifest, name: str, loaded: LoadedPlugin,
                          pinned: tuple[Path, tuple[int, str], dict[str, bytes], bool] | None) -> types.ModuleType:
@@ -1394,7 +1422,16 @@ class PluginLoaderMixin:
             return self._load_directory_module(manifest, module_name=name)
         directory, version, sources, attested = pinned
         loaded.publication = version if attested else None
-        return _import_frozen(directory, name, sources)
+        module = _import_frozen(directory, name, sources)
+        archive = vars(module).get("__plugin_archive__")
+        if isinstance(archive, _FrozenPackage) and archive.version is None:
+            from hermes_cli.plugin_sdk import _declaration
+            from providers.plugin_reload import tree_fingerprint
+
+            archive.version = version
+            if _declaration(module) is not None:
+                archive.fingerprint = tree_fingerprint(directory)
+        return module
 
     def _load_directory_module(
         self, manifest: PluginManifest, *, module_name: Optional[str] = None,

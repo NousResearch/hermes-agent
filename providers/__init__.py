@@ -125,8 +125,9 @@ class _HomeLayer:
     # plugin module base name -> its package directory, for the packages the last scan found without their
     # ``__init__.py``: rebuilt by every scan, reported as load errors on top of ``errors``
     incomplete: dict[str, Path] = field(default_factory=dict)
-    # The install receipts the last complete scan ran against; None when it has to be repeated.
+    # The install receipts of the last scan that compared file contents; None before the first.
     published: dict[str, tuple[int, str]] | None = None
+    unread: tuple[Path, ...] = ()  # packages the last scan could not read
 
 
 _HOME_LAYERS: dict[str, _HomeLayer] = {}
@@ -487,13 +488,15 @@ def refresh_published_home() -> None:
     """:func:`refresh_bound_home`, but only once a provider package here has another install receipt than the last
     scan saw. Nobody asked for this check, so it must neither run a broken import again nor pick up a half-made edit."""
     from hermes_cli.plugins_revision import publication_versions
+    from providers.plugin_reload import readable
 
     layer, home, _key = _bound_home_layer()
     if home is None:
         return
     versions = publication_versions(home)
     names = {name for path in list(layer.packages.values()) for name in path.parts[-2:]}
-    if layer.published is None or any(versions.get(name) != layer.published.get(name) for name in names):
+    if (layer.published is None or any(versions.get(name) != layer.published.get(name) for name in names)
+            or any(map(readable, layer.unread))):
         refresh_bound_home()
 
 
@@ -684,8 +687,9 @@ class _ProviderScan:
     verify: bool
     first: bool = False  # nothing is loaded for this home yet
     versions: dict[str, tuple[int, str]] | None = None
-    repeat: bool = False  # an unreadable package, or a scan that could not wait for an install
-    unattested: bool = False
+    unread: list[Path] = field(default_factory=list)  # packages that could not be read
+    waited: bool = False  # another thread imported a package, and may have dropped it again
+    unattested: bool = False  # it could not wait for an install, so no receipt vouches for what it loaded
 
     def check(self) -> None:
         # Import installer code only for a real user provider, never for bundled or empty homes.
@@ -699,7 +703,7 @@ class _ProviderScan:
             if self.first and self.versions is None:
                 # Another plugin is being installed. There is no previous version to keep serving, so load what
                 # is on disk rather than report every provider as unknown, and scan again afterwards.
-                self.unattested = self.repeat = True
+                self.unattested = True
                 return
             raise _PendingPublication(str(error)) from error
         if self.versions is not None and self.versions != versions:
@@ -715,7 +719,7 @@ def _scan_home_layer(layer: _HomeLayer, key: str, *, rescan: bool = False) -> bo
     ``kind: model-provider`` (PluginManager owns every other kind there), and the packages such a plugin
     lists under ``provides_model_providers``. Per-home module names let two profiles carry the same plugin
     without aliasing each other's registrations. A package this scan no longer loads is disposed of.
-    False when the scan ran during an install and must be repeated once that settles.
+    False when the scan ran during an install or relied on another thread's import, and must be repeated.
     """
     previous = getattr(_SCANNING_HOME, "scan", None)
     _SCANNING_HOME.scan = scan = _ProviderScan(Path(key), rescan, first=not layer.packages)
@@ -747,8 +751,11 @@ def _scan_home_layer(layer: _HomeLayer, key: str, *, rescan: bool = False) -> bo
             scan.check()
             _dispose_package(layer, base_name)
         layer.incomplete = {base: path for base, path in incomplete.items() if base not in live}
-        layer.published = None if scan.repeat else scan.versions or {}
-        return not scan.unattested
+        layer.unread = tuple(scan.unread)
+        if (scan.verify or scan.first) and not scan.waited:
+            # An ordinary lookup only compares sizes and times, which a new release can share with the old one.
+            layer.published = scan.versions or {}
+        return not (scan.unattested or scan.waited)
     finally:
         _SCANNING_HOME.scan = previous
         _REGISTRATION_TARGET.reset(token)

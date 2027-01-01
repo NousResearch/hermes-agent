@@ -21,6 +21,7 @@ import re
 import sys
 import threading
 import types
+import weakref
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -322,8 +323,6 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # The plugin tree the last sweep ran against (``plugin_tree_signature`` under ``owner_home``); None
         # before the first.
         self._reload_requests: dict = {}
-        # key -> an unloaded tool-only SDK package and its last registry entries, until the next load settles it
-        self._idle_sdk_packages: dict[str, tuple[types.ModuleType, dict[str, Any]]] = {}
         self._publication_index: dict | None = None
         self._staged_sources: dict[str, tuple[dict[str, bytes], bool] | None] = {}
         self.tree_signature: Optional[tuple] = None
@@ -509,7 +508,6 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         return plugins_tool_reload.reload_changed_plugins(self, keys, automatic=automatic)
 
     def _unload_scoped(self, plugin: str | PluginManifest | LoadedPlugin | None = None) -> bool:
-        from hermes_cli.plugin_sdk import _declaration
         from tools.registry import registry
 
         target_keys = (
@@ -517,45 +515,34 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             if plugin is None
             else self._unload_target_keys(self._resolve_plugin_key(plugin))
         )
-        frozen_tool_retirements: list[tuple[str, types.ModuleType, dict[str, Any], list[PluginRegistration]]] = []
+        frozen_tool_retirements: list[tuple[types.ModuleType, list[Any], list[PluginRegistration]]] = []
         for key in target_keys:
             loaded = self._plugins.get(key)
             if loaded is None or loaded.module is None:
                 continue
-            if not isinstance(vars(loaded.module).get("__plugin_archive__"), _FrozenPackage):
+            archive = vars(loaded.module).get("__plugin_archive__")
+            if not isinstance(archive, _FrozenPackage):
                 continue
             prior = list(self._ownership_ledger.get(key, ()))
-            if not all(r.kind in {"tool", "tool_override_policy"} for r in prior):
+            # An SDK activation always registers its own on_unload, which has run by the time the package can go.
+            tool_only = {"tool", "tool_override_policy", "on_unload" if archive.fingerprint else "tool"}
+            if not all(r.kind in tool_only for r in prior):
                 continue
-            module_name = loaded.module.__name__
-            entries = {}
-            for name in loaded.tools_registered:
-                entry = registry.snapshot_registration(name, scope=self.scope_key)
-                if entry is not None and registry._plugin_owner_of(entry.handler) == module_name:
-                    entries[name] = entry
-            frozen_tool_retirements.append((key, loaded.module, entries, prior))
+            handlers = [entry.handler for entry in plugins_tool_reload._registered_entries(self, loaded, prior).values()]
+            if archive.fingerprint:
+                # The next load decides whether this package is still current.
+                archive.unloaded = True
+                archive.handlers = [ref for ref in archive.handlers if ref() is not None] + list(map(weakref.ref, handlers))
+                continue
+            frozen_tool_retirements.append((loaded.module, handlers, prior))
+            del handlers
 
         found = super()._unload_scoped(plugin)
-        for key, module, entries, prior in frozen_tool_retirements:
+        for module, handlers, prior in frozen_tool_retirements:
             for registration in prior:
                 registration.release = lambda: None
-            if _declaration(module) is not None:
-                self._idle_sdk_packages[key] = module, entries
-            else:
-                self._retire_package(module, entries)
+            plugins_tool_reload.retire_package(module, handlers)
         return found
-
-    @staticmethod
-    def _retire_package(module: types.ModuleType, entries: dict[str, Any]) -> None:
-        if entries:
-            plugins_tool_reload.retire_tool_module(module, entries)
-        else:
-            _evict_modules(module.__name__)
-
-    def _retire_idle_sdk_package(self, key: str) -> None:
-        """A load of *key* did not take its unloaded SDK package back: it goes once its last handler does."""
-        if idle := self._idle_sdk_packages.pop(key, None):
-            self._retire_package(*idle)
 
     def tree_changed(self) -> bool:
         """Whether the plugin tree differs from the one the last sweep ran against. Read under this

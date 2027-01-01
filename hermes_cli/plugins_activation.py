@@ -206,8 +206,8 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
         activation = {**(activation or gateway_activation or {}), "activated_now": now, "load_error": gateway_error}
     gateway_refusal = (answer or {}).get("error") if published and not reloaded else None
     result = {"gateway_reloaded": reloaded, "activation": activation,
-              "restart_required": (not reloaded and gateway_refusal != RETAINED_RELEASE) or bool(missing)
-              or (published and bool(backend_error) and backend_error != RETAINED_RELEASE)}
+              "restart_required": bool(missing) or (RETAINED_RELEASE not in (gateway_refusal, backend_error)
+                                                    and (not reloaded or (published and bool(backend_error))))}
     if reloaded and (answer or {}).get("platforms_restarted"):
         # The gateway rebuilt these adapters from the plugin's new code: no restart is owed for them.
         result["platforms_restarted"] = list((answer or {})["platforms_restarted"])
@@ -444,7 +444,8 @@ def activation_hint(result: dict[str, Any]) -> str:
     if not result.get("gateway_reloaded"):
         # Live in open chats, or no gateway runs or is installed for this profile (first-time setup):
         # a messaging gateway that starts later loads it at boot, so a restart applies to nothing.
-        if result.get("gateway_error") or has_activation_details or not _gateway_present():
+        if (result.get("gateway_error") or result.get("backend_error") == RETAINED_RELEASE or has_activation_details
+                or not _gateway_present()):
             return "\n".join(lines)
         return "\n".join([*lines, "Restart the gateway for the plugin to take effect:\n  hermes gateway restart"])
     now, deferred = act.get("activated_now") or {}, act.get("deferred") or {}

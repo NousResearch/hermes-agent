@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 import types
 import weakref
 from collections import deque
@@ -42,13 +43,16 @@ logger = logging.getLogger("hermes_cli.plugins")
 _RETIRED: deque[str] = deque()  # module names whose cached availability checks are still to be forgotten
 
 
-def retire_tool_module(module: types.ModuleType, entries: dict) -> None:
-    """Release frozen sources only after the last outstanding registry handler is gone."""
+def retire_package(module: types.ModuleType, handlers: list) -> None:
+    """Release a replaced or unloaded package, but only after the last outstanding registry handler is gone."""
+    if not handlers:
+        _evict_modules(module.__name__)
+        return
     from tools.registry import forget_checks_of
 
     while _RETIRED:
         forget_checks_of(_RETIRED.popleft())
-    name, retired, held = module.__name__, weakref.ref(module), list(entries)
+    name, retired, held = module.__name__, weakref.ref(module), [None] * len(handlers)
 
     def release():
         # The garbage collector may run this inside any lock this thread holds, so it takes none.
@@ -59,8 +63,8 @@ def retire_tool_module(module: types.ModuleType, entries: dict) -> None:
             _evict_modules(name, forget_checks=False)
         _RETIRED.append(name)
 
-    for entry in entries.values():
-        weakref.finalize(entry.handler, release).atexit = False
+    for handler in handlers:
+        weakref.finalize(handler, release).atexit = False
 
 
 class _ToolReloadContext(PluginContext):
@@ -73,9 +77,17 @@ class _ToolReloadContext(PluginContext):
         self.refused = False  # a different tool contract
         self.broken = False  # a registration ordinary discovery would fail on too
         self.closed = False
+        self.activated = False
+        self.settled = threading.Event()  # activated or given up
 
     def _stage_registration(self, method, *args, **kwargs):
-        if self.closed or method.__name__ != "register_tool":
+        if self.closed:
+            # The plugin's own thread or a handler: from activation on this is an ordinary context. The switch
+            # that follows register() waits for no plugin code, so neither does this wait for long.
+            if self.settled.wait(30) and self.activated:
+                return method(self, *args, **kwargs)
+            raise ValueError("This version of the plugin was not activated")
+        if method.__name__ != "register_tool":
             self.refused = True
             raise ValueError("Hot replacement requires a tool-only plugin")
         return self._stage_tool(method, *args, **kwargs)
@@ -133,7 +145,9 @@ def can_reload_tools(manager: PluginManager, key: str) -> bool:
                 or manifest.requires_plugins or manifest.python_dependencies or manifest.provides_locales
                 or manifest.provides_model_providers):
             return False
-        return all(r.kind in {"tool", "tool_override_policy"} for r in manager._ownership_ledger.get(key, ()))
+        # The slot an override holds would pass its replacement without asking for the grant again.
+        return all(r.kind in {"tool", "tool_override_policy"} and not r.override
+                   for r in manager._ownership_ledger.get(key, ()))
 
 
 def reload_changed_plugins(manager: PluginManager, keys: set[str], *, automatic: bool = False) -> set[str]:
@@ -188,6 +202,19 @@ def reload_changed_plugins(manager: PluginManager, keys: set[str], *, automatic:
     return switched
 
 
+def _registered_entries(manager: PluginManager, loaded: LoadedPlugin, owned: list[PluginRegistration]) -> dict:
+    """The live registry entries of a tool-only plugin, including tools it added after register() returned."""
+    from tools.registry import registry
+
+    sdk = bool(vars(loaded.module)["__plugin_archive__"].fingerprint)  # its handlers are Hermes' own wrappers
+    entries = {}
+    for name in dict.fromkeys([*loaded.tools_registered, *(r.key for r in owned if r.kind == "tool")]):
+        entry = registry.snapshot_registration(name, scope=manager.scope_key)
+        if entry is not None and (sdk or registry._plugin_owner_of(entry.handler) == loaded.module.__name__):
+            entries[name] = entry
+    return entries
+
+
 def _replace_tool_plugin(manager: PluginManager, key: str, manifests: dict, version: tuple[int, str]) -> ReloadResult:
     from hermes_cli.plugins import LoadedPlugin
     from hermes_cli.plugins_cmd import PluginScanBlocked, _scan_plugin_tree
@@ -198,7 +225,7 @@ def _replace_tool_plugin(manager: PluginManager, key: str, manifests: dict, vers
     root = manager.owner_home / "plugins" / key
     with manager._discovery_lock:
         if not manager.can_reload_tools(key):
-            return ReloadResult.REJECTED
+            return ReloadResult.INELIGIBLE
         old = manager._plugins[key]
         if old.publication == version or old.module is None:
             return ReloadResult.REJECTED
@@ -261,6 +288,9 @@ def _replace_tool_plugin(manager: PluginManager, key: str, manifests: dict, vers
     try:
         try:
             candidate = run_with_load_deadline(key, ctx, prepare)
+        except BaseException:
+            ctx.settled.set()
+            raise
         finally:
             # Publishing takes its own lease. Code still running after this has no permission, and the
             # registry keeps knowing which plugin and profile it belongs to.
@@ -274,13 +304,14 @@ def _replace_tool_plugin(manager: PluginManager, key: str, manifests: dict, vers
     loaded = LoadedPlugin(manifest=manifest, module=candidate, enabled=True, publication=version)
     try:
         if ctx.broken or not all(r.active for r in ctx.pending.values()):
-            return ReloadResult.REJECTED
+            raise ValueError("register() left an invalid or withdrawn tool registration")
         if ctx.refused or ctx.pending.keys() != entries.keys() or not approved():
             return ReloadResult.INELIGIBLE
         if _publish_tool_replacement(manager, key, old, loaded, ctx, prior):
             return ReloadResult.ACTIVATED
-        return ReloadResult.REJECTED
+        return ReloadResult.INELIGIBLE  # the running registrations changed meanwhile
     finally:
+        ctx.settled.set()
         if manager._plugins.get(key) is not loaded:
             _evict_modules(candidate.__name__)
 
@@ -296,6 +327,7 @@ def _publish_tool_replacement(manager: PluginManager, key: str, old: LoadedPlugi
                 or any(not r.active for r in prior)
                 or len(manager._ownership_ledger[key]) != len(prior)):
             return False
+        retired = {**_registered_entries(manager, old, prior), **ctx.entries}
         start = len(manager._registration_order)
         # Consult profile permissions before taking the tools lock. The candidate has its own
         # module namespace, so its policy cannot change how the previous handlers are treated.
@@ -311,12 +343,15 @@ def _publish_tool_replacement(manager: PluginManager, key: str, old: LoadedPlugi
                 manager._dispose_registrations([r for r in manager._registration_order[start:] if r.plugin_key == key])
                 raise
             manager._plugins[key] = loaded
+            ctx.activated = True
+            vars(loaded.module)["__plugin_archive__"].version = loaded.publication
             manager._dispose_registrations(prior)
             # Plugins may keep the returned handles in module globals. A disposed handle
             # no longer needs its bound lease, which would pin the old registry handler.
             for registration in prior:
                 registration.release = lambda: None
-            retire_tool_module(old.module, ctx.entries)
+            retire_package(old.module, [entry.handler for entry in retired.values()])
+            retired.clear()
             ctx.entries.clear()
             ctx.pending.clear()
     return True

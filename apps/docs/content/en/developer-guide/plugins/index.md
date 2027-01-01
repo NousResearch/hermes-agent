@@ -3568,8 +3568,9 @@ published digest, because the plugin stored data there or a user edited it, the 
 loads as it is on disk, and its next update uses full discovery instead of hot replacement.
 Packages with native extensions or linked files use the ordinary importer, and their updates use full discovery.
 
-An active, in-process, standalone user plugin that registers only tools can replace their
-implementation without changing an open conversation's tool definitions. Keep the same
+An active, in-process, standalone user plugin that registers only tools, none of them with
+`override=True`, can replace their implementation without changing an open conversation's tool
+definitions. Keep the same
 tool names, schemas, availability, argument checks, platform scope and dependencies.
 Any other update, including one to a tool with its own `check_fn`, goes through full plugin
 discovery when it is requested, and open conversations see the new tool definitions in their
@@ -3586,7 +3587,15 @@ the running manager waits for an explicit activation request or another publishe
 version. Keep registration free of external side effects because the host cannot undo them.
 
 An SDK `Plugin()` whose version and code did not change keeps its modules, and the state in them, when another
-plugin is enabled, disabled or updated. Every other activation has its own module name. A pickle of your plugin's classes still loads after an update or a
+plugin is enabled, disabled or updated. Reinstalling it starts it afresh. Any other plugin is imported again by
+such a change, as at a restart.
+
+`__name__` is `hermes_plugins.<name>` followed by a suffix for the installed version. It stays the same across
+restarts and reloads, and changes when the plugin is updated (a hot replacement uses a temporary one until the
+next restart), so name data files after your plugin, not after `__name__`. Read packaged files next to
+`__file__` or with `importlib.resources`: `__path__[0]` is not a directory on disk.
+
+A pickle of your plugin's classes still loads after an update or a
 restart, as long as the class keeps its module and name inside the plugin. While the version that wrote the
 pickle is still in memory, the pickle yields that version's class, so an `isinstance` check against the new class
 fails. That lasts until its last handler is released, or until a restart for a plugin that registers more than

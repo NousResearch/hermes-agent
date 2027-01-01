@@ -89,11 +89,11 @@ class ReloadFailure:
                result: ReloadResult) -> ReloadFailure:
         # An incompatible contract or failed register() can have side effects. Only
         # an explicit request or a different publication may try that code again.
+        if result is not ReloadResult.UNREADABLE:
+            return cls(version, 0, float("inf"), ineligible=result is ReloadResult.INELIGIBLE)
         # A preflight error on a manual retry must not re-enable a rejected registration.
         if previous is not None and previous.version == version and not previous.delay:
             return previous
-        if result is not ReloadResult.UNREADABLE:
-            return cls(version, 0, float("inf"), ineligible=result is ReloadResult.INELIGIBLE)
         prior = previous.delay if previous is not None and previous.version == version else 0
         delay = min(900, 2 * prior) if prior else 60
         return cls(version, delay, time.monotonic() + delay)
@@ -226,10 +226,15 @@ RETAINED_RELEASE = "The new version failed to load, so the previous version is s
 def retained_release(manager: Any, key: str) -> bool:
     """Whether *key* still runs its previous version because the published one's code failed. A restart would
     load that code again without the previous version to fall back on, so it must not be advised."""
+    try:
+        version = publication_versions(manager.owner_home).get(key)
+    except (OSError, ValueError):
+        return False  # an install is in progress, so the recorded failure may be an older version's
     with manager._discovery_lock:
         current = manager._plugins.get(key)
         failure = getattr(current, "reload_failure", None)
-        return bool(failure is not None and current.enabled and not failure.ineligible and not failure.delay)
+        return bool(failure is not None and failure.version == version and current.enabled
+                    and not failure.ineligible and not failure.delay)
 
 
 def activate_published(manager: Any, key: str) -> bool | None:

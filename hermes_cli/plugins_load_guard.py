@@ -25,12 +25,9 @@ def _has_publication(ctx) -> bool:
     return publication_id(records.get(ctx.plugin_id)) is not None
 
 
-def _managed_handler(handler, stage):
+def _managed_handler(handler):
     if not callable(handler):
-        if stage is not None:
-            # Let staging mark the candidate refused even if register() catches the error.
-            return handler
-        raise TypeError("Tool handler must be callable")
+        return handler  # staging refuses it; an ordinary load leaves only this tool unusable
     # A module holds its own functions. Give the registry an independent lifetime
     # while preserving introspection and ToolRegistry's ownership check via partial.func.
     return update_wrapper(partial(handler), handler)
@@ -49,9 +46,9 @@ def _ignore_after_abandoned_load(method):
         stage = getattr(self, "_stage_registration", None)
         if method.__name__ == "register_tool" and (stage is not None or _has_publication(self)):
             if len(args) >= 4:
-                args = (*args[:3], _managed_handler(args[3], stage), *args[4:])
+                args = (*args[:3], _managed_handler(args[3]), *args[4:])
             elif "handler" in kwargs:
-                kwargs["handler"] = _managed_handler(kwargs["handler"], stage)
+                kwargs["handler"] = _managed_handler(kwargs["handler"])
         if stage is not None:
             return stage(method, *args, **kwargs)
         return method(self, *args, **kwargs)

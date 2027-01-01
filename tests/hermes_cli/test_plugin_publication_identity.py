@@ -3,11 +3,15 @@
 import gc
 import importlib
 import json
+import os
 import sys
+import threading
 import weakref
+from concurrent.futures import ThreadPoolExecutor
 from importlib import resources
 from importlib.machinery import PathFinder
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -37,8 +41,10 @@ def test_frozen_import_path_only_resolves_its_own_package(tmp_path):
         name = package.__name__
         assert PathFinder.find_spec(name + ".helper", package.__path__) is not None
         other = name.replace("owner", "other")
-        assert PathFinder.find_spec(other + ".helper", package.__path__) is None
-        assert PathFinder.find_spec(name + "helper", package.__path__) is None
+        frozen, installed = package.__path__
+        assert PathFinder.find_spec(other + ".helper", [frozen]) is None
+        assert PathFinder.find_spec(name + "helper", [frozen]) is None
+        assert installed == str(tmp_path)  # only for data files: the frozen entry answers for every module first
     finally:
         plugins_loader._evict_modules(package.__name__)
 
@@ -605,20 +611,49 @@ def test_forced_discovery_same_generation_isolates_retained_handler(active):
     manager, _root = active
     old_entry = registry.get_entry("reload_alpha_one")
     assert old_entry is not None
-    old_mod = manager._plugins["reload_alpha"].module.__name__
-    sys.modules[old_mod].DIRTY = True
+    old = weakref.ref(manager._plugins["reload_alpha"].module)
+    name = old().__name__
+    old().DIRTY = True
 
     manager.discover_and_load(force=True)
-    new_mod = manager._plugins["reload_alpha"].module.__name__
-    assert old_mod != new_mod
-    assert not hasattr(sys.modules[new_mod], "DIRTY")
+    assert manager._plugins["reload_alpha"].module is sys.modules[name] is not old()  # same name, new import
+    assert not hasattr(sys.modules[name], "DIRTY")
     assert old_entry.handler({}) == 1
     assert registry.get_entry("reload_alpha_one").handler({}) == 1
 
     del old_entry
     gc.collect()
-    assert old_mod not in sys.modules
-    assert not any(old_mod in key for key in sys.path_importer_cache)
+    assert old() is None
+    assert name in sys.modules and registry.get_entry("reload_alpha_one").handler({}) == 1
+
+
+@pytest.mark.parametrize("how", ["activated", "background check"])
+@pytest.mark.parametrize("release", ["plain", "broken"])
+def test_an_update_after_a_revoked_override_does_not_keep_the_built_in_tool(active, monkeypatch, release, how):
+    manager, root = active
+    config = root.parent / "config.yaml"
+    granted = ("plugins:\n  enabled: [reload_alpha]\n  entries:\n    reload_alpha:\n      allow_tool_override: true\n")
+    config.write_text(granted, encoding="utf-8")
+    registry.register(name="stock_tool", toolset="stock", schema={"name": "stock_tool"}, handler=lambda args: "stock")
+    register = "    ctx.register_tool('stock_tool', 'stock', {'name': 'stock_tool'}, handler%s)\n"
+
+    def served():
+        return registry.get_entry("stock_tool", scope=manager.scope_key).handler({})
+
+    try:
+        _publish(root, "reload_alpha", 2, register % ", override=True")
+        manager.discover_and_load(force=True)
+        assert served() == 2
+        config.write_text(granted.replace("override: true", "override: false"), encoding="utf-8")
+        _publish(root, "reload_alpha", 3, register % "" if release == "plain" else "    raise RuntimeError('broken')\n")
+        if how == "background check":
+            reconcile_publications(manager, audit=False)
+            assert served() == 2  # unchanged code until someone activates the update or restarts
+        assert activate_published(manager, "reload_alpha") is None
+        manager.discover_and_load(force=True)
+        assert served() == "stock"
+    finally:
+        registry.deregister("stock_tool")
 
 
 def test_forced_discovery_preserves_override_policy_and_hot_reload(tmp_path, monkeypatch):
@@ -682,7 +717,7 @@ def test_forced_discovery_preserves_override_policy_and_hot_reload(tmp_path, mon
 def test_evict_home_modules_clears_versioned_bare_packages(active):
     manager, _root = active
     mod_name = manager._plugins["reload_alpha"].module.__name__
-    assert "__attempt_" in mod_name and "__rev_" in mod_name
+    assert "__rev_" in mod_name
     assert mod_name in sys.modules
     assert any(mod_name in key for key in sys.path_importer_cache)
 
@@ -712,7 +747,279 @@ def test_failed_forced_discovery_evicts_failed_attempt_module(active):
     assert not any(old_mod in key for key in sys.path_importer_cache)
 
 
+_PLAIN_SDK_PLUGIN = """
+from hermes_sdk import Plugin
+plugin = Plugin()
+@plugin.tool
+def remember():
+    return "ok"
+"""
+
+_SDK_SETUP_PLUGIN = """
+from pathlib import Path
+from hermes_sdk import Plugin
+plugin = Plugin()
+@plugin.setup
+def start(ctx):
+    if (Path(__file__).parents[2] / "signed-out").exists():
+        raise RuntimeError("sign in again")
+@plugin.tool
+def remember():
+    from .helper import VERSION
+    return str(VERSION)
+"""
+
+
+def test_a_reactivation_that_fails_leaves_a_held_sdk_handler_its_lazy_imports(active):
+    """An unchanged SDK plugin shares its module between activations, so a failed one must not evict it."""
+    from tools.calls import handle_function_call
+
+    manager, root = active
+    _publish(root, "reload_alpha", 2)
+    (root / "reload_alpha" / "__init__.py").write_text(_SDK_SETUP_PLUGIN, encoding="utf-8")
+    index = root / ".install-metadata.json"
+    records = json.loads(index.read_bytes())
+    records["reload_alpha"]["published_digest"] = tree_digest(root / "reload_alpha")
+    index.write_text(json.dumps(records), encoding="utf-8")
+    manager.discover_and_load(force=True)
+    assert not manager.failed_loads()
+    held = registry.get_entry("remember", scope=manager.scope_key)
+    before = str(held.handler({}))
+    assert "2" in before
+    (root.parent / "signed-out").touch()
+    manager.discover_and_load(force=True)  # e.g. another plugin was enabled
+    assert [p.manifest.name for p in manager.failed_loads()] == ["reload_alpha"]
+    assert str(held.handler({})) == before
+
+def test_a_new_release_of_an_sdk_plugin_lets_the_replaced_one_go(active):
+    """Nothing holds the old release's handlers, so its modules (and what they keep) should not stay loaded."""
+    manager, root = active
+
+    def publish(version: int) -> None:
+        _publish(root, "reload_alpha", version)
+        (root / "reload_alpha" / "__init__.py").write_text(_PLAIN_SDK_PLUGIN, encoding="utf-8")
+        index = root / ".install-metadata.json"
+        records = json.loads(index.read_bytes())
+        records["reload_alpha"]["published_digest"] = tree_digest(root / "reload_alpha")
+        index.write_text(json.dumps(records), encoding="utf-8")
+
+    publish(2)
+    manager.discover_and_load(force=True)
+    replaced = manager._plugins["reload_alpha"].module.__name__
+    publish(3)
+    manager.discover_and_load(force=True)
+    gc.collect()
+    assert not manager.failed_loads()
+    assert replaced not in sys.modules
+
+
+
 _SDK_PLUGIN = """
+from hermes_sdk import Plugin
+from pathlib import Path
+from uuid import uuid4
+plugin = Plugin()
+identity = uuid4().hex
+notes = []
+@plugin.setup
+def connect(ctx):
+    if Path(OFFLINE).exists():
+        raise RuntimeError("service offline")
+@plugin.tool
+def remember():
+    from .helper import VERSION
+    notes.append(1)
+    return f"{VERSION}:{identity}:{len(notes)}"
+"""
+
+
+@pytest.fixture
+def sdk_plugin(active, tmp_path):
+    """``publish(version)`` installs the SDK plugin, ``remember()`` returns its version, module identity and call
+    count, and while ``offline`` exists its setup fails."""
+    from types import SimpleNamespace
+
+    from tools.calls import handle_function_call
+
+    manager, root = active
+    offline = tmp_path / "offline"
+
+    def publish(version: int) -> None:
+        _publish(root, "reload_alpha", version)
+        (root / "reload_alpha" / "__init__.py").write_text(
+            f"OFFLINE = {str(offline)!r}\n{_SDK_PLUGIN}", encoding="utf-8")
+        index = root / ".install-metadata.json"
+        records = json.loads(index.read_bytes())
+        records["reload_alpha"]["published_digest"] = tree_digest(root / "reload_alpha")
+        index.write_text(json.dumps(records), encoding="utf-8")
+
+    def remember() -> list[str]:
+        assert not manager.failed_loads()
+        return handle_function_call("remember", {}).split(":")
+
+    publish(2)
+    manager.discover_and_load(force=True)
+    return SimpleNamespace(manager=manager, root=root, publish=publish, remember=remember, offline=offline)
+
+
+def test_an_installed_sdk_plugin_keeps_its_module_until_its_own_code_changes(sdk_plugin):
+    """Turning another plugin on or off must not empty what an unchanged plugin holds in memory."""
+    _version, identity, _count = sdk_plugin.remember()
+    for count in ("2", "3", "4"):
+        sdk_plugin.manager.discover_and_load(force=True)
+        assert sdk_plugin.remember() == ["2", identity, count]
+    sdk_plugin.publish(3)
+    sdk_plugin.manager.discover_and_load(force=True)
+    version, replacement, count = sdk_plugin.remember()
+    assert (version, count) == ("3", "1") and replacement != identity
+
+
+def test_a_setup_that_fails_once_does_not_empty_an_installed_sdk_plugin(sdk_plugin):
+    _version, identity, _count = sdk_plugin.remember()
+    sdk_plugin.offline.touch()
+    sdk_plugin.manager.discover_and_load(force=True)
+    assert sdk_plugin.manager.failed_loads()
+    sdk_plugin.offline.unlink()
+    sdk_plugin.manager.discover_and_load(force=True)
+    assert sdk_plugin.remember() == ["2", identity, "2"]
+
+
+def test_reinstalling_the_same_version_starts_an_sdk_plugin_afresh(sdk_plugin):
+    """Removing and installing a plugin again is how a user gets rid of a bad state."""
+    _version, identity, _count = sdk_plugin.remember()
+    directory = sdk_plugin.root / "reload_alpha"
+    for path in directory.iterdir():
+        if path.is_file():
+            os.utime(path, ns=(10**18, 10**18))  # the same bytes, written again
+    sdk_plugin.manager.discover_and_load(force=True)
+    version, replacement, count = sdk_plugin.remember()
+    assert (version, count) == ("2", "1") and replacement != identity
+
+
+@pytest.mark.parametrize("gateway", [{"reloaded": True, "activations": []}, None], ids=["gateway", "no-gateway"])
+def test_a_broken_release_says_why_and_does_not_advise_a_restart(active, monkeypatch, caplog, gateway):
+    """A restart would load the broken code without the working version that still runs."""
+    from hermes_cli import plugins_activation
+
+    manager, root = active
+    monkeypatch.setattr(plugins, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(plugins_activation, "reload_running_gateway",
+                        lambda **_kwargs: gateway)
+    monkeypatch.setattr(plugins_activation, "_gateway_present", lambda: True)
+    _publish(root, "reload_alpha", 2, "    raise RuntimeError('run alpha login first')\n")
+    result = plugins_activation.activate_plugin_now("reload_alpha")
+    hint = plugins_activation.activation_hint(result)
+    assert "run alpha login first" in caplog.text
+    assert "previous version is still running" in result["backend_error"] and "previous version is still running" in hint
+    assert result["restart_required"] is False and "Restart" not in hint
+    assert registry.get_entry("reload_alpha_one", scope=manager.scope_key).handler({}) == 1
+    _publish(root, "reload_alpha", 3)  # fixed, but not activated yet: the failure is not this version's
+    assert plugins_activation.failed_activation("reload_alpha") == "Plugin did not load in the backend"
+
+
+def test_data_a_plugin_stores_in_its_directory_is_reported_once(active, caplog):
+    manager, root = active
+    (root / "reload_alpha" / "cache.json").write_text("{}")
+    for _ in range(3):
+        reconcile_publications(manager, audit=True)
+    assert caplog.text.count("reload_alpha differs from the published version") == 1
+
+
+def test_a_version_keeps_its_module_name_through_reloads_and_restarts(active):
+    """Plugins name files, caches and log levels after ``__name__``."""
+    manager, root = active
+    _publish(root, "reload_alpha", 2, "    ctx.register_hook('on_session_start', lambda **kw: None)\n")
+    manager.discover_and_load(force=True)
+    name = manager._plugins["reload_alpha"].module.__name__
+    first = weakref.ref(manager._plugins["reload_alpha"].module)
+    for _ in range(2):
+        manager.discover_and_load(force=True)
+        assert manager._plugins["reload_alpha"].module.__name__ == name
+    gc.collect()
+    assert first() is None  # an unchanged plugin leaves no copy behind per reload
+    manager.unload()
+    restarted = plugins.PluginManager()
+    try:
+        restarted.discover_and_load()
+        assert restarted._plugins["reload_alpha"].module.__name__ == name
+    finally:
+        restarted.unload()
+
+
+def test_a_name_whose_load_timed_out_is_not_used_again(active, monkeypatch):
+    """The thread that hangs may still run code under it, and removes it when it ends."""
+    import threading
+    from types import SimpleNamespace
+
+    manager, root = active
+    release = threading.Event()
+    gate = SimpleNamespace(wait=lambda: release.wait(30))
+    monkeypatch.setitem(sys.modules, "reload_test_gate", gate)
+    _publish(root, "reload_alpha", 2, "    import reload_test_gate\n    reload_test_gate.wait()\n")
+    config = root.parent / "config.yaml"
+    config.write_text("plugins:\n  enabled: [reload_alpha, reload_beta]\n  load_timeout_seconds: 0.3\n", encoding="utf-8")
+    manager.discover_and_load(force=True)
+    hung = [name for name in plugins_loader._HUNG_LOADS if "reload_alpha" in name]
+    assert manager.failed_loads() and hung
+    gate.wait = lambda: None
+    manager.discover_and_load(force=True)
+    module = manager._plugins["reload_alpha"].module
+    assert not manager.failed_loads() and module.__name__ not in hung
+    release.set()
+    for worker in list(plugins_loader._ABANDONED_LOADERS):
+        worker.join(10)
+    assert sys.modules[module.__name__] is module
+    assert registry.get_entry("reload_alpha_one").handler({}) == 2
+
+
+def test_jinja_finds_an_installed_plugins_templates(active):
+    jinja2 = pytest.importorskip("jinja2")
+    manager, root = active
+    (root / "reload_alpha" / "templates").mkdir()
+    (root / "reload_alpha" / "templates" / "page.txt").write_text("page {{ n }}", encoding="utf-8")
+    _publish(root, "reload_alpha", 2)
+    manager.discover_and_load(force=True)
+    package = manager._plugins["reload_alpha"].module.__name__
+    assert jinja2.Environment(loader=jinja2.PackageLoader(package)).get_template("page.txt").render(n=1) == "page 1"
+
+
+def test_a_library_plugin_without_register_stays_importable(active):
+    manager, root = active
+    _publish(root, "reload_alpha", 2)
+    init = root / "reload_alpha" / "__init__.py"
+    init.write_text("VALUE = 7\n", encoding="utf-8")
+    manager.discover_and_load(force=True)
+    stable = plugins_loader._stable_name(manager._plugins["reload_alpha"].module.__name__)
+    assert importlib.import_module(stable).VALUE == 7
+
+
+def test_one_unusable_handler_does_not_cost_the_other_tools(active):
+    manager, root = active
+    _publish(root, "reload_alpha", 2, "    ctx.register_tool('reload_alpha_bad', 'reload_alpha', {'name': 'bad'}, None)\n")
+    manager.discover_and_load(force=True)
+    assert not manager.failed_loads()
+    assert registry.get_entry("reload_alpha_one").handler({}) == 2
+
+
+def test_a_hosted_category_plugin_reads_what_an_earlier_version_pickled(tmp_path):
+    """The names of the released version, of an earlier load and of this one all mean the class loaded now."""
+    import pickle
+
+    (tmp_path / "__init__.py").write_text("class Fact:\n    def __init__(self):\n        self.n = 3\n", encoding="utf-8")
+    base = "_hermes_user_memory.demo__source_0123456789abcdef"
+    package = plugins_loader.load_package(tmp_path, f"{base}__load_1", category=True)
+    saved = pickle.dumps(package.Fact())
+    plugins_loader._evict_modules(package.__name__)
+    (tmp_path / "__init__.py").write_text((tmp_path / "__init__.py").read_text() + "VERSION = 2\n", encoding="utf-8")
+    updated = plugins_loader.load_package(tmp_path, f"{base}__load_2__1", category=True)
+    try:
+        released = pickle.dumps(updated.Fact(), 0).replace(updated.__name__.encode(), base.encode())
+        assert type(pickle.loads(saved)) is updated.Fact  # noqa: S301 -- the test's own object: reading it back is what is asserted
+        assert type(pickle.loads(released)) is updated.Fact  # noqa: S301 -- the test's own object: reading it back is what is asserted
+    finally:
+        plugins_loader._evict_modules(updated.__name__)
+        sys.modules.pop("_hermes_user_memory", None)
+_COUNTING_SDK_PLUGIN = """
 from hermes_sdk import Plugin
 from uuid import uuid4
 plugin = Plugin()
@@ -726,64 +1033,134 @@ def remember():
 """
 
 
-def test_an_installed_sdk_plugin_keeps_its_module_until_its_own_code_changes(active):
-    """Turning another plugin on or off must not empty what an unchanged plugin holds in memory."""
+def _publish_sdk(root: Path, version: int, source: str = _COUNTING_SDK_PLUGIN, helper: int | None = None) -> None:
+    _publish(root, "reload_alpha", version)
+    directory = root / "reload_alpha"
+    (directory / "__init__.py").write_text(source, encoding="utf-8")
+    if helper is not None:
+        (directory / "helper.py").write_text(f"VERSION = {helper}\n", encoding="utf-8")
+    (directory / "release.txt").write_text(str(version), encoding="utf-8")
+    index = root / ".install-metadata.json"
+    records = json.loads(index.read_bytes())
+    records["reload_alpha"]["published_digest"] = tree_digest(directory)
+    index.write_text(json.dumps(records), encoding="utf-8")
+
+
+def _remember() -> list[str]:
     from tools.calls import handle_function_call
 
+    return handle_function_call("remember", {}).split(":")
+
+
+@pytest.mark.parametrize("change", ["code_edited_by_hand", "new_release_with_the_same_code"])
+def test_a_changed_sdk_plugin_is_imported_again(active, change):
+    """Keeping an unchanged module must not keep a stale one: neither half of "unchanged" is enough alone."""
     manager, root = active
-
-    def publish(version: int) -> None:
-        _publish(root, "reload_alpha", version)
-        (root / "reload_alpha" / "__init__.py").write_text(_SDK_PLUGIN, encoding="utf-8")
-        index = root / ".install-metadata.json"
-        records = json.loads(index.read_bytes())
-        records["reload_alpha"]["published_digest"] = tree_digest(root / "reload_alpha")
-        index.write_text(json.dumps(records), encoding="utf-8")
-
-    def remember() -> list[str]:
-        assert not manager.failed_loads()
-        return handle_function_call("remember", {}).split(":")
-
-    def packages() -> list[str]:
-        gc.collect()
-        return [name for name in sys.modules if name.startswith("hermes_plugins.reload_alpha") and name.count(".") == 1
-                and name not in earlier]
-
-    earlier: set[str] = set()
-    earlier.update(packages())
-    publish(2)
+    _publish_sdk(root, 2, helper=2)
     manager.discover_and_load(force=True)
-    _version, identity, _count = remember()
-    for count in ("2", "3", "4"):
-        manager.discover_and_load(force=True)
-        assert remember() == ["2", identity, count]
-    assert len(packages()) == 1
-    publish(3)
+    _version, identity, _count = _remember()
+    if change == "code_edited_by_hand":
+        (root / "reload_alpha" / "helper.py").write_text("VERSION = 22\n", encoding="utf-8")
+        expected = "22"
+    else:
+        _publish_sdk(root, 3, helper=2)  # only a packaged file differs
+        expected = "2"
     manager.discover_and_load(force=True)
-    version, replacement, count = remember()
-    assert (version, count) == ("3", "1") and replacement != identity
+    version, replacement, count = _remember()
+    assert (version, count) == (expected, "1") and replacement != identity
 
 
-def test_a_broken_release_says_why_and_does_not_advise_a_restart(active, monkeypatch, caplog):
-    """A restart would load the broken code without the working version that still runs."""
+_SLOW_SDK_PLUGIN = """
+from hermes_sdk import Plugin
+plugin = Plugin()
+@plugin.tool
+def remember():
+    from reload_test_events import entered, release
+    entered.set()
+    assert release.wait(timeout=30)
+    from .helper import VERSION
+    return str(VERSION)
+"""
+
+
+@pytest.mark.parametrize("change", ["updated", "disabled_then_updated"])
+def test_a_call_in_flight_into_an_sdk_plugin_keeps_its_lazy_imports(active, monkeypatch, change):
+    manager, root = active
+    events = SimpleNamespace(entered=threading.Event(), release=threading.Event())
+    monkeypatch.setitem(sys.modules, "reload_test_events", events)
+    _publish_sdk(root, 2, _SLOW_SDK_PLUGIN, helper=2)
+    manager.discover_and_load(force=True)
+    config = root.parent / "config.yaml"
+    enabled = config.read_text(encoding="utf-8")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        call = pool.submit(_remember)
+        try:
+            assert events.entered.wait(timeout=10)
+            if change == "disabled_then_updated":
+                config.write_text(enabled.replace("[reload_alpha, ", "["), encoding="utf-8")
+                manager.discover_and_load(force=True)
+            _publish_sdk(root, 3, _SLOW_SDK_PLUGIN, helper=3)
+            config.write_text(enabled, encoding="utf-8")
+            manager.discover_and_load(force=True)
+            gc.collect()
+        finally:
+            events.release.set()
+        assert call.result(timeout=10) == ["2"]
+    assert _remember() == ["3"]
+
+
+def _answering_gateway(monkeypatch, manager):
+    """The running gateway's real ``reload-plugins`` verb, over a loop of its own."""
+    import asyncio
+    from gateway import run_plugin_rewire
     from hermes_cli import plugins_activation
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    verb = run_plugin_rewire.reload_plugins_verb(SimpleNamespace(adapters={}), loop, published_only=True)
+    monkeypatch.setattr(plugins_activation, "reload_running_gateway",
+                        lambda *, updated_plugin="": verb({"updated_plugin": updated_plugin}))
+
+    def stop():
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        loop.close()
+    return stop
+
+
+def test_a_gateway_that_kept_the_previous_release_does_not_advise_a_restart(active, monkeypatch):
+    from hermes_cli import plugins_activation
+
+    manager, root = active
+    monkeypatch.setattr(plugins, "get_plugin_manager", lambda: manager)
+    stop = _answering_gateway(monkeypatch, manager)
+    try:
+        _publish(root, "reload_alpha", 2, "    raise RuntimeError('broken')\n")
+        result = plugins_activation.activate_plugin_now("reload_alpha")
+        hint = plugins_activation.activation_hint(result)
+    finally:
+        stop()
+    assert result["gateway_reloaded"] is False and result["restart_required"] is False
+    assert "previous version is still running" in result["gateway_error"]
+    assert "Gateway activation failed" in hint and "Restart" not in hint
+
+
+def test_a_release_that_could_not_be_read_is_not_reported_as_broken(active, monkeypatch):
+    """The watcher will try it again, so the running version is not "kept because the new code failed"."""
+    from hermes_cli import plugins_activation
+    from pm import store
 
     manager, root = active
     monkeypatch.setattr(plugins, "get_plugin_manager", lambda: manager)
     monkeypatch.setattr(plugins_activation, "reload_running_gateway",
                         lambda **_kwargs: {"reloaded": True, "activations": []})
-    _publish(root, "reload_alpha", 2, "    raise RuntimeError('run alpha login first')\n")
+    _publish(root, "reload_alpha", 2)
+
+    def busy(_directory):
+        raise BlockingIOError("in use")
+
+    monkeypatch.setattr(store, "tree_digest", busy)
     result = plugins_activation.activate_plugin_now("reload_alpha")
-    hint = plugins_activation.activation_hint(result)
-    assert "run alpha login first" in caplog.text
-    assert "previous version is still running" in result["backend_error"] and "previous version is still running" in hint
-    assert result["restart_required"] is False and "Restart" not in hint
-    assert registry.get_entry("reload_alpha_one", scope=manager.scope_key).handler({}) == 1
-
-
-def test_data_a_plugin_stores_in_its_directory_is_reported_once(active, caplog):
-    manager, root = active
-    (root / "reload_alpha" / "cache.json").write_text("{}")
-    for _ in range(3):
-        reconcile_publications(manager, audit=True)
-    assert caplog.text.count("reload_alpha differs from the published version") == 1
+    assert result["backend_error"] == "Plugin did not load in the backend"
+    assert result["restart_required"] is True

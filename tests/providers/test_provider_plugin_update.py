@@ -144,6 +144,81 @@ def test_publication_started_during_import_does_not_publish_staged_profile(plugi
     assert get_provider_profile("demo-provider").create_client().version == "v2"
 
 
+def test_a_scan_that_waited_for_a_discarded_import_does_not_count_the_release_as_seen(plugin, monkeypatch):
+    """Two threads scan while another plugin's install commits: the importer drops what it staged, and the
+    thread that waited for it must not record that release as loaded."""
+    import threading
+    from types import SimpleNamespace
+
+    from providers import get_provider_profile, plugin_reload, refresh_bound_home, refresh_published_home
+
+    monkeypatch.setattr("providers._PLUGIN_DIR_STAMP_TTL_SECONDS", 10**6)
+    events = SimpleNamespace(entered=threading.Event(), release=threading.Event(), waiting=threading.Event())
+    monkeypatch.setitem(sys.modules, "provider_test_events", events)
+    index = plugin.parent / ".install-metadata.json"
+
+    def receipts(**versions: int) -> None:
+        index.write_text(json.dumps({name.replace("_", "-"): {"generation": g, "published_digest": "0" * 64}
+                                     for name, g in versions.items()}))
+
+    _write(plugin, 1)
+    receipts(demo_provider=1)
+    assert get_provider_profile("demo-provider").create_client().version == "v1"
+    _write(plugin, 2)
+    with (plugin / "__init__.py").open("a") as stream:
+        stream.write("from provider_test_events import entered, release\nentered.set()\nrelease.wait(30)\n")
+    receipts(demo_provider=2)
+    first = threading.Thread(target=refresh_published_home, daemon=True)  # the update watch
+    first.start()
+    assert events.entered.wait(10)
+    receipts(demo_provider=2, other=1)  # another plugin finishes installing
+    (done, _importer), = plugin_reload._in_flight.values()
+    wait = done.wait
+
+    def waited(timeout=None):
+        events.waiting.set()
+        finished = wait(timeout)
+        first.join(10)
+        return finished
+
+    done.wait = waited
+    second = threading.Thread(target=refresh_bound_home, daemon=True)  # that install's activation
+    second.start()
+    assert events.waiting.wait(10)
+    events.release.set()
+    second.join(20)
+    assert not first.is_alive() and not second.is_alive()
+    refresh_published_home()  # the next watch tick
+    assert get_provider_profile("demo-provider").create_client().version == "v2"
+
+
+def test_an_unreadable_provider_does_not_make_the_update_watch_rerun_a_broken_one(plugin, monkeypatch):
+    from providers import get_provider_profile, plugin_reload, refresh_published_home
+
+    monkeypatch.setattr("providers._PLUGIN_DIR_STAMP_TTL_SECONDS", 10**6)
+    runs = plugin.parents[1] / "runs"
+    runs.write_text("")
+    _write(plugin, 1, broken=True)
+    (plugin / "__init__.py").write_text(f"open({str(runs)!r}, 'a').write('x')\n" + (plugin / "__init__.py").read_text())
+    locked = plugin.parent / "locked-provider"
+    locked.mkdir()
+    (locked / "plugin.yaml").write_text("name: locked-provider\nkind: model-provider\n")
+    (locked / "__init__.py").write_text("")
+    real = plugin_reload.tree_fingerprint
+
+    def fingerprint(directory):
+        if directory.name == "locked-provider":
+            raise PermissionError("not readable by this user")
+        return real(directory)
+
+    monkeypatch.setattr(plugin_reload, "tree_fingerprint", fingerprint)
+    get_provider_profile("demo-provider")
+    before = runs.read_text()
+    for _ in range(3):
+        refresh_published_home()
+    assert before and runs.read_text() == before
+
+
 @pytest.mark.parametrize("isolation", ["in_process", "host"])
 def test_refresh_sees_nested_source_with_identical_size_and_timestamp(plugin, isolation):
     from providers import get_provider_profile, refresh_bound_home
@@ -636,6 +711,79 @@ def test_the_update_watch_runs_provider_code_only_for_a_new_release(tmp_path, mo
         _reset_providers()
 
 
+@pytest.mark.parametrize("missed", ["same-size-and-times", "unreadable"])
+def test_the_update_watch_still_finds_a_release_an_earlier_scan_missed(tmp_path, monkeypatch, missed):
+    import providers
+    from gateway.run_profile_reconcile import _watch_plugin_updates
+    from providers import plugin_reload
+
+    plugin = tmp_path / "plugins" / "demo-provider"
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("providers._PLUGIN_DIR_STAMP_TTL_SECONDS", 0)
+    _reset_providers()
+
+    def served() -> str:
+        return providers.get_provider_profile("demo-provider").create_client().version
+
+    def unreadable(*_args):
+        raise PermissionError("locked by another program")
+
+    try:
+        _write(plugin, 1)
+        _receipt(plugin, 1)
+        assert served() == "v1"
+        times = {path: path.stat().st_mtime_ns for path in plugin.rglob("*") if path.is_file()}
+        _write(plugin, 2)
+        _receipt(plugin, 2)
+        if missed == "unreadable":
+            with monkeypatch.context() as during:
+                during.setattr(plugin_reload, "_candidate", unreadable)
+                _watch_plugin_updates((tmp_path,), False, False)
+        else:
+            for path, stamp in times.items():
+                if path.is_file():
+                    os.utime(path, ns=(stamp, stamp))
+            (tmp_path / "plugins" / "unrelated").mkdir()  # an ordinary lookup scans again
+        assert served() == "v1"
+        _watch_plugin_updates((tmp_path,), False, False)
+        assert served() == "v2"
+    finally:
+        _reset_providers()
+
+
+def test_a_package_that_stays_unreadable_does_not_run_a_broken_one_again(tmp_path, monkeypatch):
+    import providers
+    from gateway.run_profile_reconcile import _watch_plugin_updates
+    from hermes_cli import plugins_revision
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("providers._PLUGIN_DIR_STAMP_TTL_SECONDS", 10**6)
+    locked, broken, runs = tmp_path / "plugins" / "demo-provider", tmp_path / "plugins" / "broken", tmp_path / "runs"
+    runs.write_text("")
+    read = plugins_revision.reload_revision
+
+    def refuse(root, **kwargs):
+        if Path(root).name == locked.name:
+            raise PermissionError("locked by another program")
+        return read(root, **kwargs)
+
+    _reset_providers()
+    try:
+        _write(locked, 1)
+        _receipt(locked, 1)
+        providers.refresh_bound_home()
+        _write(broken, 1, broken=True)
+        (broken / "__init__.py").write_text(f"open({str(runs)!r}, 'a').write('x')\n" + (broken / "__init__.py").read_text())
+        monkeypatch.setattr(plugins_revision, "reload_revision", refuse)
+        providers.refresh_bound_home()
+        before = runs.read_text()
+        for _ in range(3):
+            _watch_plugin_updates((tmp_path,), False, False)
+        assert before and runs.read_text() == before
+    finally:
+        _reset_providers()
+
+
 def test_a_first_lookup_during_another_install_finds_the_provider(tmp_path, monkeypatch):
     import providers
     from hermes_cli import plugins_revision
@@ -787,3 +935,107 @@ def test_invalid_frozen_manifest_never_borrows_a_later_valid_one(plugin, manifes
     path.write_bytes(original)
     assert profiles._loaded_manifest(plugin, None) is not None
     assert profiles._loaded_manifest(plugin, revision) is None
+
+
+@pytest.mark.parametrize("loaded, install", [(False, "pending"), (False, "committed"), (True, "committed")],
+                         ids=["first-load-pending", "first-load-committed", "update-committed"])
+def test_an_install_that_moves_while_a_provider_imports_holds_back_the_staged_profile(
+        plugin, monkeypatch, loaded, install):
+    """What was staged against an install that changed under the scan is dropped, then read again."""
+    from providers import get_provider_profile, list_providers, refresh_bound_home
+
+    def offered() -> set[str]:
+        return {profile.name for profile in list_providers()}  # unlike a missed lookup, never forces a rescan
+
+    monkeypatch.setattr("providers._PLUGIN_DIR_STAMP_TTL_SECONDS", 10**6)
+    index = plugin.parent / ".install-metadata.json"
+    _write(plugin, 1)
+    _receipt(plugin, 1)
+    live = get_provider_profile("demo-provider") if loaded else None
+    _write(plugin, 2, extra=True)
+    flag = plugin.parents[1] / "install-now"
+    journal = _journal(plugin)
+    moves = (f"Path({str(journal)!r}).write_text('{{}}')" if install == "pending" else
+             f"index = Path({str(index)!r})\n"
+             "    index.write_text(json.dumps({**json.loads(index.read_text()),\n"
+             "                                 'other': {'generation': 1, 'published_digest': '0' * 64}}))")
+    with (plugin / "__init__.py").open("a") as stream:
+        stream.write(f"import json\nfrom pathlib import Path\nflag = Path({str(flag)!r})\n"
+                     f"if flag.exists():\n    flag.unlink()\n    {moves}\n")
+    _receipt(plugin, 2)
+    flag.touch()
+    if loaded:
+        refresh_bound_home()
+    assert "demo-extra" not in offered()
+    assert not flag.exists()  # the import ran, and the install moved under it
+    if loaded:
+        assert get_provider_profile("demo-provider") is live
+    else:
+        assert "demo-provider" not in offered()
+    journal.unlink(missing_ok=True)
+    monkeypatch.setattr("providers._PLUGIN_DIR_STAMP_TTL_SECONDS", 0)
+    assert "demo-extra" in offered()
+    assert get_provider_profile("demo-provider").create_client().version == "v2"
+
+
+def test_a_release_that_could_not_be_read_is_tried_again_by_the_update_watch(plugin, monkeypatch):
+    from providers import get_provider_profile, plugin_load_error, plugin_reload, refresh_published_home
+
+    monkeypatch.setattr("providers._PLUGIN_DIR_STAMP_TTL_SECONDS", 10**6)
+    _write(plugin, 1)
+    _receipt(plugin, 1)
+    live = get_provider_profile("demo-provider")
+    _write(plugin, 2)
+    _receipt(plugin, 2)
+
+    def locked(_path):
+        raise PermissionError("locked by another program")
+
+    with monkeypatch.context() as during:
+        during.setattr(plugin_reload, "tree_fingerprint", locked)
+        refresh_published_home()
+    assert get_provider_profile("demo-provider") is live
+    assert "PermissionError" in plugin_load_error("demo-provider")
+    refresh_published_home()  # the receipt has not moved since the attempt that could not read it
+    assert get_provider_profile("demo-provider").create_client().version == "v2"
+    assert not plugin_load_error("demo-provider")
+
+
+def test_a_provider_loaded_during_an_install_is_read_again_once_it_finishes(plugin, monkeypatch):
+    """A one-off CLI process has no update watch: its next lookup has to notice."""
+    from providers import get_provider_profile
+
+    monkeypatch.setattr("providers._PLUGIN_DIR_STAMP_TTL_SECONDS", 0)
+    _write(plugin, 1)
+    # An update rewrites files inside a plugin, so the directory above it keeps its old timestamp.
+    os.utime(plugin.parent, ns=(10**12, 10**12))
+    journal = _journal(plugin)
+    journal.write_text("{}")
+    assert get_provider_profile("demo-provider").create_client().version == "v1"
+    _write(plugin, 2)
+    journal.unlink()
+    assert get_provider_profile("demo-provider").create_client().version == "v2"
+
+
+def test_the_update_watch_takes_a_new_release_of_a_companion_provider(tmp_path, monkeypatch):
+    """A companion package is published under its parent plugin's name, not under its own."""
+    from gateway.run_profile_reconcile import _watch_plugin_updates
+    from providers import get_provider_profile
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("providers._PLUGIN_DIR_STAMP_TTL_SECONDS", 10**6)
+    kit = tmp_path / "plugins" / "kit"
+    _reset_providers()
+    try:
+        _write(kit / "demo-provider", 1)
+        (kit / "plugin.yaml").write_text("name: kit\nprovides_model_providers: [demo-provider]\n")
+        (kit / "__init__.py").write_text("def register(ctx):\n    pass\n")
+        (tmp_path / "config.yaml").write_text("plugins:\n  enabled: [kit]\n")
+        _receipt(kit, 1)
+        assert get_provider_profile("demo-provider").create_client().version == "v1"
+        _write(kit / "demo-provider", 2)
+        _receipt(kit, 2)
+        _watch_plugin_updates((tmp_path,), False, False)
+        assert get_provider_profile("demo-provider").create_client().version == "v2"
+    finally:
+        _reset_providers()

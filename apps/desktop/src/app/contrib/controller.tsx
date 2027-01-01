@@ -42,7 +42,11 @@ import {
   togglePaneVisible,
   toggleTargetZoneTabStrip
 } from '@/components/pane-shell/tree/store'
-import { $workspaceOwnerChats, $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
+import {
+  $workspaceOwnerChats,
+  $workspaceOwnerLabels,
+  workspaceOwnerTitle
+} from '@/components/pane-shell/workspace-scope'
 import { AppPromptOverlays } from '@/components/prompt-overlays'
 import { Codicon } from '@/components/ui/codicon'
 import { SidebarProvider } from '@/components/ui/sidebar'
@@ -52,16 +56,7 @@ import { registry } from '@/contrib/registry'
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import { LocalizedTabTitle, translateNow } from '@/i18n'
 import { NEW_SESSION_TITLE, sessionTitle as storedSessionTitle } from '@/lib/chat-runtime'
-import {
-  Download,
-  FileText,
-  LayoutDashboard,
-  PanelBottom,
-  PanelTop,
-  Upload,
-  Users,
-  Zap
-} from '@/lib/icons'
+import { Download, FileText, LayoutDashboard, PanelBottom, PanelTop, Upload, Users, Zap } from '@/lib/icons'
 import { type KeybindContribution, KEYBINDS_AREA } from '@/lib/keybinds/actions'
 import { TRANSCRIPT_DIRECTIVE_AREA, type TranscriptDirectiveContribution } from '@/lib/transcript-directives'
 import { frontChatYolo, setYoloEnabled } from '@/lib/yolo-session'
@@ -81,6 +76,7 @@ import {
   SIDEBAR_MAX_WIDTH,
   sidebarSide
 } from '@/store/layout'
+import { watchMailAvailability } from '@/store/mail'
 import { watchOpenChatRead } from '@/store/open-chat-read'
 import { $mainBoundOwner, MAIN_TAB_PANE, openTabChat } from '@/store/open-tab-chat'
 import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
@@ -566,10 +562,11 @@ watchSessionPins()
 // The user's other devices see a reply read here as read.
 watchOpenChatRead()
 
-// Scheduled-job results (sidebar Inbox row + new-result alerts). Session
-// windows/HUD/Browser render no sidebar; only the main window raises alerts.
+// Scheduled-job results (sidebar Inbox row + new-result alerts) and feature-gated
+// Mail nav visibility. Session windows/HUD/Browser render no sidebar; only main alerts.
 if (!isAuxiliaryWindow()) {
   watchInbox({ announce: isMainWindow() })
+  watchMailAvailability()
 }
 
 // Drop local pins/drafts/queued prompts whose sessions no longer exist on the

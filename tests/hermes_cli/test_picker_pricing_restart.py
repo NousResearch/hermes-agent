@@ -49,7 +49,7 @@ def _login(monkeypatch, api_key: str, base: str, expires_at: str | None = None) 
     """Put *api_key* into the Nous auth state the cache-only path reads (local state
     only — no token refresh), so a cold picker can name the entry the previous process
     persisted under this credential. *expires_at* simulates a runtime key nearing rotation."""
-    monkeypatch.setattr("hermes_cli.auth._load_auth_store", lambda: {})
+    monkeypatch.setattr("hermes_cli.auth._load_auth_store", dict)
     monkeypatch.setattr(
         "hermes_cli.auth._load_provider_state",
         lambda _store, _provider: {

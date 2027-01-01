@@ -10,10 +10,14 @@ description: >-
   read-only by default; bundles the creative-session skill. Disclosure — reads and writes only
   the markdown vault folder you point it at (CREATIVE_MEMORY_VAULT_PATH); no telemetry, no
   network calls in the server, no credentials, no shell commands. `uv run` fetches the declared
-  Python dependency mcp>=1.0.0,<2 from PyPI on first launch if it is not cached. Note writes stay
-  off until you set CREATIVE_MEMORY_READ_ONLY=false; each note overwrite requires a successful
-  .md.bak backup first (the write is refused if backup fails), and the three session-bookkeeping
-  tools still write small state files under meta/ in read-only mode (documented in the README).
+  Python dependency mcp>=1.0.0,<2 from PyPI on first launch if it is not cached. Note writes
+  through the MCP tools stay off until you set CREATIVE_MEMORY_READ_ONLY=false; MCP note overwrites
+  require a successful .md.bak backup first when backups are enabled (the default — a failed backup
+  refuses the write; set CREATIVE_MEMORY_BACKUP_ON_WRITE=false to opt out). Direct markdown edits
+  made by the agent with ordinary file tools are governed by the creative-session skill's
+  instruction-based read-only gate (it requires read_only: false before editing) and are outside
+  the MCP backup mechanism. The three session-bookkeeping tools still write small state files
+  under meta/ in read-only mode (documented in the README).
 maintainer: "Andrew Haynes <elfvvv10@protonmail.com>"
 tier: community
 category: memory

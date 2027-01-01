@@ -15,7 +15,8 @@
  * `mcp.servers.oauth.callback`.
  *
  * Security posture:
- *   - binds 127.0.0.1 on an ephemeral port; closes on first callback,
+ *   - binds 127.0.0.1 (and ::1, which `localhost` can mean too) on one
+ *     ephemeral port; closes on first callback,
  *     cancel, or timeout — no long-lived listener;
  *   - the listener only ever RECEIVES `code`/`state` query params and
  *     forwards them to the renderer; no tokens are exchanged here — the
@@ -50,7 +51,7 @@ interface CallbackResult {
 
 interface PendingListener {
   result: CallbackResult | null
-  server: http.Server
+  servers: http.Server[]
   settled: boolean
   waiters: Array<(result: CallbackResult) => void>
 }
@@ -68,10 +69,8 @@ function settle(id: string, result: CallbackResult) {
   entry.settled = true
   entry.result = result
 
-  try {
-    entry.server.close()
-  } catch {
-    // already closed
+  for (const server of entry.servers) {
+    server.close()
   }
 
   for (const waiter of entry.waiters.splice(0)) {
@@ -102,7 +101,7 @@ export function registerMcpOauthCallbackIpc() {
 
     const id = String(nextId++)
 
-    const server = http.createServer((req, res) => {
+    const onRequest: http.RequestListener = (req, res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       res.end(DONE_HTML)
 
@@ -130,7 +129,9 @@ export function registerMcpOauthCallbackIpc() {
       }
 
       settle(id, { code, error, iss, state })
-    })
+    }
+
+    const server = http.createServer(onRequest)
 
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject)
@@ -139,7 +140,15 @@ export function registerMcpOauthCallbackIpc() {
 
     const port = (server.address() as AddressInfo).port
 
-    pending.set(id, { result: null, server, settled: false, waiters: [] })
+    // The provider may send the browser to `localhost`, which can resolve to ::1 first.
+    const ipv6 = http.createServer(onRequest)
+
+    await new Promise<void>(resolve => {
+      ipv6.once('error', () => resolve()) // no IPv6 here: the browser uses 127.0.0.1
+      ipv6.listen(port, '::1', () => resolve())
+    })
+
+    pending.set(id, { result: null, servers: [server, ipv6], settled: false, waiters: [] })
 
     return { id, redirectUri: `http://127.0.0.1:${port}/callback` }
   })

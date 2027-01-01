@@ -112,7 +112,7 @@ def parse_loop_args(text: str) -> dict[str, Any]:
     """
     raw = (text or "").strip()
     result: dict[str, Any] = {"interval_seconds": None, "prompt": "", "times": 0, "until": "", "error": None,
-                              "forever": False, "later": False, "grace": None}
+                              "forever": False, "later": False, "grace": None, "delay": None}
     if not raw:
         return {**result, "error": "empty"}
 
@@ -150,6 +150,31 @@ def parse_loop_args(text: str) -> dict[str, Any]:
                 return {**result, "error": f"--grace expects a duration (e.g. 10m), got {_gtok!r}"}
             result["grace"] = int(_gsecs)
         raw = (raw[: m_grace.start()] + raw[m_grace.end():]).strip()
+    # --delay [<duration>|HH:MM]: hold the first fire. Bare = --later.
+    m_delay = re.search(r"(?:^|\s)--delay(?:\s+(\S+))?", raw)
+    if m_delay:
+        _dtok = (m_delay.group(1) or "").strip()
+        if _dtok.startswith("--"):  # the value belongs to another flag: bare --delay
+            m_delay = re.search(r"(?:^|\s)--delay(?=\s|$)", raw)
+            _dtok = ""
+        if not _dtok:
+            result["later"] = True
+        else:
+            _dsecs = parse_interval_token(_dtok)
+            if _dsecs is None:
+                _md = re.fullmatch(r"(\d{1,2}):(\d{2})", _dtok)
+                if _md and int(_md.group(1)) < 24 and int(_md.group(2)) < 60:
+                    _n = time.localtime()
+                    _tgt = time.mktime((_n.tm_year, _n.tm_mon, _n.tm_mday, int(_md.group(1)),
+                                        int(_md.group(2)), 0, 0, 0, _n.tm_isdst))
+                    _tnow = time.time()
+                    if _tgt <= _tnow:
+                        _tgt += 86400
+                    _dsecs = max(int(_tgt - _tnow), 1)
+            if _dsecs is None:
+                return {**result, "error": f"--delay expects a duration (3h) or a clock time (22:00), got {_dtok!r}"}
+            result["delay"] = int(_dsecs)
+        raw = (raw[: m_delay.start()] + raw[m_delay.end():]).strip()
     m_until = re.search(r"\s--until\s+(.+)$", raw, re.DOTALL)
     if m_until:
         until = m_until.group(1).strip()
@@ -562,6 +587,7 @@ class LoopManager:
         later: bool = False,
         files: Optional[list[dict[str, str]]] = None,
         grace: Optional[int] = None,  # -1 whole wait, N window seconds, None = off
+        delay: Optional[int] = None,  # --delay seconds until the first fire
     ) -> LoopState:
         """Start a new loop (replaces any existing one for the session). ``forever`` drops the
         ``loops.max_ticks`` cap; ``later`` holds the first run one interval (or self-paced delay);
@@ -593,6 +619,8 @@ class LoopManager:
         )
         if later:
             state.next_due_at = now + state.current_delay
+        if delay is not None:  # --delay <duration|HH:MM>
+            state.next_due_at = now + max(1, int(delay))
         self._state = state
         return self._save()
 
@@ -818,7 +846,7 @@ def goal_blocks_loop_tick(session_id: str) -> bool:
 
 LOOP_HELP = (
     "Usage: /loop [interval] <prompt> [--times N] [--forever] [--later] [--until <condition>] "
-    "[--grace [<duration>]]\n"
+    "[--grace [<duration>]] [--delay [<duration>|HH:MM]]\n"
     "  /loop 5m check the deploy status      — first run now, then every 5m\n"
     "  /loop every 10m /recap                — loop a slash command\n"
     "  /loop keep fixing tests until green   — self-paced (backs off while output is unchanged)\n"
@@ -832,6 +860,8 @@ LOOP_HELP = (
     "  /loop 30m watch the deploy --grace      — a message restarts the 30m wait\n"
     "  /loop 30m watch the deploy --grace 15m  — only a message in the last 15m before a wakeup\n"
     "        restarts it\n"
+    "  /loop 30m check --delay 3h           — first wakeup three hours out\n"
+    "  /loop 30m check --delay 22:00        — first wakeup at 22:00 (bare --delay = --later)\n"
     "Controls: /loop status · /loop pause · /loop resume · /loop stop (or off)\n"
     "The loop also stops itself when the agent replies with "
     f"{LOOP_COMPLETE_MARKER}."
@@ -954,6 +984,7 @@ def dispatch_loop_command(
             forever=parsed["forever"],
             later=parsed["later"],
             grace=parsed.get("grace"),
+            delay=parsed.get("delay"),
             **({"files": kept} if kept else {}),
         )
     except ValueError as exc:

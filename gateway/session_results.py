@@ -48,6 +48,9 @@ def _redacted(value):
         if _INLINE_MEDIA.fullmatch(value):
             return value
         from agent.redact import redact_sensitive_text
+        if "**Response Characters:** " in value:  # a cron run document: its length frames must fit the masked text
+            from cron.scheduler_prompt import redact_run_document
+            return redact_run_document(value, redact_sensitive_text)
         return redact_sensitive_text(value)
     if isinstance(value, dict):
         return {k: _redacted(v) for k, v in value.items()}

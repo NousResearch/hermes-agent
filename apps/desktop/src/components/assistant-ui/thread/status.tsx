@@ -23,7 +23,7 @@ import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
 import { Skeleton } from '@/components/ui/skeleton'
 import { StatusPulse } from '@/components/ui/status-pulse'
 import { getLocalModelsStatus } from '@/hermes'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { displayModelName } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
 import { sessionBackgroundResume } from '@/store/background-delegation'
@@ -31,7 +31,7 @@ import { sessionCompacting } from '@/store/compaction'
 import { $hudMode } from '@/store/hud'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { sessionAwaitingInput, sessionComputerUseApprovalPending } from '@/store/prompts'
-import { parseModelLoadWait, sessionFinishing, sessionModelThinking, sessionProviderWait } from '@/store/provider-wait'
+import { parseModelLoadWait, parseNetworkWait, sessionFinishing, sessionModelThinking, sessionProviderWait } from '@/store/provider-wait'
 import { $showReasoning } from '@/store/reasoning-disclosure'
 import { $currentModel, $currentProvider } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
@@ -66,9 +66,18 @@ const StatusRow: FC<{ children: ReactNode; label: string } & React.ComponentProp
 // Fixed label while auto-compaction runs — decoupled from backend status text.
 const COMPACTION_LABEL = 'Summarizing thread'
 
-const HintText: FC<{ children: ReactNode }> = ({ children }) => (
-  <span className={cn(SCAFFOLD_LABEL_CLASS, 'aui-wait-label min-w-0 truncate')}>{children}</span>
+const HintText: FC<{ children: ReactNode; wrap?: boolean }> = ({ children, wrap = false }) => (
+  <span className={cn(SCAFFOLD_LABEL_CLASS, 'aui-wait-label min-w-0', wrap ? 'whitespace-normal' : 'truncate')}>
+    {children}
+  </span>
 )
+
+/** What a wait frame reads as here: the network wait in the user's language, every other frame as sent. */
+function hintLabel(copy: Translations['assistant']['thread'], hint: string): string {
+  const host = parseNetworkWait(hint)
+
+  return host ? copy.waitingForNetwork(host) : hint
+}
 
 const WaitGlyph: FC<{ portal: boolean; prolonged: boolean }> = ({ portal, prolonged }) =>
   portal ? (
@@ -163,7 +172,8 @@ const WaitHint: FC<{ hint: string }> = ({ hint }) => {
   const load = parseModelLoadWait(hint)
 
   if (!load) {
-    return <HintText>{hint}</HintText>
+    // The network wait says what to do about it, so it wraps on a narrow chat instead of losing its end.
+    return <HintText wrap={parseNetworkWait(hint) !== null}>{hintLabel(t.assistant.thread, hint)}</HintText>
   }
 
   const label =
@@ -383,7 +393,7 @@ const ResponseLoadingRow: FC<{ since: number | undefined; thinking: boolean }> =
     <StatusRow
       data-prolonged={waitStatus.prolonged ? 'true' : undefined}
       data-slot="aui_response-loading"
-      label={hint || waitStatus.label}
+      label={hintLabel(t.assistant.thread, hint) || waitStatus.label}
     >
       <WaitGlyph portal={portal} prolonged={!hint && !localLoad && waitStatus.prolonged} />
       {hint ? (
@@ -471,7 +481,7 @@ const TurnActivityRow: FC<TurnActivityRowProps> = ({ active, elapsed, hint, loca
       data-prolonged={active && !hint && !localLoad && waitStatus.prolonged ? 'true' : undefined}
       data-slot="aui_turn-activity"
       data-state={active ? 'active' : 'idle'}
-      label={active ? hint || waitStatus.label : ''}
+      label={active ? hintLabel(t.assistant.thread, hint) || waitStatus.label : ''}
     >
       {active && (
         <>

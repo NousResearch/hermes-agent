@@ -337,7 +337,7 @@ export function parseDataUrlToBuffer(dataUrl: string): Buffer {
 // basename so a malicious header can't redirect the save outside the picked dir.
 export function filenameFromContentDisposition(value: unknown): string {
   const text = String(value || '')
-  const encoded = text.match(/filename\*=(?:UTF-8'')?([^;]+)/i)?.[1]
+  const encoded = text.match(/filename\*=(?:UTF-8'[a-z0-9-]*')?([^;]+)/i)?.[1]
   const plain = text.match(/filename="?([^";]+)"?/i)?.[1]
   const raw = encoded || plain || ''
 

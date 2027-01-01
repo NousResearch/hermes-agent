@@ -19,14 +19,18 @@ from agent.codex_persistent_turn import (
 )
 from agent.credential_auth_recovery import end_auth_episodes
 from agent.error_classifier import FailoverReason
+from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
 from agent.provider_outage_budget import note_model_response
+from agent.reply_delivery import reply_held
 from agent.repetition_guard import PROVIDER_REPETITION_FINISH_REASONS
+from agent.stream_ending import StreamEndKind, responses_stream_ending
 from agent.transports.chat_completions import is_metered_empty_completion
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import invalid_response_failure_reason, provider_label_for, site_copy, stamp_failure
+from agent.turn_recovery import record_answer_text
 from agent.turn_retry_state import RouteAttemptTally
-from agent.turn_truncation import handle_content_policy_refusal, recover_from_truncation
+from agent.turn_truncation import handle_content_policy_refusal, is_partial_stream_stub, recover_from_truncation
 from agent.turn_usage import record_response_usage
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -53,26 +57,6 @@ class ResponseCheckVerdict:
     result: Optional[dict[str, Any]] = None
 
 
-def _codex_finish_reason(response: Any) -> str:
-    """Responses API max-output exhaustion is a normal Codex incomplete turn: route it to
-    the Codex continuation path (``"incomplete"``), not the length rollback."""
-    status = getattr(response, "status", None)
-    if isinstance(status, str):
-        status = status.strip().lower()
-    incomplete_details = getattr(response, "incomplete_details", None)
-    if isinstance(incomplete_details, dict):
-        incomplete_reason = incomplete_details.get("reason")
-    else:
-        incomplete_reason = getattr(incomplete_details, "reason", None)
-    if incomplete_reason is not None:
-        incomplete_reason = str(incomplete_reason).strip().lower()
-    if status == "incomplete" and incomplete_reason in {"max_output_tokens", "length"}:
-        return "incomplete"
-    if status == "incomplete" and incomplete_reason == "content_filter":
-        return "content_filter"
-    return "stop"
-
-
 def _has_meaningful_value(value: Any) -> bool:
     if value is None:
         return False
@@ -96,13 +80,20 @@ def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> tuple[str
     reasoning and only empty or whitespace text. Leave reasoning markup and rich content
     to final response assembly, outside the transport retry handler."""
     if agent.api_mode == "codex_responses":
-        finish_reason = _codex_finish_reason(response)
-        # A function_call cut off by max_output_tokens is not a text turn to continue: the
-        # Codex incomplete path would replay the partial and re-hit the same cap. Route it
-        # to the length path so the same call is retried with a boosted budget (#91770).
-        if finish_reason == "incomplete" and agent._get_transport().normalize_response(response).tool_calls:
+        ending = responses_stream_ending(response, partial_stub=is_partial_stream_stub(response))
+        if ending.kind is StreamEndKind.CUT_ANSWER:
+            return "length", False  # an answer cut mid-sentence: continue it (run_codex_stream)
+        if ending.kind is StreamEndKind.CONTENT_FILTER:
+            return "content_filter", False
+        if ending.kind is not StreamEndKind.LENGTH_CUT:
+            return "stop", False
+        # Max-output exhaustion is a normal Codex incomplete turn: the Codex continuation path, not the
+        # length rollback. But a function_call cut off by max_output_tokens is not a text turn to continue:
+        # the continuation would replay the partial and re-hit the same cap, so the length path retries the
+        # same call with a boosted budget (#91770).
+        if agent._get_transport().normalize_response(response).tool_calls:
             return "length", False
-        return finish_reason, False
+        return "incomplete", False
     transport = agent._get_transport()
     if agent.api_mode == "anthropic_messages":
         return transport.response_finish_reason(response), False
@@ -208,9 +199,14 @@ def check_api_response(
         retry_count = _iv.retry_count
         compression_attempts = _iv.compression_attempts
         if _iv.action != "fallthrough":
+            # A held turn's fragments reach nobody before its transform, which a failed turn never runs.
+            if _iv.result and _iv.result.get("failed") and not reply_held(agent):
+                from agent.conversation_loop import _join_truncated_parts
+                record_answer_text(agent, _iv.result, agent._strip_think_blocks(_join_truncated_parts(truncated_response_parts)))
             return _verdict(_iv.action, _iv.result)
 
     agent._turn_received_provider_response = True
+    agent._unshown_answer_parts, agent._dropped_answer = [], None  # its text supersedes any attempt that died
     # The route answered: an outage it was parked on is over, even when the answer is a truncated partial or a
     # refusal that continues or returns before normalization (agent/provider_outage_budget.py).
     note_model_response(agent)
@@ -253,10 +249,9 @@ def check_api_response(
             route_attempts=route_attempts,
         )
         thinking_spinner = None
-        if _rv.action == "return":
+        if _rv.transition is None:
             return _verdict("return", _rv.result)
-        retry_count = 0
-        compression_attempts = 0
+        retry_count, compression_attempts = _rv.transition.restart_counters
         return _verdict("break")
 
     if finish_reason == "length":
@@ -337,7 +332,6 @@ def retry_invalid_response(
     """Malformed/empty provider response: fire the error hook, stop the spinner, eager
     fallback (empty responses often mean rate limiting), terminal result at max retries,
     else jittered backoff that preserves a pending redirect."""
-    from agent.conversation_loop import _arm_fallback_restart
     from agent.retry_utils import jittered_backoff
     from agent.turn_interrupt_exit import interruptible_backoff_sleep
     from agent.turn_recovery import describe_invalid_response
@@ -378,12 +372,10 @@ def retry_invalid_response(
     # Eager fallback: empty/malformed responses often mean rate limiting.
     if agent._fallback_index < len(agent._fallback_chain):
         agent._buffer_diagnostic_status("⚠️ Empty/malformed response — switching to fallback...")
-    if agent._try_activate_fallback():
+    if (_switched := activate_fallback_transition(agent, FallbackResume.RESTART_ATTEMPT, retry=_retry)) is not None:
         # The buffered status above is dropped once the fallback answers: log the trigger (#152101).
         logger.warning("%sInvalid API response (%s) — switched to fallback", agent.log_prefix, ", ".join(error_details))
-        _arm_fallback_restart(agent, _retry)
-        retry_count = 0
-        compression_attempts = 0
+        retry_count, compression_attempts = _switched.restart_counters
         return _verdict("break")
 
     error_msg, provider_name, _failure_hint = describe_invalid_response(
@@ -397,10 +389,8 @@ def retry_invalid_response(
     if retry_count >= max_retries:
         if agent._has_pending_fallback():
             agent._buffer_diagnostic_status(f"⚠️ Max retries ({max_retries}) for invalid responses — trying fallback...")
-        if agent._try_activate_fallback():
-            _arm_fallback_restart(agent, _retry)
-            retry_count = 0
-            compression_attempts = 0
+        if (_switched := activate_fallback_transition(agent, FallbackResume.RESTART_ATTEMPT, retry=_retry)) is not None:
+            retry_count, compression_attempts = _switched.restart_counters
             return _verdict("break")
         # Terminal — flush buffered retry trace so user sees what happened.
         agent._flush_status_buffer()

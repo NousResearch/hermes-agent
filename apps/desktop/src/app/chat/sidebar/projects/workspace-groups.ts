@@ -67,6 +67,12 @@ export interface SidebarProjectTree {
   // claimed. It has no folder, so no repo/worktree structure — its one lane
   // exists only to carry the rows.
   isNoProject?: boolean
+  // An auto project whose folder belongs to an archived project: its chats stay reachable, but
+  // project pickers leave it out. Absent from older backends.
+  inArchivedProject?: boolean | null
+  // Folders of its chats, as written, that only their own machine can place: reached through a
+  // symlink, or in no project (Home). Sent while a project is archived.
+  linkedCwds?: null | string[]
   // An explicit project's declared folder paths. Absent on auto/Home nodes and from older backends.
   folders?: null | string[]
   // Set only on a project that exists on another gateway (`withGatewayProjectRows`), with the
@@ -665,7 +671,7 @@ function ownerOf(owners: ReadonlyMap<string, string>, session: SessionInfo): str
 }
 
 /** Rows minus any that repeat an earlier row's conversation (first wins). */
-function uniqueConversations(rows: SessionInfo[], ownerKey?: SessionOwnerKey): SessionInfo[] {
+export function uniqueConversations(rows: SessionInfo[], ownerKey?: SessionOwnerKey): SessionInfo[] {
   const seen = new Set<string>()
 
   return rows.filter(row => {

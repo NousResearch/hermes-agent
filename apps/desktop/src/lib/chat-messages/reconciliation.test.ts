@@ -756,3 +756,22 @@ it('skips whitespace normalization on a growing text tail when no local part imp
     replaceMany.mockRestore()
   }
 })
+
+it('keeps the length this window measured on the last stored reply of the turn (#178248)', () => {
+  const receipt = { complete: true, row_ids: [21, 22, 23, 24] } as ChatMessage['persistedTurn']
+  const reply = (id: string, rowId: number, extra: Partial<ChatMessage> = {}): ChatMessage => ({
+    id,
+    parts: [textPart(id)],
+    role: 'assistant',
+    rowId,
+    ...extra
+  })
+  const stored = [reply('earlier', 12), reply('before the correction', 22), reply('after the correction', 24)]
+  const live = [reply('earlier', 12), reply('live', 24, { durationS: 6, persistedTurn: receipt })]
+  const lengths = (messages: ChatMessage[]) => messages.map(message => message.durationS)
+  const merged = preserveLocalAssistantErrors(stored, live)
+
+  expect(lengths(merged)).toEqual([undefined, undefined, 6])
+  // The next refresh meets the merged rows, which hold no receipt any more.
+  expect(lengths(preserveLocalAssistantErrors(stored, merged))).toEqual([undefined, undefined, 6])
+})

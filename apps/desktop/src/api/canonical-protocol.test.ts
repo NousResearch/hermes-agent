@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest'
 
-import { CanonicalDesktopProtocol, slashMutation } from './canonical-protocol'
+import { CanonicalDesktopProtocol, pickerModelMutation, slashMutation } from './canonical-protocol'
 
 test('sibling routes survive every rebuilt control and compression follow-up', async () => {
   const protocol = new CanonicalDesktopProtocol()
@@ -165,6 +165,30 @@ test('composer branch and model switch become canonical prepared mutations with 
   expect(model).toMatchObject({ session_id: 's', expected_revision: 5, operation: 'model', payload: { model: 'switched' } })
   expect(protocol.result('slash.exec', model, { session_id: 's', revision: 6, operation: 'model', model: 'switched', provider: 'custom' })).toMatchObject({ type: 'exec', output: expect.stringContaining('switched') })
   expect(protocol.wire('slash.exec', protocol.prepare('slash.exec', { session_id: 's', command: 'help' }))).toBe('slash.exec')
+})
+
+test('a model id with spaces is picked under its exact id, and a typed option never joins it', () => {
+  const id = 'kimi-k3.2-flash/Today AI（国内站）'
+
+  // A picked id is a listed one: whatever it contains, it is never read as a command.
+  for (const picked of [id, 'Lab  Model —provider -x', 'odd --global id']) {
+    for (const scope of ['', ' --session']) {
+      expect(pickerModelMutation(`${picked} --provider lab${scope}`)).toEqual({ model: picked, provider: 'lab' })
+    }
+  }
+
+  expect(slashMutation(`/model ${id} --provider lab`)).toEqual({ operation: 'model', payload: { model: id, provider: 'lab' } })
+  expect(slashMutation(`/model ${id}`)).toEqual({ operation: 'model', payload: { model: id } })
+  expect(pickerModelMutation(`${id} --provider lab --global`)).toBeNull()
+
+  // A typed option never becomes part of the id: a pasted smart dash is read, anything unknown refuses.
+  for (const dash of ['\u2012', '\u2013', '\u2014', '\u2015']) {
+    expect(slashMutation(`/model kimi-k3 ${dash}provider other`)?.payload).toEqual({ model: 'kimi-k3', provider: 'other' })
+  }
+
+  for (const typed of ['kimi-k3 -p lab', 'kimi-k3 —p lab', 'kimi-k3 —global', 'kimi-k3 --provider lab extra', '—provider lab']) {
+    expect(slashMutation(`/model ${typed}`)).toBeNull()
+  }
 })
 
 test('/model with --provider becomes the same canonical model mutation the CLI and ACP send', () => {

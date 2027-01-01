@@ -83,7 +83,8 @@ export interface ImportNotice {
 
 export interface ConnectionsChange {
   connectionId: string
-  reason: 'removed' | 'saved' | 'updated'
+  /** 'signed-in': a person's sign-in to this saved machine was confirmed; its entry did not change. */
+  reason: 'removed' | 'saved' | 'signed-in' | 'updated'
 }
 
 export interface RegistrySnapshots {

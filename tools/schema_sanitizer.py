@@ -399,7 +399,7 @@ def collapse_const_unions(schema: Any) -> Any:
                 continue
             replacement: dict = {
                 "type": branch_types.pop(), "enum": [item["const"] for item in const_branches]}
-            if null_branches:
+            if null_branches or out.get("nullable") is True:
                 replacement["nullable"] = True
             _carry_union_meta(out, replacement, skip_default_on_ref=False)
             return replacement

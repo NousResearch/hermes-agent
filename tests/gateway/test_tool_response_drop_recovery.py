@@ -283,7 +283,7 @@ class TestPostStopInterruptSwallow:
         reaped_event = threading.Event()
         from terminal_backends.process_registry import process_registry
 
-        def _record_reap(task_id, baseline, *, source):
+        def _record_reap(task_id, baseline, *, source, home):
             reaped.append((task_id, baseline, source))
             reaped_event.set()
             return 1

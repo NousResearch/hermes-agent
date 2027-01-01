@@ -77,6 +77,7 @@ export async function updateAllPlugins(
 
     notify({
       kind: summary.failed ? 'warning' : 'success',
+      durationMs: summary.failed ? 0 : undefined,
       message,
       detail: detail.map(row => `${row.name}: ${row.detail || row.status}`).join('\n') || undefined
     })

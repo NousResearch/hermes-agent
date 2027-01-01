@@ -7,6 +7,7 @@ the assertions are on what would actually be sent to OpenAI / xAI / Google.
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import urllib.error
@@ -364,6 +365,89 @@ def test_greeting_gate_rides_back_to_the_renderer_only(keys, vendor, monkeypatch
     assert result["greeting"] == expected
     assert DEFAULT_GREETING not in json.dumps(vendor[engine])
     assert resolve_voice_live_status(voice)["greeting"] is bool(expected)
+
+
+class _RawAnswer:
+    """A 2xx vendor answer whose body is exactly ``raw``."""
+
+    def __init__(self, raw):
+        self._raw = raw
+
+    def read(self, *_a):
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+# Bodies a vendor can answer 2xx with that are not a JSON object: truncated JSON, an empty body,
+# a list, a bare null/string, and bytes that are not UTF-8 at all.
+_NOT_A_JSON_OBJECT = [b"{bad", b"", b"[]", b"null", b'"x"', b"\xff\xfe"]
+
+
+@pytest.mark.parametrize("raw", _NOT_A_JSON_OBJECT)
+@pytest.mark.parametrize("engine, says", [("gpt-live", "GPT-Live"), ("grok-live", "xAI"),
+                                          ("gemini-live", "Gemini Live"),
+                                          ("elevenlabs-live", "ElevenLabs")])
+def test_an_answer_that_is_not_a_json_object_is_a_vendor_failure(keys, monkeypatch, engine, says, raw):
+    """Regression for #180657: an unreadable or wrongly shaped 200 escaped as the decode error's
+    ``ValueError`` (which the route answers 400, blaming the renderer's request) or crashed later on
+    the wrong shape. It is the vendor's failure, said as the engine's ``RuntimeError`` (502)."""
+    keys.available = {engine}
+    _use_config(monkeypatch, {"voice_chat_mode": engine})
+    for module in (live, grok_live, gemini_live, elevenlabs_live):
+        monkeypatch.setattr(module, "open_credentialed_url", lambda *a, **k: _RawAnswer(raw))
+
+    with pytest.raises(RuntimeError) as excinfo:
+        create_live_session(LiveSessionRequest(engine=engine, sdp="v=0 offer\r\n"))
+
+    assert str(excinfo.value).startswith(f"{says} sent a ")
+
+
+class _DroppedConnection:
+    """A vendor connection that dies before the body is complete, or never answers at all."""
+
+    def __init__(self, exc):
+        self._exc = exc
+
+    def read(self, *_a):
+        raise self._exc
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+@pytest.mark.parametrize("engine, fault, says", [
+    # A vendor that closes before Content-Length makes ``Response.read`` refuse to return a short
+    # body: http.client.IncompleteRead, an HTTPException neither engine used to catch.
+    ("elevenlabs-live", http.client.IncompleteRead(b"", 40), "Could not reach ElevenLabs"),
+    ("elevenlabs-live", TimeoutError("timed out"), "Could not reach ElevenLabs"),
+    ("elevenlabs-live", urllib.error.URLError(ConnectionResetError(104, "Connection reset")),
+     "Could not reach ElevenLabs"),
+    ("gemini-live", http.client.IncompleteRead(b"", 40), "Gemini Live API request failed"),
+    ("gemini-live", TimeoutError("timed out"), "Gemini Live API request failed"),
+    ("gemini-live", urllib.error.URLError(ConnectionResetError(104, "Connection reset")),
+     "Could not reach the Gemini API"),
+])
+def test_a_connection_that_dies_before_the_answer_is_a_vendor_failure(keys, monkeypatch, engine, fault, says):
+    """Regression for #180657: a dropped connection or a body cut short before Content-Length
+    escaped as an unhandled ``http.client.HTTPException``/``OSError`` (a 500). It is the vendor's
+    failure, said as the engine's ``RuntimeError`` (502)."""
+    keys.available = {engine}
+    _use_config(monkeypatch, {"voice_chat_mode": engine})
+    for module in (live, grok_live, gemini_live, elevenlabs_live):
+        monkeypatch.setattr(module, "open_credentialed_url", lambda *a, **k: _DroppedConnection(fault))
+
+    with pytest.raises(RuntimeError) as excinfo:
+        create_live_session(LiveSessionRequest(engine=engine, sdp="v=0 offer\r\n"))
+
+    assert str(excinfo.value).startswith(says)
 
 
 def test_missing_credential_refuses_before_any_network(keys, monkeypatch):

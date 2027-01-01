@@ -14,6 +14,7 @@ import {
   DARWIN_WATCH_POLL_MS,
   dirWatchSnapshot,
   fileWatchSnapshot,
+  guardedFileWatch,
   guardedWatch,
   type GuardedWatchOptions,
   prefersPollingWatch,
@@ -502,6 +503,44 @@ describe('watch snapshots', () => {
       await vi.waitFor(() => expect(onChange.mock.calls.length).toBeGreaterThan(afterCreate), { timeout: 1500 })
     } finally {
       stop()
+    }
+  })
+
+  test('a file watch refused by the OS watch limit polls; a directory watch and other errors still throw', () => {
+    vi.useFakeTimers()
+
+    try {
+      const refuse = (code: string) => () => {
+        throw Object.assign(new Error(`${code}: System limit for number of file watchers reached`), { code })
+      }
+
+      let snap = 'a'
+      const onPollChange = vi.fn()
+      const options = (code: string) => ({
+        onEvent: vi.fn(),
+        onPollChange,
+        platform: 'linux',
+        snapshot: () => snap,
+        watch: refuse(code)
+      })
+
+      for (const code of ['ENOSPC', 'EMFILE']) {
+        expect(() => guardedWatch(options(code))).toThrow(code)
+        onPollChange.mockClear()
+        const guard = guardedFileWatch(options(code))
+
+        snap += 'b'
+        vi.advanceTimersByTime(WATCH_STORM_POLL_MS)
+        expect(onPollChange).toHaveBeenCalledOnce()
+        guard.close()
+        snap += 'c'
+        vi.advanceTimersByTime(WATCH_STORM_POLL_MS)
+        expect(onPollChange).toHaveBeenCalledOnce()
+      }
+
+      expect(() => guardedFileWatch(options('EACCES'))).toThrow('EACCES')
+    } finally {
+      vi.useRealTimers()
     }
   })
 

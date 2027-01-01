@@ -84,11 +84,27 @@ function providerInstall(skill: SkillInfo, verdict: ProviderUpdateVerdict, updat
   return { management: { ...management, actions: (management.actions ?? []).filter(action => action !== 'update') }, updateAvailable: false }
 }
 
+/** What acts on a hub install: the name it is recorded under and, with a newer version out, its identifier. */
+export interface HubInstall {
+  name: string
+  updateIdentifier?: string
+}
+
+/** An older gateway sends no `hub_name` and calls a skill `hub` by its name alone, which a project skill can
+ *  share with a hidden install. Good enough to mark a card, not to update or remove anything. */
+const isHubByNameOnly = (skill: SkillInfo) => skill.hub_name === undefined && skill.provenance === 'hub'
+
 export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesResponse | undefined, officialData: { skills: OfficialSkillInfo[] } | undefined, updatesData: CheckedUpdates | undefined, sources: CatalogSource[], managedCheckFailed = false) {
   const registeredSources = new Set(sources.map(source => source.id))
   const managedUpdates = managedCheckFailed ? undefined : updatesData
 
-    const updatable = new Set((updatesData?.updates ?? []).map(row => row.name))
+    // Hub rows are keyed by the name the lock file records; a provider's rows carry a `state`.
+    const hubUpdates = new Map(
+      (updatesData?.updates ?? []).filter(row => !row.state).map(row => [row.name, row.identifier])
+    )
+
+    const hubInstalls = new Map<string, HubInstall>()
+    const installedByHubName = new Map<string, CatalogEntry>()
     const skillsById = new Map<string, SkillInfo>()
     const skillsByName = new Map(skills.filter(skill => !skill.provider).map(skill => [skill.name, skill]))
     const installedByName = new Map<string, CatalogEntry>()
@@ -107,17 +123,28 @@ export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesR
     ).map(entry => {
       const provider = entry.provider ? providerInstall(skill, providerUpdateVerdict(entry.identifier, managedUpdates, sources, skill.installed_version, skill.installation_revision), managedUpdates) : undefined
 
+      const hubName = entry.provider ? null : skill.hub_name
+      const updateIdentifier = hubName ? hubUpdates.get(hubName) : undefined
+
       const installed = {
         ...entry,
-        id: entry.provider ? entry.identifier : `installed:${skill.name}`,
+        // Recorded and declared names are separate id spaces: another skill may declare a hub install's folder
+        // name. The recorded one outlives an update that changes the declared one.
+        id: entry.provider ? entry.identifier : hubName ? `installed:hub::${hubName}` : `installed:${skill.name}`,
+        folder: skill.path,
         ...(provider ? { management: provider.management } : {}),
         installIdentifier: entry.provider ? entry.identifier : null,
         locked: !!skill.locked,
         usage: usageOf(skill),
-        updateAvailable: provider ? provider.updateAvailable : skill.provenance === 'hub' && updatable.has(skill.name)
+        updateAvailable: provider ? provider.updateAvailable : updateIdentifier !== undefined || (isHubByNameOnly(skill) && hubUpdates.has(skill.name))
       }
 
       skillsById.set(installed.id, skill)
+
+      if (hubName) {
+        hubInstalls.set(installed.id, { name: hubName, updateIdentifier })
+        installedByHubName.set(hubName, installed)
+      }
 
       if (!entry.provider) { installedByName.set(skill.name, installed) }
 
@@ -126,10 +153,16 @@ export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesR
       return installed
     }))
 
-    for (const [identifier, record] of Object.entries(hubData?.installed ?? {})) {
-      const installed = record.name ? installedByName.get(record.name) : undefined
+    const hubRow = (recorded: string, declared = recorded) => {
+      const named = installedByName.get(declared)
 
-      if (installed && skillsById.get(installed.id)?.provenance === 'hub') {
+      return installedByHubName.get(recorded) ?? (named && isHubByNameOnly(skillsById.get(named.id)!) ? named : undefined)
+    }
+
+    for (const [identifier, record] of Object.entries(hubData?.installed ?? {})) {
+      const installed = record.name ? hubRow(record.name) : undefined
+
+      if (installed) {
         installedByIdentifier.set(identifier, installed)
       }
     }
@@ -153,9 +186,9 @@ export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesR
       }
 
       installedIdentifiers.add(skill.identifier)
-      const installed = installedByName.get(skill.name)
+      const installed = hubRow(skill.identifier.split('/').at(-1)!, skill.name)
 
-      if (installed && skillsById.get(installed.id)?.provenance === 'hub') {
+      if (installed) {
         installedByIdentifier.set(skill.identifier, installed)
       }
     }
@@ -209,6 +242,6 @@ export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesR
       ...officialEntries.filter(entry => !installedByIdentifier.has(entry.identifier) && !skillsByName.has(entry.name))
     ]
 
-    return { entries, skillsById, skillsByName, installedIdentifiers, matchInstalled, officialFor }
+    return { entries, hubInstalls, skillsById, skillsByName, installedIdentifiers, matchInstalled, officialFor }
 
 }

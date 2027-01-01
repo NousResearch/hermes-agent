@@ -1006,3 +1006,63 @@ it.skipIf(process.platform !== 'linux').each([
     }
   }
 )
+
+it.skipIf(process.platform !== 'linux')(
+  'opens the old AppImage again, once, after the new one crashes, and not when the user ended that start',
+  async () => {
+    const actualSpawn = (await vi.importActual<typeof childProcess>('node:child_process')).spawn
+    const starts: Record<string, string> = {}
+
+    for (const [ending, command] of Object.entries({
+      crash: 'kill -SEGV $$',
+      exit: 'exit 1',
+      quit: 'kill -TERM $$',
+      refusal: 'exit 4'
+    })) {
+      const apps = path.join(dir, ending)
+      const old = path.join(apps, 'Hermes.AppImage')
+      const downloaded = path.join(dir, `${ending}-pending`, 'Hermes-0.99.1-linux-arm64.AppImage')
+      const supervisor = path.join(dir, `${ending}-supervisor`)
+      const log = path.join(dir, `${ending}-starts`)
+      fs.mkdirSync(apps)
+      fs.mkdirSync(path.dirname(downloaded))
+      fs.writeFileSync(log, '')
+      // The old one fails as well, so a second start would show a loop.
+      fs.writeFileSync(old, `#!/bin/sh\necho "$APPIMAGE_SILENT_INSTALL" >> "${log}"\nexit 1\n`, { mode: 0o755 })
+      fs.writeFileSync(downloaded, `#!/bin/sh\necho $PPID > "${supervisor}"\n${command}\n`, { mode: 0o755 })
+      process.env.APPIMAGE = old
+
+      let helper: ChildProcess | undefined
+      vi.mocked(spawn).mockImplementationOnce((file, args, options) =>
+        actualSpawn('/bin/sh', ['-c', EXITING_PARENT, 'sh', file, ...args], options)
+      )
+      const updater = new RelaunchingAppImageUpdater((target, env, rollback) => {
+        helper = relaunchUpdatedAppImage(
+          target,
+          env,
+          { argv: ['hermes-desktop'], execPath: old, spawn: spawnRelaunch },
+          rollback
+        )
+
+        return helper
+      }, app())
+      Object.assign(updater, { downloadedUpdateHelper: { file: downloaded, downloadedFileInfo: {} } })
+      expect(updater.install(false, true)).toBe(true)
+      helper!.stdin!.end()
+
+      // The supervisor becomes the old AppImage, so once its pid is gone every start is on record.
+      await vi.waitFor(
+        () => {
+          const pid = Number(fs.readFileSync(supervisor, 'utf8'))
+          expect(pid).toBeGreaterThan(1)
+          expect(isProcessAlive(pid)).toBe(false)
+        },
+        { timeout: 5000 }
+      )
+      expect(fs.readdirSync(apps)).toEqual(['Hermes.AppImage'])
+      starts[ending] = fs.readFileSync(log, 'utf8')
+    }
+
+    expect(starts).toEqual({ crash: 'rolled-back\n', exit: 'rolled-back\n', quit: '', refusal: '' })
+  }
+)

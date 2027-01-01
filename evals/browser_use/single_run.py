@@ -117,7 +117,7 @@ else:
     )
 
 agent = AIAgent(
-    **_agent_auth,
+    **_agent_auth,  # ty: ignore[invalid-argument-type] -- a mixed-value dict
     model=MODEL,
     max_iterations=30,
     quiet_mode=True,

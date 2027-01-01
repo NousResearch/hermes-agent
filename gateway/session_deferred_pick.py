@@ -5,6 +5,10 @@ wins, survives an owner restart), and committed through ``session.mutate``'s own
 drain at the next claim boundary, when nothing is executing. The running turn keeps its route.
 A level rides in the same slot beside the model pick and commits first, as ``apply_pending_reasoning``
 runs before a model pick: a level picked with a later model pick wins, a later level replaces it.
+
+A pick of the local model that leaves another route is never dropped (``_hold_for_local``): what the user types
+next is meant for that model. Until the pick commits or a newer one replaces it, every turn stops with a message
+instead of running on the previous model, whatever kept the pick from committing.
 """
 import asyncio
 import logging
@@ -52,6 +56,50 @@ async def reask_on_attach(authority, ref, live):
         authority._schedule(ref)
 
 
+def _is_local(authority, live, payload):
+    """Whether the pick *payload* takes the chat from another route to the managed local model."""
+    from gateway.session_local import load_profile_config
+    from gateway.session_persistence import authority_persistence
+    from gateway.session_policy import policy_for_source
+    from hermes_cli.providers import LLAMACPP_ALIASES, managed_local_identity, pick_moves_to_local
+    try:
+        policy = policy_for_source(authority.runner, live.source)
+        block = policy.effective(authority, secrets=False)[0].get('model') or {}
+        current = managed_local_identity(str(block.get('provider') or ''), str(block.get('base_url') or ''))
+        if current in LLAMACPP_ALIASES and block.get('base_url'):  # the managed server, or the user's own address?
+            from gateway.session_mutation_model import _current_route
+            current = _current_route(authority, live, policy)[1].provider
+        return pick_moves_to_local(payload['model'], payload.get('provider', ''), current,
+                                   load_profile_config(authority_persistence(authority).scope.profile_dir))
+    except Exception:
+        # Unknown is not "remote": the previous model must not get text that may be meant for the local one.
+        logger.exception('Could not tell where the pending pick of %s leads', payload.get('model'))
+        return True
+
+
+def _hold_for_local(authority, live, payload, error):
+    """Keep turns off the committed route while the local pick *payload* has not replaced it. False for any
+    other pick: that one leaves the chat on the model it had."""
+    if not _is_local(authority, live, payload):
+        live.local_pick = None
+        return False
+    error.waiting_model = '' if payload['model'] == 'reset' else payload['model']
+    live.local_pick = (payload, error)
+    return True
+
+
+def refuse_local_pick_pending(authority, live):
+    """For what runs on the chat's route outside its turns (a side question): raise while a local pick waits,
+    also one made during the reply that still runs."""
+    from gateway.session_persistence import authority_persistence
+    from hermes_cli.runtime_provider_custom import LocalPickPendingError
+    if live.local_pick is not None:
+        raise live.local_pick[1]
+    stored = authority_persistence(authority).runtime.deferred_pick(live.source.chat_id)
+    if stored is not None and 'application_id' in stored.pick and _is_local(authority, live, stored.pick['payload']):
+        raise LocalPickPendingError()
+
+
 async def _commit(authority, ref, entry, operation, prepare=None):
     """Commit the deferred *entry* as an *operation* mutation. Returns None while a worker still holds
     the transcript (the pick waits for the next boundary), else the mutation's result."""
@@ -73,7 +121,7 @@ async def _commit(authority, ref, entry, operation, prepare=None):
         if exc.reason == 'session_busy':
             return None
         result = {'session_id': ref.session_id, 'operation': operation, 'status': 'refused', 'reason': exc.reason}
-        if exc.reason == 'provider_reauth_required' and exc.field:
+        if exc.reason in {'provider_reauth_required', 'model_resolution_failed'} and exc.field:
             result['field'] = exc.field
         if exc.detail and (exc.field == 'payload.effort' or exc.reason in {
                 'provider_reauth_required', 'model_resolution_failed'}):
@@ -133,6 +181,7 @@ async def adopt_configured_model(authority, ref, live):
         'payload': {'model': 'reset'}}, 'model')
     if result is not None and result.get('status') == 'refused':
         logger.warning('Session %s did not take the configured model: %s', ref.session_id, result['reason'])
+        _hold_for_local(authority, live, {'model': 'reset'}, _refusal(result))
 
 
 async def leave_trial(authority, ref, live):
@@ -169,27 +218,48 @@ async def _prepare_leave(authority, _live, _payload, prepared):
     return {'status': 'noop'} if policy is None else dict(prepared, policy=asdict(policy))
 
 
+def _refusal(result):
+    """Why a local pick did not commit, as the error its next turn stops with."""
+    from hermes_cli.runtime_provider_custom import local_pick_error
+    return local_pick_error(result.get('field'), result.get('detail', ''))
+
+
 async def apply_deferred_pick(authority, ref, live, first=None):
     """What the session takes on at a turn boundary: a deferred pick, else (with a *first* turn to claim) a
     trial chat's way off the trial. The drain calls this under the claim gate and mutation lock, before
     claiming, so no turn is running."""
-    await _apply_pick(authority, ref, live)
+    await _apply_pick(authority, ref, live, first)
     if first is not None:
         await leave_trial(authority, ref, live)
 
 
-async def _apply_pick(authority, ref, live):
-    """Commit a deferred pick. A pick that no longer resolves is dropped and announced. Its storage
-    steps run on the store's own pool, so the claim never queues behind asyncio.to_thread's shared one."""
+async def _apply_pick(authority, ref, live, first):
+    """Commit a deferred pick. A pick that no longer resolves is dropped and announced, unless it was for the
+    local model (``_hold_for_local``). Its storage steps run on the store's own pool, so the claim never queues
+    behind asyncio.to_thread's shared one."""
     from gateway.session_persistence import authority_persistence
+    from hermes_cli.runtime_provider_custom import LocalPickPendingError
     store = authority_persistence(authority)
     stored = await store.aio.runtime.deferred_pick(ref.session_id)
-    if stored is None or 'application_id' not in stored.pick:  # no explicit pick waits: that one wins
+    if stored is None or 'application_id' not in stored.pick:
+        live.local_pick = None  # else it holds until this boundary's outcome: viewers read the chat's model from it
+        # An explicit pick that waits wins.
         await adopt_configured_model(authority, ref, live)
     if stored is None:
         return
     raw = stored.stored
     pick = dict(stored.pick)
+
+    def hold(error):
+        shown = live.local_pick and live.local_pick[0]
+        if not _hold_for_local(authority, live, pick['payload'], error):
+            return False
+        if shown != pick['payload']:
+            # A turn that stops here builds no agent, so nothing else tells viewers which model the chat waits
+            # for. Once: a repeat after the stopped turn makes Desktop reload the chat and drop its error card.
+            from gateway.session_local import publish_local_session_info
+            publish_local_session_info(authority, ref)
+        return True
     # A separately queued Persistent pick is meaningful only on the destination model.
     # The model writer keeps a separate level in the durable slot until its own commit.
     target_first = ('application_id' in pick and
@@ -197,35 +267,52 @@ async def _apply_pick(authority, ref, live):
     if 'reasoning' in pick and not target_first:
         raw = await _commit_level(authority, ref, raw, pick, live)
         if raw is None:
+            if 'application_id' in pick:
+                hold(LocalPickPendingError())
             return
     if 'awaiting_confirm' in pick:
-        if not live.reask_pick:
-            return  # asked; the user's confirmed (or a newer) selection supersedes it
+        # Asked; the user's confirmed (or a newer) selection supersedes it. A message held back by a local
+        # pick asks again.
+        if not live.reask_pick and not (hold(LocalPickPendingError()) and first is not None):
+            return
         # Asked again for a newly attached viewer: re-prepared under the current fences, so a guard
         # that still applies mints a fresh token (the stored one is never replayed as consent).
         pick = {k: v for k, v in pick.items() if k != 'awaiting_confirm'}
     live.reask_pick = False
     result = await _commit(authority, ref, pick, 'model')
     if result is None:
+        hold(LocalPickPendingError())
         return
     if result.get('status') == 'confirmation_required':
         # A guarded target (cost / data policy / large context): nothing was written. The pick stays
         # pending, marked as asked, and the owner's confirmation exchange goes to every viewer; the
         # confirmed resend (``payload.confirm``) commits it through session.mutate.
         await store.aio.runtime.mark_deferred_pick_asked(ref.session_id, stored=raw, confirm=result['confirm'])
+        local = hold(LocalPickPendingError())
+        if local and first is not None:
+            # The turn this holds back moves the revision the token is bound to: ask once it ended.
+            live.reask_pick = True
+            return
         current = await store.aio.sessions.get(ref.session_id)
         provider = current.model_config.get('provider') if current else None
-        # The committed selection rides along, so a viewer that declines paints it back.
-        live.event_stream.publish(ref.session_id, {
-            **result, 'payload': pick['payload'], 'committed_model': current.model if current else None,
-            **({'committed_provider': provider} if provider else {})}, event_type='session.updated')
+        # The committed selection rides along, so a viewer that declines paints it back; not over a local
+        # pick, which keeps holding the chat's messages.
+        committed = {} if local else {
+            'committed_model': current.model if current else None,
+            **({'committed_provider': provider} if provider else {})}
+        live.event_stream.publish(ref.session_id, {**result, 'payload': pick['payload'], **committed},
+                                  event_type='session.updated')
         return
     if target_first and result.get('status') != 'refused':
         remaining = await store.aio.runtime.deferred_pick(ref.session_id)
         if remaining and remaining.pick.get('reasoning') == pick['reasoning']:
             await _commit_level(authority, ref, remaining.stored, dict(remaining.pick), live)
         return
+    if result.get('status') == 'refused' and hold(_refusal(result)):
+        logger.warning('Local model pick on %s waits: %s', ref.session_id, result.get('reason'))
+        return
     await store.aio.runtime.forget_deferred_pick(ref.session_id, stored=raw)
+    live.local_pick = None
     if result.get('status') == 'refused':
         logger.warning('Deferred model pick on %s not applied: %s', ref.session_id, result.get('reason'))
         # Named for the viewers that showed "applies from your next message": the target that was

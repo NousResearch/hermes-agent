@@ -6,7 +6,7 @@ import { $inboxAvailable } from '@/store/inbox'
 import { type InterfaceMode, shownInMode } from '@/store/interface-mode'
 import { applySidebarNavPrefs } from '@/store/sidebar-nav'
 
-import { ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, CRON_ROUTE, MESSAGING_ROUTE } from '../../routes'
+import { ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, CRON_ROUTE, MAIL_ROUTE, MESSAGING_ROUTE } from '../../routes'
 import type { AppView } from '../../routes'
 import type { SidebarNavItem } from '../../types'
 
@@ -37,6 +37,12 @@ export const SIDEBAR_NAV: SidebarNavItem[] = [
     keybindActionId: 'nav.messaging'
   },
   INBOX_NAV_ITEM,
+  {
+    id: 'mail',
+    label: 'Mail',
+    icon: props => <Codicon name="mail" {...props} />,
+    route: MAIL_ROUTE
+  },
   // Artifacts and Scheduled jobs are outputs of running Hermes the developer
   // way; Capabilities and Messaging are how anyone sets it up.
   {
@@ -63,6 +69,7 @@ const NAV_VIEWS: Partial<Record<string, AppView>> = {
   capabilities: 'capabilities',
   cron: 'cron',
   inbox: 'inbox',
+  mail: 'mail',
   messaging: 'messaging'
 }
 

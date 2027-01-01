@@ -4,8 +4,10 @@ import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { errorKind } from '@/lib/identity-trace'
 import { gatewayState } from '@/store/gateway-registry-state'
 import { clearSecondaryLivenessReprobe, isOpen, type Secondary } from '@/store/gateway-socket-entry'
+import { gatewayLiveness } from '@/store/silent-gateways'
 
 const g = gatewayState()
+const probing = new WeakSet<object>()
 
 // Scope-local in-flight work for both the forced-wake and stall probes. prompt.submit returns before
 // the turn ends (activeRequests 0 mid tool call), so the registry's live-scope hook supplies the turn.
@@ -16,6 +18,9 @@ export function secondaryWorkCount(entry: Secondary): number {
   return entry.activeRequests + turnInFlight
 }
 
+export const secondaryLiveness = (entry: () => Secondary) =>
+  gatewayLiveness(() => entry().connection, () => entry().connectionId)
+
 // Probe a live-in-use secondary instead of blind-closing it on a forced wake,
 // and close it only when the probe proves it not alive. A half-open TCP
 // connection (sleep/wake, silent network drop) reports connectionState
@@ -25,7 +30,16 @@ export function secondaryWorkCount(entry: Secondary): number {
 // onState('closed') handler; a healthy-but-busy backend answers the ping and
 // keeps its socket (#94769 review).
 export function probeSecondaryLiveness(entry: Secondary): void {
-  void probeGatewayLiveness(entry.gateway).then(
+  // A gateway that answers nobody keeps its probe pending: a later wake joins it, not adds a strike.
+  if (probing.has(entry.gateway)) {
+    return
+  }
+
+  probing.add(entry.gateway)
+
+  const probe = probeGatewayLiveness(entry.gateway).finally(() => probing.delete(entry.gateway))
+
+  void probe.then(
     () => {
       entry.livenessProbeFailures = 0
       clearSecondaryLivenessReprobe(entry)

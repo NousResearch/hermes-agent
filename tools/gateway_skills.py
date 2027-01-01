@@ -87,7 +87,7 @@ GUIDES = (
     ),
     GatewaySkillEntry(
         name="gateway:hermes-mail",
-        description="Use for the agent's own Hermes Mail, drafts and calendar.",
+        description="Use for Hermes Mail claim, inbox, drafts and calendar.",
         toolkit="hermes_mail",
         gate="hermes-mail",
     ),

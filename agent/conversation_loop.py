@@ -30,6 +30,7 @@ from agent.prompt_caching import (
     strip_anthropic_cache_control,
     strip_anthropic_tool_cache_control,
 )
+from agent.quoted_memory_block import relabel_imitated_memory_block
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.surface_switch import (
@@ -46,6 +47,7 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call, stop_thinking_spinner
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
+from agent.compaction.turn.deferral import resume_after_compaction, resume_deferred_preflight
 from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from agent.turn_failure_copy import failed_turn_notice, site_copy, stamp_turn_outcome
 from agent.turn_trace_fact import begin_turn_trace, end_turn_trace
@@ -341,7 +343,7 @@ def _apply_active_turn_redirect(agent: Any, messages: list[dict[str, Any]], text
     elif visible:
         checkpoint_parts += ["Visible response before the interruption:", visible]
     checkpoint = "\n\n".join(checkpoint_parts)
-    correction = f"[Context from the interrupted assistant response]\n{checkpoint}\n\n{text}"
+    correction = f"[Context from the interrupted assistant response]\n{checkpoint}\n\n{relabel_imitated_memory_block(text)}"
 
     # The live tail is normally user or tool, so an assistant placeholder + correction
     # keeps strict alternation; if the tail is already assistant, the checkpoint is folded
@@ -1192,8 +1194,8 @@ def _compression_deferred_result(agent, messages: list[dict], api_call_count: in
     except Exception:
         pass
     return _partial_turn_result(
-        _final, messages, api_call_count,
-        failed=False, compression_deferred=True, session_id=agent.session_id,
+        _final, messages, api_call_count, failed=False, compression_deferred=True, session_id=agent.session_id,
+        compression_deferred_reason=reason,
     )
 
 
@@ -1223,15 +1225,6 @@ def _provider_overflow_exhausted_result(
         turn_exit_reason="context_compression_exhausted",
         failure_reason="context_overflow", failure_retryable=False,
     )
-
-
-def _arm_fallback_restart(agent, _retry) -> None:
-    """After a successful fallback activation: arm ``restart_with_rebuilt_messages``. Callers also
-    zero ``retry_count`` / ``compression_attempts`` and ``break`` the retry loop; the restart
-    re-enters ``prepare_iteration``, the single owner that rebinds the system prompt to the new
-    route, and rebuilds the request from it."""
-    _retry.primary_recovery_attempted = False
-    _retry.restart_with_rebuilt_messages = True
 
 
 def _ensure_cached_system_prompt_static(agent, system_message=None) -> None:
@@ -1482,6 +1475,7 @@ class _LoopState:
     api_duration: Any = None
     assistant_message: Any = None
     _iteration_budget_charged: bool = False
+    _iteration_start: tuple[int, bool] = (0, False)  # call count and grace flag before it (``turn.deferral``)
     # The turn's recall-visibility state: the live builder always seeds TurnContext.turn_recall (_CTX_FIELDS).
     # Last and optional so a keyword builder that predates it keeps working: None judges each request afresh.
     _turn_recall: Any = None
@@ -1512,6 +1506,7 @@ def _run_phase(fn, agent, state: _LoopState, **extra):
     verdict = fn(agent, **{n: extra[n] if n in extra else getattr(state, n) for n in params})
     if fn is begin_iteration:
         state._iteration_budget_charged = verdict.action != "break" and not was_grace
+        state._iteration_start = (state.api_call_count, was_grace)
     latched = _LATCHED_VERDICT_FIELDS.get(getattr(fn, "__name__", ""), ())
     for f in fields(verdict):
         if f.name in ("action", "result"):
@@ -1707,7 +1702,7 @@ def _run_conversation_turn(
         _run_phase(prepare_iteration, agent, s)
         _run_phase(route_change_offload, agent, s)
         _run_phase(assemble_api_request, agent, s)
-        _pg = _run_phase(run_preflight_gate, agent, s)
+        _pg = resume_deferred_preflight(agent, s, _run_phase(run_preflight_gate, agent, s))
         if _pg.action == "return":
             return _pg.result
         if _pg.action == "break":
@@ -1717,12 +1712,15 @@ def _run_conversation_turn(
         _run_phase(announce_api_call, agent, s)
 
         s.api_start_time, s.retry_count, s.max_retries = time.time(), 0, agent._api_max_retries
-        s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(), "stop", None, None
+        # A call restarted on a backup has no response yet: its network wait keeps the time already spent.
+        waited_s = s._retry.offline_waited_s if s._retry is not None and s.response is None else 0.0
+        s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(offline_waited_s=waited_s), "stop", None, None
         s.api_request_id = agent._current_api_request_id = f"{s.turn_id}:api:{s.api_call_count}"
 
-        early_result = _run_api_retry_loop(agent, s)
-        if early_result is not None:
-            return early_result
+        if (early_result := _run_api_retry_loop(agent, s)) is not None:
+            if not resume_after_compaction(agent, s, early_result):
+                return early_result
+            continue
 
         _rs = _run_phase(apply_retry_restarts, agent, s)
         if _rs.action == "break":
@@ -1743,8 +1741,6 @@ def _run_conversation_turn(
                 return _v.result
             if _v.action == "break":
                 break
-            if _v.action == "continue":
-                continue
         except Exception as e:
             if _run_phase(handle_outer_loop_error, agent, s, e=e).action == "break":
                 break

@@ -589,6 +589,34 @@ def sync(token: dict) -> None:
         print(f"  ⚠ Could not update the paused-gateway record {record_path()}: {exc}")
 
 
+def mark_waiting(token: dict, entries: list[dict], deadline: float) -> None:
+    """Record the gateways this update waits for, until the wait's own ``time.monotonic()``
+    *deadline* (one clock for every process of this boot): they still serve and no file moves
+    meanwhile, so clients may attach (:func:`waiting_for_gateway`). An empty list withdraws it.
+    Its own key, never inherited (:func:`merge_into`): ``stop_sent`` outlives the wait. Best effort:
+    unrecorded, clients stay refused; not withdrawn, it still ends at its deadline."""
+    if entries:
+        token["waiting"] = {"until": deadline, "gateways": [
+            {"pid": e["pid"], "ct": token["identities"][str(e["pid"])], "home": str(e["home"])} for e in entries]}
+    elif token.pop("waiting", None) is None:
+        return
+    with suppress(OSError):
+        write(token, owner=identity())
+
+
+def waiting_for_gateway(home: Path) -> bool:
+    """True while a live update waits for the gateway on *home* to go idle, before any file moves."""
+    from gateway.status import _same_hermes_home
+    try:
+        body = read()
+    except RecordUnknown:
+        return False
+    waiting = body["token"].get("waiting") if body is not None else None
+    if body is None or not waiting or time.monotonic() >= waiting["until"] or not identity_is_live(body.get("owner")):
+        return False
+    return any(identity_is_live(entry) and _same_hermes_home(entry["home"], home) for entry in waiting["gateways"])
+
+
 def _live_update_elsewhere() -> bool:
     """A live update other than the one this process belongs to. The update tree holding the
     checkout lock (this process plus the partner whose marker it adopted) is not "elsewhere"."""

@@ -69,6 +69,13 @@ def test_language_pin_propagates(voice_home, monkeypatch):
     assert stt["language"] == "de"
 
 
+def test_several_languages_reach_only_a_model_that_takes_a_list(voice_home, monkeypatch):
+    monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "sk-test")
+    for model, sent in (("gpt-transcribe", "en, ko"), ("gpt-4o-transcribe", None)):
+        voice_home({"stt": {"provider": "openai", "language": "en, ko", "openai": {"model": model}}})
+        assert _resolve()["stt"]["language"] == sent
+
+
 def test_local_whisper_relays(voice_home):
     voice_home({"stt": {"provider": "local"}})
     stt = _resolve()["stt"]
@@ -97,6 +104,72 @@ def test_client_direct_gate_forces_relay(voice_home, monkeypatch):
     assert result["stt"]["mode"] == "relay"
     assert result["tts"]["mode"] == "relay"
     assert "client_direct" in result["stt"]["reason"]
+
+
+@pytest.mark.parametrize("client_direct", [0, []])
+def test_client_direct_unrecognized_values_force_relay(voice_home, monkeypatch, client_direct):
+    """Regression for #140123: only explicit enabled values may expose direct credentials."""
+    voice_home({
+        "voice": {"client_direct": client_direct},
+        "stt": {"provider": "groq"},
+        "tts": {"provider": "openai"},
+    })
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_env456")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_test")
+    result = _resolve()
+    assert result["stt"]["mode"] == "relay"
+    assert result["tts"]["mode"] == "relay"
+
+
+@pytest.mark.parametrize("voice", ["client_direct: false", ["client_direct"], False, 0, "", []])
+def test_voice_section_that_is_not_a_mapping_forces_relay(voice_home, monkeypatch, voice):
+    voice_home({"voice": voice, "tts": {"provider": "openai"}})
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_test")
+    assert _resolve()["tts"]["mode"] == "relay"
+
+
+@pytest.mark.parametrize("had_a_good_read", [True, False], ids=["older-copy", "defaults"])
+def test_config_file_that_cannot_be_parsed_forces_relay(voice_home, monkeypatch, had_a_good_read):
+    """The loader answers a broken file from an older copy or the defaults; neither knows the switch."""
+    import os
+    from pathlib import Path
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_test")
+    good = {"tts": {"provider": "openai"}}
+    voice_home(good)
+    if had_a_good_read:
+        assert _resolve()["tts"]["mode"] == "direct"
+    broken = yaml.safe_dump({**good, "voice": {"client_direct": False}}) + "tts: [unclosed\n"
+    Path(os.environ["HERMES_HOME"], "config.yaml").write_text(broken)
+    tts = _resolve()["tts"]
+    assert tts["mode"] == "relay" and "api_key" not in tts and "client_direct" in tts["reason"]
+
+
+@pytest.mark.parametrize("client_direct", [1, "on", None])
+def test_client_direct_written_as_one_or_on_or_left_empty_stays_direct(voice_home, monkeypatch, client_direct):
+    voice_home({"voice": {"client_direct": client_direct}, "tts": {"provider": "openai"}})
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_test")
+    assert _resolve()["tts"]["mode"] == "direct"
+
+
+def test_client_direct_config_read_failure_forces_relay(voice_home, monkeypatch):
+    voice_home({
+        "stt": {"provider": "groq"},
+        "tts": {"provider": "openai"},
+    })
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_env456")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_test")
+    from hermes_cli import config
+
+    def fail_load_config():
+        raise OSError("config unavailable")
+
+    monkeypatch.setattr(config, "load_config", fail_load_config)
+    result = _resolve()
+    assert result["stt"]["mode"] == "relay"
+    assert result["tts"]["mode"] == "relay"
+    # The gate itself relayed: no provider resolution ran with a config that could not be read.
+    assert "client_direct" in result["stt"]["reason"] and "client_direct" in result["tts"]["reason"]
 
 
 def test_stt_disabled_relays(voice_home, monkeypatch):
@@ -265,6 +338,82 @@ def test_elevenlabs_stt_direct_honors_configured_model_id(voice_home, monkeypatc
     assert stt["model"] == "scribe_v1"
 
 
+@pytest.mark.parametrize("stt, env, path", [
+    ({"provider": "elevenlabs"}, {}, "/speech-to-text"),
+    ({"provider": "elevenlabs", "elevenlabs": {"tag_audio_events": True, "diarize": "yes"}}, {}, "/speech-to-text"),
+    ({"provider": "xai"}, {"XAI_BASE_URL": "https://eu-west-1.api.x.ai/v1"}, "/stt"),
+    ({"provider": "xai", "xai": {"format": False, "diarize": True}}, {}, "/stt"),
+    ({"provider": "xai", "language": "", "xai": {"diarize": True}}, {}, "/stt"),
+])
+def test_direct_request_carries_what_the_relay_sends(voice_home, monkeypatch, tmp_path, stt, env, path):
+    """Same config, both paths: the relay's real request and the one the desktop is told to build are equal."""
+    from speech.transcription import cloud, transcriber
+
+    for var in ("HERMES_XAI_BASE_URL", "XAI_BASE_URL", "XAI_STT_BASE_URL", "ELEVENLABS_STT_BASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+    for var, value in {"ELEVENLABS_API_KEY": "key", "XAI_API_KEY": "key", **env}.items():
+        monkeypatch.setenv(var, value)
+    voice_home({"stt": stt})
+    sent = {}
+
+    def record(url, headers, file_path, data):
+        sent.update(url=url, data=data)
+        raise ConnectionError("recorded")
+
+    monkeypatch.setattr(cloud, "_post_audio_multipart", record)
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"x")
+    transcriber._route_stt_provider(str(clip), stt["provider"], transcriber._load_stt_config(), None, None, None)
+
+    direct = _resolve()["stt"]
+    model, language = {"elevenlabs": ("model_id", "language_code"), "xai": ("model", "language")}[stt["provider"]]
+    told = {model: direct["model"], **({language: direct["language"]} if direct["language"] else {})}
+    assert (direct["base_url"] + path, {**told, **direct["extra_fields"]}) == (sent["url"], sent["data"])
+
+
+def test_direct_openai_shape_carries_prompt_and_a_model_the_provider_serves(voice_home, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "key")
+    monkeypatch.setenv("MISTRAL_API_KEY", "key")
+    voice_home({"stt": {"provider": "groq", "prompt": "Hermes, kanban", "groq": {"model": "whisper-1"}},
+                "voice": {"stop_phrases": ["bye"]}})
+    stt = _resolve()["stt"]
+    assert (stt["model"], stt["extra_fields"]) == ("whisper-large-v3-turbo", {"prompt": "Hermes, kanban"})
+    assert stt["hallucination_filter"]["keep"] == ["bye"]
+
+    # Mistral's transcription API has no prompt field.
+    voice_home({"stt": {"provider": "mistral", "prompt": "Hermes, kanban"}})
+    monkeypatch.setattr(importlib.import_module("speech.transcription.transcriber"), "_HAS_MISTRAL", True)
+    assert _resolve()["stt"]["extra_fields"] == {}
+
+
+@pytest.mark.parametrize("base_url, sent", [
+    ("http://192.168.1.5:8000/v1", "whisper-large-v3"), ("https://api.openai.com/v1", "whisper-1")])
+def test_self_hosted_endpoint_gets_the_configured_model_on_both_paths(
+        voice_home, monkeypatch, tmp_path, base_url, sent):
+    """Only OpenAI itself lacks the Groq-hosted Whisper names; a compatible server may serve them."""
+    from speech.transcription import cloud, transcriber
+
+    voice_home({"stt": {"provider": "openai", "openai": {
+        "base_url": base_url, "api_key": "key", "model": "whisper-large-v3"}}})
+    monkeypatch.setattr(transcriber, "_HAS_OPENAI", True)
+    relay = {}
+
+    class Client:
+        def __init__(self):
+            self.audio = self.transcriptions = self
+
+        def create(self, **kwargs):
+            relay.update(kwargs)
+            return "hi"
+
+    monkeypatch.setattr(cloud, "_with_openai_client", lambda key, url, path, label, run: run(Client()))
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"x")
+    transcriber._route_stt_provider(str(clip), "openai", transcriber._load_stt_config(), None, None, None)
+
+    assert (_resolve()["stt"]["model"], relay["model"]) == (sent, sent)
+
+
 def _host_sdks(monkeypatch, installed: bool):
     """Whether the host has the optional speech SDKs; it cannot add them on first use."""
     monkeypatch.setattr(importlib.import_module("pm.install"), "lazy_installs_allowed", lambda: False)
@@ -307,3 +456,14 @@ def test_relay_tts_reports_the_host_in_available_only(voice_home, monkeypatch):
 
     assert (tts["mode"], tts["available"]) == ("relay", False)
     assert "relay_available" not in tts
+
+
+def test_an_address_that_passes_speech_on_still_gets_a_model_the_vendor_serves(voice_home):
+    """The Nous gateway to OpenAI, or a proxy in front of Groq: another vendor's name would fail every clip."""
+    from speech.transcription.settings import served_stt_model
+    from tools.managed_tool_gateway import build_vendor_gateway_url
+
+    voice_home({})
+    managed = build_vendor_gateway_url("openai-audio") + "/v1"
+    assert served_stt_model("openai", "whisper-large-v3", managed) == "whisper-1"
+    assert served_stt_model("groq", "whisper-1", "https://proxy.example/v1") == "whisper-large-v3-turbo"

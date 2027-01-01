@@ -27,7 +27,6 @@ import {
   $petGenStage,
   $petGenStatus,
   adoptHatched,
-  cancelGenerate,
   checkPetGenAvailable,
   cleanPetName,
   closePetGenerate,
@@ -167,16 +166,11 @@ export function PetGenerateContent() {
     setRemixPending(draft)
   }
 
-  // Hatch the selected draft. The user can pick one before the rest stream in —
-  // if so, abort the remaining generations first (keeping the drafts we have).
+  // Hatch the selected draft. The user can pick one before the rest stream in.
   // The prompt is grounding text, not a label; the user names it on reveal.
   const hatch = () => {
     if (selected === null) {
       return
-    }
-
-    if (generating) {
-      cancelGenerate()
     }
 
     void hatchSelected(requestGateway, { name: cleanPetName(prompt), prompt: prompt.trim() })
@@ -276,13 +270,7 @@ export function PetGenerateContent() {
           </div>
         )}
 
-        {/* Hatch failed but the drafts are still here — show why above the grid so
-            the user can re-pick and retry without losing their options. */}
-        {status === 'error' && hasDrafts && (
-          <Alert variant="destructive">
-            <AlertDescription>{error || copy.genericError}</AlertDescription>
-          </Alert>
-        )}
+        {hasDrafts && <DraftsAlert />}
 
         {unavailable ? (
           <GenerateUnavailable onSetup={setupImageGen} />
@@ -333,5 +321,23 @@ export function PetGenerateContent() {
         title={copy.remixConfirmTitle}
       />
     </>
+  )
+}
+
+/** Hatch failed or was refused but the drafts are still here: show why above the grid so the user can re-pick
+ *  and retry without losing their options. */
+function DraftsAlert() {
+  const { t } = useI18n()
+  const status = useStore($petGenStatus)
+  const error = useStore($petGenError)
+
+  if (status !== 'error' && !(status === 'generating' && error)) {
+    return null
+  }
+
+  return (
+    <Alert variant="destructive">
+      <AlertDescription>{error || t.commandCenter.generatePet.genericError}</AlertDescription>
+    </Alert>
   )
 }

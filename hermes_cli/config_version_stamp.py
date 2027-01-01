@@ -100,7 +100,7 @@ def note_first_stamp(
     if worker_config_snapshot() is not None:
         return []  # a frozen worker never reads the profile's files; its owner migrates the home
     from hermes_cli.config_migrations_browser import adopt_agent_browser_env
-    from hermes_cli.config_migrations import drop_seeded_whisper, pending_lsp_defaults
+    from hermes_cli.config_migrations import CHOSEN_WHISPER_KEY, drop_seeded_whisper, pending_lsp_defaults
     from hermes_cli.left_core_migration import LEFT_CORE, record_core_use
     # An unrelated save can stamp an old config before post-update runs. Only reset
     # values carried over from disk, not a new choice made by this write.
@@ -109,8 +109,8 @@ def note_first_stamp(
         for key, value in pending_lsp_defaults(on_disk).items():
             if lsp.get(key) == on_disk["lsp"][key] and ("lsp", key) not in (preserve_keys or ()):
                 lsp[key] = value
-    seeded = ((on_disk.get("stt") or {}).get("local") or {}) if isinstance(on_disk.get("stt"), dict) else {}
-    if (isinstance(seeded, dict) and seeded.get("model") == "base"
+    chosen = to_write.pop(CHOSEN_WHISPER_KEY, None) or on_disk.get(CHOSEN_WHISPER_KEY)  # v67 may have consumed it
+    if (not chosen and _local_stt_model(on_disk.get("stt")) == "base"
             and ("stt", "local", "model") not in (preserve_keys or ())):
         drop_seeded_whisper(to_write)
     for version in sorted({feature.left_at for feature in LEFT_CORE if feature.left_at}):
@@ -140,11 +140,90 @@ def _requires_lsp_migration(key: str, value: str) -> bool:
     return key == "lsp"
 
 
+_WHISPER_CHOICE_VERSION = 67
+
+
+def _local_stt_model(stt):
+    local = stt.get("local") if isinstance(stt, dict) else None
+    return local.get("model") if isinstance(local, dict) else None
+
+
+def whisper_reset_pending(raw: dict) -> bool:
+    """Whether config step v67 has yet to drop a seeded Whisper `base` from *raw*. Bundles never run
+    `hermes update`, and boot migrates only the launching home's stamped config."""
+    if _coerce_config_version(raw.get("_config_version")) >= _WHISPER_CHOICE_VERSION:
+        return False
+    from hermes_cli.config import is_managed
+    from hermes_cli.config_backend import supports_file_tooling
+    from hermes_cli.config_migrations import CHOSEN_WHISPER_KEY
+    from hermes_cli.managed_scope import is_key_managed
+
+    # A managed config is never migrated, so its owner could not record a choice of `base`.
+    return (not raw.get(CHOSEN_WHISPER_KEY) and supports_file_tooling() and not is_managed()
+            and not is_key_managed("stt.local.model"))
+
+
+def holds_seeded_whisper(raw: dict) -> bool:
+    """Whether *raw*'s `stt.local.model` is the installer-seeded Whisper `base` v67 will drop."""
+    return _local_stt_model(raw.get("stt")) == "base" and whisper_reset_pending(raw)
+
+
+def _pending_raw() -> dict | None:
+    """This home's raw config, or None off the file backend, where an extra read moves the save base."""
+    from hermes_cli.config_backend import supports_file_tooling
+    if not supports_file_tooling():
+        return None
+    from hermes_cli.config import read_raw_config_readonly
+    return read_raw_config_readonly()
+
+
+def without_seeded_whisper(stt):
+    """*stt*, loaded from this home's config, with the local model v67 will leave it."""
+    if _local_stt_model(stt) != "base":
+        return stt
+    raw = _pending_raw()
+    if raw is None or not holds_seeded_whisper(raw):
+        return stt
+    return {**stt, "local": {**stt["local"], "model": DEFAULT_CONFIG["stt"]["local"]["model"]}}
+
+
+def legacy_stt_model(stt: dict):
+    """The pre-v14 flat `stt.model`. Its `base` is the old default, also after an unrelated save stamped
+    the file; a chosen `base` lives in stt.local.model."""
+    model = stt.get("model")
+    if model != "base" or str(stt.get("provider") or "").strip().lower() not in ("", "local_command"):
+        return model
+    from hermes_cli.config import is_managed
+    from hermes_cli.config_backend import supports_file_tooling
+    from hermes_cli.managed_scope import is_key_managed
+    return None if supports_file_tooling() and not is_managed() and not is_key_managed("stt.model") else model
+
+
+def shown_config(config: dict) -> dict:
+    """This home's loaded *config*, changed in place, with the local model v67 will leave it."""
+    from hermes_cli.config_migrations import CHOSEN_WHISPER_KEY
+    if "stt" in config and not config.get(CHOSEN_WHISPER_KEY):
+        config["stt"] = without_seeded_whisper(config["stt"])
+    return config
+
+
+def record_whisper_choice(config: dict, sent: dict, raw: dict | None = None) -> None:
+    """Keep a `base` that *sent* puts into *config*, about to replace *raw* (default: the file), as the
+    user's choice. Only this key is settled: a form saved again would undo what else a full migration changed."""
+    if _local_stt_model(sent.get("stt")) != "base":
+        return
+    if raw is None:
+        raw = _pending_raw()
+    if raw is not None and whisper_reset_pending(raw):
+        from hermes_cli.config_migrations import CHOSEN_WHISPER_KEY
+        config[CHOSEN_WHISPER_KEY] = ["stt.local.model"]
+
+
 def _version_before_choice(key: str, value: str) -> int:
     """The config version a file must reach before this choice is written: that step resets the same value
     when it is an old default, and would undo the choice later. 0 for every other key."""
     if key == "stt.local.model" and value.strip() == "base":
-        return 67
+        return _WHISPER_CHOICE_VERSION
     return 60 if _requires_lsp_migration(key, value) else 0
 
 

@@ -3,9 +3,13 @@ import { PassThrough } from 'stream'
 import { Box, renderSync } from '@hermes/ink'
 import { stripAnsi } from '@hermes/shared/ansi'
 import React from 'react'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { turnController } from '../app/turnController.js'
+import { getTurnState } from '../app/turnStore.js'
+import { patchUiState } from '../app/uiStore.js'
 import { Md } from '../components/markdown.js'
+import { MessageLine } from '../components/messageLine.js'
 import { advanceScan, createScanState, findStableBoundary } from '../components/streamingMarkdown.js'
 import { DEFAULT_THEME } from '../theme.js'
 
@@ -369,5 +373,34 @@ describe('StreamingMd rendering equivalence', () => {
       expect(split).toEqual(renderPlain(React.createElement(Md, { t, text })))
       expect(state.fence).toBeNull()
     }
+  })
+})
+
+describe('a streaming reply longer than the live tail', () => {
+  afterEach(() => {
+    turnController.fullReset()
+    vi.useRealTimers()
+  })
+
+  it('draws code as code, prose as prose, and counts what it left out', () => {
+    vi.useFakeTimers()
+    patchUiState({ streaming: true })
+    turnController.fullReset()
+
+    const code = Array.from({ length: 300 }, (_, i) => `    v${i} = items[${i}] * scale * 2`)
+    const reply = ['```python', ...code, '```', '', 'After the **code**.', ''].join('\n')
+
+    turnController.recordMessageDelta({ text: reply.slice(0, 1) })
+    turnController.recordMessageDelta({ text: reply.slice(1) })
+    vi.runOnlyPendingTimers()
+
+    const msg = { role: 'assistant' as const, text: getTurnState().streaming }
+    const lines = renderPlain(React.createElement(MessageLine, { cols: 80, isStreaming: true, msg, t: DEFAULT_THEME }))
+    const shown = lines.join('\n')
+
+    expect(shown).toContain('v299 = items[299] * scale * 2')
+    expect(shown).toContain('After the code.')
+    // 305 lines in the reply, 240 of them shown.
+    expect(shown).toContain('omitted 65 lines')
   })
 })

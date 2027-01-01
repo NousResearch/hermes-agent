@@ -11,7 +11,7 @@ import { userDisplay } from '../domain/messages.js'
 import { ROLE } from '../domain/roles.js'
 import { useT } from '../i18n/useT.js'
 import { transcriptBodyWidth, transcriptGutterWidth } from '../lib/inputMetrics.js'
-import { boundedLiveRenderText, compactPreview, isPasteBackedText } from '../lib/text.js'
+import { compactPreview, isPasteBackedText } from '../lib/text.js'
 import { type GaugeStyle, hasUsageGauge, splitUsageGaugeLine } from '../lib/usageGauge.js'
 import type { Theme } from '../theme.js'
 import type { ActiveTool, DetailsMode, Msg, SectionVisibility } from '../types.js'
@@ -222,8 +222,9 @@ export const MessageLine = memo(function MessageLine({
       return isStreaming ? (
         // Incremental markdown: split at the last stable block boundary so
         // only the in-flight tail re-tokenizes per delta. See
-        // streamingMarkdown.tsx for the cost model.
-        <StreamingMd cols={bodyWidth} compact={compact} t={t} text={boundedLiveRenderText(msg.text)} />
+        // streamingMarkdown.tsx for the cost model. turnController already
+        // bounded the text to its live tail.
+        <StreamingMd cols={bodyWidth} compact={compact} t={t} text={msg.text} />
       ) : (
         <Md cols={bodyWidth} compact={compact} t={t} text={msg.text} />
       )

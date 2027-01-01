@@ -1149,7 +1149,7 @@ class TurnController {
     this.streamTimer = clear(this.streamTimer)
     const visible = this.visibleStream()
     this.visibleShown = Boolean(visible)
-    patchTurnState({ streaming: boundedLiveRenderText(visible) })
+    patchTurnState({ streaming: boundedLiveRenderText(visible, { markdown: true }) })
   }
 
   hydrateStreamingText(text: string) {

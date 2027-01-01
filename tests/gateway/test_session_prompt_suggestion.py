@@ -8,6 +8,7 @@ newer ``message.start``, anchored on that turn's ``turn_id``.
 """
 import asyncio
 import contextvars
+import gc
 import threading
 import weakref
 from types import SimpleNamespace
@@ -264,5 +265,94 @@ async def test_a_prediction_finishing_between_a_newer_turns_execution_and_settle
         assert "prompt.suggestion" not in _queued_kinds(peer)
     finally:
         release_first.set()
+        await conn.close()
+        store.close_all_db_handles()
+
+
+def _one_turn_session(monkeypatch):
+    """A local session whose turns run on a ``model_override`` and whose runner really drops the agent."""
+    from gateway import session_local, session_policy
+    from gateway.session_authority import LiveSession
+
+    policy = SimpleNamespace(effective=lambda _authority, secrets=True: ({"model": {"provider": "p"}}, "m"))
+    monkeypatch.setattr(session_local, "local_session_info", lambda *_a, **_k: {})
+    monkeypatch.setattr(session_policy, "policy_for_source", lambda *_a, **_k: policy)
+    cache = {}
+    authority = SimpleNamespace(profile_id="p", sessions={}, agent=lambda ref: cache.get("route"))
+    live = authority.sessions["s"] = LiveSession(SimpleNamespace(), "route")
+    turn = SimpleNamespace(
+        _ctx=SimpleNamespace(inbound_message_id="adm", session_key="route"), _approval_owner=(authority, "s", 1),
+        _runner=SimpleNamespace(_evict_cached_agent=lambda key, **_k: cache.pop(key, None)),
+        _publish_execution=lambda *_a: None)
+    return authority, live, turn, cache
+
+
+def _finish_override_turn(turn, cache, text):
+    from gateway.session_cli_turn import cli_turn_scope
+    from gateway.session_local_inventory import publish_settled_info
+
+    agent = cache["route"] = _Agent()
+    session_prompt_suggestion.share_backoff(turn, agent)
+    _capture_for(agent, text)
+    with cli_turn_scope("adm", {"model_override": {"model": "m", "provider": "p"}}):
+        publish_settled_info(turn, agent)
+    assert "route" not in cache, "a one-turn agent never stays the session's route"
+    return weakref.ref(agent)
+
+
+def test_a_model_override_turn_gets_its_suggestion_and_its_agent_is_then_freed(monkeypatch):
+    from tui_gateway.stream_segments import TurnSegments
+
+    authority, live, turn, cache = _one_turn_session(monkeypatch)
+    seen = []
+    monkeypatch.setattr(session_prompt_suggestion, "predict", lambda capture: (
+        seen.append(capture.parent_ref() is not None), capture.text)[1])
+    published = []
+    monkeypatch.setattr(live.event_stream, "publish", lambda sid, payload, *, event_type: published.append(payload) or 1)
+    live.event_stream.fanout.has_transports = lambda: True
+    held = _finish_override_turn(turn, cache, "run the tests")
+    gc.collect()
+    live.event_stream.settled_turn = anchor = (1, TurnSegments())
+
+    session_prompt_suggestion.offer_after_idle(authority, SimpleNamespace(session_id="s"), live)
+    _join_predictions()
+    assert seen == [True], "the agent outlived its eviction until the request was done"
+    assert published == [{"text": "run the tests", "turn_id": anchor[1].turn_id}]
+    assert live.event_stream.suggestion_backoff.offered == "run the tests"
+    gc.collect()
+    assert live.event_stream.one_turn_agent is None and held() is None
+
+
+def test_the_backoff_count_follows_a_session_whose_agent_changes_every_turn(monkeypatch):
+    from agent import prompt_suggestion
+
+    _, live, turn, _ = _one_turn_session(monkeypatch)
+    monkeypatch.setattr(prompt_suggestion, "_ineligible_turn", lambda agent: False)
+    for expected in range(3):
+        agent = _Agent()
+        session_prompt_suggestion.share_backoff(turn, agent)
+        prompt_suggestion.score_previous_offer(agent, [{"role": "user", "content": "something else"}])
+        assert live.event_stream.suggestion_backoff.misses == expected
+        prompt_suggestion.note_published(SimpleNamespace(parent_ref=weakref.ref(agent)), "run the tests")
+
+
+@pytest.mark.asyncio
+async def test_the_next_claim_drops_a_held_one_turn_agent(tmp_path, monkeypatch):
+    from gateway.session_contract import Submission
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    during = []
+
+    async def handle(event):
+        during.append(authority.sessions["shared"].event_stream.one_turn_agent)
+        return "done"
+
+    store, authority, conn, _peer, ref = await _authority(tmp_path, _Agent(), handle)
+    try:
+        authority.sessions["shared"].event_stream.one_turn_agent = _Agent()
+        await authority.submit(conn.actor, Submission("one", ref, {"text": "one"}, "queue"))
+        await authority.sessions["shared"].task
+        assert during == [None]
+    finally:
         await conn.close()
         store.close_all_db_handles()

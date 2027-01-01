@@ -59,12 +59,17 @@ export function CategoryPicker({ categories, onChange, value }: CategoryPickerPr
           <CommandList>
             <CommandEmpty>{copy.tools.noMatch}</CommandEmpty>
             <CommandGroup>
-              <CommandItem onSelect={() => pick(null)} value={copy.categoryAll}>
+              <CommandItem checked={value === null} onSelect={() => pick(null)} value={copy.categoryAll}>
                 <span className="min-w-0 flex-1 truncate">{copy.categoryAll}</span>
                 <CommandItemCheck checked={value === null} />
               </CommandItem>
               {categories.map(entry => (
-                <CommandItem key={entry.value} onSelect={() => pick(entry.value)} value={labelFor(entry.value)}>
+                <CommandItem
+                  checked={entry.value === value}
+                  key={entry.value}
+                  onSelect={() => pick(entry.value)}
+                  value={labelFor(entry.value)}
+                >
                   <span className="min-w-0 flex-1 truncate">{labelFor(entry.value)}</span>
                   <span className="shrink-0 tabular-nums text-(--ui-text-tertiary)">{entry.count}</span>
                   <CommandItemCheck checked={entry.value === value} />

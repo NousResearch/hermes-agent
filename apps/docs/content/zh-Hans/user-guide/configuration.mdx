@@ -1347,6 +1347,8 @@ Provider 行为：
 
 从未选择 provider 时：无论是否登录 Nous Portal，都在您的机器上转录。只有在本地引擎无法运行的机器上，才会使用包含语音转文字的 Nous Subscription。仅设置云端 API 密钥（Groq、OpenAI 等）不会自动选用该付费 provider，需设置 `stt.provider`。
 
+旧版本会为已登录的订阅用户把语音转文字设为 Nous Subscription。配置版本 69 会一次性取消该设置，改为在您的机器上转录；如果您选择了其他语音模型、自己的端点或密钥，或者 TinyASR 无法在该机器上运行，则保持不变。要恢复使用订阅，请运行 `hermes config set stt.provider nous`。
+
 Groq 和 OpenAI 模型覆盖由环境变量驱动：
 
 ```bash

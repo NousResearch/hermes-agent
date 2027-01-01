@@ -1443,15 +1443,18 @@ class _CodexCompletionsAdapter:
             # Reuse the Responses transport's single authoritative hash algorithm and session-scope
             # normalization so equivalent static prefixes route to the same cache bucket across modes,
             # without concentrating unrelated sessions into one shared bucket (see #78941).
-            from agent.transports.codex import _cache_scope_from_session_id, _content_cache_key
+            from agent.transports.codex import _cache_scope_from_session_id, _content_cache_key, codex_cache_headers
             from agent.transports.codex import _default_prompt_cache_retention_for_request
+            session_id = _runtime_main_value("session_id")
+            scope = _cache_scope_from_session_id(_runtime_main_value("cache_scope") or session_id)
             if not is_xai and route.endpoint.prompt_cache_key and "prompt_cache_key" not in resp_kwargs:
-                scope = _cache_scope_from_session_id(
-                    _runtime_main_value("cache_scope") or _runtime_main_value("session_id")
-                )
                 cache_key = _content_cache_key(resp_kwargs["instructions"], resp_kwargs.get("tools"), scope)
                 if cache_key:
                     resp_kwargs["prompt_cache_key"] = cache_key
+            if route.is_codex_backend and session_id:  # it serves no cached tokens without them (#148675)
+                resp_kwargs["extra_headers"] = merge_headers_ci(
+                    codex_cache_headers(session_id, scope, resp_kwargs.get("prompt_cache_key")),
+                    resp_kwargs.get("extra_headers"))  # the caller's own headers win
             if "prompt_cache_retention" not in resp_kwargs:
                 cache_retention = _default_prompt_cache_retention_for_request(model, host)
                 if cache_retention:

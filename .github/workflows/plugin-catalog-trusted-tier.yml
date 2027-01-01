@@ -9,10 +9,12 @@ run-name: ${{ github.event.workflow_run.head_sha || 'Missed heads' }} ${{ github
 #     or `subdir`;
 #   - sets or changes `default` (installed in every home), or changes `platforms`,
 #     `requires_hermes` or `category` on an entry with `default` on;
-#   - takes a plugin off `removed.yaml`;
+#   - takes a plugin or agent off `removed.yaml`;
 #   - touches a catalog YAML file whose path is not all lower case;
 #   - leaves an entry carrying `reviewed_scan_findings` changed beyond its display-only keys;
 #   - or changes an entry, a `removed.yaml` or more files than the script can read.
+# agent-catalog entries follow the same rules, and so does any change under agent-catalog/bundled/ (the
+# packages Nous hosts, at any tier). The status keeps its plugin name because the ruleset requires it by that name.
 # scripts/ci/catalog_trusted_tier_approval.py decides and posts the commit status
 # "Plugin catalog trusted-tier approval" on the PR head; the protect-main ruleset requires it, so
 # it is posted on EVERY PR into the default branch (success at once when none of these apply);

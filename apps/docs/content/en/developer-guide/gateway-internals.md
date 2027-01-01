@@ -492,6 +492,23 @@ root for a served agent) and the interpreter they name no longer exists, as afte
 a Microsoft Store update. The task and the Startup entry themselves
 are left unchanged. Ambiguous or inaccessible ownership fails closed.
 
+An older Hermes's gateway on the agent's own home is stopped the way `hermes gateway stop`
+does it, and the current one is started. One that is working is left alone: `ensure` answers
+`incompatible` with that reason, and replaces it on a later call. Releases before v0.23.0 cannot
+be asked, so `ensure` looks at the chat-turn count in `gateway_state.json`, the open rows in
+`cron/executions.db` and the clients connected to the gateway's own ports.
+
+A gateway from a release up to v2026.8.19 has no control socket. `ensure` recognises it by the
+records beside its lock and never stops it: an asynchronous `/v1/runs` run or a `/background` task
+shows nowhere outside that process. `ensure` answers `incompatible`, and `detail` names the command
+to run once its work is done: `hermes gateway stop`, `hermes gateway uninstall` when a login service
+runs it, or `hermes gateway migrate --multiplex` when it serves one named agent only.
+
+On macOS `ensure` also unloads the LaunchAgent job that installers before v2026.8.31 wrote
+(`gateway run --replace`) before it starts or replaces a gateway, because launchd would bring the
+older one back. The plist stays; the current version's `hermes gateway install --no-start-now`
+renews it.
+
 Before requesting a service start, `ensure` checks its canonical agent directory
 and execution account, not just its unit/task name. Linux uses the manager's
 loaded command and environment (including effective drop-ins), macOS checks the
@@ -862,13 +879,12 @@ plugins/platforms/                  # plugin-packaged adapters (one dir each)
 ├── matrix/adapter.py       # Matrix via mautrix (optional E2EE)
 ├── mattermost/adapter.py   # Mattermost WebSocket API
 ├── email/adapter.py        # Email via IMAP/SMTP
-├── line/adapter.py         # LINE Messaging API
+├── line/adapter.py         # LINE Messaging API (canonical scoped-lock example)
 ├── teams/adapter.py        # Microsoft Teams
 ├── signal/adapter.py       # Signal via signal-cli HTTP daemon (SSE + JSON-RPC)
-├── irc/adapter.py          # IRC (canonical scoped-lock example)
 ├── bluebubbles/adapter.py  # Apple iMessage via BlueBubbles macOS server
 └── …                       # google_chat, ntfy, photon, a2a, …
-                            # (feishu, sms, weixin, qqbot, homeassistant, dingtalk, simplex,
+                            # (feishu, sms, irc, weixin, qqbot, homeassistant, dingtalk, simplex,
                             #  wecom, yuanbao, raft ship as catalog plugins)
 
 gateway/platforms/                  # core base + HTTP ingress adapters

@@ -388,6 +388,8 @@ export interface AgentPluginInstallResult {
   live: AgentPluginLiveNow
   /** Python tools or prompt sections that wait for the next chat (`activation.deferred`). */
   nextChat: boolean
+  /** Only an explicit gateway restart requirement, independent of next-chat deferrals. */
+  restartRequired?: true
 }
 
 export interface AgentPluginLiveServer {
@@ -416,6 +418,7 @@ interface InstallReply {
   warnings?: string[]
   missing_env?: string[]
   enabled?: boolean
+  restart_required?: boolean | null
   activation?: {
     live_now?: {
       mcp_servers?: AgentPluginLiveServer[]
@@ -507,6 +510,7 @@ export async function installAgentPlugin(
       warnings: result.warnings,
       missingEnv: result.missing_env,
       enabled: result.enabled,
+      ...(result.restart_required === true ? { restartRequired: true } : {}),
       skillIds: liveSkills.map(skill => skill.name),
       live: {
         mcpServers: result.activation?.live_now?.mcp_servers ?? [],

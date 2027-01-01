@@ -16,7 +16,7 @@ import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-c
 import { $workspaceMode, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
 
 import { frontPane } from './fronted-chat'
-import { $selectedStoredSessionId, $sessions, lineageAliases } from './session'
+import { $activeSessionId, $selectedStoredSessionId, $sessions, lineageAliases } from './session'
 import { $portalShell } from './shell-variant'
 import { isRegisteredToolPanelPane } from './tool-panel-panes'
 // A chat surface: the primary's workspace or a session tile. Everything else a
@@ -165,6 +165,33 @@ export const $focusedSessionIsTile = computed($focusedTreePaneId, active =>
 export const $focusedStoredSessionId = computed([$focusedTreePaneId, $selectedStoredSessionId], (active, selected) =>
   active?.startsWith(TILE_PANE_PREFIX) ? active.slice(TILE_PANE_PREFIX.length) : selected
 )
+
+let continuedIds: ReadonlySet<string> = new Set()
+
+/** One chat, also when compression gave it the other id and no list has that id yet. */
+export const isSameChat = (a: string, b: string): boolean => a === b || (continuedIds.has(a) && continuedIds.has(b))
+
+/**
+ * Compression gave chat `from` the id `to`; told before any surface moves to it. Noted only for the chat in
+ * front, known by its runtime: another machine's copy can compress under the same id.
+ */
+export function noteChatContinuation(
+  from: string,
+  to: string,
+  runtimeId: string | undefined,
+  tiles: readonly { runtimeId?: string; storedSessionId: string }[]
+): void {
+  const isFrom = (id: null | string) => Boolean(id && isSameChat(id, from))
+
+  // Another window may have renamed the tab already.
+  const frontRuntime = isFrom($selectedStoredSessionId.get())
+    ? $activeSessionId.get()
+    : tiles.find(tile => tile.storedSessionId === from || tile.storedSessionId === to)?.runtimeId
+
+  if (runtimeId && runtimeId === frontRuntime && isFrom($focusedStoredSessionId.get())) {
+    continuedIds = new Set([...(continuedIds.has(from) ? continuedIds : [from]), to])
+  }
+}
 
 /** Every chat surface on screen at once (HADESK-1349). The layout can show
  *  several zones side by side, so more than one session's chat is visible: each

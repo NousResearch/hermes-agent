@@ -1432,7 +1432,8 @@ def _live_send_text(
         _warn_live_lane_failure(job, msg, t.is_relay)
         target_errors.append(msg)
         return False, False, None
-    if send_raw_response and t.thread_id and send_raw_response.get("thread_fallback"):
+    # An SDK response object (Feishu) has no .get(): raising here, after the send, would resend standalone.
+    if t.thread_id and isinstance(send_raw_response, dict) and send_raw_response.get("thread_fallback"):
         requested_thread_id = send_raw_response.get("requested_thread_id") or t.thread_id
         _note_target_error(
             job,
@@ -1942,7 +1943,7 @@ def _deliver_result(
             continue
         if target["platform"] in (ROOM_PLATFORM, _inbox.INBOX_PLATFORM):  # local stores, no adapter
             store_error = (deliver_to_room(job, content, target["chat_id"], for_failure=for_failure)
-                           if target["platform"] == ROOM_PLATFORM else _inbox.file_run(job, mirror_text))
+                           if target["platform"] == ROOM_PLATFORM else _inbox.file_run(job, mirror_text, for_failure=for_failure))
             delivery_errors.extend([store_error] if store_error else [])
             reached += not store_error
             continue

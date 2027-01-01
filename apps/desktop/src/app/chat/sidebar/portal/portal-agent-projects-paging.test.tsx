@@ -76,7 +76,7 @@ describe('PortalAgentProjects S4 Load older flow', () => {
     $portalProjectSessions.set({})
   })
 
-  it('shows exact total badge (80) and Load older button when hasMore is true, and invokes load-older callback', () => {
+  it('shows exact total badge (80) and hands the chat list its older pages when hasMore is true', () => {
     const page1 = makeRows(80, 25)
     const onLoadOlder = vi.fn()
 
@@ -93,12 +93,11 @@ describe('PortalAgentProjects S4 Load older flow', () => {
         projectLoading={new Map([['p_big', false]])}
         projectLoadingMore={new Map([['p_big', false]])}
         projects={[project]}
-        renderChats={rows => (
-          <ul>
-            {rows.map(r => (
-              <li key={r.id}>{r.title}</li>
-            ))}
-          </ul>
+        renderChats={(rows, _tags, fold) => (
+          <>
+            {rows.length} rows
+            {fold?.hasMore && <button onClick={fold.onLoadOlder}>Load older</button>}
+          </>
         )}
         searching={false}
         sessionsByProject={new Map([['p_big', page1]])}

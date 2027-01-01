@@ -282,6 +282,8 @@ def test_overflow_with_compression_disabled_ends_the_turn_without_a_summary(
 
 # -- compression timeouts, end to end -------------------------------------------------------------------------
 
+# How long a summariser or worker holds out when nothing stops it: a host that waits it out fails the test.
+_HOLD_S = 60.0
 _HARD_CEILING_CONFIG = "compression:\n  context_timeout_seconds: 0\n  context_hard_ceiling_seconds: 1\n"
 
 
@@ -292,17 +294,19 @@ def test_overflow_recovery_that_times_out_ends_the_turn_without_resending(
     """The summariser stays silent past the 1 s hard ceiling while recovering a provider rejection: the turn
     fails after the one rejected request (no re-entry), never as ``compression_exhausted`` (a timed-out pass
     proved nothing about the history, so no fresh session is forced), and no row is lost. The context-length
-    rejection is typed ``context_compression_timeout``."""
+    rejection is typed ``context_compression_timeout``. A pass scheduled so late that the ceiling passed before
+    its summary request went out timed out all the same."""
+    from agent.compaction.persistence.locks import context_compression_timed_out
+
     turns = 2 * pairs
     _write_config(_HARD_CEILING_CONFIG)
     provider = Provider(main=lambda i, _m: (status, _REJECTIONS[status]) if i == 0 else (200, None),
-                        summary_delay=6)
+                        summary_delay=_HOLD_S)
     with _Run(tmp_path_factory.mktemp("timeout"), provider, _history(turns, 1_500)) as run:
-        started = time.monotonic()
         result = run.agent.run_conversation("continue", conversation_history=run.rows)
-        elapsed = time.monotonic() - started
-        assert provider.events == [f"main:{status}", "summary"], provider.events
-        assert elapsed < 5, elapsed  # the 1 s hard ceiling ended it, not the 6 s summary
+        # Waiting for the summary instead of the ceiling would have resent the request.
+        assert provider.events in ([f"main:{status}", "summary"], [f"main:{status}"]), provider.events
+        assert context_compression_timed_out(run.agent)
         assert result.get("failed") is True and result.get("completed") is False
         if status == 400:
             assert result.get("turn_exit_reason") == "context_compression_timeout", result.get("turn_exit_reason")
@@ -318,12 +322,15 @@ def test_timed_out_pre_request_pass_still_sends_a_request_that_fits_the_window(
         tmp_path_factory: Any, pairs: int) -> None:
     """Over the threshold but inside the window: the pre-request pass times out (silent summariser, 1 s hard
     ceiling) and the request goes out unchanged, so the turn completes; a timeout is not a refusal to send."""
+    from agent.compaction.persistence.locks import context_compression_timed_out
+
     _write_config(_HARD_CEILING_CONFIG)
-    provider = Provider(main=lambda i, _m: (200, _todo_call(i)) if i == 0 else (200, None), summary_delay=6)
+    provider = Provider(main=lambda i, _m: (200, _todo_call(i)) if i == 0 else (200, None), summary_delay=_HOLD_S)
     with _Run(tmp_path_factory.mktemp("fits"), provider, _history(2 * pairs, 6_500)) as run:
         result = run.agent.run_conversation("continue", conversation_history=run.rows)
         events = provider.events
-        assert events[0] == events[-1] == "main:200" and set(events[1:-1]) == {"summary"}, events
+        assert events[0] == events[-1] == "main:200" and set(events[1:-1]) <= {"summary"}, events
+        assert context_compression_timed_out(run.agent)  # by the ceiling, whether or not the request got out before it
         first, second = provider.bodies
         assert len(second) == len(first) + 2  # the same transcript plus the tool round: nothing was cut
         assert result.get("completed") is True and result.get("final_response") == "done"
@@ -417,86 +424,124 @@ def test_summariser_window_clamps_or_refuses_the_session(tmp_path_factory: Any, 
 # -- the time-budget wrapper on real worker threads -----------------------------------------------------------
 
 _MARK: contextvars.ContextVar[str] = contextvars.ContextVar("d2_mark", default="unset")
-_HARD_S = 0.8  # the wrapper test's hard ceiling
+_IDLE_S, _HARD_S = 0.25, 0.3  # real budgets the wrapper has to act on
 
 
-def _wrapper_run(kind: str, idle: float, *, hard: float | None, raising_callback: bool) -> dict[str, Any]:
+class _HeldClock:
+    """A fence clock (``CompressionCommitFence(monotonic=...)``) that only :meth:`advance` moves, so time the
+    machine spends not running a thread is never silence. ``read_by_host`` is set by each read on the thread that
+    built it: the wrapper checking its budgets."""
+
+    def __init__(self) -> None:
+        self._now, self._host = time.monotonic(), threading.get_ident()
+        self.read_by_host = threading.Event()
+
+    def __call__(self) -> float:
+        if threading.get_ident() == self._host:
+            self.read_by_host.set()
+        return self._now
+
+    def advance(self, seconds: float) -> None:
+        self._now += seconds
+
+
+def _wrapper_run(kind: str, *, raising_callback: bool = False) -> dict[str, Any]:
     """Run ``run_compress_context_with_progress_timeout`` with a real worker of *kind*; report what came back."""
-    from agent.compaction.persistence.locks import run_compress_context_with_progress_timeout
+    from agent.compaction.persistence.locks import (
+        CompressionCommitFence,
+        run_compress_context_with_progress_timeout,
+    )
 
     messages = [{"role": "user", "content": "keep me"}]
     compressed = [{"role": "user", "content": "summary"}]
-    seen: dict[str, Any] = {"overruns": 0}
-    release, never = threading.Event(), threading.Event()  # release: set at teardown; never: never set
+    seen: dict[str, Any] = {"overruns": 0, "ran_on": None}
+    release, overran = threading.Event(), threading.Event()  # release: set at teardown
+    clock = _HeldClock()
+    fence = CompressionCommitFence(monotonic=clock if kind in ("streams_then_answers", "commit") else None)
+    idle, total, hard = _IDLE_S, 2 * _HOLD_S, None
+    if kind == "quick":
+        idle = _HOLD_S
+    elif kind == "streams_forever":  # only the hard ceiling can end it
+        idle, hard = total, _HARD_S
+    elif kind == "commit":
+        # The ceiling is short, but its deadline is credited _HOLD_S (the machine slept through a local call), so the
+        # wrapper cannot reach it before the worker is in its commit, however late the worker starts.
+        total = idle
+        with fence.clock.local_call():
+            clock.advance(_HOLD_S)
 
     def worker(fence: Any) -> tuple[list, str]:
-        seen["thread"], seen["mark"] = threading.get_ident(), _MARK.get()
+        seen["ran_on"] = threading.get_ident(), _MARK.get()
+        until = time.monotonic() + _HOLD_S
         if kind == "quick":
             return compressed, "new prompt"
         if kind == "silent":
-            release.wait(10)
+            release.wait(_HOLD_S)
             return compressed, "late prompt"
-        if kind == "streams_then_answers":
-            for _ in range(int(idle * 3 / 0.05)):  # streams for three idle windows, a token every 50 ms
+        if kind == "streams_then_answers":  # 3.6 idle windows, never a whole one without a token
+            for _ in range(4):
+                clock.advance(idle * 0.9)
                 fence.touch_progress()
-                never.wait(0.05)
+                clock.read_by_host.clear()
+                while not (clock.read_by_host.wait(0.01) or release.is_set() or time.monotonic() >= until):
+                    pass
             return compressed, "new prompt"
-        if kind == "streams_forever":  # would extend its deadline for 4 s; only the hard ceiling stops it sooner
-            until = time.monotonic() + 4.0
-            while not release.is_set() and not fence.is_cancelled and time.monotonic() < until:
+        if kind == "streams_forever":
+            while not release.wait(0.05) and time.monotonic() < until:
                 fence.touch_progress()
                 fence.extend_deadline(1.0)
-                release.wait(0.05)
-            return messages, ""
-        # "commit": the commit is admitted, then outlives the ceiling.
+            return compressed, "late prompt"
+        # "commit": once admitted, the credit is taken back (the ceiling is reached) and the commit outlives it.
         assert fence.begin_commit()
-        never.wait(idle * 2.5)  # the admitted commit outlives the ceiling
+        fence.set_precommit_deadline_monotonic(time.monotonic() - _HOLD_S)
+        overran.wait(_HOLD_S)
+        release.wait(idle * 2.5)  # further waits past the ceiling, which must not be surfaced again
         fence.finish_commit()
         return compressed, "committed prompt"
 
     def overrun(_waited: float, _ceiling: float) -> None:
         seen["overruns"] += 1
+        overran.set()
         if raising_callback:
             raise RuntimeError("overrun callback failed")
 
     token = _MARK.set("caller")
-    started = time.monotonic()
     try:
         out, prompt = run_compress_context_with_progress_timeout(
             worker=worker, messages=messages, system_prompt_fallback=lambda: "fallback prompt",
-            idle_timeout_seconds=idle, total_ceiling_seconds=idle if kind == "commit" else 8.0,
-            on_commit_overrun=overrun, stall_fallback=False,
-            hard_deadline_monotonic=None if hard is None else time.monotonic() + hard,
+            idle_timeout_seconds=idle, total_ceiling_seconds=total, on_commit_overrun=overrun, stall_fallback=False,
+            fence=fence, hard_deadline_monotonic=None if hard is None else time.monotonic() + hard,
         )
     finally:
         _MARK.reset(token)
         release.set()
-    return {"out": out, "prompt": prompt, "elapsed": time.monotonic() - started, "input": messages,
-            "compressed": compressed, **seen}
+    return {"out": out, "prompt": prompt, "input": messages, "compressed": compressed, **seen}
 
 
-@settings(max_examples=12, deadline=None)
-@given(kind=st.sampled_from(["quick", "silent", "streams_then_answers", "streams_forever", "commit"]),
-       idle=st.sampled_from([0.25, 0.4]), raising_callback=st.booleans())
-def test_progress_timeout_wrapper_budgets(kind: str, idle: float, raising_callback: bool) -> None:
+@pytest.mark.parametrize(("kind", "raising_callback"), [
+    ("quick", False), ("silent", False), ("streams_then_answers", False), ("streams_forever", False),
+    ("commit", False), ("commit", True)])
+def test_progress_timeout_wrapper_budgets(kind: str, raising_callback: bool) -> None:
     """Idle silence abandons the worker (input returned untouched, lazy fallback prompt); streamed progress keeps
     the wait alive past the idle window; the hard ceiling caps progress that would extend the deadline forever;
     an admitted commit is waited for past the ceiling and its overrun surfaced exactly once. The worker runs off
-    the caller's thread with the caller's context."""
-    hard = _HARD_S if kind == "streams_forever" else None
-    got = _wrapper_run(kind, idle, hard=hard, raising_callback=raising_callback)
-    event(kind)
-    assert got["thread"] != threading.get_ident() and got["mark"] == "caller"
-    if kind in ("quick", "streams_then_answers"):
-        assert got["out"] is got["compressed"] and got["prompt"] == "new prompt"
-        assert got["overruns"] == 0
-    elif kind == "commit":
-        assert got["out"] is got["compressed"] and got["prompt"] == "committed prompt"
-        assert got["overruns"] == 1
+    the caller's thread with the caller's context.
+
+    No outcome depends on how fast the machine is: a worker that must be waited for cannot run out of budget by
+    being scheduled late, and one that must be given up would answer after ``_HOLD_S`` if the wrapper waited."""
+    got = _wrapper_run(kind, raising_callback=raising_callback)
+    gives_up = kind in ("silent", "streams_forever")
+    if got["ran_on"] is None:  # a worker that never got to start within its budget is given up as well
+        assert gives_up
     else:
+        thread, mark = got["ran_on"]
+        assert thread != threading.get_ident() and mark == "caller"
+    if gives_up:
         assert got["out"] is got["input"] and got["prompt"] == "fallback prompt"
-        bound = idle if kind == "silent" else _HARD_S
-        assert got["elapsed"] < bound + 1.0, got["elapsed"]
+    else:
+        assert got["out"] is got["compressed"]
+        assert got["prompt"] == ("committed prompt" if kind == "commit" else "new prompt")
+    assert got["overruns"] == (1 if kind == "commit" else 0)
 
 
 # -- pure policy ----------------------------------------------------------------------------------------------

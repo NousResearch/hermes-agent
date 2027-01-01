@@ -146,6 +146,20 @@ def _codex_commentary_texts(agent, assistant_msg: dict[str, Any]) -> list[str]:
 class StreamDeliveryMixin:
     """Stream ownership, delta/reasoning hook fan-out and interim-text dedup (see module docstring)."""
 
+    _shown_before_retry: tuple[Any, str] = (None, "")  # (turn, call) and text: _carry_shown_text
+
+    def _carry_shown_text(self, restore: bool = False) -> None:
+        """Remember the text this reply already showed before a retry starts it over. ``restore`` (the reply ends
+        here) makes it the reply's text again when the retry showed less, so what the user read is saved."""
+        key = (getattr(self, "_current_turn_id", ""), getattr(self, "_api_call_count", 0))
+        text = getattr(self, "_current_streamed_assistant_text", "")
+        kept_key, kept = self._shown_before_retry
+        if kept_key == key and len(kept) > len(text):
+            text = kept
+            if restore:
+                self._current_streamed_assistant_text = kept
+        self._shown_before_retry = (None, "") if restore else (key, text)
+
     @staticmethod
     def _call_quietly(cb, *args) -> bool:
         """Call ``cb(*args)`` if set, swallowing errors; True when it ran without raising."""
@@ -402,6 +416,12 @@ class StreamDeliveryMixin:
         self._stream_writer_tls.token = token
         return token
 
+    def _refuse_stream_writer(self) -> int:
+        """Fence this thread for good: its request ended before it could claim. Nothing shared changes."""
+        self._ensure_stream_writer_state()
+        self._stream_writer_tls.token = -1
+        return -1
+
     def _stream_writer_is_current(self, token: int) -> bool:
         """True when ``token`` is still the active writer, so a stream loop can bail the instant it is superseded.
 
@@ -580,7 +600,8 @@ class StreamDeliveryMixin:
         self._call_quietly(self.tool_gen_callback, tool_name)
 
     def _has_stream_consumers(self) -> bool:
-        """Return True if any streaming consumer is registered."""
+        """Return True if any streaming consumer is registered. An ``onlooker`` display (a viewer of a scheduled
+        run) is not one: it sees the text as it arrives and must not change how the request is made."""
         try:
             from agent.plugin_stream_hooks import has_stream_observer_hooks
 
@@ -588,4 +609,5 @@ class StreamDeliveryMixin:
                 return True
         except Exception:
             logger.debug("plugin stream hook consumer check failed", exc_info=True)
-        return self.stream_delta_callback is not None or getattr(self, "_stream_callback", None) is not None
+        display = self.stream_delta_callback
+        return (display is not None and getattr(display, "onlooker", False) is not True) or getattr(self, "_stream_callback", None) is not None

@@ -238,6 +238,23 @@ export const arSettings = {
       failed: 'فشل',
       kinds: { bundled: 'مضمّنة', disk: 'على القرص', runtime: 'وقت التشغيل' },
       installModal: {
+        sourceHeading: 'الشيفرة المصدرية',
+        viewRepository: 'عرض المستودع',
+        viewPluginFiles: 'عرض ملفات الإضافة',
+        includesHeading: 'تتضمن هذه الحزمة',
+        agentLabel: 'إضافة الوكيل',
+        desktopLabel: 'واجهة سطح المكتب',
+        profileLabel: 'التثبيت للملف الشخصي',
+        agentTargetLocal: (profile, dir) => `يُثبَّت في الواجهة الخلفية ${profile} (${dir})`,
+        agentTargetRemote: profile => `يُثبَّت في الواجهة الخلفية المتصلة ${profile}`,
+        desktopTarget: 'يُثبَّت في مجلد desktop-plugins المحلي لهذا التطبيق',
+        desktopTargetFromPackage: 'يُحمَّل في هذا التطبيق من الحزمة أعلاه، وهو نفسه لكل الملفات الشخصية',
+        desktopOnlyNote: 'لا تثبّت الحزم المخصصة لسطح المكتب إضافة وكيل في الواجهة الخلفية.',
+        desktopUnavailable: 'لا يتوفر تثبيت إضافات سطح المكتب في هذه البيئة.',
+        insecureWarning: 'يستخدم هذا العنوان بروتوكولًا غير آمن أو محليًا. استخدم https:// أو git@ في بيئات الإنتاج.',
+        install: 'تثبيت',
+        installing: 'جارٍ التثبيت…',
+        probing: 'جارٍ فحص المستودع…',
         runInBackground: 'التشغيل في الخلفية',
         installUncertain:
           'توقف Hermes عن انتظار نتيجة التثبيت، لكن قد يستمر تثبيت المكوّن الإضافي. أغلق هذه النافذة وأعد فحص قائمة المكوّنات الإضافية قبل محاولة التثبيت مرة أخرى.',
@@ -821,6 +838,10 @@ export const arSettings = {
       clear: 'مسح'
     },
     gateway: {
+      sshErrTimeout:
+        'انتهت مهلة اتصال SSH. قد يكون المضيف غير قابل للوصول أو في وضع السكون. إذا كان مفتاح SSH لديك يتطلب موافقة، فتحقّق من وجود طلب معلّق.',
+      sshErrInteractiveAuth:
+        'يتطلب Tailscale SSH تحققًا تفاعليًا في المتصفح. شغّل `ssh <host> true` في الطرفية وأكمل التحقق ثم أعد المحاولة؛ يشغّل Hermes اتصال SSH دون تفاعل.',
       sshRetryPaused: (seconds: number) => `أُوقفت إعادة المحاولة مؤقتًا لمدة ${seconds} ث.`,
       loading: 'جار تحميل إعدادات البوابة...',
       unavailableTitle: 'إعدادات البوابة غير متاحة',
@@ -1161,6 +1182,9 @@ export const arSettings = {
       disconnectInTerminal: 'قطع الاتصال (يشغّل أمر الإزالة في الطرفية)',
       removeConfirm: provider => `إزالة ${provider}؟`,
       removeExternalGeneric: provider => `${provider} يُدار عبر CLI خاص به — أزله من هناك.`,
+      openDefaultProfile: 'افتح حسابات الملف الشخصي الافتراضي',
+      removeInherited: (provider, command) =>
+        `${provider} مسجّل الدخول عبر الملف الشخصي الافتراضي؛ افصله من هناك. يمنحك \`${command}\` تسجيل دخول خاصًا بهذا الملف الشخصي.`,
       removeKeyManaged: provider => `${provider} مُعدّ من مفتاح API. أزله من مفاتيح API.`,
       removeTerminalConfirm: (provider, command) =>
         `قطع اتصال ${provider}؟ هذا يشغّل "${command}" في الطرفية لمسح بيانات الاعتماد.`,

@@ -4,11 +4,13 @@ Extracted from ``hermes_cli.web_server``; helpers/state that tests monkeypatch o
 ``web_server`` stay there and are late-bound (cycle-safe).
 """
 
+import array
 import base64
 import binascii
 import contextlib
 import logging
 import queue
+import sys
 import tempfile
 import threading
 import asyncio
@@ -113,7 +115,9 @@ def _posted_recording(payload: AudioTranscriptionRequest) -> tuple[bytes, str]:
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Audio recording is empty")
     if len(audio_bytes) > _MAX_TRANSCRIPTION_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Audio recording is too large")
+        raise HTTPException(status_code=413, detail=(
+            "This recording is over 25 MB, the most that can be transcribed at once. "
+            "Save it and split it, or record shorter takes."))
     return audio_bytes, _audio_extension_for_mime(mime_type)
 
 
@@ -526,11 +530,39 @@ def _sync_sentence_to_pcm(text: str) -> tuple:
         pcm, rate = _audio_file_to_pcm(written)
         if not pcm:
             raise RuntimeError("TTS audio decoded to silence")
-        return pcm, rate
+        return (_trim_clip_silence(pcm, rate) if payload.get("provider") == "edge" else pcm), rate
     finally:
         _unlink_quietly(tmp_path)
         if extra:
             _unlink_quietly(extra)
+
+
+# Edge synthesizes each sentence alone and puts about 0.2 s of silence before the words and 0.9 s after
+# them, so a reply stood still for over a second at every join. What stays is a sentence pause; quieter
+# than the peak below is silence, with a margin so a soft onset is not cut.
+_CLIP_LEAD_S = 0.05
+_CLIP_TAIL_S = 0.35
+_CLIP_SILENCE_PEAK = 100  # of 32768, about -50 dBFS
+
+
+def _trim_clip_silence(pcm: bytes, rate: int) -> bytes:
+    """Shorten the silence around one Edge sentence clip (int16 mono). An all-silent clip is left alone."""
+    samples = array.array("h", pcm[: len(pcm) - len(pcm) % 2])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    window = max(1, rate // 100)
+
+    def _sounds(start: int) -> bool:
+        part = samples[start : start + window]
+        return max(part) > _CLIP_SILENCE_PEAK or min(part) < -_CLIP_SILENCE_PEAK
+
+    starts = range(0, len(samples), window)
+    first = next((start for start in starts if _sounds(start)), None)
+    if first is None:
+        return pcm
+    last = next(start for start in reversed(starts) if _sounds(start)) + window
+    begin = max(0, first - int(_CLIP_LEAD_S * rate))
+    return pcm[begin * 2 : (last + int(_CLIP_TAIL_S * rate)) * 2]
 
 
 def _audio_file_to_pcm(path: str) -> tuple:

@@ -154,18 +154,22 @@ def validate_assignment_event(kind: str, payload: Mapping[str, Any], actor: Mapp
     return payload
 
 
-def assignment_effect(result: Any, *, task: DiscussionTaskPlan, room: DiscussionRoom, status: str) -> list[EventPlan]:
+def assignment_effect(result: Any, *, task: DiscussionTaskPlan, room: DiscussionRoom, status: str,
+                      recorded: _ValidatedEvent | None = None) -> list[EventPlan]:
     """The ``room.assignment`` a finished routing turn publishes ahead of its terminal receipt. A settled
     answer naming no member, or a failed routing turn, records a fallback to the lead alone. A cancelled
     (discarded or superseded) or deferred routing turn records no assignment; once it is terminal,
     ``first_round_members`` still gives the message to the lead, because Discard gives up one attempt, never
     the user's message (a discarded member turn in an everyone room leaves the rest of the round running).
-    Stop ends the whole round through the stop fence instead."""
+    Stop ends the whole round through the stop fence instead. An assignment already *recorded* stands: the
+    answer may name a member by a profile name renamed since."""
     from gateway.hosted_room_discussion import EventPlan, _terminal_text
 
     if status not in {"settled", "failed"}:
         return []
     chosen = parse_assignment(_terminal_text(result, field="text", fallback=""), room) if status == "settled" else ()
+    if status == "settled" and recorded is not None:
+        chosen = () if recorded.payload["fallback"] else recorded.payload["member_ids"]
     digest = task.identity.task_id.removeprefix("dtask:")
     return [EventPlan(
         event_id=f"dassign:{digest}", kind=ASSIGNMENT_EVENT_KIND, actor={"kind": "gateway", "id": room.gateway_id},

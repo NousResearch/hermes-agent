@@ -1858,8 +1858,8 @@ Unified plugin management — general plugins, memory providers, and context eng
 | `update <name>` | Re-pin catalog installs to the reviewed catalog SHA, or update a custom Git install from its recorded source/feed. PM validates active-plugin dependencies before code publication. Explicit custom pins move only with `install --force --ref <new-commit>`. |
 | `update [--yes]` | With no name: list every installed plugin that has an update `update <name>` can apply (catalog re-pin or Git pull) plus the ones it skips and why, then ask `Update all N? [Y/n]` and update each through the single-plugin path (per-plugin consent prompts still apply). One failure does not stop the rest; exits 1 if any failed. Without a terminal nothing is updated unless `--yes` is passed; `--yes` keeps consent fail-closed (new capabilities stay ungranted). |
 | `remove <name> [--force]` (aliases: `rm`, `uninstall`) | Remove an installed plugin. Refused while the plugin [runs an agent elsewhere](../user-guide/multi-profile-gateways.md#profiles-a-plugin-runs-elsewhere), unless `--force` is passed. |
-| `enable <name>` | Enable a disabled plugin. |
-| `disable <name> [--force]` | Disable a plugin without removing it. Refused while the plugin [runs an agent elsewhere](../user-guide/multi-profile-gateways.md#profiles-a-plugin-runs-elsewhere), unless `--force` is passed. |
+| `enable <name>` | Add the canonical plugin key to `plugins.enabled` and clear matching entries from `plugins.disabled`. |
+| `disable <name> [--force]` | Add the canonical plugin key to `plugins.disabled` and clear matching entries from `plugins.enabled` without removing the plugin. Refused while the plugin [runs an agent elsewhere](../user-guide/multi-profile-gateways.md#profiles-a-plugin-runs-elsewhere), unless `--force` is passed. |
 | `config <name>` (aliases: `configure`, `settings`) | Interactive editor for the settings a plugin declares: every `config_schema` key (saved to `plugins.entries.<id>.settings`, checked against the schema) and every `requires_env` variable (saved to the agent's `.env`). Secret values are typed masked and never displayed or written to `config.yaml`. Without a terminal it prints each setting, its current value and where it is stored. `install` run from a terminal ends by listing the new plugin's settings and asking `Edit these now?` (default No; default Yes, with the missing ones named, when a `required` setting is still empty); scripts and `HERMES_NONINTERACTIVE` get a one-line pointer instead. |
 | `list` (alias: `ls`) | List installed plugins with enabled/disabled status. |
 | `idle-tasks [name] [--pause TASK \| --resume TASK]` | List the idle tasks plugins declared with [`@plugin.idle_task`](../developer-guide/plugins/sdk/plugin.md#plugin-idle-task) (or the legacy `ctx.register_idle_task`) in this agent (status, run count, last and next run, last summary or error), or pause/resume one task of the named plugin. |
@@ -1868,11 +1868,12 @@ Unified plugin management — general plugins, memory providers, and context eng
 | `pack export [--enabled-only] [--name NAME]` | Emit a pack YAML on stdout from the current install: repo + exact SHA of each git-installed plugin plus sanitized non-secret `plugins.entries` config. Local-only plugins (no git provenance) are listed as warning comments, never as installable entries. Secrets, capability grants, and `allow_*` gates are always stripped. |
 | `pack show <path-or-url>` | Dry-run: parse, validate, and display a pack without installing anything. |
 
+`enable` and `disable` save the choice in the active profile's `config.yaml`, so it applies across repositories using that profile. Neither command has a per-repository flag. See [Project-local plugins](../user-guide/features/plugins.md#project-local-plugins).
+
 Provider plugin selections are saved to `config.yaml`:
 - `memory.provider` — active memory provider (empty = built-in only)
 - `context.engine` — active context engine (`"compressor"` = built-in default)
 
-General plugin disabled list is stored in `config.yaml` under `plugins.disabled`.
 Git installs also record only their canonical source, exact installed revision, and
 pin status in the agent-local `plugins/.install-metadata.json` sidecar. It does
 not contain plugin config, environment values, secrets, or capability grants.

@@ -898,6 +898,28 @@ restart the container — the entrypoint will fix ownership on the next start.
 - `{platform}-approved.json` — approved users
 - `_rate_limits.json` — rate limit and lockout tracking
 
+## Toolset Authorization Policy (RBAC)
+
+The optional `toolset_rbac` block in the profile's `config.yaml` restricts which toolsets a
+verified identity may use on each surface: subject to role to toolset, plus the owner bit
+`is_owner`. With no block, Hermes behaves exactly as before; a block that is present and
+invalid keeps gating active (fail-closed: deny plus one WARNING).
+
+- **Subjects** are surface-specific: messaging uses the adapter-canonical `SessionSource.user_id`, `tui`/`desktop`/`web` use the dashboard login subject `auth:v1:[provider,issuer,user]`, `acp` and `local` use `local:<os-subject>`, and cron keys live on the origin surface with `origin.user_id`.
+- **Non-owner roles** may contain only `web`, `vision`, `todo`, `clarify`, `tts`, `image_gen`, plus read-only `memory` and `skills`. `browser` and `session_search` are owner-only; `terminal`, `file`, `code_execution`, `delegation`, `cronjob`, `kanban`, MCP and plugin toolsets are blocked for non-owners. A non-owner role that lists anything outside that allowlist is not filtered at run time: it rejects the whole configuration, and gating stays active with deny and one WARNING — for the owner as well.
+- **Fail-closed identities:** an unverified or missing identity is denied, with no fallback to the owner or to `default_role`.
+
+Even single-user deployments need a login (the dashboard login) while gating is active:
+without a login verified=False means deny, with no fallback to local:owner.
+
+The role check protects the agent's tool surface, not the filesystem. Anyone who can read
+or write `config.yaml`, `.env`, the state database or the code can change the policy or
+run `hermes` as the OS user; only separate OS accounts (ACLs) or sandboxing/containers
+separate OS-equivalent roles.
+
+See [Authorization Policy](./authorization-policy.md) for the configuration keys, the
+subject formats per surface, the cron migration and the coverage matrix.
+
 ## Container Isolation
 
 When using the `docker` terminal backend, Hermes applies strict security hardening to every container.

@@ -230,6 +230,73 @@ authorization model, but the rules below apply uniformly.
    `--host 0.0.0.0` or equivalent makes public-exposure hardening
    (§4) the operator's responsibility.
 
+### 2.7 Authorization policy (toolset RBAC)
+
+An optional top-level `toolset_rbac` block in the profile's
+`config.yaml` maps a verified subject on each surface to a role, and a
+role to an allowlist of toolsets; the owner bit `is_owner` sits beside
+the role. It is the policy layer behind the user-guide page
+`apps/docs/content/en/user-guide/authorization-policy.md` (same content
+as the configuration reference for operators).
+
+**Identity sources.** Messaging surfaces use the adapter-canonical
+`SessionSource.user_id`; `tui`, `desktop` and `web` use the dashboard
+login subject `auth:v1:[provider,issuer,user]`; `acp` and `local` use
+`local:<os-subject>` (the OS process identity for CLI, batch and the
+Kanban dispatcher); a cron job uses its creator's `origin.user_id` on
+the origin surface. `cron`, `subagent`, `api_server` and `hosted_room`
+have no `subjects.<surface>` key of their own.
+
+**What the gateway verifies itself, and what it does not.** The gateway
+verifies the login proof itself: OIDC tokens against the provider's
+JWKS, the dashboard login (Basic with scrypt plus an HMAC session
+token), the one-time WebSocket ticket, and the gateway-signed
+single-use forward token (HMAC-SHA256 over
+`instance_id|profile|subject|purpose|expiry`). An `auth:v1:[...]` value
+asserted in a header, query, body or a `forwarded` field without that
+signature is not an identity; neither is a peer or loopback label,
+`principal_subject`, `host_owner_subject`, nor a deployment session
+token (not a person login). Below gating, an unverified identity is
+`verified=False` and means deny, with no fallback to the owner or to
+`default_role`.
+
+**Non-owner roles and fail-closed rejection.** The allowlist for a
+non-owner role is `web`, `vision`, `todo`, `clarify`, `tts`, `image_gen`,
+plus read-only `memory` and `skills`. A non-owner role that lists anything
+outside it (`browser`, `terminal`, `file`, `code_execution`, `delegation`,
+`cronjob`, `kanban`, an MCP or plugin toolset) is not filtered at run time:
+it rejects the whole `toolset_rbac` block, and gating stays active with
+deny and one WARNING for every subject, the owner included.
+
+**Stage 1 closures.** Under active gating, `api_server` HTTP routes are
+closed (except `/api/cron/fire`), Hosted Rooms and `groups.approve` are
+closed, and `hermes serve`, a legacy token, stdio or a PTY child
+without a login is `verified=False` and therefore deny — even a
+single-user deployment needs the dashboard login while gating is
+active. Cron, `auto_resume` and heartbeat runs without a verifiable
+`origin.user_id`, plugin and blueprint jobs, `local` without a
+`subjects.local` entry, late MCP toolsets and a review fork without a
+parent subject are denied as well. The only owner takeover of a legacy
+cron job is the explicit, one-time `cron.jobs.adopt_job_origin`, with
+an audit record in `cron/origin_migration_audit.jsonl`.
+
+**Ticket, forward and loopback risks.** Tickets and forward tokens are
+single-use and expiry-bound; a tampered, spent or expired token
+denies. Loopback is not identity: any process of the same OS user can
+reach the control socket, and a direct call without a forwarded login
+carries only a kernel peer label (never `auth:v1`, never owner).
+
+**OS boundary.** The role check protects the agent's tool surface, not
+the filesystem: anyone who can read or write `config.yaml`, `.env`, the
+state database or the code can change the policy or run `hermes` as
+that OS user. Only separate OS accounts with file permissions (ACLs) or
+sandboxing/containers help (§2.2); roles containing `terminal`, `file`
+or `code_execution` are OS-equivalent, and the control socket is a
+same-user boundary. **Stage 2** open points: per-user tokens for
+`api_server`, room membership as the Hosted Rooms subject, a multi-user
+dashboard login, an ACP client identity, and separating
+`terminal`/`file`/`code_execution` by sandbox or OS account.
+
 ---
 
 ## 3. Scope

@@ -297,6 +297,31 @@ hermes pairing clear-pending
 - `{platform}-approved.json` — 已批准的用户
 - `_rate_limits.json` — 速率限制和锁定追踪
 
+## 工具集授权策略（RBAC）
+
+配置档案 `config.yaml` 中可选的 `toolset_rbac` 块限制已验证身份在每个表面上允许使用的
+工具集：主体到角色到工具集，另有所有者位 `is_owner`。没有该块时，Hermes 的行为与以前
+完全一致；块存在但无效时，限制保持生效（fail-closed：deny 并输出一条 WARNING）。
+
+- **主体**按表面区分：消息使用适配器规范的 `SessionSource.user_id`，`tui`/`desktop`/`web`
+  使用 Dashboard 登录主体 `auth:v1:[provider,issuer,user]`，`acp` 与 `local` 使用
+  `local:<os-subject>`，cron 的键位于来源表面并取 `origin.user_id`。
+- **非所有者角色**只能包含 `web`、`vision`、`todo`、`clarify`、`tts`、`image_gen`，以及
+  只读的 `memory` 和 `skills`。`browser` 与 `session_search` 仅限所有者；`terminal`、
+  `file`、`code_execution`、`delegation`、`cronjob`、`kanban`、MCP 与插件工具集对非所有者
+  关闭。列出了该允许列表之外任何工具集的非所有者角色不会在运行时被过滤：它会拒绝整份
+  配置，限制保持生效，deny 并输出一条 WARNING——对所有者同样如此。
+- **fail-closed 身份**：未验证或缺失的身份会被 deny，不回退到所有者，也不使用 `default_role`。
+
+即使在单用户部署中，限制生效时也需要登录（Dashboard 登录）：没有登录时 verified=False
+即为 deny，不会回退到 local:owner。
+
+角色检查保护的是智能体的工具面，而不是文件系统。能读写 `config.yaml`、`.env`、状态数据库
+或代码的人可以修改策略，或以该 OS 用户身份运行 `hermes`；只有独立 OS 账户（ACL）或
+沙箱与容器才能区分 OS 等价角色。
+
+配置键、各表面的主体格式、cron 迁移与覆盖矩阵见[授权策略](./authorization-policy.md)。
+
 ## 容器隔离
 
 使用 `docker` 终端后端时，Hermes 对每个容器应用严格的安全加固。

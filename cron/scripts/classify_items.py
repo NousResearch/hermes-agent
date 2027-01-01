@@ -61,7 +61,11 @@ def _build_prompt(items: list[dict[str, Any]], criteria: str) -> str:
         # Compact view of the salient fields; the whole object when none are present.
         view = {k: item[k] for k in _VIEW_KEYS if k in item} or item
         lines.append(f"[{i}] {json.dumps(view, ensure_ascii=False)[:1200]}")
-    lines.append("\nReturn the JSON array of scores now (one object per item, same order).")
+    lines.append(
+        '\nReturn the JSON array of scores now: one object per item, same order, '
+        'each object exactly {"index": <int index shown in brackets>, "score": <0-10 int>, "reason": "<short>"}. '
+        'The "index" field is required.'
+    )
     return "\n".join(lines)
 
 
@@ -88,13 +92,17 @@ def _parse_scores(content: str, n_items: int) -> dict[int, dict[str, Any]]:
             return {}
     if not isinstance(arr, list):
         return {}
-    return {
+    parsed = {
         obj["index"]: obj
         for obj in arr
         if isinstance(obj, dict)
         and isinstance(obj.get("index"), int)
         and 0 <= obj["index"] < n_items
     }
+    # Fallback: models often omit "index" while still returning one object per item in order.
+    if not parsed and len(arr) == n_items and all(isinstance(o, dict) for o in arr):
+        parsed = {i: o for i, o in enumerate(arr)}
+    return parsed
 
 
 def _render_text(surfaced: list) -> str:

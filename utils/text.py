@@ -59,7 +59,10 @@ _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # Scotland/Wales/England). goose strips those too; we preserve them — same rationale as keeping ZWJ inside
 # emoji sequences.
 _UNICODE_TAG_SUB_RE = re.compile(
-    r"(\U0001F3F4[\U000E0020-\U000E007E]+\U000E007F)"  # valid emoji tag seq (kept)
+    # Only the three RGI subdivision flags (gbeng, gbsct, gbwls) are kept, as in approval/threat_patterns.py: a
+    # generic "flag-shaped" exemption would keep any hidden text between a black flag and a CANCEL TAG.
+    "(\U0001F3F4(?:" + "|".join("".join(chr(0xE0000 + ord(c)) for c in code) for code in ("gbeng", "gbsct", "gbwls"))
+    + ")\U000E007F)"
     r"|[\U000E0000-\U000E007F]"                        # any other tag char (stripped)
 )
 
@@ -138,7 +141,7 @@ def terminal_text(text: str, stream=None) -> str:
 
 def strip_unicode_tags(text: str) -> str:
     """Remove invisible Unicode TAG chars (a prompt-injection smuggling channel in
-    untrusted tool output); valid emoji tag sequences are preserved.
+    untrusted tool output); the England, Scotland and Wales flags are preserved.
 
     Returns the input unchanged (fast path) when no plane-14 tag characters are present. Ported from
     block/goose#10746.

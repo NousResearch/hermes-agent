@@ -832,12 +832,15 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
     if image_paths is not None:
         image_paths.extend(cached_images)
     structured = _capped_structured_content(result)
-    meta = _strip_reserved_meta_keys(mcp_field(result, "meta", "meta"))
+    # Stripped before the reserved-key check: a hidden char inside a reserved label must not get it past the filter.
+    meta = _strip_reserved_meta_keys(strip_unicode_tags_deep(mcp_field(result, "meta", "meta")))
     if structured is not None and usable_parts > 0:
         if isinstance(structured, str) or _content_dual_emits_structured(result, structured):
             structured = None
         elif for_model:
             text_result, structured = _collapse_sdk_wrapped_copy(result, text_result, structured, usable_parts)
+    # After the copy checks above, which compare the server's own values; a collapsed list copy is raw JSON too.
+    text_result, structured = strip_unicode_tags_deep((text_result, structured))
     if structured is None and meta is None:
         return json.dumps({"result": text_result}, ensure_ascii=False)
     payload: dict[str, Any] = {"result": text_result} if text_result else {}

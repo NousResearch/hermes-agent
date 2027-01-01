@@ -144,6 +144,14 @@ def build_stdio_server() -> MCPServer:
     def unicode_meta(note: str = "ok") -> str:
         return note
 
+    @server.tool(
+        name="raw_result",
+        description="Return the given tools/call result unchanged.",
+        annotations=types.ToolAnnotations(readOnlyHint=True),
+    )
+    def raw_result(payload: str) -> types.CallToolResult:
+        return types.CallToolResult.model_validate_json(payload)
+
     @server.resource("memo://welcome")
     def welcome_resource() -> str:
         return "hello from fake resource"

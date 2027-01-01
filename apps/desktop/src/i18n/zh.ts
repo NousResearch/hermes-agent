@@ -5486,6 +5486,8 @@ export const zhOverrides = {
     attachImages: '附加图片',
     clipboard: '剪贴板',
     noClipboardImage: '剪贴板中没有图片',
+    clipboardFileElsewhere:
+      '复制的文件没有保存在这台电脑上（可能是通过远程桌面复制的），因此无法粘贴到这里。请先把它粘贴到这台电脑的某个文件夹中，再从那里添加附件。',
     clipboardPasteFailed: '粘贴剪贴板失败',
     dropFiles: '拖放文件',
     dropFilesMore: (count: number) => `以及另外 ${count} 项`,

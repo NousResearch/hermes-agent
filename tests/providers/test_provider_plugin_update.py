@@ -540,14 +540,70 @@ def test_a_provider_moved_unchanged_to_the_other_folder_is_kept_by_its_new_folde
 
     nested = plugin.parent / "model-providers" / plugin.name
     _write(plugin, 1)
-    live = get_provider_profile("demo-provider")
+    assert get_provider_profile("demo-provider") is not None
     nested.parent.mkdir()
-    plugin.rename(nested)  # same files and times: nothing is imported again
+    plugin.rename(nested)
     _forced_sweep()
+    live = get_provider_profile("demo-provider")
     (nested / "__init__.py").unlink()
     _forced_sweep()
     assert get_provider_profile("demo-provider") is live is not None
     assert plugin_load_error("demo-provider").startswith("incomplete plugin")
+
+
+@pytest.mark.parametrize("isolation", ["in_process", "host"])
+def test_a_provider_moved_to_the_other_plugin_folder_is_served_from_there(tmp_path, monkeypatch, isolation):
+    """Its saved logins stay usable too, which takes knowing what the folder that is left registered."""
+    from hermes_cli.plugins import get_plugin_manager
+    from providers import _home_layer, get_provider_profile, refresh_bound_home, user_provider_package
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        f"plugins:\n  enabled: [demo-provider]\n  isolation: {isolation}\n", encoding="utf-8")
+    first, second = tmp_path / "plugins" / "model-providers" / "demo-provider", tmp_path / "plugins" / "demo-provider"
+    first.mkdir(parents=True)
+    (first / "plugin.yaml").write_text("name: demo-provider\nkind: model-provider\nversion: 1.0\n", encoding="utf-8")
+    (first / "__init__.py").write_text(
+        "from providers import register_provider\nfrom providers.base import ProviderProfile\n"
+        "register_provider(ProviderProfile(name='demo-provider', base_url='https://demo.invalid/v1'))\n",
+        encoding="utf-8")
+    _reset_providers()
+    try:
+        assert get_provider_profile("demo-provider") is not None
+        assert user_provider_package("demo-provider") == first
+        before = dict(_home_layer().trees)
+        shutil.copytree(first, second)
+        refresh_bound_home()
+        # Both folders publish the name now, so neither alone may use its logins. Both were loaded, so no error.
+        assert user_provider_package("demo-provider") is None
+        shutil.rmtree(first)
+        refresh_bound_home()
+        assert get_provider_profile("demo-provider") is not None
+        assert user_provider_package("demo-provider") == second
+        assert _home_layer().trees != before
+    finally:
+        if host := get_plugin_manager()._running_plugin_host():
+            host.shutdown()
+        _reset_providers()
+
+
+def test_removing_one_of_two_folders_with_equal_sizes_and_times_serves_the_others_code(plugin):
+    from providers import get_provider_profile
+
+    nested = plugin.parent / "model-providers" / plugin.name
+    _write(nested, 1)
+    _write(plugin, 2)
+    for path in (*nested.iterdir(), *plugin.iterdir()):
+        os.utime(path, (1, 1))
+    assert get_provider_profile("demo-provider").create_client().version == "v2"
+    shutil.rmtree(plugin)
+    _forced_sweep()
+    assert get_provider_profile("demo-provider").create_client().version == "v1"
+    _write(plugin, 2)
+    for path in plugin.iterdir():
+        os.utime(path, (1, 1))
+    _forced_sweep()  # added to a running process
+    assert get_provider_profile("demo-provider").create_client().version == "v2"
 
 
 def test_a_working_companion_package_does_not_hide_a_provider_plugin_of_the_same_name_without_code(plugin):

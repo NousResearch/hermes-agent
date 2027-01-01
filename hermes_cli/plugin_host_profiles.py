@@ -177,7 +177,8 @@ class HostedRevision:
         installed: the private copy outlives an uninstall, and a restarted host may not revive it."""
         if not (host.alive and host.pid == self._served_by) and not Path(directory).is_dir():
             raise FileNotFoundError(f"Plugin is no longer installed: {Path(directory) / '__init__.py'}")
-        value = host.profile_call(self.for_call(directory, module_name), module_name, *request)
+        value = host.profile_call(self.for_call(directory, module_name), module_name, *request,
+                                  installed=Path(directory))
         self._served_by = host.pid
         return value
 

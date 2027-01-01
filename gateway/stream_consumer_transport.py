@@ -613,7 +613,7 @@ class StreamTransportMixin:
         else:
             # Only timestamp-chained adapters retarget the next edit at this edit's fresh id; Matrix
             # returns a replacement-event id while later edits must keep targeting the original.
-            next_message_id = next_edit_target_message_id(self.adapter, self._message_id, result)
+            next_message_id = next_edit_target_message_id(self.adapter, self._message_id, result)  # ty: ignore[missing-attribute]
             if next_message_id != self._message_id:
                 self._adopt_message_id(next_message_id)
             self._last_sent_text = text

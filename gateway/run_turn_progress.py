@@ -88,6 +88,9 @@ def _in_flood_window(st) -> bool:
 # shown) gets against non-flood send failures before the roll gives the group up.
 _OWED_SEND_ATTEMPTS = 5
 
+# How long a turn end waits for an edit in flight to name the next edit target.
+_CANCELLED_EDIT_WAIT_SECONDS = 1.5
+
 
 def _owed_send_failed(st) -> bool:
     """True when a failed send of a carried remainder should stay owed for a later tick: unlike a
@@ -750,13 +753,39 @@ class GatewayTurnProgressMixin:
             kwargs["finalize"] = True
         if st._edit_accepts_metadata:
             kwargs["metadata"] = ctx._progress_metadata
-        result = await st.adapter.edit_message(**kwargs)
+        if getattr(st.adapter, "EDIT_RESULT_ID_IS_NEXT_TARGET", False) is not True:
+            result = await st.adapter.edit_message(**kwargs)
+        else:
+            edit = asyncio.ensure_future(st.adapter.edit_message(**kwargs))
+            try:
+                result = await asyncio.shield(edit)
+            except asyncio.CancelledError:
+                await self._settle_cancelled_edit(st, edit, message_id, content)
+                raise
+        self._note_progress_edit(st, message_id, content, result)
+        return result
+
+    @staticmethod
+    def _note_progress_edit(st, message_id: str, content: str, result) -> None:
         if result.success:
             next_target = next_edit_target_message_id(st.adapter, message_id, result)
             if st.progress_msg_id == message_id:  # an owed, closed bubble must not replace the live one
                 st.progress_msg_id = next_target
             st.unconfirmed_edits, st.shown = 0, (next_target, content)
-        return result
+
+    async def _settle_cancelled_edit(self, st, edit, message_id: str, content: str) -> None:
+        """The turn ended during an edit whose result names the next target. Take that target for the final
+        flush; without one the bubble is retired, since an edit of the old target may not show."""
+        edit.add_done_callback(lambda task: task.cancelled() or task.exception())  # one that fails later stays quiet
+        await asyncio.wait({edit}, timeout=_CANCELLED_EDIT_WAIT_SECONDS)
+        result = edit.result() if edit.done() and not edit.cancelled() and edit.exception() is None else None
+        if result is not None and result.success:
+            self._note_progress_edit(st, message_id, content, result)
+            return
+        if result is not None:
+            _note_flood(st, result)
+        if st.progress_msg_id == message_id:
+            st.progress_msg_id, st.progress_lines = None, []
 
     @staticmethod
     def _progress_text(lines: list) -> str:
@@ -854,7 +883,9 @@ class GatewayTurnProgressMixin:
             return False
         if await self._owed_tail_blocks(st):
             return True  # newer bubbles wait behind the owed tail of an earlier split
-        if st.progress_msg_id is not None:
+        if st.progress_msg_id is not None and st.shown == (st.progress_msg_id, self._progress_text(groups[0])):
+            groups = groups[1:]  # on screen already; on Signal a repeated edit is a visible event
+        elif st.progress_msg_id is not None:
             result = await self._edit_progress_message(st, st.progress_msg_id, self._progress_text(groups[0]))
             if _owe_unconfirmed_edit(st, result):
                 return True
@@ -881,8 +912,10 @@ class GatewayTurnProgressMixin:
                 st.progress_msg_id, st.progress_lines = None, [line for g in groups[i:] for line in g]
                 return True
             if result.success and result.message_id:
-                st.progress_msg_id = result.message_id
+                st.progress_msg_id, st.can_edit = result.message_id, True
                 st.owed_send_failures = 0
+            elif result.success:
+                st.progress_msg_id, st.can_edit = None, False  # delivered without an edit handle
         st.flood_pending = st.owed_fresh = False
         # The newest continuation is the only mutable bubble: keep just its lines so later
         # edits update it instead of replaying the full transcript into new messages.

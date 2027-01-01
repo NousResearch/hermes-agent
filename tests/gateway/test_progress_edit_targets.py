@@ -1,13 +1,17 @@
 """Moving edit targets across current, closed, overflow and uncertain progress bubbles."""
 
+import asyncio
 import queue
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
+from gateway import plugin_messages
 from gateway.platforms.base import SendResult
 from gateway.run_turn_progress import GatewayTurnProgressMixin
+from plugins.platforms.signal.adapter import SignalAdapter
 from tests.gateway.test_run_edit_capabilities import _RecordingSignalAdapter
 
 
@@ -100,7 +104,7 @@ async def test_overflow_roll_edits_the_fresh_target_then_tracks_the_new_bubble()
     st.progress_lines = ["head"]
     await loop._progress_send_or_edit(st, "head")
     st._PROGRESS_TEXT_LIMIT = 12
-    st.progress_lines.append("long tail")
+    st.progress_lines += ["new", "long tail"]
 
     assert await loop._roll_progress_overflow_if_needed(st)
     st.progress_lines.append("end")
@@ -212,7 +216,6 @@ async def test_signal_oversized_edit_falls_back_once_without_opening_a_retry_win
 @pytest.mark.asyncio
 @pytest.mark.parametrize("missing_timestamp", [False, True])
 async def test_real_signal_heartbeat_chains_three_edits_or_retires_a_lost_handle(monkeypatch, missing_timestamp):
-    import asyncio
     from contextlib import suppress
     from unittest.mock import MagicMock
 
@@ -260,3 +263,125 @@ async def test_real_signal_heartbeat_chains_three_edits_or_retires_a_lost_handle
     edits = [params["editTimestamp"] for params in adapter.rpc_sends if "editTimestamp" in params]
     assert edits == ([1712345678001] if missing_timestamp else [1712345678001, 1712345678002, 1712345678003])
     assert sum("editTimestamp" not in params for params in adapter.rpc_sends) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["lands", "refused", "hangs"])
+async def test_turn_end_during_an_edit_never_edits_the_old_target_again(monkeypatch, outcome):
+    monkeypatch.setattr("gateway.run_turn_progress._CANCELLED_EDIT_WAIT_SECONDS", 0.05)
+    loop, st = _progress()
+    started, release, targets = asyncio.Event(), asyncio.Event(), []
+
+    async def edit_message(chat_id, message_id, content):
+        targets.append((message_id, content))
+        started.set()
+        await release.wait()
+        return SendResult(success=outcome != "refused", message_id=f"fresh-{len(targets)}")
+
+    st.adapter.edit_message = edit_message
+    tick = asyncio.create_task(loop._progress_send_or_edit(st, "second"))
+    await started.wait()
+    tick.cancel()
+    if outcome != "hangs":
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await tick
+    release.set()
+    loop._ctx.progress_queue.put("third")
+    await loop._drain_progress_on_cancel(st)
+
+    expected = [("original", "first\nsecond")]
+    if outcome == "lands":
+        expected.append(("fresh-1", "first\nsecond\nthird"))
+    assert targets == expected
+    st.adapter.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_overflow_keeps_a_full_bubble_and_edits_the_newest_one_it_has_a_handle_for():
+    loop, st = _progress([SendResult(success=True, message_id="newer")])
+    st._PROGRESS_TEXT_LIMIT, st.shown = 8, ("original", "first")
+    st.progress_lines = ["first", "second", "third"]
+    st.adapter.send.side_effect = [SendResult(success=True, message_id=None), SendResult(success=True, message_id="new")]
+
+    await loop._roll_progress_overflow_if_needed(st)
+    line = loop._progress_absorb(st, "4")
+    await loop._progress_send_or_edit(st, line)
+
+    assert [c.kwargs["content"] for c in st.adapter.send.await_args_list] == ["second", "third"]
+    assert [(c.kwargs["message_id"], c.kwargs["content"]) for c in st.adapter.edit_message.await_args_list] == [
+        ("new", "third\n4")]
+
+
+@pytest.mark.asyncio
+async def test_overflow_bubbles_without_an_edit_handle_are_not_sent_again():
+    loop, st = _progress()
+    st.progress_msg_id, st._PROGRESS_TEXT_LIMIT = None, 8
+    st.adapter.send.return_value = SendResult(success=True, message_id=None)
+
+    await loop._roll_progress_overflow_if_needed(st)
+    line = loop._progress_absorb(st, "third")
+    if not await loop._roll_progress_overflow_if_needed(st):
+        await loop._progress_send_or_edit(st, line)
+
+    assert [c.kwargs["content"] for c in st.adapter.send.await_args_list] == ["first", "second", "third"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_after, wait", [(4, 4.0), (None, 60.0)])
+async def test_rate_limited_signal_edit_waits_and_repeats_instead_of_sending(monkeypatch, retry_after, wait):
+    monkeypatch.setenv("SIGNAL_GROUP_ALLOWED_USERS", "")
+    adapter = _RecordingSignalAdapter()
+    replies = [
+        {"error": {"code": -5, "message": "Failed to send: [429] rate limited", "data": {"response": {"results": [
+            {"type": "RATE_LIMIT_FAILURE", "retryAfterSeconds": retry_after}]}}}},
+        {"result": {"timestamp": 1712345678001}},
+    ]
+    posted = []
+
+    async def post_rpc(_client, _url, payload, _timeout):
+        if payload["method"] != "send":
+            return {"result": {}}
+        posted.append(payload["params"])
+        return replies.pop(0)
+
+    monkeypatch.setattr("plugins.platforms.signal.adapter.post_rpc", post_rpc)
+    adapter._rpc = SignalAdapter._rpc.__get__(adapter)
+    adapter.client = object()
+    loop, st = _progress()
+    loop._ctx.source.chat_id = "+15550004567"
+    st.adapter, st.progress_msg_id = adapter, "1712345678000"
+
+    before = time.monotonic()
+    await loop._progress_send_or_edit(st, "second")
+    assert st.can_edit and st.flood_pending
+    assert st.flood_until - before == pytest.approx(wait, abs=1)
+    await loop._deliver_flood_pending_progress(st)
+    assert len(posted) == 1  # nothing goes out while the limit holds
+
+    st.flood_until = 0.0
+    await loop._deliver_flood_pending_progress(st)
+    assert [params["editTimestamp"] for params in posted] == [1712345678000] * 2
+    assert st.progress_msg_id == "1712345678001"
+
+
+@pytest.mark.asyncio
+async def test_plugin_edit_that_lost_its_timestamp_is_not_sent_a_second_time(monkeypatch):
+    monkeypatch.setenv("SIGNAL_GROUP_ALLOWED_USERS", "")
+    adapter = _RecordingSignalAdapter()
+    target = plugin_messages.PostTarget(platform="signal", chat_id="+15550004567", adapter=adapter)
+    first = await plugin_messages.post(target, "one", plugin_id="p")
+    second = await plugin_messages.edit(target, first["message_id"], "two", plugin_id="p")
+    assert second["message_id"] not in (None, first["message_id"])
+
+    async def missing_timestamp(method, params, **kwargs):
+        if method == "send":
+            adapter.rpc_sends.append(dict(params))
+        return {}
+
+    adapter._rpc = missing_timestamp
+    third = await plugin_messages.edit(target, second["message_id"], "three", plugin_id="p")
+
+    assert third == {"ok": True, "message_id": None, "edited": True}
+    assert [params["message"] for params in adapter.rpc_sends] == ["one", "two", "three"]
+    assert str(adapter.rpc_sends[-1]["editTimestamp"]) == second["message_id"]

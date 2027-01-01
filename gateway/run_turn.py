@@ -1878,7 +1878,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     except Exception as _ee:
                         logger.debug("Heartbeat edit failed: %s", _ee)
                         _notify_res = None
-                if BasePlatformAdapter._is_partial_delivery(_notify_res):
+                if _notify_res and BasePlatformAdapter._is_partial_delivery(_notify_res):
                     _heartbeat_msg_id = None  # the edit landed without a usable next handle
                     continue
                 if not (_notify_res and getattr(_notify_res, "success", False)):

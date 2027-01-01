@@ -25,6 +25,7 @@ import httpx
 
 from gateway.config import Platform, PlatformConfig
 from agent.i18n import t
+from gateway.delivery_ledger import FLOOD_ERROR_PREFIX, FLOOD_RETRY_DEFAULT_SECONDS
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, cache_image_from_bytes_async,
     cache_audio_from_bytes_async, cache_document_from_bytes_async, cache_image_from_url, utf16_len,
@@ -727,9 +728,10 @@ class SignalAdapter(BasePlatformAdapter):
             return chunks
         return [(f"{txt} ({idx}/{len(chunks)})", st) for idx, (txt, st) in enumerate(chunks, start=1)]
 
-    async def _rpc_send(self, params: dict[str, Any], fail_error: str) -> tuple[Any, Optional[SendResult]]:
+    async def _rpc_send(self, params: dict[str, Any], fail_error: str,
+                        **rpc_options: Any) -> tuple[Any, Optional[SendResult]]:
         """Run a ``send`` RPC, validate and track it; ``(result, None)`` or ``(None, failed SendResult)``."""
-        if (result := await self._rpc("send", params)) is None:
+        if (result := await self._rpc("send", params, **rpc_options)) is None:
             return None, SendResult(success=False, error=fail_error)
         success, err_msg = self._validate_send_result(result)
         if not success:
@@ -792,7 +794,13 @@ class SignalAdapter(BasePlatformAdapter):
         await self._stop_typing_indicator(chat_id)
         params = await self._with_target(
             {"account": self.account, "message": plain_text, "editTimestamp": edit_timestamp}, chat_id)
-        result, err = await self._rpc_send(self._with_text_styles(params, text_styles), "RPC edit failed")
+        try:
+            result, err = await self._rpc_send(self._with_text_styles(params, text_styles), "RPC edit failed",
+                                               raise_on_rate_limit=True)
+        except SignalRateLimitError as e:
+            # The shared flood result: the caller waits and edits again instead of sending into the limit.
+            wait = e.retry_after or FLOOD_RETRY_DEFAULT_SECONDS
+            return SendResult(success=False, error=f"{FLOOD_ERROR_PREFIX}{wait:g}", retry_after=wait)
         if err:
             return err
         fresh_timestamp = self._extract_send_timestamp(result)

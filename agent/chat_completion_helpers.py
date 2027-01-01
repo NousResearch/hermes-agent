@@ -47,6 +47,7 @@ from agent.request_compat import apply_stream_policy, request_compat_inputs, res
 from agent.model_metadata import is_local_endpoint
 from agent.usage_pricing import has_chat_usage_counts, hoist_choice_usage
 from agent.audio_eviction_policy import prepare_audio_for_route
+from agent.subagents.progress import DelegateEvent
 from agent.process_transport import waits_like_local
 from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
 from session_rules.tool_call_entries import is_no_arguments
@@ -579,11 +580,22 @@ def _report_stale_nonstream_kill(agent, api_kwargs: dict, elapsed: float, stale_
     logger.warning("%son-streaming API call stale for %.0fs (threshold %.0fs). "
         "model=%s context=~%s tokens. Killing connection.", "Inline n" if inline else "N", elapsed,
         stale_timeout, model, f"{estimate_request_context_tokens(api_kwargs):,}")
+    message = (
+        f"No response from provider for {int(elapsed)}s (non-streaming, model: {model}); "
+        f"stale call killed. {hint or 'Aborting call.'}"
+    )
     try:
-        agent._buffer_diagnostic_status(
-            f"⚠️ No response from provider for {int(elapsed)}s (non-streaming, model: {model}). {hint or 'Aborting call.'}")
+        agent._buffer_diagnostic_status(f"⚠️ {message}")
     except Exception:
         logger.debug("stale status buffering failed", exc_info=True)
+    callback = getattr(agent, "tool_progress_callback", None)
+    if callback is not None:
+        try:
+            # TASK_THINKING (not TASK_PROGRESS): the relay's progress handler drops
+            # child identity, thinking preserves task_index/goal/subagent_id/...
+            callback(DelegateEvent.TASK_THINKING, tool_name=message)
+        except Exception:
+            logger.debug("stale progress relay failed", exc_info=True)
 
 
 def _touch_stale_kill_activity(agent, elapsed: float) -> None:

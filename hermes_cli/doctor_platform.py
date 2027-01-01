@@ -1005,7 +1005,11 @@ def _hijack_remedy(resolved: Path, found: str, display: str) -> str:
 
 
 def _resolved_hermes_is_ours(found: str, resolved: Path, expected: list[Path], project_root: Path) -> bool:
-    """True when PATH's hermes is the managed link, the project entry, or a launcher this install published."""
+    """True when PATH's hermes is the verified entry point or a launcher this install published.
+
+    The managed link's current destination is not trusted by itself. A foreign
+    target that the link check already warns about must not print success here.
+    """
     if resolved in expected or resolved.is_relative_to(project_root):
         return True
     # /usr/local/bin and the data-root bin are shell forwarders, not symlinks into the tree.
@@ -1015,32 +1019,35 @@ def _resolved_hermes_is_ours(found: str, resolved: Path, expected: list[Path], p
 
 
 def _report_hermes_command_hijack(
-    venv_bin: Path | None, link: Path, display: str, manual_issues: list[str],
+    venv_bin: Path | None, link: Path, display: str, manual_issues: list[str], cmd_name: str = "hermes",
 ) -> None:
-    """Warn when ``hermes`` on PATH is not this install.
+    """Warn when the typed command on the inherited PATH is not this install.
 
-    The link check only inspects a fixed directory. Another ``hermes`` earlier
-    on PATH — often an unrelated npm package — is what the shell actually runs.
+    Startup prepends Hermes's own launchers, so the process PATH can hide a
+    competing shell command. Look up ``cmd_name`` on the inherited PATH instead.
     Package-managed installs (nix, docker, apt) are not checked here: their
     command lives outside the project and is reported by the caller.
     """
-    from hermes_cli.doctor import PROJECT_ROOT, _safe_which
+    from hermes_cli.doctor import PROJECT_ROOT
+    from hermes_platform.resolver import LookupContext, locate_command
+    from pm.environments import inherited_path
 
-    found = _safe_which("hermes")
+    located = locate_command(cmd_name, LookupContext(path=inherited_path())).command
+    found = located[0] if located else None
     if not found:
         return
     project_root = PROJECT_ROOT.resolve()
     resolved = Path(found).resolve()
-    expected = [link.resolve()]
+    expected = []
     if venv_bin is not None:
         expected.append(venv_bin.resolve())
     if _resolved_hermes_is_ours(found, resolved, expected, project_root):
-        check_ok("PATH resolves `hermes` to the Hermes binary")
+        check_ok(f"PATH resolves `{cmd_name}` to the Hermes binary")
         return
     check_warn(
         "`hermes` on your PATH points to a different binary",
-        f"(which hermes → {found}; expected the Hermes "
-        f"command at {display}/hermes or the project venv)",
+        f"(which {cmd_name} → {found}; expected the Hermes "
+        f"command at {display}/{cmd_name} or the project venv)",
     )
     manual_issues.append(_hijack_remedy(resolved, found, display))
 
@@ -1114,7 +1121,7 @@ def _check_command_installation(should_fix: bool, f: Finding) -> None:
             )
         _check_link_dir_on_path(link_dir, display, cmd_name, venv_bin, termux, f)
     finally:
-        _report_hermes_command_hijack(venv_bin, link, display, f.manual_issues)
+        _report_hermes_command_hijack(venv_bin, link, display, f.manual_issues, cmd_name)
 
 
 def _user_env_hermes_home() -> str | None:

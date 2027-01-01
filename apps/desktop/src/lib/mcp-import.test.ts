@@ -75,6 +75,28 @@ describe('parseMcpImport', () => {
       ])
     })
 
+    it.each([
+      ['cmd /c npx -y @upstash/context7-mcp@latest', 'context7'],
+      ['C:\\nodejs\\npx.cmd -y some-server', 'some'],
+      ['python -m mcp_server_git --repository /repo', 'git'],
+      ['python3 -u /srv/weather_server.py', 'weather'],
+      ['uv --directory /srv/app run --with mcp weather-mcp', 'weather'],
+      ['uv tool run mcp-server-fetch', 'fetch'],
+      ['pnpm dlx @scope/server-memory', 'memory'],
+      ['bun x mcp-server-time', 'time']
+    ])('reads %s as it was written', (line, name) => {
+      const [command, ...args] = line.split(' ')
+
+      expect(parseMcpImport(line)).toEqual([{ config: { args, command }, name }])
+    })
+
+    it('passes over the setup lines a README puts before the server', () => {
+      const setup = ['uv sync', 'python -m venv .venv', 'python -m pip install mcp-server-git', 'pnpm install', 'bun run build', 'cmd /c dir']
+
+      expect(parseMcpImport(setup.join('\n'))).toBeNull()
+      expect(parseMcpImport([...setup, 'python -m mcp_server_git'].join('\n'))?.map(entry => entry.name)).toEqual(['git'])
+    })
+
     it('honors quoted arguments', () => {
       expect(parseMcpImport('npx -y @modelcontextprotocol/server-filesystem "/My Files/docs"')).toEqual([
         {

@@ -405,6 +405,8 @@ Counters increment when:
 
 Bundled and hub-installed skills are explicitly excluded from telemetry writes.
 
+Each profile keeps its own sidecar. When another profile mounts this skills directory, or a parent or subfolder of it, through `skills.external_dirs`, the curator also reads that profile's sidecar (read-only) and uses the newest activity from either one, so a skill only the other profile uses is not archived as idle. The counts stay per profile.
+
 To read the counters, run `hermes curator usage`. It lists every skill the agent can see, including bundled, hub-installed, external and plugin-provided skills, with its provenance, so you can tell which skills are actually used. Narrow it with `--provenance agent|bundled|hub|external|plugin`, change the order with `--sort activity|recent|name`, or print the full report with `--json`.
 
 ## Per-run reports

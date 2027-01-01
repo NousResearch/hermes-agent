@@ -72,6 +72,13 @@ class TestEmojiStrip:
         assert prepare_spoken_text("👨‍👩‍👧‍👦") == ""
         assert prepare_spoken_text("안녕 👩🏽‍💻 여러분") == "안녕 여러분"
 
+    def test_text_without_a_letter_or_digit_is_silence(self):
+        # Edge answers these with NoAudioReceived, which ended the whole spoken reply.
+        for text in ("🎉!", "👍 👍.", "—", "(...)"):
+            assert prepare_spoken_text(text) == "", text
+        assert prepare_spoken_text("好!") == "好!"
+        assert prepare_spoken_text("3?") == "3?"
+
     def test_preserves_joiners_in_words(self):
         assert prepare_spoken_text("क्‍ष") == "क्‍ष"
 

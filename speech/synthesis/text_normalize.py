@@ -304,6 +304,9 @@ def prepare_spoken_text(text: str, max_chars: int | None = 4000) -> str:
                  prune_identifier_tokens_for_tts,
                  smooth_whitespace_for_tts, flatten_newlines_for_payload):
         spoken = step(spoken)
+    # "!" left of a lone emoji: no voice can say it, and most answer with an error, which ends the reply.
+    if not any(ch.isalnum() for ch in spoken):
+        return ""
     if max_chars is not None and max_chars > 0 and len(spoken) > max_chars:
         spoken = spoken[:max_chars].rstrip()
     return spoken

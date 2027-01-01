@@ -120,25 +120,21 @@ test('a waiter cancelled in the queue never dials and leaves the path free', asy
   // opener it waits for, and must not leave the ControlPath locked afterwards.
   let masterUp = false
   let masters = 0
+  let calls = 0
   const held: FakeChild[] = []
 
-  const spawnFn = scriptedSpawn(args => {
-    if (!args.includes('-M')) {
-      return args.includes('check') && !masterUp ? { code: 255, stderr: 'no control path' } : { code: 0 }
-    }
-
-    masters += 1
-
-    return { hang: true }
-  })
-  const spawn = (cmd: string, args: string[]) => {
-    const child = spawnFn(cmd, args)
+  const spawn = (_cmd: string, args: string[]) => {
+    calls += 1
 
     if (args.includes('-M')) {
-      held.push(child)
+      masters += 1
+      const dial = fakeChild({ hang: true })
+      held.push(dial)
+
+      return dial
     }
 
-    return child
+    return fakeChild(args.includes('check') && !masterUp ? { code: 255, stderr: 'no control path' } : { code: 0 })
   }
 
   const opts = muxOptions(spawn)
@@ -148,24 +144,29 @@ test('a waiter cancelled in the queue never dials and leaves the path free', asy
   const opening = first.open()
   await drainTurns()
   assert.equal(masters, 1, 'the first opener dialed')
+  const dialed = calls
 
   const controller = new AbortController()
   const queued = second.open({ signal: controller.signal })
   await drainTurns()
   controller.abort()
-  assert.equal(held.length, 1, 'the cancelled waiter never dials a master of its own')
+  // Rejects while the master is still being dialed, having run no ssh of its own.
+  await assert.rejects(
+    queued,
+    (error: unknown) => typeof error === 'object' && error !== null && 'kind' in error && error.kind === 'superseded'
+  )
+  assert.equal(calls, dialed, 'the cancelled waiter never dials a master of its own')
+
+  // Queued behind the dial still in flight, so not even its liveness check runs.
+  const third = new SshConnection({ host: 'box', user: 'me' }, opts)
+  const openingThird = third.open()
+  await drainTurns()
+  assert.equal(calls, dialed, 'the next opener waits for the dial it queued behind')
 
   held[0].finish(0)
   masterUp = true
 
-  const results = await Promise.allSettled([opening, queued])
-  assert.deepEqual(
-    results.map((result) => result.status),
-    ['fulfilled', 'rejected']
-  )
-  assert.equal((results[1] as PromiseRejectedResult).reason.kind, 'superseded')
-
-  const third = new SshConnection({ host: 'box', user: 'me' }, opts)
-  await third.open()
-  assert.equal(masters, 1, 'the cancelled turn releases the path; the next opener attaches')
+  await opening
+  await openingThird
+  assert.equal(masters, 1, 'the released path lets the next opener attach instead of dialing')
 })

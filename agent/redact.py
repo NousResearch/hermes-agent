@@ -233,6 +233,13 @@ _PREFIX_PATTERNS = [
     r"glsa_[A-Za-z0-9]{10,}(?:_[A-Fa-f0-9]{8})?",  # Grafana service-account token (+ hex checksum)
     r"glc_eyJ[A-Za-z0-9+/]{29,}={0,3}",  # Grafana Cloud token: base64 of a JSON object, so "eyJ"
     r"pk-lf-[A-Za-z0-9\-]{8,}",         # Langfuse public key (sk-lf- already covered by sk- pattern)
+    # Cloudflare credentials: literal prefix + 40-char body + 8-char checksum. Keep one
+    # pattern per prefix so the cheap pre-screen gate cannot be weakened to a shared "cf".
+    r"cfat_[A-Za-z0-9]{40}[A-Za-z0-9]{8}",   # Cloudflare account API token
+    r"cfut_[A-Za-z0-9]{40}[A-Za-z0-9]{8}",   # Cloudflare user API token
+    r"cfk_[A-Za-z0-9]{40}[A-Za-z0-9]{8}",    # Cloudflare API key
+    r"cfast_[A-Za-z0-9]{40}[A-Za-z0-9]{8}",  # Cloudflare Access service token secret
+    r"cfoat_[A-Za-z0-9]{40}[A-Za-z0-9]{8}",  # Cloudflare Wrangler OAuth access token
 ]
 
 # ENV assignment: KEY=value where KEY carries a secret-like name. Uppercase keys

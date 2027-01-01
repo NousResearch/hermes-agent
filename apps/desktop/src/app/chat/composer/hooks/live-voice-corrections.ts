@@ -140,7 +140,10 @@ export class LiveVoiceCorrections {
    *  again ("swap Paris for Rome" gets the Rome answer): the earlier answer is never voiced, and
    *  until that answer is complete nothing of it is. Only when the turn stays over with nothing
    *  newer (no follow-up came, or it wrote nothing) is the earlier answer the answer after all. */
-  private overtakenByAside(response: PendingVoiceResponse, { settled, steps }: SpeakableTurn): null | PendingVoiceResponse {
+  private overtakenByAside(
+    response: PendingVoiceResponse,
+    { settled, steps }: SpeakableTurn
+  ): null | PendingVoiceResponse {
     if (this.asideAtStep !== null) {
       if (steps !== this.asideAtStep) {
         this.asideAtStep = null

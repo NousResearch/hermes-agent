@@ -56,7 +56,8 @@ describe('Quick Entry selected window on Windows', () => {
     picker.bind(win as unknown as BrowserWindow)
     const invoke = (name: string, value?: string) =>
       handle.mock.calls.findLast(([key]) => key === 'hermes:quick-entry:' + name)![1](
-        { sender, senderFrame: sender.mainFrame }, value
+        { sender, senderFrame: sender.mainFrame },
+        value
       )
     const { windows } = await invoke('windows')
 
@@ -69,7 +70,10 @@ describe('Quick Entry selected window on Windows', () => {
       const grant = frame.session.setDisplayMediaRequestHandler.mock.calls[0][0]!
       const reply = vi.fn<(streams: Streams | null) => void>()
       const request = {
-        frame: frame.mainFrame, userGesture: true, videoRequested: true, audioRequested: false
+        frame: frame.mainFrame,
+        userGesture: true,
+        videoRequested: true,
+        audioRequested: false
       } as DisplayMediaRequestHandlerHandlerRequest
 
       grant({ ...request, frame: null }, reply)
@@ -84,7 +88,9 @@ describe('Quick Entry selected window on Windows', () => {
 
     const result = await capture()
     expect(getSources).toHaveBeenCalledExactlyOnceWith({
-      types: ['window'], thumbnailSize: { width: 0, height: 0 }, fetchWindowIcons: false
+      types: ['window'],
+      thumbnailSize: { width: 0, height: 0 },
+      fetchWindowIcons: false
     })
     expect(result).toMatchObject({ ok: true, preview: 'preview' })
     expect(frame.close).toHaveBeenCalledOnce()

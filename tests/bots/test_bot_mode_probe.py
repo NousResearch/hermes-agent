@@ -170,6 +170,29 @@ def test_roster_lines_carry_roles(tmp_path):
     assert "Deep research and literature review" in section
 
 
+def test_specialist_role_refreshes_only_for_visible_changes(tmp_path):
+    home = tmp_path / ".hermes"
+    profile = _make_bot_profile(home, "researcher") / "profile.yaml"
+    metadata = profile.read_text(encoding="utf-8")
+
+    def describe(role):
+        profile.write_text(metadata + f"description: {role}\n", encoding="utf-8")
+
+    prefix = "literature review, " * 10
+    describe(prefix + "clinical trials")
+    stamp = bot_mode_probe.epoch_line(home)
+    describe(prefix + "drug interactions")
+    assert bot_mode_probe.stored_prompt_capability_stale(stamp, home)
+    assert prefix + "drug interactions" in bot_mode_probe.get_bot_mode_protocol_section(home)
+
+    describe("x" * 320 + "hidden")
+    section = bot_mode_probe.get_bot_mode_protocol_section(home, force_refresh=True)
+    assert "- `@researcher` — " + "x" * 320 in section.splitlines()
+    stamp = bot_mode_probe.epoch_line(home)
+    describe("x" * 320 + "changed")
+    assert not bot_mode_probe.stored_prompt_capability_stale(stamp, home)
+
+
 def test_soul_legacy_protocol_no_longer_suppresses_live_section(tmp_path):
     """Plugin-era SOUL append is stripped at load time; the live roster is the only copy."""
     home = tmp_path / ".hermes"

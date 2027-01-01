@@ -1,0 +1,19 @@
+name: quota-board
+title: Quota Board
+repo: https://github.com/6monthpeek/hermes-quota-board
+sha: "01c288da7a9f51b1f6894b287983a956f6e270f7"
+version: "1.0.0"
+description: "What is left of every AI account Hermes knows, in a side pane: each account of a provider on its own, with its windows and reset times. Desktop bars on the same computer, such as Sixmonthpeek Desktop, can show the same numbers. Disclosure: desktop only, no backend; reads no credentials and no files; asks the Hermes gateway for model.options every minute while the pane is open and every five minutes otherwise (which can make Hermes fetch usage from your providers); writes one file with provider names, account labels (never addresses), percentages and reset times to its own data folder, which a switch in its settings turns off; no telemetry."
+maintainer: 6monthpeek
+tier: community
+category: desktop
+requires_hermes: ">=1.1.2"
+docs_url: https://github.com/6monthpeek/hermes-quota-board#readme
+screenshots:
+  - https://raw.githubusercontent.com/6monthpeek/hermes-quota-board/01c288da7a9f51b1f6894b287983a956f6e270f7/docs/pane.png
+  - https://raw.githubusercontent.com/6monthpeek/hermes-quota-board/01c288da7a9f51b1f6894b287983a956f6e270f7/docs/desktop-bar.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

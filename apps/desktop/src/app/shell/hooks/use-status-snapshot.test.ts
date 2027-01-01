@@ -198,48 +198,6 @@ describe('useStatusSnapshot', () => {
     expect(started).toBeLessThanOrEqual(firstRound)
   })
 
-  it('keeps the last authoritative readiness through a transient RPC failure', async () => {
-    let refresh = 0
-
-    const requestGatewayMock = vi.fn(async (method: string) => {
-      const cycle = Math.floor(refresh / 2)
-      refresh += 1
-
-      if (cycle > 0) {
-        throw new Error(`${method} timed out`)
-      }
-
-      return (method === 'setup.runtime_check' ? { ok: true } : { provider_configured: true }) as never
-    })
-
-    const requestGateway = requestGatewayMock as unknown as GatewayRequester
-
-    const { result } = renderHook(() => useStatusSnapshot('open', requestGateway))
-
-    await flushAsync()
-    expect(result.current.inferenceStatus).toMatchObject({ ready: true, source: 'runtime_check' })
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(15_000)
-    })
-
-    expect(result.current.inferenceStatus).toMatchObject({ ready: true, source: 'runtime_check' })
-  })
-
-  it('does not present an initial transport failure as inference not ready', async () => {
-    const requestGatewayMock = vi.fn(async (method: string) => {
-      throw new Error(`${method} connection closed`)
-    })
-
-    const requestGateway = requestGatewayMock as unknown as GatewayRequester
-
-    const { result } = renderHook(() => useStatusSnapshot('open', requestGateway))
-
-    await flushAsync()
-
-    expect(result.current.inferenceStatus).toBeNull()
-  })
-
   it('still publishes an authoritative runtime failure', async () => {
     const requestGatewayMock = vi.fn(
       async (method: string) =>
@@ -481,6 +439,73 @@ describe('useStatusSnapshot', () => {
 
     expect(result.current.inferenceStatus).toMatchObject({ ready: true })
     expect(notice()).toBeUndefined()
+  })
+
+  it('drops the "other provider" notice when a check stops naming one, and on a profile switch', async () => {
+    const dead = { error: 'No access token found.', ok: false, provider: 'nous' }
+    const beside = { ...dead, other_provider: 'deepseek', other_provider_label: 'DeepSeek' }
+    let answer: Record<string, unknown> = beside
+
+    const requestGateway = vi.fn(async (method: string) =>
+      method === 'setup.runtime_check' ? answer : { provider_configured: true }
+    ) as unknown as GatewayRequester
+
+    const notice = () => $notifications.get().find(item => item.id === 'chosen-provider-unavailable')
+    markOnboardingDecided()
+
+    const { rerender } = renderHook(({ scope }) => useStatusSnapshot('open', requestGateway, scope), {
+      initialProps: { scope: 'local\0work' }
+    })
+
+    await flushAsync()
+    await refreshOnboarding({ requestGateway })
+    expect(notice()).toBeTruthy()
+
+    answer = dead
+    await act(async () => notifySetupReady())
+    await flushAsync()
+    expect(notice()).toBeUndefined()
+
+    // Past the boot grace `setup.ready` started, in which onboarding stays quiet.
+    answer = beside
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(16_000)
+    })
+    await refreshOnboarding({ requestGateway })
+    expect(notice()).toBeTruthy()
+    rerender({ scope: 'local\0home' })
+    expect(notice()).toBeUndefined()
+  })
+
+  it('names the other provider by the next check when the boot-grace one could not, never beside setup', async () => {
+    const dead = { error: 'No access token found.', ok: false, provider: 'nous' }
+    let answer: Record<string, unknown> = dead
+
+    const requestGateway = vi.fn(async (method: string) =>
+      method === 'setup.runtime_check' ? answer : { provider_configured: true }
+    ) as unknown as GatewayRequester
+
+    const notice = () => $notifications.get().find(item => item.id === 'chosen-provider-unavailable')
+    const before = $desktopOnboarding.get()
+    markOnboardingDecided()
+    $desktopOnboarding.set({ ...before, configured: true, requested: false })
+    renderHook(() => useStatusSnapshot('open', requestGateway))
+    await act(async () => notifySetupReady())
+    await refreshOnboarding({ requestGateway })
+    await flushAsync()
+    expect(notice()).toBeUndefined()
+
+    answer = { ...dead, other_provider: 'deepseek', other_provider_label: 'DeepSeek' }
+    $desktopOnboarding.set({ ...$desktopOnboarding.get(), configured: false })
+    await act(async () => notifySetupReady())
+    await flushAsync()
+    expect(notice()).toBeUndefined()
+
+    $desktopOnboarding.set({ ...$desktopOnboarding.get(), configured: true })
+    await act(async () => notifySetupReady())
+    await flushAsync()
+    expect(notice()?.message).toMatch(/DeepSeek/)
+    $desktopOnboarding.set(before)
   })
 
   it('backs off re-checking a local model server that stays down, and resets on a model switch', async () => {

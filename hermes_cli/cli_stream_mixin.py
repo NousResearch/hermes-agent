@@ -20,6 +20,7 @@ from rich.markup import escape as _escape
 
 from agent.i18n import t
 from agent.think_scrubber import THINK_CLOSE_TAGS, THINK_OPEN_TAGS
+from hermes_cli.cli_stream_output import worker_output
 
 # Model-generated reasoning tags: suppressed during streaming (they'd display as raw XML;
 # the agent strips them from final_response too) unless show_reasoning routes them to the box.
@@ -69,9 +70,39 @@ def _pop_call_entry(entries_by_name: dict, name, call_id):
     return value
 
 
+COMPOSER_PASTES: set[str] = set()  # the placeholders this process's composer made
+
+
+def expand_paste_references(text: str | None, *, composer_only: bool = True) -> str:
+    """Expand [Pasted text #N -> file] placeholders into file contents. ``composer_only`` leaves text that
+    merely looks like one (a copied transcript, a typed path) as it is."""
+    from cli import logger
+    if not isinstance(text, str) or "[Pasted text #" not in text:
+        return text or ""
+    paste_ref_re = re.compile(r'\[Pasted text #\d+: \d+ lines \u2192 (.+?)\]')
+
+    def _expand_ref(match):
+        if composer_only and match.group(0) not in COMPOSER_PASTES:
+            return match.group(0)
+        path = Path(match.group(1))
+        # try/except rather than path.exists(): the paste file may be deleted between
+        # check and read (TOCTOU), silently dropping the input.
+        try:
+            # See #17666.
+            return path.read_text(encoding="utf-8-sig")
+        except OSError:
+            logger.warning("Paste file gone or unreadable, returning placeholder: %s", path)
+            return match.group(0)
+
+    return paste_ref_re.sub(_expand_ref, text)
+
+
 class CLIStreamMixin:
     """Streaming output, reasoning preview, tool progress callbacks, and busy-command spinner for the interactive CLI"""
 
+    final_response_markdown: str  # "render", "strip" or "raw"; set by the CLI's init
+
+    @worker_output
     def _on_thinking(self, text: str) -> None:
         """Called by agent when thinking starts/stops. Updates TUI spinner."""
         if getattr(getattr(self, "agent", None), "_mute_notification_reply", False):
@@ -80,7 +111,10 @@ class CLIStreamMixin:
         def show():
             if not text:
                 self._flush_reasoning_preview(force=True)
-            self._spinner_text = text or ""
+            # The end of a model call never blanks the reply's unfinished line: it stays on the
+            # spinner until that line prints (else a short reply flashed or never showed at all).
+            if text or getattr(self, "_spinner_text", "") != getattr(self, "_stream_preview", None):
+                self._spinner_text = text or ""
             self._tool_start_time = 0.0  # clear tool timer when switching to thinking
             self._invalidate()
         render_notification(show, platform="cli", diagnostic=isinstance(text, DiagnosticText),
@@ -110,6 +144,7 @@ class CLIStreamMixin:
         except Exception:
             pass
 
+    @worker_output
     def _flush_credit_notices(self) -> None:
         """Print queued credit notices as level-colored lines at turn end (after
         run_conversation) where _cprint paints cleanly above the prompt."""
@@ -228,24 +263,7 @@ class CLIStreamMixin:
         return "\n".join(preview_lines)
 
     def _expand_paste_references(self, text: str | None) -> str:
-        """Expand [Pasted text #N -> file] placeholders into file contents."""
-        from cli import logger
-        if not isinstance(text, str) or "[Pasted text #" not in text:
-            return text or ""
-        paste_ref_re = re.compile(r'\[Pasted text #\d+: \d+ lines \u2192 (.+?)\]')
-
-        def _expand_ref(match):
-            path = Path(match.group(1))
-            # try/except rather than path.exists(): the paste file may be deleted between
-            # check and read (TOCTOU), silently dropping the input.
-            try:
-                # See #17666.
-                return path.read_text(encoding="utf-8-sig")
-            except OSError:
-                logger.warning("Paste file gone or unreadable, returning placeholder: %s", path)
-                return match.group(0)
-
-        return paste_ref_re.sub(_expand_ref, text)
+        return expand_paste_references(text, composer_only=False)
 
     def _print_user_message_preview(self, user_input: str) -> None:
         """Render a user message using the normal chat scrollback style."""
@@ -275,6 +293,7 @@ class CLIStreamMixin:
             from hermes_cli.cli_modern_layout import closing_separator
             _cprint(closing_separator(True))
 
+    @worker_output
     def _stream_reasoning_delta(self, text: str) -> None:
         """Stream reasoning tokens into a dim box above the response.
 
@@ -321,7 +340,7 @@ class CLIStreamMixin:
             self._reasoning_buf = ""
 
     def _agent_status_print(self, *args, **kwargs) -> None:
-        """``agent._print_fn`` for the interactive CLI: agent status lines (subagent completion ``✓ [set n · i/N]``,
+        """Status lines for the interactive CLI (subagent completion ``✓ [set n · i/N]``,
         background-process notices, spinner ``print_above`` text) arrive from other threads at any moment. While
         a response or reasoning box is being streamed they are HELD and released at the box footer, so a line
         never lands between two paragraphs of the reply. Outside a box they print immediately."""
@@ -331,6 +350,12 @@ class CLIStreamMixin:
             self._held_status_lines = getattr(self, "_held_status_lines", []) + [text]
             return
         _cprint(text)
+
+    @worker_output
+    def _worker_status_print(self, *args, **kwargs) -> None:
+        """``agent._print_fn``: the agent's own status lines, which a sealed worker no longer paints. Other
+        surfaces' turns (``paint_viewer_turn``) and process notices call ``_agent_status_print`` itself."""
+        self._agent_status_print(*args, **kwargs)
 
     def _release_held_status_lines(self) -> None:
         """Print status lines held while a box was open (called right after a box footer)."""
@@ -374,6 +399,7 @@ class CLIStreamMixin:
         self._turn_stream = StringIO()
         self._turn_stream.write(value)
 
+    @worker_output
     def _stream_delta(self, text) -> None:
         """Line-buffered streaming callback for real-time token rendering.
 
@@ -483,6 +509,23 @@ class CLIStreamMixin:
         for row in rows:
             _cprint(f"{_STREAM_PAD}{_tc}{row}{_RST}" if _tc else f"{_STREAM_PAD}{row}")
 
+    def _mark_stream_breaks(self, line: str) -> str:
+        """*line* with its ``<br>`` tags marked as line breaks and its ``$...$`` math as symbols, unless it is
+        code or markdown is shown raw."""
+        from agent.latex_macros import math_row_as_unicode
+        from agent.markdown_tables import mark_line_breaks
+        from hermes_cli.cli_modern_layout import _next_fence
+        is_code, self._stream_fence = _next_fence(line, getattr(self, "_stream_fence", None))
+        return line if is_code or self.final_response_markdown == "raw" else mark_line_breaks(math_row_as_unicode(line))
+
+    def _emit_answer_line(self, line: str) -> None:
+        """Print one source line of the answer: more than one row when it holds ``<br>`` tags."""
+        from agent.markdown_tables import unmark_cell_breaks
+        from cli import _strip_markdown_syntax
+        shown = _strip_markdown_syntax(line) if self.final_response_markdown == "strip" else line
+        for row in unmark_cell_breaks(shown).split("\n"):
+            self._emit_stream_line(row, source_row=line)
+
     def _flush_stream_table_buf(self) -> None:
         """Emit the held table block re-aligned as a whole. Cell-level markdown is stripped FIRST
         so the realigner pads to the final visible width, not the marker-decorated width."""
@@ -504,7 +547,7 @@ class CLIStreamMixin:
         """Emit filtered text to the streaming display."""
         from agent.markdown_tables import is_table_divider, looks_like_table_row
         from cli import (
-            HermesCLI, _ACCENT, _RST, _STREAM_PARTIAL_PREVIEW_LEN, _cprint, _strip_markdown_syntax, datetime)
+            HermesCLI, _ACCENT, _RST, _STREAM_PARTIAL_PREVIEW_LEN, _cprint, datetime)
         if not text:
             return
         # Close a still-open reasoning box on the first content token so the answer streams
@@ -552,6 +595,10 @@ class CLIStreamMixin:
         self._stream_buf += text
         while "\n" in self._stream_buf:
             line, self._stream_buf = self._stream_buf.split("\n", 1)
+            line = self._mark_stream_breaks(line)
+            # The preview mirrored this line; drop it before anything prints (printing above the
+            # prompt repaints the spinner, so no separate invalidate).
+            blanked = self._drop_stream_preview()
             # Table rows are held and re-padded as a block once it ends (already-printed rows
             # can't be re-aligned), so a table appears in one batch when the block closes.
             if self._in_stream_table:
@@ -562,35 +609,53 @@ class CLIStreamMixin:
             elif looks_like_table_row(line):
                 self._stream_table_buf.append(line)
                 self._in_stream_table = True
+                # Nothing prints while a table buffers: repaint once if a preview was just blanked.
+                if blanked:
+                    self._invalidate(min_interval=0.0)  # ty: ignore[missing-attribute]
                 continue
-            source = line
-            if self.final_response_markdown == "strip":
-                line = _strip_markdown_syntax(line)
-            self._emit_stream_line(line, source_row=source)
+            self._emit_answer_line(line)
 
         # Partial lines are emitted ONLY at real newlines, so a completed row is word-wrapped whole
         # (display.answer_wrap: word, see _emit_stream_line) or, with "terminal", left for the
-        # terminal to soft-wrap. For TTFT perception, mirror
-        # the tail of a long unfinished paragraph into the status-bar spinner.
-        if (
-            self._stream_buf
+        # terminal to soft-wrap. For TTFT perception, mirror the unfinished line's tail into the
+        # status-bar spinner. Repaints are bounded: a segment's first preview and a table's start
+        # (above) skip the 0.25 s throttle; every other preview update keeps it.
+        if not (
+            self._stream_buf.strip()
             and not self._in_stream_table
-            and not self._stream_buf.lstrip().startswith("|")
-            and len(self._stream_buf) >= 80):
-            preview = self._stream_buf[-int(_STREAM_PARTIAL_PREVIEW_LEN):]
-            cut = preview.find(" ")
-            if 0 < cut < len(preview) - 1:
-                preview = preview[cut + 1:]
-            try:
-                self._spinner_text = f"… {preview}"
-                self._invalidate()
-            except Exception:
-                pass
+            and not self._stream_buf.lstrip().startswith("|")):
+            return
+        preview = self._stream_buf[-int(_STREAM_PARTIAL_PREVIEW_LEN):]
+        # The window split a word only when neither side of its left edge is whitespace (any
+        # str.isspace() character: tab, U+3000 too); then drop up to the first such boundary.
+        cut = next((i for i, ch in enumerate(preview) if ch.isspace()), -1)
+        split_word = len(self._stream_buf) > len(preview) and not self._stream_buf[-len(preview) - 1].isspace()
+        if split_word and 0 < cut < len(preview) - 1:
+            preview = preview[cut + 1:]  # drop the word the window cut in half
+        first = not getattr(self, "_stream_preview_painted", False)
+        self._spinner_text = self._stream_preview = f"… {preview.lstrip()}"
+        self._stream_preview_painted = True
+        self._invalidate(min_interval=0.0 if first else 0.25)  # ty: ignore[missing-attribute]
 
+    def _drop_stream_preview(self) -> bool:
+        """Forget the partial-line preview, and blank the spinner only if it still shows that text.
+        No repaint: callers drop it right before printing, which repaints. True if it blanked."""
+        owned = getattr(self, "_stream_preview", None)
+        self._stream_preview = None
+        if owned and getattr(self, "_spinner_text", None) == owned:
+            self._spinner_text = ""
+            return True
+        return False
+
+    @worker_output
     def _flush_stream(self) -> None:
         """Emit any remaining partial line from the stream buffer and close the box."""
+        self._close_stream_box()
+
+    def _close_stream_box(self) -> None:
+        """``_flush_stream``'s body; the caller holds the stream output lock (``seal_worker``'s owed flush)."""
         from agent.markdown_tables import is_table_divider, looks_like_table_row
-        from cli import _ACCENT, _RST, _cprint, _strip_markdown_syntax
+        from cli import _ACCENT, _RST, _cprint
         # Still inside a "reasoning block" at end-of-stream = false positive (the model
         # mentioned a tag in prose and never closed it): recover the buffer as regular text.
         if getattr(self, "_in_reasoning_block", False) and getattr(self, "_stream_prefilt", ""):
@@ -598,31 +663,51 @@ class CLIStreamMixin:
             self._emit_stream_text(self._stream_prefilt)
             self._stream_prefilt = ""
         self._close_reasoning_box()  # in case no content tokens arrived
+        self._drop_stream_preview()  # before the rest prints (that repaint clears it)
         # A trailing partial table row joins the table buffer so the whole block is re-aligned
         # together (else the final row prints under-padded).
         if (
             self._stream_buf
             and getattr(self, "_in_stream_table", False)
             and (looks_like_table_row(self._stream_buf) or is_table_divider(self._stream_buf))):
-            self._stream_table_buf.append(self._stream_buf)
+            self._stream_table_buf.append(self._mark_stream_breaks(self._stream_buf))
             self._stream_buf = ""
         if getattr(self, "_stream_table_buf", None):
             self._flush_stream_table_buf()
         if self._stream_buf:
-            source = self._stream_buf
-            line = _strip_markdown_syntax(source) if self.final_response_markdown == "strip" else source
-            self._emit_stream_line(line, source_row=source)
+            self._emit_answer_line(self._mark_stream_breaks(self._stream_buf))
             self._stream_buf = ""
         if self._stream_box_opened and getattr(self, "_stream_box_live", False):
             if getattr(self, "_modern_layout", False):
                 from hermes_cli.cli_modern_layout import closing_separator
                 _cprint(closing_separator(True))
             else:
-                w = self._scrollback_box_width()
+                w = self._scrollback_box_width()  # ty: ignore[missing-attribute]
                 _cprint(f"{_ACCENT}╰{'─' * (w - 2)}╯{_RST}")
         self._stream_box_live = False
         self._release_held_status_lines()
 
+    @worker_output
+    def _print_inline_diff(self, diff: str) -> None:
+        """The gateway's ``tool.complete.inline_diff`` (``GatewayAgent.inline_diff_callback``)."""
+        from cli import _cprint
+        from hermes_cli.cli_modern_layout import diff_printer
+        emit = diff_printer(_cprint)
+        for line in diff.rstrip("\n").splitlines():
+            emit(line)
+
+    @worker_output
+    def _reply_before_card(self, unstreamed: str) -> None:
+        """A job card is about to open under this turn's reply, or a streamed reply's ``message.complete``
+        arrived: print the streamed reply's unfinished last line and close its box (the settlement's own
+        flush then has nothing left to print), or print the *unstreamed* text's reply box
+        (``display.streaming: false``, job card only)."""
+        self._flush_stream()
+        if unstreamed:
+            from hermes_cli.cli_chat_turn_mixin import print_reply_box
+            print_reply_box(self, unstreamed)
+
+    @worker_output
     def _reset_stream_state(self) -> None:
         """Reset streaming state before each agent invocation."""
         self._stream_buf = ""
@@ -639,7 +724,10 @@ class CLIStreamMixin:
         self.__dict__.pop("_tool_gen_announced", None)
         self._stream_table_buf = []
         self._in_stream_table = False
+        self._stream_fence = None  # the open ``` fence of this answer, whose <br> tags are code
         self._stream_box_live = False
+        self._stream_preview = None  # the spinner text this segment's partial-line preview set
+        self._stream_preview_painted = False  # a segment's first preview skips the repaint throttle
         self._wrap_in_fence = None  # display.answer_wrap: the open ``` fence of this answer, if any
 
     def _slow_command_status(self, command: str) -> str:
@@ -742,6 +830,7 @@ class CLIStreamMixin:
         console = ChatConsole() if getattr(self, "_app", None) else self.console
         console.print(*args, **kwargs)
 
+    @worker_output
     def _on_tool_gen_start(self, tool_name: str) -> None:
         """Model began generating tool-call arguments: close open boxes once, then print a status
         line so a large payload (e.g. 45 KB write_file) doesn't look like a frozen screen.
@@ -766,6 +855,7 @@ class CLIStreamMixin:
             return
         _cprint(f"  ┊ {t('cli.stream.tool_preparing', emoji=get_tool_emoji(tool_name, default='⚡'), what=what)}")
 
+    @worker_output
     def _on_tool_progress(self, event_type: str, function_name: str | None = None, preview: str | None = None, function_args: dict | None = None, **kwargs):
         """Tool lifecycle events (tool.started / tool.completed / reasoning.* / moa.*).
 
@@ -906,6 +996,7 @@ class CLIStreamMixin:
         if path := tool_image_path(function_name, args, result, is_error=bool(is_error)):
             print_inline_images(self, [path])
 
+    @worker_output
     def _on_tool_complete(self, tool_call_id: str, function_name: str, function_args: dict, function_result: str):
         """Render file edits with inline diff after write-capable tools complete."""
         from cli import _cprint, logger

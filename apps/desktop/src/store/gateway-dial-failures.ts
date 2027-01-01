@@ -1,20 +1,29 @@
 // Dial failures the secondary redial ladder (store/gateway.ts reconnectSecondary)
 // treats as permanent for a scoped socket, and the stalled dials it budgets.
 
-import { isGatewayReauthRequired, isRelayGatewayCloseCode, isStableOpen, reconnectBackoffDelayMs } from '@hermes/shared'
+import {
+  type ConnectionState,
+  isGatewayReauthRequired,
+  isRelayGatewayCloseCode,
+  isStableOpen,
+  reconnectBackoffDelayMs
+} from '@hermes/shared'
 
+import { errorKind } from '@/lib/identity-trace'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { noteCloudRowDialOutcome } from '@/store/cloud-dial-failure'
 import { gatewayState } from '@/store/gateway-registry-state'
 import type { Secondary } from '@/store/gateway-socket-entry'
+import { noteGatewayStopped } from '@/store/gateway-stopped'
+import { noteMachineUpdating } from '@/store/machine-updating'
+
+export const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error ?? ''))
 
 // Electron's getConnectionFor rejects with `No connection with id "…"` when
 // the registry entry is gone. That is a permanent condition for the scoped
 // socket, unlike transient transport errors.
 export function isMissingConnectionError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? '')
-
-  return message.includes('No connection with id')
+  return errorText(error).includes('No connection with id')
 }
 
 // Electron's spawn guard (assertLocalProfileCanStart) rejects with these when
@@ -25,6 +34,16 @@ export function isMissingProfileError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
 
   return message.includes('no longer exists') || message.includes('is being deleted')
+}
+
+/** The close reason when a secondary's dial failed for good, else null. The registry no longer
+ *  knows its connection (removed while it backed off), or Electron's deletion guard reports the
+ *  profile itself gone or mid-delete: retrying can never succeed and hammers the spawn guard every
+ *  backoff tick (#88769). */
+export function permanentDialLoss(entry: Pick<Secondary, 'connectionId'>, error: unknown): null | string {
+  const lost = (entry.connectionId && isMissingConnectionError(error)) || isMissingProfileError(error)
+
+  return lost ? `connection or profile gone: ${errorKind(error)}` : null
 }
 
 // Consecutive STALLED automatic dials (a pool-slot wait or the 20s dial
@@ -91,6 +110,18 @@ export function isStalledDialError(error: unknown): boolean {
   return message.includes('timed out while waiting for a free slot')
 }
 
+// What a relay says (`gateway_unavailable: <reason>`) while the gateway behind it is there but does not answer yet.
+const STILL_COMING_UP = /gateway_unavailable: (dial_timeout|gateway_(draining|starting))/
+
+/** The state to show for a socket: a relay that waits for a stuck or starting gateway closes every dial
+ *  after 10 s, and the redial follows. That is one long connect, not a machine that keeps going away. */
+export function shownSocketState(gateway: Secondary['gateway'], state: ConnectionState): ConnectionState {
+  return state === 'closed' && STILL_COMING_UP.test(gateway.lastSocketClose?.reason ?? '') ? 'connecting' : state
+}
+
+/** Whether a request was turned away only because its machine is being redialed. */
+export const isRedialingError = (error: unknown): boolean => errorText(error).includes('is reconnecting; retry after it settles')
+
 /** Update backoff/cooldown history when a secondary socket disconnects, logging relay closes (4513/4514). */
 export function recordSecondaryDisconnect(entry: Secondary): void {
   const close = entry.gateway.lastSocketClose
@@ -99,6 +130,10 @@ export function recordSecondaryDisconnect(entry: Secondary): void {
     console.warn(
       `[gateway] scope="${entry.scope}" disconnected by relay (code=${close.code}${close.reason ? `, reason=${close.reason}` : ''})`
     )
+  }
+
+  if (entry.openedAt !== null) {
+    noteGatewayStopped(entry.connectionId ?? null, null)
   }
 
   // Same stable-open rule as the primary (#83134): an accept-then-close socket
@@ -122,6 +157,14 @@ export function recordDialFailure(
   if (error !== undefined && isGatewayReauthRequired(error)) {
     return
   }
+
+  const shown = gatewayState().activeKey === entry.scope
+
+  if (shown) {
+    noteMachineUpdating(error)
+  }
+
+  noteGatewayStopped(entry.connectionId ?? null, error, shown)
 
   const previous = gatewayState().dialFailures.get(entry.scope)
 

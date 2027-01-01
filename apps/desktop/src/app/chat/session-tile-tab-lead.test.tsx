@@ -48,14 +48,6 @@ afterEach(() => {
 })
 
 describe('the session tile tab lead', () => {
-  it('leaves an idle Portal tab unmarked so the strip stays quiet', () => {
-    $sessions.set([row('stored-idle')])
-
-    const { container } = renderLead('stored-idle')
-
-    expect(container.querySelector('.portal-row-mark')).toBeNull()
-  })
-
   it('keeps its live dot centered and decorative (the tab announces the state)', () => {
     $sessions.set([row('stored-working')])
     publishSessionState('runtime-working', { ...createClientSessionState('stored-working'), busy: true })
@@ -67,32 +59,6 @@ describe('the session tile tab lead', () => {
     expect(mark?.querySelector('[data-glyph="spinner"]')).not.toBeNull()
     // The glyph is decorative; `PortalChatTabStatus` speaks, via the tab.
     expect(mark?.getAttribute('aria-hidden')).toBe('true')
-  })
-
-  it('leads a Portal tab waiting on the user with the attention glyph', () => {
-    $sessions.set([row('stored-waiting')])
-    publishSessionState('runtime-waiting', {
-      ...createClientSessionState('stored-waiting'),
-      busy: true,
-      needsInput: true
-    })
-
-    const { container } = renderLead('stored-waiting')
-    const mark = container.querySelector<HTMLElement>('.portal-row-mark')
-
-    expect(mark?.dataset.state).toBe('needs-input')
-    expect(mark?.querySelector('.portal-indicator-dot--attention')).not.toBeNull()
-  })
-
-  it('leads a Portal tab whose turn finished unread with the unread dot', () => {
-    $sessions.set([row('stored-unread')])
-    $unreadFinishedSessionIds.set(['stored-unread'])
-
-    const { container } = renderLead('stored-unread')
-    const mark = container.querySelector<HTMLElement>('.portal-row-mark')
-
-    expect(mark?.dataset.state).toBe('unread')
-    expect(mark?.querySelector('.portal-indicator-dot--unread')).not.toBeNull()
   })
 
   it('keeps a canonical Bot Chat’s own lead instead of a live mark', () => {

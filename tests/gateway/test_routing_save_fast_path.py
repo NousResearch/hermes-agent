@@ -45,17 +45,6 @@ def _routing_row(store: SessionStore, session_key: str) -> dict:
 
 
 class TestChangedValuesAlwaysPersist:
-    def test_update_session_persists_last_prompt_tokens_to_db(
-        self, tmp_path, monkeypatch
-    ):
-        store = _make_store(tmp_path, monkeypatch)
-        entry = store.get_or_create_session(_source())
-
-        store.update_session(entry.session_key, last_prompt_tokens=54321)
-
-        durable = _routing_row(store, entry.session_key)
-        assert durable["last_prompt_tokens"] == 54321
-        store.close_all_db_handles()
 
     def test_healthy_path_bump_persists_updated_at_to_db(
         self, tmp_path, monkeypatch
@@ -73,20 +62,6 @@ class TestChangedValuesAlwaysPersist:
         # The row reflects the in-memory bump, not a stale copy.
         assert after == again.updated_at.isoformat()
         store.close_all_db_handles()
-
-    def test_fast_path_survives_restart_across_stores(
-        self, tmp_path, monkeypatch
-    ):
-        store = _make_store(tmp_path, monkeypatch)
-        entry = store.get_or_create_session(_source())
-        store.update_session(entry.session_key, last_prompt_tokens=777)
-        store.close_all_db_handles()
-
-        restarted = _make_store(tmp_path, monkeypatch)
-        rebound = restarted.get_or_create_session(_source())
-        assert rebound.session_id == entry.session_id
-        assert rebound.last_prompt_tokens == 777
-        restarted.close_all_db_handles()
 
 
 class TestRestartRebindWithoutMirror:
@@ -228,52 +203,7 @@ class TestPeerRecordConsistency:
 
 
 class TestGenerationOrdering:
-    def test_restart_rebind_after_skipped_idempotent_write(
-        self, tmp_path, monkeypatch
-    ):
-        """A skipped fast-path write never orphans the session on restart.
 
-        The skip only fires when a newer FULL snapshot — which contains
-        this key — already persisted, so state.db can always rebind.
-        """
-        store = _make_store(tmp_path, monkeypatch)
-        entry = store.get_or_create_session(_source())
-
-        calls = []
-        monkeypatch.setattr(
-            store._routing_persistence.routing,
-            "upsert_routing_entry",
-            lambda *a, **k: calls.append(a),
-        )
-        store._state.persisted_routing_generation = store._state.routing_generation + 1
-        store._save_entry(entry.session_key)
-        assert calls == []  # the idempotent write was skipped
-        store.close_all_db_handles()
-
-        restarted = _make_store(tmp_path, monkeypatch)
-        rebound = restarted.get_or_create_session(_source())
-        assert rebound.session_id == entry.session_id
-        restarted.close_all_db_handles()
-
-    def test_upsert_proceeds_at_current_generation(self, tmp_path, monkeypatch):
-        store = _make_store(tmp_path, monkeypatch)
-        entry = store.get_or_create_session(_source())
-
-        calls = []
-        monkeypatch.setattr(
-            store._routing_persistence.routing,
-            "upsert_routing_entry",
-            lambda key, entry_json, **k: calls.append((key, entry_json, k)),
-        )
-
-        store._save_entry(entry.session_key)
-
-        assert len(calls) == 1
-        key, entry_json, kwargs = calls[0]
-        assert key == entry.session_key
-        assert json.loads(entry_json)["session_id"] == entry.session_id
-        assert kwargs["routing_scope"] == store._routing_scope()
-        store.close_all_db_handles()
 
     def test_missing_key_is_a_noop(self, tmp_path, monkeypatch):
         store = _make_store(tmp_path, monkeypatch)

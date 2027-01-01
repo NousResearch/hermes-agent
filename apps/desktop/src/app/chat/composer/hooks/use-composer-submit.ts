@@ -1,11 +1,13 @@
 import { SLASH_COMMAND_RE } from '@hermes/shared'
-import { type RefObject, useLayoutEffect, useRef } from 'react'
+import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
 
+import { isUnfinishedCronRun } from '@/app/cron/open-cron-run'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { translateNow, useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
 import { isSideTaskSlashCommand, queueSlashPrompt } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
+import { warnIfTooManyPromptImages } from '@/lib/prompt-image-limit'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { type BackendTransitionKind, changesBackend } from '@/store/backend-transition'
 import type { BusyInputMode } from '@/store/busy-input-mode'
@@ -33,16 +35,20 @@ import { hasBlockingPromptRequest } from '@/store/prompts'
 import type { ReplyTarget } from '@/store/reply-target'
 import { clearReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-target'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
+import { $signUpRequired } from '@/store/visitor-access'
 
 import { interruptAttachment } from '../busy-submit-state'
-import { cloneAttachments, type QueueEditState } from '../composer-utils'
+import { cloneAttachments, liveComposerDraft, type QueueEditState } from '../composer-utils'
 import { onComposerSubmitRequest } from '../focus'
+import { holdsLandedWords } from '../land-dictation'
 import { pathifyRefs } from '../path-refs'
 import { queueableReplyPause } from '../paused-reply'
 import { composerPlainText } from '../rich-editor'
 import { useComposerScope, useComposerSurfaceId } from '../scope'
+import { isRestartRequest, restartFromChat } from '../typed-restart'
 import type { ChatBarProps } from '../types'
 
+import { refuseLibraryChipsInQueue } from './library-chip-queue'
 import { returnSlashFiles } from './return-slash-files'
 import { freezeQueuedDraftText } from './use-composer-queue'
 
@@ -115,9 +121,21 @@ interface UseComposerSubmitArgs {
   takeDraftRetry?: (text: string, attachments: ComposerAttachment[]) => ComposerDraftRetry | undefined
 }
 
-/** A typed prompt leaving the composer (not a queued entry's edit being saved back). */
-function notePromptSent(text: string, queueEdit: QueueEditState | null, onPromptSent?: (text: string) => void) {
-  if (!queueEdit && text.trim()) {
+/** Enter pressed on a running turn before its busy policy was read: that chat and those exact words. */
+interface HeldEnter {
+  scope: string
+  text: string
+}
+
+/** A typed prompt leaving the composer (not a queued entry's edit being saved back). A held Enter noted
+ *  its words when it was pressed. */
+function notePromptSent(
+  text: string,
+  queueEdit: QueueEditState | null,
+  onPromptSent?: (text: string) => void,
+  held?: HeldEnter | null
+) {
+  if (!queueEdit && text.trim() && held?.text !== text) {
     onPromptSent?.(text)
   }
 }
@@ -174,6 +192,12 @@ export function useComposerSubmit({
   const { t } = useI18n()
   const replyPaused = queueableReplyPause(useReplyPaused(activeQueueSessionKey, sessionId), connectionUnusable, backendTransition)
 
+  const heldEnterRef = useRef<HeldEnter | null>(null)
+  const exceedsImageLimit = () =>
+    warnIfTooManyPromptImages(attachments, serverOwnsComposerQueue(activeQueueSessionKey ?? sessionId))
+
+  const cannotSendNow = (hold: boolean) => (disabled && !hold) || exceedsImageLimit()
+
   // Shared send primitive: fire onSubmit, and if the gateway rejects (accepted
   // === false) or throws, re-stash the draft so the words survive. Repaint it
   // only while the same session still owns the visible composer; a late reject
@@ -184,7 +208,8 @@ export function useComposerSubmit({
     attachments?: ComposerAttachment[],
     displayKind?: 'hidden',
     target?: Parameters<ChatBarProps['onSubmit']>[1],
-    onRejected?: (scope: string | null, submissionId: string) => void
+    onRejected?: (scope: string | null, submissionId: string) => void,
+    onSettled?: (accepted: boolean) => void
   ) => {
     // A new chat rotates the active draft key. Keep the sending chat's key for
     // late results while the submit contract still uses null before session creation.
@@ -203,6 +228,10 @@ export function useComposerSubmit({
       submittedScope === null
         ? {
             onComposerScopeAssigned: (scope: string) => {
+              if (heldEnterRef.current?.scope === restoreScope) {
+                heldEnterRef.current.scope = scope
+              }
+
               restoreScope = scope
               outgoing?.move(scope)
               onSessionCreated?.(scope)
@@ -306,6 +335,7 @@ export function useComposerSubmit({
           submission_id: submissionId,
           ...(attachments ? { attachments } : {}),
           composerScope: submittedScope,
+          ...(!sessionId && surfaceId ? { composerScrollSurface: surfaceId } : {}),
           ...assignment,
           ...(isSlashCommandText(text)
             ? {
@@ -329,8 +359,13 @@ export function useComposerSubmit({
         if (accepted === false) {
           rejected()
         }
+
+        onSettled?.(accepted !== false)
       })
-      .catch(rejected)
+      .catch(() => {
+        rejected()
+        onSettled?.(false)
+      })
       .finally(() => outgoing?.retire())
   }
 
@@ -341,16 +376,17 @@ export function useComposerSubmit({
   //
   // Busy: a request from a card the user just clicked must not be dropped
   // because the agent is mid-sentence — that gap is exactly when they click.
-  // Steer the live turn (the same stop-and-correct a typed message gets), and
-  // if the turn has already ended, or a steer is not possible, queue it so it
-  // runs next. This holds for hidden setup notes and for visible messages a
-  // button sends on the user's behalf alike.
-  const externalSubmitRef = useRef({ busy, dispatchSubmit, onSteer, onSteerHidden })
-  externalSubmitRef.current = { busy, dispatchSubmit, onSteer, onSteerHidden }
+  // A visible message follows the user's busy-input policy exactly as a typed
+  // one does (interrupt / steer / queue); a hidden setup note is steered. If the
+  // turn has already ended, or a steer is not possible, it queues and runs next.
+  const externalSubmitRef = useRef({ busy, busyInputMode, dispatchSubmit, onSteer, onSteerHidden })
+  externalSubmitRef.current = { busy, busyInputMode, dispatchSubmit, onSteer, onSteerHidden }
 
   useLayoutEffect(
     () =>
-      onComposerSubmitRequest(({ surfaceId: requestedSurfaceId, target, text, displayKind }) => {
+      onComposerSubmitRequest(detail => {
+        const { surfaceId: requestedSurfaceId, target, text, displayKind } = detail
+
         if (
           target === scope.target &&
           surfaceId !== null &&
@@ -361,6 +397,7 @@ export function useComposerSubmit({
         ) {
           const current = externalSubmitRef.current
           const queueKey = activeQueueSessionKeyRef.current
+          detail.accepted = true
 
           // External requests contain only text; the unsent draft and its attachments stay in the composer.
           const enqueue = (key: string | null = queueKey, id?: string) =>
@@ -386,13 +423,13 @@ export function useComposerSubmit({
             // visible request goes to the queue (sendable, editable), never over the user's draft:
             // under its own submission id (a rejection can follow an uncertain delivery, and the
             // owner dedupes by id) and in the scope the send landed in.
-            current.dispatchSubmit(
-              text,
-              [],
-              displayKind,
-              undefined,
-              displayKind ? () => {} : (scope, id) => enqueue(scope ?? queueKey, id)
-            )
+            if (displayKind) {
+              detail.accepted = new Promise(resolve =>
+                current.dispatchSubmit(text, [], displayKind, undefined, () => {}, resolve)
+              )
+            } else {
+              current.dispatchSubmit(text, [], undefined, undefined, (scope, id) => enqueue(scope ?? queueKey, id))
+            }
 
             return
           }
@@ -400,28 +437,35 @@ export function useComposerSubmit({
           // A hidden note never becomes a user turn: it rides session.steer into
           // the model's next tool result, and keeps its kind if it has to queue.
           if (displayKind) {
-            if (current.onSteerHidden) {
-              void Promise.resolve(current.onSteerHidden(text))
-                .then(accepted => {
-                  if (!accepted) {
-                    enqueue()
-                  }
-                })
-                .catch(() => enqueue())
-            } else {
+            const queueHidden = () => {
+              // A scheduled run still working refuses whatever waited behind it: say so now.
+              if (isUnfinishedCronRun(queueKey)) {
+                return false
+              }
+
               enqueue()
+
+              return true
             }
+
+            detail.accepted = current.onSteerHidden
+              ? Promise.resolve(current.onSteerHidden(text)).then(accepted => accepted || queueHidden(), queueHidden)
+              : queueHidden()
 
             return
           }
 
+          // Unread policy (null): the queue neither interrupts the turn nor drops the words.
+          const mode = current.busyInputMode ?? 'queue'
+
           if (
+            mode !== 'queue' &&
             current.onSteer &&
             !hasBlockingPromptRequest(sessionId) &&
             text.trim() &&
             !SLASH_COMMAND_RE.test(text.trim())
           ) {
-            void Promise.resolve(current.onSteer(text))
+            void Promise.resolve(current.onSteer(text, mode))
               .then(accepted => {
                 if (!accepted) {
                   enqueue()
@@ -495,6 +539,11 @@ export function useComposerSubmit({
   }
 
   const holdForRestart = (text: string, sent: ComposerAttachment[], id?: string, replyTo?: ReplyTarget) => {
+    // A Library chip is not held either (its send must recheck the file): the words come back.
+    if (refuseLibraryChipsInQueue(sent)) {
+      return false
+    }
+
     const frozen = freezeQueuedDraftText(text, t.composer)
     const held = Boolean(
       frozen &&
@@ -556,6 +605,8 @@ export function useComposerSubmit({
         queueCurrentDraft()
       } else if (busyInputMode !== null) {
         steerDraft(busyInputMode)
+      } else {
+        heldEnterRef.current = { scope: draftKey(draftScopeRef.current), text }
       }
     } else if (interruptAttachment(busyInputMode, attachments.length, blockingPrompt, compacting)) {
       if (serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey) && !backendTransition) {
@@ -706,6 +757,32 @@ export function useComposerSubmit({
     return pathifyRefs(draftRef.current)
   }
 
+  // `/restart`, or a phrase that means it, typed by the person as the whole message: the "Restart
+  // Hermes" entry, never a message. Only a typed draft comes through here; a voice chat, the queue,
+  // a plugin and another agent send on their own paths. Where it cannot restart, the words stay.
+  const restartTyped = (text: string): boolean => {
+    const scopeKey = draftScopeRef.current
+
+    if (
+      !isRestartRequest(text) ||
+      attachments.length ||
+      queueEdit ||
+      $signUpRequired.get() ||
+      replyTargetFor(scope.sessionKey ?? activeQueueSessionKeyRef.current) ||
+      holdsLandedWords(scopeKey, text.trim())
+    ) {
+      return false
+    }
+
+    void restartFromChat({ sessionId, storedSessionId: activeQueueSessionKey }).then(asked => {
+      if (asked && draftScopeRef.current === scopeKey && isRestartRequest(draftRef.current)) {
+        clearDraft()
+      }
+    })
+
+    return true
+  }
+
   const submitDraft = () => {
     if (sessionLoading || (disabled && !replyPaused)) {
       return
@@ -721,13 +798,19 @@ export function useComposerSubmit({
       return
     }
 
-    const hold = holdsForContinuation(text, payloadPresent)
+    if (restartTyped(text)) {
+      refocusAfterSend(editorHadFocus)
 
-    if (disabled && !hold) {
       return
     }
 
-    notePromptSent(text, queueEdit, onPromptSent)
+    const hold = holdsForContinuation(text, payloadPresent)
+
+    if (cannotSendNow(hold)) {
+      return
+    }
+
+    notePromptSent(text, queueEdit, onPromptSent, heldEnterRef.current)
 
     // A card parked on the session still takes typed text as its answer.
     const parked = answerParkedCardWithDraft(text, payloadPresent)
@@ -770,6 +853,40 @@ export function useComposerSubmit({
     refocusAfterSend(editorHadFocus)
   }
 
+  // The held Enter runs the normal submit once the policy is read, or once the turn has ended. Another
+  // chat, other words, a lost connection or a question that opened meanwhile (the words would answer it)
+  // drop it; the draft itself stays. No deps: the draft lives in refs, and every render without a held
+  // Enter returns at once.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
+  useEffect(() => {
+    const held = heldEnterRef.current
+
+    if (!held) {
+      return
+    }
+
+    const stillMeant =
+      !disabled &&
+      !hasClarifyRequest(sessionId) &&
+      held.scope === draftKey(draftScopeRef.current) &&
+      held.text === pathifyRefs(liveComposerDraft(editorRef.current, draftRef.current)) &&
+      !attachments.length
+
+    if (stillMeant && (sessionLoading || (busy && busyInputMode === null))) {
+      return
+    }
+
+    if (stillMeant) {
+      submitDraft()
+    }
+
+    heldEnterRef.current = null
+  })
+
+  const dropHeldEnter = () => {
+    heldEnterRef.current = null
+  }
+
   const sendDraftNow = (text: string, interruptTurn = false) => {
     const submittedAttachments = cloneAttachments(attachments)
     const retry = takeDraftRetry?.(text, submittedAttachments)
@@ -803,6 +920,10 @@ export function useComposerSubmit({
       return false
     }
 
+    if (exceedsImageLimit()) {
+      return true
+    }
+
     if (busy || replyPaused) {
       void queueCurrentDraft(undefined, prompt)
     } else {
@@ -823,6 +944,11 @@ export function useComposerSubmit({
     }
 
     const text = draftRef.current.trim()
+
+    if (restartTyped(text)) {
+      return
+    }
+
     // The Steer action on a restored send: queued under its id like a busy Enter (see queueRetry).
     const retry = attachments.length ? undefined : takeDraftRetry?.(draftRef.current, [])
 
@@ -913,9 +1039,12 @@ export function useComposerSubmit({
     }
 
     // Nothing is queued across a backend change either (staysInComposer).
-    if (blockPendingPaste?.() || changesBackend(backendTransition)) {
+    if (blockPendingPaste?.() || changesBackend(backendTransition) || exceedsImageLimit()) {
       return
     }
+
+    // The draft can stay visible until the queue is acknowledged, so it still matches a held Enter.
+    dropHeldEnter()
 
     const editorHadFocus = editorHasFocus()
     const retry = takeDraftRetry?.(draftRef.current, cloneAttachments(attachments))
@@ -929,5 +1058,5 @@ export function useComposerSubmit({
     refocusAfterSend(editorHadFocus)
   }
 
-  return { dispatchSubmit, queueDraft, steerDraft, submitDraft }
+  return { dispatchSubmit, dropHeldEnter, queueDraft, steerDraft, submitDraft }
 }

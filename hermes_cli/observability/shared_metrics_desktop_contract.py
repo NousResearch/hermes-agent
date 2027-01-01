@@ -55,6 +55,7 @@ DESKTOP_IA_ACTIONS = {
     "check_in": ('going_well', 'could_be_better', 'dismissed', 'reopened', 'try_video', 'try_weekly',
                  'open_tour'),
     "developer_view": ('offered', 'previewed', 'accepted', 'declined'),
+    "chat_plugin_card": ('offered', 'install_clicked', 'declined'),
     "alias_search": ('sessions', 'profiles', 'artifacts', 'cron', 'gateways'),
     "sign_in": ('shown', 'from_offer', 'from_button', 'completed', 'failed_busy', 'failed_error',
                 'failed_timed_out', 'failed_unavailable', 'failed_unreachable'),

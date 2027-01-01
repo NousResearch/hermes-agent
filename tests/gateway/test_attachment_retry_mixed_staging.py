@@ -5,6 +5,17 @@ from gateway.session_ingress_media import admit_attachments
 from persistence.core.errors import AuthorityRefusal
 
 
+def test_oversized_image_batch_reports_the_prompt_limit():
+    attachments = [{'path': '/unused.png', 'mime': 'image/png'}] * 11
+
+    with pytest.raises(AuthorityRefusal) as refusal:
+        admit_attachments(attachments)
+
+    assert refusal.value.reason == 'invalid_params'
+    assert refusal.value.field == 'attachments'
+    assert '10 images' in refusal.value.detail
+
+
 @pytest.mark.parametrize('missing_index', [0, 1])
 def test_missing_staging_sibling_does_not_skip_remaining_image_hashes(missing_index):
     from gateway.platforms.base import get_image_cache_dir

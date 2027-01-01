@@ -135,8 +135,11 @@ function executeScopedSessionsChangeBatch(
   ctx: ScopedSessionsChangeSyncParams
 ): void {
   const runFullListRefresh = () => {
-    void ctx.refreshSessions()
-    void ctx.refreshMessagingSessions()
+    // refreshSessions() already fetches and publishes the messaging slice via
+    // listSidebarSessions; only fall back to refreshMessagingSessions() if it fails.
+    void Promise.resolve(ctx.refreshSessions()).catch(() => {
+      void ctx.refreshMessagingSessions()
+    })
 
     if ($sidebarShowArchived.get()) {
       refreshArchivedSessionsSoon()

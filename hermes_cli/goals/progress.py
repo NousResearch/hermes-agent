@@ -95,3 +95,10 @@ def reconcile(state: GoalState, response: str, data: dict) -> None:
         quote = lines[line - 1].strip()
         if quote and quote != "[… omitted …]":
             state.evidence[criteria[index]] = [status, report_excerpt(quote, 480)]
+
+
+def _truncate(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` characters with a visible marker; the goal judge's prompt budget."""
+    if not text:
+        return ""
+    return text if len(text) <= limit else text[:limit] + "… [truncated]"

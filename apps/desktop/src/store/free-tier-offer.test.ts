@@ -133,16 +133,6 @@ describe('sign-in offer after a finished task', () => {
     expect(claims(requestGateway)).toBe(1)
   })
 
-  it('due now: claims once and opens the offer', async () => {
-    const requestGateway = gateway({ statuses: [status(null)] })
-
-    syncFreeTierOffer(status(0), requestGateway)
-    await vi.advanceTimersByTimeAsync(0)
-
-    expect(claims(requestGateway)).toBe(1)
-    expect($freeTierSignIn.get()).toEqual({ kind: 'trial', status: 'offer' })
-  })
-
   it('due later: waits out nudge_due_in, re-reads the status, then claims', async () => {
     const requestGateway = gateway({ statuses: [status(0), status(null)] })
     own(requestGateway)

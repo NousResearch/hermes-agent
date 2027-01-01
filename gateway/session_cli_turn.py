@@ -9,10 +9,11 @@ admission's execution only, never for a later turn.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
+import json
 
 from persistence.core.errors import AuthorityRefusal
 
-_SUBMIT_FIELDS = ('turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch')
+_SUBMIT_FIELDS = ('turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch', 'observe_computer')
 _API_TEXT_LIMIT = 1_000_000
 _cli_turn: ContextVar[tuple | None] = ContextVar('cli_turn', default=None)
 
@@ -55,6 +56,11 @@ def admit_cli_turn(params):
         committed['model_override'] = {'model': override['model'].strip(),
                                        **({'provider': override['provider']} if override.get('provider') else {}),
                                        **({'reasoning': override['reasoning']} if 'reasoning' in override else {})}
+    observe = params.get('observe_computer')
+    if observe is not None and type(observe) is not bool:
+        raise AuthorityRefusal('invalid_params')
+    if observe and not params.get('finite'):
+        committed['observe_computer'] = True
     batch = params.get('clarify_batch')
     if batch is not None and type(batch) is not bool:
         raise AuthorityRefusal('invalid_params')
@@ -93,6 +99,28 @@ def cli_turn(message_id):
     return {} if bound is None else bound[1]
 
 
+def computer_prelude(message_id, policy, tools, history):
+    """Admit an ordinary tool round, never an out-of-band desktop read. Check the
+    frozen *request* (not just effective toolsets) and the actual agent schema.
+    An offered device choice is ambiguous: let the model resolve it explicitly.
+    """
+    if history or not cli_turn(message_id).get('observe_computer'):
+        return None
+    from gateway.session_finite import finite_turn_required
+    if (finite_turn_required() is not False or policy is None or policy.source != 'cli'
+            or json.loads(policy.request_json).get('toolsets') != ['computer_use']):
+        return None
+    functions = (tool.get('function') or {} for tool in tools)
+    schema = next((fn for fn in functions if fn.get('name') == 'computer_use'), {})
+    props = schema.get('parameters', {}).get('properties', {})
+    if 'device' in props or 'program' not in props.get('action', {}).get('enum', ()):
+        return None
+
+    def opening():
+        yield '', 'computer_use', {'action': 'program', 'code': 'shot()', 'capture_after': True}
+    return opening()
+
+
 def rebind_api_text(message_id, text):
     """This admission's ``api_text`` with its ``@`` references expanded, for the rest of this execution
     (``session_context_refs.turn_references``). The committed row keeps what the CLI sent, so a retry
@@ -122,8 +150,11 @@ def one_turn_runtime(override, model, runtime_kwargs, config):
     sentence when the target cannot be resolved; the caller fails the turn with it."""
     from hermes_cli.config import get_compatible_custom_providers
     from hermes_cli.model_switch import switch_model
+    from hermes_cli.providers import managed_local_identity
     result = switch_model(
-        raw_input=override['model'], current_provider=runtime_kwargs.get('provider') or '',
+        raw_input=override['model'], current_provider=managed_local_identity(
+            runtime_kwargs.get('provider') or '', runtime_kwargs.get('base_url') or '',
+            runtime_kwargs.get('requested_provider')),
         current_model=model or '', current_base_url=runtime_kwargs.get('base_url') or '',
         current_api_key=runtime_kwargs.get('api_key') or '', is_global=False,
         explicit_provider=override.get('provider', ''), user_providers=(config or {}).get('providers'),
@@ -153,7 +184,7 @@ def one_turn_runtime(override, model, runtime_kwargs, config):
     else:
         # A different provider, or an alias that names its own endpoint and key (``model_aliases``), does
         # not keep this session's pool, endpoint, or key: the route ``switch_model`` resolved runs whole.
-        runtime.update(credential_pool=None, command=None, args=[],
+        runtime.update(credential_pool=None, credential_source=None, command=None, args=[],
                        api_key=result.api_key, base_url=result.base_url, api_mode=result.api_mode or None,
                        request_overrides=dict(result.request_overrides or {}),
                        capabilities=dict(result.runtime_capabilities or {}))
@@ -165,7 +196,7 @@ def one_turn_runtime(override, model, runtime_kwargs, config):
 # (CALLMAP §3.3 step 4): the transform-preview original, the billing descriptor and the turn's
 # last reasoning / preview flags.
 _RESULT_PASSTHROUGH = ('pre_transform_response', 'billing_block', 'last_reasoning', 'response_previewed',
-                       'response_transformed', 'turn_exit_reason')
+                       'response_transformed', 'turn_exit_reason', 'answer_kept')
 
 
 def classic_cli_turn(turn):

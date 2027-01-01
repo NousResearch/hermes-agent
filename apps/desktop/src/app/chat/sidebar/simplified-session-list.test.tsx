@@ -55,9 +55,9 @@ function mount(sessions: SessionInfo[], activeSessionId: null | string = null, b
 const idleMark = (container: HTMLElement) =>
   container.querySelector<HTMLElement>('.portal-row-mark[data-state="idle"]')!
 
-/** The innermost span of the settled mark — the element the session color paints. */
-const idleInk = (container: HTMLElement) =>
-  container.querySelector<HTMLElement>('.portal-row-mark[data-state="idle"] > span > span')!
+/** The bar the session color paints, beside whatever the state draws. */
+const colorBar = (container: HTMLElement) =>
+  container.querySelector<HTMLElement>('.portal-row-mark > [data-slot="session-color"]')!
 
 /** jsdom normalizes whatever color it is handed, so compare against that same form. */
 function painted(color: string) {
@@ -120,9 +120,11 @@ describe('the settled row mark', () => {
     expect(expected).not.toBe('')
 
     act(() => setSessionColorOverride(sessionPinId(session), SWATCH))
-    expect(idleInk(container).style.backgroundColor).toBe(expected)
+    expect(colorBar(container).style.backgroundColor).toBe(expected)
+    // A read chat still draws no dot: that is how an unread one looks (#171058).
+    expect(idleMark(container).childElementCount).toBe(1)
 
-    // Clearing drops the dot again.
+    // Clearing drops the bar again.
     act(() => setSessionColorOverride(sessionPinId(session), null))
     expect(idleMark(container).childElementCount).toBe(0)
   })
@@ -176,10 +178,10 @@ describe('the settled row mark', () => {
     setSessionColorOverride(sessionPinId(session), SWATCH)
     const { container } = mount([session])
 
-    expect(idleInk(container).style.backgroundColor).toBe(painted(SWATCH))
+    expect(colorBar(container).style.backgroundColor).toBe(painted(SWATCH))
   })
 
-  it('yields to a live semantic mark: an unread row keeps its own dot, not the session color', () => {
+  it('shows an unread colored row as both: its own unread dot, and the color bar beside it', () => {
     const session: SessionInfo = {
       ...makeCwdSession('/www/app', {
         connection_id: 'local',
@@ -197,11 +199,12 @@ describe('the settled row mark', () => {
     const mark = container.querySelector('.portal-row-mark')!
 
     expect(mark.getAttribute('data-state')).toBe('unread')
-    // SessionStatusDot owns this dot; the session color never overpaints it.
-    expect(mark.querySelector<HTMLElement>('[style*="background"]')).toBeNull()
+    // The state owns the dot; the session color never overpaints it.
+    expect(mark.querySelector<HTMLElement>('.portal-indicator-dot--unread')?.style.backgroundColor).toBe('')
+    expect(colorBar(container).style.backgroundColor).toBe(painted(SWATCH))
   })
 
-  it('HADESK-284: replaces the pulsing violet delegating mark with a dotted ring and Simple/Advanced label', () => {
+  it('HADESK-284: marks a delegating chat with a dotted ring and Simple/Advanced label', () => {
     const session = makeCwdSession('/www/app', {
       connection_id: 'local',
       id: 'sub-parent',
@@ -249,8 +252,6 @@ describe('the settled row mark', () => {
     expect(mark.getAttribute('data-state')).toBe('delegating')
     expect(mark.getAttribute('aria-hidden')).toBe('true')
     expect(mark.querySelector('[data-glyph="orbit"]')).not.toBeNull()
-    expect(mark.querySelector('.bg-violet-500')).toBeNull()
-    expect(row.querySelector('.arc-border.arc-row')).toBeNull()
     expect(row.querySelector('[data-slot="session-meta"]')?.textContent).toBe('2 running')
     expect(within(row).getByRole('button', { name: 'Waiting on subagents, 2 running' })).toBeTruthy()
 
@@ -263,7 +264,7 @@ describe('the settled row mark', () => {
 })
 
 describe('active running indicators (HADESK-284)', () => {
-  it('renders leading spinner + Working label with no running arc, distinct from unread', () => {
+  it('renders leading spinner + Working label, distinct from unread', () => {
     const running = makeCwdSession('/www/app', {
       connection_id: 'local',
       id: 'running-1',
@@ -290,13 +291,11 @@ describe('active running indicators (HADESK-284)', () => {
     const unreadRow = rows.find(row => row.textContent?.includes('Unread chat'))!
 
     expect(runningRow.dataset.working).toBe('true')
-    expect(runningRow.querySelector('.arc-border.arc-row')).toBeNull()
     expect(runningRow.querySelector('.portal-row-mark[data-state="working"] [data-glyph="spinner"]')).not.toBeNull()
     expect(runningRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Working')
     expect(within(runningRow).getByRole('button', { name: 'Running chat, Working' })).toBeTruthy()
 
     expect(unreadRow.dataset.working).toBeUndefined()
-    expect(unreadRow.querySelector('.arc-border.arc-row')).toBeNull()
     expect(unreadRow.querySelector('.portal-row-mark[data-state="unread"] [data-glyph="dot"]')).not.toBeNull()
     expect(within(unreadRow).getByRole('button', { name: 'Unread chat, Finished — unread' })).toBeTruthy()
 
@@ -305,7 +304,7 @@ describe('active running indicators (HADESK-284)', () => {
     expect(runningRow.querySelector('[data-glyph="spinner"]')).toBeNull()
   })
 
-  it('renders Simple/Advanced labels for needs-input and background without any border arc', () => {
+  it('renders Simple/Advanced labels for needs-input and background', () => {
     const waiting = makeCwdSession('/www/app', {
       connection_id: 'local',
       id: 'wait-1',
@@ -335,66 +334,28 @@ describe('active running indicators (HADESK-284)', () => {
     const waitRow = rows.find(row => row.textContent?.includes('Waiting chat'))!
     const bgRow = rows.find(row => row.textContent?.includes('Background job chat'))!
 
-    expect(waitRow.querySelector('.arc-border.arc-row')).toBeNull()
     expect(
       waitRow.querySelector('.portal-row-mark[data-state="needs-input"] .portal-indicator-dot--attention')
     ).not.toBeNull()
     expect(waitRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Needs you')
 
-    expect(bgRow.querySelector('.arc-border.arc-row')).toBeNull()
     expect(bgRow.querySelector('.portal-row-mark[data-state="background"] [data-glyph="orbit"]')).not.toBeNull()
-    expect(bgRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Running')
+    expect(bgRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Working')
 
     // A running row's accessible name repeats its status label; a waiting one says what every
     // status dot says.
     expect(within(waitRow).getByRole('button', { name: 'Waiting chat, Needs your input' })).toBeTruthy()
-    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Running' })).toBeTruthy()
+    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Working' })).toBeTruthy()
 
     act(() => setInterfaceMode('advanced'))
     expect(waitRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe(
       'Needs input'
     )
     expect(bgRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe(
-      'Background job'
+      'Working'
     )
     expect(within(waitRow).getByRole('button', { name: 'Waiting chat, Needs your input' })).toBeTruthy()
-    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Background job' })).toBeTruthy()
-  })
-
-  it('names a delegating row by the count its status label shows', () => {
-    const delegating = makeCwdSession('/www/app', {
-      connection_id: 'local',
-      id: 'deleg-1',
-      profile: 'default',
-      title: 'Delegating chat'
-    })
-
-    $sessions.set([delegating])
-    publishSessionState('rt-deleg-1', { ...createClientSessionState('deleg-1'), busy: false })
-    $subagentsBySession.set({
-      'rt-deleg-1': [1, 2].map(n => ({
-        filesRead: [],
-        filesWritten: [],
-        goal: `Audit ${n}`,
-        id: `audit-${n}`,
-        parentId: null,
-        startedAt: n,
-        status: 'running' as const,
-        stream: [],
-        taskCount: 2,
-        taskIndex: n - 1,
-        updatedAt: n + 1
-      }))
-    })
-
-    const { container } = mount([delegating])
-    const row = container.querySelector<HTMLElement>('.portal-session-row')!
-
-    expect(row.querySelector('[data-slot="session-meta"]')?.textContent).toBe('2 running')
-    expect(within(row).getByRole('button', { name: 'Delegating chat, 2 running' })).toBeTruthy()
-
-    act(() => setInterfaceMode('advanced'))
-    expect(within(row).getByRole('button', { name: 'Delegating chat, 2 subagents' })).toBeTruthy()
+    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Working' })).toBeTruthy()
   })
 
   it('opens the subagent hover/focus popover only for chats with running subagents and supports Escape', () => {
@@ -481,6 +442,11 @@ describe('active running indicators (HADESK-284)', () => {
       act(() => vi.advanceTimersByTime(400))
       expect(screen.queryByRole('tooltip')).toBeNull()
 
+      // The popover covers the row's overflow tooltip, so a truncated title rides along in it.
+      const delegatedTitle = delegatedRow.querySelector<HTMLElement>('[data-slot="session-title"]')!
+      Object.defineProperty(delegatedTitle, 'scrollWidth', { configurable: true, value: 400 })
+      Object.defineProperty(delegatedTitle, 'clientWidth', { configurable: true, value: 120 })
+
       // Delegated working chat opens after the ~280ms hover delay in Simple mode.
       fireEvent.mouseEnter(delegatedRow)
       act(() => vi.advanceTimersByTime(100))
@@ -489,6 +455,7 @@ describe('active running indicators (HADESK-284)', () => {
 
       const popover = screen.getByRole('tooltip')
       expect(popover.textContent).toContain('Writing reply · 1 task running')
+      expect(popover.querySelector('.portal-subagent-popover-title')?.textContent).toBe('Refactor auth middleware')
       expect(popover.textContent).toContain('Checking contrast on 14 screens')
       expect(popover.textContent).toContain('Done item')
       expect(popover.textContent).not.toContain('contrast-audit')
@@ -509,7 +476,7 @@ describe('active running indicators (HADESK-284)', () => {
       expect(screen.queryByRole('tooltip')).toBeNull()
 
       // Keyboard focus opens with zero delay and sets aria-describedby.
-      const rowButton = within(delegatedRow).getByRole('button', { name: 'Refactor auth middleware, Working' })
+      const rowButton = within(delegatedRow).getByRole('button', { name: 'Refactor auth middleware, 1 subagent' })
       fireEvent.focus(rowButton)
       const focusedPopover = screen.getByRole('tooltip')
       expect(rowButton.getAttribute('aria-describedby')).toBe(focusedPopover.id)
@@ -602,7 +569,7 @@ describe('active running indicators (HADESK-284)', () => {
           el.textContent?.includes(`Chat ${id}`)
         )!
 
-        return { row, rowButton: within(row).getByRole('button', { name: `Chat ${id}, Working` }) }
+        return { row, rowButton: within(row).getByRole('button', { name: new RegExp(`^Chat ${id}, \\d+ running$`) }) }
       }
 
       return { controls, rowOf }
@@ -824,8 +791,6 @@ describe('active running indicators (HADESK-284)', () => {
     act(() => publishSessionState('rt-type-1', { ...createClientSessionState('type-1'), busy: true, needsInput: true }))
     const transitioning = container.querySelector('.portal-type-slot.is-transitioning')
     expect(transitioning).not.toBeNull()
-    expect(transitioning?.querySelectorAll('.portal-type-old .portal-type-ch').length).toBe('Working'.length)
-    expect(transitioning?.querySelectorAll('.portal-type-new .portal-type-ch').length).toBe('Needs you'.length)
 
     // With animations paused / reduced motion, the transition swaps immediately with no letter spans.
     document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
@@ -964,7 +929,7 @@ describe('the full-title tooltip on truncated chat rows', () => {
     )
   }
 
-  it('shows the whole title after a settled hover once the row title is truncated', () => {
+  it('shows a truncated title in full beside the row, not over the row above', () => {
     vi.useFakeTimers()
     mountRow()
 
@@ -977,50 +942,9 @@ describe('the full-title tooltip on truncated chat rows', () => {
       vi.advanceTimersByTime(400)
     })
 
-    expect(screen.getByRole('tooltip').textContent).toContain(longTitle)
-  })
-
-  it('stays quiet when the title already fits the row', () => {
-    vi.useFakeTimers()
-    mountRow()
-
-    const title = screen.getByText(longTitle)
-
-    setWidths(title, 140, 140)
-
-    act(() => {
-      fireEvent.pointerEnter(title)
-      vi.advanceTimersByTime(400)
-    })
-
-    expect(screen.queryByRole('tooltip')).toBeNull()
-  })
-
-  it('opens on keyboard focus without waiting for the hover delay', () => {
-    mountRow()
-
-    const title = screen.getByText(longTitle)
-
-    setWidths(title, 480, 140)
-
-    // A real Tab puts the document in keyboard modality before focus lands on
-    // the row button; `focusin` then bubbles into the title span. jsdom never
-    // matches `:focus-visible`, so state the ring Chromium would paint.
-    fireEvent.keyDown(title, { key: 'Tab' })
-
-    const rowButton = screen.getByRole('button', { name: longTitle })
-    const nativeMatches = rowButton.matches.bind(rowButton)
-
-    Object.defineProperty(rowButton, 'matches', {
-      configurable: true,
-      value: (selector: string) => (selector === ':focus-visible' ? true : nativeMatches(selector))
-    })
-
-    act(() => {
-      rowButton.focus()
-    })
-
-    expect(screen.getByRole('tooltip').textContent).toContain(longTitle)
+    const tip = screen.getByRole('tooltip')
+    expect(tip.textContent).toContain(longTitle)
+    expect(tip.closest('[data-slot="tooltip-content"]')!.getAttribute('data-side')).toBe('right')
   })
 
   it('keeps row activation and its context menu working beneath the title tooltip', () => {
@@ -1037,66 +961,5 @@ describe('the full-title tooltip on truncated chat rows', () => {
 
     fireEvent.contextMenu(title)
     expect(screen.getByRole('menu')).toBeTruthy()
-  })
-})
-
-describe('branched chat markers (HADESK-585)', () => {
-  const parent = makeCwdSession('/repo/app', {
-    connection_id: 'local',
-    id: 'parent',
-    last_active: 300,
-    profile: 'default',
-    source: 'desktop',
-    title: 'Plan a long weekend in Lisbon'
-  })
-  const branch = makeCwdSession('/repo/app', {
-    _branched_from: 'parent',
-    connection_id: 'local',
-    id: 'branch',
-    last_active: 290,
-    parent_session_id: 'parent',
-    profile: 'default',
-    source: 'desktop',
-    title: 'Make day 2 a beach day'
-  })
-  const normal = makeCwdSession('/repo/app', {
-    connection_id: 'local',
-    id: 'normal',
-    last_active: 200,
-    profile: 'default',
-    source: 'desktop',
-    title: 'Unrelated chat'
-  })
-
-  it('draws one decorative 16px-slot arrow inside a branch row and none on parent or normal rows', () => {
-    const { container } = mount([parent, branch, normal])
-    const branchRow = container.querySelector('[data-branch-row="true"]')!
-
-    expect(branchRow.querySelectorAll('[data-slot="branch-arrow"]')).toHaveLength(1)
-
-    const arrow = branchRow.querySelector('[data-slot="branch-arrow"]')
-
-    expect(arrow?.getAttribute('aria-hidden')).toBe('true')
-    expect(arrow?.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
-    expect(arrow?.querySelector('svg')?.getAttribute('width')).toBe('10')
-    expect(arrow?.querySelector('svg')?.getAttribute('height')).toBe('11')
-
-    expect(
-      screen.getByRole('button', { name: 'Plan a long weekend in Lisbon' }).querySelector('[data-slot="branch-arrow"]')
-    ).toBeNull()
-    expect(
-      screen.getByRole('button', { name: 'Unrelated chat' }).querySelector('[data-slot="branch-arrow"]')
-    ).toBeNull()
-  })
-
-  it('keeps the arrow on a selected branch and announces the parent', () => {
-    const { container } = mount([parent, branch, normal], 'branch')
-    const branchRow = container.querySelector('[data-branch-row="true"]')!
-
-    expect(branchRow.querySelector('[data-slot="branch-arrow"]')).toBeTruthy()
-    expect(branchRow.querySelector('.portal-session-row')?.getAttribute('aria-current')).toBe('page')
-    expect(
-      screen.getByRole('button', { name: 'Make day 2 a beach day, branch of Plan a long weekend in Lisbon' })
-    ).toBeTruthy()
   })
 })

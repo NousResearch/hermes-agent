@@ -67,7 +67,7 @@ def test_refusal_after_merge_preserves_the_unanswered_user(tmp_path, monkeypatch
                 stream_callback=None, persist_user_message=None, restore_or_build_system_prompt=lambda *a, **k: None,
                 install_safe_stdio=lambda: None, sanitize_surrogates=lambda s: s,
                 summarize_user_message_for_log=lambda _m: "ask", set_session_context=lambda _sid: None,
-                set_current_write_origin=lambda _o: None, ra=lambda: SimpleNamespace(_set_interrupt=lambda *a, **k: None))
+                set_current_write_origin=lambda _o: None)
             repair_message_sequence(agent, ctx.messages)
             idx = turn_row_index(ctx.messages, agent._current_turn_message_uid)
             assert idx == 0 and "refused" in ctx.messages[idx]["content"]
@@ -83,7 +83,7 @@ def _corpus_turn(data: st.DataObject):
     from datetime import datetime
 
     from agent.completion_notices.rendering import format_process_notification
-    from agent.conversation_compression_scaffolding import close_todo_snapshot
+    from agent.compaction._scaffolding import close_todo_snapshot
     from agent.prompt_builder import steer_user_row
     from gateway.run_inbound import GatewayInboundMixin, MessageEvent, Platform, SessionSource
     from gateway.run_turn_prepare import GatewayTurnPrepareMixin
@@ -145,20 +145,20 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
     import copy
     import json
 
-    from agent.conversation_compression import _fold_todo_snapshot
+    from agent.compaction.conversation_compression import _fold_todo_snapshot
     from agent.message_metadata import append_message
     from agent.prompt_builder import steer_user_row
     from agent.session_persistence import _db_flush_row
     from agent.turn_context import (
         _bind_turn_identity, _reset_per_turn_agent_state, _stage_turn_user_message, export_current_turn_boundary,
     )
-    from agent.turn_context_compaction import _reanchor
+    from agent.compaction.turn.preflight_flow import _reanchor
     from agent.turn_finalizer import _close_transcript_tail
     from agent.turn_identity_projection import compress_keeping_turn
     from agent.turn_iteration_prep import prepare_iteration
     from gateway.platforms.api_server_turn_boundary import response_turn_start_index
     from persistence_assembly import close_stores_under
-    from session_rules.results import compact_result
+    from session_rules.results import LIVE_TURN_KEYS, compact_result
     from session_rules.turns import mint_uid, repair_message_sequence
     from tools.todo_tool import TodoStore
 
@@ -167,7 +167,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
                     if uid in (m.get("message_uid"), *(m.get("_absorbed_message_uids") or ()))), default=-1)
 
     def plain(rows):
-        return [{k: v for k, v in m.items() if k not in ("_merged_turn_spans", "_turn_token")} for m in rows]
+        return [{k: v for k, v in m.items() if k not in LIVE_TURN_KEYS} for m in rows]
 
     with TemporaryDirectory() as home, pytest.MonkeyPatch.context() as monkeypatch:
         agent = _agent(Path(home), monkeypatch)
@@ -313,8 +313,8 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
     import functools
     import threading
 
-    from agent.compression_facade import _CommitFenceRegistration, _run_under_progress_timeout
-    from agent.conversation_compression import CompressionCommitFence, compress_context
+    from agent.compaction.turn.runtime_bridge import _CommitFenceRegistration, _run_under_progress_timeout
+    from agent.compaction.conversation_compression import CompressionCommitFence, compress_context
     from concurrent.futures import ThreadPoolExecutor
 
     from agent.agent_runtime_helpers import apply_pending_steer_to_tool_results
@@ -446,8 +446,7 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
                         stream_callback=None, persist_user_message=None, restore_or_build_system_prompt=lambda *a, **k: None,
                         install_safe_stdio=lambda: None, sanitize_surrogates=lambda s: s,
                         summarize_user_message_for_log=lambda _m: "ask", set_session_context=lambda _sid: None,
-                        set_current_write_origin=lambda _o: None,
-                        ra=lambda: SimpleNamespace(_set_interrupt=lambda *a, **k: None))
+                        set_current_write_origin=lambda _o: None)
                     msgs, idx = ctx.messages, ctx.current_turn_user_idx
 
                     def wire():

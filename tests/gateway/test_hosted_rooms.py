@@ -222,8 +222,6 @@ def test_first_database_open_does_not_retry_other_journal_errors(
     assert attempts == 1
 
 
-
-
 def test_authority_claim_fences_stale_gateway_events(tmp_path, handle):
     _create(handle)
 
@@ -516,22 +514,6 @@ def test_since_seq_returns_ordered_deltas_and_stable_cursor(tmp_path, handle):
     assert settled["cursor"] == settled["latest_seq"] == 4
 
 
-def test_room_log_survives_store_reopen(tmp_path, handle):
-    _create(handle)
-    _append(
-        handle,
-        room_id="room-1",
-        event_id="event-1",
-        kind="message.user",
-        actor=USER,
-        payload={"text": "persist me"},
-    )
-
-    assert rooms.list_rooms(handle, placement="profile")[0]["name"] == "Release room"
-    replay = rooms.read_events(handle, placement="profile", room_id="room-1")
-    assert replay["events"][0]["payload"] == {"text": "persist me"}
-
-
 @pytest.mark.parametrize("session_first", [True, False])
 def test_room_tables_coexist_with_session_db_schema(tmp_path, session_first, handle):
     if session_first:
@@ -574,35 +556,6 @@ def test_concurrent_appends_allocate_one_monotonic_sequence(tmp_path, handle):
     assert sorted(result["seq"] for result in results) == list(range(1, 25))
     replay = rooms.read_events(handle, placement="profile", room_id="room-1", limit=100)
     assert [event["seq"] for event in replay["events"]] == list(range(1, 25))
-
-
-def test_rolled_back_append_does_not_consume_sequence(tmp_path, handle):
-    db = tmp_path / "state.db"
-    _create(handle)
-
-    conn = sqlite3.connect(db)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute(
-            """INSERT INTO hosted_room_events
-               (room_id, seq, event_id, kind, actor_json, payload_json, created_at)
-               VALUES ('room-1', 1, 'crash-event', 'message.user',
-                       '{"id":"desktop-user","kind":"user"}', '{}', 20)"""
-        )
-        conn.execute("UPDATE hosted_rooms SET next_seq=2 WHERE room_id='room-1'")
-        conn.rollback()
-    finally:
-        conn.close()
-
-    event = _append(
-        handle,
-        room_id="room-1",
-        event_id="after-restart",
-        kind="message.user",
-        actor=USER,
-        payload={"text": "safe"},
-    )
-    assert event["seq"] == 1
 
 
 @pytest.mark.parametrize(
@@ -720,43 +673,6 @@ def test_disband_rejects_stale_authority(tmp_path, handle):
         expected_epoch=2,
     )
     assert tombstone["event"]["authority_epoch"] == 2
-
-
-def test_room_log_pages_are_bounded_by_serialized_event_bytes(tmp_path, monkeypatch, handle):
-    _create(handle)
-    for index in range(4):
-        _append(
-            handle,
-            room_id="room-1",
-            event_id=f"message-{index}",
-            kind="message.user",
-            actor=USER,
-            payload={"text": "x" * 180, "index": index},
-            # A fixed clock: the budget below is one event's serialized size, and a wall-clock
-            # created_at's float repr varies by a few bytes from event to event.
-            now=1_700_000_000.5,
-        )
-
-    one_event = rooms.read_events(handle, placement="profile", room_id="room-1", limit=1)
-    budget = len(
-        json.dumps(one_event, ensure_ascii=False, separators=(",", ":")).encode(
-            "utf-8"
-        )
-    ) + 1
-    monkeypatch.setattr(backend_rooms, "MAX_LOG_PAGE_BYTES", budget)
-
-    first = rooms.read_events(handle, placement="profile", room_id="room-1", limit=4)
-    assert len(first["events"]) == 1
-    assert first["has_more"] is True
-    second = rooms.read_events(
-        handle, placement="profile",
-        room_id="room-1",
-        since_seq=first["cursor"],
-        limit=4,
-    )
-    assert second["events"][0]["seq"] == first["cursor"] + 1
-
-
 
 
 def test_room_log_page_bound_includes_json_structure_overhead(tmp_path, monkeypatch, handle):

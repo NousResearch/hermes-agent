@@ -20,13 +20,15 @@ from agent.credential_pool import (
     STRATEGY_RANDOM, STRATEGY_LEAST_USED, PooledCredential, _codex_principal_identity,
     _exhausted_until, _normalize_custom_pool_name, get_pool_strategy, label_from_token, list_custom_pool_providers,
     load_pool)
+from agent.credential_pool.entries import _signed_out_on_request
 from agent.credential_pool_admin import CredentialNotSavedError
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth import PROVIDER_REGISTRY
 from hermes_cli.auth_error_copy import SignInCopyError, sign_in_failure_lines
 from hermes_cli.auth_plugin_providers import (
     canonical_registry_rows, dispatch_plugin_auth, is_refreshable_oauth_provider, plugin_missing_auth_handler_error)
-from hermes_constants import OPENROUTER_BASE_URL
+from hermes_cli.login_inheritance import reads_default_profile_login
+from hermes_constants import OPENROUTER_BASE_URL, get_hermes_home, profile_name_for_home
 from hermes_cli.secret_prompt import masked_secret_prompt
 
 
@@ -614,6 +616,13 @@ def _is_free_tier_entry(entry) -> bool:
     return is_guest_state(getattr(entry, "extra", None))
 
 
+def _print_default_profile_login(provider: str) -> None:
+    """Say when the login shown is the default profile's: requests here run, and bill, on that account."""
+    if reads_default_profile_login(provider):
+        name = profile_name_for_home(get_hermes_home()) or "<profile>"
+        print(f"  inherited from the default profile; `hermes -p {name} auth add {provider}` gives this profile its own")
+
+
 def auth_list_command(args) -> None:
     provider_filter = _typed_provider(getattr(args, "provider", "") or "", listed=True)
     if provider_filter:
@@ -638,6 +647,7 @@ def auth_list_command(args) -> None:
             print()
             continue
         print(f"{provider} ({len(entries)} credentials):")
+        _print_default_profile_login(provider)
         for idx, entry in enumerate(entries, start=1):
             marker = "← " if current is not None and entry.id == current.id else "  "
             status = _format_exhausted_status(entry)
@@ -786,6 +796,9 @@ def auth_refresh_command(args) -> None:
     refreshed = pool.try_refresh_matching(credential_id=matched.id)
     if refreshed is None:
         after = next((e for e in pool.entries() if e.id == matched.id), None)
+        if after is not None and _signed_out_on_request(after):
+            raise SystemExit(f"{provider} credential #{index} ({matched.label}) was signed out on request. "
+                             f"Put it back in rotation with `hermes auth reset {provider} {index}`.")
         label = PROVIDER_REGISTRY[provider].name if provider in PROVIDER_REGISTRY else provider
         state = ("it was removed from the pool" if after is None
                  else "the saved session is no longer valid")
@@ -832,6 +845,7 @@ def auth_status_command(args) -> None:
             _print_external_login_notice()
         return
     print(f"{provider}: logged in")
+    _print_default_profile_login(provider)
     for key in ("auth_type", "client_id", "redirect_uri", "scope", "expires_at", "api_base_url"):
         value = status.get(key)
         if value:
@@ -1038,7 +1052,7 @@ def _interactive_add() -> None:
 def _interactive_remove() -> None:
     provider = _pick_provider("Provider to remove credential from", prefer_stored_pool=True)
     pool = load_pool(provider)
-    if not pool.has_credentials():
+    if not pool.entries():
         print(f"No credentials for {provider}.")
         return
     for i, e in enumerate(pool.entries(), 1):

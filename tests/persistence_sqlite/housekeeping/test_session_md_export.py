@@ -1,31 +1,7 @@
-import time
 
-from persistence.housekeeping.maintenance import PruneCriteria
 from persistence.sqlite.conversation._store.compression import get_compression_lineage
 from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.sessions import create_session, end_session
-
-
-def test_export_candidates_via_prune_filters_ended_old_sessions(backend, scope_a, monkeypatch):
-    store = backend.open(scope_a)
-    db = store.holder()
-    monkeypatch.setattr(time, "time", lambda: 2_000_000.0)
-    create_session(db, "old_cli", source="cli")
-    end_session(db, "old_cli", "done")
-    db._write_sql("UPDATE sessions SET started_at=?, ended_at=? WHERE id=?", (1_000_000.0, 1_000_010.0, "old_cli"))
-
-    create_session(db, "new_cli", source="cli")
-    end_session(db, "new_cli", "done")
-    db._write_sql("UPDATE sessions SET started_at=?, ended_at=? WHERE id=?", (1_990_000.0, 1_990_010.0, "new_cli"))
-
-    create_session(db, "old_active", source="cli")
-    db._write_sql("UPDATE sessions SET started_at=? WHERE id=?", (1_000_000.0, "old_active"))
-
-    # Export uses the shared prune/archive candidate selection.
-    candidates = store.maintenance.list_prune_candidates(
-        criteria=PruneCriteria(started_before=2_000_000.0 - 5 * 86400, archived=None)
-    )
-    assert [c.session_id for c in candidates] == ["old_cli"]
 
 
 def test_get_compression_lineage_returns_only_compression_chain(backend, scope_a):

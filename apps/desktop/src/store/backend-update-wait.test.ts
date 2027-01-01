@@ -154,6 +154,32 @@ describe('backend update wait store (HADESK-425)', () => {
     expect($backendUpdateWait.get().waitingForIdle).toBe(false)
   })
 
+  it('stays "updating" through a 15 minute update whose marker a live process holds', async () => {
+    updateHermesMock.mockResolvedValue({ action_id: 'act-long', name: 'hermes-update', ok: true, pid: 100 })
+
+    const status = {
+      action_id: 'act-long',
+      exit_code: null as null | number,
+      lines: ['→ Building the Webapp renderer…'],
+      name: 'hermes-update',
+      pid: null,
+      running: true,
+      update_marker_held: true
+    }
+
+    getActionStatusMock.mockImplementation(async () => status)
+
+    const run = applyBackendUpdate()
+    await vi.advanceTimersByTimeAsync(15 * 60_000)
+
+    expect($backendUpdateApply.get()).toMatchObject({ applying: true, message: '→ Building the Webapp renderer…' })
+
+    Object.assign(status, { exit_code: 0, running: false })
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    expect((await run).ok).toBe(true)
+  })
+
   it('cancels a waiting update cleanly without triggering an error state', async () => {
     updateHermesMock.mockResolvedValue({
       action_id: 'act-cancel',

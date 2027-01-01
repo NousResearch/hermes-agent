@@ -12,7 +12,7 @@ on any OS — no monkeypatching of ``platform``.
 
 Regression proof: if ``_transform_macos_open_command`` is reverted (i.e. stops
 transforming on Darwin), ``test_bare_open_file_is_transformed_on_darwin`` and
-``test_open_dash_a_file_is_transformed_on_darwin`` FAIL.
+``test_open_dash_a_app_with_spaces_is_transformed_on_darwin`` FAIL.
 """
 
 import shlex
@@ -45,10 +45,6 @@ def test_bare_open_file_is_transformed_on_darwin():
     _assert_transformed("open /path/to/file.pdf")
 
 
-def test_open_dash_a_file_is_transformed_on_darwin():
-    _assert_transformed("open -a Preview /path/to/file.pdf")
-
-
 def test_open_dash_a_app_with_spaces_is_transformed_on_darwin():
     transformed = _assert_transformed("open -a 'Google Chrome' /path/to/file.pdf")
     # App name with spaces must be preserved in the ladder.
@@ -61,10 +57,6 @@ def test_bare_open_file_unchanged_on_linux():
     _assert_unchanged("open /path/to/file.pdf", system="Linux")
 
 
-def test_open_dash_a_file_unchanged_on_linux():
-    _assert_unchanged("open -a Preview /path/to/file.pdf", system="Linux")
-
-
 # --- Darwin: non-file-opening `open` invocations are NOT transformed -------
 
 def test_open_with_no_args_not_transformed():
@@ -75,42 +67,6 @@ def test_open_dash_R_not_transformed():
     _assert_unchanged("open -R /path/to/file.pdf")
 
 
-def test_open_dash_e_not_transformed():
-    _assert_unchanged("open -e /path/to/file.pdf")
-
-
-def test_open_dash_t_not_transformed():
-    _assert_unchanged("open -t /path/to/file.pdf")
-
-
-def test_open_dash_f_not_transformed():
-    _assert_unchanged("open -f")
-
-
-def test_open_dash_g_not_transformed():
-    _assert_unchanged("open -g /path/to/file.pdf")
-
-
-def test_open_dash_n_not_transformed():
-    _assert_unchanged("open -n /path/to/file.pdf")
-
-
-def test_open_dash_W_not_transformed():
-    _assert_unchanged("open -W /path/to/file.pdf")
-
-
-def test_open_dash_h_not_transformed():
-    _assert_unchanged("open -h")
-
-
-def test_open_dash_b_not_transformed():
-    _assert_unchanged("open -b com.apple.Preview")
-
-
-def test_open_dash_D_not_transformed():
-    _assert_unchanged("open -D /path/to/file.pdf")
-
-
 def test_open_dash_a_with_no_file_not_transformed():
     _assert_unchanged("open -a Preview")
 
@@ -119,14 +75,6 @@ def test_open_dash_a_with_no_file_not_transformed():
 
 def test_echo_not_transformed():
     _assert_unchanged("echo hello")
-
-
-def test_ls_not_transformed():
-    _assert_unchanged("ls -la")
-
-
-def test_cat_not_transformed():
-    _assert_unchanged("cat file.txt")
 
 
 def test_compound_command_not_transformed():

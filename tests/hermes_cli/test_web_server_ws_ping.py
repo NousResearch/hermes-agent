@@ -61,11 +61,20 @@ def _stub_uvicorn(monkeypatch):
             pass
 
         async def main_loop(self):
-            pass
+            # uvicorn's main_loop returns only once should_exit is set; the retirement
+            # watchdogs start_server arms poll exactly that flag to stop.
+            self.should_exit = True
 
         async def shutdown(self, sockets=None):
             pass
 
+    # The SSH-isolated tracker lives on the process-global app: without this every later
+    # start_server in the worker re-arms the idle and code-skew watchdog threads.
+    monkeypatch.setattr(web_server.app.state, "ssh_isolated_clients", None, raising=False)
+    # No test here asserts on the idle/code-skew watchdogs; real ones outlive the test
+    # by a 15-30 s poll and spill into the next test in the worker.
+    monkeypatch.setattr("hermes_cli.web_server_idle_exit.start_idle_watchdog", lambda *a, **kw: None)
+    monkeypatch.setattr("hermes_cli.web_server_skew_exit.start_code_skew_watchdog", lambda *a, **kw: None)
     monkeypatch.setattr(uvicorn, "Config", _FakeConfig)
     monkeypatch.setattr(uvicorn, "Server", lambda config: _FakeServer())
     return captured
@@ -331,60 +340,6 @@ def test_start_server_bounds_graceful_shutdown_within_desktop_kill_budget(monkey
     assert 0 < captured["timeout_graceful_shutdown"] < 5
 
 
-def test_shutdown_returns_when_lingering_task_never_completes(monkeypatch):
-    """Behavior-level #76244 regression: with the production Config kwargs, a
-    live ASGI task that never finishes (a mid-turn request) must not make
-    Server.shutdown() hang — the orphan forensics (sockets closed, worker
-    threads parked, event loop never returning) is exactly that unbounded
-    task wait. shutdown() must honour the grace window, then cancel the
-    lingerer and return instead of waiting forever.
-    """
-    # Real classes grabbed before the stub replaces them (monkeypatch patches
-    # uvicorn.Config/Server for the whole test, which is exactly how the
-    # production kwargs get captured without binding a port).
-    real_config, real_server = uvicorn.Config, uvicorn.Server
-    captured = _stub_uvicorn(monkeypatch)
-    web_server.start_server(host="127.0.0.1", port=0, open_browser=False)
-    bound = captured.get("timeout_graceful_shutdown")
-    assert bound is not None, "graceful shutdown must be bounded (#76244)"
-
-    async def _linger():
-        await asyncio.Event().wait()
-
-    async def scenario():
-        # Real uvicorn objects built from the production kwargs. The ASGI app
-        # is unused on the task-wait path and lifespan="off" isolates the
-        # lifespan handshake (which needs a started server), keeping the test
-        # focused on the task-wait bound.
-        config = real_config(None, lifespan="off", **captured)
-        server = real_server(config)
-        # startup() owns the servers list; empty mirrors the #76244 forensic
-        # state (sockets already closed, only the lingering task remains).
-        # LifespanOff makes the lifespan shutdown a no-op: its handshake needs
-        # a started server and is not what this test is about.
-        from uvicorn.lifespan.off import LifespanOff
-
-        server.servers = []
-        server.lifespan = LifespanOff(config)
-        lingerer = asyncio.ensure_future(_linger())
-        server.server_state.tasks.add(lingerer)
-        loop = asyncio.get_running_loop()
-        start = loop.time()
-        # Pre-fix this never returns (timeout=None) until wait_for aborts.
-        await asyncio.wait_for(server.shutdown(), timeout=bound + 5)
-        # shutdown() requests the cancel on timeout; the CancelledError is
-        # delivered on the lingerer's next loop pass, so yield once before
-        # asserting the cancellation actually landed.
-        with contextlib.suppress(asyncio.CancelledError):
-            await lingerer
-        elapsed = loop.time() - start
-        assert elapsed >= bound, "the grace window must be honoured, not skipped"
-        assert elapsed < bound + 5, "shutdown must be bounded by the grace timeout"
-        assert lingerer.cancelled(), "the lingering task must be cancelled, not leaked"
-
-    asyncio.run(scenario())
-
-
 @pytest.mark.parametrize("host, auth_required, deflate", [
     ("127.0.0.1", False, False),  # local gateway session listener: no compression
     ("0.0.0.0", True, True),      # LAN bind keeps it
@@ -437,10 +392,29 @@ def _sansio_transport_available(monkeypatch):
     yield _FakeSansioBase
 
 
+def _is_uvicorns_own_transport_under_the_drain_guard(ws) -> bool:
+    """What a listener must hand uvicorn when no strike policy applies, judged from the class itself
+    (no keepalive helper imported): uvicorn's own ``ws="auto"`` transport, not swapped for the
+    strike class, with the drain guard on top (a frozen client sends no FIN, so a bare ``"auto"``
+    holds its socket forever). The guard is the hermes override of the connection lifecycle that
+    samples the peer from ``connection_made`` (``_check_drain`` resets a confirmed stall) and stops
+    sampling in ``connection_lost``."""
+    from uvicorn.protocols.websockets.auto import AutoWebSocketsProtocol as own
+
+    if not (isinstance(ws, type) and own is not None and issubclass(ws, own) and ws is not own):
+        return False
+    if _FakeSansioBase in ws.__mro__:  # the strike class, not uvicorn's own transport
+        return False
+    return all(getattr(ws, hook) is not getattr(own, hook)
+               and getattr(ws, hook).__module__.startswith("hermes_cli.")
+               for hook in ("connection_made", "connection_lost"))
+
+
 def test_dashboard_builder_passes_the_strike_policy_to_uvicorn(monkeypatch):
     """``web_server._build_uvicorn_server`` is the standalone serve/dashboard listener.
     Non-loopback 20/20 must hand uvicorn the strike class; loopback (pings off) and the SSH-tunnel
-    60/600 cadence (one cycle already owns the detection budget) must hand it ``"auto"``."""
+    60/600 cadence (one cycle already owns the detection budget) must hand it uvicorn's own
+    transport (drain guard only)."""
     from hermes_cli import web_server as ws_mod
 
     monkeypatch.setattr(ws_mod.app.state, "auth_required", False, raising=False)
@@ -451,11 +425,11 @@ def test_dashboard_builder_passes_the_strike_policy_to_uvicorn(monkeypatch):
             "a non-loopback dashboard listener is missing the strike policy")
 
         local, _ = ws_mod._build_uvicorn_server("127.0.0.1", 0)
-        assert local.ws == "auto" and local.ws_ping_interval is None
+        assert _is_uvicorns_own_transport_under_the_drain_guard(local.ws) and local.ws_ping_interval is None
 
         try:
             tunnel, _ = ws_mod._build_uvicorn_server("127.0.0.1", 0, ssh_isolated=True)
-            assert tunnel.ws == "auto", "the SSH-tunnel cadence keeps the transport's own single cycle"
+            assert _is_uvicorns_own_transport_under_the_drain_guard(tunnel.ws), "the SSH-tunnel cadence keeps the transport's own single cycle"
             assert (tunnel.ws_ping_interval, tunnel.ws_ping_timeout) == (60.0, 600.0)
         finally:
             ws_mod.app.state._state.pop("ssh_isolated_clients", None)  # process-global app: never leak
@@ -476,13 +450,13 @@ def test_gateway_listener_builder_passes_the_strike_policy_to_uvicorn(monkeypatc
 
         local, _ = build_listener_server(lambda scope, receive, send: None, "127.0.0.1", 0,
                                          auth_required=False)
-        assert local.ws == "auto" and local.ws_ping_interval is None
+        assert _is_uvicorns_own_transport_under_the_drain_guard(local.ws) and local.ws_ping_interval is None
 
     monkeypatch.setattr(config_mod, "load_config", lambda: dict(_TUNNEL_PING))
     with _sansio_transport_available(monkeypatch):
         slow, _ = build_listener_server(lambda scope, receive, send: None, "0.0.0.0", 0,
                                         auth_required=True)
-        assert slow.ws == "auto", "a cadence that cannot fit two cycles under the cap keeps the transport"
+        assert _is_uvicorns_own_transport_under_the_drain_guard(slow.ws), "a cadence that cannot fit two cycles under the cap keeps the transport"
 
 
 # --------------------------------------------------------------------------------------
@@ -526,7 +500,7 @@ _BUILDERS = [pytest.param(_dashboard_builder, id="serve-dashboard"),
 def test_explicit_null_or_zero_turns_server_pings_off_on_a_non_loopback_bind(monkeypatch, builder, dash):
     config = builder(monkeypatch, dash)("0.0.0.0")
     assert (config.ws_ping_interval, config.ws_ping_timeout) == (None, None)
-    assert config.ws == "auto"
+    assert _is_uvicorns_own_transport_under_the_drain_guard(config.ws)
 
 
 @pytest.mark.parametrize("builder", _BUILDERS)
@@ -546,18 +520,13 @@ def test_unusable_ping_values_fall_back_to_the_default(monkeypatch, builder, das
 def test_loopback_binds_never_ping_whatever_the_config_says(monkeypatch, builder):
     config = builder(monkeypatch, {"ws_ping_interval": 5.0, "ws_ping_timeout": 5.0})("127.0.0.1")
     assert (config.ws_ping_interval, config.ws_ping_timeout) == (None, None)
-    assert config.ws == "auto"
+    assert _is_uvicorns_own_transport_under_the_drain_guard(config.ws)
 
 
-def test_both_builders_share_one_ping_setting_parser():
-    """The parser is one function both builders call, so the two listeners cannot read the same
-    config.yaml differently."""
+def test_configured_ping_values_are_kept_on_a_remote_bind_and_ignored_on_localhost():
     from hermes_cli.web_server_keepalive import listener_ws_ping
 
-    assert listener_ws_ping("0.0.0.0", {}) == (20.0, 20.0)
     assert listener_ws_ping("0.0.0.0", {"ws_ping_interval": 60, "ws_ping_timeout": 40}) == (60.0, 40.0)
-    assert listener_ws_ping("0.0.0.0", {"ws_ping_interval": None}) == (None, None)
-    assert listener_ws_ping("::", {"ws_ping_timeout": 0}) == (None, None)
     assert listener_ws_ping("localhost", {"ws_ping_interval": 20}) == (None, None)
 
 

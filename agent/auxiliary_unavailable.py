@@ -73,7 +73,7 @@ def format_local_reset(epoch: float) -> str:
     return safe_strftime(datetime.fromtimestamp(epoch).astimezone(), "%Y-%m-%d %H:%M %Z")
 
 
-def pool_cooldown_message(provider_id: str, *, rate_limited_only: bool = False) -> Optional[str]:
+def pool_cooldown_message(provider_id: str, *, rate_limited_only: bool = False, entries: Optional[list] = None) -> Optional[str]:
     """The "all N credentials … are cooling down" error when the provider's pool is fully benched.
 
     ``resolve_provider_client()`` returns ``None`` both when no credential exists and when every
@@ -82,16 +82,18 @@ def pool_cooldown_message(provider_id: str, *, rate_limited_only: bool = False) 
     merely rate-limited (#56810). Read the persisted pool state (no seeding, no writes) and name
     the cooldown and its reset time instead; ``None`` when the pool is empty or a credential is
     usable (the caller keeps the missing-credential diagnostic). *rate_limited_only*: also ``None``
-    unless every live bench is a 429, so an auth or billing bench keeps its own remedy.
+    unless every live bench is a 429, so an auth or billing bench keeps its own remedy. *entries*: only those
+    stored for the address in use, when the provider has keys for several.
     """
     from agent.credential_pool import STATUS_DEAD, PooledCredential, _exhausted_until
+    from agent.credential_pool_selection import rows_for_publisher
     from hermes_cli.auth import read_credential_pool
 
-    entries = []
+    here = "" if entries is None else " for this address"
     with contextlib.suppress(Exception):
-        entries = [PooledCredential.from_dict(provider_id, e)
+        entries = entries if entries is not None else [PooledCredential.from_dict(provider_id, e)
                    for e in read_credential_pool(provider_id) if isinstance(e, dict)]
-    live = [e for e in entries if e.last_status != STATUS_DEAD]
+    live = [e for e in rows_for_publisher(provider_id, entries or []) if e.last_status != STATUS_DEAD]
     if not live or (rate_limited_only and any(e.last_error_code != 429 for e in live)):
         return None
     now = time.time()
@@ -101,8 +103,8 @@ def pool_cooldown_message(provider_id: str, *, rate_limited_only: bool = False) 
     if len(resets) != len(live):
         return None
     when = format_local_reset(min(resets))
-    which = ("its only credential is" if len(live) == 1
-             else f"all {len(live)} credentials are")
+    which = (f"its only credential{here} is" if len(live) == 1
+             else f"all {len(live)} credentials{here} are")
     return (f"Provider '{provider_id}' is set in config.yaml but {which} cooling down after a "
             f"rate limit / quota error (429); the next one resets at {when}. Wait for the reset, "
             f"add another credential with `hermes auth add {provider_id}`, or switch to a "
@@ -154,6 +156,7 @@ def pool_billing_message(
         PooledCredential,
         _exhausted_until,
     )
+    from agent.credential_pool_selection import rows_for_publisher
 
     entries: list = []
     with contextlib.suppress(Exception):
@@ -164,7 +167,7 @@ def pool_billing_message(
 
             entries = [PooledCredential.from_dict(provider_id, e)
                        for e in read_credential_pool(provider_id) if isinstance(e, dict)]
-    live = [e for e in entries if getattr(e, "last_status", None) != STATUS_DEAD]
+    live = [e for e in rows_for_publisher(provider_id, entries) if getattr(e, "last_status", None) != STATUS_DEAD]
     if not live:
         return None
     now = time.time()

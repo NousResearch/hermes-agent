@@ -7,7 +7,7 @@ compression-continuation chains.
 
 The ACP/editor ``session_id`` stays the stable public handle; when compression
 rotates the internal Hermes head, ``build_session_provenance`` exposes the
-previous/current internal ids and lineage root without parsing status text.
+current internal id and lineage root without parsing status text.
 """
 
 from __future__ import annotations
@@ -30,15 +30,12 @@ def _is_compression_end(row: Any) -> bool:
 
 
 def build_session_provenance(
-    persistence: Any, acp_session_id: str, current_hermes_session_id: str, *,
-    previous_hermes_session_id: Optional[str] = None,
+    persistence: Any, acp_session_id: str, current_hermes_session_id: str,
 ) -> Optional[dict[str, Any]]:
     """Build ``_meta.hermes.sessionProvenance`` for an ACP session.
 
     ``persistence`` is a storage interface handle. ``current_hermes_session_id`` is the live
-    internal id (``state.agent.session_id``); ``previous_hermes_session_id`` is
-    the id before the most recent turn, supplied by ``prompt()`` to flag a
-    rotation. Returns ``None`` if the session can't be read."""
+    internal id. Returns ``None`` if the session can't be read."""
     row = _get_row(persistence, current_hermes_session_id)
     if row is None:
         return None
@@ -63,26 +60,16 @@ def build_session_provenance(
     # A continuation is a session whose immediate parent ended with end_reason='compression'.
     is_continuation = bool(parent_id) and _is_compression_end(_get_row(persistence, parent_id))
 
-    provenance: dict[str, Any] = {
+    return {
         "acpSessionId": acp_session_id, "currentHermesSessionId": current_hermes_session_id,
         "rootHermesSessionId": root_id, "parentHermesSessionId": parent_id,
         "sessionKind": "continuation" if is_continuation else "root", "compressionDepth": compression_depth,
     }
-    if previous_hermes_session_id:
-        provenance["previousHermesSessionId"] = previous_hermes_session_id
-        if previous_hermes_session_id != current_hermes_session_id:
-            # The only mechanism that rotates the internal id mid-turn is
-            # compression-driven session splitting.
-            provenance["reason"] = "compression"
-            provenance["creatorKind"] = "compression"
-    return provenance
 
 
 def session_provenance_meta(
-    persistence: Any, acp_session_id: str, current_hermes_session_id: str, *,
-    previous_hermes_session_id: Optional[str] = None,
+    persistence: Any, acp_session_id: str, current_hermes_session_id: str,
 ) -> Optional[dict[str, Any]]:
     """Return a ready ``_meta`` payload: ``{"hermes": {"sessionProvenance": ...}}``."""
-    prov = build_session_provenance(persistence, acp_session_id, current_hermes_session_id,
-                                    previous_hermes_session_id=previous_hermes_session_id)
+    prov = build_session_provenance(persistence, acp_session_id, current_hermes_session_id)
     return None if prov is None else {"hermes": {"sessionProvenance": prov}}

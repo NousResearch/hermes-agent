@@ -49,11 +49,10 @@ class _StreamingTTSArming:
         return turn
 
 
-def _arm_turn(monkeypatch, requirements, sounddevice_factory=None):
+def _arm_turn(monkeypatch, requirements):
     """Arm a voice-tts turn and return ``(turn, sounddevice_probe)``.
 
-    ``sounddevice_factory`` replaces ``tts_tool._import_sounddevice``; the default
-    spy raises the same OSError the import raises on macOS (CoreAudio TCC prompt)
+    A spy replaces ``tts_tool._import_sounddevice``: it raises the same OSError the import raises on macOS (CoreAudio TCC prompt)
     and records that the arm gate called it at all — the gate must never call it,
     so the raise doubles as proof that arming does not depend on the import.
     """
@@ -65,7 +64,7 @@ def _arm_turn(monkeypatch, requirements, sounddevice_factory=None):
         probe.append(1)
         raise OSError("PaAlsa [ CoreAudio TCC media-library prompt ]")
 
-    monkeypatch.setattr(tts_tool, "_import_sounddevice", sounddevice_factory or _spy)
+    monkeypatch.setattr(tts_tool, "_import_sounddevice", _spy)
     monkeypatch.setattr(tts_tool, "check_tts_requirements", lambda: requirements)
 
     speaker_calls = []
@@ -101,18 +100,6 @@ def test_streaming_tts_arms_without_importing_sounddevice(monkeypatch):
     assert turn.use_streaming_tts is True, "streaming TTS must arm without a sounddevice probe"
     assert probe == [], "the arm gate must not probe sounddevice"
     assert spoke is True, "the TTS speaker thread must have been started"
-
-
-def test_streaming_tts_arms_with_a_plain_working_import_too(monkeypatch):
-    """The gate is import-agnostic in the other direction: where sounddevice
-    imports fine it still wires solely from check_tts_requirements()."""
-    turn, probe, _ = _arm_turn(
-        monkeypatch,
-        requirements=True,
-        sounddevice_factory=lambda: probe.append(1) or types.ModuleType("sounddevice"),
-    )
-    assert turn.use_streaming_tts is True
-    assert probe == [], "arming must come from check_tts_requirements() alone, never the probe"
 
 
 def test_streaming_tts_stays_off_when_provider_unavailable(monkeypatch):

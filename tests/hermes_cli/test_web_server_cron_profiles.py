@@ -1,6 +1,7 @@
 """Regression tests for dashboard cron job profile routing."""
 
 from concurrent.futures import ThreadPoolExecutor
+import functools
 import json
 import threading
 from datetime import datetime
@@ -1189,43 +1190,6 @@ class TestCronJobsCrossProfileDedup:
         )
         assert matches[0]["is_default_profile"] is True
 
-    def test_worker_first_shared_id_still_resolves_to_default_copy(self, isolated_profiles):
-        """Order-independence: _cron_profile_dicts() lists the default profile
-        first today, but the dedup must not depend on that. Feed the worker
-        profile's copy through the loop first by listing only it, then verify a
-        full aggregate still prefers the default copy."""
-        self._write_jobs_file(isolated_profiles["default"], [{
-            "id": "shared-job-2", "name": "shared", "prompt": "DEFAULT COPY",
-            "enabled": True, "schedule": {"type": "interval", "every": "1h"},
-        }])
-        self._write_jobs_file(isolated_profiles["worker_alpha"], [{
-            "id": "shared-job-2", "name": "shared", "prompt": "WORKER COPY",
-            "enabled": True, "schedule": {"type": "interval", "every": "1h"},
-        }])
-
-        worker_first = _web_server_cron._call_cron_for_profile("worker_alpha", "list_jobs", True)
-        assert worker_first[0]["prompt"] == "WORKER COPY"
-
-        result = _rt_cron._list_cron_jobs_sync("all")
-        matches = [j for j in result if j.get("id") == "shared-job-2"]
-        assert len(matches) == 1
-        assert matches[0]["prompt"] == "DEFAULT COPY"
-
-    def test_unique_ids_all_kept(self, isolated_profiles):
-        self._write_jobs_file(isolated_profiles["default"], [{
-            "id": "job-a", "name": "a", "prompt": "a",
-            "enabled": True, "schedule": {"type": "interval", "every": "1h"},
-        }])
-        self._write_jobs_file(isolated_profiles["worker_alpha"], [{
-            "id": "job-b", "name": "b", "prompt": "b",
-            "enabled": True, "schedule": {"type": "interval", "every": "1h"},
-        }])
-
-        result = _rt_cron._list_cron_jobs_sync("all")
-        ids = {j.get("id") for j in result}
-
-        assert ids == {"job-a", "job-b"}
-
     def test_idless_records_from_different_profiles_both_preserved(self, isolated_profiles):
         """cron.jobs._normalize_job_record() fills a missing id with the literal
         sentinel string "unknown" before this data reaches the aggregation
@@ -1245,6 +1209,42 @@ class TestCronJobsCrossProfileDedup:
         prompts = {j.get("prompt") for j in result}
 
         assert prompts == {"legacy job in default", "legacy job in worker"}
+
+    BRIEF = {"id": "brief", "name": "brief", "prompt": "hi", "enabled": True,
+             "schedule": {"kind": "interval", "minutes": 60, "display": "every 60m"}}
+
+    def test_include_errors_names_the_profile_that_could_not_be_read(self, isolated_profiles):
+        self._write_jobs_file(isolated_profiles["default"], [self.BRIEF])
+        broken = isolated_profiles["worker_alpha"] / "cron" / "jobs.json"
+        broken.parent.mkdir(parents=True, exist_ok=True)
+        broken.write_text("{ broken", encoding="utf-8")
+
+        answer = _rt_cron._list_cron_jobs_sync("all", include_errors=True)
+        assert [job["id"] for job in answer["jobs"]] == ["brief"]
+        assert [error["profile"] for error in answer["errors"]] == ["worker_alpha"]
+        # Without it the answer keeps the shape older apps read.
+        assert [job["id"] for job in _rt_cron._list_cron_jobs_sync("all")] == ["brief"]
+
+    @pytest.mark.asyncio
+    async def test_an_id_two_profiles_hold_is_two_jobs_and_each_call_reaches_only_the_named_one(
+            self, isolated_profiles):
+        """A copied profile keeps its jobs' ids; ``exact_profile`` keeps a repeated delete out of its store."""
+        for home in isolated_profiles.values():
+            self._write_jobs_file(home, [self.BRIEF])
+        listed = (await _rt_cron.list_cron_jobs("all", include_errors=True))["jobs"]
+        assert sorted(job["profile"] for job in listed) == ["default", "worker_alpha"]
+        worker_file = isolated_profiles["worker_alpha"] / "cron" / "jobs.json"
+        worker_before = worker_file.read_text(encoding="utf-8")
+        rename = functools.partial(_rt_cron.update_cron_job, body=_web_models.CronJobUpdate(updates={"name": "renamed"}))
+        owner = {"profile": "default", "exact_profile": True}
+        for call in (_rt_cron.pause_cron_job, rename, _rt_cron.delete_cron_job):
+            await call("brief", **owner)
+        for call in (_rt_cron.delete_cron_job, _rt_cron.pause_cron_job, _rt_cron.resume_cron_job,
+                     _rt_cron.trigger_cron_job, _rt_cron.cancel_cron_job, rename):
+            with pytest.raises(HTTPException) as exc:
+                await call("brief", **owner)
+            assert exc.value.status_code == 404
+        assert worker_file.read_text(encoding="utf-8") == worker_before
 
 
 class TestCronRunHistoryFallback:

@@ -58,7 +58,7 @@ def source(tmp_path, monkeypatch):
     git(checkout, "checkout", "-q", "--detach", installed)
     monkeypatch.setattr(main, "PROJECT_ROOT", checkout)
     monkeypatch.setattr("hermes_cli.config.get_project_root", lambda: checkout)
-    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda h: [])
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda h, *, strict=False: [])
     monkeypatch.setattr(update_cmd._commit, "preflight_refusal", lambda *a, **k: None)
     parser = argparse.ArgumentParser()
     build_update_parser(parser.add_subparsers(), cmd_update=main.cmd_update)

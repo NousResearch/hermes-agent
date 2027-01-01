@@ -12,19 +12,7 @@ import asyncio
 
 import pytest
 
-from gateway.config import Platform
-from gateway.session import SessionSource
-from gateway.wake import deliver_wake, adapter_supports_push
-
-
-class PushAdapter:
-    """Default adapter shape — no supports_async_delivery attribute."""
-
-    def __init__(self):
-        self.handled = []
-
-    async def handle_message(self, event):
-        self.handled.append(event)
+from gateway.wake import deliver_wake
 
 
 class ApiServerLikeAdapter:
@@ -38,19 +26,6 @@ class ApiServerLikeAdapter:
 
     async def handle_message(self, event):  # pragma: no cover — must NOT be hit
         raise AssertionError("non-push adapter must not receive handle_message wakes")
-
-
-def _source():
-    return SessionSource(
-        platform=Platform.TELEGRAM,
-        chat_id="chat-1",
-        chat_type="group",
-    )
-
-
-def test_adapter_supports_push_default_true():
-    assert adapter_supports_push(PushAdapter()) is True
-    assert adapter_supports_push(ApiServerLikeAdapter()) is False
 
 
 async def _serve(handler):
@@ -190,3 +165,38 @@ def test_persist_delegation_delivery_raises_without_db():
         ))
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender, stored", [("http wake", "notice"), ("served-profile wake", "notice"), ("client", "user")])
+async def test_a_wake_is_stored_as_a_notice_and_a_client_prompt_as_the_users(api, owner, sender, stored):
+    """An empty answer to a wake means "nothing to say", while a caller waits for one: the stored row must
+    tell them apart, though both wake routes enter through the API server like a client's request."""
+    import aiohttp
+    from gateway.session_results import execution_result
+
+    seen = []
+
+    async def handle(event):
+        seen.append(event.metadata["presentation"])
+        execution_result.get()["result"] = {"final_response": "ok"}
+        return "ok"
+
+    owner.runner._handle_message = handle
+    api._api_key = "test-local-key"
+    runner, api._port = await _serve(api._handle_chat_completions)
+    api._host = "127.0.0.1"
+
+    async def post():
+        async with aiohttp.ClientSession() as http, http.post(
+                f"http://127.0.0.1:{api._port}/v1/chat/completions",
+                headers={"Authorization": "Bearer test-local-key", "X-Hermes-Session-Id": "sid"},
+                json={"messages": [{"role": "user", "content": "hello"}]}) as resp:
+            assert resp.status == 200, await resp.text()
+
+    try:
+        await post()
+        if sender != "client":
+            await deliver_wake(api, text="process finished", session_id="sid",
+                               profile="builder" if sender == "served-profile wake" else None)
+    finally:
+        await runner.cleanup()
+    assert seen[-1] == stored and len(seen) == (1 if sender == "client" else 2)

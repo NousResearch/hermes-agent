@@ -13,11 +13,15 @@ from __future__ import annotations
 
 import asyncio
 import os
+import stat
 import threading
 import time
+from contextlib import suppress
+from pathlib import Path
 from typing import Optional
 from utils import atomic_json_write, read_json_or_empty
 
+INDEX_FILENAME = "rich_sent_index.json"
 _MAX_ENTRIES = 1000
 _MAX_TEXT_CHARS = 2000
 # ``atomic_json_write`` makes each WRITE atomic, not the load/merge/save triple.
@@ -30,7 +34,68 @@ _LOCK = threading.Lock()
 
 def _store_path() -> str:
     from hermes_constants import get_hermes_home  # honors the active profile override
-    return os.path.join(str(get_hermes_home()), "state", "rich_sent_index.json")
+    return os.path.join(str(get_hermes_home()), "state", INDEX_FILENAME)
+
+
+def _directory_index_mode(directory: os.stat_result) -> int:
+    """Owner-only, because the index holds message text, but readable to every account that can write to
+    *directory*: they all merge into one index (a shared HERMES_HOME, such as the NixOS module's), and an account
+    that cannot read it starts from an empty one, so its next write would drop all earlier entries."""
+    if directory.st_mode & (everyone := stat.S_IWOTH | stat.S_IXOTH) == everyone:
+        return 0o644
+    return 0o640 if directory.st_mode & (group := stat.S_IWGRP | stat.S_IXGRP) == group else 0o600
+
+
+def _hand_over_index(path: str, directory: os.stat_result, mode: int) -> bool:
+    """Root (``docker exec``, a root crontab) gives a new or root-owned index to the gateway's account: the owner of
+    the state directory, or of HERMES_HOME when root made that directory too. False when the file stays or becomes
+    root's (a link, no CAP_CHOWN) although the gateway may be another account."""
+    state_dir = os.path.dirname(path)
+    gateway = os.stat(state_dir)
+    if gateway.st_uid == 0 and (gateway.st_gid == 0 or mode == 0o600):
+        gateway = os.stat(os.path.dirname(state_dir))
+    with suppress(OSError):
+        # 0666: what is left at the process umask if the handover fails. The file is still empty here.
+        fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o666)
+        try:
+            index = os.fstat(fd)
+            if index.st_uid == 0 and index.st_nlink == 1:  # never re-own a file that also lives elsewhere
+                os.fchown(fd, gateway.st_uid, directory.st_gid if mode == 0o640 else gateway.st_gid)
+        finally:
+            os.close(fd)
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:  # a link to a file that is not there yet
+        return False
+    try:
+        index = os.fstat(fd)
+        if index.st_uid == 0:
+            return gateway.st_uid == 0 and not os.path.islink(path)
+        os.fchown(fd, index.st_uid, index.st_gid)  # the write replaces the file and has to put this owner back
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def claim_index_mode(path: str) -> int:
+    """The mode the index at *path* gets, after root handed it to the gateway's account. ``0644`` when that fails:
+    the gateway would read a narrowed file of root's as empty and drop its entries."""
+    directory = os.stat(os.path.dirname(os.path.realpath(path)))
+    mode = _directory_index_mode(directory)
+    if mode == 0o644:
+        return mode
+    root = getattr(os, "geteuid", lambda: 1)() == 0
+    if root and not _hand_over_index(path, directory, mode):
+        return 0o644
+    if mode == 0o640:
+        # Group read only helps the other accounts when the file has the directory's group. A write keeps the group
+        # of an existing index; a new file gets the writer's own group, or the directory's under setgid.
+        inherits = root or directory.st_mode & stat.S_ISGID or os.getegid() == directory.st_gid  # windows-footgun: ok -- folders are 0777 there
+        if not inherits or (os.path.exists(path) and os.stat(path).st_gid != directory.st_gid):
+            return 0o644
+    return mode
 
 
 def _update(chat_id, message_id, fields: dict) -> bool:
@@ -47,7 +112,8 @@ def _update(chat_id, message_id, fields: dict) -> bool:
             if len(data) > _MAX_ENTRIES:  # trim oldest by timestamp
                 for k, _ in sorted(data.items(), key=lambda kv: kv[1].get("ts", 0))[: len(data) - _MAX_ENTRIES]:
                     data.pop(k, None)
-            atomic_json_write(path, data, indent=None)  # see _LOCK
+            # An explicit mode also narrows a file an older release wrote at umask.
+            atomic_json_write(path, data, indent=None, mode=claim_index_mode(path))  # see _LOCK
         except Exception:
             return False
     return True

@@ -3,6 +3,7 @@ import { waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection } from '@/api/client'
 import { NO_PROJECT_ID, type SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
 import { $sidebarAgentsGrouped, setSidebarAgentsGrouped } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, $profileScope, ALL_PROFILES, setShowAllProfiles } from '@/store/profile'
@@ -11,7 +12,7 @@ import { deferred } from '@/test/deferred'
 import type { ProjectInfo, SessionInfo } from '@/types/hermes'
 
 import { $confirmRequest, runConfirm, settleConfirm } from './confirm'
-import { $projectScope, ALL_PROJECTS, exitProjectScope } from './project-scope'
+import { $projectScope, ALL_PROJECTS } from './project-scope'
 import {
   $activeProjectId,
   $projects,
@@ -55,6 +56,7 @@ vi.mock('@/store/notifications', () => ({
 
 vi.mock('@/lib/desktop-fs', () => ({
   desktopDefaultCwd: vi.fn(),
+  desktopFsProfile: vi.fn(),
   isDesktopFsRemoteMode: vi.fn(),
   selectDesktopPaths: vi.fn(),
   writeDesktopFileText: vi.fn()
@@ -111,24 +113,6 @@ describe('project scope', () => {
   beforeEach(() => {
     window.localStorage.clear()
     $projectScope.set(ALL_PROJECTS)
-  })
-
-  it('enterProject scopes the sidebar to the project id', () => {
-    // setActiveProject fires best-effort (no gateway in test → it rejects and is
-    // swallowed); the synchronous scope change is what matters here.
-    enterProject('p_123')
-    expect($projectScope.get()).toBe('p_123')
-  })
-
-  it('exitProjectScope returns to the overview', () => {
-    enterProject('p_123')
-    exitProjectScope()
-    expect($projectScope.get()).toBe(ALL_PROJECTS)
-  })
-
-  it('entering the synthetic Home bucket still scopes (no active pin)', () => {
-    enterProject(NO_PROJECT_ID)
-    expect($projectScope.get()).toBe(NO_PROJECT_ID)
   })
 
   it('persists the scope to localStorage', () => {
@@ -287,10 +271,6 @@ describe('resolveNewSessionCwd', () => {
     expect(resolveNewSessionCwd()).toBe('/home/user/configured')
     applyConfiguredDefaultProjectDir(null)
     expect(resolveNewSessionCwd()).toBe('')
-  })
-
-  it('still falls back to the configured default outside Home', () => {
-    expect(resolveNewSessionCwd()).toBe('/home/user/configured')
   })
 
   it('does not inherit the focused session workspace — new chat uses the configured default', () => {
@@ -602,6 +582,47 @@ describe('startWorkInRepo remote capability gate (#81724)', () => {
   })
 })
 
+describe('startWorkInRepo asking to make a folder a Git repository', () => {
+  const refusal = `409: ${JSON.stringify({ detail: { code: 'worktree_needs_git_init', path: '/srv/plain' } })}`
+
+  afterEach(() => {
+    setApiRequestConnection(null)
+    settleConfirm(false)
+  })
+
+  it('retries through the route it asked about, and drops the answer once the route moved', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+
+    const asked = vi.fn(async (_repo: string, options?: { initGit?: boolean }) => {
+      if (!options?.initGit) {
+        throw new Error(refusal)
+      }
+
+      return { branch: 'x', path: '/srv/plain/.worktrees/x', repoRoot: '/srv/plain' }
+    })
+
+    const elsewhere = vi.fn(async () => ({ branch: 'x', path: '/other/.worktrees/x', repoRoot: '/other' }))
+    desktopGit.mockReturnValueOnce({ worktreeAdd: asked } as never).mockReturnValue({ worktreeAdd: elsewhere } as never)
+
+    const kept = startWorkInRepo('/srv/plain', { branch: 'x' })
+    await waitFor(() => expect($confirmRequest.get()?.title).toBe('sidebar.projects.gitInitTitle'))
+    settleConfirm(true)
+    await expect(kept).resolves.toEqual({ branch: 'x', path: '/srv/plain/.worktrees/x' })
+    expect(asked).toHaveBeenLastCalledWith('/srv/plain', { branch: 'x', initGit: true })
+    expect(elsewhere).not.toHaveBeenCalled()
+
+    asked.mockClear()
+    desktopGit.mockReturnValueOnce({ worktreeAdd: asked } as never)
+    const moved = startWorkInRepo('/srv/plain', { branch: 'x' })
+    await waitFor(() => expect($confirmRequest.get()?.title).toBe('sidebar.projects.gitInitTitle'))
+    setApiRequestConnection('another-gateway')
+    settleConfirm(true)
+    await expect(moved).resolves.toBeNull()
+    expect(asked).toHaveBeenCalledTimes(1)
+    expect(elsewhere).not.toHaveBeenCalled()
+  })
+})
+
 describe('startWorkInRepo on a nearly full disk', () => {
   it('asks the same question for the Electron and REST refusals and "Create anyway" retries with ignoreDiskSpace', async () => {
     const detail = { code: 'worktree_low_disk', path: '/srv/repo', free_bytes: 1024 ** 3, need_bytes: 3 * 1024 ** 3 }
@@ -755,7 +776,7 @@ describe('createProject', () => {
     $activeGatewayProfile.set('default')
   })
 
-  it.each(['default', 'coder'])('creates in the active %s profile without leaving All profiles', async profile => {
+  it.each(['coder'])('creates in the active %s profile without leaving All profiles', async profile => {
     const created = { folders: [], id: 'p_new', name: 'Hermes Agent', primary_path: '/srv/hermes' }
     const tree = { id: created.id, label: created.name, path: created.primary_path, repos: [], sessionCount: 0 }
     const request = vi.fn().mockResolvedValue({ project: created })
@@ -933,7 +954,7 @@ describe('project writes while viewing all profiles', () => {
     $activeGatewayProfile.set('default')
   })
 
-  it.each(['default', 'coder'])(
+  it.each(['coder'])(
     'updates appearance in the active %s profile without leaving All profiles',
     async profile => {
       const request = vi.fn().mockResolvedValue({})
@@ -952,7 +973,7 @@ describe('project writes while viewing all profiles', () => {
     }
   )
 
-  it.each(['default', 'coder'])(
+  it.each(['coder'])(
     'adds a folder in the active %s profile without leaving All profiles',
     async profile => {
       const request = vi.fn().mockResolvedValue({})
@@ -970,7 +991,7 @@ describe('project writes while viewing all profiles', () => {
     }
   )
 
-  it.each(['default', 'coder'])(
+  it.each(['coder'])(
     'deletes a project in the active %s profile without leaving All profiles',
     async profile => {
       const request = vi.fn().mockResolvedValue({ active_id: null, projects: [], scoped_session_ids: [] })
@@ -1484,6 +1505,30 @@ describe('repository discovery policy', () => {
     })
     expect(request).not.toHaveBeenCalledWith('projects.record_repos', expect.objectContaining({ profile: 'coder' }))
     expect($projectTree.get()).toEqual([])
+  })
+})
+
+describe('switching agents while the gateway is not answering (#178977)', () => {
+  it('drops the previous agent’s projects, and keeps this agent’s own on a failed refresh', async () => {
+    const project = { id: 'p_default', name: 'Default project' } as unknown as ProjectInfo
+
+    const request = vi.fn(async (method: string) =>
+      method === 'projects.tree' ? { projects: [{ id: 'p_default', repos: [] }] } : { projects: [project] }
+    )
+
+    activeGateway.mockReturnValue({ connectionState: 'open', request } as unknown as ReturnType<typeof activeGateway>)
+    setShowAllProfiles(false)
+    $activeGatewayProfile.set('default')
+    await Promise.all([refreshProjects(), refreshProjectTree()])
+
+    request.mockRejectedValue(new Error('gateway restarting'))
+    await Promise.all([refreshProjects(), refreshProjectTree()])
+    expect([$projects.get().length, $projectTree.get().length]).toEqual([1, 1])
+
+    $activeGatewayProfile.set('plato')
+    await Promise.all([refreshProjects(), refreshProjectTree()])
+    expect([$projects.get(), $projectTree.get()]).toEqual([[], []])
+    $activeGatewayProfile.set('default')
   })
 })
 

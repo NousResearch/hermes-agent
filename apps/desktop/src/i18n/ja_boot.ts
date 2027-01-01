@@ -32,8 +32,17 @@ export const jaBoot = {
       gatewayConnectionLost: 'ゲートウェイへの接続が切断されました',
       gatewayConnectionLostDetail:
         'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
+      machineUpdating: machine => `${machine} の Hermes を更新しています`,
+      machineUpdatingDetail: '更新が終わるとチャットを再び開けます。Hermes は自動的に再接続します。',
+      gatewayStopped: machine => (machine ? `${machine} の Hermes は停止しています` : 'そのマシンの Hermes は停止しています'),
+      gatewayStoppedDetail: 'そのマシンで停止されたため、自動では再起動しません。チャットが必要なときに起動してください。',
+      startStoppedGateway: 'Hermes を起動',
       gatewaySignInRequired: 'ゲートウェイへのサインインが必要です',
+      machineSignedOut: machine => `${machine} からサインアウトしました`,
       ipcBridgeUnavailable: 'デスクトップ IPC ブリッジが利用できません。'
+    },
+    causes: {
+      savedState: 'このバージョンの Hermes は保存済みの作業の一部を読み取れないため、起動しませんでした。'
     },
     failure: {
       title: 'Hermes を起動できませんでした',
@@ -49,6 +58,8 @@ export const jaBoot = {
       back: '戻る',
       openLogs: 'ログを開く',
       repairHint: '修復はインストーラーを再実行します。新しいマシンでは数分かかる場合があります。',
+      savedStateGuide: '復旧ガイドを開く',
+      savedStateHint: '最近 Hermes を古いバージョンに戻した場合は、新しいバージョンを再インストールしてください。それ以外の場合は、ガイドに沿って更新前のチャットを復元してください。',
       remoteSignInHint: signInLabel =>
         `保存済みのリモートブラウザセッションからサインアウトし、${signInLabel}を開きます。代わりにバンドルされたバックエンドに切り替えるには「ローカルゲートウェイを使用」を選択してください。`,
       signOutAndSignIn: 'サインアウトして再サインイン',

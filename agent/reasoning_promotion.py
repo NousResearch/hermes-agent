@@ -16,6 +16,13 @@ _ANSWER_IN_REASONING_CAPABILITY = "answer_in_reasoning"
 _NEMOTRON_PARSER_MODEL_MARKER = "nemotron-3.5-lightning"
 
 
+def is_signed_thinking_block(block: Any) -> bool:
+    """Anthropic thinking (``thinking`` with a signature, ``redacted_thinking`` with data): a summary
+    written by a separate model, never the answer."""
+    return isinstance(block, dict) and block.get("type") in ("thinking", "reasoning", "redacted_thinking") and bool(
+        block.get("signature") or block.get("data"))
+
+
 def answer_in_reasoning_capability(agent: Any) -> bool:
     """True when the live route may return a clean-stop reasoning payload as the answer.
 

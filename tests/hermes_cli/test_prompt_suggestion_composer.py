@@ -46,8 +46,7 @@ def _drive(cli, script):
     from prompt_toolkit.layout import Layout
     from prompt_toolkit.output import DummyOutput
 
-    editor = cli._tui_build_input_area()
-    cli._input_area = editor
+    editor = cli._tui_build_input_area()  # production wiring; no test-only stub
 
     async def run():
         with create_pipe_input() as pipe:
@@ -158,33 +157,6 @@ def test_without_a_gateway_session_nothing_is_painted(cli, monkeypatch):
     assert SUGGESTED not in cli._tui_placeholder_text()
 
 
-def _drive_production(cli, script):
-    """Drive the composer with the production wiring — no test-only _input_area stub."""
-    from prompt_toolkit.application import Application
-    from prompt_toolkit.input import create_pipe_input
-    from prompt_toolkit.layout import Layout
-    from prompt_toolkit.output import DummyOutput
-
-    editor = cli._tui_build_input_area()  # production wiring; no test-only stub
-
-    async def run():
-        with create_pipe_input() as pipe:
-            app = Application(layout=Layout(editor), key_bindings=cli._tui_build_key_bindings(),
-                              input=pipe, output=DummyOutput())
-            app.key_processor.after_key_press += cli._backtrack_after_key_press
-            cli._app = app
-            painted = asyncio.Event()
-            app.after_render += lambda _: painted.set()
-            task = asyncio.create_task(app.run_async())
-            await asyncio.wait_for(painted.wait(), 3)
-            try:
-                await script(pipe, editor)
-            finally:
-                app.exit()
-                await task
-    asyncio.run(run())
-
-
 def test_right_moves_the_caret_with_a_pending_suggestion_and_a_draft(cli):
     """The filter must see the real draft; otherwise Right is swallowed (#173308)."""
     async def script(pipe, editor):
@@ -194,7 +166,7 @@ def test_right_moves_the_caret_with_a_pending_suggestion_and_a_draft(cli):
         pipe.send_text("\x1b[C")
         await _until(lambda: editor.buffer.cursor_position == 1)
         assert editor.text == "ab"
-    _drive_production(cli, script)
+    _drive(cli, script)
 
 
 def test_right_still_accepts_the_suggestion_on_the_empty_composer(cli):
@@ -206,4 +178,4 @@ def test_right_still_accepts_the_suggestion_on_the_empty_composer(cli):
         await _until(lambda: editor.text == SUGGESTED)
         assert editor.buffer.cursor_position == len(SUGGESTED)
         assert _sent(cli) == []
-    _drive_production(cli, script)
+    _drive(cli, script)

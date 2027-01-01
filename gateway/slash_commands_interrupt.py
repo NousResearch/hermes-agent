@@ -89,7 +89,7 @@ class GatewayInterruptCommandsMixin:
             if self._command_turn_admitted(replacement, quick_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 # Session authority: the durable row is admitted with intent='redirect', which
                 # claim_session_input picks before every already-queued row; those rows stay queued.
-                setattr(replacement, "_admit_intent", "redirect")
+                replacement._admit_intent = "redirect"  # ty: ignore[missing-attribute]  # read by SessionAuthority._admit_native
                 queued = await self._queue_command_turn(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     quick_key, event, replacement, adapter, ack
                 )

@@ -1,0 +1,21 @@
+name: fusen-comments
+title: fusen comments
+repo: https://github.com/souvikinator/fusen
+sha: f0ebe8de620b3b4cbe81ec5923a5f1ca93d8752c
+subdir: plugins/hermes
+version: "0.1.8"
+description: "An agent-agnostic, collaborative comment layer on top of artifacts and HTML reports. Hermes writes a page, fusen opens it in your browser, you and your team comment on it, and what you ask goes back to the chat. Portable Agent Plugins v1 package with one skill and no code. Disclosure — it needs the separate fusen program, which you install yourself and which the skill has Hermes run (fusen open, reply, list, comments and doctor); fusen keeps running in the background on your computer, asks GitHub for new versions unless FUSEN_NO_UPDATE_CHECK=1 is set, keeps a Cloudflare or GitHub login on your computer if you connect one, and sends a page elsewhere only when you share it."
+maintainer: souvikinator
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://getfusen.dev/hermes/
+platforms: [linux, macos]
+known_issues:
+  - "The plugin only teaches Hermes how to use fusen. Install fusen and run fusen install hermes, or your comments don't reach the chat."
+  - "Not related to the fusen entry, which is for sticky notes."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

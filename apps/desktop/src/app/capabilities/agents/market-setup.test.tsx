@@ -350,6 +350,49 @@ it('finishes install and approval when the plugin catalog moves in between', asy
   expect(posts()[2].body.installed_ref).toBe(ref)
 })
 
+it.each([
+  ['verify', ref, 'Restart required'],
+  ['approve', ref, 'Restart required'],
+  ['interrupted verify', ref, 'Check status before retrying'],
+  ['verify', 'c'.repeat(40), '1 of 1 set up'],
+  ['approve', 'c'.repeat(40), '1 of 1 set up']
+])('carries the %s outcome past a catalog move only to the same install (%s)', async (step, installed, shown) => {
+  const profile = 'copy-a'
+  const row: CatalogPluginReport = { ...plugin(profile), installed_ref: '' }
+  const ready = { status: 'ready', action: null, installed: true, enabled: true, ready: true, installed_ref: ref }
+  if (step === 'approve') {
+    Object.assign(row, ready, {
+      status: 'needs_consent',
+      action: 'review_capabilities',
+      ready: false,
+      plugin_key: 'scenes',
+      pending_capabilities: ['conversation.cards']
+    })
+  }
+  mount([profile], name => ({ ...setup(name), plugins: [{ ...row }] }))
+  simulateReview(() => Object.assign(row, ready))
+  check.mockImplementation(({ phase }) => {
+    if (phase === 'prepare') {
+      return { plugin: { ...row } }
+    }
+    Object.assign(row, ready, { pending_capabilities: [] })
+    const reply = { ...row, attempt: 'restart_required' }
+    Object.assign(row, { ref: 'b'.repeat(40), catalog_ref: 'b'.repeat(40), installed_ref: installed })
+    if (step === 'interrupted verify') {
+      throw new Error('Request timed out')
+    }
+    return { plugin: reply }
+  })
+  if (step === 'approve') {
+    await click('Configure')
+    await click('Approve & enable')
+  } else {
+    await click('Review plugin')
+    await click('Install')
+  }
+  await screen.findByText(shown)
+})
+
 function reopen(row: CatalogPluginReport, machine = connectionId) {
   cleanup()
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })

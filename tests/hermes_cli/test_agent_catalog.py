@@ -601,16 +601,12 @@ def test_feed_plugins_resolve_reviewed_metadata_and_removals(distribution, older
         "Official description",
         False,
     )
-    for change in (
-        {"ref": ""},
-        {"ref": "main"},
-        {"name": "unknown"},
-        {"required": "false"},
-    ):
+    for change in ({"ref": ""}, {"ref": "main"}, {"required": "false"}):
         assert (
             catalog.entry_from_mapping({**ENTRY, "plugins": [{**pin, **change}]})
             is None
         )
+    assert catalog.entry_from_mapping({**ENTRY, "plugins": [pin, pin]}) is None
     bare = catalog.entry_from_mapping({**ENTRY, "plugins": [{"name": "charts"}]})
     assert bare is not None and bare.plugins[0].required
     # A ref from an older feed stays readable after the catalog reviews another commit.
@@ -622,7 +618,7 @@ def test_feed_plugins_resolve_reviewed_metadata_and_removals(distribution, older
 
 
 @pytest.mark.parametrize(
-    "change", ["broken", "unknown_id", "duplicate", "script", "unlisted_plugin", "schedule"]
+    "change", ["broken", "unknown_id", "duplicate", "script", "recalled_plugin", "schedule"]
 )
 def test_invalid_distribution_never_falls_back_to_agent_yaml(
     distribution, change, monkeypatch
@@ -636,10 +632,9 @@ def test_invalid_distribution_never_falls_back_to_agent_yaml(
     path = distribution / "distribution.yaml"
     if change == "broken":
         path.write_text("[broken")
-    elif change == "unlisted_plugin":
-        manifest = json.loads(path.read_text())
-        manifest["plugins"] = [{"name": "unknown"}]
-        path.write_text(json.dumps(manifest))
+    elif change == "recalled_plugin":
+        removed = distribution.parents[2] / "plugin-catalog/removed.yaml"
+        removed.write_text("removed: [{name: charts}]")
     else:
         store = distribution / "cron/jobs.json"
         data = json.loads(store.read_text())
@@ -799,7 +794,7 @@ def test_bad_job_cannot_expose_private_prompt_in_review_errors(distribution, cap
     assert "private am edition" not in caplog.text + str(exc.value)
 
 
-def test_legacy_manifest_only_plugin_preview_needs_a_listed_plugin(tree, charts):
+def test_legacy_manifest_only_plugin_preview_resolves_listed_plugins(tree, charts):
     (tree / "news.yaml").write_text(
         json.dumps({**ENTRY, "tier": "official", "bundled": True})
     )
@@ -817,7 +812,72 @@ def test_legacy_manifest_only_plugin_preview_needs_a_listed_plugin(tree, charts)
     ]
     (charts / "charts.yaml").unlink()
     [card] = catalog.catalog_entries_payload(live=False)
+    assert card["plugins"] == [
+        {"name": "charts", "title": "charts", "required": True, "description": ""}
+    ]
+    (charts / "removed.yaml").write_text("removed: [{name: charts}]")
+    [card] = catalog.catalog_entries_payload(live=False)
     assert card["plugins"] == []
+
+
+def test_a_plugin_this_copy_does_not_know_keeps_the_card(tree, charts, monkeypatch):
+    from hermes_cli import plugin_catalog
+
+    asked = []
+    monkeypatch.setattr(plugin_catalog, "_live_fetch_failed_until", 0.0)
+    monkeypatch.setattr(httpx, "stream", lambda *a, **kw: asked.append(a))
+    declared = {"name": "newer", "required": False, "title": "Fake", "description": "Fake"}
+    (tree / "news.yaml").write_text(json.dumps({**ENTRY, "plugins": [declared]}))
+    shown = {"name": "newer", "title": "newer", "required": False, "description": ""}
+    [card] = catalog.catalog_entries_payload(live=False)
+    assert card["plugins"] == [shown]
+    entry = catalog.lookup_entry("news", live=False)
+    assert entry is not None and [p.model_dump() for p in entry.plugins] == [shown]
+    assert asked == []
+    assert catalog.entry_from_mapping({**ENTRY, "plugins": [declared] * 2}) is None
+    cache = plugin_catalog._live_cache_path()
+    cache.parent.mkdir(parents=True)
+    cache.write_text(json.dumps({"entries": [], "removed": [{"name": "newer"}]}))
+    assert catalog.catalog_entries_payload(live=False) == []
+    assert catalog.lookup_entry("news", live=False) is None
+
+
+def test_add_finds_a_plugin_only_the_live_catalog_knows(
+    distribution, charts, tmp_path, monkeypatch
+):
+    from hermes_cli import marketplace, plugin_catalog, profiles
+    from hermes_cli.web_routers.market_setup import _plugins
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    (tmp_path / "home").mkdir()
+    monkeypatch.setattr(profiles, "_notify_multiplexer", lambda name: None)
+    monkeypatch.setattr(profiles, "_maybe_register_gateway_service", lambda name: None)
+    monkeypatch.setattr(catalog, "fetch_live_catalog", lambda **kw: None)
+    monkeypatch.setattr(plugin_catalog, "_live_fetch_failed_until", 0.0)
+    manifest = distribution / "distribution.yaml"
+    data = json.loads(manifest.read_text())
+    del data["hermes_requires"]
+    manifest.write_text(json.dumps(data))
+    listed = json.loads((charts / "charts.yaml").read_text())
+    (charts / "charts.yaml").unlink()
+    other = {**listed, "name": "other", "repo": "https://example.org/other"}
+    _serve(monkeypatch, "identity", json.dumps({"entries": [other]}).encode())
+
+    [card] = catalog.catalog_entries_payload()
+    [row] = _plugins(card["plugins"], "default", catalog_only=True)
+    assert (row.status, row.action) == ("not_found", None)
+    with pytest.raises(ValueError, match="not in the reviewed catalog"):
+        marketplace.install_agent("news", "mine")
+
+    cache = plugin_catalog._live_cache_path()
+    cache.unlink()
+    _serve(monkeypatch, "identity", json.dumps({"entries": [listed]}).encode())
+    entry = catalog.lookup_entry("news")
+    assert entry is not None and entry.plugins[0].title == "charts"
+    assert not cache.exists()
+    home = marketplace.install_agent("news", "mine").path
+    assert "charts" in (home / "distribution.yaml").read_text()
+    assert cache.exists()
 
 
 def test_read_market_package_uses_live_plugin_removals(distribution, monkeypatch):
@@ -962,9 +1022,12 @@ def test_packaged_install_lists_an_agent_with_plugins_offline(
     packaged_with_plugin, monkeypatch
 ):
     name = packaged_with_plugin
-    assert [r["name"] for r in catalog.catalog_entries_payload(live=False)] == [name]
+    [card] = catalog.catalog_entries_payload(live=False)
+    assert card["name"] == name
+    assert card["plugins"] and all(p["description"] for p in card["plugins"])
     monkeypatch.delenv("HERMES_BUNDLED_PLUGIN_CATALOG")
-    assert catalog.catalog_entries_payload(live=False) == []
+    [card] = catalog.catalog_entries_payload(live=False)
+    assert card["plugins"] and not any(p["description"] for p in card["plugins"])
 
 
 @pytest.mark.parametrize("value", ["", "  ", "missing", "news.yaml"])

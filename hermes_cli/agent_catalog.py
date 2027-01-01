@@ -271,14 +271,16 @@ def _valid_source(entry: AgentCatalogEntry) -> bool:
 
 
 def _reviewed_plugins(
-    plugins: list[PluginDecl], *, live: bool = False
+    plugins: list[PluginDecl], *, live: bool = False, keep_unknown: bool = False
 ) -> list[PluginDecl]:
     """Require a listed, unrecalled plugin. Never fetch unless ``live`` is set
-    (for pinned Add/Update reads), or trust package copy."""
+    (for pinned Add/Update reads), or trust package copy. ``keep_unknown`` is for cards:
+    a plugin newer than this copy's catalog stays on the card under its bare name."""
     if not plugins:
         return []
     if len({p.name for p in plugins}) != len(plugins):
         raise ValueError("Duplicate plugin declaration")
+    # Live removals refresh the cache that the lookup below reads.
     removed = (
         plugin_catalog.resolved_removed_entries()
         if live
@@ -298,6 +300,13 @@ def _reviewed_plugins(
             if cached is None:
                 cached = {p.name: p for p in plugin_catalog.load_catalog_cached() or []}
             item = cached.get(plugin.name)
+        if not item and keep_unknown:
+            if plugin_catalog.match_removed(plugin.name, removed):
+                raise ValueError("Plugin is not in the reviewed catalog")
+            result.append(
+                plugin.model_copy(update={"title": plugin.name, "description": ""})
+            )
+            continue
         if (
             not item
             or plugin_catalog.match_removed(item.name, removed)
@@ -325,7 +334,7 @@ def entry_from_mapping(data: Any, label: str = "entry") -> AgentCatalogEntry | N
         entry = AgentCatalogEntry.model_validate(data)
         if entry.plugins:
             entry = entry.model_copy(
-                update={"plugins": _reviewed_plugins(entry.plugins)}
+                update={"plugins": _reviewed_plugins(entry.plugins, keep_unknown=True)}
             )
         if any(job.prompt for job in entry.routines):
             routines = [job.model_copy(update={"prompt": ""}) for job in entry.routines]
@@ -883,7 +892,9 @@ def _bundled_preview(entry: AgentCatalogEntry) -> AgentCatalogEntry:
     if "playbooks" not in entry.model_fields_set:
         data["playbooks"] = _bundled_playbooks(root)
     preview = AgentCatalogEntry.model_validate(data)
-    return preview.model_copy(update={"plugins": _reviewed_plugins(preview.plugins)})
+    return preview.model_copy(
+        update={"plugins": _reviewed_plugins(preview.plugins, keep_unknown=True)}
+    )
 
 
 def catalog_entries_payload(*, live: bool = True) -> list[dict[str, Any]]:

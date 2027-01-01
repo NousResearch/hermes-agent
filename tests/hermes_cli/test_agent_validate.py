@@ -520,6 +520,10 @@ def test_a_plugin_ref_fails_admission_even_at_the_reviewed_commit(package):
 def test_an_unlisted_plugin_fails_validation(package):
     _edit(package, lambda data: data["plugins"][0].update(name="nowhere"))
     assert "nowhere" in _failed(package)[0]["plugins"]
+    listing = _listing(package, PIN, plugins=[{"name": "nowhere", "required": False}])
+    failed, _ = _failed(package, listing)
+    assert "nowhere" in failed["plugins"]
+    assert "not in the reviewed catalog" in failed["listing matches package"]
 
 
 def test_a_reserved_name_fails(package):

@@ -205,8 +205,13 @@ export function useMarketSetup(
         return data
       }
       pendingRead.current = null
-      const mark = (row: CatalogPluginReport) =>
-        samePlugin(row, last.row) && row.identifier === last.row.identifier ? { ...row, attempt: last.attempt } : row
+      // The catalog may have moved since. An interrupted verify saved the row from before the install.
+      const same = (row: CatalogPluginReport) =>
+        sameRequirement(row, last.row) &&
+        row.identifier === last.row.identifier &&
+        row.profile === last.row.profile &&
+        (!last.row.installed_ref || row.installed_ref === last.row.installed_ref)
+      const mark = (row: CatalogPluginReport) => (same(row) ? { ...row, attempt: last.attempt } : row)
       return {
         ...data,
         plugins: data.plugins.map(mark),

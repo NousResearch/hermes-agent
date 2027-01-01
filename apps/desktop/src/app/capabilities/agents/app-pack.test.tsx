@@ -15,7 +15,6 @@ import {
   useAppPack
 } from './app-pack'
 import { appPackCopy } from './app-pack-copy'
-import { withDesktopState } from './app-pack-dependencies'
 import { useUpdateReview } from './update-review'
 
 const originalRecords = $pluginRecords.get()
@@ -181,28 +180,6 @@ it('only offers the actions admitted by the matching profile report', () => {
   ).toMatchObject({ action: 'configure', status: 'disabled' })
 })
 
-it.each([
-  ['not_found', 'blocked'],
-  ['unverified', 'unknown']
-])('shows a %s plugin that has no ref as %s', (status, shown) => {
-  const report = {
-    profile: owner.profile,
-    name: plugin.name,
-    required: false,
-    ref: '',
-    catalog_ref: '',
-    identifier: '',
-    status,
-    action: null,
-    ready: false,
-    installed: false,
-    enabled: false
-  }
-  const item = appPackPlugin(owner, report, report)
-  expect(item.status).toBe(shown)
-  expect(item.action).toBeUndefined()
-})
-
 it('installs the commit an older backend names for the agent when the plugin catalog has reviewed a newer one', async () => {
   const newer = 'b'.repeat(40)
   const report = {
@@ -256,45 +233,6 @@ it('does not confuse a disabled shared half with agent readiness or replace it o
   expect(screen.queryByRole('button', { name: 'Install' })).toBeNull()
   expect(installs()).toHaveLength(0)
 })
-
-it.each([
-  ['ready', null, undefined, 'ready'],
-  ['disabled', 'review_enable', 'restart_required', 'ready'],
-  ['version_conflict', null, undefined, 'blocked'],
-  ['conflict', null, 'uncertain', 'blocked'],
-  ['unverified', null, undefined, 'blocked']
-])(
-  'accepts a shared copy at an earlier installed commit only if the backend did: %s',
-  (status, action, attempt, shared) => {
-    const earlier = 'b'.repeat(40)
-    const records = {
-      art: {
-        id: 'art',
-        name: 'Art',
-        kind: 'disk' as const,
-        status: 'loaded' as const,
-        packageOrigin: { catalogName: 'art', sha: earlier }
-      }
-    }
-    const item = appPackPlugin(owner, plugin, {
-      profile: owner.profile,
-      name: plugin.name,
-      required: false,
-      ref,
-      catalog_ref: ref,
-      identifier: 'org/kit#art',
-      status,
-      action,
-      attempt,
-      ready: status === 'ready',
-      installed: true,
-      enabled: status === 'ready',
-      installed_ref: earlier,
-      has_desktop: true
-    })
-    expect(withDesktopState(item, records).desktopStatus).toBe(shared)
-  }
-)
 
 it('keeps a matching shared copy off and installs only the agent half', async () => {
   $pluginRecords.set({

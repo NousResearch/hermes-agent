@@ -22,10 +22,11 @@ import { NO_PROJECT_ID } from './sidebar/projects/workspace-groups'
  * the drop has to land on the tab the user can actually see.
  */
 
-vi.mock('@/store/session-states', async () => {
+vi.mock('@/store/session-states', async importOriginal => {
   const { atom } = await import('nanostores')
 
   return {
+    ...(await importOriginal<Record<string, unknown>>()),
     $botChatScopes: atom({}),
     $sessionTiles: atom([]),
     nextSessionTileForWorkspace: vi.fn(() => null),

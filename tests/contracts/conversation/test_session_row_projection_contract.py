@@ -228,3 +228,8 @@ def test_cron_row_carries_the_job_keys(backend, scope_a):
     expected = {**_cells(record, source="cron", created_source="cron"), "cron_execution_id": None,
                 "last_active": run.entry.last_active, "preview": "", "cron_job_id": "pj"}
     assert row == expected and list(row) == list(expected)
+
+    reply = NewMessage(role="assistant", content="report ready", timestamp=record.started_at + 1)
+    store.messages.append(sid, reply)
+    [completed] = store.sessions.list_cron_job_runs("pj", SessionWindow(limit=5))
+    assert completed.entry.last_completed_at == reply.timestamp

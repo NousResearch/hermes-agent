@@ -26,15 +26,6 @@ logger = logging.getLogger(__name__)
 ALBUM_LIMIT = 10  # Telegram's media-group cap
 
 
-def reply_lost(error: Exception) -> bool:
-    """True when the chunk may already be in the chat (``telegram_send_errors.may_have_delivered``:
-    a timeout, a 504, a reset after the write, a 5xx answer left after its same-request retries).
-    Only a refusal, a flood wait, a connect/pool failure (nothing left) or a local error falls back
-    photo by photo."""
-    from plugins.platforms.telegram.telegram_send_errors import may_have_delivered
-    return may_have_delivered(error)
-
-
 def _stale_topic(adapter: Any, error: Exception, metadata: Optional[dict]) -> bool:
     """A forum topic Telegram no longer knows; Hermes DM-topic lanes keep their own anchor retry."""
     return (adapter._is_bad_request_error(error) and adapter._is_thread_not_found_error(error)
@@ -202,6 +193,7 @@ async def send_photo_album(
     ``per_photo_fallback`` is off: the first refused chunk's photos and every later one, in order,
     for the caller to send its own way) and
     ``ambiguous`` (a chunk was sent but never confirmed) whenever any applies."""
+    from plugins.platforms.telegram import telegram_send_errors as kinds
     from plugins.platforms.telegram.adapter import _redact_telegram_error_text as redact
     failed: list[tuple[str, str]] = []
     deferred: list[str] = []
@@ -227,15 +219,15 @@ async def send_photo_album(
                 delivered = True
                 continue
             except Exception as err:
-                from plugins.platforms.telegram import telegram_send_errors as kinds
-                if kinds.send_error_kind(err) == kinds.SERVER_ERROR:
+                kind = kinds.send_error_kind(err)
+                if kind == kinds.SERVER_ERROR:
+                    reason = redact(err)
                     logger.warning(
                         "[%s] send_media_group failed with Telegram 5xx after %d attempts (chunk %d/%d): %s",
-                        adapter.name, kinds.SAME_REQUEST_ATTEMPTS, chunk_idx + 1, len(chunks), redact(err),
-                        exc_info=True)
-                    failed += [(_local_path(url) or url, redact(err)) for url, _ in sent]
+                        adapter.name, kinds.SAME_REQUEST_ATTEMPTS, chunk_idx + 1, len(chunks), reason)
+                    failed.extend((_local_path(url) or url, reason) for url, _ in sent)
                     continue
-                if reply_lost(err):
+                if kind == kinds.LOST:
                     logger.warning(
                         "[%s] send_media_group reply lost (chunk %d/%d); not resending, it may have been posted: %s",
                         adapter.name, chunk_idx + 1, len(chunks), redact(err), exc_info=True)

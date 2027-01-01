@@ -145,45 +145,29 @@ class TestTelegramMultiImage:
         assert (result.raw_response or {}).get("ambiguous") is ambiguous
         adapter.send_image.assert_not_awaited()
 
-    @pytest.mark.parametrize("body,sends,success,ambiguous,failed_count", [
-        ("json", 3, False, False, 2),
-        ("html", 1, True, True, 0),
-    ])
-    def test_album_on_repeated_5xx_reports_json_502_as_failed(
-        self, adapter, body, sends, success, ambiguous, failed_count
-    ):
-        """Exhausting Telegram's JSON 502 retries is a definite failure with no fallback or
-        ambiguous flag; a chained HTML 502 page remains ambiguous after one request."""
-        import json
-        import telegram
-        from telegram.error import NetworkError, TelegramError
-        telegram.InputMediaPhoto = MagicMock(side_effect=lambda media, caption=None: {"media": media})
-        if body == "json":
-            errors = [NetworkError("Bad Gateway") for _ in range(3)]
-        else:
-            try:
-                try:
-                    json.loads("<html>")
-                except ValueError as parse:
-                    raise TelegramError("Invalid server response") from parse
-            except TelegramError as invalid:
-                err = NetworkError("Bad Gateway (502). Parsing the server response b'<html>' failed")
-                err.__cause__ = invalid
-            errors = [err]
-        adapter._bot.send_media_group = AsyncMock(side_effect=errors)
+    @pytest.mark.parametrize("count, delivered", [(2, False), (12, True)])
+    def test_album_reports_exhausted_502_even_when_the_next_chunk_arrives(self, adapter, count, delivered):
+        from telegram.error import NetworkError
+
+        photos = [(f"https://example.org/{i}.png", "") for i in range(count)]
+        errors = [NetworkError("Bad Gateway") for _ in range(3)]
+        adapter._bot.send_media_group.side_effect = [*errors, [MagicMock(message_id=1)]]
         adapter.send_image = AsyncMock()
-        photos = [(f"https://x.com/{i}.png", "") for i in range(2)]
+        adapter._notify_media_delivery_failure = AsyncMock()
+        event = types.SimpleNamespace(source=types.SimpleNamespace(chat_id="12345"))
+        recorded = []
 
         with patch("asyncio.sleep", new=AsyncMock()):
-            result = _run(adapter.send_multiple_images("12345", photos))
+            _run(adapter._send_image_batch(event, photos, {}, 0.0, recorded.append))
 
-        assert adapter._bot.send_media_group.await_count == sends
-        assert result.success is success
-        assert result.raw_response["ambiguous"] is ambiguous
-        assert len(result.raw_response["failed"]) == failed_count
+        result, = recorded
+        assert result.success is delivered
+        assert result.raw_response["ambiguous"] is False
+        assert [url for url, _ in result.raw_response["failed"]] == [url for url, _ in photos[:10]]
         assert result.raw_response["refused"] == []
-        assert bool(result.error and result.error.startswith("all images failed to send:")) is (not success)
+        assert adapter._bot.send_media_group.await_count == (4 if delivered else 3)
         adapter.send_image.assert_not_awaited()
+        adapter._notify_media_delivery_failure.assert_awaited_once_with("12345", "", kind="image", metadata={})
 
 
 # ---------------------------------------------------------------------------

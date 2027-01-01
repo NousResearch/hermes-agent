@@ -278,6 +278,18 @@ def capped_attachment_notice(platform: str, label: str, limit: int) -> str:
     return f"{platform} attachment {label} was not downloaded: it is over the {format_bytes(limit)} attachment limit."
 
 
+def unreported_image_failures(result: Any, total: int) -> int:
+    """One delivered chunk makes a batch successful. Deferred uploads are listed
+    as failed too, but their later attempt owns the failure notice."""
+    raw = result.raw_response if isinstance(result.raw_response, dict) else {}
+    if raw.get("failure_notice_sent"):
+        return 0
+    failed, deferred = raw.get("failed"), raw.get("deferred")
+    if isinstance(failed, list) and failed:
+        return len(failed) - (len(deferred) if isinstance(deferred, list) else 0)
+    return 0 if result.success or result.link_fallback or raw.get("linked") or deferred else total
+
+
 def bounded_put(store: MutableMapping[str, Any], key: str, value: Any, cap: int) -> None:
     """Insert into an insertion-ordered mapping with a hard size bound, evicting the oldest keys. A
     re-put moves the key to the newest position so live entries outlast stale ones."""

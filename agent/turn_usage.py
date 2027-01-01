@@ -591,9 +591,12 @@ def record_response_usage(
         if getattr(compressor, "_context_probed", False):
             ctx = compressor.context_length
             if getattr(compressor, "_context_probe_persistable", False):
+                from agent.compaction.host_views import agent_api_mode
+                from agent.compaction.protocols import live_main_credential
                 from agent.model_metadata import save_provider_context_length
 
-                save_provider_context_length(agent.model, agent.base_url, ctx, agent.provider)
+                save_provider_context_length(agent.model, agent.base_url, ctx, agent.provider,
+                                             api_key=live_main_credential(agent, agent_api_mode(agent)))
                 agent._safe_print(f"{agent.log_prefix}💾 Cached context length: {ctx:,} tokens for {agent.model}")
             compressor._context_probed = False
             compressor._context_probe_persistable = False

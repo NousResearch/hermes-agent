@@ -180,6 +180,7 @@ class MCPServerTask:
         self._resolved_identity: Optional[str] = None
         self._single_instance: bool = False
         self._parked_probe_failures: int = 0
+        self._parked_reconnect_attempted: bool = False
         self._park_quiet: bool = False
         self._inflight_tasks: set = set()
         self._teardown_reasons: dict = {}
@@ -428,6 +429,7 @@ class MCPServerTask:
         self._reconnect_retries = 0
         self._park_reason = None
         self._parked_probe_failures = 0
+        self._parked_reconnect_attempted = False
         if self._was_parked:
             self._was_parked = False
             logger.warning(
@@ -643,7 +645,10 @@ class MCPServerTask:
                 self._oauth_suppressed_for_revival = True
             if not await self._wait_out_rate_limit():
                 return True
-            if not (scheduled and outcome == "self-probe"):
+            # A requested wake uses up discovery's one retry per outage. Only timed probes extend the wait.
+            if outcome == "reconnect":
+                self._parked_reconnect_attempted = True
+            elif not scheduled:
                 self._parked_probe_failures += 1
             self._park_quiet = False
             logger.debug(

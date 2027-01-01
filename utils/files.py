@@ -682,7 +682,7 @@ def _give_following(container, key, rest: str) -> None:
 
 def _rt_remove(container, key) -> str:
     """Remove ``container[key]``; the lines around it move to the previous sibling, or to the next
-    sibling's pre-key comment slot when removing the first key. ruamel files the lines *above* a key
+    sibling's pre-key comment slot when removing the first one. ruamel files the lines *above* a key
     on the key itself when an inline, empty or null value precedes it."""
     rest = _take_following(container, key)
     keys = list(container) if isinstance(container, dict) else list(range(len(container)))
@@ -696,11 +696,11 @@ def _rt_remove(container, key) -> str:
     if idx > 0:
         _give_following(container, keys[idx - 1], rest)
         return ""
-    if container and isinstance(container, dict):
+    if container:
         from ruamel.yaml.error import CommentMark
         from ruamel.yaml.tokens import CommentToken
 
-        nxt = next(iter(container))
+        nxt = next(iter(container)) if isinstance(container, dict) else 0
         slots = container.ca.items.setdefault(nxt, [None, None, None, None])
         slots[1] = [CommentToken(rest, CommentMark(0), None)] + (slots[1] or [])
         return ""

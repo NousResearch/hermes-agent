@@ -1206,6 +1206,10 @@ export interface ProfileInfo {
   /** Bot Mode title (profile.yaml ui_meta['hermes-bots'].title) — the name the
    *  Bots roster shows for this profile. Presentation-only. */
   bot_title?: string
+  /** Short profile description from profile.yaml when present. */
+  description?: string
+  /** True when the profile stores a server-side avatar asset. */
+  has_avatar?: boolean
   has_env: boolean
   is_default: boolean
   model: null | string
@@ -1213,6 +1217,8 @@ export interface ProfileInfo {
   path: string
   provider: null | string
   skill_count: number
+  /** Compact plugin UI metadata (such as Bot Mode sections, pins, and appearance). */
+  ui_meta?: Record<string, unknown>
 }
 
 export interface ProfileSetupCommand {

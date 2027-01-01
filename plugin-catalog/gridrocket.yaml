@@ -1,0 +1,18 @@
+name: gridrocket
+title: GridRocket
+repo: https://github.com/PeacekeeperMCP/gridrocket-mcp
+sha: 243a462281bc2d01290ceb76913c6567ff26ac03
+version: "1.0.1"
+description: "Combined hosted MCP package for GridRocket and GridRocket Relay (Streamable HTTP, Agent Plugins v1 configuration only: plugin.json + mcp.json + skills/gridrocket + skills/gridrocket-relay). GridRocket (https://gridrocket.dev/mcp, 13 tools including 6 admin-only test-harness tools): browse 45 cloud AI agent server plans across regions (Hermes, Paperclip, PasClaw, OpenClaw, OpenCode), inspect status/health, relaunch a paid server that has no machine (does not interrupt running services), reboot (interrupts services; keeps disk), destroy a machine (irreversible data loss; does not cancel billing), or proxy authenticated HTTP requests to deployed agents with server-side token injection; `get_server_test` (admin only) sets `readOnlyHint: false`. GridRocket Relay (https://gridrocket.dev/mcp/relay, 6 tools): list paired Windows Delphi/Free Pascal compiler relays, check compiler info, upload source ZIPs, compile on the user's paired local Windows machine, inspect up to 200 diagnostic lines, and cancel jobs. Disclosure — hosted-only connectors with no local code; every MCP call goes to gridrocket.dev, operated by Peacekeeper Enterprises, LLC (closed-source server), and both tool sets are served at runtime and not covered by the pinned sha. Relay source/result ZIPs use short-lived private signed Supabase Storage URLs (separate from gridrocket.dev; `relay-inputs` 10-min download, `relay-results` 2-hr upload / 200 MB cap) and are deleted after 7 days; the hosted service validates ZIPs and queues jobs (never compiles), while the outbound-only local Windows connector runs Delphi/FPC as a non-admin user with no shell, blocks build events by default, and deletes the local job folder afterward. Authentication uses OAuth 2.1 (dynamic client registration, PKCE) separately via `hermes mcp login gridrocket` and `hermes mcp login gridrocket-relay` (Relay also supports static Bearer tool tokens externally); Hermes stores the tokens. Browsing plans/instances is free; dedicated servers start at $99/mo (Relay is $9.99/mo standalone or included free with any paid server). Both servers are marked untrusted in plugin.json so all calls, including reads, require approval by default and unattended calls without a grant are refused."
+maintainer: PeacekeeperMCP
+tier: community
+category: tools
+docs_url: https://gridrocket.dev/connect
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

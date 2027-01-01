@@ -105,7 +105,7 @@ def render_board(
         shown = col_tasks if limit is None else col_tasks[:limit]
         hidden = len(col_tasks) - len(shown)
         lines = [
-            f"{t.id} {t.title}" + (f" [{t.assignee}]" if t.assignee else "")
+            Text(f"{t.id} {t.title}" + (f" [{t.assignee}]" if t.assignee else ""))
             for t in shown
         ]
         if hidden > 0:

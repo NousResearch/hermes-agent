@@ -473,28 +473,30 @@ def _cmd_board(args: argparse.Namespace) -> int:
         should_stack,
     )
 
-    board_slug = kb.get_current_board()
-
     assignee = args.assignee
     if args.mine and not assignee:
         assignee = _profile_author()
 
-    try:
-        other_count = max(0, len(kb.list_boards(include_archived=False)) - 1)
-    except OSError:
-        other_count = 0
-
     limit = args.limit if (args.limit and args.limit > 0) else None
 
-    def _fetch_tasks() -> list[kb.Task]:
-        with kbc.connect_closing() as conn:
+    def _other_board_count() -> int:
+        try:
+            return max(0, len(kb.list_boards(include_archived=False)) - 1)
+        except OSError:
+            return 0
+
+    def _fetch_tasks(board_slug: str) -> list[kb.Task]:
+        # Resolve the board once per refresh and pass it explicitly so the
+        # connection and the rendered label can never disagree when another
+        # terminal switches the current board while --tail is running.
+        with kbc.connect_closing(board=board_slug) as conn:
             kb.recompute_ready(conn)
             return kb.list_tasks(
                 conn, assignee=assignee, include_archived=args.show_all
             )
 
     if args.json:
-        tasks = _fetch_tasks()
+        tasks = _fetch_tasks(kb.get_current_board())
         print(json.dumps(
             [
                 {
@@ -514,7 +516,9 @@ def _cmd_board(args: argparse.Namespace) -> int:
     console = Console()
 
     def _build_view():
-        tasks = _fetch_tasks()
+        board_slug = kb.get_current_board()
+        tasks = _fetch_tasks(board_slug)
+        other_count = _other_board_count()
         use_stack = args.layout == "stack" or (
             args.layout == "auto"
             and should_stack(console.size.width, show_all=args.show_all)

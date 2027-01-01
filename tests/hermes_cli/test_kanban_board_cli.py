@@ -155,3 +155,48 @@ def test_slash_rejects_tail_and_watch(monkeypatch):
     assert not disp_tail and "interactive terminal" in out_tail.lower()
     out_watch, disp_watch = _run_slash_no_dispatch(monkeypatch, "watch")
     assert not disp_watch and "interactive terminal" in out_watch.lower()
+
+
+def test_board_tail_keeps_connection_and_label_on_the_same_board_after_switch(
+    kanban_home, monkeypatch,
+):
+    """A board switch in another terminal between refreshes must relabel the
+    view too, so tasks are never shown under the previous board's slug."""
+    import time
+
+    from hermes_cli import kanban_board_render as render
+
+    monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+
+    kb.create_board("alpha")
+    kb.create_board("beta")
+    with kbc.connect_closing(board="alpha") as conn:
+        kb.create_task(conn, title="alpha task")
+    with kbc.connect_closing(board="beta") as conn:
+        kb.create_task(conn, title="beta task")
+    kb.set_current_board("alpha")
+
+    rendered = []
+    real_renderer = render.render_board_stacked
+
+    def spy(tasks, **kwargs):
+        rendered.append((kwargs["board_slug"], [t.title for t in tasks]))
+        return real_renderer(tasks, **kwargs)
+
+    monkeypatch.setattr(render, "render_board_stacked", spy)
+
+    sleeps = []
+
+    def fake_sleep(_seconds):
+        sleeps.append(_seconds)
+        if len(sleeps) == 1:
+            kb.set_current_board("beta")
+        else:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(time, "sleep", fake_sleep)
+
+    rc = k.kanban_command(_parse(["board", "--tail", "--refresh", "1", "--layout", "stack"]))
+    assert rc == 0
+    assert rendered == [("alpha", ["alpha task"]), ("beta", ["beta task"])]

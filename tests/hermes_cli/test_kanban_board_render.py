@@ -105,6 +105,18 @@ def test_render_no_hint_for_single_board():
     assert "other board" not in out.lower()
 
 
+def test_render_treats_brackets_in_title_and_assignee_as_literal_text():
+    """Bracketed titles and assignees must not be parsed as Rich markup."""
+    tasks = [
+        _make_task("t_001", "[urgent] fix [bug]", "todo", assignee="[researcher]"),
+    ]
+    columns = r._render_to_string(r.render_board(tasks, board_slug="default"))
+    stacked = r._render_to_string(r.render_board_stacked(tasks, board_slug="default"))
+    for out in (columns, stacked):
+        assert "[urgent] fix [bug]" in out
+        assert "[[researcher]]" in out
+
+
 # ── Stacked (narrow-terminal) layout ──────────────────────────────────
 
 

@@ -383,6 +383,14 @@ _real_stdout = sys.stdout
 _raw_stderr = os.dup(2)  # a cell may point fd 2 elsewhere
 
 {RUNNER_CELL_SOURCE}
+# sys.path is built, so cells keep importing Hermes's packages. Their child processes must not inherit
+# them: another environment's pip uninstalls what it finds on PYTHONPATH, and another Python version loads
+# compiled modules it cannot use.
+_RUNTIME_PACKAGES = os.environ.pop("HERMES_KERNEL_RUNTIME_PACKAGES", "").split(os.pathsep)
+if _RUNTIME_PACKAGES != [""]:
+    os.environ["PYTHONPATH"] = os.pathsep.join(
+        part for part in os.environ.get("PYTHONPATH", "").split(os.pathsep) if part not in _RUNTIME_PACKAGES)
+
 
 def _spill(text, spill_name):
     """Best-effort: write the FULL clipped stdout to disk, return its path or ""."""

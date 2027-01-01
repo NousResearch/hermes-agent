@@ -18,7 +18,7 @@ from agent.runtime_cwd import process_cwd, scope_terminal_cwd
 from agent.session_client_env import listed_tool_names, tool_env, toolchain_environ
 from agent.turn_lineage import mark_turn_child_env
 from hermes_cli.profile_env import is_global_env
-from pm.environments import site_import_paths, site_packages
+from pm.environments import site_import_paths
 from pm.user_facing import git_path_for_children
 from session_rules.local_create import is_secret_env_name
 from terminal_backends.local_env_policy import (
@@ -231,9 +231,9 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
     # must not inherit Hermes dependencies (#74817). PM's own interpreter, however, can be a
     # bare bundled Python whose dependencies live in the selected generation, not sys.prefix.
     from terminal_backends.local_pythonpath import (
-        _strip_hermes_owned_pythonpath, _validated_runtime_venv, _same_path,
+        _runtime_site_packages, _same_path, _strip_hermes_owned_pythonpath,
     )
-    _runtime_path = None
+    _runtime_paths: list[str] = []
     _packed_sdks: list[str] = []
     if child_python == sys.executable:
         # PYTHONPATH skips .pth files, where bundles list packed SDKs. Read them from the sites the
@@ -241,19 +241,18 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
         _packed_sdks = [path for entry in child_env.get("PYTHONPATH", "").split(os.pathsep)
                         if entry and os.path.isfile(os.path.join(entry, "_hermes_hpkg.pth"))
                         for path in site_import_paths(Path(entry)) if path.endswith(".hpkg")]
-        runtime_venv = _validated_runtime_venv(child_env)
-        if runtime_venv is not None:
-            candidate = site_packages(runtime_venv)
-            # Restore only a dependency path the launcher actually supplied, not a newly
-            # selected generation that this still-running interpreter has never loaded.
-            if any(_same_path(Path(entry), candidate)
-                   for entry in child_env.get("PYTHONPATH", "").split(os.pathsep) if entry):
-                _runtime_path = str(candidate)
+        # Restore only a dependency path the launcher actually supplied, not a newly
+        # selected generation that this still-running interpreter has never loaded.
+        _runtime_sites = _runtime_site_packages(child_env)
+        _runtime_paths = [entry for entry in child_env.get("PYTHONPATH", "").split(os.pathsep)
+                          if entry and any(_same_path(Path(entry), site) for site in _runtime_sites)]
     _strip_hermes_owned_pythonpath(child_env)
     _existing_pp = child_env.get("PYTHONPATH", "")
     _pp_parts = [tmpdir]
-    if _runtime_path is not None:
-        _pp_parts.append(_runtime_path)
+    if _runtime_paths:
+        _pp_parts.extend(_runtime_paths)
+        # Only the kernel itself needs them: the runner takes them out of what the cells' children inherit.
+        child_env["HERMES_KERNEL_RUNTIME_PACKAGES"] = os.pathsep.join(_runtime_paths)
     _pp_parts.extend(_packed_sdks)
     if _uses_hermes_python_environment(child_python):
         from hermes_cli._startup_fast import project_root_str

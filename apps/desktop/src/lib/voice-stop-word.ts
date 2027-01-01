@@ -74,24 +74,28 @@ function stripAddress(text: string): string {
   return text
 }
 
-/** True when `words` is `phrase` one or more times, each time optionally addressed to Hermes. The space
- *  between two is optional: several scripts write none ("停止停止"). Both arguments are normalized. */
-function onlyRepeats(words: string, phrase: string): boolean {
-  let rest = words
+/** What follows `phrase` at the start of `words`; `null` when it is not there as words of its own
+ *  ("bonbon" is not "bon"). Scripts without capital letters may write no space ("停止停止"). */
+function afterPhrase(words: string, phrase: string): null | string {
+  const rest = words.slice(phrase.length)
 
-  while (rest) {
-    if (!rest.startsWith(phrase)) {
-      rest = stripAddress(rest)
-    }
-
-    if (!rest.startsWith(phrase)) {
-      return false
-    }
-
-    rest = rest.slice(phrase.length).trimStart()
+  if (!words.startsWith(phrase) || (rest && !rest.startsWith(' ') && phrase !== phrase.toUpperCase())) {
+    return null
   }
 
-  return true
+  return rest.trimStart()
+}
+
+/** True when `words` is `phrase` one or more times, each time optionally addressed to Hermes. Both
+ *  arguments are normalized. */
+function onlyRepeats(words: string, phrase: string): boolean {
+  let rest: null | string = words
+
+  while (rest) {
+    rest = afterPhrase(rest, phrase) ?? afterPhrase(stripAddress(rest), phrase)
+  }
+
+  return rest === ''
 }
 
 const DEFAULT_PHRASES = STOP_PHRASES.map(normalize)

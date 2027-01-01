@@ -416,6 +416,8 @@ const commit = (state: QueueState, ...changed: string[]) => {
       } else {
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(persistableState(state)))
       }
+
+      window.hermesDesktop?.flushStorage?.()
     }
 
     if (unsavedSessions.size > 0) {

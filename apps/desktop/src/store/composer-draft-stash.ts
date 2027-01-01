@@ -327,6 +327,7 @@ export function writeDraftStash(entries: StashEntries, legacyKey: string): boole
 
     if (window.localStorage.getItem(DRAFT_STASH_STORAGE_KEY) !== raw) {
       window.localStorage.setItem(DRAFT_STASH_STORAGE_KEY, raw)
+      window.hermesDesktop?.flushStorage?.()
     }
 
     return true

@@ -399,7 +399,10 @@ class CLIModalMixin:
             return
         try:
             buf = app.current_buffer
-            buf.text = text
+            if buf.text != text:
+                # A programmatic prefill is not a paste: skip the collapse check for this change.
+                self._skip_paste_collapse = True
+                buf.text = text
             if hasattr(buf, "cursor_position"):
                 buf.cursor_position = len(text)
             app.invalidate()
@@ -1493,7 +1496,11 @@ class CLIModalMixin:
             return
         try:
             buf = self._app.current_buffer
-            buf.text = snapshot.get("text", "")
+            snapshot_text = snapshot.get("text", "")
+            if buf.text != snapshot_text:
+                # Restoring a draft must not look like a pasted block to the collapse check.
+                self._skip_paste_collapse = True
+                buf.text = snapshot_text
             buf.cursor_position = min(snapshot.get("cursor_position", 0), len(buf.text))
         except Exception:
             pass

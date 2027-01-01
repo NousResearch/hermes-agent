@@ -350,6 +350,6 @@ def run_tool_payload_elision(store, admin: StoreAdmin | AdminUnsupported | None,
         logger.warning("state.db tool-output retention failed: %s", exc)
         result["error"] = str(exc)
     finally:
-        if lock is not None:
+        if admin is not None and lock is not None:
             admin.release_auto_maintenance_lock(lock)
     return result

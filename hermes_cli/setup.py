@@ -24,6 +24,7 @@ from hermes_cli.config import (
     cfg_get, DEFAULT_CONFIG, get_hermes_home, get_config_path, get_env_path, load_config, save_config,
     save_env_value, remove_env_value, get_env_value, ensure_hermes_home,
 )
+from hermes_cli.config_version_stamp import working_config
 from hermes_cli.colors import Colors, color
 from hermes_cli.cli_output import print_error, print_info, print_success, print_warning
 from hermes_cli.secret_prompt import masked_secret_prompt
@@ -402,7 +403,7 @@ def setup_model_provider(config: dict, *, quick: bool = False):
     # final save_config(config) must not clobber it with stale values. Rotation, vision and TTS
     # keep safe defaults (configure via `hermes auth add` / `hermes setup tts`).
     config.clear()
-    config.update(load_config())
+    config.update(working_config(load_config()))
     save_config(config)
 
 
@@ -700,7 +701,8 @@ def _run_setup_wizard_impl(args):
             _info(f"Previous config backed up to: {_backup_path}")
     reconfigure_requested = bool(getattr(args, "reconfigure", False))
     quick_requested = bool(getattr(args, "quick", False))
-    config = load_config()
+    # Sections can save the same dict twice, after the first save stamped an old config.
+    config = working_config(load_config())
     hermes_home = get_hermes_home()
 
     # Non-interactive environments (headless SSH, Docker, CI/CD)
@@ -750,7 +752,7 @@ def _run_setup_wizard_impl(args):
         # Before configuration begins. The plugin install and the import write config.yaml from
         # outside this dict (the import from another process), so reload it.
         imported_from = offer_agent_import(hermes_home)
-        config = load_config()
+        config = working_config(load_config())
         from hermes_cli import setup_quick
         power = setup_quick.first_run_power_rows(config, imported_from)
         labels = [label for _key, label in power] + [label for label, _ in _FIRST_TIME_MODES]

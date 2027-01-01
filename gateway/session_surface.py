@@ -11,16 +11,15 @@ reads it, so a client-only commit reaches the model exactly as no surface does.
 """
 import asyncio
 from contextlib import contextmanager
-from contextvars import ContextVar
 
 from gateway.session_client import client_problem, normalized_client
+from gateway.session_context import _surface_turn
 from persistence.authority.vocabulary import REPLY_SURFACES
 from persistence.core.errors import AuthorityRefusal
 from session_rules.voice_transcripts import VOICE_CONTEXT_LIMIT as _VOICE_CONTEXT_LIMIT
 
 SURFACES = REPLY_SURFACES | {'hud', 'voice-live'}
 _SUBMIT_FIELDS = ('surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside', 'hud_origin')
-_surface_turn = ContextVar('surface_turn', default=None)
 
 
 def submit_surface_fields(params):
@@ -160,17 +159,20 @@ def agent_surface_note(committed, agent):
     return surface_note(committed, direct, deferred)
 
 
-def desktop_answers_turn():
-    """Whether the executing admission came from the Desktop app: its window or its HUD. ``voice-live``
-    alone does not say so, the classic CLI submits it too; ``hud_origin`` does."""
-    committed = _surface_turn.get() or {}
-    return committed.get('surface') in {'desktop', 'hud'} or bool(committed.get('hud_origin'))
-
-
 def surface_turn_note(agent):
     """The executing admission's surface note, gated on the tools this agent actually has."""
     committed = _surface_turn.get()
     return agent_surface_note(committed, agent) if committed else ''
+
+
+def restore_tools_and_note(agent, pin):
+    """Restore the chat's saved tools, then write the armed surface note again if it changed: it was written
+    from the tools this agent was built with, and may name one the saved array leaves waiting for compaction."""
+    from agent.tool_snapshot import restore_agent_tool_prefix
+    armed = surface_turn_note(agent)
+    restore_agent_tool_prefix(agent, pin)
+    if armed and (note := surface_turn_note(agent)) != armed:
+        agent._gateway_turn_context_notes = agent._gateway_turn_context_notes.replace(armed, note).strip()
 
 
 def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):

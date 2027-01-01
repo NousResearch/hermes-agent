@@ -78,7 +78,9 @@
 
 /* Pause continuous animations only when the window is hidden/minimized, not
    merely unfocused. main.tsx owns this attribute for the primary window;
-   wake/pet overlays retain their purpose-built visibility behavior. */
+   wake/pet overlays retain their purpose-built visibility behavior.
+   Every rule on this attribute must end in a class: one ending in [data-slot]
+   restyles every slotted element in the window on each minimize and restore. */
 :root[data-renderer-animations-paused]
   :is(
     .shimmer,
@@ -95,11 +97,11 @@
 :root[data-renderer-animations-paused]
   [data-slot='aui_assistant-message-content']
   .aui-md
-  [data-slot='code-card'][data-streaming='true'],
+  .aui-code-card[data-streaming='true'],
 :root[data-renderer-animations-paused]
   [data-slot='aui_assistant-message-content']
   .aui-md
-  [data-slot='code-card'][data-streaming='true']::after {
+  .aui-code-card[data-streaming='true']::after {
   animation-play-state: paused !important;
 }
 
@@ -128,11 +130,21 @@
    every host. THAI_SANS_FALLBACK (themes/font-stacks.ts) already names it first, but a stock Linux
    has none of the faces it lists and fontconfig drew Thai in a looped TLWG face (Loma, Norasi).
    The unicode-range keeps it off Latin text and unloaded until a Thai character renders. Its licence
-   text ships as public/licenses/fonts/NotoSansThai-OFL.txt (Vite copies public/ into dist/). */
+   text ships as public/licenses/fonts/NotoSansThai-OFL.txt (Vite copies public/ into dist/).
+   Two ranges with a gap at 599, so the label weight draws at 600 (redesign/tokens/type.css). */
 @font-face {
   font-family: 'Noto Sans Thai';
   font-style: normal;
-  font-weight: 100 900;
+  font-weight: 100 598;
+  font-stretch: 62.5% 100%;
+  font-display: swap;
+  src: url('./fonts/NotoSansThai.ttf') format('truetype');
+  unicode-range: U+0E01-0E5B, U+200C-200D, U+25CC;
+}
+@font-face {
+  font-family: 'Noto Sans Thai';
+  font-style: normal;
+  font-weight: 600 900;
   font-stretch: 62.5% 100%;
   font-display: swap;
   src: url('./fonts/NotoSansThai.ttf') format('truetype');
@@ -322,6 +334,8 @@
     --z-onboarding-popover: 1310;
     --z-setup: 1400;
     --z-crash: 1500;
+    /* Whether to quit: an answer hidden by any surface above would leave the app impossible to quit. */
+    --z-app-question: 1550;
     --ui-bg-chrome: color-mix(
       in srgb,
       var(--theme-background-seed) var(--theme-mix-chrome),
@@ -1552,7 +1566,10 @@ body[data-scroll-locked] .portal-nav-header,
 body[data-scroll-locked] .portal-session-tab-cluster,
 body[data-scroll-locked] .portal-simple-panel-toggle-wrap,
 body[data-scroll-locked] .portal-overview[data-top-drag]::before,
-body[data-scroll-locked] [data-overlay-surface][data-page-surface]:not([data-in-tile]) > div > [data-glass-raised]::before,
+body[data-scroll-locked]
+  [data-overlay-surface][data-page-surface]:not([data-in-tile])
+  > div
+  > [data-glass-raised]::before,
 body[data-scroll-locked] [data-tree-group][data-zone-page][data-window-top]:not([data-zone-header])::before,
 body[data-scroll-locked] [data-contrib-shell]::before,
 body[data-scroll-locked] .portal-global-nav::before {
@@ -1650,6 +1667,29 @@ textarea,
 [data-slot='aui_system-message-root'],
 [data-selectable-text='true'],
 [data-selectable-text='true'] * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* What a person quotes back to an agent or a teammate: the name of the thing a page is about (its
+   h1, or the last step of its trail), ids, paths and commands (code), and a detail list's values
+   (dd). Not inside a control: a drag there belongs to the control, and releasing it would press the
+   control anyway. */
+:is(h1, code, dd, .portal-page-breadcrumb-current):not(
+  :is(
+      a,
+      button,
+      label,
+      summary,
+      [role='button'],
+      [role='link'],
+      [role='option'],
+      [role='tab'],
+      [role^='menuitem'],
+      [draggable='true']
+    )
+    *
+) {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -1792,7 +1832,10 @@ body.guest-pointer-lock :is(webview, iframe) {
     scrollbar-color: transparent transparent;
   }
 
-  *:hover {
+  /* Never the page root or body: neither scrolls, and scrollbar-color changing on
+     the root restyles every element in the window. The pointer re-enters the
+     window on each return to the app, so that was a freeze of a second or more. */
+  *:not(:where(:root, body)):hover {
     scrollbar-color: color-mix(in srgb, var(--dt-scrollbar-thumb) 28%, transparent) transparent;
   }
 
@@ -2694,8 +2737,20 @@ body.guest-pointer-lock :is(webview, iframe) {
    *pairs* qualified meant the live status line (not tool, thinking or prose)
    fell through every branch and carried its own half-size margin instead. */
 [data-slot='aui_assistant-message-content']
-  > :is([data-slot='tool-block'], [data-slot='aui_thinking-disclosure'], [data-slot='aui_turn-activity'], .aui-md)
-  + :is([data-slot='tool-block'], [data-slot='aui_thinking-disclosure'], [data-slot='aui_turn-activity'], .aui-md) {
+  > :is(
+    [data-slot='tool-block'],
+    [data-slot='aui_thinking-disclosure'],
+    [data-slot='aui_turn-activity'],
+    [data-slot='response-reveal'],
+    .aui-md
+  )
+  + :is(
+    [data-slot='tool-block'],
+    [data-slot='aui_thinking-disclosure'],
+    [data-slot='aui_turn-activity'],
+    [data-slot='response-reveal'],
+    .aui-md
+  ) {
   margin-top: var(--turn-block-gap);
 }
 
@@ -2724,7 +2779,9 @@ body.guest-pointer-lock :is(webview, iframe) {
 /* Except prose ↔ prose: one reading column that happens to arrive as several
    parts, so it keeps the in-block paragraph rhythm. Same specificity as the
    rule above and deliberately after it. */
-[data-slot='aui_assistant-message-content'] > .aui-md + .aui-md {
+[data-slot='aui_assistant-message-content']
+  > :is([data-slot='response-reveal'], .aui-md)
+  + :is([data-slot='response-reveal'], .aui-md) {
   margin-top: var(--paragraph-gap);
 }
 
@@ -2980,6 +3037,192 @@ button[data-slot='aui_msg-reactions'] svg {
   .tool-ticker__reel {
     transition: none;
   }
+}
+
+/* Scrolling-row live tool reel (`tool-call-motion.md`):
+   - Stationary 56px viewport with top/bottom gradient mask (applied to viewport,
+     not the moving track)
+   - 23px row pitch; incoming row rises translateY(23px) -> translateY(0)
+   - Center row sharp (opacity 1, blur 0), adjacent rows (opacity 0.48, blur 2px),
+     offscreen rows (opacity 0, blur 4px)
+   - Logo visibility: max 2 marks at once; lower preview text-only; oldest mark
+     fades out in first half of eased motion, incoming mark fades in second half. */
+.tool-trail {
+  --tool-trail-viewport-height: 56px;
+  --tool-trail-pitch: 23px;
+  --tool-trail-ease: cubic-bezier(0.42, 0, 0.22, 1);
+  height: var(--tool-trail-viewport-height);
+  overflow: hidden;
+  overflow: clip;
+  isolation: isolate;
+}
+
+.tool-trail[data-tool-trail-faded] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 32%, #000 68%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 32%, #000 68%, transparent 100%);
+}
+
+.tool-trail__reel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  padding-top: calc((var(--tool-trail-viewport-height) - var(--tool-trail-pitch)) / 2);
+  transform: translateY(calc(var(--tool-trail-offset, 0) * var(--tool-trail-pitch) * -1));
+  transition: transform var(--tool-trail-duration, 650ms) var(--tool-trail-ease);
+}
+
+.tool-trail__row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: var(--tool-trail-pitch);
+  overflow: hidden;
+  transition:
+    opacity var(--tool-trail-duration, 650ms) var(--tool-trail-ease),
+    filter var(--tool-trail-duration, 650ms) var(--tool-trail-ease);
+}
+
+.tool-trail__row > * {
+  width: 100%;
+  min-width: 0;
+}
+
+.tool-trail__row[data-tool-trail-pos='center'] {
+  opacity: 1;
+  filter: blur(0px);
+}
+
+.tool-trail__row[data-tool-trail-pos='prev'],
+.tool-trail__row[data-tool-trail-pos='next'] {
+  opacity: 0.48;
+  filter: blur(2px);
+}
+
+.tool-trail__row[data-tool-trail-pos='offscreen'] {
+  opacity: 0;
+  filter: blur(4px);
+}
+
+/* One-shot entrance for newly appended center rows and their marks:
+   - Row enters from adjacent depth (opacity 0.48, blur 2px -> sharp)
+   - Incoming mark fades in during the SECOND half of --tool-trail-duration
+     while the oldest offscreen mark fades out during the FIRST half, so at most
+     two logos appear in the viewport during a transition. */
+@keyframes tool-trail-row-enter {
+  from {
+    opacity: 0.48;
+    filter: blur(2px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+  }
+}
+
+@keyframes tool-trail-glyph-enter {
+  0%,
+  50% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.tool-trail__row[data-tool-trail-pos='center'][data-tool-trail-entering] {
+  animation: tool-trail-row-enter var(--tool-trail-duration, 650ms) var(--tool-trail-ease) both;
+}
+
+.tool-trail__row[data-tool-trail-pos='center'][data-tool-trail-entering] [data-slot='tool-glyph'] {
+  animation: tool-trail-glyph-enter var(--tool-trail-duration, 650ms) var(--tool-trail-ease) both;
+}
+
+.tool-trail__row[data-tool-trail-pos='prev'] [data-slot='tool-glyph'] {
+  opacity: 1;
+  transition: opacity calc(var(--tool-trail-duration, 650ms) * 0.5) var(--tool-trail-ease) 0ms;
+}
+
+.tool-trail__row[data-tool-trail-pos='next'] [data-slot='tool-glyph'],
+.tool-trail__row[data-tool-trail-pos='offscreen'] [data-slot='tool-glyph'] {
+  opacity: 0;
+  transition: opacity calc(var(--tool-trail-duration, 650ms) * 0.5) var(--tool-trail-ease) 0ms;
+}
+
+.tool-trail[data-tool-trail-instant] .tool-trail__reel,
+.tool-trail[data-tool-trail-instant] .tool-trail__row,
+.tool-trail[data-tool-trail-instant] [data-slot='tool-glyph'],
+:root[data-renderer-animations-paused] .tool-trail__reel,
+:root[data-renderer-animations-paused] .tool-trail__row,
+:root[data-renderer-animations-paused] :where(.tool-trail__row) .tool-glyph {
+  transition: none;
+  animation: none;
+}
+
+.tool-trail[data-tool-trail-instant] .tool-trail__row {
+  filter: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-trail__reel,
+  .tool-trail__row,
+  .tool-trail__row [data-slot='tool-glyph'] {
+    transition: none;
+    animation: none;
+  }
+
+  .tool-trail__row {
+    filter: none;
+  }
+}
+
+/* Line-by-line response reveal (`tool-call-motion.md`):
+   Animates the rendered content itself per visual line band (works on opaque
+   themes, Portal artwork, and transparent Glass surfaces):
+   320ms per line, lineIndex * 120ms delay, cubic-bezier(0.22, 0.65, 0.3, 1),
+   vertical offset -7px -> 0px, opacity 15% -> 100%, clip-path top-to-bottom. */
+@keyframes response-line-reveal-content {
+  from {
+    opacity: 0.15;
+    transform: translateY(-7px);
+    clip-path: inset(0 0 100% 0);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+.response-reveal__content {
+  opacity: 0;
+}
+
+.response-reveal__slice {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.response-reveal__slice-inner {
+  animation: response-line-reveal-content 320ms cubic-bezier(0.22, 0.65, 0.3, 1) var(--response-line-delay, 0ms) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .response-reveal__content {
+    opacity: 1;
+  }
+
+  .response-reveal__slices {
+    display: none;
+  }
+}
+
+:root[data-renderer-animations-paused] .response-reveal__content {
+  opacity: 1;
+}
+
+:root[data-renderer-animations-paused] .response-reveal__slices {
+  display: none;
 }
 
 @keyframes code-card-stream-enter {

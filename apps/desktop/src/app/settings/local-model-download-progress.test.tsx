@@ -209,6 +209,7 @@ describe('speed and ETA formatting', () => {
     expect(formatSpeed(512 * (1 << 10))).toBe('0.5 MB/s')
     expect(formatSpeed(2 * (1 << 30))).toBe('2.0 GB/s')
     expect(formatEta(45, statusCopy)).toBe('45 sec')
+    expect(formatEta(59.7, statusCopy)).toBe('1 min')
     expect(formatEta(120, statusCopy)).toBe('2 min')
     expect(formatEta(3_900, statusCopy)).toBe('1 h 5 min')
     expect(formatEta(7_200, statusCopy)).toBe('2 h')

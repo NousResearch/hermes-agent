@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { mirrorOrbAppearanceToPortal, saveBotMeta } from '@/plugins/hermes-bots/data'
+import type { RosterRow } from '@/plugins/hermes-bots/types'
+import { setPrimaryGatewayConnectionId } from '@/store/gateway'
+import { keepRoute } from '@/store/gateway-kept-routes'
 
 import {
   $portalAgentAvatars,
@@ -10,16 +16,19 @@ import {
 import {
   persistPortalAgentAppearance,
   syncAllProfileAvatarsFromGateway,
+  syncBackgroundProfileAvatars,
   syncProfileAvatarFromGateway
 } from './portal-agent-avatar-sync'
 import { $profileColors } from './profile'
 
 const gatewayRequest = vi.hoisted(() => vi.fn())
+const releaseRoute = vi.hoisted(() => vi.fn())
 
 vi.mock('@/store/gateway', async original => ({
   ...(await original<Record<string, unknown>>()),
   requestGatewayForAgent: gatewayRequest,
-  requestGatewayForProfile: gatewayRequest
+  requestGatewayForProfile: gatewayRequest,
+  retainGatewayForAgent: async () => releaseRoute
 }))
 
 const PHOTO = `data:image/png;base64,${btoa('not-a-160px-face-raster')}`
@@ -46,6 +55,7 @@ function configureMeta(): Record<string, unknown> {
 
 beforeEach(() => {
   calls = []
+  releaseRoute.mockClear()
   $portalAgentAvatars.set({})
   $portalAgentPhotos.set({})
   $profileColors.set({})
@@ -243,6 +253,48 @@ describe('portal agent appearance sync', () => {
     expect(calls.filter(call => call.method === 'profiles.get_asset')).toHaveLength(0)
   })
 
+  it.each([
+    { delayed: 'profiles.list', photoEdit: {}, expectedImage: PHOTO },
+    { delayed: 'profiles.get_asset', photoEdit: { image: null }, expectedImage: null },
+    { delayed: 'profiles.get_asset', photoEdit: { image: null }, expectedImage: null, cleared: true }
+  ])(
+    'keeps a Bot Mode orb edit made while a background $delayed is pending',
+    async ({ cleared = false, delayed, photoEdit, expectedImage }) => {
+      if (cleared) {
+        setPortalAgentAvatar('writer', { image: null }, 'conn-a')
+      }
+
+      const requested = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      rows.push({ name: 'reader', ui_meta: { 'hermes-bots': { shape: 'orb:42' } } })
+      gatewayRequest.mockImplementation(async (_connectionId, _profile, method) => {
+        if (method === delayed) {
+          requested.resolve()
+          await release.promise
+        }
+
+        if (method === 'profiles.list') {
+          return { profiles: rows }
+        }
+
+        if (method === 'profiles.get_asset') {
+          return asset
+        }
+      })
+
+      const pending = syncAllProfileAvatarsFromGateway({ ...OWNER, background: true })
+      await requested.promise
+      mirrorOrbAppearanceToPortal('writer', { color: '#00f279', shape: 'orb:12', ...photoEdit }, 'conn-a')
+      release.resolve()
+      await pending
+
+      const avatars = $portalAgentAvatars.get()
+      const writer = resolvePortalAgentAvatar('writer', avatars, $profileColors.get(), undefined, 'conn-a')
+      expect(writer).toMatchObject({ image: expectedImage, index: 12, inverted: false, mask: { id: 'green' } })
+      expect(avatars['conn-a:reader']?.index).toBe(42)
+    }
+  )
+
   it('never lets a list that was in flight overwrite an appearance edit made meanwhile', async () => {
     const heldList = Promise.withResolvers<{ profiles: typeof rows }>()
     let held = true
@@ -278,5 +330,138 @@ describe('portal agent appearance sync', () => {
 
     // The stale row (color #6d28d9) must not win over that newer intent.
     expect($portalAgentAvatars.get()['conn-a:writer']?.color).toBe('#00f279')
+  })
+
+  it.each([
+    ['kept', 'kept-conn', () => keepRoute('kept-conn', 'default')],
+    [
+      'primary',
+      'primary-conn',
+      () => {
+        setPrimaryGatewayConnectionId('primary-conn', 'local')
+
+        return () => setPrimaryGatewayConnectionId(null)
+      }
+    ]
+  ])('rereads a background machine when its %s socket reconnects, not on each one-off socket', async (_, id, hold) => {
+    const drop = hold()
+    const lists = () => calls.filter(call => call.method === 'profiles.list').map(call => call.profile)
+
+    try {
+      await syncBackgroundProfileAvatars(id, 'default')
+      await syncBackgroundProfileAvatars(id, 'writer')
+      await syncBackgroundProfileAvatars(id, 'default')
+    } finally {
+      drop()
+    }
+
+    expect(lists()).toEqual(['default', 'default'])
+  })
+
+  it('reads a machine without a lasting socket once, holding the one-off socket until the photos arrive', async () => {
+    let photoAtRelease: null | string | undefined
+    releaseRoute.mockImplementation(() => {
+      photoAtRelease = $portalAgentPhotos.get()['solo-conn:writer']
+    })
+    gatewayRequest.mockRejectedValueOnce(new Error('offline'))
+    await syncBackgroundProfileAvatars('solo-conn', 'writer')
+    gatewayRequest.mockResolvedValueOnce({ profiles: rows }).mockRejectedValueOnce(new Error('offline'))
+
+    await syncBackgroundProfileAvatars('solo-conn', 'writer')
+    await syncBackgroundProfileAvatars('solo-conn', 'writer')
+    await syncBackgroundProfileAvatars('solo-conn', 'writer')
+    releaseRoute.mockReset()
+
+    expect(photoAtRelease).toBe(PHOTO)
+    expect(calls.filter(call => call.method === 'profiles.list')).toHaveLength(1)
+  })
+
+  it('does not reread a machine whose gateway refused to return a photo', async () => {
+    gatewayRequest
+      .mockResolvedValueOnce({ profiles: rows })
+      .mockRejectedValueOnce(new JsonRpcGatewayError('unreadable', { code: 5066 }))
+
+    await syncBackgroundProfileAvatars('refused-conn', 'writer')
+    await syncBackgroundProfileAvatars('refused-conn', 'writer')
+
+    expect(calls).toEqual([])
+  })
+
+  const holdRead = (delayed: string) => {
+    const requested = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const answer = gatewayRequest.getMockImplementation()!
+    let held = true
+    gatewayRequest.mockImplementation(async (...args) => {
+      if (held && args[2] === delayed) {
+        held = false
+        requested.resolve()
+        await release.promise
+      }
+
+      return answer(...args)
+    })
+
+    return { release: release.resolve, requested: requested.promise }
+  }
+
+  it('keeps a Bot Mode edit that repeats the cached color and orb', async () => {
+    setPortalAgentAvatar('writer', { color: '#00f279', index: 12, inverted: false }, 'conn-a')
+    rows.push({ name: 'reader', ui_meta: { 'hermes-bots': { shape: 'orb:42' } } })
+    setPortalAgentAvatar('reader', { index: 7, inverted: false }, 'conn-a')
+    const read = holdRead('profiles.list')
+
+    const pending = syncAllProfileAvatarsFromGateway({ ...OWNER, background: true })
+    await read.requested
+    mirrorOrbAppearanceToPortal('reader', { shape: 'orb:7' }, 'conn-a')
+    await saveBotMeta({ connectionId: 'conn-a', name: 'writer' } as RosterRow, { color: '#00f279', shape: 'orb:12' })
+    read.release()
+    await pending
+
+    expect($portalAgentAvatars.get()['conn-a:writer']).toEqual({ color: '#00f279', index: 12, inverted: false })
+    expect($portalAgentAvatars.get()['conn-a:reader']?.index).toBe(42)
+  })
+
+  it.each(['profiles.list', 'profiles.get_asset'])(
+    'writes shared profile colors when This device becomes active while a background %s is pending',
+    async delayed => {
+      const local = { connectionId: 'local', profile: 'default' }
+      const look = { ui_meta: { 'hermes-bots': { color: '#6d28d9' } } }
+      rows.push({ name: 'reader', ...look }, { name: 'editor', ...look }, { name: 'saver', ...look })
+      setPortalAgentAvatar('editor', { color: '#00f279' }, 'local')
+      const read = holdRead(delayed)
+
+      const background = syncAllProfileAvatarsFromGateway({ ...local, background: true })
+      await read.requested
+      await new Promise(resolve => setTimeout(resolve))
+      void syncAllProfileAvatarsFromGateway({ ...local, background: true })
+      expect($profileColors.get()).toEqual({})
+
+      await saveBotMeta('editor', { color: '#00f279' })
+      const foreground = syncAllProfileAvatarsFromGateway(local)
+      await persistPortalAgentAppearance({ connectionId: 'local', profile: 'saver' }, { color: '#00f279' })
+      read.release()
+      await Promise.all([background, foreground])
+
+      expect($portalAgentPhotos.get().writer).toBe(PHOTO)
+      expect($profileColors.get()).toEqual({
+        editor: '#00f279',
+        reader: '#6d28d9',
+        saver: '#00f279',
+        writer: '#6d28d9'
+      })
+    }
+  )
+
+  it('reads the serving machine in the background without writing shared profile colors', async () => {
+    rows.push({ name: 'reader' })
+    $profileColors.set({ reader: '#00f279' })
+    await syncAllProfileAvatarsFromGateway({ background: true, connectionId: 'local', profile: 'default' })
+
+    expect($portalAgentAvatars.get().writer?.color).toBe('#6d28d9')
+    expect($profileColors.get()).toEqual({ reader: '#00f279' })
+
+    await syncAllProfileAvatarsFromGateway({ connectionId: 'local', profile: 'default' })
+    expect($profileColors.get()).toEqual({ reader: '#00f279', writer: '#6d28d9' })
   })
 })

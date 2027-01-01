@@ -116,7 +116,8 @@ and it works on headless servers with no desktop browser at all.
 - **One browser per session**, with a fresh, throwaway profile by default: the
   agent starts logged into nothing, and nothing persists after the session.
 - **Headless by default.** Set `browser.headed: true` for a visible window (see
-  [below](#headed-mode-visible-browser-window)).
+  [below](#headed-mode-visible-browser-window)). A headless browser is muted; a
+  visible window plays sound.
 - **Automatic cleanup.** The browser is closed after `browser.inactivity_timeout`
   seconds idle (default 120), when Hermes exits, and by an orphan sweep if a
   process crashed.
@@ -132,12 +133,15 @@ and it works on headless servers with no desktop browser at all.
 
 1. `browser.executable_path`, when set.
 2. The Chromium (Chrome for Testing) installed by Hermes's package manager — the
-   source installers and `hermes update` install it by default. The Windows
-   desktop app ships it in its payload, signed with the app's certificate so
-   Smart App Control allows it. The macOS and Linux desktop app bundles do not
-   ship it: the first browser use downloads it (about 200 MB, gated by
-   `security.allow_lazy_installs`) into Hermes's writable tools store
-   (`~/.hermes/tools`).
+   source installers and `hermes update` install it by default. The desktop app
+   bundles (macOS, Windows, and Linux) do not ship it: the first browser use
+   downloads it (about 200 MB, gated by `security.allow_lazy_installs`) into
+   Hermes's writable tools store (`~/.hermes/tools` on macOS/Linux,
+   `%LOCALAPPDATA%\hermes\tools` on Windows). On Windows that download is
+   signed with the app's certificate, so Smart App Control allows it. When a
+   release has no signed download for its Chromium version yet, the Windows
+   desktop app ships Chromium instead, signed with the app, and source installs
+   get an unsigned build that Smart App Control can block.
 3. `/etc/hermes/chromium-executable-path` in the official Docker image.
 4. A system `chromium` / `chromium-browser` on `PATH` (Android/Termux, and
    platforms the package manager has no Chromium build for).
@@ -164,6 +168,7 @@ browser:
   executable_path: ""     # Chromium binary to launch instead of the packaged one
   user_data_dir: ""       # persistent profile directory; "" = fresh profile per session
   chromium_args: []       # extra Chromium command-line flags, e.g. ["--lang=de-DE"]
+  chromium_sandbox: auto  # required = never start Chromium without its own sandbox
   headed: false           # true = visible window
   command_timeout: 30     # Chromium launch timeout floor (seconds)
   inactivity_timeout: 120 # close an idle browser after N seconds
@@ -172,6 +177,21 @@ browser:
 `browser.user_data_dir` keeps cookies and logins across sessions: every session
 then shares that one profile directory. Leave it empty for isolated, throwaway
 browsing.
+
+**Chromium's own sandbox.** Chromium usually cannot set up its sandbox as root,
+in a Docker container, or on a host that refuses unprivileged user namespaces.
+With `browser.chromium_sandbox: auto` (the default) Hermes starts it with
+`--no-sandbox` there, so browsing works; the pages it opens are then held back
+only by the container or the user account around the browser. With
+`browser.chromium_sandbox: required` Hermes never adds that flag and refuses a
+`--no-sandbox` in `browser.chromium_args`: where Chromium then cannot set up its
+sandbox, `browser_exec` returns the reason instead of starting a browser, and the
+Agent Screen's Browser icon does not open one. An empty value counts as `auto`;
+any other value is read as `required`. The setting covers the Chromium that
+Hermes starts on its own host from then on; restart a running Agent Screen so
+its Browser icon picks it up. It does not cover a browser that is already
+running, a cloud browser, a browser you attached with `/browser connect`,
+Lightpanda, or the Chromium inside a [terminal sandbox's screen](bot-screen.md).
 
 ### Headed mode (visible browser window)
 
@@ -264,6 +284,11 @@ Get your API key at [firecrawl.dev](https://firecrawl.dev), then select **Firecr
 :::note[Selecting the provider]
 The `.env` keys above supply **credentials only**. The active browser is chosen by the `browser.cloud_provider` selection written by `hermes tools` → Browser Automation (`local`, `browserbase`, `browser-use`, `firecrawl`, or `nous` for the Nous Subscription; provider plugins add their own names). Once a selection exists, adding or removing a key does not switch providers — and a selected provider with a missing key errors with guidance to run `hermes tools` instead of silently rerouting. Never-configured setups still autodetect from available credentials.
 :::
+
+If the provider can't start a session (rate limit, outage, missing or expired
+key), Hermes uses a local browser for that session instead, so its pages load from
+your own network. Each `browser_exec` result says so in `cloud_fallback`, with the
+provider's error, and asks the agent to tell you.
 
 Cloud sessions consume provider credits. Hermes releases them when the
 conversation ends, after `browser.inactivity_timeout`, and on process exit.
@@ -437,6 +462,16 @@ up your profile.
 - **Security framing:** this is a consent-gated convenience, not an isolation
   boundary. A page the agent visits runs with your real logins, so only enable
   it when you want the agent acting as you. Off by default.
+- **Your browser and the agent's can share a login.** The copy holds your cookies, so
+  both browsers can be in the same session of a site at the same time. If the agent
+  signs out of a site, that can sign you out there too, and a site that renews a login
+  while it is used, or ends one it sees in two browsers, can sign your own browser out
+  as well. This applies on every system. On macOS it includes Chrome 158 and later,
+  where Hermes turns off the Chrome feature that would make the copy unable to read your
+  cookies (`KeychainKeyProviderUserDataDirProtection`). If it happens to you, give the agent
+  its own logins instead: turn `browser.use_real_profile` off, use the
+  [local Chromium](#local-chromium-default) with `browser.user_data_dir` set to an
+  empty folder, and sign in once in that browser with `browser.headed: true`.
 - **Desktop:** toggle it in **Capabilities → Tools → Browser → Use My Real
   Browser Profile** (the switch sits above the backend options), or in
   Settings → Config under the `browser` section.

@@ -112,6 +112,37 @@ def test_failed_sign_in_leaves_the_stored_one_in_use(hermes_home, servers, monke
     assert [p.name for p in token_dir.iterdir() if p.is_dir()] == []
 
 
+@pytest.mark.parametrize("sign_in", [_cli_sign_in, _gateway_sign_in], ids=["cli", "gateway"])
+@pytest.mark.parametrize("older_file", [False, True], ids=["recorded", "older-file"])
+def test_sign_in_at_a_new_url_never_uses_the_old_servers_sign_in_page(
+        hermes_home, servers, monkeypatch, sign_in, older_file) -> None:
+    """The name now points at another server whose own sign-in metadata cannot be fetched. The metadata saved
+    for the first server must not fill in: the user would sign in there, and the token would go to the new one."""
+    first, oauth = servers
+    assert sign_in(hermes_home.path, first.url, _open, monkeypatch)
+    storage = HermesTokenStorage("srv", hermes_home=hermes_home.path)
+    meta_path = storage._meta_path()
+    if not older_file:  # the metadata file says itself where it belongs, with no token file to vouch for it
+        storage._tokens_path().unlink()
+    else:  # saved before metadata files recorded the server's URL; the token file did
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta.pop("hermes_resource", None)
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    oauth.config.requests.clear()
+
+    with RunningFakeHttpMcpServer() as second, RunningFakeOAuthServer() as second_oauth:
+        second_oauth.config.resource_url = second.url
+        second_oauth.config.serve_metadata = False
+        second.faults.require_bearer = oauth.config.access_token
+        second.faults.resource_metadata_url = second_oauth.protected_resource_metadata_url
+        (hermes_home.path / "config.yaml").write_text(json.dumps({"mcp_servers": {"srv": {
+            "url": second.url, "auth": "oauth", "oauth": {"cimd": False}}}}), encoding="utf-8")
+
+        assert not sign_in(hermes_home.path, second.url, _open, monkeypatch)
+        assert second.faults.auth_headers_seen == []
+        assert [r["path"] for r in oauth.config.requests] == []
+
+
 def _refuse(auth_url: str) -> None:
     query = parse_qs(urlsplit(auth_url).query)
     _open(query["redirect_uri"][0], error="access_denied", state=query["state"][0])
@@ -164,6 +195,43 @@ def test_reauth_all_asks_nothing_and_lists_the_servers_still_on_the_previous_sig
     assert mcp_command(argparse.Namespace(mcp_action="reauth", name=None, flow=None, all=True)) == 1
     assert "Still using the previous sign-in: srv." in capsys.readouterr().out
     assert HermesTokenStorage("srv", hermes_home=hermes_home.path).has_cached_tokens()
+
+
+@pytest.mark.parametrize("action", ["login", "reauth", "reauth_all"])
+@pytest.mark.parametrize("device", [True, False], ids=["device_file", "browser_file"])
+def test_failed_sign_in_does_not_call_a_declined_one_in_use(hermes_home, servers, monkeypatch, capsys, action, device) -> None:
+    """Its saved server details have to be confirmed first; the text names the login that replaces it."""
+    from hermes_cli.mcp_config import mcp_command
+    from tools.mcp.auth import flows
+
+    assert _cli_sign_in(hermes_home.path, servers[0].url, _open, monkeypatch)
+    storage = HermesTokenStorage("srv", hermes_home=hermes_home.path)
+    meta = json.loads(storage._meta_path().read_text(encoding="utf-8"))
+    meta.update(hermes_server=None, hermes_served_from=None, token_endpoint="https://api.third.example/token")
+    if device:
+        meta["device_authorization_endpoint"] = "https://api.third.example/device"
+    storage._meta_path().write_text(json.dumps(meta), encoding="utf-8")
+    monkeypatch.setattr(flows, "_announce_authorization_url",
+                        lambda url, *_a, **_k: threading.Thread(target=_refuse, args=(url,)).start())
+    capsys.readouterr()
+    every = action == "reauth_all"
+    assert mcp_command(argparse.Namespace(mcp_action=action.partition("_")[0], name=None if every else "srv",
+                                          flow=None, all=every)) == 1
+    printed = capsys.readouterr().out
+    assert "OAuth authorization failed: access_denied" in printed  # the refusal arrived
+    assert "Your previous sign-in to srv is still saved." in printed
+    assert "still in use" not in printed and "Still using" not in printed
+    assert ("hermes mcp login srv --flow device`" if device else "hermes mcp login srv`") in printed
+    assert storage.has_cached_tokens()
+
+    servers[1].config.serve_metadata, servers[1].config.dcr_status = False, 404  # now Hermes cannot register
+    client = json.loads(storage._client_info_path().read_text(encoding="utf-8"))
+    storage._client_info_path().write_text(json.dumps({**client, "issuer": "https://elsewhere.example"}), encoding="utf-8")
+    assert mcp_command(argparse.Namespace(mcp_action=action.partition("_")[0], name=None if every else "srv",
+                                          flow=None, all=every)) == 1
+    printed = capsys.readouterr().out
+    assert "client registration" in printed and "The next use refreshes it if its server confirms its details." in printed
+    assert ("To replace it, run" in printed) is device  # the same browser login would fail again
 
 
 def test_a_changed_client_id_leaves_no_previous_sign_in_to_offer(hermes_home, servers, monkeypatch, capsys) -> None:

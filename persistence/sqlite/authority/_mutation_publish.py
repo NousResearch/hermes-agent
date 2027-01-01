@@ -11,7 +11,7 @@ from persistence.core.errors import AuthorityRefusal
 from session_rules.route_entries import Platform, SessionEntry, SessionSource, _now, build_session_key
 
 from .._schema import TITLE_SOURCE_DERIVED, TITLE_SOURCE_USER
-from ._runtime import _json
+from ._runtime import _json, _sqlite_payload_json
 from ._runtime_guards import (active_turn_transcript_mark, has_active_branch_turn, require_branchable,
                               require_target_advanceable)
 from ._runtime_picks import validate_prepared
@@ -205,8 +205,10 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
     _clone_message_rows(holder, conn, ids, session_id=child)
     max_copied = conn.execute('SELECT MAX(id) FROM messages WHERE session_id=?', (child,)).fetchone()
     fork_after_row_id = int(max_copied[0]) if (max_copied and max_copied[0] is not None) else 0
-    conn.execute('UPDATE sessions SET message_count=?,tool_call_count=?,model_config=? WHERE id=?',
-                 (len(ids), tools, _json({'_branched_from': target, '_fork_after_row_id': fork_after_row_id}), child))
+    # Keeps what the child row was published with (the marker and the parent's inherited keys).
+    conn.execute("UPDATE sessions SET message_count=?,tool_call_count=?,"
+                 "model_config=json_set(COALESCE(model_config,'{}'),'$._fork_after_row_id',?) WHERE id=?",
+                 (len(ids), tools, fork_after_row_id, child))
     from ..conversation._store.titles import _set_session_title_in_transaction
     if payload.get('title'):
         _set_session_title_in_transaction(holder, conn, child, payload['title'], source=TITLE_SOURCE_USER)
@@ -224,7 +226,7 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
     receipt['picks'] = sorted(picks_on(conn, session_id))
     conn.execute("INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',?,?,?)",
                  (route, _json(entry.to_dict()), now.timestamp()))
-    conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (POLICY_PREFIX + child, _json(receipt)))
+    conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (POLICY_PREFIX + child, _sqlite_payload_json(receipt)))
     return {session_id}, {'branched_session_id': child, 'copied_messages': len(ids)}
 
 

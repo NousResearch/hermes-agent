@@ -9,6 +9,8 @@ import time
 from typing import Any, Dict, Iterator, List, Optional
 from agent.interrupt_compat import request_hard_interrupt
 from agent.subagents.live_log import show_transcript_paths
+from agent.subagents.owner_identity import profile_home
+from hermes_constants import hermes_home_key
 from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -113,7 +115,7 @@ def _unregister_subagent(subagent_id: str, *, agent: Any = None, stopping: bool 
         sid = record.get("subagent_id")
         if not sid:
             return
-        retained = {k: record.get(k) for k in ("goal", "delegation_id", "owner_agent_session_id")}
+        retained = {k: record.get(k) for k in ("goal", "delegation_id", "owner_agent_session_id", "owner_profile_home")}
         owners = set()
         prev = _recent_subagents.get(sid)
         if prev is not None:
@@ -326,13 +328,21 @@ def _resolve_session_lineage(session_id: Optional[str], parent_agent: Any) -> st
     except Exception:
         return sid
 
+def _other_profiles_record(record: dict[str, Any], parent_agent: Any) -> bool:
+    """True when the record names the profile that owns it and *parent_agent*'s store is another profile's. One
+    process serves many profiles and a restored or copied store repeats session ids, so equal ids prove nothing
+    across profiles."""
+    owner_home, home = record.get("owner_profile_home"), profile_home(parent_agent)
+    return bool(owner_home) and home is not None and hermes_home_key(home) != owner_home
+
+
 def _owns_subagent_record(record: dict[str, Any], parent_agent: Any) -> bool:
     """True when *parent_agent*'s conversation owns this live-child record.
 
     Tier 1: identity — the ``_delegate_parent_ref`` weakref chain reaches
     *parent_agent* (fast path while the parent AIAgent survives the run). Tier 2:
     durable lineage — the record's immediate or retained ancestor owner matches the caller's
-    ``session_id`` after resolving compression-rotation lineage on both sides.
+    ``session_id`` after resolving compression-rotation lineage on both sides, within one profile.
     Tier 2 exists because the identity chain is BRITTLE across parent rebuilds:
     the CLI sets ``self.agent = None`` mid-session (route change, credential
     refresh, /model, MoA one-shots) and builds a NEW AIAgent while the child keeps
@@ -341,6 +351,8 @@ def _owns_subagent_record(record: dict[str, Any], parent_agent: Any) -> bool:
     """
     if _is_descendant_of(record.get("agent"), parent_agent):
         return True
+    if _other_profiles_record(record, parent_agent):
+        return False
     owners = set(record.get("ancestor_owner_session_ids") or ())
     owners.add(str(record.get("owner_agent_session_id") or ""))
     owners.discard("")

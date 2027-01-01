@@ -25,6 +25,7 @@ from typing import Any, Literal, Optional
 from agent.i18n import t
 from agent.stream_diag import turn_trace_begin, turn_trace_mark
 from agent.turn_facade_lease import STOPPED_BEFORE_START
+from gateway.bot_peer_notices import automatic_notices_allowed, mark_public_followup, public_failure_notice
 from gateway.config import Platform
 from gateway.turn_setup_io import run_store_setup
 
@@ -158,6 +159,7 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
     turn_trace_begin("inbound")  # the turn's own task: the trace rides into the agent run
     event._setup_ended = False
     session_entry = session_id = None
+    mark_public_followup(event, runner._delivery_adapter_for(source))
     try:
         async with preagent_setup_guard(runner, quick_key):
             resolved = await runner._hmwa_resolve_session(event, source)
@@ -170,7 +172,7 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
                 event, source, session_entry, session_key, quick_key, run_generation,
             )
             if not isinstance(prepared, runner._PreparedTurn):
-                return None, prepared
+                return None, (prepared and public_failure_notice(event)) or prepared
             hook_ctx = {
                 "platform": source.platform.value if source.platform else "",
                 "user_id": source.user_id,
@@ -211,7 +213,6 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
             # The turn never ran: a failed result, so /goal never grades the resend notice as an
             # answer (``_turn_failed``) and the admission does not settle "completed".
             record_unexecuted_failure(t("gateway.busy.setup_timeout"))
-        from gateway.bot_peer_notices import automatic_notices_allowed
         stopped = isinstance(ended, PreagentSetupStopped)
         if session_id:  # accepted, so it stays in the chat like a message stopped mid-reply
             await runner.hmwa_keep_message_of_ended_setup(
@@ -219,6 +220,8 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
         if stopped:
             # A local viewer's Stop has no reply of its own (a chat's /stop answers for itself).
             return None, ended.notice or (STOPPED_BEFORE_START if source.platform == Platform.LOCAL else None)
+        if public := public_failure_notice(event):
+            return None, public
         return None, (t("gateway.busy.setup_timeout") if automatic_notices_allowed(source) else None)
     return (source, session_entry, session_key, prepared, env_tokens, hook_ctx, channel), None
 
@@ -230,7 +233,6 @@ def pending_setup_busy_notice(runner, session_key: str, source) -> Optional[str]
     notice as a stalled running turn, debounced to one per 30 s. Never to a known bot peer."""
     import os
     import time
-    from gateway.bot_peer_notices import automatic_notices_allowed
     from gateway.run import _AGENT_PENDING_SENTINEL, _float_env
     if (os.environ.get("HERMES_GATEWAY_BUSY_ACK_ENABLED", "true").lower() != "true"
             or not automatic_notices_allowed(source)):

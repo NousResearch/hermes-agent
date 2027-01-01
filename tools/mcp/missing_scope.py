@@ -25,17 +25,21 @@ APPROVAL_PENDING_MSG = (
     "took effect.")
 # The server wrote these names and the user is asked to run them, so only plain ones reach a command.
 _PLAIN_SCOPES = re.compile(r"[\w.:/+*@ -]{1,1000}", re.ASCII)
+# ``name="quoted"`` or ``name=token`` (RFC 9110 section 11.2).
+_AUTH_PARAMS = re.compile(r'(?<![\w-])([\w-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,"]+))', re.ASCII)
 
 
 def insufficient_scope(response) -> Optional[str]:
-    """The scopes a 403 ``insufficient_scope`` challenge asks for (``""`` when it names none), else None."""
+    """The scopes a 403 ``insufficient_scope`` challenge asks for (``""`` when it names none), else None.
+
+    Not read with the SDK's helpers: they miss ``Scope=``, take ``scope=`` inside a description for the parameter
+    and return an empty one as two quote marks."""
     if response.status_code != 403:
         return None
-    from mcp.client.auth.utils import (  # health: allow PLC0415 -- the MCP SDK is an optional, lazy import
-        extract_field_from_www_auth, extract_scope_from_www_auth)
-    if extract_field_from_www_auth(response, "error") != "insufficient_scope":
-        return None
-    return extract_scope_from_www_auth(response) or ""
+    challenge: dict[str, str] = {}
+    for name, quoted, token in _AUTH_PARAMS.findall(response.headers.get("WWW-Authenticate", "")):
+        challenge.setdefault(name.lower(), quoted or token)
+    return challenge.get("scope", "") if challenge.get("error") == "insufficient_scope" else None
 
 
 def missing_scope_message(server_name: str, missing: str, known: str) -> str:

@@ -376,7 +376,7 @@ class TestVoiceStopAndTranscribeReal:
         messages = [call.args[0] for call in mock_print.call_args_list]
         assert any(t("cli.voice.transcribing") in message for message in messages)
         assert all("Hugging Face" not in message for message in messages)
-        mock_transcribe.assert_called_once_with("/tmp/test.wav", model="whisper-1")
+        mock_transcribe.assert_called_once_with("/tmp/test.wav", model="whisper-1", hands_free=False)
 
 
 # ---------------------------------------------------------------------------
@@ -396,7 +396,7 @@ class TestVoiceBargeCaptureSubmit:
 
         monkeypatch.setattr(
             "speech.voice.mode.transcribe_recording",
-            lambda path, model=None: {"success": True, "transcript": "stop, do it differently"},
+            lambda path, model=None, **_kw: {"success": True, "transcript": "stop, do it differently"},
         )
 
         cli._voice_submit_barge_utterance(str(wav))
@@ -414,11 +414,11 @@ class TestVoiceBargeCaptureSubmit:
         wav = tmp_path / "barge.wav"
         wav.write_bytes(b"RIFF")
         restarted = threading.Event()
-        cli._voice_start_recording = lambda: restarted.set()
+        cli._voice_start_recording = lambda _call: restarted.set()
 
         monkeypatch.setattr(
             "speech.voice.mode.transcribe_recording",
-            lambda path, model=None: {"success": True, "transcript": "", "no_speech": True},
+            lambda path, model=None, **_kw: {"success": True, "transcript": "", "no_speech": True},
         )
 
         cli._voice_submit_barge_utterance(str(wav))
@@ -439,11 +439,11 @@ class TestVoiceBargeCaptureSubmit:
         wav = tmp_path / "barge.wav"
         wav.write_bytes(b"RIFF")
         restarted = threading.Event()
-        cli._voice_start_recording = lambda: restarted.set()
+        cli._voice_start_recording = lambda _call: restarted.set()
 
         monkeypatch.setattr(
             "speech.voice.mode.transcribe_recording",
-            lambda path, model=None: {
+            lambda path, model=None, **_kw: {
                 "success": True,
                 "transcript": "네 방금 네 방금도 제 답변이 그대로 다시 입력됐어요.",
             },
@@ -467,7 +467,7 @@ class TestVoiceBargeCaptureSubmit:
 
         monkeypatch.setattr(
             "speech.voice.mode.transcribe_recording",
-            lambda path, model=None: {
+            lambda path, model=None, **_kw: {
                 "success": True,
                 "transcript": "actually can you check my calendar for tomorrow",
             },
@@ -490,7 +490,7 @@ class TestVoiceBargeCaptureSubmit:
 
         monkeypatch.setattr(
             "speech.voice.mode.transcribe_recording",
-            lambda path, model=None: {"success": True, "transcript": "stop, do it differently"},
+            lambda path, model=None, **_kw: {"success": True, "transcript": "stop, do it differently"},
         )
 
         cli._voice_submit_barge_utterance(str(wav))
@@ -540,7 +540,7 @@ class TestVoiceFullDuplexListener:
         cli._voice_tts_stop = pipe_stop
         monkeypatch.setattr(
             "speech.voice.mode.transcribe_recording",
-            lambda path, model=None: {"success": True, "transcript": "actually wait"},
+            lambda path, model=None, **_kw: {"success": True, "transcript": "actually wait"},
         )
 
         cli._voice_full_duplex_listener()
@@ -598,7 +598,7 @@ class TestVoiceFullDuplexListener:
         cli._disable_voice_mode = lambda: disabled.append(True)
         monkeypatch.setattr(
             "speech.voice.mode.transcribe_recording",
-            lambda path, model=None: {"success": True, "transcript": "stop"},
+            lambda path, model=None, **_kw: {"success": True, "transcript": "stop"},
         )
         monkeypatch.setattr(
             "speech.voice_mode_transcript.is_voice_stop_phrase",

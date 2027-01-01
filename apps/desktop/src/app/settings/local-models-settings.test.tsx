@@ -1,3 +1,10 @@
+const prepareNewSessionFor = vi.hoisted(() => vi.fn())
+
+vi.mock('@/app/session/new-session-route', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  prepareNewSessionFor
+}))
+
 vi.mock('@/store/profile', async (): Promise<object> => {
   const { atom } = await import('nanostores')
 
@@ -20,10 +27,12 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vite
 
 import { I18nProvider } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
+import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { localModelsKey, localModelsOwner, watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
 import type { LocalCatalogModel, LocalHardware, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
 
 import { LocalModelsSettings } from './local-models-settings'
+import { SettingsOwnerContext } from './profile-scope'
 
 // Mock the API layer — the pane's contract is what it RENDERS from these
 // payloads, not transport.
@@ -693,6 +702,27 @@ describe('added-by-you rows', () => {
     expect(screen.getByRole('button', { name: /use/i })).toBeTruthy()
     expect(screen.getByText(/96K/)).toBeTruthy()
   })
+
+  it('deletes a model from disk only after the app asked', async () => {
+    const id = 'Hermes-4.3-36B-Q5_K_M'
+    vi.mocked(hermes.getLocalModelsStatus).mockResolvedValue({
+      ...BASE_STATUS,
+      models: [{ id, size_bytes: 25 * 2 ** 30, size_label: '25.0 GB' }]
+    })
+    vi.mocked(hermes.getLocalCatalog).mockResolvedValue({ models: [] })
+    vi.mocked(hermes.deleteLocalModel).mockClear()
+    renderPane()
+    await screen.findByText(id)
+
+    for (const isConfirmed of [false, true]) {
+      fireEvent.click(screen.getByRole('button', { name: 'Delete model' }))
+      expect($confirmRequest.get()?.title).toContain(id)
+      expect(hermes.deleteLocalModel).not.toHaveBeenCalled()
+      await act(async () => settleConfirm(isConfirmed))
+    }
+
+    expect(hermes.deleteLocalModel).toHaveBeenCalledExactlyOnceWith(id, expect.anything())
+  })
 })
 
 describe('quickstart completion navigation', () => {
@@ -751,6 +781,38 @@ describe('quickstart completion navigation', () => {
       ])
     })
     await waitFor((): void => expect(routeProbe).toHaveBeenCalledWith('/'))
+  })
+
+  it('starts the new chat with the agent the model was set up for', async () => {
+    const owner = { connectionId: 'studio', profile: 'research' }
+    const jobsKey = localModelsKey(localModelsOwner(owner.profile, owner.connectionId), 'jobs')
+
+    const job = { job_id: 'pinned', kind: 'quickstart', phase: 'downloading', status: 'running' } as LocalRuntimeJob
+
+    prepareNewSessionFor.mockClear()
+    mocked.getLocalModelsJobs.mockImplementation(async () => ({
+      jobs: [...(queryClient.getQueryData<readonly LocalRuntimeJob[]>(jobsKey) ?? [])]
+    }))
+    queryClient.setQueryData(jobsKey, [])
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/settings']}>
+          <SettingsOwnerContext.Provider value={owner}>
+            <LocalModelsSettings />
+          </SettingsOwnerContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    await act(async (): Promise<void> => {
+      await new Promise<void>(resolve => setTimeout(resolve, 0))
+      queryClient.setQueryData(jobsKey, [job])
+      await new Promise<void>(resolve => setTimeout(resolve, 0))
+    })
+    await act(async () => {
+      queryClient.setQueryData(jobsKey, [{ ...job, phase: 'done', status: 'done' }])
+    })
+
+    await waitFor(() => expect(prepareNewSessionFor).toHaveBeenCalledWith({ profile: 'research', route: owner }))
   })
 })
 

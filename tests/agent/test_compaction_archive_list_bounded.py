@@ -6,7 +6,7 @@ import pytest
 
 from tools.results import (
     ARCHIVE_LIST_HEADING,
-    ARCHIVE_LIST_MAX_ENTRIES,
+    ARCHIVE_LIST_MAX_CHARS,
     _expand_archive_manifests,
     archive_list_for_summary,
     strip_archive_list,
@@ -27,34 +27,41 @@ def _refs(count: int, tag: str = "r0") -> set[str]:
 
 
 def test_archive_list_is_capped_and_manifest_keeps_every_ref(home):
-    refs = _refs(ARCHIVE_LIST_MAX_ENTRIES + 20)
+    refs = _refs(180)
     block = archive_list_for_summary(refs, [])
 
     listed = [
         line for line in block.splitlines()
         if line.startswith("- ") and "cache/pruned/" in line and "manifest-" not in line
     ]
-    assert len(listed) == ARCHIVE_LIST_MAX_ENTRIES
-    assert "20 earlier archive(s)" in block
+    assert 0 < len(listed) < len(refs) and len(block) <= ARCHIVE_LIST_MAX_CHARS
+    assert f"{len(refs) - len(listed)} older archived output(s) not listed" in block
 
     match = _MANIFEST_RE.search(block)
     assert match, "a capped list must point at its full-index manifest"
     manifest = home / match.group(0)
     assert manifest.is_file()
-    assert set(manifest.read_text(encoding="utf-8").splitlines()) == refs
+    assert manifest.read_text(encoding="utf-8").splitlines() == [(home / ref).as_posix() for ref in sorted(refs)]
     assert _expand_archive_manifests(home, {match.group(0)}) >= refs
 
 
-def test_oversized_manifest_falls_back_to_all_paths(home, monkeypatch):
-    refs = _refs(ARCHIVE_LIST_MAX_ENTRIES + 1)
-    monkeypatch.setattr("tools.results._ARCHIVE_MANIFEST_MAX_BYTES", 64)
+@pytest.mark.parametrize("failure", ["oversized", "write"])
+def test_manifest_failure_keeps_the_bounded_fallback(home, monkeypatch, failure):
+    def fail_write(path, data):
+        raise OSError("read-only directory")
+
+    refs = _refs(180)
+    if failure == "oversized":
+        monkeypatch.setattr("tools.results._ARCHIVE_MANIFEST_MAX_BYTES", 64)
+    else:
+        monkeypatch.setattr("tools.results.atomic_write_bytes", fail_write)
     block = archive_list_for_summary(refs, [])
     assert "manifest-" not in block
-    assert all(ref in block for ref in refs)
+    assert len(block) <= ARCHIVE_LIST_MAX_CHARS and max(refs) in block and min(refs) not in block
 
 
 def test_strip_archive_list_removes_the_capped_block(home):
-    block = archive_list_for_summary(_refs(ARCHIVE_LIST_MAX_ENTRIES + 20), [])
+    block = archive_list_for_summary(_refs(180), [])
     body = "## Goal\nship the feature"
     assert strip_archive_list(body + block + block) == body
 
@@ -76,7 +83,7 @@ def test_manifest_keeps_older_archives_through_cleanup(home, monkeypatch):
     from tests.fixtures.storage_seed import seed_messages, seed_session
     from tools.results import cleanup_spillover_cache
 
-    refs = _refs(ARCHIVE_LIST_MAX_ENTRIES + 20)
+    refs = _refs(180)
     for ref in refs:
         path = home / ref
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -130,7 +137,7 @@ def test_last_manifest_owner_releases_only_unshared_originals(home, retry):
     from session_retention import collect_retired_media
     from tests.fixtures.storage_seed import seed_messages, seed_session
 
-    refs = _refs(ARCHIVE_LIST_MAX_ENTRIES + 20)
+    refs = _refs(180)
     shared = min(refs)
     for ref in refs:
         path = home / ref
@@ -147,7 +154,7 @@ def test_last_manifest_owner_releases_only_unshared_originals(home, retry):
     manifest = home / _MANIFEST_RE.search(block).group(0)
     payload = manifest.read_bytes()
     with open_persistence(profile_scope(home=home), eager=True) as db:
-        for sid, text in (("source", preview + archive_list_for_summary(refs, [], cap=False)),
+        for sid, text in (("source", preview + "\n".join(sorted(refs))),
                           ("branch", block), ("other", shared)):
             seed_session(db, sid, "cli")
             seed_messages(db, sid, {"role": "user", "content": text})
@@ -186,8 +193,8 @@ def test_summary_referencing_an_earlier_index_keeps_its_originals(home, action, 
     from tests.fixtures.storage_seed import seed_messages, seed_session
     from tools.results import cleanup_spillover_cache, pruned_archive_refs
 
-    earlier = _refs(ARCHIVE_LIST_MAX_ENTRIES + 2, "old")
-    later = _refs(ARCHIVE_LIST_MAX_ENTRIES + 2, "new")
+    earlier = _refs(180, "old")
+    later = _refs(180, "new")
     for ref in earlier | later:
         path = home / ref
         path.parent.mkdir(parents=True, exist_ok=True)

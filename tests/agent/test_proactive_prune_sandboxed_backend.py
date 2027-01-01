@@ -142,8 +142,11 @@ def test_sandbox_archive_is_read_at_the_path_the_sandbox_names(tmp_path, monkeyp
     assert "[truncated]" not in out["content"]
 
 
-def test_archive_list_translates_the_folder_once_and_follows_home_and_backend_changes(tmp_path, monkeypatch):
+def test_archive_list_translates_the_folder_once_and_follows_home_and_backend_changes(tmp_path_factory, monkeypatch):
     from tools import results
+
+    # Keep the host prefix short so 30 paths exercise translation, not the overflow budget.
+    tmp_path = tmp_path_factory.mktemp("paths")
 
     real, calls = results._archive_stub_path, []
     monkeypatch.setattr(results, "_archive_stub_path", lambda path: calls.append(path) or real(path))
@@ -193,3 +196,45 @@ def test_translating_one_path_looks_up_only_the_folder_that_holds_it(tmp_path, m
             looked.clear()
             assert credential_files.map_cache_path_to_container(str(home / path)) == f"/root/.hermes/{shown}"
             assert len(looked) == 1
+
+def test_read_file_follows_sandbox_index_to_omitted_original(tmp_path, monkeypatch):
+    import base64
+    import json
+    import re
+
+    import tools.builtin.files.tool as ft
+    from tools.builtin.files.models import ReadResult
+    from tools.builtin.files.operations import ShellFileOperations
+    from tools.results import archive_list_for_summary
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "daytona")
+    monkeypatch.setenv("HOME", str(tmp_path / "host_home"))
+    refs = [f"cache/pruned/tool_{i:04d}.txt" for i in range(180)]
+    folder = tmp_path / "cache/pruned"
+    folder.mkdir(parents=True, exist_ok=True)
+    (tmp_path / refs[0]).write_text(_BODY, encoding="utf-8")
+    block = archive_list_for_summary(refs, [])
+    assert refs[0] not in block
+
+    class SandboxOps:
+        env = object()
+        _add_line_numbers = ShellFileOperations._add_line_numbers
+
+        def read_file(self, path, offset=1, limit=2000):
+            assert path.startswith("~/.hermes/cache/pruned/")
+            text = (tmp_path / path.removeprefix("~/.hermes/")).read_text(encoding="utf-8")
+            return ReadResult(content=self._add_line_numbers(text, offset), total_lines=len(text.splitlines()), file_size=len(text))
+
+        def read_file_bytes(self, path, max_bytes=None):
+            assert path.startswith("~/.hermes/cache/pruned/")
+            raw = (tmp_path / path.removeprefix("~/.hermes/")).read_bytes()
+            return ReadResult(base64_content=base64.b64encode(raw).decode(), file_size=len(raw))
+
+    monkeypatch.setattr(ft, "_get_file_ops", lambda task_id="default": SandboxOps())
+    index = block.split("; full index: ")[1]
+    result = json.loads(ft.read_file_tool(index, task_id="sandbox-task"))
+    assert "content" in result, result
+    content = result["content"]
+    original = re.search(r"~/.hermes/cache/pruned/tool_0000.txt", content).group(0)
+    assert "original body" in json.loads(ft.read_file_tool(original, task_id="sandbox-task"))["content"]

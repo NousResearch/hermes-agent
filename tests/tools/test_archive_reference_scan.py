@@ -86,3 +86,26 @@ def test_mid_iteration_error_keeps_every_archive(busy_home, monkeypatch, error):
     assert referenced_archive_refs(busy_home) is None
     assert _sweep_archive_dir(archive_dir, time.time() - 3600) == 0
     assert {p.name for p in archive_dir.iterdir()} == {"0.json", "20000.json", "orphan.json"}
+
+def test_omitted_archives_survive_with_a_live_summary(tmp_path, monkeypatch):
+    from tools.results import ARCHIVE_LIST_MAX_CHARS, archive_list_for_summary
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    refs = [f"cache/pruned/archive_{i:04d}.txt" for i in range(120)]
+    folder = tmp_path / "cache/pruned"
+    folder.mkdir(parents=True, exist_ok=True)
+    for ref in refs:
+        (tmp_path / ref).write_text(ref, encoding="utf-8")
+    block = archive_list_for_summary(refs, [])
+    assert len(block) <= ARCHIVE_LIST_MAX_CHARS and refs[0] not in block
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        store.sessions.create(NewSession("s1", "cli"))
+        store.messages.append_batch("s1", [NewMessage("user", block)])
+    (folder / "orphan.txt").write_text("unused", encoding="utf-8")
+    for path in folder.iterdir():
+        os.utime(path, (1, 1))
+    removed = _sweep_archive_dir(folder, time.time() - 3600)
+    assert not (folder / "orphan.txt").exists()
+    assert sum((tmp_path / ref).is_file() for ref in refs) == len(refs)
+    assert removed == 1

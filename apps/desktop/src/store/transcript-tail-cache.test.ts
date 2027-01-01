@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatMessage } from '@/lib/chat-messages'
+import { pageStorage } from '@/test/page-storage'
 
 import {
   clearTranscriptTails,
@@ -217,6 +218,40 @@ describe('transcript tail cache', () => {
       expect(loadTranscriptTail('sess-gone', { connectionId: 'homelab', profile: 'ops' })).toBeNull()
       expect(loadTranscriptTail('sess-gone', { profile: 'ops' })).toBeNull()
       expect(loadTranscriptTail('sess-kept', { profile: 'ops' })).not.toBeNull()
+    })
+
+    it('delete-path everywhere-drop also clears a tail whose index write failed', () => {
+      // The cache can persist the tail and then fail the best-effort index
+      // write (quota): the entry exists under PREFIX but is absent from the
+      // index, so an index-only sweep leaves the deleted session's text in
+      // storage and `loadTranscriptTail` still paints it.
+      const scope = { connectionId: 'remote', profile: 'work' }
+      const storage = window.localStorage
+      const write = storage.setItem.bind(storage)
+
+      saveTranscriptTail('sess-kept', [msg('kept-row')], scope)
+
+      const full = new DOMException('full', 'QuotaExceededError')
+      const set = vi.spyOn(pageStorage(), 'setItem').mockImplementation((key, value) => {
+        if (key === indexKey) {
+          throw full
+        }
+
+        write(key, value)
+      })
+
+      try {
+        saveTranscriptTail('sess-gone', [msg('gone-row')], scope)
+      } finally {
+        set.mockRestore()
+      }
+
+      expect(loadTranscriptTail('sess-gone', scope)).not.toBeNull()
+
+      dropTranscriptTailEverywhere('sess-gone')
+
+      expect(loadTranscriptTail('sess-gone', scope)).toBeNull()
+      expect(loadTranscriptTail('sess-kept', scope)).not.toBeNull()
     })
 
     it('purges pre-scoping v1 entries so a stale tail can never paint again', async () => {

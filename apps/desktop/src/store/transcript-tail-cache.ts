@@ -394,9 +394,19 @@ export function dropTranscriptTailEverywhere(storedSessionId: string): void {
     }
 
     const index = readIndex(store)
+    // The index write is best-effort (quota): an entry can exist under PREFIX
+    // while missing from the index. Sweep the stored keys too, or a deleted
+    // session's tail stays readable through both storage and loadTranscriptTail().
+    const entries = new Set(index)
 
-    for (const entry of index.filter(namesId)) {
-      store.removeItem(PREFIX + entry)
+    for (const key of storedTailKeys(store)) {
+      entries.add(key.slice(PREFIX.length))
+    }
+
+    for (const entry of entries) {
+      if (namesId(entry)) {
+        store.removeItem(PREFIX + entry)
+      }
     }
 
     writeIndex(

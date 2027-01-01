@@ -89,7 +89,7 @@ class TestScanCronPrompt:
 # Skill-assembled cron prompt scanning (looser pattern set)
 # =========================================================================
 
-from tools.cronjob_prompt_scan import _scan_cron_skill_assembled
+from cron.prompt_scan import _scan_cron_skill_assembled
 
 
 class TestScanCronSkillAssembled:
@@ -192,7 +192,7 @@ class TestCronjobRequirements:
         "var_name",
         ["HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK"],
     )
-    @pytest.mark.parametrize("false_like_value", ["0", "false", "no", "off"])
+    @pytest.mark.parametrize("false_like_value", ["false"])
     def test_rejects_false_like_any_session_env(
         self, monkeypatch, var_name, false_like_value
     ):

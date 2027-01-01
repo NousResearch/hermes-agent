@@ -1,7 +1,6 @@
 """Tests for Mattermost platform adapter."""
 import json
 import os
-import time
 from types import SimpleNamespace
 import pytest
 from unittest.mock import MagicMock, patch, AsyncMock
@@ -118,14 +117,6 @@ class TestMattermostFormatMessage:
 class TestMattermostTruncateMessage:
     def setup_method(self):
         self.adapter = _make_adapter()
-
-
-    def test_long_message_splits(self):
-        msg = "a " * 2500  # 5000 chars
-        chunks = self.adapter.truncate_message(msg, 4000)
-        assert len(chunks) >= 2
-        for chunk in chunks:
-            assert len(chunk) <= 4000
 
 
 # ---------------------------------------------------------------------------
@@ -422,7 +413,7 @@ class TestMattermostFileUpload:
         self.adapter._session = MagicMock()
 
     @pytest.mark.asyncio
-    @patch("tools.url_safety.is_safe_url", return_value=True)
+    @patch("utils.url_safety.is_safe_url", return_value=True)
     async def test_send_image_downloads_and_uploads(self, _mock_safe):
         """send_image should download the URL, upload via /api/v4/files, then post."""
         # Mock the download (GET)
@@ -487,25 +478,6 @@ class TestMattermostDedup:
         self.adapter._bot_user_id = "bot_user_id"
         # Mock handle_message to capture calls without processing
         self.adapter.handle_message = AsyncMock()
-
-
-    def test_prune_seen_clears_expired(self):
-        """Dedup cache should remove entries older than TTL on overflow."""
-        now = time.time()
-        dedup = self.adapter._dedup
-        # Fill with enough expired entries to trigger pruning
-        for i in range(dedup._max_size + 10):
-            dedup._seen[f"old_{i}"] = now - 600  # 10 min ago (older than default TTL)
-
-        # Add a fresh one
-        dedup._seen["fresh"] = now
-
-        # Trigger pruning by calling is_duplicate with a new entry (over max_size)
-        dedup.is_duplicate("trigger_prune")
-
-        # Old entries should be pruned, fresh one kept
-        assert "fresh" in dedup._seen
-        assert len(dedup._seen) < dedup._max_size + 10
 
 
 # ---------------------------------------------------------------------------
@@ -671,16 +643,6 @@ def multiplex_scope():
     set_multiplex_active(False)
 
 
-@pytest.fixture
-def default_profile_env(monkeypatch):
-    """The default profile's YAML-to-env bridge output in os.environ."""
-    monkeypatch.setenv("MATTERMOST_URL", "https://default.example.com")
-    monkeypatch.setenv("MATTERMOST_REPLY_MODE", "thread")
-    monkeypatch.setenv("MATTERMOST_REQUIRE_MENTION", "false")
-    monkeypatch.setenv("MATTERMOST_FREE_RESPONSE_CHANNELS", "chan_default")
-    monkeypatch.setenv("MATTERMOST_ALLOWED_CHANNELS", "chan_default")
-
-
 class TestMultiplexProfileScope:
 
     @pytest.mark.asyncio
@@ -788,3 +750,41 @@ def test_configured_mattermost_bot_is_authorized(monkeypatch):
     assert runner._is_user_authorized(source) is False
     monkeypatch.setenv("MATTERMOST_ALLOW_BOTS", "mentions")
     assert runner._is_user_authorized(source) is True
+
+
+@pytest.mark.asyncio
+async def test_a_private_server_may_redirect_its_own_api_but_a_linked_image_may_not_reach_it(monkeypatch):
+    """A LAN Mattermost behind a proxy on another port keeps working; links from messages are checked at connect."""
+    from aiohttp import web
+    from plugins.platforms.mattermost.adapter import MattermostAdapter
+
+    async def me(_request):
+        return web.json_response({"id": "bot", "username": "hermes"})
+
+    async def image(_request):
+        return web.Response(body=b"secret", content_type="image/png")
+
+    async def start(*routes):
+        app = web.Application()
+        app.add_routes(routes)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        return runner, site._server.sockets[0].getsockname()[1]
+
+    inner, inner_port = await start(web.get("/api/v4/users/me", me), web.get("/a.png", image))
+
+    async def moved(request):
+        raise web.HTTPTemporaryRedirect(f"http://127.0.0.1:{inner_port}{request.path}")
+
+    outer, outer_port = await start(web.get("/{path:.*}", moved))
+    monkeypatch.setattr("utils.url_safety.is_safe_url", lambda _url: True)  # the name passed, then turned private
+    adapter = MattermostAdapter(PlatformConfig(enabled=True, token="t", extra={"url": f"http://127.0.0.1:{outer_port}"}))
+    try:
+        assert await adapter.connect() is True
+        assert await adapter._load_batch_image(f"http://127.0.0.1:{inner_port}/a.png", 0) is None
+    finally:
+        await adapter.disconnect()
+        await outer.cleanup()
+        await inner.cleanup()

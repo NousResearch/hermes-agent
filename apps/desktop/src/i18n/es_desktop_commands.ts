@@ -30,6 +30,7 @@ export const esDesktopCommands = {
   historyYou: 'Tú',
   historyHermes: 'Hermes',
   saveUsage: 'uso: /save [json|md|html] [filename] [redact]',
+  backupUsage: 'uso: /backup export [profile] | /backup import — /backup snapshot se ejecuta en la terminal',
   saveLegacyRefused:
     'No guardado: esta pasarela no puede exportar una copia censurada, con nombre o que no sea JSON. Actualiza la pasarela o ejecuta /save sin opciones para escribir el JSON sin procesar en el host de la pasarela.',
   savedOnHost: (path: string) => `Guardado en el host de la pasarela: ${path}`,
@@ -46,5 +47,13 @@ export const esDesktopCommands = {
   timestampsOn:
     'Marcas de tiempo: activadas (esta ventana; configura display.timestamps en config.yaml para conservarlo)',
   timestampsOff:
-    'Marcas de tiempo: desactivadas (esta ventana; configura display.timestamps en config.yaml para conservarlo)'
+    'Marcas de tiempo: desactivadas (esta ventana; configura display.timestamps en config.yaml para conservarlo)',
+  voiceChat: (button: string, shortcuts: string) =>
+    `Para iniciar un chat de voz, haz clic en «${button}» al final del cuadro de mensaje vacío o usa el atajo de voz de Ajustes → ${shortcuts}.`,
+  restartNotTyped:
+    '/restart solo funciona si lo escribes tú como mensaje completo y sin archivos. No se ha reiniciado nada.',
+  restartOtherMachine: (machine: string) =>
+    `Este chat se ejecuta en ${machine}, pero esta ventana está conectada a otro lugar. No se ha reiniciado nada. Cambia primero a ${machine} y vuelve a enviarlo.`,
+  restartUnknownMachine: (entry: string) =>
+    `Hermes no puede saber dónde se ejecuta este chat, así que no se ha reiniciado nada. Cambia al lugar donde se ejecuta y elige «${entry}» en su menú.`
 }

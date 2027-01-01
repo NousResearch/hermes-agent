@@ -3,7 +3,8 @@
 import json
 from pathlib import Path
 
-from hermes_cli.commands import COMMAND_REGISTRY, desktop_surface_registry, resolve_command
+from gateway.restart_phrases import RESTART_PHRASES
+from hermes_cli.commands import desktop_surface_registry
 
 ROOT = Path(__file__).resolve().parents[2]
 DUMP = ROOT / "apps" / "desktop" / "src" / "lib" / "desktop-slash-registry.json"
@@ -16,11 +17,7 @@ def test_committed_desktop_dump_matches_registry():
         "scripts/dump_desktop_slash_registry.py"
     )
 
-def test_desktop_surface_registry_covers_every_alias_with_its_canonical_value():
-    registry = desktop_surface_registry()
-    for cmd in COMMAND_REGISTRY:
-        for key in (cmd.name, *cmd.aliases):
-            assert registry.get(f"/{key}") == (cmd.desktop or None), key
-            assert f"/{key}" in registry, key
-    for key in registry:
-        assert resolve_command(key) is not None, key
+
+def test_desktop_catches_the_same_restart_phrases_as_messaging():
+    committed = json.loads(DUMP.with_name("restart-phrases.json").read_text(encoding="utf-8"))
+    assert committed == list(RESTART_PHRASES), "run scripts/dump_desktop_slash_registry.py"

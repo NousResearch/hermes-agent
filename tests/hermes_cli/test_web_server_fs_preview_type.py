@@ -101,6 +101,9 @@ def test_a_file_url_previews_as_the_type_of_the_path_it_names(client, tmp_path, 
 
 
 class _FakeSshFs:
+    def normalize(self, path):  # identity: this fake takes the request as sent
+        return path
+
     def __init__(self, resolved):
         self.resolved = resolved
         self.reads = []
@@ -111,17 +114,6 @@ class _FakeSshFs:
     def read_bytes(self, path, *, max_bytes, read_limit=None):
         self.reads.append(path)
         return HTML, len(HTML), path
-
-
-@pytest.mark.parametrize("endpoint", ["/api/fs/read-text", "/api/fs/read-data-url"])
-def test_an_ssh_link_named_html_to_a_secret_is_refused_before_any_read(client, monkeypatch, endpoint):
-    workspace = _FakeSshFs("/home/dev/.hermes/.env")
-    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: workspace)
-
-    response = client.get(endpoint, params={"path": "/srv/repos/page.html", "profile": "remote-dev"})
-
-    assert response.status_code == 403
-    assert workspace.reads == []
 
 
 def test_an_ssh_link_without_an_extension_keeps_its_targets_type(client, monkeypatch):

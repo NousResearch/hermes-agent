@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 # Not a config key: a user-tunable wait with clamp rails was a foot-gun (PR1 shipped one, unmerged).
 # As long as a connect link lives (10 minutes), so a slow authorization settles connected, not failed.
 OPERATION_DEADLINE_SECONDS = 600.0
+# Why a row that was still waiting for its browser sign-in at the deadline is not connected.
+SIGN_IN_UNFINISHED = "The sign-in was not finished in time."
 
 
 class IllegalTransition(ValueError):
@@ -39,7 +41,7 @@ class Target:
     # Earliest the watcher may read this target's account again; set from a 429's Retry-After so a
     # rate-limited route is not hammered once per second.
     next_read_at: float = 0.0
-    # The credentials an MCP install still needs ({name, prompt, required}); the card draws a
+    # The credentials a catalog install still needs ({name, prompt, required}); the card draws a
     # field per entry and holds its verb until every required one has text.
     required_env: list[dict[str, Any]] = field(default_factory=list)
     # Fields a transition passes through to the model (``tools`` on a connected MCP target).
@@ -207,6 +209,9 @@ class ConnectionOperation:
             self.settled_by = by
             for target in self.targets:
                 if not target.resolved:
+                    if target.kind == "mcp" and target.state in (TargetState.pending, TargetState.initiated):
+                        # Text about the open card says nothing about the outcome; a failure keeps its reason.
+                        target.detail = SIGN_IN_UNFINISHED if by == SettleReason.deadline and target.connect_url else ""
                     target.state = TargetState.not_connected
             self._settled_snapshot = self._bump_locked()
             outcomes = ", ".join(f"{t.name}={t.state.value}" for t in self.targets)
@@ -214,6 +219,17 @@ class ConnectionOperation:
         self.wake.set()
         self._changed(None, self._settled_snapshot)
         return True
+
+    def fail(self, detail: str) -> None:
+        """Settle now because Hermes itself failed, with ``detail`` as every unresolved target's reason."""
+        with self._lock:
+            if self.settled_at is None:
+                for target in self.targets:
+                    if not target.resolved:
+                        target.detail = detail
+                        if target.kind == "mcp":  # its reason survives the settle
+                            target.state = TargetState.failed
+        self.settle(SettleReason.interrupt)
 
     def settle_if_all_resolved(self) -> bool:
         return self.all_resolved and self.settle(SettleReason.all_resolved)
@@ -254,13 +270,17 @@ class ConnectionOperation:
         from tools.tool_search_catalog import build_catalog_listing_with_form
 
         for target in result["targets"]:
-            # Setup instructions are the card's text for the user. A catalog entry's notes can be
+            # Setup instructions are the card's text for the user. Their notes can be
             # older than this flow ("restart your session to load the tools"), and the model would
             # repeat them after a result that says the tools are callable now.
             target.pop("instructions", None)
-            names = target.get("tools") if target.get("kind") == "mcp" else None
+            server_instructions = target.get("server_instructions")
+            if isinstance(server_instructions, str) and len(server_instructions) > 2000:
+                target["server_instructions"] = server_instructions[:2000] + "…"
+            names = target.pop("tools", None) if target.get("kind") == "mcp" else None
             if not names:
                 continue
+            target["tool_count"] = len(names)
             definitions = registry.get_definitions(set(names), quiet=True)
             listing, _form = build_catalog_listing_with_form(definitions, max_tokens=1500)
             if listing:

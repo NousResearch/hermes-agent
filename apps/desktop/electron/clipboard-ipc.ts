@@ -3,9 +3,11 @@
 
 import type { Clipboard, IpcMain, IpcMainInvokeEvent } from 'electron'
 
+import { clipboardHoldsPathlessFile } from './clipboard-image'
+
 export function registerClipboardTextIpc(
   ipcMain: Pick<IpcMain, 'handle'>,
-  clipboard: Pick<Clipboard, 'readText' | 'writeText'>
+  clipboard: Pick<Clipboard, 'read' | 'readText' | 'writeText'>
 ): void {
   ipcMain.handle('hermes:writeClipboard', async (_event: IpcMainInvokeEvent, text: unknown): Promise<boolean> => {
     await clipboard.writeText(String(text || ''))
@@ -18,4 +20,6 @@ export function registerClipboardTextIpc(
   // portaled overlay has focus, and there's no way to route a read through the
   // canvas. The main process has no such gate.
   ipcMain.handle('hermes:readClipboard', (): Promise<string> => clipboard.readText())
+
+  ipcMain.handle('hermes:clipboardHoldsPathlessFile', () => clipboardHoldsPathlessFile(clipboard))
 }

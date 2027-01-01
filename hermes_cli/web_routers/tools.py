@@ -6,6 +6,7 @@ monkeypatching on web_server stays authoritative.
 """
 
 import asyncio
+import copy
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional
@@ -14,14 +15,17 @@ from fastapi import APIRouter, HTTPException
 
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_profiles import _plugin_terminal_backend_rows
+from tools.image_generation_catalog import picker_model_id
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
     TerminalBackendSelect, ToolsetEnvUpdate, ToolsetModelSelect, ToolsetPostSetup,
     ToolsetProviderSelect, ToolsetToggle)
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import (
-    _profile_cli_args, _profile_scope, _spawn_hermes_action,
-    config_write_scope, log as _log, scoped_to_thread, spawn_profile_action)
+    _config_profile_scope, _profile_cli_args, _profile_scope, _spawn_hermes_action,
+    config_write_allowed_or_409, config_write_scope, env_write_allowed_or_409,
+    log as _log, scoped_to_thread, spawn_profile_action)
+from hermes_cli.web_routers.save_gate import SAVE_GATE
 
 router = APIRouter()
 
@@ -62,24 +66,34 @@ def _probe_docker_backend(_cfg) -> tuple:
     because Podman has no ServerVersion field and the agent already probes with
     ``version``.
     """
-    from tools.environments.docker import docker_runtime_name, docker_runtime_start_hint, find_docker
-    from tools.environments.remote_common import run_capture
+    from hermes_constants import is_container
+    from terminal_backends.docker import docker_runtime_name, docker_runtime_start_hint, find_docker
+    from terminal_backends.remote_common import run_capture
 
     docker_exe = find_docker()
-    if not docker_exe:
+    if docker_exe:
+        runtime = docker_runtime_name(docker_exe)
+        try:
+            if run_capture([docker_exe, "version"], timeout=2).returncode == 0:
+                return ("ready", "")
+            if not is_container():
+                return ("needs_setup", f"{runtime} not reachable — {docker_runtime_start_hint(docker_exe)}.")
+        except subprocess.TimeoutExpired:
+            return ("needs_setup", f"{runtime} not responding (timed out).")
+        except Exception as exc:
+            return ("unavailable", f"{runtime} probe failed: {exc}")
+    elif not is_container():
         return (
             "needs_setup",
             "Docker CLI not found — install Docker Desktop, docker-ce, or Podman.",
         )
-    runtime = docker_runtime_name(docker_exe)
-    try:
-        if run_capture([docker_exe, "version"], timeout=2).returncode == 0:
-            return ("ready", "")
-        return ("needs_setup", f"{runtime} not reachable — {docker_runtime_start_hint(docker_exe)}.")
-    except subprocess.TimeoutExpired:
-        return ("needs_setup", f"{runtime} not responding (timed out).")
-    except Exception as exc:
-        return ("unavailable", f"{runtime} probe failed: {exc}")
+    # Inside a container (the Docker image, a cloud agent) there is nothing to install or start:
+    # an engine only exists if the host's socket was mounted in when the container was created.
+    return (
+        "unavailable",
+        "Hermes runs inside a container with no Docker engine attached, so it cannot start Docker "
+        "sandboxes. Run the container with the host's Docker socket mounted to use this backend.",
+    )
 
 
 def _probe_ssh_backend(terminal_cfg: dict) -> tuple:
@@ -221,14 +235,25 @@ def _no_models(name: str) -> dict:
     return {"name": name, "has_models": False, "models": [], "current": None, "default": None}
 
 
+def _scoped_model_key(ts_key: str, plugin: str) -> Optional[str]:
+    """The ``<section>.<plugin>`` subsection a backend reads its model from first, or ``None`` when
+    its model lives in the shared ``<section>.model``: the in-tree FAL / managed image rows and
+    every video backend resolve the shared key."""
+    if ts_key != "image_gen":
+        return None
+    from hermes_cli.tools_config import IMAGEGEN_BACKENDS
+
+    return None if plugin in IMAGEGEN_BACKENDS else plugin
+
+
 @router.get("/api/tools/toolsets")
 async def get_toolsets(profile: Optional[str] = None):
     from hermes_cli.tools_config import (
-        _CONFIG_ONLY_TOOLSETS, _get_effective_configurable_toolsets, _get_platform_tools,
-        _toolset_configuration_platform, _toolset_has_keys, get_nous_subscription_features,
-        gui_toolset_label)
+        _CONFIG_ONLY_TOOLSETS, _get_effective_configurable_toolsets, _toolset_configuration_platform,
+        _toolset_has_keys, get_nous_subscription_features, gui_toolset_label)
+    from tools.toolsets import _get_platform_tools
     from hermes_cli.platforms import platform_label
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
     from utils import is_truthy_value
 
     def _read():
@@ -277,14 +302,15 @@ async def toggle_toolset(name: str, body: ToolsetToggle, profile: Optional[str] 
     (``platform_toolsets.cli`` for most; platform-restricted toolsets target
     their own platform) via the same ``_save_platform_tools`` the CLI uses."""
     from hermes_cli.tools_config import (
-        _CONFIG_ONLY_TOOLSETS, _get_platform_tools, _save_platform_tools,
-        _toolset_configuration_platform)
+        _CONFIG_ONLY_TOOLSETS, _configurable_keys, _save_platform_tools, _toolset_configuration_platform)
+    from tools.toolsets import _get_platform_tools
 
     target_platform = _toolset_configuration_platform(name)
     scope_profile = body.profile or profile
 
     def _run():
         with config_write_scope(scope_profile):
+            config_write_allowed_or_409(f"save toolset {name}")
             _require_known_toolset(name)
             config = load_config()
             if name in _CONFIG_ONLY_TOOLSETS:
@@ -299,7 +325,10 @@ async def toggle_toolset(name: str, body: ToolsetToggle, profile: Optional[str] 
                 enabled.add(name)
             else:
                 enabled.discard(name)
-            _save_platform_tools(config, target_platform, enabled)
+            _save_platform_tools(
+                config, target_platform, enabled,
+                offered_plugin_toolset_keys=set() if name in _configurable_keys() else {name},
+            )
 
     await asyncio.to_thread(_run)
 
@@ -345,6 +374,7 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
         web_provider_capabilities)
     from hermes_cli.config import get_env_value
     from hermes_cli.nous_subscription import get_nous_subscription_features
+    from hermes_cli.tools_config_providers import provider_selection_keys
 
     def _read():
         with _profile_scope(profile):
@@ -352,17 +382,20 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
             config = load_config()
             cat = TOOL_CATEGORIES.get(name)
             providers = []
+            visible = _visible_providers(cat, config, force_fresh=True) if cat else []
             active_provider = None
             if cat:
                 # Entitlement state fetched once for the whole matrix.
                 features = get_nous_subscription_features(config, force_fresh=True)
-                for prov in _visible_providers(cat, config, force_fresh=True):
-                    env_vars = [
-                        {
-                            "key": e["key"], "prompt": e.get("prompt", e["key"]),
-                            "url": e.get("url"), "default": e.get("default"),
-                            "is_set": bool(get_env_value(e["key"]))}
-                        for e in prov.get("env_vars", [])]
+                for prov in visible:
+                    def _env_rows(entries):
+                        return [
+                            {
+                                "key": e["key"], "prompt": e.get("prompt", e["key"]),
+                                "url": e.get("url"), "default": e.get("default"),
+                                "is_set": bool(get_env_value(e["key"]))}
+                            for e in entries]
+                    env_vars = _env_rows(prov.get("env_vars", []))
                     # Same active-provider determination as the CLI picker, so the
                     # GUI highlights the provider actually written to config.
                     is_active = _is_provider_active(prov, config, force_fresh=True)
@@ -384,19 +417,40 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
                         # post_setup installs).
                         "status": provider_readiness_status(
                             prov, config, features=features, is_active=is_active)}
+                    if prov.get("alt_env_vars"):
+                        # A credential the runtime also accepts instead of the row's sign-in (XAI_API_KEY).
+                        row["alt_env_vars"] = _env_rows(prov["alt_env_vars"])
+                    if row["managed_nous_feature"] and row["status"] == "needs_auth":
+                        # Signing in cannot fix a plan that does not include the feature, but only a
+                        # lookup that succeeded proves the plan: a refused token or an outage
+                        # (source "error") keeps the sign-in.
+                        account = features.account_info
+                        plan_known = bool(account and account.logged_in and account.source != "error")
+                        row["auth_detail"] = "not_entitled" if plan_known else "signed_out"
                     if name == "web" and prov.get("web_backend"):
                         # web is two capabilities (search/extract); surface each
                         # row's backend key + capabilities for per-capability selection.
                         row["web_backend"] = prov["web_backend"]
                         row["capabilities"] = web_provider_capabilities(prov["web_backend"])
-                    if name == "tts" and prov.get("tts_provider"):
-                        # Key written to tts.provider; doubles as the config section
-                        # (tts.<key>.*) holding the provider's voice/model settings.
-                        row["tts_provider"] = prov["tts_provider"]
+                    voice_marker = {"tts": "tts_provider", "stt": "stt_provider"}.get(name)
+                    if voice_marker and prov.get(voice_marker):
+                        # Key written to <tts|stt>.provider (``nous`` for the managed row); doubles
+                        # as the config section (<tts|stt>.<key>.*) holding its voice/model settings.
+                        row[voice_marker] = prov[voice_marker]
                     providers.append(row)
             payload = {
                 "name": name, "has_category": cat is not None, "providers": providers,
                 "active_provider": active_provider}
+            if name == "stt":
+                # The provider an unset stt.provider actually runs (the transcriber's resolver, in
+                # this profile's scope), so the picker names it instead of assuming Local transcription.
+                # health: allow PLC0415 -- the transcriber pulls the audio stack; only the STT panel asks
+                from speech.transcription.transcriber import auto_stt_provider, runtime_stt_config
+                payload["stt_auto_provider"] = auto_stt_provider(runtime_stt_config(config.get("stt") or {}))
+            if cat is not None:
+                # The keys a pick writes through PUT .../provider: the page never saves them through
+                # the plain config save, so a queued or rolled-back draft cannot write a pick back.
+                payload["selection_keys"] = provider_selection_keys(visible, config)
             if name == "web":
                 # Resolve active backends exactly as the web_search/web_extract dispatchers do, so badges
                 # reflect what a call would hit now — plus whether that call rides the Nous Tool Gateway
@@ -433,22 +487,36 @@ async def get_toolset_models(
         return _no_models(name)
 
     def _read():
+        from hermes_cli.tools_config import _is_provider_active
+
         with _profile_scope(profile):
             config = load_config()
             row = _find_toolset_provider_row(name, config, provider)
-            plugin = _resolve_toolset_model_plugin(name, row) if row else None
+            if not row:
+                return None
+            plugin = _resolve_toolset_model_plugin(name, row)
             if not plugin:
                 return None
 
             catalog, default_model = _toolset_model_catalog(name, plugin, config)
-            section_cfg = config.get(section)
             current = None
-            if isinstance(section_cfg, dict):
-                raw = section_cfg.get("model")
-                if isinstance(raw, str) and raw.strip():
-                    current = raw.strip()
-            if current not in catalog:
-                current = default_model if default_model in catalog else None
+            if _is_provider_active(row, config, force_fresh=True):
+                section_cfg = config.get(section)
+                section_cfg = section_cfg if isinstance(section_cfg, dict) else {}
+                scoped_key = _scoped_model_key(name, plugin)
+                scoped = section_cfg.get(scoped_key) if scoped_key else None
+                for raw in (scoped.get("model") if isinstance(scoped, dict) else None,
+                            section_cfg.get("model")):
+                    if not (isinstance(raw, str) and raw.strip()):
+                        continue
+                    candidate = raw.strip()
+                    if section == "image_gen":
+                        candidate = picker_model_id(candidate, plugin, catalog)
+                    if candidate in catalog:
+                        current = candidate
+                        break
+                if current is None:
+                    current = default_model if default_model in catalog else None
         models = [
             {
                 "id": model_id, "display": meta.get("display", model_id),
@@ -476,6 +544,7 @@ async def select_toolset_model(
 
     def _run():
         with config_write_scope(body.profile or profile):
+            config_write_allowed_or_409(f"save the {name} model selection")
             config = load_config()
             row = _find_toolset_provider_row(name, config, body.provider)
             plugin = _resolve_toolset_model_plugin(name, row) if row else None
@@ -486,7 +555,13 @@ async def select_toolset_model(
             if model_id not in catalog:
                 raise _bad_request(f"Unknown model {model_id!r} for backend {plugin!r}")
 
-            _dict_section(config, section)["model"] = model_id
+            section_cfg = _dict_section(config, section)
+            section_cfg["model"] = model_id
+            # A plugin backend reads its provider-scoped pin first, so a stale one there would keep
+            # serving the old model. Update it in place; never create one that was not opted into.
+            scoped = section_cfg.get(plugin)
+            if isinstance(scoped, dict) and "model" in scoped:
+                scoped["model"] = model_id
             save_config(config)
         return plugin
 
@@ -506,7 +581,9 @@ async def select_toolset_provider(
     entitlement (``needs_nous_auth`` + ``feature``): the GUI has no inline
     login, so an unentitled selection would write config and never activate.
     """
-    from hermes_cli.tools_config import apply_provider_selection, web_provider_capabilities
+    from hermes_cli.tools_config import apply_provider_selection, web_provider_capabilities, _write_web_tier
+    from hermes_cli.config_version_stamp import shown_config
+    from hermes_cli.tools_config_providers import config_changes
     from hermes_cli.nous_subscription import (
         MANAGED_FEATURE_COVERAGE_CATEGORY, get_nous_subscription_features)
 
@@ -523,9 +600,12 @@ async def select_toolset_provider(
 
     def _run():
         with _profile_scope(body.profile or profile):
+            config_write_allowed_or_409(f"save the {name} provider selection")
             _require_known_toolset(name)
             with CONFIG_MUTATION_LOCK:
                 config = load_config()
+                before = shown_config(copy.deepcopy(config))
+                preserve_keys = None
                 if body.capability is not None:
                     # Per-capability path writes web.<capability>_backend only —
                     # web.backend is untouched so the other capability keeps
@@ -543,15 +623,29 @@ async def select_toolset_provider(
                     # would read as the user's OWN Firecrawl key. Its pin is "nous" (gateway route).
                     from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
 
-                    _dict_section(config, "web")[f"{body.capability}_backend"] = (
+                    web_cfg = _dict_section(config, "web")
+                    web_cfg[f"{body.capability}_backend"] = (
                         NOUS_MANAGED_PROVIDER if prov.get("managed_nous_feature") else backend)
+                    # Tiered rows (Exa/Parallel/Keenable Free vs Paid) share one backend name; persist the
+                    # picked tier like the whole-toolset path, or runtime resolution (and the next reload's
+                    # highlighted row) keeps auto-detecting from the key instead of the pick.
+                    _write_web_tier(web_cfg, backend, prov.get("web_tier"))
                 else:
                     try:
-                        apply_provider_selection(name, body.provider, config)
+                        selected = apply_provider_selection(name, body.provider, config)
                     except KeyError as exc:
                         raise _bad_request(str(exc).strip('"'))
-                save_config(config)
-                response: dict[str, Any] = {"ok": True, "name": name, "provider": body.provider}
+                    # Local Browser explicitly picks auto even when load_config supplied that default.
+                    if selected.get("browser_engine"):
+                        preserve_keys = {("browser", "engine")}
+                save_config(config, preserve_keys=preserve_keys)
+                # Exactly what this pick wrote (dotted key -> value, None when removed): the page
+                # shows these keys from the backend's answer, never from its own draft.
+                response: dict[str, Any] = {
+                    "ok": True, "name": name, "provider": body.provider,
+                    "written": {
+                        key: value for key, value in config_changes(before, shown_config(copy.deepcopy(config))).items()
+                        if not key.startswith("_")}}
                 if body.capability is not None:
                     response["capability"] = body.capability
 
@@ -600,17 +694,24 @@ async def save_toolset_env(name: str, body: ToolsetEnvUpdate, profile: Optional[
                 raise _bad_request(
                     f"Unknown env var(s) for toolset {name}: {', '.join(sorted(unknown))}")
 
+            submitted = {k: v.strip() for k, v in body.env.items() if v and v.strip()}
+            # Every locked key must refuse before the first line reaches .env, so a save never
+            # leaves half the batch written with a 409 for the rest.
+            for key in submitted:
+                env_write_allowed_or_409(key, "set")
+
             saved: list[str] = []
             skipped: list[str] = []
-            for key, value in body.env.items():
-                if value and value.strip():
-                    try:
-                        save_env_value(key, value.strip())
-                    except ValueError as exc:
-                        raise _bad_request(str(exc))
-                    saved.append(key)
-                else:
-                    skipped.append(key)
+            with SAVE_GATE.save():
+                for key in body.env:
+                    if key in submitted:
+                        try:
+                            save_env_value(key, submitted[key])
+                        except ValueError as exc:
+                            raise _bad_request(str(exc))
+                        saved.append(key)
+                    else:
+                        skipped.append(key)
 
             status = {k: bool(get_env_value(k)) for k in allowed}
         return saved, skipped, status
@@ -647,9 +748,10 @@ async def run_toolset_post_setup(
 async def get_terminal_backends(profile: Optional[str] = None):
     """Terminal backend rows with health probes: ``status`` is ``ready`` /
     ``needs_setup`` / ``unavailable``; a probe failure is a status, never an
-    error response."""
+    error response. A probe can take seconds (``docker version`` on a stopped engine), so it
+    never runs under ``_profile_scope``'s process-wide lock."""
     def _read():
-        with _profile_scope(profile):
+        with _config_profile_scope(profile):
             config = load_config()
             terminal_cfg = config.get("terminal")
             if not isinstance(terminal_cfg, dict):
@@ -681,6 +783,7 @@ async def select_terminal_backend(
 
     def _run():
         with config_write_scope(body.profile or profile):
+            config_write_allowed_or_409(f"save the terminal backend {backend}")
             valid_names = {row["name"] for row in _terminal_backend_rows()}
             if backend not in valid_names:
                 raise _bad_request(
@@ -692,6 +795,22 @@ async def select_terminal_backend(
 
     await asyncio.to_thread(_run)
     return {"ok": True, "backend": backend}
+
+
+@router.get("/api/tools/browser/real-profile")
+async def get_browser_real_profile(profile: Optional[str] = None):
+    """Browsers + profiles real-profile browsing can use on THIS host, for the desktop picker.
+
+    Read-only discovery (see ``list_real_profile_candidates``): no credential is copied, no
+    browser launched. Runs inside ``_profile_scope`` so the resolved browser/profile reflect
+    the scoped profile's own ``config.yaml`` — a Hermes profile driving Brave/Profile 2 and
+    another driving Chrome/Default report different answers from the same gateway. The
+    picker WRITES through ``PUT /api/config`` like every other browser setting; this endpoint
+    only tells it what exists and what a launch would resolve to right now.
+    """
+    from hermes_cli.browser_connect import list_real_profile_candidates
+
+    return await scoped_to_thread(profile, list_real_profile_candidates)
 
 
 @router.get("/api/tools/computer-use/status")

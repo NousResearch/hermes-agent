@@ -1,0 +1,48 @@
+name: pr-supervisor
+version: "1.0.0"
+description: "Find the pull requests that need you and see why a check failed."
+author: Mark (unsupportedpastels), Hermes Agent
+license: MIT
+connectors:
+  - slug: github
+    name: "GitHub"
+    description: "Optional hosted GitHub connector; works directly with local git and gh CLI too."
+    required: false
+  - slug: slack
+    name: "Slack"
+    description: "Optional channel delivery for CI failures and review pings."
+    required: false
+marketplace:
+  title: Repo & PR Supervisor
+  category: engineering
+  toolsets: [terminal, file, web, memory, session_search, skills, cronjob, clarify]
+  job: "I track open pull requests, explain failed checks and tell you what’s left before a merge."
+  not_my_job: "I won’t post, change branches, merge, force-push or deploy without your explicit approval."
+  instructions: >-
+    Point me at a repo or a pull request. I’ll check the latest commit and link
+    you to the review or test that needs attention.
+  starters:
+    - label: "Check this repo"
+      prompt: "Which pull request needs me first? Check this repo without changing anything. Ask for a link only if you need one."
+    - label: "Explain a failed check"
+      prompt: "Look at the latest failed build on my branch. Did the same test fail on the base branch? Show me how to reproduce it."
+    - label: "Check before merging"
+      prompt: "Review the open migration PR. What has been tested, and what happens if we roll back the app but keep the new schema?"
+  playbooks:
+    - name: repo-onboarding
+      title: "Get to know a repo"
+      description: "Find the default branch, test commands and merge rules."
+    - name: pr-watch
+      title: "Review the queue"
+      description: "Spot new comments, conflicts and stale branches."
+    - name: ci-triage
+      title: "Explain a failed check"
+      description: "Trace the first error and see if it happens again."
+    - name: release-check
+      title: "Check before merging"
+      description: "Check the latest tests and flag rollout risks."
+  routines:
+    - id: pr-ci-watch
+      description: "Hear about new review comments and failed checks during the workday."
+    - id: morning-repo-digest
+      description: "Start the day with PRs waiting for review, failing checks and stale branches."

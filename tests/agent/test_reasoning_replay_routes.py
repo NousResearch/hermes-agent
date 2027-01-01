@@ -7,6 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.fixtures.storage_seed import seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+
 from agent.message_sanitization import (
     apply_reasoning_content_policy, reapply_reasoning_echo, reasoning_replay_route, rejected_reasoning_carriers,
     rejected_reasoning_fields,
@@ -34,7 +37,12 @@ def _wire(provider, base_url, model="m", rejected=()):
 
 @pytest.mark.parametrize("provider,base_url,model,expected", [
     # strict schemas: nothing, not even the must-echo pad (#45655, #70233)
+    # (native Mistral reads the reasoning as a ThinkChunk in content, not as a key)
     ("mistral", "https://api.mistral.ai/v1", "deepseek-r1", set()),
+    ("custom", "https://api.mistral.ai/openai/v1", "mistral-large-4", {"reasoning_content"}),
+    ("mistral", "https://llm-proxy.example.com/v1", "mistral-large-4", set()),
+    ("mistral", "http://localhost:4000/openai/v1", "mistral-large-4", {"reasoning_content"}),
+    ("custom", "api.mistral.ai/openai/v1", "mistral-large-4", {"reasoning_content"}),
     ("custom", "https://api.groq.com/openai/v1", "m", set()),
     ("custom", "https://api.cerebras.ai/v1", "m", set()),
     ("fireworks", "https://api.fireworks.ai/inference/v1", "m", {"reasoning_content"}),
@@ -63,9 +71,29 @@ def test_each_route_gets_exactly_the_carriers_it_reads(provider, base_url, model
     assert _TURN["reasoning_details"] is _DETAILS and "reasoning" in _TURN  # history untouched
 
 
+_THINK_CHUNK = {"type": "thinking", "thinking": [{"type": "text", "text": "thought"}]}
+
+
+def test_native_mistral_replays_reasoning_as_a_leading_think_chunk():
+    turn, bare = _wire("custom", "https://api.mistral.ai/v1", "mistral-large-4")
+    assert turn["content"] == [_THINK_CHUNK]
+    assert turn["tool_calls"][0]["function"]["name"] == "t"
+    assert bare["content"] == ""  # no reasoning, no chunk
+    answer = {"role": "assistant", "content": "ORBIT-8237", "reasoning_content": "thought"}
+    [wired] = ChatCompletionsTransport().convert_messages([answer], model="m", base_url="https://api.mistral.ai/v1")
+    assert wired == {"role": "assistant", "content": [_THINK_CHUNK, {"type": "text", "text": "ORBIT-8237"}]}
+    assert answer["reasoning_content"] == "thought"  # history untouched
+    proxied, _ = _wire("mistral", "https://llm-proxy.example.com/v1", "mistral-large-4")
+    assert proxied["content"] == [_THINK_CHUNK]  # the mistral provider row, whatever the host
+
+
 def test_must_echo_pads_and_aliased_gemini_keeps_its_signature():
     _, bare = _wire("deepseek", "https://api.deepseek.com/v1", "deepseek-v4-flash")
     assert bare["reasoning_content"] == " "  # DeepSeek 400s without it; "" is rejected too
+    # Reflection Beam 400s on a reasoning-less turn on every host (OpenRouter probe: missing/"" 400, " " 200).
+    for provider, base_url, model in (("openrouter", "https://openrouter.ai/api/v1", "reflection/beam-1.0-501b-a23b"),
+                                      ("custom", "https://api.reflection.ai/openai/v1", "Beam-1.0-501B-A23B")):
+        assert _wire(provider, base_url, model)[1]["reasoning_content"] == " "
     gemini_alias, _ = _wire("gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "my-alias")
     assert gemini_alias["tool_calls"][0]["extra_content"] == {"google": {"thought_signature": "sig"}}
 
@@ -83,6 +111,7 @@ def _agent(model, db=None):
         provider="nous", model=model, base_url="https://inference-api.nousresearch.com/v1",
         api_mode="chat_completions", _force_ascii_payload=False, _image_rejecting_models=set(),
         log_prefix="", _vprint=lambda *a, **k: None, session_id="s1" if db else None, _session_db=db,
+        persistence=db,
     )
 
 
@@ -96,10 +125,8 @@ def _recover(agent, body, sent):
 
 
 def test_named_field_rejection_strips_once_per_model_and_never_loops(tmp_path):
-    from hermes_state import SessionDB
-
-    db = SessionDB(db_path=tmp_path / "state.db")
-    db.create_session("s1", source="cli", model="z-ai/glm-5.3-flash:US")
+    db = storage_handle(tmp_path)
+    seed_session(db, "s1", "cli", model="z-ai/glm-5.3-flash:US")
     lane = _agent("z-ai/glm-5.3-flash:US", db)
     sent = [{"role": "user", "content": "hi"}, deepcopy(_TURN)]
     sent[1].pop("tool_calls")
@@ -123,6 +150,27 @@ def test_named_field_rejection_strips_once_per_model_and_never_loops(tmp_path):
     # A sibling model on the same gateway keeps every carrier.
     sibling = reasoning_replay_route("chat_completions", "nous", "moonshotai/kimi-k3", lane.base_url)
     assert "reasoning_details" in sibling.carriers
+
+
+def test_a_rejection_is_stored_and_reloaded_through_the_writer_handle(tmp_path):
+    import persistence_assembly
+
+    db = storage_handle(tmp_path)
+    seed_session(db, "s1", "cli", model="z-ai/glm-5.3-flash:US")
+    sent = [{"role": "user", "content": "hi"}, deepcopy(_TURN)]
+    sent[1].pop("tool_calls")
+    body = "Extra inputs are not permitted, field: 'messages[1].reasoning_details'"
+
+    with persistence_assembly.open_persistence(persistence_assembly.profile_scope(home=tmp_path)) as handle:
+        lane = _agent("z-ai/glm-5.3-flash:US", db)
+        lane.persistence = handle
+        assert _recover(lane, body, sent) is True
+        resumed = _agent(lane.model, db)
+        resumed.persistence = handle
+        assert rejected_reasoning_carriers(resumed) == {"reasoning", "reasoning_details"}
+
+    assert db.sessions.get_model_config_value("s1", "reasoning_rejected_carriers") == [
+        ["nous", "inference-api.nousresearch.com", "z-ai/glm-5.3-flash:US", ["reasoning", "reasoning_details"]]]
 
 
 def test_route_shaping_keeps_private_native_carrier_for_the_transport():

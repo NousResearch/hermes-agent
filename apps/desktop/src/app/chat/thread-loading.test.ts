@@ -2,12 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { ChatMessage } from '@/lib/chat-messages'
 
-import {
-  composerStaysMounted,
-  lastVisibleMessageIsUser,
-  routedSessionIsLoading,
-  threadLoadingState
-} from './thread-loading'
+import { lastVisibleMessageIsUser, routedSessionIsLoading, threadLoadingState } from './thread-loading'
 
 function message(id: string, role: ChatMessage['role'], hidden = false): ChatMessage {
   return {
@@ -66,35 +61,17 @@ describe('routedSessionIsLoading', () => {
       })
     ).toBe(false)
   })
-})
 
-describe('composerStaysMounted', () => {
-  it('keeps the composer mounted through a transient loader on the settled route', () => {
+  it('never raises the loader over a painted transcript through a reconnect or empty resume answer', () => {
+    // resumeSession now keeps the rows (and leaves the runtime momentarily
+    // unbound) for a same-chat re-resume; the thread must stay painted.
     expect(
-      composerStaysMounted({
-        hideComposer: false,
-        loadingSession: true,
-        routedSessionId: 'stored-1',
-        settledRoutedSessionId: 'stored-1'
-      })
-    ).toBe(true)
-  })
-
-  it('hides the composer while a different route is still loading', () => {
-    expect(
-      composerStaysMounted({
-        hideComposer: false,
-        loadingSession: true,
-        routedSessionId: 'stored-2',
-        settledRoutedSessionId: 'stored-1'
-      })
-    ).toBe(false)
-    expect(
-      composerStaysMounted({
-        hideComposer: true,
-        loadingSession: false,
-        routedSessionId: 'stored-1',
-        settledRoutedSessionId: 'stored-1'
+      routedSessionIsLoading({
+        ...base,
+        activeSessionId: null,
+        knownHistory: true,
+        messagesEmpty: false,
+        resumeExhausted: false
       })
     ).toBe(false)
   })

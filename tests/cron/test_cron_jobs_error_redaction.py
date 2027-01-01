@@ -37,6 +37,66 @@ def test_failed_run_error_is_redacted_in_jobs_json(tmp_cron_dir):
     assert _KEY not in _jobs_json(tmp_cron_dir)
 
 
+def test_success_scrubs_preupgrade_sticky_failure(tmp_cron_dir):
+    """A successful run rewrites jobs.json but retains the previous failure (#118354)."""
+    from cron.jobs import save_jobs
+
+    job = create_job(prompt="watch prices", schedule="every 1h")
+    job["last_failure"] = {"at": "2026-01-01T00:00:00+00:00", "detail": _PROVIDER_ERROR}
+    save_jobs([job])  # Simulate a jobs.json record written before #155355.
+    assert _KEY in _jobs_json(tmp_cron_dir)
+
+    assert mark_job_run(job["id"], success=True) is True
+    stored = get_job(job["id"])
+    assert stored["last_status"] == "ok"
+    assert "Key limit exceeded" in stored["last_failure"]["detail"]
+    assert _KEY not in stored["last_failure"]["detail"]
+    assert _KEY not in _jobs_json(tmp_cron_dir)
+
+
+@pytest.mark.parametrize("outcome", [
+    {"success": False, "status": "cancelled"},
+    {"success": False, "error": "boom"},
+], ids=["cancelled", "failed"])
+def test_any_outcome_scrubs_preupgrade_sticky_stamps(tmp_cron_dir, outcome):
+    """Cancelled and failed runs also rewrite jobs.json and keep a stamp they don't replace."""
+    from cron.jobs import save_jobs
+
+    job = create_job(prompt="watch prices", schedule="every 1h")
+    job["last_failure"] = {"at": "2026-01-01T00:00:00+00:00", "detail": _PROVIDER_ERROR}
+    job["last_fire_error"] = {"at": "2026-01-01T00:00:00+00:00", "detail": _PROVIDER_ERROR}
+    save_jobs([job])  # Simulate a jobs.json record written before #155355.
+
+    assert mark_job_run(job["id"], **outcome) is True
+    assert _KEY not in _jobs_json(tmp_cron_dir)
+    stored = get_job(job["id"])
+    if outcome.get("status") == "cancelled":
+        assert "Key limit exceeded" in stored["last_failure"]["detail"]
+    assert "Key limit exceeded" in stored["last_fire_error"]["detail"]
+
+
+def test_run_scrubs_preupgrade_stamps_on_other_job(tmp_cron_dir):
+    """A run of job A also rewrites job B, even when B is paused and never runs."""
+    from cron.jobs import save_jobs
+
+    active = create_job(prompt="active", schedule="every 1h")
+    paused = create_job(prompt="paused", schedule="every 1h")
+    paused["state"] = "paused"
+    paused["enabled"] = False
+    paused["last_failure"] = {"at": "2026-01-01T00:00:00+00:00", "detail": _PROVIDER_ERROR}
+    paused["last_fire_error"] = {"at": "2026-01-01T00:00:00+00:00", "detail": _PROVIDER_ERROR}
+    save_jobs([active, paused])  # Pre-upgrade persisted data, not a fresh provider failure.
+    assert _KEY in _jobs_json(tmp_cron_dir)
+
+    assert mark_job_run(active["id"], success=True) is True
+    stored = get_job(paused["id"])
+    assert stored["state"] == "paused"
+    assert stored["enabled"] is False
+    assert "Key limit exceeded" in stored["last_failure"]["detail"]
+    assert "Key limit exceeded" in stored["last_fire_error"]["detail"]
+    assert _KEY not in _jobs_json(tmp_cron_dir)
+
+
 def test_delivery_error_is_redacted_in_jobs_json(tmp_cron_dir):
     job = create_job(prompt="watch prices", schedule="every 1h")
     mark_job_run(job["id"], success=True, delivery_error=_PROVIDER_ERROR)
@@ -52,11 +112,38 @@ def test_fire_forward_failure_detail_is_redacted(tmp_cron_dir):
     assert _KEY not in get_job(job["id"])["last_fire_error"]["detail"]
 
 
-def test_ordinary_error_text_is_kept_verbatim(tmp_cron_dir):
-    job = create_job(prompt="watch prices", schedule="every 1h")
-    mark_job_run(job["id"], success=False, error="Connection timed out")
+def test_failing_tick_error_is_redacted_in_ticker_marker(tmp_path, monkeypatch):
+    """The ticker loop persists why a tick raised; ``hermes cron status`` prints that file."""
+    import threading
 
-    assert get_job(job["id"])["last_error"] == "Connection timed out"
+    from cron.jobs import get_ticker_last_error, use_cron_store
+    from cron.scheduler_provider import InProcessCronScheduler
+
+    stop = threading.Event()
+
+    def _failing_tick(**_kwargs):
+        stop.set()  # one iteration
+        raise RuntimeError(f"{_PROVIDER_ERROR} at https://bot:plainpass123@host.example/x")
+
+    monkeypatch.setattr("cron.scheduler.tick", _failing_tick)
+    with use_cron_store(tmp_path):
+        InProcessCronScheduler().start(stop, interval=1)
+        shown = get_ticker_last_error()
+
+    assert shown.startswith("RuntimeError: HTTP 401") and "Key limit exceeded" in shown
+    on_disk = (tmp_path / "cron" / "ticker_last_error").read_text(encoding="utf-8")
+    assert _KEY not in on_disk and "plainpass123" not in on_disk
+
+
+def test_stale_code_yield_labels_survive_the_ticker_marker(tmp_path):
+    """``hermes cron status`` parses the revisions back out of the scrubbed marker (#117275)."""
+    from cron.jobs import get_ticker_last_error, record_ticker_error, use_cron_store
+    from cron.scheduler import CronTickYielded, stale_code_yield_labels
+
+    revs = ("0123456789ab", "a1b2c3d4" * 5)
+    with use_cron_store(tmp_path):
+        record_ticker_error(f"CronTickYielded: {CronTickYielded(*revs)}")
+        assert stale_code_yield_labels(get_ticker_last_error()) == revs
 
 
 def test_persisted_error_is_length_bounded(tmp_cron_dir):

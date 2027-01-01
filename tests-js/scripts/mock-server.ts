@@ -1159,7 +1159,7 @@ function streamTextResponse(
     i++
 
     if (waitForRelease && i === 1) {
-      waitForRelease().then(() => setTimeout(sendChunk, 20))
+      void waitForRelease().then(() => setTimeout(sendChunk, 20))
 
       return
     }

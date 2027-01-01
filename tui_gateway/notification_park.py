@@ -7,9 +7,10 @@ such an event first used to drop it (#118653, #129071). It is parked here instea
 owner's own poller claims it on its first pass after it is live again, through the same ownership gate delivery
 uses (the caller's ``owns`` predicate), so no foreign session ever adopts it.
 
-Parking keeps the event OUT of ``completion_queue``: a foreign event left in the queue keeps every live poller's
-``take_ready`` returning at once and spins those loops. The caps are total AND per owner, so a session that is gone
-for good cannot spend the whole budget.
+An event a LIVE session owns is not parked: it keeps its place in ``completion_queue`` until that session takes it,
+and the other pollers remember that they passed it over (``Passed``) instead of taking it and putting it back.
+
+The caps are total AND per owner, so a session that is gone for good cannot spend the whole budget.
 
 Progress notices (``watch_*``, ``heartbeat``) yield to results: a process completion or async delegation that finds
 its owner's slots (or the total) full displaces the oldest such notice, same owner first, so a chatty
@@ -17,7 +18,7 @@ its owner's slots (or the total) full displaces the oldest such notice, same own
 
 A startup replay (``restored``) delegation is not parked: its row's owner process is dead, so the orphan sweep
 re-offers it until its owner is back. A live delegation's parked copy is its only in-memory one, so the park holds
-it in the ledger's held-copy registry (``async_delegation.mark_copy_held``) for as long as it owns it: the orphan
+it in the ledger's held-copy registry (``agent.subagents.background.mark_copy_held``) for as long as it owns it: the orphan
 sweep, which cannot see this list, then neither warns that the copy was lost nor queues a duplicate. The copy is
 marked in ``park`` (inside the routing step, before the poller's ``release`` of its dequeue hold) and unmarked
 exactly once when it leaves: after the claiming poller has routed it (``unhold``), or when the park lets go of it
@@ -35,10 +36,43 @@ from typing import Callable
 logger = logging.getLogger(__name__)
 
 RETENTION_SECONDS = 600.0
+RECHECK_SECONDS = 5.0  # a passed-over event is judged again this often, for changes no live session shows
+RETRY_SECONDS = 0.5  # ... and this soon when its verdict rests on a store that could not be read
 MAX_PARKED = 16
 MAX_PARKED_PER_KEY = 4
 _parked: list[tuple[float, dict]] = []
 _lock = threading.Lock()
+
+
+class Passed:
+    """Events one poller judged and did not take, queued or parked, so its next passes skip them without reading a
+    store. A verdict ends after ``RECHECK_SECONDS`` or when ``refresh`` sees a new ``scope`` (what the verdicts were
+    judged against). Holding the event keeps its ``id`` from being reused."""
+
+    def __init__(self) -> None:
+        self._scope: object = None
+        self._verdicts: dict[int, tuple[dict, float]] = {}
+
+    def refresh(self, scope) -> None:
+        if scope != self._scope:
+            self._scope, self._verdicts = scope, {}
+
+    def prune(self) -> None:
+        """Drop expired verdicts, and with them the events they hold."""
+        if self._verdicts:
+            now = time.monotonic()
+            self._verdicts = {key: verdict for key, verdict in self._verdicts.items() if verdict[1] > now}
+
+    def add(self, evt: dict, seconds: float | None = None) -> None:
+        self.prune()
+        self._verdicts[id(evt)] = (evt, time.monotonic() + (RECHECK_SECONDS if seconds is None else seconds))
+
+    def __contains__(self, evt: dict) -> bool:
+        verdict = self._verdicts.get(id(evt))
+        return verdict is not None and time.monotonic() < verdict[1]
+
+    def __bool__(self) -> bool:
+        return any(time.monotonic() < deadline for _evt, deadline in self._verdicts.values())
 
 
 def _parkable(evt: dict) -> bool:
@@ -63,7 +97,7 @@ def _release(events) -> None:
     is cleared and whose hold ends, so the orphan sweep re-offers the still-pending row; see the module docstring."""
     if not events:
         return
-    from tools.async_delegation import return_completion_offer
+    from agent.subagents.background import return_completion_offer
     for evt in events:
         is_delegation = evt.get("type") == "async_delegation"
         if is_delegation:
@@ -98,7 +132,7 @@ def park(evt: dict) -> bool:
     then disposes of the event exactly as it did before the park existed."""
     if not _parkable(evt):
         return False
-    from tools.async_delegation import completion_copy_id, mark_copy_held
+    from agent.subagents.background import completion_copy_id, mark_copy_held
     now = time.monotonic()
     with _lock:
         expired = _expire_locked(now)
@@ -136,7 +170,7 @@ def claim(owns: Callable[[dict], bool]) -> list:
 def unhold(events) -> None:
     """End the held-copy mark ``park`` took for each of ``events`` (a no-op for anything but a result copy)."""
     if events:
-        from tools.async_delegation import completion_copy_id, unmark_copy_held
+        from agent.subagents.background import completion_copy_id, unmark_copy_held
         for evt in events:
             unmark_copy_held(completion_copy_id(evt))
 

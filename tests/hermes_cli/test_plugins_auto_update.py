@@ -75,9 +75,10 @@ def test_rpc_switch_and_update_all_round_trip(home, monkeypatch):
     def rpc(**params):
         return server.handle_request({"id": "1", "method": "plugins.manage", "params": params})["result"]
 
-    assert rpc(action="auto_update")["auto_apply"] is False
+    assert rpc(action="auto_update")["auto_apply"] is True  # on by default
+    assert rpc(action="auto_update", enable=False)["auto_apply"] is False
+    assert "auto_apply: false" in (home / "config.yaml").read_text(encoding="utf-8")
     assert rpc(action="auto_update", enable=True)["auto_apply"] is True
-    assert "auto_apply: true" in (home / "config.yaml").read_text(encoding="utf-8")
 
     rows = [_Row("fresh", "git"), _Row("widened", "catalog"), _Row("pinned", "git", update_available=False)]
     rows[2].reason = "pinned to an exact revision"
@@ -193,3 +194,61 @@ def test_gateway_tick_seam_raises_the_review_instead_of_exiting(home, monkeypatc
     with pytest.raises(RepinConsentRequired):
         plugins_auto_update.apply_unattended("wide")
     assert calls == [("wide", "wide", False, True)]
+
+
+def test_update_all_runs_updates_at_the_same_time_and_answers_in_order(home, monkeypatch):
+    from hermes_cli import plugins_cmd_update, plugins_updates
+    from hermes_cli.plugins_auto_update import update_all_unattended
+
+    names = ["first", "second", "third"]
+    monkeypatch.setattr(plugins_updates, "run_checks", lambda _dir: [_Row(name, "git") for name in names])
+    together = threading.Barrier(len(names), timeout=20)  # breaks unless every update is running at once
+
+    def update(name, **_kw):
+        together.wait()
+        if name == "second":
+            raise RuntimeError("boom")
+        return {"ok": True, "name": name}
+
+    monkeypatch.setattr(plugins_cmd_update, "dashboard_update_user_plugin", update)
+    results = update_all_unattended()["results"]
+    assert [(row["name"], row["status"]) for row in results] == [
+        ("first", "updated"), ("second", "failed"), ("third", "updated")]
+
+
+@pytest.mark.parametrize("conflicting", [None, "beta"])
+def test_installs_arriving_together_share_one_rebuild_unless_one_conflicts(home, monkeypatch, conflicting):
+    from hermes_cli import default_plugins, plugins_admission, plugins_cmd
+    from hermes_cli.plugins_admission import DependencyConflict, enable_queue
+
+    names = ["alpha", "beta", "gamma"]
+    published, saved = [], set()
+
+    def publish(enabled, _disabled, **_kw):
+        if conflicting in enabled:
+            raise DependencyConflict("no solution")
+        published.append(enabled - saved)
+        saved.update(enabled)
+
+    monkeypatch.setattr(plugins_admission, "_GATHER_SECONDS", 20)
+    monkeypatch.setattr(default_plugins, "wait_out_other_pass", lambda *_a, **_kw: None)
+    monkeypatch.setattr(plugins_cmd, "_admit_and_save_plugin_sets", publish)
+    monkeypatch.setattr("pm.plugins_state.read_home_selection", lambda _home: {"plugins": {"enabled": sorted(saved)}})
+    placed, answers = threading.Barrier(len(names), timeout=20), {}
+
+    def install(name):
+        with enable_queue().arriving() as arrived:
+            placed.wait()
+            try:
+                answers[name] = plugins_cmd._set_plugin_enabled(name, enable=True, together=arrived)
+            except DependencyConflict:
+                answers[name] = "conflict"
+
+    threads = [threading.Thread(target=install, args=(name,)) for name in names]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert answers == {name: "conflict" if name == conflicting else True for name in names}
+    assert saved == set(names) - {conflicting}
+    assert conflicting or published == [set(names)]

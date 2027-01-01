@@ -45,6 +45,11 @@ export function AppQuestionHost() {
       return
     }
 
+    // Nothing in the page can be above an element in full screen, such as a chat's video.
+    if (document.fullscreenElement) {
+      void document.exitFullscreen()
+    }
+
     $appQuestion.set({ keep: () => keep(openId) })
     reply(openId, 'shown')
 

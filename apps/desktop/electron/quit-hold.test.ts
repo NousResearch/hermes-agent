@@ -289,6 +289,21 @@ it('leaves a window that the user put away during the question where it is', asy
   expect(one.showMainWindow).not.toHaveBeenCalled()
 })
 
+it('lets a window that stays take back only a quit that was let go, not one still being asked about', async () => {
+  const one = app('front', 'always asks to stay')
+  one.from.menu()
+  await settled()
+  one.hold.release()
+  // Still the same question: a second request after a moment is meant, and goes.
+  await vi.advanceTimersByTimeAsync(1_000)
+  one.from.menu()
+  await settled()
+  expect(one.hold.isSettled()).toBe(true)
+
+  one.hold.release()
+  expect(one.hold.isSettled()).toBe(false)
+})
+
 it('still asks about a chat that starts while a quit nobody was asked about waits', async () => {
   const one = app('front', 'has nothing unsaved')
   one.from.menu()

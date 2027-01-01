@@ -111,6 +111,6 @@ export function createQuitHold(options: QuitHoldOptions) {
     hold,
     isSettled,
     /** A window stays after all, so the quit that was let go is off, and the next one asks again. */
-    release
+    release: () => void (isSettled() && release())
   }
 }

@@ -188,13 +188,14 @@ test('an unsaved edit holds up a quit and a close in the app itself, until the u
       await expect(page.getByPlaceholder('Search chats, views, and actions')).toHaveCount(0)
     }
 
-    // Search, and a full-screen state such as "connecting", may be up: the question is still in reach.
+    // Search, and something in full screen such as a chat's video, may be up: the question is still in reach.
     await page.keyboard.press('ControlOrMeta+k')
     await expect(page.getByPlaceholder('Search chats, views, and actions')).toBeVisible()
-    await page.evaluate(() => {
+    await page.evaluate(async () => {
       const cover = document.createElement('div')
       cover.style.cssText = 'position: fixed; inset: 0; z-index: var(--z-crash)'
       document.body.append(cover)
+      await cover.requestFullscreen()
     })
     await quit(app)
     await question.getByRole('heading').click({ trial: true })

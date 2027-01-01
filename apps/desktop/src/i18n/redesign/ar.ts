@@ -233,6 +233,11 @@ export const arRedesign: RedesignOverlay = {
       webappHostTitle: 'جهاز Hermes',
       envOverrideTitle: 'تم تثبيت هذا الاتصال بحسب طريقة تشغيل Hermes.'
     },
+    providers: {
+      openDefaultProfile: 'افتح حسابات الوكيل الافتراضي',
+      removeInherited: (provider, command) =>
+        `${provider} مسجّل الدخول عبر الوكيل الافتراضي؛ افصله من هناك. يمنح \`${command}\` هذا الوكيل تسجيل دخول خاصًا به.`
+    },
     profileScope: {
       editsProfile: profile => `تنطبق التغييرات في هذه الصفحة على الوكيل «${profile}».`
     },
@@ -364,6 +369,11 @@ export const arRedesign: RedesignOverlay = {
     sharedListenerUrl: 'يُخدم عبر مستمع Hermes المشترك على',
     hintGatewayStopped: 'المراسلة متوقفة.',
     gatewayStopped: 'المراسلة متوقفة',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `تحتاج هذه الإضافة إلى حزمة Python ‏${module}، وهي غير مثبّتة. حدّث الإضافة أو أعد تثبيتها، ثم أعد تشغيل Hermes.`,
+      pluginNotLoaded: 'تعذّر تحميل هذه الإضافة. راجع سجلات Hermes لمعرفة السبب.'
+    },
     restartToApply: 'أعد تشغيل Hermes لتطبيق التغييرات.',
     restartToReconnect: 'أعد تشغيل Hermes لإعادة الاتصال.',
     appliedLive: 'تم التطبيق على Hermes قيد التشغيل.',

@@ -1,7 +1,11 @@
 import { act, renderHook } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
+import type { HermesApiRequest } from '@/global'
+import { createBrowserConnectionBridge } from '@/lib/browser-connection'
+import { createBrowserSavedConnections } from '@/lib/browser-saved-connections'
+import { browserApi } from '@/lib/browser-transport'
 import { $botMeta } from '@/plugins/hermes-bots/data'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -69,6 +73,48 @@ it('keeps a custom display_name for the default agent', () => {
   const { result } = renderHook(() => useSimplifiedAgents([]))
 
   expect(result.current.agents[0].label).toBe('Home')
+})
+
+it.each(['remote', 'ssh'])('shows each gateway’s own agent names in the Webapp sidebar (%s)', async kind => {
+  const responses: Record<string, unknown> = {
+    '/api/gateway-connections': { primary: 'local', connections: [{ id: 'mini', kind, label: 'Mini' }] },
+    '/api/profiles': { profiles: [{ name: 'default', display_name: 'Hub Helper' }] },
+    '/api/relay/mini/api/profiles': {
+      profiles: [
+        { name: 'default', display_name: 'Mini Helper 🌱', bot_title: '' },
+        { name: 'research', display_name: 'Research Helper', bot_title: 'Project Lead' }
+      ]
+    }
+  }
+  const bootstrap = { authRequired: true, basePath: '', privateSession: false, token: '' }
+  const api = <T,>(request: HermesApiRequest) => browserApi<T>(bootstrap, request)
+  const fetch = vi.spyOn(window, 'fetch').mockImplementation(async input => {
+    const url = new URL(input instanceof Request ? input.url : input, window.location.origin)
+
+    return Response.json(responses[url.pathname] ?? {})
+  })
+
+  try {
+    const relays = createBrowserSavedConnections({ api, bootstrap })
+    const bridge = createBrowserConnectionBridge({ api, bootstrap, relays })
+    const roster = await bridge.getAgentRoster!()
+    // The active gateway’s profile list would otherwise mask a missing name in the roster.
+    act(() => {
+      $profiles.set([])
+      $fleetRoster.set(roster)
+    })
+    const { result, unmount } = renderHook(() => useSimplifiedAgents([]))
+    const { agents } = result.current
+    unmount()
+    const label = (connectionId: string, profile: string) =>
+      agents.find(agent => agent.connectionId === connectionId && agent.profile === profile)?.label
+
+    expect(label('mini', 'default')).toBe('Mini Helper 🌱')
+    expect(label('local', 'default')).toBe('Hub Helper')
+    expect(label('mini', 'research')).toBe('Project Lead')
+  } finally {
+    fetch.mockRestore()
+  }
 })
 
 it('names a default agent after the real machine it lives on', () => {
@@ -205,6 +251,33 @@ it('falls back to another machine’s display name, then the profile name', () =
     ['ops', 'Ops Buddy'],
     ['scout', 'scout']
   ])
+})
+
+it('does not bring back a title this window saw cleared from the roster’s older copy', () => {
+  $fleetRoster.set({
+    ...roster([{ connectionId: 'remote-1', label: 'Homelab' }]),
+    agents: [
+      {
+        connectionId: 'remote-1',
+        connectionKind: 'remote',
+        connectionLabel: 'Homelab',
+        profile: 'ops',
+        profileMetadata: { display_name: 'Ops Buddy', title: 'Night Shift' }
+      }
+    ]
+  } as unknown as NonNullable<typeof $fleetRoster.value>)
+  $botMeta.set({ 'remote-1::ops': { pinned: true } })
+  const { result } = renderHook(() => useSimplifiedAgents([]))
+  expect(result.current.agents.find(agent => agent.connectionId === 'remote-1')?.label).toBe('Night Shift')
+  act(() => {
+    $botMeta.set({ 'remote-1::ops': { pinned: true, localClearedTitle: 'Night Shift' } })
+  })
+
+  expect(result.current.agents.find(agent => agent.connectionId === 'remote-1')?.label).toBe('Ops Buddy')
+  act(() => {
+    $botMeta.set({ 'remote-1::ops': { pinned: true, localClearedTitle: 'Older' } })
+  })
+  expect(result.current.agents.find(agent => agent.connectionId === 'remote-1')?.label).toBe('Night Shift')
 })
 
 it('shows a rename saved in this window before the profile list catches up', () => {

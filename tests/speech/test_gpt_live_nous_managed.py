@@ -324,6 +324,37 @@ def _fail(gateway, fragment, status):
     gateway.refuse[fragment] = (status, '{"error": {"message": "cannot take this call"}}')
 
 
+@pytest.mark.parametrize("saved, chatgpt, api", [
+    ("spruce", {"voice": "spruce"}, "cedar"),
+    (" Spruce ", {"voice": "spruce"}, "cedar"),
+    ("marin", None, "marin"),
+    ("voice_abc123", None, {"id": "voice_abc123"}),
+])
+@pytest.mark.parametrize("auth, refused, routes", [
+    ("subscription", [], ["chatgpt"]),
+    ("api_key", [], ["key"]),
+    ("nous", [], ["nous"]),
+    ("auto", ["/realtime/calls"], ["chatgpt", "key"]),
+    ("auto", ["/realtime/calls", "api.openai.com"], ["chatgpt", "key", "nous"]),
+])
+def test_each_route_is_sent_a_voice_it_has(creds, gateway, monkeypatch, saved, chatgpt, api, auth, refused, routes):
+    creds.signed_in, creds.api_key, creds.nous = True, "sk-env", "paid"
+    config = {"voice_chat_mode": "gpt-live", "gpt_live": {"auth": auth, "voice": saved}}
+    _use_config(monkeypatch, config)
+    for fragment in refused:
+        _fail(gateway, fragment, 429)
+
+    create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    # No audio block at all: ChatGPT's own default voice.
+    sent = [request["body"]["session"].get("audio", {}).get("output") for request in gateway.seen]
+    assert sent == [chatgpt if route == "chatgpt" else {"voice": api} for route in routes]
+    status = resolve_voice_live_status()["engines"]["gpt-live"]["voice"]
+    first = (chatgpt or {"voice": ""})["voice"] if routes[0] == "chatgpt" else api
+    assert status == (first["id"] if isinstance(first, dict) else first)
+    assert config["gpt_live"]["voice"] == saved
+
+
 @pytest.mark.parametrize("status, reason", _OWN_FAILURES)
 def test_auto_moves_a_call_the_users_key_cannot_take_to_nous(creds, gateway, monkeypatch, status, reason):
     creds.api_key, creds.nous = "sk-env", "paid"

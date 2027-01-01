@@ -78,3 +78,30 @@ it('adds nothing when there is only one login it could be', () => {
 
   expect(titles()).toEqual(['Anthropic sign-in expired'])
 })
+
+it('offers Refresh only when it can clear the stale login', () => {
+  machines(local)
+  expire(null)
+
+  const [terminal] = $notifications.get()
+
+  expect(terminal?.secondaryAction).toBeUndefined()
+  expect(terminal?.action?.label).toBe('Sign in')
+  expect(terminal?.message).toBe('Anthropic sign-in expired. Sign in again.')
+
+  handleProviderAuthChanged(
+    {
+      checked_at: Date.now() / 1000,
+      cli_command: 'hermes auth add anthropic',
+      provider: 'anthropic',
+      provider_label: 'Anthropic',
+      reason: 'probe_unreachable',
+      status: 'stale'
+    },
+    null
+  )
+
+  expect($notifications.get().find(toast => toast.title === 'Anthropic verification unavailable')?.secondaryAction?.label).toBe(
+    'Refresh'
+  )
+})

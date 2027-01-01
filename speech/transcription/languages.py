@@ -13,6 +13,8 @@ from speech.transcription.tinyasr_models import PACK_OF
 
 # The config version whose migration moved homes on the old default (Whisper "base") to TinyASR.
 TINYASR_SINCE_CONFIG = 67
+# Set on an older config where the user chose Whisper "base" since then (config_migrations.CHOSEN_WHISPER_KEY).
+CHOSEN_WHISPER_KEY = "_chosen_before_migration"
 
 _ALIASES = {"nb": "no-Bokmål", "nn": "no-Nynorsk", "no": "no-Bokmål", "ku": "ku-Kurmanji", "ckb": "ku-Sorani",
             "uz": "uz-Latn", "fil": "tl", "iw": "he", "in": "id"}
@@ -111,5 +113,6 @@ def needs_whisper(config: dict[str, Any]) -> bool:
     local = stt.get("local")
     model = _text(local.get("model") if isinstance(local, dict) else None)
     version = config.get("_config_version")
-    chosen = {"", "tinyasr"} | ({"base"} if not isinstance(version, int) or version < TINYASR_SINCE_CONFIG else set())
+    seeded = (not isinstance(version, int) or version < TINYASR_SINCE_CONFIG) and not config.get(CHOSEN_WHISPER_KEY)
+    chosen = {"", "tinyasr"} | ({"base"} if seeded else set())
     return model not in chosen or not all(map(language_code, language_codes(pinned_language(stt))))

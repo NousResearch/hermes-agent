@@ -170,3 +170,14 @@ test('local preferences made after adding count, inherited ones do not', async (
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('an inherited local last use does not outrank a remote primary', async () => {
+  const app = await light('lab')
+  app.disk.registry = { ...app.disk.registry, launchMode: 'last-used', lastUsed: 'local' }
+  const fallback = app.add()
+  const view = () => app.routes.availableConnections(app.disk.registry)
+
+  expect(view()).toMatchObject({ primary: 'lab', lastUsed: 'lab' })
+  app.stamp.setAddedLocalAgent({ fallback, chosen: ['lastUsed'] })
+  expect(view()).toMatchObject({ primary: 'lab', lastUsed: 'local' })
+})

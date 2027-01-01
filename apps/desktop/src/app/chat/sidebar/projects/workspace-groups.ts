@@ -267,18 +267,7 @@ export function sortWorktreeGroups(groups: SidebarSessionGroup[]): SidebarSessio
   return [...groups].sort(compareWorktreeGroups)
 }
 
-/**
- * VISUAL enhancer only: inject empty lanes from a live `git worktree list` so a
- * repo shows its branches/worktrees even when they have no Hermes sessions yet.
- * The repo's real session lanes already come fully built from the backend
- * (`projects.project_sessions`); this never adds or moves session rows, and it
- * degrades to a no-op on remote backends (where the Electron probe returns
- * nothing). Lanes already present (by id/path) are left untouched.
- */
-export function mergeRepoWorktreeGroups(
-  repo: Pick<SidebarWorkspaceTree, 'groups' | 'id' | 'path'>,
-  discoveredWorktrees?: HermesGitWorktree[]
-): SidebarSessionGroup[] {
+function liveWorktreeIndex(discoveredWorktrees: HermesGitWorktree[]) {
   // Branch-primary labels: a linked worktree's identity in every git UI (VS
   // Code, JetBrains, lazygit, …) is its CHECKED-OUT BRANCH, not the directory it
   // happens to live in. The backend labels these lanes by dir/slug; relabel them
@@ -290,7 +279,7 @@ export function mergeRepoWorktreeGroups(
   // re-anchor a lane whose stored path has drifted from git truth.
   const livePathByBranch = new Map<string, string>()
 
-  for (const worktree of discoveredWorktrees ?? []) {
+  for (const worktree of discoveredWorktrees) {
     const wtPath = checkoutKey(worktree.path)
     const branch = worktree.branch?.trim()
 
@@ -305,8 +294,25 @@ export function mergeRepoWorktreeGroups(
   // same root path) collapses into a single home lane labeled by this live
   // branch, defaulting to `main`. Known only when the local git probe ran;
   // remote backends keep the backend's recorded-branch main lane untouched.
-  const mainWorktree = (discoveredWorktrees ?? []).find(w => w.isMain)
+  const mainWorktree = discoveredWorktrees.find(w => w.isMain)
   const homeBranch = mainWorktree && !mainWorktree.detached ? mainWorktree.branch?.trim() || DEFAULT_BRANCH_LABEL : ''
+
+  return { liveBranchByPath, livePathByBranch, homeBranch }
+}
+
+/**
+ * VISUAL enhancer only: inject empty lanes from a live `git worktree list` so a
+ * repo shows its branches/worktrees even when they have no Hermes sessions yet.
+ * The repo's real session lanes already come fully built from the backend
+ * (`projects.project_sessions`); this never adds or moves session rows, and it
+ * degrades to a no-op on remote backends (where the Electron probe returns
+ * nothing). Lanes already present (by id/path) are left untouched.
+ */
+export function mergeRepoWorktreeGroups(
+  repo: Pick<SidebarWorkspaceTree, 'groups' | 'id' | 'path'>,
+  discoveredWorktrees?: HermesGitWorktree[]
+): SidebarSessionGroup[] {
+  const { liveBranchByPath, livePathByBranch, homeBranch } = liveWorktreeIndex(discoveredWorktrees ?? [])
 
   // Reconcile a LINKED worktree lane against git truth so its label AND path
   // describe the SAME worktree. Two repair directions:

@@ -46,6 +46,26 @@ def test_checkout_and_async_probe_use_the_stored_folder_text(tmp_path):
         db.close()
 
 
+def test_compression_keeps_a_checkout_only_for_the_same_stored_folder(tmp_path):
+    from persistence.sqlite.conversation._store.compression import publish_compression_child
+
+    db = StoreHolder(tmp_path / "state.db")
+    try:
+        create_session(db, "parent", "desktop", cwd="/old")
+        folder = "/repo/caf\udce9"
+        update_session_cwd(db, "parent", folder, "branch", "/repo", git_worktree_root="/repo/link")
+        for parent, child, cwd in [("parent", "same", folder), ("same", "moved", "/repo/caf\udcea")]:
+            publish_compression_child(
+                db, parent_session_id=parent, child_session_id=child, cwd=cwd, source="desktop",
+                messages=[{"role": "user", "content": "continue"}], require_compression_lease=False,
+            )
+        same, moved = get_session(db, "same"), get_session(db, "moved")
+        assert same and same["git_worktree_root"] == "/repo/link"
+        assert moved and moved["git_worktree_root"] is None
+    finally:
+        db.close()
+
+
 def test_delayed_probe_cannot_overwrite_newer_a_b_a_claim(tmp_path):
     first, second = _open_pair(tmp_path)
     release_old = threading.Event()

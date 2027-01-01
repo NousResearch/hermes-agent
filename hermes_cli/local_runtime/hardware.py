@@ -284,14 +284,14 @@ def nvidia_cards(ttl_s: float = _GPU_QUERY_TTL_S) -> list[dict | None]:
     return cards
 
 
-def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
+def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S, *, cards: list[dict | None] | None = None) -> dict | None:
     """The FIRST card, which the budget probe and the hardware endpoint's flat fields describe.
 
     Returns ``dict(gpu_name=, total_bytes=, free_bytes=, used_bytes=, gpu_util_percent=,
     gpu_pci_id=)`` or None when nvidia-smi is absent, fails, is not an NVIDIA card, or does not
-    report that card's memory and load.
+    report that card's memory and load. ``cards`` is a read the caller already holds.
     """
-    card = next(iter(nvidia_cards(ttl_s)), None)
+    card = next(iter(nvidia_cards(ttl_s) if cards is None else cards), None)
     if card is None or any(card[key] is None for key in ("total_bytes", "free_bytes", "used_bytes", "gpu_util_percent")):
         return None
     return {key: value for key, value in card.items() if key != "index"}

@@ -3,8 +3,10 @@
 One card answers exactly what it always did. Models are still fitted to the first card.
 """
 
+import itertools
 import json
 import sys
+from types import SimpleNamespace
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -31,7 +33,7 @@ def host(monkeypatch, tmp_path):
     def read(*rows, code=0, cpu_engine=False):
         smi, out = tmp_path / "nvidia-smi", tmp_path / "rows"
         out.write_text("".join(f"{row}\n" for row in rows), encoding="utf-8")
-        smi.write_text(f"#!/bin/sh\ncat '{out}'\nexit {code}\n", encoding="utf-8")
+        smi.write_text(f"#!/bin/sh\necho start >> '{tmp_path}/starts'\ncat '{out}'\nexit {code}\n", encoding="utf-8")
         smi.chmod(0o755)
         monkeypatch.setattr(hardware, "_nvidia_smi_path", lambda: str(smi))
         monkeypatch.setattr(hardware, "_gpu_query_cache", None)
@@ -79,3 +81,18 @@ def test_model_fitting_still_reads_the_first_card(host):
 def test_no_card_list_where_no_card_is_shown(host, rows, options):
     answer = host(*rows, **options).json()
     assert "gpus" not in answer and answer["gpu_name"] is None
+
+
+@pytest.mark.parametrize("rows", [(TI,), (TI, BIG), (SILENT, BIG)], ids=["one-card", "two-cards", "first-reports-no-load"])
+def test_a_slow_driver_is_asked_once_beyond_the_budget_probe(host, monkeypatch, tmp_path, rows):
+    """A read slower than the cache's TTL is never reused, so every extra read is another wait of seconds."""
+    ticks = itertools.count(step=6)  # each look at the clock is later than the TTL
+    monkeypatch.setattr(hardware, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    starts = tmp_path / "starts"
+    host(*rows)
+    endpoint = len(starts.read_text(encoding="utf-8").splitlines())
+    starts.write_text("", encoding="utf-8")
+    hardware.probe_budget()
+    budget = len(starts.read_text(encoding="utf-8").splitlines())
+    assert budget >= 1
+    assert endpoint == budget + 1

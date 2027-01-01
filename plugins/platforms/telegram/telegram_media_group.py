@@ -8,12 +8,10 @@ item now counts as *in flight* from the moment its handler starts. The flush wai
 siblings, bounded by ``MEDIA_GROUP_MAX_WAIT_SECONDS`` so one stuck download cannot hold the album.
 """
 
-from collections import OrderedDict
 import asyncio
 import contextlib
 import functools
-from dataclasses import dataclass
-import os
+from collections import OrderedDict
 from typing import Any, Iterator, Optional
 
 from agent.context_references import inert_references
@@ -83,157 +81,30 @@ def _in_flight(adapter: Any) -> dict[str, int]:
     return adapter.__dict__.setdefault("_media_group_in_flight", {})
 
 
+# Albums kept for a later reply: Telegram hands the bot only the one item the user replied to.
 MAX_REMEMBERED_ALBUMS = 256
 
 
-@dataclass(slots=True)
-class AlbumMemberRecord:
-    """Lightweight reference to a cached Telegram album item for later replies."""
-
-    message_id: str
-    path: str
-    media_type: str
-    kind: str
-    display_name: str
-    raw_message: Any = None
-
-
-def _album_history(adapter: Any) -> OrderedDict[tuple[str, str], list[AlbumMemberRecord]]:
-    return adapter.__dict__.setdefault("_telegram_album_history", OrderedDict())
-
-
-def _album_message_index(adapter: Any) -> dict[tuple[str, str], tuple[str, str]]:
-    return adapter.__dict__.setdefault("_telegram_album_message_index", {})
-
-
-def _chat_id_str(chat: Any) -> str:
-    cid = getattr(chat, "id", None) if chat is not None else None
-    return str(cid) if cid is not None else ""
-
-
-def _record_album_member(
-    adapter: Any,
-    chat_id: str,
-    media_group_id: str,
-    record: AlbumMemberRecord,
-) -> None:
-    if not chat_id or not media_group_id or not record.message_id:
+def remember_album_item(adapter: Any, msg: Any) -> None:
+    """Keep an album item's message (its file ids, not its bytes), received or sent by the bot."""
+    group = getattr(msg, "media_group_id", None)
+    if group is None:
         return
-    album_key = (chat_id, str(media_group_id))
-    history = _album_history(adapter)
-    msg_index = _album_message_index(adapter)
-    members = history.get(album_key)
-    if members is None:
-        members = []
-        history[album_key] = members
-    else:
-        history.move_to_end(album_key)
-    for idx, existing in enumerate(members):
-        if existing.message_id == record.message_id:
-            members[idx] = record
-            break
-    else:
-        members.append(record)
-    msg_index[(chat_id, record.message_id)] = album_key
-    while len(history) > MAX_REMEMBERED_ALBUMS:
-        evicted_key, evicted_members = history.popitem(last=False)
-        for member in evicted_members:
-            msg_key = (evicted_key[0], member.message_id)
-            if msg_index.get(msg_key) == evicted_key:
-                msg_index.pop(msg_key, None)
+    albums = adapter.__dict__.setdefault("_remembered_albums", OrderedDict())
+    key = (msg.chat.id, str(group))
+    albums.setdefault(key, {})[msg.message_id] = msg
+    albums.move_to_end(key)
+    while len(albums) > MAX_REMEMBERED_ALBUMS:
+        albums.popitem(last=False)
 
 
-def _kind_from_media_type(media_type: str) -> str:
-    lowered = (media_type or "").lower()
-    if lowered.startswith("image/"):
-        return "image"
-    if lowered.startswith("video/"):
-        return "video"
-    if lowered.startswith("audio/"):
-        return "audio"
-    return "document"
-
-
-def record_album_event(adapter: Any, media_group_id: str, event: MessageEvent) -> None:
-    """Remember a queued album item so a later reply to any member can attach all siblings."""
-    raw_msg = getattr(event, "raw_message", None)
-    chat_id = str(getattr(getattr(event, "source", None), "chat_id", "") or "") or _chat_id_str(
-        getattr(raw_msg, "chat", None)
-    )
-    msg_id = str(getattr(event, "message_id", "") or getattr(raw_msg, "message_id", "") or "")
-    if not chat_id or not media_group_id or not msg_id or not event.media_urls:
-        return
-    media_type = event.media_types[0] if event.media_types else ""
-    path = event.media_urls[0]
-    display_name = os.path.basename(path) or "attachment"
-    _record_album_member(
-        adapter,
-        chat_id,
-        str(media_group_id),
-        AlbumMemberRecord(
-            message_id=msg_id,
-            path=path,
-            media_type=media_type,
-            kind=_kind_from_media_type(media_type),
-            display_name=display_name,
-            raw_message=raw_msg,
-        ),
-    )
-
-
-def record_observed_album_media(adapter: Any, msg: Any, cached: Any) -> None:
-    """Remember an observed (unmentioned group) album item for later replies."""
-    group = getattr(msg, "media_group_id", None) if msg is not None else None
-    if not group:
-        return
-    chat_id = _chat_id_str(getattr(msg, "chat", None))
-    msg_id = str(getattr(msg, "message_id", "") or "")
-    if not chat_id or not msg_id:
-        return
-    _record_album_member(
-        adapter,
-        chat_id,
-        str(group),
-        AlbumMemberRecord(
-            message_id=msg_id,
-            path=cached.path,
-            media_type=cached.media_type,
-            kind=cached.kind,
-            display_name=cached.display_name,
-            raw_message=msg,
-        ),
-    )
-
-
-def lookup_album_members(
-    adapter: Any,
-    chat_id: Any,
-    message_id: Any,
-    media_group_id: Any = None,
-) -> list[AlbumMemberRecord]:
-    """Return all remembered members of the album containing ``message_id`` in ``chat_id``."""
-    cid = str(chat_id or "")
-    mid = str(message_id or "")
-    if not cid:
-        return []
-    history = adapter.__dict__.get("_telegram_album_history")
-    msg_index = adapter.__dict__.get("_telegram_album_message_index")
-    if not history:
-        return []
-    album_key = (cid, str(media_group_id)) if media_group_id else None
-    if album_key not in history and msg_index and mid:
-        album_key = msg_index.get((cid, mid))
-    if album_key is None or album_key not in history:
-        return []
-    return list(history[album_key])
-
-
-def clear_album_history(adapter: Any) -> None:
-    """Clear remembered album metadata during adapter teardown."""
-    for attr in ("_telegram_album_history", "_telegram_album_message_index"):
-        mapping = adapter.__dict__.get(attr)
-        if mapping is not None:
-            mapping.clear()
+def album_of(adapter: Any, msg: Any) -> list[Any]:
+    """Every remembered item of ``msg``'s album in the order sent, ``msg`` included; just ``msg`` otherwise."""
+    group = getattr(msg, "media_group_id", None)
+    if group is None:
+        return [msg]
+    items = adapter.__dict__.get("_remembered_albums", {}).get((msg.chat.id, str(group)), {})
+    return [item for _, item in sorted({**items, msg.message_id: msg}.items())]
 
 
 @contextlib.contextmanager
@@ -243,6 +114,7 @@ def tracking_album_item(adapter: Any, msg: Any) -> Iterator[None]:
     if group is None:
         yield
         return
+    remember_album_item(adapter, msg)
     key, counts = str(group), _in_flight(adapter)
     counts[key] = counts.get(key, 0) + 1
     try:
@@ -272,7 +144,6 @@ def media_group_wait_seconds(adapter: Any) -> float:
 
 async def queue_media_group_event(adapter: Any, media_group_id: str, event: MessageEvent) -> None:
     """Merge an album item into its pending event and (re)arm the album's flush."""
-    record_album_event(adapter, media_group_id, event)
     adapter._note_arrival(event)
     if adapter._should_drop_delayed_delivery():
         adapter._hold_inbound_event(event, where="media-group-enqueue")

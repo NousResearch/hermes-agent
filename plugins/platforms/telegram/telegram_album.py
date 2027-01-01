@@ -19,6 +19,7 @@ from typing import Any, Optional
 from urllib.parse import unquote
 
 from gateway.platforms.base import SendResult
+from plugins.platforms.telegram.telegram_media_group import remember_album_item
 
 logger = logging.getLogger(__name__)
 
@@ -161,9 +162,11 @@ async def _send_chunk(adapter: Any, chat_id: str, media: list, opened: list, met
         budget, deadline = scaled_budgets(opened, _MEDIA_SEND_DEADLINE, kwargs["read_timeout"])  # the chunk's on-disk bytes
         for attempt in range(kinds.SAME_REQUEST_ATTEMPTS):
             try:
-                await adapter._send_with_dm_topic_reply_anchor_retry(
+                posted = await adapter._send_with_dm_topic_reply_anchor_retry(
                     adapter._bot.send_media_group, {**kwargs, **budget, "media": media}, meta, "media group",
                     reset_media=reset, deadline=deadline)
+                for item in posted or ():
+                    remember_album_item(adapter, item)
                 return
             except Exception as err:
                 if (kinds.send_error_kind(err) != kinds.SERVER_ERROR

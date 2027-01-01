@@ -1,0 +1,16 @@
+name: hmp
+title: Hermes Master Performance
+repo: https://github.com/vonSpok/hermes-master-performance
+sha: 19d21e9e11a1acbeda18e160ad7459c2beea6ba1
+description: Hermes Master Performance — adaptive local context and batch drafts requiring independent QA
+maintainer: vonSpok
+tier: community
+category: tools
+version: "10.3.0"
+requires_hermes: ">=1.1.0"
+readme: true
+capabilities:
+  provides_tools: [context_stats, finish_context_batch, prepare_context, reconcile_ids]
+  provides_hooks: [post_tool_call]
+  provides_middleware: []
+  requires_env: []

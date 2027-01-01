@@ -1068,7 +1068,8 @@ def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, rou
     non_op_tokens = _non_operator_tokens(raw_query) or [raw_query]
     clauses, binds = zip(*map(_like_any_column, non_op_tokens))
     ranked = _rank_tokens(raw_query) if route["order_by_sql"] == _FTS_RANK_ORDER_BY else []
-    order_by, rank_params = "ORDER BY m.timestamp DESC", []
+    direction = "ASC" if route["order_by_sql"] == _FTS_ORDER_BY["oldest"] else "DESC"
+    order_by, rank_params = f"ORDER BY m.timestamp {direction}", []
     if len(ranked) > 1:
         rank_clauses, rank_binds = zip(*map(_like_any_column, ranked))
         order_by = f"ORDER BY {' + '.join(rank_clauses)} DESC, m.timestamp DESC, m.id DESC"

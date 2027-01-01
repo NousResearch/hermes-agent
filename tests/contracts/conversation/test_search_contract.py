@@ -182,9 +182,11 @@ def test_short_cjk_text_matches_any_word_as_a_substring_newest_first(backend, sc
     cases = {"西": [0], "桂林": [7, 6, 2], "广西 桂林": [7, 6, 2, 0], "广西 OR 桂林": [7, 6, 2, 0], "桂林*": [7, 6, 2],
              "漓江水 NOT 今天": [5, 4], "桂林abc": [7, 6], "𠀀": [8], "夏天 OR 风景": [9, 0]}
     for query, expected in cases.items():
-        # CONTRACT: any one word, operators ignored, tool rows included; newest first whatever the sort.
-        for sort in (SearchSort.RELEVANCE, OLDEST):
-            assert ids(backend, scope_a, query, sort=sort) == [rows[i] for i in expected], query
+        # CONTRACT: any one word, operators ignored, tool rows included; newest first unless OLDEST.
+        for sort, order in ((SearchSort.RELEVANCE, expected), (SearchSort.NEWEST, expected), (OLDEST, expected[::-1])):
+            assert ids(backend, scope_a, query, sort=sort) == [rows[i] for i in order], query
+    # CONTRACT: the order applies before the limit.
+    assert ids(backend, scope_a, "桂林", sort=OLDEST, limit=1) == [rows[2]]
     (hit,) = store_a.search.search_messages("西")
     # CONTRACT: the snippet is unmarked content.
     assert hit.snippet == "广西漓江的风景"

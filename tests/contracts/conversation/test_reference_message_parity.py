@@ -234,8 +234,8 @@ def test_search_cjk_substrings_ignore_ascii_case(backend, scope_a, query):
     expected = [search.seed_message("mixed-cjk", "user", text, timestamp=STAMP + i) for i, text in enumerate(("桂林ABC", "桂林abc", "前桂林ABC后"))]
     search.seed_message("mixed-cjk", "user", "桂林xyz", timestamp=STAMP + 5)
     hits = search.search_messages(query, sort=SearchSort.OLDEST)
-    assert [hit.message_id for hit in hits] == expected[::-1]
-    assert [hit.snippet for hit in hits] == ["前桂林ABC后", "桂林abc", "桂林ABC"]
+    assert [hit.message_id for hit in hits] == expected
+    assert [hit.snippet for hit in hits] == ["桂林ABC", "桂林abc", "前桂林ABC后"]
 
 
 @pytest.mark.parametrize("role", ["user", "assistant", "tool"])

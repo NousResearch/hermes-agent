@@ -8,6 +8,26 @@ import json
 from typing import Any
 
 
+def _pid_alive(pid: int) -> bool:
+    """Liveness via ``gateway.status._pid_exists`` (psutil + ctypes/POSIX fallback). Never uses
+    ``os.kill(pid, 0)``: on Windows that routes to CTRL_C_EVENT and hard-kills the target's console
+    group (bpo-14484)."""
+    if not pid or pid <= 0:
+        return False
+    try:
+        from gateway.status import _pid_exists
+
+        return bool(_pid_exists(int(pid)))
+    except Exception:
+        pass
+    try:
+        import psutil  # type: ignore
+
+        return bool(psutil.pid_exists(int(pid)))
+    except Exception:
+        return False
+
+
 def checkpoint_session_waiting(session_id: str) -> bool:
     """Whether the profile's ``processes.json`` checkpoint names *session_id*'s live host process.
 

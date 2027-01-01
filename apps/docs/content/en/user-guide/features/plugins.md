@@ -1364,7 +1364,7 @@ This plugin API does not expose a public HTTP endpoint or CLI command for extern
 ## Plugin code inside the gateway
 
 :::caution[Legacy native API]
-The `ctx.*` and `hermes_cli.plugin_session` calls in this section are deprecated for Python plugins. Use [`ctx.session`](../../developer-guide/plugins/sdk/services.md#session-service), which has the working directory, surface, source, turn client, viewers and fork origin; start with the [Python SDK guide](../../developer-guide/plugins/sdk-guide.md). The SDK does not cover `active_clients()` yet: [ask for a seam](../../developer-guide/plugins/sdk-guide.md#outside-the-current-sdk) if you need it.
+The `ctx.*` and `hermes_cli.plugin_session` calls in this section are deprecated for Python plugins. Use [`ctx.session`](../../developer-guide/plugins/sdk/services.md#session-service), which has the working directory, surface, source, turn client, viewers, active clients and fork origin; start with the [Python SDK guide](../../developer-guide/plugins/sdk-guide.md). [`ctx.session.active_clients`](../../developer-guide/plugins/sdk/services.md#session-service-active-clients) replaces `ctx.active_clients()` for bundled plugins and catalog installs at tier verified or official; it leaves out client names and connection IDs.
 Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use them. [Migrate now](../../developer-guide/plugins/sdk-guide.md#migrate-a-native-plugin).
 :::
 

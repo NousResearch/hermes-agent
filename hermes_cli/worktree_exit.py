@@ -80,6 +80,21 @@ def ask_exit_choice(info: Optional[dict]) -> str:
     return choice
 
 
+def _unsaved_worktree_inside(path: str, repo_root: str) -> Optional[str]:
+    """A worktree inside *path* (a subagent's, under ``.worktrees/``) with uncommitted changes, or None.
+
+    ``git worktree remove`` deletes it with the outer tree, and the exit question never named it.
+    Its commits are safe: they stay on its own branch.
+    """
+    from hermes_cli.worktree_ops import _git_out, _worktree_is_dirty
+    outer = os.path.join(os.path.realpath(path), "")
+    for line in (_git_out(["worktree", "list", "--porcelain"], repo_root) or "").splitlines():
+        inner = os.path.realpath(line[len("worktree "):]) if line.startswith("worktree ") else ""
+        if inner.startswith(outer) and os.path.isdir(inner) and _worktree_is_dirty(inner, repo_root):
+            return inner
+    return None
+
+
 def apply_exit_choice(info: dict, echo) -> bool:
     """Carry out an Archive/Discard answer once -> True when the tree was handled (removed or a
     message printed). Keep (or no answer) -> False: the caller's default keep path runs."""
@@ -106,6 +121,10 @@ def apply_exit_choice(info: dict, echo) -> bool:
         else:
             echo(f"\033[33m{t('cli.worktree.archived_kept', path=path, ref=ref, reason=why or '?')}\033[0m")
         echo(f"  {t('cli.worktree.restore_hint', name=name)}")
+        return True
+    if unsaved := _unsaved_worktree_inside(path, repo_root):
+        reason = f"the worktree inside it has uncommitted changes: {os.path.relpath(unsaved, os.path.realpath(path))}"
+        echo(f"\033[33m{t('cli.worktree.kept_reason', path=path, reason=reason)}\033[0m")
         return True
     from hermes_cli._subprocess_compat import workspace_git
     from hermes_cli.worktree_ops import _git_quiet, release_lsp_clients

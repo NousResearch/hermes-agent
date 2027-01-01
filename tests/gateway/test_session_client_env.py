@@ -316,6 +316,8 @@ async def test_configured_toolchain_names_a_local_client_omitted_never_leak_from
     home = _home(tmp_path, _CONFIG + 'terminal: {client_env_passthrough: [GEM_HOME]}\n')
     monkeypatch.setenv('GEM_HOME', '/alpha')
     monkeypatch.setenv('PATH', '/daemon/bin:/usr/bin:/bin')
+    # Isolate session PATH precedence from the optional Hermes launcher prefix.
+    monkeypatch.setattr('terminal_backends.local._resolve_hermes_bin_dir', lambda: None)
     owner, connection = await _owner(home, monkeypatch)
 
     def seen(policy):
@@ -359,6 +361,8 @@ async def test_host_values_apply_only_over_a_gateway_proven_local_attach(tmp_pat
         (home / f'{name}.json').write_text(json.dumps([{'role': 'user', 'content': name}]))
     monkeypatch.setenv('HERMES_PREFILL_MESSAGES_FILE', str(home / 'gateway.json'))
     monkeypatch.setenv('PATH', '/daemon/bin:/usr/bin:/bin')
+    # Isolate session PATH precedence from the optional Hermes launcher prefix.
+    monkeypatch.setattr('terminal_backends.local._resolve_hermes_bin_dir', lambda: None)
     monkeypatch.delenv('NVM_DIR', raising=False)
     owner, remote = await _owner(home, monkeypatch)  # an attach without the gateway's own ticket
     local = AuthorityConnection(owner, object(), {'user_id': 'owner', 'native_bootstrap': True})

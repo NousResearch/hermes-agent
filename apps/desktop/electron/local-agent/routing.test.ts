@@ -213,3 +213,17 @@ test('an inherited local last use does not outrank a remote primary', async () =
   app.stamp.setAddedLocalAgent({ fallback, chosen: ['lastUsed'] })
   expect(view()).toMatchObject({ primary: 'lab', lastUsed: 'local' })
 })
+
+test('removing the primary remote keeps a local last use that Light recognised', async () => {
+  const app = await light('lab')
+  const { removeSavedConnection } = await import('../connection-registry-remove')
+  const registry = { ...app.disk.registry, launchMode: 'last-used' as const, lastUsed: 'local' }
+  const remove = () => removeSavedConnection('lab', registry, {}, { writeConfig: vi.fn(), writeRegistry: vi.fn() })
+  const fallback = app.add()
+
+  expect(await remove()).toMatchObject({ primary: 'home', lastUsed: 'home' })
+  app.stamp.setAddedLocalAgent({ fallback, chosen: ['lastUsed'] })
+  expect(await remove()).toMatchObject({ primary: 'home', lastUsed: 'local' })
+  app.stamp.setAddedLocalAgent({ fallback: '' })
+  expect(await remove()).toMatchObject({ primary: 'home', lastUsed: 'local' })
+})

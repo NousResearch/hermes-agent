@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { $opening, $openingProfile, noteOpening } from '@/app/gateway/hooks/follow-saved-gateways'
 import { LightWelcome } from '@/components/remote-setup/light-welcome'
 import { $localAgent, $localAgentUnopened, _resetLocalAgentForTests } from '@/store/local-agent'
 import { reloadWithoutLaunchRoute, restartOnConnection } from '@/store/windows'
@@ -313,4 +314,26 @@ it('recovery keeps asking whether to remove when the failure screen is drawn aga
   fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
   await settle()
   expect(agent.calls('remove')).toBe(1)
+})
+
+it.each(['local', null])('recovery treats a profile routed elsewhere as remote (target %s)', async target => {
+  vi.stubGlobal('hermesDesktop', {
+    getConnectionConfig: async (profile?: string) =>
+      profile === 'work' ? { mode: 'remote', remoteUrl: 'https://work.example' } : { mode: 'local' },
+    getConnectionTarget: async () => target,
+    localAgent: fakeLocalAgent({ status: 'ready' }).bridge,
+    remoteOnlyBackend: true
+  })
+  noteOpening({ connectionId: target, profile: 'work' })
+
+  try {
+    render(<LocalAgentRecovery onRecovered={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+    expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('local')
+    expect(screen.queryByRole('button', { name: 'Repair' })).toBeNull()
+  } finally {
+    noteOpening({ connectionId: 'x' })
+    $opening.set(null)
+    $openingProfile.set(null)
+  }
 })

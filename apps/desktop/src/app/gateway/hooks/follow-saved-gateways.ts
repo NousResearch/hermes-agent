@@ -56,6 +56,8 @@ function restartOnSaved(registry: DesktopConnectionsRegistry, stays?: string): v
 /** What this window's own dial leads to, until it shows a connection. */
 export const $opening = atom<null | string>(null)
 let openings = 0
+/** The profile that dial names. */
+export const $openingProfile = atom<null | string>(null)
 
 /** The window is about to dial its own gateway: *route*, or without a connection what Electron makes of it. */
 export function noteOpening(route: null | undefined | { connectionId: null | string; profile?: null | string }): void {
@@ -66,6 +68,8 @@ export function noteOpening(route: null | undefined | { connectionId: null | str
   const turn = ++openings
   const id = route?.connectionId || null
   $opening.set(id)
+  // A later dial that names none follows the same one.
+  $openingProfile.set(route?.profile || $openingProfile.get())
 
   if (!id) {
     void window.hermesDesktop.getConnectionTarget?.(route?.profile).then(

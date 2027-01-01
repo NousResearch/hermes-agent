@@ -68,6 +68,28 @@ describe('literalTitleBlockReason', () => {
     }
   })
 
+  test('refuses the IPv6 blocks that carry or stand in for another address', () => {
+    for (const host of [
+      // RFC 8215 local-use NAT64: the IPv4 it embeds, at whatever prefix length the network chose.
+      '64:ff9b:1::169.254.169.254',
+      '64:ff9b:1::127.0.0.1',
+      '64:ff9b:1:a9fe:a9:fe00::',
+      // Teredo (RFC 4380) carries a server and an obfuscated client IPv4.
+      '2001:0:4136:e378:8000:63bf:3fff:fdd2',
+      '2001::80ff:fffe',
+      // Benchmarking and ORCHIDv2 are never a public web host.
+      '2001:2::1',
+      '2001:20::1'
+    ]) {
+      assert.ok(literalTitleBlockReason(host), host)
+    }
+
+    // Their public neighbours stay reachable.
+    for (const host of ['2001:1::1', '2001:4860:4860::8888', '64:ff9b::8.8.8.8', '2001:30::1']) {
+      assert.equal(literalTitleBlockReason(host), null, host)
+    }
+  })
+
   test('classifies uncompressed IPv6 spellings like their compressed forms', () => {
     assert.equal(literalTitleBlockReason('0:0:0:0:0:0:0:1'), 'loopback')
     assert.equal(literalTitleBlockReason('0:0:0:0:0:ffff:127.0.0.1'), 'loopback')

@@ -1,12 +1,12 @@
 name: subtitle-search
 title: Subtitle Search
 repo: https://github.com/nftpoetrist/hermes-subtitle-search
-sha: d71e2b5129d3e2e3030274d3ac14e953f1a5ce16
-description: "Lets the agent search the user's subtitle files (SubRip .srt and WebVTT .vtt of films, series, lectures, meetings or downloaded captions), offline and read-only. subtitles_search finds where words are said, with file, time and the lines around them; case, accents, punctuation and line breaks do not matter, and a phrase may run on into the next subtitle. subtitles_read gives what is said between two times. subtitles_check finds timings players cannot read, overlaps, wrong order and empty subtitles, and counts those too fast to read, too short or too long. Searches the words themselves, with no model, index or download; reads SubRip as it is found and WebVTT by the W3C rules, leaves out the lines that rolling captions repeat, and agrees with the srt package on 1,936 subtitles and with the cues W3C's own tests expect. Standard library only. Not affiliated with any player or streaming service. Disclosure — subtitle text is returned to the model, which for meeting captions includes speaker names and what they said; reads only what plugins.entries.subtitle-search.settings.paths names: a file named there is read whatever its extension, also when it is hidden or a symbolic link; in a folder named there, which may itself be hidden or a link, only .srt and .vtt files are read, and hidden files, hidden folders and symbolic links inside it are skipped; downloads no videos or subtitles; writes nothing, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands."
+sha: 35487b9ec1dc070ba773be029a5a9692c4a6c3f3
+description: "Lets the agent search the user's subtitle files (SubRip .srt and WebVTT .vtt of films, series, lectures, meetings or downloaded captions), offline and read-only. subtitles_search finds where words are said, with file, time and the lines around them; case, accents, punctuation and line breaks do not matter, and a phrase may run on into the next subtitle. subtitles_read gives what is said between two times. subtitles_check finds timings players cannot read, overlaps, wrong order and empty subtitles, and counts those too fast to read, too short or too long. Searches the words themselves, with no model, index or download; reads SubRip as it is found and WebVTT by the W3C rules, leaves out the lines that rolling captions repeat, and agrees with the srt package on 1,936 subtitles and with the cues W3C's own tests expect. Needs nothing installed beyond Hermes. Not affiliated with any player or streaming service. Disclosure — subtitle text is returned to the model, which for meeting captions includes speaker names and what they said; reads only what plugins.entries.subtitle-search.settings.paths names: a file named there is read whatever its extension, also when it is hidden or a symbolic link; in a folder named there, which may itself be hidden or a link, only .srt and .vtt files are read, and hidden files, hidden folders and symbolic links inside it are skipped; downloads no videos or subtitles; writes nothing, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands."
 maintainer: nftpoetrist
 tier: community
 category: tools
-requires_hermes: ">=0.23.4"
+requires_hermes: ">=1.1.0"
 version: "0.1.0"
 docs_url: https://github.com/nftpoetrist/hermes-subtitle-search#readme
 readme: true
@@ -15,9 +15,9 @@ known_issues:
   - "Nothing is indexed: each search reads the files again (about 4 s for 400 feature-length files of 45 MB)."
 capabilities:
   provides_tools:
-    - subtitles_search
-    - subtitles_read
     - subtitles_check
+    - subtitles_read
+    - subtitles_search
   provides_hooks: []
   provides_middleware: []
   requires_env: []

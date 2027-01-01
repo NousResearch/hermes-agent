@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextvars
 import dataclasses
+import difflib
 import enum
 import hashlib
 import hmac
@@ -469,10 +470,16 @@ class SubagentLifecycleService:
         if not request.allowed_toolsets:
             return
         # Plugin and registry-alias toolsets count as known, as they do for delegate_task.
-        from tools.toolsets import validate_toolset
-        unknown = {name for name in request.allowed_toolsets if not validate_toolset(name)}
-        if unknown:
-            raise SubagentLifecycleError(f"Unknown toolsets: {', '.join(sorted(unknown))}.")
+        from agent.subagents.toolsets import plugin_list_error
+        from tools.toolsets import get_toolset_names, validate_toolset
         enabled = getattr(parent, "enabled_toolsets", None)
-        if enabled is not None and not set(request.allowed_toolsets).issubset(set(enabled)):
-            raise SubagentLifecycleError("Requested toolsets would broaden parent permissions.")
+        if unknown := sorted({name for name in request.allowed_toolsets if not validate_toolset(name)}):
+            known = {*get_toolset_names(), *(enabled or ())}
+            hints = [f"{name} (did you mean '{close[0]}'?)" if (close := difflib.get_close_matches(name, known, 1)) else name
+                     for name in unknown]
+            raise SubagentLifecycleError(f"Unknown toolsets: {', '.join(hints)}. Nothing was started.")
+        if enabled is not None and (missing := sorted(set(request.allowed_toolsets) - set(enabled))):
+            raise SubagentLifecycleError("Requested toolsets would broaden parent permissions: this session lacks "
+                                         f"{', '.join(missing)}. Nothing was started.")
+        if error := plugin_list_error(parent, list(request.allowed_toolsets)):
+            raise SubagentLifecycleError(error)

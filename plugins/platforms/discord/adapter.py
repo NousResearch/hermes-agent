@@ -646,7 +646,8 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw in {"true", "1", "yes", "on"}
 
 
-from plugins.platforms.discord.adapter_media import DiscordMediaMixin, files_not_the_senders, replied_files_for_turn, snapshot_text
+from plugins.platforms.discord import adapter_message_text as _msg_text
+from plugins.platforms.discord.adapter_media import DiscordMediaMixin, collect_media_by_origin, files_not_the_senders, replied_files_for_turn
 from plugins.platforms.discord.mention_policy import allow_mentions_flags, allowed_mentions_payload
 from plugins.platforms.discord.standalone_rest import (
     ERROR_BODY_LIMIT_BYTES as _DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES, api_url as _rest_url,
@@ -3290,6 +3291,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     # UDP keepalive interval; Discord drops the UDP route after ~60s of silence.
     _KEEPALIVE_INTERVAL = 15
+    _VOICE_INPUT_CONCURRENCY = 3  # utterances of one call transcribed at the same time
+    _VOICE_INPUT_MAX_PENDING = 12  # from here on speech stays in the receiver until one is delivered
 
     def discard_pending_voice_input(self, guild_id: int) -> None:
         """Drop speech the receiver holds but has not emitted, before the text binding moves: audio
@@ -3304,6 +3307,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         if not receiver:
             return
         last_keepalive = time.monotonic()
+        slots = asyncio.Semaphore(self._VOICE_INPUT_CONCURRENCY)
+        pending: list[asyncio.Task] = []  # utterances not delivered yet, in the order they were spoken
         try:
             while receiver._running:
                 calls = getattr(self, "_voice_live_calls", None)
@@ -3330,38 +3335,62 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     self.voice_call_transport.feed(guild_id, receiver)
                     continue
 
+                pending = [task for task in pending if not task.done()]
+                if len(pending) >= self._VOICE_INPUT_MAX_PENDING:
+                    # Nobody is unheard: speech goes on being recorded, its sentences just run together.
+                    # People are waiting for an answer, so this is not inactivity either.
+                    self._reset_voice_timeout(guild_id)
+                    continue
                 completed = receiver.check_silence()
                 # Each utterance keeps the binding it was collected under, not one set during an earlier STT.
                 captured_for = self._voice_text_channels.get(guild_id)
                 # Pass guild so role checks stay guild-scoped.
                 _vc_guild = self._client.get_guild(guild_id) if self._client is not None else None
+                # Somebody still talking is activity too: a long speech completes no utterance for minutes.
+                # Not another bot: music never pauses and would hold this one in the channel.
+                if not completed and self._voice_timeout_limit() > 0 and any(
+                        self._is_allowed_user(str(uid), guild=_vc_guild, is_dm=False)
+                        and not getattr(_vc_guild and _vc_guild.get_member(uid), "bot", False)
+                        for uid in receiver.speaking_users()):
+                    self._reset_voice_timeout(guild_id)
                 for user_id, pcm_data in completed:
                     if not self._is_allowed_user(str(user_id), guild=_vc_guild, is_dm=False):
                         continue
                     # User speech is activity too; keeps active listeners connected.
                     self._reset_voice_timeout(guild_id)
-                    await self._process_voice_input(guild_id, user_id, pcm_data, captured_for)
+                    pending.append(asyncio.create_task(self._process_voice_input(
+                        guild_id, user_id, pcm_data, captured_for, slots, tuple(pending))))
+            if pending:
+                await asyncio.wait(pending)
         except asyncio.CancelledError:
             pass
         except Exception as e:
             logger.error("Voice listen loop error: %s", e, exc_info=True)
+        finally:
+            for task in pending:
+                task.cancel()
 
-    async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes, captured_for: int | None):
-        """Convert PCM -> WAV -> STT -> callback; dropped if the binding moved off *captured_for* during STT."""
+    async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes, captured_for: int | None,
+                                   slots: asyncio.Semaphore | None = None, earlier: tuple[asyncio.Task, ...] = ()):
+        """Convert PCM -> WAV -> STT -> callback; dropped if the binding moved off *captured_for* during STT.
+        *slots* limits parallel transcription; *earlier* utterances reach the callback first."""
         from speech.voice_mode_transcript import is_whisper_hallucination
         tmp_f = tempfile.NamedTemporaryFile(suffix=".wav", prefix="vc_listen_", delete=False)
         wav_path = tmp_f.name
         tmp_f.close()
         try:
-            await asyncio.to_thread(VoiceReceiver.pcm_to_wav, pcm_data, wav_path)
             from speech.transcription.transcriber import transcribe_audio
-            result = await asyncio.to_thread(transcribe_audio, wav_path)
+            async with slots or nullcontext():
+                await asyncio.to_thread(VoiceReceiver.pcm_to_wav, pcm_data, wav_path)
+                result = await asyncio.to_thread(transcribe_audio, wav_path, hands_free=True)
             if not result.get("success"):
                 return
             transcript = result.get("transcript", "").strip()
-            if not transcript or is_whisper_hallucination(transcript):
+            if not transcript or is_whisper_hallucination(transcript, result.get("model")):
                 return
             logger.info("Voice input from user %d (%d chars)", user_id, len(transcript))
+            if earlier:
+                await asyncio.wait(earlier)
             if getattr(self, "_voice_text_channels", {}).get(guild_id) != captured_for:
                 logger.info("Dropping voice input from user %d: binding moved during transcription", user_id)
                 return
@@ -4508,13 +4537,14 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         is_thread_channel = isinstance(channel, discord.Thread)
         has_unverified = False
         try:
-            def _keep(msg) -> Optional[str]:
+            def _keep(msg, starter: bool = False) -> Optional[str]:
                 """Format ``[name] content`` or None to skip; shared filter for both scans.
                 Does NOT enforce the self-message partition — callers decide where to stop."""
                 nonlocal has_unverified
                 if msg.type not in {discord.MessageType.default, discord.MessageType.reply}:
                     return None
-                content = getattr(msg, "clean_content", msg.content) or ""
+                # Our own embeds are pickers and prompts, not something we said.
+                content = _msg_text.message_text(msg, embeds=msg.author != self._client.user)
                 if (
                     str(getattr(msg, "id", "")) in self._nonconversational_messages
                     or _looks_like_nonconversational_history_message(content)
@@ -4522,7 +4552,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     return None
                 # DISCORD_ALLOW_BOTS: for history, "mentions" counts as "all" (context, not response).
                 is_bot_author = is_automated_message(msg)
-                if (is_bot_author and msg.author != self._client.user and not include_other_bots):
+                if (is_bot_author and msg.author != self._client.user and not include_other_bots and not starter):
                     return None
                 if not content and msg.attachments:
                     content = "(attachment)"
@@ -4554,6 +4584,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             # ── Primary window: recent channel activity since the last bot turn ──
             collected: list[tuple[str, str]] = []  # (message_id, line)
             seen_ids: set = set()
+            warm = _after_obj is not None  # a cached window already starts after our last turn
             # oldest_first=False explicitly — discord.py 2.x flips the default to True when `after=`
             # is given, selecting the *earliest* N messages (see test_fetch_channel_context_cache_*).
             async for msg in channel.history(
@@ -4569,6 +4600,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     continue
                 # Partition point: our own conversational message (needed for cold start).
                 if msg.author == self._client.user:
+                    warm = True
                     break
                 line = _keep(msg)
                 if line is None:
@@ -4601,6 +4633,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     reply_collected.append((mid, line))
                     if mid:
                         seen_ids.add(mid)
+            # Newest-first here, so the thread starter lands on top after the reverse below.
+            collected.extend(await _msg_text.thread_starter_rows(
+                channel, _keep, is_thread=is_thread_channel, warm=warm, known=seen_ids | {str(before.id)}))
             if not collected and not reply_collected:
                 return ""
             # history is newest-first; reverse each window, reply context (older) first.
@@ -5422,19 +5457,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             parent_channel_id = self._get_parent_channel_id(message.channel)
         is_voice_linked_channel = False
         # Save stripped text now: create_thread() can clobber message.content (breaks /command detection).
-        raw_content = message.content.strip()
+        # A forward's or an alert's text is someone else's: it never acts as a command or answers a prompt.
+        borrowed_text = _msg_text.borrowed_text(message)
+        raw_content = borrowed_text or message.content.strip()
         normalized_content = raw_content
         mention_prefix = False
-        snapshot_attachments = []
-        if hasattr(message, "message_snapshots") and message.message_snapshots:
-            snapshot_text_parts = []
-            for snap in message.message_snapshots:
-                if getattr(snap, "content", None):
-                    snapshot_text_parts.append(snap.content.strip())
-                snapshot_attachments.extend(getattr(snap, "attachments", []) or [])
-            if snapshot_text_parts and not raw_content:
-                raw_content = snapshot_text(snapshot_text_parts)
-                normalized_content = raw_content
         if self._self_is_explicitly_mentioned(message):
             mention_prefix = True
             if self._client.user:
@@ -5515,12 +5542,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                             notify_error,
                         )
                     return False
-        reference = getattr(message, "reference", None)
-        resolved_reference = getattr(reference, "resolved", None) if reference else None
-        referenced_attachments, replied_to_self = replied_files_for_turn(self._client, resolved_reference)
-        others_files = files_not_the_senders(message, resolved_reference, snapshot_attachments, referenced_attachments)
-        all_attachments = list(message.attachments) + snapshot_attachments + referenced_attachments
-        if normalized_content.startswith("/"):
+        referenced = await _msg_text.replied_message(message)
+        referenced_attachments, replied_to_self = replied_files_for_turn(self._client, referenced)
+        forwarded_files, quoted_forward = _msg_text.snapshot_attachments(message), _msg_text.quoted_forward_files(referenced)
+        others_files = files_not_the_senders(message, referenced, forwarded_files + quoted_forward, referenced_attachments)
+        quoted_files = quoted_forward + referenced_attachments
+        all_attachments = list(message.attachments) + forwarded_files + quoted_files
+        if normalized_content.startswith("/") and not borrowed_text:
             msg_type = MessageType.COMMAND
         elif all_attachments:
             msg_type = self._attachment_message_type(all_attachments[0])
@@ -5560,8 +5588,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 or self._derive_auto_thread_name(message.content or "")
             ) if auto_threaded_channel is not None else None,
         )
-        media_urls, media_types, media_text_inlined, pending_text_injection = await self._collect_attachment_media(
-            all_attachments, others_files)
+        media_urls, media_types, media_text_inlined, pending_text_injection, media_origin = await collect_media_by_origin(
+            self._collect_attachment_media, message, forwarded_files, quoted_files, others_files)
         event_text, media_text_inlined = inline_document_text(normalized_content, pending_text_injection, media_text_inlined)
         # ── History backfill ─────────────────────────────────────────
         # With require_mention, messages between bot turns never reach the transcript; fetch
@@ -5573,7 +5601,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             # Backfill on a gap: mention-gated channels, any thread (processing/restart gaps), any
             # reply (hydrate context around the referenced message). DMs/fresh auto-threads: nothing.
             _has_mention_gap = require_mention and not is_free_channel and not in_bot_thread
-            _is_reply = message.reference is not None
+            _is_reply = _msg_text.is_reply(message)
             if (_has_mention_gap or is_thread or _is_reply) and auto_threaded_channel is None:
                 _backfill_text = await self._fetch_channel_context(
                     message.channel, before=message,
@@ -5597,20 +5625,16 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         _chan_id = str(getattr(_chan, "id", ""))
         _skills = self._resolve_channel_skills(_chan_id, _parent_id or None)
         _channel_prompt = self._resolve_channel_prompt(_chan_id, _parent_id or None)
-        reply_to_id = None
-        reply_to_text = None
-        if message.reference:
-            reply_to_id = str(message.reference.message_id)
-            if message.reference.resolved:
-                reply_to_text = getattr(message.reference.resolved, "content", None) or None
+        reply_to_id = str(message.reference.message_id) if _msg_text.is_reply(message) else None
+        reply_to_text = _msg_text.message_text(referenced, clean=False) or None
         event = MessageEvent(
             text=event_text, message_type=msg_type, source=source, raw_message=message,
             message_id=str(message.id), media_urls=media_urls, media_types=media_types,
-            media_text_inlined=media_text_inlined,
+            media_text_inlined=media_text_inlined, media_origin=media_origin, typed_text="" if borrowed_text else normalized_content,
             reply_to_message_id=reply_to_id, reply_to_text=reply_to_text,
             reply_to_is_own_message=replied_to_self,
             timestamp=message.created_at, auto_skill=_skills, channel_prompt=_channel_prompt,
-            channel_context=_channel_context,
+            channel_context=_channel_context, allow_gateway_control=not (borrowed_text or _msg_text.snapshot_attachments(message)),
         )
         if is_automated_message(message) and self._is_bot_tag_debounce_continuation(message):
             event._bot_tag_debounce = True  # type: ignore[attr-defined]

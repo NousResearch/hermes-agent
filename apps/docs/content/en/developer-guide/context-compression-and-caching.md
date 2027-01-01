@@ -228,7 +228,9 @@ attempt anyway:
   instead of letting the transcript grow into `compression_exhausted`, which
   resets a messaging chat to a fresh session (a Desktop, TUI, CLI or API chat
   is kept: its user can pick a bigger model, `/compress` or `/new`; only a
-  bot's DM still resets its Bot Chat). A successful summary
+  bot's DM still resets its Bot Chat). A messaging chat is kept too when a
+  person's own `/model` switch is what made it too big, until the new model
+  completes a turn. A kept chat's `/loop` is paused. A successful summary
   resets the budget; `abort_on_summary_failure: true` still hard-aborts every
   attempt.
 - **Provider-proven overflow** — when the provider itself rejects the request

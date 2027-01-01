@@ -15,15 +15,21 @@ export const zhPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInSubmit: '登录',
   siteSignInPopup: '请求来自此页面打开的窗口。',
   leaveTitle: '离开此页面？',
+  commentsAdded: (count, chat) =>
+    `已将 ${count} 条批注添加到“${chat}”`,
   leaveAsk: {
     back: '后退可能会丢失你在此页面上输入的内容。',
+    chat: '删除此对话会关闭其页面，可能会丢失你输入的内容。',
     close: '关闭此标签页可能会丢失你在此页面上输入的内容。',
     forward: '前进可能会丢失你在此页面上输入的内容。',
+    move: '页面会在另一个窗口中重新加载，可能会丢失你输入的内容。',
     open: address => `打开 ${address} 可能会丢失你在此页面上输入的内容。`,
     reload: '重新加载可能会丢失你在此页面上输入的内容。'
   },
   leaveConfirm: '离开',
   leaveGone: '你要前往的页面已不在此标签页的历史记录中。你仍在原页面。',
+  printPart: '此页面只打印其中一部分，Hermes 无法做到。请在浏览器中打开后打印。',
+  printFailed: '无法打印此页面',
   leaveStay: '留下',
   permissionAsk: {
     camera: '此网站想使用你的摄像头。',
@@ -71,6 +77,8 @@ export const zhPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   resetZoom: (percent: number) => `重置缩放 (${percent}%)`,
   goBack: '后退',
   goForward: '前进',
+  expand: '填满工作区',
+  restoreSize: '还原大小',
   reload: '重新加载页面',
   address: '地址',
   addressPlaceholder: '搜索或输入地址',

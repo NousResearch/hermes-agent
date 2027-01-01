@@ -38,6 +38,7 @@ export const zhHantCommon = {
     send: '傳送',
     set: '設定',
     skip: '略過',
+    suggestions: '建議',
     update: '更新',
     tryHint: term => `試試「${term}」`,
     on: '開啟',

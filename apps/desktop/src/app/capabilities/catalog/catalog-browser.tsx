@@ -81,6 +81,7 @@ import {
 } from './skills-category-groups'
 import { $catalogCardView } from './store'
 import { useCatalogFilters, useSourceRetirement } from './use-catalog-filters'
+import { useLinkedEntry, useSelectedEntry } from './use-selected-entry'
 
 interface CatalogBrowserProps {
   kind: CatalogKind
@@ -206,6 +207,7 @@ function mergeInstalled(
         ...entry,
         ...(installed.provider ? { provider: installed.provider, management: installed.management } : {}),
         id: installed.id,
+        folder: installed.folder,
         version: installed.version || entry.version,
         locked: installed.locked,
         usage: installed.usage,
@@ -1492,17 +1494,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
       setSelectedId(null)
     }
   }, [deferredQuery])
-
-  // A deep link asks to open one entry; selection stays local afterwards.
-  useEffect(() => {
-    if (!selectedEntryId) {
-      return
-    }
-
-    setSelectedId(selectedEntryId)
-    setDetailOpen(true)
-  }, [selectedEntryId])
-
+  useLinkedEntry(selectedEntryId, setSelectedId, setDetailOpen)
   const root = useRef<HTMLDivElement>(null)
   // The redesign scrolls the page (its catalog box gives up the wheel); Classic scrolls the tab.
   const pageScroller = useCallback(() => {
@@ -1533,7 +1525,9 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   const discover = isDiscoverView(facets, deferredQuery, kind, sort, grouping)
   const currentKey = catalogFilterKey(facets, deferredQuery, sort)
 
-  const selected = (selectedId ? visibleById.get(selectedId) : undefined) ?? filtered[0]
+  const detail = { id: selectedId, inDialog, open: detailOpen, select: setSelectedId, setOpen: setDetailOpen }
+  const install = { isInstalled, matchInstalled, pending: [installedPending, installedFailed] }
+  const selected = useSelectedEntry(detail, { available, first: filtered[0], visibleById }, install)
   const related = detailRelated(filtered, selected, !cardView || detailOpen)
 
   useDetailExitOnChange(selected?.id, onDetailExit)

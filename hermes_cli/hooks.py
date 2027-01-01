@@ -118,6 +118,7 @@ def _cmd_list(_args) -> None:
     cfg = load_config()
     specs = shell_hooks.iter_configured_hooks(cfg)
     outbound = outbound_webhooks.iter_configured_targets(cfg)
+    _print_config_problems(cfg)
 
     if not specs and not outbound:
         print("No shell hooks or outbound webhooks configured in ~/.hermes/config.yaml.")
@@ -156,6 +157,19 @@ def _cmd_list(_args) -> None:
             print(f"      url:     {_shown(target.url)}")
             print(f"      events:  {', '.join(target.events)}{_matcher_part(target)} (timeout={target.timeout}s, {signed})")
         print()
+
+
+def _print_config_problems(cfg) -> int:
+    """Name the ``hooks:`` entries the parser dropped or changed; returns how many."""
+    from agent.shell_hooks import hook_config_problems
+
+    problems = hook_config_problems(cfg.get("hooks"))
+    if problems:
+        print("Problems in the hooks: section of config.yaml:\n")
+        for problem in problems:
+            print(f"  ✗ {_shown(problem)}")
+        print()
+    return len(problems)
 
 
 def _matcher_part(obj) -> str:
@@ -227,6 +241,8 @@ _DEFAULT_PAYLOADS = {
         # Per-advisor metrics on a MoA turn, None otherwise: MoA returns only the aggregator's
         # response, so without this an observer cannot see or price the fan-out.
         "moa_references": None,
+        # {"provider", "model"} of the aggregator on a MoA turn, whose own provider/model name the preset.
+        "moa_aggregator": None,
     },
     "pre_auxiliary_call": {
         "aux_task": "title_generation", "session_id": "test-session", "task_id": "test-task",
@@ -368,12 +384,13 @@ def _cmd_doctor(_args) -> None:
     from hermes_cli.config import load_config
     from agent import shell_hooks
 
-    specs = shell_hooks.iter_configured_hooks(load_config())
-    if not specs:
+    cfg = load_config()
+    problems = _print_config_problems(cfg)
+    specs = shell_hooks.iter_configured_hooks(cfg)
+    if not specs and not problems:
         print("No shell hooks configured — nothing to check.")
         return
     print(f"Checking {len(specs)} configured shell hook(s)...\n")
-    problems = 0
     for spec in specs:
         print(f"  [{spec.event}] {_shown(spec.command)}")
         problems += _doctor_one(spec, shell_hooks)

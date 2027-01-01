@@ -31,6 +31,7 @@ from typing import Any, Callable
 
 from tools.user_device.routes import without_asking_user
 from terminal_backends.environment import FileFetchError
+from tools.computer_use import sequence
 from tools.computer_use.cua_backend import CuaDriverBackend
 from tools.computer_use.cua_backend_session import (
     _NO_JSON, _AsyncBridge, _CuaDriverSession, _cli_result, _outcome_unknown, cli_json)
@@ -77,9 +78,13 @@ class _DeviceCuaSession(_CuaDriverSession):
         # Git Bash -c can collapse leading backslashes; Win32 accepts the forward-slash pipe name.
         self._socket = f"//./pipe/{name}" if windows else self._file_prefix
 
-    def _run(self, script: str, *, timeout: float, stdin: str | None = None) -> dict[str, Any]:
-        return self._env_for_call().execute(script, cwd=self._temp_dir, timeout=max(1, int(timeout)),
-                                            stdin_data=stdin, rewrite_compound_background=False)
+    def _run(self, script: str, *, timeout: float, stdin: str | None = None,
+             tool: str | None = None) -> dict[str, Any]:
+        env = self._env_for_call()
+        if tool and tool not in self._TRANSPORT_REPLAY_SAFE_TOOLS | _SHOT_TOOLS | self._LIFECYCLE_CALLS:
+            sequence.before_send(tool)
+        return env.execute(script, cwd=self._temp_dir, timeout=max(1, int(timeout)),
+                           stdin_data=stdin, rewrite_compound_background=False)
 
     @property
     def _heartbeat(self) -> str:
@@ -151,7 +156,7 @@ class _DeviceCuaSession(_CuaDriverSession):
             remote_shot = call_args.setdefault(
                 "screenshot_out_file", filename if self._windows else f"{self._temp_dir}/{filename}")
         ran = self._run(f"touch {self._heartbeat}; {self._driver('call', name, json.dumps(call_args))}",
-                        timeout=max(15.0, timeout))
+                        timeout=max(15.0, timeout), tool=name)
         output = str(ran.get("output") or "").strip()
         try:
             parsed = cli_json(output, "", name)

@@ -27,7 +27,7 @@ from hermes_constants import get_hermes_home_override
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
 from approval import preapproved
-from tools.computer_use import observation, program
+from tools.computer_use import observation, program, sequence
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
 from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
@@ -869,16 +869,20 @@ def _observation_target(backend, windows, target, prior):
 
 def _observe(backend, args, target, fence, session_id, report, verify_pattern=None, *, bind_state=None, prior_dialog=None,
              windows=None):
-    """Take one fresh frame, preserving the input receipt if the window has closed. ``windows`` is an inventory the
-    caller read after its last approval and input; any other observation reads its own."""
+    """Preserve input receipts on capture failure. Reuse only inventories read after approval and input."""
     book = backend.notebook
+    fence()
+    if sequence.interrupted():
+        if sequence.can_keep_receipt(report):
+            return json.dumps(report)
+        return _observation_failure(backend, report, "Interrupted before observation")
     if target and args.get("capture_after") is False and not verify_pattern:
         return json.dumps(report)
-    fence()
+    observe = sequence.input_fence(fence)
     try:
         if windows is None:
             windows = observation.inventory(backend, target)
-            fence()
+            observe()
         # Only a fresh observation can switch windows. Explicit bind always stays exact.
         original, dialog = target, None
         prior = prior_dialog or book.dialog
@@ -890,14 +894,14 @@ def _observe(backend, args, target, fence, session_id, report, verify_pattern=No
         options = {**(target or {}), "mode": _capture_after_mode()}
         if window:
             options["app"] = window.get("app")
-        response = _do_capture(backend, "capture", options, fence, session_id, windows=windows)
-        fence()
+        response = _do_capture(backend, "capture", options, observe, session_id, windows=windows)
+        observe()
         if not book.target or (target and target != book.target):
             return _observation_failure(backend, report, "No matching window capture" + (
                 f": {MAC_EMPTY_CAPTURE_HINT}" if MAC_EMPTY_CAPTURE_HINT in str(response) else ""))
         if target != original:
             windows = observation.inventory(backend, target)
-            fence()
+            observe()
             if _observation_target(backend, windows, original, prior) != (target, dialog):
                 return _observation_failure(backend, report, "Dialog or parent changed during capture")
             event = "dialog_followed" if dialog else "dialog_returned"
@@ -909,12 +913,14 @@ def _observe(backend, args, target, fence, session_id, report, verify_pattern=No
             receipt["hint"] = "Bound only, not raised. To leave visible use bind with foreground permission."
         result = observation.format_response(response, windows=windows, target=binding(backend), report=receipt,
                                              elements=book.elements, verify_pattern=verify_pattern)
-        fence()
+        observe()
         if bind_state is not None:
             book.state = bind_state
         return result
     except Exception as exc:  # health: allow BLE001 -- never mask already dispatched input on a lost follow-up
         fence()  # a takeover must discard both the observation and receipt
+        if session_id and isinstance(exc, sequence.InputInterrupted):
+            reset_screenshot_dedup(session_id)
         return _observation_failure(backend, report, type(exc).__name__)
 
 
@@ -940,15 +946,14 @@ def _bind_window(backend, args, step, fence, session_id, state, output):
     fence()
     if not _still_bound(backend, old) or fresh != window:
         return json.dumps({"error": "Window changed during bind. Use shot() first.", "completed": 0})
-    if raise_window:
-        res = backend.bring_to_front(**target)
-        fence()
-        if not res.ok:
-            return _text_response(res)
-    report = {"action": "program", "completed": 0, "output": output, "raised": raise_window}
-    # Nothing ran since the check above unless the window was raised, so reuse that inventory.
+    res = sequence.raise_for_bind(backend, target, fence) if raise_window else None
+    fence()
+    if res is not None and not res.ok:
+        return _text_response(res)
+    raised = res is not None
+    report = {"action": "program", "completed": 0, "output": output, "raised": raised}
     return _observe(backend, {**args, "capture_after": True}, target, fence, session_id, report, bind_state=state,
-                    windows=None if raise_window else windows)
+                    windows=None if raised else windows)
 
 
 _WINDOW_IDENTITY = ("pid", "window_id", "app")
@@ -1159,12 +1164,14 @@ def _execute_live(backend, args, target, plan, fence, session_id):
                 book.state = state
                 report.update(ok=True, output=output)
                 break
+            sequence.check_interrupt()
             target = _live_ax(backend, target, anchor, fence)
+            report["live_ax_reads"] += 1
             # Compared after the read, which can wait for a label: a change before or during it counts.
             if page and _page_changed(backend, target, page, fence):
                 book.page = page  # that read must not vouch for the next input either
                 raise ValueError(_PAGE_CHANGED)
-            report["live_ax_reads"] += 1
+            sequence.check_interrupt()
             plan = runtime.resume(book.elements, state, windows=book.windows, target=binding(backend))
     except Exception as exc:  # health: allow BLE001 -- preserve delivered prefix, fence takeover below
         fence()
@@ -1230,22 +1237,29 @@ def _step_stops(payload: dict[str, Any]) -> bool:
                 and payload.get("code") in ("timeout_outcome_unknown", "transport_outcome_unknown")))
 
 def _send_step(backend, step, fence, session_id, capture_after):
-    if step["action"] == "move" or "path" in step:
-        target = backend._last_target
-        bound = _input_target(backend) if capture_after else None
-
-        def gesture_fence():
-            fence()
-            if not target or not backend.gesture_focused(target):
-                raise RuntimeError("Cannot confirm focus on this window; stop the gesture and inspect it.")
-
-        gesture_fence()
-        backend.notebook.invalidate()
-        res = (backend.move_cursor(*step["coordinate"]) if step["action"] == "move"
-               else backend.drag_path(step["path"], gesture_fence))
-        return _maybe_follow_capture(backend, res, capture_after, fence, session_id=session_id, bound=bound)
-    return _dispatch(backend, step["action"], {**step, "capture_after": capture_after},
-                     fence=fence, session_id=session_id, page_checked=True)
+    sequence.check_interrupt()
+    bound = _input_target(backend) if capture_after else None
+    with sequence.queued_input(fence):
+        if step["action"] == "move" or "path" in step:
+            res = sequence.send_gesture(backend, step, fence)
+        else:
+            res = _dispatch(backend, step["action"], step, fence=fence, session_id=session_id, queued=True)
+    if isinstance(res, (str, dict)):
+        return res
+    if not capture_after or not res.ok:
+        return _text_response(res)
+    try:
+        check = sequence.input_fence(fence)
+        check()
+        result = _maybe_follow_capture(backend, res, True, check, session_id, bound)
+        check()
+        return result
+    except sequence.InputInterrupted:
+        if callable(clear := getattr(backend, "_clear_active_target", None)):
+            clear()
+        if session_id:
+            reset_screenshot_dedup(session_id)
+        return observation.missing_observation(_action_payload(res), "Interrupted after input")
 
 
 def _step_receipt(payload):
@@ -1325,6 +1339,8 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
             res = _send_step(backend, step, fence, session_id, last and bool(args.get("capture_after")))
         except _HumanHasControl:
             raise
+        except sequence.InputInterrupted as exc:
+            return stopped_at(i, error=str(exc))
         except Exception as e:  # health: allow BLE001 -- retain progress across backend errors without logging screen data
             logger.warning("computer_use run_steps step %d (%s) failed: %s", i + 1, step["action"], type(e).__name__)
             return stopped_at(i, error=f"step {i + 1} raised {type(e).__name__}; re-capture before continuing")
@@ -1412,10 +1428,8 @@ _ACTION_SUGGESTIONS = {
 }
 
 def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fence: Callable[[], None] = lambda: None,
-              session_id: Optional[str] = None, page_checked: bool = False) -> Any:
-    """``fence`` raises when the screen lease moved since admission; capture paths call it as soon as the
-    frame is in hand, before anything derived from it leaves the process (including the screenshot dedup
-    cache keyed by ``session_id``)."""
+              session_id: Optional[str] = None, queued: bool = False) -> Any:
+    """Fence frames before processing. Queued inputs passed the batch page check; check for a stop before delivery."""
     spec = _ACTIONS.get(action)
     if spec is None:
         return json.dumps({"error": f"unknown action {action!r}" + (f" — did you mean {hint!r}? See the action enum in the tool schema."
@@ -1436,7 +1450,7 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
     if isinstance(book, Notebook) and (spec.input or action == "focus_app"):
         page, target = book.page, getattr(backend, "_last_target", None)
     if spec.input and isinstance(book, Notebook):
-        if page and target and not page_checked and _page_changed(backend, target, page, fence):
+        if page and target and not queued and _page_changed(backend, target, page, fence):
             return json.dumps({"ok": False, "action": action, "code": "stale_page", "error": _PAGE_CHANGED,
                                "verdict": {"decision": "verify_fresh_state", "hint": "Do not retry on the old capture."}})
         book.invalidate()
@@ -1446,10 +1460,14 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
     # the fence through ``backend.input_fence`` for this call only: its pre-input reads can outlast the lease.
     bound = _input_target(backend) if spec.input and args.get("capture_after") else None
     if spec.input:
-        backend.input_fence = fence
+        backend.input_fence = sequence.input_fence(fence) if queued else fence
     try:
         res = spec.handler(backend, action, args, **(dict(delivery_mode=args.get("delivery_mode"), bring_to_front=bool(args.get("bring_to_front")))
                                                      if spec.input else dict(fence=fence, session_id=session_id)))
+    except sequence.InputInterrupted:
+        if isinstance(book, Notebook) and page and target == getattr(backend, "_last_target", None):
+            book.page = page
+        raise
     finally:
         if spec.input:
             backend.input_fence = None
@@ -1457,8 +1475,8 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
     if isinstance(book, Notebook) and page and target == getattr(backend, "_last_target", None) and (
             action == "focus_app" or isinstance(res, str) or _step_stops(_action_payload(res))):
         book.page = page
-    return res if isinstance(res, (str, dict)) else _maybe_follow_capture(backend, res, bool(args.get("capture_after")), fence,
-                                                                         session_id=session_id, bound=bound)
+    return res if queued or isinstance(res, (str, dict)) else _maybe_follow_capture(
+        backend, res, bool(args.get("capture_after")), fence, session_id, bound)
 
 # ── Response shaping ────────────────────────────────────────────────────────
 def _classify_action_result(res: ActionResult) -> dict[str, Any]:
@@ -1718,19 +1736,6 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
         lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements; {hint}pass app= to narrow scope)")
     return _text_capture_payload(v, "\n".join(lines), extra)
 
-def _missing_observation(payload: dict[str, Any], reason: str, *, ax: bool = False) -> str:
-    """Preserve delivery facts, but do not advise reissuing input on a missing observation."""
-    mode = " in som or vision mode" if ax else ""
-    if payload["verdict"].get("recommended") == "set_value":  # no typed character landed: that advice repeats nothing
-        hint = f"Capture the intended window again{mode} for a fresh element index, then use set_value; do not type again."
-    else:
-        hint = (f"Capture the intended window again{mode} and check the effect before any retry; "
-                "do not repeat delivered input.")
-        if payload["verdict"]["decision"] == "escalate":
-            payload["verdict"]["hint"] = hint
-    return json.dumps({**payload, "observation_error": reason, "hint": hint})
-
-
 def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_capture: bool,
                           fence: Callable[[], None] = lambda: None, session_id: Optional[str] = None,
                           bound: Optional[InputTarget] = None) -> Any:
@@ -1742,10 +1747,7 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
     windows = _windows_before_frame(backend, bound) if exact else None
     fence()
     try:
-        # Recapture the exact window when known: on Linux several unrelated windows may share an app name, so
-        # app-only recapture can switch targets.
-        # ``bound`` is that window as it was BEFORE the input: a driver reconnect clears the live target, and
-        # falling back to the frontmost window would show, and arm, one that never received the input.
+        # A reconnect clears the live target. Use the pre-input window, never a same-app or frontmost substitute.
         current = _input_target(backend)
         target = bound if bound and current["pid"] is None else current
         if target["pid"] is not None and target["window_id"] is not None:
@@ -1755,7 +1757,7 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
             cap = backend.capture(mode=_capture_after_mode(), app=target["app"])
     except Exception as e:
         logger.warning("follow-up capture failed: %s", e)
-        return _missing_observation(_action_payload(res), f"Follow-up capture failed ({type(e).__name__})")
+        return observation.missing_observation(_action_payload(res), f"Follow-up capture failed ({type(e).__name__})")
     fence()  # a frame taken after a takeover never reaches the dedup cache nor the model
     _remember_capture(backend, cap, windows)
     resp, payload = _capture_response(cap, session_id=session_id), _action_payload(res)
@@ -1769,8 +1771,8 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
     if result.get("elements") or result.get("screen_unchanged") or result.get("vision_analysis"):
         return json.dumps(result)
     if cap.mode == "ax":
-        return _missing_observation(result, "Follow-up AX capture exposed no controls", ax=True)
-    return _missing_observation(result, "Follow-up capture showed no image or controls")
+        return observation.missing_observation(result, "Follow-up AX capture exposed no controls", ax=True)
+    return observation.missing_observation(result, "Follow-up capture showed no image or controls")
 
 # ── Cache files (screenshots, element spills, vision temps) ─────────────────
 def _secure_dir_policy(cache_dir) -> None:

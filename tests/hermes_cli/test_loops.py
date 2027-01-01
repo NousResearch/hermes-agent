@@ -571,6 +571,20 @@ class TestDispatchLoopCommand:
         assert result["created"] is False
         assert "No loop set" in result["output"]
 
+    def test_status_counts_zero_ticks_before_the_first_wakeup(self, hermes_home, monkeypatch):
+        """An unlimited loop still reports its tick count before any wakeup fires."""
+        from types import SimpleNamespace
+
+        from hermes_cli import loops
+        from hermes_cli.loops import LoopManager, dispatch_loop_command
+
+        # Freeze the module clock so the countdown is exact and cannot shift under load.
+        monkeypatch.setattr(loops, "time", SimpleNamespace(time=lambda: 1_700_000_000.0))
+        dispatch_loop_command(LoopManager(session_id="d8"), "10m check progress --later --forever")
+        assert LoopManager("d8").state.ticks_fired == 0
+        for arg in ("status", ""):
+            assert "no limit, 0 ticks, next in 10m" in dispatch_loop_command(LoopManager("d8"), arg)["output"]
+
     def test_pause_resume_stop(self, hermes_home):
         from hermes_cli.loops import LoopManager, dispatch_loop_command
 

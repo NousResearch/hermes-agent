@@ -101,3 +101,43 @@ def test_hermes_tools_marks_the_row_the_default_runs(home, monkeypatch):
     monkeypatch.setattr(tr, "_local_stt_installable", lambda _cfg: False)
     assert rows[_detect_active_provider_index(rows, load_config())].get("managed_nous_feature") == "stt"
 
+
+@pytest.mark.parametrize("lookup", ["engine_path", "installable"])
+def test_engine_lookup_failure_keeps_stt_settings(home, monkeypatch, lookup):
+    def unavailable():
+        raise RuntimeError("unsupported architecture")
+
+    monkeypatch.setattr(tr, "_HAS_FASTER_WHISPER", True)
+    monkeypatch.setattr(tr.tinyasr, lookup, unavailable)
+    (home / "config.yaml").write_text(
+        "_config_version: 59\nstt: {enabled: false, provider: local, local: {model: base}}\n", encoding="utf-8")
+
+    stt = tr._load_stt_config()
+    assert not tr.is_stt_enabled(stt)
+    assert stt["provider"] == "local"
+    assert stt["local"]["model"] == "base"
+
+
+@pytest.mark.parametrize(("provider", "installable", "expected"), [
+    ("", False, "base"), ("", True, "tinyasr"), ("local", False, "base"), ("local", True, "tinyasr"),
+    ("local_command", True, "base"),
+])
+def test_old_default_keeps_working_local_engine(home, monkeypatch, provider, installable, expected):
+    from hermes_cli.cli_voice_mixin import CLIVoiceMixin
+    from hermes_cli.config import load_config
+    from hermes_cli.config_version_stamp import shown_config
+
+    monkeypatch.delenv("HERMES_LOCAL_STT_COMMAND", raising=False)
+    monkeypatch.setattr(tr, "_HAS_FASTER_WHISPER", True)
+    monkeypatch.setattr(tr, "_nous_stt_ready", lambda: True)
+    monkeypatch.setattr(tr, "_local_stt_installable", lambda _cfg: installable)
+    monkeypatch.setattr(tr.tinyasr, "installable", lambda: installable)
+    choice = f"  provider: {provider}\n" if provider else ""
+    (home / "config.yaml").write_text(
+        f"_config_version: 59\nstt:\n{choice}  local: {{model: base}}\n", encoding="utf-8")
+    stt = tr._load_stt_config()
+    assert tr._action_provider(stt) == "local"
+    assert stt["local"]["model"] == expected
+    if provider == "local":
+        assert CLIVoiceMixin._voice_stt_model(None) == expected
+    assert shown_config(load_config())["stt"]["local"]["model"] == "tinyasr"

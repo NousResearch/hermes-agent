@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ تمت الموافقة على الأوامر (النمط مُوافق عليه دائمًا) ({count} أوامر). الوكيل يستأنف..."
   background:
     usage: "الاستخدام: /bg <prompt>\nمثال: /bg لخّص أهم قصص HN اليوم\n\nيشغّل الموجِّه في جلسة منفصلة. يمكنك متابعة المحادثة — ستظهر النتيجة هنا عند الانتهاء."
+    voice_prompt: "🎙️ رسالة صوتية"
     started: "🔄 بدأت مهمة خلفية: \"{preview}\"\nمعرّف المهمة: {task_id}\nيمكنك متابعة المحادثة — ستظهر النتائج عند الانتهاء."
     task_finished: "✅ انتهت المهمة في الخلفية"
     task_failed: "❌ فشلت المهمة في الخلفية"
@@ -868,6 +869,9 @@ gateway:
     compressing_history: "⏳ لا يزال ضغط سجل المحادثة جاريًا. لم تتم معالجة هذه الرسالة. يُرجى إعادة إرسالها بعد قليل."
     another_turn_running: "⏳ لا يزال دور آخر قيد التشغيل في هذه الجلسة. لحماية نص المحادثة، لم تُعالج هذه الرسالة. انتظر انتهاء الدور النشط، ثم أعد إرسالها."
     setup_timeout: "⏳ توقف إعداد الدور دون أي نشاط من الوكيل وتم إلغاؤه. يُرجى إعادة إرسال رسالتك."
+    still_starting: "⏳ لا يزال Hermes قيد البدء. رسالتك في الانتظار وستُنفَّذ تلقائيًا في أقرب وقت ممكن."
+    still_starting_retry: "لا يزال Hermes قيد البدء. حاول مجددًا بعد لحظات."
+    result_late: "⏳ لم تصل نتيجة المهمة الخلفية بعد. تُنفَّذ رسالتك الآن."
     setup_waiting: "⏳ لا يزال بدء هذا الدور جاريًا ({minutes} دقيقة، لا نشاط للوكيل بعد). رسالتك في قائمة الانتظار. استخدم /stop لإلغائه مع كل ما في قائمة الانتظار."
     behavior_queue_short: "تُوضع في قائمة الانتظار للدور التالي"
     behavior_queue_long: "ستُوضع الرسائل في قائمة الانتظار للدور التالي عندما يكون Hermes مشغولًا."
@@ -1054,6 +1058,7 @@ gateway:
     none_to_clear: "لا توجد أهداف فرعية لمسحها."
     added: "✓ أُضيف الهدف الفرعي {index}: {text}"
   loop:
+    paused_chat_too_long: "⏸ تم إيقاف الحلقة مؤقتًا — هذه المحادثة أطول مما يستوعبه نموذجها. انتقل إلى نموذج بنافذة سياق أكبر أو جرّب /compress، ثم استخدم /loop resume للمتابعة أو /loop stop لإنهائها."
     unavailable: "الحلقات غير متاحة."
     no_session: "الحلقات غير متاحة (لا توجد جلسة نشطة)."
     goal_defers_note: "\nملاحظة: هناك /goal نشط يقود هذه الجلسة — تُؤجَّل تنبيهات الحلقة حتى ينتهي الهدف أو يتوقف مؤقتًا أو يُركن."
@@ -1591,9 +1596,6 @@ platform:
   email:
     image_line: "صورة: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "جارٍ إيقاف تشغيل Hermes Agent"
-    standalone_quit: "تم التسليم"
   relay:
     confirm_approve_once: "الموافقة مرة"
     confirm_always_approve: "الموافقة دائمًا"
@@ -2764,6 +2766,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v حُفظت المحادثة في: {path} ({label})"
     save_resume_hint: "استأنف الجلسة الحية عبر: hermes --resume {session_id}"
+    save_kept_existing: "الملف {name} موجود مسبقًا، لذا تُرك دون تغيير (أضف `overwrite` لاستبداله)."
     save_failed: "(x_x) فشل الحفظ: {error}"
     retry_no_messages: "(._.) لا توجد رسائل لإعادة المحاولة."
     retry_no_user_message: "(._.) لم يُعثر على رسالة مستخدم لإعادة المحاولة."
@@ -3052,6 +3055,7 @@ cli:
       already_in_flight: "الجلسة قيد التسليم بالفعل. انتظر حتى تستقر، ثم أعد المحاولة."
       queued: "أُضيف تسليم '{title}' ← {platform} إلى قائمة الانتظار (القناة الرئيسية: {home})."
       waiting: "في انتظار أن تلتقطها البوّابة..."
+      waiting_login: "في انتظار تسجيل دخول {platform}..."
       config_load_failed: "تعذّر تحميل إعدادات البوّابة: {error}"
       unknown_platform: "منصة غير معروفة '{platform}'."
       platform_not_enabled: "المنصة '{platform}' غير مُعدّة/مفعّلة في البوّابة."
@@ -4171,3 +4175,7 @@ commands:
   platforms_messaging_only: "يعمل `/platforms {action}` على محوّل بوابة قيد التشغيل: أرسله من محادثة مراسلة."
   backup_usage: "الاستخدام: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — لقطات لحالة إعدادات Hermes\n/backup export [profile] [-o output.tar.gz] — تصدير ملف شخصي إلى أرشيف قابل للمشاركة\n/backup import <archive.tar.gz> [--name <name>] — استيراد أرشيف ملف شخصي مشترك كملف شخصي جديد"
   reload_usage: "الاستخدام: /reload <mcp|skills>\n/reload mcp — إعادة تحميل خوادم MCP من الإعدادات\n/reload skills — إعادة فحص ~/.hermes/skills/ بحثًا عن المهارات المثبّتة أو المحذوفة حديثًا"
+local_models:
+  engine_in_use: "يشغّل Hermes آخر على هذا الجهاز النموذج المحلي، لذلك لا يمكن تحديث المحرّك الآن. أغلق ذلك الـ Hermes (نافذة طرفية مثلًا) ثم حاول مجددًا."
+  restart_failed: "تعذّر تشغيل الخادم المحلي من جديد. شغّله من صفحة النماذج المحلية."
+  stop_failed: "تعذّر إيقاف الخادم المحلي. أنهِ عملية llama-server ثم حاول مجددًا."

@@ -44,7 +44,7 @@ from hermes_constants import (
 from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_only_env_key, get_process_hermes_home
 from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
 from utils.files import read_regular_text
-from hermes_cli.config_set_scalars import _legacy_boolean_word, _looks_structured_value, parse_setting_text
+from hermes_cli.config_set_scalars import _legacy_boolean_word, _looks_structured_value, is_plugin_text, parse_setting_text
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_env_refs import (
     _ENV_REF_RE, _env_ref_lookup, _env_ref_var_name, _expand_env_vars, env_ref_scan_text, env_snapshot_current,
@@ -204,8 +204,7 @@ _EXTRA_ENV_KEYS = frozenset({
     "SIGNAL_HOME_CHANNEL", "SIGNAL_HOME_CHANNEL_NAME",
     "DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET",
     "BLUEBUBBLES_SERVER_URL", "BLUEBUBBLES_PASSWORD", "BLUEBUBBLES_HOME_CHANNEL", "BLUEBUBBLES_HOME_CHANNEL_NAME",
-    "IRC_SERVER", "IRC_PORT", "IRC_NICKNAME", "IRC_CHANNEL", "IRC_USE_TLS", "IRC_SERVER_PASSWORD",
-    "IRC_NICKSERV_PASSWORD", "TERMINAL_ENV", "TERMINAL_SSH_KEY", "TERMINAL_SSH_PORT",
+    "TERMINAL_ENV", "TERMINAL_SSH_KEY", "TERMINAL_SSH_PORT",
     # Deprecated (replaced by display.tool_progress) but STILL READ by the gateway as a
     # back-compat fallback. The boolean HERMES_TOOL_PROGRESS variant is unsupported (its only
     # consumer, the v3->4 migration, is below the v12 support floor); doctor flags it as ignored.
@@ -2661,8 +2660,8 @@ def _coerce_config_set_value(key: str, value: str) -> Any:
     literal there is parsed for the section guard to gate instead of riding into model.default
     as a bogus id (#131435). ``${VAR}`` references share the parsing (:func:`parse_setting_text`)."""
     default = _default_value_for_key(key)
-    if isinstance(default, str) and _legacy_boolean_word(key, value) is None and not (
-            key == "model" and _looks_structured_value(value)):
+    if is_plugin_text(_split_key_path(key)) or (isinstance(default, str) and _legacy_boolean_word(key, value) is None
+                                                and not (key == "model" and _looks_structured_value(value))):
         return value
     try:
         return parse_setting_text(value, default)
@@ -2838,13 +2837,14 @@ def _print_unknown_key_notice(key: str, suggestion: Optional[str]) -> None:
 
 def _dropped_shadow_notes(user_config: dict, key: str, legacy_key, drop_legacy_disabled) -> list[str]:
     """Drop what would shadow the key ``config set`` just wrote, one note per drop: a legacy
-    gateway-platforms duplicate, and a legacy MCP ``disabled`` that would keep the server off."""
+    gateway-platforms duplicate, a legacy MCP ``disabled``, a tool's legacy ``use_gateway: true``."""
     notes = []
     if legacy_key and _unset_nested(user_config, legacy_key):
         notes.append(f"  (removed the shadowed {legacy_key} duplicate)")
     if drop_legacy_disabled(_locate_nested(user_config, _split_key_path(key))):
         notes.append("  (removed the legacy `disabled` key, which would keep the server off)")
-    return notes
+    from tools.tool_backend_helpers import drop_gateway_flag_for_set
+    return notes + drop_gateway_flag_for_set(user_config, _split_key_path(key))
 
 
 def set_config_value(key: str, value: str, force: bool = False):
@@ -2956,7 +2956,6 @@ def _set_user_key(config_path: Path, user_config: dict, key: str, value: str,
     from tools.mcp.models import drop_legacy_disabled_for_key
     for _note in _dropped_shadow_notes(user_config, key, legacy_key, drop_legacy_disabled_for_key):
         print(_note)
-    # api_base -> base_url alias at set-time too (mirrors _normalize_root_model_keys).
     if key.strip().lower() in ("model.api_base", "api_base"):
         # Normalize the api_base → base_url alias at set-time too (issue #8919), so a fresh `hermes config
         # set model.api_base ...` lands on the canonical key the runtime resolver actually reads, instead of

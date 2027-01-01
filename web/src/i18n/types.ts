@@ -222,6 +222,7 @@ export interface Translations {
     noMatch: string;
     startConversation: string;
     noMessages: string;
+    showEarlier: string;
     untitledSession: string;
     deleteSession: string;
     confirmDeleteTitle: string;
@@ -968,6 +969,8 @@ export interface Translations {
     badgeVerified: string;
     disclosure: string;
     lazyInstallsOff: string;
+    pluginNeedsPackage: (module: string) => string;
+    pluginNotLoaded: string;
     run: string;
     install: string;
     installing: string;

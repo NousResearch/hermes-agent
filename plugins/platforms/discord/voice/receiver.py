@@ -486,6 +486,13 @@ class VoiceReceiver:
                     self._capture_speaker.pop(ssrc, None)
         return completed
 
+    def speaking_users(self) -> set[int]:
+        """Known speakers of an utterance that is long enough to count and not finished yet."""
+        enough = self.MIN_SPEECH_DURATION * self.SAMPLE_RATE * self.CHANNELS * 2
+        with self._lock:
+            return {self._ssrc_to_user.get(ssrc) or self._capture_speaker.get(ssrc, 0)
+                    for ssrc, buf in self._buffers.items() if len(buf) >= enough} - {0}
+
     def drain_pending(self) -> list:
         """Return and clear ALL buffered PCM per user (realtime streaming).
 

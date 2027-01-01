@@ -1,0 +1,57 @@
+.app-pack,
+.app-pack-fold:not([hidden]),
+.app-pack-review {
+  display: grid;
+  min-width: 0;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+}
+.app-pack {
+  color: var(--ui-text-secondary);
+}
+.app-pack strong,
+.app-pack h4 {
+  color: var(--ui-text-primary);
+}
+.app-pack-review {
+  border-top: 1px solid var(--portal-stroke-divider, var(--ui-stroke-secondary));
+}
+.app-pack-review {
+  flex-basis: 100%;
+  padding-block-start: 0.625rem;
+}
+.app-pack-actions {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem 0.625rem;
+}
+.app-pack [role='alert'] {
+  color: var(--dt-destructive);
+}
+.app-pack code {
+  user-select: text;
+}
+.app-pack details.app-pack-details {
+  border: 0;
+}
+.app-pack .app-pack-details > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0.1875rem 0;
+  cursor: pointer;
+  text-align: start;
+}
+.app-pack .app-pack-details > summary svg {
+  flex-shrink: 0;
+  align-self: center;
+  margin: 0;
+}
+.app-pack .app-pack-details > p {
+  margin-block: 0.25rem 0;
+  white-space: pre-wrap;
+  user-select: text;
+}

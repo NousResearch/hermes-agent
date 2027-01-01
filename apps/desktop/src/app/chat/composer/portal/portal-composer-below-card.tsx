@@ -6,7 +6,7 @@ import { useI18n } from '@/i18n'
 import { $hudMode } from '@/store/hud'
 import { $interfaceMode } from '@/store/interface-mode'
 
-import type { ConversationStatus } from '../hooks/use-voice-conversation'
+import type { ConversationStatus } from '../hooks/voice-conversation-status'
 import { ComposerApprovalPill, useComposerApprovalMode } from '../workspace-controls'
 
 import { PortalVoiceGlow } from './portal-voice-strip'

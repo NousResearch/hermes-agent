@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $floatingComposerOwner } from '@/app/chat/composer/floating-state'
 import { $workspaceIsPage } from '@/app/routes'
 import { $activeTreeGroup, $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { $switcherOpen, closeSwitcher } from '@/store/session-switcher'
@@ -128,6 +129,7 @@ describe('composerFocusKeysAllowed', () => {
   const resetZones = () => {
     $activeTreeGroup.set(null)
     $hoveredTreeGroup.set(null)
+    $floatingComposerOwner.set(null)
   }
 
   /** A live clarify card inside its own split zone, both on screen. */
@@ -238,32 +240,37 @@ describe('composerFocusKeysAllowed', () => {
     expect(visibleClarifyCard()).toBe(cardA)
   })
 
-  it('lets the hovered zone override the focused one', () => {
+  it('answers in the focused card or the chat in use, never the one under the pointer', () => {
     const cardA = cardInZone('zone-a')
     const cardB = cardInZone('zone-b')
 
     $activeTreeGroup.set('zone-a')
+    $hoveredTreeGroup.set('zone-b')
     expect(visibleClarifyCard()).toBe(cardA)
 
-    // Hover-first, like every tab verb: pointing at the other pane arms its card
-    // without clicking into it.
-    $hoveredTreeGroup.set('zone-b')
+    const choice = document.createElement('button')
+    cardB.append(choice)
+    vi.spyOn(document, 'activeElement', 'get').mockReturnValue(choice)
     expect(visibleClarifyCard()).toBe(cardB)
   })
 
-  it('steps down the ladder instead of answering nothing', () => {
-    const cardA = cardInZone('zone-a')
+  it('leaves the keys to the chat in use when only another chat asks something', () => {
     const cardB = cardInZone('zone-b')
 
-    // Pointer parked on a zone with no pending question — fall through to the
-    // focused zone rather than returning null.
-    $hoveredTreeGroup.set('zone-empty')
-    $activeTreeGroup.set('zone-b')
-    expect(visibleClarifyCard()).toBe(cardB)
+    $activeTreeGroup.set('zone-a')
+    $hoveredTreeGroup.set('zone-b')
+    expect(visibleClarifyCard()).toBeNull()
+    expect(composerFocusKeysAllowed(keydown({ key: '2', target: document.body }), 'type')).toBe(true)
 
-    // Neither rung resolves ⇒ document order, deliberately. Returning null here
-    // would leave Enter doing nothing at all.
-    resetZones()
+    // Another panel (files) is in use: the question of the last chat still takes its keys.
+    $floatingComposerOwner.set({ groupId: 'zone-b', id: 'b', target: 'tile:b' })
+    expect(visibleClarifyCard()).toBe(cardB)
+  })
+
+  it('takes the first card when no zone is in use yet', () => {
+    const cardA = cardInZone('zone-a')
+    cardInZone('zone-b')
+
     expect(visibleClarifyCard()).toBe(cardA)
     expect(composerFocusKeysAllowed(keydown({ key: 'Enter', target: document.body }), 'enter')).toBe(false)
   })

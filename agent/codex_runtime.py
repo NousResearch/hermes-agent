@@ -883,8 +883,9 @@ def _finish_codex_turn(agent, turn, messages: list[dict[str, Any]], *, original_
         ))
     from agent.title_generator import settle_title_from_answer
     from agent.turn_context import start_deferred_title_upgrade
-    start_deferred_title_upgrade(agent)  # as finalize_turn does: the model has answered
-    settle_title_from_answer(agent, final_response, stopped=turn.interrupted or turn.error is not None)
+    stopped = turn.interrupted or turn.error is not None
+    start_deferred_title_upgrade(agent, stopped=stopped)
+    settle_title_from_answer(agent, final_response, stopped=stopped)
     # Background review fork: only when a trigger tripped AND a real final response exists.
     if turn.final_text and not turn.interrupted and (should_review_memory or should_review_skills):
         _call_guarded(getattr(agent, "_spawn_background_review", None), "background review spawn raised", kwargs=dict(

@@ -1042,6 +1042,8 @@ class AIAgent(
     def close(self) -> None:
         """Release every resource this agent holds (idempotent); each phase is guarded so one failure never
         blocks the rest."""
+        from agent.turn_context import cancel_deferred_title_upgrade
+        _quietly(cancel_deferred_title_upgrade, self)
         session_messages = getattr(self, "_session_messages", None)
         _quietly(self.shutdown_memory_provider, session_messages if isinstance(session_messages, list) else None)
         from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming

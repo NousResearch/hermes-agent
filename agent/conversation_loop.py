@@ -1779,7 +1779,7 @@ def run_conversation(
     pair is stamped beside the exact ``messages`` it addresses, after every history rewrite, and the
     one turn-outcome verdict (``classify_turn_outcome``) is stamped once as ``turn_outcome``, and the optional
     ``turn_trace_callback`` gets its one ``TurnTraceFact``."""
-    from agent.turn_context import export_current_turn_boundary
+    from agent.turn_context import cancel_deferred_title_upgrade, export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
     from agent.review_signals import save_skill_review_count
@@ -1818,6 +1818,7 @@ def run_conversation(
                 prelude=prelude,
             )
         finally:
+            cancel_deferred_title_upgrade(agent)
             from agent.turn_usage import flush_pending_moa_usage
             flush_pending_moa_usage(agent)
             end_voice_turn_route(agent)

@@ -1764,10 +1764,16 @@ def _is_verification_artifact_cleanup(command: str) -> bool:
     if len(argv) != 3 or argv[0] != "rm" or argv[1] != "-f":
         return False
     operand = argv[2]
-    temp_dir = os.path.realpath(tempfile.gettempdir())
+    raw_temp_dir = os.path.abspath(tempfile.gettempdir())
+    temp_dir = os.path.realpath(raw_temp_dir)
     basename = os.path.basename(operand)
+    spellings = {os.path.join(temp_dir, basename)}
+    # macOS reports ``/tmp`` for ``/private/tmp``. Only an alias directly under the filesystem root
+    # counts: a symlinked temp dir anywhere else still needs its canonical spelling.
+    if os.path.dirname(raw_temp_dir) == os.path.abspath(os.sep):
+        spellings.add(os.path.join(raw_temp_dir, basename))
     return (
-        operand == os.path.join(temp_dir, basename)
+        operand in spellings
         and os.path.dirname(os.path.realpath(operand)) == temp_dir
         and re.fullmatch(r"hermes-(?:verify|ad-hoc)-[A-Za-z0-9_.-]+", basename) is not None
     )

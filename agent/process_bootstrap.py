@@ -321,7 +321,7 @@ def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False,
         import httpx
         proxy = _get_proxy_for_base_url(base_url)
         expiry = _keepalive_expiry(base_url, proxy)
-        limits = httpx.Limits(max_keepalive_connections=20, max_connections=100, keepalive_expiry=expiry)
+        limits = httpx.Limits(max_keepalive_connections=8, max_connections=8, keepalive_expiry=expiry)
         timeout = httpx.Timeout(connect=15.0, read=None, write=15.0, pool=10.0)  # read=None for SSE streaming
         transport_cls = httpx.AsyncHTTPTransport if async_mode else httpx.HTTPTransport
         client_cls = httpx.AsyncClient if async_mode else httpx.Client
@@ -332,11 +332,12 @@ def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False,
             client_cls = functools.partial(codex_zstd_replay_client_cls(async_mode), event_hooks=hooks)
         if proxy is None:
             happy_eyeballs = not async_mode and _uses_codex_cloud_transport(base_url)
-            # One pool serves every agent in the process, so its ceiling must cover a whole
-            # fan-out of concurrently streaming children. (Client-level ``limits`` never reach
-            # mounted transports — they used to run on httpx defaults, keepalive_expiry=5s.)
+            # 8 sockets per shared pool (one pool per scheme/verify/proxy identity,
+            # shared by every agent thread in the process). Seven children streaming
+            # against a provider cap at 8 open sockets instead of httpx's silent
+            # 1000 — the FD ceiling guarantee lives here.
             direct_limits = limits if async_mode else httpx.Limits(
-                max_keepalive_connections=50, max_connections=1000, keepalive_expiry=expiry,
+                max_keepalive_connections=8, max_connections=8, keepalive_expiry=expiry,
             )
 
             def _build_direct():

@@ -1931,6 +1931,16 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             )
             await self._go_fatal_network(message, "[%s] %s (rebuilding adapter via supervisor)", self.name, message)
             return
+        # Background freeze: while any provider breaker is Open, polling recovery
+        # for this adapter pauses — background work must not pile onto a dying
+        # provider. Retried on the next error tick once the breaker closes.
+        try:
+            from agent import egress_guard
+            if egress_guard.any_breaker_open():
+                logger.warning("[%s] provider breaker open — skipping Telegram reconnect this tick (background freeze)", self.name)
+                return
+        except Exception:
+            pass
         MAX_NETWORK_RETRIES = 10
         BASE_DELAY = 5
         MAX_DELAY = 60

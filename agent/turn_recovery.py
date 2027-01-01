@@ -1486,8 +1486,8 @@ def compute_error_backoff(
     # Imported lazily so tests that patch ``agent.retry_utils.jittered_backoff`` /
     # ``adaptive_rate_limit_backoff`` (incl. the run_agent conftest fast-backoff fixture) intercept.
     from agent.retry_utils import (
-        LIVE_RETRY_WAIT_CAP_S, RETRY_AFTER_CAP_S, adaptive_rate_limit_backoff, jittered_backoff,
-        edge_error_page, in_flight_credit_hold, provider_retry_after_seconds,
+        LIVE_RETRY_WAIT_CAP_S, RETRY_AFTER_CAP_S, adaptive_rate_limit_backoff, decorrelated_jitter_sleep,
+        jittered_backoff, edge_error_page, in_flight_credit_hold, provider_retry_after_seconds,
     )
     from agent.session_source import is_attended
     from hermes_cli.anon_auth import on_free_model
@@ -1497,10 +1497,14 @@ def compute_error_backoff(
     # ``retry_after`` problem-detail body field; ignoring either turns an origin
     # outage into a retry storm.
     _retry_after = provider_retry_after_seconds(api_error)
-    if _retry_after is None:
-        wait_time = jittered_backoff(retry_count, base_delay=2.0, max_delay=60.0)
-    else:
-        wait_time = _retry_after = min(_retry_after, RETRY_AFTER_CAP_S)
+    if _retry_after is not None:
+        _retry_after = min(_retry_after, RETRY_AFTER_CAP_S)
+    # Decorrelated jitter, seeded from the wait this turn actually used last (not
+    # attempt count) so threads that fail together spread apart on retry.
+    _prev_wait = getattr(agent, "_last_retry_wait", 0.5)
+    _decorrelated = decorrelated_jitter_sleep(_prev_wait, base=0.5, cap=30.0)
+    wait_time = _retry_after if _retry_after is not None else _decorrelated
+    agent._last_retry_wait = wait_time
     _backoff_policy = None
     _adaptive = is_rate_limited or is_zai_coding_overload
     if (not _adaptive and agent._edge_page_fast_retry_used is not True

@@ -22,7 +22,7 @@ from hermes_cli.pty_session import RegistryFull, terminal_admission
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_chat import (
     _build_sidecar_url, _close_stalled_pty_input, _get_console_executor, _legacy_pump, _pty_fail, _ws_auth_ok,
-    _ws_close_reason, _ws_gate, _ws_request_is_allowed,
+    _ws_client_reason, _ws_close_reason, _ws_gate, _ws_host_origin_reason, _ws_request_is_allowed,
 )
 from hermes_cli.web_session_sockets import GATEWAY_SOCKET
 
@@ -111,6 +111,10 @@ async def _close_unless_sidecar_allowed(ws: WebSocket, *, allow_internal: bool =
         await ws.close(code=4401)
         return False
     if not _ws_request_is_allowed(ws):
+        # Name the refusal: a dev renderer's Origin refused by a gateway it did not spawn otherwise
+        # leaves nothing in the log.
+        reason = _ws_host_origin_reason(ws) or _ws_client_reason(ws) or "request not allowed"
+        _log.warning("%s refused: %s peer=%s", ws.url.path, reason, ws.client.host if ws.client else "?")
         await ws.close(code=4403)
         return False
     return True

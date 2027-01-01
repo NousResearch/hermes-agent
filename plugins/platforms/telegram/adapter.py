@@ -5916,11 +5916,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return
         await self._ensure_forum_commands(msg)
         event = await self._build_triggered_event(msg, update, MessageType.COMMAND)
-        # A >4096-char command paste arrives as a COMMAND chunk plus TEXT continuations; dispatching
-        # immediately would orphan them. Clients split at paragraph boundaries, so the first chunk can
-        # land well below the near-limit _SPLIT_THRESHOLD (#180990): paste-like commands (past the
-        # short-text tier) go through text batching, short control commands stay immediate.
-        if len(event.text or "") > self._TEXT_BATCH_SHORT_LEN:
+        # A >4096-char command paste arrives as a COMMAND chunk plus TEXT continuations, and clients cut it at a
+        # paragraph, often well below the limit (#180990): a paste-sized command waits for them in the text batch.
+        # Below the limit it never joins text already waiting there: it would lose its leading slash.
+        size = len(event.text or "")
+        if size >= self._SPLIT_THRESHOLD or (
+                size > self._TEXT_BATCH_SHORT_LEN and self._text_batch_key(event) not in self._pending_text_batches):
             event._lobby_split_owner = self._root_lobby_key(msg)  # type: ignore[attr-defined]  # admits continuations past ignore_root_dm
             self._enqueue_text_event(event)
             return

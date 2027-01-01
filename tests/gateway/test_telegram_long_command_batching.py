@@ -115,10 +115,22 @@ async def test_sub_threshold_split_command_merges_with_continuation():
     adapter.handle_message.assert_not_awaited()
 
     await adapter._handle_text_message(_make_update(continuation), SimpleNamespace())
-    await asyncio.sleep(0.3)
+    await asyncio.gather(*adapter._pending_text_batch_tasks.values())
 
     adapter.handle_message.assert_awaited_once()
     dispatched = adapter.handle_message.call_args[0][0]
     assert dispatched.text.startswith("/skill ")
     assert "y" * 1013 in dispatched.text
     assert not adapter._pending_text_batches
+
+
+@pytest.mark.asyncio
+async def test_paste_sized_command_is_not_folded_into_text_already_waiting():
+    # Folded behind earlier text it would lose its leading slash and never run as a command.
+    adapter = _make_adapter()
+    await adapter._handle_text_message(_make_update("z" * 1500), SimpleNamespace())
+    await adapter._handle_command(_make_update("/skill " + "x" * 2000), SimpleNamespace())
+    await asyncio.gather(*adapter._pending_text_batch_tasks.values())
+
+    texts = sorted(call.args[0].text[:6] for call in adapter.handle_message.await_args_list)
+    assert texts == ["/skill", "zzzzzz"]

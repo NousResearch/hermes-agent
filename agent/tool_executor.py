@@ -1591,6 +1591,12 @@ class _ConcurrentBatch:
             executor.shutdown(wait=not abandon_executor, cancel_futures=abandon_executor)
 
 
+def _interrupted_active_result(agent, name: str) -> str:
+    """Result text for a call an interrupt caught mid-flight: it already ran, so its effects are unknown."""
+    return (f"[Tool execution interrupted — {name} was already running, so its effects are unknown. "
+            f"Check what it changed before repeating it. {interrupt_skip_wording(agent)}]")
+
+
 def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeout_s: float | None,
                             started: bool, refused: bool = False) -> tuple[str, float, Optional[str]]:
     """Synthesize the result for a slot no worker filled (deadline, interrupt, or a thread that never returned),
@@ -1601,10 +1607,8 @@ def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeou
         outcome = dict(duration_ms=int((timeout_s or 0.0) * 1000), status="timeout", error_type="tool_timeout", error_message=function_result, cancellation=cancellation_cause(agent, started=started, issuer="timeout"))
         tool_duration, effect_disposition = float(timeout_s or 0.0), "unknown" if started else "none"
     elif agent._interrupt_requested:
-        why = interrupt_skip_wording(agent)
-        function_result = (f"[Tool execution interrupted — {ref.name} was already running, so its effects are unknown. "
-                           f"Check what it changed before repeating it. {why}]") if started else (
-            f"[Tool execution cancelled — {ref.name} was skipped. {why}]")
+        function_result = _interrupted_active_result(agent, ref.name) if started else (
+            f"[Tool execution cancelled — {ref.name} was skipped. {interrupt_skip_wording(agent)}]")
         outcome = dict(status="cancelled", **cancellation_metadata(agent, started=started))
         tool_duration, effect_disposition = 0.0, "unknown" if started else "none"
     elif refused and not started:
@@ -1819,9 +1823,16 @@ def _run_sequential_call(
         with contextlib.suppress(Exception):
             agent.interrupt("keyboard interrupt", tool_reason=_REASON_USER_INTERRUPT)
         _spinner_result = ref.emit_cancelled(agent, tool_start_time)
+        # The hook reported this call running: its row says the effects are unknown, never "skipped".
+        # ``remaining_calls[0]`` is this call, so only the ones after it are recorded as never started.
+        messages.append(tag_turn_row(make_tool_result_message(
+            ref.name, _interrupted_active_result(agent, ref.name), ref.call_id, effect_disposition="unknown")))
+        _flush_session_db_after_tool_progress(agent, messages, stage=f"interrupted tool result {ref.name}")
         _append_skipped_tool_results(
-            agent, messages, remaining_calls, ref.task_id,
+            agent, messages, remaining_calls[1:], ref.task_id,
             content=f"[Tool execution cancelled — {{name}} was skipped. {interrupt_skip_wording(agent)}]",
+            flush_stage="cancelled tool result",
+            stop_on_flush_failure=False,
         )
         raise
     except Exception as tool_error:

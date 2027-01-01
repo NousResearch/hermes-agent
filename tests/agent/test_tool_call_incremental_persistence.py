@@ -825,7 +825,13 @@ def test_sequential_keyboard_interrupt_emits_results_for_all_calls():
     turn is left without matching tool results (a message-role alternation
     violation that malforms the next provider request). Mirrors the
     cooperative-interrupt and concurrent paths, which already do this.
+
+    The interrupted call had already dispatched, so its result must record an
+    unknown effect (it may have changed something, as its cancelled hook's
+    in-flight phase says) instead of the never-ran skip a later repeat trusts.
     """
+    from session_rules.tool_outcomes import is_unfinished_tool_result
+
     agent = _make_agent()
     tool_calls = [
         _mock_tool_call(name="web_search", call_id="c1"),
@@ -854,8 +860,16 @@ def test_sequential_keyboard_interrupt_emits_results_for_all_calls():
     # Every call_id has a matching tool result — alternation preserved.
     tool_results = [m for m in messages if m.get("role") == "tool"]
     assert [m["tool_call_id"] for m in tool_results] == ["c1", "c2", "c3"]
-    # The results are marked as cancelled, not fabricated successes.
-    assert all("cancelled" in m["content"].lower() for m in tool_results)
+    # c1 was already running when the interrupt landed: its side effect is unknown, so it is stored as
+    # unfinished (never as a skip the model may safely repeat). c2/c3 never started.
+    assert [m["effect_disposition"] for m in tool_results] == ["unknown", "none", "none"]
+    assert "already running, so its effects are unknown" in tool_results[0]["content"]
+    assert is_unfinished_tool_result(tool_results[0])
+    for not_started in tool_results[1:]:
+        assert "was skipped" in not_started["content"]
+        assert "effects are unknown" not in not_started["content"]
+    # Every row was durable before the interrupt propagated out of the batch.
+    assert agent._flush_messages_to_session_db.call_count == len(tool_calls)
 
 
 @pytest.mark.parametrize("executor_mode", ["sequential", "concurrent"])

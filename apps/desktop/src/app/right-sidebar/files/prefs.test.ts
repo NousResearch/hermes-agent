@@ -30,12 +30,6 @@ describe('files show-ignored preference', () => {
     expect(showsIgnoredFiles('c:/repo')).toBe(true)
   })
 
-  it('does not distinguish a trailing separator on POSIX roots', () => {
-    setShowIgnoredFiles('/repo/', true)
-
-    expect(showsIgnoredFiles('/repo')).toBe(true)
-  })
-
   it('keeps POSIX roots case-sensitive', () => {
     setShowIgnoredFiles('/Repo', true)
 

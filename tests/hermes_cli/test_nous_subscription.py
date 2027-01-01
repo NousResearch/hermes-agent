@@ -134,7 +134,7 @@ def _stub_browser_probes(monkeypatch, *, harness, chromium):
     monkeypatch.setattr(ns, "has_direct_modal_credentials", lambda: False)
     monkeypatch.setattr(ns, "is_managed_tool_gateway_ready", lambda vendor: False)
     monkeypatch.setattr(
-        "hermes_cli.browser_runtime.chromium_executable", lambda **_kw: "/pm/chromium/chrome" if chromium else None
+        "hermes_cli.browser_runtime.chromium_executable", lambda **_kw: __file__ if chromium else None
     )
 
 
@@ -215,7 +215,10 @@ def test_logged_in_entitled_account_yields_a_state_for_every_feature(monkeypatch
     [
         ({"provider": "nous", "model": "krea-2-medium"}, "Krea"),
         ({"model": FAL_DEFAULT_MODEL}, "FAL"),
-        ({"provider": "nous", "model": "openai/gpt-image-2"}, "Nous Portal"),
+        ({"provider": "nous", "model": "openai/gpt-5.4-image-2"}, "Nous Portal"),
+        ({"provider": "nous", "model": "openai/gpt-image-2"}, "FAL"),  # same id as the FAL entry: FAL serves it
+        ({"provider": "nous", "model": "fal-ai/gpt-image-2"}, "FAL"),
+        ({"provider": "nous", "model": "fal-ai/gpt-image-1.5"}, "FAL"),
         ({"model": "openai/gpt-image-2"}, "FAL"),
         ({"use_gateway": True, "model": "openai/gpt-image-2"}, "FAL"),  # managed-model routing ignores legacy use_gateway
         ({"provider": "openai", "model": "gpt-image-2"}, None),

@@ -1,4 +1,4 @@
-import type { ConnectionState } from '@hermes/shared'
+import { type ConnectionState, LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
 import { setApiRequestLocalMode } from '@/api/client'
@@ -7,52 +7,42 @@ import type { ContextSuggestion } from '@/app/types'
 import type { HermesConnection } from '@/global'
 import { browserFolderBasePath, readBrowserDefaultProjectDir } from '@/lib/browser-settings'
 import type { ChatMessage } from '@/lib/chat-messages'
-import {
-  activeConnectionScopeSuffix,
-  connectionScopeSuffix,
-  rescopeConnectionScopedStores
-} from '@/lib/connection-scoped'
+import { activeConnectionScopeSuffix, rescopeConnectionScopedStores } from '@/lib/connection-scoped'
 import { hostHas } from '@/lib/host-capabilities'
+import { carrySessionBranchMeta, touchBranchSessionPreview } from '@/lib/session-branch-tree'
 import { isMessagingSource } from '@/lib/session-source'
 import type { TileSessionFocusStamp } from '@/lib/session-timer-since'
 import {
   arraysEqual,
-  persistBoolean,
   persistString,
   readJson,
-  storedBoolean,
   storedString,
   writeJson
 } from '@/lib/storage'
 import type { SessionInfo, UsageStats } from '@/types/hermes'
 
+import { rescopeComposerReasoningEffort } from './composer-reasoning-effort'
+import {
+  COMPOSER_MODEL_KEY,
+  COMPOSER_MODEL_SOURCE_KEY,
+  COMPOSER_PROVIDER_KEY,
+  type ComposerModelSelection,
+  type ComposerModelSource,
+  composerScopeForConnection,
+  composerScopeForOwner,
+  composerStorageScope,
+  persistComposerSelection,
+  savedComposerSelection,
+  settleLegacyLocalPick
+} from './composer-scope'
+import { composerSpeed } from './composer-speed'
+import { rememberedWorkspaceCwd, rememberWorkspaceCwd } from './remembered-workspace'
+import { isOtherCopy } from './session-copy'
 import { $removedSessionIds, isSessionRemovalPending, tombstoneRowIds } from './session-removal'
 import type { SessionOwnerRoute, SessionOwnerScope } from './session-request-router'
-import { clearUnreadOnOpen } from './session-unread-remote'
+import { readOpenedChat } from './session-unread-remote'
 
 type Updater<T> = T | ((current: T) => T)
-export type ComposerModelSource = '' | 'default' | 'manual'
-
-export interface ComposerModelSelection {
-  model: string
-  provider: string
-  source: ComposerModelSource
-}
-
-const WORKSPACE_CWD_KEY = 'hermes.desktop.workspace-cwd'
-
-// The composer's model/effort/fast is sticky UI state, NOT the profile default
-// (that lives in Settings → Model). Persisting it in localStorage makes a pick
-// follow across Cmd+N and app restarts instead of snapping back to the default.
-// Model/provider/source are scoped to the remote (connection, profile) owner so
-// a provider authenticated on one profile cannot contaminate another profile's
-// session.create. Local/single-backend users retain the historical bare keys.
-const COMPOSER_MODEL_KEY = 'hermes.desktop.composer.model'
-const COMPOSER_PROVIDER_KEY = 'hermes.desktop.composer.provider'
-const COMPOSER_MODEL_SOURCE_KEY = 'hermes.desktop.composer.model-source'
-const COMPOSER_EFFORT_KEY = 'hermes.desktop.composer.reasoning-effort'
-const COMPOSER_FAST_KEY = 'hermes.desktop.composer.fast'
-const COMPOSER_SERVICE_TIER_KEY = 'hermes.desktop.composer.service-tier'
 
 // Unlike presentation-oriented $connection, this scope is published from the
 // gateway activation coordinate before profile-change effects can reseed the
@@ -60,33 +50,12 @@ const COMPOSER_SERVICE_TIER_KEY = 'hermes.desktop.composer.service-tier'
 // paint, but must not be written through the previous backend's storage key.
 let composerSelectionScope: string | null = ''
 
-function composerScopeForConnection(connection: HermesConnection | null): string | null {
-  if (!connection) {
-    return null
-  }
-
-  // Electron may infer the sole `local` registry id onto the ordinary primary
-  // descriptor. That remains the legacy single-backend path: only an explicit
-  // registry-scoped route earns a new namespace.
-  if (connection.mode !== 'remote' && !connection.registryScoped) {
-    return ''
-  }
-
-  if (connection.connectionId) {
-    return `.registry.${encodeURIComponent(connection.connectionId)}.${encodeURIComponent(connection.profile || 'default')}`
-  }
-
-  return connectionScopeSuffix(connection)
-}
+// The pick this window's new-chat composer shows. Another window can save a newer one under an open draft;
+// the draft keeps sending what it shows, and the next draft takes the newer one (#176120).
+let shownComposerSelection = savedComposerSelection(composerSelectionScope)
 
 function composerSelectionKey(base: string): string | null {
-  return composerSelectionScope === null ? null : `${base}${composerSelectionScope}`
-}
-
-function storedComposerString(base: string): string | null {
-  const key = composerSelectionKey(base)
-
-  return key === null ? null : storedString(key)
+  return composerSelectionScope === null ? null : `${base}${composerStorageScope(composerSelectionScope)}`
 }
 
 // The last chat the user had open, so a relaunch lands back on it instead of an
@@ -101,7 +70,7 @@ function storedComposerString(base: string): string | null {
 const LAST_SESSION_KEY = 'hermes.desktop.lastSessionId'
 const LAST_ROUTE_KEY = 'hermes.desktop.lastRoute'
 
-function profileNavigationKey(base: string, profile: string): string {
+function profileNavigationKey(base: string, profile: string, scope = activeConnectionScopeSuffix()): string {
   const key = profile.trim() || 'default'
 
   // Also carries the CONNECTION scope: the same profile name on a different
@@ -109,7 +78,7 @@ function profileNavigationKey(base: string, profile: string): string {
   // different gateways share this localStorage area — restoring one
   // gateway's remembered session under another navigates to a session that
   // backend has never seen (#77318).
-  return `${base}.profile.${encodeURIComponent(key)}${activeConnectionScopeSuffix()}`
+  return `${base}.profile.${encodeURIComponent(key)}${scope}`
 }
 
 // Discard legacy global keys once per tick. A module-level flag avoids
@@ -165,30 +134,41 @@ export function setRememberedSessionId(id: null | string, profile: string): void
 /** A renamed profile keeps its sessions, so the remembered session / route and
  *  every owner hint pointing at the old name move to the new one instead of
  *  routing the next open at a backend that no longer exists (#111868). */
-export function migrateRememberedNavigationForProfile(oldProfile: string, newProfile: string): void {
+export function migrateRememberedNavigationForProfile(
+  oldProfile: string,
+  newProfile: string,
+  // This device; another machine's keys end in a scope naming the machine and its agent.
+  scope = '',
+  newScope = scope
+): void {
   discardLegacyRememberedNavigation()
 
   for (const base of [LAST_SESSION_KEY, LAST_ROUTE_KEY]) {
-    const value = storedString(profileNavigationKey(base, oldProfile))
+    const value = storedString(profileNavigationKey(base, oldProfile, scope))
 
     if (value !== null) {
-      persistString(profileNavigationKey(base, newProfile), value)
-      persistString(profileNavigationKey(base, oldProfile), null)
+      persistString(profileNavigationKey(base, newProfile, newScope), value)
+      persistString(profileNavigationKey(base, oldProfile, scope), null)
     }
   }
 }
 
-export function migrateSessionOwnerHintsForProfile(oldProfile: string, newProfile: string): void {
+export function migrateSessionOwnerHintsForProfile(oldProfile: string, newProfile: string, machine = 'local'): void {
   const from = oldProfile.trim() || 'default'
   const to = newProfile.trim() || 'default'
+  // The listed rows too: until the next refresh they would send the open chat's requests to the old name.
+  const moved = (rows: SessionInfo[]) =>
+    rows.map(row => (row.profile === from && (row.connection_id || 'local') === machine ? { ...row, profile: to } : row))
+  setSessions(moved)
+  setCronSessions(moved)
+  setUnlistedSessionOwnerRows(moved)
   let changed = false
 
   for (const [key, entry] of [...sessionOwnerHints]) {
     const { route } = entry
 
-    // Local-connection hints only, like every other rename family: a same-named
-    // profile on another connection was not renamed.
-    if (route.connectionId !== 'local' || (route.profile !== from && route.targetProfile !== from)) {
+    // A same-named profile on another connection was not renamed.
+    if (route.connectionId !== machine || (route.profile !== from && route.targetProfile !== from)) {
       continue
     }
 
@@ -344,23 +324,17 @@ export function setRememberedRoute(path: null | string, profile: string): void {
 
 let configuredDefaultProjectDir = ''
 
-function workspaceCwdKey(connection: HermesConnection | null = $connection.get()): string {
-  const profile = connection?.profile?.trim() || 'default'
+// The agent shown on a republished descriptor, when that names another one: a reconnect publishes the
+// primary's own, also while a second agent rides its socket. What is saved per agent follows the agent shown.
+let shownProfile: string | undefined
 
-  if (connection?.mode !== 'remote') {
-    // One desktop runs several local profiles, and one shared key let the last
-    // profile's project leak into every other profile's new chats (#96834).
-    // The default profile keeps the bare key — byte-identical for
-    // single-profile users, the connection-scoped.ts contract.
-    return profile === 'default' ? WORKSPACE_CWD_KEY : `${WORKSPACE_CWD_KEY}.profile.${encodeURIComponent(profile)}`
-  }
+function shownConnection(): HermesConnection | null {
+  const connection = $connection.get()
 
-  const base = encodeURIComponent(connection.baseUrl || 'remote')
-
-  return `${WORKSPACE_CWD_KEY}.remote.${base}.${encodeURIComponent(profile)}`
+  return connection?.profile && shownProfile ? { ...connection, profile: shownProfile } : connection
 }
 
-export const getRememberedWorkspaceCwd = (): string => storedString(workspaceCwdKey())?.trim() || ''
+export const getRememberedWorkspaceCwd = (): string => rememberedWorkspaceCwd(shownConnection())
 export type NewChatWorkspaceTarget = null | string | undefined
 
 export const getConfiguredDefaultProjectDir = (): string => configuredDefaultProjectDir
@@ -650,21 +624,16 @@ export function mergeSessionPage(
 ): SessionInfo[] {
   const keep = keepIds instanceof Set ? keepIds : new Set(keepIds)
 
-  // Rows are identified by (profile, id), never bare id: two profiles can
-  // hold sessions with the SAME stored id (restored backups, copied
-  // state.dbs, cross-profile imports — #92454). Keyed by bare id, the twins
-  // collapse into one sidebar row whose title/preview carry can stitch one
-  // profile's content onto the other profile's route — the user clicks a row
-  // previewing profile A and the resume dials profile B. Same-profile rows
-  // (including untagged ones, which normalize together) keep the exact
-  // carry behavior below.
-  // (Local normalize: importing @/store/profile here would be circular —
-  // same '' → 'default' rule as normalizeProfileKey.)
+  // Rows and compression lineages belong to a connection AND profile. Bare
+  // primary-pool rows retain their legacy local identity; registry rows never
+  // borrow titles/activity from a same-id conversation on another gateway.
   const profileKeyOf = (session: SessionInfo) => (session.profile ?? '').trim() || 'default'
-  const identity = (session: SessionInfo) => `${profileKeyOf(session)}::${session.id}`
+  const ownerKeyOf = (session: SessionInfo) =>
+    JSON.stringify([session.connection_id?.trim() || 'local', profileKeyOf(session)])
+  const identity = (session: SessionInfo) => `${ownerKeyOf(session)}::${session.id}`
 
   const lineageIdentity = (session: SessionInfo) =>
-    `${profileKeyOf(session)}::${session._lineage_root_id ?? session.id}`
+    `${ownerKeyOf(session)}::${session._lineage_root_id ?? session.id}`
 
   // Carry a known title onto a row that arrives title-less, so a freshly
   // submitted session (e.g. a branch draft) holds its placeholder instead of
@@ -672,6 +641,10 @@ export function mergeSessionPage(
   // auto-titler. A real clear sets the local title null first, so this never
   // masks one.
   const prevById = new Map(previous.map(session => [identity(session), session]))
+  // Secondary profile::id lookup for reconciling a connection-tagged row with an untagged refresh
+  // (never merges two differently tagged remote connections).
+  const profileIdentity = (session: SessionInfo) => `${profileKeyOf(session)}::${session.id}`
+  const prevByProfileId = new Map(previous.map(session => [profileIdentity(session), session]))
   // Tip rotation changes the live id — carry activity/title across the lineage
   // root so a mid-turn refresh can't drop a touchSessionActivity bump.
   const prevByLineage = new Map(previous.map(session => [lineageIdentity(session), session]))
@@ -679,8 +652,10 @@ export function mergeSessionPage(
   const merged = incoming
     .filter(session => !session.is_internal_child)
     .map(session => {
-      const prev = prevById.get(identity(session)) ?? prevByLineage.get(lineageIdentity(session))
-      // User-send stamps last_active before the DB flushes the user row
+      const exactPrev = prevById.get(identity(session)) ?? prevByLineage.get(lineageIdentity(session))
+      const loosePrev =
+        !exactPrev && !session.connection_id?.trim() ? prevByProfileId.get(profileIdentity(session)) : undefined
+      const prev = exactPrev ?? loosePrev
       // (last_active = MAX(messages.timestamp)). Keep the fresher of the two.
       const last_active = Math.max(prev?.last_active ?? 0, session.last_active ?? 0)
       const title = session.title?.trim() ? session.title : prev?.title?.trim() ? prev.title : session.title
@@ -694,9 +669,7 @@ export function mergeSessionPage(
       // the tag is kept only while the row still names the same profile.
       const connection_id = carriedConnectionId(prev, session)
 
-      return last_active === session.last_active && title === session.title && connection_id === session.connection_id
-        ? session
-        : { ...session, last_active, title, ...(connection_id ? { connection_id } : {}) }
+      return carrySessionBranchMeta(session, prev, { connection_id, last_active, title })
     })
 
   if (keep.size === 0) {
@@ -704,7 +677,12 @@ export function mergeSessionPage(
   }
 
   const incomingIds = new Set(merged.map(identity))
-
+  const incomingUntaggedProfileIds = new Set(
+    merged.filter(session => !session.connection_id?.trim()).map(profileIdentity)
+  )
+  const incomingTaggedProfileIds = new Set(
+    merged.filter(session => Boolean(session.connection_id?.trim())).map(profileIdentity)
+  )
   // Deduplicate by compression lineage: when auto-compression rotates the tip
   // id (old #4 → new #5), the incoming page carries the new tip but the
   // previous list still holds the old one.  Without lineage-level dedup both
@@ -731,7 +709,7 @@ export function mergeSessionPage(
   // are only unique per-profile (#92454), so a bare-id match would evict a
   // kept twin in another profile whose id merely coincides with a lineage.
   const incomingLineageIdMembers = new Set(
-    merged.flatMap(session => (session._lineage_ids ?? []).map(id => `${profileKeyOf(session)}::${id}`))
+    merged.flatMap(session => (session._lineage_ids ?? []).map(id => `${ownerKeyOf(session)}::${id}`))
   )
 
   // The tombstone set is re-read here, not at the caller: optimistic removal
@@ -760,6 +738,7 @@ export function mergeSessionPage(
       !session.hidden &&
       !tombstoned(session) &&
       !incomingIds.has(identity(session)) &&
+      !(session.connection_id?.trim() ? incomingUntaggedProfileIds.has(profileIdentity(session)) : incomingTaggedProfileIds.has(profileIdentity(session))) &&
       !incomingLineageKeys.has(lineageIdentity(session)) &&
       !incomingLineageIdMembers.has(identity(session)) &&
       (keep.has(session.id) || (session._lineage_root_id != null && keep.has(session._lineage_root_id)))
@@ -802,106 +781,6 @@ export function mergeSessionPage(
   return interleaved
 }
 
-// Error scope for a failed unified read (Electron's primary fan-out): every
-// profile in the aggregate went unread, not a profile literally named `all`.
-const ALL_PROFILES_SCAN = 'all'
-
-function sidebarProfileKey(session: Pick<SessionInfo, 'profile'>): string {
-  return (session.profile ?? '').trim() || 'default'
-}
-
-function sessionListIdentity(session: Pick<SessionInfo, 'id' | 'profile'>): string {
-  return `${sidebarProfileKey(session)}::${session.id}`
-}
-
-/**
- * Re-attach previous rows for profiles whose sidebar slice failed this refresh.
- *
- * The batched sidebar endpoint reports a disk I/O / lock failure as HTTP 200
- * with `recents: []` and `errors: [{ profile }]`. `mergeSessionPage` only keeps
- * working / pinned / selected ids, so idle Yesterday / This-week rows would
- * otherwise vanish until a later successful scan (#73847, #88528).
- *
- * Successful profiles are left alone: their incoming page is still authoritative.
- */
-export function carryForwardFailedProfileSessions(
-  previous: SessionInfo[],
-  incoming: SessionInfo[],
-  errors: Array<{ profile?: string; error?: string }> | undefined | null
-): SessionInfo[] {
-  if (!errors?.length || previous.length === 0) {
-    return incoming
-  }
-
-  const failed = new Set(errors.map(error => (error.profile ?? '').trim() || 'default'))
-  const incomingIds = new Set(incoming.map(sessionListIdentity))
-  const carried: SessionInfo[] = []
-
-  for (const session of previous) {
-    // A hidden row (canonical Bot Chat) is LISTED-NEVER by design: the
-    // failed-slice carry must not ride it back into the sidebar (#113273).
-    if (
-      session.hidden ||
-      !(failed.has(ALL_PROFILES_SCAN) || failed.has(sidebarProfileKey(session))) ||
-      incomingIds.has(sessionListIdentity(session))
-    ) {
-      continue
-    }
-
-    carried.push(session)
-  }
-
-  if (carried.length === 0) {
-    return incoming
-  }
-
-  // Incoming-first concat parks the failed profile at the tail of an
-  // all-profiles list. Re-rank by the same recency key the backend uses.
-  const recency = (session: SessionInfo): number => Math.max(session.last_active || 0, session.started_at || 0)
-
-  return [...incoming, ...carried].sort((a, b) => recency(b) - recency(a))
-}
-
-/** Keep previous per-profile sidebar meta for profiles whose slice failed.
- *
- *  A failed scan returns `{}` / falsey truncated flags. Applying those
- *  would zero usage and hide Load more under a list we just carried forward.
- */
-export function keepFailedProfileMeta<T>(
-  previous: Record<string, T>,
-  incoming: Record<string, T>,
-  errors: Array<{ profile?: string; error?: string }> | undefined | null
-): Record<string, T> {
-  if (!errors?.length) {
-    return incoming
-  }
-
-  if (errors.some(error => error.profile?.trim() === ALL_PROFILES_SCAN)) {
-    return previous
-  }
-
-  const next = { ...incoming }
-
-  for (const error of errors) {
-    const key = (error.profile ?? '').trim() || 'default'
-
-    if (Object.prototype.hasOwnProperty.call(previous, key)) {
-      next[key] = previous[key]
-    } else {
-      delete next[key]
-    }
-  }
-
-  return next
-}
-
-/** Whether the last recents scan left `profile` unread: it failed, alone or as part of a failed
- *  unified read. Its rows may be carried forward, but an empty section for it would claim
- *  "No sessions yet" about a store nobody could read. */
-export function isSessionProfileUnread(failed: readonly string[], profile: string): boolean {
-  return failed.includes(ALL_PROFILES_SCAN) || failed.includes(profileKeyOf(profile))
-}
-
 /** Raise a session in recents on user send (before stream / turn resolve). */
 export function touchSessionActivity(
   sessionId: string | null | undefined,
@@ -924,15 +803,15 @@ export function touchSessionActivity(
         return session
       }
 
-      const last_active = Math.max(session.last_active ?? 0, at)
+      const updated = touchBranchSessionPreview(session, Math.max(session.last_active ?? 0, at), preview)
 
-      if (last_active === session.last_active && (!preview || preview === session.preview)) {
+      if (!updated) {
         return session
       }
 
       changed = true
 
-      return preview ? { ...session, last_active, preview } : { ...session, last_active }
+      return updated
     })
 
     return changed ? next : prev
@@ -1025,6 +904,7 @@ export function messagingListServerForFetch(
   }
 }
 
+
 /** Keep a non-primary list's connection on messaging rows that arrived without
  *  one. Does not invent a profile and does not tag the primary pool — a bare
  *  primary row already routes through the profile door, and a `local` tag
@@ -1054,8 +934,8 @@ export function stampMessagingRowsWithListServer(
   return changed ? next : (rows as SessionInfo[])
 }
 
-// Exact per-platform conversation totals, keyed by source id. Empty until a
-// per-platform "load more" fetch resolves it (the combined seed fetch only
+// Exact per-platform conversation totals, keyed by messagingTotalsKey(profile, source).
+// Empty until a per-platform "load more" fetch resolves it (the combined seed fetch only
 // knows the aggregate), so sections fall back to their loaded count.
 export const $messagingPlatformTotals = atom<Record<string, number>>({})
 // True when the combined seed fetch hit MESSAGING_SECTION_LIMIT, so at least
@@ -1089,13 +969,18 @@ function withUnlistedOwnerStubs(rows: SessionInfo[], stubs: readonly SessionInfo
     return rows
   }
 
-  const listed = new Set<string>()
+  const listed = new Map<string, SessionInfo[]>()
 
   for (const row of rows) {
-    listed.add(row.id)
+    const same = listed.get(row.id)
+    same ? same.push(row) : listed.set(row.id, [row])
   }
 
-  const visible = stubs.filter(stub => !listed.has(stub.id))
+  // An archived chat's parked row is a real one: another machine's copy of the id does not stand in
+  // for it, or that chat's open tab takes on the listed copy.
+  const visible = stubs.filter(stub =>
+    (listed.get(stub.id) ?? []).every(row => stub.archived === true && isOtherCopy(row, stub))
+  )
 
   return visible.length ? [...rows, ...visible] : rows
 }
@@ -1142,6 +1027,9 @@ export const $sessionProfilesTruncated = atom<Record<string, boolean>>({})
 export interface ProfileUsage {
   cost_usd: number
   tokens: number
+  /** How many chats the profile holds, the ones past the loaded page included. Absent from a
+   *  backend older than the count. */
+  sessions?: number
 }
 
 export const $sessionProfilesUsage = atom<Record<string, ProfileUsage>>({})
@@ -1219,6 +1107,7 @@ export const $sessionResumeRequest = atom<SessionResumeRequest | null>(null)
 const SESSION_OWNER_HINT_LIMIT = 256
 const SESSION_OWNER_HINTS_KEY = 'hermes.desktop.sessionOwnerHints.v1'
 const sessionOwnerHints = new Map<string, { id: string; route: SessionOwnerRoute }>()
+export const $sessionOwnerHintsVersion = atom(0)
 
 function sessionOwnerHintKey(sessionId: string, route: Pick<SessionOwnerRoute, 'connectionId' | 'profile'>): string {
   return JSON.stringify([route.connectionId.trim(), route.profile.trim() || 'default', sessionId])
@@ -1238,6 +1127,7 @@ function persistSessionOwnerHints(): void {
     SESSION_OWNER_HINTS_KEY,
     sessionOwnerHints.size === 0 ? null : [...sessionOwnerHints.values()].map(entry => [entry.id, entry.route])
   )
+  $sessionOwnerHintsVersion.set($sessionOwnerHintsVersion.get() + 1)
 }
 
 function rememberSessionOwnerHint(sessionId: string, route: SessionOwnerRoute): boolean {
@@ -1307,6 +1197,19 @@ hydrateSessionOwnerHints()
 export function setSessionOwnerHint(sessionId: string, route: SessionOwnerRoute): void {
   if (rememberSessionOwnerHint(sessionId, route)) {
     persistSessionOwnerHints()
+  }
+}
+
+/** The tab now loads the copy `route` names, so that is the only owner remembered for its id. With one
+ *  left from an earlier open of another machine's copy, the messages shown and the next one sent would
+ *  follow that copy. */
+export function rememberOpenedCopy(sessionId: string, route: SessionOwnerRoute): void {
+  const id = sessionId.trim()
+  const known = getSessionOwnerHint(id, normalizeOwnerRoute(route))
+
+  if (!known || getSessionOwnerHints(id).length > 1) {
+    forgetSessionOwnerHintsForSession(id)
+    setSessionOwnerHint(id, known ?? route)
   }
 }
 
@@ -1381,6 +1284,8 @@ export function _resetSessionOwnerHintsForTests({ storage = false }: { storage?:
   if (storage) {
     writeJson(SESSION_OWNER_HINTS_KEY, null)
   }
+
+  $sessionOwnerHintsVersion.set($sessionOwnerHintsVersion.get() + 1)
 }
 
 export function getSessionOwnerHints(sessionId: string): SessionOwnerRoute[] {
@@ -1415,11 +1320,12 @@ export function getSessionOwnerHint(
 // clears it and resets the retry counter. Null whenever the active route has a
 // healthy, in-flight, or still-auto-retrying resume.
 export const $resumeExhaustedSessionId = atom<string | null>(null)
-export const $currentModel = atom(storedComposerString(COMPOSER_MODEL_KEY) ?? '')
-export const $currentProvider = atom(storedComposerString(COMPOSER_PROVIDER_KEY) ?? '')
-export const $currentReasoningEffort = atom(storedString(COMPOSER_EFFORT_KEY) ?? '')
-export const $currentServiceTier = atom(storedString(COMPOSER_SERVICE_TIER_KEY) ?? '')
-export const $currentFastMode = atom(storedBoolean(COMPOSER_FAST_KEY, false))
+export const $currentModel = atom(shownComposerSelection.model)
+export const $currentProvider = atom(shownComposerSelection.provider)
+// What the open chat runs at. New chats start from the user's own picks (composer-owner-pick.ts), never these.
+export const $currentReasoningEffort = atom('')
+export const $currentServiceTier = atom('')
+export const $currentFastMode = atom(false)
 // Effective approval-bypass state mirrored from the gateway (session.info).
 // Persistence lives in the backend config (approvals.mode), so this is a plain
 // reflection of the truth the gateway reports rather than its own store.
@@ -1475,24 +1381,33 @@ export const $contextSuggestions = atom<ContextSuggestion[]>([])
 export const $modelPickerOpen = atom(false)
 export const $sessionPickerOpen = atom(false)
 
-function rescopeComposerSelection(nextScope: string | null): void {
-  if (nextScope === composerSelectionScope) {
-    return
-  }
+function showSavedComposerSelection(): void {
+  shownComposerSelection = savedComposerSelection(composerSelectionScope)
+  $currentModel.set(shownComposerSelection.model)
+  $currentProvider.set(shownComposerSelection.provider)
+  $currentModelSource.set(shownComposerSelection.source)
+}
 
+function rescopeComposerSelection(nextScope: string | null, settled = false): void {
+  // The same saved pick under its other name is the same owner: an open draft keeps what it shows.
+  const [next, current] = [nextScope, composerSelectionScope].map(scope => scope && composerStorageScope(scope))
   composerSelectionScope = nextScope
-  $currentModel.set(storedComposerString(COMPOSER_MODEL_KEY) ?? '')
-  $currentProvider.set(storedComposerString(COMPOSER_PROVIDER_KEY) ?? '')
-  $currentModelSource.set(getCurrentModelSource())
+
+  // The bare scope is this device's own profile; an effort or speed pick always names its owner.
+  const ownerScope =
+    nextScope === '' ? composerScopeForOwner(LOCAL_CONNECTION_ID, shownConnection()?.profile || 'default') : nextScope
+
+  rescopeComposerReasoningEffort(ownerScope)
+  composerSpeed.rescope(ownerScope)
+
+  if (next !== current || settled) {
+    showSavedComposerSelection()
+  }
 }
 
 /** Publish an exact registry route before active-profile effects can persist a
  * forced default. A registry id is authority even while its descriptive
  * HermesConnection lookup is unavailable. */
-/** The composer storage scope of the (connection, profile) owner. */
-export const composerScopeForOwner = (connectionId: string, profile: string): string =>
-  `.registry.${encodeURIComponent(connectionId)}.${encodeURIComponent(profile.trim() || 'default')}`
-
 export function setComposerSelectionOwner(connectionId: string, profile: string): void {
   rescopeComposerSelection(composerScopeForOwner(connectionId, profile))
 }
@@ -1502,13 +1417,15 @@ export function clearComposerSelectionOwner(): void {
   rescopeComposerSelection(null)
 }
 
-export const setConnection = (next: Updater<HermesConnection | null>) => {
+/** `shown`: the agent this window keeps showing when `next` only republishes the socket it rides. */
+export const setConnection = (next: Updater<HermesConnection | null>, shown?: string) => {
   updateAtom($connection, next)
+  shownProfile = shown
   // Repoint connection-scoped persistence (pins, manual session order,
   // remembered navigation) at the new backend's storage scope before any
   // consumer reconciles against it. A null descriptor (reconnect blip)
   // keeps the current scope.
-  rescopeConnectionScopedStores($connection.get())
+  rescopeConnectionScopedStores(shownConnection())
 
   // Null descriptor = reconnect blip; keep the last resolved mode (same
   // contract as rescopeConnectionScopedStores above).
@@ -1518,7 +1435,8 @@ export const setConnection = (next: Updater<HermesConnection | null>) => {
     setApiRequestLocalMode(mode === 'local')
   }
 
-  rescopeComposerSelection(composerScopeForConnection($connection.get()))
+  const settled = settleLegacyLocalPick($connection.get())
+  rescopeComposerSelection(composerScopeForConnection(shownConnection()), settled)
 }
 
 export const setGatewayState = (next: Updater<ConnectionState>) => updateAtom($gatewayState, next)
@@ -1574,9 +1492,12 @@ export const setActiveSessionStoredIdRotation = (next: Updater<ActiveSessionStor
 // session-states.ts (live busy→idle edge), cleared here on session open.
 export const $unreadFinishedSessionIds = atom<string[]>([])
 
-/** Sidebar "mark all as read" — clears every finished-unread dot. Purely
- *  renderer-local, like the atom itself. */
+// Hidden owner-qualified chats have no list row to ack. Distinguish this
+// explicit gesture from the same transient reset during a gateway switch.
+export const $markAllReadVersion = atom(0)
+
 export function markAllSessionsRead() {
+  $markAllReadVersion.set($markAllReadVersion.get() + 1)
   if ($unreadFinishedSessionIds.get().length > 0) {
     $unreadFinishedSessionIds.set([])
   }
@@ -1613,7 +1534,7 @@ export const setSelectedStoredSessionId = (next: Updater<string | null>) => {
 
   // ...and the persisted watermark flag, when the row carried one.
   if (id) {
-    void clearUnreadOnOpen(id)
+    readOpenedChat(id)
   }
 }
 
@@ -1654,6 +1575,7 @@ export const setFreshDraftReady = (next: Updater<boolean>) => updateAtom($freshD
 // keys; re-exported here because session.ts is where new-chat lifecycles rotate
 // it (startFreshSessionDraft) and where most call sites already import from.
 export { $freshDraftKey, rotateFreshDraftKey } from './composer'
+export { type ComposerModelSelection, type ComposerModelSource, composerScopeForOwner } from './composer-scope'
 
 export const setResumeFailedSessionId = (next: Updater<string | null>) => updateAtom($resumeFailedSessionId, next)
 export const setResumeReattachSessionId = (next: Updater<string | null>) => updateAtom($resumeReattachSessionId, next)
@@ -1711,6 +1633,7 @@ export const setCurrentModel = (next: Updater<string>) => {
 
   if (key !== null) {
     persistString(key, $currentModel.get() || null)
+    shownComposerSelection = { ...shownComposerSelection, model: $currentModel.get() }
   }
 }
 
@@ -1726,6 +1649,7 @@ export const setCurrentProvider = (next: Updater<string>) => {
 
   if (key !== null) {
     persistString(key, $currentProvider.get() || null)
+    shownComposerSelection = { ...shownComposerSelection, provider: $currentProvider.get() }
   }
 }
 
@@ -1742,18 +1666,15 @@ export const setCurrentProvider = (next: Updater<string>) => {
 export const setCurrentModelTransient = (next: Updater<string>) => updateAtom($currentModel, next)
 export const setCurrentProviderTransient = (next: Updater<string>) => updateAtom($currentProvider, next)
 
-export const getCurrentModelSource = (): ComposerModelSource => {
-  const source = storedComposerString(COMPOSER_MODEL_SOURCE_KEY)
-
-  return source === 'default' || source === 'manual' ? source : ''
-}
+export const getCurrentModelSource = (): ComposerModelSource => savedComposerSelection(composerSelectionScope).source
 
 /** The owner's sticky choice, not the runtime/fallback currently painted in the pill. */
-export const getComposerModelSelection = (): ComposerModelSelection => ({
-  model: storedComposerString(COMPOSER_MODEL_KEY) ?? '',
-  provider: storedComposerString(COMPOSER_PROVIDER_KEY) ?? '',
-  source: getCurrentModelSource()
-})
+export const getComposerModelSelection = (scope = composerSelectionScope): ComposerModelSelection =>
+  savedComposerSelection(scope)
+
+/** The pick a new chat in this window starts with: the open draft's own, or beside an open chat the latest. */
+export const getNewChatModelSelection = (): ComposerModelSelection =>
+  $activeSessionId.get() ? getComposerModelSelection() : shownComposerSelection
 
 /** Which owner's saved pick the composer reads now; fences a write that outlives an await. */
 export const getComposerSelectionScope = (): null | string => composerSelectionScope
@@ -1766,27 +1687,39 @@ export const restoreComposerModelSelection = (): void => {
     $currentReasoningEffortWire.set('')
   }
 
-  setCurrentModelTransient(selection.model)
-  setCurrentProviderTransient(selection.provider)
+  showSavedComposerSelection()
 }
+
+/** Save a selection for the agent `scope` names. The composer's own state follows only if that is its agent. */
+export const saveComposerSelection = (selection: ComposerModelSelection, scope: null | string): void => {
+  if (scope !== null && !isComposerScope(scope)) {
+    persistComposerSelection(scope, selection)
+
+    return
+  }
+
+  setCurrentModel(selection.model)
+  setCurrentProvider(selection.provider)
+  setCurrentModelSource(selection.source)
+}
+
+const isComposerScope = (scope: string): boolean =>
+  composerSelectionScope !== null && composerStorageScope(scope) === composerStorageScope(composerSelectionScope)
 
 /** A saved pick that turned out not to apply hands new chats back to the Settings default, rather than
  *  guess which earlier pick to restore. In the storage of the owner `scope` that saved it, which the answer
  *  can outlive, and only while that exact route is still its saved pick. */
 export const releaseComposerModelSelection = (route: { model: string; provider: string }, scope: null | string) => {
-  if (
-    scope === null ||
-    storedString(`${COMPOSER_MODEL_SOURCE_KEY}${scope}`) !== 'manual' ||
-    storedString(`${COMPOSER_MODEL_KEY}${scope}`) !== route.model ||
-    (storedString(`${COMPOSER_PROVIDER_KEY}${scope}`) ?? '') !== route.provider
-  ) {
+  const saved = getComposerModelSelection(scope)
+
+  if (scope === null || saved.source !== 'manual' || saved.model !== route.model || saved.provider !== route.provider) {
     return
   }
 
-  if (scope === composerSelectionScope) {
+  if (isComposerScope(scope)) {
     setCurrentModelSource('default')
   } else {
-    persistString(`${COMPOSER_MODEL_SOURCE_KEY}${scope}`, 'default')
+    persistComposerSelection(scope, { ...saved, source: 'default' })
   }
 }
 
@@ -1794,14 +1727,17 @@ export const releaseComposerModelSelection = (route: { model: string; provider: 
 // override badge) can subscribe. The getter above stays storage-backed —
 // it's read cross-window, where this atom wouldn't see writes.
 export const $currentModelSource = atom<ComposerModelSource>(getCurrentModelSource())
+export const $bareComposerWriteSeq = atom(0)
 
 export const setCurrentModelSource = (source: ComposerModelSource) => {
   const key = composerSelectionKey(COMPOSER_MODEL_SOURCE_KEY)
 
   if (key !== null) {
     persistString(key, source || null)
+    shownComposerSelection = { ...shownComposerSelection, source }
   }
 
+  if (key === COMPOSER_MODEL_SOURCE_KEY) { $bareComposerWriteSeq.set($bareComposerWriteSeq.get() + 1) }
   $currentModelSource.set(source)
 }
 
@@ -1813,14 +1749,18 @@ let composerSelectionGeneration = 0
 
 export const getComposerSelectionGeneration = (): number => composerSelectionGeneration
 
-export const markComposerSelectionManual = (): void => {
+/** The user changed something in the composer: a default still loading must not land over it. */
+export const noteComposerEdit = (): void => {
   composerSelectionGeneration += 1
+}
+
+export const markComposerSelectionManual = (): void => {
+  noteComposerEdit()
   setCurrentModelSource('manual')
 }
 
 export const setCurrentReasoningEffort = (next: Updater<string>) => {
   updateAtom($currentReasoningEffort, next)
-  persistString(COMPOSER_EFFORT_KEY, $currentReasoningEffort.get() || null)
   // The wire level is only meaningful for the effort the gateway computed it
   // for; an optimistic pick clears it until the next session.info re-stamps.
   $currentReasoningEffortWire.set('')
@@ -1844,15 +1784,11 @@ export const $defaultReasoningEffort = atom('')
 
 export const setDefaultReasoningEffort = (next: string) => updateAtom($defaultReasoningEffort, next)
 
-export const setCurrentServiceTier = (next: Updater<string>) => {
-  updateAtom($currentServiceTier, next)
-  persistString(COMPOSER_SERVICE_TIER_KEY, $currentServiceTier.get())
-}
+/** The profile's `agent.service_tier`, for new chats without a speed pick; same lifecycle as the effort above. */
+export const $defaultServiceTier = atom('')
 
-export const setCurrentFastMode = (next: Updater<boolean>) => {
-  updateAtom($currentFastMode, next)
-  persistBoolean(COMPOSER_FAST_KEY, $currentFastMode.get())
-}
+export const setCurrentServiceTier = (next: Updater<string>) => updateAtom($currentServiceTier, next)
+export const setCurrentFastMode = (next: Updater<boolean>) => updateAtom($currentFastMode, next)
 
 export const setYoloActive = (next: Updater<boolean>) => updateAtom($yoloActive, next)
 
@@ -1866,7 +1802,7 @@ export const setYoloActive = (next: Updater<boolean>) => updateAtom($yoloActive,
  */
 export const setCurrentCwd = (next: Updater<string>) => {
   updateAtom($currentCwd, next)
-  persistString(workspaceCwdKey(), $currentCwd.get().trim() || null)
+  rememberWorkspaceCwd(shownConnection(), $currentCwd.get())
 }
 
 export const setTerminalBackend = (next: Updater<string>) => updateAtom($terminalBackend, next)
@@ -1938,6 +1874,11 @@ export const $currentCwdExplicit = atom(false)
 
 export const setCurrentCwdExplicit = (next: Updater<boolean>) => updateAtom($currentCwdExplicit, next)
 
+/** `cwd` as `session.create` carries it, with that provenance. An unsent chat's file suggestions
+ *  send the same fields, so both land in one folder. */
+export const createFolderParams = (cwd: string): { cwd?: string; cwd_explicit?: boolean } =>
+  cwd ? { cwd, cwd_explicit: $currentCwdExplicit.get() } : {}
+
 export const workspaceCwdForNewSession = (profile?: string): string => {
   // A bare new chat starts DETACHED — no inherited cwd, so the composer's coding
   // rail (which keys off $currentCwd) shows no branch and the first message runs
@@ -1947,7 +1888,7 @@ export const workspaceCwdForNewSession = (profile?: string): string => {
   // "remember where I was when I'm in a project" case is unaffected.
   //
   // This must behave identically in local and remote mode: the remembered CWD
-  // under the remote-keyed workspaceCwdKey() can be from a *different* project
+  // under the remote-keyed memory (remembered-workspace.ts) can be from a *different* project
   // than the one the user is currently scoped into, and bare-new-session in
   // the wrong workspace was the #57911 symptom. Resume/restore still reads
   // the remembered cwd via ensureDefaultWorkspaceCwd (where it remains

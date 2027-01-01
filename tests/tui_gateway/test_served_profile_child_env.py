@@ -120,7 +120,7 @@ def test_helper_children_resolve_secrets_through_the_served_profile(mux_homes):
     """``key_cmd`` helpers and the browser driver spawned during B's turn see B's key, never A's."""
     from agent.command_token_source import _mint
     from gateway.run import _profile_runtime_scope
-    from tools.browser_session import build_browser_env
+    from browser.session import build_browser_env
     from tools.browser_use_cli import _base_subprocess_env
 
     _a, b = mux_homes
@@ -138,3 +138,142 @@ def test_helper_children_resolve_secrets_through_the_served_profile(mux_homes):
     seen = _child_view(harness_env)
     _assert_is_b_env(seen, b, with_secrets=False)
     assert seen["BROWSER_USE_API_KEY"] == "b-bu" and seen["FIRECRAWL_API_KEY"] is None
+
+
+def test_model_driving_children_carry_the_served_profiles_provider_key(mux_homes, monkeypatch):
+    """An ACP agent and ``codex app-server`` started during B's turn drive a model with B's key, never the
+    launch profile's; B's own bot token stays stripped like any Tier-1 secret."""
+    import agent.transports.codex_app_server as codex
+    from agent.acp_client import _build_subprocess_env
+    from gateway.run import _profile_runtime_scope
+    _a, b = mux_homes
+    with (b / ".env").open("a", encoding="utf-8") as f:
+        f.write("TELEGRAM_BOT_TOKEN=b-bot\n")
+    captured = {}
+
+    def _capture(key):
+        def _stop(*_args, env=None, **_kw):
+            captured[key] = env
+            raise RuntimeError("captured")
+        return _stop
+
+    monkeypatch.setattr(codex.subprocess, "Popen", _capture("codex"))
+    with _profile_runtime_scope(b, hydrate_secrets=False):
+        captured["acp"] = _build_subprocess_env()
+        with pytest.raises(RuntimeError, match="captured"):
+            codex.CodexAppServerClient()
+    for key in ("acp", "codex"):
+        env = captured[key]
+        assert (env.get("FIRECRAWL_API_KEY"), env.get("B_MARKER")) == ("b-fc", "b"), key
+        assert env.get("A_MARKER") is None and env.get("TELEGRAM_BOT_TOKEN") is None, key
+
+
+def test_a_dashboard_chat_for_another_profile_starts_with_none_of_the_launch_profiles_residue(mux_homes, monkeypatch):
+    # The chat is Hermes for that profile: it loads the profile's own .env and sources itself. A passthrough
+    # name a skill registered must not make it read a secret while no profile scope is bound.
+    import hermes_cli.main_tui_launch as tui_launch
+    import hermes_cli.web_server_profiles as web_profiles
+    from hermes_cli.web_server_chat import _resolve_chat_argv
+    from hermes_constants import get_scratch_dir
+    from terminal_backends.env_passthrough import clear_env_passthrough, register_env_passthrough
+
+    a, b = mux_homes
+    monkeypatch.setattr(tui_launch, "_make_tui_argv", lambda *_a, **_k: (["node"], str(a)))
+    monkeypatch.setattr(web_profiles, "_resolve_profile_dir", lambda _name: b)
+    with (a / ".env").open("a", encoding="utf-8") as f:
+        f.write("MY_PRIVATE=a-private\nTERMINAL_CUSTOM_SECRET=a-terminal\nTERMINAL_DOCKER_ENV={\"K\": \"a-key\"}\n")
+    monkeypatch.setenv("MY_PRIVATE", "a-private")
+    monkeypatch.setenv("TERMINAL_CUSTOM_SECRET", "a-terminal")
+    monkeypatch.setenv("TERMINAL_DOCKER_ENV", '{"K": "a-key"}')
+    monkeypatch.setenv("TERMINAL_SSH_USER", "operator-user")
+    for home in (a, b):  # profile home mode: HOME is the profile's own home dir
+        (home / "home").mkdir(exist_ok=True)
+        (home / "config.yaml").write_text("terminal:\n  home_mode: profile\n", encoding="utf-8")
+    launch_scratch = str(get_scratch_dir(a))
+    for name in ("TMPDIR", "HERMES_SCRATCH_DIR"):  # what Hermes exports for the launch home
+        monkeypatch.setenv(name, launch_scratch)
+    for name in ("TMP", "TEMP"):
+        monkeypatch.delenv(name, raising=False)
+    register_env_passthrough(["THIRD_PARTY_CUSTOM"])
+    try:
+        _argv, _cwd, env = _resolve_chat_argv(profile="b")
+    finally:
+        clear_env_passthrough()
+
+    assert env["HERMES_HOME"] == str(b) and env.get("TERMINAL_SSH_USER") == "operator-user"
+    assert [env.get(n) for n in ("FIRECRAWL_API_KEY", "MY_PRIVATE", "A_MARKER", "HERMES_MODEL",
+                                 "TERMINAL_CUSTOM_SECRET")] == [None] * 5
+    assert "a-key" not in env.get("TERMINAL_DOCKER_ENV", "")  # B's own bridged value, if any
+    assert env["TMPDIR"] == str(get_scratch_dir(b)) != launch_scratch
+    assert env["HOME"] == str(b / "home")
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_a_model_driving_child_of_the_launch_profile_keeps_its_keys_and_no_vault_token(tmp_path, monkeypatch, bound):
+    # The launch profile's own child, unscoped or in its own bound scope: process-env keys (systemd,
+    # op run) still flow, the 1Password bootstrap token does not (the overlay path restores it).
+    from agent.secret_scope import reset_secret_scope, set_secret_scope
+    from terminal_backends.local import served_model_cli_env
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("OPENAI_API_KEY", "from-systemd")
+    monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "ops-token")
+    token = set_secret_scope({"OPENAI_API_KEY": "from-systemd"}) if bound else None
+    try:
+        env = served_model_cli_env()
+    finally:
+        if token is not None:
+            reset_secret_scope(token)
+
+    assert (env.get("OPENAI_API_KEY"), env.get("OP_SERVICE_ACCOUNT_TOKEN")) == ("from-systemd", None)
+
+
+def test_an_unscoped_model_driving_child_under_multiplex_is_the_launch_profiles(mux_homes):
+    # No override and no scope: nothing names another profile, so it starts as before instead of raising.
+    from terminal_backends.local import served_model_cli_env
+
+    assert served_model_cli_env().get("FIRECRAWL_API_KEY") == "a-fc"
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_a_scope_stamped_for_another_profile_names_the_home_and_its_scrub_policy(mux_homes, override):
+    # B renames its vault token: B's policy, not the launch profile's, decides what is Tier-1.
+    from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from terminal_backends.local import served_model_cli_env
+
+    _a, b = mux_homes
+    (b / "config.yaml").write_text("secrets:\n  onepassword:\n    service_account_token_env: CUSTOM_VAULT_TOKEN\n",
+                                   encoding="utf-8")
+    with (b / ".env").open("a", encoding="utf-8") as f:
+        f.write("CUSTOM_VAULT_TOKEN=b-vault\n")
+    home = set_hermes_home_override(str(b)) if override else None
+    token = set_secret_scope(build_profile_secret_scope(b), profile_home=str(b))
+    try:
+        env = served_model_cli_env()
+    finally:
+        reset_secret_scope(token)
+        if home is not None:
+            reset_hermes_home_override(home)
+
+    assert (env["HERMES_HOME"], env.get("FIRECRAWL_API_KEY"), env.get("A_MARKER")) == (str(b), "b-fc", None)
+    assert env.get("CUSTOM_VAULT_TOKEN") is None
+
+
+def test_the_acp_help_probe_runs_with_the_acp_childs_env(mux_homes, monkeypatch):
+    import agent.acp_client as acp
+    from gateway.run import _profile_runtime_scope
+
+    _a, b = mux_homes
+    seen = {}
+
+    def _run(argv, *, env=None, **_kw):
+        seen["env"] = env
+        return subprocess.CompletedProcess(argv, 0, stdout="--acp", stderr="")
+
+    monkeypatch.setattr(acp.subprocess, "run", _run)
+    monkeypatch.setattr(acp, "_ACP_PROBE_CACHE", {})
+    with _profile_runtime_scope(b, hydrate_secrets=False):
+        assert acp._acp_supported("fake-cli", ["--acp"]) is True
+
+    assert (seen["env"].get("FIRECRAWL_API_KEY"), seen["env"].get("A_MARKER")) == ("b-fc", None)

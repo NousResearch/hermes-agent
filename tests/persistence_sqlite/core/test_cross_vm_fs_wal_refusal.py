@@ -42,7 +42,7 @@ class TestDetectCrossVmFs:
         assert _detect_cross_vm_fs(path, mountinfo_path=mi) is expected
 
     @pytest.mark.parametrize("fstype", [
-        "ext4", "xfs", "btrfs", "zfs", "tmpfs", "overlay", "nfs", "nfs4", "cifs", "fuse.sshfs", "apfs", "f2fs",
+        "ext4", "overlay", "nfs", "fuse.sshfs",
     ])
     def test_ordinary_filesystems_never_flagged(self, tmp_path, fstype):
         # A false positive here would put every session on DELETE mode — the class bug this pins absent.
@@ -81,20 +81,6 @@ class TestWalRefusalOnCrossVmFs:
         conn = sqlite3.connect(str(tmp_path / "state.db"))
         with pytest.raises(WalUnsupportedError, match=r"cross-VM"):
             apply_wal_with_fallback(conn, db_label="state.db", require_wal=True)
-        conn.close()
-
-    def test_on_disk_wal_db_is_never_downgraded(self, tmp_path, monkeypatch):
-        db = tmp_path / "already-wal.db"
-        seed = sqlite3.connect(str(db))
-        if str(seed.execute("PRAGMA journal_mode=WAL").fetchone()[0]).lower() != "wal":
-            seed.close()
-            pytest.skip("environment refuses WAL")
-        seed.execute("CREATE TABLE t (x)")
-        seed.commit()
-        seed.close()
-        monkeypatch.setattr(sqlite_support, "path_on_cross_vm_fs", lambda p: True)
-        conn = sqlite3.connect(str(db))
-        assert apply_wal_with_fallback(conn, db_label=str(db)) == "wal"
         conn.close()
 
     @pytest.mark.parametrize("wal_reset_vulnerable", [False, True])

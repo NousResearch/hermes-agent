@@ -4,7 +4,7 @@ A local session's row, its gateway route and its frozen launch policy are reserv
 
 Owner-memory checks arrive as data, never as callables that touch the store: ``bind_api(gate=)`` is the admission gate (a decided ``GateRefusal``, ``None``, or a callable over owner memory answered right after the epoch check); ``authorize_history(native_transport=)`` is the native transport registry's answer; ``owner=`` is the :class:`persistence.authority.vocabulary.OwnerRule` stored owners and client labels are read by (``session_rules.legacy_local``: without one only an equal stamp or the subject's own login label is its owner, and no label is a client app's). Refusals are :class:`persistence.AuthorityRefusal` with a reason code (``stale_epoch`` as :class:`persistence.FenceStale`, ``permission_denied`` as :class:`persistence.ProofRejected`).
 
-The pure identity derivations the gateway, the backend's generation walks and its export share live here: :func:`local_session_id`, :func:`cron_request_id`, :func:`cron_run_from_request`, :func:`legacy_cron_run_job`, :func:`api_generation_id`, :func:`room_session_id`, :func:`generation_request_id`.
+The pure identity derivations the gateway, the backend's generation walks and its export share live here: :func:`local_session_id`, :func:`cron_request_id`, :func:`cron_run_from_request`, :func:`legacy_cron_run_job`, :func:`api_generation_id`, :func:`room_session_id`, :func:`hosted_creation_id`, :func:`hosted_owner_subject`, :func:`generation_request_id`.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional, Protocol, runtime_checkable
@@ -35,6 +35,8 @@ __all__ = [
     "cron_request_id",
     "cron_run_from_request",
     "generation_request_id",
+    "hosted_creation_id",
+    "hosted_owner_subject",
     "legacy_cron_run_job",
     "local_session_id",
     "room_session_id",
@@ -86,6 +88,18 @@ def room_session_id(identity: tuple[str, str, str, str], generation: int = 0) ->
     """``room_<digest>`` of a hosted room member's identity (home install, room, member, target profile); a later generation folds its number into the digest."""
     seed = "\0".join(identity) + (f"\0{generation}" if generation else "")
     return SessionId("room_" + hashlib.sha256(seed.encode()).hexdigest()[:32])
+
+
+def hosted_creation_id(room_id: str, member_id: str, profile: str) -> str:
+    """The creation request id of a group member's local session: ``hosted:`` plus the sha256 hex of the compact JSON array ``[room_id, member_id, profile]``."""
+    binding = json.dumps([room_id, member_id, profile], separators=(",", ":"))
+    return "hosted:" + hashlib.sha256(binding.encode()).hexdigest()
+
+
+def hosted_owner_subject(source_home: str, owner: str) -> str:
+    """The principal a member under another profile runs a room's turns as: ``hosted-owner:`` plus the sha256 hex of ``[source_home, owner]``, so equal owner strings of two homes never alias."""
+    identity = json.dumps([source_home, owner], separators=(",", ":"))
+    return "hosted-owner:" + hashlib.sha256(identity.encode()).hexdigest()
 
 
 def generation_request_id(base_request_id: str, generation: int) -> str:
@@ -202,6 +216,18 @@ class BindingMarks:
 
 
 @dataclass(frozen=True, slots=True)
+class DeleteOwner:
+    """The local chat a delete of a row answers for: ``owner`` is its creation id (the row's own id outside a local
+    chat), and ``principal_id`` / ``route`` what the owner's stored receipt still names, read from its raw JSON so a
+    receipt missing any other field still names them; each is None when there is no receipt object to read or the
+    field is absent or not a string."""
+
+    owner: SessionId
+    principal_id: Optional[str] = None
+    route: Optional[str] = None
+
+
+@dataclass(frozen=True, slots=True)
 class LegacyAdoptionScan:
     """The legacy local rows ``hermes sessions adopt`` walks: ``session_ids`` every row whose source is a legacy local source, by start time then id; ``marked`` every id holding a creation receipt or a legacy binding."""
 
@@ -273,8 +299,8 @@ class SessionBindingRepository(Protocol):
         """A local ``/new``: one write. A missing parent or one ended by compression is ``admission_conflict``; no receipt for its owner is ``storage_unavailable``; a receipt whose tip is not the parent is ``admission_conflict``; running or unknown work on the owner or parent refuses (``session_busy``, ``unknown_execution``). Then the child row ``entry['session_id']`` (``_reset_from`` the parent, the policy's source, model and cwd), the parent ended ``session_reset`` with the conversation generation advanced, the receipt advanced to the child and the owner's runtime generation bumped."""
         ...
 
-    def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str) -> int:
-        """Stamp ``ended_at`` and ``reason`` on the open ``target_id`` only while ``session_id`` has no queued, started or unknown admission and neither id a live worker; returns the rows stamped."""
+    def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str, require_current_target: bool = False) -> int:
+        """Stamp ``ended_at`` and ``reason`` on the open ``target_id`` while ``session_id`` has no queued, started or unknown admission and neither id a live worker; a sweep that read ``target_id`` earlier passes ``require_current_target`` so a conversation a hand-off retired or moved meanwhile is not stamped. An already-ended row a reaper stamped (``ws_orphan_reap``/``startup_orphan_reap``) takes an explicit close's *reason* instead — its ``ended_at`` kept, nothing bumped — and still returns 0, so that close's finalization does not repeat; returns the rows stamped."""
         ...
 
     def bind_api(self, *, epoch: int, binding: NewApiBinding, gate: AdmissionGate = None, walked_from: SessionId | None = None) -> None:
@@ -297,6 +323,10 @@ class SessionBindingRepository(Protocol):
         """Every id holding a creation receipt, in store order."""
         ...
 
+    def acp_session_targets(self) -> list[tuple[SessionId, SessionId]]:
+        """``(logical_id, target_id)`` of every ACP policy receipt, in one read: rows stored as ``source='acp'``, rows a peer refresh relabelled ``source='local'`` with ``created_source='acp'``, and open legacy ``source='local'`` rows with no ``created_source`` that hold a receipt. The receipt's own ``policy.source`` decides, its ``entry['session_id']`` is the target, and a receipt without one is skipped."""
+        ...
+
     def list_lineages(self) -> list[LocalLineage]:
         """Every receipt's owner and lineage; undecodable receipts, non-string owners and non-list lineages are skipped and non-string members dropped."""
         ...
@@ -307,6 +337,10 @@ class SessionBindingRepository(Protocol):
 
     def lineage_owner(self, session_id: SessionId) -> SessionId:
         """The creation id whose receipt lineage holds the segment ``session_id`` (named by the row's ``chat_id``), else ``session_id``."""
+        ...
+
+    def delete_owner(self, session_id: SessionId) -> DeleteOwner:
+        """The creation id a delete of ``session_id`` answers for, with the principal and route its stored receipt names (``DeleteOwner``), in one read: ``lineage_owner``, except that a segment whose ``chat_id`` names a local root (a row carrying itself as ``chat_id``) that cannot vouch for it answers for that root, so the delete takes the whole chat or refuses: when the root's receipt is gone and the rows' verified lineage (each ``/new`` child naming its parent in ``_reset_from`` and each compression chain step, with the root's ``chat_id``, route and user; forks excluded) holds the segment, and whenever the receipt does not read as a receipt."""
         ...
 
     def conversation_ids(self, session_id: SessionId) -> list[SessionId]:
@@ -343,6 +377,10 @@ class SessionBindingRepository(Protocol):
 
     def history_binding(self, session_id: SessionId) -> Optional[str]:
         """The stored import-binding text of ``session_id`` exactly as written (compact JSON ``[profile_id, subject]``), or None."""
+        ...
+
+    def history_bindings(self, session_ids: Sequence[SessionId]) -> dict[SessionId, Optional[str]]:
+        """``history_binding`` of every id in ``session_ids`` in one read: each id is a key, None when unbound."""
         ...
 
     def handoff_head(self, session_id: SessionId) -> tuple[Optional[SessionId], SessionId]:

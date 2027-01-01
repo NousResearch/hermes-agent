@@ -11,7 +11,14 @@
  * way chat does.
  */
 
-import { resolveGatewayWsUrl } from '@hermes/shared'
+import {
+  errorMessageOf,
+  GatewayReauthRequiredError,
+  isGatewayReauthRequired,
+  resolveGatewayWsUrl
+} from '@hermes/shared'
+
+import { localTicketWaitMs } from './with-timeout'
 
 const RESOLVE_TIMEOUT_MS = 15_000
 
@@ -25,7 +32,13 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
       },
       error => {
         window.clearTimeout(timer)
-        reject(error instanceof Error ? error : new Error(String(error)))
+        reject(
+          error instanceof Error
+            ? error
+            : isGatewayReauthRequired(error)
+              ? new GatewayReauthRequiredError(errorMessageOf(error))
+              : new Error(errorMessageOf(error))
+        )
       }
     )
   })
@@ -92,7 +105,7 @@ export async function resolveSiblingWsUrl(
 
   const wsUrl = await withTimeout(
     resolveGatewayWsUrl(wsDeps, conn),
-    RESOLVE_TIMEOUT_MS,
+    RESOLVE_TIMEOUT_MS + localTicketWaitMs(conn),
     'Timed out minting the gateway WebSocket URL'
   )
 

@@ -1,7 +1,7 @@
 # Configuration, Toolsets & Voice
 
 Edit with `hermes config edit` or `hermes config set section.key value`.
-Full reference: https://hermes-agent.nousresearch.com/docs/user-guide/configuration
+Full reference: https://hermesagent.com/docs/user-guide/configuration
 
 ### Config Sections (most-used keys)
 
@@ -11,7 +11,7 @@ Full reference: https://hermes-agent.nousresearch.com/docs/user-guide/configurat
 | `agent` | `max_turns` (90), `tool_use_enforcement`, `service_tier`, `verify_on_stop` |
 | `terminal` | `backend` (local/docker/ssh/modal/daytona/vercel_sandbox, or a plugin backend like singularity), `cwd`, `timeout` (180) |
 | `compression` | `enabled`, `threshold` (0.50), `target_ratio` (0.20) |
-| `display` | `skin`, `interface` (cli/tui), `language`, `show_reasoning`, `show_cost`, `pet` |
+| `display` | `skin`, `interface` (cli/tui), `language`, `show_reasoning`, `pet` |
 | `approvals` | `mode` (smart/manual/off), `timeout`, `cron_mode` |
 | `stt` | `enabled`, `provider` (local/groq/openai/mistral/elevenlabs/deepinfra) |
 | `tts` | `provider` (edge/elevenlabs/openai/minimax/mistral/neutts/gemini/piper/kittentts/deepinfra/xai) |
@@ -27,7 +27,7 @@ Full reference: https://hermes-agent.nousresearch.com/docs/user-guide/configurat
 ### Toolsets
 
 Enable/disable via `hermes tools` (interactive) or `hermes tools enable/disable NAME`.
-Full enumeration: `TOOLSETS` dict in `toolsets.py` (`_HERMES_CORE_TOOLS` is the default bundle most platforms inherit).
+Full enumeration: `TOOLSETS` dict in `tools/toolsets.py` (`_HERMES_CORE_TOOLS` is the default bundle most platforms inherit).
 
 | Toolset | What it provides |
 |---------|-----------------|
@@ -55,7 +55,7 @@ Full enumeration: `TOOLSETS` dict in `toolsets.py` (`_HERMES_CORE_TOOLS` is the 
 | `kanban` | Multi-agent work-queue tools (gated to workers) |
 | `debugging` | Extra introspection tools (off by default) |
 | `safe` | Minimal low-risk toolset for locked-down sessions |
-| `discord`, `discord_admin`, `feishu_doc`, `feishu_drive` | Service integrations (gated on their credentials). `homeassistant` (`ha_*` tools), `spotify` (`spotify_*` tools) and `yuanbao` (`yb_*` tools) are not built in: they come from the `homeassistant` / `spotify` / `yuanbao` catalog plugins (`hermes plugins install <name>`) |
+| `discord`, `discord_admin` | Service integrations (gated on their credentials). `homeassistant` (`ha_*` tools), `spotify` (`spotify_*` tools), `yuanbao` (`yb_*` tools) and `feishu_doc` / `feishu_drive` (`feishu_*` tools) are not built in: they come from the `homeassistant` / `spotify` / `yuanbao` / `feishu` catalog plugins (`hermes plugins install <name>`) |
 
 Camofox is no longer built in: `hermes plugins install camofox` adds it as the `camofox` toolset with its own browser tools. Existing Camofox setups are migrated automatically on `hermes update`.
 
@@ -70,12 +70,12 @@ Voice messages from messaging platforms are auto-transcribed.
 ```yaml
 stt:
   enabled: true
-  provider: local   # local (faster-whisper, free) | groq | openai | mistral | elevenlabs | deepinfra
+  provider: local   # local (free, on this machine) | groq | openai | mistral | elevenlabs | deepinfra
   local:
-    model: base     # tiny, base, small, medium, large-v3, turbo
+    model: tinyasr  # 75 languages, detected per clip; or a Whisper size: tiny, base, small, medium, large-v3, turbo
 ```
 
-Auto-detect priority: local faster-whisper (`python -c "import pm; pm.sync_venv(['stt-whisper'], explicit=True)"`) → Groq (`GROQ_API_KEY`, free tier) → OpenAI (`VOICE_TOOLS_OPENAI_KEY`) → Mistral Voxtral (`MISTRAL_API_KEY`).
+With no provider set, Hermes transcribes locally. A cloud provider runs only when `stt.provider` names it; an API key alone never selects one.
 
 ### TTS (Text → Voice)
 

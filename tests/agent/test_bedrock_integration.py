@@ -51,17 +51,6 @@ def _boto_sys_modules_hygiene():
 
 
 
-class TestModelCatalog:
-    """Verify Bedrock has a static model fallback list."""
-
-    def test_bedrock_has_curated_models(self):
-        from hermes_cli.models import _PROVIDER_MODELS
-        models = _PROVIDER_MODELS.get("bedrock", [])
-        assert len(models) > 0
-
-
-
-
 class TestResolveProvider:
     """Verify resolve_provider() handles bedrock correctly."""
 

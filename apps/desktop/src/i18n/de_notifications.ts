@@ -26,6 +26,10 @@ export const deNotifications = {
       label: 'Hintergrund-Task fertig',
       description: 'Ein Terminal-Befehl im Hintergrund wurde abgeschlossen.'
     },
+    inbox: {
+      label: 'Ergebnisse geplanter Jobs',
+      description: 'Ein geplanter Job ist fertig und sein Ergebnis liegt im Posteingang.'
+    },
     credits: {
       label: 'Credit-Alerts',
       description: 'Der Credit-Zugriff wird pausiert oder wiederhergestellt.'
@@ -68,5 +72,7 @@ export const deNotifications = {
   completionSoundTitle: 'Abschluss-Sound',
   completionSoundDesc:
     'Wird abgespielt, wenn ein Agent-Turn endet. Wählen Sie eine Vorlage aus und hören Sie sie hier an.',
-  completionSoundPreview: 'Vorschau'
+  completionSoundPreview: 'Vorschau',
+  completionSoundVolumeTitle: 'Lautstärke des Abschluss-Sounds',
+  completionSoundVolumeDesc: 'Steuert die Lautstärke des Abschluss-Sounds am Ende eines Agent-Turns.'
 }

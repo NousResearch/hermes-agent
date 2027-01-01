@@ -79,7 +79,7 @@ export const MessageLine = memo(function MessageLine({
   // One blank line above this block iff it opens a new visual group relative
   // to the block directly above it (`prev`) — the flex-grouping rule. Applied
   // intrinsically on each *rendered* element (not via an outer wrapper) so a
-  // block that renders nothing — e.g. a tool trail hidden by /details — emits
+  // block that renders nothing — e.g. a tool trail hidden by /verbose details — emits
   // no floating gap. Streaming-safe: the gap is derived from the stable
   // predecessor, never this block's own live content. See domain/blockLayout.
   const leadGap = hasLeadGap(prev, msg)

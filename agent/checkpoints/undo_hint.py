@@ -24,8 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-# Pinned name: these lines stay under `hermes logs --component tools`.
-logger = logging.getLogger("tools.checkpoint_undo_hint")
+logger = logging.getLogger(__name__)
 
 _MAX_NAMED_FILES = 8
 
@@ -106,7 +105,7 @@ def undo_changed_files(mgr, cwd: str, since, *, task_id: Optional[str] = "defaul
     try:
         if task_id is not None and mgr.unsupported_backend_reason(task_id):
             return []
-        abs_dir = str(cm._normalize_path(cwd))
+        abs_dir = mgr.checkpoint_dir_for(cwd)
         tree = _span_base_tree(mgr, abs_dir, since_ts)
         return (_changed_files(abs_dir, tree) or []) if tree else []
     except Exception as exc:  # health: allow BLE001 -- an advisory line must never fail the /undo it follows
@@ -138,7 +137,7 @@ def checkpoint_taken_at(cwd: str, commit: str) -> Optional[tuple[float, bool]]:
     from agent.checkpoints import manager as cm
 
     store = cm._store_path()
-    if not commit or not (store / "HEAD").exists():
+    if cm._validate_commit_hash(commit) or not (store / "HEAD").exists():
         return None
     ok, out, _ = cm._run_git(["log", "-1", "--format=%at%x00%B", commit], store, str(cm._normalize_path(cwd)),
                              allowed_returncodes={128})
@@ -172,7 +171,8 @@ def rollback_rewinds_newest_turn(history: list, user_indices: list[int], taken) 
         return bool(user_indices)
     when, exact = taken
     stamps = [_epoch(m.get("timestamp")) for m in history[user_indices[-1]:]
-              if isinstance(m, dict) and not is_compaction_summary_message(m)]
+              if isinstance(m, dict) and m.get("display_kind") not in ("model_switch", "personality_switch")
+              and not is_compaction_summary_message(m)]
     known = [s for s in stamps if s is not None]
     if not stamps or len(known) != len(stamps):
         return True

@@ -8,16 +8,20 @@ import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-me
 import { resetInFlightTurnJournalStateForTests } from '@/lib/inflight-turn-journal'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
+  $awaitingResponse,
+  $busy,
   $messages,
+  $turnStartedAt,
   _resetSessionOwnerHintsForTests,
   setActiveSessionId,
   setAwaitingResponse,
   setBusy,
   setMessages,
   setSelectedStoredSessionId,
-  setSessions
+  setSessions,
+  setTurnStartedAt
 } from '@/store/session'
-import { clearAllSessionStates } from '@/store/session-states'
+import { $sessionStates, clearAllSessionStates } from '@/store/session-states'
 import type { SessionMessage, SessionResumeResult } from '@/types/hermes'
 
 import { handleMessageStreamEvent } from './use-message-stream/gateway-event/message-stream'
@@ -271,6 +275,96 @@ it('shows the whole reply in a watch window when its message.complete lands whil
   }
 })
 
+// The resume leaves the oldest compacted rows out past its byte budget and flags the first
+// row it kept; only the paged history can reach the rest (#175033).
+it.each([
+  ['reads the paged history', false, ['U1 warm up', 'U2 across a drop']],
+  ['keeps the cut snapshot when that read fails', true, ['U2 across a drop']]
+] as const)('a watch window whose snapshot lost its oldest rows %s', async (_label, restFails, prompts) => {
+  const [first, ...rest] = committed.slice(2)
+  windowKind.watch = true
+  Object.assign(resumedIdle, { messages: [{ ...first, archived_truncated: true }, ...rest], messages_omitted: false })
+  setMessages([])
+  const read = vi.mocked(getLatestSessionMessages)
+  restFails
+    ? read.mockRejectedValue(new Error('rest unavailable'))
+    : read.mockResolvedValue({ session_id: storedId, messages: committed })
+
+  try {
+    const hook = mount()
+
+    await act(async () => {
+      await hook.result.current.resumeSession(storedId, true)
+    })
+
+    const shown = $messages.get()
+    expect(shown.filter(message => message.role === 'user').map(chatMessageText)).toEqual(prompts)
+    expect(answers(shown).at(-1)).toBe('A2inarratingA2answeracrossthedrop')
+  } finally {
+    windowKind.watch = false
+    Object.assign(resumedIdle, { messages: [], messages_omitted: true })
+  }
+})
+
+// The gateway attaches the viewer before its awaited reads, so a settle can land
+// while `session.resume` is still out. Its stale `running: true` snapshot must not
+// resurrect the finished chat (Greptile on #174420).
+it('keeps a finished chat idle when message.complete lands while session.resume is in flight', async () => {
+  vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: committed })
+  resumedIdle.running = true
+
+  try {
+    const hook = mount(viewBinding => {
+      expect(viewBinding.current).toBeNull()
+      completeOnNewSocket(viewBinding)
+    })
+
+    await act(async () => {
+      await hook.result.current.resumeSession(storedId, true)
+    })
+
+    expect($busy.get()).toBe(false)
+    expect($sessionStates.get()[runtimeId]).toMatchObject({ busy: false })
+  } finally {
+    resumedIdle.running = false
+  }
+})
+
+// Same window, idle `session.info` instead: an identified idle answer settles the
+// turn even though the resume has not bound the view yet.
+it('keeps a finished chat idle when idle session.info lands while session.resume is in flight', async () => {
+  const { renderMessageStream } = await import('./use-message-stream/test-harness')
+  vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: committed })
+  resumedIdle.running = true
+
+  const stream = renderMessageStream(null, {
+    states: new Map([[runtimeId, { busy: true, messages: streamingView, storedSessionId: storedId } as never]])
+  })
+
+  try {
+    const hook = mount(viewBinding => {
+      expect(viewBinding.current).toBeNull()
+      act(() => {
+        stream.handleEvent({
+          payload: { execution_generation: 2, running: false, stored_session_id: storedId },
+          session_id: runtimeId,
+          type: 'session.info'
+        })
+      })
+    })
+
+    await act(async () => {
+      await hook.result.current.resumeSession(storedId, true)
+    })
+
+    expect($busy.get()).toBe(false)
+    expect($sessionStates.get()[runtimeId]).toMatchObject({ busy: false })
+  } finally {
+    resumedIdle.running = false
+    cleanup()
+  }
+})
+
 it('reads the page once when the resume still reports the turn running', async () => {
   vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: beforeCommit })
   resumedIdle.running = true
@@ -306,4 +400,384 @@ it('paints the resume snapshot over an older prefetch page while the turn still 
   } finally {
     Object.assign(resumedIdle, { running: false, messages: [], messages_omitted: true })
   }
+})
+
+// #159809: mid-turn WS drop (code 1005) while a mounted session view holds stale
+// pre-disconnect busy state; the turn completes server-side while detached,
+// keeping the same parked runtime id. Both cold `session.resume` and warm
+// `session.activate` returning `running: false` must clear busy/timer and show
+// the committed final reply (while still preserving a new turn started mid-RPC).
+it.each(['warm', 'cold'] as const)(
+  'clears stale pre-drop running state and timer on %s reconnect resume when server reports running:false (#159809)',
+  async mode => {
+    vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: committed })
+
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'session.activate' || method === 'session.resume') {
+        return {
+          ...resumedIdle,
+          info: { running: false },
+          running: false
+        }
+      }
+
+      return {}
+    })
+
+    let cacheRef!: ReturnType<typeof useSessionStateCache>
+
+    const hook = renderHook(() => {
+      const busyRef = useRef(true)
+      useRef(new QueryClient())
+
+      const cache = useSessionStateCache({
+        activeSessionId: mode === 'warm' ? runtimeId : null,
+        selectedStoredSessionId: storedId,
+        busyRef,
+        setMessages,
+        setBusy,
+        setAwaitingResponse
+      })
+
+      cacheRef = cache
+
+      return useSessionActions({
+        ...cache,
+        activeSessionId: mode === 'warm' ? runtimeId : null,
+        selectedStoredSessionId: storedId,
+        busyRef,
+        creatingSessionRef: useRef(false),
+        getRouteToken: () => 'drop',
+        getRoutedStoredSessionId: () => storedId,
+        navigate: vi.fn(),
+        requestGateway: requestGateway as never,
+        routedSessionId: storedId
+      })
+    })
+
+    // Seed the stale pre-disconnect mid-turn state (busy:true, turnStartedAt:10_000, turnLive:true).
+    act(() => {
+      setBusy(true)
+      setAwaitingResponse(true)
+      setTurnStartedAt(10_000)
+
+      if (mode === 'warm') {
+        setActiveSessionId(runtimeId)
+        cacheRef.activeSessionIdRef.current = runtimeId
+        cacheRef.runtimeIdByStoredSessionIdRef.current.set(storedId, runtimeId)
+      }
+
+      cacheRef.updateSessionState(
+        runtimeId,
+        state => ({
+          ...state,
+          awaitingResponse: true,
+          busy: true,
+          messages: streamingView,
+          streamId: 'assistant-stream-d',
+          turnLive: true,
+          turnStartedAt: 10_000
+        }),
+        storedId
+      )
+
+      if (mode === 'cold') {
+        // Mirror invalidateRuntimeBindings() on reconnect while stale runtime state stays cached.
+        cacheRef.runtimeIdByStoredSessionIdRef.current.delete(storedId)
+      }
+    })
+
+    await act(async () => {
+      await hook.result.current.resumeSession(storedId, true)
+    })
+
+    expect(requestGateway).toHaveBeenCalledWith(
+      mode === 'warm' ? 'session.activate' : 'session.resume',
+      expect.any(Object)
+    )
+    expect($busy.get()).toBe(false)
+    expect($awaitingResponse.get()).toBe(false)
+    expect($turnStartedAt.get()).toBeNull()
+    expect($sessionStates.get()[runtimeId]).toMatchObject({
+      awaitingResponse: false,
+      busy: false,
+      turnLive: false,
+      turnStartedAt: null
+    })
+    expect(answers($messages.get())).toEqual(['A1firstanswer', 'A2inarratingA2answeracrossthedrop'])
+  }
+)
+
+it('keeps a replay gap idle when message.complete lands during the post-attach read', async () => {
+  resumedIdle.running = true
+  try {
+    vi.mocked(getLatestSessionMessages).mockImplementationOnce(async () => {
+      completeOnNewSocket({ current: null })
+
+      return { session_id: storedId, messages: committed }
+    })
+    const hook = mount()
+
+    await act(async () => {
+      await hook.result.current.resumeSession(storedId, true, undefined, { authoritativeSnapshot: true })
+    })
+
+    expect(answers($messages.get())).toContain('A2inarratingA2answeracrossthedrop')
+    expect($sessionStates.get()[runtimeId]).toMatchObject({ busy: false, turnLive: false, awaitingResponse: false })
+  } finally {
+    resumedIdle.running = false
+  }
+})
+
+it('recovers a canonical replay gap with omit_messages: true and a post-barrier REST tail page', async () => {
+  const order: string[] = []
+  const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (method !== 'session.resume') {
+      return {}
+    }
+
+    order.push('resume')
+    expect(params).toMatchObject({
+      defer_history: true,
+      omit_messages: true,
+      session_id: storedId
+    })
+
+    return resumedIdle
+  })
+
+  vi.mocked(getLatestSessionMessages).mockImplementationOnce(async () => {
+    order.push('rest')
+
+    return {
+      messages: committed,
+      session_id: storedId,
+      total: committed.length
+    } as never
+  })
+
+  setMessages(streamingView)
+  setSessions([{ id: storedId, message_count: committed.length }] as never)
+
+  const hook = renderHook(() => {
+    const busyRef = useRef(false)
+    useRef(new QueryClient())
+
+    const cache = useSessionStateCache({
+      activeSessionId: null,
+      selectedStoredSessionId: storedId,
+      busyRef,
+      setMessages,
+      setBusy,
+      setAwaitingResponse
+    })
+
+    return useSessionActions({
+      ...cache,
+      activeSessionId: null,
+      selectedStoredSessionId: storedId,
+      busyRef,
+      creatingSessionRef: useRef(false),
+      getRouteToken: () => 'drop',
+      getRoutedStoredSessionId: () => storedId,
+      navigate: vi.fn(),
+      requestGateway: requestGateway as never,
+      routedSessionId: storedId
+    })
+  })
+
+  await act(async () => {
+    await hook.result.current.resumeSession(storedId, true, undefined, { authoritativeSnapshot: true })
+  })
+
+  expect(order).toEqual(['resume', 'rest'])
+  expect(JSON.stringify($messages.get())).toContain('A2 answer across the drop')
+})
+
+it('preserves concurrent view updates and keeps the in-flight journal unread when replay-gap REST fails', async () => {
+  const optimistic: ChatMessage = {
+    id: 'user-during-gap',
+    parts: [{ type: 'text', text: 'sent while reattaching' }],
+    pending: true,
+    role: 'user'
+  }
+  let resolveRest!: (value: { messages: SessionMessage[]; session_id: string; total: number }) => void
+  const restPromise = new Promise<{ messages: SessionMessage[]; session_id: string; total: number }>(
+    resolve => (resolveRest = resolve)
+  )
+
+  const requestGateway = vi.fn(async (method: string) => (method === 'session.resume' ? resumedIdle : {}))
+  vi.mocked(getLatestSessionMessages).mockReturnValueOnce(restPromise as never)
+
+  setMessages(streamingView)
+  setSessions([{ id: storedId, message_count: committed.length }] as never)
+
+  const hook = renderHook(() => {
+    const busyRef = useRef(false)
+    useRef(new QueryClient())
+    const cache = useSessionStateCache({
+      activeSessionId: null,
+      selectedStoredSessionId: storedId,
+      busyRef,
+      setMessages,
+      setBusy,
+      setAwaitingResponse
+    })
+
+    return useSessionActions({
+      ...cache,
+      activeSessionId: null,
+      selectedStoredSessionId: storedId,
+      busyRef,
+      creatingSessionRef: useRef(false),
+      getRouteToken: () => 'drop',
+      getRoutedStoredSessionId: () => storedId,
+      navigate: vi.fn(),
+      requestGateway: requestGateway as never,
+      routedSessionId: storedId
+    })
+  })
+
+  const resumePromise = hook.result.current.resumeSession(storedId, true, undefined, { authoritativeSnapshot: true })
+  await vi.waitFor(() => expect(getLatestSessionMessages).toHaveBeenCalledTimes(1))
+
+  // A view-side message lands while the post-barrier REST read is in flight.
+  act(() => {
+    setMessages([...$messages.get(), optimistic])
+  })
+  resolveRest({ messages: committed, session_id: storedId, total: committed.length })
+  await act(async () => {
+    await resumePromise
+  })
+
+  expect(JSON.stringify($messages.get())).toContain('A2 answer across the drop')
+  expect($messages.get()).toContainEqual(optimistic)
+
+  // When post-barrier REST fails, reread marks owner.replyUnread so finished journals are not wiped.
+  const { rereadPageAfterResumeBarrier } = await import('./use-session-actions/resume-barrier-reread')
+  vi.mocked(getLatestSessionMessages).mockRejectedValueOnce(new Error('rest unavailable'))
+  const failed = await rereadPageAfterResumeBarrier(
+    { messages: [], pending: [{ admission_id: 'a1', status: 'settled' }] as never, running: false },
+    null,
+    storedId,
+    undefined,
+    { authoritativeSnapshot: true, previousMessages: () => streamingView }
+  )
+
+  expect(failed.page).toBeNull()
+  expect(failed.owner?.replyUnread).toBe(true)
+})
+
+it('retains painted history across replay gaps larger than five REST pages', async () => {
+  const { extendRefreshPageToOverlap } = await import('@/app/chat/transcript-backfill-overlap')
+  const row = (id: number): ChatMessage => ({
+    id: `${id}-assistant`,
+    parts: [{ type: 'text', text: `row ${id}` }],
+    role: 'assistant',
+    rowId: id
+  })
+  const painted = Array.from({ length: 10 }, (_, idx) => row(idx + 1))
+  const newest = Array.from({ length: 120 }, (_, idx) => row(491 + idx))
+  const olderPages = [
+    Array.from({ length: 120 }, (_, idx) => row(371 + idx)),
+    Array.from({ length: 120 }, (_, idx) => row(251 + idx)),
+    Array.from({ length: 120 }, (_, idx) => row(131 + idx)),
+    Array.from({ length: 120 }, (_, idx) => row(11 + idx)),
+    Array.from({ length: 10 }, (_, idx) => row(1 + idx))
+  ]
+
+  let cappedIdx = 0
+  const capped = await extendRefreshPageToOverlap(newest, painted, async () => olderPages[cappedIdx++] ?? [])
+  expect(capped).toHaveLength(120)
+
+  let gapIdx = 0
+  const extended = await extendRefreshPageToOverlap(newest, painted, async () => olderPages[gapIdx++] ?? [], {
+    maxPages: Number.POSITIVE_INFINITY
+  })
+  expect(extended).toHaveLength(610)
+  expect(extended[0].rowId).toBe(1)
+  expect(extended.at(-1)?.rowId).toBe(610)
+})
+
+it('keeps a replay gap idle when error or idle session.info ends the turn during REST', async () => {
+  const { captureSettleWatermark, noteTurnSettled, settledRunning, turnSettledSince, turnSettledSinceAnyView } = await import(
+    './use-session-actions/settled-turns'
+  )
+  const { renderMessageStream } = await import('./use-message-stream/test-harness')
+
+  // Preserves prior paintedAt when an off-screen settle (error / idle session.info) lands later.
+  // Preserves prior paintedAt AND active fence even after 64+ unrelated background idle settles.
+  noteTurnSettled('rt-fence', true, 1000)
+  const resumeWatermark = captureSettleWatermark()
+  expect(turnSettledSinceAnyView('rt-fence', resumeWatermark)).toBe(false)
+  // An off-screen settle (error / idle session.info) still counts for a resume
+  // whose viewer is not bound yet.
+  noteTurnSettled('rt-fence', false)
+  for (let i = 0; i < 70; i += 1) {
+    noteTurnSettled(`bg-session-${i}`, false)
+  }
+  expect(turnSettledSinceAnyView('rt-fence', resumeWatermark)).toBe(true)
+  expect(turnSettledSince('rt-fence', 1000)).toBe(true)
+  const completedDuringResume = () => turnSettledSinceAnyView('rt-fence', resumeWatermark)
+  expect(settledRunning(completedDuringResume, false, true)).toBe(false)
+  expect(settledRunning(completedDuringResume, true, true)).toBe(true)
+
+  // Real `error` event and identified idle `session.info` (carrying execution_generation) advance the fence;
+  // an unidentified legacy idle `session.info` (no execution_generation) must not override resumed running: true.
+  for (const scenario of [
+    { expectedBusy: false, initial: { awaitingResponse: true, busy: true, turnLive: true }, terminal: { type: 'error' as const, payload: { message: 'provider timeout' } } },
+    { expectedBusy: false, initial: { awaitingResponse: true, busy: true, turnLive: true }, terminal: { type: 'session.info' as const, payload: { execution_generation: 2, running: false, stored_session_id: storedId } } },
+    { expectedBusy: false, initial: { awaitingResponse: false, busy: false, turnLive: false }, terminal: { type: 'session.info' as const, payload: { execution_generation: 2, running: false, stored_session_id: storedId } } },
+    { expectedBusy: true, initial: { awaitingResponse: false, busy: false, turnLive: false }, terminal: { type: 'session.info' as const, payload: { running: false, stored_session_id: storedId } } }
+  ]) {
+    const stream = renderMessageStream(null, {
+      states: new Map([
+        [
+          runtimeId,
+          {
+            ...scenario.initial,
+            messages: streamingView,
+            storedSessionId: storedId
+          } as never
+        ]
+      ])
+    })
+    resumedIdle.running = true
+    try {
+      vi.mocked(getLatestSessionMessages).mockImplementationOnce(async () => {
+        act(() => {
+          stream.handleEvent({ session_id: runtimeId, ...scenario.terminal })
+        })
+
+        return { session_id: storedId, messages: committed }
+      })
+      const hook = mount()
+
+      await act(async () => {
+        await hook.result.current.resumeSession(storedId, true, undefined, { authoritativeSnapshot: true })
+      })
+
+      expect($sessionStates.get()[runtimeId]).toMatchObject({ busy: scenario.expectedBusy })
+    } finally {
+      resumedIdle.running = false
+      cleanup()
+    }
+  }
+})
+
+it('propagates older-page overlap read failures during replay-gap recovery instead of dropping painted history', async () => {
+  const { extendRefreshPageToOverlap } = await import('@/app/chat/transcript-backfill-overlap')
+  const painted: ChatMessage[] = [{ id: '1-user', parts: [{ type: 'text', text: 'first' }], role: 'user', rowId: 1 }]
+  const newest: ChatMessage[] = [{ id: '200-assistant', parts: [{ type: 'text', text: 'latest' }], role: 'assistant', rowId: 200 }]
+
+  await expect(
+    extendRefreshPageToOverlap(
+      newest,
+      painted,
+      async () => {
+        throw new Error('older page network error')
+      },
+      { maxPages: Number.POSITIVE_INFINITY, propagateError: true }
+    )
+  ).rejects.toThrow('older page network error')
 })

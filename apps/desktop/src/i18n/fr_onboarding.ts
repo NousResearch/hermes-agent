@@ -15,6 +15,11 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   haveApiKey: 'Vous avez une clé API ?',
   chooseLater: 'Je choisirai un fournisseur plus tard',
   recommended: 'Recommandé',
+  otherProvider: {
+    title: provider => `${provider} est inutilisable pour le moment`,
+    message: other => `${other} est toujours connecté. Choisissez l’un de ses modèles pour continuer à discuter.`,
+    chooseModel: 'Choisir un modèle'
+  },
   connected: 'Connecté',
   featuredPitch: 'Un abonnement, 300+ modèles de pointe — la méthode recommandée pour exécuter Hermes',
   fireworksPitch: 'API de modèles directe — modèles de pointe hébergés par Fireworks',
@@ -79,22 +84,56 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   signInWith: provider => `Se connecter avec ${provider}`,
   openedBrowser: provider => `Nous avons ouvert ${provider} dans votre navigateur.`,
   authorizeThere: 'Autorisez Hermes là-bas.',
-  copyAuthCode: "Copiez le code d'autorisation et collez-le ci-dessous.",
-  pasteAuthCode: "Coller le code d'autorisation",
+  copyAuthCode: "Si le navigateur ne revient pas ici automatiquement, copiez le code d'autorisation ou l'URL de rappel complète depuis la barre d'adresse du navigateur et collez-la ci-dessous.",
+  pasteAuthCode: "Coller le code d'autorisation ou l'URL de rappel",
   reopenAuthPage: "Rouvrir la page d'autorisation",
   waitingAuthorize: 'En attente de votre autorisation...',
+  runOnMachine: machine => `Exécutez-la sur ${machine}, pas sur cet ordinateur.`,
   externalPending: provider =>
     `${provider} se connecte via sa propre CLI. Exécutez cette commande dans un terminal, puis revenez et choisissez « Je me suis connecté » :`,
+  qwenOAuthDiscontinued:
+    'La connexion OAuth de Qwen a été abandonnée. Exécutez cette commande dans un terminal, choisissez un fournisseur Qwen avec clé API, puis revenez et choisissez « Je me suis connecté » :',
   signedIn: 'Je me suis connecté',
   deviceCodeOpened: provider => `Nous avons ouvert ${provider} dans votre navigateur. Entrez ce code là-bas :`,
   reopenVerification: 'Rouvrir la page de vérification',
   copy: 'Copier',
   defaultModel: 'Modèle par défaut',
+  defaultReadyDesc: 'Vous pouvez modifier votre modèle par défaut maintenant ou à tout moment depuis le compositeur.',
+  defaultUnchangedDesc: "Votre modèle par défaut n'a pas été modifié. Les nouveaux modèles sont prêts dans le sélecteur.",
   freeTier: 'Gratuit',
   pro: 'Pro',
   free: 'Gratuit',
   price: (input, output) => `${input} entrant / ${output} sortant par Mtok`,
   change: 'Modifier',
   startChatting: 'Commencer',
-  docs: provider => `Documentation ${provider}`
+  docs: provider => `Documentation ${provider}`,
+  cliSignIn: {
+    intro: "Votre navigateur ouvre la page de connexion. Validez-la, Hermes s'occupe du reste.",
+    runYourself: 'Vous préférez le terminal ? Lancez la commande vous-même',
+    starting: 'Ouverture de la page de connexion…',
+    opened:
+      'La page de connexion est ouverte dans votre navigateur. Validez-la et la suite se fait toute seule. Si la page affiche plutôt un code, collez-le ci-dessous.',
+    startButton: 'Ouvrir la page de connexion',
+    rowSubtitle: 'Connexion dans votre navigateur',
+    codeLabel: 'Code de la page de connexion',
+    codePlaceholder: 'Collez le code',
+    reopen: 'Rouvrir la page de connexion',
+    waiting: 'En attente de la fin dans le navigateur…',
+    accountAddedTitle: 'Compte ajouté',
+    signedInAgainTitle: 'Connecté',
+    accountAdded: provider =>
+      `Un autre compte ${provider} a été ajouté. Hermes passe au suivant quand un compte atteint la limite de son forfait.`,
+    signedInAgain: provider => `Compte ${provider} reconnecté.`,
+    accountsTitle: 'Comptes',
+    accountsIntro: 'Hermes utilise un compte à la fois et passe au suivant quand il atteint la limite de son forfait.',
+    addAccount: provider => `Ajouter un autre compte ${provider}`,
+    stateActive: "En cours d'utilisation",
+    stateReady: 'Prêt',
+    stateSignedOut: 'Déconnecté',
+    stateRateLimited: time => `Limite du forfait atteinte · de retour à ${time}`,
+    signInAgain: 'Se reconnecter',
+    remove: label => `Retirer ${label}`,
+    removeDetail:
+      "Hermes n'utilise plus ce compte et oublie sa connexion sur cet ordinateur. Le compte lui-même n'est pas modifié."
+  }
 }

@@ -384,6 +384,93 @@ class TestRealProfileCdpLaunch:
             assert running is not None and not stopped
             assert (copy_dir / ".hermes-snapshot-complete").exists()
 
+    @pytest.mark.parametrize(("survivors", "other_holder"), [(0, False), (20, False), (0, True)])
+    def test_attaching_to_a_copy_whose_cookies_chrome_deleted_reports_signed_out(
+            self, tmp_path, monkeypatch, survivors, other_holder):
+        """A copy-browser that outlived the Hermes process that started it is checked on attach too, against the
+        cookie count saved beside the copy when it was made (this process never ran the snapshot). A purged copy
+        is refused and loses its done marker; one that kept its cookies is served. A browser another live Hermes
+        process holds is refused to this process but left running."""
+        import subprocess
+        import sqlite3
+        import threading
+        import time
+        from contextlib import closing
+        from websockets.sync.server import serve
+
+        copy_dir = tmp_path / "copy"
+        (copy_dir / "Default" / "Network").mkdir(parents=True)
+        (copy_dir / ".hermes-snapshot-complete").write_text("Default", encoding="utf-8")
+        (copy_dir / ".hermes-copied-cookies").write_text("20", encoding="utf-8")
+        (copy_dir / "DevToolsActivePort").write_text("41000\n/devtools/browser/x\n", encoding="utf-8")
+        future = int((time.time() + 11644473600 + 86400) * 1_000_000)
+        with closing(sqlite3.connect(copy_dir / "Default" / "Network" / "Cookies")) as con, con:
+            con.execute("CREATE TABLE cookies (host_key TEXT, name TEXT, expires_utc INTEGER)")
+            con.executemany("INSERT INTO cookies VALUES (?, ?, ?)",
+                            [(f".site{i}.example", "auth", future) for i in range(3)])  # a different count: the saved one rules
+
+        def devtools(ws):
+            for raw in ws:
+                msg = json.loads(raw)
+                if msg.get("method") == "Storage.getCookies":
+                    ws.send(json.dumps({"id": msg["id"], "result": {
+                        "cookies": [{"name": "auth", "domain": f".site{i}.example"} for i in range(survivors)]}}))
+
+        server = serve(devtools, "127.0.0.1", 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.socket.getsockname()[1]
+        (copy_dir / "DevToolsActivePort").write_text(f"{port}\n/devtools/browser/x\n", encoding="utf-8")
+        from browser import launcher_holders as holders
+
+        records = tmp_path / "records"
+        records.mkdir()
+        monkeypatch.setattr(launcher, "_shared_state_dir", lambda _udd: records)
+        stopped = []
+        monkeypatch.setattr(launcher, "_terminate", lambda pid, start, proc: stopped.append(pid))
+        chrome = subprocess.Popen([*_SLEEPER, f"--user-data-dir={copy_dir}"])  # the survivor holding the copy
+        version = Mock()
+        version.json.return_value = {"webSocketDebuggerUrl": f"ws://127.0.0.1:{port}/devtools/browser/x"}
+        try:
+            if os.name == "posix":
+                import socket
+                os.symlink(f"{socket.gethostname()}-{chrome.pid}", copy_dir / "SingletonLock")
+            browser = launcher._make_browser(rp.real_profile_key(), port, "/devtools/browser/x", pid=chrome.pid,
+                                             start_time=launcher._start_time(chrome.pid), user_data_dir=str(copy_dir),
+                                             owned=True, ephemeral=False, home_key="test")
+            launcher._write_record(browser)
+            record = launcher._record_path(browser)
+            assert record.is_file()
+            if other_holder:
+                # Represent a separate live process by the stand-in's PID; write a real lease for it.
+                holders._lease_path(record, chrome.pid).write_text(json.dumps({
+                    "holder_pid": chrome.pid, "holder_start_time": browser.start_time,
+                    "pid": chrome.pid, "start_time": browser.start_time,
+                    "user_data_dir": str(copy_dir), "ns": holders.ns_identity(),
+                }), encoding="utf-8")
+            with patch.object(bs_cloud, "browser_section", return_value={"use_real_profile": True}), \
+                 patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
+                 patch("hermes_cli.browser_connect.real_profile_copy_dir", return_value=str(copy_dir)), \
+                 patch("hermes_cli.browser_connect.chromium_executable", return_value="/usr/bin/chrome"), \
+                 patch("hermes_cli.browser_connect.snapshot_real_profile", return_value=(None, "boom")) as snapshot, \
+                 patch("requests.get", return_value=version):
+                cdp, err = rp.real_profile_cdp()
+            running = launcher.get_browser(rp.real_profile_key())  # while the stand-in still runs
+        finally:
+            chrome.kill()
+            chrome.wait(timeout=30)
+            server.shutdown()
+        snapshot.assert_not_called()
+        if survivors:
+            assert (cdp, err) == (f"ws://127.0.0.1:{port}/devtools/browser/x", None)
+            assert running is not None and running.owned is False
+            assert (copy_dir / ".hermes-snapshot-complete").exists() and not stopped
+        else:
+            assert cdp is None and err and "deleted the copied cookies" in err and "0 of 20 left" in err
+            assert running is None and not (copy_dir / ".hermes-snapshot-complete").exists()
+            assert not holders._lease_path(record, os.getpid()).exists()
+            assert stopped == ([] if other_holder else [chrome.pid])
+            assert record.exists() == other_holder
+
     @pytest.mark.platforms("posix")
     @pytest.mark.parametrize("live_browser_id", ["/devtools/browser/x", "/devtools/browser/other"])
     def test_reattaches_to_surviving_chrome_instead_of_overlaying_its_profile(self, tmp_path, live_browser_id):

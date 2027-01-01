@@ -704,9 +704,30 @@ def _start_shared(key: str, executable: str, udd: str, home_key: str, prepare, v
                     _discard_fresh_launch(key, launched)
                     return None, refused
             return launched, err
+        if verify is not None:
+            try:
+                refused = verify(attached)
+            except BaseException:  # re-raised: an interrupted verify must not leave this hold behind
+                _release_attached(attached, stop=False)
+                raise
+            if refused:
+                _release_attached(attached, stop=True)
+                return None, refused
         with _lock:  # registered under the lock too: another key's stop must see this key as its heir
             _browsers[key] = attached
     return attached, None
+
+
+def _release_attached(browser: LaunchedBrowser, *, stop: bool) -> None:
+    """Let go of an attached ``browser`` that was never registered, inside the records lock :func:`_start_shared`
+    holds (``stop_browser`` would take it again). It is stopped only by its last holder (:func:`_last_holder_out`);
+    another process's, a foreign or a human's browser is left running."""
+    record = _record_path(browser)
+    if record is None or _heir_key(browser) is not None:  # no hold of ours on record, or another key keeps it
+        return
+    if _last_holder_out(record, browser) and stop:
+        _terminate(browser.pid, browser.start_time, None)
+        record.unlink(missing_ok=True)
 
 
 def launch_chromium(key: str, *, executable: Optional[str] = None, user_data_dir: Optional[str] = None,
@@ -725,8 +746,8 @@ def launch_chromium(key: str, *, executable: Optional[str] = None, user_data_dir
     right before a fresh launch, inside the same cross-process step, never when attaching: a profile copy
     written there can neither race another process's copy nor land under a browser that just came up; a
     message it returns is the launch's error, as is. ``verify`` (a persistent dir only) checks a fresh launch
-    in that same step, before another process can attach; a message it returns stops that browser and is the
-    launch's error."""
+    or an attached browser in that same step, before another process can attach; a message it returns is the
+    launch's error, and stops that browser unless another Hermes process holds it (or Hermes did not start it)."""
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
     from hermes_constants import hermes_home_key
     if (refused := run_elsewhere_refusal()) is not None:  # that backend writes browser.executable_path

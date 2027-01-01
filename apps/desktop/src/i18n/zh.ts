@@ -303,9 +303,9 @@ export const zhOverrides = {
       message: (count: number) => `Hermes 在 config.yaml 中发现 ${count} 个问题。修复前这些设置可能会被忽略。`
     },
     errors: {
-      elevenLabsNeedsKey: 'ElevenLabs STT 需要 ELEVENLABS_API_KEY。',
+      elevenLabsNeedsKey: '语音输入需要 ElevenLabs API 密钥。请在设置中添加密钥。',
       noSttProvider: '此智能体没有可用的语音转文字提供商。请在 设置 → 语音 中选择一个。',
-      elevenLabsRejectedKey: 'ElevenLabs 拒绝了该 API key (401)。',
+      elevenLabsRejectedKey: 'ElevenLabs 未接受你的 API 密钥。请在设置中更新密钥后重试。',
       diskFull: '磁盘已满 — 请腾出一些空间后再试。',
       gatewayAuthFailed: '网关认证失败 — 请检查你的 API_SERVER_KEY。',
       methodNotAllowed: '桌面后端拒绝了该请求 (405 Method Not Allowed)。请尝试重启 Hermes Desktop。',
@@ -313,8 +313,8 @@ export const zhOverrides = {
       tooLarge: '错误信息过大，无法显示。',
       errorPage: (status: null | number) =>
         status === null ? '服务器返回了错误。请重试。' : `服务器返回了错误 (${status})。请重试。`,
-      openaiRejectedApiKey: 'OpenAI 拒绝了该 API key。',
-      openaiTtsNeedsKey: 'OpenAI TTS 需要 VOICE_TOOLS_OPENAI_KEY 或 OPENAI_API_KEY。',
+      openaiRejectedApiKey: 'OpenAI 未接受你的 API 密钥。请在设置中更新密钥后重试。',
+      openaiTtsNeedsKey: '语音合成需要 OpenAI API 密钥。请在设置中添加密钥。',
       codeSkewRestartRequired: '更新后此后端仍在运行旧代码。请重启以加载新代码。',
       gatewayNoReply: 'Hermes 响应时间过长，可能正忙。请稍后重试。',
       gatewayDisconnected: '与 Hermes 的连接已断开。它会自动重新连接；请稍后重试。',

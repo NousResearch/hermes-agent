@@ -89,6 +89,9 @@ class FakeTree:
     def command(self, *args, **kwargs):
         return lambda fn: fn
 
+    def context_menu(self, *, name):
+        return lambda fn: fn
+
     def get_commands(self, *args, **kwargs):
         return list(self._commands)
 

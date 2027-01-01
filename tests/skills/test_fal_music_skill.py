@@ -24,6 +24,8 @@ DECLARED = {
     "lyria3-pro": {"prompt", "negative_prompt", "image_url"},
     "lyria3.5": {"prompt", "negative_prompt", "image_url"},
     # Mureka entries captured 2026-10-31.
+    "mureka-9.6": {"prompt", "lyrics", "duration", "vocal_id", "reference_id", "melody_id", "styles", "gender",
+                   "enable_safety_checker", "output_format", "num_outputs"},  # captured 2026-12-31
     "mureka-9.5": {"prompt", "lyrics", "duration", "vocal_id", "reference_id", "melody_id", "styles", "gender",
                    "enable_safety_checker"},
     "mureka-9": {"prompt", "lyrics", "vocal_id", "reference_id", "melody_id", "styles", "gender",

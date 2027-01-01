@@ -150,6 +150,11 @@ MODELS: dict[str, dict[str, Any]] = {
         "kind": "music clips, newest Lyria", "lyrics": False,
         "notes": "Google Lyria 3.5 (fal, Sep 2026). Prompt only: negative prompts are declared but documented as unsupported, so they are not sent.",
     },
+    "mureka-9.6": {
+        "endpoint": "mureka/v9.6/generate/song", "build": _mureka_song, "duration": (120, 300), "ext": "mp3",
+        "kind": "full songs from lyrics or a prompt", "lyrics": True,
+        "notes": "Newest Mureka (fal, Dec 2026), same price as 9.5: $0.15 per song with --lyrics, $0.50 prompt-only. --duration 120-300 s, else model-decided.",
+    },
     "mureka-9.5": {
         "endpoint": "mureka/v9.5/generate/song", "build": _mureka_song, "duration": (120, 300), "ext": "mp3",
         "kind": "full songs from lyrics or a prompt", "lyrics": True,

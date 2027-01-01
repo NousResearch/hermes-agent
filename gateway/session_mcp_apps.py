@@ -14,6 +14,7 @@ from functools import partial
 
 from gateway.session_busy_controls import authorize
 from gateway.session_context import clear_session_vars, set_session_vars
+from gateway.session_llm_oneshot import DeferredReply
 from persistence.core.errors import AuthorityRefusal
 from tools.mcp import app_host
 
@@ -59,7 +60,9 @@ async def _rpc(connection, verb, capability, ref, params):
         raise AuthorityRefusal('not_found')
     session_key = str(getattr(live, 'route', '') or '')
     platform = live.source.platform.value if live.source is not None else 'local'
-    return await asyncio.to_thread(_run, verb, live.mcp_view_key, session_key, platform, request)
+    work = partial(_run, verb, live.mcp_view_key, session_key, platform, request)
+    # A tool call can wait for an approval whose answer arrives on this same socket, so it must not hold the queue.
+    return DeferredReply(work) if verb == 'call_tool' else await asyncio.to_thread(work)
 
 
 def _run(verb, view_key, session_key, platform, request):

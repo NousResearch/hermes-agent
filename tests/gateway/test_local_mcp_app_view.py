@@ -21,6 +21,7 @@ from gateway.session import SessionSource
 from gateway.session_authority import LiveSession, SessionAuthority
 from gateway.session_context import session_is_messaging_surface
 from gateway.session_events import SessionEvents
+from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_local import LocalSessionAdapter
 from gateway.session_mcp_apps import McpAppRefusal
 from gateway.session_mutations import retire_live_sessions
@@ -110,7 +111,8 @@ def _call(authority, method, session_id, params):
     from gateway.session_mcp_apps import handlers
 
     ref = SimpleNamespace(profile_id="p", session_id=session_id)
-    return asyncio.run(handlers(_connection(authority))[method](ref, {"session_id": session_id, **params}))
+    result = asyncio.run(handlers(_connection(authority))[method](ref, {"session_id": session_id, **params}))
+    return result.work() if isinstance(result, DeferredReply) else result
 
 
 def test_gateway_turn_tool_complete_carries_the_view_and_the_authority_serves_it(hermes_home) -> None:

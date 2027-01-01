@@ -968,8 +968,8 @@ def _print_nonretryable_auth_guidance(
     api_error: Any = None,
 ) -> None:
     """Actionable guidance for a terminal auth / billing error."""
-    if _classified_context(classified).get("usage_window"):
-        return  # a plan limit's refusal line and limit panel are its guidance: no second copy, no portal fetch
+    if (context := _classified_context(classified)).get("usage_window") or context.get("gateway_budget"):
+        return  # a plan limit's refusal line (or a spent gateway budget's reply) is its guidance: no second copy
     from agent.conversation_loop import _print_billing_or_entitlement_guidance, _print_nous_entitlement_guidance
 
     if classified.reason == FailoverReason.billing and _print_billing_or_entitlement_guidance(
@@ -1204,8 +1204,8 @@ def nonretryable_client_error_result(
     else:
         agent._persist_session(messages, conversation_history)
     # Billing walls get the same structured recovery descriptor as the max-retries path
-    # so every surface renders one consistent signal.
-    if classified.reason == FailoverReason.billing:
+    # so every surface renders one consistent signal. A budget set on a gateway is not a credit balance: no top-up offer.
+    if classified.reason == FailoverReason.billing and not _classified_context(classified).get("gateway_budget"):
         return _billing_failure_result(
             classified=classified, summary=summary, messages=messages,
             api_call_count=api_call_count, provider=provider, base_url=base_url, model=model,

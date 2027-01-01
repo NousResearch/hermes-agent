@@ -327,6 +327,11 @@ _NONRETRYABLE_COPY: dict[str, str] = {
         "{label} rejected this request as malformed, so the model didn't answer. Start a clean "
         "session with /new or switch models with /model; if it keeps happening, run `hermes doctor`."
     ),
+    # Only a gateway's own budget (``error_context["gateway_budget"]``): every other billing wall has its own result.
+    FailoverReason.billing.value: (
+        "{label} says the budget for this key is used up, so the model didn't answer. The gateway sets this limit: "
+        "wait until it resets, ask whoever runs the gateway to raise it, or pick another model or provider with /model."
+    ),
     FailoverReason.role_alternation.value: (
         "{label} requires user and assistant turns to strictly alternate and rejected this "
         "conversation's shape. Start a clean session with /new or switch models with /model."

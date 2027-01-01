@@ -21,7 +21,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional, Dict, Any
 
-from hermes_cli.config_version_stamp import without_seeded_whisper
+from hermes_cli.config_version_stamp import without_seeded_nous_stt, without_seeded_whisper
 from tools.tool_backend_helpers import read_selection
 from utils import is_truthy_value
 from speech.transcription.settings import (
@@ -89,9 +89,12 @@ _IDLE_UNLOAD_CHECK_INTERVAL = 30  # seconds between idle checks
 
 # ---- Config helpers -----------------------------------------------------
 def runtime_stt_config(stt: dict) -> dict:
-    """*stt* as this machine runs it: a seeded Whisper `base` stays while Whisper is installed and TinyASR
+    """*stt* as this machine runs it, old defaults a migration has yet to unset left out. A seeded Whisper `base` stays while Whisper is installed and TinyASR
     can neither run nor be installed. Never save the result, or that fallback becomes a choice."""
     effective = without_seeded_whisper(stt)
+    local = without_seeded_nous_stt(effective)
+    if local is not effective:
+        return local  # only where TinyASR takes over
     if effective is stt or not _HAS_FASTER_WHISPER:
         return effective
     try:

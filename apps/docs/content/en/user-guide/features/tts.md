@@ -623,7 +623,7 @@ Hermes writes the incoming voice message to `{input_path}`, runs the command, an
 An **explicit** `stt.provider` selection (written in `config.yaml`, e.g. via `hermes tools`) is honored strictly — if that provider can't run, transcription fails with a clear error (`stt is configured to use <provider> (set via hermes tools), but <failure>. Run 'hermes tools' to change it.`) instead of silently switching engines. Note that `stt.provider: local` written in your config counts as an explicit selection.
 
 When **no provider has ever been selected**, Hermes uses a default that costs nothing extra:
-- **Local transcription** on your machine (or `HERMES_LOCAL_STT_COMMAND`, when you set one), signed in to Nous Portal or not
+- **Local transcription** on your machine (or `HERMES_LOCAL_STT_COMMAND`, when you set one), signed in to Nous Portal or not. Subscribers whose speech-to-text an older version had set to Nous move here once; `hermes config set stt.provider nous` goes back
 - **Where no local engine can run** → a local `whisper` CLI, or the Nous Subscription route if your plan includes speech-to-text
 - **An API key alone never selects a paid API.** A `GROQ_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `ELEVENLABS_API_KEY`, `DEEPINFRA_API_KEY` or `GEMINI_API_KEY` set for chat or TTS is not used for transcription until you pick that provider (`hermes tools` → Speech-to-Text, Desktop Voice settings, or `hermes config set stt.provider groq`).
 - **Nothing available** → Voice messages pass through with an accurate note to the user

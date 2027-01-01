@@ -20,7 +20,7 @@ from hermes_cli.web_routers.save_gate import SAVE_GATE
 from agent.secret_scope import refresh_installed_secret_scope
 from hermes_constants import get_hermes_home
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, ConfigLockedError, refusing_locked_omissions
-from hermes_cli.config_version_stamp import settle_form_whisper, shown_config
+from hermes_cli.config_version_stamp import settle_form_stt, shown_config
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
     _denormalize_config_from_web, _normalize_config_for_web, _schema_with_dynamic_provider_options,
@@ -260,7 +260,7 @@ async def update_config(
                 _drop_carried_route_state(_normalize_root_model_keys(existing), merged)
                 _drop_gateway_flag_under_new_pick(existing, incoming, merged)
                 if not preserve_language:  # a language save echoes the raw record it read
-                    settle_form_whisper(merged, incoming, existing)
+                    settle_form_stt(merged, incoming, existing)
                 # Compare normalized approvals.mode across the in-memory
                 # documents, not config blocks and not cache re-reads: the page
                 # PUTs the defaulted GET record while disk holds sparse YAML (a

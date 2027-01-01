@@ -984,13 +984,19 @@ def test_of_two_packages_with_one_name_only_the_live_ones_login_is_used(homes: H
         assert load_pool("acme-plan").select() is None
 
 
-@pytest.mark.parametrize("kind", ["companion", "linked", "nested_folder", "bundled"])
+@pytest.mark.parametrize("kind", ["plain", "companion", "linked_companion", "linked", "nested_folder", "bundled"])
 def test_every_kind_of_package_runs_on_the_logins_it_saves(homes: Homes, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     code = _package("kind-plan")
-    if kind == "companion":
+    if kind == "plain":
+        homes.add_package("shop", code)
+    elif kind.endswith("companion"):
+        kit = homes.root / "plugins" / "kit"
+        if kind == "linked_companion":
+            (homes.root / "src" / "target").mkdir(parents=True)
+            kit.symlink_to(homes.root / "src" / "target", target_is_directory=True)
         homes.add_package("kit/route", code)
-        (homes.root / "plugins" / "kit" / "plugin.yaml").write_text("name: kit\nprovides_model_providers: [route]\n")
-        (homes.root / "plugins" / "kit" / "__init__.py").write_text("def register(ctx): pass\n")
+        (kit / "plugin.yaml").write_text("name: kit\nprovides_model_providers: [route]\n")
+        (kit / "__init__.py").write_text("def register(ctx): pass\n")
         config = yaml.safe_load((homes.root / "config.yaml").read_text())
         config["plugins"]["enabled"].append("kit")
         (homes.root / "config.yaml").write_text(yaml.safe_dump(config))
@@ -1004,8 +1010,11 @@ def test_every_kind_of_package_runs_on_the_logins_it_saves(homes: Homes, monkeyp
         monkeypatch.setattr("hermes_cli.plugins.get_bundled_plugins_dir", lambda: homes.root / "stock")
         monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", homes.root / "stock")
     homes.call("add", "at-1", via="kind-plan", kwargs={"label": "a"})
-    folder = {"companion": "kit/route", "linked": "target", "nested_folder": "deep", "bundled": "shelf"}[kind]
+    folder = {"plain": "shop", "companion": "kit/route", "linked_companion": "target/route", "linked": "target",
+              "nested_folder": "deep", "bundled": "shelf"}[kind]
     assert [row["published_by"] for row in homes.rows(homes.root, "kind-plan")] == [folder]
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        assert providers.publisher_folder("kind-plan") == folder
     assert _runtime_login(homes, "kind-plan") == "at-1"
 
 

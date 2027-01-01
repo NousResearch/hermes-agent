@@ -95,8 +95,9 @@ def _managed_config_signature():
 def poll_approval_modes(runner) -> None:
     """One change-watcher pass (its thread): for each served profile, one config signature read (its own
     and the administrator's); the mode is read only when that moved, and published only when the mode
-    changed. First sight seeds."""
-    from gateway.session_authorities import serving_authorities
+    changed. First sight seeds. A seeded profile with no viewer is not read: a repaint would reach
+    nobody, and a later attach reads the current mode in its snapshot."""
+    from gateway.session_authorities import has_viewer, serving_authorities
     from hermes_cli.config_backend import config_cache_version_or_none
     managed = _managed_config_signature()
     served = set()
@@ -104,6 +105,9 @@ def poll_approval_modes(runner) -> None:
         key = str(authority.profile_id)
         served.add(key)
         try:
+            with _lock:
+                if key in _seen and not has_viewer(authority):
+                    continue
             signature = (config_cache_version_or_none(Path(key) / 'config.yaml'), managed)
             with _lock:
                 seen = _seen.get(key)

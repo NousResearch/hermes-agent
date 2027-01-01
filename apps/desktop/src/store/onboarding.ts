@@ -524,11 +524,7 @@ async function fetchProviderDefaultModel(
   // Re-login to the provider already in use (expired OAuth grant), or adding/re-authing
   // any provider on an already-configured install: keep the user's current default model
   // untouched instead of swapping in the newly connected provider's recommended default.
-  const preserved = preservedDefaultFromOptions(
-    options,
-    matched,
-    Boolean(optionsConfig.preserveExistingDefault)
-  )
+  const preserved = preservedDefaultFromOptions(options, matched, Boolean(optionsConfig.preserveExistingDefault))
 
   if (preserved) {
     return preserved
@@ -756,7 +752,11 @@ export function requestDesktopOnboarding(reason = DEFAULT_ONBOARDING_REASON, own
   // provider picker over it; onboarding hands over to the picker
   // itself when the account fails.
   afterOnboardingSurfaceClear(() =>
-    patch({ reason: reason.trim() || DEFAULT_ONBOARDING_REASON, requested: true, targetScope: chatOnboardingScope(owner) })
+    patch({
+      reason: reason.trim() || DEFAULT_ONBOARDING_REASON,
+      requested: true,
+      targetScope: chatOnboardingScope(owner)
+    })
   )
 }
 

@@ -97,11 +97,7 @@ export function closedPageChatId({ machine, profile, tab, targetProfile }: Close
 }
 
 /** The Browser pages among `closing` join the closed-tab history. Call before they close. */
-export function rememberClosedPages(
-  profile: string,
-  tabs: readonly PreviewTab[],
-  closing: ReadonlySet<string>
-): void {
+export function rememberClosedPages(profile: string, tabs: readonly PreviewTab[], closing: ReadonlySet<string>): void {
   const tree = $layoutTree.get()
 
   tabs.forEach((tab, index) => {
@@ -138,7 +134,8 @@ export function adoptClosedPages(sessionId: string, isItsOwn: (page: ClosedPage)
 function isAtHome(page: ClosedPage): boolean {
   const { machine, profile, runtimeId, tab } = page
   const focused = $focusedStoredSessionId.get()
-  const front = focused === $selectedStoredSessionId.get() ? getRuntimeSessionOwner($activeSessionId.get() ?? '') : undefined
+  const front =
+    focused === $selectedStoredSessionId.get() ? getRuntimeSessionOwner($activeSessionId.get() ?? '') : undefined
 
   const here = isSessionOwnerRoute(front)
     ? front.connectionId

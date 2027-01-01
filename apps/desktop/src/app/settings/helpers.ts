@@ -347,7 +347,11 @@ const LEGACY_SPEECH_GATEWAY = 'tts.use_gateway'
 const CONFIG_TRUTHY = new Set(['true', '1', 'yes', 'on'])
 
 const speaksThroughNous = (config: HermesConfigRecord) =>
-  CONFIG_TRUTHY.has(String(getNested(config, LEGACY_SPEECH_GATEWAY) ?? '').trim().toLowerCase())
+  CONFIG_TRUTHY.has(
+    String(getNested(config, LEGACY_SPEECH_GATEWAY) ?? '')
+      .trim()
+      .toLowerCase()
+  )
 
 /** The value a Settings field shows. A quoted Reasoning Blocks value reads as the gateway's `_norm_bool`;
  *  the speech engine is the one that speaks. The config itself keeps what is stored. */

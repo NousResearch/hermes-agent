@@ -14,7 +14,10 @@ const disposers: Array<() => void> = []
 
 afterEach(() => {
   cleanup()
-  disposers.splice(0).reverse().forEach(dispose => dispose())
+  disposers
+    .splice(0)
+    .reverse()
+    .forEach(dispose => dispose())
   $boardSlug.set('')
   queryClient.clear()
 })
@@ -26,7 +29,9 @@ it('counts running and ready cards without reading the board', async () => {
   const rest = async <T,>(path: string, _opts?: PluginRestOptions): Promise<T> => {
     paths.push(path)
 
-    return (path.startsWith('/stats') ? { by_status: { done: 1_800, ready: 3, running: 2 } } : { latest_event_id: 1 }) as T
+    return (
+      path.startsWith('/stats') ? { by_status: { done: 1_800, ready: 3, running: 2 } } : { latest_event_id: 1 }
+    ) as T
   }
 
   const ctx = createPluginContext('kanban', dispose => disposers.push(dispose))

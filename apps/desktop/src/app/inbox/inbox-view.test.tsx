@@ -228,7 +228,17 @@ it("classic All Profiles leaves another agent's open tab alone when its same-id 
   vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (_, profile) => ({
     items:
       profile === 'work'
-        ? [{ delivered_at: 10, job_id: 'job', job_name: 'Digest', preview: '', running: false, session_id: id, unread: true }]
+        ? [
+            {
+              delivered_at: 10,
+              job_id: 'job',
+              job_name: 'Digest',
+              preview: '',
+              running: false,
+              session_id: id,
+              unread: true
+            }
+          ]
         : [],
     unread_count: profile === 'work' ? 1 : 0
   }))
@@ -475,7 +485,15 @@ it.each<[string, boolean, null | string[], string[], boolean]>([
   $profiles.set(agents.map(name => ({ display_name: name === 'default' ? 'Atlas' : name, name })) as ProfileInfo[])
   vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue({
     items: [
-      { delivered_at: 10, job_id: 'job', job_name: 'Digest', preview: 'Done', running: false, session_id: 'run', unread: false }
+      {
+        delivered_at: 10,
+        job_id: 'job',
+        job_name: 'Digest',
+        preview: 'Done',
+        running: false,
+        session_id: 'run',
+        unread: false
+      }
     ],
     unread_count: 0
   })
@@ -508,7 +526,9 @@ it('marks every unread result read from the redesign header, and offers it only 
   await renderInbox(true)
   const saved: Array<() => void> = []
   vi.mocked(Gateway.requestGatewayForAgent).mockClear()
-  vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(() => new Promise(resolve => saved.push(() => resolve({}))))
+  vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(
+    () => new Promise(resolve => saved.push(() => resolve({})))
+  )
 
   const button = () => screen.queryByRole<HTMLButtonElement>('button', { name: 'Mark all as read' })
   fireEvent.click(button()!)
@@ -705,7 +725,14 @@ it('keeps the keyboard in the list when the result it opened has left Unread', a
   }
 })
 
-const digest = { delivered_at: 10, job_id: 'job', job_name: 'Digest', preview: 'Done', running: false, session_id: 'run' }
+const digest = {
+  delivered_at: 10,
+  job_id: 'job',
+  job_name: 'Digest',
+  preview: 'Done',
+  running: false,
+  session_id: 'run'
+}
 
 /** One result of agent `work` on machine `lab`, in the redesign. */
 async function renderDigest(unread: boolean, reply: object = {}, run: object = {}) {

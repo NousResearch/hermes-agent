@@ -12,7 +12,7 @@ import os
 import time
 import threading as _threading
 from dataclasses import dataclass, field
-from typing import Any, List, Optional
+from typing import Any, Callable, List, Optional
 from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
 from hermes_cli.catalog_reach import watch_catalog_requests
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, get_label
@@ -754,6 +754,17 @@ def _load_slow_catalog_in_background(
     _m._spawn_swr_refresh(f"slow-catalog:{api_url}#{account}", _fetch)
 
 
+def _custom_probe_budget(*, fast_custom_probe: bool, is_current: bool) -> float:
+    """One custom-endpoint probe's budget: fast surfaces 1.5s; a refresh gives the current row the
+    full ``CUSTOM_ENDPOINT_PROBE_TIMEOUT`` (#134735), other rows ``_DEAD_ENDPOINT_WAIT_S``. The
+    lap and the refresh prefetch share it: a shorter prefetched attempt would time out a working
+    current endpoint and mark the host down for the lap's own probe."""
+    from hermes_cli.models_validate import CUSTOM_ENDPOINT_PROBE_TIMEOUT
+    if fast_custom_probe:
+        return 1.5
+    return CUSTOM_ENDPOINT_PROBE_TIMEOUT if is_current else _DEAD_ENDPOINT_WAIT_S
+
+
 def _discover_endpoint_models(
     api_key: Any, api_url: str, native_catalog_provider: str, has_explicit_models: bool, *,
     headers: dict | None, api_mode: str | None, probe_live: bool, discovery_allowed: bool,
@@ -773,11 +784,7 @@ def _discover_endpoint_models(
     gateways answering in ~8s TTFB) or the cache row is never written and the provider stays
     invisible on every later cache-only read (#134735)."""
     from hermes_cli.models_validate import CUSTOM_ENDPOINT_PROBE_TIMEOUT
-    timeout = CUSTOM_ENDPOINT_PROBE_TIMEOUT
-    if fast_custom_probe:
-        timeout = 1.5
-    elif not is_current:  # Refresh Models asks every endpoint in turn: several dead ones must not add up
-        timeout = _DEAD_ENDPOINT_WAIT_S
+    timeout = _custom_probe_budget(fast_custom_probe=fast_custom_probe, is_current=is_current)
     if probe_live:
         try:
             live_models = _fetch_picker_live_models(
@@ -1212,21 +1219,35 @@ def _group_user_provider_entries(b: _PickerBuild, user_providers: dict) -> dict[
     return ep_groups
 
 
-def _prefetch_user_provider_endpoints_parallel(ep_groups: list) -> None:
+def _s4_row_shadowed(b: _PickerBuild, grp: dict) -> bool:
+    """Section 4 renders nothing for *grp*: slug claimed by an earlier section, the same
+    (name, endpoint) pair as a section-3 row, or an endpoint a built-in row represents. Shared
+    with the refresh prefetch's filter so a hidden row never generates a probe."""
+    url_norm = _norm_url(grp["api_url"])
+    pair_key = (str(grp["name"]).strip().lower(), url_norm)
+    return (str(grp["slug"]).lower() in b.seen_slugs
+            or (bool(pair_key[0]) and bool(pair_key[1]) and pair_key in b.section3_pairs)
+            or (bool(url_norm) and url_norm in b.builtin_endpoints))
+
+
+def _prefetch_user_provider_endpoints_parallel(
+        b: _PickerBuild, ep_groups: list, is_current: Callable[[dict], bool]) -> None:
     """Refresh path only: fetch every user-provider endpoint group's catalog in parallel.
 
-    A refresh wipes the disk cache first, so the serial section-3 lap would otherwise make one
-    blocking HTTPS round-trip per group (31 configured endpoints -> ~2 minutes, #123793). Each
-    worker runs the SAME discovery the serial lap runs (native-aware ``_fetch_picker_live_models``,
-    cache off) and persists through the locked ``update_custom_endpoint_cache_entry`` under the
-    caller-keyed cache key ``cached_fetch_api_models`` reads, so the lap's probe becomes a warm
-    read with identical semantics; the locked re-persist also repairs the snapshot write race
-    between workers. Preserves refresh behavior: keyless endpoints that declare an allowlist and
-    ``discover_models: false`` rows never live-probe serially, so they are not fetched here."""
+    A refresh wipes the disk cache first, so the serial section-3/4 laps would otherwise make
+    one blocking HTTPS round-trip per group (31 configured endpoints -> ~2 minutes, #123793).
+    Each worker runs the SAME discovery the lap runs (native-aware ``_fetch_picker_live_models``,
+    cache off, the lap's probe gate and budget) and persists through the locked
+    ``update_custom_endpoint_cache_entry`` under the caller-keyed cache key the lap's
+    ``cached_fetch_api_models`` reads, so the lap's probe becomes a warm read. Only rows the lap
+    would itself probe are submitted (the caller filters hidden section-4 rows) and groups sharing
+    one cache identity (one URL+credential, several display prefixes) are fetched once. Keyless
+    endpoints that declare an allowlist and ``discover_models: false`` rows never probe, here
+    or serially."""
+    import contextvars
     from agent.command_token_source import materialize_probe_api_key
-    from hermes_cli.models import (
-        _custom_endpoint_fingerprint, _load_provider_models_cache,
-        update_custom_endpoint_cache_entry)
+    from hermes_cli.models import _custom_endpoint_fingerprint, _load_provider_models_cache
+    from hermes_cli.models_cache_lock import update_custom_endpoint_cache_entry
 
     def _probe_keys(grp: dict) -> dict:
         # Normalize the section-3 (headers/discovery_allowed) and section-4 (extra_headers/
@@ -1240,52 +1261,57 @@ def _prefetch_user_provider_endpoints_parallel(ep_groups: list) -> None:
                 "explicit": bool(grp.get("has_explicit_models")),
                 "native_provider": grp.get("native_provider", "custom")}
 
-    def _probe_would_run(spec: dict) -> bool:
-        # Mirror b.discover_endpoint's probe_live gate on a refresh (can_probe_custom=True).
-        return spec["allowed"] and (bool(spec["key"]) or not spec["explicit"])
-
-    def _needs_fetch(spec: dict) -> bool:
-        # Mirror cached_fetch_api_models' key+validity exactly: anything not served warm there
-        # is what the serial lap would block on.
+    stale: dict[tuple[str, str], tuple] = {}
+    for grp in ep_groups:
+        spec = _probe_keys(grp)
+        current = is_current(grp)
+        # b.discover_endpoint's probe_live gate: a row the lap would not probe gets no request.
+        if not (spec["allowed"] and (bool(spec["key"]) or not spec["explicit"])
+                and b.can_probe_custom(row_is_current=current)):
+            continue
         url = str(spec["url"] or "").strip().rstrip("/").lower()
-        if not url:
-            return False
         fp = _custom_endpoint_fingerprint(spec["key"], spec["mode"], spec["headers"])
-        entry = _load_provider_models_cache().get(f"custom:{url}#{fp}")
-        return not (
-            isinstance(entry, dict) and entry.get("fp") == fp
-            and isinstance(entry.get("models"), list) and entry["models"]
-            and isinstance(entry.get("at"), (int, float)) and not isinstance(entry.get("at"), bool))
-
-    stale = [(grp, spec) for grp in ep_groups
-             for spec in [_probe_keys(grp)] if _probe_would_run(spec) and _needs_fetch(spec)]
+        entry = _load_provider_models_cache().get(f"custom:{url}#{fp}") if url else None
+        # cached_fetch_api_models' key+validity: not served warm there = the lap would block on it.
+        warm = (isinstance(entry, dict) and entry.get("fp") == fp and isinstance(entry.get("models"), list)
+                and bool(entry["models"]) and isinstance(entry.get("at"), (int, float))
+                and not isinstance(entry.get("at"), bool))
+        if url and not warm:  # one cache identity (URL+credential), one fetch
+            stale.setdefault((url, fp), (spec, current))
     if len(stale) <= 1:
         return  # the serial lap handles one endpoint fine
 
     import concurrent.futures
 
     def _fetch_one(item: tuple) -> None:
-        grp, spec = item
+        spec, current = item
         try:
             key = spec["key"]
             # Fetch with the minted token (as the serial lap's probe would), persist under the
             # CALLER's credential so the cache key/fingerprint match what the lap reads.
             models = _fetch_picker_live_models(
                 materialize_probe_api_key(key) if callable(key) else key, spec["url"],
-                spec["native_provider"], spec["explicit"],
-                headers=spec["headers"], timeout=5.0, api_mode=spec["mode"], cache=False)
+                spec["native_provider"], spec["explicit"], headers=spec["headers"],
+                timeout=_custom_probe_budget(
+                    fast_custom_probe=b.resolved_fast_custom_probe, is_current=current),
+                api_mode=spec["mode"], cache=False)
             if models is None or (not isinstance(models, _NativePickerModelList) and not models):
                 return
             update_custom_endpoint_cache_entry(
                 spec["url"], list(models), api_key=key, api_mode=spec["mode"],
-                headers=spec["headers"],
-                native_catalog=isinstance(models, _NativePickerModelList))
-        except Exception:
-            pass  # best-effort; the serial lap re-probes and falls back as before
+                headers=spec["headers"], native_catalog=isinstance(models, _NativePickerModelList))
+        except Exception:  # best-effort: the serial lap re-probes and falls back as before
+            logger.debug("endpoint prefetch failed for %s", spec["url"], exc_info=True)
 
+    # The routed profile's home/secret scope are contextvars and a pool thread starts with an
+    # EMPTY context: unbound workers would resolve get_hermes_home() to the launch profile and
+    # write ITS cache. Each task runs in its own copy of the submitting thread's context (a
+    # Context admits one thread at a time), as agent.subagents.batch and
+    # hermes_cli.models._spawn_swr_refresh do.
     with concurrent.futures.ThreadPoolExecutor(
             max_workers=min(8, len(stale)), thread_name_prefix="picker-endpoint-prefetch") as executor:
-        list(executor.map(_fetch_one, stale))
+        for item in stale.values():
+            executor.submit(contextvars.copy_context().run, _fetch_one, item)
 
 
 def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict, ep_groups: dict | None = None) -> None:
@@ -1458,12 +1484,9 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list, groups: l
             slug = f"{base_slug}-{n}"
             grp["slug"] = slug
         grp_url_norm = _norm_url(api_url)
-        pair_key = (str(grp["name"]).strip().lower(), grp_url_norm)
-        if pair_key[0] and pair_key[1] and pair_key in b.section3_pairs:
-            continue
-        # A built-in row already represents this endpoint (e.g. "my-dashscope" vs the
-        # alibaba-coding-plan row): keep the built-in, hide the shadow.
-        if grp_url_norm and grp_url_norm in b.builtin_endpoints:
+        # Same (name, endpoint) pair as a section-3 row, or an endpoint a built-in row already
+        # represents (e.g. "my-dashscope" vs the alibaba-coding-plan row): hide the shadow.
+        if _s4_row_shadowed(b, grp):
             continue
         is_current = b.endpoint_is_current(
             slug, {str(alias).lower() for alias in grp["aliases"]}, grp_url_norm,
@@ -1624,17 +1647,33 @@ def list_authenticated_providers(
     # warm every probeable group's disk-cache row in one parallel pool; the laps then read warm.
     s3_groups = (_group_user_provider_entries(b, user_providers)
                  if user_providers and isinstance(user_providers, dict) else {})
-    s4_groups = (_group_custom_provider_entries(b, custom_providers)
-                 if custom_providers and isinstance(custom_providers, list) else [])
-    if refresh and len(s3_groups) + len(s4_groups) > 1:
+    if refresh:
         try:
-            _prefetch_user_provider_endpoints_parallel([*s3_groups.values(), *s4_groups])
-        except Exception:
-            pass  # best-effort; serial laps below still work
+            _prefetch_user_provider_endpoints_parallel(
+                b, list(s3_groups.values()),
+                is_current=lambda grp: b.endpoint_is_current(
+                    grp["slug"], {str(alias).lower() for alias in grp["aliases"]},
+                    _norm_url(grp["api_url"])))
+        except Exception:  # best-effort: the serial laps below still work
+            logger.debug("user-provider endpoint prefetch failed", exc_info=True)
     if s3_groups:
         _lap_user_provider_rows(b, user_providers, ep_groups=s3_groups)
     _lap_bare_custom_row(b, custom_providers)
+    s4_groups = (_group_custom_provider_entries(b, custom_providers)
+                 if custom_providers and isinstance(custom_providers, list) else [])
     if s4_groups:
+        if refresh:  # after section 3: its claimed slugs/pairs decide which rows are hidden
+            try:
+                s4_url_match_ok = sum(
+                    1 for grp in s4_groups
+                    if b.current_base_url_norm and _norm_url(grp["api_url"]) == b.current_base_url_norm) == 1
+                _prefetch_user_provider_endpoints_parallel(
+                    b, [grp for grp in s4_groups if not _s4_row_shadowed(b, grp)],
+                    is_current=lambda grp: b.endpoint_is_current(
+                        grp["slug"], {str(alias).lower() for alias in grp["aliases"]},
+                        _norm_url(grp["api_url"]), url_match_ok=s4_url_match_ok))
+            except Exception:  # best-effort: the serial lap below still works
+                logger.debug("custom-provider endpoint prefetch failed", exc_info=True)
         _lap_custom_provider_rows(b, custom_providers, groups=s4_groups)
 
     return _finalize_picker_rows(b.results, user_providers, current_model, current_base_url)

@@ -4,6 +4,7 @@ import { FileDiffPanel } from '@/components/chat/diff-lines'
 import { DiffSkeleton, TreeSkeleton } from '@/components/chat/skeletons'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { DiffCount } from '@/components/ui/diff-count'
 import { Tip } from '@/components/ui/tooltip'
 import type { HermesReviewFile } from '@/global'
@@ -31,8 +32,10 @@ import {
   $reviewSelectedPath,
   $reviewTotal,
   $reviewTreeMode,
+  cancelRevert,
   clearReviewSelection,
   closeReview,
+  confirmRevert,
   refreshReview,
   requestRevert,
   stageReviewFile,

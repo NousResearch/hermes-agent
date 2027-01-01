@@ -39,7 +39,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from hermes_constants import WEBAPP_ATTACHMENT_MAX_BYTES
 from hermes_cli.config import load_config
-from hermes_cli.version_info import get_version_info
+from hermes_cli.version_info import get_version_info, prefetch_version_info
 
 try:
     from fastapi import FastAPI, HTTPException, Request
@@ -215,7 +215,20 @@ def _get_pty_active_session_files(app: FastAPI) -> dict[str, Path]:
     return _app_state_default(app, "pty_active_session_files", dict)
 
 
-app = FastAPI(title="Hermes Agent", version=get_version_info().base_version, lifespan=app_lifespan)
+class _HermesApp(FastAPI):
+    def openapi(self) -> dict:
+        self.version = get_version_info().base_version
+        return super().openapi()
+
+
+# This process's BOOT identity (``/api/health`` ``commit``) is read now, but git answers on a thread
+# while the routers below import; only the OpenAPI document needs the version on the app itself.
+prefetch_version_info()
+# The route map sits under /api/ so both auth gates cover it: at FastAPI's default root path a loopback
+# listener (or a proxy in front of one) served it to anyone. The Swagger/ReDoc pages stay off: a page
+# load cannot send the session token header, and they run scripts from a CDN on this origin.
+app = _HermesApp(title="Hermes Agent", version="unknown", lifespan=app_lifespan,
+                 openapi_url="/api/openapi.json", docs_url=None, redoc_url=None)
 
 from hermes_cli.dashboard_auth.body_limit import AuthBodyLimitMiddleware
 
@@ -396,25 +409,16 @@ def should_require_dashboard_auth(
 
 
 # Compress finite JSON/text payloads >= 1 KiB when the client negotiates gzip (RFC 9110 q-values).
-# Registered BEFORE all ``@app.middleware("http")`` (BaseHTTPMiddleware) layers so it runs
-# closest to the route handlers where single-shot responses still carry exact Content-Length
-# and ``more_body=False`` (otherwise BaseHTTPMiddleware turns every response into a stream,
-# bypassing minimum_size). Excludes Range requests, Content-Disposition downloads, Accept-Ranges
+# Registered BEFORE the auth/Host/health HTTP middlewares so it runs closest to the route
+# handlers, where single-shot responses still carry exact Content-Length and ``more_body=False``
+# (a BaseHTTPMiddleware inside it would turn every response into a stream, bypassing
+# minimum_size). Excludes Range requests, Content-Disposition downloads, Accept-Ranges
 # media, text/event-stream, WebSockets, and already-compressed types; offloads >= 128 KiB to a worker.
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers as _StarletteHeaders
 from starlette.middleware.gzip import GZipResponder as _GZipResponder, IdentityResponder as _IdentityResponder
 
-_GZIP_CODING_RE = re.compile(r"^(?:x-)?gzip(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$", re.IGNORECASE)
-
-
-def _offers_gzip(accept_encoding: str) -> bool:
-    """True iff Accept-Encoding explicitly permits gzip/x-gzip with q > 0 (RFC 9110 §12.5.3)."""
-    for item in accept_encoding.split(","):
-        match = _GZIP_CODING_RE.fullmatch(item.strip())
-        if match and float(match.group(1) or 1) > 0:
-            return True
-    return False
+from hermes_cli.web_server_static_assets import offers_coding
 
 
 class _NegotiatedGZipResponder(_GZipResponder):
@@ -442,7 +446,7 @@ class _NegotiatedGZipMiddleware(GZipMiddleware):
         if "range" in headers:
             await self.app(scope, receive, send)
             return
-        if _offers_gzip(headers.get("accept-encoding", "")):
+        if offers_coding(headers.get("accept-encoding", ""), "gzip"):
             scope["hermes.gzip_minimum"] = self.minimum_size
             gzip_kwargs = {
                 key: getattr(self, key)
@@ -462,7 +466,16 @@ class _NegotiatedGZipMiddleware(GZipMiddleware):
         await responder(scope, receive, send)
 app.add_middleware(_NegotiatedGZipMiddleware, minimum_size=1024, compresslevel=5)
 
-@app.middleware("http")
+from hermes_cli.inline_http_middleware import InlineHTTPMiddleware
+
+
+def _http_middleware(dispatch):
+    """``@app.middleware("http")`` for a gate: no per-layer task and channel (``inline_http_middleware``)."""
+    app.add_middleware(InlineHTTPMiddleware, dispatch=dispatch)
+    return dispatch
+
+
+@_http_middleware
 async def _requested_profile_secrets(request: Request, call_next):
     """Registered before the auth middlewares (runs after every auth gate): an authenticated
     ``?profile=`` request waits off the loop for that profile's secret-source pull before its handler
@@ -484,7 +497,7 @@ async def _requested_profile_secrets(request: Request, call_next):
     return await call_next(request)
 
 
-@app.middleware("http")
+@_http_middleware
 async def host_header_middleware(request: Request, call_next):
     """Reject requests whose Host header doesn't match the bound interface (DNS rebinding, GHSA-ppp5-vxwm-4cf7)."""
     # app.state.bound_host is set by start_server() at listen time.
@@ -515,7 +528,7 @@ from hermes_cli.web_server_dashboard import (
 from hermes_cli.web_server_plugin_profiles import forward_secondary_plugin_request, plugin_request_scope
 
 
-@app.middleware("http")
+@_http_middleware
 async def _plugin_api_runtime_gate(request: Request, call_next):
     """Block requests to disabled plugin API routes at request time
     (:func:`_plugin_api_request_refused`).
@@ -545,11 +558,11 @@ async def _plugin_api_runtime_gate(request: Request, call_next):
     return await call_next(request)
 
 
-# The same gate for WebSocket upgrades: ``@app.middleware("http")`` passes those through untouched.
+# The same gate for WebSocket upgrades: ``_http_middleware`` passes those through untouched.
 app.add_middleware(PluginApiWebSocketGate)
 
 
-@app.middleware("http")
+@_http_middleware
 async def _dashboard_auth_gate(request: Request, call_next):
     """OAuth gate — active only when start_server flags ``auth_required``; pass-through on loopback.
 
@@ -559,7 +572,7 @@ async def _dashboard_auth_gate(request: Request, call_next):
     return await gated_auth_middleware(request, call_next)
 
 
-@app.middleware("http")
+@_http_middleware
 async def auth_middleware(request: Request, call_next):
     """Require the session token on all /api/ routes except the public list.
 
@@ -582,7 +595,7 @@ async def auth_middleware(request: Request, call_next):
     return await call_next(request)
 
 
-@app.middleware("http")
+@_http_middleware
 async def _token_auth_seam(request: Request, call_next):
     """Outermost auth seam: bearer-token auth for opted-in routes (registered LAST = runs FIRST).
 
@@ -655,6 +668,9 @@ class DashboardHealth:
 DASHBOARD_HEALTH = DashboardHealth()
 
 
+# The one layer that stays a ``BaseHTTPMiddleware``: its task is the boundary that keeps context the
+# gates and routes bind (a ticket's or ``?profile=`` home) out of the server's ``send``, from which uvicorn
+# starts the connection's next pipelined request, and it closes a body whose stream failed part-way.
 @app.middleware("http")
 async def _dashboard_health_middleware(request: Request, call_next):
     """Outermost non-CORS middleware: count unhandled exceptions and 5xx; re-raises, never alters."""
@@ -664,10 +680,11 @@ async def _dashboard_health_middleware(request: Request, call_next):
         from storage_user_copy import error_type_name
         DASHBOARD_HEALTH.record_error(error_type_name(exc), request.url.path)
         raise
-    # /api/peer answers carry the gateway api_server's status (asleep, restarting, its own errors),
-    # which the gateway component reports; they say nothing about this process.
-    from hermes_cli.dashboard_auth.peer_pass import is_peer_path
-    if response.status_code >= 500 and not is_peer_path(request.url.path):
+    # /api/peer and /api/room-link answers carry the gateway's status (asleep, restarting, its own
+    # errors), which the gateway component reports; they say nothing about this process.
+    from gateway.hosted_room_peer import ROOM_LINK_PREFIX
+    from hermes_cli.dashboard_auth.peer_pass import PEER_PREFIX
+    if response.status_code >= 500 and not request.url.path.startswith((PEER_PREFIX, ROOM_LINK_PREFIX)):
         DASHBOARD_HEALTH.record_error(f"http_{response.status_code}", request.url.path)
     return response
 
@@ -688,7 +705,7 @@ class _LocalOriginCORSMiddleware(CORSMiddleware):
 # read/modify config and secrets; any local port would let a page on another port read
 # index.html's session token.
 #
-# Registered AFTER all ``@app.middleware("http")`` decorators so it is the
+# Registered AFTER every HTTP middleware above so it is the
 # *outermost* middleware (Starlette's onion: last-added runs first).
 # Without this, an OPTIONS preflight from a cross-origin SPA hits the auth
 # middlewares before CORS can answer, producing 401 instead of 204 + headers.
@@ -898,6 +915,7 @@ from hermes_cli.web_routers import (
     sessions as _sessions_routes,
     profiles as _profiles_routes,
     memory_providers as _memory_providers_routes,
+    memory_pending as _memory_pending_routes,
     config_env as _config_env_routes,
     models as _models_routes,
     messaging as _messaging_routes,
@@ -922,6 +940,8 @@ from hermes_cli.web_routers import (
     gateway_connections_reach as _gateway_connections_reach_routes,
     webapp_relay_proxy as _webapp_relay_proxy_routes,
     peer as _peer_routes,
+    room_link as _room_link_routes,
+    library_items as _library_items_routes,
 )
 
 import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
@@ -947,6 +967,7 @@ app.include_router(_sessions_routes.list_router)
 app.include_router(_profiles_routes.sessions_router)
 app.include_router(_sessions_routes.search_router)
 app.include_router(_memory_providers_routes.router)
+app.include_router(_memory_pending_routes.router)
 app.include_router(_config_env_routes.config_router)
 app.include_router(_models_routes.router)
 app.include_router(_config_env_routes.router)
@@ -954,6 +975,7 @@ app.include_router(_messaging_routes.router)
 app.include_router(_messaging_relay_routes.router)
 app.include_router(_oauth_routes.router)
 app.include_router(_sessions_routes.manage_router)
+app.include_router(_library_items_routes.router)
 app.include_router(_status_routes.logs_router)
 app.include_router(_cron_routes.router)
 app.include_router(_mcp_routes.router)
@@ -971,6 +993,7 @@ app.include_router(_webapp_routes.router)
 # The saved-connections proxy checks its surface per request (WebSocket routes take no Request).
 app.include_router(_webapp_relay_proxy_routes.router)
 app.include_router(_peer_routes.router)
+app.include_router(_room_link_routes.router)
 app.include_router(_shared_metrics_routes.router)
 app.include_router(_delegation_routes.router)
 app.include_router(_webapp_access_routes.router, dependencies=[_Depends(_route_on("web_access"))])
@@ -1204,6 +1227,8 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
         _dash_cfg = load_config().get("dashboard") or {}
     except Exception:
         _dash_cfg = {}
+    from tui_gateway import event_replay
+    event_replay.configure(coalesce_deltas=_dash_cfg.get("replay_coalesce_deltas") is not False)
 
     # A Desktop-owned SSH-isolated backend is loopback on the SERVER, but the client sits at the far
     # end of a tunnel: the local socket stays healthy while the laptop sleeps, so only a slow WS ping
@@ -1223,9 +1248,13 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
         app.state.live_sockets = IdleClientTracker()
         served_app = wrap_asgi_with_ws_tracking(served_app, app.state.live_sockets)
 
+    # Imported here: a gateway updated in place mounts this module beside the lifecycle module it loaded at
+    # boot, from before this name existed, and it never calls this function.
+    from hermes_cli.web_server_lifecycle import hsts_app
+
     _uvicorn_console_logging()  # log_config=None: uvicorn's dictConfig would close every live handler
     config = uvicorn.Config(
-        served_app, host=host, port=port, log_level="warning", log_config=None,
+        hsts_app(served_app, _dash_cfg), host=host, port=port, log_level="warning", log_config=None,
         # Off by default so _ws_client_is_allowed sees the real peer, not
         # X-Forwarded-For. Gated mode runs behind a TLS terminator and needs
         # X-Forwarded-Proto for cookie Secure flags.
@@ -1250,7 +1279,8 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
         # leaves room for lifespan shutdown + cron_stop before the kill.
         timeout_graceful_shutdown=3,
     )
-    return config, uvicorn.Server(config)
+    from hermes_cli.web_server_idle_loop import quiet_when_idle
+    return config, quiet_when_idle(uvicorn.Server(config))
 
 
 def _best_effort(what: str, fn) -> None:

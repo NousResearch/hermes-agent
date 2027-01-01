@@ -45,6 +45,7 @@ const HOSTED = {
   accountsLoaded: true,
   accountsStatus: 'ready',
   listSlugs: new Set(),
+  listPhase: 'ready',
   phase: 'ready',
   policy: { member: undefined, others: [] },
   refetch: vi.fn(),

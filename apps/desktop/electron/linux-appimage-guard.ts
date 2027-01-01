@@ -30,13 +30,14 @@ import {
 } from './appimage-payload'
 import type { InstallStamp } from './install-stamp'
 import { compareBundleVersions } from './mac-applications-guard'
+import { type AppImageSwap, fileId, setAsideAppImage } from './previous-appimage'
 import {
   APPIMAGE_IN_APP_UPDATE_ENV,
   ownAppImage,
   pausePendingAppImageRollbackTimeout,
   pendingAppImageRollback
 } from './relaunch-target'
-import { bundleStampVersion, isStableBundledDesktop, isStableBundledStamp } from './stable-bundle-guard'
+import { bundleStampVersion, isStableBundledDesktop, isStableBundledStamp, readPayloadInstallStamp } from './stable-bundle-guard'
 import {
   formatStateCompatBlockDetail,
   type StateCompatBlocked,
@@ -86,7 +87,11 @@ export type LinuxAppImageGuardResult =
         | 'user-declined'
       suppressCliProvision?: boolean
       error?: string
+      /** Where the running AppImage is now, when a step after moving it failed. */
+      activeAppImage?: string
     }
+
+type LinuxAppImageContinue = Extract<LinuxAppImageGuardResult, { action: 'continue' }>
 
 export interface LinuxAppImageGuardDeps {
   dialog: Pick<Dialog, 'showMessageBox'>
@@ -130,7 +135,7 @@ export interface LinuxAppImageGuardDeps {
   /** Relaunch the upgraded AppImage target after this process exits. */
   relaunchTarget?: (targetAppImage: string) => void
   /** Replace/clean up the old AppImage file on disk (overrideable in tests). */
-  replaceAppImageFile?: (runningAppImage: string, previousAppImage: string) => { activeAppImage: string; replaced: boolean }
+  replaceAppImageFile?: (runningAppImage: string, previousAppImage: string) => AppImageSwap
   /** Clean up the idle superseded Stable payload copy (overrideable in tests). */
   pruneStalePayloads?: (bundlesRoot: string, currentBuildDir: string, supersededBuildKey: string | null) => Promise<void>
   /** Fail-closed D7b saved-state compatibility check; receives the staged payload root when available. */
@@ -159,15 +164,16 @@ function sameResolvedFile(a: string | null | undefined, b: string | null | undef
  * - A filename WITHOUT a SemVer triple (`Hermes.AppImage`) is the user's chosen stable
  *   path, so direct-download upgrade atomically replaces it with the new AppImage.
  * - A filename WITH a SemVer triple (`HermesBundled-0.24.0-linux-x86_64.AppImage`) is
- *   removed once the new AppImage's payload is verified, leaving the new versioned file.
+ *   set aside until the new version has connected, leaving the new versioned file.
  */
 export function isVersionedAppImageFilename(filePath: string): boolean {
   return /\d+\.\d+\.\d+/.test(path.basename(filePath))
 }
 
-function moveOrCopyFileAtomically(source: string, destination: string): void {
+function moveOrCopyFileAtomically(source: string, destination: string, onCommitted: () => void): void {
   try {
     fs.renameSync(source, destination)
+    onCommitted()
 
     return
   } catch (error) {
@@ -183,6 +189,7 @@ function moveOrCopyFileAtomically(source: string, destination: string): void {
     fs.copyFileSync(source, staged, fs.constants.COPYFILE_FICLONE)
     fs.chmodSync(staged, 0o755)
     fs.renameSync(staged, destination)
+    onCommitted()
   } finally {
     fs.rmSync(staging, { recursive: true, force: true })
   }
@@ -196,8 +203,9 @@ function moveOrCopyFileAtomically(source: string, destination: string): void {
  */
 export function defaultReplaceAppImageFile(
   runningAppImage: string,
-  previousAppImage: string
-): { activeAppImage: string; replaced: boolean } {
+  previousAppImage: string,
+  keep = true
+): AppImageSwap {
   if (sameResolvedFile(runningAppImage, previousAppImage)) {
     return { activeAppImage: runningAppImage, replaced: false }
   }
@@ -206,16 +214,36 @@ export function defaultReplaceAppImageFile(
     return { activeAppImage: runningAppImage, replaced: false }
   }
 
-  if (!isVersionedAppImageFilename(previousAppImage)) {
-    moveOrCopyFileAtomically(runningAppImage, previousAppImage)
+  if (isVersionedAppImageFilename(previousAppImage)) {
+    const previous = keep ? setAsideAppImage(previousAppImage) : null
 
-    return { activeAppImage: previousAppImage, replaced: true }
+    if (!keep) {
+      fs.rmSync(previousAppImage, { force: true })
+    }
+
+    return { activeAppImage: runningAppImage, replaced: false, previous }
   }
 
-  // Versioned older AppImage: remove it so the user isn't left with duplicate versioned files.
-  fs.rmSync(previousAppImage, { force: true })
+  const previous = keep ? setAsideAppImage(previousAppImage, { leave: true }) : null
+  const previousId = previous && fileId(previous)
+  let committed = false
 
-  return { activeAppImage: runningAppImage, replaced: false }
+  try {
+    moveOrCopyFileAtomically(runningAppImage, previousAppImage, () => {
+      committed = true
+    })
+  } catch (error) {
+    // Once the new version is in place, all that can fail is removing the download.
+    if (!committed) {
+      if (previous && previousId && previousId === fileId(previous)) {
+        fs.rmSync(previous, { force: true })
+      }
+
+      throw error
+    }
+  }
+
+  return { activeAppImage: previousAppImage, replaced: true, previous, previousId }
 }
 
 function readSymlinkTargetOrNull(linkPath: string): string | null {
@@ -334,29 +362,21 @@ export async function detectInstalledLinuxStableBundle(opts: {
 }
 
 /**
- * Read the APPIMAGE path of a running Linux process from `/proc/<pid>/environ`
- * (used when a secondary AppImage starts while an older AppImage holds SingletonLock).
+ * The build a live process runs, from the stamp beside its executable. With a D-Bus session, as on
+ * any Linux desktop, Electron 44 leaves `/proc/<pid>/environ` blank, so APPIMAGE is not readable there.
  */
-export function readLinuxProcessAppImage(pid: number): string | null {
+export function readLinuxProcessInstallStamp(pid: number): Readonly<InstallStamp> | null {
   if (!Number.isInteger(pid) || pid <= 0) {
     return null
   }
 
   try {
-    const raw = fs.readFileSync(`/proc/${pid}/environ`, 'utf8')
+    const appDir = path.dirname(fs.readlinkSync(`/proc/${pid}/exe`))
 
-    for (const entry of raw.split('\0')) {
-      if (entry.startsWith('APPIMAGE=')) {
-        const value = entry.slice('APPIMAGE='.length).trim()
-
-        return value || null
-      }
-    }
+    return readPayloadInstallStamp(path.join(appDir, 'resources', 'agent-payload'))
   } catch {
-    // Process exited or /proc unreadable.
+    return null
   }
-
-  return null
 }
 
 /**
@@ -500,8 +520,8 @@ async function stopLinuxInstalledForUpgrade(
       }
 }
 
-async function swapPreviousAppImage(
-  deps: LinuxAppImageGuardDeps,
+export async function swapPreviousAppImage(
+  deps: Pick<LinuxAppImageGuardDeps, 'appName' | 'dialog' | 'log' | 'replaceAppImageFile'>,
   runningAppImage: string,
   existingAppImagePath: string | null,
   runningVersion: string
@@ -542,7 +562,7 @@ async function runPendingUpgradeRefresh(
   payloadRoot: string,
   previousPayloadDir: string | null,
   contextLabel: string
-): Promise<LinuxAppImageGuardResult | null> {
+): Promise<LinuxAppImageContinue | null> {
   try {
     await deps.refreshCliLinks?.(payloadRoot)
     const svcResult = await deps.refreshGatewayService?.(payloadRoot, previousPayloadDir)
@@ -581,7 +601,7 @@ async function finalizeLinuxUpgradeAfterSwap(
     activeAppImage: string
     prepared: { payloadRoot: string; buildDir: string }
   }
-): Promise<LinuxAppImageGuardResult | null> {
+): Promise<LinuxAppImageContinue | null> {
   const { existing, runningVersion, activeAppImage, prepared } = opts
 
   // Refresh CLI links and gateway services WHILE staged + stagedUpgrade stay durable on disk,
@@ -914,7 +934,7 @@ async function performLinuxUpgrade(
     })
 
     if (finalizeFailure) {
-      return finalizeFailure
+      return { ...finalizeFailure, activeAppImage }
     }
   }
 

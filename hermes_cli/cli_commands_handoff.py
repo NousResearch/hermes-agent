@@ -111,8 +111,8 @@ class CLIHandoffMixin:
 
     def _handoff_wait(self, platform_name: str, session_title: str, store=None, read_state=None,
                       fail_pending=None) -> bool:
-        """Two-phase 0.5s poll. PENDING (unclaimed): 60s, then CAS-fail the row so the user can
-        retry (a claim racing this instant wins). RUNNING (claimed): the gateway replays the
+        """Two-phase 0.5s poll. PENDING (unclaimed): 60s, or as long as the gateway says it waits for
+        the bot to log in, then CAS-fail the row so the user can retry (a claim racing this instant wins). RUNNING (claimed): the gateway replays the
         transcript via a synthetic turn (routinely >60s) — wait 15 min with heartbeats and on
         timeout do NOT touch the row; failing it here was the split-brain bug.
 
@@ -156,7 +156,12 @@ class CLIHandoffMixin:
                 return self._handoff_keep(
                     f"  {_t('handoff.failed', error=err)}", f"  {_t('handoff.session_intact_retry')}")
             now = time.time()
-            if current == "pending":
+            if current == "pending" and (state_row or {}).get("waiting"):
+                pending_deadline = now + self._HANDOFF_PENDING_TIMEOUT  # the gateway ends this wait
+                if next_heartbeat is None or now >= next_heartbeat:
+                    _cp(f"  {_t('handoff.waiting_login', platform=platform_name)}")
+                    next_heartbeat = now + self._HANDOFF_HEARTBEAT_EVERY
+            elif current == "pending":
                 if now >= pending_deadline:
                     with suppress(Exception):  # unclaimed: CAS-clear so the user can retry
                         fail_pending("timed out waiting for gateway")

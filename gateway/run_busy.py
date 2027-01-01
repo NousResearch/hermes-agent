@@ -946,9 +946,9 @@ class GatewayBusySessionMixin:
             # canonical /approve and /deny handlers rather than re-deriving the resolution + i18n messaging:
             # they resolve the waiting thread, resume typing, AND return a localized confirmation string.
             # The busy-handler path does not auto-send that return, so we deliver it ourselves (mirroring
-            # the draining-case send above).
+            # the draining-case send above). Only a person answers this way: a bot peer's "ok" is conversation.
             # A job suggestion blocks nothing, so a bare "yes" never answers it: /approve jobs or its card does.
-            if event.allow_gateway_control and has_required_approval(session_key):
+            if event.allow_gateway_control and not event.source.is_bot and has_required_approval(session_key):
                 _raw_text = (event.text or "").strip().lower()
                 _match = self._plaintext_approval_words().get(_raw_text)
                 if _match is not None:
@@ -996,9 +996,7 @@ class GatewayBusySessionMixin:
             effective_mode = self._demote_interrupt(session_key, "context compression active or unknown (#56391)")
         steered = redirected = False
         agent_live = running_agent is not None and running_agent is not _AGENT_PENDING_SENTINEL
-        plain_text = (
-            event.message_type == MessageType.TEXT and not event.media_urls and not event.media_types
-        )
+        plain_text = self._hm_text_only(event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if effective_mode == "steer":
             steer_text = await self._prepare_busy_steer_text(event)
             # Steerable: plain text, OR every attachment is voice media folded into steer_text.
@@ -1006,7 +1004,7 @@ class GatewayBusySessionMixin:
             # STT-eligible voice media whose transcript was just folded into steer_text — otherwise a voice
             # note in steer mode silently degrades to queue mode (#58780).
             _steer_media_urls = getattr(event, "media_urls", None) or []
-            _steer_all_voice = bool(_steer_media_urls) and (
+            _steer_all_voice = bool(_steer_media_urls) and not event.attachment_note and (
                 len(self._pending_event_audio_paths(event)) == len(_steer_media_urls)
             )
             if steer_text and (plain_text or _steer_all_voice) and agent_live and hasattr(running_agent, "steer"):
@@ -1492,7 +1490,7 @@ class GatewayBusySessionMixin:
             reply_to_author_name=event.reply_to_author_name,
             reply_to_is_own_message=event.reply_to_is_own_message, auto_skill=event.auto_skill,
             channel_prompt=event.channel_prompt, channel_context=event.channel_context,
-            internal=event.internal, timestamp=event.timestamp,
+            attachment_note=event.attachment_note, internal=event.internal, timestamp=event.timestamp,
             edit_revision=event.edit_revision,  # an edited /queue is its own input (admission id)
         )
 
@@ -1526,7 +1524,8 @@ class GatewayBusySessionMixin:
                 # object such as a Discord interaction is no chat message, so the turn gets none.
                 raw_message=event.raw_message if isinstance(event.raw_message, dict) else None,
                 message_id=event.message_id, channel_prompt=event.channel_prompt,
-                channel_context=event.channel_context, edit_revision=event.edit_revision,
+                channel_context=event.channel_context, attachment_note=event.attachment_note,
+                edit_revision=event.edit_revision,
             ), adapter, reply):
                 return None  # its commit sends the reply
             return reply
@@ -1693,8 +1692,8 @@ class GatewayBusySessionMixin:
         self, source: SessionSource, canonical_cmd: str, *alternatives: str
     ) -> Optional[str]:
         """Denial message if ``source`` cannot run ``canonical_cmd``, else None (both dispatch paths
-        use it so an in-flight agent can't bypass admin gating; no ``allow_admin_from`` → None)."""
-        from gateway.slash_access import display_command, policy_for_runner_source
+        use it so an in-flight agent can't bypass admin gating; a person with no ``allow_admin_from`` → None)."""
+        from gateway.slash_access import admin_only_reply, display_command, policy_for_runner_source
         if not canonical_cmd:
             return None
         policy = policy_for_runner_source(self, source)
@@ -1706,15 +1705,7 @@ class GatewayBusySessionMixin:
             "Slash command /%s denied for %s:%s (not admin, not in user_allowed_commands)",
             canonical_cmd, source.platform.value if source.platform else "?", source.user_id,
         )
-        allowed_preview = sorted(policy.user_runnable_commands)
-        if allowed_preview:
-            suffix = (
-                t("gateway.unauthorized.admin_only_can_run") + ", ".join(map(display_command, allowed_preview[:12]))
-                + ("…" if len(allowed_preview) > 12 else "") + t("gateway.unauthorized.admin_only_whoami_hint")
-            )
-        else:
-            suffix = t("gateway.unauthorized.admin_only_none")
-        return t("gateway.unauthorized.admin_only", command=display_command(canonical_cmd).lstrip("/"), suffix=suffix)
+        return admin_only_reply(policy, display_command(canonical_cmd).lstrip("/"))
 
     async def _slash_access_reply(self, source: SessionSource, canonical: str, args: str) -> Optional[str]:
         """The denial when no key of ``invocation_keys`` admits ``/<canonical> <args>``, else None. A
@@ -1854,13 +1845,9 @@ class GatewayBusySessionMixin:
 
     async def _handle_suggestions_command(self, event: MessageEvent) -> str:
         """/suggestions via the shared handler (origin = event source so jobs deliver back here)."""
-        from gateway.run import _command_origin_for_source
+        from gateway.session_commands import suggestions_prompt_reply
         try:
-            from hermes_cli.suggestions_cmd import handle_suggestions_command
-            return handle_suggestions_command(
-                (event.get_command_args() or "").strip(),
-                origin=_command_origin_for_source(event.source), surface="gateway",
-            )
+            return suggestions_prompt_reply(event)  # a local session's arguments are refused there
         except Exception as e:
             logger.debug("suggestions command failed: %s", e)
             return t("gateway.suggestions.failed", error=e)

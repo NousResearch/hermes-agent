@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator, model_validator
 
 
 #: Blocks whose named entries ``PUT /api/config`` may remove (``unset``): the user-defined
@@ -241,6 +241,12 @@ class GitPrListBody(BaseModel):
 class SessionPrScanBody(BaseModel):
     ids: list[str] = []
 
+
+class SessionLocateBody(BaseModel):
+    # Refused past the caps, never cut short: an id left out would read as looked for.
+    ids: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(max_length=200)
+    rows: bool = False
+
 class GitCommitBody(BaseModel):
     path: str
     message: str
@@ -384,12 +390,20 @@ class SessionPrune(BaseModel):
     branch_like: Optional[str] = None
     min_tokens: Optional[int] = None
     max_tokens: Optional[int] = None
-    min_cost: Optional[float] = None
-    max_cost: Optional[float] = None
     min_tool_calls: Optional[int] = None
     max_tool_calls: Optional[int] = None
     include_archived: bool = False
     dry_run: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_removed_cost_filters(cls, data):
+        """Unknown fields are ignored by default; ignoring these would widen what gets deleted."""
+        from hermes_cli.session_filters import REMOVED_COST_FILTERS, removed_cost_filter_error
+        for name in REMOVED_COST_FILTERS:
+            if isinstance(data, dict) and data.get(name) is not None:
+                raise ValueError(removed_cost_filter_error(name))
+        return data
 
 class CronJobCreate(BaseModel):
     paused: StrictBool = False
@@ -523,6 +537,10 @@ class SkillInstallRequest(BaseModel):
     profile: Optional[str] = None
 
 class SkillUninstallRequest(BaseModel):
+    name: str
+    profile: Optional[str] = None
+
+class SkillUpdateOneRequest(BaseModel):
     name: str
     profile: Optional[str] = None
 

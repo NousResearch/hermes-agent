@@ -8,7 +8,9 @@ import logging
 import threading
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
+
+from utils.files import _file_digest
 
 logger = logging.getLogger("tools.skill_manager_tool")
 
@@ -35,39 +37,56 @@ def _resolved_str(path: Path) -> str:
 
 
 class _BackgroundReviewReadMarks:
-    """Read marks shared by copied tool contexts within one review run."""
+    """Read marks shared by copied tool contexts within one review run: path -> digest of the file
+    as the review last saw or wrote it."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._paths: set[str] = set()
+        self._paths: dict[str, str] = {}
 
-    def add(self, path: str) -> None:
+    def add(self, path: str, digest: str) -> None:
         with self._lock:
-            self._paths.add(path)
+            self._paths[path] = digest
 
-    def contains(self, path: str) -> bool:
+    def get(self, path: str) -> Optional[str]:
         with self._lock:
-            return path in self._paths
+            return self._paths.get(path)
 
 
 _background_review_read_paths: _ctxvars.ContextVar[Optional[_BackgroundReviewReadMarks]] = (
     _ctxvars.ContextVar("background_review_read_paths", default=None))
 
 
-def mark_background_review_skill_read(path: Path) -> None:
-    """Record that the active background-review fork has read a skill file. The fork must not
-    patch content it only inferred from the transcript: skill_view/read_file call this, and
-    the write guards require the mark."""
+def background_review_digest(path: Path) -> Optional[str]:
+    """Digest of ``path`` now, for a review fork to take BEFORE it reads the text; None elsewhere."""
+    return _file_digest(path) if _is_background_review() else None
+
+
+def mark_background_review_skill_read(path: Path, digest: Optional[str] = None) -> None:
+    """Record that the active background-review fork has read a skill file, and which version
+    (``digest``, else the file as it is now). The fork must not patch content it only inferred
+    from the transcript: skill_view/read_file call this, and the write guards require the mark."""
     if not _is_background_review():
         return
     if (marks := _background_review_read_paths.get()) is None:
         _background_review_read_paths.set(marks := _BackgroundReviewReadMarks())
-    marks.add(_resolved_str(path))
+    marks.add(_resolved_str(path), digest or _file_digest(path))
+
+
+def _background_review_read_digest(path: Path) -> Optional[str]:
+    marks = _background_review_read_paths.get()
+    return marks.get(_resolved_str(path)) if marks is not None else None
 
 
 def _background_review_has_read(path: Path) -> bool:
-    marks = _background_review_read_paths.get()
-    return marks is not None and marks.contains(_resolved_str(path))
+    return _background_review_read_digest(path) is not None
+
+
+def background_review_wrote(path: Path, before: Optional[str]) -> None:
+    """The review's own write becomes the version its next rewrite starts from, provided it had read the
+    text it wrote over (``before``): a small patch beside someone's newer edit has not shown it that edit."""
+    if before is not None and _background_review_read_digest(path) == before:
+        mark_background_review_skill_read(path)
 
 
 def _reset_background_review_read_marks() -> None:
@@ -211,16 +230,114 @@ def _background_review_delete_guard(name: str, skill_dir: Path) -> Optional[dict
 
 
 def _background_review_read_before_write_guard(
-    name: str, target: Path, action: str, file_label: str) -> Optional[dict[str, Any]]:
-    """Require review forks to load the exact target before mutating it."""
-    if not _is_background_review() or _background_review_has_read(target):
+    name: str, target: Path, action: str, file_label: str, old_string: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Require review forks to load the exact target before mutating it, and to load it again before
+    replacing or removing text someone changed since. A targeted patch whose ``old_string`` is still
+    there word for word needs no second read: it keeps everything around its span. An approximate
+    match does, since it could overwrite the newer wording."""
+    if not _is_background_review():
         return None
+    if (seen := _background_review_read_digest(target)) is not None:
+        if seen == _file_digest(target) or _still_has(target, old_string):
+            return None
+        return _refusal(
+            f"Refusing background curator {action} for skill '{name}': {file_label} was changed after this "
+            f"review read it, and the write would discard that newer edit. Read it again with skill_view, "
+            f"keep what changed, then retry.",
+            _read_before_write_required=True)
     return _refusal(
         f"Refusing background curator {action} for skill '{name}': the current {file_label} "
         f"content has not been loaded in this review turn. Call skill_view(name) for SKILL.md, or "
         f"skill_view(name, file_path=...) for a supporting file, then retry the write using the "
         f"content just returned.",
         _read_before_write_required=True)
+
+
+def _still_has(path: Path, old_string: Optional[str]) -> bool:
+    try:
+        return bool(old_string) and old_string in path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def _op_file(op: dict[str, Any]) -> Optional[str]:
+    """The file an op changes (``""`` = the whole skill folder)."""
+    if op.get("action") == "delete":
+        return ""
+    return "SKILL.md" if op.get("action") in {"create", "edit"} else op.get("file_path") or "SKILL.md"
+
+
+_ABSENT = "absent"
+
+
+def _file_version(name: str, file: str) -> tuple[Optional[Path], str]:
+    """``(path, version)`` of what a staged op would replace, found the way the write finds it."""
+    from tools import skill_manager_tool as _smt  # health: allow PLC0415 -- it imports this module
+    if not (found := _smt._find_skill(name) or _smt._orphan_to_restore(name, "write_file", "SKILL.md")):
+        return None, _ABSENT
+    skill_dir = Path(found["path"])
+    if not file:  # running a script leaves __pycache__ behind: not an edit
+        return skill_dir, "\n".join(sorted(
+            f"{p.relative_to(skill_dir)} {_file_digest(p)}" for p in skill_dir.rglob("*")
+            if "__pycache__" not in p.parts and p.is_file()))
+    target, err = (skill_dir / file, None) if file == "SKILL.md" else _smt._resolve_supporting_file(
+        skill_dir, file, writing=False)
+    if err:
+        return None, "invalid"
+    return target, _file_digest(target) if target.exists() else _ABSENT
+
+
+def pin_staged_targets(payload: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Record on a skill write about to be staged the version of every file it would change, so
+    approval can tell a newer edit from the text the proposal was written against. A review whose own
+    read is already out of date is refused here (error dict) instead of staged."""
+    pins: list[dict[str, Any]] = []
+    for op in payload["operations"] if payload.get("action") == "batch" else [payload]:
+        name, file, old = op.get("name") or payload.get("name"), _op_file(op), op.get("old_string")
+        if not isinstance(name, str) or not isinstance(file, str):
+            continue  # malformed arguments are refused by the write itself on approval
+        path, version = _file_version(name, file)
+        if file and path is not None and _background_review_read_digest(path) is not None and (
+                refusal := _background_review_read_before_write_guard(name, path, op["action"], file, old)):
+            return refusal
+        pins.append({"name": name, "file": file, "version": version, "old": old})
+    payload["replaces"] = pins
+    return None
+
+
+def changed_since_staged(payload: dict[str, Any]) -> list[str]:
+    """The files a staged write would change that are no longer as they were when it was staged. A
+    targeted patch whose text is still there word for word stays good, so several small approvals apply
+    one after another. A record staged before pinning has nothing to compare and replays as it always did."""
+    changed = []
+    for pin in payload.get("replaces") or ():
+        path, version = _file_version(pin["name"], pin["file"])
+        if version != pin["version"] and not (path is not None and pin["file"] and _still_has(path, pin["old"])):
+            changed.append(f"{pin['name']}/{pin['file']}".rstrip("/"))
+    return sorted(set(changed))
+
+
+def later_writes_follow(payload: dict[str, Any]) -> Callable[[], None]:
+    """Call before an approved write, and the result once it succeeded: writes queued after it that were still
+    current then expect the files as it left them, so only an edit made since refuses them. A patch whose exact
+    text was there is left alone: :func:`changed_since_staged` looks for that text itself."""
+    from approval import write_approval as wa  # health: allow PLC0415 -- skill reads import this module too
+    queued = wa.list_pending(wa.SKILLS)
+    at = next((i for i, record in enumerate(queued) if record["payload"] == payload), len(queued))
+    names, current = {pin["name"] for pin in payload.get("replaces") or ()}, []
+    for record in queued[at + 1:]:
+        for pin in record["payload"].get("replaces") or ():
+            if pin["name"] in names:
+                path, version = _file_version(pin["name"], pin["file"])
+                if version == pin["version"] and not (path is not None and _still_has(path, pin["old"])):
+                    current.append((record, pin))
+
+    def follow() -> None:
+        for record, pin in current:
+            pin["version"] = _file_version(pin["name"], pin["file"])[1]
+            wa.update_pending(record)
+    return follow
 
 
 def _locked_guard(name: str, action: str) -> Optional[dict[str, Any]]:

@@ -10,8 +10,9 @@ from __future__ import annotations
 import sqlite3
 import threading
 from contextlib import closing
+from weakref import WeakKeyDictionary
 from pathlib import Path
-from typing import Callable, TypeVar
+from typing import Any, Callable, TypeVar
 
 from hermes_constants import profile_layout_root
 from persistence import PermanentStoreError, StoreContention
@@ -33,6 +34,11 @@ ATTACHMENT_DIR_NAME = "hosted-room-attachments"
 # (ready(conn, path) -> bool, initialize(conn, path) -> None); initialize runs inside BEGIN IMMEDIATE.
 SchemaStep = tuple[Callable[[sqlite3.Connection, Path], bool], Callable[[sqlite3.Connection, Path], None]]
 
+# Per open ``state.db``: the file and its ``schema_version`` each step was last found current on. On ``state.db``
+# ``ready`` reads table and index definitions only, and SQLite raises that number on every change to them, by any
+# connection of any process, so an equal pair is the same answer.
+_steps_current: WeakKeyDictionary[Any, dict[Callable[..., bool], tuple[int, int, int]]] = WeakKeyDictionary()
+
 _file_locks: dict[str, threading.Lock] = {}
 _file_locks_guard = threading.Lock()
 
@@ -49,6 +55,15 @@ def file_identity(path: Path) -> tuple[str, int, int] | None:
     except OSError:
         return None
     return str(path.resolve()), info.st_dev, info.st_ino
+
+
+def _schema_stamp(conn: sqlite3.Connection, path: Path) -> tuple[int, int, int] | None:
+    """The file at *path* and its schema's version; None while there is no file to name."""
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino, conn.execute("PRAGMA schema_version").fetchone()[0]
 
 
 def _file_lock(path: Path) -> threading.Lock:
@@ -136,9 +151,16 @@ class HostedFiles:
     def _prepare_profile(self) -> None:
         """Run each step that is not current on the profile's ``state.db``, each in its own holder write."""
         holder = self._store.holder()
+        if not self._steps:
+            return
+        known = _steps_current.setdefault(holder, {})
         for ready, initialize in self._steps:
             with holder._read_ctx_with_timeout(self._read_timeout_s) as conn:
-                current = ready(conn, holder.db_path)
+                # Read before the check: a change in between leaves an older number, and the next call checks again.
+                stamp = _schema_stamp(conn, holder.db_path)
+                current = stamp is not None and known.get(ready) == stamp
+                if not current and (current := ready(conn, holder.db_path)) and stamp is not None:
+                    known[ready] = stamp
             if not current:
                 holder._execute_write(lambda conn: initialize(conn, holder.db_path), patience_s=HOSTED_PATIENCE_S)
 
@@ -164,6 +186,12 @@ class HostedFiles:
     def _hosted_read(self, placement: HostedPlacement, fn: Callable[[sqlite3.Connection], T]) -> T:
         """Read with the handle's lock wait. A read-only handle opens the shared file ``mode=ro`` and needs it set up already."""
         if placement == "profile":
+            holder = self._store.holder()
+            with holder._read_ctx_with_timeout(self._read_timeout_s) as conn:
+                stamp = _schema_stamp(conn, holder.db_path) if self._steps else None
+                known = _steps_current.get(holder, {})
+                if not self._steps or stamp is not None and all(known.get(ready) == stamp for ready, _ in self._steps):
+                    return fn(conn)
             self._prepare_profile()
             with self._store.holder()._read_ctx_with_timeout(self._read_timeout_s) as conn:
                 return fn(conn)

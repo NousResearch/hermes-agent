@@ -21,7 +21,13 @@ import { setPrimaryGateway } from '@/store/gateway'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { endReplyPause, markReplyPaused } from '@/store/paused-replies'
 import { reconcilePendingSubmissions } from '@/store/pending-submissions'
-import { $connection, $sessions, setSessionsLoading } from '@/store/session'
+import {
+  $connection,
+  $sessions,
+  forgetSessionOwnerHintsForSession,
+  setSessionOwnerHint,
+  setSessionsLoading
+} from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { QueueEditState } from '../composer-utils'
@@ -544,6 +550,28 @@ describe('useComposerQueue park integration', () => {
     expect(onSubmit.mock.calls[0]?.[0]).toBe('send me now')
   })
 
+  it('Send pressed while the machine drops mid-reply reaches for the machine once, not on every retry', async () => {
+    setSessionOwnerHint(SESSION_KEY, { connectionId: 'away', profile: 'default' })
+
+    try {
+      enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'lentil soup' })
+      const { hook, onSubmit } = renderQueueHook({ busy: true })
+      onSubmit.mockResolvedValue(false)
+
+      act(() => void hook.result.current.sendQueuedNow(getQueuedPrompts(SESSION_KEY)[0]!.id))
+      vi.useFakeTimers()
+      hook.rerender({ busy: false })
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)))
+
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+      expect(onSubmit.mock.calls[0]?.[1]).not.toHaveProperty('automatic')
+      expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+      forgetSessionOwnerHintsForSession(SESSION_KEY)
+    }
+  })
+
   it('a rejected steer leaves the entry queued so the settle drain still sends it', async () => {
     const entry = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'kept on reject' })
     const onSteer = vi.fn(async () => false)
@@ -666,6 +694,36 @@ describe('useComposerQueue park integration', () => {
           expect.objectContaining({ admission_id: 'adm-1' })
         ])
         expect(onCancel).not.toHaveBeenCalled()
+      } finally {
+        setPrimaryGateway(null)
+        $sessions.set([])
+      }
+    })
+
+    it('sends a message the gateway holds through its owner, and never interrupts on its own (#143689)', async () => {
+      const row = { attachments: [], queuedAt: 1, serverControls: ['send_next'], serverStatus: 'queued' }
+      $queuedPromptsBySession.set({
+        [SESSION_KEY]: [
+          { ...row, id: 'adm-1', text: 'first' },
+          { ...row, id: 'adm-2', text: 'second' }
+        ]
+      })
+      const request = vi.fn(async (_method: string, _params?: unknown) => ({}))
+      setPrimaryGateway({ request } as unknown as HermesGateway)
+      $sessions.set([{ id: SESSION_KEY } as SessionInfo])
+
+      try {
+        const { hook, onCancel, onSubmit } = renderQueueHook({ busy: true })
+
+        await act(async () => {
+          expect(await hook.result.current.sendQueuedNow('adm-2')).toBe(true)
+        })
+
+        expect(request.mock.calls.map(call => call.slice(0, 2))).toEqual([
+          ['prompt.send_queued_next', expect.objectContaining({ admission_id: 'adm-2' })]
+        ])
+        expect(onCancel).not.toHaveBeenCalled()
+        expect(onSubmit).not.toHaveBeenCalled()
       } finally {
         setPrimaryGateway(null)
         $sessions.set([])

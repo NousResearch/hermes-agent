@@ -1,6 +1,8 @@
 """Tests for Signal messenger platform adapter."""
 import asyncio
 import base64
+import json
+import httpx
 import pytest
 from pathlib import Path
 from unittest.mock import MagicMock, patch, AsyncMock
@@ -790,27 +792,68 @@ class TestSignalQuoteExtraction:
 # _rpc rate-limit detection
 # ---------------------------------------------------------------------------
 
-class _FakeHttpResponse:
-    """Minimal stand-in for httpx.Response — only what _rpc touches."""
-
-    def __init__(self, json_data):
-        self._json = json_data
-
-    def raise_for_status(self):
-        return None
-
-    def json(self):
-        return self._json
-
-
 def _install_fake_client(adapter, json_data):
-    """Replace adapter.client.post with an async fn returning json_data."""
-    from types import SimpleNamespace
+    """Give the adapter a real httpx client whose transport answers with json_data."""
+    adapter.client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=json_data)))
 
-    async def _post(url, json=None, timeout=None):
-        return _FakeHttpResponse(json_data)
 
-    adapter.client = SimpleNamespace(post=_post)
+class TestSignalRpcResponseLimit:
+    """A signal-cli response is read chunk by chunk and dropped once it passes its limit."""
+
+    @pytest.fixture
+    def small_limits(self, monkeypatch):
+        from plugins.platforms.signal import rpc
+        monkeypatch.setattr(rpc, "RPC_RESPONSE_MAX_BYTES", 40)
+        monkeypatch.setattr(rpc, "RPC_ATTACHMENT_RESPONSE_MAX_BYTES", 80)
+
+    @staticmethod
+    def _transport(result: str, *, declared: bool = False):
+        """Transport answering with *result* in 10-byte chunks, and the chunks it was asked for."""
+        body, served = json.dumps({"result": result}).encode(), []
+
+        async def chunks():
+            for start in range(0, len(body), 10):
+                served.append(start)
+                yield body[start:start + 10]
+
+        headers = {"content-length": str(len(body))} if declared else {}
+        return httpx.MockTransport(lambda request: httpx.Response(200, headers=headers, content=chunks())), served
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("declared", [True, False])
+    @pytest.mark.parametrize("method, limit", [("listContacts", 40), ("getAttachment", 80)])
+    async def test_adapter_stops_reading_past_the_limit(self, monkeypatch, small_limits, method, limit, declared):
+        adapter = _make_signal_adapter(monkeypatch)
+        envelope = len(json.dumps({"result": ""}))
+
+        at_limit = "x" * (limit - envelope)
+        transport, _ = self._transport(at_limit, declared=declared)
+        adapter.client = httpx.AsyncClient(transport=transport)
+        assert await adapter._rpc(method, {}) == at_limit
+
+        transport, served = self._transport("x" * 1000, declared=declared)
+        adapter.client = httpx.AsyncClient(transport=transport)
+        assert await adapter._rpc(method, {}) is None
+        assert len(served) == (0 if declared else limit // 10 + 1)
+
+    def test_standalone_sender_stops_reading_past_the_limit(self, monkeypatch, small_limits):
+        from plugins.platforms.signal.standalone import _send_signal
+        transport, served = self._transport("x" * 1000)
+        real_client = httpx.AsyncClient
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=transport, **kwargs))
+
+        result = asyncio.run(_send_signal({"http_url": "http://signal.test", "account": "+155****4567"}, "+155****4321", "hi"))
+
+        assert "error" in result
+        assert max(served) == 40
+
+    @pytest.mark.asyncio
+    async def test_attachment_over_the_ordinary_limit_is_still_fetched(self, monkeypatch):
+        from plugins.platforms.signal.rpc import RPC_RESPONSE_MAX_BYTES
+        adapter = _make_signal_adapter(monkeypatch)
+        encoded = base64.b64encode(bytes(RPC_RESPONSE_MAX_BYTES + 1)).decode()
+        _install_fake_client(adapter, {"result": {"data": encoded}})
+        assert await adapter._rpc("getAttachment", {"id": "a1"}) == {"data": encoded}
 
 
 class TestSignalRpcRateLimit:

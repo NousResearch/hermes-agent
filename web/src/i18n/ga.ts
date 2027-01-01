@@ -149,6 +149,7 @@ export const ga: Translations = {
     noMatch: "Níl seisiún ar bith ag teacht le do chuardach",
     startConversation: "Tosaigh comhrá chun é a fheiceáil anseo",
     noMessages: "Gan teachtaireachtaí",
+    showEarlier: "Taispeáin teachtaireachtaí níos luaithe",
     untitledSession: "Seisiún gan teideal",
     deleteSession: "Scrios an seisiún",
     confirmDeleteTitle: "Scrios an seisiún?",
@@ -217,7 +218,6 @@ export const ga: Translations = {
 
   models: {
     modelsUsed: "Samhlacha úsáidte",
-    estimatedCost: "Costas measta",
     tokens: "tokens",
     sessions: "seisiúin",
     avgPerSession: "meán/seisiún",
@@ -807,6 +807,12 @@ export const ga: Translations = {
     logTruncated: "(taispeántar an 100 KB deireanach — loga iomlán ag ",
     logAt: ")",
   },
+  mcpSignIn: {
+    kept: (name: string) => `Tá do shíniú isteach roimhe seo ar ${name} fós in úsáid.`,
+    keep: "Coinnigh",
+    signOut: "Sínigh amach",
+    signedOut: (name: string) => `Sínithe amach as ${name}.`,
+  },
   channelsCatalog: {
     title: "Ar fáil le suiteáil",
     hint: "Ardáin teachtaireachta ó chatalóg breiseán Hermes. Cuireann suiteáil an breiseán leis agus cumasaíonn sé é, ansin osclaítear a shocrú.",
@@ -814,6 +820,8 @@ export const ga: Translations = {
     badgeVerified: "Fíoraithe",
     disclosure: "Nochtadh:",
     lazyInstallsOff: "Tá suiteálacha uathoibríocha breiseán múchta (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Teastaíonn an pacáiste Python ${module} ón mbreiseán seo, agus níl sé suiteáilte. Nuashonraigh nó athshuiteáil an breiseán, ansin atosaigh an geata.`,
+    pluginNotLoaded: "Níorbh fhéidir an breiseán seo a lódáil. Féach loga an gheata chun an chúis a fháil.",
     run: "Rith:",
     install: "Suiteáil",
     installing: "Á shuiteáil…",

@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import inspect
 import logging
+import queue
 import re
 import threading
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
@@ -30,6 +32,8 @@ __all__ = [
     "Persistence",
     "close_all_stores",
     "close_stores_under",
+    "close_when_collected",
+    "ensure_collected_reaper",
     "live_stores",
     "open_long_read",
     "open_persistence",
@@ -128,6 +132,48 @@ class Persistence:
         self.close()
 
 
+# Store handles whose owner was collected before closing them. A finalizer runs on whatever thread the collector does,
+# which can hold a lock the release takes (the handle's, the shared-backend cache's, the registry's, a path's lifecycle
+# lock, the read budget's, the WAL guard's), so it only puts the handle here (SimpleQueue.put is safe in a finalizer)
+# and the reaper thread closes it, holding no lock.
+_collected: queue.SimpleQueue[Any] = queue.SimpleQueue()
+_reaper: Optional[threading.Thread] = None
+_reaper_lock = threading.Lock()
+# Bound at import: a caller that later swaps threading.Thread for a synchronous stand-in (a test fixture) would
+# otherwise run the reaper's endless loop on its own thread at its first writable open.
+_ReaperThread = threading.Thread
+
+
+def _reap_collected() -> None:
+    """The reaper: close each queued handle as it arrives, logging (never raising) a failed release."""
+    while True:
+        handle = _collected.get()
+        try:
+            handle.close()
+        except Exception:  # health: allow BLE001 -- a collected handle has no caller to raise to
+            logging.getLogger("hermes_state").debug("Releasing a collected store handle failed", exc_info=True)
+        del handle  # never pin a released handle while waiting for the next one
+
+
+def ensure_collected_reaper() -> None:
+    """Start the reaper at the first need, or again whenever it isn't running."""
+    global _reaper
+    with _reaper_lock:
+        if _reaper is None or not _reaper.is_alive():
+            # health: allow HX012 -- the reaper releases handles on every profile's store and reads no profile state
+            _reaper = _ReaperThread(target=_reap_collected, name="sessiondb-reaper", daemon=True)
+            _reaper.start()
+
+
+def close_when_collected(owner: Any, handle: Any) -> weakref.finalize:
+    """Have ``handle`` closed once ``owner`` is collected. Never pass a store handle's ``close`` to
+    ``weakref.finalize`` itself: it would run on the collector's thread, inside any lock that thread holds."""
+    ensure_collected_reaper()
+    reference = weakref.finalize(owner, _collected.put, handle)
+    reference.atexit = False
+    return reference
+
+
 def profile_scope(profile: Optional[str] = None, *, home: Optional[Path] = None) -> ProfileScope:
     """The scope a target names: an explicit ``home`` first, then a named profile under the default root, then the
     current home. Only a named profile's own home carries its name; any other target is its own root, labelled
@@ -145,8 +191,8 @@ def profile_scope(profile: Optional[str] = None, *, home: Optional[Path] = None)
     canonical = _canonical_dir(target)  # the scope's own memoised resolve: this runs per watcher tick
     name = profile_name_for_home(canonical)
     if name is not None and name != "default" and (named_profile_home(canonical) or canonical) == canonical:
-        return ProfileScope(profile_dir=canonical, name=name)
-    return ProfileScope(profile_dir=canonical, name="default")
+        return ProfileScope(profile_dir=canonical, name=name, canonical=True)
+    return ProfileScope(profile_dir=canonical, name="default", canonical=True)
 
 
 def store_owner_name(profile_dir: Path) -> Optional[str]:
@@ -389,8 +435,9 @@ def storage_health(scope: ProfileScope) -> StorageHealth:
 
 
 def store_exists(scope: ProfileScope) -> bool:
-    """Whether ``scope`` has a store yet, answered by its readiness probe without opening, creating or migrating it."""
-    return storage_health(scope).probe().detail != "not initialized"
+    """Whether ``scope`` has a store yet, answered without opening, creating or migrating it. Background tickers ask
+    this for every served profile, so it is not the readiness probe's read: one connection per question per profile."""
+    return storage_health(scope).initialized()
 
 
 @contextmanager

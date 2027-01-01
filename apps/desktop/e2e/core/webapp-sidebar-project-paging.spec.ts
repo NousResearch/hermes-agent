@@ -291,6 +291,16 @@ finally:
   }
 }
 
+/** A folder shows a few chats first: press Show more until every loaded one is listed. */
+async function showAllLoaded(group: Locator): Promise<void> {
+  const more = group.locator('.portal-session-more:not([data-load-more]):not(.portal-session-less)')
+  await expect(group.locator('.portal-session-more[aria-busy="true"]')).toHaveCount(0, { timeout: 15_000 })
+
+  while (await more.count()) {
+    await more.click()
+  }
+}
+
 test('Webapp sidebar pages 25 chats per project with stable cursors, shelf preservation, and legacy fallback', async () => {
   await withWebapp('sidebar-s4-paging', async (sandbox, _provider, browser) => {
     const repoDir = path.join(sandbox.root, 'paged-repo')
@@ -400,36 +410,47 @@ test('Webapp sidebar pages 25 chats per project with stable cursors, shelf prese
       await page.screenshot({ path: path.join(shotDir, '01-collapsed-badge-and-pinned.png') })
     }
 
-    // Expand Paged Project: initial view shows 25 newest + running chat #005 + Load older button.
+    // Expand Paged Project: a few newest chats and the running #005, then Show more lists the page of
+    // 25, and only then Load older is offered.
     await projectRow.click()
     const projectGroup = page.locator('[data-slot="portal-project-group"]').filter({ hasText: 'Paged Project' })
     const projectChatTitles = projectGroup.locator('.portal-project-chats .portal-session-title')
+    const loadOlderBtn = projectGroup.locator('.portal-project-chats [data-load-more]')
     await expect(projectGroup.getByText('Paged Chat #085')).toBeVisible({ timeout: 15_000 })
+    await expect(projectGroup.getByText('Paged Chat #005')).toBeVisible()
+    expect(await projectChatTitles.count()).toBeLessThan(26)
+    await expect(loadOlderBtn).toHaveCount(0)
+    await showAllLoaded(projectGroup)
     await expect(projectGroup.getByText('Paged Chat #061')).toBeVisible()
     await expect(projectGroup.getByText('Paged Chat #005')).toBeVisible()
     await expect(projectGroup.getByText('Paged Chat #060')).toHaveCount(0)
     const titlesPage1 = await projectChatTitles.allInnerTexts()
     expect(titlesPage1).toHaveLength(26)
     expect(new Set(titlesPage1).size).toBe(26)
-    const loadOlderBtn = projectGroup.locator('[data-slot="portal-project-load-older"]')
     await expect(loadOlderBtn).toBeVisible()
     if (shotDir) {
       await loadOlderBtn.scrollIntoViewIfNeeded()
       await page.screenshot({ path: path.join(shotDir, '02-page1-load-older.png') })
     }
 
-    // Insert 2 brand-new chats mid-scroll BEFORE clicking "Load older" -> page 2 must NOT shift or duplicate!
-    insertFreshChats(sandbox, repoDir, projectId, 86, 2)
-
     await loadOlderBtn.click()
+    await showAllLoaded(projectGroup)
     await expect(projectGroup.getByText('Paged Chat #060')).toBeVisible({ timeout: 15_000 })
     await expect(projectGroup.getByText('Paged Chat #036')).toBeVisible()
+
+    // Insert 2 brand-new chats mid-scroll. They arrive on top: the last chats shown must not fold away for
+    // them, and page 3 must not shift or duplicate.
+    insertFreshChats(sandbox, repoDir, projectId, 86, 2)
+    await expect(projectGroup.getByText('Paged Chat #086')).toBeVisible({ timeout: 15_000 })
+    await expect(projectGroup.getByText('Paged Chat #087')).toBeVisible({ timeout: 15_000 })
+    await expect(projectGroup.getByText('Paged Chat #036')).toBeVisible()
+    await expect(loadOlderBtn).toBeVisible()
     if (shotDir) {
       await projectGroup.getByText('Paged Chat #060').scrollIntoViewIfNeeded()
       await page.screenshot({ path: path.join(shotDir, '03-after-load-older-page2.png') })
     }
 
-    // Assert zero duplicate titles across rendered rows and verify cursor RPC stayed anchored past mid-scroll inserts.
+    // Assert zero duplicate titles across rendered rows and the exact cursor page.
     await expect
       .poll(
         () =>
@@ -456,8 +477,6 @@ test('Webapp sidebar pages 25 chats per project with stable cursors, shelf prese
     expect(page2Ids).toHaveLength(25)
     expect(page2Ids[0]).toBe('paged-060')
     expect(page2Ids[24]).toBe('paged-036')
-    expect(page2Ids).not.toContain('paged-086')
-    expect(page2Ids).not.toContain('paged-087')
 
     const expectedPage2Titles = [
       'Paged Chat #005',
@@ -483,6 +502,7 @@ test('Webapp sidebar pages 25 chats per project with stable cursors, shelf prese
     expect(Math.abs(scrollTopAfterCross - scrollTopBeforeCross)).toBeLessThan(120)
     expect(await projectChatTitles.count()).toBeLessThan(60)
 
+    await showAllLoaded(projectGroup)
     await loadOlderBtn.scrollIntoViewIfNeeded()
     await expect(projectGroup.getByText('Paged Chat #011')).toBeVisible({ timeout: 15_000 })
     // Scrolled to the end of a windowed list, the sidebar comes to rest: browser scroll anchoring
@@ -491,6 +511,7 @@ test('Webapp sidebar pages 25 chats per project with stable cursors, shelf prese
 
     // Page 4 exhausts the project: Load older disappears and every chat is reachable by scrolling the virtualized list.
     await loadOlderBtn.click()
+    await showAllLoaded(projectGroup)
     await expect(loadOlderBtn).toHaveCount(0, { timeout: 15_000 })
     await scrollSidebarTo(projectGroup, 'bottom')
     await expect(projectGroup.getByText('Paged Chat #001')).toBeVisible({ timeout: 15_000 })
@@ -503,7 +524,11 @@ test('Webapp sidebar pages 25 chats per project with stable cursors, shelf prese
         typeof r.params.cursor === 'string' &&
         Boolean(r.reply?.result)
     )
+    // The cursor stayed anchored past the chats inserted before page 3.
+    expect(rpcProjectSessionIds(pagedRpcs[1])[0]).toBe('paged-035')
     const allCursorPageIds = pagedRpcs.flatMap(rpcProjectSessionIds)
+    expect(allCursorPageIds).not.toContain('paged-086')
+    expect(allCursorPageIds).not.toContain('paged-087')
     expect(new Set(allCursorPageIds).size).toBe(allCursorPageIds.length)
 
     const finalTitles = await collectVirtualizedProjectTitles(projectGroup)
@@ -515,6 +540,11 @@ test('Webapp sidebar pages 25 chats per project with stable cursors, shelf prese
     expect(finalTitles).toContain('Paged Chat #005')
     expect(finalTitles).toContain('Paged Chat #001')
     expect(finalTitles).not.toContain('Paged Chat #002')
+
+    // Show less folds back to the few newest and brings the folder's own row back into view.
+    await projectGroup.getByRole('button', { name: 'Show less' }).click()
+    await expect(projectRow).toBeInViewport()
+    expect(await projectChatTitles.count()).toBeLessThan(26)
 
     await context.close()
 
@@ -589,9 +619,13 @@ test('Webapp sidebar pages 25 chats per project with stable cursors, shelf prese
     // Expand under legacy fallback -> sends unpaged projects.project_sessions (NO limit/cursor) and shows all rows via WindowedRows without Load older.
     await legacyProjectRow.click()
     const legacyGroup = legacyPage.locator('[data-slot="portal-project-group"]').filter({ hasText: 'Paged Project' })
+    // Wait for the unpaged answer: only that one holds this many chats, and none beyond (no plus).
+    await expect(legacyGroup.getByRole('button', { name: /^Show more \([78]\d\)$/ })).toBeVisible({ timeout: 20_000 })
+    await showAllLoaded(legacyGroup)
     await expect(legacyGroup.locator('[data-slot="windowed-rows"]')).toBeVisible({ timeout: 20_000 })
+    await scrollSidebarTo(legacyGroup, 'top')
     await expect(legacyGroup.getByText('Paged Chat #087')).toBeVisible({ timeout: 20_000 })
-    await expect(legacyGroup.locator('[data-slot="portal-project-load-older"]')).toHaveCount(0)
+    await expect(legacyGroup.locator('.portal-project-chats [data-load-more]')).toHaveCount(0)
     expect(await legacyGroup.locator('.portal-project-chats .portal-session-title').count()).toBeLessThan(86)
     await scrollSidebarTo(legacyGroup, 'bottom')
     await expect(legacyGroup.getByText('Paged Chat #001')).toBeVisible({ timeout: 20_000 })

@@ -6,7 +6,7 @@ import { type FC, useState } from 'react'
 import { useSessionView } from '@/app/chat/session-view'
 import { resolveSessionOwner } from '@/app/session/hooks/use-session-actions/utils'
 import { DiffusionCanvas } from '@/components/chat/image-generation-placeholder'
-import { ImageActionButton, ImageLightbox } from '@/components/chat/zoomable-image'
+import { ImageActionButton, ImageLightbox, ShowImageInFolder } from '@/components/chat/zoomable-image'
 import { useImageDownload } from '@/hooks/use-image-download'
 import { useMediaImage } from '@/hooks/use-media-image'
 import { useI18n } from '@/i18n'
@@ -103,11 +103,11 @@ export const GeneratedImage: FC<{ aspectRatio?: string; result?: unknown }> = ({
           if (/^data:/i.test(image)) {
             void download()
           } else if (isRemoteGateway() && isFileMediaPath(image)) {
-            void downloadGatewayMediaFile(image).catch(error => notifyError(error, copy.imageDownloadFailed))
+            void downloadGatewayMediaFile(image).catch(error => notifyError(error, copy.imageDownloadFailed, { durationMs: 0 }))
           } else if (isRemoteGateway() && !isInlineMediaSrc(image)) {
             void sessionFileOrigin(storedSessionId, runtimeId)
               .then(origin => downloadGatewayMediaFile(image, origin))
-              .catch(error => notifyError(error, copy.imageDownloadFailed))
+              .catch(error => notifyError(error, copy.imageDownloadFailed, { durationMs: 0 }))
           } else {
             void window.hermesDesktop?.openExternal(mediaExternalUrl(image))
           }
@@ -159,11 +159,13 @@ export const GeneratedImage: FC<{ aspectRatio?: string; result?: unknown }> = ({
         {loaded && src && (
           <ImageActionButton className="group-hover/image:opacity-100" copy={copy} onClick={download} saving={saving} />
         )}
+        {loaded && image && <ShowImageInFolder className="group-hover/image:opacity-100" path={image} />}
       </span>
       {src && (
         <ImageLightbox
           alt="Generated image"
           copy={copy}
+          filePath={image ?? undefined}
           onClick={download}
           onOpenChange={open => setLightboxOpen(open ? media.key : null)}
           open={lightboxOpen === media.key}

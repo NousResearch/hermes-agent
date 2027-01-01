@@ -117,7 +117,7 @@ def test_content_probes_use_the_primary_folder_glob_scope(tmp_path, monkeypatch,
     assert [m.path for m in ops.search("hello", path=root, file_glob=glob).matches] == [expected]
     assert ops.searcher.hidden_match_counts("hello", root, glob) == {expected: 1}
     hint = ops.searcher._zero_match_probe("HELLO", root, glob)
-    assert hint and expected in hint and "a.js" not in hint
+    assert hint and [p for p, _n in hint.hits] == [expected]
     assert ops.searcher._zero_match_probe("OUTSIDE", root, glob) is None
     assert ops.shell.run("pwd").stdout.strip() == str(tmp_path)
 

@@ -25,6 +25,7 @@ import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { ExternalLink, Trash2 } from '@/lib/icons'
+import { platformLoadFailed } from '@/lib/platform-status'
 import { useRootAttribute } from '@/lib/root-attribute'
 
 import { PageCard } from '../redesign/page-section'
@@ -34,7 +35,7 @@ import { ListRow } from '../settings/primitives'
 
 import { AllowlistField } from './allowlist-field'
 import { type CatalogInstallHandlers, CatalogPlatformDetail } from './catalog-platforms'
-import { fieldCopy, introCopy, pairingKey, pairingLabel } from './platform-copy'
+import { fieldCopy, introCopy, pairingKey, pairingLabel, platformError } from './platform-copy'
 import { MessagingChips } from './portal-list'
 import { RelayLinkSetup } from './relay-link'
 import { TelegramQrSetup } from './telegram-qr-setup'
@@ -188,7 +189,7 @@ export function PlatformHint({ platform }: { platform: MessagingPlatformInfo }) 
     )
   }
 
-  if (!platform.enabled || platform.state === 'connected') {
+  if (!platform.enabled || platform.state === 'connected' || platformLoadFailed(platform)) {
     return null
   }
 
@@ -282,6 +283,7 @@ export function PlatformSheet({
 }: PlatformSheetProps) {
   const { t } = useI18n()
   const m = t.messaging
+  const errorText = platformError(platform, m)
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [telegramReady, setTelegramReady] = useState(false)
   const [telegramFooter, setTelegramFooter] = useState<HTMLElement | null>(null)
@@ -327,7 +329,7 @@ export function PlatformSheet({
             </div>
             <p className="msg-sheet-desc">{platform.description}</p>
             <PlatformHint platform={platform} />
-            {platform.error_message ? <ErrorBanner className="msg-sheet-error">{platform.error_message}</ErrorBanner> : null}
+            {errorText ? <ErrorBanner className="msg-sheet-error">{errorText}</ErrorBanner> : null}
           </header>
 
           <div className="msg-sheet-body">

@@ -393,6 +393,40 @@ def test_alternate_key_headers_never_reach_the_upstream_including_on_retry():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("header", ["x-api-token", "X-Auth-Token", "x-access-token", "apikey", "Cookie"])
+def test_client_token_headers_and_cookies_stay_at_the_proxy(header):
+    """Token headers and cookies meant for a local service never reach the upstream, and an upstream
+    cookie never reaches the client's 127.0.0.1 jar; ordinary headers still pass both ways."""
+    async def run():
+        seen: list[dict[str, str]] = []
+
+        async def upstream(request):
+            seen.append({k.lower(): v for k, v in request.headers.items()})
+            return web.json_response({}, headers={"Set-Cookie": "up=1", "X-Request-Id": "r-1"})
+
+        upstream_app = web.Application()
+        upstream_app.router.add_route("*", "/v1/chat/completions", upstream)
+        upstream_runner, upstream_base = await _start_runner(upstream_app)
+        proxy_runner, proxy_base = await _start_runner(
+            create_app(FakeAdapter(f"{upstream_base}/v1"), proxy_token=PROXY_TOKEN))
+        try:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
+                async with session.post(f"{proxy_base}/v1/chat/completions", json={},
+                                        headers={header: "session=local-only", "X-Trace": "t-1"}) as resp:
+                    assert resp.status == 200
+                    assert "Set-Cookie" not in resp.headers
+                    assert resp.headers["X-Request-Id"] == "r-1"
+        finally:
+            await proxy_runner.cleanup()
+            await upstream_runner.cleanup()
+        assert len(seen) == 1
+        assert header.lower() not in seen[0]
+        assert "session=local-only" not in seen[0].values()
+        assert seen[0]["x-trace"] == "t-1"
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("bound,headers,allowed", [
     ("127.0.0.1", {}, True),                                              # plain local client
     ("127.0.0.1", {"Origin": "http://{authority}"}, True),                # the proxy's own origin

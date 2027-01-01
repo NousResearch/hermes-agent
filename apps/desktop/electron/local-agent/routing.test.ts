@@ -45,7 +45,6 @@ async function light(primary: string, remotes = ['lab', 'home']) {
     assertCanChange: () => undefined,
     announce: vi.fn(),
     resumeSetup: gate.openAddedAgent,
-    keepRemote: id => routes.keepLeftRemote(id),
     clearFailure: vi.fn(),
     primaryIsRemote: () => null,
     teardownPrimary: vi.fn(async () => undefined),
@@ -134,30 +133,28 @@ test('removing an agent that was never primary leaves the live remote alone', as
   await app.remove(app.add())
 
   expect(app.io.resetPrimary).not.toHaveBeenCalled()
-  expect(app.boots()).toBe('lab')
+  expect(app.boots(app.routes.availableConnections(app.disk.registry))).toBe('lab')
 })
 
-test('removing leaves full Desktop’s choice alone and keeps Light on a remote across launches', async () => {
+test('removing an agent Light never made primary leaves full Desktop’s choice alone', async () => {
   const app = await light('local')
   const before = app.disk.registry
   app.disk.config = { mode: 'remote', remote: { url: 'https://home.example', authMode: 'token' } }
   await app.remove(app.add())
+  await app.remove('')
   expect(app.disk.registry).toBe(before)
   expect(app.io.route(before)).toMatchObject({ url: 'https://home.example' })
 
   app.disk.config = { mode: 'local' }
-  app.routes.keepLeftRemote('')
   app.add()
   await app.remove('home')
   expect(app.disk.registry).toBe(before)
-  expect(app.boots()).toBe('home')
-  app.disk.registry = { ...before, connections: before.connections.filter(row => row.id !== 'home') }
-  expect(app.boots()).toBe('lab')
+  expect(app.boots(app.routes.availableConnections(before))).toBe('home')
 })
 
 test('windows leave a removed agent even when its replacement cannot be saved', async () => {
   const app = await light('local')
-  app.io.keepRemote = () => {
+  app.io.writeRegistry = () => {
     throw new Error('disk full')
   }
 

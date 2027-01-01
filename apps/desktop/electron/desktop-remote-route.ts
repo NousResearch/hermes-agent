@@ -12,13 +12,6 @@ import { addedLocalAgent, assertLocalBackendAllowed, ignoresLocalChoice, isLight
 
 /** Light's primary for this run, when the shared list has none that Light can use. */
 let standIn = ''
-/** The remote Light went to when its local agent was removed. Saved by Light alone: the shared list's
- *  local primary may be full Desktop's. */
-let leftFor = ''
-
-export function keepLeftRemote(id: string): void {
-  leftFor = id
-}
 
 // The shared store always contains This device. It is not a dialable source
 // on Light. Leave an unregistered primary (e.g. an env URL) unqualified;
@@ -34,8 +27,7 @@ export function availableConnections(registry: ConnectionRegistry): ConnectionRe
 
   const saved = (id: string) => (connections.some(connection => connection.id === id) ? id : '')
   // A saved last-used remote must not sit behind a first-run setup waiter.
-  const left = leftFor && (saved(leftFor) || saved(lastUsed) || connections[0]?.id || '')
-  const remote = primary || (registry.launchMode === 'last-used' ? lastUsed : '') || saved(standIn) || left
+  const remote = primary || (registry.launchMode === 'last-used' ? lastUsed : '') || saved(standIn)
   const added = addedLocalAgent()
 
   if (!added) {
@@ -296,7 +288,7 @@ export function resolveDesktopRemoteRoute({
  * user explicitly made a non-local registered gateway their primary.
  */
 function resolveRegistryPrimaryRoute(stored: ConnectionRegistry): DesktopRemoteRoute | null {
-  const registry = addedLocalAgent()?.fallback || leftFor ? availableConnections(stored) : stored
+  const registry = addedLocalAgent()?.fallback ? availableConnections(stored) : stored
   const primaryId = String(registry?.primary || '').trim()
 
   if (!primaryId) {

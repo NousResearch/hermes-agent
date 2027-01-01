@@ -528,8 +528,19 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
 
   test('a failure to move windows off a removed agent still deletes its files and is reported', async () => {
     publish(OLD)
-    const run = launch(OLD, { removed: async () => Promise.reject(new Error('locked')) })
+    const errors: unknown[] = []
+    const run = launch(OLD, {
+      removed: async () => Promise.reject(new Error('locked')),
+      changed: state => {
+        run.seen.state = state
+
+        if (state.status === 'available') {
+          errors.push(state.error)
+        }
+      }
+    })
     await run.install()
+    errors.length = 0
     expect(await run.agent.act('remove')).toMatchObject({
       status: 'available',
       installedSize: 300_000,
@@ -538,5 +549,6 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     })
     expect(buildKeys(root)).toHaveLength(0)
     expect(run.host.unlinkCli).toHaveBeenCalled()
+    expect(errors).not.toContain(null)
   })
 })

@@ -68,6 +68,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Callable, Optional
 
 from agent.prompt_caching import TTL_SECONDS, declared_cache_spec, route_ttl_ceiling
+from persistence.core.errors import PersistenceClosedError
 
 logger = logging.getLogger(__name__)
 
@@ -709,7 +710,10 @@ def restore_cache_clock(agent: Any) -> Optional[CacheEvent]:
     generation is kept as saved: a compaction committed since then invalidates it. A failed read
     restores nothing and is retried on the next consumer."""
     session_id = getattr(agent, "session_id", None)
-    reader = _stored_clock(_clock_store(agent))
+    try:
+        reader = _stored_clock(_clock_store(agent))
+    except PersistenceClosedError:
+        return None
     if not session_id or reader is None:
         agent._prompt_cache_clock_restored = True
         return None
@@ -751,7 +755,11 @@ def cache_window(agent: Any) -> Optional[CacheWindow]:
     if not isinstance(event, CacheEvent):
         # A restore that could not read the store: the session may have a window nobody can see.
         return None if getattr(agent, "_prompt_cache_clock_restored", False) else _unknown("storage_unavailable")
-    reason = _agent_invalid_reason(agent, event, _agent_generation(agent))
+    try:
+        generation = _agent_generation(agent)
+    except PersistenceClosedError:
+        generation = STORAGE_UNAVAILABLE
+    reason = _agent_invalid_reason(agent, event, generation)
     return _unknown(reason, event) if reason else _window(event)
 
 

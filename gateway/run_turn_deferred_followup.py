@@ -22,6 +22,15 @@ from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 
 
+def followup_session_id(original: str | None, response: object) -> str | None:
+    """The worker may have adopted a compression child published by an older build.
+
+    Keep the launch ID if the finalized response has no session ID.
+    """
+    current = response.get("session_id") if isinstance(response, dict) else None
+    return current if isinstance(current, str) and current else original
+
+
 def stale_goal(runner: Any, session_id: str | None, event: MessageEvent | None) -> bool:
     """Discard obsolete goals before either recursion or queue hand-back."""
     return (event is not None and runner._is_goal_continuation_event(event)

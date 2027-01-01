@@ -1,6 +1,6 @@
 name: document-reader
 repo: https://github.com/lEWFkRAD/hermes-document-reader
-sha: f3a0bed28e6c289942b899924d9e7cf8b93045e8
+sha: d3e311a795f8994d95f63755c847e98f1b6dcfee
 description: Profile-scoped document OCR for Hermes Desktop and HUD, with a guarded per-profile Windows
   service.
 maintainer: lEWFkRAD

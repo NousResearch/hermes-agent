@@ -72,6 +72,31 @@ class TestScheduleResolution:
         )
         assert spec["schedule"] == "0 14 * * 1-5"
 
+    @pytest.mark.parametrize("blueprint", CATALOG, ids=lambda b: b.key)
+    def test_defaults_fill_to_a_valid_schedule(self, blueprint):
+        # The dashboard, the pre-filled /blueprint command and the docs all submit the slot
+        # defaults, so they must pass validation and be pickable in a select control.
+        croniter = pytest.importorskip("croniter").croniter
+        for slot in blueprint.slots:
+            if slot.type in ("enum", "weekdays") and slot.strict:
+                assert str(slot.default) in map(str, slot.options), slot.name
+        spec = fill_blueprint(blueprint, {})
+        assert croniter.is_valid(spec["schedule"]), spec["schedule"]
+
+    def test_single_day_recurrence_runs_weekly(self):
+        blueprint = get_blueprint("competitor-watch")
+        assert fill_blueprint(blueprint, {})["schedule"] == "0 9 * * 1"  # the skill's Monday 09:00 recipe
+        assert fill_blueprint(blueprint, {"recurrence": "friday"})["schedule"] == "0 9 * * 5"
+
+    def test_conversational_setup_maps_every_offered_recurrence(self):
+        from hermes_cli.blueprint_cmd import build_blueprint_seed
+
+        blueprint = get_blueprint("competitor-watch")
+        seed = build_blueprint_seed(blueprint)
+        recurrence = next(s for s in blueprint.slots if s.name == "recurrence")
+        for option in recurrence.options:
+            assert f"'{option}': " in seed, option
+
 
 class TestValidation:
     def test_invalid_time_rejected(self):

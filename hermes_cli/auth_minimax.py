@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional, TYPE_CHECKING
 from urllib.parse import urlparse
 from hermes_cli.auth_constants import (
-    AuthError, MINIMAX_OAUTH_GRANT_TYPE, MINIMAX_OAUTH_REFRESH_SKEW_SECONDS, MINIMAX_OAUTH_SCOPE,
+    AUTH_LOCK_TIMEOUT_SECONDS, AuthError, MINIMAX_OAUTH_GRANT_TYPE, MINIMAX_OAUTH_REFRESH_SKEW_SECONDS, MINIMAX_OAUTH_SCOPE,
     _FORM_JSON_HEADERS, _minimax_err, httpx,
 )
 from hermes_cli.auth_codex import probe_atomic_write
@@ -198,12 +198,14 @@ def _minimax_save_auth_state(
     would leave the root, and every other profile reading it, with a spent refresh token.
 
     ``replaces`` is the refresh token the new state came from: when the store no longer holds it, a sign-in or
-    sign-out happened meanwhile and nothing is written. Returns the state the store holds afterwards.
+    sign-out happened meanwhile and nothing is written. That save waits long for the lock: the state holds the
+    only usable token. Returns the state the store holds afterwards.
     """
     from hermes_cli.auth import (
         _auth_store_lock, _load_auth_store, _provider_state_in, _save_auth_store, _save_provider_state_to_source,
         _store_provider_state)
-    with _auth_store_lock(), _auth_store_lock(target_path=source_path):
+    wait = AUTH_LOCK_TIMEOUT_SECONDS if replaces is None else _LATE_ANSWER_SECONDS
+    with _auth_store_lock(wait), _auth_store_lock(wait, target_path=source_path):
         if replaces is not None:
             stored = _provider_state_in(_load_auth_store(source_path), "minimax-oauth") or {}
             if stored.get("refresh_token") != replaces:
@@ -366,14 +368,15 @@ def _renew_minimax_login(source_path: Path) -> dict[str, Any]:
     from hermes_cli.auth_store_paths import store_lock_path
     lock_target = store_lock_path(source_path).with_name("auth.minimax-oauth.json")
     with _auth_store_lock(_REFRESH_WAIT_SECONDS, target_path=lock_target):
-        with _provider_state_transaction("minimax-oauth") as (_store, state, source_path):
-            state = _require_minimax_login(state)
+        with _provider_state_transaction("minimax-oauth") as (_store, state, owner):
+            # A profile's own login removed meanwhile uncovers the root's, which has a lock of its own.
+            state = _require_minimax_login(state if owner in (None, source_path) else None)
         try:
             return _require_minimax_login(_refresh_minimax_oauth_state(
-                state, source_path=source_path,
+                state, source_path=owner,
                 timeout_seconds=httpx.Timeout(_REFRESH_WAIT_SECONDS, read=_LATE_ANSWER_SECONDS)))
         except AuthError as exc:
-            _minimax_oauth_quarantine_on_terminal_refresh(state, exc, source_path)
+            _minimax_oauth_quarantine_on_terminal_refresh(state, exc, owner)
             raise
 
 

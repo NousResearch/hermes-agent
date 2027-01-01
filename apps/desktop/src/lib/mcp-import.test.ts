@@ -128,9 +128,7 @@ describe('parseMcpImport', () => {
     })
 
     it('unescapes a backslash before ${TOKEN} in a quoted header', () => {
-      expect(
-        parseMcpImport('npx -y mcp-remote https://x.test --header "Authorization: Bearer \\${TOKEN}"')
-      ).toEqual([
+      expect(parseMcpImport('npx -y mcp-remote https://x.test --header "Authorization: Bearer \\${TOKEN}"')).toEqual([
         {
           config: {
             args: ['-y', 'mcp-remote', 'https://x.test', '--header', 'Authorization: Bearer ${TOKEN}'],
@@ -142,17 +140,20 @@ describe('parseMcpImport', () => {
     })
 
     it('keeps the separator before ${VAR} in a quoted Windows path', () => {
-      expect(
-        parseMcpImport('npx -y @modelcontextprotocol/server-filesystem "C:\\Users\\${USERNAME}\\docs"')
-      ).toEqual([
-        {
-          config: {
-            args: ['-y', '@modelcontextprotocol/server-filesystem', 'C:\\Users\\${USERNAME}\\docs'],
-            command: 'npx'
-          },
-          name: 'filesystem'
-        }
-      ])
+      for (const path of [
+        'C:\\Users\\${USERNAME}\\docs',
+        'C:\\${DIR}',
+        '\\\\${HOST}\\share',
+        '${HOME}\\${DIR}',
+        'docs\\${DIR}'
+      ]) {
+        expect(parseMcpImport(`npx -y @modelcontextprotocol/server-filesystem "${path}"`)).toEqual([
+          {
+            config: { args: ['-y', '@modelcontextprotocol/server-filesystem', path], command: 'npx' },
+            name: 'filesystem'
+          }
+        ])
+      }
     })
 
     it('parses multiple command lines into multiple entries', () => {

@@ -88,7 +88,7 @@ export function sectionUnder(section: HTMLElement | null, slot: string): HTMLEle
 }
 
 /** Hands stock Pinned back its own share: the gesture's hold is only for the gesture. */
-function clearPinnedHold(section: HTMLElement, slot: string | undefined): void {
+function clearPinnedHold(section: HTMLElement | null, slot: string | undefined): void {
   const above = slot ? sectionUnder(section, slot) : null
 
   if (above?.dataset.slot === 'pinned-section') {
@@ -204,11 +204,22 @@ export function SectionResizeHandle({
     }
 
     // Pinned's own state is the other way the held height goes stale: collapsed or reopened, sized
-    // by hand, or grown past the two rows that keep it out of the three-or-more share.
-    const pinned = heldSelector ? sectionUnder(section, heldSelector) : null
+    // by hand, or grown past the two rows that keep it out of the three-or-more share. The sidebar
+    // draws Pinned only while it holds rows, so it can arrive after this strip and leave again: the
+    // observer is attached to whichever section is there now, and re-attached as the column's own
+    // children change.
     let pinnedObserver: MutationObserver | null = null
 
-    if (pinned && typeof MutationObserver !== 'undefined') {
+    const watchPinned = () => {
+      pinnedObserver?.disconnect()
+      pinnedObserver = null
+
+      const pinned = heldSelector ? sectionUnder(section, heldSelector) : null
+
+      if (!pinned || typeof MutationObserver === 'undefined') {
+        return
+      }
+
       pinnedObserver = new MutationObserver(() => {
         if (!endDragRef.current) {
           clearPinnedHold(section, heldSelector)
@@ -217,8 +228,20 @@ export function SectionResizeHandle({
       pinnedObserver.observe(pinned, { attributeFilter: ['data-many', 'data-open', 'data-resized'], attributes: true })
     }
 
+    watchPinned()
+
+    const columnObserver =
+      heldSelector === 'pinned-section' && column && typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(watchPinned)
+        : null
+
+    if (columnObserver && column) {
+      columnObserver.observe(column, { childList: true })
+    }
+
     return () => {
       observer?.disconnect()
+      columnObserver?.disconnect()
       pinnedObserver?.disconnect()
       endDragRef.current?.()
       // No frame may come after this one: let go now. The release is one-shot, so an unmount that

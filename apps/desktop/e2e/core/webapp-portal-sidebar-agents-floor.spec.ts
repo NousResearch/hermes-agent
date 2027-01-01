@@ -403,10 +403,14 @@ test('a hand-sized Group chats follows the pointer up after a reload, with Pinne
     // hold is written by the gesture, not only by a first, unsized drag.
     await page.reload()
     await expect(page.locator('body[data-ready]')).toBeAttached({ timeout: 40_000 })
+    // A fresh page draws no Pinned at all until it is given chats again.
+    await setPins(page, 40)
+    await expect(page.locator(STRIP)).toBeVisible()
     await expect(page.locator(GROUPS_STRIP)).toBeVisible()
 
     const reloaded = await heights(page)
 
+    expect(reloaded.pinned, JSON.stringify(reloaded)).toBeGreaterThan(0)
     expect(Math.abs(reloaded.groups - saved.groups), JSON.stringify({ reloaded, saved })).toBeLessThanOrEqual(1)
 
     const up = await dragBy(-40)

@@ -3347,8 +3347,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 # Pass guild so role checks stay guild-scoped.
                 _vc_guild = self._client.get_guild(guild_id) if self._client is not None else None
                 # Somebody still talking is activity too: a long speech completes no utterance for minutes.
-                if not completed and any(self._is_allowed_user(str(uid), guild=_vc_guild, is_dm=False)
-                                         for uid in receiver.speaking_users()):
+                # Not another bot: music never pauses and would hold this one in the channel.
+                if not completed and self._voice_timeout_limit() > 0 and any(
+                        self._is_allowed_user(str(uid), guild=_vc_guild, is_dm=False)
+                        and not getattr(_vc_guild and _vc_guild.get_member(uid), "bot", False)
+                        for uid in receiver.speaking_users()):
                     self._reset_voice_timeout(guild_id)
                 for user_id, pcm_data in completed:
                     if not self._is_allowed_user(str(user_id), guild=_vc_guild, is_dm=False):

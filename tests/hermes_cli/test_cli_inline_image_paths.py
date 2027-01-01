@@ -185,3 +185,17 @@ class TestApplyGate:
         text = f"/model {tmp_image}"
         assert _apply_inline_image_paths(text, images, None, False) == text
         assert images == []
+
+    def test_multiline_indentation_survives(self, tmp_image):
+        text = f"look at {tmp_image}\n    code: keep this indent\n"
+        result = _detect_inline_image_paths(text)
+        assert result is not None
+        assert result["images"] == [tmp_image]
+        assert result["remainder"] == "look at\n    code: keep this indent"
+
+    def test_already_staged_image_is_not_attached_again(self, tmp_image):
+        images = [tmp_image]
+        text = f"look at {tmp_image} again"
+        remainder = _apply_inline_image_paths(text, images, None, False)
+        assert images == [tmp_image]
+        assert str(tmp_image) not in remainder

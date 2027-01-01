@@ -164,10 +164,13 @@ class CLITuiRuntimeMixin:
                     if user_input is None:
                         return
 
-        # Mid-prompt image paths ("look at shot.png"). Leading drops already
-        # consumed the path; seeded -q text stays literal.
+        # Mid-prompt image paths ("look at shot.png") only on the original human
+        # submission. Generated slash seeds and automatic prompts stay literal.
         user_input = _apply_inline_image_paths(
-            user_input, submit_images, _file_drop, is_seeded_query,
+            user_input,
+            submit_images,
+            _file_drop,
+            is_seeded_query or automatic is not None,
         )
 
         if isinstance(user_input, str) and _PASTE_REF_RE.search(user_input):

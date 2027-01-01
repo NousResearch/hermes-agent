@@ -199,29 +199,37 @@ def _detect_inline_image_paths(user_input: str) -> dict | None:
 
     images: list[Path] = []
     seen: set[str] = set()
-    kept: list[str] = []
-    for match in _INLINE_IMAGE_TOKEN_RE.finditer(stripped):
+    spans: list[tuple[int, int, str]] = []
+    for match in _INLINE_IMAGE_TOKEN_RE.finditer(user_input):
         token = match.group(0)
         core, trailing = _split_inline_path_punct(token)
         resolved = _inline_image_file(core, _IMAGE_EXTENSIONS, _resolve_attachment_path)
         if resolved is None:
-            kept.append(token)
             continue
         key = str(resolved)
         if key not in seen:
             seen.add(key)
             images.append(resolved)
-        if trailing:
-            kept.append(trailing)
+        spans.append((match.start(), match.end(), trailing))
 
     if not images:
         return None
-    remainder = re.sub(r"\s+", " ", " ".join(kept)).strip()
-    return {"images": images, "remainder": remainder}
+    remainder = user_input
+    for start, end, trailing in reversed(spans):
+        left, right = start, end
+        # Drop one neighboring space so a removed path does not leave a double
+        # space, but never eat a newline or the indent on the next line.
+        if not trailing:
+            if left > 0 and remainder[left - 1] == " ":
+                left -= 1
+            elif right < len(remainder) and remainder[right] == " ":
+                right += 1
+        remainder = remainder[:left] + trailing + remainder[right:]
+    return {"images": images, "remainder": remainder.strip()}
 
 
 def _apply_inline_image_paths(user_input, submit_images: list, file_drop, seeded: bool):
-    """Attach mid-prompt images. A leading drop or a seeded ``-q`` prompt is left as-is."""
+    """Attach mid-prompt images. A leading drop, generated seed, or slash command is left as-is."""
     from cli import _cprint, _detect_inline_image_paths, _looks_like_slash_command
 
     if file_drop or seeded or not isinstance(user_input, str) or _looks_like_slash_command(user_input):
@@ -229,7 +237,8 @@ def _apply_inline_image_paths(user_input, submit_images: list, file_drop, seeded
     found = _detect_inline_image_paths(user_input)
     if not found:
         return user_input
-    images = found["images"]
+    already = {str(path) for path in submit_images}
+    images = [path for path in found["images"] if str(path) not in already]
     submit_images.extend(images)
     for img in images:
         # Filename only — the full path can embed home or profile names.

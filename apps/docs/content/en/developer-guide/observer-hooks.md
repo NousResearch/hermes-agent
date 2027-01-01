@@ -198,6 +198,7 @@ API hooks describe provider attempts inside the agent loop:
 - `api_duration`, `started_at`, `ended_at`
 - `finish_reason`, `message_count`, `response_model`
 - `usage`
+- `moa_references`, `moa_aggregator` (a Mixture of Agents turn's advisors and the model that answered)
 - `assistant_content_chars`, `assistant_tool_call_count`
 - sanitized response payload: `response`
 - compatibility object: `assistant_message`

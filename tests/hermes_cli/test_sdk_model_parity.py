@@ -145,11 +145,15 @@ def test_plugins_read_costs_ids_and_tiers_in_both_loaders(tmp_path, monkeypatch,
         try:
             manager.discover_and_load(force=True)
             assert not manager.failed_loads()
-            plugins.invoke_hook(
-                "post_api_request", session_id="s1", model="m", response_model="m", provider="keyed", base_url=keyed,
-                api_call_count=1, started_at=1.0, ended_at=2.0, api_duration=1.0, message_count=1,
+            call = dict(
+                session_id="s1", api_call_count=1, started_at=1.0, ended_at=2.0, api_duration=1.0, message_count=1,
                 assistant_message={"role": "assistant", "content": "hi"}, assistant_content_chars=2,
                 assistant_tool_call_count=0, usage=_USAGE)
+            plugins.invoke_hook(
+                "post_api_request", model="m", response_model="m", provider="keyed", base_url=keyed, **call)
+            plugins.invoke_hook(
+                "post_api_request", model="review", response_model="claude-opus-4-8", provider="moa",
+                base_url="moa://local", moa_aggregator={"provider": "anthropic", "model": "claude-opus-4-8"}, **call)
             result = json.loads(handle_function_call("model_parity", {}))
         finally:
             manager.unload()
@@ -157,7 +161,9 @@ def test_plugins_read_costs_ids_and_tiers_in_both_loaders(tmp_path, monkeypatch,
                 host.shutdown()
     assert "error" not in result, result
     assert (result["pid"] != os.getpid()) == (mode == "host")
-    assert result["costs"] == [_PRICED]
+    aggregator = usage_cost("claude-opus-4-8", _USAGE, "anthropic", None)
+    assert aggregator["amount_usd"]
+    assert result["costs"] == [_PRICED, aggregator]
     assert _KEY not in json.dumps(result)
     assert result["ids"] == ["anthropic", "openai-codex", "ollama", "nosuch", ""]
     assert result["tiers"] == ["fast", None, None, "normal", "unknown service tier: warp", "unknown service tier: auto"]

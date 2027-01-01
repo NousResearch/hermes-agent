@@ -136,6 +136,7 @@ ApiReceived(
     assistant_content_chars: int,
     assistant_tool_call_count: int,
     moa_references: Json = None,
+    moa_aggregator: Arguments | None = None,
 )
 ```
 

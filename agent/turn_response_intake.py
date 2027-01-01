@@ -118,6 +118,15 @@ def coerce_content_text(raw: Any) -> str:
     return str(raw)
 
 
+def _moa_aggregator_for_hook(agent: Any) -> dict[str, str] | None:
+    """Provider and model that wrote a MoA turn's response, or None off the MoA path: the payload's own
+    ``provider``/``model`` name the virtual preset, which has no price."""
+    slot = getattr(getattr(agent, "client", None), "last_aggregator_slot", None)
+    if not isinstance(slot, dict) or not slot.get("model"):
+        return None
+    return {"provider": slot.get("provider") or "", "model": slot["model"]}
+
+
 def _fire_post_api_request_hook(
     agent: Any, response: Any, assistant_message: Any, finish_reason: Any, *, api_messages: Any,
     api_call_count: Any, api_duration: Any, api_start_time: Any, api_request_id: Any,
@@ -163,6 +172,7 @@ def _fire_post_api_request_hook(
                 assistant_content_chars=len(assistant_message.content or ""),
                 assistant_tool_call_count=len(getattr(assistant_message, "tool_calls", None) or []),
                 moa_references=_moa_reference_metrics_for_hook(agent),
+                moa_aggregator=_moa_aggregator_for_hook(agent),
             )
     except Exception:
         pass

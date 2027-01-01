@@ -4,7 +4,7 @@ import { modeIsRemoteLike } from '../connection-config'
 import { applyConnectionConfigAtomically } from '../connection-config-apply'
 import { backendScopePrefix, type ConnectionRegistry, LOCAL_CONNECTION_ID } from '../connection-registry'
 import { withoutGlobalRoute } from '../connection-registry-remove'
-import { availableConnections, type DesktopRemoteRoute } from '../desktop-remote-route'
+import { availableConnections, type DesktopRemoteRoute, keepLightPrimary } from '../desktop-remote-route'
 import type { ConnectionsChange } from '../gateway-connections-store'
 import { rehomePrimaryConnection } from '../primary-connection-rehome'
 
@@ -18,8 +18,6 @@ export interface LocalAgentRouting {
   assertCanChange: () => void
   announce: (change: ConnectionsChange) => void
   resumeSetup: () => boolean
-  /** Saves, for Light only, the remote to open while the shared list names local. */
-  keepRemote: (id: string) => void
   clearFailure: () => void
   /** Whether the live primary is remote. Null when none is connected. */
   primaryIsRemote: () => boolean | null
@@ -103,11 +101,16 @@ export async function leaveRemoved(io: LocalAgentRouting, fallback: string): Pro
     const route = dialed(io, registry)
     wasLocal = !(io.primaryIsRemote() ?? (Boolean(fallback && view.connections.length) || Boolean(route)))
     const saved = (id: string) => view.connections.find(connection => connection.id === id)?.id
-    const next = saved(route?.connectionId ?? '') || saved(fallback) || saved(view.lastUsed) || view.connections[0]?.id
+    const next = saved(fallback) || saved(view.lastUsed) || view.connections[0]?.id
 
-    // Without this the next launch would open setup although a remote is saved.
-    if (next && !view.primary) {
-      io.keepRemote(next)
+    if (next && !view.primary && !route) {
+      if (fallback) {
+        // Light never chose local here, so that choice is full Desktop's. Stay on the remote for this run.
+        keepLightPrimary({ ...registry, primary: next }, registry)
+      } else {
+        // Light made local the primary itself. Without this the next launch opens setup.
+        io.writeRegistry({ ...registry, primary: next, lastUsed: next }, registry)
+      }
     }
   } finally {
     const prefix = backendScopePrefix(LOCAL_CONNECTION_ID)

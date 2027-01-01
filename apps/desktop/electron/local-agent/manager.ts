@@ -313,17 +313,21 @@ export class LocalAgent {
     await this.looking
   }
 
-  private async look(): Promise<void> {
-    let failure: ReturnType<typeof failureOf> | undefined
-
+  private async findOffer(): Promise<ReturnType<typeof failureOf> | undefined> {
     try {
       const existing = await this.findUsable()
       const release = existing === null ? await this.host.findRelease() : null
       this.offer = { at: Date.now(), existing, release }
     } catch (error) {
-      failure = failureOf(error)
+      const failure = failureOf(error)
       this.host.log(`[local-agent] lookup failed: ${failure.detail}`)
+
+      return failure
     }
+  }
+
+  private async look(): Promise<void> {
+    const failure = await this.findOffer()
 
     if (!this.job && !this.record) {
       this.publish(this.resting(failure))
@@ -516,18 +520,10 @@ export class LocalAgent {
         await this.host.removed(record.fallback)
       } finally {
         await this.clearStore()
+        // A failed lookup of what to offer next is not the removal's error.
+        await this.findOffer()
       }
     })
-
-    if (!this.record) {
-      const { error, detail } = this.state
-      await this.refresh()
-
-      // A failed lookup of what to offer next is not the removal's error.
-      if (!this.job) {
-        this.publish(this.resting(error ? { error, detail: detail ?? '' } : undefined))
-      }
-    }
   }
 
   private async retire(): Promise<void> {

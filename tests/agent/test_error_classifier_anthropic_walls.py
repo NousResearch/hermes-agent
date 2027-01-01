@@ -31,6 +31,7 @@ def _classify(status_code, detail_code, message):
      "You have reached your API usage limits: your organization has crossed its monthly API usage "
      "threshold, set based on your organization's API tier. You will regain access on 2026-12-01 at 00:00 UTC.",
      FailoverReason.billing),
+    ("contract_spend_limit_reached", "Your organization has reached its spend limit.", FailoverReason.billing),
     ("credits_required", "This request would exceed your organization's rate limit.", FailoverReason.model_entitlement),
     # Ramp limits are real throttling and keep the retry path.
     ("ramp_limit_exceeded", "This request would exceed your organization's ramp limit.", FailoverReason.rate_limit),

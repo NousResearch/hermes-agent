@@ -175,13 +175,13 @@ _BILLING_ERROR_CODES = frozenset({
     "member_spend_cap_exceeded", "terminal_quota_exhausted", _XAI_SPENDING_LIMIT_ERROR_CODE,
     # OpenAI (and OpenAI-compatible aggregators) spend/usage-limit family: a credit balance or an org/project
     # spend or usage cap is exhausted, terminal for this credential until limits are raised.
-    "credit_balance_exhausted", "organization_spend_limit_exceeded",
-    "organization_usage_limit_exceeded", "project_spend_limit_exceeded",
+    "credit_balance_exhausted", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded",
+    "project_spend_limit_exceeded",
     # Nous paid model behind an empty credit balance arrives as a 404 (#115702).
     "insufficient_credits_for_paid_model",
 })
-# Anthropic ``error.details.error_code`` → our code: its monthly cap, and one model that needs paid credits.
-_DETAIL_WALL_CODES = {"enforced_spend_limit_reached": "monthly_cap", "credits_required": "model_credits"}
+# Anthropic ``error.details.error_code`` → our code: its spend caps, and one model that needs paid credits.
+_DETAIL_WALL_CODES = {**dict.fromkeys(("enforced_spend_limit_reached", "contract_spend_limit_reached"), "monthly_cap"), "credits_required": "model_credits"}
 
 # Transient rate limiting. Bedrock "Throttling error: Too many tokens" also
 # contains an overflow phrase; rate limit is matched first so throttle wins.

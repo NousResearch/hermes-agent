@@ -8,7 +8,9 @@ the list is empty by default, so the sentinel stays blocked for everyone else. D
 (TOCTOU) is closed for Hermes-owned httpx paths by ``create_ssrf_safe_[async_]client()``, which
 re-apply the policy at TCP connect and dial the validated IP while preserving Host/SNI (aiohttp
 downloads: ``create_ssrf_safe_aiohttp_session()``). Redirect
-bypass is mitigated by response hooks re-validating each target (``redirect_target_from_response``).
+bypass is mitigated by the httpx clients checking each redirect they follow before it is sent; several
+callers also install a response hook on them that re-validates each target
+(``redirect_target_from_response``).
 """
 
 import ipaddress
@@ -20,7 +22,7 @@ import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from enum import Enum
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Any, Optional
 from urllib.parse import quote, unquote, urljoin, urlparse, urlsplit, urlunsplit
 
@@ -552,7 +554,8 @@ def _resolved_ip_block_reason(ip: _IPAddress, allow_private: bool) -> Optional[s
 
 
 class UrlVerdict(Enum):
-    """``UNRESOLVED`` is a name DNS did not answer for: not fetched either, but nothing says it is internal."""
+    """``UNRESOLVED`` is a name DNS did not answer for. Nothing says it is internal, so a redirect to it
+    is still sent (the proxy or the connect-time check decides); :func:`is_safe_url` refuses it."""
     SAFE = "safe"
     UNRESOLVED = "unresolved"
     BLOCKED = "blocked"
@@ -594,7 +597,7 @@ def check_url(url: str, *, public_only: bool = False) -> UrlVerdict:
                     "DNS resolution failed for %s — proxy configured, allowing through for proxy-side resolution",
                     hostname)
                 return UrlVerdict.SAFE
-            logger.warning("Blocked request — DNS resolution failed for: %s", hostname)
+            logger.warning("URL safety check: DNS resolution failed for: %s", hostname)
             return UrlVerdict.UNRESOLVED if _parse_ip(hostname) is None else UrlVerdict.BLOCKED
         for raw, ip_str, ip in _iter_resolved_ips(addr_info):
             if ip is None:
@@ -632,7 +635,8 @@ async def async_is_safe_url(url: str) -> bool:
 
 
 class SSRFConnectionBlocked(ValueError):
-    """Raised when connect-time DNS resolution violates the URL safety policy."""
+    """Raised when connect-time DNS resolution, or a redirect about to be followed, violates the
+    URL safety policy."""
 
 
 def _resolved_http_connect_ips(host: str, port: int, scheme: str, *, public_only: bool = False) -> list[str]:
@@ -806,21 +810,117 @@ def _with_default_user_agent(kwargs: dict) -> dict:
     return {**kwargs, "headers": headers}
 
 
+# Request extension naming the URL a redirect came from. httpx copies a request's extensions onto
+# the request it builds for the redirect, so the hop that follows carries it; nothing else reads it.
+_REDIRECTED_FROM = "hermes_redirected_from"
+
+
+def _note_redirect(response: Any) -> None:
+    """``response`` hook: mark the request whose answer is a redirect httpx can follow."""
+    if getattr(response, "has_redirect_location", False):
+        response.request.extensions[_REDIRECTED_FROM] = response.request.url
+
+
+def _redirect_hop_url(request: Any) -> Optional[str]:
+    """The URL to check when *request* is a redirect hop (a re-send of the redirected request is not).
+    Userinfo the hop inherited from the same origin is left out: the caller put it there, not the
+    redirect. Userinfo the redirect added, changed or took to another origin stays, and is refused."""
+    origin, url = request.extensions.get(_REDIRECTED_FROM), request.url
+    if origin is None or url == origin:
+        return None
+    if url.userinfo and (url.scheme, url.netloc, url.userinfo) == (origin.scheme, origin.netloc, origin.userinfo):
+        url = url.copy_with(userinfo=b"")
+    return str(url)
+
+
+def _blocked_redirect_error(url: str) -> SSRFConnectionBlocked:
+    return SSRFConnectionBlocked(f"Blocked redirect: {_url_hostname(url) or '<unparseable>'} failed the URL safety check")
+
+
+# Hosts-file and cloud names for an internal address, as the IPv4 address whose verdict they get. The
+# bare ``metadata`` and ``instance-data`` are left out: an intranet may use them for its own hosts.
+_INTERNAL_HOST_ALIASES = {
+    **dict.fromkeys(("localhost", "localhost.localdomain", "localhost4", "localhost4.localdomain4", "localhost6",
+                     "localhost6.localdomain6", "ip6-localhost", "ip6-loopback", "ipv6-localhost",
+                     "ipv6-loopback"), "127.0.0.1"),
+    "instance-data.ec2.internal": "169.254.169.254",
+}
+
+
+def _spells_blocked_address(hostname: str, *, public_only: bool) -> bool:
+    """True when *hostname* means an address the policy refuses without any lookup: a ``localhost``
+    name, another well-known name of an internal host, or an IPv4 address in the short, hex, octal
+    or integer form a resolver may accept. A bare ``0x`` part is 0 to a WHATWG URL parser, which a
+    proxy may use, but glibc does not read it."""
+    alias = "127.0.0.1" if hostname.endswith(".localhost") else _INTERNAL_HOST_ALIASES.get(hostname)
+    try:
+        ip = ipaddress.IPv4Address(socket.inet_aton(alias or re.sub(r"(?<![^.])0x(?![^.])", "0", hostname)))
+    except (OSError, ValueError):
+        return False
+    if public_only:  # reads no setting, as in check_url
+        return _is_blocked_ip(ip)
+    return _resolved_ip_block_reason(ip, _global_allow_private_urls()) is not None
+
+
+def _redirect_hop_allowed(url: str, *, public_only: bool = False) -> bool:
+    """:func:`is_safe_url` for a redirect hop, except that a name that does not resolve here passes.
+    httpx may send the hop through a proxy no ``*_PROXY`` variable names (system proxy, ``proxy=``,
+    ``mounts=``), which resolves the name itself; a direct connection is refused at connect. Not
+    every resolver knows ``app.localhost`` or ``127.1``, so those get the verdict of the address they
+    mean before any lookup: a proxy that answers from ``security.fake_ip_ranges`` resolves them too."""
+    return (not _spells_blocked_address(_url_hostname(url), public_only=public_only)
+            and check_url(url, public_only=public_only) is not UrlVerdict.BLOCKED)
+
+
+def _check_redirect_hop(request: Any, *, public_only: bool = False) -> None:
+    url = _redirect_hop_url(request)
+    if url and not _redirect_hop_allowed(url, public_only=public_only):
+        raise _blocked_redirect_error(url)
+
+
+async def _async_check_redirect_hop(request: Any) -> None:
+    url = _redirect_hop_url(request)
+    if url and not await asyncio.to_thread(_redirect_hop_allowed, url):
+        raise _blocked_redirect_error(url)
+
+
+async def _async_note_redirect(response: Any) -> None:
+    _note_redirect(response)
+
+
+def _with_redirect_check(kwargs: dict, note: Any, check: Any) -> dict:
+    """``kwargs`` with the redirect check added after the caller's own event hooks. The connect-time
+    guard never sees a hop sent through a proxy mount, so without this a followed redirect is
+    checked on direct connections only. The check runs in a ``request`` hook: httpx calls those
+    only for a request it is about to send, so a 3xx the client does not follow is returned as is."""
+    hooks = dict(kwargs.get("event_hooks") or {})
+    hooks["response"] = [*hooks.get("response", ()), note]
+    hooks["request"] = [*hooks.get("request", ()), check]
+    return {**kwargs, "event_hooks": hooks}
+
+
 def create_ssrf_safe_async_client(**kwargs: Any) -> Any:
     """``httpx.AsyncClient`` with connect-time SSRF validation: direct HTTP(S) connections are
     resolved, validated, and dialed by IP while the hostname is preserved for Host, SNI, and
-    certificate verification. Proxied requests delegate resolution to the proxy. Sends
+    certificate verification. Proxied requests delegate resolution to the proxy. Every redirect
+    the client follows is also checked against the :func:`is_safe_url` policy before it is sent,
+    proxied or not, with two exceptions: a name that does not resolve here is left to the proxy or
+    the connect-time check, unless it is another spelling or a known name of an internal address,
+    and a login kept from the same origin is accepted. Sends
     ``DEFAULT_USER_AGENT`` unless the caller sets a ``User-Agent``."""
     import httpx
-    client = httpx.AsyncClient(**_with_default_user_agent(kwargs))
+    client = httpx.AsyncClient(**_with_redirect_check(
+        _with_default_user_agent(kwargs), _async_note_redirect, _async_check_redirect_hop))
     _install_ssrf_guard_on_client(client, is_async=True)
     return client
 
 
 def create_ssrf_safe_client(*, public_only: bool = False, **kwargs: Any) -> Any:
-    """Create an ``httpx.Client`` with connect-time SSRF validation (same UA default)."""
+    """Create an ``httpx.Client`` with connect-time SSRF validation (same UA default and the
+    same check of followed redirects)."""
     import httpx
-    client = httpx.Client(**_with_default_user_agent(kwargs))
+    check = partial(_check_redirect_hop, public_only=public_only)
+    client = httpx.Client(**_with_redirect_check(_with_default_user_agent(kwargs), _note_redirect, check))
     _install_ssrf_guard_on_client(client, public_only=public_only)
     return client
 

@@ -457,7 +457,7 @@ class Activation:
                 description=tool.summary,
                 handler=self.tool_handler(tool),
                 check_fn=self.availability(tool),
-                strict_args=True,
+                strict_args=tool.ready_schema is None,
                 validate_args=tool.validate,
                 default_platforms=tool.default_platforms,
             )

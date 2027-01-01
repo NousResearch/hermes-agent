@@ -241,6 +241,7 @@ except Exception:
 import threading
 import queue
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.duration_format import format_duration_compact
 
 
 def _lazy_shim(module: str, name: str, alias: str | None = None):
@@ -252,21 +253,6 @@ def _lazy_shim(module: str, name: str, alias: str | None = None):
 
     shim.__name__ = shim.__qualname__ = alias or name
     return shim
-
-
-def format_duration_compact(*args, **kwargs):
-    seconds = float(args[0] if args else kwargs.get("seconds", 0.0))
-    if seconds < 60:
-        return f"{seconds:.0f}s"
-    minutes = seconds / 60
-    if minutes < 60:
-        return f"{minutes:.0f}m"
-    hours = minutes / 60
-    if hours < 24:
-        remaining_min = int(minutes % 60)
-        return f"{int(hours)}h {remaining_min}m" if remaining_min else f"{int(hours)}h"
-    days = hours / 24
-    return f"{days:.1f}d"
 
 
 # model id -> shortest configured alias (process-lifetime cache; config is read once).
@@ -683,10 +669,6 @@ _strip_leaked_bracketed_paste_wrappers = _lazy_shim(
 )
 
 
-# OSC sequences (e.g. OSC-8 links): pt's ANSI parser strips the ESC but leaks the payload as text.
-_OSC_ESCAPE_RE = re.compile(r"\x1b\][\s\S]*?(?:\x07|\x1b\\)")
-
-
 def _looks_like_slash_command(text: str) -> bool:
     """``/help`` yes, ``/Users/x/file.md`` no: a command's first word has no further ``/``."""
     if not text or not text.startswith("/"):
@@ -916,8 +898,10 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         if self._active_session_lease is not None:
             return True
         try:
-            from hermes_cli.active_sessions import format_refusal_stderr, try_acquire_active_session
+            from hermes_cli.active_sessions import format_refusal_stderr, shared_session_ids, try_acquire_active_session
 
+            if self.session_id in shared_session_ids:
+                return True
             lease, message = try_acquire_active_session(
                 session_id=self.session_id,
                 surface=surface,
@@ -1129,7 +1113,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         "undo": ("_cmd_undo", True), "save": ("save_conversation", True), "skills": ("_cmd_skills", True),
         "platforms": ("_cmd_platforms", True), "status": ("_show_session_status", False),
         "context": ("_show_context_breakdown", True),
-        "statusbar": ("_cmd_statusbar", True), "verbose": ("_handle_verbose_command", True), "yolo": ("_toggle_yolo", False),
+        "statusbar": ("_cmd_statusbar", True), "verbose": ("_handle_verbose_command", True), "yolo": ("_cmd_yolo", True),
         "compress": ("_manual_compress", True), "insights": ("_show_insights", True), "update": ("_cmd_update", True),
         "version": ("_cmd_version", True), "paste": ("_handle_paste_command", False), "reload": ("_cmd_reload", True),
         "plugins": ("_cmd_plugins", True), "mcp": ("_cmd_mcp", False), "backup": ("_cmd_backup", True), "stop": ("_handle_stop_command", False),
@@ -1140,6 +1124,15 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
     def _cmd_backup(self, cmd: str) -> None:
         from hermes_cli.cli_backup_command import run_backup_command
         run_backup_command(self, cmd)
+
+    def _cmd_yolo(self, cmd: str) -> None:
+        from approval.yolo import parse_yolo_arg
+        try:
+            enabled = parse_yolo_arg(cmd.partition(" ")[2])
+        except ValueError as usage:
+            _cprint(f"  {usage}")
+            return
+        self._toggle_yolo(*(() if enabled is None else (enabled,)))
 
     def _cmd_mcp(self) -> None:
         load_tools = load_server_tools

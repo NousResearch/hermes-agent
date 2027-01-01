@@ -142,6 +142,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
   // Literal CLI commands, an env var, a URL path, and the Team Gateway product name.
   ...keep(
     'literal command / identifier / product name',
+    'rightSidebar.terminalGatewayUnsupportedSurfaceBody',
     'promptNotices.desktopCommands.exportRemote',
     'promptNotices.desktopCommands.importRemote',
     'profiles.exportNeedsHost',

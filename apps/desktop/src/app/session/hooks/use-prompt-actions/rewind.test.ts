@@ -14,15 +14,17 @@ import {
   applyRewindOptimistic,
   finalizeStoppedMessages,
   finalizeUserInterruptedMessages,
+  planBoundRestore,
   planConfirmedEdit,
   planConfirmedReload,
   planEdit,
+  planEditAfterConfirm,
   planReload,
   planRestore,
   rebindSurvivorRowIds,
-  resolveDurableRowId,
   revalidateEditPlan,
   runRewindSubmit,
+  storedRowForTurn,
   survivorRowIdsFrom,
   truncateSubmitParams
 } from './rewind'
@@ -448,7 +450,6 @@ describe('failed-turn-aware ordinal space', () => {
 
     expect(plan?.isFailedTurn).toBe(true)
     expect(plan?.truncateOrdinal).toBeUndefined()
-    expect(plan?.sourceText).toBe('text u1')
   })
 
   it('rewinds a stored prompt whose turn failed instead of appending a copy below the card', () => {
@@ -510,7 +511,6 @@ describe('failed-turn-aware ordinal space', () => {
       false,
       undefined,
       plan!.truncateRowId,
-      plan!.sourceText,
       undefined,
       plan!.confirmDeepTruncate,
       plan!.submissionId
@@ -546,55 +546,114 @@ describe('failed-turn-aware ordinal space', () => {
   })
 })
 
-describe('resolveDurableRowId', () => {
-  const gatewayWith = (messages: unknown[]) => {
-    const request = (async (method: string) => {
-      expect(method).toBe('session.history')
+describe('storedRowForTurn (#177124)', () => {
+  const bubble = (id: string, text: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({
+    id,
+    parts: [textPart(text)],
+    role: 'user',
+    ...extra
+  })
 
-      return { messages }
-    }) as <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
+  const stored = (row_id: number, text: string, extra: object = {}) => ({ role: 'user' as const, row_id, text, ...extra })
+  const sentAs = (id: string, ...batch: string[]) => ({
+    display_metadata: { submission_id: id, ...(batch.length ? { submission_ids: [id, ...batch] } : {}) }
+  })
+  const withFile = (text: string) =>
+    `@file:notes.txt\n\n${text}\n\n--- Attached Context ---\n\n📄 @file:notes.txt (2 tokens)\n\`\`\`\nbody\n\`\`\``
 
-    return request
+  // "same", "middle", then "same" with a file, whose bubble has not learned its row yet.
+  const chat = [
+    bubble('u1', 'same', { rowId: 11 }),
+    bubble('u2', 'middle', { rowId: 13 }),
+    bubble('user-3', 'same', { attachmentRefs: ['@file:notes.txt'], submissionId: 's3' })
+  ]
+  const earlier = [stored(11, 'same', sentAs('s1')), stored(13, 'middle', sentAs('s2'))]
+
+  it('takes the row that carries the send, never an earlier one with the same words', () => {
+    const target = stored(15, withFile('same'), sentAs('s3'))
+
+    expect(storedRowForTurn([...earlier, target], chat, 2)).toBe(15)
+    // Not stored yet: the first "same" is the only text match, and it is a different message.
+    expect(storedRowForTurn(earlier, chat, 2)).toBeUndefined()
+    // A row that also answers for another send would drop that one too.
+    expect(storedRowForTurn([...earlier, stored(15, 'same', sentAs('s3', 's4'))], chat, 2)).toBeUndefined()
+  })
+
+  it('without stored ids, matches the words on screen only between known neighbours', () => {
+    const old = [stored(11, 'same'), stored(13, 'middle')]
+
+    expect(storedRowForTurn([...old, stored(15, withFile('same'))], chat, 2)).toBe(15)
+    expect(storedRowForTurn(old, chat, 2)).toBeUndefined()
+
+    // Two unknown copies: the order decides when both are stored, and nothing does when one is missing.
+    const unknown = [bubble('user-a', 'same'), bubble('user-b', 'same')]
+    expect(storedRowForTurn([stored(11, 'same'), stored(13, 'same')], unknown, 0)).toBe(11)
+    expect(storedRowForTurn([stored(11, 'same'), stored(13, 'same')], unknown, 1)).toBe(13)
+    expect(storedRowForTurn([stored(11, 'same')], unknown, 1)).toBeUndefined()
+  })
+})
+
+describe('a chat that changes while the stored row is looked up', () => {
+  const chat = [
+    row('u1', 'user', 'first', { rowId: 11 }),
+    row('user-live', 'user', 'target', { submissionId: 'live' }),
+    row('user-later', 'user', 'later', { submissionId: 'later' })
+  ]
+
+  // The lookup answers with row 21 for the target, after the transcript became *after*.
+  const during = (after: ChatMessage[]) => {
+    let messages = chat
+
+    const requestGateway = (async () => {
+      messages = after
+
+      return { messages: [{ display_metadata: { submission_id: 'live' }, role: 'user', row_id: 21, text: 'target' }] }
+    }) as never
+
+    return { current: () => messages, gateway: { requestGateway, sessionId: 'rt' } }
   }
 
-  it('resolves a unique content match to its durable row id', async () => {
-    const request = gatewayWith([
-      { role: 'user', text: 'first prompt', row_id: 11 },
-      { role: 'assistant', text: 'reply', row_id: 12 },
-      { role: 'user', text: 'typo prompt', row_id: 13 }
-    ])
+  const edited = { content: [{ text: 'fixed', type: 'text' }], role: 'user', sourceId: 'user-live' } as never
 
-    expect(await resolveDurableRowId(request, 'sid', 'typo prompt', 1)).toBe(13)
+  const editDuring = (after: ChatMessage[]) =>
+    planEditAfterConfirm({
+      ...during(after),
+      confirmDeep: async () => true,
+      edited,
+      planning: chat,
+      stillOwned: () => true
+    })
+
+  const restoreDuring = (after: ChatMessage[]) => {
+    const { current, gateway } = during(after)
+
+    return planBoundRestore(gateway, current, 'user-live')
+  }
+
+  it('drops nothing the user did not agree to: an added or replaced later turn refuses', async () => {
+    const unseen = row('user-new', 'user', 'unseen', { submissionId: 'new' })
+
+    for (const after of [[...chat, unseen], [chat[0], chat[1], unseen]]) {
+      expect(await restoreDuring(after)).toBeNull()
+      expect(await editDuring(after)).toBe('editFailed')
+    }
   })
 
-  it('ignores synthetic user-role injections (display_kind rows)', async () => {
-    const request = gatewayWith([
-      { role: 'user', text: 'real prompt', row_id: 11 },
-      { role: 'user', text: 'real prompt', row_id: 12, display_kind: 'auto_continue' }
-    ])
+  it('follows the prompt when its stored copy replaces it, and resends under a new identity', async () => {
+    const after = [
+      chat[0],
+      row('row-21', 'user', 'target', { rowId: 21, submissionId: 'live' }),
+      row('row-22', 'assistant', 'reply', { rowId: 22 }),
+      chat[2]
+    ]
 
-    expect(await resolveDurableRowId(request, 'sid', 'real prompt', 0)).toBe(11)
-  })
+    const restored = await restoreDuring(after)
+    expect(restored).toMatchObject({ messages: after, plan: { sourceIndex: 1, truncateRowId: 21 } })
+    expect(restored?.plan.restoredMessage).toMatchObject({ rowId: undefined, submissionId: restored?.plan.submissionId })
 
-  it('refuses ambiguous matches unless the target is provably the newest turn', async () => {
-    const request = gatewayWith([
-      { role: 'user', text: 'same text', row_id: 11 },
-      { role: 'user', text: 'same text', row_id: 13 }
-    ])
-
-    // Ambiguous + target not the latest -> undefined (plain resubmit).
-    expect(await resolveDurableRowId(request, 'sid', 'same text', 0)).toBeUndefined()
-    // Ambiguous + target IS the latest persisted turn -> last match wins.
-    expect(await resolveDurableRowId(request, 'sid', 'same text', 1)).toBe(13)
-  })
-
-  it('returns undefined on gateway failure or empty text', async () => {
-    const failing = (async () => {
-      throw new Error('boom')
-    }) as <T>(method: string) => Promise<T>
-
-    expect(await resolveDurableRowId(failing, 'sid', 'text', 0)).toBeUndefined()
-    expect(await resolveDurableRowId(gatewayWith([]), 'sid', '   ', 0)).toBeUndefined()
+    const plan = await editDuring(after)
+    expect(plan).toMatchObject({ messages: after, plan: { sourceIndex: 1, text: 'fixed', truncateRowId: 21 } })
+    expect((plan as Exclude<typeof plan, null | string>).plan.editedMessage.rowId).toBeUndefined()
   })
 })
 
@@ -643,48 +702,11 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
     expect(methods).toEqual(['prompt.submit', ...(interrupts ? ['session.interrupt'] : []), 'prompt.submit'])
   })
 
-  it('resolves a missing rowId by content before submitting, and drops the client ordinal', async () => {
+  it('sends nothing for a cut whose stored row was never bound', async () => {
     const calls: Call[] = []
 
-    await runRewindSubmit(
-      makeGateway(calls),
-      'sid',
-      'fixed prompt',
-      5,
-      undefined,
-      false,
-      undefined,
-      undefined,
-      'typo prompt'
-    )
-
-    const submit = calls.find(call => call.method === 'prompt.submit')
-
-    expect(submit?.params?.truncate_before_row_id).toBe(13)
-    expect(submit?.params?.truncate_before_user_ordinal).toBeUndefined()
-    expect(submit?.params?.confirm_truncate).toBe(true)
-  })
-
-  it('degrades to a plain resubmit when the row id cannot be resolved', async () => {
-    const calls: Call[] = []
-
-    await runRewindSubmit(
-      makeGateway(calls),
-      'sid',
-      'fixed prompt',
-      5,
-      undefined,
-      false,
-      undefined,
-      undefined,
-      'unknown text'
-    )
-
-    const submit = calls.find(call => call.method === 'prompt.submit')
-
-    expect(submit?.params?.truncate_before_row_id).toBeUndefined()
-    expect(submit?.params?.truncate_before_user_ordinal).toBeUndefined()
-    expect(submit?.params?.confirm_truncate).toBeUndefined()
+    await expect(runRewindSubmit(makeGateway(calls), 'sid', 'fixed prompt', 5, 'user-live', true)).rejects.toThrow()
+    expect(calls).toEqual([])
   })
 
   it('leaves a bound durable rowId untouched (no extra history call) and drops the client ordinal', async () => {
@@ -699,7 +721,6 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
       false,
       undefined,
       13,
-      'typo prompt',
       [11, 12, 13]
     )
 
@@ -724,9 +745,7 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
       'durable-platform-msg-1',
       false,
       undefined,
-      undefined,
-      'typo prompt'
-    )
+      undefined)
 
     const submit = calls.find(call => call.method === 'prompt.submit')
 
@@ -746,9 +765,7 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
       'durable-platform-msg-1',
       false,
       undefined,
-      13,
-      'typo prompt'
-    )
+      13)
 
     const submit = calls.find(call => call.method === 'prompt.submit')
 
@@ -778,7 +795,6 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
       false,
       undefined,
       13,
-      'typo prompt',
       undefined,
       true
     )
@@ -814,7 +830,6 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
         false,
         undefined,
         13,
-        'typo prompt',
         undefined,
         true
       )
@@ -843,7 +858,6 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
         false,
         undefined,
         13,
-        'typo prompt',
         undefined,
         confirmDeep
       )
@@ -867,7 +881,6 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
       false,
       undefined,
       13,
-      'typo prompt',
       undefined,
       true
     )
@@ -919,7 +932,7 @@ describe('optimistic rewind/reload turn-clock seeding (#86795)', () => {
     const old = [row('u1', 'user', 'first', { rowId: 11, timestamp: 100 }), row('a1', 'assistant', 'old reply')]
     const rerun = applyReloadOptimistic(seeded({ messages: old }), planReload(old, null)!)
 
-    expect(rerun.messages[0]).toEqual({ ...old[0], timestamp: rerun.turnStartedAt! / 1000 })
+    expect(rerun.messages[0]).toMatchObject({ parts: [{ text: 'first' }], role: 'user', timestamp: rerun.turnStartedAt! / 1000 })
     expect(old[0].timestamp).toBe(100)
 
     const live = { ...rerun, messages: [...rerun.messages, row('a2', 'assistant', 'partial', { pending: true })], streamId: 'a2' }
@@ -991,7 +1004,6 @@ describe('planConfirmedReload (#133716)', () => {
         false,
         undefined,
         plan.truncateRowId,
-        plan.sourceText,
         undefined,
         plan.confirmDeepTruncate
       )
@@ -1138,8 +1150,10 @@ describe('a later turn a delivered result started (#173933)', () => {
     // The backend cut archives every row after the prompt: only that prompt's own answer stays, as a branch.
     const next = applyReloadOptimistic(createClientSessionState(null, messages), plan!)
 
-    expect(next.messages.map(message => message.id)).toEqual(['u1', 'a1'])
-    expect(next.messages[1]).toMatchObject({ branchGroupId: plan!.branchGroupId, hidden: true })
+    expect(next.messages).toHaveLength(2)
+    expect(next.messages[0]).toMatchObject({ rowId: undefined, submissionId: plan!.submissionId })
+    expect(next.messages[1]).toMatchObject({ id: 'a1', branchGroupId: plan!.branchGroupId, hidden: true })
+    expect(next.pendingBranchGroup).toBe(plan!.branchGroupId)
   })
 })
 
@@ -1177,7 +1191,6 @@ describe('failed-turn notice retry payload', () => {
 
     expect(plan.attachmentRefs).toEqual(['@file:/tmp/brief.pdf', '@image:/tmp/shot.png'])
     expect(plan.text).toBe('look at these')
-    expect(plan.sourceText).toBe('@file:/tmp/brief.pdf\n@image:/tmp/shot.png\n\nlook at these')
 
     const request = vi.fn(async (method: string) => {
       if (method === 'image.attach') {
@@ -1196,7 +1209,6 @@ describe('failed-turn notice retry payload', () => {
       false,
       undefined,
       plan.truncateRowId,
-      plan.sourceText,
       undefined,
       plan.confirmDeepTruncate,
       plan.submissionId,
@@ -1227,7 +1239,6 @@ describe('failed-turn notice retry payload', () => {
       false,
       undefined,
       plan.truncateRowId,
-      plan.sourceText,
       undefined,
       plan.confirmDeepTruncate,
       plan.submissionId,
@@ -1274,7 +1285,6 @@ describe('failed-turn notice retry payload', () => {
       false,
       undefined,
       plan.truncateRowId,
-      plan.sourceText,
       undefined,
       plan.confirmDeepTruncate,
       plan.submissionId,
@@ -1318,7 +1328,6 @@ describe('failed-turn notice retry payload', () => {
       false,
       { storedSessionId: 'stored-attach', onSessionRecovered },
       plan.truncateRowId,
-      plan.sourceText,
       undefined,
       plan.confirmDeepTruncate,
       plan.submissionId,
@@ -1364,7 +1373,6 @@ describe('failed-turn notice retry payload', () => {
       false,
       { storedSessionId: 'stored-submit' },
       plan.truncateRowId,
-      plan.sourceText,
       undefined,
       plan.confirmDeepTruncate,
       plan.submissionId,
@@ -1396,7 +1404,6 @@ describe('failed-turn notice retry payload', () => {
       false,
       undefined,
       undefined,
-      'do the thing',
       undefined,
       false,
       'submission-1'
@@ -1421,7 +1428,6 @@ describe('failed-turn notice retry payload', () => {
     const plan = planReload(messages, 's1')!
 
     expect(plan.submissionId).toBeTruthy()
-    expect(plan.sourceText).toBe('@image:/tmp/shot.png\n\nlook at this')
 
     const next = applyReloadOptimistic(createClientSessionState(null, messages), plan)
 

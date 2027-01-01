@@ -1,7 +1,7 @@
 import type { BrowserWindow, WebContents } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
-import { installBrowserNavGestures, notePreviewNavClaim } from './browser-nav-gestures'
+import { forceReload, installBrowserNavGestures, notePreviewNavClaim } from './browser-nav-gestures'
 
 interface FakeWindow {
   handlers: Map<string, (...args: unknown[]) => void>
@@ -156,5 +156,36 @@ describe('Cmd+Shift+R with the focus in the app window', () => {
 
   it('is left alone on other systems', () => {
     expect(press('linux').preventDefault).not.toHaveBeenCalled()
+  })
+})
+
+describe('View > Force Reload', () => {
+  it.each([
+    ['app', ['app']],
+    ['page', ['page']],
+    ['devTools', ['inspected']],
+    ['nothing', []]
+  ])('reloads what the built-in menu item would, with the focus in: %s', (focus, expected) => {
+    const reloaded: string[] = []
+    const contents = (name: string, more: object = {}) => ({
+      devToolsWebContents: null,
+      hostWebContents: null,
+      reloadIgnoringCache: () => reloaded.push(name),
+      ...more
+    })
+    const app = contents('app')
+    const devTools = contents('devTools')
+    const all: Record<string, object> = {
+      app,
+      devTools,
+      inspected: contents('inspected', { devToolsWebContents: devTools }),
+      page: contents('page', { hostWebContents: app })
+    }
+
+    forceReload({
+      getAllWebContents: () => Object.values(all) as WebContents[],
+      getFocusedWebContents: () => (all[focus] ?? null) as null | WebContents
+    })
+    expect(reloaded).toEqual(expected)
   })
 })

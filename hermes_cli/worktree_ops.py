@@ -372,6 +372,22 @@ def _copy_worktree_includes(repo_root: str, wt_path: Path, main_root: str | None
         logger.debug("Error copying .worktreeinclude entries: %s", e)
 
 
+def seed_first_commit(repo_root: str | Path) -> bool:
+    """Give a repository without any commit an empty first one, as Desktop does, so a worktree has a
+    HEAD to start from. Returns whether it did. ``--only`` with no paths leaves what the user staged
+    staged and out of the commit; a repository with any history, or a damaged one, is left alone."""
+    git, env = workspace_git(repo_root) or (None, None)
+    if env is None:
+        return False
+    history = _git(["rev-list", "--all", "--max-count=1"], repo_root, env=env, executable=git)
+    if history.returncode != 0 or history.stdout.strip() \
+            or _git(["rev-parse", "--verify", "--quiet", "HEAD"], repo_root, env=env, executable=git).returncode == 0:
+        return False
+    return _git(["-c", "user.name=Hermes", "-c", "user.email=hermes@localhost", "commit", "--allow-empty", "--only",
+                 "--no-verify", "--no-gpg-sign", "-m", "Initial commit"], repo_root, timeout=30,
+                stdin=subprocess.DEVNULL, env=env, executable=git).returncode == 0
+
+
 def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str, base_label: str):
     """``git worktree add`` with retries -> ``(base_ref, base_label)``, or None on failure.
 
@@ -397,6 +413,9 @@ def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str
 
     # checkout.workers parallelizes materialization; older git ignores unknown -c keys.
     try:
+        if base_ref == "HEAD" and seed_first_commit(repo_root):
+            print("  This repository had no commits, so Hermes added an empty first one.")
+            print("  Your files are untouched and not committed: the worktree starts without them.")
         result = _add(["-c", "checkout.workers=8", "-c", "checkout.thresholdForParallelism=100"])
         if result.returncode != 0:
             if base_ref != "HEAD":

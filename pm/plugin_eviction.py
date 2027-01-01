@@ -78,17 +78,11 @@ def static_verdicts(entries: list[Entry], python_version: str,
     return reasons, waiting
 
 
-def _discard(names: list, spellings: set[str]) -> None:
-    """Remove *spellings* from a round-tripped list in place, so order and comments survive."""
-    for index in reversed(range(len(names))):
-        if names[index] in spellings:
-            del names[index]
+def _edit(plugins, key: str, drop: set[str], add: list[str]) -> None:
+    """Take *drop* out of ``plugins[key]`` and append *add*; order and comments survive."""
+    from pm.publication import _set_names
 
-
-def _list(plugins, key: str) -> list:
-    if plugins.get(key) is None:
-        plugins[key] = []
-    return plugins[key]
+    _set_names(plugins, key, [name for name in plugins.get(key) or () if name not in drop] + add)
 
 
 def _tree_names(plugins_dir: Path, plugin_dir: Path, name: str) -> tuple[set[str], set[str]]:
@@ -111,21 +105,23 @@ def _disable(plugins, plugins_dir: Path, name: str, plugin_dir: Path, reason: st
     """Park *name* (the tree's registry key) in plugins.disabled, drop the entries that enable this tree alone
     from plugins.enabled and record what to undo."""
     identity, own = _tree_names(plugins_dir, plugin_dir, name)
-    disabled, enabled = _list(plugins, "disabled"), plugins.get("enabled")
-    if not isinstance(plugins.get(RECORD), dict):
-        plugins[RECORD] = {}
-    earlier = plugins[RECORD].get(name)
+    from utils.files import _rt_assign
+
+    disabled, enabled = plugins.get("disabled") or [], plugins.get("enabled")
+    record = plugins.get(RECORD) if isinstance(plugins.get(RECORD), dict) else {}
+    earlier = record.get(name)
     if name in disabled and isinstance(earlier, dict):
         was_enabled = bool(earlier.get("enabled"))  # a retry that still fails keeps the first record
     else:
         was_enabled = isinstance(enabled, list) and bool(identity & set(enabled))
-    if name not in disabled:
-        disabled.append(name)
+    _edit(plugins, "disabled", set(), [] if name in disabled else [name])
     if isinstance(enabled, list):
-        _discard(enabled, own)
-    plugins[RECORD][name] = {"enabled": was_enabled, "reason": " ".join(reason.split())[:300]}
-    if tried:
-        plugins[RECORD][name]["tried"] = tried
+        _edit(plugins, "enabled", own, [])
+    entry = {"enabled": was_enabled, "reason": " ".join(reason.split())[:300]} | ({"tried": tried} if tried else {})
+    if record:
+        _rt_assign(record, name, entry)
+    else:
+        _rt_assign(plugins, RECORD, {name: entry})
 
 
 def _rejoin(plugins, plugins_dir: Path, name: str, plugin_dir: Path) -> None:
@@ -135,31 +131,27 @@ def _rejoin(plugins, plugins_dir: Path, name: str, plugin_dir: Path) -> None:
     if not isinstance(earlier, dict):
         return  # the user settled it since this update read the config: their choice stands
     identity, own = _tree_names(plugins_dir, plugin_dir, name)
-    _discard(_list(plugins, "disabled"), own | {name})
-    if earlier.get("enabled") and not identity & set(_list(plugins, "enabled")):
-        plugins["enabled"].append(name)
+    _edit(plugins, "disabled", own | {name}, [])
+    if earlier.get("enabled"):
+        _edit(plugins, "enabled", set(), [] if identity & set(plugins.get("enabled") or ()) else [name])
 
 
 def settle_record(plugins, settled=()) -> None:
     """A user's own selection takes the decision back: forget the record of every plugin they just
     enabled, disabled or removed (*settled*), so no later update turns it back on."""
-    record = plugins.get(RECORD)
-    for name in settled if isinstance(record, dict) else ():
-        record.pop(name, None)
-    _prune_record(plugins)
+    from utils.files import _rt_remove
 
-
-def _prune_record(plugins) -> None:
-    """Forget records whose plugin left plugins.disabled (the user re-enabled or removed it)."""
-    record = plugins.get(RECORD)
-    if not isinstance(record, dict):
-        plugins.pop(RECORD, None)
+    if RECORD not in plugins:
         return
-    disabled = set(plugins.get("disabled") or ())
-    for name in [name for name in record if name not in disabled]:
-        del record[name]
-    if not record:
-        del plugins[RECORD]
+    record = plugins[RECORD]
+    # A plugin that left plugins.disabled was re-enabled or removed by the user.
+    forget = {name for name in record if name in settled or name not in (plugins.get("disabled") or ())} \
+        if isinstance(record, dict) else set()
+    if not record or not isinstance(record, dict) or len(forget) == len(record):
+        _rt_remove(plugins, RECORD)
+        return
+    for name in forget:
+        _rt_remove(record, name)
 
 
 def recorded_evictions() -> dict[Entry, dict]:
@@ -235,19 +227,21 @@ class PluginEviction:
     def _render(self, home: Path, previous: bytes | None) -> bytes:
         """*home*'s config.yaml as it is now, with this update's edits to its ``plugins`` section."""
         from hermes_yaml import roundtrip_yaml
+        from utils.files import _rt_assign, _rt_value
 
         yaml = roundtrip_yaml()
-        config = (yaml.load(previous.decode("utf-8-sig")) if previous else None) or {}
+        config = (yaml.load(previous.decode("utf-8-sig")) if previous else None) or _rt_value({})
         # read_home_selection already proved plugins is a mapping and the lists are lists.
         plugins = config.get("plugins")
         if plugins is None:
-            plugins = config["plugins"] = {}
+            _rt_assign(config, "plugins", {})
+            plugins = config["plugins"]
         for name, plugin_dir, reason in self.changes[home]:
             if reason is None:
                 _rejoin(plugins, home / "plugins", name, plugin_dir)
             else:
                 _disable(plugins, home / "plugins", name, plugin_dir, reason, self.tried.get(plugin_dir.resolve()))
-        _prune_record(plugins)
+        settle_record(plugins)
         output = io.StringIO()
         yaml.dump(config, output)
         return output.getvalue().encode("utf-8")

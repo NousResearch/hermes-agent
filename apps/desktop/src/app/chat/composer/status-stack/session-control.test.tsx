@@ -634,7 +634,9 @@ describe('ComposerStatusStack session-control UI', () => {
   // 13. action rejection produces alert/live feedback
   it('raises no alert about a late control read while the turn runs, and one if it is still failing after', () => {
     const error = requestTimedOutText(30, 'session.control.read')
-    $sessionControlBySession.set({ [SID]: { capability: 'unknown', error, loading: false, pendingAction: null, snapshot: null } })
+    $sessionControlBySession.set({
+      [SID]: { capability: 'unknown', error, loading: false, pendingAction: null, snapshot: null }
+    })
     $busy.set(true)
     renderStack()
     expect(screen.queryByRole('alert')).toBeNull()
@@ -1294,11 +1296,20 @@ describe('ComposerStatusStack session-control UI', () => {
     $sessionControlBySession.set({ 'rt-1': goalEntry(title) })
     // Every read fails: the cached entry still shows the goal, and Save must not trust it.
     mockReadFresh.mockRejectedValue(new Error('timeout'))
-    render(stackAt('rt-1'))
-    fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Ship it better' } })
-    await waitFor(() => expect(mockReadFresh.mock.calls.length).toBeGreaterThanOrEqual(2), { timeout: 3000 })
-    expect(saveButton().disabled).toBe(true)
+    vi.useFakeTimers()
+
+    try {
+      render(stackAt('rt-1'))
+      fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Ship it better' } })
+      await act(async () => vi.advanceTimersByTimeAsync(0))
+      expect(mockReadFresh).toHaveBeenCalledTimes(1)
+      await act(async () => vi.advanceTimersByTimeAsync(1000))
+      expect(mockReadFresh).toHaveBeenCalledTimes(2)
+      expect(saveButton().disabled).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
 
     // A new snapshot applied by the store's own refresh triggers a fresh read; only its answer counts.
     mockReadFresh.mockImplementation(async (id: string) => $sessionControlBySession.get()[id]!.snapshot!)
@@ -1337,10 +1348,10 @@ describe('ComposerStatusStack session-control UI', () => {
     // Another pane took the dialog over and the user kept typing before the reply landed.
     const [key, drafts] = Object.entries($goalDialogDrafts.get())[0]!
     act(() => $goalDialogDrafts.set({ [key]: { edit: { ...drafts.edit!, text: 'Newer wording' } } }))
-    await act(async () => {
-      finish({ type: 'exec' })
-      await new Promise(resolve => setTimeout(resolve, 50))
-    })
+    expect(saveButton().disabled).toBe(true)
+    act(() => finish({ type: 'exec' }))
+    // Save comes back once the finished save has settled the draft.
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
     expect($goalDialogDrafts.get()[key]?.edit?.text).toBe('Newer wording')
   })
 

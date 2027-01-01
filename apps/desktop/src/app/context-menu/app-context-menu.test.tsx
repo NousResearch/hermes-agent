@@ -487,6 +487,23 @@ describe('AppContextMenu', () => {
       fireEvent.contextMenu(host.querySelector('p')!)
       fireEvent.click(await screen.findByText('Toggle tabs'))
       expect(($layoutTree.get() as GroupNode).tabStrip).toBe('always')
+
+      // Classic counts the revealed tool the same way, and offers nothing once it is closed again.
+      act(() => {
+        $shellChoice.set(false)
+        $layoutTree.set(group(['workspace', 'plugin-a'], { active: 'workspace', id: 'main' }))
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      fireEvent.click(await screen.findByText('Toggle tabs'))
+      expect(($layoutTree.get() as GroupNode).tabStrip).toBe('never')
+
+      act(() => {
+        $contextMenu.set(null)
+        $layoutEditMode.set(false)
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
     } finally {
       act(() => {
         $layoutEditMode.set(false)

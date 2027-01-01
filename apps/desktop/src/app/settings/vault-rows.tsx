@@ -116,6 +116,8 @@ interface VaultSourceRowProps {
   onLock: () => void
   onUnlock: () => void
   onToggle: (enabled: boolean) => void
+  /** A password-less unlock is waiting on the manager's own app (e.g. 1Password's approval prompt). */
+  unlockPending?: boolean
 }
 
 /** One password manager: detection/lock state, lock or unlock, and the enable switch. */
@@ -125,7 +127,8 @@ export function VaultSourceRow({
   togglePending,
   onLock,
   onUnlock,
-  onToggle
+  onToggle,
+  unlockPending = false
 }: VaultSourceRowProps) {
   const { t } = useI18n()
   const v = t.settings.vault
@@ -148,9 +151,16 @@ export function VaultSourceRow({
                 {v.sources.lock}
               </Button>
             ) : (
-              <Button className="gap-1.5" onClick={onUnlock} size="sm" type="button" variant="outline">
+              <Button
+                className="gap-1.5"
+                disabled={unlockPending}
+                onClick={onUnlock}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
                 <KeyRound className="size-3.5" />
-                {v.sources.unlock}
+                {unlockPending ? v.sources.unlocking : v.sources.unlock}
               </Button>
             ))}
           {source.installed && (

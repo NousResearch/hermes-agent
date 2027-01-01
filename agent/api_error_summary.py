@@ -72,7 +72,8 @@ def plain_stream_error_text() -> Iterator[None]:
     neither the classifier nor the recovery code that reads ``str(exc)`` looks. An HTML page gives its title only."""
     try:
         yield
-    except Exception as exc:
+    except Exception as raised:
+        exc: Any = raised
         text = getattr(exc, "body", None)
         if isinstance(text, str) and _status_of(exc) is None:
             title = html_page_title(text)

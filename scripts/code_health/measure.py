@@ -12,7 +12,7 @@ import warnings
 from pathlib import Path
 
 from hermes_agent.compat.paths import original_path
-from scripts.code_health import py_rules, py_structure
+from scripts.code_health import py_rules, py_rules_decision_owners, py_structure
 from scripts.code_health.config import RULES, RULES_BY_ID, in_scope, rule_applies, rule_applies_after_a_move
 from scripts.code_health.gitio import read_file
 from scripts.code_health.model import FileMeasure, Unit
@@ -130,6 +130,9 @@ class Measurer:
                 text = read_file(self.repo, tree, path)
                 if text is not None:
                     contents[path] = text
+        self.ctx.decision_vocab = py_rules_decision_owners.load_vocabulary(self.repo, tree)
+        self.ctx.is_armed_field = py_rules_decision_owners.make_armed_field_checker(self.repo, tree)
+        self.ctx._decision_cache.clear()
         if tree is None:
             return self._measure_in(self.repo, contents, applies)
         with tempfile.TemporaryDirectory(prefix="code-health-") as tmp:
@@ -173,6 +176,8 @@ class Measurer:
             for code, row in ruff_file.hits:
                 if code in RULES_BY_ID and applies(RULES_BY_ID[code], fm.path):
                     fm.add_hit(code, scopes.scope(row), row)
+        self.ctx.path = original_path(fm.path)
+        self.ctx.raw_tree = tree
         for rule_id, checker in py_rules.CHECKERS.items():
             if applies(RULES_BY_ID[rule_id], fm.path):
                 for row in sorted(set(checker(rules_tree, self.ctx))):

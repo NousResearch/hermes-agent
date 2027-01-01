@@ -14,6 +14,14 @@ from dataclasses import dataclass, field
 import itertools
 
 from scripts.code_health.py_ast import _FUNCS, Ctx, _call_name, _deferred_parts, _dotted, _eager
+from scripts.code_health.py_rules_decision_owners import (
+    bypassed_clock,
+    fact_construction,
+    foreign_deadline,
+    identity_grammar,
+    projection_shape,
+    wall_duration,
+)
 from scripts.code_health.py_rules_error_predicate import private_error_predicate
 from scripts.code_health.py_rules_log_content import user_content_in_log
 from scripts.code_health.py_rules_sleep import wall_clock_sleep
@@ -927,4 +935,10 @@ CHECKERS: dict[str, Callable[[ast.Module, Ctx], Iterable[int]]] = {
     "HX016": legacy_profile_setter,
     "HX017": user_content_in_log,
     "HX018": product_reach,
+    "HX019": wall_duration,
+    "HX020": bypassed_clock,
+    "HX021": foreign_deadline,
+    "HX022": fact_construction,
+    "HX023": projection_shape,
+    "HX024": identity_grammar,
 }

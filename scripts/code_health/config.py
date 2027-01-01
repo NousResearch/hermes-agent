@@ -184,7 +184,9 @@ RULES: tuple[Rule, ...] = (
     Rule("HX014", "private API-error predicate", "use `classify_api_error` (`agent.auxiliary_error_policy`"
          " on the aux path); add the phrasing to its pattern tables", "ast",
          include=("agent/auxiliary*.py", "agent/context_compressor*.py", "agent/turn_*.py",
-                  "agent/compaction/context_compressor*.py", "agent/compaction/turn_*.py")),
+                  "agent/compaction/context_compressor*.py", "agent/compaction/turn_*.py",
+                  "agent/conversation_loop.py", "agent/chat_completion_helpers.py",
+                  "agent/retry_utils.py", "agent/codex_persistent_turn.py")),
     # Logs reach `hermes debug share` and bug reports: user content and identities stay out of INFO+.
     Rule("HX017", "user content or identity logged at INFO+", "log the metadata, not the value:"
          " `len(text)`, an id or a short hash (`gateway.platforms.helpers.hash_for_log`), or a"
@@ -198,6 +200,25 @@ RULES: tuple[Rule, ...] = (
          " as an argument, or keep the helper in the package that owns the knowledge. A real"
          " exception takes `# health: allow HX018 -- <why>`; see utils/AGENTS.md", "ast",
          include=("utils/*",)),
+    # Decision-owner and explicit-time ratchets (W6).
+    Rule("HX019", "wall-clock duration comparison", "use `hermes_time.deadline_clock()` (or"
+         " `time.monotonic()`) for elapsed durations and deadlines; `time.time()` jumps on"
+         " NTP/clock steps. A deliberate wall-clock check takes `# health: allow HX019 -- <why>`",
+         "ast", exclude=TESTS),
+    Rule("HX020", "ambient clock read beside injected time", "use the injected `now` / `clock`"
+         " parameter instead of reading an ambient clock directly", "ast", exclude=TESTS),
+    Rule("HX021", "foreign deadline field compared against clock", "ask the module that arms"
+         " that deadline field (e.g. `agent.fallback_cooldown.is_rate_limit_cooldown_active`)"
+         " instead of comparing its private field against a clock", "ast", exclude=TESTS),
+    Rule("HX022", "frozen compaction fact built outside its owner", "build frozen compaction"
+         " facts through their owning module/builder instead of constructing them in a consumer",
+         "ast", exclude=TESTS),
+    Rule("HX023", "usage projection rebuilt outside its owner", "project from"
+         " `agent.compaction.facts.usage_fields()` instead of rebuilding its key shape by hand",
+         "ast", exclude=TESTS),
+    Rule("HX024", "owned execution/session ID prefix spelled outside its owner", "use the"
+         " builder/parser in `persistence/workers/vocabulary.py` instead of hand-coding"
+         " `'admission-worker:'` or `'/child:'`", "ast", exclude=TESTS + ("scripts/code_health/*",)),
 )
 
 RULES_BY_ID = {rule.id: rule for rule in RULES}

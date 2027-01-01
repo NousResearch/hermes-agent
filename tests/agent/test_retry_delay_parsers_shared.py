@@ -123,3 +123,19 @@ def test_local_reset_round_trips_when_utc_names_a_nonzero_offset(monkeypatch):
     finally:
         monkeypatch.undo()
         time.tzset()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("word", [" UTC", " (UTC)", " GMT", " Z"])
+def test_a_reset_naming_utc_is_the_same_instant_in_every_form_and_host_zone(monkeypatch, word):
+    now = datetime(2026, 11, 20, 7, 0, tzinfo=UTC).timestamp()
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    time.tzset()
+    try:
+        for when in ("at 2026-11-20 15:00{}", "Nov 20, 3pm{}", "at 3pm{} on Nov 20", "at 15:00{}"):
+            assert reset_instant_from_message(f"Weekly limit hit, resets {when.format(word)}", now=now) == now + 8 * 3600, when
+        china = reset_instant_from_message("Weekly limit hit, resets at 15:00 UTC+8", now=now)
+        assert china != now + 8 * 3600, "a compound zone is not UTC"
+    finally:
+        monkeypatch.undo()
+        time.tzset()

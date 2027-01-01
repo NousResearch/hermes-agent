@@ -62,6 +62,8 @@ const COMPARED_FIELDS = [
   'branchGroupId',
   'interim',
   'interrupted',
+  // The cause painted in the stopped mark.
+  'stopCause',
   // Hides the stopped mark of a reply the next turn went on with.
   'continued',
   // Starts a work-fold stretch, so the answer before it stays out of the fold.

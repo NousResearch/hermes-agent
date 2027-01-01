@@ -9,11 +9,8 @@ import {
   mergeFinalAssistantText,
   renderMediaTags
 } from '@/lib/chat-messages'
+import { isReasonlessInterruptText, isUserStopInterruptText } from '@/lib/chat-messages/interrupt-reason'
 import { generatedImageEchoSources, stripGeneratedImageEchoes } from '@/lib/generated-images'
-import {
-  isReasonlessInterruptText,
-  isUserStopInterruptText
-} from '@/lib/chat-messages/interrupt-reason'
 
 import { bindReceiptUserRows, isRowId } from './receipt-user-rows'
 

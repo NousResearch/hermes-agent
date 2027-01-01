@@ -2,9 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
+import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { errorCardOffers } from '@/lib/error-surface'
-import { INTERRUPT_UNKNOWN_REASON } from '@/lib/chat-messages/interrupt-reason'
 import { requestGatewayForAgent } from '@/store/gateway'
 
 import { $activeSessionId, $selectedStoredSessionId, $unreadFinishedSessionIds } from './session'
@@ -92,7 +92,7 @@ describe('settling a deliberately interrupted live turn', () => {
     expect(settled?.turnLive).toBe(false)
     const notice = card('rt-stop')
     expect(notice).toBeDefined()
-    expect(notice?.error).toBe('Operation interrupted: stopped by user.')
+    expect(notice?.error).toBe(en.assistant.thread.stoppedByUserNoReply)
     expect(notice?.errorSurface?.code).toBe('interrupted')
     expect(errorCardOffers(notice?.errorSurface, 'retry')).toBe(false)
   })
@@ -111,7 +111,7 @@ describe('settling a deliberately interrupted live turn', () => {
     await vi.advanceTimersByTimeAsync(SILENCE_MS)
 
     const notice = card('rt-system')
-    expect(notice?.error).toBe(INTERRUPT_UNKNOWN_REASON)
+    expect(notice?.error).toBe(en.assistant.thread.stoppedUnknownReason)
     expect(notice?.errorSurface?.code).toBe('interrupted')
   })
 

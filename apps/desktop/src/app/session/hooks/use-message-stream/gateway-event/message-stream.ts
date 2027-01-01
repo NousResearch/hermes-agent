@@ -13,7 +13,7 @@ import {
   toChatMessages,
   userTurnAttachmentRefs
 } from '@/lib/chat-messages'
-import { isReasonlessInterruptText, isUserStopInterruptText } from '@/lib/chat-messages/interrupt-reason'
+import { statedStopReason } from '@/lib/chat-messages/interrupt-reason'
 import { coerceGatewayText, coerceThinkingText, splitRuntimeFooter } from '@/lib/chat-runtime'
 import { playCompletionSound } from '@/lib/completion-sound'
 import { parseErrorSurface } from '@/lib/error-surface'
@@ -541,6 +541,15 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
 }
 
 // health: allow CC -- usage-window limit: one guard so the error card, not a second billing toast, says it; this event switch was over target on main
+/** The text a turn's complete leaves in the chat: its reply, else the system stop reason it states. */
+function completedReplyText(payload: GatewayEventPayload | undefined): string {
+  return (
+    coerceGatewayText(payload?.text) ||
+    coerceGatewayText(payload?.rendered) ||
+    statedStopReason(payload?.status, coerceGatewayText(payload?.error))
+  )
+}
+
 export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, isActiveEvent, occurredAt } = ctx
 
@@ -746,15 +755,7 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     lightOwnMessagingTurn(sessionId, event.admission_id, event.profile)
 
     const { footer, text: finalText } = splitRuntimeFooter(
-      coerceGatewayText(payload?.text) ||
-        coerceGatewayText(payload?.rendered) ||
-        // Interrupted completes may carry the stop reason only on `error`; the wait
-        // sentinel is metadata, never the reply text.
-        (payload?.status === 'interrupted' &&
-        !isReasonlessInterruptText(payload?.error) &&
-        !isUserStopInterruptText(payload?.error)
-          ? coerceGatewayText(payload?.error)
-          : ''),
+      completedReplyText(payload),
       payload?.runtime_footer
     )
 

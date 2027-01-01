@@ -1,8 +1,5 @@
+import { translateNow } from '@/i18n'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
-import {
-  INTERRUPT_STOPPED_BY_USER,
-  INTERRUPT_UNKNOWN_REASON
-} from '@/lib/chat-messages/interrupt-reason'
 import type { ErrorSurface } from '@/lib/error-surface'
 
 // Raised only after the backend confirmed the turn is over and no reply reached
@@ -68,7 +65,7 @@ export function withInterruptedEmptyNotice(
   messages: ChatMessage[],
   userStop = false
 ): ChatMessage[] {
-  const error = userStop ? INTERRUPT_STOPPED_BY_USER : INTERRUPT_UNKNOWN_REASON
+  const error = translateNow(userStop ? 'assistant.thread.stoppedByUserNoReply' : 'assistant.thread.stoppedUnknownReason')
   const last = messages.findLast(message => !message.hidden)
 
   if (last?.role === 'assistant') {

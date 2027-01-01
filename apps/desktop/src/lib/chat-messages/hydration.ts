@@ -17,6 +17,7 @@ import type { MessageReaction, SessionMessage } from '@/types/hermes'
 
 import { startsHiddenTurn } from './hidden-turn'
 import { asyncResultBody, internalNotificationNotice } from './internal-notification'
+import { INTERRUPT_LINE_PREFIX } from './interrupt-reason'
 import {
   assistantTextPart,
   chatMessageText,
@@ -557,6 +558,25 @@ function messageInterrupted(metadata: SessionMessage['display_metadata']): boole
   return parseDisplayMetadata(metadata)?.interrupted === true
 }
 
+/** The stopped mark of a stored reply, with the system cause the backend stored beside it. A row
+ *  that is only the reasoned stop line already says why, so it takes no second copy. */
+function interruptedFields(
+  message: SessionMessage,
+  parts: ChatMessagePart[] = []
+): Pick<ChatMessage, 'interrupted' | 'stopCause'> {
+  if (!messageInterrupted(message.display_metadata)) {
+    return {}
+  }
+
+  const cause = parseDisplayMetadata(message.display_metadata)?.stop_cause
+
+  const saysWhy = parts.some(part => part.type === 'text' && part.text.trimStart().startsWith(INTERRUPT_LINE_PREFIX))
+
+  return typeof cause === 'string' && cause && !saysWhy
+    ? { interrupted: true, stopCause: cause.replaceAll('_', ' ') }
+    : { interrupted: true }
+}
+
 const resumesTurnField = (message: SessionMessage): Pick<ChatMessage, 'resumesTurn'> =>
   message.display_kind === 'auto_continue' ? { resumesTurn: true } : {}
 
@@ -599,9 +619,7 @@ function foldIntoToolBubble(
   Object.assign(bubble, runtimeFooterField(message))
   foldReactions(bubble, message, parts)
 
-  if (messageInterrupted(message.display_metadata)) {
-    bubble.interrupted = true
-  }
+  Object.assign(bubble, interruptedFields(message, parts))
 }
 
 function messageReactions(metadata: SessionMessage['display_metadata']): MessageReaction[] {
@@ -803,6 +821,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   const wentOn = (bubble: ChatMessage) => {
     if (stoppedBubble) {
       delete stoppedBubble.interrupted
+      delete stoppedBubble.stopCause
     }
 
     if (hiddenTurn) {
@@ -910,7 +929,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     const bubble = activeAssistantIndex === null ? undefined : result[activeAssistantIndex]
 
     if (bubble?.role === 'assistant') {
-      bubble.interrupted = true
+      Object.assign(bubble, interruptedFields(message))
       stoppedBubble = bubble
     }
   }
@@ -1132,7 +1151,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...runtimeFooterField(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),
-      ...(message.role === 'assistant' && messageInterrupted(message.display_metadata) ? { interrupted: true } : {}),
+      ...(message.role === 'assistant' ? interruptedFields(message, parts) : {}),
       ...(extractedAttachmentRefs ? { attachmentRefs: extractedAttachmentRefs } : {}),
       ...failedTurnRetryField(message, reply, result, messages, index),
       ...contentRefused

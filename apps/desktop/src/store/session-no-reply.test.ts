@@ -1,11 +1,16 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
+import { setRuntimeI18nLocale } from '@/i18n'
+import { deOverrides } from '@/i18n/de'
+import { en } from '@/i18n/en'
 import type { ChatMessage } from '@/lib/chat-messages'
-import { INTERRUPT_UNKNOWN_REASON } from '@/lib/chat-messages/interrupt-reason'
 
 import { withEndedTurnNotice, withInterruptedEmptyNotice } from './session-no-reply'
 
-const STOPPED = 'Operation interrupted: stopped by user.'
+const STOPPED = en.assistant.thread.stoppedByUserNoReply
+const UNKNOWN = en.assistant.thread.stoppedUnknownReason
+
+afterEach(() => setRuntimeI18nLocale('en'))
 
 const userMessage = (): ChatMessage => ({
   id: 'u1',
@@ -20,7 +25,7 @@ describe('interrupted empty-turn notice', () => {
 
     expect(messages).toHaveLength(2)
     expect(notice?.role).toBe('assistant')
-    expect(notice?.error).toBe(INTERRUPT_UNKNOWN_REASON)
+    expect(notice?.error).toBe(UNKNOWN)
     expect(notice?.interrupted).toBe(true)
     expect(notice?.errorSurface).toEqual({ code: 'interrupted', layer: 'runtime', retryable: false })
   })
@@ -29,6 +34,15 @@ describe('interrupted empty-turn notice', () => {
     const messages = withInterruptedEmptyNotice([userMessage()], true)
     expect(messages.at(-1)?.error).toBe(STOPPED)
     expect(messages.at(-1)?.interrupted).toBe(true)
+  })
+
+  it('writes the notice in the language the app runs in', () => {
+    setRuntimeI18nLocale('de')
+
+    expect(withInterruptedEmptyNotice([userMessage()], true).at(-1)?.error).toBe(
+      deOverrides.assistant?.thread?.stoppedByUserNoReply
+    )
+    expect(withInterruptedEmptyNotice([userMessage()]).at(-1)?.error).not.toBe(UNKNOWN)
   })
 
   it('attaches the notice to an existing assistant tail without duplicating it', () => {
@@ -60,7 +74,7 @@ describe('interrupted empty-turn notice', () => {
 
   it('uses the unknown fallback for an interrupted settle without a user-stop cause', () => {
     const messages = withEndedTurnNotice([userMessage()], true)
-    expect(messages.at(-1)?.error).toBe(INTERRUPT_UNKNOWN_REASON)
+    expect(messages.at(-1)?.error).toBe(UNKNOWN)
     expect(messages.at(-1)?.interrupted).toBe(true)
   })
 })

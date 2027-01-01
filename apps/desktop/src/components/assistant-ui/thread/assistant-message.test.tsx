@@ -436,6 +436,19 @@ describe('stopped reply marker', () => {
     expect(await screen.findByText(en.assistant.thread.responseStopped)).toBeTruthy()
   })
 
+  it('names what stopped a reply the user did not stop', async () => {
+    const base = assistantMessage()
+
+    const stopped = {
+      ...base,
+      metadata: { ...base.metadata, custom: { interrupted: true, stopCause: 'gateway shutdown' } }
+    } as ThreadMessage
+
+    render(<Harness assistant={stopped} />)
+
+    expect(await screen.findByText(en.assistant.thread.responseStoppedBy('gateway shutdown'))).toBeTruthy()
+  })
+
   it('leaves a finished reply unmarked', async () => {
     render(<Harness />)
     await screen.findByText('done')

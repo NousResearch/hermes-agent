@@ -432,9 +432,14 @@ const StoppedNotice: FC = () => {
     return s.message.metadata?.custom?.interrupted === true ? 'stopped' : null
   })
 
+  const cause = useAuiState(s => s.message.metadata?.custom?.stopCause)
+
   if (!mark) {
     return null
   }
+
+  const stopped =
+    typeof cause === 'string' ? t.assistant.thread.responseStoppedBy(cause) : t.assistant.thread.responseStopped
 
   return (
     <div
@@ -446,7 +451,7 @@ const StoppedNotice: FC = () => {
       ) : (
         <Loader2Icon aria-hidden className="size-3 animate-spin motion-reduce:animate-none" />
       )}
-      {mark === 'stopped' ? t.assistant.thread.responseStopped : t.assistant.thread.responseContinuing}
+      {mark === 'stopped' ? stopped : t.assistant.thread.responseContinuing}
     </div>
   )
 }

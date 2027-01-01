@@ -53,6 +53,10 @@ export const arAssistant = {
       loadingResponse: 'جار تحميل الرد...',
       waitingForModel: model => `بانتظار ${model}`,
       waitingForResponse: 'بانتظار الرد',
+      responseStopped: 'توقف الرد',
+      responseStoppedBy: (cause: string) => `توقف الرد: ${cause}`,
+      stoppedByUserNoReply: 'أوقفته أنت قبل وصول أي رد.',
+      stoppedUnknownReason: 'توقفت هذه الجولة قبل تسجيل السبب.',
       waitingForNetwork: host =>
         `بانتظار الشبكة: تعذّر الوصول إلى ${host}. سيتابع Hermes تلقائيًا عند عودتها. اضغط «إيقاف» للإنهاء.`,
       waitingSlowModel: model => `بانتظار ${model} · يستغرق وقتاً أطول من المعتاد`,

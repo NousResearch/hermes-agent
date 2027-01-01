@@ -121,6 +121,8 @@ export type ChatMessage = {
   interim?: boolean
   /** The user stopped this reply before it finished; its text is partial. */
   interrupted?: boolean
+  /** What stopped it when the user did not ("gateway shutdown"): the backend's words, shown in the mark. */
+  stopCause?: string
   /** A stopped reply that the next turn went on with (a hidden prompt, no visible row between): it
    *  did not end there, so its stopped mark is not drawn (use-message-stream/interrupted-reply.ts). */
   continued?: boolean

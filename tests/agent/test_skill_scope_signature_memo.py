@@ -39,9 +39,9 @@ def test_published_scopes_signature_walks_a_shared_root_once(monkeypatch, tmp_pa
     walked: list[str] = []
     original = st._dir_tree_signature
 
-    def counting(path, sig, depth=st._SIGNATURE_MAX_DEPTH):
+    def counting(path, sig):
         walked.append(str(path))
-        return original(path, sig, depth)
+        return original(path, sig)
 
     monkeypatch.setattr(st, "_dir_tree_signature", counting)
     signature = sc.published_scopes_signature()

@@ -64,12 +64,13 @@ def test_non_skill_file_and_excluded_dir_churn_do_not_move_signature(tmp_path):
 
 
 def test_symlink_cycle_in_skills_tree_terminates_without_revisiting_ancestors(tmp_path):
-    """A symlink pointing back to an ancestor directory must not be re-walked to max depth."""
+    """Skip links to ancestors, even those above the skills root, just as discovery does."""
     root = tmp_path / "skills"
     child = root / "nested"
     child.mkdir(parents=True)
     try:
         (child / "loop").symlink_to(root, target_is_directory=True)
+        (child / "above").symlink_to(tmp_path, target_is_directory=True)
     except (OSError, NotImplementedError) as exc:
         pytest.skip(f"symlinks unavailable: {exc}")
 
@@ -93,9 +94,9 @@ def test_root_signature_memo_deduplicates_symlinked_root_aliases(tmp_path, monke
     walked: list[str] = []
     original = st._dir_tree_signature
 
-    def counting(path, sig, depth=st._SIGNATURE_MAX_DEPTH):
+    def counting(path, sig):
         walked.append(str(path))
-        return original(path, sig, depth)
+        return original(path, sig)
 
     monkeypatch.setattr(st, "_dir_tree_signature", counting)
 

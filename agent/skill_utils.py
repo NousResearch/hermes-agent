@@ -1128,6 +1128,46 @@ def still_regular(paths: Iterable[Path]) -> Iterator[Path]:
     return (path for path in paths if _regular_stat(str(path)) is not None)
 
 
+def skill_subdirs(root: str, dirs: list[os.DirEntry], has_skill_md: bool,
+                  ancestors: dict[str, tuple[str, ...]], tree: Optional[SkillTree] = None,
+                  stopping: Callable[[], bool] | None = None) -> list[os.DirEntry] | None:
+    """Children to descend into for discovery and its signature, or None on cancellation.
+
+    Track real targets across link jumps on each DFS branch, so an upward link even above
+    the search root is pruned without hiding sibling aliases.
+    """
+    chain = ancestors.pop(root, ())
+    kept: list[os.DirEntry] = []
+    real_root: Optional[str] = None
+    for entry in dirs:
+        if stopping is not None and stopping():
+            return None
+        if entry.name in EXCLUDED_SKILL_DIRS or (has_skill_md and entry.name in SKILL_SUPPORT_DIRS):
+            continue
+        child = entry.path
+        if _is_redirect(entry):
+            try:
+                if real_root is None:
+                    real_root = os.path.normcase(os.path.realpath(root))
+                real_child = os.path.normcase(os.path.realpath(child))
+            except OSError:
+                # A link this process cannot traverse (e.g. WinError 448 untrusted
+                # mount point) must skip just that subtree, never abort the walk.
+                logger.debug("Skipping unreadable skill link %s", child, exc_info=True)
+                continue
+            check = chain if real_root in chain else (*chain, real_root)
+            if any(_is_ancestor_or_same(real_child, anc) for anc in check):
+                continue
+            ancestors[child] = (*check, real_child)
+        else:
+            if tree is not None:
+                tree.plain.add(child)
+            if chain:
+                ancestors[child] = chain
+        kept.append(entry)
+    return kept
+
+
 def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None = None,
                            stopping: Callable[[], bool] | None = None, tree: Optional[SkillTree] = None):
     """Walk skills_dir yielding sorted paths matching any of *filenames*; prunes
@@ -1138,48 +1178,19 @@ def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None 
     remaining = None if limit is None else 4 * limit
     tree = SkillTree() if tree is None else tree
     matches: list[str] = []
-    # Logical dir path -> real ancestor targets collected across symlink jumps along the active
-    # DFS branch. Prunes self-loops, upward links, and mutual cycles without hiding sibling links.
     ancestors: dict[str, tuple[str, ...]] = {}
     for root, dirs, others in _walk_skill_dirs(str(skills_dir), None if limit is None else 32 * limit, stopping):
         if stopping is not None and stopping():
             return
-        chain = ancestors.pop(root, ())
         files = {entry.name: entry for entry in others}
         if not any(entry.name.lower() == ".hub" for entry in (*dirs, *others)):
             tree.hubless.add(root)
-        has_skill_md = "SKILL.md" in files
-        kept: list[os.DirEntry] = []
-        real_root: Optional[str] = None
-        for entry in dirs:
-            if remaining is not None:
-                if not remaining:
-                    break
-                remaining -= 1
-                if stopping is not None and stopping():
-                    return
-            if entry.name in EXCLUDED_SKILL_DIRS or (has_skill_md and entry.name in SKILL_SUPPORT_DIRS):
-                continue
-            child = os.path.join(root, entry.name)
-            if _is_redirect(entry):
-                try:
-                    if real_root is None:
-                        real_root = os.path.normcase(os.path.realpath(root))
-                    real_child = os.path.normcase(os.path.realpath(child))
-                except OSError:
-                    # A link this process cannot traverse (e.g. WinError 448 untrusted
-                    # mount point) must skip just that subtree, never abort the walk.
-                    logger.debug("Skipping unreadable skill link %s", child, exc_info=True)
-                    continue
-                check = chain if real_root in chain else (*chain, real_root)
-                if any(_is_ancestor_or_same(real_child, anc) for anc in check):
-                    continue
-                ancestors[child] = (*check, real_child)
-            else:
-                tree.plain.add(child)
-                if chain:
-                    ancestors[child] = chain
-            kept.append(entry)
+        if remaining is not None:
+            del dirs[remaining:]
+            remaining -= len(dirs)
+        kept = skill_subdirs(root, dirs, "SKILL.md" in files, ancestors, tree, stopping if limit is not None else None)
+        if kept is None:
+            return
         dirs[:] = kept
         for name in filenames:
             if name in files and (st := _regular_stat(path := os.path.join(root, name))) is not None:

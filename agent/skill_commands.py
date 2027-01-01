@@ -708,11 +708,10 @@ def published_scopes_signature() -> tuple:
 
 
 def _skill_dirs_signature() -> Optional[tuple]:
-    """Stat-cheap change signature of every skill root (the catalog's own: the mtime and child names of
-    every directory the catalog walks, depth-bounded, plus the disabled set and the platform). None when
-    it cannot be computed (a root that cannot be stat'ed), which keeps the published map rather than
-    rescanning on every lookup. Any other error raises: the catalog scan itself takes the same signature
-    unguarded (``tools.skills_tool._skill_catalog``), and a swallowed bug would pin a stale map silently."""
+    """The catalog's own change signature: SKILL.md stamps and child names throughout the tree,
+    plus disabled and revoked skills and the platform. On OSError, return None to keep the
+    published map instead of rescanning on every lookup. Any other error raises: the catalog
+    takes the same signature unguarded, and a swallowed bug would pin a stale map silently."""
     from tools.skills_tool import _get_disabled_skill_names, skill_search_dirs, _skills_scan_signature
     try:
         roots, _active = skill_search_dirs()

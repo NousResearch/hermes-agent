@@ -1,7 +1,17 @@
 import { Box, Text, useInput, useStdout } from '@hermes/ink'
+import { stripAnsi } from '@hermes/shared/ansi'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import {
+  $mailComposeDrafts,
+  clearComposeDraft,
+  COMPOSE_FIELDS,
+  composeDraftFor,
+  type ComposeField,
+  setComposeField,
+  submitComposeDraft
+} from '../app/mailComposeStore.js'
 import { $overlayState, hasPromptOpen } from '../app/overlayStore.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
@@ -15,7 +25,12 @@ const MIN_WIDTH = 52
 const MAX_WIDTH = 96
 const VISIBLE = 8
 const TAB_KEYS: Record<string, Tab> = { '1': 'overview', '2': 'approvals', '3': 'held', '4': 'settings' }
-const COMPOSE_FIELDS = ['to', 'subject', 'body', 'sendAt'] as const
+const READ_KINDS = new Set(['status', 'subscribe_link'])
+// Set on every process a Hermes turn starts (agent/turn_lineage.py). A shared gateway cannot see this
+// client's environment, so a TUI the agent opened in a PTY has to refuse here.
+const TURN_MARKERS = ['HERMES_TURN_LINEAGE', 'HERMES_DELEGATED_CHILD_CONTEXT', 'HERMES_KANBAN_TASK']
+const AGENT_REFUSAL =
+  'Only a person can do this in Hermes Mail, and this session was started by a Hermes agent. Open Mail in your own terminal or in Hermes Desktop.'
 
 interface PendingDraftRow {
   draftId?: string
@@ -64,22 +79,110 @@ interface MailRpcResult {
 }
 
 type Tab = 'approvals' | 'held' | 'overview' | 'settings'
-type ComposeField = (typeof COMPOSE_FIELDS)[number]
 type RunActionFn = (action: Record<string, unknown>, successMsg?: string) => Promise<MailRpcResult | null>
 
 type SubModal =
   | { kind: 'none' }
   | { draft: string; kind: 'claim' }
-  | { body: string; field: ComposeField; kind: 'compose'; sendAt: string; subject: string; to: string }
+  | { field: ComposeField; kind: 'compose' }
   | { draft: string; eventId: string; kind: 'release' }
   | { draft: string; email: string; kind: 'trustCode' }
   | { draft: string; kind: 'trustEmail' }
+
+/** The exact draft version the user is being asked about; only this one may be sent by `y`. */
+interface ApprovalConfirm {
+  draftId: string
+  fingerprint: string
+  to: string
+}
 
 const COMPOSE_LABELS: Record<ComposeField, string> = {
   body: 'Body',
   sendAt: 'Schedule UTC ISO (optional)',
   subject: 'Subject',
   to: 'To (comma-sep)'
+}
+
+// Mail text is written by strangers and agents: an escape sequence in it must not restyle or hide the row.
+const plain = (value: string | undefined, fallback: string) => stripAnsi(value ?? '').trim() || fallback
+const recipients = (row: PendingDraftRow) => plain((row.to ?? []).join(', '), '(no recipients)')
+
+function ComposeForm({
+  active,
+  focus,
+  inboxId,
+  inputCols,
+  submitCompose,
+  t
+}: {
+  active: ComposeField
+  focus: boolean
+  inboxId: string
+  inputCols: number
+  submitCompose: () => void
+  t: Theme
+}) {
+  useStore($mailComposeDrafts)
+  const draft = composeDraftFor(inboxId)
+
+  return (
+    <Box flexDirection="column">
+      <Text bold color={t.color.text}>
+        Compose / Schedule Email
+      </Text>
+      {COMPOSE_FIELDS.map(field => (
+        <Box flexDirection="column" key={field} marginTop={1}>
+          <Text color={active === field ? t.color.primary : t.color.muted}>{COMPOSE_LABELS[field]}:</Text>
+          <Box borderColor={active === field ? t.color.primary : t.color.border} borderStyle="round" paddingX={1}>
+            <TextInput
+              color={t.color.text}
+              columns={inputCols}
+              focus={active === field && focus}
+              onChange={value => setComposeField(inboxId, field, value)}
+              onSubmit={value => {
+                setComposeField(inboxId, field, value)
+                submitCompose()
+              }}
+              placeholder={field === 'sendAt' ? '2026-12-31T18:00:00Z' : ''}
+              value={draft[field]}
+            />
+          </Box>
+        </Box>
+      ))}
+      <Box marginTop={1}>
+        <OverlayHint t={t}>Tab next field · Enter send/schedule · Esc back (keeps draft) · Ctrl+X clear</OverlayHint>
+      </Box>
+    </Box>
+  )
+}
+
+/** Everything known about the selected message, wrapped and never cut. */
+function MessageDetail({
+  party,
+  partyLabel,
+  preview,
+  subject,
+  t
+}: {
+  party: string
+  partyLabel: string
+  preview: string | undefined
+  subject: string | undefined
+  t: Theme
+}) {
+  return (
+    <Box flexDirection="column" marginTop={1}>
+      <Text color={t.color.text} wrap="wrap">
+        {partyLabel}: {party}
+      </Text>
+      <Text color={t.color.text} wrap="wrap">
+        Subject: {plain(subject, '(no subject)')}
+      </Text>
+      <Text color={t.color.text} wrap="wrap">
+        {plain(preview, '(no preview)')}
+      </Text>
+    </Box>
+  )
 }
 
 function MailModalBody({
@@ -104,7 +207,7 @@ function MailModalBody({
   runAction: RunActionFn
   setModal: (next: SubModal) => void
   submitClaim: (handle: string) => void
-  submitCompose: (state: Extract<SubModal, { kind: 'compose' }>) => void
+  submitCompose: () => void
   t: Theme
 }) {
   const activeFocus = !busy && !promptOpen
@@ -135,35 +238,16 @@ function MailModalBody({
   }
 
   if (modal.kind === 'compose') {
-    return (
-      <Box flexDirection="column">
-        <Text bold color={t.color.text}>
-          Compose / Schedule Email
-        </Text>
-        {COMPOSE_FIELDS.map(field => {
-          const active = modal.field === field
-          return (
-            <Box flexDirection="column" key={field} marginTop={1}>
-              <Text color={active ? t.color.primary : t.color.muted}>{COMPOSE_LABELS[field]}:</Text>
-              <Box borderColor={active ? t.color.primary : t.color.border} borderStyle="round" paddingX={1}>
-                <TextInput
-                  color={t.color.text}
-                  columns={inputCols}
-                  focus={active && activeFocus}
-                  onChange={val => setModal({ ...modal, [field]: val })}
-                  onSubmit={() => submitCompose(modal)}
-                  placeholder={field === 'sendAt' ? '2026-12-31T18:00:00Z' : ''}
-                  value={modal[field]}
-                />
-              </Box>
-            </Box>
-          )
-        })}
-        <Box marginTop={1}>
-          <OverlayHint t={t}>Tab next field · Enter send/schedule · Esc back</OverlayHint>
-        </Box>
-      </Box>
-    )
+    return inboxId ? (
+      <ComposeForm
+        active={modal.field}
+        focus={activeFocus}
+        inboxId={inboxId}
+        inputCols={inputCols}
+        submitCompose={submitCompose}
+        t={t}
+      />
+    ) : null
   }
 
   if (modal.kind === 'release') {
@@ -274,6 +358,7 @@ function MailModalBody({
 
 function MailTabBody({
   address,
+  confirm,
   heldMessages,
   inbox,
   links,
@@ -283,6 +368,7 @@ function MailTabBody({
   tab
 }: {
   address: string
+  confirm: ApprovalConfirm | null
   heldMessages: HeldMessageRow[]
   inbox: MailInboxView
   links: MailCalendarLinks | null
@@ -310,6 +396,7 @@ function MailTabBody({
 
   if (tab === 'approvals') {
     const win = windowItems(pendingDrafts, selectedIdx, VISIBLE)
+    const selected = pendingDrafts[selectedIdx]
     return (
       <Box flexDirection="column">
         {pendingDrafts.length === 0 ? (
@@ -320,13 +407,28 @@ function MailTabBody({
             return (
               <Text color={t.color.text} {...chipRowProps(t, active)} key={row.draftId ?? i} wrap="truncate-end">
                 {active ? '▸ ' : '  '}
-                {(row.to ?? []).join(', ')} — {row.subject || '(no subject)'}
+                {recipients(row)} — {plain(row.subject, '(no subject)')}
               </Text>
             )
           })
         )}
+        {selected ? (
+          <MessageDetail
+            party={recipients(selected)}
+            partyLabel="To"
+            preview={selected.preview}
+            subject={selected.subject}
+            t={t}
+          />
+        ) : null}
         <Box marginTop={1}>
-          <OverlayHint t={t}>↑↓ select · a approve & send · d discard · 1-4 tabs · Esc close</OverlayHint>
+          {confirm ? (
+            <Text bold color={t.color.warn} wrap="wrap">
+              Press [y] to confirm sending this draft to {confirm.to}, or any other key to cancel
+            </Text>
+          ) : (
+            <OverlayHint t={t}>↑↓ select · a approve & send · d discard · 1-4 tabs · Esc close</OverlayHint>
+          )}
         </Box>
       </Box>
     )
@@ -334,6 +436,7 @@ function MailTabBody({
 
   if (tab === 'held') {
     const win = windowItems(heldMessages, selectedIdx, VISIBLE)
+    const selected = heldMessages[selectedIdx]
     return (
       <Box flexDirection="column">
         {heldMessages.length === 0 ? (
@@ -344,11 +447,20 @@ function MailTabBody({
             return (
               <Text color={t.color.text} {...chipRowProps(t, active)} key={row.eventId ?? i} wrap="truncate-end">
                 {active ? '▸ ' : '  '}
-                {row.from || '(unknown)'} — {row.subject || '(no subject)'}
+                {plain(row.from, '(unknown)')} — {plain(row.subject, '(no subject)')}
               </Text>
             )
           })
         )}
+        {selected ? (
+          <MessageDetail
+            party={plain(selected.from, '(unknown)')}
+            partyLabel="From"
+            preview={selected.preview}
+            subject={selected.subject}
+            t={t}
+          />
+        ) : null}
         <Box marginTop={1}>
           <OverlayHint t={t}>↑↓ select · x release · b block · 1-4 tabs · Esc close</OverlayHint>
         </Box>
@@ -372,7 +484,9 @@ function MailTabBody({
         <Text color={t.color.muted}>Press l to load calendar subscribe links (R to rotate).</Text>
       )}
       <Box marginTop={1}>
-        <OverlayHint t={t}>m toggle mode · t trust email (OTP) · l calendar links · R rotate link · Esc close</OverlayHint>
+        <OverlayHint t={t}>
+          m toggle mode · t trust email (OTP) · l calendar links · R rotate link · Esc close
+        </OverlayHint>
       </Box>
     </Box>
   )
@@ -387,6 +501,7 @@ function stepIndex(current: number, length: number, delta: number): number {
 }
 
 interface KeyContext {
+  fail: (message: string) => void
   heldMessages: HeldMessageRow[]
   inbox: MailInboxView
   input: string
@@ -394,6 +509,7 @@ interface KeyContext {
   pendingDrafts: PendingDraftRow[]
   runAction: RunActionFn
   selectedIdx: number
+  setConfirm: (next: ApprovalConfirm) => void
   setIdx: (fn: (i: number) => number) => void
   setModal: (next: SubModal) => void
   tab: Tab
@@ -402,7 +518,7 @@ interface KeyContext {
 
 function handleOverviewKey(ctx: KeyContext): void {
   if (ctx.input === 'c') {
-    ctx.setModal({ body: '', field: 'to', kind: 'compose', sendAt: '', subject: '', to: '' })
+    ctx.setModal({ field: 'to', kind: 'compose' })
   } else if (ctx.input === 'm') {
     ctx.toggleOutboundMode()
   }
@@ -419,16 +535,15 @@ function handleApprovalsKey(ctx: KeyContext): void {
     return
   }
   const draft = pendingDrafts[selectedIdx]
-  if ((input === 'a' || input === 'd') && draft?.draftId && inbox.inboxId) {
-    const kind = input === 'a' ? 'approve' : 'discard'
-    if (kind === 'approve' && !draft.fingerprint) {
-      return
-    }
-    const payload: Record<string, unknown> = { draftId: draft.draftId, inboxId: inbox.inboxId, kind }
-    if (kind === 'approve') {
-      payload.fingerprint = draft.fingerprint
-    }
-    void runAction(payload, kind === 'approve' ? 'Draft approved and sent.' : 'Draft discarded.')
+  if (!draft?.draftId || !inbox.inboxId) {
+    return
+  }
+  if (input === 'd') {
+    void runAction({ draftId: draft.draftId, inboxId: inbox.inboxId, kind: 'discard' }, 'Draft discarded.')
+  } else if (input === 'a' && draft.fingerprint) {
+    ctx.setConfirm({ draftId: draft.draftId, fingerprint: draft.fingerprint, to: recipients(draft) })
+  } else if (input === 'a') {
+    ctx.fail('Press r to load the latest version of this draft before approving it.')
   }
 }
 
@@ -461,7 +576,10 @@ function handleSettingsKey(ctx: KeyContext): void {
     setModal({ draft: '', kind: 'trustEmail' })
   } else if (input === 'l' || input === 'R') {
     const kind = input === 'l' ? 'subscribe_link' : 'rotate_subscribe_link'
-    void runAction({ inboxId: inbox.inboxId, kind }, input === 'l' ? 'Loaded calendar subscribe links.' : 'Rotated calendar subscribe link.')
+    void runAction(
+      { inboxId: inbox.inboxId, kind },
+      input === 'l' ? 'Loaded calendar subscribe links.' : 'Rotated calendar subscribe link.'
+    )
   }
 }
 
@@ -501,6 +619,7 @@ export function MailOverlay({
   const [tab, setTab] = useState<Tab>('overview')
   const [idx, setIdx] = useState(0)
   const [modal, setModal] = useState<SubModal>({ kind: 'none' })
+  const [confirm, setConfirm] = useState<ApprovalConfirm | null>(null)
 
   const inbox = view?.inboxes?.[0] ?? null
   const pendingDrafts = inbox?.drafts ?? []
@@ -514,10 +633,21 @@ export function MailOverlay({
     }
   }, [idx, selectedIdx])
 
+  // An old success line must never stand beside, or come back after, a newer action or failure.
+  const fail = useCallback((message: string) => {
+    setNotice(null)
+    setError(message)
+  }, [])
+
   const runAction = useCallback<RunActionFn>(
     async (action, successMsg) => {
+      if (!READ_KINDS.has(String(action.kind)) && TURN_MARKERS.some(name => name in process.env)) {
+        fail(AGENT_REFUSAL)
+        return null
+      }
       const capturedSeq = ++actionSeqRef.current
       setBusy(true)
+      setNotice(null)
       setError(null)
       try {
         const res = await gw.request<MailRpcResult>(
@@ -528,7 +658,7 @@ export function MailOverlay({
           return null
         }
         if (res.error_message) {
-          setError(res.error_message)
+          fail(res.error_message)
           if (res.error_code === 'timeout' && action.kind !== 'status') {
             try {
               const refreshed = await gw.request<MailRpcResult>('hermes_mail.status', {})
@@ -553,7 +683,7 @@ export function MailOverlay({
         return res
       } catch (err: unknown) {
         if (actionSeqRef.current === capturedSeq) {
-          setError(rpcErrorMessage(err))
+          fail(rpcErrorMessage(err))
         }
         return null
       } finally {
@@ -562,7 +692,7 @@ export function MailOverlay({
         }
       }
     },
-    [gw]
+    [fail, gw]
   )
 
   useEffect(() => {
@@ -590,34 +720,48 @@ export function MailOverlay({
     [runAction, view?.defaultDomain]
   )
 
-  const submitCompose = useCallback(
-    (state: Extract<SubModal, { kind: 'compose' }>) => {
-      if (!inbox?.inboxId) {
-        return
+  const submitCompose = useCallback(() => {
+    const inboxId = inbox?.inboxId
+    if (!inboxId) {
+      return
+    }
+    // Read at submit time: a fast Enter can arrive before the last keystrokes have rendered.
+    const to = composeDraftFor(inboxId)
+      .to.split(',')
+      .map(s => s.trim())
+      .filter(Boolean)
+    if (!to.length) {
+      fail('Enter at least one recipient email address.')
+      return
+    }
+    const submitted = submitComposeDraft(inboxId)
+    const sendAt = submitted.sendAt.trim()
+    const payload: Record<string, unknown> = {
+      idempotencyKey: submitted.idempotencyKey,
+      inboxId,
+      kind: 'compose',
+      mode: sendAt ? 'schedule' : 'send',
+      subject: submitted.subject.trim(),
+      text: submitted.body.trim(),
+      to,
+      ...(sendAt ? { sendAt } : {})
+    }
+    void runAction(payload, sendAt ? 'Scheduled draft created.' : 'Message sent.').then(res => {
+      if (res && !res.error_message) {
+        clearComposeDraft(inboxId, submitted)
+        setModal({ kind: 'none' })
       }
-      const to = state.to.split(',').map(s => s.trim()).filter(Boolean)
-      if (!to.length) {
-        setError('Enter at least one recipient email address.')
-        return
-      }
-      const sendAt = state.sendAt.trim()
-      const payload: Record<string, unknown> = {
-        inboxId: inbox.inboxId,
-        kind: 'compose',
-        mode: sendAt ? 'schedule' : 'send',
-        subject: state.subject.trim(),
-        text: state.body.trim(),
-        to,
-        ...(sendAt ? { sendAt } : {})
-      }
-      void runAction(payload, sendAt ? 'Scheduled draft created.' : 'Message sent.').then(res => {
-        if (res && !res.error_message) {
-          setModal({ kind: 'none' })
-        }
-      })
-    },
-    [inbox?.inboxId, runAction]
-  )
+    })
+  }, [fail, inbox?.inboxId, runAction])
+
+  const answerConfirm = (pending: ApprovalConfirm, input: string) => {
+    setConfirm(null)
+    const listed = pendingDrafts.some(d => d.draftId === pending.draftId && d.fingerprint === pending.fingerprint)
+    if (input === 'y' && listed && inbox?.inboxId) {
+      const { draftId, fingerprint } = pending
+      void runAction({ draftId, fingerprint, inboxId: inbox.inboxId, kind: 'approve' }, 'Draft approved and sent.')
+    }
+  }
 
   const toggleOutboundMode = useCallback(() => {
     if (!inbox?.inboxId) {
@@ -625,7 +769,12 @@ export function MailOverlay({
     }
     const nextMode = inbox.outboundMode === 'draft_first' ? 'direct_send' : 'draft_first'
     void runAction(
-      { inboxId: inbox.inboxId, kind: 'settings', outboundMode: nextMode, wakePolicy: inbox.wakePolicy ?? 'trusted_only' },
+      {
+        inboxId: inbox.inboxId,
+        kind: 'settings',
+        outboundMode: nextMode,
+        wakePolicy: inbox.wakePolicy ?? 'trusted_only'
+      },
       `Outbound mode set to ${nextMode}.`
     )
   }, [inbox?.inboxId, inbox?.outboundMode, inbox?.wakePolicy, runAction])
@@ -633,6 +782,10 @@ export function MailOverlay({
   useInput(
     (input, key) => {
       if (promptOpen) {
+        return
+      }
+      if (confirm) {
+        answerConfirm(confirm, input)
         return
       }
       if (key.escape) {
@@ -651,6 +804,8 @@ export function MailOverlay({
         if (key.tab) {
           const next = COMPOSE_FIELDS[(COMPOSE_FIELDS.indexOf(modal.field) + 1) % COMPOSE_FIELDS.length]!
           setModal({ ...modal, field: next })
+        } else if (key.ctrl && input === 'x' && inbox?.inboxId) {
+          clearComposeDraft(inbox.inboxId)
         }
         return
       }
@@ -677,7 +832,21 @@ export function MailOverlay({
         void runAction({ kind: 'status' }, 'Refreshed.')
         return
       }
-      dispatchTabKey({ heldMessages, inbox, input, key, pendingDrafts, runAction, selectedIdx, setIdx, setModal, tab, toggleOutboundMode })
+      dispatchTabKey({
+        fail,
+        heldMessages,
+        inbox,
+        input,
+        key,
+        pendingDrafts,
+        runAction,
+        selectedIdx,
+        setConfirm,
+        setIdx,
+        setModal,
+        tab,
+        toggleOutboundMode
+      })
     },
     { isActive: !promptOpen }
   )
@@ -744,6 +913,7 @@ export function MailOverlay({
           </Box>
           <MailTabBody
             address={address}
+            confirm={confirm}
             heldMessages={heldMessages}
             inbox={inbox}
             links={links}

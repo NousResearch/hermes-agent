@@ -1,5 +1,4 @@
 import { useStore } from '@nanostores/react'
-import { atom } from 'nanostores'
 import type * as React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -8,7 +7,7 @@ import { PageLoader } from '@/components/page-loader'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { ErrorState } from '@/components/ui/error-state'
+import { ErrorBanner, ErrorState } from '@/components/ui/error-state'
 import { writeClipboardText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { requestGatewayForAgent } from '@/store/gateway'
@@ -27,6 +26,23 @@ import {
   type MailViewData,
   SettingsTabPanel
 } from './panels'
+import {
+  $mailComposeDrafts,
+  $mailScopeMeta,
+  adjustWriting,
+  clearScopedComposeIfUnchanged,
+  dismissUncertain,
+  EMPTY_COMPOSE,
+  EMPTY_META,
+  isScopeWriting,
+  isUncertainCode,
+  markWriteUncertain,
+  mayHaveRun,
+  setScopedComposeField,
+  settleWriteSuccess,
+  setTrustCodeSentTo,
+  submitScopedCompose
+} from './scope-store'
 
 const MAIL_RPC_TIMEOUT_MS = 40_000
 const READ_ACTION_KINDS = new Set(['get_thread', 'list_threads', 'status'])
@@ -34,44 +50,6 @@ const READ_ACTION_KINDS = new Set(['get_thread', 'list_threads', 'status'])
 type MailTab = 'approvals' | 'compose' | 'held' | 'inbox' | 'settings'
 type MailFolder = 'all' | 'inbox' | 'sent'
 type MailViewProps = React.ComponentProps<'section'>
-
-interface ComposeDraftState {
-  body: string
-  sendAt: string
-  subject: string
-  to: string
-}
-
-const EMPTY_COMPOSE: ComposeDraftState = { body: '', sendAt: '', subject: '', to: '' }
-const $mailComposeDrafts = atom<Record<string, ComposeDraftState>>({})
-
-function setScopedComposeField(scopeKey: string, field: keyof ComposeDraftState, value: string): void {
-  const all = $mailComposeDrafts.get()
-  const next: ComposeDraftState = { ...(all[scopeKey] ?? EMPTY_COMPOSE), [field]: value }
-  if (!next.to && !next.subject && !next.body && !next.sendAt) {
-    const rest = { ...all }
-    delete rest[scopeKey]
-    $mailComposeDrafts.set(rest)
-    return
-  }
-  $mailComposeDrafts.set({ ...all, [scopeKey]: next })
-}
-
-function clearScopedComposeIfUnchanged(scopeKey: string, submitted: ComposeDraftState): void {
-  const all = $mailComposeDrafts.get()
-  const cur = all[scopeKey] ?? EMPTY_COMPOSE
-  if (
-    cur.to !== submitted.to ||
-    cur.subject !== submitted.subject ||
-    cur.body !== submitted.body ||
-    cur.sendAt !== submitted.sendAt
-  ) {
-    return
-  }
-  const rest = { ...all }
-  delete rest[scopeKey]
-  $mailComposeDrafts.set(rest)
-}
 
 function currentScopeKey(): string {
   const s = $apiRequestScope.get()
@@ -83,6 +61,7 @@ interface RequestGuard {
   folderReqRef: React.MutableRefObject<number>
   selectedThreadRef: React.MutableRefObject<null | string>
   threadReqRef: React.MutableRefObject<number>
+  writeSeqRef: React.MutableRefObject<number>
 }
 
 function isStaleReply(
@@ -90,10 +69,14 @@ function isStaleReply(
   capturedScope: string,
   action: Record<string, unknown>,
   folderSeq: number,
-  threadSeq: number
+  threadSeq: number,
+  capturedWriteSeq: number
 ): boolean {
   if (currentScopeKey() !== capturedScope) {
     return true
+  }
+  if (action.kind === 'status') {
+    return guard.writeSeqRef.current !== capturedWriteSeq
   }
   if (action.kind === 'list_threads') {
     return guard.folderReqRef.current !== folderSeq || action.folder !== guard.activeFolderRef.current
@@ -117,11 +100,7 @@ function mergeThreadsPage(
   return { items: combined, nextPageToken: next?.nextPageToken ?? null }
 }
 
-function mergeViewReply(
-  prev: MailViewData | null,
-  next: MailViewData,
-  action: Record<string, unknown>
-): MailViewData {
+function mergeViewReply(prev: MailViewData | null, next: MailViewData, action: Record<string, unknown>): MailViewData {
   const isAppend = action.kind === 'list_threads' && Boolean(action.pageToken)
   return {
     ...prev,
@@ -149,6 +128,7 @@ interface ActiveTabProps {
   pendingDrafts: NonNullable<MailViewData['inboxes']>[number]['drafts']
   reading: boolean
   releaseReasons: Record<string, string>
+  resetTrust: () => void
   runAction: (action: Record<string, unknown>, successMsg?: string) => Promise<MailRpcResult | null>
   selectedThreadId: null | string
   selectThread: (threadId: string) => void
@@ -158,7 +138,6 @@ interface ActiveTabProps {
   setComposeTo: (v: string) => void
   setReleaseReasons: React.Dispatch<React.SetStateAction<Record<string, string>>>
   setTrustCode: (v: string) => void
-  setTrustCodeSentTo: (v: null | string) => void
   setTrustEmail: (v: string) => void
   tab: MailTab
   threads: NonNullable<NonNullable<MailViewData['threads']>['items']>
@@ -230,12 +209,7 @@ function ActiveMailTab(p: ActiveTabProps) {
       links={p.links}
       onChangeTrustCode={p.setTrustCode}
       onChangeTrustEmail={p.setTrustEmail}
-      onResetTrust={() => {
-        p.setTrustEmail('')
-        p.setTrustCode('')
-        p.setTrustCodeSentTo(null)
-      }}
-      onTrustCodeSent={p.setTrustCodeSentTo}
+      onResetTrust={p.resetTrust}
       runAction={p.runAction}
       trustCode={p.trustCode}
       trustCodeSentTo={p.trustCodeSentTo}
@@ -247,7 +221,6 @@ function ActiveMailTab(p: ActiveTabProps) {
 function applyActionOutcome(
   res: MailRpcResult,
   action: Record<string, unknown>,
-  successMsg: string | undefined,
   setView: React.Dispatch<React.SetStateAction<MailViewData | null>>,
   setLinks: React.Dispatch<React.SetStateAction<MailCalendarLinks | null>>
 ): void {
@@ -257,6 +230,49 @@ function applyActionOutcome(
   if (res.links) {
     setLinks(res.links)
   }
+}
+
+/** Every outcome as one reply: a request that threw reads as `timeout` when it may still have run. */
+async function requestMail(
+  connectionId: null | string,
+  profile: string,
+  action: Record<string, unknown>
+): Promise<MailRpcResult> {
+  const isStatus = action.kind === 'status'
+  try {
+    return await requestGatewayForAgent<MailRpcResult>(
+      connectionId,
+      profile,
+      isStatus ? 'hermes_mail.status' : 'hermes_mail.control',
+      isStatus ? {} : { action },
+      MAIL_RPC_TIMEOUT_MS
+    )
+  } catch (err) {
+    return {
+      available: true,
+      error_code: mayHaveRun(err) ? 'timeout' : 'unavailable',
+      error_message: err instanceof Error ? err.message : String(err)
+    }
+  }
+}
+
+/** Settle a write for the account that asked, before anything looks at which one is on screen. */
+function settleWrite(
+  scopeKey: string,
+  action: Record<string, unknown>,
+  res: MailRpcResult,
+  successMsg: string | undefined,
+  onWritten: (() => void) | undefined
+): void {
+  if (res.error_message) {
+    if (isUncertainCode(res.error_code)) {
+      markWriteUncertain(scopeKey, action)
+    }
+    notifyError('Hermes Mail', res.error_message)
+    return
+  }
+  settleWriteSuccess(scopeKey, action)
+  onWritten?.()
   if (successMsg) {
     notify({ kind: 'success', message: successMsg })
   }
@@ -310,7 +326,6 @@ function MailWorkspace({
 
   const [loading, setLoading] = useState(true)
   const [pendingReads, setPendingReads] = useState(0)
-  const [pendingWrites, setPendingWrites] = useState(0)
   const [error, setError] = useState<null | string>(null)
   const [view, setView] = useState<MailViewData | null>(null)
   const [links, setLinks] = useState<MailCalendarLinks | null>(null)
@@ -323,102 +338,94 @@ function MailWorkspace({
   const composeDraft = composeDrafts[scopeKey] ?? EMPTY_COMPOSE
   const [releaseReasons, setReleaseReasons] = useState<Record<string, string>>({})
   const [trustEmail, setTrustEmail] = useState('')
-  const [trustCodeSentTo, setTrustCodeSentTo] = useState<null | string>(null)
   const [trustCode, setTrustCode] = useState('')
 
   const reading = pendingReads > 0
-  const writing = pendingWrites > 0
+  const meta = useStore($mailScopeMeta)[scopeKey] ?? EMPTY_META
+  const writing = meta.writingCount > 0
 
-  const refreshStatusAfterTimeout = useCallback(
-    async (capturedScope: string, capturedWriteSeq: number) => {
-      try {
-        const refreshed = await requestGatewayForAgent<MailRpcResult>(
-          scope.connectionId,
-          scope.profile ?? 'default',
-          'hermes_mail.status',
-          {},
-          MAIL_RPC_TIMEOUT_MS
-        )
-        if (
-          currentScopeKey() === capturedScope &&
-          writeSeqRef.current === capturedWriteSeq &&
-          refreshed.view
-        ) {
-          setView(prev => mergeViewReply(prev, refreshed.view!, { kind: 'status' }))
-        }
-      } catch {
-        // Ignore recovery failure — the original timeout error is already shown.
-      }
-    },
+  const request = useCallback(
+    (action: Record<string, unknown>) => requestMail(scope.connectionId, scope.profile ?? 'default', action),
     [scope.connectionId, scope.profile]
   )
 
+  const refreshStatusAfterTimeout = useCallback(
+    async (capturedWriteSeq: number) => {
+      const { view: fresh } = await request({ kind: 'status' })
+      if (fresh && currentScopeKey() === scopeKey && writeSeqRef.current === capturedWriteSeq) {
+        setView(prev => mergeViewReply(prev, fresh, { kind: 'status' }))
+      }
+    },
+    [request, scopeKey]
+  )
+
   const runAction = useCallback(
-    async (action: Record<string, unknown>, successMsg?: string): Promise<MailRpcResult | null> => {
-      const capturedScope = currentScopeKey()
+    async (
+      action: Record<string, unknown>,
+      successMsg?: string,
+      onWritten?: () => void
+    ): Promise<MailRpcResult | null> => {
       const isRead = READ_ACTION_KINDS.has(String(action.kind ?? ''))
       const capturedWriteSeq = isRead ? writeSeqRef.current : ++writeSeqRef.current
       const folderSeq = action.kind === 'list_threads' ? ++folderReqRef.current : folderReqRef.current
       const threadSeq = action.kind === 'get_thread' ? ++threadReqRef.current : threadReqRef.current
-      const guard: RequestGuard = { activeFolderRef, folderReqRef, selectedThreadRef, threadReqRef }
+      const guard: RequestGuard = { activeFolderRef, folderReqRef, selectedThreadRef, threadReqRef, writeSeqRef }
+      const trackPending = (delta: -1 | 1) =>
+        isRead ? setPendingReads(c => Math.max(0, c + delta)) : adjustWriting(scopeKey, delta)
 
-      if (isRead) {
-        setPendingReads(c => c + 1)
-      } else {
-        setPendingWrites(c => c + 1)
-      }
+      trackPending(1)
       setError(null)
-      try {
-        const res = await requestGatewayForAgent<MailRpcResult>(
-          scope.connectionId,
-          scope.profile ?? 'default',
-          action.kind === 'status' ? 'hermes_mail.status' : 'hermes_mail.control',
-          action.kind === 'status' ? {} : { action },
-          MAIL_RPC_TIMEOUT_MS
-        )
-        if (isStaleReply(guard, capturedScope, action, folderSeq, threadSeq)) {
-          return null
-        }
-        if (res.error_message) {
-          setError(res.error_message)
-          notifyError('Hermes Mail', res.error_message)
-          if (res.error_code === 'timeout' && !isRead) {
-            await refreshStatusAfterTimeout(capturedScope, capturedWriteSeq)
-          }
-          return res
-        }
-        applyActionOutcome(res, action, successMsg, setView, setLinks)
-        return res
-      } catch (err) {
-        if (currentScopeKey() !== capturedScope) {
-          return null
-        }
-        const msg = err instanceof Error ? err.message : String(err)
-        setError(msg)
-        notifyError('Hermes Mail', msg)
-        return null
-      } finally {
-        if (currentScopeKey() === capturedScope) {
-          if (isRead) {
-            setPendingReads(c => Math.max(0, c - 1))
-          } else {
-            setPendingWrites(c => Math.max(0, c - 1))
-          }
-          setLoading(false)
-        }
+      const res = await request(action)
+      if (!isRead) {
+        settleWrite(scopeKey, action, res, successMsg, onWritten)
       }
+      const stale = isStaleReply(guard, scopeKey, action, folderSeq, threadSeq, capturedWriteSeq)
+      if (!stale && res.error_message) {
+        setError(res.error_message)
+        if (isRead) {
+          notifyError('Hermes Mail', res.error_message)
+        } else if (isUncertainCode(res.error_code)) {
+          await refreshStatusAfterTimeout(capturedWriteSeq)
+        }
+      } else if (!stale) {
+        applyActionOutcome(res, action, setView, setLinks)
+      }
+      trackPending(-1)
+      setLoading(false)
+      return stale ? null : res
     },
-    [refreshStatusAfterTimeout, scope.connectionId, scope.profile]
+    [refreshStatusAfterTimeout, request, scopeKey]
   )
 
-  useEffect(() => {
+  const handleRefresh = useCallback(() => {
+    const startFolderSeq = folderReqRef.current
     void runAction({ kind: 'status' }).then(res => {
-      const firstId = res?.view?.inboxes?.[0]?.inboxId
-      if (firstId) {
-        void runAction({ folder: activeFolderRef.current, inboxId: firstId, kind: 'list_threads', limit: 30 })
+      // If the user switched folders while status was in flight, their own folder fetch already owns the list.
+      if (folderReqRef.current !== startFolderSeq) {
+        return
+      }
+      const id = res?.view?.inboxes?.[0]?.inboxId
+      if (id) {
+        void runAction({ folder: activeFolderRef.current, inboxId: id, kind: 'list_threads', limit: 30 })
       }
     })
   }, [runAction])
+
+  useEffect(() => handleRefresh(), [handleRefresh])
+
+  // A write an earlier mount of this page started updates no view here: read the mailbox once it settles.
+  useEffect(() => {
+    if (!isScopeWriting(scopeKey)) {
+      return
+    }
+    const stop = $mailScopeMeta.listen(() => {
+      if (!isScopeWriting(scopeKey)) {
+        stop()
+        handleRefresh()
+      }
+    })
+    return stop
+  }, [handleRefresh, scopeKey])
 
   const inbox = view?.inboxes?.[0] ?? null
   const pendingDrafts = inbox?.drafts ?? []
@@ -449,17 +456,21 @@ function MailWorkspace({
 
   const handleCompose = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!inbox?.inboxId || writing) {
+    if (!inbox?.inboxId || isScopeWriting(scopeKey)) {
       return
     }
-    const submitted: ComposeDraftState = { ...composeDraft }
-    const to = submitted.to.split(',').map(part => part.trim()).filter(Boolean)
+    const to = composeDraft.to
+      .split(',')
+      .map(part => part.trim())
+      .filter(Boolean)
     if (!to.length) {
       notifyError('Hermes Mail', 'Enter at least one recipient email address.')
       return
     }
+    const submitted = submitScopedCompose(scopeKey)
     const sendAt = submitted.sendAt.trim()
     const payload: Record<string, unknown> = {
+      idempotencyKey: submitted.idempotencyKey,
       inboxId: inbox.inboxId,
       kind: 'compose',
       mode: sendAt ? 'schedule' : 'send',
@@ -468,10 +479,9 @@ function MailWorkspace({
       to,
       ...(sendAt ? { sendAt } : {})
     }
-    const res = await runAction(payload, sendAt ? 'Scheduled draft created' : 'Email sent')
-    if (res && !res.error_message) {
+    await runAction(payload, sendAt ? 'Scheduled draft created' : 'Email sent', () =>
       clearScopedComposeIfUnchanged(scopeKey, submitted)
-    }
+    )
   }
 
   const loadFolder = (nextFolder: MailFolder) => {
@@ -504,20 +514,6 @@ function MailWorkspace({
     if (inbox?.inboxId) {
       void runAction({ inboxId: inbox.inboxId, kind: 'get_thread', threadId })
     }
-  }
-
-  const handleRefresh = () => {
-    const startFolderSeq = folderReqRef.current
-    void runAction({ kind: 'status' }).then(res => {
-      // If the user switched folders while status was in flight, their own folder fetch already owns the list.
-      if (folderReqRef.current !== startFolderSeq) {
-        return
-      }
-      const id = res?.view?.inboxes?.[0]?.inboxId
-      if (id) {
-        void runAction({ folder: activeFolderRef.current, inboxId: id, kind: 'list_threads', limit: 30 })
-      }
-    })
   }
 
   const tabs: ReadonlyArray<readonly [MailTab, string]> = [
@@ -554,7 +550,7 @@ function MailWorkspace({
           <PageLoader />
         ) : error && !view ? (
           <ErrorState description={error} title="Could not load Hermes Mail">
-            <Button onClick={() => void runAction({ kind: 'status' })} size="sm" variant="outline">
+            <Button onClick={handleRefresh} size="sm" variant="outline">
               Retry
             </Button>
           </ErrorState>
@@ -584,6 +580,15 @@ function MailWorkspace({
               ))}
             </div>
 
+            {meta.uncertainSend ? (
+              <div className="flex flex-wrap items-center gap-3">
+                <ErrorBanner className="flex-1">{meta.uncertainSend}</ErrorBanner>
+                <Button onClick={() => dismissUncertain(scopeKey)} size="sm" variant="outline">
+                  I checked
+                </Button>
+              </div>
+            ) : null}
+
             {error ? (
               <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
                 {error}
@@ -608,6 +613,11 @@ function MailWorkspace({
               pendingDrafts={pendingDrafts}
               reading={reading}
               releaseReasons={releaseReasons}
+              resetTrust={() => {
+                setTrustEmail('')
+                setTrustCode('')
+                setTrustCodeSentTo(scopeKey, null)
+              }}
               runAction={runAction}
               selectedThreadId={selectedThreadId}
               selectThread={selectThread}
@@ -617,12 +627,11 @@ function MailWorkspace({
               setComposeTo={v => setScopedComposeField(scopeKey, 'to', v)}
               setReleaseReasons={setReleaseReasons}
               setTrustCode={setTrustCode}
-              setTrustCodeSentTo={setTrustCodeSentTo}
               setTrustEmail={setTrustEmail}
               tab={tab}
               threads={threads}
               trustCode={trustCode}
-              trustCodeSentTo={trustCodeSentTo}
+              trustCodeSentTo={meta.trustCodeSentTo}
               trustEmail={trustEmail}
               writing={writing}
             />

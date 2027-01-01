@@ -9,6 +9,8 @@ and copy calendar subscribe links without ever opening the Portal.
 from __future__ import annotations
 
 import sys
+import uuid
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from rich.console import Console
@@ -17,7 +19,9 @@ from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
+from agent.turn_lineage import launched_by_hermes_turn
 from tools.hermes_mail_native import (
+    AGENT_REFUSAL,
     HermesMailControlResponse,
     HermesMailError,
     HermesMailTimeoutError,
@@ -274,35 +278,81 @@ def _handle_calendar(console: Console, inbox: dict[str, Any], control: ControlFn
     return True
 
 
+@dataclass(frozen=True)
+class _ComposeDraft:
+    """One message as typed. The key names this exact message, so resending it unchanged cannot
+    deliver a second copy; editing makes a new draft and so a new key."""
+
+    to: str
+    subject: str
+    text: str
+    send_at: str
+    idempotency_key: str = field(default_factory=lambda: str(uuid.uuid4()))
+
+    def payload(self, inbox_id: str) -> dict[str, Any]:
+        return {
+            "kind": "compose",
+            "mode": "schedule" if self.send_at else "send",
+            "inboxId": inbox_id,
+            "to": [part.strip() for part in self.to.split(",") if part.strip()],
+            "subject": self.subject,
+            "text": self.text,
+            "idempotencyKey": self.idempotency_key,
+            **({"sendAt": self.send_at} if self.send_at else {}),
+        }
+
+
+def _prompt_new_draft() -> _ComposeDraft | None:
+    to = Prompt.ask("To (comma-separated, blank to cancel)", default="").strip()
+    if not to:
+        return None
+    return _ComposeDraft(
+        to=to,
+        subject=Prompt.ask("Subject", default="").strip(),
+        text=Prompt.ask("Message body", default="").strip(),
+        send_at=Prompt.ask("Schedule UTC ISO timestamp (optional, blank to send now)", default="").strip(),
+    )
+
+
+def _prompt_edited(label: str, current: str) -> str:
+    """Enter keeps *current*; a lone ``-`` clears it."""
+    answer = Prompt.ask(f"{label} (Enter keeps, - clears)", default=current).strip()
+    return "" if answer == "-" else answer
+
+
+def _edit_draft(draft: _ComposeDraft) -> _ComposeDraft:
+    return _ComposeDraft(
+        to=Prompt.ask("To (Enter keeps)", default=draft.to).strip(),
+        subject=_prompt_edited("Subject", draft.subject),
+        text=_prompt_edited("Message body", draft.text),
+        send_at=_prompt_edited("Schedule UTC ISO timestamp", draft.send_at),
+    )
+
+
 def _handle_compose(console: Console, inbox: dict[str, Any], view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
     inbox_id = str(inbox.get("inboxId") or "")
-    to_raw = Prompt.ask("To (comma-separated, blank to cancel)", default="").strip()
-    if not to_raw:
-        return view
-    to = [part.strip() for part in to_raw.split(",") if part.strip()]
-    subject = Prompt.ask("Subject", default="").strip()
-    text = Prompt.ask("Message body", default="").strip()
-    send_at = Prompt.ask("Schedule UTC ISO timestamp (optional, blank to send now)", default="").strip()
-    payload: dict[str, Any] = {
-        "kind": "compose",
-        "mode": "schedule" if send_at else "send",
-        "inboxId": inbox_id,
-        "to": to,
-        "subject": subject,
-        "text": text,
-    }
-    if send_at:
-        payload["sendAt"] = send_at
-    try:
-        res = control(payload)
-        console.print("[green]Scheduled draft created.[/green]" if send_at else "[green]Message sent.[/green]")
-        return res.view or view
-    except HermesMailTimeoutError as exc:
-        console.print(f"[yellow]{_esc(exc)}[/yellow]")
-        return _refresh_after_timeout(console, view, control)
-    except HermesMailError as exc:
-        console.print(f"[red]{_esc(exc)}[/red]")
-        return view
+    draft = _prompt_new_draft()
+    while draft is not None:
+        try:
+            res = control(draft.payload(inbox_id))
+            console.print("[green]Scheduled draft created.[/green]" if draft.send_at else "[green]Message sent.[/green]")
+            return res.view or view
+        except HermesMailTimeoutError as exc:
+            console.print(f"[yellow]{_esc(exc)}[/yellow]")
+            console.print("[dim]Retry cannot send a second copy. Edit sends a new message.[/dim]")
+            view = _refresh_after_timeout(console, view, control)
+        except HermesMailError as exc:
+            console.print(f"[red]{_esc(exc)}[/red]")
+        choice = Prompt.ask(
+            r"Your message is kept. \[r] Retry, \[e] Edit fields, \[c] Cancel and discard",
+            choices=["r", "e", "c"],
+            default="r",
+        )
+        if choice == "c":
+            break
+        if choice == "e":
+            draft = _edit_draft(draft)
+    return view
 
 
 def _handle_mode_toggle(console: Console, inbox: dict[str, Any], view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
@@ -395,19 +445,20 @@ def run_mail_cli(
     con = console or Console()
 
     # Human-verified mutations (interactive menu, claiming a permanent handle,
-    # rotating calendar tokens) require a real interactive terminal so an agent
-    # with shell access cannot pipe stdin to approve its own drafts or weaken
-    # outbound safety mode.
-    needs_tty = subcommand not in ("status", "calendar") or (subcommand == "calendar" and rotate)
-    if needs_tty and not is_tty():
-        con.print(
-            Panel(
-                "[red]Hermes Mail interactive controls require a real terminal (TTY). "
-                "Run `hermes mail` directly in your terminal or open Mail in Hermes Desktop.[/red]",
-                title="Hermes Mail",
-                border_style="red",
-            )
+    # rotating calendar tokens) need a person at the prompt. A terminal alone does
+    # not prove that: the agent's own terminal tool can open a PTY and type into it,
+    # so a command a Hermes turn started is refused whatever its stdin is.
+    needs_person = subcommand not in ("status", "calendar") or (subcommand == "calendar" and rotate)
+    refusal = None
+    if needs_person and launched_by_hermes_turn():
+        refusal = AGENT_REFUSAL
+    elif needs_person and not is_tty():
+        refusal = (
+            "Hermes Mail interactive controls require a real terminal (TTY). "
+            "Run `hermes mail` directly in your terminal or open Mail in Hermes Desktop."
         )
+    if refusal:
+        con.print(Panel(f"[red]{_esc(refusal)}[/red]", title="Hermes Mail", border_style="red"))
         return 1
 
     try:

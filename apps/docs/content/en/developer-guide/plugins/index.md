@@ -3571,7 +3571,8 @@ implementation without changing an open conversation's tool definitions. Keep th
 tool names, schemas, availability, argument checks, platform scope and dependencies.
 Any other update, including one to a tool with its own `check_fn`, goes through full plugin
 discovery when it is requested, and open conversations see the new tool definitions in their
-next session. A candidate that fails to import or register leaves the running version in place.
+next session. If a hot replacement fails to import or register, the running version stays in place. Full
+discovery unloads first, so a version that fails there leaves the plugin unloaded until it is fixed.
 
 An explicit update requests activation. A background check after startup catches missed
 notifications. Editing an installed file does not publish a new generation: the edit

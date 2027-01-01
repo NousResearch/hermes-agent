@@ -106,10 +106,17 @@ def scan_publication(
     from hermes_cli.plugins_discovery import _get_disabled_plugins, _get_enabled_plugins
     from pm.environments import published_plugin_records
 
-    index = published_plugin_records(manager.owner_home)
-    winners = manager._winning_manifests()
-    if index != published_plugin_records(manager.owner_home):
-        raise BlockingIOError("Plugin publication changed during discovery")
+    try:
+        index = published_plugin_records(manager.owner_home)
+        winners = manager._winning_manifests()
+        if index != published_plugin_records(manager.owner_home):
+            raise BlockingIOError("Plugin publication changed during discovery")
+    except BlockingIOError:
+        if manager._sweep_finished:
+            raise  # the previous sweep stays in force
+        # Nothing is loaded yet. Starting without plugins would also start without the ones that guard tool
+        # calls, so load what is on disk, unmanaged: it only loses hot replacement.
+        return {}, manager._winning_manifests()
     if staged is not None and index:
         # Unload callbacks can span a second publication. Pin eligible Python packages
         # before teardown so both their entry points and lazy imports match this scan.

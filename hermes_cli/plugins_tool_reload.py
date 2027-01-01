@@ -24,7 +24,7 @@ from hermes_cli.plugins_discovery import _get_disabled_plugins, _get_enabled_plu
 from hermes_cli.plugins_ledger import PluginRegistration
 from hermes_cli.plugins_loader import (
     _evict_modules, _plugin_home_scope, hermes_fit_error, in_plugin_load_worker, load_package,
-    run_with_load_deadline,
+    revision_package_name, run_with_load_deadline,
 )
 from hermes_cli.plugins_manifest import PluginManifest
 from hermes_cli.plugins_revision import (
@@ -235,6 +235,11 @@ def _replace_tool_plugin(manager: PluginManager, key: str, manifests: dict, vers
     except OSError:
         return ReloadResult.UNREADABLE
     ctx = _ToolReloadContext(manifest, manager, entries)
+    # Bind the plugin's permission and profile before any of its code runs, as a full load does. Code that
+    # calls the tool registry directly would otherwise register for every profile, over built-in tools.
+    package_name = revision_package_name(root, module_name, revision)
+    staged_policy = registry.register_plugin_override_policy(
+        package_name, ctx._tool_override_allowed(""), scope=manager.scope_key)
 
     def prepare():
         module = load_package(root, module_name, category=True, expected_revision=revision)
@@ -253,7 +258,12 @@ def _replace_tool_plugin(manager: PluginManager, key: str, manifests: dict, vers
                 _evict_modules(module.__name__)
 
     try:
-        candidate = run_with_load_deadline(key, ctx, prepare)
+        try:
+            candidate = run_with_load_deadline(key, ctx, prepare)
+        finally:
+            # Publishing takes its own lease. Code still running after this has no permission, and the
+            # registry keeps knowing which plugin and profile it belongs to.
+            registry.restore_plugin_override_policy(package_name, staged_policy, None, scope=manager.scope_key)
     except UnfreezablePluginLayout:  # raised before any of the candidate's code ran
         return ReloadResult.INELIGIBLE
     except Exception:

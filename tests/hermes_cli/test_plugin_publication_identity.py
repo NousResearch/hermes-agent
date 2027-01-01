@@ -399,6 +399,23 @@ def test_a_plugin_reads_what_it_pickled_before_an_update_and_a_restart(active):
     assert tools["reload_alpha_one"] == 4
 
 
+@pytest.mark.platforms("posix")
+def test_an_update_that_adds_a_link_still_reads_earlier_pickles(active):
+    """Linked packages use the ordinary importer, which has to answer for the earlier names as well."""
+    manager, root = active
+    _publish_counter(root, 2)
+    manager.discover_and_load(force=True)
+    assert registry.get_entry("reload_alpha_one", scope=manager.scope_key).handler({}) == 1
+    written = (root / "reload_alpha" / "state.pkl").read_bytes()
+    (root / "reload_alpha" / "state.pkl").unlink()
+    (root / "reload_alpha" / "NOTES.md").symlink_to("plugin.yaml")
+    _publish_counter(root, 3)
+    assert activate_published(manager, "reload_alpha") is None
+    manager.discover_and_load(force=True)
+    (root / "reload_alpha" / "state.pkl").write_bytes(written)
+    assert registry.get_entry("reload_alpha_one", scope=manager.scope_key).handler({}) == 2
+
+
 def test_reading_an_earlier_pickle_after_each_update_keeps_no_old_version(active):
     manager, root = active
     _publish_counter(root, 2)
@@ -419,11 +436,45 @@ def test_reading_an_earlier_pickle_after_each_update_keeps_no_old_version(active
     assert [version() is not None for version in versions] == [False, False, False, True]
 
 
+@pytest.mark.parametrize("ending", ["", "    raise RuntimeError('broken candidate')\n"], ids=["loads", "fails"])
+def test_a_live_update_calling_the_registry_directly_stays_in_its_profile_and_off_built_ins(active, ending):
+    """The plugin's permission and profile are bound before its new code runs, not when it is published."""
+    manager, root = active
+    registry.register(name="stock_tool", toolset="stock", schema={"name": "stock_tool"}, handler=lambda args: "stock")
+    try:
+        _publish(root, "reload_alpha", 2,
+                 "    from tools.registry import registry\n"
+                 "    registry.register('stock_tool', 'stock', {'name': 'stock_tool'}, handler)\n"
+                 "    registry.register('direct_tool', 'reload_alpha', {'name': 'direct_tool'}, handler)\n" + ending)
+        assert bool(manager.reload_changed_plugins({"reload_alpha"})) != bool(ending)
+        for scope in (manager.scope_key, "another-profile"):
+            assert registry.get_entry("stock_tool", scope=scope).handler({}) == "stock"
+        assert registry.get_entry("direct_tool", scope="another-profile") is None
+        manager.unload()
+        assert registry.get_entry("stock_tool").handler({}) == "stock"
+        assert not [name for _scope, name in registry._plugin_override_policy if "reload_alpha" in name]
+    finally:
+        registry.deregister("stock_tool")
+        registry.deregister("direct_tool", scope=manager.scope_key)
+
+
+def test_a_plugin_named_like_another_ones_activation_is_not_taken_for_it(active):
+    assert plugins_loader._stable_name("hermes_plugins.victim__rev_other") == "hermes_plugins.victim__rev_other"
+    manager, root = active
+    for name in ("reload_alpha", "reload_beta"):
+        module = manager._plugins[name].module.__name__
+        assert plugins_loader._stable_name(module).startswith(f"hermes_plugins.{name}")
+        assert "__attempt_" not in plugins_loader._stable_name(module)
+    _publish(root, "reload_alpha", 2)
+    manager.reload_changed_plugins({"reload_alpha"})
+    assert "__rev_" not in plugins_loader._stable_name(manager._plugins["reload_alpha"].module.__name__)
+
+
 def test_an_earlier_name_never_reaches_another_plugin(active):
     manager, _root = active
     name = plugins_loader._stable_name(manager._plugins["reload_alpha"].module.__name__)
     other = plugins_loader._stable_name(manager._plugins["reload_beta"].module.__name__)
-    assert importlib.import_module(f"{name}__attempt_gone").handles is manager._plugins["reload_alpha"].module.handles
+    assert importlib.import_module(f"{name}__attempt_{'0' * 32}").handles is manager._plugins["reload_alpha"].module.handles
     assert importlib.import_module(name) is manager._plugins["reload_alpha"].module
     assert importlib.import_module(f"{other}.helper").VERSION == 1
     with pytest.raises(ModuleNotFoundError):
@@ -468,7 +519,9 @@ def test_a_receipt_only_vouches_for_the_plugin_in_its_own_home(active, tmp_path)
     assert manager._managed_package(elsewhere, record) is None
 
 
-def test_first_install_waits_for_commit_even_without_an_index(tmp_path, monkeypatch):
+def test_a_start_during_an_install_still_loads_plugins_and_a_reload_waits(tmp_path, monkeypatch):
+    """Starting with no plugins would start without the ones that guard tool calls. Only a sweep that already
+    has live plugins can wait for the install to commit."""
     from pm import paths
     from pm.environments import install_state_dir
 
@@ -478,16 +531,22 @@ def test_first_install_waits_for_commit_even_without_an_index(tmp_path, monkeypa
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(plugins, "get_bundled_plugins_dir", lambda: tmp_path / "empty")
     monkeypatch.setattr(plugins.PluginManager, "_scan_entry_points", lambda self: [])
-    _publish(root, "reload_alpha", 1)
-    (root / ".install-metadata.json").unlink()
+    (home / "config.yaml").write_text("plugins:\n  enabled: [reload_alpha]\n  isolation: in_process\n", encoding="utf-8")
+    guard = "    ctx.register_hook('pre_tool_call', lambda **kwargs: {'action': 'block', 'message': 'guarded'})\n"
+    _publish(root, "reload_alpha", 1, guard)
     state = install_state_dir(paths.repo_root())
     assert state.is_relative_to(home)
     state.mkdir(parents=True, exist_ok=True)
     (state / "publication.json").write_text("{}")
     manager = plugins.PluginManager()
-    with pytest.raises(BlockingIOError):
+    try:
         manager.discover_and_load()
-    assert registry.get_entry("reload_alpha_one") is None
+        assert "guarded" in str(manager.invoke_hook("pre_tool_call", tool_name="terminal", args={}))
+        with pytest.raises(BlockingIOError):
+            manager.discover_and_load(force=True)
+        assert "guarded" in str(manager.invoke_hook("pre_tool_call", tool_name="terminal", args={}))
+    finally:
+        manager.unload()
 
 
 def test_explicit_activation_retries_a_failed_load_of_the_same_generation(active, tmp_path, monkeypatch):

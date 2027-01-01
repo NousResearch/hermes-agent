@@ -186,9 +186,20 @@ def _home_module_suffix(scope_key: str) -> str:
     return f"__home_{hashlib.sha256(scope_key.encode('utf-8')).hexdigest()[:12]}"
 
 
+_ACTIVATION_SUFFIX = re.compile(
+    r"(?:__attempt_[0-9a-f]{32}(?:__rev_[0-9a-f]+_[0-9a-f]{16,64})?|__rev_[0-9a-f]{16}_[0-9a-f]{64})\Z")
+
+
 def _stable_name(package: str) -> str:
-    """The package name without what tells one activation of a managed plugin from the next."""
-    return package.partition("__rev_")[0].partition("__attempt_")[0]
+    """The package name without what tells one activation of a managed plugin from the next. Only the exact
+    generated suffix: a plugin may have ``__rev_`` in its own name, and must not pass for another plugin."""
+    return _ACTIVATION_SUFFIX.sub("", package)
+
+
+def revision_package_name(plugin_dir: Path, base_name: str, revision: str) -> str:
+    """The name ``load_package(..., category=True)`` imports this revision under."""
+    owner = hashlib.sha256(str(plugin_dir.absolute()).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return f"{base_name}__rev_{owner}_{revision}"
 
 
 def evict_home_modules(scope_key: str) -> None:
@@ -380,8 +391,9 @@ class _EarlierName:
             module = sys.modules.pop(name, None)
             # The import system also set the package on its parent, which would keep every old version alive.
             parent, _, leaf = name.rpartition(".")
-            if module is not None and parent == _NS_PARENT and vars(sys.modules[parent]).get(leaf) is module:
-                delattr(sys.modules[parent], leaf)
+            namespace = sys.modules.get(_NS_PARENT)
+            if module is not None and namespace is not None and parent == _NS_PARENT and vars(namespace).get(leaf) is module:
+                vars(namespace).pop(leaf, None)
 
     @classmethod
     def find_spec(cls, fullname: str, path: Any = None, target: Any = None) -> importlib.machinery.ModuleSpec | None:
@@ -419,9 +431,7 @@ def _versioned_package(plugin_dir: Path, base_name: str, expected_revision: str 
         raise ImportError("Plugin source changed during validation")
     if "__init__.py" not in sources:
         raise FileNotFoundError(f"No __init__.py in {plugin_dir}")
-    owner = hashlib.sha256(str(directory).encode("utf-8", "surrogatepass")).hexdigest()[:16]
-    name = f"{base_name}__rev_{owner}_{revision}"
-    return _import_frozen(directory, name, sources)
+    return _import_frozen(directory, revision_package_name(directory, base_name, revision), sources)
 
 
 def _import_frozen(directory: Path, name: str, sources: dict[str, bytes]) -> types.ModuleType:
@@ -492,6 +502,8 @@ def load_package(plugin_dir: Path, module_name: str, *, category: bool = False,
     module = importlib.util.module_from_spec(spec)
     _PackageFinder.install(str(plugin_dir))
     sys.modules[module_name] = module
+    if module_name.startswith(f"{_NS_PARENT}."):
+        _EarlierName.record(module_name)  # a managed version may have run before this one
     try:
         loader.exec_module(module)
         if _declaration(module) is not None:

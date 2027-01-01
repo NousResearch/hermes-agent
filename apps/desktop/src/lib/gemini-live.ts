@@ -7,6 +7,7 @@ import { openVoiceMicrophone } from './voice-input-device'
 import {
   chunkForCommentary,
   greetingInstruction,
+  keepFragment,
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
   progressInstruction,
@@ -957,11 +958,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       ...(speaker === 'assistant' && this.relaying ? { relayed: true as const } : {})
     }
 
-    this.transcript.push(fragment)
-
-    if (this.transcript.length > 2_000) {
-      this.transcript.splice(0, this.transcript.length - 1_500)
-    }
+    keepFragment(this.transcript, fragment)
 
     this.handlers.onTranscript?.(fragment)
   }

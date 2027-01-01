@@ -138,6 +138,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         # lost; Stop/Close cancels/tombstones them with owned admissions in one queued-first batch.
         self._inflight_inputs: dict[str, set[str]] = {}
         self._unacked_inputs: dict[str, set[str]] = {}
+        # Session -> the input_id of its latest failed submit that may have reached the owner all the same.
+        self._maybe_sent: dict[str, str] = {}
         # Input ids whose cancellation/tombstone the authority already confirmed (bounded LRU),
         # so a late transport failure on the submit RPC never resurrects a dead retry identity.
         self._cancelled_inputs: dict[str, None] = {}
@@ -713,7 +715,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             for key in [key for key in self._permissions if key[0] == session_id]:
                 self._permissions.pop(key).cancel()
             for held in (self._editor_mcp, self._adopted, self._resumes, self._message_ids, self._titles,
-                         self._modes, self._configs, self._usage, self._unacked, self._unacked_inputs):
+                         self._modes, self._configs, self._usage, self._unacked, self._unacked_inputs,
+                         self._maybe_sent):
                 held.pop(session_id, None)
             self._aliases = {held: sid for held, sid in self._aliases.items() if sid != session_id}
             self._mutations.retire(session_id)
@@ -963,7 +966,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         self._enter_submitting(session_id)
         self._inflight_inputs.setdefault(session_id, set()).add(input_id)
         # A retry of an un-acked submit: the owner may hold the first try, whatever happens to this one.
-        acp_adapter.request_errors.SENT.set(input_id in self._unacked_inputs.get(session_id, ()))
+        sent_before = self._maybe_sent.get(session_id) == input_id
+        acp_adapter.request_errors.SENT.set(sent_before)
         try:
             # Inside the try: a failed reconnect is as ambiguous for a retained identity as a lost ack.
             client = await self._client()
@@ -971,7 +975,11 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             acp_adapter.request_errors.SENT.set(True)
             receipt = await client.rpc("prompt.submit", session_id=session_id, input_id=input_id, **submit)
         except BaseException as exc:
-            from hermes_cli.gateway_client import GatewayRPCError
+            from hermes_cli.gateway_client import NOT_SENT, GatewayRPCError
+            if str(exc) == NOT_SENT:
+                acp_adapter.request_errors.SENT.set(sent_before)
+            if acp_adapter.request_errors.SENT.get():
+                self._maybe_sent[session_id] = input_id
             if not isinstance(exc, GatewayRPCError) and input_id not in self._cancelled_inputs:
                 # Transport loss, timeout or cancel before the ack: the owner may hold this admission.
                 # Keep its identity for the editor's retry of the same prompt (latest 64 sessions)

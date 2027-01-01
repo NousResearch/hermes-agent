@@ -18,9 +18,13 @@ from hermes_cli.gateway_client import (
     DISCONNECTED, NO_ANSWER, NOT_SENT, GatewayClientError, GatewayUnavailableError, _bounded_reason,
 )
 
-#: Whether the running ``session/prompt`` may have reached the gateway. The adapter sets it just before it sends.
+#: Whether the running ``session/prompt`` may have reached the gateway, in this send or in the lost one it repeats.
+#: From then on no failure proves that the message did not arrive, except the answers in ``_REFUSED``.
 SENT: ContextVar[bool] = ContextVar("acp_prompt_sent", default=False)
 
+#: The gateway did not take the message. It looks for an earlier send of the same message before it answers so, which
+#: makes them true for a repeat too. ``unknown_execution`` says itself what was kept.
+_REFUSED = frozenset({"session_busy", "queue_full", "unknown_execution"})
 _RETRYABLE = frozenset({"session_busy", "queue_full", "storage_unavailable"})
 _NOT_READY = {
     "starting": "Hermes' background gateway did not become ready in time. Wait a moment and try again; "
@@ -33,6 +37,13 @@ _NOT_FOUND = ("Hermes cannot find this chat; it may have been closed or deleted.
 _LOST = ("The connection to Hermes' background gateway was lost, and it is not known whether this finished. "
          "Check the chat before you try again.")
 _UNSENT_TIMEOUT = "Hermes is taking too long to answer. Your message was not sent; try again in a moment."
+#: How the sentence starts once the message may have arrived: the cause, without a verdict on the message.
+_AFTER_SENDING = {
+    "gateway_timeout": NO_ANSWER,
+    "gateway_connection": "The connection to Hermes' background gateway was lost.",
+    "gateway_unavailable": "Hermes' background gateway cannot be reached right now. "
+                           "If it stays that way, run `hermes doctor` to see why.",
+}
 _MAYBE_SENT = " Your message may already have reached it. Check the chat before you send it again."
 
 
@@ -67,8 +78,9 @@ def _explain(exc: Exception) -> tuple[str, str, bool]:
 def request_error(exc: Exception, *, prompt: bool) -> acp.RequestError:
     sentence, code, retryable = _explain(exc)
     if prompt and SENT.get():
-        if code == "gateway_timeout":
-            sentence, retryable = sentence + _MAYBE_SENT, False
+        if code not in _REFUSED:
+            cause = _AFTER_SENDING.get(code, f"Hermes could not confirm what happened to this request ({code}).")
+            sentence, retryable = cause + _MAYBE_SENT, False
     elif prompt and sentence == _LOST:
         sentence, retryable = NOT_SENT, True
     elif prompt and code == "gateway_timeout":

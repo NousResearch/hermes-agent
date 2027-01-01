@@ -20,6 +20,7 @@ from agent.message_sanitization import normalize_finish_reason
 from agent.process_transport import is_local_server
 from agent.proxy_bypass import is_loopback_host
 from agent.sleep_clock import SleepWatch
+from agent.stream_delivery import note_cut_reply
 from agent.stream_diag import api_timing_owned_start
 from agent.stream_max_lifetime import StreamLifetime, StreamLifetimeExceeded, resolve_stream_max_lifetime
 from agent.stream_wire_activity import KEEPALIVE_PATIENCE_FACTOR, watch_raw_bytes
@@ -245,6 +246,7 @@ class StreamingWaitMonitor:
             logging.getLogger("agent.chat_completion_helpers").warning(
                 "Stream died after deltas but before any visible text was delivered (0 chars, "
                 "no tool call in flight); treating as an undelivered stream failure: %s", exc)
+            note_cut_reply(self.agent)
             self._quiet(self.agent._reset_stream_delivery_tracking)
             self.deltas_were_sent["yes"] = False
             self.first_delta_fired["done"] = False

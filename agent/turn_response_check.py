@@ -207,6 +207,7 @@ def check_api_response(
 
     agent._turn_received_provider_response = True
     agent._unshown_answer_parts, agent._dropped_answer = [], None  # its text supersedes any attempt that died
+    agent._retry_break_owed = False
     # The route answered: an outage it was parked on is over, even when the answer is a truncated partial or a
     # refusal that continues or returns before normalization (agent/provider_outage_budget.py).
     note_model_response(agent)

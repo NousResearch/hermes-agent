@@ -2856,6 +2856,7 @@ cli:
     busy_reload_mcp: "MCP-szerverek újratöltése..."
     busy_reload_skills: "Skillek újratöltése..."
     processing_command: "Parancs feldolgozása..."
+    reply_restarted: "⚠ A fenti válasz megszakadt. Itt van újra az elejétől:"
     thinking_label: "[gondolkodik]"
     thinking_more_lines: "... (még {count} sor)"
     preview_more_lines_one: "... (+{count} további sor)"

@@ -3105,6 +3105,7 @@ cli:
     busy_reload_mcp: "Rechargement des serveurs MCP..."
     busy_reload_skills: "Rechargement des skills..."
     processing_command: "Traitement de la commande..."
+    reply_restarted: "⚠ La réponse ci-dessus a été coupée. La voici de nouveau depuis le début :"
     thinking_label: "[réflexion]"
     thinking_more_lines: "... ({count} lignes de plus)"
     preview_more_lines_one: "... (+{count} ligne de plus)"

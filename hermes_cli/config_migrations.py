@@ -1193,6 +1193,10 @@ def _record_labs_platforms(version: int) -> Callable[[dict[str, Any], dict[str, 
     return step
 
 
+# A list, so the config-to-env bridge skips it. Mirrors speech/transcription/languages.py.
+CHOSEN_WHISPER_KEY = "_chosen_before_migration"
+
+
 def drop_seeded_whisper(config: dict[str, Any]) -> bool:
     """Unset the ``stt.local.model: base`` the installers seeded; True when it was there."""
     stt = _dict_at(config, "stt")
@@ -1209,6 +1213,9 @@ def _migrate_to_67(config: dict[str, Any], results: dict[str, Any], quiet: bool)
     # 66 → 67: local speech-to-text defaults to TinyASR. The installers seeded stt.local.model "base", the old
     # default, into every config.yaml, so that value is dropped and the file follows the new default; any other
     # Whisper size, or another provider, is the user's.
+    if config.pop(CHOSEN_WHISPER_KEY, None) is not None:
+        _keep()
+        return
     if not drop_seeded_whisper(config):
         return
     _record(results, quiet, "stt.local.model unset (was base; now TinyASR)",

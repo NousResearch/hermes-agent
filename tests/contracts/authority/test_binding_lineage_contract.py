@@ -203,6 +203,20 @@ def test_end_idle_stamps_only_an_idle_open_target(backend, scope_a):
     assert store_a.bindings.end_idle(epoch=epoch, session_id=sid, target_id=SessionId("missing"), reason="x") == 0
 
 
+def test_explicit_close_supersedes_orphan_without_ending_twice(backend, scope_a):
+    # CONTRACT: ``end_idle``: a row a reaper ended keeps its end time, and a later deliberate close rewrites only the reason, reporting nothing stamped so the close's finalization does not repeat.
+    store_a = backend.open(scope_a)
+    epoch, sid, _binding = _local(store_a)
+    store_a.sessions.end(sid, "ws_orphan_reap")
+    ended_at = store_a.sessions.get(sid).ended_at
+    assert store_a.bindings.end_idle(epoch=epoch, session_id=sid, target_id=sid, reason="cli_close") == 0
+    row = store_a.sessions.get(sid)
+    assert (row.end_reason, row.ended_at) == ("cli_close", ended_at)
+    # A reaper stamp of its own never rewrites a close someone made.
+    assert store_a.bindings.end_idle(epoch=epoch, session_id=sid, target_id=sid, reason="startup_orphan_reap") == 0
+    assert store_a.sessions.get(sid).end_reason == "cli_close"
+
+
 def test_target_has_history_counts_messages_and_children(backend, scope_a):
     # CONTRACT: a transcript row or a child session is history.
     store_a = backend.open(scope_a)

@@ -19,7 +19,7 @@ import { OverflowTip } from '@/components/ui/tooltip'
 import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { isDesktopToolsetVisible } from '@/lib/desktop-toolsets'
-import { platformStatusTone } from '@/lib/platform-status'
+import { platformInUse, platformStatusTone } from '@/lib/platform-status'
 import { withTimeout } from '@/lib/with-timeout'
 import { useBots } from '@/plugins/hermes-bots/i18n'
 import { startBotScreen } from '@/plugins/hermes-bots/screen-open'
@@ -50,7 +50,7 @@ import { CRON_ROUTE, PROFILES_ROUTE, SETTINGS_ROUTE } from '../routes'
 import { useMarkedRoutines } from '../routines/routine-dismissal'
 import { routineIssue } from '../routines/routine-model'
 import { refOf, selectRoutine } from '../routines/routines-store'
-import { getNested, toolsetDisplayLabel } from '../settings/helpers'
+import { configFieldValue, toolsetDisplayLabel } from '../settings/helpers'
 import { settingsScopeLabel } from '../settings/profile-scope'
 
 import { useAgentChatOpening, useMachineOffline } from './agent-chat'
@@ -105,7 +105,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const messaging = useQuery(agentOverviewQueries.messaging(owner))
 
   const configValue = (path: string) => {
-    const value = getNested(config.data ?? {}, path)
+    const value = configFieldValue(config.data ?? {}, path)
 
     return typeof value === 'string' ? value.trim() : ''
   }
@@ -264,29 +264,34 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
         }
         description={isDefault ? <span className="agent-management-role">{general.defaultAgent}</span> : undefined}
         title={
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button className="agent-title-switch" type="button">
-                <span>{agentName}</span>
-                <Codicon aria-hidden name="chevron-down" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" aria-label={t.simplifiedAgents.agents}>
-              {switchProfiles.map(item => (
-                <DropdownMenuItem
-                  disabled={item.name === owner.profile}
-                  key={item.name}
-                  onSelect={() => {
-                    const query = new URLSearchParams({ agentProfile: item.name })
-                    query.set('connection', owner.connectionId)
-                    void navigate(`${SETTINGS_ROUTE}?${query}`)
-                  }}
-                >
-                  {settingsScopeLabel(item)}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          // Nobody to switch to: the name alone, as on every other page.
+          switchProfiles.every(item => item.name === owner.profile) ? (
+            agentName
+          ) : (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button className="agent-title-switch" type="button">
+                  <span>{agentName}</span>
+                  <Codicon aria-hidden name="chevron-down" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" aria-label={t.simplifiedAgents.agents}>
+                {switchProfiles.map(item => (
+                  <DropdownMenuItem
+                    disabled={item.name === owner.profile}
+                    key={item.name}
+                    onSelect={() => {
+                      const query = new URLSearchParams({ agentProfile: item.name })
+                      query.set('connection', owner.connectionId)
+                      void navigate(`${SETTINGS_ROUTE}?${query}`)
+                    }}
+                  >
+                    {settingsScopeLabel(item)}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )
         }
       />
       <PageHeaderSentinel />
@@ -690,7 +695,7 @@ function attentionRows({
   }
 
   for (const platform of messaging?.platforms ?? []) {
-    if (!platform.configured || !platform.enabled) {
+    if (!platformInUse(platform) || !platform.enabled) {
       continue
     }
 

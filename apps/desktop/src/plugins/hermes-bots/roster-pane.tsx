@@ -336,7 +336,9 @@ export function BotsPane() {
   const paneVisible = useValue($botsPaneVisible)
   const { active, pollMs } = useRosterActive(paneVisible)
   const { data, error, isLoading, refetch } = useRoster({ pollMs })
-  useRosterSessionChangeRefetch(active, refetch)
+  // Activity notifications come from this roster, so they need it fresh while the user is elsewhere too.
+  const activityToasts = useValue($activityToasts)
+  useRosterSessionChangeRefetch(active || activityToasts, refetch)
   const gatewayState = useValue(host.state.gateway)
   const gatewayUp = gatewayState === 'open'
 
@@ -365,7 +367,6 @@ export function BotsPane() {
   const [gatewayFilter, setGatewayFilter] = useState('all')
   const [collapsedRosterSections, setCollapsedRosterSections] = useState<Set<string>>(() => new Set())
   const hiddenSectionRef = useRef<null | HTMLDivElement>(null)
-  const activityToasts = useValue($activityToasts)
   const groupChatName = useValue($groupChatWorkspace)
   // Main-tab ownership is a module Map; this rev subscription makes the
   // shouldRenderGroupChatInPane gate below reactive to tab open/close
@@ -522,7 +523,7 @@ export function BotsPane() {
         (gatewayUp ? '' : ' Waiting for the gateway to reconnect…')
       : null
 
-  const groupChatMembers = groupChatName ? groupChatMemberBots(groupChatName, roster, allMeta) : []
+  const groupChatMembers = groupChatName ? groupChatMemberBots(groupChatName, roster, allMeta, groupRooms) : []
 
   if (shouldRenderGroupChatInPane(groupChatName) && groupChatMembers.length) {
     return <GroupChatWorkspace group={groupChatName} members={groupChatMembers} origin={groupOpenOrigin(groupChatName)} />

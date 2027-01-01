@@ -26,7 +26,7 @@ from persistence.sqlite.conversation._store.sql_common import (
 from functools import partial
 from persistence.sqlite.conversation._store.compaction_display import (
     _clone_message_rows, carried_text, display_copy_order_sql, durable_copy, later_copy_ids, not_a_later_copy_sql,
-    prepare_repaired_replies,
+    prepare_repaired_replies, retire_pre_compaction_rows,
 )
 from persistence.sqlite.conversation._store.display_reconcile import DisplayCheck, check_display_keys, reconcile_display_orders
 from persistence.sqlite.conversation._store.local_lineage import is_overflow_reset
@@ -716,9 +716,12 @@ def replace_messages_in_transaction(holder: StoreHolder, conn, session_id: str, 
         kept = _stamp_kept_live_prefix(holder, live, messages)
         kept_tool_calls = sum(_tool_calls_len(row[4], scalar=1) for row in live[:kept])
         if kept < len(live):
+            anchor_id = live[kept][0]
+            if len(messages) <= kept + 1:  # an edited prompt at most: no later turn comes back
+                retire_pre_compaction_rows(conn, session_id, anchor_id)
             # FTS triggers don't fire on `active`: replaced turns stay searchable (include_inactive=True).
             conn.execute("UPDATE messages SET active = 0 WHERE session_id = ? AND active = 1 AND id >= ?",
-                         (session_id, live[kept][0]))
+                         (session_id, anchor_id))
     else:
         conn.execute(f"DELETE FROM messages WHERE session_id = ?{' AND active = 1' if active_only else ''}", (session_id,))
     inserted, inserted_tool_calls = _insert_message_rows(holder, conn, session_id, messages[kept:])
@@ -919,7 +922,7 @@ def _archive_and_compact_on_conn(
     # rewrite landing between precheck and BEGIN IMMEDIATE was archived and its stale held
     # body republished. Re-verify on the connection this commit holds, before any row moves.
     if held_for_cas:
-        mismatches = partial(held_row_mismatches, holder)
+        mismatches = partial(held_row_mismatches, holder, committing=True)
         if callable(mismatches) and mismatches(conn, session_id, held_for_cas):
             from persistence.sqlite._state.errors import HeldRowRewrittenError
             raise HeldRowRewrittenError(

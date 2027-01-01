@@ -241,7 +241,8 @@ export type RegistrySessionTotals = Map<string, Record<string, number>>
 /** Fetch and merge one registry scan, retaining its backend totals for deep pages. Each source's
  *  `backendId` and `identity.primaryBackendId` decide which totals are the same backend.
  *  `connectionTotals` receives every connection's reported per-profile totals. `primary` asks for
- *  one row per connection to the same backend (see `spliceRegistrySessionRows`). */
+ *  one row per connection to the same backend (see `spliceRegistrySessionRows`). `missed`: see
+ *  `fetchRegistrySessionRows`. */
 export async function mergeRegistrySessionRows(
   sources: RegistrySessionSource[],
   searchParams: URLSearchParams,
@@ -251,10 +252,11 @@ export async function mergeRegistrySessionRows(
   identity: Omit<RegistryBackendIdentity, 'backendIds'> = {},
   answered?: Set<string>,
   connectionTotals?: RegistrySessionTotals,
-  primary?: PrimaryAggregateRows
+  primary?: PrimaryAggregateRows,
+  missed?: Map<string, string[]>
 ): Promise<number> {
   const reportedTotals = new Map<string, number>()
-  const registryRows = await fetchRegistrySessionRows(sources, searchParams, getJson, reportedTotals, answered)
+  const registryRows = await fetchRegistrySessionRows(sources, searchParams, getJson, reportedTotals, answered, missed)
 
   if (connectionTotals) {
     for (const [scope, value] of reportedTotals) {

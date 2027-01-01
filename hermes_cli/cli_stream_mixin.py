@@ -510,11 +510,13 @@ class CLIStreamMixin:
             _cprint(f"{_STREAM_PAD}{_tc}{row}{_RST}" if _tc else f"{_STREAM_PAD}{row}")
 
     def _mark_stream_breaks(self, line: str) -> str:
-        """*line* with its ``<br>`` tags marked as line breaks, unless it is code or markdown is shown raw."""
+        """*line* with its ``<br>`` tags marked as line breaks and its ``$...$`` math as symbols, unless it is
+        code or markdown is shown raw."""
+        from agent.latex_macros import math_row_as_unicode
         from agent.markdown_tables import mark_line_breaks
         from hermes_cli.cli_modern_layout import _next_fence
         is_code, self._stream_fence = _next_fence(line, getattr(self, "_stream_fence", None))
-        return line if is_code or self.final_response_markdown == "raw" else mark_line_breaks(line)
+        return line if is_code or self.final_response_markdown == "raw" else mark_line_breaks(math_row_as_unicode(line))
 
     def _emit_answer_line(self, line: str) -> None:
         """Print one source line of the answer: more than one row when it holds ``<br>`` tags."""

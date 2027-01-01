@@ -47,6 +47,15 @@ _RESET_REASONS = frozenset({'new_session'})
 # Ends nobody asked for (#143547 LC-35/LC-37): the last viewer vanished without closing (a killed
 # terminal, a dropped socket), or the previous gateway stopped under it. Both stay resumable.
 ORPHAN_REASONS = frozenset({'ws_orphan_reap', 'startup_orphan_reap'})
+
+
+def ended_without_a_close(end_reason) -> bool:
+    """Whether an end stamp came from nobody at all (a vanished viewer, a dead gateway under it) rather
+    than a close someone asked for. Such a conversation stays resumable, so a parked automation may still
+    wake it; a deliberate reset or close keeps it closed."""
+    return end_reason in ORPHAN_REASONS
+
+
 # The legacy startup sweep's session TTL (tui_gateway ``_SESSION_TTL_S``): see arm_startup_orphan_closes.
 STARTUP_IDLE_S = 6 * 3600.0
 

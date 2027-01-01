@@ -2008,6 +2008,12 @@ export const ruOverrides = {
     close: 'Закрыть граф памяти',
     refresh: 'Обновить',
     memory: 'Память',
+    skill: 'Навык',
+    legendHint: 'ядро — старше · внешний — новее',
+    editMemory: 'Изменить память…',
+    editSkill: 'Изменить навык…',
+    editNode: (label: string) => `Изменить ${label}`,
+    deleteMemoryDesc: 'Воспоминание будет удалено безвозвратно.',
     filterAll: 'Все',
     filterUsed: 'Использованные',
     filterLearned: 'Наученные',
@@ -2149,7 +2155,13 @@ export const ruOverrides = {
       referenceImageTooLarge: 'Изображение-референс слишком большое. Используйте меньше 16 МБ.',
       referenceImageInvalid: 'Не удалось прочитать это изображение-референс. Попробуйте PNG, JPG, WebP или GIF.',
       adopt: 'Усыновить',
-      startOver: 'Начать заново'
+      startOver: 'Начать заново',
+      addImageBackend: 'Добавьте бэкенд изображений для генерации',
+      hatchingNeedsProvider: 'Для вылупления своего питомца нужен провайдер, умеющий опираться на изображение-референс.',
+      setUpImageGeneration: 'Настроить генерацию изображений',
+      grabKeyFrom: 'Получите ключ на',
+      addReference: 'Добавить референс',
+      hatchingProgress: 'Прогресс вылупления'
     },
     installTheme: {
       title: 'Установить тему…',
@@ -2282,6 +2294,9 @@ export const ruOverrides = {
       running: 'Выполняется...',
       viewLog: 'Журнал действия'
     }
+  },
+  petOverlay: {
+    openInHermes: 'Открыть в Hermes'
   },
   messaging: {
     sections: { setUp: 'Настроено', notSetUp: 'Не настроено' },
@@ -4791,11 +4806,13 @@ export const ruOverrides = {
     sessionExported: 'Сеанс экспортирован',
     sessionExportFailed: 'Не удалось экспортировать сеанс',
     imageSaved: 'Изображение сохранено',
+    generatedImage: 'Сгенерированное изображение',
     downloadStarted: 'Загрузка началась',
     restartToUseSaveImage: 'Перезапустите Hermes Desktop, чтобы использовать «Сохранить изображение».',
     restartToSaveImages: 'Перезапустите Hermes Desktop, чтобы сохранять изображения',
     imageDownloadFailed: 'Загрузка изображения не удалась',
     openImage: 'Открыть изображение',
+    removeReference: 'Убрать референс',
     downloadImage: 'Скачать изображение',
     savingImage: 'Сохранение изображения',
     previousImage: 'Предыдущее изображение',

@@ -2296,6 +2296,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     close: string
     refresh: string
     memory: string
+    skill: string
+    legendHint: string
+    editMemory: string
+    editSkill: string
+    editNode: (label: string) => string
+    deleteMemoryDesc: string
     filterAll: string
     filterUsed: string
     filterLearned: string
@@ -2437,6 +2443,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       referenceImageInvalid: string
       adopt: string
       startOver: string
+      addImageBackend: string
+      hatchingNeedsProvider: string
+      setUpImageGeneration: string
+      grabKeyFrom: string
+      addReference: string
+      hatchingProgress: string
     }
     installTheme: {
       title: string
@@ -2555,6 +2567,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       running: string
       viewLog: string
     }
+  }
+
+  petOverlay: {
+    openInHermes: string
   }
 
   messaging: {
@@ -5062,11 +5078,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     sessionExported: string
     sessionExportFailed: string
     imageSaved: string
+    generatedImage: string
     downloadStarted: string
     restartToUseSaveImage: string
     restartToSaveImages: string
     imageDownloadFailed: string
     openImage: string
+    removeReference: string
     downloadImage: string
     savingImage: string
     previousImage: string

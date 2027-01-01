@@ -2539,6 +2539,12 @@ export const en: Translations = {
     close: 'Close memory graph',
     refresh: 'Refresh',
     memory: 'Memory',
+    skill: 'Skill',
+    legendHint: 'core = oldest · outer = newer',
+    editMemory: 'Edit memory…',
+    editSkill: 'Edit skill…',
+    editNode: (label: string) => `Edit ${label}`,
+    deleteMemoryDesc: 'This memory is removed permanently.',
     filterAll: 'All',
     filterUsed: 'Used',
     filterLearned: 'Learned',
@@ -2682,7 +2688,13 @@ export const en: Translations = {
       referenceImageTooLarge: 'Reference image is too large. Use one under 16 MB.',
       referenceImageInvalid: 'Could not read that reference image. Try a PNG, JPG, WebP, or GIF.',
       adopt: 'Adopt',
-      startOver: 'Start over'
+      startOver: 'Start over',
+      addImageBackend: 'Add an image backend to generate',
+      hatchingNeedsProvider: 'Hatching a custom pet needs a provider that can ground on a reference image.',
+      setUpImageGeneration: 'Set up image generation',
+      grabKeyFrom: 'Grab a key from',
+      addReference: 'Add a reference',
+      hatchingProgress: 'Hatching progress'
     },
     installTheme: {
       title: 'Install theme…',
@@ -2815,6 +2827,10 @@ export const en: Translations = {
       running: 'Running...',
       viewLog: 'Action log'
     }
+  },
+
+  petOverlay: {
+    openInHermes: 'Open in Hermes'
   },
 
   messaging: {
@@ -5613,11 +5629,13 @@ export const en: Translations = {
     sessionExported: 'Session exported',
     sessionExportFailed: 'Could not export session',
     imageSaved: 'Image saved',
+    generatedImage: 'Generated image',
     downloadStarted: 'Download started',
     restartToUseSaveImage: 'Restart Hermes Desktop to use Save Image.',
     restartToSaveImages: 'Restart Hermes Desktop to save images',
     imageDownloadFailed: 'Image download failed',
     openImage: 'Open image',
+    removeReference: 'Remove reference',
     downloadImage: 'Download image',
     savingImage: 'Saving image',
     previousImage: 'Previous image',

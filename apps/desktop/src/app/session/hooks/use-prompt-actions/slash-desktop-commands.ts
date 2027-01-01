@@ -1,14 +1,19 @@
+import { clipUnits } from '@hermes/shared/text-clip'
+
 import { runtimeTranslations } from '@/i18n/runtime'
 import { chatMessageText, toChatMessages } from '@/lib/chat-messages'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { openCommandPalette } from '@/store/command-palette'
+import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import { $displayTimestamps, setDisplayTimestampsWindowOverride } from '@/store/display-timestamps'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
 import { $connection } from '@/store/session'
+import type { SessionOwnerScope } from '@/store/session-request-router'
 import type { SessionMessage } from '@/types/hermes'
 
 import type { ClientSessionState } from '../../../types'
 
+import { readHistoryRows, readLatestStoredRows, readWithLegacyResumeFallback } from './stored-history'
 import type { GatewayRequest } from './utils'
 
 // T11 (#134889): /rollback, /agents (/tasks), /config and /history on the session owner's existing
@@ -16,7 +21,7 @@ import type { GatewayRequest } from './utils'
 // `/config` / `/history` were marked terminal-only, so Desktop either dead-ended or never offered them.
 // Each verb here is the one Ink and the owner already serve: rollback.list|diff|restore,
 // subagent.list + process.list, config.get key=full (the presentation-only projection) and the
-// session.resume transcript snapshot.
+// paginated REST transcript, with session.resume only where that read cannot finish (#173070).
 
 interface SlashOutput {
   render: (text: string) => void
@@ -25,6 +30,8 @@ interface SlashOutput {
 }
 
 export interface DesktopReadCommandEnv<C extends { arg: string }> {
+  /** The session owner's route: the REST history reads go to its connection + profile. */
+  owner?: SessionOwnerScope
   requestGateway: GatewayRequest
   updateSessionState: (
     sessionId: string,
@@ -66,13 +73,18 @@ const SAVE_FILTERS: Record<string, { extensions: string[]; name: string }> = {
   md: { extensions: ['md'], name: 'Markdown' }
 }
 
-/** `/save` words → format, optional filename and redact flag (main's `/save` grammar); null = usage. */
+/** `/save` words → format, optional filename and redact flag (main's `/save` grammar); null = usage.
+ *  A trailing `overwrite` is accepted and ignored: the Save dialog already confirms a replace. */
 export function saveRequest(
   arg: string
 ): { filename?: string; format: 'html' | 'json' | 'md'; redact: boolean } | null {
-  const words = arg.trim().split(/\s+/).filter(Boolean)
-  const redact = words.length > 0 && ['redact', '--redact'].includes(words[words.length - 1].toLowerCase())
-  const rest = redact ? words.slice(0, -1) : words
+  const rest = arg.trim().split(/\s+/).filter(Boolean)
+  let redact = false
+
+  while (rest.length && /^-{0,2}(redact|overwrite)$/i.test(rest[rest.length - 1])) {
+    redact = /redact$/i.test(rest.pop() ?? '') || redact
+  }
+
   const format = rest.length ? SAVE_FORMATS[rest[0].toLowerCase()] : 'json'
 
   if (!format || rest.length > 2) {
@@ -286,7 +298,7 @@ export function formatHistory(rows: SessionMessage[]): string {
       return []
     }
 
-    const clipped = text.length > HISTORY_PREVIEW ? `${text.slice(0, HISTORY_PREVIEW)}…` : text
+    const clipped = text.length > HISTORY_PREVIEW ? `${clipUnits(text, HISTORY_PREVIEW)}…` : text
 
     return [`${message.role === 'user' ? t.historyYou : t.historyHermes}: ${clipped}`]
   })
@@ -295,9 +307,20 @@ export function formatHistory(rows: SessionMessage[]): string {
 }
 
 export function desktopReadCommandHandlers<C extends { arg: string }>(env: DesktopReadCommandEnv<C>) {
-  const { requestGateway, updateSessionState } = env
+  const { updateSessionState } = env
 
-  return {
+  // Read per call: withSlashOutput may create the chat, which moves the command to that chat's owner.
+  const requestGateway: GatewayRequest = (method, params, timeoutMs) => env.requestGateway(method, params, timeoutMs)
+
+  // A REST route the backend lacks falls back to the legacy sidecar's own resume snapshot, never on a
+  // canonical gateway (a bare resume there inlines the whole transcript).
+  const legacyFallback = (out: SlashOutput) => ({
+    canonical: serverOwnsComposerQueue(out.storedSessionId ?? out.sessionId),
+    requestGateway,
+    sessionId: out.sessionId
+  })
+
+  const handlers = {
     rollback: async (ctx: C) => {
       const out = await env.withSlashOutput(ctx)
 
@@ -331,14 +354,17 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
         // session's transcript so the removed turns leave the screen. File-only restores keep it.
         if (restore?.success && restore.history_removed && !request.params.file_path) {
           try {
-            const snapshot = await requestGateway<{ messages?: SessionMessage[] }>('session.resume', {
-              session_id: out.sessionId
-            })
-
-            if (Array.isArray(snapshot?.messages)) {
-              const messages = toChatMessages(snapshot.messages)
-              updateSessionState(out.sessionId, state => ({ ...state, messages }), out.storedSessionId)
+            // The newest REST page, not a bare session.resume (full transcript inline, 4130 past the guard).
+            if (!out.storedSessionId) {
+              throw new Error('no stored session to reload')
             }
+
+            const storedId = out.storedSessionId
+
+            const messages = toChatMessages(
+              await readWithLegacyResumeFallback(() => readLatestStoredRows(storedId, env.owner), legacyFallback(out))
+            )
+            updateSessionState(out.sessionId, state => ({ ...state, messages }), out.storedSessionId)
           } catch {
             text += `\n${copy().reopenForRewind}`
           }
@@ -438,16 +464,35 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
         }
       }
 
+      if (typeof file?.content !== 'string') {
+        return out.render(copy().saveUnsupported)
+      }
+
+      const filename = request.filename || file.filename || `hermes_session.${request.format}`
       const save = window.hermesDesktop?.saveTextFileAs
 
-      if (typeof file?.content !== 'string' || !save) {
-        return out.render(copy().saveUnsupported)
+      if (!save) {
+        try {
+          const mime = request.format === 'json' ? 'application/json' : 'text/markdown;charset=utf-8'
+          const blob = new Blob([file.content], { type: mime })
+          const url = URL.createObjectURL(blob)
+          const link = document.createElement('a')
+          link.href = url
+          link.download = filename
+          link.click()
+          URL.revokeObjectURL(url)
+          out.render(copy().savedTo(filename))
+        } catch (err) {
+          out.render(errorText(err))
+        }
+
+        return
       }
 
       try {
         const result = await save({
           content: file.content,
-          defaultPath: request.filename || file.filename,
+          defaultPath: filename,
           filters: [SAVE_FILTERS[request.format]],
           title: copy().saveDialogTitle
         })
@@ -458,7 +503,7 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
       }
     },
     export: async (ctx: C) => {
-      if (isRemoteGateway()) {
+      if (isRemoteGateway() && !window.hermesDesktop?.profile?.downloadArchive) {
         const out = await env.withSlashOutput(ctx)
 
         return out?.render(copy().exportRemote)
@@ -504,14 +549,32 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
       }
 
       try {
-        const snapshot = await requestGateway<{ messages?: SessionMessage[] }>('session.resume', {
-          session_id: out.sessionId
-        })
-
-        out.render(formatHistory(Array.isArray(snapshot?.messages) ? snapshot.messages : []))
+        out.render(
+          formatHistory(await readHistoryRows(out.storedSessionId, env.owner, { requestGateway, sessionId: out.sessionId }))
+        )
       } catch (err) {
         out.render(errorText(err))
       }
+    }
+  }
+
+  return {
+    ...handlers,
+    // `/backup export|import` are the desktop's native profile-archive flows (file dialogs on this
+    // machine), the only forms the registry offers here (`desktop_subcommands`). The rest of the
+    // family (`snapshot …`) is CLI-only and slash.exec refuses it, so bare `/backup` and anything
+    // else answer with the forms that do run here.
+    backup: async (ctx: C) => {
+      const [sub = '', ...rest] = ctx.arg.trim().split(/\s+/)
+      const local = sub.toLowerCase()
+
+      if (local === 'export' || local === 'import') {
+        return handlers[local]({ ...ctx, arg: rest.join(' ') })
+      }
+
+      const out = await env.withSlashOutput(ctx)
+
+      return out?.render(copy().backupUsage)
     }
   }
 }

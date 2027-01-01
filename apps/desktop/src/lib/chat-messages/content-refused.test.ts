@@ -32,7 +32,6 @@ describe('content_refused hydration', () => {
 
     // (c) NOT a plain user bubble — hydrated through the greyed system path.
     expect(message.role).toBe('system')
-    expect(message.role).not.toBe('user')
     // (a) the user's own words survive for display.
     expect(chatMessageText(message)).toBe('the request the filter blocked')
     // (b) the notice rides along for the renderer.

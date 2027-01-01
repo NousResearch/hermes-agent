@@ -28,14 +28,17 @@ def counted_profiles(monkeypatch):
     return calls
 
 
-@pytest.mark.parametrize("name, expected", [
-    ("gemini", "gemini"), ("Anthropic", "anthropic"), ("openrouter", "openrouter"), ("custom", "custom"),
-    ("nous", "nous"), ("claude", "anthropic"), ("kimi-coding", "kimi-for-coding"),
-])
-def test_builtin_names_skip_the_profile_scan(counted_profiles, name, expected):
-    from hermes_cli.providers import normalize_provider
+def test_builtin_names_skip_the_profile_scan(counted_profiles):
+    from hermes_cli.auth import BUILTIN_PROVIDER_IDS
+    from hermes_cli.providers import ALIASES, normalize_provider
 
-    assert normalize_provider(name) == expected
+    sample_ids = sorted(BUILTIN_PROVIDER_IDS - set(ALIASES))[:3]
+    assert sample_ids
+    for provider_id in sample_ids:
+        assert normalize_provider(provider_id) == provider_id
+        assert normalize_provider(provider_id.upper()) == provider_id
+    alias, canonical = next(iter(ALIASES.items()))
+    assert normalize_provider(alias) == canonical
     assert counted_profiles == []
 
 

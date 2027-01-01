@@ -8,6 +8,8 @@ unchanged. Disabled by 0 (driver default), tuned by config, and read through the
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -17,13 +19,14 @@ from tools.computer_use.cua_backend_capture import _CaptureMixin
 
 
 class _StubCapture(_CaptureMixin):
-    """Capture-lane shell: enough state for ``_gws_args``, no driver, no session."""
+    """Capture-lane shell: enough state for ``_gws_args``, with an unstarted session."""
 
     def __init__(self) -> None:
         self._active_pid: Optional[int] = 607
         self._active_window_id: Optional[int] = 382
         self._session_id: Optional[str] = None
         self._last_app = ""
+        self._session = cua_backend._CuaDriverSession(cua_backend._AsyncBridge())
 
     def _resolve_capture_windows(self, mode: str, app: Optional[str], pid: Optional[int],
                                  window_id: Optional[int]) -> list[dict[str, Any]]:
@@ -78,3 +81,29 @@ class TestCappedWalkHint:
         assert ("accessibility walk capped" in text) is capped
         assert ("full element tree with untruncated labels saved to" in text) is not capped
         assert "element tree with untruncated labels saved to" in text
+
+
+@pytest.mark.parametrize("controls", [1, 125])
+def test_a_walk_the_driver_stopped_early_is_not_reported_as_complete(tmp_path, monkeypatch, controls):
+    """The driver can stop on its own time budget, well below the requested limit, and says so."""
+    from tools.computer_use.tool import _do_capture
+
+    class Window(_StubCapture):
+        truncated = True
+
+        def _fetch_or_refetch(self, name, args, *rest):
+            return {"structuredContent": {"truncated": self.truncated, "elements": [
+                {"element_index": i, "role": "AXButton", "label": f"b{i}"} for i in range(controls)]}}
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    backend = Window()
+    result = json.loads(_do_capture(backend, "capture", {"mode": "ax"}))
+    assert result["walk_truncated"] is True and result["total_elements"] == controls
+    assert "stopped early" in result["summary"]
+    assert "full" not in result["summary"] and "capped at" not in result["summary"]
+    if controls > 100:
+        assert json.loads(Path(result["elements_file"]).read_text(encoding="utf-8"))["walk_truncated"] is True
+
+    backend.truncated = False
+    result = json.loads(_do_capture(backend, "capture", {"mode": "ax"}))
+    assert "walk_truncated" not in result and "stopped early" not in result["summary"]

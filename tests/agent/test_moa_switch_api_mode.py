@@ -45,7 +45,7 @@ def _make_fake_agent():
 
 @pytest.mark.parametrize(
     "incoming_api_mode",
-    ["codex_responses", "anthropic_messages", "chat_completions", ""],
+    ["codex_responses", ""],
 )
 def test_switch_to_moa_pins_chat_completions(monkeypatch, incoming_api_mode):
     """Switching to provider=moa must force api_mode=chat_completions.

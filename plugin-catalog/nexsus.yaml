@@ -1,0 +1,23 @@
+name: nexsus
+title: Nexsus
+repo: https://github.com/dbnexsus/nexsus-hermes-plugin
+sha: 52d709b89374c5b66c7c4ce7382d41e2806f9485
+description: "Explicit setup for a read-only Nexsus MCP connection using Hermes-owned OAuth. Disclosure — Setup saves a disabled connection that survives uninstall. Once enabled, query arguments go to Nexsus and results can reach your model. Hermes allows two read tools by default, but OAuth grants broader account access."
+maintainer: dbnexsus
+tier: community
+category: tools
+requires_hermes: ">=1.0.7"
+version: "0.2.0"
+docs_url: https://github.com/dbnexsus/nexsus-hermes-plugin/blob/52d709b89374c5b66c7c4ce7382d41e2806f9485/README.md
+readme: true
+platforms: [macos]
+onboarding: false
+default: false
+known_issues:
+  - Requires explicit CLI setup and human-operated OAuth sign-in; installation alone does not connect.
+  - Native MCP configuration persists after removing the plugin; disable or remove the connection separately.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

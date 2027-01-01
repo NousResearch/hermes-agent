@@ -1007,3 +1007,30 @@ def test_fast_wrong_answers_cannot_trade_one_kind_for_another():
     summary = harness.summarize(results)
     assert summary["base"]["passed"] == summary["cand"]["passed"]
     assert harness.verdict(results, summary)["candidate_cleared_bar"] == []
+
+
+def test_probe_connection_falls_back_to_ipv4_within_the_deadline(monkeypatch):
+    # localhost resolving to ::1 first must not spend the whole budget on an
+    # IPv4-only listener: each address gets a share of what is left.
+    import socket as socket_module
+
+    attempts = []
+
+    def fake_getaddrinfo(host, port, type=0):
+        return [(socket_module.AF_INET6, socket_module.SOCK_STREAM, 6, "", ("::1", port, 0, 0)),
+                (socket_module.AF_INET, socket_module.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+    def fake_create_connection(address, timeout=None):
+        attempts.append((address, timeout))
+        if address[0] == "::1":
+            raise TimeoutError("ipv6 attempt timed out")
+        return "probe-socket"
+
+    monkeypatch.setattr(harness.socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(harness.socket, "create_connection", fake_create_connection)
+    deadline = harness.time.monotonic() + 2.0
+    assert harness._probe_connection("localhost", 1234, deadline) == "probe-socket"
+    assert [address for address, _timeout in attempts] == [("::1", 1234), ("127.0.0.1", 1234)]
+    # The first attempt is capped at half the budget so the fallback keeps its share.
+    assert attempts[0][1] <= 1.0
+    assert attempts[1][1] > 0

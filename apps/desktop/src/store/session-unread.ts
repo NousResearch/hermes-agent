@@ -519,7 +519,10 @@ async function latestReply({ connectionId, id, profile }: BotChatTip) {
     // The gateway's own line for a turn that produced nothing is stored as the assistant's.
     const said = row.display_kind === 'failed_turn' ? '' : (row.display_content ?? row.content ?? '')
 
-    return { id: row.row_id ?? row.id, text: String(said).trim() }
+    // A row that still calls a tool is mid-turn (running, or waiting for approval), not a reply.
+    const callsTool = Array.isArray(row.tool_calls) && row.tool_calls.length > 0
+
+    return { id: row.row_id ?? row.id, text: String(said).trim(), callsTool }
   }
 }
 
@@ -532,7 +535,13 @@ export async function noteUnseenBotReply(owner: BotChatTip, chatId: string) {
   const marker = ownerUnreadId(chatId, owner.profile, owner.connectionId ?? '')
   const marked = () => $unreadFinishedMarkers.get()[owner.profile]?.includes(marker)
 
-  if (marked() && (await latestReply(owner).catch(() => undefined))?.text && marked()) {
+  if (!marked()) {
+    return
+  }
+
+  const reply = await latestReply(owner).catch(() => undefined)
+
+  if (reply?.text && !reply.callsTool && marked()) {
     $unseenBotReplies.set({ ...$unseenBotReplies.get(), [marker]: true })
   }
 }

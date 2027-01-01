@@ -229,6 +229,8 @@ function reconcileBackendRead(bot: RosterRow, chat: CanonicalSession): boolean {
       } else {
         markSessionUnreadFinished(chat.resolved_id || chat.id, botUnreadProfile(bot))
       }
+      // No live turn edge saw this reply (reload, app closed), so ask for it here.
+      noteReply(bot, chat)
     }
   } else if ((chat.last_read_at ?? 0) > 0) {
     ackBotCanonicalIds(bot, [chat.id, chat.resolved_id])

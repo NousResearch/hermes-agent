@@ -241,6 +241,7 @@ def expired_oauth_pools(provider: str | None = None) -> dict[str, OAuthExpiry]:
     """
     from agent.credential_pool.entries import PooledCredential
     from agent.credential_pool.seeding import hydrate_pool_rows
+    from agent.credential_pool_selection import rows_for_publisher
     from hermes_cli.auth import _load_auth_store, _load_global_auth_store, _load_provider_state, read_credential_pool
     expired = {}
     try:
@@ -255,6 +256,7 @@ def expired_oauth_pools(provider: str | None = None) -> dict[str, OAuthExpiry]:
         raw = pools.get(slug)
         try:
             entries = [PooledCredential.from_dict(slug, row) for row in raw] if isinstance(raw, list) else []
+            entries = rows_for_publisher(slug, entries)
             cleared = None if entries else _cleared_login(_load_provider_state(store, slug))
             if cleared or _oauth_expiry(entries):
                 hydrate_pool_rows(slug, entries, {entry.id for entry in entries})

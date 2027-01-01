@@ -21,12 +21,15 @@ from agent.auxiliary_unavailable import pool_cooldown_message
 from agent.credential_pool import PooledCredential, load_pool
 from agent.runtime_scope import bind_state, scope_for_profile
 from hermes_cli import plugins
-from hermes_cli.auth import _auth_store_lock, _merge_disk_cooldown_state
+from hermes_cli.auth import _auth_store_lock, _merge_disk_cooldown_state, get_auth_status
 from hermes_cli.auth_commands import auth_list_command, auth_refresh_command, auth_remove_command
 from hermes_cli.auth_constants import AuthError
 from hermes_cli.auth_plugin_providers import plugin_auth_handler
+from hermes_cli.model_switch_providers import expired_oauth_pools
+from hermes_cli.models_detect import saved_provider_is_gone, stored_login_status
 from hermes_cli.plugin_host_wire import PluginHostError
 from hermes_cli.runtime_provider import resolve_runtime_provider, stored_pool
+from hermes_cli.web_routers.oauth_cli_login import account_rows, remove_account
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 
@@ -716,6 +719,31 @@ def _runtime_login(homes: Homes, provider: str) -> str:
 _CLI = {"via": "acme-cli", "opener": "external_logins"}
 
 
+def _shown_accounts(homes: Homes) -> list[tuple[str, str]]:
+    """The accounts screen of the CLI provider, whose active row is the login the pool picks."""
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        shown = [(row["label"], row["state"]) for row in account_rows("acme-cli")]
+        pick = load_pool("acme-cli").peek()
+    assert [label for label, state in shown if state == "active"] == ([pick.label] if pick else [])
+    return shown
+
+
+def _shown_sign_in(homes: Homes) -> dict[str, Any]:
+    """What a new chat picks, beside what each screen says about the OAuth provider's sign-in."""
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        pick = load_pool("acme-plan").choose()
+        return {"pick": pick and pick.access_token, "status": get_auth_status("acme-plan")["logged_in"],
+                "stored": stored_login_status("acme-plan")["logged_in"], "gone": saved_provider_is_gone("acme-plan"),
+                "reconnect": "acme-plan" in expired_oauth_pools()}
+
+
+def _signed_in(pick: str | None) -> dict[str, Any]:
+    return {"pick": pick, "status": True, "stored": True, "gone": False, "reconnect": False}
+
+
+_SIGNED_OUT = {"pick": None, "status": False, "stored": False, "gone": True, "reconnect": True}
+
+
 @_both_modes(("acme-cli",))
 def test_signing_in_after_a_folder_rename_uses_the_new_cli_login_until_the_folder_is_back(
     homes: Homes, monkeypatch: pytest.MonkeyPatch,
@@ -723,8 +751,10 @@ def test_signing_in_after_a_folder_rename_uses_the_new_cli_login_until_the_folde
     monkeypatch.setattr("hermes_cli.auth._external_process_spec", lambda config: ("x", [], "process://x", "x", ""))
     homes.call("add", "dir:/first", kwargs={"label": "first"}, **_CLI)
     [first] = homes.rows(homes.root, "acme-cli")
+    assert _shown_accounts(homes) == [("first", "active")]
     _rename(homes, "acme-cli", "renamed")
     assert homes.call("current", **_CLI) is None
+    assert _shown_accounts(homes) == []
     with pytest.raises(AuthError, match="Sign one in again"):  # never the CLI's own default login
         _runtime_login(homes, "acme-cli")
     new = homes.call("add", "dir:/second", kwargs={"label": "second"}, **_CLI)
@@ -732,8 +762,17 @@ def test_signing_in_after_a_folder_rename_uses_the_new_cli_login_until_the_folde
     assert (new["state"], login["label"], reference) == ("active", "second", "dir:/second")
     assert _runtime_login(homes, "acme-cli") == "dir:/second"
     assert first in homes.rows(homes.root, "acme-cli")
+    assert _shown_accounts(homes) == [("second", "active")]
+    homes.call("sign_out", new["id"], "paused", **_CLI)
+    assert _shown_accounts(homes) == [("second", "signed_out")]
+    assert homes.call("reinstate", new["id"], **_CLI)
+    assert _shown_accounts(homes) == [("second", "active")]
     _rename(homes, "renamed", "acme-cli")
     assert homes.call("current", **_CLI)[1] == _runtime_login(homes, "acme-cli") == "dir:/first"
+    assert _shown_accounts(homes) == [("first", "active")]
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        assert remove_account("acme-cli", new["id"])  # not shown, still removable, and no other row goes
+    assert [row["id"] for row in homes.rows(homes.root, "acme-cli")] == [first["id"]]
 
 
 @_both_modes(("acme",))
@@ -744,6 +783,41 @@ def test_signing_in_after_a_folder_rename_uses_the_new_oauth_login(homes: Homes)
     assert _runtime_login(homes, "acme-plan") == "at-2"
     _rename(homes, "renamed", "acme")
     assert _runtime_login(homes, "acme-plan") == "at-1"
+
+
+@_both_modes(("acme",))
+def test_every_screen_agrees_with_the_login_a_new_chat_picks(homes: Homes) -> None:
+    first = homes.call("add", "at-1", kwargs={"label": "a", "refresh_token": "rt-1"})
+    assert _shown_sign_in(homes) == _signed_in("at-1")
+    assert homes.call("sign_out", first["id"], "paused")
+    assert _shown_sign_in(homes) == _SIGNED_OUT
+    assert homes.call("reinstate", first["id"])
+    assert _shown_sign_in(homes) == _signed_in("at-1")
+
+    _rename(homes, "acme", "renamed")
+    assert _shown_sign_in(homes) == {**_SIGNED_OUT, "reconnect": False}  # as with no login at all
+    second = homes.call("add", "at-2", kwargs={"label": "b", "refresh_token": "rt-2"})
+    assert _shown_sign_in(homes) == _signed_in("at-2")
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        load_pool("acme-plan").mark_exhausted_and_rotate(status_code=429, credential_id=second["id"])
+    assert _shown_sign_in(homes) == _signed_in(None)  # resting for a usage limit is not signed out
+    assert homes.call("reinstate", second["id"])
+    assert homes.call("sign_out", second["id"], "paused")
+    assert _shown_sign_in(homes) == _SIGNED_OUT
+    assert homes.call("reinstate", second["id"])
+    assert _shown_sign_in(homes) == _signed_in("at-2")
+    _rename(homes, "renamed", "acme")
+    assert _shown_sign_in(homes) == _signed_in("at-1")
+
+
+@_both_modes(("acme",))
+def test_an_expired_login_that_can_renew_still_counts_as_stored(homes: Homes) -> None:
+    homes.call("add", "at-1", kwargs={"label": "a", "refresh_token": "rt-1", "expires_at": time.time() - 60})
+    shown = _shown_sign_in(homes)
+    assert (shown["stored"], shown["gone"], shown["reconnect"]) == (True, False, False)
+    _rename(homes, "acme", "renamed")
+    shown = _shown_sign_in(homes)
+    assert (shown["stored"], shown["gone"], shown["reconnect"]) == (False, True, False)
 
 
 @pytest.mark.parametrize(("homes", "auth_type"), [

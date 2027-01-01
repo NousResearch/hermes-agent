@@ -484,3 +484,25 @@ def test_a_damaged_state_meta_page_latches_the_store(home: Path):
         with pytest.raises(CorruptStoreError):
             store.state_meta.get_many(("k",))
         assert store.health.storage_state() is StorageState.CORRUPT
+
+
+# ------------------------------------------------------------------ append-only rows
+
+@pytest.mark.parametrize("update", [
+    *(f"UPDATE parts SET format = 'redacted', body = NULL, {change}" for change in (
+        "id = 99", "audience = 'model'", "call_id = 'other'", "call_seq = 9", "tool_name = 'other'",
+        "effect = 'none'")),
+    "UPDATE peer_boundaries SET session_id = NULL, end_reason = 'other'",
+    "UPDATE peer_boundaries SET session_id = NULL, at = 9.0",
+])
+def test_a_redaction_changes_no_other_field(store: SQLiteV2Store, update: str):
+    with store.holder().write_txn() as conn:
+        _add_chain(conn, ["s"])
+        conn.execute("INSERT INTO messages(id, session_id, seq, kind, role, created_at) "
+                     "VALUES (1, 's', 1, 'message', 'tool', 1.0)")
+        conn.execute("INSERT INTO parts(id, message_id, ordinal, kind, format, call_id, call_seq, tool_name, effect, "
+                     "body) VALUES (1, 1, 0, 'tool_result', 'text', 'c', 1, 'terminal', 'committed', 'secret')")
+        conn.execute("INSERT INTO peer_boundaries(source, session_key, generation, session_id, end_reason, at) "
+                     "VALUES ('cli', 'key', 1, 's', 'reset', 1.0)")
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute(update)

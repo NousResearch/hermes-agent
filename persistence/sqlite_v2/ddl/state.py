@@ -317,9 +317,12 @@ CREATE TABLE parts (
 ) STRICT;
 CREATE INDEX parts_call_id ON parts(call_id, message_id) WHERE kind = 'tool_call' AND call_id IS NOT NULL;
 CREATE INDEX parts_blob ON parts(blob_sha256) WHERE blob_sha256 IS NOT NULL;
+-- The one update a part takes is a redaction: format, body and blob_sha256 change, every other column stays.
 CREATE TRIGGER parts_redaction_only BEFORE UPDATE ON parts
 WHEN NOT (new.format = 'redacted' AND new.body IS NULL AND new.blob_sha256 IS NULL
-          AND new.message_id = old.message_id AND new.ordinal = old.ordinal AND new.kind = old.kind)
+          AND new.id IS old.id AND new.message_id IS old.message_id AND new.ordinal IS old.ordinal
+          AND new.kind IS old.kind AND new.audience IS old.audience AND new.call_id IS old.call_id
+          AND new.call_seq IS old.call_seq AND new.tool_name IS old.tool_name AND new.effect IS old.effect)
 BEGIN SELECT RAISE(ABORT, 'parts are append-only; the only update is a redaction'); END;
 
 -- ---------- accounting: the usage ledger ----------
@@ -468,9 +471,11 @@ CREATE TABLE peer_boundaries (
     PRIMARY KEY (source, session_key, generation)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX peer_boundaries_session ON peer_boundaries(session_id) WHERE session_id IS NOT NULL;  -- FK action index
+-- The one update is session_id's ON DELETE SET NULL action: session_id cleared, every other column unchanged.
 CREATE TRIGGER peer_boundaries_append_only BEFORE UPDATE ON peer_boundaries
-WHEN NOT (new.session_id IS NULL AND old.session_id IS NOT NULL AND new.source = old.source
-          AND new.session_key = old.session_key AND new.generation = old.generation)
+WHEN NOT (new.session_id IS NULL AND old.session_id IS NOT NULL AND new.source IS old.source
+          AND new.session_key IS old.session_key AND new.generation IS old.generation
+          AND new.end_reason IS old.end_reason AND new.at IS old.at)
 BEGIN SELECT RAISE(ABORT, 'peer_boundaries are append-only'); END;
 
 -- Delegations.

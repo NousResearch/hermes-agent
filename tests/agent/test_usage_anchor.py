@@ -1,4 +1,4 @@
-"""Usage-anchored context accounting (agent/usage_anchor.py).
+"""Usage-anchored context accounting (agent/compaction/context_accounting.py).
 
 Context-size checks anchor on the provider-reported ``usage.prompt_tokens``
 of the last main-loop response and estimate ONLY the messages appended
@@ -24,7 +24,7 @@ import pytest
 
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.turn_context import _preflight_request_tokens
-from agent.usage_anchor import (
+from agent.compaction.context_accounting import (
     anchored_context_tokens,
     capture_usage_anchor,
     persisted_anchor_tokens,
@@ -136,7 +136,7 @@ class TestAnchorInvalidation:
     def test_middle_splice_shifts_base_and_fails_closed(self):
         messages = _history_with_images(4)
         anchor = capture_usage_anchor(30_000, 50, messages)
-        # Micro-compact style splice: middle window replaced by one marker.
+        # In-place splice: middle window replaced by one marker.
         spliced = messages[:1] + [_msg("assistant", "[marker]")] + messages[5:]
         assert anchored_context_tokens(spliced, anchor) is None
 
@@ -358,8 +358,8 @@ class TestCodexAppServerAnchor:
         route for an idle read, while a catalog guess or a window merely assigned to the compressor is not."""
         from agent import model_metadata
         from agent.codex_runtime import _record_codex_app_server_usage
-        from agent.context_compressor import ContextCompressor
-        from agent.usage_anchor import persist_usage_anchor
+        from agent.compaction.context_compressor import ContextCompressor
+        from agent.compaction.context_accounting import persist_usage_anchor
         from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
         from gateway.session_tui_reads import _idle_lookup
 

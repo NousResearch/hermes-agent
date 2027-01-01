@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   conversationSubmits: [] as Array<(text: string) => Promise<void>>,
   endConversation: vi.fn(async () => undefined),
   finishDictation: vi.fn(async (): Promise<void> => undefined),
+  leaveDictation: vi.fn(),
   liveAsides: [] as Array<undefined | ((text: string) => Promise<boolean> | boolean)>,
   liveSteers: [] as Array<undefined | ((text: string) => Promise<boolean> | boolean)>,
   onSubmit: vi.fn(async () => true),
@@ -156,6 +157,7 @@ vi.mock('./use-voice-recorder', () => ({
     dictate: vi.fn(),
     finishDictation: mocks.finishDictation,
     hasDictation: () => mocks.voiceStatus !== 'idle',
+    leave: mocks.leaveDictation,
     voiceActivityState: {
       elapsedSeconds: 0,
       levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
@@ -210,7 +212,7 @@ describe('useComposerVoice voice submission', () => {
     expect(mocks.clearDraft).toHaveBeenCalledTimes(1)
   })
 
-  it('cancels active dictation and ends a voice conversation when the chat switches', async () => {
+  it('lets go of active dictation and ends a voice conversation when the chat switches', async () => {
     mocks.voiceStatus = 'recording'
 
     const hook = renderHook(
@@ -239,7 +241,7 @@ describe('useComposerVoice voice submission', () => {
 
     // ChatBar stays mounted across the switch (HADESK-620); the recording must
     // not settle its transcript into the newly visible chat.
-    expect(mocks.cancelDictation).toHaveBeenCalledTimes(1)
+    expect(mocks.leaveDictation).toHaveBeenCalledTimes(1)
     expect(mocks.endConversation).toHaveBeenCalledTimes(1)
     expect(hook.result.current.voiceConversationActive).toBe(false)
   })
@@ -349,7 +351,7 @@ describe('useComposerVoice voice submission', () => {
 
     hook.rerender({ handoff: true, sessionKey: 'stored-created' })
 
-    expect(mocks.cancelDictation).not.toHaveBeenCalled()
+    expect(mocks.leaveDictation).not.toHaveBeenCalled()
     expect(mocks.endConversation).not.toHaveBeenCalled()
   })
 

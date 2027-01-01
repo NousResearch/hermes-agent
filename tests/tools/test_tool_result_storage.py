@@ -250,7 +250,7 @@ class TestMaybePersistToolResult:
             threshold=30_000,
         )
         assert PERSISTED_OUTPUT_TAG in result
-        assert "tc_456.txt" in result
+        assert "tc_456_" in result
         assert len(result) < len(content)
 
     def test_persists_unwrapped_content_via_stdin(self):
@@ -428,7 +428,7 @@ class TestSpillover:
         )
         assert PERSISTED_OUTPUT_TAG in result
         assert "could not be saved" not in result
-        spill_file = get_spillover_dir() / "tc_mcp_1.txt"
+        spill_file = next(get_spillover_dir().glob("tc_mcp_1_*.txt"))
         assert spill_file.exists()
         assert spill_file.read_text(encoding="utf-8") == content
         assert str(spill_file) in result
@@ -448,8 +448,20 @@ class TestSpillover:
             threshold=30_000,
         )
         assert PERSISTED_OUTPUT_TAG in result
-        assert (get_spillover_dir() / "tc_local_1.txt").exists()
+        assert list(get_spillover_dir().glob("tc_local_1_*.txt"))
         env.execute.assert_not_called()
+
+    @pytest.mark.parametrize("backend, home", [("ssh", "~/.hermes"), ("docker", "/root/.hermes"), ("local", None)])
+    def test_before_the_sandbox_starts_the_path_is_the_sandboxes_own(self, monkeypatch, backend, home):
+        """A big first result (MCP, web) is saved before any sandbox runs; ``read_file`` then starts one, where
+        the host's path does not exist (#154749)."""
+        monkeypatch.setenv("TERMINAL_ENV", backend)
+        monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "true")
+        result = maybe_persist_tool_result(
+            content="z" * 60_000, tool_name="mcp__big__dump", tool_use_id="tc_first", env=None, threshold=30_000)
+        saved, = get_spillover_dir().glob("tc_first_*.txt")
+        expected = f"{home}/cache/spillover/{saved.name}" if home else str(saved)
+        assert extract_persisted_path(result) == expected
 
     def test_remote_env_probe_success_references_mounted_path(self):
         """Remote env: host-side write is canonical; when the sandbox can read
@@ -467,7 +479,7 @@ class TestSpillover:
         )
         assert PERSISTED_OUTPUT_TAG in result
         # Canonical host copy always exists now.
-        assert (get_spillover_dir() / "tc_remote_1.txt").exists()
+        assert list(get_spillover_dir().glob("tc_remote_1_*.txt"))
         # Only the readability probe ran — no cat-into-sandbox call.
         assert env.execute.call_count == 1
         assert "test -r" in env.execute.call_args[0][0]
@@ -491,10 +503,10 @@ class TestSpillover:
             threshold=30_000,
         )
         assert PERSISTED_OUTPUT_TAG in result
-        assert "/tmp/hermes-results/tc_remote_2.txt" in result
+        assert "/tmp/hermes-results/tc_remote_2_" in result
         assert env.execute.call_count == 3
         # Host canonical copy exists regardless.
-        assert (get_spillover_dir() / "tc_remote_2.txt").exists()
+        assert list(get_spillover_dir().glob("tc_remote_2_*.txt"))
 
     def test_spillover_write_failure_falls_back_to_inline(self, monkeypatch):
         import tools.results as trs
@@ -624,7 +636,7 @@ class TestSpillover:
         )
 
         assert not old.exists()
-        assert (spill_dir / "tc_prune_1.txt").exists()
+        assert list(spill_dir.glob("tc_prune_1_*.txt"))
 
     def test_read_file_on_pruned_archive_says_expired(self, tmp_path, monkeypatch):
         """A pruned archive's pointer read via read_file says "expired", not a generic miss;
@@ -753,7 +765,7 @@ class TestMcpEnvelopeSpillover:
             env=None, threshold=30_000)
 
         assert PERSISTED_OUTPUT_TAG in result
-        spill_file = get_spillover_dir() / "tc_mcp_text.txt"
+        spill_file = next(get_spillover_dir().glob("tc_mcp_text_*.txt"))
         assert spill_file.read_text(encoding="utf-8") == markdown
         # read_file offset/limit is only usable if the preview is the text too.
         preview = result.split("Preview (first", 1)[1]
@@ -843,7 +855,7 @@ class TestMcpEnvelopeSpillover:
             content=envelope, tool_name="mcp__archive__structured", tool_use_id="tc_mcp_meta",
             env=None, threshold=30_000)
 
-        spill = (get_spillover_dir() / "tc_mcp_meta.txt").read_text(encoding="utf-8")
+        spill = next(get_spillover_dir().glob("tc_mcp_meta_*.txt")).read_text(encoding="utf-8")
         text, _, tail = spill.partition("\n\n<mcp-result-metadata>\n")
         assert text == markdown
         assert json.loads(tail.split("\n</mcp-result-metadata>")[0]) == {"structuredContent": {"count": 5_000}}
@@ -856,7 +868,7 @@ class TestMcpEnvelopeSpillover:
             env=None, threshold=30_000)
 
         assert PERSISTED_OUTPUT_TAG in result
-        spill = (get_spillover_dir() / "tc_terminal_text.txt").read_text(encoding="utf-8")
+        spill = next(get_spillover_dir().glob("tc_terminal_text_*.txt")).read_text(encoding="utf-8")
         head, _, text = spill.partition("\n</tool-result-metadata>\n\n")
         assert text == output
         assert json.loads(head.removeprefix("<tool-result-metadata>\n")) == {
@@ -883,7 +895,7 @@ class TestMcpEnvelopeSpillover:
         preview = result.split("Preview (first", 1)[1]
         assert body[:1_000] in preview
         assert '"name": "big-skill"' in preview
-        spill = (get_spillover_dir() / "tc_skill_layout.txt").read_text(encoding="utf-8")
+        spill = next(get_spillover_dir().glob("tc_skill_layout_*.txt")).read_text(encoding="utf-8")
         head, _, rest = spill.partition("\n</tool-result-metadata>\n\n")
         text, _, tail = rest.partition("\n\n<tool-result-metadata>\n")
         assert text == body
@@ -916,14 +928,14 @@ class TestMcpEnvelopeSpillover:
             maybe_persist_tool_result(
                 content=content, tool_name="terminal", tool_use_id=tool_use_id,
                 env=None, threshold=1)
-            assert (get_spillover_dir() / f"{tool_use_id}.txt").read_text(encoding="utf-8") == content
+            assert next(get_spillover_dir().glob(f"{tool_use_id}_*.txt")).read_text(encoding="utf-8") == content
 
     def test_structured_content_only_result_still_verbatim(self):
         content = json.dumps({"result": {"blob": "z" * 40_000}})
         maybe_persist_tool_result(
             content=content, tool_name="mcp__archive__opaque", tool_use_id="tc_mcp_opaque",
             env=None, threshold=30_000)
-        assert (get_spillover_dir() / "tc_mcp_opaque.txt").read_text(encoding="utf-8") == content
+        assert next(get_spillover_dir().glob("tc_mcp_opaque_*.txt")).read_text(encoding="utf-8") == content
 
     def test_sandbox_write_carries_pageable_text(self):
         env = MagicMock()  # not a LocalEnvironment -> remote path
@@ -951,7 +963,7 @@ class TestMcpEnvelopeSpillover:
         enforce_turn_budget(msgs, env=None, config=BudgetConfig(turn_budget=10_000))
 
         assert PERSISTED_OUTPUT_TAG in msgs[0]["content"]
-        assert (get_spillover_dir() / "tc_budget_mcp.txt").read_text(encoding="utf-8") == markdown
+        assert next(get_spillover_dir().glob("tc_budget_mcp_*.txt")).read_text(encoding="utf-8") == markdown
 
     def test_failing_build_tail_rides_the_preview(self):
         """The reporter's test scenario on #126532: a failing build's error line sits at the
@@ -970,7 +982,7 @@ class TestMcpEnvelopeSpillover:
         assert "TAIL_ERROR_MARKER" in result
         assert "chars elided" in result
         # The elision is preview-only: the spilled file keeps every line.
-        persisted = (get_spillover_dir() / "tc_term_tail.txt").read_text(encoding="utf-8")
+        persisted = next(get_spillover_dir().glob("tc_term_tail_*.txt")).read_text(encoding="utf-8")
         assert "chars elided" not in persisted
         assert persisted.count("filler line") == 4_000
 
@@ -985,7 +997,7 @@ class TestMcpEnvelopeSpillover:
         preview = result.split("Preview (first", 1)[1]
         assert "ZeroDivisionError: LAST_LINE" in preview
         assert '"kernel"' not in preview
-        spill = (get_spillover_dir() / "tc_exec_tail.txt").read_text(encoding="utf-8")
+        spill = next(get_spillover_dir().glob("tc_exec_tail_*.txt")).read_text(encoding="utf-8")
         assert spill.index("LAST_LINE") < spill.index('"kernel"')
 
     def test_failed_save_preview_points_to_no_file(self, monkeypatch):
@@ -1000,3 +1012,83 @@ class TestMcpEnvelopeSpillover:
         assert "could not be saved" in result
         assert "chars elided" in result and "error: LAST_LINE" in result
         assert "spillover" not in result
+
+
+# ── host archive file modes ───────────────────────────────────────────
+
+@pytest.fixture
+def permissive_umask():
+    old = os.umask(0o022)
+    yield
+    os.umask(old)
+
+
+@pytest.mark.platforms("posix")
+class TestHostArchiveModes:
+    """Host copies of tool output are owner-only whatever the umask, like the sandbox copies."""
+
+    def test_spilled_result_is_owner_only_under_every_name(self, permissive_umask):
+        spill_dir = get_spillover_dir()
+        spill_dir.mkdir(parents=True, exist_ok=True)
+        dir_mode = spill_dir.stat().st_mode
+        content = "token=tok-TEST\n" * 20_000
+        names = set()
+        for _ in range(3):  # the plain name, then the two fallbacks for a name that holds another result
+            path = extract_persisted_path(maybe_persist_tool_result(content, "terminal", "call_mode", threshold=1_000))
+            assert path is not None
+            names.add(path)
+            assert oct(os.stat(path).st_mode & 0o777) == oct(0o600)
+            with open(path, encoding="utf-8") as fh:
+                assert fh.read() == content
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("another result")
+        assert len(names) == 3
+        assert spill_dir.stat().st_mode == dir_mode  # sandboxes mount the folder
+
+    @pytest.mark.parametrize("backend, mode", [("local", 0o600), ("ssh", 0o600), ("docker", 0o644)])
+    def test_spilled_result_is_owner_only_unless_a_container_user_must_read_it(
+            self, permissive_umask, monkeypatch, backend, mode):
+        monkeypatch.setattr("tools.results._archive_backend", lambda: backend)
+        path = extract_persisted_path(maybe_persist_tool_result("x" * 5_000, "terminal", "call_b", threshold=1_000))
+        assert path is not None
+        assert oct(os.stat(path).st_mode & 0o777) == oct(mode)
+
+    @pytest.mark.parametrize("backend, before, after", [
+        ("local", 0o644, 0o600), ("ssh", 0o644, 0o600), ("local", 0o444, 0o400),
+        ("docker", 0o644, 0o644), ("docker", 0o600, 0o600)])
+    def test_reused_result_is_tightened_and_never_widened(self, permissive_umask, monkeypatch, backend, before, after):
+        monkeypatch.setattr("tools.results._archive_backend", lambda: backend)
+
+        def save():
+            return extract_persisted_path(maybe_persist_tool_result("x" * 5_000, "terminal", "call_r", threshold=1_000))
+
+        path = save()
+        assert path is not None
+        os.chmod(path, before)
+        assert save() == path
+        assert oct(os.stat(path).st_mode & 0o777) == oct(after)
+
+    def test_reused_result_keeps_its_link_when_the_mode_cannot_change(self, permissive_umask, monkeypatch):
+        refused = []
+
+        def refuse(name, *_args, **_kwargs):
+            refused.append(str(name))
+            raise PermissionError("no modes here")
+
+        def save():
+            return extract_persisted_path(maybe_persist_tool_result("x" * 5_000, "terminal", "call_f", threshold=1_000))
+
+        path = save()
+        assert path is not None
+        os.chmod(path, 0o644)
+        monkeypatch.setattr("tools.results.os.chmod", refuse)
+        assert save() == path
+        assert path in refused
+
+    @pytest.mark.parametrize("backend, mode", [("local", 0o600), ("ssh", 0o600), ("docker", 0o644)])
+    def test_prune_original_is_owner_only_unless_a_container_user_must_read_it(
+            self, permissive_umask, monkeypatch, backend, mode):
+        monkeypatch.setattr("tools.results._archive_backend", lambda: backend)
+        written = write_pruned_original("x" * 5_000, "sess", "terminal", "call_1")
+        assert written is not None
+        assert oct(os.stat(written[0]).st_mode & 0o777) == oct(mode)

@@ -840,4 +840,59 @@ describe('JsonRpcGatewayClient cursor retirement', () => {
     expect((client as unknown as { replayEpochBySession: Map<string, string> }).replayEpochBySession.size).toBe(REPLAY_CURSOR_MAX)
     client.close()
   })
+
+  it('keeps a same-epoch snapshot_required cursor through the parked-flush so overlaps dispatch once', async () => {
+    const client = makeClient()
+    const seen: number[] = []
+    client.on('message.delta', event => { if (typeof event.seq === 'number') { seen.push(event.seq) } })
+
+    const opening = client.connect('ws://x')
+    let sock = sockets[sockets.length - 1]
+    sock.open()
+    await opening
+    sock.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's1', seq: 1, replay_epoch: 'e1' } })
+    expect(seen).toEqual([1])
+
+    client.invalidate('drop')
+    const reconnecting = client.connect('ws://x')
+    sock = sockets[sockets.length - 1]
+    sock.open()
+    await reconnecting
+
+    await vi.waitFor(() => expect(sock.lastRequest().method).toBe('session.events.since'))
+    const pageOne = sock.lastRequest()
+    const sentBeforePageTwo = sock.sent.length
+
+    // Live frames overlapping the window (3 and 4) and one after the rejected region (7) park here.
+    const live = (seq: number) => sock.serverFrame({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: { type: 'message.delta', session_id: 's1', seq, replay_epoch: 'e1' }
+    })
+
+    live(3)
+    live(4)
+    live(7)
+    expect(seen).toEqual([1])
+
+    const frames = (seqs: number[]) =>
+      seqs.map(seq => ({ type: 'message.delta', session_id: 's1', seq, replay_epoch: 'e1' }))
+
+    sock.serverFrame({ jsonrpc: '2.0', id: pageOne.id, result: { events: frames([2, 3, 4]), latest_seq: 7, replay_epoch: 'e1', more: true } })
+    await vi.waitFor(() => expect(sock.sent.length).toBe(sentBeforePageTwo + 1))
+    const pageTwo = sock.lastRequest()
+    expect(pageTwo.method).toBe('session.events.since')
+
+    // Same epoch, so the cursor still gates the parked frames: retire it only after they flush.
+    sock.serverFrame({
+      jsonrpc: '2.0',
+      id: pageTwo.id,
+      result: { events: [], latest_seq: 7, replay_epoch: 'e1', more: false, snapshot_required: true }
+    })
+
+    await vi.waitFor(() => expect(seen).toEqual([1, 2, 3, 4, 7]))
+    // The held 7 legitimately moved the cursor on, so it survives the deferred retirement.
+    expect(client.getSeqWatermarks().s1).toBe(7)
+    client.close()
+  })
 })

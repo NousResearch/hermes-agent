@@ -12,20 +12,25 @@ import re
 import time
 from hermes_dir_acl import make_user_dir
 
+from agent.redaction.as_read import strip_codes
+from agent.redaction.cut import CONTEXT_CHARS, LONG_RUN_CHARS, Hide, seal
 from gateway.session_detached import detached_key
-from hermes_constants import assert_named_profile_home_live, get_hermes_home
+from hermes_constants import assert_named_profile_home_live
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from persistence import STORE_FAILURES
 from gateway.session_context import get_session_env
 from utils import atomic_json_write
-from utils.text import strip_ansi
 from persistence_assembly import open_persistence_reader, profile_scope
+from terminal_backends.process_owner import conversation_home, record_directory
 from session_rules.automation import admits_identity, encode_completion_identity, process_completion_identity
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
 RESULT_RETENTION_SECONDS = 7 * 24 * 60 * 60
 MAX_RETAINED_RESULTS = 64
+# Tail of the output a completion notification carries. Right for a build log; a spawner whose
+# output IS the payload (a bot DM's reply) asks for more per process (completion_output_chars).
+COMPLETION_OUTPUT_CHARS = 2000
 _RESULT_FIELDS = (
     "id", "command", "cwd", "task_id", "owner_task_id", "session_key",
     "parent_session_id", "started_at", "exit_code", "completion_reason",
@@ -33,10 +38,50 @@ _RESULT_FIELDS = (
 )
 
 
-def output_tail(session, n: int) -> str:
-    """Last *n* chars of a session's output with ANSI sequences stripped. The buffer is masked as it
-    fills (``ProcessSession._append_locked``), so this cut cannot split a registered secret."""
-    return strip_ansi(session.output_buffer[-n:])
+def secret_hider(command: str | None, *, force: bool = False) -> Hide:
+    """What hides secrets in *command*'s output."""
+    from agent.redact import redact_terminal_output  # health: allow PLC0415 -- as on main: not loaded with this module
+    return lambda text: redact_terminal_output(text, command or "", force=force)
+
+
+def chat_hider(session, for_chat: Hide) -> Hide:
+    """What a chat notice hides in *session*'s output: the terminal rules, then the chat's own."""
+    hide = secret_hider(getattr(session, "command", ""))
+    return lambda text: for_chat(hide(text))
+
+
+def raw_output_tail(session, n: int, hide: Hide | None = None) -> str:
+    """Last *n* chars of a session's output, fewer when a secret crosses that cut. Registered values are
+    masked as the buffer fills (``ProcessSession._append_locked``); any other secret can only be recognized
+    whole, so its rest must not start the tail. *hide* when the reader hides more than the process tool."""
+    text = getattr(session, "output_dropped", "") + session.output_buffer
+    start = len(text) - min(n, len(session.output_buffer))
+    if not 0 < start < len(text):
+        return text[start:]
+    before = text[max(0, start - CONTEXT_CHARS - LONG_RUN_CHARS):start]
+    return seal(before, text[start:], "", hide or secret_hider(getattr(session, "command", "")))
+
+
+def output_tail(session, n: int, hide: Hide | None = None) -> str:
+    """``raw_output_tail`` with ANSI sequences stripped."""
+    return plain_output(session, raw_output_tail(session, n, hide))
+
+
+def plain_output(session, text: str) -> str:
+    """*text*, output of *session*, without its control codes."""
+    return strip_codes(text, secret_hider(getattr(session, "command", "")))
+
+
+def _completion_output(session) -> dict:
+    """``output`` sized by the session's ``completion_output_chars`` plus ``output_cut`` when trimmed.
+
+    Shared by the completion notification AND the wait/poll/kill snapshots: a bot in an api_server
+    or one-shot session cannot receive notifications and polls instead, so the polled result must
+    carry the same whole reply and the same cut marker (#115334)."""
+    limit = session.completion_output_chars or COMPLETION_OUTPUT_CHARS
+    output = raw_output_tail(session, limit)
+    cut = len(session.output_buffer) - len(output) if len(session.output_buffer) > limit else 0
+    return {"output": plain_output(session, output), **({"output_cut": cut} if cut > 0 else {})}
 
 
 def _completion_routes(db, owner: str, route: str):
@@ -80,9 +125,17 @@ def completion_handoff(session) -> dict:
     return result
 
 
-def _result_paths():
+def _result_directory(record: str):
+    """Where the profile *record* names keeps its receipts; None once it is gone."""
+    home = record_directory(record)
+    return home and home / "logs" / "process-results"
+
+
+def _result_paths(directory=None):
     """Prune by completion time, not start time (jobs can take days)."""
-    directory = get_hermes_home() / "logs" / "process-results"
+    directory = directory or _result_directory(conversation_home())
+    if directory is None:
+        return []
     cutoff = time.time() - RESULT_RETENTION_SECONDS
     retained = []
     for path in directory.glob("proc_*.json"):
@@ -101,26 +154,31 @@ def _result_paths():
 
 
 def save_completed_result(session) -> None:
-    """Retain *session*'s completion receipt under this profile's logs. A hosted agent's process
-    has none on this host: its command and output are the tenant's, kept in the live registry only."""
+    """Retain *session*'s completion receipt under the logs of the profile that started it, also when
+    another profile's caller ended it (a shutdown sweep) or ran it (a routed subagent). Where it lies says
+    whose it is: a recorded directory id would lose it when the home is copied or moved. A hosted agent's
+    process has none on this host: its command and output are the tenant's, kept in the live registry only."""
     if session.sandbox_key:
         return
-    from agent.redact import redact_sensitive_text, redact_terminal_output
     from terminal_backends.process_registry import MAX_OUTPUT_CHARS
 
     with session._receipt_lock:
         with session._lock:
             record = {key: getattr(session, key) for key in _RESULT_FIELDS}
-            record["output"] = session.output_buffer[-MAX_OUTPUT_CHARS:]
+            record["output"] = raw_output_tail(session, MAX_OUTPUT_CHARS, secret_hider(session.command, force=True))
         # Live-output opt-out must not persist raw credentials in durable receipts.
+        from agent.redact import redact_sensitive_text, redact_terminal_output  # health: allow PLC0415 -- as on main: not loaded with this module
         record["output"] = redact_terminal_output(record["output"], record["command"], force=True)
         record["command"] = redact_sensitive_text(record["command"], code_file=True, force=True)
-        directory = get_hermes_home() / "logs" / "process-results"
+        directory = _result_directory(getattr(session, "owner_home", ""))
+        if directory is None:  # never into another profile's logs
+            logger.warning("Completed process result %s not retained: its profile is gone", session.id)
+            return
         try:
             assert_named_profile_home_live(directory)
             make_user_dir(directory, mode=0o700, parents=True, exist_ok=True)
             atomic_json_write(directory / f"{session.id}.json", record, mode=0o600)
-            _result_paths()
+            _result_paths(directory)
         except OSError:
             # Preserve live delivery on disk failure, but never silently claim durability.
             logger.warning("Could not retain completed process result %s", session.id, exc_info=True)

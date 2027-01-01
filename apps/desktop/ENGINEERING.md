@@ -175,16 +175,27 @@ A unified plugin package has two halves, and each one has a single scope:
 - **The agent half is per agent.** Each agent runs the `plugin.yaml` package
   installed in its own home.
 - **"The current agent" is the agent the plugin is being used for.** That is the
-  owner of the focused chat, or a draft's agent, else the window's own agent. It is
+  owner of the focused chat, or a draft's agent, else the window's own agent. A chat
+  listed without a machine belongs to the one the window talks to; a chat that several
+  machines or agents claim is never guessed and counts as the window's agent. While
+  nothing names the chat in front (a list drops its row before the next one has it, or
+  compression gave it a new id), its last known owner stands. It is
   never the socket's home: one multiplexed backend serves every agent, so the socket
   stays where it was when you open another agent's chat. `store/focused-agent.ts` is
-  the one derivation. `host.state.profile`, `focusedSessionOwner` and
-  `focusedSessionProfile` read it, and so do `ctx.rest` and `ctx.socket` (a plugin's
+  the one derivation, fallbacks included (`$pluginAgent`). `host.state.profile` and
+  `focusedSessionProfile` read it, and so do a plugin request's `windowServesProfile`,
+  `ctx.rest` and `ctx.socket` (a plugin's
   backend calls carry that agent's profile and connection; every plugin socket URL
   names it as `?profile=` through `pluginSocketPathFor`, whatever credential the dial
   rides on). A plugin that has to
   fence work to the socket reads `host.state.gatewayProfile` with `connectionId` and
   `gateway`.
+- **A page installed from Git for an agent on another machine follows that agent.** Its
+  package is out of reach here, so `plugins.manage list` reports the commit it is at
+  (`installed_source`, `installed_sha`) and the app moves its copy to that commit on
+  connect, hourly, and after an update (`electron/desktop-plugin-follow.ts`). It follows
+  one agent (`follows` in the marker), only within the repository it was installed from,
+  and never installs or enables anything new. Every other difference is a mismatch:
 - **A mismatch is shown, never resolved silently.** When an agent's installed package
   (its manifest's version, or the catalog commit when both name one) differs from
   the app's copy (the package marker stamps both), the plugin's detail sheet and
@@ -244,29 +255,49 @@ Two auth-flavored corollaries worth naming because they are easy to get wrong:
 Untrusted HTML runs in two places: sandboxed `allow-scripts` iframes (artifact
 previews) and the preview pane's `<webview>` (`persist:hermes-preview`). Neither
 may drive the OS browser without the user's hand on it (GHSA-9f4c-93c8-jc8g):
-`setWindowOpenHandler` denies everything and never opens a URL as a side
-effect (`electron/window-open-policy.ts`), and the webview has no
-`allowpopups` — do not add it.
+app windows' `setWindowOpenHandler` denies everything and never opens a URL as a
+side effect (`electron/window-open-policy.ts`).
 
-A guest page's `target="_blank"` links (Streamlit's "Ask Google" traceback
-button) reach the OS browser through one explicit bridge instead:
+In-app Browser pages do open things, through `electron/preview-guest-popups.ts`:
 
-- `main.ts` installs `electron/preview-guest-preload-entry.ts` via
-  `will-attach-webview`, keyed on the `persist:hermes-preview` partition only.
-  It is the app's only guest preload; a new webview does not inherit it unless
-  it opts into that partition.
-- The preload runs in the isolated world, exposes nothing to the page, and
-  forwards only a **trusted** (`event.isTrusted`) primary-button click on an
-  `a[target="_blank"]` to the host via `ipcRenderer.sendToHost`. A synthetic
-  `dispatchEvent(click)` from page script is dropped there; page `window.open`
-  stays blocked.
-- `PreviewPane` admits `http:`/`https:` only (`src/lib/preview-external.ts`)
-  and hands the URL to the existing `hermes:openExternal` IPC, which applies
-  main's URL policy. `file:` is excluded on purpose: a guest must never reach
-  `shell.openPath`.
-
-Widening any of those three (partition key, trusted-click gate, scheme set)
-reopens the gesture-less forced-navigation class the advisory closed.
+- Electron's handler details do not say whether the user clicked, or in which
+  frame, so `electron/preview-guest-gesture.ts` keeps its own record. The press
+  comes from `before-mouse-event` and `before-input-event` in main; the pressed
+  frame from our isolated preload, which runs in every frame and is identified
+  by `senderFrame`. (`focusedFrame` is no evidence: an ad can `window.focus()`.)
+- A press counts for the frame that got it, the frames around it and frames of
+  its origin, as in Chromium. The asking frame is known by the request's
+  referrer, which Chromium fills from that frame's address. A page can blank it
+  but not name another origin; a blank one passes only when every frame in the
+  page qualifies, or for the very link the user clicked.
+- A stalled ad can deliver its report during a later press, so a report carries
+  its event's own time and counts only between the previous input main saw and
+  this press. No tolerance would do: main itself can lag by hundreds of ms.
+- One press admits one opening by any route, expires after Chromium's own 5
+  seconds (counted from the release of that same button or key), and is dropped
+  when the page navigates. A refusal spends nothing.
+- A popup with window features becomes a real child window: `window.opener`,
+  the cookie partition and the preview permission policy stay the page's, there
+  is no Node and no preload, and it closes with its tab. We build that window
+  ourselves, because Electron also reads `frame=no` and `kiosk=yes` from the
+  page's feature string. The title is always the origin, never the page's title.
+  A blank popup and a `_blank` form also get a window: a tab could not keep the
+  opener's handle or the form's body. To the rest of the app it is no Hermes
+  window: `focusedAppWindow()` answers with its parent, and app broadcasts sent
+  to it go nowhere.
+- Any other request becomes a Browser tab beside its opener
+  (`src/store/preview-page-tab.ts`). `pageIsInFront()` there decides whether a
+  tab or popup may come to the front: only when the page's own chat is on screen,
+  even if the page is pinned. Ctrl/Cmd+click and middle-click go to the
+  system browser through `openExternalUrl`. The click kind is Chromium's
+  `disposition`, taken from the input event, so a synthetic Ctrl-click has none.
+  Ctrl/Cmd+Shift+click looks like a plain new tab there, so the guest preload
+  hands over that one **trusted** click (`electron/preview-guest-preload.ts`)
+  after spending the press in main.
+- `main.ts` installs the handler on every `<webview>` guest; one outside the
+  preview partitions is denied everything. `will-attach-webview` keeps
+  `webSecurity` on, installs our preload on those partitions only, and drops one
+  named in the element's own attributes.
 
 ## Rendering work follows visibility and ownership
 

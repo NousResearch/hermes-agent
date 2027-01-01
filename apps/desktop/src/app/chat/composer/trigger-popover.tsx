@@ -8,6 +8,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { activeOptionId } from '@/lib/active-option'
 import { layoutRect, layoutViewport, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { cn } from '@/lib/utils'
 
@@ -115,10 +116,10 @@ function shellPortalHost(anchor: HTMLElement): HTMLElement {
 function sameBox(left: DrawerBox | null, right: DrawerBox): boolean {
   return Boolean(
     left &&
-      left.left === right.left &&
-      left.maxHeight === right.maxHeight &&
-      left.top === right.top &&
-      left.width === right.width
+    left.left === right.left &&
+    left.maxHeight === right.maxHeight &&
+    left.top === right.top &&
+    left.width === right.width
   )
 }
 
@@ -219,8 +220,11 @@ interface ComposerTriggerPopoverProps {
   activeIndex: number
   items: readonly Unstable_TriggerItem[]
   kind: '@' | '/' | ':'
+  /** The id the message box names the list by; its rows are `activeOptionId(listId, item.id)`. */
+  listId: string
   loading: boolean
-  onHover: (index: number) => void
+  /** `moved`: the user moved the pointer on this row, rather than the list opening or scrolling under it. */
+  onHover: (index: number, moved?: boolean) => void
   onPick: (item: Unstable_TriggerItem) => void
   placement?: DrawerPlacement
   /** The `@kind:` browse the list is filtered to, when there is one. Rendered
@@ -245,6 +249,7 @@ export function ComposerTriggerPopover({
   activeIndex,
   items,
   kind,
+  listId,
   loading,
   onHover,
   onPick,
@@ -326,9 +331,12 @@ export function ComposerTriggerPopover({
 
   const drawer = (
     <div
+      aria-label={t.common.suggestions}
       className={PORTAL_DRAWER_CLASS}
+      data-modal-inert=""
       data-slot="composer-completion-drawer"
       data-state="open"
+      id={listId}
       onMouseDown={event => event.preventDefault()}
       ref={listRef}
       role="listbox"
@@ -339,7 +347,7 @@ export function ComposerTriggerPopover({
       {scope && <div className={cn(GROUP_HEADER_CLASS, 'pt-0.5')}>{referenceStyle(scope).label}</div>}
       {items.length === 0 ? (
         loading ? (
-          <div className="flex items-center gap-2 px-2 py-1.5 text-(--ui-text-tertiary)">
+          <div className="flex items-center gap-2 px-2 py-1.5 text-(--ui-text-tertiary)" role="status">
             <GlyphSpinner ariaLabel={copy.lookupLoading} className="text-foreground/70" spinner="braille" />
             <span>{copy.lookupLoading}</span>
           </div>
@@ -378,8 +386,11 @@ export function ComposerTriggerPopover({
               {showHeader && <div className={cn(GROUP_HEADER_CLASS, isFirstHeader ? 'pt-0.5' : 'pt-2')}>{group}</div>}
               <Tip delayDuration={400} label={kind === '/' ? description : undefined} placement="row" sideOffset={4}>
                 <button
+                  aria-label={description ? `${display}: ${description}` : display}
+                  aria-selected={active}
                   className={ROW_CLASS}
                   data-highlighted={active ? '' : undefined}
+                  id={activeOptionId(listId, item.id)}
                   onClick={() => onPick(item)}
                   onMouseEnter={() => {
                     // React bails out when hovering the already-active row. Do
@@ -387,6 +398,14 @@ export function ComposerTriggerPopover({
                     hoverIndexRef.current = index === activeIndex ? -1 : index
                     onHover(index)
                   }}
+                  onMouseMove={event => {
+                    if (event.movementX || event.movementY) {
+                      hoverIndexRef.current = index === activeIndex ? -1 : index
+                      onHover(index, true)
+                    }
+                  }}
+                  role="option"
+                  tabIndex={-1}
                   type="button"
                 >
                   {isEmoji ? (

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 
+import { useFieldLabel } from '@/components/ui/field-label'
 import type { IconComponent } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
@@ -19,6 +20,8 @@ interface SegmentedControlProps<T extends string> {
   /** `equal` (default) gives every option the widest option's width; `content`
    *  sizes each option to its own label, for filters with uneven labels/counts. */
   sizing?: 'equal' | 'content'
+  /** What this track is choosing, for a track outside a settings row (a row names it by its title). */
+  'aria-label'?: string
 }
 
 /**
@@ -27,6 +30,7 @@ interface SegmentedControlProps<T extends string> {
  * no per-option borders, just a tinted track with a raised active pill.
  */
 export function SegmentedControl<T extends string>({
+  'aria-label': ariaLabel,
   className,
   disabled = false,
   onChange,
@@ -34,8 +38,14 @@ export function SegmentedControl<T extends string>({
   sizing = 'equal',
   value
 }: SegmentedControlProps<T>) {
+  const labelledBy = useFieldLabel({ 'aria-label': ariaLabel })
+
   return (
     <div
+      // `group`, not `radiogroup`: these are toggle buttons each reached with Tab, and a radiogroup promises
+      // arrow keys this does not have. Without a name the group says nothing, so it is not claimed.
+      aria-label={ariaLabel}
+      aria-labelledby={labelledBy}
       className={cn(
         'inline-grid w-fit grid-flow-col gap-0.5 rounded-[5px] bg-(--ui-bg-tertiary) p-0.5',
         sizing === 'equal' ? 'auto-cols-fr' : 'auto-cols-max',
@@ -43,6 +53,7 @@ export function SegmentedControl<T extends string>({
         className
       )}
       data-slot="segmented-control"
+      role={ariaLabel || labelledBy ? 'group' : undefined}
     >
       {options.map(({ id, label, icon: Icon }) => {
         const active = value === id

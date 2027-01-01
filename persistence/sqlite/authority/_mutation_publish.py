@@ -11,7 +11,7 @@ from persistence.core.errors import AuthorityRefusal
 from session_rules.route_entries import Platform, SessionEntry, SessionSource, _now, build_session_key
 
 from .._schema import TITLE_SOURCE_DERIVED, TITLE_SOURCE_USER
-from ._runtime import _json
+from ._runtime import _json, _sqlite_payload_json
 from ._runtime_guards import (active_turn_transcript_mark, has_active_branch_turn, require_branchable,
                               require_target_advanceable)
 from ._runtime_picks import validate_prepared
@@ -31,29 +31,31 @@ def _profile_from_session_key(session_key):
     return "main" if namespace == "main~" else namespace
 
 
-def compress_in_transaction(holder, conn, session_id, payload, prepared):
+def _retired_thinking_patch(conn, target, prepared):
+    """The model_config patch adding the prepared ``retired_thinking`` fingerprints to the target's stored
+    rejected-thinking set, read on this receipt's connection so a concurrent 400 recovery is never lost."""
+    retired = prepared.get('retired_thinking') or ()
+    if not retired:
+        return None
+    from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY as key
+    from ..conversation._store.sessions import _parse_model_config
+    row = conn.execute('SELECT model_config FROM sessions WHERE id=?', (target,)).fetchone()
+    stored = _parse_model_config(row[0] if row else None).get(key)
+    known = {v for v in stored if isinstance(v, str) and v} if isinstance(stored, list) else set()
+    return {key: sorted(known | set(retired))}
+
+
+def compress_in_transaction(holder, conn, session_id, payload, prepared, display_check=None):
     snapshot = validate_prepared(holder, conn, session_id, prepared)
-    policy = snapshot['receipt']['policy']
     target = snapshot['target']
-    from ..workers._compression import archive_on_connection, publish_on_connection
+    from ..workers._compression import archive_on_connection
     # No worker/turn/compactor can be active: validate_prepared checks those
-    # obligations on this exact connection. No separate transaction runs.
-    if prepared['in_place']:
-        child = target
-        archive_on_connection(holder, conn, target, prepared['messages'])
-        affected = {session_id, target}
-    else:
-        child = uuid.uuid4().hex
-        publish_on_connection(holder, conn, parent_session_id=target, child_session_id=child,
-            source=policy['source'], model=policy['model'], messages=prepared['messages'],
-            model_config={'_compressed_from': target}, cwd=policy['cwd'], require_compression_lease=False)
-        # The conversation's name moves to the live segment, as an automatic rotation's does.
-        from ..gateway._local_lineage import _title_follows_head
-        _title_follows_head(conn, target, child)
-        affected = set()  # Rotation publication already advances the logical revision.
+    # obligations on this exact connection. No separate transaction runs. Compaction is always in place.
+    archive_on_connection(holder, conn, target, prepared['messages'], display_check=display_check,
+                          model_config_patch=_retired_thinking_patch(conn, target, prepared))
     conn.execute('UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=?', (session_id,))
     generation = conn.execute('SELECT runtime_generation FROM sessions WHERE id=?', (session_id,)).fetchone()[0]
-    return affected, {'target_session_id': child, 'previous_target_session_id': target,
+    return {session_id, target}, {'target_session_id': target, 'previous_target_session_id': target,
                    'execution_generation': generation, 'message_count': len(prepared['messages']),
                    'summary': prepared.get('summary')}
 
@@ -99,7 +101,7 @@ def _active_turn_ceiling(conn, target, watermark):
     return conn.execute(_ROLLBACK_BOUNDARY_SQL, (target,)).fetchone()[0] if moved is not None else 0
 
 
-def _branch_boundary(conn, target, through, *, rollback_active_turn=False, watermark=None):
+def _branch_boundary(conn, target, through, *, replies=(), rollback_active_turn=False, watermark=None):
     """Whole-session branch boundary: the highest row id the branch copies, or ``0`` for an empty prefix.
 
     Without ``through`` the child copies the parent's active transcript; while a turn is in flight
@@ -108,8 +110,9 @@ def _branch_boundary(conn, target, through, *, rollback_active_turn=False, water
     summary (the continuation's whole pre-turn transcript) included.
     ``through`` must name an active row of the physical target (after compression that is the
     continuation, whose ids the viewer was shown); rows appended later, even in this same commit
-    window, have larger ids and stay out. While a turn is in flight a boundary above the ceiling
-    names that turn's own rows, which are unanswered (in-flight ``tool_calls``, partial interim
+    window, have larger ids and stay out. ``replies``: the archived replies shown in place of a live
+    join (``joined_replies``), which a viewer can pick too. While a turn is in flight a boundary above the
+    ceiling names that turn's own rows, which are unanswered (in-flight ``tool_calls``, partial interim
     rows): refused as ``session_busy``, never copied. The tool results that directly follow an
     assistant boundary answer its calls, so they belong to it — bounded by the ceiling, so the
     attachment can never cross into the running turn."""
@@ -120,12 +123,12 @@ def _branch_boundary(conn, target, through, *, rollback_active_turn=False, water
         return _active_turn_ceiling(conn, target, watermark)
     row = conn.execute('SELECT role FROM messages WHERE id=? AND session_id=? AND active=1',
                        (through, target)).fetchone()
-    if row is None:
+    if row is None and through not in replies:
         raise AuthorityRefusal('invalid_params')
     ceiling = _active_turn_ceiling(conn, target, watermark) if rollback_active_turn else None
     if ceiling is not None and through > ceiling:
         raise AuthorityRefusal('session_busy')
-    if row['role'] == 'assistant':
+    if row is not None and row['role'] == 'assistant':
         # Tool results attach only up to the ceiling: the running turn's rows are never pulled in.
         following = conn.execute(
             'SELECT id, role FROM messages WHERE session_id=? AND active=1 AND id>? '
@@ -187,16 +190,25 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
         cwd=policy['cwd'], profile_name=parent['profile_name'])
     conn.execute('UPDATE sessions SET session_key=?,chat_id=?,origin_json=?,system_prompt_hash=? WHERE id=?',
                  (route, child, _json(source.to_dict()), parent['system_prompt_hash'], child))
+    from ..conversation._store.compaction_display import joined_replies
     from ..conversation._store.messages import _clone_message_rows, _tail_rows_after_watermark
+    # The child gets the separate replies themselves: display skips the join, and its own replay joins them again.
+    joins = joined_replies(conn, target)
+    replies = [reply for ids in joins.values() for reply in ids]
     ids, tools = _tail_rows_after_watermark(holder, conn,
-        'SELECT id,tool_calls FROM messages WHERE session_id=? AND active=1 AND id<=? ORDER BY id',
-        [target, _branch_boundary(conn, target, payload.get('through_message_id'),
-                                  rollback_active_turn=rollback_active_turn, watermark=watermark)])
+        'SELECT id,tool_calls FROM messages WHERE session_id=? AND id<=? '
+        'AND (active=1 OR id IN (SELECT value FROM json_each(?))) '
+        'AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY id',
+        [target, _branch_boundary(conn, target, payload.get('through_message_id'), replies=replies,
+                                  rollback_active_turn=rollback_active_turn, watermark=watermark),
+         json.dumps(replies), json.dumps(list(joins))])
     _clone_message_rows(holder, conn, ids, session_id=child)
     max_copied = conn.execute('SELECT MAX(id) FROM messages WHERE session_id=?', (child,)).fetchone()
     fork_after_row_id = int(max_copied[0]) if (max_copied and max_copied[0] is not None) else 0
-    conn.execute('UPDATE sessions SET message_count=?,tool_call_count=?,model_config=? WHERE id=?',
-                 (len(ids), tools, _json({'_branched_from': target, '_fork_after_row_id': fork_after_row_id}), child))
+    # Keeps what the child row was published with (the marker and the parent's inherited keys).
+    conn.execute("UPDATE sessions SET message_count=?,tool_call_count=?,"
+                 "model_config=json_set(COALESCE(model_config,'{}'),'$._fork_after_row_id',?) WHERE id=?",
+                 (len(ids), tools, fork_after_row_id, child))
     from ..conversation._store.titles import _set_session_title_in_transaction
     if payload.get('title'):
         _set_session_title_in_transaction(holder, conn, child, payload['title'], source=TITLE_SOURCE_USER)
@@ -214,7 +226,7 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
     receipt['picks'] = sorted(picks_on(conn, session_id))
     conn.execute("INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',?,?,?)",
                  (route, _json(entry.to_dict()), now.timestamp()))
-    conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (POLICY_PREFIX + child, _json(receipt)))
+    conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (POLICY_PREFIX + child, _sqlite_payload_json(receipt)))
     return {session_id}, {'branched_session_id': child, 'copied_messages': len(ids)}
 
 

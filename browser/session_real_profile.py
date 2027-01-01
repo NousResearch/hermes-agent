@@ -79,18 +79,15 @@ def sandbox_fallback_note(err: str) -> str:
             "be signed in to sites used there before. Tell the user if the task needs their accounts.")
 
 
-_SETTINGS_CHANGED = "The user's browser profile can't be used: the browser settings changed just now. Retry."
-
-
 def real_profile_consented() -> bool:
     """``browser.use_real_profile``, for callers that act on "off": it is off only when the config says so, and
     ``RealProfileSettingsUnreadable`` when that can't be read (``use_real_profile`` reads as off then)."""
     from browser.session_cloud import use_real_profile
-    from hermes_cli.browser_connect import RealProfileSettingsUnreadable, real_profile_settings
+    from hermes_cli.browser_connect import RealProfileSettingsChanged, real_profile_settings
     if use_real_profile():
         return True
     if real_profile_settings().get("use_real_profile"):
-        raise RealProfileSettingsUnreadable("the browser settings changed or could not be read. Retry.")
+        raise RealProfileSettingsChanged
     return False
 
 
@@ -142,12 +139,13 @@ def terminate_real_profile_browser() -> None:
 def _consent_revoked() -> tuple[None, Optional[str]]:
     """Consent off: stop the copy-browser and delete the snapshot store (copies of cookies/logins), so
     revoking consent actually removes the credential copies. A config that can't be read revokes nothing; it is
-    reported only where copies show the feature was in use."""
-    from hermes_cli.browser_connect import confirmed_real_profile_settings
+    reported only where copies show the feature was in use. Raises ``RealProfileSettingsChanged`` when it is on."""
+    from hermes_cli.browser_connect import (
+        RealProfileSettingsChanged, cleanup_real_profile_snapshots, confirmed_real_profile_settings)
     from hermes_constants import get_hermes_home
     saved = confirmed_real_profile_settings()
     if saved is not None and saved.get("use_real_profile"):
-        return None, _SETTINGS_CHANGED
+        raise RealProfileSettingsChanged
     if saved is None:
         if not (get_hermes_home() / "browser-profile").is_dir():
             return None, None
@@ -155,8 +153,8 @@ def _consent_revoked() -> tuple[None, Optional[str]]:
                       "turned on is unknown. The saved copies were kept. Fix the file and retry.")
     terminate_real_profile_browser()
     try:
-        from hermes_cli.browser_connect import cleanup_real_profile_snapshots
-        cleanup_real_profile_snapshots()
+        if cleanup_real_profile_snapshots() is False:
+            raise RealProfileSettingsChanged
     except OSError as exc:
         logger.debug("real-profile cleanup-on-consent-off failed: %s", exc)
     return None, None
@@ -220,9 +218,11 @@ def _drop_stale_snapshots(browser_name: str, source: str, choice: RealProfileCho
     from hermes_cli.browser_connect import (
         confirmed_real_profile_settings, delete_real_profile_snapshot, real_profile_choice_in,
         stale_real_profile_snapshots)
-    saved = confirmed_real_profile_settings()
-    if not saved or not saved.get("use_real_profile") or real_profile_choice_in(saved) != choice:
-        return
+
+    def unwanted() -> bool:
+        saved = confirmed_real_profile_settings()
+        return bool(saved and saved.get("use_real_profile")) and real_profile_choice_in(saved) == choice
+
     try:
         stale_dirs = stale_real_profile_snapshots(browser_name, source)
     except OSError as exc:
@@ -232,7 +232,8 @@ def _drop_stale_snapshots(browser_name: str, source: str, choice: RealProfileCho
         try:
             with unused_profile(stale) as unused:
                 if unused:
-                    delete_real_profile_snapshot(stale)
+                    if not delete_real_profile_snapshot(stale, unwanted):
+                        return
                     logger.info("real-profile: removed unused snapshot %s", stale)
         except OSError as exc:
             logger.debug("real-profile: could not remove unused snapshot %s: %s", stale, exc)
@@ -331,13 +332,15 @@ def real_profile_cdp() -> tuple[Optional[str], Optional[str]]:
 
     Snapshot → launch the real binary on the copy (or attach to the one already running) → its CDP URL.
     ``(None, message)`` when it can't (callers fall back to a fresh browser and report the message);
-    ``(None, None)`` when consent is off."""
+    ``(None, None)`` when consent is off. Raises ``RealProfileSettingsChanged`` when they were saved meanwhile."""
     from hermes_cli.browser_connect import (
-        ENGINE_CONFLICT, RealProfileSettingsUnreadable, _resolve_source_profile, real_profile_choice_in,
+        ENGINE_CONFLICT, RealProfileSettingsChanged, RealProfileSettingsUnreadable, _resolve_source_profile, real_profile_choice_in,
         real_profile_data_dir, real_profile_settings, resolve_real_profile_browser)
     try:
         if not real_profile_consented():
             return _consent_revoked()
+    except RealProfileSettingsChanged:
+        raise
     except RealProfileSettingsUnreadable as exc:
         return None, f"The user's browser profile can't be used: {exc}"
     # Lightpanda cannot load a Chromium profile; checked before default-browser detection so a host with no
@@ -354,7 +357,7 @@ def real_profile_cdp() -> tuple[Optional[str], Optional[str]]:
         # Switch and choice from one read: a file emptied since the check above would name the default profile.
         saved = real_profile_settings()
         if not saved.get("use_real_profile"):
-            return None, _SETTINGS_CHANGED
+            raise RealProfileSettingsChanged
         key, choice = real_profile_key(), real_profile_choice_in(saved)
         running = get_browser(key)
         if running is not None:
@@ -378,6 +381,8 @@ def real_profile_cdp() -> tuple[Optional[str], Optional[str]]:
             _running[key] = ServedProfile(cdp_url, choice, (browser_name, source))
             _drop_stale_snapshots(browser_name, source, choice)
         return cdp_url, err
+    except RealProfileSettingsChanged:
+        raise
     except RealProfileSettingsUnreadable as exc:
         return None, f"{_RP}{exc}"
     finally:

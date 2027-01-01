@@ -149,6 +149,7 @@ export const ja: Translations = {
     noMatch: "検索条件に一致するセッションはありません",
     startConversation: "会話を開始するとここに表示されます",
     noMessages: "メッセージがありません",
+    showEarlier: "以前のメッセージを表示",
     untitledSession: "無題のセッション",
     deleteSession: "セッションを削除",
     confirmDeleteTitle: "セッションを削除しますか？",
@@ -217,7 +218,6 @@ export const ja: Translations = {
 
   models: {
     modelsUsed: "使用モデル",
-    estimatedCost: "推定コスト",
     tokens: "トークン",
     sessions: "セッション",
     avgPerSession: "平均/セッション",
@@ -798,6 +798,12 @@ export const ja: Translations = {
     logTruncated: "（最後の 100 KB を表示中 — 完全なログは ",
     logAt: "）",
   },
+  mcpSignIn: {
+    kept: (name: string) => `${name} への以前のサインインを引き続き使用しています。`,
+    keep: "維持する",
+    signOut: "サインアウト",
+    signedOut: (name: string) => `${name} からサインアウトしました。`,
+  },
   channelsCatalog: {
     title: "インストール可能",
     hint: "Hermes プラグインカタログのメッセージングプラットフォームです。インストールするとプラグインが追加・有効化され、設定画面が開きます。",
@@ -805,6 +811,8 @@ export const ja: Translations = {
     badgeVerified: "検証済み",
     disclosure: "開示:",
     lazyInstallsOff: "プラグインの自動インストールはオフです（security.allow_lazy_installs）。",
+    pluginNeedsPackage: (module: string) => `このプラグインには Python パッケージ ${module} が必要ですが、インストールされていません。プラグインを更新または再インストールしてから、ゲートウェイを再起動してください。`,
+    pluginNotLoaded: "このプラグインを読み込めませんでした。原因はゲートウェイのログを確認してください。",
     run: "実行:",
     install: "インストール",
     installing: "インストール中…",

@@ -165,6 +165,7 @@ export const arOverrides = {
   boot: arBoot.boot,
   notifications: arDiagnostics.notifications,
   remoteDisplayBanner: arBoot.remoteDisplayBanner,
+  previewDraft: arBoot.previewDraft,
   butterbar: arBoot.butterbar,
   promptNotices: arBoot.promptNotices,
   keepAwakeOffer: arBoot.keepAwakeOffer,
@@ -185,6 +186,7 @@ export const arOverrides = {
   artifactPreview: arArtifacts.artifactPreview,
   sidebar: arChrome.sidebar,
   composer: {
+    imageAttachmentLimit: limit => `يمكن أن تتضمن الرسالة ما يصل إلى ${limit} صور. أزِل الصور الزائدة وأرسل مرة أخرى.`,
     ...portalComposerCopy.ar,
     ...arChat.composer,
     redirect: 'إعادة توجيه التشغيل الحالي',
@@ -232,9 +234,10 @@ export const arOverrides = {
   tips: arChat.tips,
   ui: arCommon.ui,
   pageDescriptions: {
+    inbox: 'النتائج التي أرسلها إليك وكلاؤك، الأحدث أولًا.',
     library: 'الصور والملفات والروابط التي أنشأها وكلاؤك أو حفظوها، في مكان واحد.',
     agent: 'ما يستطيع هذا الوكيل فعله، وما يعرفه، ومتى يعمل من تلقاء نفسه.',
-    providers: 'خدمات الذكاء الاصطناعي التي تعمل عليها وكلاؤك. سجّل الدخول بحساب أو أضف مفتاحًا.',
+    providers: 'خدمات الذكاء الاصطناعي التي يعمل عليها هذا الوكيل. سجّل الدخول بحساب أو أضف مفتاحًا.',
     toolsKeys: 'مفاتيح تتيح لوكلائك استخدام أدوات خارجية، مثل البحث على الويب أو الصوت.',
     mainModel: 'النموذج الذي تبدأ به المحادثات الجديدة، ومدى عمق تفكيره.',
     behavior: 'كيف يتحدث إليك وكلاؤك وما يعرضونه في المحادثة.',

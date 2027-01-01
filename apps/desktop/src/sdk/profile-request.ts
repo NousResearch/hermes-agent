@@ -113,6 +113,13 @@ export async function pluginRouteStillRegistered(route: PluginProfileRoute): Pro
   }
 }
 
+// `rawProfileNames` passed to Electron's `getProfileRoutes` is only the fallback
+// when local disk enumeration fails; explicit profile mutations and picker opens
+// still call `refreshProfiles()` directly with no cache age. Reuse a recent
+// answer here so passive route/relay polls do not re-fetch `/api/profiles`
+// (which currently has no ETag) every few seconds.
+const PROFILE_ROUTES_REFRESH_MAX_AGE_MS = 5 * 60_000
+
 /** Credential-free route discovery, optionally limited to one captured connection. */
 export async function pluginProfileRoutes(connectionId?: string) {
   const desktop = window.hermesDesktop
@@ -126,7 +133,7 @@ export async function pluginProfileRoutes(connectionId?: string) {
 
   if (!connectionId) {
     try {
-      profiles = await refreshProfiles()
+      profiles = await refreshProfiles({ maxAgeMs: PROFILE_ROUTES_REFRESH_MAX_AGE_MS })
     } catch {
       // Route inventory is a read: a transient backend failure falls back to
       // the last cache. Electron always adds the primary Desktop profile.

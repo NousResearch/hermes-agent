@@ -502,83 +502,170 @@ def _custom_provider_base_url_config_value(provider_info, resolved_base_url=""):
     return str(provider_info.get("base_url_ref", "") or "").strip() or str(resolved_base_url or "").strip()
 
 
+def _resolve_provider_name(cfg, name: str, base_url: str) -> tuple[str, list]:
+    """Name to save *base_url* under, plus the rows that already hold *name* for another URL.
+
+    A name alone never selects an entry: its stored key belongs to the URL it was entered for.
+    ``name``, ``name-2``, ... form one family, so saving a URL again finds its own entry."""
+    import re
+    family = re.compile(re.escape(name) + r"(-\d+)?", re.IGNORECASE)
+    wanted = str(base_url).strip().rstrip("/").casefold()
+    taken, clashes = set(), []
+    for row in _saved_custom_providers(cfg):
+        _, key, entry = row
+        if not isinstance(entry, dict):
+            continue
+        row_name = str(entry.get("name") or key).strip()
+        taken.add(row_name.casefold())
+        if not family.fullmatch(row_name):
+            continue
+        url = str(entry.get("api") or entry.get("url") or entry.get("base_url") or "")
+        if url.strip().rstrip("/").casefold() == wanted:
+            return row_name, []
+        if row_name.casefold() == name.casefold():
+            clashes.append(row)
+    if not clashes:
+        return name, []
+    suffix = 2
+    while f"{name}-{suffix}".casefold() in taken:
+        suffix += 1
+    return f"{name}-{suffix}", clashes
+
+
+def _update_legacy_custom_provider(cfg, base_url, name, model, context_length, api_mode, key_env) -> bool:
+    """Update a matching ``custom_providers`` row in place. Rows are never moved to ``providers:``
+    here: ``save_config`` restores ``${VAR}`` references only at the path they were loaded from."""
+    legacy = cfg.get("custom_providers")
+    wanted = str(base_url).strip().rstrip("/").casefold()
+    for entry in legacy if isinstance(legacy, list) else []:
+        if not isinstance(entry, dict) or str(entry.get("base_url") or "").strip().rstrip("/").casefold() != wanted:
+            continue
+        if str(entry.get("name") or name).strip().casefold() != name.casefold():
+            continue
+        if model:
+            entry["model"] = model
+            if context_length:
+                _ensure_dict_section(entry, "models")[model] = {"context_length": context_length}
+        if api_mode:
+            entry["api_mode"] = api_mode
+        elif api_mode == "":
+            entry.pop("api_mode", None)
+        if key_env:
+            entry["key_env"] = key_env
+            entry.pop("api_key", None)
+        return True
+    return False
+
+
 def _save_custom_provider(base_url, api_key="", model="", context_length=None, name=None, api_mode=None,
-                          key_env=""):
-    """Save a custom endpoint to ``custom_providers`` in config.yaml, deduplicated by base_url (an
-    existing entry gets model / context_length / api_mode updated). *key_env* set means the caller
-    already wrote the key to ``.env``; the entry references it instead of inlining the secret. A
-    literal *api_key* for a NEW entry is written to ``.env`` under the endpoint's name and the entry
-    gets ``key_env`` (#77471); a ``${VAR}`` reference is kept as given and existing entries are
-    never migrated.
+                          key_env="", provider_key="", replace=False):
+    """Save a custom endpoint to the canonical ``providers`` mapping.
+
+    An entry is reused only for the same name *and* URL. A taken name gets a ``-2`` suffix unless
+    *replace* drops the old entry, which takes its credential and headers with it. *key_env* means the caller already wrote the
+    key to ``.env``; the entry references it instead of inlining the secret.
 
     See #69449.
     """
     from hermes_cli.config import load_config, save_config
     cfg = load_config()
-    providers = cfg.get("custom_providers") or []
-    if not isinstance(providers, list):
-        providers = []
-    for entry in providers:
-        if not (isinstance(entry, dict) and entry.get("base_url", "").rstrip("/") == base_url.rstrip("/")):
-            continue
-        changed = False
-        if model and entry.get("model") != model:
-            entry["model"] = model
-            changed = True
-        if model and context_length:
-            _ensure_dict_section(entry, "models")[model] = {"context_length": context_length}
-            changed = True
-        if api_mode:
-            if entry.get("api_mode") != api_mode:
-                entry["api_mode"] = api_mode
-                changed = True
-        elif "api_mode" in entry:
-            entry.pop("api_mode", None)
-            changed = True
-        if key_env and (entry.get("key_env") != key_env or entry.get("api_key")):
-            entry["key_env"] = key_env
-            entry.pop("api_key", None)
-            changed = True
-        if changed:
-            cfg["custom_providers"] = providers
-            save_config(cfg)
-        return  # already saved, updated if needed
-
     name = name or _auto_provider_name(base_url)
-    entry = {"name": name, "base_url": base_url}
-    if api_key and not key_env:
-        from hermes_cli.config_secret_refs import endpoint_api_key_env, secret_key_env_for
-        key_env = secret_key_env_for(endpoint_api_key_env(base_url), api_key, base_url)
+    if not provider_key:
+        resolved, clashes = _resolve_provider_name(cfg, name, base_url)
+        if replace and clashes:
+            container, key, _ = clashes[0]
+            container.pop(key)
+            provider_key = key if isinstance(container, dict) else ""
+        else:
+            name = resolved
+    if _update_legacy_custom_provider(cfg, base_url, name, model, context_length, api_mode, key_env):
+        save_config(cfg)
+        return
+    from hermes_cli.providers import custom_provider_slug
+    providers = cfg.get("providers")
+    if not isinstance(providers, dict):
+        providers = {}
+    provider_key = str(provider_key or "").strip()
+    if not provider_key:
+        exact_keys = [
+            key for key, candidate in providers.items()
+            if isinstance(candidate, dict)
+            and str(candidate.get("name") or key).strip().casefold() == name.casefold()
+            and str(candidate.get("api") or candidate.get("url") or candidate.get("base_url") or "")
+            .strip().rstrip("/").casefold() == str(base_url).strip().rstrip("/").casefold()
+        ]
+        if exact_keys:
+            provider_key = exact_keys[0]
+        else:
+            slug = provider_key = custom_provider_slug(name).removeprefix("custom:")
+            suffix = 2
+            while provider_key in providers:
+                provider_key, suffix = f"{slug}-{suffix}", suffix + 1
+    entry = providers.get(provider_key)
+    if not isinstance(entry, dict):
+        entry = {}
+        if api_key and not key_env:
+            from hermes_cli.config_secret_refs import endpoint_api_key_env, secret_key_env_for
+            key_env = secret_key_env_for(endpoint_api_key_env(base_url), api_key, base_url)
+    else:
+        api_key = ""
+    providers[provider_key] = entry
+    entry["name"] = name
+    entry["api"] = base_url
+    entry.pop("base_url", None)
+    entry.pop("url", None)
     if key_env:
         entry["key_env"] = key_env
+        entry.pop("api_key", None)
     elif api_key:
         entry["api_key"] = api_key
+        entry.pop("key_env", None)
+        entry.pop("api_key_env", None)
     if model:
-        entry["model"] = model
+        entry["default_model"] = model
+        entry.pop("model", None)
     if api_mode:
-        entry["api_mode"] = api_mode
-    if model and context_length:
-        entry["models"] = {model: {"context_length": context_length}}
+        entry["transport"] = api_mode
+        entry.pop("api_mode", None)
+    elif api_mode == "":  # explicit auto-detect; None leaves the stored mode alone
+        entry.pop("transport", None)
+        entry.pop("api_mode", None)
 
-    providers.append(entry)
-    cfg["custom_providers"] = providers
+    if model and context_length:
+        _ensure_dict_section(entry, "models")[model] = {"context_length": context_length}
+
+    cfg["providers"] = providers
     save_config(cfg)
     print(f'  💾 Saved to custom providers as "{name}" (edit in config.yaml)')
+
+
+def _saved_custom_providers(cfg) -> list[tuple]:
+    """``(container, key, entry)`` for every saved endpoint, keyed and legacy."""
+    rows = []
+    keyed = cfg.get("providers")
+    if isinstance(keyed, dict):
+        rows += [(keyed, key, entry) for key, entry in keyed.items()
+                 if isinstance(entry, dict) and (entry.get("api") or entry.get("url") or entry.get("base_url"))]
+    legacy = cfg.get("custom_providers")
+    if isinstance(legacy, list):
+        rows += [(legacy, index, entry) for index, entry in enumerate(legacy)]
+    return rows
 
 
 def _remove_custom_provider(config):
     """Let the user remove a saved custom provider from config.yaml."""
     from hermes_cli.config import load_config, save_config
     cfg = load_config()
-    providers = cfg.get("custom_providers") or []
-    if not isinstance(providers, list) or not providers:
+    providers = _saved_custom_providers(cfg)
+    if not providers:
         print("No custom providers configured.")
         return
 
     print("Remove a custom provider:\n")
     choices = [
-        f"{entry.get('name', 'unnamed')} ({_short_url(entry.get('base_url', ''))})" if isinstance(entry, dict) else str(entry)
-        for entry in providers]
+        f"{entry.get('name') or key} ({_short_url(entry.get('api') or entry.get('url') or entry.get('base_url', ''))})"
+        if isinstance(entry, dict) else str(entry)
+        for _, key, entry in providers]
     choices.append("Cancel")
 
     idx = _radiolist("Select provider to remove:", list(choices))
@@ -600,10 +687,10 @@ def _remove_custom_provider(config):
         print("No change.")
         return
 
-    removed = providers.pop(idx)
-    cfg["custom_providers"] = providers
+    container, key, _ = providers[idx]
+    removed = container.pop(key)
     save_config(cfg)
-    removed_name = removed.get("name", "unnamed") if isinstance(removed, dict) else str(removed)
+    removed_name = (removed.get("name") or key) if isinstance(removed, dict) else str(removed)
     print(f'✅ Removed "{removed_name}" from custom providers.')
 
 
@@ -994,7 +1081,7 @@ def _build_provider_picker_rows(config: dict, active: str, provider_labels: dict
         _add("llamacpp", "Local models (run open models on this machine — no account or API key)", [],
              active == "llamacpp")
     ordered.append(("custom", "Custom endpoint (enter URL manually)", []))
-    if isinstance(config.get("custom_providers"), list) and config.get("custom_providers"):
+    if _saved_custom_providers(config):
         ordered.append(("remove-custom", "Remove a saved custom provider", []))
     ordered.append(("reasoning", "Reasoning effort for the current model...", []))
     ordered.append(("aux-config", "Configure auxiliary models...", []))

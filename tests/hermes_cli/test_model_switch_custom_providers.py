@@ -175,7 +175,6 @@ def test_picker_empty_native_catalog_is_not_stale_served(monkeypatch):
 
 
 
-
 def test_list_authenticated_providers_includes_custom_providers(monkeypatch):
     monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
@@ -1697,7 +1696,7 @@ def test_model_flow_named_custom_persists_discovered_models(monkeypatch):
             "api_key": "sk-test",
             "key_env": "",
             "model": "MiniMax-M3",
-            "provider_key": "",
+            "provider_key": "named-provider-7f3a",
             "discover_models": True,
             "models": {},
         },
@@ -1711,6 +1710,7 @@ def test_model_flow_named_custom_persists_discovered_models(monkeypatch):
                 "api_mode": "anthropic_messages",
                 "headers": {"X-Tenant": "dragomes"},
                 "credential_identity": "sk-test",
+                "provider_key": "named-provider-7f3a",
             },
         )
     ], (

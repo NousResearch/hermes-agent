@@ -1309,7 +1309,7 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         endpoint reappears as a ready row in the picker — matching the
         ``hermes model`` custom flow. Regression for the desktop loop where a
         keyed custom endpoint could never be configured from the GUI."""
-        from hermes_cli.config import load_config
+        from hermes_cli.config import get_compatible_custom_providers, load_config
 
         resp = self.client.post(
             "/api/model/set",
@@ -1333,7 +1333,7 @@ CONFIG_SCHEMA = ProviderConfigSchema(
 
         # Registered in custom_providers (dedup by base_url) so the picker shows a ready row; the
         # key lives in .env under the row's key_env (#77471).
-        custom = cfg.get("custom_providers") or []
+        custom = get_compatible_custom_providers(cfg)
         assert any(
             isinstance(e, dict)
             and e.get("base_url") == "https://text.example.com/v1"

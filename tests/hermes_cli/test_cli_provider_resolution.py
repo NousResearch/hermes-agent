@@ -605,7 +605,7 @@ def test_model_flow_custom_persists_selected_api_mode(monkeypatch):
     )
     monkeypatch.setattr(
         "hermes_cli.main_provider_setup._save_custom_provider",
-        lambda base_url, api_key="", model="", context_length=None, name=None, api_mode=None, key_env="": captured_provider.update(
+        lambda base_url, api_key="", model="", context_length=None, name=None, api_mode=None, key_env="", replace=False: captured_provider.update(
             {
                 "base_url": base_url,
                 "api_key": api_key,
@@ -723,9 +723,10 @@ def test_save_custom_provider_uses_provided_name(monkeypatch, tmp_path):
     monkeypatch.setattr("hermes_cli.config.save_config", _save)
 
     _save_custom_provider("http://localhost:11434/v1", name="Ollama")
-    entries = saved.get("custom_providers", [])
+    entries = saved.get("providers", {})
     assert len(entries) == 1
-    assert entries[0]["name"] == "Ollama"
+    assert entries["ollama"]["name"] == "Ollama"
+    assert entries["ollama"]["api"] == "http://localhost:11434/v1"
 
 
 def test_save_custom_provider_references_the_key_instead_of_inlining_it(monkeypatch, tmp_path):
@@ -748,12 +749,75 @@ def test_save_custom_provider_references_the_key_instead_of_inlining_it(monkeypa
         key_env="HERMES_CUSTOM_LOCALHOST_11434_API_KEY",
     )
 
-    entry = saved["custom_providers"][0]
+    entry = saved["providers"]["ollama"]
     assert entry["key_env"] == "HERMES_CUSTOM_LOCALHOST_11434_API_KEY"
     assert "api_key" not in entry
     assert "sk-secret" not in yaml.safe_dump(saved)
 
 
+def test_save_custom_provider_keeps_named_shared_url_entries_separate(monkeypatch):
+    """Named providers sharing one URL are separate config identities."""
+    from hermes_cli.main_provider_setup import _save_custom_provider
+
+    saved = {}
+    monkeypatch.setattr("hermes_cli.config.load_config", dict)
+    monkeypatch.setattr("hermes_cli.config.save_config", lambda cfg: saved.update(cfg))
+
+    _save_custom_provider("https://proxy.example/v1", model="model-a", name="Alpha")
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: saved)
+    _save_custom_provider("https://proxy.example/v1", model="model-b", name="Beta")
+
+    assert set(saved["providers"]) == {"alpha", "beta"}
+    assert saved["providers"]["alpha"]["default_model"] == "model-a"
+    assert saved["providers"]["beta"]["default_model"] == "model-b"
+
+
+def test_save_custom_provider_never_moves_a_named_entry(monkeypatch):
+    """A display name alone never moves an entry, or its key, to another URL."""
+    from hermes_cli.main_provider_setup import _save_custom_provider
+
+    saved = {}
+    config = {"providers": {
+        "endpoint-prod-7f3a": {"name": "Friendly Alpha", "api": "https://old.example/v1",
+                               "transport": "anthropic_messages", "key_env": "ALPHA_KEY",
+                               "models": {"curated": {"context_length": 8192}}},
+        "beta": {"name": "Beta", "api": "https://beta.example/v1"},
+    }}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: config)
+    monkeypatch.setattr("hermes_cli.config.save_config", lambda cfg: saved.update(cfg))
+
+    _save_custom_provider("https://new.example/v1", model="selected", name="Friendly Alpha")
+
+    assert saved["providers"]["endpoint-prod-7f3a"]["api"] == "https://old.example/v1"
+    assert saved["providers"]["friendly-alpha-2"] == {
+        "name": "Friendly Alpha-2", "api": "https://new.example/v1", "default_model": "selected",
+    }
+
+
+def test_save_custom_provider_round_trips_real_temp_config(monkeypatch, tmp_path):
+    """Exercise the real config reader/writer on a legacy row in an isolated home."""
+    import hermes_yaml as yaml
+    from hermes_cli.config import load_config
+    from hermes_cli.main_provider_setup import _save_custom_provider
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text(yaml.safe_dump({
+        "custom_providers": [{"name": "Old gateway", "base_url": "https://proxy/v1",
+                              "key_env": "PROXY_KEY", "models": {"curated": {"context_length": 4096}}}]
+    }))
+
+    _save_custom_provider("https://proxy/v1", model="curated", name="Old gateway")
+    after_first = load_config()
+    _save_custom_provider("https://proxy/v1", model="curated", name="Old gateway")
+    after_second = load_config()
+
+    assert after_first == after_second
+    assert not after_second.get("providers")
+    row = after_second["custom_providers"][0]
+    assert (row["model"], row["key_env"]) == ("curated", "PROXY_KEY")
+    assert row["models"] == {"curated": {"context_length": 4096}}
 
 
 def test_custom_endpoint_key_env_is_a_valid_posix_name_for_ip_endpoints():

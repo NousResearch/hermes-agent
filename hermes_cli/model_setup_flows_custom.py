@@ -52,6 +52,28 @@ def _report_context_length_detection(model_name: str, base_url: str, api_key: st
               f"(set model.context_length in config.yaml to override)")
 
 
+def _resolve_name_clash(name: str, base_url: str) -> tuple[str, bool] | None:
+    """``(name, replace)`` for saving *base_url*; asks when *name* already belongs to another URL.
+    None when the user cancels."""
+    from hermes_cli.config import load_config
+    from hermes_cli.main_provider_setup import _resolve_provider_name, _short_url
+    new_name, clashes = _resolve_provider_name(load_config(), name, base_url)
+    if not clashes:
+        return new_name, False
+    old = clashes[0][2]
+    title = f'"{name}" already exists ({_short_url(old.get("api") or old.get("url") or old.get("base_url") or "")}).'
+    choices = [f'Keep it and add a new entry, "{new_name}"', "Replace it (its saved key is not reused)"]
+    idx = _radiolist(title, choices)
+    if idx is None:  # no curses: numbered prompt, Enter keeps the existing entry
+        _say(title, *(f"  {i}. {choice}" for i, choice in enumerate(choices, 1)))
+        answer = _ask("Choice [1-2, Enter for 1]: ", raw=True, on_cancel="cancel")
+        idx = {"": 0, "1": 0, "2": 1}.get(answer, -1)
+    if idx < 0:
+        print("Cancelled.")
+        return None
+    return (name, True) if idx == 1 else (new_name, False)
+
+
 def _probe_custom_endpoint(effective_key: str, effective_url: str) -> tuple[dict, str]:
     """Verify a custom endpoint via ``probe_api_models`` and report; returns
     ``(probe, effective_url)`` where the URL may be the working fallback base."""
@@ -181,6 +203,10 @@ def _model_flow_custom(config):
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.")
         return
+    named = _resolve_name_clash(display_name, effective_url)  # before anything is written
+    if named is None:
+        return
+    display_name, replace_named = named
     context_length = _parse_context_length(context_length_str)
     if context_length is None and model_name:
         _report_context_length_detection(model_name, effective_url, effective_key)
@@ -245,7 +271,7 @@ def _model_flow_custom(config):
 
     # Auto-save to custom_providers so it appears in the menu next time
     _save_custom_provider(effective_url, effective_key, model_name or "", context_length=context_length,
-                          name=display_name, api_mode=api_mode, key_env=custom_key_env)
+                          name=display_name, api_mode=api_mode or "", key_env=custom_key_env, replace=replace_named)
     if shared_key_envs:  # e.g. a providers.<name> row for this endpoint, still on a variable it shares
         from hermes_cli.config import load_config, save_config
         from hermes_cli.config_secret_refs import repoint_endpoint_key_env
@@ -330,7 +356,8 @@ def _discover_named_custom_models(provider_info: dict, api_key: str, configured_
             from hermes_cli.model_switch_providers import _entry_credentials, _save_discovered_models_to_config
             _save_discovered_models_to_config(
                 base_url, live_models, api_mode=api_mode, headers=extra_headers or None,
-                credential_identity=_entry_credentials(provider_info, "key_env", "api_key_env")[2])
+                credential_identity=_entry_credentials(provider_info, "key_env", "api_key_env")[2],
+                provider_key=str(provider_info.get("provider_key") or ""))
     return models, native_catalog_empty
 
 
@@ -478,6 +505,6 @@ def _model_flow_named_custom(config, provider_info):
             save_config(cfg)
     else:
         # Save model name to the custom_providers entry for next time
-        _save_custom_provider(base_url, config_api_key, model_name, api_mode=api_mode)
+        _save_custom_provider(base_url, config_api_key, model_name, name=name, api_mode=api_mode)
 
     _say(f"\n✅ Model set to: {model_name}", f"   Provider: {name} ({base_url})")

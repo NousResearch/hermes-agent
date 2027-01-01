@@ -94,9 +94,10 @@ def test_dashboard_main_custom_endpoint_stores_a_reference(home, monkeypatch):
     _apply_model_assignment_sync("main", "custom", "m", "", "https://llm.example.com:8443/v1", SECRET)
 
     _assert_secret_only_in_env(home)
+    from hermes_cli.config import get_compatible_custom_providers
     cfg = load_config()
     assert cfg["model"]["api_key"] == SECRET
-    row = next(e for e in cfg["custom_providers"] if e["base_url"] == "https://llm.example.com:8443/v1")
+    row = next(e for e in get_compatible_custom_providers(cfg) if e["base_url"] == "https://llm.example.com:8443/v1")
     assert row["key_env"].startswith("HERMES_CUSTOM_LLM_EXAMPLE_COM_8443_") and "api_key" not in row
     assert cfg["model"]["api_key"] == SECRET and f"${{{row['key_env']}}}" in _config_text(home)
     assert resolve_runtime_provider(requested="custom")["api_key"] == SECRET
@@ -134,7 +135,8 @@ def test_new_custom_provider_entry_stores_key_env(home):
     _save_custom_provider("https://llm.example.com/v1", SECRET, "m", name="Example")
 
     _assert_secret_only_in_env(home)
-    entry = load_config()["custom_providers"][0]
+    from hermes_cli.config import get_compatible_custom_providers
+    entry = get_compatible_custom_providers(load_config())[0]
     assert entry["key_env"].startswith("HERMES_CUSTOM_LLM_EXAMPLE_COM_") and "api_key" not in entry
     assert resolve_runtime_provider(requested="custom:example")["api_key"] == SECRET
 
@@ -171,7 +173,8 @@ def test_endpoints_whose_slugs_coincide_each_resolve_their_own_key(home, first, 
     _save_custom_provider(first, "KEY-FIRST", "m1", name="First")
     _save_custom_provider(second, "KEY-SECOND", "m2", name="Second")
 
-    rows = {r["base_url"]: r for r in load_config()["custom_providers"]}
+    from hermes_cli.config import get_compatible_custom_providers
+    rows = {r["base_url"]: r for r in get_compatible_custom_providers(load_config())}
     assert rows[first]["key_env"] != rows[second]["key_env"]
     assert resolve_runtime_provider(requested="custom:first")["api_key"] == "KEY-FIRST"
     assert resolve_runtime_provider(requested="custom:second")["api_key"] == "KEY-SECOND"
@@ -185,9 +188,7 @@ def test_provider_name_never_shares_an_endpoint_variable(home):
     from hermes_cli.runtime_provider import resolve_runtime_provider
 
     _save_custom_provider("https://my.host.com/v1", "KEY-HOST", "m", name="Host")
-    (home / "config.yaml").write_text(
-        (home / "config.yaml").read_text(encoding="utf-8")
-        + "providers:\n  my_host_com:\n    base_url: https://other.example/v1\n", encoding="utf-8")
+    set_config_value("providers.my_host_com.base_url", "https://other.example/v1")
     set_config_value("providers.my_host_com.api_key", "KEY-NAMED")
 
     assert load_config()["providers"]["my_host_com"]["api_key"] == "KEY-NAMED"
@@ -263,7 +264,8 @@ def test_dashboard_main_save_for_a_known_endpoint_reuses_the_row_variable(home, 
         "hermes_cli.models_validate.validate_requested_model",
         lambda *a, **k: {"accepted": True, "persist": True, "recognized": True, "message": None})
     _save_custom_provider("https://llm.example.com/v1", "old-key", "m", name="Example")
-    row_env = load_config()["custom_providers"][0]["key_env"]
+    from hermes_cli.config import get_compatible_custom_providers
+    row_env = get_compatible_custom_providers(load_config())[0]["key_env"]
 
     _apply_model_assignment_sync("main", "custom", "m", "", "https://llm.example.com/v1", "new-key")
 

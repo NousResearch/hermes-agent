@@ -14,6 +14,7 @@ import time
 
 import pytest
 
+import hermes_cli.inventory as inv
 import hermes_cli.models_pricing as mp
 
 
@@ -29,6 +30,11 @@ def _isolated_disk_cache(tmp_path, monkeypatch):
     mp._pricing_cache_retry_after.clear()
     mp._disk_cache_checked.clear()
     mp._pricing_provider_cache_keys.clear()
+
+
+# Captured before the autouse fixture patches it: the home-scoping test needs the
+# real resolver (it must follow get_hermes_home(), not the fixture's tmp file).
+_REAL_DISK_CACHE_PATH = mp._disk_cache_path
 
 
 def _restart_process_caches() -> None:
@@ -154,3 +160,121 @@ def test_deepinfra_picker_read_finds_the_persisted_catalog_after_a_restart(monke
     _restart_process_caches()
 
     assert mp.get_pricing_for_provider("deepinfra", cached_only=True) == catalog
+
+
+def test_kilocode_picker_read_finds_the_persisted_catalog_after_a_restart(monkeypatch):
+    """KiloCode's cold read resolves its static scope itself, like the other static
+    providers, instead of depending on the process-local key map."""
+    monkeypatch.setenv("KILOCODE_BASE_URL", "https://kilo.example.test/v1")
+    key = mp._kilo_pricing_scope()
+    assert key == "https://kilo.example.test"
+    catalog = {"kilo/model": {"prompt": "0.000001", "completion": "0"}}
+    mp._cache_catalog(key, catalog)
+
+    _restart_process_caches()
+
+    assert mp.get_pricing_for_provider("kilocode", cached_only=True) == catalog
+
+
+def test_one_profile_s_disk_miss_does_not_suppress_another_profile_s_lookup(monkeypatch, tmp_path):
+    """The disk one-shot set is keyed on the Hermes home: the backend multiplexes
+    profiles, so one profile's miss must not suppress another profile's lookup of
+    the same key."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    # The autouse fixture points _disk_cache_path at a shared tmp file; the real
+    # resolver (which follows get_hermes_home()) is the whole point of this test.
+    monkeypatch.setattr(mp, "_disk_cache_path", _REAL_DISK_CACHE_PATH)
+
+    key = mp._OPENROUTER_PRICING_BASE
+    catalog_a = {"a/model": {"prompt": "1", "completion": "1"}}
+    token_a = set_hermes_home_override(str(tmp_path / "home-a"))
+    try:
+        mp._cache_catalog(key, catalog_a)
+        # Restart-cold memory (the one-shot set is deliberately left alone throughout).
+        mp._pricing_cache.clear()
+        mp._pricing_cache_retry_after.clear()
+
+        token_b = set_hermes_home_override(str(tmp_path / "home-b"))
+        try:
+            # Home B holds nothing: this miss is recorded for (home B, key) only.
+            assert mp._cached_catalog(key) is None
+        finally:
+            reset_hermes_home_override(token_b)
+
+        # Back under home A: its lookup still happens despite home B's recorded miss.
+        assert mp._cached_catalog(key) == catalog_a
+    finally:
+        reset_hermes_home_override(token_a)
+        mp._pricing_cache.clear()
+        mp._pricing_cache_retry_after.clear()
+
+
+def test_cold_picker_payload_prices_restart_warmed_rows_and_keeps_cold_nous_entitlement_fail_closed(monkeypatch):
+    """End to end through the real picker payload: rows price from what the previous
+    process persisted (openrouter, kilocode), while a cold Nous entitlement keeps that
+    row locked — prices and tier unknown must never render fail-open."""
+    base = "https://inference.example.test"
+    _login(monkeypatch, "sk-test", base)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    monkeypatch.setenv("KILOCODE_BASE_URL", "https://kilo.example.test/v1")
+
+    # What the previous process persisted, under the keys the real lookups resolve.
+    mp._cache_catalog(
+        base + mp._pricing_auth_fingerprint("sk-test"),
+        {"nous/paid": {"prompt": "0.000002", "completion": "0.00001"},
+         "nous/free": {"prompt": "0", "completion": "0"}},
+        ttl_seconds=300.0,
+    )
+    mp._cache_catalog(
+        mp._OPENROUTER_PRICING_BASE,
+        {"vendor/paid": {"prompt": "0.000001", "completion": "0"},
+         "vendor/free": {"prompt": "0", "completion": "0"}},
+    )
+    mp._cache_catalog(mp._kilo_pricing_scope(), {"kilo/model": {"prompt": "0", "completion": "0"}})
+
+    rows = [
+        {"slug": "nous", "name": "Nous", "models": ["nous/paid", "nous/free"], "total_models": 2,
+         "is_current": True, "is_user_defined": False, "source": "built-in"},
+        {"slug": "openrouter", "name": "OpenRouter", "models": ["vendor/paid", "vendor/free"], "total_models": 2,
+         "is_current": False, "is_user_defined": False, "source": "built-in"},
+        {"slug": "kilocode", "name": "Kilo Code", "models": ["kilo/model"], "total_models": 1,
+         "is_current": False, "is_user_defined": False, "source": "built-in"},
+    ]
+    monkeypatch.setattr("hermes_cli.model_switch.list_authenticated_providers", lambda **_kwargs: rows)
+    monkeypatch.setattr(inv, "_moa_provider_row", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(inv, "_apply_capabilities", lambda _rows, **_kwargs: None)
+    monkeypatch.setattr(inv, "_apply_featured", lambda _rows, **_kwargs: None)
+    monkeypatch.setattr(inv, "_strip_aggregator_overlaps", lambda _rows: None)
+    monkeypatch.setattr(inv, "_pricing_prewarm_threads", {})
+    monkeypatch.setattr(inv, "_prewarm_pricing_async", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("hermes_cli.models.get_cached_nous_free_tier", lambda: None)
+    monkeypatch.setattr(
+        "hermes_cli.models.partition_nous_models_by_tier",
+        lambda ids, _pricing, _free_tier: (list(ids), []),
+    )
+
+    _restart_process_caches()
+
+    payload = inv.build_model_options_payload(
+        inv.ConfigContext(
+            current_provider="nous",
+            current_model="nous/paid",
+            current_base_url="",
+            user_providers={},
+            custom_providers=[],
+        )
+    )
+    by_slug = {row.get("slug"): row for row in payload["providers"]}
+
+    openrouter = by_slug["openrouter"]
+    assert openrouter["pricing"]["vendor/paid"]["input"] == "$1.00"
+    assert openrouter["pricing"]["vendor/free"]["free"] is True
+
+    kilocode = by_slug["kilocode"]
+    assert kilocode["pricing"]["kilo/model"]["free"] is True
+
+    nous = by_slug["nous"]
+    assert nous["free_tier_pending"] is True
+    assert nous["unavailable_models"] == ["nous/paid", "nous/free"]
+    assert "pricing" not in nous

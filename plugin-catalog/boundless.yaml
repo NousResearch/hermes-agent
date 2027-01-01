@@ -2,7 +2,7 @@ name: boundless
 title: Boundless
 repo: https://github.com/boundless-xyz/hermes-boundless
 sha: af23bb2648b6a689f06547ae784b76392afe0e0f
-description: "Boundless inference as Hermes model providers, one per region: `boundless` (US, https://api.inference.boundless.network/v1) and `boundless-eu` (EU, https://api.eu.inference.boundless.network/v1), grouped in the provider picker. Open-weight models (including abliterated variants) and frontier models, with a live model list filtered to what your key can use and context windows from the public Boundless catalog. Submitted by Boundless, the operator of the service. Disclosure — Hermes sends prompts, images, tool schemas and results to the selected US or EU Boundless gateway and bills that account. Model discovery sends the regional key to the gateway and separately fetches public metadata without a key, cached for an hour. BOUNDLESS_BASE_URL or BOUNDLESS_EU_BASE_URL redirects API traffic; BOUNDLESS_CONSOLE or BOUNDLESS_EU_CONSOLE changes the public catalog. Boundless reports no retention for open models; frontier providers may retain data."
+description: "The best open models, unlimited in Hermes. Kimi K3.1 Pro, GLM-5.3 and DeepSeek V4.1 with 1M context and Zero Data Retention. One flat price from $199 a month, or pay per token. Doing security work? Apply for the abliterated/cyber versions that don't hold back. One key, and new models show up on their own. Disclosure — prompts go to Boundless's US or EU gateway and are billed to your account. Unlimited and the full lineup are US only. Claude and GPT are pay per token, and their providers may keep data."
 maintainer: Boundless (boundless-xyz)
 tier: community
 category: models

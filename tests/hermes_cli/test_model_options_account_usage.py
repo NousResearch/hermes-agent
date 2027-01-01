@@ -26,7 +26,7 @@ def test_picker_reads_cached_usage_and_refreshes_without_waiting(monkeypatch):
     release, called, answered = threading.Event(), threading.Event(), threading.Event()
     answers = iter([_snapshot(92.0)])
 
-    def slow_usage_api(_base_url, _api_key):
+    def slow_usage_api(_base_url, _api_key, _attempt):
         called.set()
         release.wait(30)
         answered.set()

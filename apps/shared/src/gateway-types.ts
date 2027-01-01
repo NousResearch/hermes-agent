@@ -1,6 +1,7 @@
 /** Typed results and events of the gateway's JSON-RPC methods, as a client reads them. */
 import type { UsageModelData } from './billing-types.js'
 import type {
+  ApprovalJob,
   ConnectionRequestPayload,
   GatewayEvent,
   GatewayEventMap,
@@ -18,6 +19,7 @@ export interface SessionInfo extends SessionLiveInfo {
   execution_epoch?: string
   execution_generation?: number
   execution_state?: string
+  queue_held?: boolean | null
   install_warning?: string
   pending_submissions?: Array<{
     admission_id: string
@@ -52,10 +54,18 @@ export interface CanonicalSharedPrompt {
 
 export interface CanonicalApprovalPrompt extends CanonicalSharedPrompt {
   allow_permanent?: boolean
+  /** The card to draw (`gateway/session_pending_controls.py` copies the approval `kind`); absent = command. */
+  approval_kind?: string
   choices?: string[]
   command?: string
   description?: string
+  /** A batched schedule card's jobs; the answer's `include` names the ones kept (absent = all). */
+  jobs?: ApprovalJob[]
+  /** A job Hermes suggested: a message typed over the card is sent instead of answering it; absent = required. */
+  optional?: boolean
   smart_denied?: boolean
+  /** Which policy asked and what the chat's and profile's saved choices already cover. */
+  why?: string
 }
 
 export interface CanonicalClarifyPrompt extends CanonicalSharedPrompt {
@@ -70,7 +80,8 @@ export interface CanonicalClarifyPrompt extends CanonicalSharedPrompt {
  *  declare (it has no server→client prompt frames; controls ride the event stream). */
 export interface CanonicalGatewayEventMap {
   'approval.request': CanonicalApprovalPrompt
-  'approval.settled': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'>
+  /** `reason` names how the wait ended (`timeout`, `resolved`, ...); older gateways send none. */
+  'approval.settled': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'> & { reason?: string }
   'clarify.request': CanonicalClarifyPrompt
   'clarify.settled': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'>
 }
@@ -98,7 +109,12 @@ export interface GatewayCompletionItem {
 export interface CommandsCatalogResponse {
   canon?: Record<string, string>
   categories?: SlashCategory[]
+  /** Registry commands (every name and alias): `slash_exec` false = the shared gateway's slash.exec refuses it. */
+  commands?: Record<string, { slash_exec?: boolean | null }>
   pairs?: [string, string][]
+  /** `/old` (lowercase, hyphen spelling) -> the localized notice naming its replacement. Retired
+   *  names are absent from `pairs`/`canon`; a client answers them with the notice and runs nothing. */
+  retired?: Record<string, string>
   skill_count?: number
   sub?: Record<string, string[]>
   warning?: string
@@ -110,6 +126,7 @@ export interface CompletionResponse {
 }
 
 export interface SlashExecResponse {
+  attachments_used?: boolean | null
   output?: string
   warning?: string
 }
@@ -141,6 +158,10 @@ export interface ConfigDisplayConfig {
   battery?: boolean
   bell_on_complete?: boolean
   bell_on_prompt?: boolean
+  /** OSC 7577 Program Resume reports (default on). */
+  program_resume?: boolean
+  /** OSC 7501 Program Status reports (default on). */
+  program_status?: boolean
   busy_input_mode?: string
   details_mode?: string
   /** Focus view (/focus) — display-only reduced-output mode. */
@@ -152,7 +173,6 @@ export interface ConfigDisplayConfig {
   language?: string
   mouse_tracking?: boolean | null | number | string
   sections?: Record<string, string>
-  show_cost?: boolean
   show_reasoning?: boolean
   /** CLI/TUI status-bar field visibility filter (shared with the classic
    *  CLI bar — see display.status_bar.fields in configuration docs).
@@ -190,6 +210,7 @@ export interface ConfigVoiceConfig {
   // Callers must normalize/validate at runtime.
   record_key?: unknown
   submit_mode?: unknown
+  auto_tts?: unknown
 }
 
 export interface ConfigApprovalsConfig {
@@ -410,6 +431,8 @@ export interface PromptSubmitResponse {
   target_profile_home?: string
   outcome?: string | null
   ok?: boolean
+  /** Set when an isolated compute host runs the turn (it writes the session row itself, later). */
+  turn_isolation?: boolean
   /** Set when the submitted text was a bare voice stop phrase consumed
    *  server-side to end the voice chat instead of starting a turn. */
   voice_stopped?: boolean
@@ -496,6 +519,8 @@ export interface VoiceRecordResponse {
 export interface WakeStartResponse {
   enabled_persisted?: boolean
   hint?: string
+  /** Started, but `wake_word.enabled: true` could not be written: why. */
+  persist_error?: null | string
   owner_surface?: null | string
   phrase?: string
   provider?: string
@@ -515,6 +540,8 @@ export interface WakeStatusResponse {
   available?: boolean
   /** Config truth (wake_word.enabled). */
   enabled?: boolean
+  /** Armed, but the engine fails on every frame (see `hint`). */
+  engine_error?: string
   hint?: string
   listening?: boolean
   owned_by_caller?: boolean
@@ -540,15 +567,6 @@ export interface SessionExportResponse {
   content: string
   filename?: string
   format: string
-}
-
-export interface ReloadMcpResponse {
-  status?: string
-  message?: string
-  /** The mcp_rev the server actually loaded (re-hashed after discovery).
-   *  The client records THIS as its accepted revision, not the one it
-   *  requested — a reload that raced a config edit reports the newer rev. */
-  loaded_rev?: string
 }
 
 export interface ReloadEnvResponse {

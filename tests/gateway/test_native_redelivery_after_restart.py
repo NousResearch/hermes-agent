@@ -71,7 +71,6 @@ async def _admitted_before_crash(runner, adapter, *, started, **event_fields):
     from gateway.session_authority import initialize_session_authority
     from gateway.session_ingress_context import native_callback
     from hermes_constants import get_hermes_home
-    from hermes_state_runtime import claim_session_input
     source = adapter.build_source(chat_id='42', chat_type='dm', user_id='42', thread_id='T1')
     first = await initialize_session_authority(runner, profile_id=str(get_hermes_home()), instance_id='before-crash')
     first._schedule = lambda ref: None  # the crash: its drain never ran
@@ -80,7 +79,7 @@ async def _admitted_before_crash(runner, adapter, *, started, **event_fields):
     with native_callback(runner, original, get_hermes_home()):
         receipt = await first.admit_native(original)
     if started:
-        claim_session_input(first.db, epoch=first.epoch, session_id=receipt.ref.session_id)
+        first.persistence.admissions.claim(epoch=first.epoch, session_id=receipt.ref.session_id)
     return source, receipt
 
 
@@ -98,7 +97,7 @@ async def _restart(runner):
 @pytest.mark.parametrize('rehydrated', [False, True], ids=['arrival-time', 'arrival-time-and-thread-context'])
 async def test_redelivery_after_restart_is_answered_once_not_refused(tmp_path, monkeypatch, rehydrated):
     from gateway.platforms.event import MessageEvent
-    from hermes_state_runtime import list_session_admissions
+    from gateway.session_authority import admission_row
     runner, adapter, sent, calls = await _gateway(tmp_path, monkeypatch)
     source, receipt = await _admitted_before_crash(runner, adapter, started=False)
     try:
@@ -109,7 +108,8 @@ async def test_redelivery_after_restart_is_answered_once_not_refused(tmp_path, m
             text='hello', source=source, message_id=MESSAGE_ID,
             channel_context='[thread history fetched after the restart]' if rehydrated else None))
         await _settled(adapter, sent, calls, want=lambda: 'the answer' in sent)
-        rows = list_session_admissions(second.db, session_id=receipt.ref.session_id, pending_only=False)
+        rows = [admission_row(row) for row in second.persistence.admissions.list(
+            session_id=receipt.ref.session_id, pending_only=False)]
     finally:
         runner.session_store.close_all_db_handles()
     replies = [text for text in sent if 'home channel' not in text]  # the first-contact /sethome tip is not a reply
@@ -119,23 +119,69 @@ async def test_redelivery_after_restart_is_answered_once_not_refused(tmp_path, m
 
 
 @pytest.mark.asyncio
-async def test_redelivery_of_a_turn_lost_mid_run_tells_the_chat_it_is_paused(tmp_path, monkeypatch):
-    """Killed mid-turn: the turn is ``unknown`` and never replayed (GW-10). The redelivery is that
-    admission, so the chat gets the pause notice naming the way out, not a generic refusal."""
+async def test_redelivery_of_a_turn_lost_mid_run_is_told_once_and_never_paused(tmp_path, monkeypatch):
+    """Killed mid-turn: the turn is never replayed (GW-10). The redelivery is that admission, a chat
+    message: it settles interrupted and the chat is told once, never paused (#164405)."""
     from gateway.platforms.event import MessageEvent
-    from hermes_state_runtime import list_session_admissions
+    from gateway.session_authority import admission_row
     runner, adapter, sent, calls = await _gateway(tmp_path, monkeypatch)
     source, receipt = await _admitted_before_crash(runner, adapter, started=True)
     try:
         second = await _restart(runner)
         await adapter.handle_message(MessageEvent(text='hello', source=source, message_id=MESSAGE_ID))
         await _settled(adapter, sent, calls, want=lambda: bool(sent))
-        rows = list_session_admissions(second.db, session_id=receipt.ref.session_id, pending_only=False)
+        rows = [admission_row(row) for row in second.persistence.admissions.list(
+            session_id=receipt.ref.session_id, pending_only=False)]
     finally:
         runner.session_store.close_all_db_handles()
     assert calls == [], 'a turn lost mid-run is never replayed'
-    assert [row['status'] for row in rows] == ['unknown']
-    assert len(sent) == 1 and 'paused' in sent[0] and '/discard' in sent[0], sent
+    # The lost chat turn settles at recovery and the chat is told (#164405); the redelivery adds nothing.
+    assert [(row['status'], row['outcome']) for row in rows] == [('terminal', 'interrupted')]
+    assert len(sent) == 1 and 'not be run again' in sent[0], sent
+    assert not [text for text in sent if '/discard' in text], sent
+
+
+@pytest.mark.asyncio
+async def test_a_drain_refused_by_a_turn_boot_already_settled_runs_the_follower(tmp_path, monkeypatch):
+    """The drain is refused ``unknown_execution`` by the lost turn; boot (with the redelivery) settles
+    it before the drain looks again. That refusal is stale: the drain re-reads and claims, so the
+    follower runs and the chat is never told to /discard (#164405)."""
+    import sys
+    from gateway.platforms.event import MessageEvent
+    from gateway.run_runtime import recover_profile_native_sessions
+    from gateway.session_authority import admission_row, initialize_session_authority
+    runner, adapter, sent, calls = await _gateway(tmp_path, monkeypatch)
+    source, receipt = await _admitted_before_crash(runner, adapter, started=True)
+    sid = receipt.ref.session_id
+    try:
+        booted = await initialize_session_authority(runner, profile_id=str(tmp_path), instance_id='booted')
+        _wire(runner, adapter)
+        hop, parked, release = asyncio.to_thread, asyncio.Event(), asyncio.Event()
+
+        async def drain_reads_late(func, *args, **kwargs):
+            # The live drain, refused by the lost turn, yields before it reads the session's rows.
+            caller = sys._getframe(1).f_code.co_name, sys._getframe(2).f_code.co_name
+            drain = ('_claim_with_retry', 'unknown_refusal_cleared')
+            if caller[0] == 'settle_unattended_unknown' and caller[1] in drain and not parked.is_set():
+                parked.set()
+                await asyncio.wait_for(release.wait(), 8)
+            return await hop(func, *args, **kwargs)
+        monkeypatch.setattr(asyncio, 'to_thread', drain_reads_late)
+        await adapter.handle_message(MessageEvent(text='FOLLOWUP', source=source, message_id='new inbound'))
+        await asyncio.wait_for(parked.wait(), 8)
+        await asyncio.gather(recover_profile_native_sessions(runner, booted),
+                             adapter._message_handler(MessageEvent(text='hello', source=source, message_id=MESSAGE_ID)))
+        await asyncio.gather(*getattr(booted, 'lost_turn_notices', ()))
+        release.set()
+        await asyncio.wait_for(booted.sessions[sid].task, 8)
+        await _settled(adapter, sent, calls, want=lambda: 'the answer' in sent)
+        rows = [admission_row(row) for row in booted.persistence.admissions.list(session_id=sid, pending_only=False)]
+    finally:
+        runner.session_store.close_all_db_handles()
+    assert calls == ['FOLLOWUP'], 'the follower runs; the lost turn is never replayed'
+    assert [(row['status'], row['outcome']) for row in rows] == [('terminal', 'interrupted'), ('terminal', 'completed')]
+    assert not [text for text in sent if '/discard' in text], sent
+    assert len([text for text in sent if 'not be run again' in text]) == 1 and 'the answer' in sent, sent
 
 
 @pytest.mark.asyncio
@@ -143,7 +189,7 @@ async def test_changed_content_under_an_admitted_id_still_conflicts_and_says_so(
     """Exactly-once is unchanged: other user content under the same provider id is not this
     admission. It is still refused, and the chat is told why instead of a generic turn error."""
     from gateway.platforms.event import MessageEvent
-    from hermes_state_runtime import list_session_admissions
+    from gateway.session_authority import admission_row
     runner, adapter, sent, calls = await _gateway(tmp_path, monkeypatch)
     source, receipt = await _admitted_before_crash(runner, adapter, started=False)
     try:
@@ -151,7 +197,8 @@ async def test_changed_content_under_an_admitted_id_still_conflicts_and_says_so(
         await _settled(adapter, sent, calls, want=lambda: 'the answer' in sent)  # the committed row runs
         await adapter.handle_message(MessageEvent(text='a different message', source=source, message_id=MESSAGE_ID))
         await _settled(adapter, sent, calls, want=lambda: len(sent) >= 2)
-        rows = list_session_admissions(second.db, session_id=receipt.ref.session_id, pending_only=False)
+        rows = [admission_row(row) for row in second.persistence.admissions.list(
+            session_id=receipt.ref.session_id, pending_only=False)]
     finally:
         runner.session_store.close_all_db_handles()
     assert calls == ['hello']

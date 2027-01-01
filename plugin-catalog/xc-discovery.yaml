@@ -1,0 +1,20 @@
+name: xc-discovery
+title: X COLLECTOR — Solana Rent Discovery
+repo: https://github.com/MDD-MSCH/xc-discovery
+sha: c4868eb060a7d358ac4fff4ffbc4b867f6950c5e
+version: "0.2.1"
+description: "Check a public Solana address for recoverable rent from empty token accounts and excess deposits. Includes the solana-rent-recovery skill and /xc-scan in the personal CLI. Shows gross SOL before fees. No wallet keys, signing or transactions. Disclosure — made by Golden Hour Labs, which runs the X COLLECTOR service this plugin uses and charges a 3% fee, plus network fees, if you recover funds on its website. A scan you confirm sends one public Solana address to x-collector.goldenhourlabs.tech, which also sees your IP address and limits anonymous scans (normally 2 per 24 hours per IP). The bundled skill can also have the agent run a small Python script that reads the service's status and pricing from the same site. No wallet connection, private keys, signing or transactions. Results are estimates before fees."
+maintainer: MDD-MSCH
+tier: community
+category: tools
+requires_hermes: ">=1.0.7"
+docs_url: https://github.com/MDD-MSCH/xc-discovery#readme
+readme: true
+screenshots:
+  - https://raw.githubusercontent.com/MDD-MSCH/xc-discovery/c4868eb060a7d358ac4fff4ffbc4b867f6950c5e/docs/confirmation.png
+platforms: [linux, macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

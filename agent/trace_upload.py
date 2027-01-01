@@ -15,6 +15,9 @@ import uuid
 from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Tuple
 
+from hermes_platform.resolver.git import inspect_git
+from session_rules.session_files import session_file_stem
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_DATASET_NAME = "hermes-traces"
@@ -109,7 +112,7 @@ def _tool_calls_to_blocks(tool_calls: Any, redact: bool) -> list[dict[str, Any]]
 
 
 def _git_branch(cwd: str) -> str:
-    if not cwd:
+    if not cwd or not inspect_git(cwd=cwd).usable:
         return ""
     try:
         import subprocess
@@ -213,7 +216,7 @@ def _do_upload(
     except Exception as e:
         logger.warning("HF create_repo failed for %s: %s", repo_id, e)
         return f"Could not create/access dataset {repo_id}: {e}"
-    path_in_repo = f"sessions/{session_id}.jsonl"
+    path_in_repo = f"sessions/{session_file_stem(session_id)}.jsonl"
     try:
         api.upload_file(path_or_fileobj=jsonl.encode("utf-8"), path_in_repo=path_in_repo, repo_id=repo_id,
                         repo_type="dataset", commit_message=f"add session trace {session_id}")
@@ -225,16 +228,20 @@ def _do_upload(
 
 
 def load_session_messages(session_id: str, db_path=None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """``(messages, meta)`` from SQLite; ``meta`` is ``{}`` when the session row is missing (a live, untitled
-    session may still have messages)."""
-    from hermes_state_registry import acquire, release_or_close
-    db = acquire(db_path or None)
+    """``(messages, meta)`` from the session store; ``meta`` carries the session's ``model`` and is ``{}`` when the
+    session row is missing (a live, untitled session may still have messages)."""
+    from pathlib import Path
+
+    from persistence_assembly import open_persistence, profile_scope
+
+    persistence = open_persistence(profile_scope(home=Path(db_path).parent) if db_path else profile_scope())
     try:
-        resolved = db.resolve_session_id(session_id) or session_id
-        meta = db.get_session(resolved) or {}
-        return db.get_messages_as_conversation(resolved), meta
+        resolved = persistence.sessions.resolve_id(session_id) or session_id
+        record = persistence.sessions.get(resolved)
+        messages = [m.as_openai_message() for m in persistence.messages.read_conversation(resolved)]
+        return messages, {"model": record.model} if record is not None else {}
     finally:
-        release_or_close(db)
+        persistence.close()
 
 
 def upload_session_trace(

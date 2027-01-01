@@ -1,4 +1,4 @@
-import { randomUuid } from '@hermes/shared'
+import { LOCAL_CONNECTION_ID, randomUuid } from '@hermes/shared'
 
 import type { HermesApiRequest } from '@/global'
 import { dismissNotification } from '@/store/notifications'
@@ -181,11 +181,31 @@ export function announceWebappWindow(): void {
   channel.close()
 }
 
+/**
+ * Canonical cross-connection identity for a session pop-out, notification tag, or
+ * peer-sync ping: two gateways (or two profiles on one gateway) can hold the
+ * same stored session id without colliding.
+ */
+export function sessionWindowKey({
+  connectionId,
+  profile,
+  sessionId
+}: {
+  connectionId?: null | string
+  profile?: null | string
+  sessionId: string
+}): string {
+  const conn = connectionId?.trim() || LOCAL_CONNECTION_ID
+  const prof = profile?.trim() || 'default'
+
+  return JSON.stringify([conn, prof, sessionId.trim()])
+}
+
 /** The secondary-window URL showing one session, or null for an empty session id. */
 export function sessionWindowTarget(
   currentHref: string,
   sessionId: string,
-  opts?: { profile?: null | string; watch?: boolean }
+  opts?: { connectionId?: null | string; profile?: null | string; watch?: boolean }
 ): URL | null {
   const id = sessionId.trim()
 
@@ -193,12 +213,25 @@ export function sessionWindowTarget(
   const target = new URL(currentHref)
   target.searchParams.set('win', 'secondary')
 
+  const connectionId = opts?.connectionId?.trim() || ''
+  const relayed = Boolean(connectionId && connectionId !== LOCAL_CONNECTION_ID)
+
+  if (relayed) {
+    target.searchParams.set('connectionId', connectionId)
+  } else {
+    target.searchParams.delete('connectionId')
+  }
+
   // Written out even for Default: without `?profile=` the window boots on
-  // this origin's saved default, which may be another profile.
+  // this origin's saved default, which may be another profile. When targeting
+  // another gateway without an explicit profile, drop any stale local profile
+  // from the opener's URL so the relayed gateway boots on its own default.
   const profile = opts?.profile?.trim()
 
   if (profile) {
     target.searchParams.set('profile', profile)
+  } else if (relayed) {
+    target.searchParams.delete('profile')
   }
 
   if (opts?.watch) {

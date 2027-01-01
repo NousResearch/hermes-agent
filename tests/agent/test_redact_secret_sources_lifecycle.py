@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -80,6 +81,77 @@ def _source(monkeypatch, pulls):
 
     monkeypatch.setattr(reg_module, "apply_all", _apply_all)
     monkeypatch.setattr(reg_module, "enabled_source_names", lambda _cfg, _home: frozenset({"cmd"}))
+
+
+@pytest.mark.parametrize("config", ["", "secrets:\n  command:\n    enabled: false\n"])
+def test_failed_refresh_keeps_only_live_skipped_values_masked(tmp_path, monkeypatch, config):
+    home = _home(tmp_path, "a", "secrets:\n  command:\n    enabled: true\n")
+    other = "another4Opaque8Value"
+    monkeypatch.setenv("VENDOR_TOKEN", OPAQUE)
+    monkeypatch.setenv("OTHER_TOKEN", other)
+    pulls = [FetchResult(secrets={"VENDOR_TOKEN": "unused", "OTHER_TOKEN": "unused"}),
+             FetchResult(error="unavailable")]
+    monkeypatch.setattr(reg_module, "_fetch_with_timeout", lambda *_: pulls.pop(0))
+    env_loader._apply_external_secret_sources(home)
+    assert env_loader.get_secret_source_values(home) == {"VENDOR_TOKEN": OPAQUE, "OTHER_TOKEN": other}
+    with _profile(home):
+        assert OPAQUE not in redact_sensitive_text(OPAQUE)
+        assert other not in redact_sensitive_text(other)
+
+    monkeypatch.setenv("OTHER_TOKEN", "replacement")
+    env_loader.reset_secret_source_cache(home)
+    env_loader._apply_external_secret_sources(home)
+    assert not pulls
+    assert env_loader.get_secret_source_values(home) == {}
+    with _profile(home):
+        assert OPAQUE not in redact_sensitive_text(OPAQUE)
+        assert redact_sensitive_text(other) == other
+
+    (home / "config.yaml").write_text(config, encoding="utf-8")
+    env_loader.reset_secret_source_cache(home)
+    env_loader._apply_external_secret_sources(home)
+    assert os.environ["VENDOR_TOKEN"] == OPAQUE
+    with _profile(home):
+        assert redact_sensitive_text(OPAQUE) == OPAQUE
+
+
+def test_overlapping_failed_refreshes_keep_a_skipped_value_masked(tmp_path, monkeypatch):
+    home = _home(tmp_path, "a")
+    home_key = env_loader.hermes_home_key(home)
+    monkeypatch.setenv("VENDOR_TOKEN", OPAQUE)
+    failed = [SourceReport(name="cmd", label="cmd", result=FetchResult(error="unavailable"))]
+    a_took_record, b_at_publish, a_done = threading.Event(), threading.Event(), threading.Event()
+    first = threading.get_ident()
+
+    class _Record(dict):
+        def pop(self, *args):
+            value = super().pop(*args)
+            if threading.get_ident() == first:
+                a_took_record.set()
+                b_at_publish.wait(2)  # a refresh B that runs in this window publishes before A resumes
+            return value
+
+    monkeypatch.setattr(env_loader, "_SKIPPED_SOURCE_VALUES_BY_HOME",
+                        _Record({home_key: {("cmd", "VENDOR_TOKEN"): OPAQUE}}))
+    publish = redact_secret_sources.publish_secret_source_values
+
+    def _publish(*args, **kwargs):
+        if threading.get_ident() != first:
+            b_at_publish.set()
+            a_done.wait(5)
+        return publish(*args, **kwargs)
+
+    monkeypatch.setattr(redact_secret_sources, "publish_secret_source_values", _publish)
+    b = threading.Thread(target=lambda: (a_took_record.wait(5),
+                                         env_loader._publish_live_source_values(home_key, home, {}, failed)))
+    b.start()
+    env_loader._publish_live_source_values(home_key, home, {}, failed)
+    a_done.set()
+    b.join(10)
+    assert not b.is_alive(), "second refresh did not finish"
+
+    with _profile(home):
+        assert OPAQUE not in redact_sensitive_text(OPAQUE)
 
 
 def test_value_the_source_stops_supplying_is_unmasked(tmp_path, monkeypatch):

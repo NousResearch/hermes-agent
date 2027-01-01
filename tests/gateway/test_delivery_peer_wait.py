@@ -24,6 +24,7 @@ ANSWER_A = "answer a"
 @pytest.mark.parametrize("error, held", [
     (REFUSED, True),
     (RAW_REFUSED, True),
+    ("send failed: ret=-2 prepare failed", True),
     ("iLink sendmessage session not ready", False),
     ("iLink sendmessage rate limited: ret=-2 errcode=-2 errmsg=rate limited", False),
 ])
@@ -123,10 +124,8 @@ async def test_a_refused_reply_waits_for_its_own_peer_and_arrives_once(gateway, 
     assert [text.rsplit("n", 1)[1] for _, text in gateway.shown[1:]] == [str(n) for n in range(2, dl.PEER_WAIT_MAX_PER_CHAT + 2)]
 
 
-@pytest.mark.asyncio
-async def test_accepted_inbound_releases_a_raw_peer_wait_refusal_once(gateway):
-    """An adapter build that reports only iLink's wording still holds, and the gateway's next admitted message frees it."""
-    gateway.refusal = RAW_REFUSED
+def _wire_inbound_runner(gateway):
+    """The minimum a bare ``GatewayRunner`` needs for ``_handle_message`` to reach its turn paths."""
     runner = gateway.gateway_runner
     entry = SimpleNamespace(session_id="a", created_at=datetime.fromtimestamp(time.time() - 60, UTC))
     store = MagicMock()
@@ -144,7 +143,114 @@ async def test_accepted_inbound_releases_a_raw_peer_wait_refusal_once(gateway):
     runner._handle_message_with_agent = AsyncMock(return_value=None)
     runner._run_post_turn_hooks = AsyncMock()
     runner._early_peer_writes = None
+    runner._background_tasks = set()
+    return runner
 
+
+async def _held_then_branch(gateway, monkeypatch, path):
+    """Hold one reply, then run *path*'s admitted inbound message; return ``(runner, result)``."""
+    gateway.refusal = RAW_REFUSED
+    runner = _wire_inbound_runner(gateway)
+    source = gateway.build_source(chat_id="a", chat_type="dm")
+    held = MessageEvent(text="hi", source=source, message_id="m0")
+    await gateway.send_final_ledgered(held, "s:a", ANSWER_A, {}, reply_to=None, is_ephemeral_response=False)
+    assert gateway.shown == [] and gateway.tries == 1
+    expected = None
+    if path == "pending_reply":
+        runner._hm_pending_reply_intercepts = AsyncMock(return_value="clarified")
+        expected = "clarified"
+    elif path == "mute_approval":
+        from gateway import slash_commands
+        monkeypatch.setattr(slash_commands, "any_mutes", lambda: True)
+        monkeypatch.setattr(slash_commands, "event_muted", lambda _e, _k: True)
+        runner._voice_key_for_source = lambda _s: "telegram:a"
+        runner._is_session_running = lambda _k: True
+        runner._route_plaintext_approval_while_busy = AsyncMock(return_value=True)
+    elif path == "fifo_busy_approval":
+        monkeypatch.setattr("gateway.session_authorities.active_authority", lambda _r: SimpleNamespace())
+        runner._is_session_running = lambda _k: True
+        runner._route_plaintext_approval_while_busy = AsyncMock(return_value=True)
+    elif path == "busy_steer":
+        monkeypatch.setattr("gateway.session_authorities.active_authority", lambda _r: SimpleNamespace())
+        runner._is_session_running = lambda _k: True
+        runner._route_plaintext_approval_while_busy = AsyncMock(return_value=False)
+        runner._draining = False
+        runner._peek_session_state = lambda _k: SimpleNamespace(
+            turn=SimpleNamespace(agent=object()), persistent=SimpleNamespace(update_prompt_pending=False))
+        runner._effective_busy_input_mode = lambda _s: "steer"
+        runner._effective_busy_text_mode = lambda _s: "steer"
+        runner._resolve_busy_steer_or_redirect = AsyncMock(
+            return_value=SimpleNamespace(steered=True, redirected=False))
+        runner._busy_interrupt_and_ack = AsyncMock()
+    elif path == "post_admission_consume":
+        monkeypatch.setattr("gateway.session_authorities.active_authority", lambda _r: SimpleNamespace())
+        runner._is_session_running = lambda _k: False
+        runner._hm_post_admission_consume = AsyncMock(return_value=(True, "plugin handled"))
+        expected = "plugin handled"
+    else:  # pragma: no cover - guards the parameter list
+        raise AssertionError(path)
+    gateway.open.add("a")
+    result = await runner._handle_message(MessageEvent(text="yes", source=source, message_id="m1"))
+    for _ in range(100):
+        if not runner._background_tasks:
+            break
+        await asyncio.sleep(0.02)
+    return runner, result, expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", [
+    "pending_reply", "mute_approval", "fifo_busy_approval", "busy_steer", "post_admission_consume",
+])
+async def test_every_admitted_inbound_consumer_branch_releases_held_text(gateway, monkeypatch, path):
+    """S2-1: a message consumed before the turn (pending reply, mute approval, busy plaintext approval,
+    steer folded into the running turn, plugin consume) still opens the reply window and flushes once."""
+    _runner, result, expected = await _held_then_branch(gateway, monkeypatch, path)
+    assert result == expected
+    assert gateway.shown == [("a", dl.PEER_WAIT_MARKER + ANSWER_A)] and gateway.tries == 2
+
+
+@pytest.mark.asyncio
+async def test_an_unauthorized_inbound_does_not_release_held_text(gateway):
+    """Only admitted messages open the window: a stranger's message leaves the held row waiting."""
+    gateway.refusal = RAW_REFUSED
+    runner = _wire_inbound_runner(gateway)
+    source = gateway.build_source(chat_id="a", chat_type="dm")
+    await gateway.send_final_ledgered(
+        MessageEvent(text="hi", source=source, message_id="m0"), "s:a", ANSWER_A, {}, reply_to=None,
+        is_ephemeral_response=False)
+    runner._is_user_authorized_for_source = lambda _s: False
+    gateway.open.add("a")
+    assert await runner._handle_message(MessageEvent(text="yes", source=source, message_id="m1")) is None
+    for _ in range(100):
+        if not runner._background_tasks:
+            break
+        await asyncio.sleep(0.02)
+    assert gateway.shown == [] and gateway.tries == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", ["send failed: ret=-2 prepare failed", RAW_REFUSED])
+async def test_a_peer_wait_refusal_is_never_retried_inline(gateway, error):
+    """S2-2: the untagged ``prepare failed`` variant is a hold, not a retryable transient: one send only."""
+    gateway.refusal = error
+    adapter = gateway
+
+    async def always_retryable(chat_id, content, reply_to=None, metadata=None):
+        adapter.tries += 1
+        return SendResult(success=False, error=error, retryable=True)
+
+    adapter.send = always_retryable
+    result = await adapter._send_with_retry("a", ANSWER_A, max_retries=2, base_delay=0)
+    assert result.success is False and result.error == error
+    assert adapter.tries == 1
+
+
+@pytest.mark.asyncio
+async def test_accepted_inbound_releases_a_raw_peer_wait_refusal_once(gateway):
+    """An adapter build that reports only iLink's wording still holds, and the gateway's next admitted message frees it."""
+    gateway.refusal = RAW_REFUSED
+    runner = _wire_inbound_runner(gateway)
     source = gateway.build_source(chat_id="a", chat_type="dm")
     first = MessageEvent(text="hi", source=source, message_id="m1")
     await gateway.send_final_ledgered(first, "s:a", ANSWER_A, {}, reply_to=None, is_ephemeral_response=False)

@@ -168,13 +168,16 @@ def is_flood_error(error: Any) -> bool:
 
 
 def is_peer_wait(error: Any) -> bool:
-    """A refusal that only the peer's next message lifts: :data:`OBLIGATION_PEER_WAIT_ERROR`, or iLink's own
-    ``session not ready`` wording from adapter builds that do not tag the refusal yet."""
+    """A refusal that only the peer's next message lifts: :data:`OBLIGATION_PEER_WAIT_ERROR`, iLink's own
+    ``ret=-2`` refusal (``session not ready`` / ``prepare failed``) from adapter builds that do not tag the
+    refusal yet, or the ``must send the bot a message first`` wording. Shared with the send-error
+    classifier so ``classify_send_error`` and the hold/retry paths can never disagree."""
     text = str(error or "")
     if OBLIGATION_PEER_WAIT_ERROR in text:
         return True
     low = text.lower()
-    return "must send the bot a message first" in low or ("session not ready" in low and "ret=-2" in low)
+    return "must send the bot a message first" in low or (
+        "ret=-2" in low and ("session not ready" in low or "prepare failed" in low))
 
 
 def _flood_wait_seconds(error: Any) -> float:

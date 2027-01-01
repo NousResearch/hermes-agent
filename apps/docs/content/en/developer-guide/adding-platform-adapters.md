@@ -1068,10 +1068,12 @@ the text of a final reply or cron report for up to 24 hours and sends it once, m
 writes. It is dropped if the conversation was reset or deleted, and only the newest 20 per chat are sent. Attachments
 are not kept.
 
-The gateway also flushes held texts on each admitted inbound message, and recognizes iLink's wording (`session not
-ready` with `ret=-2`, or `must send the bot a message first`) when the refusal is not tagged, so existing adapter builds
-keep their replies. Tag the refusal and call the method yourself anyway: a bare `session not ready` from another
-platform is not the same refusal.
+The gateway also flushes held texts on each admitted inbound message — whichever branch consumes it (a pending
+clarify/update answer, a busy plaintext approval, a steer folded into the running turn, a plugin post-admission
+consumer, or a queued turn) — and recognizes iLink's wording (`session not ready` or `prepare failed` with `ret=-2`,
+or `must send the bot a message first`) when the refusal is not tagged, so existing adapter builds keep their replies.
+Tag the refusal and call the method yourself anyway: a bare `session not ready` from another platform is not the same
+refusal.
 
 ### Token Locks
 

@@ -1372,6 +1372,13 @@ class GatewayInboundMixin(
         if _paused_notice is not None:
             return _paused_notice
 
+        # The contact wrote again: whatever branch consumes this admitted message (pending-reply
+        # intercept, mute/busy plaintext approval, steer folded into the running turn, plugin
+        # post-admission consume, FIFO admit, or the turn itself), its reply window is open now.
+        # Idempotent; with no held row for this chat it is a no-op.
+        if not is_internal and not event.get_command():
+            self._hm_release_peer_writes(source, event.text if isinstance(event.text, str) else "")
+
         _quick_key = self._session_key_for_source(source)
         _answered, _reply = await self._hm_pre_turn_intercepts(event, source, _quick_key, is_internal)
         if _answered:
@@ -1380,9 +1387,6 @@ class GatewayInboundMixin(
         _owned, _authority_reply = await self._hm_authority_admission(event, source, _quick_key, is_internal)
         if _owned:
             return _authority_reply
-
-        if not is_internal and not event.get_command():
-            self._hm_release_peer_writes(source, event.text if isinstance(event.text, str) else "")
 
         # Evict a leaked/reaped ``_running_agents`` slot before the busy-session fast-path.
         self._hm_evict_idle_stale_agent(_quick_key)

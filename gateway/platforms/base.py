@@ -1568,7 +1568,7 @@ _SEND_ERROR_CLASSIFIERS: tuple[tuple[str, Callable[[str], bool]], ...] = (
         b, "forbidden", "bot was blocked", "blocked by the user", "user is deactivated",
         "not enough rights", "have no rights", "not a member")),
     ("not_found", lambda b: _any_in(b, *_CHAT_LEVEL_NOT_FOUND_SUBSTRINGS, *_SUBCHAT_NOT_FOUND_SUBSTRINGS)),
-    ("session_not_ready", lambda b: "ret=-2" in b and ("session not ready" in b or "prepare failed" in b)),
+    ("session_not_ready", is_peer_wait),
     ("rate_limited", lambda b: _any_in(b, "flood", "too many requests", "retry after", "rate limit")),
     ("transient", lambda b: _any_in(b, *_RETRYABLE_ERROR_PATTERNS, "connecttimeout")))
 

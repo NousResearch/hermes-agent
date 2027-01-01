@@ -116,7 +116,7 @@ import {
   setTurnStartedAt
 } from './session'
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
-import { $focusedStoredSessionId, frontMainIfSelected, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
+import { $focusedStoredSessionId, frontMainIfSelected, noteChatContinuation, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
 import { turnHasReply, withNoReplyNotice } from './session-no-reply'
 import { noteUserSessionOpen } from './session-open-intent'
 import { assertSessionOwnerResolved } from './session-owner-resolution'
@@ -1376,6 +1376,7 @@ export function rekeySessionTile(
 
   const visibleTiles = $sessionTiles.get()
   const visibleTile = visibleTiles.find(t => t.storedSessionId === previousStoredSessionId)
+  noteChatContinuation(previousStoredSessionId, nextStoredSessionId, runtimeSessionId, visibleTiles)
 
   const owner =
     (runtimeSessionId ? knownOwnerForSession(runtimeSessionId) : undefined) ??
@@ -1404,10 +1405,6 @@ export function rekeySessionTile(
   const candidateBuckets = Object.entries(tilesByProfile).filter(([, tiles]) =>
     tiles.some(t => t.storedSessionId === previousStoredSessionId)
   )
-
-  if (candidateBuckets.length === 0) {
-    return
-  }
 
   const resolvedProfile = ownerProfileKey(owner)
 
@@ -1737,10 +1734,10 @@ export function isBotChatSession(sessionId: null | string | undefined): boolean 
 }
 
 /** Pane/runtime caches use bare stored IDs: never retarget an open surface to another gateway's
- * same-ID session. Only a cross-profile list asks (the redesign, or classic's All Profiles); one
- * profile's list opens as main does. A verdict only: internal opens refuse quietly, the user's says why. */
-export function sessionOwnerOpenable(storedSessionId: string, owner?: SessionProfileRoute): boolean {
-  if (!owner?.connectionId || $sessionListProfileScope.get() !== ALL_PROFILES) {
+ * same-ID session. Only a cross-profile list (the redesign, classic's All Profiles) and a link (`anyList`)
+ * ask; one profile's list opens as main does. A verdict only: just the user's own open says why. */
+export function sessionOwnerOpenable(storedSessionId: string, owner?: SessionProfileRoute, anyList = false): boolean {
+  if (!owner?.connectionId || (!anyList && $sessionListProfileScope.get() !== ALL_PROFILES)) {
     return true
   }
 

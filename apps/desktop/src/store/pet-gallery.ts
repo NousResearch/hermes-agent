@@ -1,7 +1,10 @@
 import { atom } from 'nanostores'
 
+import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { normalize } from '@/lib/text'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $focusedMachineInDoubt, $focusedMachineOutOfReach } from '@/store/focused-agent'
 import { activeGateway, activeGatewayConnectionId, activeGatewayProfileKey } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import {
@@ -131,6 +134,9 @@ export function loadPetThumb(request: GatewayRequest, slug: string, url?: string
  */
 export function loadPetGallery(request: GatewayRequest, options: { force?: boolean } = {}): Promise<void> {
   if (!options.force && $petGallery.get() && $petGalleryStatus.get() === 'ready' && catalogMerged) {
+    // Reopened: what refused the last change may no longer hold.
+    $petGalleryError.set(null)
+
     return Promise.resolve()
   }
 
@@ -314,6 +320,31 @@ function patchGallery(fn: (gallery: PetGallery) => PetGallery): void {
   }
 }
 
+/** Why no pet may be changed now, or null. Pet RPCs go out on the window's own connection, so with a chat of
+ *  another machine in front a write would change the window agent's pet behind the user's back. */
+export function petChangeRefusal(): null | string {
+  const machine = $focusedMachineOutOfReach.get()
+
+  if (machine) {
+    return translateNow('commandCenter.pets.otherConnection', machineLabel(machine))
+  }
+
+  return $focusedMachineInDoubt.get() ? translateNow('commandCenter.pets.unclearConnection') : null
+}
+
+export const machineLabel = (machine: string): string =>
+  $connectionsRegistry.get()?.connections.find(row => row.id === machine)?.label || machine
+
+function refuseForeignOwner(): boolean {
+  const refusal = petChangeRefusal()
+
+  if (refusal) {
+    $petGalleryError.set(refusal)
+  }
+
+  return refusal !== null
+}
+
 /** Shared mutation wrapper: spin, fire, patch on success, surface failures. */
 async function mutate(
   busyKey: string,
@@ -321,6 +352,10 @@ async function mutate(
   request: GatewayRequest,
   run: () => Promise<void>
 ): Promise<boolean> {
+  if (refuseForeignOwner()) {
+    return false
+  }
+
   $petBusy.set(busyKey)
   $petGalleryError.set(null)
 
@@ -577,7 +612,7 @@ export async function exportPet(request: GatewayRequest, slug: string, fallback:
 export function renamePet(request: GatewayRequest, slug: string, name: string, fallback: string): Promise<boolean> {
   const trimmed = name.trim()
 
-  if (!trimmed) {
+  if (!trimmed || refuseForeignOwner()) {
     return Promise.resolve(false)
   }
 

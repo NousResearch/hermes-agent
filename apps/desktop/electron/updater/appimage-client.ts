@@ -36,6 +36,7 @@ import { collectRelaunchArgs } from '../updater-process'
 import { AppImageStrategy, type AppImageStrategyDeps } from './appimage'
 import { sameBaseCanaryFloorVersion } from './canary-version'
 import { channelPublicBase } from './channel-protocol'
+import { failStalledDownloads } from './download-stall'
 import { ExternalStrategy } from './external'
 
 import type { UpdaterStrategy } from './index'
@@ -444,6 +445,7 @@ export function createAppImageStrategy(
     return new ExternalStrategy()
   }
 
+  failStalledDownloads(updater)
   updater.autoDownload = false
   updater.autoInstallOnAppQuit = false
   updater.autoRunAppAfterInstall = true

@@ -1,4 +1,4 @@
-import { hermesApi } from './client'
+import { hermesApi, hermesApiFresh } from './client'
 
 /** One thing Hermes made, as the gateway lists it (`hermes_cli/library_items.py` holds what counts). */
 export interface LibraryItemRow {
@@ -25,6 +25,15 @@ export interface LibraryItemsResponse {
 /** Everything Hermes made in the listed chats of every profile on one gateway, newest first. */
 export function getLibraryItems(connectionId: string): Promise<LibraryItemsResponse> {
   return hermesApi<LibraryItemsResponse>({
+    connectionId,
+    path: '/api/profiles/library-items?profile=all'
+  })
+}
+
+/** The same list by a request of its own, never one already under way: that one may be of a backend this
+ *  connection no longer points at. */
+export function getLibraryItemsFresh(connectionId: string): Promise<LibraryItemsResponse> {
+  return hermesApiFresh<LibraryItemsResponse>({
     connectionId,
     path: '/api/profiles/library-items?profile=all'
   })

@@ -7,6 +7,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import type { SessionInfo } from '@/types/hermes'
 
 import { $browserPages, noteBrowserPage } from './browser-pages'
+import { $hostedArtifacts, hostedArtifactTarget, NO_HOSTED_ARTIFACTS } from './hosted-artifact-list'
 import { $rightRailActiveTabId, selectRightRailTab } from './layout'
 import {
   $previewServerRestart,
@@ -105,6 +106,31 @@ describe('preview store', () => {
     expect(urlTabs).toHaveLength(1)
     expect(urlTabs[0].target.url).toBe('https://www.reddit.com')
     expect($rightRailActiveTabId.get()).toBe(urlTabs[0].id)
+
+    // An address shaped like an artifact's, on a connection whose account is not known yet, is never a
+    // Browser page, where Hermes could read it: it waits in a tab of its own until the gateway has
+    // said what that account may open.
+    vi.stubGlobal('hermesDesktop', { signHostedArtifactViewer: vi.fn() })
+    openPreview(urlTarget('https://portal.example.test/a/art_abc123?from=chat'))
+
+    expect($previewTabs.get().map(tab => [tab.target.kind, tab.target.url])).toEqual([
+      ['url', 'https://www.reddit.com'],
+      ['hosted', 'https://portal.example.test/a/art_abc123']
+    ])
+
+    // Known to have no artifacts, the same address is an ordinary link again; any other address always was.
+    $hostedArtifacts.set({ local: { ...NO_HOSTED_ARTIFACTS, loaded: true } })
+    expect(hostedArtifactTarget(urlTarget('https://portal.example.test/a/art_abc123'))).toBeNull()
+
+    // The account judged is the one of the chat that asked, when the caller names its connection.
+    $hostedArtifacts.set({
+      local: { ...NO_HOSTED_ARTIFACTS, loaded: true },
+      studio: { ...NO_HOSTED_ARTIFACTS, loaded: true, portalUrl: 'https://portal.example.test' }
+    })
+    expect(hostedArtifactTarget(urlTarget('https://portal.example.test/a/art_abc123'), undefined, 'studio')?.kind).toBe('hosted')
+    $hostedArtifacts.set({})
+    expect(hostedArtifactTarget(urlTarget('https://portal.example.test/account'))).toBeNull()
+    vi.unstubAllGlobals()
   })
 
   // A link's "Open in in-app browser" asks for ANOTHER tab: it used to send

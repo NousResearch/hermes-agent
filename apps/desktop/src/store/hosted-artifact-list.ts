@@ -17,7 +17,7 @@ export interface HostedArtifacts {
   items: HostedArtifact[]
   portalUrl: string
   viewOnly: boolean
-  /** The gateway has answered in this window. */
+  /** The gateway has answered in this window. Answered with no Portal: this account has no artifacts. */
   loaded: boolean
   refreshing: boolean
   /** The service could not be reached: what is listed is what was kept. */
@@ -40,6 +40,9 @@ export const $hostedArtifacts = atom<Record<string, HostedArtifacts>>({})
 
 const activeOwner = () => $connection.get()?.connectionId?.trim() || 'local'
 
+/** An artifact's address on a Portal: `/a/<id>`. */
+const ARTIFACT_PATH = /^\/a\/(art_[a-z0-9]+)$/
+
 /** The artifact's address in the Portal, where it is shared and deleted. */
 export const artifactPortalUrl = (portalUrl: string, id: string) => `${portalUrl}/a/${id}?view=account`
 
@@ -59,7 +62,7 @@ export function hostedArtifactAt(
 ): null | { id: string; portalUrl: string; title: string } {
   const { items, portalUrl, waiting } = lists[owner] ?? NO_HOSTED_ARTIFACTS
   const address = URL.parse(url)
-  const id = /^\/a\/(art_[a-z0-9]+)$/.exec(address?.pathname ?? '')?.[1]
+  const id = ARTIFACT_PATH.exec(address?.pathname ?? '')?.[1]
 
   if (!id || !portalUrl || address?.origin !== URL.parse(portalUrl)?.origin) {
     return null
@@ -71,17 +74,35 @@ export function hostedArtifactAt(
 /** The tab a hosted artifact opens in beside a chat, when `target` is the address of one and this host
  *  draws artifacts: whoever asked, it is not a page of the Browser but a `hosted` target, drawn in a
  *  view of its own that no page tool reaches. Never kept across a restart, so an account that lost the
- *  feature finds no tab of it. */
-export function hostedArtifactTarget(target: PreviewTarget, owner = activeOwner()): null | PreviewTarget {
-  const hosted = target.kind === 'url' && drawsArtifactsInline() ? hostedArtifactAt(target.url, owner) : null
+ *  feature finds no tab of it.
+ *
+ *  While the gateway has not yet said what `owner`'s account may open, an address shaped like an
+ *  artifact's gets that tab too: it waits there (preview-hosted.tsx) and never falls through to the
+ *  Browser, where page tools could read it. */
+export function hostedArtifactTarget(
+  target: PreviewTarget,
+  /** The connection of the chat that asked, as far as the caller knows it: the first one named counts. */
+  ...of: (null | string | undefined)[]
+): null | PreviewTarget {
+  if (target.kind !== 'url' || !drawsArtifactsInline()) {
+    return null
+  }
 
-  return (
-    hosted && {
-      kind: 'hosted',
-      label: hosted.title,
-      source: target.source,
-      transient: true,
-      url: `${hosted.portalUrl}/a/${hosted.id}`
-    }
-  )
+  // Else the connection in front.
+  const owner = of.find(id => id?.trim())?.trim() || activeOwner()
+  const hosted = hostedArtifactAt(target.url, owner)
+  const address = URL.parse(target.url)
+  const shaped = address && /^https?:$/.test(address.protocol) && ARTIFACT_PATH.test(address.pathname)
+
+  if (!hosted && ($hostedArtifacts.get()[owner]?.loaded || !shaped)) {
+    return null
+  }
+
+  return {
+    kind: 'hosted',
+    label: hosted?.title ?? '',
+    source: target.source,
+    transient: true,
+    url: hosted ? `${hosted.portalUrl}/a/${hosted.id}` : `${address?.origin}${address?.pathname}`
+  }
 }

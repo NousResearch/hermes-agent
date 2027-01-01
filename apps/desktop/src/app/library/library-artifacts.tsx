@@ -44,8 +44,15 @@ export function useHostedArtifacts(): HostedArtifactsView {
   const enabled = useAccountFeature(HOSTED_ARTIFACTS_FEATURE)
   const list = useStore($hostedArtifacts)[owner] ?? NO_HOSTED_ARTIFACTS
 
+  // The account may have signed out, or lost or gained the feature, in another window: what it may see
+  // is asked again whenever this window comes back.
   useEffect(() => {
-    void refreshAccountFeatures(owner)
+    const ask = () => void refreshAccountFeatures(owner)
+
+    ask()
+    window.addEventListener('focus', ask)
+
+    return () => window.removeEventListener('focus', ask)
   }, [owner])
 
   useEffect(() => {
@@ -67,7 +74,7 @@ export function useHostedArtifacts(): HostedArtifactsView {
       ...(enabled ? list : NO_HOSTED_ARTIFACTS),
       enabled,
       owner,
-      refresh: () => askHostedArtifacts('refresh', owner),
+      refresh: () => refreshAccountFeatures(owner).then(() => askHostedArtifacts('refresh', owner)),
       showWaiting: () => showWaitingHostedArtifacts(owner)
     }),
     [enabled, list, owner]
@@ -76,11 +83,31 @@ export function useHostedArtifacts(): HostedArtifactsView {
 
 // ── Pictures ───────────────────────────────────────────────────────────────
 
-/** One read per artifact version for as long as the window lives: a version's picture never changes. */
+/** One read per artifact version while that version is listed: a version's picture never changes. */
 const pictures = new Map<string, Promise<null | string>>()
 
+const pictureKey = (owner: string, id: string, version: number) => `${owner}\n${id}\n${version}`
+
+// A picture is kept only for a version that is still listed and not suspended: nothing of an artifact
+// the account lost, or of a page taken down, stays in this window.
+$hostedArtifacts.listen(lists => {
+  const listed = new Set(
+    Object.entries(lists).flatMap(([owner, list]) =>
+      [...list.items, ...(list.waiting?.items ?? [])]
+        .filter(item => !item.suspended)
+        .map(item => pictureKey(owner, item.id, item.head_version))
+    )
+  )
+
+  for (const key of pictures.keys()) {
+    if (!listed.has(key)) {
+      pictures.delete(key)
+    }
+  }
+})
+
 function pictureOf(owner: string, id: string, version: number): Promise<null | string> {
-  const key = `${owner}\n${id}\n${version}`
+  const key = pictureKey(owner, id, version)
   let picture = pictures.get(key)
 
   if (!picture) {
@@ -111,8 +138,10 @@ function hashOf(text: string): number {
 function ArtifactCover({ item, owner }: { item: HostedArtifact; owner: string }) {
   const ref = useRef<HTMLSpanElement>(null)
   const near = useSeenOnce(ref, true, SEEN)
-  const [picture, setPicture] = useState<null | string>(null)
+  const [drawn, setDrawn] = useState<null | { of: string; url: string }>(null)
   const { head_version: version, id, suspended } = item
+  // Only this version's picture, and none of a suspended artifact: an earlier read stays in state.
+  const picture = !suspended && drawn?.of === pictureKey(owner, id, version) ? drawn.url : null
 
   useEffect(() => {
     if (!near || suspended) {
@@ -121,7 +150,9 @@ function ArtifactCover({ item, owner }: { item: HostedArtifact; owner: string })
 
     let live = true
 
-    void pictureOf(owner, id, version).then(found => live && setPicture(found))
+    void pictureOf(owner, id, version).then(
+      found => live && setDrawn(found ? { of: pictureKey(owner, id, version), url: found } : null)
+    )
 
     return () => {
       live = false

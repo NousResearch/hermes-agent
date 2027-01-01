@@ -52,6 +52,7 @@ def test_lists_what_a_reply_delivered_or_named_as_made_and_what_a_generation_too
     chat(
         "made", {"role": "user", "content": f"Here is my photo ![me]({tmp}/pasted.png) and MEDIA:{tmp}/mine.png"},
         {"role": "assistant", "content": f"Saved the report to {report}.\nMEDIA:{clip}\nSee [the chart](#media:{chart})."},
+        {"role": "assistant", "content": "MEDIA:~/out/brief.md"},
         _call("image_generate", {"prompt": "a poster"}),
         {"role": "tool", "tool_call_id": "call_1", "tool_name": "image_generate",
          "content": json.dumps({"success": True, "image": str(poster)})},
@@ -70,9 +71,10 @@ def test_lists_what_a_reply_delivered_or_named_as_made_and_what_a_generation_too
     response, items = listed()
 
     assert response.status_code == 200
+    # A path delivered from the home folder keeps its spelling: what a person hid or starred is found by it.
     assert sorted(items) == sorted([
         ("document", str(report), "made"), ("video", str(clip), "made"),
-        ("image", str(chart), "made"), ("image", str(poster), "made")])
+        ("image", str(chart), "made"), ("image", str(poster), "made"), ("document", "~/out/brief.md", "made")])
 
 
 def test_an_unchanged_list_answers_304_and_a_file_gone_from_this_disk_stays_listed(library):

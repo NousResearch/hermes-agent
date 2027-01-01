@@ -396,7 +396,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const [searchText, setSearchText] = useState('')
   const [pages, setPages] = useState(FIRST_PAGES)
   const [preview, setPreview] = useState<null | string>(null)
-  const [opened, setOpened] = useState<HostedArtifact | null>(null)
+  const [opened, setOpened] = useOpenedArtifact(hosted)
   const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)
   const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null)
   const stickyPinned = usePageStickyTitle(scrollNode, sentinelNode)
@@ -574,7 +574,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       setPreview(null)
       setOpened(item)
     },
-    [hosted.portalUrl, scrollNode]
+    [hosted.portalUrl, scrollNode, setOpened]
   )
 
   const selectTab = useCallback(
@@ -827,6 +827,16 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 }
 
 const NO_ARTIFACTS: HostedArtifact[] = []
+
+/** The artifact that fills the page. It stays open only while it is still this connection's account's:
+ *  after a sign-out, a lost feature or another connection, nothing of it stays on screen. */
+function useOpenedArtifact(hosted: ReturnType<typeof useHostedArtifacts>) {
+  const [opened, setOpened] = useState<null | { item: HostedArtifact; owner: string }>(null)
+  const still = opened && opened.owner === hosted.owner && hosted.items.some(item => item.id === opened.item.id)
+  const open = useCallback((item: HostedArtifact | null) => setOpened(item && { item, owner: hosted.owner }), [hosted.owner])
+
+  return [still ? opened.item : null, open] as const
+}
 
 type ListedItems = ReturnType<typeof useLibraryItems>
 type ListedArtifacts = ReturnType<typeof useHostedArtifacts>

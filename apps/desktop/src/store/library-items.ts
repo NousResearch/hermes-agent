@@ -8,13 +8,13 @@
  */
 import { atom } from 'nanostores'
 
-import { getLibraryItems, type LibraryItemRow } from '@/api/library-items'
+import { getLibraryItems, getLibraryItemsFresh, type LibraryItemRow } from '@/api/library-items'
 import { artifactHref, artifactIdentity, artifactLabel, type ArtifactRecord } from '@/app/artifacts/artifact-utils'
 import { isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { readJson, writeJson } from '@/lib/storage'
 
 import { $activeConnectionId } from './connections'
-import { onResetLibraryItems } from './library-items-reset'
+import { onResetLibraryItems, resetLibraryItems } from './library-items-reset'
 import { $removedSessionIds } from './session-removal'
 
 /** The chat an item came from, with the chat's own items newest first. */
@@ -190,6 +190,9 @@ interface Reading {
 
 const reading = new Map<string, Reading>()
 
+/** Owners whose last read was retired: a request of it may still be out, so the next read makes its own. */
+const stale = new Set<string>()
+
 /**
  * Ask the gateway for its list. While a read is under way, `open` and `back` are answered by it. A
  * `changed` or a `refresh` is not: that read began before the change or the keypress, so one more read
@@ -221,11 +224,17 @@ export function refreshLibraryItems(cue: LibraryCue, owner = activeLibraryOwner(
   }
 
   // A bridge that is not there throws at once: that is a failed read like any other.
-  const ask = async () => getLibraryItems(owner)
+  const ask = async () => (stale.delete(owner) ? getLibraryItemsFresh(owner) : getLibraryItems(owner))
+  // False once this read is retired: nothing it brings is written.
+  const isCurrent = () => reading.get(owner) === current
 
   current.done = ask()
     .then(
       answer => {
+        if (!isCurrent()) {
+          return
+        }
+
         const rows = stillThere(answer.items)
         const listing = listingOf(owner, rows)
         const held = libraryItemsOf(owner)
@@ -243,6 +252,10 @@ export function refreshLibraryItems(cue: LibraryCue, owner = activeLibraryOwner(
         })
       },
       (error: unknown) => {
+        if (!isCurrent()) {
+          return
+        }
+
         // A gateway from before the list answers its catch-all, or refuses the path as a profile name.
         const outdated = isUnroutedRestPath(error) || /(?:^\s*|error:\s*)40[45]\b/i.test(String(error))
 
@@ -250,8 +263,10 @@ export function refreshLibraryItems(cue: LibraryCue, owner = activeLibraryOwner(
       }
     )
     .finally(() => {
-      reading.delete(owner)
-      set(owner, { refreshing: false })
+      if (isCurrent()) {
+        reading.delete(owner)
+        set(owner, { refreshing: false })
+      }
     })
 
   reading.set(owner, current)
@@ -297,25 +312,32 @@ $removedSessionIds.listen(gone => {
   }
 })
 
-/** A connection that can never be dialled again: drop what is held and kept for it. */
+/** A connection that can never be dialled again, or now points somewhere else: drop what is held and
+ *  kept for it, here and in the artifacts' list. */
 export function forgetLibraryItems(connectionId: string): void {
-  const owner = ownerKeyOf(connectionId)
-  const { [owner]: _forgotten, ...rest } = $libraryItems.get()
-
-  $libraryItems.set(rest)
-
-  if (readJson<StoredList>(STORAGE_KEY)?.owner === owner) {
-    writeJson(STORAGE_KEY, null)
-  }
+  resetLibraryItems(ownerKeyOf(connectionId))
 }
 
-// A soft gateway switch: the next backend can reuse these owner ids.
-onResetLibraryItems(() => {
-  $libraryItems.set({})
-  writeJson(STORAGE_KEY, null)
+// One owner's backend changed, or a soft gateway switch changed them all (the next backend can reuse
+// these owner ids). A read under way is of the old backend: it is retired, so its answer fills nothing,
+// and the next read does not share its request.
+onResetLibraryItems(owner => {
+  for (const retired of owner ? [owner] : [...reading.keys()]) {
+    reading.delete(retired)
+    stale.add(retired)
+  }
+
+  const { [owner ?? '']: _forgotten, ...rest } = $libraryItems.get()
+
+  $libraryItems.set(owner ? rest : {})
+
+  if (!owner || readJson<StoredList>(STORAGE_KEY)?.owner === owner) {
+    writeJson(STORAGE_KEY, null)
+  }
 })
 
 export function _resetLibraryItemsForTests(): void {
   reading.clear()
+  stale.clear()
   $libraryItems.set({})
 }

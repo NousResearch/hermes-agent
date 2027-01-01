@@ -30,7 +30,7 @@ from utils import atomic_json_write, read_json_or_empty
 
 _log = logging.getLogger(__name__)
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 #: A chat keeps its newest items up to this many; a value longer than the limit is not an address worth keeping.
 MAX_ITEMS_PER_CHAT = 400
 MAX_VALUE_CHARS = 2048
@@ -52,6 +52,8 @@ _MARKDOWN_IMAGE = re.compile(r"!\[[^\]]*\]" + _DESTINATION)
 _MARKDOWN_LINK = re.compile(r"(?<!!)\[[^\]]+\]" + _DESTINATION)
 _LOCAL_PATH = re.compile(r"""(?:^|(?<=[\s("'`]))((?:/|~[\\/]|[A-Za-z]:[\\/]|\\\\)[^\s"'`<>]+)""", re.MULTILINE)
 _LOCAL_PREFIX = re.compile(r"(?:/|~[\\/]|[A-Za-z]:[\\/]|\\\\|file://)")
+#: ``MEDIA:~/out/brief.md``: a delivery spelled from the home folder.
+_HOME_TAG = re.compile(r"""[`"'*_]{0,3}MEDIA:\s*["'`]?~[\\/]""")
 #: "Saved to /x/report.pdf": the words before a path, on its own line, that say the reply made it.
 _MADE = re.compile(
     r"\b(?:creat(?:e|ed|es|ing)|wr(?:ote|itten)|sav(?:e|ed|es|ing)|generat(?:e|ed|es|ing)|export(?:ed|s|ing)?"
@@ -85,11 +87,19 @@ def _media_link(target: str) -> str:
     return unquote(target[len("#media:"):]) if target.startswith("#media:") else target
 
 
+def _as_written(tag: str, path: str) -> str:
+    """A delivered path as the reply spelled it. The delivery expands ``~``; the Library does not, because
+    what a person hid or starred is kept under the spelling the reply used."""
+    home = os.path.expanduser("~")
+    written = _HOME_TAG.match(tag)
+    return "~" + path[len(home):] if written and path.startswith(home + os.sep) else path
+
+
 def _reply_values(text: str) -> Iterator[str]:
     """What one reply delivered or named as made, in the order it appears."""
     if "MEDIA:" in text:
         from gateway.platforms.base import media_tags  # health: allow PLC0415 -- 3k-line adapter base; only a MEDIA reply needs it
-        yield from (path for _span, path in media_tags(text) if path)
+        yield from (_as_written(text[start:end], path) for (start, end), path in media_tags(text) if path)
     for shown in _MARKDOWN_IMAGE.finditer(text):
         yield _media_link(shown.group(1) or shown.group(2) or "")
     for link in _MARKDOWN_LINK.finditer(text):

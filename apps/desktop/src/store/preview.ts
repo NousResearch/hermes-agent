@@ -1468,10 +1468,10 @@ export function openPreview(
   /** Pin the tab, so a file of another chat shows in the one on screen. */
   pin = false
 ) {
-  const target = hostedArtifactTarget(asked) ?? asked
   // Stamp the tip, not an alias: the alias map is memory-only, so a tab
   // stamped with a rotated-away id would be orphaned by the next relaunch.
   const owner = currentSessionId(requestedOwner)
+  const target = hostedArtifactTarget(asked, ownerConnectionId, sessionConnectionId(owner)) ?? asked
   const runtimeId = agentRuntimeId === undefined ? $activeSessionId.get() : agentRuntimeId
   const { offscreen, ownOnly } = agentReach(owner, agentRuntimeId)
   const current = $previewTabs.get()

@@ -2,7 +2,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { _resetLibraryItemsForTests, noteLibraryChanged, refreshLibraryItems } from '@/store/library-items'
+import {
+  _resetLibraryItemsForTests,
+  forgetLibraryItems,
+  noteLibraryChanged,
+  refreshLibraryItems
+} from '@/store/library-items'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -10,10 +15,11 @@ import { libraryRow } from './library-items.test-util'
 import { LibraryPage } from './library-page'
 
 const getLibraryItems = vi.hoisted(() => vi.fn())
+const getLibraryItemsFresh = vi.hoisted(() => vi.fn())
 const openSessionFromPicker = vi.hoisted(() => vi.fn())
 const setSessionOwnerHint = vi.hoisted(() => vi.fn())
 
-vi.mock('@/api/library-items', () => ({ getLibraryItems }))
+vi.mock('@/api/library-items', () => ({ getLibraryItems, getLibraryItemsFresh }))
 vi.mock('../open-session', () => ({ openSessionFromPicker }))
 vi.mock('@/store/session', async () => ({ ...(await vi.importActual('@/store/session')), setSessionOwnerHint }))
 
@@ -291,6 +297,29 @@ it('holds what arrives while the page is being read behind a control, and shows 
   expect(await screen.findByRole('button', { name: /^shot-06\.png/ })).toBeTruthy()
   expect(screen.queryByRole('button', { name: /new$/ })).toBeNull()
   expect(getLibraryItems).toHaveBeenCalledTimes(1)
+})
+
+it('an answer from before its connection was changed fills nothing, on screen or kept', async () => {
+  list(...shots(2))
+  mount('/?tab=media')
+  await screen.findByRole('button', { name: /^shot-01\.png/ })
+
+  // A slow read of the old machine is under way when Settings points the connection somewhere else.
+  let answer = () => {}
+
+  getLibraryItems.mockReturnValueOnce(new Promise(resolve => (answer = () => resolve({ items: shots(3) }))))
+  act(() => noteLibraryChanged())
+  act(() => forgetLibraryItems('local'))
+  getLibraryItemsFresh.mockResolvedValue({ items: [brief] })
+  await act(async () => answer())
+
+  expect(window.localStorage.getItem('hermes.desktop.libraryItems.v1') ?? '').not.toContain('shot-')
+  expect(screen.queryByRole('button', { name: /^shot-/ })).toBeNull()
+
+  // The next read is of the new machine, and does not share a request with the old one.
+  await act(async () => refreshLibraryItems('refresh'))
+  expect(getLibraryItemsFresh).toHaveBeenCalledTimes(1)
+  expect(window.localStorage.getItem('hermes.desktop.libraryItems.v1')).toContain('brief.md')
 })
 
 it('clears a source filter whose chat went away on refresh instead of hiding every item', async () => {

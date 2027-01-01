@@ -5,7 +5,7 @@
  */
 import { getHostedArtifacts, type HostedArtifact } from '@/api/hosted-artifacts'
 
-import { $accountFeatures } from './account-features'
+import { $accountFeatures, refreshAccountFeatures } from './account-features'
 import { $activeConnectionId } from './connections'
 import { $hostedArtifacts, type HostedArtifacts, NO_HOSTED_ARTIFACTS } from './hosted-artifact-list'
 import { ownerKeyOf } from './library-items'
@@ -31,6 +31,33 @@ function addedCount(shown: readonly HostedArtifact[], next: readonly HostedArtif
 
 const inFlight = new Map<string, Promise<void>>()
 
+/** Moves on whenever a list is dropped: a read begun before that fills nothing. */
+let era = 0
+
+/** The account has no artifacts (any more): nothing of them stays, and the owner counts as answered. */
+function none(owner: string): void {
+  era += 1
+  inFlight.delete(owner)
+  $hostedArtifacts.set({ ...$hostedArtifacts.get(), [owner]: { ...NO_HOSTED_ARTIFACTS, loaded: true } })
+}
+
+/** The gateway says there is nothing to list: the feature is gone from the sign-in, or it predates artifacts. */
+const refusedByGateway = (error: unknown) => /(?:^\s*|error:\s*)40[45]\b/i.test(String(error))
+
+/**
+ * Read what decides where an artifact's address opens on `owner`: its account's features, then the list
+ * the gateway kept. The owner counts as answered afterwards either way, so nothing waits on it twice.
+ */
+export function learnHostedArtifacts(owner = activeOwner()): Promise<void> {
+  return refreshAccountFeatures(owner)
+    .then(() => (entitled(owner) ? askHostedArtifacts('start', owner) : undefined))
+    .then(() => {
+      if (!held(owner).loaded) {
+        none(owner)
+      }
+    })
+}
+
 /**
  * Read the gateway's list. `start`: the window has connected, so what is kept is read and the service
  * is not asked. `open`: the Library opened, so what is kept shows, then the service is asked if a
@@ -44,6 +71,11 @@ export function askHostedArtifacts(
 ): Promise<void> {
   const { loaded } = held(owner)
 
+  // A publish on a connection this window has not read yet: its account is learned first.
+  if (cue === 'published' && !loaded) {
+    return learnHostedArtifacts(owner).then(() => (held(owner).portalUrl ? askHostedArtifacts(cue, owner) : undefined))
+  }
+
   // `back` and `published` add to a list that is on hand; `start` only fetches one that is not.
   if (!entitled(owner) || (cue === 'start' ? loaded : !loaded && cue !== 'open' && cue !== 'refresh')) {
     return Promise.resolve()
@@ -56,9 +88,15 @@ export function askHostedArtifacts(
     return cue === 'published' || cue === 'refresh' ? running.then(() => askHostedArtifacts(cue, owner)) : running
   }
 
+  const began = era
+
   const read = async () => {
     if (!loaded && cue !== 'refresh') {
       const kept = await getHostedArtifacts(owner, 'kept')
+
+      if (began !== era) {
+        return
+      }
 
       set(owner, { items: kept.items, loaded: true, portalUrl: kept.portal_url, viewOnly: kept.view_only })
     }
@@ -70,6 +108,17 @@ export function askHostedArtifacts(
     set(owner, { refreshing: true })
 
     const answer = await getHostedArtifacts(owner, cue === 'published' || cue === 'refresh' ? 'force' : 'check')
+
+    if (began !== era) {
+      return
+    }
+
+    // The service refuses this sign-in: nothing of its artifacts stays, an open one included. Unreachable
+    // keeps what was kept.
+    if (answer.problem === 'refused') {
+      return none(owner)
+    }
+
     const shown = held(owner).items
     const hold = cue === 'back' || cue === 'published'
     const added = hold && shown.length > 0 ? addedCount(shown, answer.items) : 0
@@ -84,11 +133,17 @@ export function askHostedArtifacts(
   }
 
   const run = read()
-    // The gateway itself could not be reached, or predates artifacts: the Library says so for its files.
-    .catch(() => undefined)
+    // The gateway itself could not be reached: the Library says so for its files, and what is listed stays.
+    .catch((error: unknown) => {
+      if (began === era && refusedByGateway(error)) {
+        none(owner)
+      }
+    })
     .finally(() => {
-      inFlight.delete(owner)
-      set(owner, { refreshing: false })
+      if (began === era) {
+        inFlight.delete(owner)
+        set(owner, { refreshing: false })
+      }
     })
 
   inFlight.set(owner, run)
@@ -112,15 +167,21 @@ $accountFeatures.listen((features, before) => {
     const had = before?.[owner]?.includes(HOSTED_ARTIFACTS_FEATURE)
 
     if (had && !features[owner]?.includes(HOSTED_ARTIFACTS_FEATURE)) {
-      const { [owner]: _gone, ...rest } = $hostedArtifacts.get()
-
-      $hostedArtifacts.set(rest)
+      none(owner)
       void getHostedArtifacts(owner, 'kept').catch(() => undefined)
     }
   }
 })
 
-onResetLibraryItems(() => $hostedArtifacts.set({}))
+// A connection that points somewhere else, or a soft gateway switch: what was listed is another
+// backend's, and so is the answer of a read under way.
+onResetLibraryItems(owner => {
+  const { [owner ?? '']: _forgotten, ...rest } = $hostedArtifacts.get()
+
+  era += 1
+  inFlight.clear()
+  $hostedArtifacts.set(owner ? rest : {})
+})
 
 export function _resetHostedArtifactsForTests(): void {
   inFlight.clear()

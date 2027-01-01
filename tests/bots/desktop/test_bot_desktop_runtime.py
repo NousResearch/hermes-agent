@@ -236,6 +236,7 @@ def in_process_runtime(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (tmp_path / "xlocks").mkdir()
     monkeypatch.setattr(runtime, "state_dir", lambda: home / "bot-desktop")
+    monkeypatch.setattr(runtime, "rfb_path_for", lambda _home: tmp_path / "rfb.sock")
     monkeypatch.setattr(runtime, "_LAUNCHER", tmp_path / "launcher.sh")
     monkeypatch.setattr(runtime, "_X_LOCK_DIR", tmp_path / "xlocks")
     monkeypatch.setattr(runtime, "_X_UNIX_TABLE", tmp_path / "unix")  # the host's real X servers stay out of the band
@@ -287,14 +288,16 @@ def test_orphaned_x_server_is_found_by_its_socket_when_the_lock_file_is_gone(tmp
 
     sd = tmp_path / "bot-desktop"
     sd.mkdir()
-    (sd / "rfb.sock").touch()
+    sock = tmp_path / "short-rfb.sock"
+    monkeypatch.setattr(runtime, "rfb_path_for", lambda _home: sock)
+    sock.touch()
     (sd / "launcher.pid").write_text("1 0.0", encoding="utf-8")  # a dead launcher, not our process group
     monkeypatch.setattr(runtime, "_X_LOCK_DIR", tmp_path / "xlocks")  # no lock file at all
     (tmp_path / "xlocks").mkdir()
     # argv[0] names the fake Xvnc and argv carries our socket path, exactly what launcher.sh's Xvnc shows.
     # Python is the portable long-lived payload here: Nix's multicall coreutils dispatches from argv[0], so
     # executing `tail` under the Xvnc spelling exits immediately instead of establishing the precondition.
-    orphan = subprocess.Popen([str(tmp_path / "Xvnc"), "-c", "import time; time.sleep(60)", str(sd / "rfb.sock")], executable=sys.executable,
+    orphan = subprocess.Popen([str(tmp_path / "Xvnc"), "-c", "import time; time.sleep(60)", str(sock)], executable=sys.executable,
                               start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL)
     try:
@@ -305,12 +308,12 @@ def test_orphaned_x_server_is_found_by_its_socket_when_the_lock_file_is_gone(tmp
                 command = psutil.Process(orphan.pid).cmdline()
             except psutil.Error:
                 return False
-            return bool(command and "Xvnc" in Path(command[0]).name and str(sd / "rfb.sock") in command)
+            return bool(command and "Xvnc" in Path(command[0]).name and str(sock) in command)
 
         assert _wait_until(orphan_command_is_published), "establish the psutil discovery precondition"
         assert runtime._reap_orphaned_server(sd) is True
         assert _wait_until(lambda: _gone(orphan.pid)), "the lock-less orphan must be reaped, not leaked"
-        assert not (sd / "rfb.sock").exists()
+        assert not sock.exists()
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.kill(orphan.pid, 9)
@@ -344,7 +347,7 @@ def test_readiness_timeout_terminates_the_launch_it_gave_up_on(in_process_runtim
     launcher = runtime._recorded_launcher_pid()
     assert launcher is None or _gone(launcher), "the timed-out launcher must be reaped, not left to publish later"
     time.sleep(1.5)  # past the slow launcher's publish time
-    assert not (sd / "env").exists() and not (sd / "rfb.sock").exists()
+    assert not (sd / "env").exists() and not runtime.rfb_path_for(runtime.get_hermes_home()).exists()
     assert runtime.status().running is False
     for lock in (scratch / "xlocks").glob(".X*-lock"):
         assert _gone(int(lock.read_text(encoding="utf-8-sig"))), "the launch's X server must die with its launcher"

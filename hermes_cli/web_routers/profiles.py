@@ -36,7 +36,7 @@ import anyio
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
-from hermes_cli.session_listing import subagent_listing_scope
+from hermes_cli.session_listing import hide_internal_sources, subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.config import get_process_hermes_home
 from hermes_cli.isolated_scope import scope_to_launch_profile
@@ -717,7 +717,7 @@ def _profiles_sessions_payload(
     archived: str = "exclude", order: str = "recent", profile: str = "all",
     source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
     search: str = "", active_before: float | None = None, max_messages: int | None = None,
-    exclude_pinned: bool = False):
+    exclude_pinned: bool = False, include_internal: bool = False):
     targets = ([_cron_profile_home(profile)] if profile and profile != "all"
                else _profile_targets("GET /api/profiles/sessions"))
 
@@ -740,6 +740,8 @@ def _profiles_sessions_payload(
                                 active_before=active_before, max_messages=max_messages,
                                 exclude_pinned=exclude_pinned, owner=owner_rule() if exclude_pinned else None)
 
+    hide_runs = not (source_filter or sources_filter or include_internal or archived == "only" or row_filter.search)
+
     merged: list[dict[str, Any]] = []
     totals: dict[str, int] = {}
     errors: list[dict[str, str]] = []
@@ -761,7 +763,7 @@ def _profiles_sessions_payload(
                     f"sess:{db_path}", (managed_fp, profile_fp), limit, offset, min_messages,
                     archived, order, source or "", sources or "", exclude_sources or "",
                     bool(full), active_before, max_messages, bool(exclude_pinned), row_filter.owner,
-                    include_sub, tuple(excl_sub) if excl_sub else (),
+                    include_sub, tuple(excl_sub) if excl_sub else (), hide_runs,
                 )
                 cached_profile = _sidebar_profile_cache_get(cache_key)
                 if cached_profile is not None:
@@ -776,7 +778,10 @@ def _profiles_sessions_payload(
                 else subagent_listing_scope(
                     home, source=source_filter, sources=sources_filter,
                     exclude_sources=exclude_sources_filter))
-            scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents}
+            if hide_runs:
+                exclude = hide_internal_sources(exclude, chosen=bool(exclude_sources_filter))
+            scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents,
+                      "exclude_oneshot_runs": hide_runs}
             rows = _session_rows(
                 store, limit=None if row_filter.active else per_profile, offset=0,
                 order_by_last_active=order == "recent",
@@ -824,12 +829,14 @@ def get_profiles_sessions(
     archived: str = "exclude", order: str = "recent", profile: str = "all",
     source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
     search: str | None = None, active_before: float | None = None, max_messages: int | None = Query(None, ge=0),
-    exclude_pinned: bool = False):
+    exclude_pinned: bool = False, include_internal: bool = False):
     """Unified, read-only session list aggregated across ALL profiles: opens each profile's
     ``state.db`` directly (no dashboard backend per profile) and tags rows with their owning
     ``profile``. Rows omit ``system_prompt`` / ``model_config`` unless ``full=1`` — same
     projection as ``/api/sessions``. ``search`` / ``active_before`` / ``max_messages`` /
     ``exclude_pinned`` filter rows server-side (:class:`_ListRowFilter`); the answer echoes the applied ``search``.
+
+    One-shot, kanban and tool runs are left out as in ``/api/sessions``; a ``search`` finds them too.
 
     Clients revalidate this aggregate with If-None-Match, so it gets the same conditional
     treatment as ``/api/sessions`` (#165247): content ETag + no-cache, and a matching
@@ -842,7 +849,7 @@ def get_profiles_sessions(
         limit=limit, offset=offset, min_messages=min_messages, archived=archived, order=order,
         profile=profile, source=source, sources=sources, exclude_sources=exclude_sources,
         full=full, search=_fold_case((search or "").strip()), active_before=active_before,
-        max_messages=max_messages, exclude_pinned=exclude_pinned,
+        max_messages=max_messages, exclude_pinned=exclude_pinned, include_internal=include_internal,
     )
     if request is None:
         return _profiles_sessions_payload(**kwargs)

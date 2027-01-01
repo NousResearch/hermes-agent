@@ -303,6 +303,11 @@ export const arChrome = {
       lowDiskRepo: 'المستودع',
       lowDiskCreateAnyway: 'أنشئ على أي حال',
       lowDiskCreating: 'جارٍ الإنشاء…',
+      gitInitTitle: 'هل تريد تهيئة Git في هذا المجلد؟',
+      gitInitBody:
+        'هذا المجلد ليس مستودع Git بعد. يمكن لـ Hermes تهيئة مستودع هنا مع إيداع أول فارغ لإنشاء شجرة العمل. تبقى ملفاتك كما هي ولا يتم إيداعها. ستبدأ شجرة العمل الجديدة فارغة، ولن تحتوي على الملفات الموجودة حاليًا في هذا المجلد.',
+      gitInitFolder: 'المجلد',
+      gitInitConfirm: 'تهيئة Git',
       worktreeProjectLabel: 'المشروع',
       worktreeProjectPlaceholder: 'ابحث في المشاريع…',
       worktreeProjectNone: 'لا توجد مشاريع بمجلد',

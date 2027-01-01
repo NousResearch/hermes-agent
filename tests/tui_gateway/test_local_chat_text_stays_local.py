@@ -58,17 +58,26 @@ class _Tui:
         return self.event("message.complete")
 
     def event(self, kind: str) -> dict:
+        """The next event of *kind*. The ones before it are dropped: a later wait is for something newer."""
         deadline = time.monotonic() + 90
         while True:
-            for event in self.events:
+            for index, event in enumerate(self.events):
                 if (event.get("params") or {}).get("type") == kind:
-                    self.events.remove(event)
+                    del self.events[:index + 1]
                     return event["params"]["payload"]
             self.events.append(self._read(deadline))
 
     def turn(self, sid: str, text: str) -> dict:
         self.send(sid, text)
         return self.reply()
+
+    def finished_turn(self, sid: str, text: str) -> dict:
+        """``turn``, and the chat is idle again. The reply is sent before that: a pick made in between is only
+        queued for the next message, one made from here on is carried out or refused at once."""
+        reply = self.turn(sid, text)
+        while self.event("session.info").get("running") is not False:
+            pass
+        return reply
 
     def close(self) -> None:
         self.proc.kill()
@@ -113,7 +122,7 @@ def test_a_second_local_model_typed_after_the_server_went_away(rig, server, defa
     app = start()
     created = app.call("session.create", cols=80)["result"]
     sid, key = created["session_id"], created["stored_session_id"]
-    assert app.turn(sid, "hello")["text"] == "answered by local"
+    assert app.finished_turn(sid, "hello")["text"] == "answered by local"
     servers.stop_local()
     if server == "moved":
         servers.start_local()

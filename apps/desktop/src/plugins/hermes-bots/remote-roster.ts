@@ -203,8 +203,75 @@ export async function readPolledChat(row: RosterRow, route: ProfileRoute, chat: 
   return { canonical_session: latest, remoteTurn }
 }
 
+function remoteProfileMetadata(remote: RosterRow): Partial<RosterRow> {
+  const metadata: Partial<RosterRow> = {}
+
+  if (typeof remote.display_name === 'string') {
+    if (remote.display_name_from_machine === true) {
+      metadata.display_name = undefined
+      metadata.display_name_from_machine = true
+    } else {
+      metadata.display_name = remote.display_name.trim()
+      metadata.display_name_from_machine = false
+    }
+  } else if (typeof remote.display_name_from_machine === 'boolean') {
+    metadata.display_name_from_machine = remote.display_name_from_machine
+
+    if (remote.display_name_from_machine) {
+      metadata.display_name = undefined
+    }
+  }
+
+  if (typeof remote.description === 'string') {
+    metadata.description = remote.description.trim()
+  }
+
+  if (typeof remote.has_avatar === 'boolean') {
+    metadata.has_avatar = remote.has_avatar
+  }
+
+  return { ...metadata, ...remotePluginMetadata(remote) }
+}
+
+/** The plugin records `profiles.list` carries for a row, and the Bot Mode title they imply. */
+function remotePluginMetadata(remote: RosterRow): Partial<RosterRow> {
+  const metadata: Partial<RosterRow> = {}
+
+  const hasUiMeta = Boolean(remote.ui_meta && typeof remote.ui_meta === 'object' && !Array.isArray(remote.ui_meta))
+  const hasUiMetaRevisions = Boolean(
+    remote.ui_meta_revisions && typeof remote.ui_meta_revisions === 'object' && !Array.isArray(remote.ui_meta_revisions)
+  )
+
+  if (hasUiMeta) {
+    metadata.ui_meta = remote.ui_meta
+  }
+
+  if (hasUiMetaRevisions) {
+    metadata.ui_meta_revisions = remote.ui_meta_revisions
+
+    // Revisions with no `ui_meta` mean every record was deleted: an empty object replaces the
+    // copy the inventory read earlier. An older gateway sends neither and keeps that copy.
+    if (!hasUiMeta) {
+      metadata.ui_meta = {}
+    }
+  }
+
+  // Authoritative `profiles.list` carries Bot Mode's title inside ui_meta['hermes-bots'];
+  // sync or clear the thin-row `title` fallback from `/api/profiles` so a remote rename or
+  // title clear cannot leave a stale `row.title` behind.
+  if (hasUiMeta || hasUiMetaRevisions) {
+    const botMeta = hasUiMeta ? remote.ui_meta?.['hermes-bots'] : undefined
+    metadata.title =
+      botMeta && typeof botMeta === 'object' && typeof botMeta.title === 'string' ? botMeta.title.trim() : ''
+  } else if (typeof remote.title === 'string') {
+    metadata.title = remote.title.trim()
+  }
+
+  return metadata
+}
+
 /** Share the initial roster read across profiles. Keep the union's
- * identity and routing; only session summaries come from the remote owner. */
+ * identity and routing; merge session summaries and profile metadata from the remote owner. */
 export async function hydrateRemoteRoster(rows: RosterRow[], checkOwner: () => void): Promise<RosterRow[]> {
   const routes = new Map<string, ProfileRoute>()
 
@@ -239,6 +306,7 @@ export async function hydrateRemoteRoster(rows: RosterRow[], checkOwner: () => v
 
       // null means explicitly empty; older gateways may omit the field altogether.
       const { canonical_session, last_session, worker_session } = remote
+      const metadata = remoteProfileMetadata(remote)
 
       const prior = rosterWatermarks.get(botUnreadKey(row))
       const changed =
@@ -250,7 +318,7 @@ export async function hydrateRemoteRoster(rows: RosterRow[], checkOwner: () => v
         ? await readPolledChat(row, route, canonical_session, Boolean(changed))
         : { canonical_session, remoteTurn: undefined }
 
-      return { ...row, ...observed, last_session, worker_session, rosterRevision: revision }
+      return { ...row, ...metadata, ...observed, last_session, worker_session, rosterRevision: revision }
     })
   )
 }

@@ -72,5 +72,9 @@ export const enNotifications = {
   completionSoundDesc: 'Plays when an agent turn finishes. Pick a preset and preview it here.',
   completionSoundPreview: 'Preview',
   completionSoundVolumeTitle: 'Completion sound volume',
-  completionSoundVolumeDesc: 'Adjusts how loud the turn-end completion sound plays.'
+  completionSoundVolumeDesc: 'Adjusts how loud the turn-end completion sound plays.',
+  completionSoundWhenTitle: 'Play completion sound',
+  completionSoundWhenDesc: 'Choose whether a finished turn also makes a sound while you are using Hermes. Preview always plays.',
+  completionSoundWhenAlways: 'Always',
+  completionSoundWhenBackground: 'Only when Hermes is in the background'
 }

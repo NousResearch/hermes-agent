@@ -20,6 +20,8 @@ import {
 import {
   $completionSoundVariantId,
   $completionSoundVolume,
+  $completionSoundWhen,
+  type CompletionSoundWhen,
   MAX_COMPLETION_SOUND_VOLUME,
   MIN_COMPLETION_SOUND_VOLUME,
   NO_COMPLETION_SOUND_VARIANT_ID,
@@ -199,6 +201,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
   const muted = useStore($hapticsMuted)
   const completionSoundVariantId = useStore($completionSoundVariantId)
   const completionSoundVolume = useStore($completionSoundVolume)
+  const completionSoundWhen = useStore($completionSoundWhen)
   // Value the volume slider had when a key went down, so key-up previews only when that key moved it.
   const keyDownVolume = useRef<number | null>(null)
   const copy = t.settings.notifications
@@ -352,6 +355,30 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
         description={copy.completionSoundVolumeDesc}
         id={settingElementId(SETTING_IDS.notifications.completionSoundVolume)}
         title={copy.completionSoundVolumeTitle}
+      />
+      <ListRow
+        action={
+          <Select
+            disabled={completionSoundVariantId === NO_COMPLETION_SOUND_VARIANT_ID}
+            onValueChange={value => {
+              $completionSoundWhen.set(value as CompletionSoundWhen)
+              triggerHaptic('selection')
+            }}
+            value={completionSoundWhen}
+          >
+            <SelectTrigger aria-label={copy.completionSoundWhenTitle} className={cn('w-fit max-w-full', CONTROL_TEXT)}>
+              <SelectValue />
+            </SelectTrigger>
+
+            <SelectContent>
+              <SelectItem value="always">{copy.completionSoundWhenAlways}</SelectItem>
+              <SelectItem value="background">{copy.completionSoundWhenBackground}</SelectItem>
+            </SelectContent>
+          </Select>
+        }
+        description={copy.completionSoundWhenDesc}
+        id={settingElementId(SETTING_IDS.notifications.completionSoundWhen)}
+        title={copy.completionSoundWhenTitle}
       />
     </SettingsCard>
   )

@@ -178,7 +178,7 @@ function throttled(key: string, now: number, ttlMs = THROTTLE_MS): boolean {
 // "Backgrounded" = the user isn't on Hermes. `document.hidden` only flips when
 // minimized/occluded; an alt-tabbed window is visible-but-unfocused, so we also
 // check `document.hasFocus()`.
-function isBackgrounded(): boolean {
+export function isBackgrounded(): boolean {
   if (typeof document === 'undefined') {
     return false
   }

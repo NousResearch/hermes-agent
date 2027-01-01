@@ -35,4 +35,8 @@ export interface NotificationSettingsTranslations {
   completionSoundPreview: string
   completionSoundVolumeTitle: string
   completionSoundVolumeDesc: string
+  completionSoundWhenTitle: string
+  completionSoundWhenDesc: string
+  completionSoundWhenAlways: string
+  completionSoundWhenBackground: string
 }

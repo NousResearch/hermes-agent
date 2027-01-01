@@ -522,6 +522,14 @@ export const SETTINGS_MANIFEST = {
         label: t.settings.notifications.completionSoundVolumeTitle,
         description: t.settings.notifications.completionSoundVolumeDesc
       })
+    },
+    completionSoundWhen: {
+      subpage: 'sounds',
+      keywords: ['focus', 'unfocused', 'background', 'away', 'sound', 'chime', 'always', 'quiet'],
+      copy: t => ({
+        label: t.settings.notifications.completionSoundWhenTitle,
+        description: t.settings.notifications.completionSoundWhenDesc
+      })
     }
   },
   sessions: {

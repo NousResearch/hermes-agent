@@ -73,5 +73,9 @@ export const ruNotifications = {
   completionSoundDesc: 'Воспроизводится, когда ход агента завершён. Выберите пресет и прослушайте здесь.',
   completionSoundPreview: 'Прослушать',
   completionSoundVolumeTitle: 'Громкость звука завершения',
-  completionSoundVolumeDesc: 'Регулирует громкость звука по завершении хода агента.'
+  completionSoundVolumeDesc: 'Регулирует громкость звука по завершении хода агента.',
+  completionSoundWhenTitle: 'Когда воспроизводить звук завершения',
+  completionSoundWhenDesc: 'Выберите, должен ли звук завершения хода звучать и тогда, когда вы работаете в Hermes. Прослушивание работает всегда.',
+  completionSoundWhenAlways: 'Всегда',
+  completionSoundWhenBackground: 'Только когда Hermes в фоне'
 }

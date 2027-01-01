@@ -6,6 +6,7 @@ import { persistString, storedString } from '@/lib/storage'
 
 const STORAGE_KEY = 'hermes.desktop.completionSoundVariantId'
 const VOLUME_STORAGE_KEY = 'hermes.desktop.completionSoundVolume'
+const WHEN_STORAGE_KEY = 'hermes.desktop.completionSoundWhen'
 
 export const DEFAULT_COMPLETION_SOUND_VARIANT_ID = 1
 export const DEFAULT_COMPLETION_SOUND_VOLUME = 50
@@ -66,3 +67,14 @@ export const $completionSoundVolume = persistentAtom(VOLUME_STORAGE_KEY, DEFAULT
 export function setCompletionSoundVolume(volume: number) {
   $completionSoundVolume.set(resolveCompletionSoundVolume(volume))
 }
+
+/** When the turn-end cue may play: on every finished turn, or only while no Hermes window is focused. */
+export type CompletionSoundWhen = 'always' | 'background'
+
+const whenCodec: Codec<CompletionSoundWhen> = {
+  decode: raw => (raw === 'background' ? 'background' : 'always'),
+  encode: when => when
+}
+
+// Shared like the volume: every open window must apply the same rule to the same finished turn.
+export const $completionSoundWhen = persistentAtom<CompletionSoundWhen>(WHEN_STORAGE_KEY, 'always', whenCodec)

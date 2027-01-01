@@ -8,11 +8,13 @@ import { ownsAmbientCue } from '@/store/ambient'
 import {
   $completionSoundVariantId,
   $completionSoundVolume,
+  $completionSoundWhen,
   NO_COMPLETION_SOUND_VARIANT_ID,
   resolveCompletionSoundVariantId,
   resolveCompletionSoundVolume
 } from '@/store/completion-sound'
 import { $hapticsMuted } from '@/store/haptics'
+import { isBackgrounded } from '@/store/native-notifications'
 
 type OscType = OscillatorType
 
@@ -512,6 +514,14 @@ export function playCompletionSound(dedupeKey?: string) {
   if ($completionSoundVariantId.get() === NO_COMPLETION_SOUND_VARIANT_ID || $completionSoundVolume.get() <= 0) {
     return
   }
+
+  // Same place for the same reason: a focused window that stays quiet must not take the cue.
+  const onlyInBackground = $completionSoundWhen.get() === 'background'
+
+  if (onlyInBackground && !isBackgrounded()) {
+    return
+  }
+
   const play = () => playVariant($completionSoundVariantId.get())
 
   if (!dedupeKey) {
@@ -524,7 +534,7 @@ export function playCompletionSound(dedupeKey?: string) {
 
   const doNotDisturb = window.hermesDesktop?.doNotDisturb
 
-  void ownsAmbientCue(`sound:${dedupeKey}`).then(async owns => {
+  void ownsAmbientCue(`sound:${dedupeKey}`, onlyInBackground).then(async owns => {
     // Asked after the claim, so a window kept quiet still stops its peers from playing instead.
     if (!owns || (doNotDisturb && (await doNotDisturb().catch(() => false)))) {
       return

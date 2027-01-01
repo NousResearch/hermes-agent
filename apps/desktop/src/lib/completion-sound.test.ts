@@ -7,6 +7,7 @@ import { disposeActiveBrowserClientLogs } from '@/lib/browser-client-logs'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import {
   $completionSoundVariantId,
+  $completionSoundWhen,
   DEFAULT_COMPLETION_SOUND_VARIANT_ID,
   NO_COMPLETION_SOUND_VARIANT_ID
 } from '@/store/completion-sound'
@@ -23,6 +24,7 @@ afterEach(() => {
   window.hermesDesktop = original
   setHapticsMuted(false)
   $completionSoundVariantId.set(DEFAULT_COMPLETION_SOUND_VARIANT_ID)
+  $completionSoundWhen.set('always')
   vi.clearAllMocks()
 })
 
@@ -40,7 +42,7 @@ it('rechecks mute after ownership resolves, including a failed claim and a later
     window.hermesDesktop = { ...original, claimAmbientCue: claim }
     setHapticsMuted(false)
     playCompletionSound('session')
-    expect(claim).toHaveBeenCalledWith('sound:session')
+    expect(claim).toHaveBeenCalledWith('sound:session', false)
     setHapticsMuted(true)
 
     if (fail) {
@@ -96,6 +98,27 @@ it('stays silent on None and never claims the cue from an audible peer', () => {
 
   expect(claim).not.toHaveBeenCalled()
   expect(getAudioContext).not.toHaveBeenCalled()
+})
+
+it('in background mode leaves the cue to an unfocused window and still previews while focused', async () => {
+  const claim = vi.fn(async () => true)
+  const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  window.hermesDesktop = { ...original, claimAmbientCue: claim }
+  $completionSoundWhen.set('background')
+
+  playCompletionSound('session')
+  expect(claim).not.toHaveBeenCalled()
+  expect(getAudioContext).not.toHaveBeenCalled()
+
+  previewCompletionSound()
+  expect(getAudioContext).toHaveBeenCalledTimes(1)
+
+  hasFocus.mockReturnValue(false)
+  playCompletionSound('session')
+  // `true` lets the main process refuse while another Hermes window is focused.
+  expect(claim).toHaveBeenCalledWith('sound:session', true)
+  await vi.waitFor(() => expect(getAudioContext).toHaveBeenCalledTimes(2))
+  hasFocus.mockRestore()
 })
 
 it('does not let a suspended browser-bridge tab steal the completion sound from a playable peer (including when userActivation is absent)', async () => {

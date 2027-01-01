@@ -74,5 +74,9 @@ export const deNotifications = {
     'Wird abgespielt, wenn ein Agent-Turn endet. Wählen Sie eine Vorlage aus und hören Sie sie hier an.',
   completionSoundPreview: 'Vorschau',
   completionSoundVolumeTitle: 'Lautstärke des Abschluss-Sounds',
-  completionSoundVolumeDesc: 'Steuert die Lautstärke des Abschluss-Sounds am Ende eines Agent-Turns.'
+  completionSoundVolumeDesc: 'Steuert die Lautstärke des Abschluss-Sounds am Ende eines Agent-Turns.',
+  completionSoundWhenTitle: 'Abschluss-Sound abspielen',
+  completionSoundWhenDesc: 'Legt fest, ob ein beendeter Turn auch dann einen Ton abspielt, wenn Sie Hermes gerade verwenden. Die Vorschau ist immer zu hören.',
+  completionSoundWhenAlways: 'Immer',
+  completionSoundWhenBackground: 'Nur wenn Hermes im Hintergrund ist'
 }

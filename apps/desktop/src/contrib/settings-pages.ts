@@ -54,7 +54,8 @@ export interface PluginSettingsPage {
   /** Ascending; ties sort alphabetically by title. */
   order?: number
   /** Your landing page already edits everything in the package's `config_schema`: the generated Agent settings
-   *  page is not listed. It stays the way in when your page cannot be shown. */
+   *  page is not listed while Settings edits the agent your `ctx.rest` reaches. It stays the way in for every other
+   *  agent, and when your page cannot be shown. */
   hideAgentSettings?: boolean
   /** The page's landing content. */
   render: () => ReactNode
@@ -155,6 +156,8 @@ export function settingsPageContribution(page: PluginSettingsPage): Omit<Contrib
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
+const hidesForm = (data: unknown) => isRecord(data) && data.hideAgentSettings === true
+
 const nonEmpty = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
 
 /** Runtime plugins are untrusted JS: validate the sub-page list rather than
@@ -184,6 +187,8 @@ const pluginIdOf = (source: string | undefined) =>
   source?.startsWith('plugin:') ? source.slice('plugin:'.length) : undefined
 
 export interface PluginSettingsEntriesInput {
+  /** The plugins' own pages reach another agent than the one Settings edits: `hideAgentSettings` hides nothing. */
+  keepForms?: boolean
   /** Live `SETTINGS_PLUGINS_AREA` contributions. */
   contributions: readonly Contribution[]
   /** Agent plugin rows (already filtered to what the user can manage). */
@@ -200,6 +205,7 @@ export interface PluginSettingsEntriesInput {
 export function pluginSettingsEntries({
   configTitle,
   contributions,
+  keepForms,
   packageOf,
   packageOfRow,
   rows
@@ -228,7 +234,7 @@ export function pluginSettingsEntries({
     }
 
     entries.push(entry)
-    if (isRecord(contribution.data) && contribution.data.hideAgentSettings === true) {
+    if (!keepForms && hidesForm(contribution.data)) {
       customForms.add(entry)
     }
   }

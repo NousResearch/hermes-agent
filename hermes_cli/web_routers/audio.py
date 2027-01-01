@@ -71,13 +71,12 @@ _OGG_NOT_CONVERTED = ("This browser cannot play Ogg audio, which your voice prov
 
 def _ogg_to_mp3(path: str) -> str:
     """Re-encode the Ogg file at *path* to MP3 and drop the original; HTTP 422 when that is not possible."""
-    import shutil
-
     from speech.synthesis.delivery import _ffmpeg_run
+    from speech.transcription.audio import _find_ffmpeg_binary
 
     mp3_path = os.path.splitext(path)[0] + ".mp3"
     try:
-        ffmpeg = shutil.which("ffmpeg")
+        ffmpeg = _find_ffmpeg_binary()
         if ffmpeg:
             result = _ffmpeg_run(ffmpeg, ["-y", "-loglevel", "error", "-i", path, mp3_path], timeout=120)
             if result.returncode == 0 and os.path.getsize(mp3_path) > 0:

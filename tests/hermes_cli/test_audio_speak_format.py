@@ -44,7 +44,7 @@ async def test_a_browser_without_ogg_gets_mp3_and_every_other_client_keeps_ogg(t
 @pytest.mark.asyncio
 async def test_ogg_that_cannot_be_converted_is_refused_with_the_reason(tmp_path, monkeypatch):
     _stand_in_voice(tmp_path, monkeypatch, "ogg", f"import sys\nopen(sys.argv[1], 'wb').write({OGG_STUB!r})\n")
-    monkeypatch.setattr(shutil, "which", lambda *_a, **_k: None)
+    monkeypatch.setattr("speech.transcription.audio._find_ffmpeg_binary", lambda: None)
 
     with pytest.raises(HTTPException) as refused:
         await speak_text(TTSSpeakRequest(text="Hello.", plays_ogg=False))

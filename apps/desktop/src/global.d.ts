@@ -380,6 +380,8 @@ declare global {
       }
       api: <T>(request: HermesApiRequest) => Promise<T>
       notify: (payload: HermesNotification) => Promise<boolean>
+      /** The chat of this runtime session is on screen: close its OS notifications. Missing on older shells. */
+      notifySeen?: (sessionId: string) => Promise<void>
       /** Whether main can show an OS notification at all (`hermes:notify` answers false when not). Missing
        *  on an older preload and in a browser. */
       notifySupported?: () => Promise<boolean>

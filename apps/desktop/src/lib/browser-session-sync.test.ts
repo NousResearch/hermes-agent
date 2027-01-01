@@ -7,6 +7,7 @@ import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 import { fakeSessionBackend } from '../../electron/session-list-sync.test-helpers'
 
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
+import { browserApi } from './browser-transport'
 
 const win = window as unknown as Window & {
   __HERMES_DASHBOARD_PROFILE__?: string
@@ -57,4 +58,33 @@ it('reads only the next page and only changes through the Webapp transport', asy
   const after = await read(550, 'sync')
   expect(backend.rowsServed()).toBe(1)
   expect(after.recents.sessions[520]).toMatchObject({ connection_id: 'local', title: 'renamed' })
+})
+
+it('starts overlapping reads of one list together in the Webapp transport', async () => {
+  const backend = fakeSessionBackend()
+  backend.add({ id: 'c1', last_active: 100 })
+  const held: Array<() => void> = []
+  let hang = false
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: URL) => {
+      if (hang) {
+        await new Promise<void>(resolve => held.push(resolve))
+        throw new TypeError('network down')
+      }
+
+      return Response.json(await backend.get(url.pathname + url.search))
+    })
+  )
+  const boot = { authRequired: false, basePath: '', privateSession: false, token: 'overlap' }
+  const read = () => browserApi(boot, { path: '/api/profiles/sessions?limit=5&offset=0&order=recent&list_sync=sync' })
+  await read()
+  hang = true
+  const all = Promise.allSettled([read(), read(), read()])
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const started = held.length
+  hang = false
+  held.forEach(release => release())
+  await all
+  expect(started).toBe(3)
 })

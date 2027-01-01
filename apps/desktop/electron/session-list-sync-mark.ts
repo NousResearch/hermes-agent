@@ -7,8 +7,20 @@ export type ListSyncMode = 'more' | 'sync'
 
 export const listSyncQuery = (mode?: ListSyncMode): string => (mode ? `&${LIST_SYNC_PARAM}=${mode}` : '')
 
-export const wantsListSync = (path: unknown): path is string =>
-  typeof path === 'string' && path.includes(`${LIST_SYNC_PARAM}=`)
+const MARK = new RegExp(`([?&])${LIST_SYNC_PARAM}(?:=[^&]*)?(&|$)`)
+
+export const wantsListSync = (path: unknown): path is string => typeof path === 'string' && MARK.test(path)
+
+/** `path` without the mark. */
+export function stripListSync(path: string): string {
+  let out = path
+
+  while (MARK.test(out)) {
+    out = out.replace(MARK, (_m, lead, end) => (end ? lead : ''))
+  }
+
+  return out
+}
 
 /** Carry the mark of `from` onto params rebuilt from it. */
 export function carryListSync(from: URLSearchParams, to: URLSearchParams): URLSearchParams {

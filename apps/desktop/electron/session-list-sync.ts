@@ -6,7 +6,7 @@
  *  Everything above (merging machines, per-profile fan-out, reconciliation) is unchanged. A backend without
  *  cursor paging gets the plain read, and that is remembered for that backend alone. */
 
-import { LIST_SYNC_PARAM, type ListSyncMode } from './session-list-sync-mark'
+import { LIST_SYNC_PARAM, type ListSyncMode, stripListSync as strip } from './session-list-sync-mark'
 
 type Row = Record<string, any>
 type Body = Record<string, any>
@@ -328,7 +328,14 @@ async function deepen(win: Window, lanes: Lane[], want: number, get: Get): Promi
             Math.ceil((want - at.have) / 4)
           )
         : want - at.have
-    await readOn(win, at.lane, share, get)
+    const { lane } = at
+    const { cursor, edge } = lane
+    const before = lane.held.size
+    await readOn(win, lane, share, get)
+
+    if (lane.cursor !== null && lane.held.size <= before && (lane.cursor === cursor || lane.edge === edge)) {
+      throw new Unusable()
+    }
   }
 }
 
@@ -677,29 +684,43 @@ function parse(path: string, get: Get): Ask | null {
   return limit < 1 ? null : { filters, get, limit, limits, mode, offset, plain, route }
 }
 
-const strip = (path: string): string =>
-  path.replace(new RegExp(`([?&])${LIST_SYNC_PARAM}=[^&]*(&|$)`), (_m, lead, end) => (end ? lead : ''))
+const copyOf = (win: Window): Window => ({
+  ...win,
+  body: { ...win.body },
+  lanes: win.lanes.map(lane => ({ ...lane, held: new Map(lane.held), pins: new Map(lane.pins) }))
+})
 
 export function createSessionListSync() {
   const windows = new Map<string, Window>()
-  const queues = new Map<string, Promise<unknown>>()
   const unsupported = new Map<string, number>()
+  const stored = new Map<string, number>()
+  let reads = 0
 
-  const remember = (key: string, win: Window) => {
+  /** Keeps `win` unless a read that started later already stored its own. */
+  const remember = (key: string, win: Window, turn: number) => {
+    if ((stored.get(key) ?? 0) > turn) {
+      return
+    }
+
+    stored.set(key, turn)
     windows.delete(key)
     windows.set(key, win)
 
     while (windows.size > MAX_WINDOWS) {
-      windows.delete(windows.keys().next().value!)
+      const oldest = windows.keys().next().value!
+      windows.delete(oldest)
+      stored.delete(oldest)
     }
   }
 
-  async function fromHeld(key: string, ask: Ask): Promise<Body | null> {
-    const win = windows.get(key)
+  async function fromHeld(key: string, ask: Ask, turn: number): Promise<Body | null> {
+    const kept = windows.get(key)
 
-    if (!win || Date.now() - win.readAt > FULL_READ_EVERY_MS) {
+    if (!kept || Date.now() - kept.readAt > FULL_READ_EVERY_MS) {
       return null
     }
+
+    const win = copyOf(kept)
 
     try {
       // A later chunk of one walk reads the window its first chunk brought up to date.
@@ -708,22 +729,24 @@ export function createSessionListSync() {
       }
 
       const body = await answer(win, ask)
-      remember(key, win)
+      remember(key, win, turn)
 
       return body
     } catch (error) {
-      // Applying changes twice is harmless, so a dropped connection keeps the window for the next try.
+      // A dropped connection leaves the kept window for the next try.
       if (!recoverable(error)) {
         throw error
       }
 
-      windows.delete(key)
+      if (windows.get(key) === kept) {
+        windows.delete(key)
+      }
 
       return null
     }
   }
 
-  async function fromBroader(backend: string, key: string, ask: Ask): Promise<Body | null> {
+  async function fromBroader(backend: string, key: string, ask: Ask, turn: number): Promise<Body | null> {
     if (ask.mode !== 'more') {
       return null
     }
@@ -754,7 +777,7 @@ export function createSessionListSync() {
     try {
       await syncAll(win, ask.get)
       const body = await answer(win, ask)
-      remember(key, win)
+      remember(key, win, turn)
 
       return body
     } catch (error) {
@@ -766,8 +789,7 @@ export function createSessionListSync() {
     }
   }
 
-  async function fromTop(backend: string, key: string, ask: Ask): Promise<any> {
-    windows.delete(key)
+  async function fromTop(backend: string, key: string, ask: Ask, turn: number): Promise<any> {
     const probe = firstRequest(ask)
     const body = await ask.get(probe)
     const marked = ask.route === SIDEBAR ? body?.recents : body
@@ -794,7 +816,7 @@ export function createSessionListSync() {
     try {
       const win = openWindow(ask, body)
       const out = await answer(win, ask)
-      remember(key, win)
+      remember(key, win, turn)
 
       return out
     } catch (error) {
@@ -806,7 +828,7 @@ export function createSessionListSync() {
     }
   }
 
-  function serve(backend: string, path: string, get: Get): Promise<any> {
+  async function serve(backend: string, path: string, get: Get): Promise<any> {
     const ask = parse(path, get)
 
     if (!ask) {
@@ -819,15 +841,15 @@ export function createSessionListSync() {
       return get(ask.plain)
     }
 
+    // Each read works on a copy of its own, so none waits behind another for a machine that does not answer.
     const key = `${backend}\n${ask.route}?${ask.filters}`
-    const run = async () =>
-      (await fromHeld(key, ask)) ?? (await fromBroader(backend, key, ask)) ?? fromTop(backend, key, ask)
-    const result = (queues.get(key) ?? Promise.resolve()).then(run, run)
-    const settled = result.catch(() => undefined)
-    queues.set(key, settled)
-    void settled.then(() => queues.get(key) === settled && queues.delete(key))
+    const turn = ++reads
 
-    return result
+    return (
+      (await fromHeld(key, ask, turn)) ??
+      (await fromBroader(backend, key, ask, turn)) ??
+      fromTop(backend, key, ask, turn)
+    )
   }
 
   return { serve }

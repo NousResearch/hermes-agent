@@ -1,6 +1,6 @@
 import { mapWithConcurrency } from './map-with-concurrency'
 import type { RegistrySessionTotals } from './registry-session-merge'
-import { carryListSync } from './session-list-sync-mark'
+import { carryListSync, LIST_SYNC_PARAM } from './session-list-sync-mark'
 import { deriveProfilesTruncated } from './session-slice-assembly'
 
 export interface SessionListResponse {
@@ -1527,8 +1527,10 @@ async function allProfilesSessionList(url: URL, profiles: readonly string[], fet
 }
 
 async function allProfilesSidebar(url: URL, profiles: readonly string[], fetchPage: FetchProfilePage) {
+  // The gateway caps one page; a marked read walks as many pages as it asks for.
+  const most = url.searchParams.has(LIST_SYNC_PARAM) ? Infinity : PROFILE_SESSION_PAGE_CAP
   const cap = (key: string, fallback: number) =>
-    Math.min(Math.max(Number(url.searchParams.get(key)) || fallback, 1), PROFILE_SESSION_PAGE_CAP)
+    Math.min(Math.max(Number(url.searchParams.get(key)) || fallback, 1), most)
 
   const caps = { recents: cap('recents_limit', 20), cron: cap('cron_limit', 50), messaging: cap('messaging_limit', 100) }
 

@@ -20,6 +20,7 @@ import os
 import sys
 import threading
 import time
+import types
 from unittest.mock import patch
 
 import pytest
@@ -347,6 +348,70 @@ class TestWinPtyBridgeUnavailable:
     def test_spawn_raises_unavailable_off_windows(self):
         with pytest.raises(PtyUnavailableError):
             WinPtyBridge.spawn(["true"])
+
+
+# ---------------------------------------------------------------------------
+# Backend selection: ConPTY, or pywinpty's bundled WinPTY agent where ConPTY is absent
+# ---------------------------------------------------------------------------
+
+
+class _RecordingPtyProcess:
+    """Stands in for ``winpty.PtyProcess`` and records the backend each spawn asked for."""
+
+    backends = []
+
+    @classmethod
+    def spawn(cls, _argv, cwd=None, env=None, dimensions=(24, 80), backend=None):
+        cls.backends.append(backend)
+        return _HealthyProc()
+
+
+class _Backend:
+    """Mirrors ``winpty.Backend``."""
+
+    ConPTY = 0
+    WinPTY = 1
+
+
+class TestWinPtyBackendSelection:
+    """pywinpty defaults to its ConPTY backend, which cannot spawn on a Windows that predates
+    ``kernel32!CreatePseudoConsole`` (Windows 10 1809 / Server 2019): there ``spawn`` raised
+    ``WinptyError`` and every host terminal closed with 1011 before its shell started."""
+
+    @pytest.fixture(autouse=True)
+    def _pywinpty_present(self, monkeypatch):
+        # ``PtyProcess`` and ``_PTY_AVAILABLE`` were bound when the module loaded; ``Backend``
+        # is imported where the fallback picks it, so a stand-in ``winpty`` satisfies that.
+        monkeypatch.setitem(sys.modules, "winpty", types.SimpleNamespace(Backend=_Backend))
+        monkeypatch.setattr(win_pty_bridge, "_PTY_AVAILABLE", True)
+        monkeypatch.setattr(win_pty_bridge, "PtyProcess", _RecordingPtyProcess)
+        monkeypatch.delenv("PYWINPTY_BACKEND", raising=False)
+        _RecordingPtyProcess.backends.clear()
+
+    def test_a_windows_with_conpty_keeps_pywinptys_default(self, monkeypatch):
+        monkeypatch.setattr(win_pty_bridge, "_conpty_supported", lambda: True)
+        WinPtyBridge.spawn(["cmd.exe"], env={})
+        assert _RecordingPtyProcess.backends == [None]
+
+    def test_a_windows_without_conpty_spawns_through_the_winpty_agent(self, monkeypatch, caplog):
+        monkeypatch.setattr(win_pty_bridge, "_conpty_supported", lambda: False)
+        with caplog.at_level(logging.INFO, logger="hermes_cli.win_pty_bridge"):
+            WinPtyBridge.spawn(["cmd.exe"], env={})
+        assert _RecordingPtyProcess.backends == [_Backend.WinPTY]
+        assert any("WinPTY backend" in r.getMessage() for r in caplog.records)
+
+    def test_an_explicit_pywinpty_backend_env_still_wins(self, monkeypatch):
+        """``PYWINPTY_BACKEND`` is pywinpty's own switch, read from the environment when
+        ``backend`` is None: the fallback must not override a user's choice either way."""
+        monkeypatch.setattr(win_pty_bridge, "_conpty_supported", lambda: False)
+        monkeypatch.setenv("PYWINPTY_BACKEND", "0")
+        WinPtyBridge.spawn(["cmd.exe"], env={})
+        assert _RecordingPtyProcess.backends == [None]
+
+    @pytest.mark.platforms("posix")  # non-Windows only
+    def test_the_conpty_probe_stays_off_windows(self):
+        win_pty_bridge._conpty_supported.cache_clear()
+        assert win_pty_bridge._conpty_supported() is False
 
 
 # ---------------------------------------------------------------------------

@@ -119,7 +119,8 @@ def signal_stale_fleet_survivors(fleet: list, restart, drain_budget: float) -> l
     Bookkeeping lands in ``restart.killed_pids`` so the receipt and the survivor sweep see them.
     Never raises: verification must still finalize the receipt (with an owed restart).
     """
-    from hermes_cli.update_cmd_fleet import _drain_or_signal_gateway_for_update, _restart_left_pending, _signalled_identity
+    from hermes_cli.update_cmd_drain_report import _restart_left_pending
+    from hermes_cli.update_cmd_fleet import _drain_or_signal_gateway_for_update, _signalled_identity
     from hermes_cli.update_cmd_posix_pause import is_isolated_kept_live
 
     left_running = restart.left_running_units

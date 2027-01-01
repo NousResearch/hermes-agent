@@ -11,6 +11,8 @@ vi.mock('@hermes/plugin-sdk', async () => (await import('./group-test-utils')).p
 const KEY = 'hermes-bots-groups'
 type Any = any
 let machines: Record<string, Any>
+/** What the Desktop that is acting now calls each machine: a connection added again has a new id. */
+let names: Record<string, string> = {}
 
 const line = (id: string, at = 1) => ({ at, from: { kind: 'user', name: 'You' }, id, text: id, thread: 't' })
 const finance = { name: 'finance', connectionId: 'home', installId: 'i-home' }
@@ -18,14 +20,15 @@ const legal = { name: 'legal', connectionId: 'home', installId: 'i-home' }
 const support = (installId?: string) => ({ name: 'support', connectionId: 'work', ...(installId ? { installId } : {}) })
 
 function world(ids = true) {
+  names = {}
   const machine = (installId: string, agents: string[]) => ({ agentMeta: {}, agents, installId: ids || installId === 'i-home' ? installId : undefined, meta: {}, revision: 0, writes: 0 })
   machines = { home: machine('i-home', ['finance', 'legal', 'support']), work: machine('i-work', ['support']) }
   const gateway = createGroupGateway({})
   Object.assign(host, gateway.host)
   host.state = { ...host.state, connectionId: { get: () => 'home', listen: () => () => undefined } }
-  host.profileRoutes = async () => Object.keys(machines).map(connectionId => ({ connectionId, profile: 'default' }))
+  host.profileRoutes = async () => Object.keys(machines).map(id => ({ connectionId: names[id] ?? id, profile: 'default' }))
   host.requestProfile = async ({ connectionId }: Any, method: string, params: Any) => {
-    const at = machines[connectionId]
+    const at = machines[Object.keys(machines).find(id => (names[id] ?? id) === connectionId)!]
 
     if (method === 'profiles.configure') {
       if (params.ui_meta?.[KEY]) {Object.assign(at, { meta: structuredClone(params.ui_meta[KEY]), revision: at.revision + 1 })}
@@ -59,14 +62,31 @@ async function desktop(rooms: Record<string, Any>) {
   data.$lastRoster.set([finance, legal, support()].map(live) as Any)
   const room = () => Object.entries(chat.$groupChats.get()).find(([, value]: Any) => value.roomId === 'r1') as Any
   const settle = () => drain(() => true, 30)
+  const own: Record<string, string> = {}
+  const enter = () => { names = own }
+  const seat = () => membership.groupChatMemberBots(room()[0], data.$lastRoster.get(), data.$botMeta.get()).find(bot => bot.name === 'support')!
 
   return {
-    chat, data, live, members, membership, room, settle, view,
+    chat, data, live, members, membership, enter, room, seat, settle, view,
+    /** The machine `work` is removed here and added again. */
+    addAgain(id: string) {
+      own.work = id
+      const [bot] = data.$lastRoster.get().filter(row => row.name === 'support')
+      const row = { ...bot, connectionId: id, route: { ...bot.route!, connectionId: id } }
+      data.$lastRoster.set([...data.$lastRoster.get().filter(other => other !== bot), row])
+      data.$botMeta.set({ ...data.$botMeta.get(), [data.botMetaKey(row)]: { groups: [room()[0]] } } as Any)
+
+      return seat()
+    },
     async publish() {
+      enter()
       chat.scheduleGroupChatServerSync(chat.$groupChats.get(), { allowEmpty: true })
       await settle()
     },
-    async pull(connection: string) { await chat.pullGroupChatServerState(connection) },
+    async pull(connection: string) {
+      enter()
+      await chat.pullGroupChatServerState(own[connection] ?? connection)
+    },
     shape() {
       const [name, value] = room()
 
@@ -167,14 +187,25 @@ async function play(saved: string | undefined, both: boolean, seed: number) {
 
   for (let step = 0; step < 4; step++) {
     const editor = both && step % 2 ? other : source
+    const again = random(3)
+
+    if (again < 2) {
+      const found = [source, other][again].addAgain(`work-${step}`)
+      // Found again by its machine id, otherwise asked about: never silent.
+      if (found.connectionId !== `work-${step}` || Boolean(found.unproven) !== (saved !== 'i-work')) {return { found, seed, step }}
+    }
+
     const edit = random(EDITS.length)
+    editor.enter()
     await EDITS[edit](editor, editor.room()[0], step)
     await editor.settle()
     const wanted = editor.shape()
 
     for (const act of [0, 1, 2].flatMap(() => [...acts].sort(() => random(3) - 1))) {await act()}
 
-    if (source.shape() !== wanted || other.shape() !== wanted) {return { at, edit, other: other.shape(), seed, source: source.shape(), step, wanted }}
+    const taken = [source, other].some(side => side.seat().connectionId !== 'work' && !side.seat().unproven && saved !== 'i-work')
+
+    if (taken || source.shape() !== wanted || other.shape() !== wanted) {return { at, edit, other: other.shape(), seed, source: source.shape(), step, wanted }}
   }
 
   return null

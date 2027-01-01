@@ -163,20 +163,25 @@ describe('who is seated by the name in groups[]', () => {
     const meta = Object.fromEntries(roster.map(bot => [room.data.botMetaKey(bot), { groups: ['Budget'] }])) as Record<string, BotMeta>
 
     // Where a message to the room would go; a seat without a route is listed as `name@`.
-    return (group: string) => room.membership.groupChatMemberBots(group, roster, meta).map(bot => `${bot.name}@${resolveBotConnectionRoute(bot).route?.connectionId || ''}`)
+    room.data.$botMeta.set(meta)
+    const rows = (group: string) => room.membership.groupChatMemberBots(group, roster, meta)
+
+    return Object.assign((group: string) => rows(group).map(bot => `${bot.name}@${resolveBotConnectionRoute(bot).route?.connectionId || ''}`),
+      { asked: (group: string) => rows(group).filter(bot => bot.unproven).map(bot => bot.name).sort() })
   }
 
   const team = [row('default', 'team'), row('helper', 'team')]
   const other = { ...mine, roomId: 'y', sharedName: 'Budget' }
 
   it.each([
-    ['another Desktop seated without an install id', [elsewhere('default', { connectionId: 'srv' }), elsewhere('helper', { connectionId: 'srv' })], ['default@srv', 'helper@srv']],
-    ['whose machine was removed and added again', [{ name: 'default', connectionId: 'old' }, { name: 'helper', connectionId: 'old' }], ['default@', 'helper@']],
-    ['missing from the stored list', [{ name: 'helper', connectionId: 'team' }], ['helper@team']],
-    ['when there is no stored list, which then has to be confirmed', [], ['default@team', 'helper@team']]
-  ])('the name alone seats no bot next to stored ones, not even without a namesake: %s', async (_, members, expected) => {
+    ['another Desktop seated without an install id', [elsewhere('default', { connectionId: 'srv' }), elsewhere('helper', { connectionId: 'srv' })]],
+    ['whose machine was removed and added again', [{ name: 'default', connectionId: 'old' }, { name: 'helper', connectionId: 'old' }]],
+    ['missing from the stored list', [{ name: 'helper', connectionId: 'team' }]]
+  ])('without a namesake every named bot is, also one %s', async (_, members) => {
     const at = await seats({ Budget: { ...mine, members }, Plans: { ...other, sharedName: undefined } }, team)
-    expect(at('Budget')).toEqual(expected)
+    expect(at('Budget')).toEqual(expect.arrayContaining(['default@team', 'helper@team']))
+    // No machine id and no talk with them yet: their names are no proof, so a message asks about them first.
+    expect(at.asked('Budget')).toEqual(['default', 'helper'])
   })
 
   it('with a namesake the stored list decides, and a stored bot is found as without one', async () => {

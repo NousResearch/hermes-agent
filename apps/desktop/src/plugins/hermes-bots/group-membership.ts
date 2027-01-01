@@ -346,12 +346,11 @@ export function groupChatMemberBots(
   const stored = room?.members || []
   const seats = new Map(stored.map(seat => [botRosterKey(rowOfSeat(group, seat, roster, rooms)), seat]))
 
-  // A group name in an agent's metadata alone does not seat it next to stored members: another machine's
-  // agent can be in a group chat of the same name. With such a group chat here, the name seats nobody.
+  // A group name in an agent's metadata alone is no proof: another machine's agent can be in a group chat of
+  // the same name, so it is asked about. With such a group chat here, the name seats nobody.
   const local = (namesakes(group, rooms).length ? [] : roster || [])
     .filter(bot => botGroups(botRosterMeta(bot, metaByName)).includes(sharedGroupName(group, room)) && !room?.unseated?.includes(botRosterKey(bot)))
     .map(bot => provenRow(bot, seats.get(botRosterKey(bot)), room))
-    .filter(bot => !bot.unproven || bot.unproven.seat || !stored.length)
 
   const seated = new Set(local.map(botRosterKey))
   const remote: RosterRow[] = []
@@ -398,14 +397,24 @@ export function isSeatedByName(group: string, bot: RosterRow, meta: BotMeta | nu
 
 /** The one live row on the machine the seat names, whatever its connection is called here. */
 function rowOfInstall(member: GroupMember, roster: RosterRow[]) {
-  const rows = (roster || []).filter(bot => !bot.ghost && member.installId && bot.installId === member.installId && bot.name === member.name)
+  const rows = (roster || []).filter(bot => !bot.ghost && member.installId && bot.installId === member.installId &&
+    bot.name === member.name && servedAgents(bot)?.includes(member.targetProfile || member.name))
 
   return rows.length === 1 ? rows[0] : null
 }
 
-/** The row a stored member of this room is shown as. */
-export const rowOfSeat = (group: string, seat: GroupMember, roster: RosterRow[], rooms = $groupChats.get()) =>
-  (namesakes(group, rooms).length && rowOfInstall(seat, roster)) || resolveLegacyMemberDescriptor(seat, roster)
+/** The row a stored member of this room is shown as. When its connection is gone (a machine that was added again
+ *  has a new one), that is the agent of its name that still names the room: never proven by that, so it is asked about. */
+export function rowOfSeat(group: string, seat: GroupMember, roster: RosterRow[], rooms = $groupChats.get()): RosterRow {
+  const has = (rows: RosterRow[], bot: RosterRow) => rows.some(row => botRosterKey(row) === botRosterKey(bot))
+  const row = rowOfInstall(seat, roster) || resolveLegacyMemberDescriptor(seat, roster)
+  const stored = rooms[group]?.members || []
+
+  if (has(roster, row) || namesakes(group, rooms).length || stored.some(other => other !== seat && other.name === seat.name && !has(roster, other))) {return row}
+
+  return roster.find(bot => !bot.ghost && bot.name === seat.name && !has(stored, bot) && !rooms[group]?.unseated?.includes(botRosterKey(bot)) &&
+    botGroups(botRosterMeta(bot, $botMeta.get())).includes(sharedGroupName(group, rooms[group]))) || row
+}
 
 /** Stored descriptor resolved against the live roster when its `name` is not a real slug (#92794). Exact matches pass through; unmatched keys re-try by friendly name, then previous profile names (#110200) — unresolvable ones return as-is, visible-but-degraded ghosts never used as a `profile:` target. */
 function resolveLegacyMemberDescriptor(descriptor: RosterRow, roster: RosterRow[]): RosterRow {

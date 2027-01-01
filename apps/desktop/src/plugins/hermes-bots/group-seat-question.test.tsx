@@ -487,6 +487,51 @@ describe('a member the person did not touch', () => {
   })
 })
 
+describe('a machine that was removed and added again, so its connection has a new id', () => {
+  const OLD = row('support', 'old', 'i-mine')
+  const AGAIN = row('support', 'again', 'i-mine')
+  const asks = () => Boolean(screen.queryByRole('dialog', { name: /Which machine/ }))
+  const spoken = { watermarks: { 't0::home::finance': 1, 't0::old::support': 1 } }
+
+  it.each<[string, RosterRow[], RosterRow[], [boolean, string[]]]>([
+    ['the member has a machine id: found there, no question', [HOME, OLD], [HOME, AGAIN], [false, ['again/support', 'home/finance']]],
+    ['the member has no machine id: asked', [HOME, noId(OLD)], [HOME, AGAIN], [true, []]],
+    ['another Desktop added the member, its connection is unknown here: asked', [HOME, { ...noId(OLD), connectionId: 'their-name', mirrored: true } as RosterRow], [HOME, AGAIN], [true, []]],
+    ['the agent names the group chat but is no stored member: asked', [HOME, LEGAL], [HOME, LEGAL, AGAIN], [true, []]],
+    ['the machine is gone and nobody else names the group chat: not asked', [HOME, noId(OLD)], [HOME], [false, ['home/finance', 'old/support']]],
+    ['another agent of that machine is there instead: not taken for it', [HOME, row('default', 'old', 'i-mine', { targetProfile: 'budget' })], [HOME, row('default', 'again', 'i-mine', { targetProfile: 'sales' })], [true, []]]
+  ])('%s', async (_case, members, roster, expected) => {
+    const away = roster.find(bot => bot.connectionId === 'again')
+    setUp(members, roster, spoken, { 'home::finance': named, ...(away ? { [`again::${away.name}`]: named } : {}) })
+    await send('private numbers')
+    await settle()
+    expect([asks(), got()]).toEqual(expected)
+    expect(copyOn('again').includes('private')).toBe(expected[1].includes('again/support'))
+  })
+
+  it.each([['no machine id', [HOME, noId(OLD)], 2], ['no stored member', [HOME, LEGAL], 3]] as const)('one tick in Manage members repairs it: %s', async (_case, members, count) => {
+    setUp([...members], [HOME, LEGAL, AGAIN], spoken, { 'again::support': named })
+    await send('private numbers')
+    await press('Choose machine')
+    const box = within(screen.getByTestId('group-member-picker')).getByRole('checkbox', { name: /support/i })
+    expect(box.getAttribute('aria-checked')).toBe('mixed')
+    fireEvent.click(box)
+    await press('Save members')
+    await waitFor(() => expect(seats()).toContain('support@again i-mine'))
+    expect([seats().length, got()]).toEqual([count, []])
+    await send('private numbers')
+    await settle()
+    expect([asks(), got()]).toEqual([false, ['again/support', 'home/finance', ...(count === 3 ? ['office/legal'] : [])]])
+  })
+
+  it('leaves the stored member as it is while it is not confirmed', async () => {
+    setUp([HOME, noId(OLD)], [HOME, AGAIN, LEGAL], spoken, { 'again::support': named })
+    const before = stateFor('old', 'support')
+    await setGroupChatMembers('Budget', [...groupChatMemberBots('Budget', $lastRoster.get(), $botMeta.get()), LEGAL])
+    expect([stateFor('old', 'support'), seats().length, uncertain()]).toEqual([before, 3, ['support']])
+  })
+})
+
 describe('a member removed while its machine is not certain', () => {
   const HERE = row('support', 'local', 'i-new')
   const list = () => groupChatMemberBots('Budget', $lastRoster.get(), $botMeta.get())
@@ -640,7 +685,8 @@ it.each([['refuses to answer', true], ['answers without its id', false]])('gives
 
 describe('the review cases', () => {
   it('does not seat the agent a member was replaced from because its metadata still names the group chat', async () => {
-    setUp([HOME, OFFICE], [HOME, THEIRS, OFFICE], {}, { 'work::support': { groups: ['Budget'] } })
+    setUp([HOME, MINE], [HOME, THEIRS, OFFICE], {}, { 'work::support': { groups: ['Budget'] } })
+    await setGroupChatMembers('Budget', [HOME, OFFICE])
     await send('private numbers')
     await settle()
     expect([got(), holders()]).toEqual([['home/finance', 'office/support'], ['home', 'office']])

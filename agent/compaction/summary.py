@@ -106,6 +106,7 @@ Message = dict[str, Any]
 
 if TYPE_CHECKING:
     from agent.compaction.context_compressor import _HandoffScan
+    from agent.compaction.modes.warm_fork import WarmFork
 
 logger = logging.getLogger(__name__)
 
@@ -1198,6 +1199,20 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             raise RuntimeError(f"Context compression {problem} {where}")
         return content
 
+    def _ask_warm_fork(self, warm_fork: WarmFork, query: str, prompt_started_at: float) -> Optional[str]:
+        """The fork's summary text, recorded as this attempt's summary call; None when it has none."""
+        started = self._summary_monotonic()
+        content = warm_fork.ask(query)
+        if content:
+            self._last_aux_resolved_model = self.model or None
+            self._record_aux_compression_call(
+                prompt_messages=warm_fork.request_messages(query), max_tokens=None,
+                duration_ms=int((self._summary_monotonic() - started) * 1000),
+                aux_provider=self.provider, aux_model=self.model, effective_aux_context=self.context_length,
+                phase_timings={"prompt_build_ms": max(0, int((started - prompt_started_at) * 1000))},
+            )
+        return content
+
     def _user_language_reference(self, messages: list[Message]) -> str:
         """The newest real user message (protected tail included: a language switch counts) as the user
         typed it, redacted and capped; "" when none. A ``/skill`` turn's English activation note and
@@ -1223,8 +1238,10 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
     def _generate_summary(
         self, turns_to_summarize: list[Message], focus_topic: Optional[str] = None,
         memory_context: str = "", bypass_cooldown: bool = False,
+        warm_fork: Optional[WarmFork] = None,
     ) -> Optional[str]:
-        """Structured summary of the turns (iterative update when a previous summary exists); None if all attempts fail."""
+        """Structured summary of the turns (iterative update when a previous summary exists); None if all attempts
+        fail. *warm_fork* is asked first when set; the standard call runs when it has no complete summary."""
         prompt_started_at = self._summary_monotonic()
         if self._compression_cancelled():
             raise AuxiliaryExplicitCancellation()
@@ -1247,7 +1264,16 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             has_user_turn = self._transcript_has_real_user_turn(turns_to_summarize)
         messages = self._summary_request(turns_to_summarize, summary_budget, focus_topic, memory_context, has_user_turn)
         try:
-            content = self._call_summary_llm(messages, prompt_started_at, data_use_requirement(turns_to_summarize))
+            content = None
+            # Without a user turn every user row is runtime text, which only the standard request labels.
+            if warm_fork is not None and has_user_turn:
+                language_anchor = self._summary_language_anchor(turns_to_summarize)
+                instructions, source = self._build_summary_prompt(
+                    warm_fork.turns_pointer, summary_budget, focus_topic, memory_context, has_user_turn)
+                content = self._ask_warm_fork(
+                    warm_fork, f"{instructions['content']}\n\n{source['content']}{language_anchor}", prompt_started_at)
+            if not content:
+                content = self._call_summary_llm(messages, prompt_started_at, data_use_requirement(turns_to_summarize))
             summary = self._finished_summary(content, turns_to_summarize, summary_budget, lost_skills)
             self._validate_summary_user_provenance(summary, has_user_turn)
             # A detached stale attempt must not publish its late summary onto shared compressor state: the fallback

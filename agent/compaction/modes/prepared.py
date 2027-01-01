@@ -949,7 +949,7 @@ class PreparedCompaction:
         return self._start(window, origin, self._run_checkpoint_pass, job)
 
     def _start_summary(
-        self, compressor: Any, messages: _Rows, origin: str,
+        self, agent: Any, compressor: Any, messages: _Rows, origin: str,
     ) -> Optional[threading.Thread]:
         working, _pruned, start, end = compressor._plan_compaction_window(messages)
         if start >= end:
@@ -965,11 +965,14 @@ class PreparedCompaction:
             # The pass summarizes the window's ORIGINAL rows and writes nothing: the splicing compaction
             # archives what it replaces once its summary is adopted (summarize first, archive after).
             from agent.compaction.attempt import summary_view
+            from agent.compaction.modes.warm_fork import plan_warm_fork
 
             source = summary_view(working, compressor._drop_blank_echoes(messages), start, end)
             worker = _worker_copy(compressor)  # the gating scan mutated the planner
             turns = worker._scan_window_handoffs(source, start, end, source[start:end]).turns_to_summarize
-            return worker, copy.deepcopy(turns), focus
+            cancelled = self._pending.cancelled if self._pending is not None else threading.Event()
+            warm_fork = plan_warm_fork(agent, compressor, messages[:end], turns, cancelled)
+            return worker, copy.deepcopy(turns), focus, warm_fork
 
         window = _Window(compressor._session_id, start, end, prefix_identities(working, end))
         return self._start(window, origin, self._run_pass, job)
@@ -994,21 +997,23 @@ class PreparedCompaction:
                 self.discard("the chat moved to another model, instructions or tools", "superseded")
             if route is not None:
                 return self._start_checkpoint(agent, compressor, messages, origin, route, sent)
-            return self._start_summary(compressor, messages, origin)
+            return self._start_summary(agent, compressor, messages, origin)
         except Exception:
             logger.debug("prepared compaction: maybe_prepare failed", exc_info=True)
             _record("internal_error", origin=origin, failure_class="exception")
             return None
 
     def _run_pass(
-        self, worker: Any, turns: _Rows, focus: Optional[str], token: _PendingPass, origin: str,
+        self, worker: Any, turns: _Rows, focus: Optional[str], warm_fork: Any, token: _PendingPass, origin: str,
     ) -> None:
-        """Write the text summary of *turns* on *worker*."""
+        """Write the text summary of *turns* on *worker*, from the chat's warm cache when *warm_fork* is set."""
 
         def summarize() -> _Prepared | _Failed:
             from agent.compaction.modes.summary_call_state import SummaryCallState, summary_failure_class
 
-            window, summary = token.window, worker._generate_summary(turns, focus_topic=focus)
+            window = token.window
+            extra = {"warm_fork": warm_fork} if warm_fork is not None else {}
+            summary = worker._generate_summary(turns, focus_topic=focus, **extra)
             if not summary:
                 return _Failed(
                     worker._last_summary_error or "summariser returned nothing", summary_failure_class(worker),

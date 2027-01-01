@@ -23,7 +23,7 @@ import time
 import uuid
 import weakref
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from agent.turn_surface_tools import request_tools
 
@@ -38,6 +38,9 @@ PLUGIN_SIDE_QUESTION_TASK = "plugin_side_question"
 _CLIENT_TOOL_TYPES = frozenset({"function", "custom"})
 # OpenRouter request plugins that only pick the model; anything else (``web``, ...) executes.
 _ROUTING_ONLY_OPENROUTER_PLUGINS = frozenset({"pareto-router"})
+
+# How often a request with a ``cancel_event`` checks whether it already finished.
+_CANCEL_POLL_SECONDS = 0.5
 
 
 @dataclass(frozen=True)
@@ -308,6 +311,7 @@ def ask_text_only(
     capture: SideQuestionCapture, prompt: str, *, plugin_id: str = "", timeout: float = 15.0,
     task: str = PLUGIN_SIDE_QUESTION_TASK, reasoning_effort: Optional[str] = None,
     skip_cache_write: bool = False, stop_with_parent: bool = False,
+    cancel_event: Optional[threading.Event] = None, accept: Optional[Callable[[Any, str], bool]] = None,
 ) -> Optional[str]:
     """Ask the session's own agent ``prompt`` after the captured turn; its text answer or None.
     ``task`` names the request in the auxiliary hooks, the audit line and the session's usage
@@ -319,8 +323,11 @@ def ask_text_only(
     key, and an inherited thinking budget 400s against a smaller max_tokens. ``reasoning_effort``
     asks for a lower effort only where that leaves the cached prefix intact
     (:func:`_append_effort_update`); elsewhere the request keeps the turn's. ``stop_with_parent``: the
-    parent's turn waits for this answer, so a Stop there ends the request too."""
+    parent's turn waits for this answer, so a Stop there ends the request too. ``cancel_event`` ends it when
+    set. ``accept(reply, text)`` judges the normalized reply (its ``finish_reason``, ``tool_calls``) before
+    only the text is left; False answers None."""
     from agent.background_review import release_cache_parity_fork
+    from agent.memory_provider import spawn_context_thread
     from agent.plugin_session_fork import _track_child
     from agent.turn_facade import bind_detached_fork_origin
 
@@ -334,6 +341,14 @@ def ask_text_only(
     fork = None
     built: list = []  # the fork once built, for the timer
     timed_out = threading.Event()
+    finished = threading.Event()
+
+    def _on_cancel(cancelled: threading.Event) -> None:
+        while not finished.is_set():
+            if cancelled.wait(_CANCEL_POLL_SECONDS):
+                for target in built:
+                    target.interrupt(None, tool_reason="side question cancelled")
+                return
 
     def _on_timeout() -> None:
         timed_out.set()
@@ -359,6 +374,11 @@ def ask_text_only(
         if timed_out.is_set():
             audit.outcome = "timeout"
             return None
+        if cancel_event is not None:
+            if cancel_event.is_set():  # cancelled while the fork was built
+                audit.outcome = "cancelled"
+                return None
+            spawn_context_thread(_on_cancel, name="side-question-cancel", args=(cancel_event,)).start()
         if runtime_key(parent) != capture.runtime:
             audit.outcome = "refused:runtime_changed"
             return None
@@ -368,6 +388,9 @@ def ask_text_only(
         if assistant_message is None:
             return None
         answer = _answer_text(fork, assistant_message)
+        if answer and accept is not None and not accept(assistant_message, answer):
+            audit.outcome = "rejected"
+            return None
         audit.outcome = "ok" if answer else "empty"
         return answer
     except Exception:
@@ -377,6 +400,7 @@ def ask_text_only(
         return None
     finally:
         timer.cancel()
+        finished.set()
         if fork is not None:
             if stop_with_parent:
                 _track_child(parent, fork, register=False)

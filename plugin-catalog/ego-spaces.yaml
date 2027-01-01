@@ -1,0 +1,32 @@
+name: ego-spaces
+title: Ego Spaces
+repo: https://github.com/Vocllum/ego-spaces
+subdir: plugins/ego-spaces
+sha: da9d1688a6e8b747cc68b767a4e8bec9604fd983
+version: "0.1.0"
+maintainer: Vocllum
+tier: community
+category: desktop
+requires_hermes: ">=1.1.1"
+description: >-
+  Follow an Ego Lite task in Hermes Desktop, take over the current tab and return it to the agent.
+  Runs the local Ego CLI on the backend. Authorized clients can view and control signed-in pages.
+  Address-bar searches go to Google. Use a private backend.
+image: https://raw.githubusercontent.com/Vocllum/ego-spaces/da9d1688a6e8b747cc68b767a4e8bec9604fd983/plugins/ego-spaces/docs/catalog-card.png
+docs_url: https://github.com/Vocllum/ego-spaces/tree/da9d1688a6e8b747cc68b767a4e8bec9604fd983/plugins/ego-spaces
+screenshots:
+  - https://raw.githubusercontent.com/Vocllum/ego-spaces/da9d1688a6e8b747cc68b767a4e8bec9604fd983/plugins/ego-spaces/docs/screenshots/03-watch.png
+  - https://raw.githubusercontent.com/Vocllum/ego-spaces/da9d1688a6e8b747cc68b767a4e8bec9604fd983/plugins/ego-spaces/docs/screenshots/02-overview.png
+  - https://raw.githubusercontent.com/Vocllum/ego-spaces/da9d1688a6e8b747cc68b767a4e8bec9604fd983/plugins/ego-spaces/docs/screenshots/05-dusk.png
+  - https://raw.githubusercontent.com/Vocllum/ego-spaces/da9d1688a6e8b747cc68b767a4e8bec9604fd983/plugins/ego-spaces/docs/screenshots/06-returned.png
+readme: true
+platforms: [linux, macos, windows]
+known_issues:
+  - "Windows and macOS are experimental. Windows default discovery is unverified. On both systems Desktop and WebSocket tests are pending."
+  - "Requires Ego Lite running as the same OS user as the backend. Tray recovery is tested on X11 only."
+  - "The live WebSocket uses an internal Hermes authentication helper. Long polling is available when the socket cannot connect."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

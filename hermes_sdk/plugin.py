@@ -1,13 +1,14 @@
 """Compose declarations without invoking plugin code."""
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from inspect import Parameter, getdoc, isasyncgenfunction, iscoroutinefunction, isgeneratorfunction
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypeVar, cast, overload
 
-from .tools import Tool, availability_check, declaration, declare_tool, parameters
+from .tools import Tool, availability_check, declaration, declare_schema_tool, declare_tool, parameters
 from . import surface
 from .commands import (
     AuxiliaryTask,
@@ -593,6 +594,7 @@ class Plugin:
         self,
         fn: _F,
         *,
+        schema: Mapping[str, object] | None = None,
         available: Callable[[], bool] | Callable[[Services], bool] | None = None,
         toolset: str | None = None,
         summary: str = "",
@@ -605,6 +607,7 @@ class Plugin:
     def tool(
         self,
         *,
+        schema: Mapping[str, object] | None = None,
         available: Callable[[], bool] | Callable[[Services], bool] | None = None,
         toolset: str | None = None,
         summary: str = "",
@@ -617,6 +620,7 @@ class Plugin:
         self,
         fn: _F | None = None,
         *,
+        schema: Mapping[str, object] | None = None,
         available: Callable[[], bool] | Callable[[Services], bool] | None = None,
         toolset: str | None = None,
         summary: str = "",
@@ -631,6 +635,10 @@ class Plugin:
         `default_platforms` names the platforms where the tool starts enabled until the user saves
         a choice in `hermes tools`. A toolset is limited this way only when each of its tools
         names platforms; without it the tool starts enabled everywhere.
+
+        `schema` publishes a ready tool schema unchanged: a mapping with `name`, `description` and
+        `parameters`, as `ctx.register_tool` takes it. The function then receives the model's arguments
+        as one dict and checks them itself.
         """
         check = availability_check(available) if available is not None else None
         if toolset is not None and (
@@ -648,8 +656,9 @@ class Plugin:
         platforms = _platform_names(default_platforms)
 
         def declare(callback: Callable[..., object]) -> Callable[..., object]:
-            tool = declare_tool(callback, check, toolset, emoji, requires_env, summary=summary.strip(),
-                                default_platforms=platforms)
+            build = declare_tool if schema is None else partial(declare_schema_tool, schema=schema)
+            tool = build(callback, available=check, toolset=toolset, emoji=emoji, requires_env=requires_env,
+                         summary=summary.strip(), default_platforms=platforms)
             if tool.name in self._tools:
                 raise ValueError(f"Duplicate tool: {tool.name}")
             self._tools[tool.name] = tool

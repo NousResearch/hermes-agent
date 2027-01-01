@@ -400,7 +400,8 @@ it('hands Esc to the list’s own drag, so a carried chat is set back down at on
 })
 
 it('HADESK-237: shows both agent name and relative timestamp on Pinned session rows', () => {
-  render(<Sidebar onUpdate={vi.fn()} pinned={[chats[0]]} />)
+  const dated = { ...chats[0], last_active: Date.now() - 120_000 }
+  render(<Sidebar onUpdate={vi.fn()} pinned={[dated]} />)
   const pinnedMeta = doc.querySelector<HTMLElement>('[data-slot="pinned-section"] [data-slot="session-meta"]')
 
   expect(pinnedMeta).not.toBeNull()

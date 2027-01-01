@@ -2,6 +2,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { onPersistenceEvent, readKey, writeKey } from '@/lib/storage'
 import { $closedErrors } from '@/store/closed-errors'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -15,7 +16,8 @@ import {
   setSessionsLoading,
   setUnlistedSessionOwnerRows
 } from '@/store/session'
-import { $sessionTiles, saveTiles } from '@/store/session-states'
+import { deleteRuntimeSessionOwner, recordRuntimeSessionEventScope } from '@/store/session-runtime-owners'
+import { $sessionStates, $sessionTiles, saveTiles } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 import { isOpenDraftRow } from '@/store/sidebar-draft-rows'
 import type { SessionInfo } from '@/types/hermes'
@@ -80,6 +82,56 @@ afterEach(() => {
 })
 
 describe('sidebar snapshot cold boot', () => {
+  it('restores the last finished reply time without reviving stale running flags', () => {
+    saveSidebarSnapshot(localScope, [
+      row('working', { last_active: 3000, last_completed_at: 1500, is_running: true }),
+      row('new', { last_active: 2000, last_completed_at: null })
+    ])
+    hydrateSidebarSnapshot(localScope)
+    expect($sessions.get().map(session => session.last_completed_at)).toEqual([1500, null])
+    expect($sessions.get()[0].is_running).toBeUndefined()
+  })
+
+  it('keeps the pre-turn age instead of caching legacy heartbeats across reloads', () => {
+    saveSidebarSnapshot(localScope, [row('chat', { last_active: 1500 })])
+    const live = row('chat', { turn_started_at: 2000, last_active: 3000 })
+    saveSidebarSnapshot(localScope, [live])
+    saveSidebarSnapshot(localScope, [{ ...live, last_active: 4000 }])
+    hydrateSidebarSnapshot(localScope)
+    expect($sessions.get()[0].last_active).toBe(1500)
+    expect($sessions.get()[0].turn_started_at).toBeUndefined()
+  })
+
+  it('does not restore a first-turn heartbeat after switching to a legacy listing', () => {
+    saveSidebarSnapshot(localScope, [row('new', { last_active: 3000, last_completed_at: null })])
+    saveSidebarSnapshot(localScope, [row('new', { last_active: 4000, is_running: true })])
+    hydrateSidebarSnapshot(localScope)
+    expect($sessions.get()[0].last_active).toBe(1000)
+  })
+
+  it('does not save a remote optimistic send before the running listing arrives', () => {
+    const chat = row('chat', { connection_id: 'cloud', profile: 'default', last_active: 1500 })
+    const twin = { ...chat, connection_id: 'other' }
+    saveSidebarSnapshot(localScope, [chat, twin])
+    recordRuntimeSessionEventScope({ connectionId: 'cloud', profile: 'default', session_id: 'stream' })
+    try {
+      $sessionStates.set({ stream: { ...createClientSessionState('chat'), busy: true, turnStartedAt: 2000 } })
+      saveSidebarSnapshot(localScope, [{ ...chat, last_active: 3000 }, { ...twin, last_active: 2500 }])
+      const saved = readSidebarSnapshot(localScope)!
+      expect(saved.find(r => r.connection_id === 'cloud')?.last_active).toBe(1500)
+      expect(saved.find(r => r.connection_id === 'other')?.last_active).toBe(2500)
+    } finally {
+      $sessionStates.set({})
+      deleteRuntimeSessionOwner('stream')
+    }
+  })
+
+  it('repairs a pre-upgrade snapshot whose activity was written during the current turn', () => {
+    saveSidebarSnapshot(localScope, [row('chat', { last_active: 3000 })])
+    saveSidebarSnapshot(localScope, [row('chat', { last_active: 4000, turn_started_at: 2000 })])
+    expect(readSidebarSnapshot(localScope)![0].last_active).toBe(1000)
+  })
+
   it('paints the cached rows before any live RPC resolves', () => {
     saveSidebarSnapshot(localScope, [
       row('old', { last_active: 1_000 }),

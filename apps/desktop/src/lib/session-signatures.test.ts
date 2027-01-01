@@ -8,6 +8,14 @@ const session = (id: string, title: string | null, extra: Partial<SessionInfo> =
   ({ id, title, ...extra }) as SessionInfo
 
 describe('sameCronSignature', () => {
+  it.each([{ last_completed_at: null }, { turn_started_at: 1 }, { is_running: false }])(
+    'refreshes when only turn metadata changes: %o',
+    fields => {
+      const row = session('a', 't')
+      expect(sameCronSignature([row], [{ ...row, ...fields }])).toBe(false)
+    }
+  )
+
   it('is false when the lengths differ', () => {
     expect(sameCronSignature([session('a', 't')], [])).toBe(false)
   })

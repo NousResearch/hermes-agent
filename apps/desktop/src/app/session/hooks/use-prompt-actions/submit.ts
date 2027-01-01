@@ -56,6 +56,7 @@ import {
 import { recordSessionSubmitScope } from '@/store/session-live-source'
 import { ambientGatewayOwnsEverySession, sessionOwnerIsKnown } from '@/store/session-owner-resolution'
 import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
+import { sessionRowMatchesOwner } from '@/store/session-row-owner'
 import { $sessionStates, $sessionTiles, knownOwnerForSession, noteSessionEvent } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
 import { requestScrollToBottom } from '@/store/thread-scroll'
@@ -1201,19 +1202,26 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           return
         }
 
-        // Recents jump on send — not stream start, not turn resolve.
-        const activity = bubbleText.trim() ? { preview: bubbleText.trim() } : undefined
-        touchSessionActivity(sid, activity)
         // The busy flag below lands before the turn's first event: name its
         // backend now, or the sidebar reads this turn as another gateway's.
         recordSessionSubmitScope(sid, destination.source)
         noteDesktopChatSession(sid)
+        updateSessionState(sid, seedTurn, targetStoredSessionId)
 
+        // Publish busy before touching the preview: the sidebar holds the previous
+        // activity until completion, even when the first write is optimistic.
+        const { owner, source } = destination
+        const rowOwner = isSessionOwnerRoute(owner)
+          ? owner
+          : { connectionId: source.connectionId || 'local', profile: owner || source.profile }
+        const activity = {
+          matchesOwner: (row: SessionInfo) => sessionRowMatchesOwner(row, rowOwner),
+          preview: bubbleText
+        }
+        touchSessionActivity(sid, activity)
         if (targetStoredSessionId && targetStoredSessionId !== sid) {
           touchSessionActivity(targetStoredSessionId, activity)
         }
-
-        updateSessionState(sid, seedTurn, targetStoredSessionId)
       }
 
       // After sync rewrites refs, refresh the optimistic message in place so the

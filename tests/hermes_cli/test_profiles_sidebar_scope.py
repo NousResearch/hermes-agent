@@ -96,6 +96,51 @@ def _slice_ids(payload, slice_name):
     return {row["id"] for row in payload[slice_name]["sessions"]}
 
 
+def test_sidebar_and_single_row_keep_last_finished_reply_during_turn(client, profiles_on_disk):
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    t = 1_800_000_000.25
+    with open_persistence(profile_scope(home=profiles_on_disk["default"])) as store:
+        seed_session(store, "chat", "desktop", pinned=True)
+        seed_messages(store, "chat",
+                      {"role": "assistant", "content": "done", "timestamp": t},
+                      {"role": "user", "content": "again", "timestamp": t + 1},
+                      {"role": "assistant", "content": "progress", "timestamp": t + 2})
+        store.sessions.touch_activity("chat", at=t + 3, turn_started_at=t + 1)
+        seed_session(store, "fresh", "desktop")
+        seed_messages(store, "fresh", {"role": "user", "content": "hi", "timestamp": t + 4})
+
+    payload = client.get("/api/profiles/sessions/sidebar?recents_limit=1").json()
+    rows = {row["id"]: row for row in payload["recents"]["sessions"]}
+    assert rows["fresh"]["last_completed_at"] is None
+    assert rows["chat"]["last_completed_at"] == t
+    assert rows["chat"]["last_active"] == t + 3
+    assert client.get("/api/sessions/chat").json()["last_completed_at"] == t
+
+
+def test_single_row_excludes_nonterminal_and_invisible_replies(client, profiles_on_disk):
+    from agent.turn_failure_copy import FAILED_TURN_NOTICE
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    t = 1_800_000_000.25
+    with open_persistence(profile_scope(home=profiles_on_disk["default"])) as store:
+        seed_session(store, "chat", "desktop")
+        seed_messages(store, "chat", {"role": "assistant", "content": f"Quoting Hermes: {FAILED_TURN_NOTICE}",
+                                      "timestamp": t, "finish_reason": "stop"})
+        for i, extra in enumerate((
+            {"content": FAILED_TURN_NOTICE}, {"tool_calls": [{"id": "call"}]}, {"finish_reason": "error"}, {"finish_reason": "interrupted"},
+            {"finish_reason": "incomplete"}, {"finish_reason": "length"}, {"finish_reason": "verification_required"},
+            {"display_kind": "failed_turn"}, {"display_metadata": {"model_only": True}}, {"_compressed_summary": True},
+            {"display_kind": "hidden"}, {"content": " \n\t"}, {"role": "tool"},
+        ), start=1):
+            seed_messages(store, "chat", {"role": "assistant", "content": "work", "timestamp": t + i, **extra})
+        [removed] = seed_messages(store, "chat", {"role": "assistant", "content": "undo", "timestamp": t + 20})
+        store.messages.deactivate_message("chat", removed)
+    assert client.get("/api/sessions/chat").json()["last_completed_at"] == t
+
+
 class TestSidebarScope:
 
     def test_chat_counts_exclude_hidden_sessions_beyond_the_loaded_page(self, client, profiles_on_disk):

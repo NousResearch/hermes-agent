@@ -16,12 +16,8 @@ from hermes_cli.inventory import build_model_options_payload, load_picker_contex
 _DEAD_PROVIDER = "deepseek"
 
 
-def _picker_env(monkeypatch, tmp_path, *, hung=None):
-    """One authed provider visible to the picker, no real network, isolated model-id cache.
-
-    ``hung`` is a slug whose probe blocks on the returned event — a stand-in for a degraded
-    provider. Returns ``(live_calls, release_event)``; ``live_calls`` records every live probe.
-    """
+def _picker_env(monkeypatch, tmp_path, *, hung=None, failed=None):
+    """One authenticated provider with an isolated model cache and no network access."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     release = threading.Event()
@@ -31,6 +27,8 @@ def _picker_env(monkeypatch, tmp_path, *, hung=None):
         live_calls.append(provider)
         if provider == hung:
             release.wait(30)
+        if provider == failed and not release.is_set():
+            return models_mod.CuratedFallbackModels(["built-in-model"])
         return ["live-model"]
 
     monkeypatch.setattr(models_mod, "provider_model_ids", fake_provider_model_ids)
@@ -78,13 +76,32 @@ def test_degraded_provider_cannot_stall_the_open(monkeypatch, tmp_path):
     assert "live-model" not in row["models"]
     assert _DEAD_PROVIDER in live_calls, "the degraded provider is still probed — off the read path"
 
+    assert row.get("catalog_status") == "pending"
+    warmed = _row(build_model_options_payload(load_picker_context()), _DEAD_PROVIDER)
+    assert "live-model" in warmed["models"]
+    assert "catalog_status" not in warmed
+
 
 def test_explicit_refresh_still_probes_providers(monkeypatch, tmp_path):
     """``refresh=True`` is the explicit "Refresh Models" action: it is allowed to run live probes."""
-    live_calls, _ = _picker_env(monkeypatch, tmp_path)
+    live_calls, recover = _picker_env(monkeypatch, tmp_path, failed=_DEAD_PROVIDER)
+    ctx = load_picker_context()
+    failed = _row(build_model_options_payload(ctx, refresh=True), _DEAD_PROVIDER)
+    recover.set()
+    cached = _row(build_model_options_payload(ctx), _DEAD_PROVIDER)
+    assert "built-in-model" in failed["models"]
+    assert "built-in-model" in cached["models"]
+    assert (failed.get("catalog_status"), cached.get("catalog_status")) == ("fallback", "fallback")
 
-    payload = build_model_options_payload(load_picker_context(), refresh=True)
+    monkeypatch.setattr(models_mod, "_PROVIDER_MODELS_FALLBACK_TTL", 0)
+    retrying = _row(build_model_options_payload(ctx), _DEAD_PROVIDER)
+    _drain_background_warms()
+    assert retrying.get("catalog_status") == "pending"
+
+    live_calls.clear()
+    refreshed = _row(build_model_options_payload(ctx, refresh=True), _DEAD_PROVIDER)
+    _drain_background_warms()
 
     assert _DEAD_PROVIDER in live_calls, "an explicit refresh must still probe provider catalogs"
-    assert "live-model" in _row(payload, _DEAD_PROVIDER)["models"]
-    _drain_background_warms()
+    assert "live-model" in refreshed["models"]
+    assert "catalog_status" not in refreshed

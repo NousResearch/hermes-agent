@@ -174,6 +174,49 @@ describe('ModelMenuPanel current selection', () => {
   })
 })
 
+describe('ModelMenuPanel catalog refresh', () => {
+  const builtIn = { ...DEEPSEEK_PROVIDER, models: ['deepseek-chat'] }
+  const warning = /built[- ]in models.*unavailable/i
+
+  it('warns when Refresh models returns built-ins for one provider until a retry loads live models', async () => {
+    getGlobalModelOptions
+      .mockResolvedValueOnce({ providers: [GOOGLE_PROVIDER, builtIn] })
+      .mockResolvedValueOnce({ providers: [GOOGLE_PROVIDER, { ...builtIn, catalog_status: 'fallback' }] })
+      .mockResolvedValue({ providers: [GOOGLE_PROVIDER, { ...DEEPSEEK_PROVIDER, models: ['deepseek-v4-pro'] }] })
+    const { content } = renderPanel()
+    const refresh = () => content.getByRole('menuitem', { name: /Refresh models/ })
+
+    await content.findByText('DeepSeek Chat')
+    expect(content.queryByText(warning)).toBeNull()
+
+    fireEvent.click(refresh())
+    await content.findByText(warning)
+    expect(refresh().textContent).toContain('DeepSeek')
+    expect(refresh().textContent).not.toContain('Google')
+    expect(content.getByText('DeepSeek Chat').closest('[role="menuitem"]')).not.toBeNull()
+
+    fireEvent.click(refresh())
+    await content.findByText('DeepSeek V4 Pro')
+    expect(content.queryByText('DeepSeek Chat')).toBeNull()
+    expect(content.queryByText(warning)).toBeNull()
+    expect(refresh().textContent).not.toContain('DeepSeek')
+  })
+
+  it('picks up live choices in an open menu without changing the active model', async () => {
+    $currentProvider.set('deepseek')
+    $currentModel.set('deepseek-chat')
+    getGlobalModelOptions.mockResolvedValueOnce({ providers: [{ ...builtIn, catalog_status: 'pending' }] })
+    const { content, onSelectModel } = renderPanel()
+    await content.findByText('DeepSeek Chat')
+    expect(content.queryByText(warning)).toBeNull()
+
+    await content.findByText('DeepSeek V4 Pro', undefined, { timeout: 10_000 })
+    const active = content.getByText('DeepSeek Chat').closest('[role="menuitem"]')
+    expect(active?.querySelector('.codicon-check')).toBeTruthy()
+    expect(onSelectModel).not.toHaveBeenCalled()
+  })
+})
+
 describe('ModelMenuPanel search', () => {
   // The pinned current model must NOT ride along on a query it doesn't match:
   // it reads like the top result, so Enter/click picks the wrong model (the

@@ -37,6 +37,14 @@ describe('desktop i18n languages', () => {
     expect(normalizeLocale('Español')).toBe('es')
   })
 
+  it.each(['tr', 'TR', 'tr-TR', 'tr_TR', 'Turkish', 'Türkçe', 'türkçe', 'TÜRKÇE', ' TÜRKÇE '])(
+    'recognizes %j as Turkish',
+    value => {
+      expect(normalizeLocale(value)).toBe('tr')
+      expect(isSupportedLocaleValue(value)).toBe(true)
+    }
+  )
+
   it('falls back to English for empty or unsupported values', () => {
     expect(normalizeLocale(null)).toBe(DEFAULT_LOCALE)
     expect(normalizeLocale('')).toBe(DEFAULT_LOCALE)

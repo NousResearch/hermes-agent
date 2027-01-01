@@ -141,6 +141,7 @@ const LOCALE_ALIASES: Record<string, BundledLocale> = {
   'tr-tr': 'tr',
   tr_tr: 'tr',
   turkish: 'tr',
+  türkçe: 'tr',
   en: 'en',
   'en-us': 'en',
   en_us: 'en',

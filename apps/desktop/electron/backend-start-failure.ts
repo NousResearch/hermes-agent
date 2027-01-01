@@ -203,10 +203,20 @@ export function shouldLatchSshClientFailure(context: RemoteBootRetryContext): bo
  * `getConnection`/api call re-runs startHermes, re-emits `running: true` and
  * hides the boot-failure overlay, so its Gateway settings button — the only
  * way to fix the key — ignores clicks. Released by reset/repair/apply-config
- * like the host-key latch.
+ * like the host-key latch, and by `releaseSshAuthFailure`.
  */
 export function shouldLatchSshAuthFailure(context: RemoteBootRetryContext): boolean {
   return context.attemptedRemote && context.isSshAuthFailed === true
+}
+
+/**
+ * The latched failure without an SSH credential rejection: the key can work again with nothing
+ * changed in Hermes (the macOS keychain is locked while the Mac sleeps, an agent gets unlocked), so
+ * waking the computer and the user's own reconnect each allow one new sign-in (#179166). Every other
+ * latched failure stays.
+ */
+export function releaseSshAuthFailure(latched: Error | null): Error | null {
+  return isSshAuthFailedBootFailure(latched) ? null : latched
 }
 
 /**

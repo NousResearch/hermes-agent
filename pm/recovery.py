@@ -229,19 +229,30 @@ def _free_a_full_volume() -> None:
         shutil.rmtree(uv_cache_path(), ignore_errors=True)
 
 
+def _default_plugin_names() -> set[str]:
+    """Names of the catalog's default plugins, from the shipped and cached catalogs (no network)."""
+    from hermes_cli.plugin_catalog import DEFAULT_TIERS, load_catalog, load_catalog_cached
+
+    entries = [*load_catalog(), *(load_catalog_cached(float("inf")) or [])]
+    return {entry.name for entry in entries if entry.default and entry.tier in DEFAULT_TIERS}
+
+
 def _selected_plugin_dirs() -> list[Path]:
-    """Enabled plugins of every profile that declare Python dependencies.
+    """Enabled plugins of every profile that declare Python dependencies and must be there at boot.
 
     Unlike update eviction, Docker boot must preserve every profile's active selection, so a
     malformed secondary config or an incompatible plugin raises rather than shrinking the union.
+    Catalog defaults are installed without the user asking, so they never stop the boot; they
+    still join the rebuild.
     """
     from pm.plugin_declarations import read_python_declaration
     from pm.workspace import enabled_member_dirs, enabled_plugin_entries
 
+    defaults = _default_plugin_names()
     selected = []
     for _plugins_dir, name, plugin_dir in enabled_plugin_entries(skip_invalid_secondary=False):
         declaration = read_python_declaration(plugin_dir)
-        if declaration.installs_packages:
+        if declaration.installs_packages and name not in defaults:
             from hermes_cli.plugins_manifest import requires_hermes_error
             if reason := requires_hermes_error(declaration.manifest):
                 raise InstallError("venv", f"selected plugin {name!r} is incompatible: {reason}")

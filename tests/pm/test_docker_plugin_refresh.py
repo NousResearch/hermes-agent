@@ -217,3 +217,35 @@ def test_selected_plugin_without_room_refuses_instead_of_falling_back(tmp_path, 
     recovery.record_boot_dependency_failure(home, excinfo.value)
     log = (home / "logs" / "dependency-refresh.log").read_text()
     assert "category=volume-permission-or-space" in log
+
+
+@pytest.mark.parametrize("requires_hermes", [None, ">=999.0.0"])
+def test_default_plugin_never_stops_the_boot(tmp_path, monkeypatch, requires_hermes):
+    """The user did not choose a catalog default, so its failed rebuild falls back like an extra."""
+    core = tmp_path / "core"
+    core.mkdir()
+    (core / "pyproject.toml").write_text(
+        '[project]\nname = "fixture-core"\nversion = "1.0.0"\n', encoding="utf-8")
+    (core / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    name = "hermes-mobile-app-connector"
+    plugin = _plugin(home, name, requires_hermes=requires_hermes)
+    project = plugin / "pyproject.toml"
+    project.write_text(project.read_text().replace("dependencies = []", 'dependencies = ["idna"]'))
+    (home / "config.yaml").write_text(f"plugins:\n  enabled: [{name}]\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr("pm.paths.repo_root", lambda: core)
+    from pm.environments import runtime_facts_path
+    facts = runtime_facts_path(core)
+    facts.parent.mkdir(parents=True)
+    facts.write_text(json.dumps({"schema": SCHEMA, "packages": {
+        "venv": {"stamp": "recorded-stamp", "extras": []}}}), encoding="utf-8")
+    monkeypatch.setattr("pm.install.venv_is_current", lambda **kw: False)
+    monkeypatch.setattr(recovery, "_image_covers_selection", lambda *a: False)
+
+    def offline(extras=None, **kw):
+        raise RuntimeError("network unreachable")
+
+    monkeypatch.setattr("pm.client.sync_venv", offline)
+    assert recovery.refresh_dependencies(core) == "fallback"

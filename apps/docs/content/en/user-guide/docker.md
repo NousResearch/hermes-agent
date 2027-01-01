@@ -716,11 +716,11 @@ services start, Hermes checks the recorded selection against the new image's
 lock. A current generation starts without resolving again, and a selection the
 image already ships boots the image's own environment. Otherwise it rebuilds
 the selection, but only when the data volume has room for it (the image's uv
-cache it merges plus 256 MB). A fresh volume with an enabled plugin that has
-Python dependencies, including one installed by default, builds the whole
-plugin union the same way.
+cache it merges plus 256 MB). A fresh volume with an enabled plugin of your own
+that has Python dependencies builds the whole plugin union the same way.
 
-With such a plugin enabled, a failed rebuild (for example offline), too little
+The catalog's default plugins, which Hermes installs without being asked, join
+the rebuild but never stop the boot. With a plugin of your own enabled, a failed rebuild (for example offline), too little
 space, or a failed check stops the container: it does **not** start a gateway
 without the plugin. Allow network access to the configured package index and
 enough time and disk for that build (potentially minutes). If only optional

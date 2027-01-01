@@ -494,22 +494,17 @@ def keep_frozen_rows(
 
 
 def _keep_running_turn(
-    messages: list[Message], pruned: list[Message], turn_start: int | None,
+    messages: list[Message], pruned: list[Message], turn_start: int | None, protect_prefix: int = 0,
 ) -> tuple[list[Message], int] | None:
-    """*pruned* with the turn in progress (from its user row at *turn_start*) put back whole, and how many
-    shortened rows that restored; ``None`` when *turn_start* names no user row (skip this round).
-
-    The post-tool site runs between tool rounds of a live turn; a count-only tail let a long tool loop
-    stub its own earlier calls, so the model re-ran them or answered blind. ``None`` means the list holds
-    no running turn (the turn-start site prunes only the history before it). An index that is not a user
-    row (``reanchor_current_turn_user_idx`` answers -1 when no user row survived a compaction) cannot say
-    where the running turn starts, so the round fails closed instead of falling back to the count."""
-    if turn_start is None:
-        return pruned, 0
-    if not (isinstance(turn_start, int) and 0 <= turn_start < len(messages)
+    """Restore ``messages[:protect_prefix]`` and the live turn from *turn_start* whole; ``None`` if *turn_start* names no user row."""
+    if turn_start is not None and not (isinstance(turn_start, int) and 0 <= turn_start < len(messages)
             and isinstance(messages[turn_start], dict) and messages[turn_start].get("role") == "user"):
         return None
-    return [*pruned[:turn_start], *messages[turn_start:]], _changed_rows(messages[turn_start:], pruned[turn_start:])
+    out, restored = keep_frozen_rows(messages, pruned, range(max(0, protect_prefix)))
+    if turn_start is not None:
+        out, extra = keep_frozen_rows(messages, out, range(turn_start, len(messages)))
+        restored += extra
+    return out, restored
 
 
 # Tools whose result is a JSON envelope ({"output": "...", "exit_code": N}) rather than bare text, so a
@@ -639,7 +634,7 @@ class ProactivePruneMixin:
     def prune_tool_results_only(
         self, messages: list[Message], current_tokens: int | None = None, *, cold_cache: bool = False,
         turn_start: int | None = None, accept: Optional[Callable[[list[Message]], bool]] = None,
-        account_as_cold: bool | None = None,
+        account_as_cold: bool | None = None, protect_prefix: int = 0,
     ) -> tuple[list[Message], int]:
         """Deterministic, no-LLM tool-result prune: on an already-expired provider cache (``cold_cache``,
         on by default), else gated on ``proactive_prune_tokens`` (off by default).
@@ -653,6 +648,7 @@ class ProactivePruneMixin:
         its full original written to ``cache/pruned/`` first and its stub names the file; a result whose write fails is
         left whole, so no committed prune loses an original (unflushed rows included).
 
+        The first ``protect_prefix`` rows anchor replayed reasoning independently of cache expiry.
         A warm commit breaks the prompt cache, so it requires ``proactive_prune_min_reclaim_tokens`` (less what cold
         prunes freed since the last warm one) and a full regrowth runway; otherwise returns the INPUT object as
         ``(messages, 0)``. ``cold_cache`` has nothing to break: no token trigger, the gate is
@@ -688,7 +684,7 @@ class ProactivePruneMixin:
             messages, protect_tail_count=len(messages) - boundary, protect_tail_tokens=None,
             min_prune_chars=self.proactive_prune_min_result_chars,
         )
-        kept = _keep_running_turn(messages, pruned_msgs, turn_start)
+        kept = _keep_running_turn(messages, pruned_msgs, turn_start, protect_prefix)
         if kept is None:
             return self._skipped_prune(messages, "running_turn_unknown", current_tokens)
         pruned_msgs, restored = kept

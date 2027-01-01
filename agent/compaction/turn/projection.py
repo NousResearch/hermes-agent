@@ -203,7 +203,8 @@ def _session_compression_lock(agent: Any) -> Iterator[bool]:
 
 
 def _prune_arguments(
-    agent: Any, prune: Any, *, turn_start: int | None, cold_cache: bool | None, accept: Any, account_as_cold: bool | None,
+    agent: Any, prune: Any, messages: list, current_tokens: int, *,
+    turn_start: int | None, cold_cache: bool | None, accept: Any, account_as_cold: bool | None,
 ) -> dict[str, Any]:
     """The options *prune* takes: older plugin engines keep their signature."""
     from agent.compaction.summary import accepts_keyword_argument
@@ -212,6 +213,14 @@ def _prune_arguments(
     options: dict[str, Any] = {} if accept is None else {"accept": accept}
     if accepts_keyword_argument(prune, "cold_cache"):
         options["cold_cache"] = prompt_cache_is_cold(agent) if cold_cache is None else cold_cache
+    if accepts_keyword_argument(prune, "protect_prefix", explicit=True):
+        from agent.codex_responses_adapter import reasoning_prefix_length
+        from agent.compaction.stubs import ProactivePruneMixin
+
+        # Avoid scanning history on every tool round when the built-in warm trigger is off.
+        if (options.get("cold_cache") or getattr(prune, "__func__", None) is not ProactivePruneMixin.prune_tool_results_only
+                or prune.__self__.would_proactively_prune(current_tokens)):
+            options["protect_prefix"] = reasoning_prefix_length(agent, messages)
     if account_as_cold is not None and accepts_keyword_argument(prune, "account_as_cold"):
         options["account_as_cold"] = account_as_cold
     if isinstance(turn_start, int) and accepts_keyword_argument(prune, "turn_start"):
@@ -247,7 +256,8 @@ def _proactive_tool_result_prune(
     if prune is None or flow._lacks_session_store(compressor):
         return messages
     options = _prune_arguments(
-        agent, prune, turn_start=turn_start, cold_cache=cold_cache, accept=accept, account_as_cold=account_as_cold)
+        agent, prune, messages, current_tokens,
+        turn_start=turn_start, cold_cache=cold_cache, accept=accept, account_as_cold=account_as_cold)
     try:
         pruned_msgs, pruned_n = prune(messages, current_tokens=current_tokens, **options)
     except Exception:  # health: allow BLE001 -- a buggy engine hook only skips the optional prune

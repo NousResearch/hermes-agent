@@ -1884,7 +1884,8 @@ async function checkClientUntilAnswered(): Promise<void> {
   clearTimeout(failedCheckTimer)
   const status = await checkUpdates()
 
-  if (pollerStarted && status?.error === 'check-failed') {
+  // 'fetch-failed' is a source checkout's own name for it (source_check.py).
+  if (pollerStarted && (status?.error === 'check-failed' || status?.error === 'fetch-failed')) {
     clearTimeout(failedCheckTimer)
     failedCheckTimer = setTimeout(() => void checkClientUntilAnswered(), FAILED_UPDATE_RECHECK_MS)
   }

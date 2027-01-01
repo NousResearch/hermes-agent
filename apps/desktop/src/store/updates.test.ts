@@ -1671,11 +1671,11 @@ describe('startUpdatePoller', () => {
     expect(checkMock).toHaveBeenCalledTimes(1)
   })
 
-  it('asks again within the hour after a check that got no answer, and only until one does', async () => {
-    checkMock.mockRejectedValueOnce(new Error('net::ERR_INTERNET_DISCONNECTED'))
+  it.each(['check-failed', 'fetch-failed'])('asks again within the hour after %s, and only until one is answered', async error => {
+    checkMock.mockResolvedValueOnce({ supported: true, error, fetchedAt: Date.now() })
     startUpdatePoller()
     await vi.advanceTimersByTimeAsync(0)
-    expect($updateStatus.get()?.error).toBe('check-failed')
+    expect($updateStatus.get()?.error).toBe(error)
 
     await vi.advanceTimersByTimeAsync(FAILED_UPDATE_RECHECK_MS)
     expect(checkMock).toHaveBeenCalledTimes(2)

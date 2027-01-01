@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { extractBridgeEvent } from './bridge_helpers.js';
+import { createCloseBackoff, extractBridgeEvent } from './bridge_helpers.js';
 import { createOutboundIdTracker, isOwnSendEcho } from './outbound_ids.js';
 import { classifyOwnerMessageGate } from './owner_message_gate.js';
 import { REACTION_CEILING_MS, REACTION_SEND_TIMEOUT_MS, buildReactionPayload, registerReactionRoute } from './reaction.js';
@@ -141,9 +141,9 @@ test('/react sends through the injected queue with its short deadline and its ce
   assert.deepEqual(options, { messageId: 'reaction-id-1' });
   assert.deepEqual(limits, { timeoutMs: REACTION_SEND_TIMEOUT_MS, ceilingMs: REACTION_CEILING_MS });
   assert.ok(signal instanceof AbortSignal);
-  // The adapter waits 5 s for the reaction and 30 s for the reply queued behind it.
+  // The adapter waits 5 s for the reaction and 15 s for an edit queued behind it, reconnect included.
   assert.ok(REACTION_SEND_TIMEOUT_MS < 5000);
-  assert.ok(REACTION_CEILING_MS < 30000);
+  assert.ok(REACTION_CEILING_MS + createCloseBackoff().onClose(428).delayMs < 15000);
 });
 
 test('/react accepts an empty emoji, which removes a reaction', async () => {

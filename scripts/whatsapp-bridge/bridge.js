@@ -186,6 +186,7 @@ const SEND_TIMEOUT_MS = parseInt(process.env.WHATSAPP_SEND_TIMEOUT_MS || '60000'
 // (see send_queue.js for why sends must never overlap on the socket).
 const { sendWithTimeout, socketOpened } = createSendQueue({
   getSocket: () => sock,
+  isConnected: () => connectionState === 'connected',
   // A plain connection loss to the close handler below, so the usual reconnect replaces the socket.
   resetSocket: (stalled) => stalled.end(new Boom('A status reaction stalled', { statusCode: DisconnectReason.connectionClosed })),
   defaultTimeoutMs: SEND_TIMEOUT_MS,

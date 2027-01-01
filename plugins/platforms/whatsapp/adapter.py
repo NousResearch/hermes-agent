@@ -1376,13 +1376,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         from_me: bool = False,
     ) -> None:
         """Send a native WhatsApp reaction via the Node bridge."""
-        if await self._bridge_unavailable():
-            return
-        # Baileys removes an existing reaction by sending the same key with an empty
-        # text value, so only None is invalid here.
-        if not chat_id or not message_id or emoji is None:
-            return
         try:
+            if await self._bridge_unavailable():
+                return
             payload: dict[str, Any] = {
                 "chatId": to_whatsapp_jid(chat_id),
                 "messageId": str(message_id),
@@ -1399,8 +1395,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             logger.debug("[%s] WhatsApp reaction failed: %s", self.name, exc, exc_info=True)
 
     def _queue_reaction(self, chat_id: str, message_id: str, emoji: str, *, sender_id: Optional[str], from_me: bool) -> None:
-        """Send a reaction off the turn's critical path, so a slow bridge cannot delay the turn or its reply. Each
-        send waits for the previous one, so a message's 👀 always reaches the bridge before its ✅/❌."""
+        """Send a reaction in the background, so the turn never waits for the bridge (send_queue.js bounds how long
+        a reply can wait behind one). Each send waits for the previous one, so 👀 reaches it before ✅/❌."""
         previous = self._reaction_tail
 
         async def _send() -> None:
@@ -1424,9 +1420,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     def _queue_status_reaction(self, event: MessageEvent, emoji: str) -> None:
         """Queue ``emoji`` on the message that started ``event``. ``_run_processing_hook`` has already asked whether
         the sender may see activity, with one verdict for both hooks."""
-        raw = event.raw_message if isinstance(event.raw_message, dict) else {}
+        raw = event.raw_message  # None on events Hermes starts itself: they answer no message of the contact
         chat_id = getattr(event.source, "chat_id", None)
-        if (not self._status_reactions or raw.get("nativeType") in _NO_REACTION_TARGET
+        if (not self._status_reactions or not isinstance(raw, dict) or raw.get("nativeType") in _NO_REACTION_TARGET
                 or not chat_id or not event.message_id):
             return
         self._queue_reaction(chat_id, event.message_id, emoji,
@@ -1437,7 +1433,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         self._queue_status_reaction(event, "👀")
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
-        """Swap the 👀 for the outcome; a cancelled run clears it, so no false "still processing" mark stays."""
+        """Swap the 👀 for the outcome; a cancelled run clears it."""
         emoji = {ProcessingOutcome.SUCCESS: "✅", ProcessingOutcome.FAILURE: "❌", ProcessingOutcome.CANCELLED: ""}.get(outcome)
         if emoji is not None:
             self._queue_status_reaction(event, emoji)

@@ -222,7 +222,7 @@ class TestWhatsAppReactionSenderGate:
 
         runner = object.__new__(GatewayRunner)
         runner.pairing_store = SimpleNamespace(is_approved=lambda *_a, **_k: paired)
-        adapter = _make_adapter(authorized=runner._is_user_authorized)
+        adapter = _make_adapter(authorized=runner._is_user_authorized_for_source)
         runner.adapters = {Platform.WHATSAPP: adapter}
         post = _recording_session(adapter)
 
@@ -301,6 +301,18 @@ class TestWhatsAppEventsWithoutATarget:
         post = _recording_session(adapter)
         event = _event(message_id=message_id)
         event.raw_message["nativeType"] = native_type
+
+        await _run_lifecycle(adapter, event=event)
+
+        post.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_event_hermes_starts_itself_leaves_the_old_message_alone(self):
+        """A finished background process wakes the session with the id of the message that started it."""
+        adapter = _make_adapter()
+        post = _recording_session(adapter)
+        event = _event()
+        event.raw_message, event.internal = None, True
 
         await _run_lifecycle(adapter, event=event)
 

@@ -5,7 +5,19 @@ import test from 'node:test';
 import { callerGone, createSendQueue } from './send_queue.js';
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const unused = () => assert.fail('no socket reset expected');
+
+// The queue on one connected socket; `resets` lists the sockets it asked to replace.
+function queueOn(sock, overrides = {}) {
+  const resets = [];
+  const queue = createSendQueue({
+    getSocket: () => sock,
+    isConnected: () => true,
+    resetSocket: async (socket) => { resets.push(socket); },
+    defaultTimeoutMs: 1000,
+    ...overrides,
+  });
+  return { ...queue, resets };
+}
 
 // A fake socket that records when each send starts and ends, and fails the test
 // if two sends are ever in flight at once.
@@ -28,7 +40,7 @@ function recordingSocket(durations = {}, events = []) {
 
 test('a best-effort send that misses its deadline keeps the socket until it settles', async () => {
   const sock = recordingSocket({ reaction: 80 });
-  const { sendWithTimeout } = createSendQueue({ getSocket: () => sock, resetSocket: unused, defaultTimeoutMs: 1000 });
+  const { sendWithTimeout, resets } = queueOn(sock);
 
   const reaction = sendWithTimeout('chat', { label: 'reaction' }, {}, { timeoutMs: 20, ceilingMs: 500 });
   reaction.catch(() => sock.events.push('caller deadline'));
@@ -37,11 +49,12 @@ test('a best-effort send that misses its deadline keeps the socket until it sett
   await assert.rejects(reaction, /timed out after 0.02s/);
   await reply;
   assert.deepEqual(sock.events, ['start reaction', 'caller deadline', 'end reaction', 'start reply', 'end reply']);
+  assert.deepEqual(resets, []);
 });
 
 test('no send starts after its own deadline passed in the queue', async () => {
   const sock = recordingSocket({ slow: 80 });
-  const { sendWithTimeout } = createSendQueue({ getSocket: () => sock, resetSocket: unused, defaultTimeoutMs: 1000 });
+  const { sendWithTimeout, resets } = queueOn(sock);
 
   const slow = sendWithTimeout('chat', { label: 'slow' });
   const reaction = sendWithTimeout('chat', { label: 'reaction' }, {}, { timeoutMs: 20, ceilingMs: 500 });
@@ -53,6 +66,7 @@ test('no send starts after its own deadline passed in the queue', async () => {
   await slow;
   await delay(10);
   assert.deepEqual(sock.events, ['start slow', 'end slow']);
+  assert.deepEqual(resets, []);
 });
 
 test('a reaction stalled past its ceiling gets a new socket before the reply behind it starts', async () => {
@@ -60,7 +74,7 @@ test('a reaction stalled past its ceiling gets a new socket before the reply beh
   const stalled = recordingSocket({ reaction: 120 }, events);
   const fresh = recordingSocket({}, events);
   let sock = stalled;
-  const { sendWithTimeout, socketOpened } = createSendQueue({
+  const { sendWithTimeout, socketOpened } = queueOn(null, {
     getSocket: () => sock,
     resetSocket: async (socket) => {
       assert.equal(socket, stalled);
@@ -71,7 +85,6 @@ test('a reaction stalled past its ceiling gets a new socket before the reply beh
         socketOpened();
       }, 30);
     },
-    defaultTimeoutMs: 1000,
   });
 
   const reaction = sendWithTimeout('chat', { label: 'reaction' }, {}, { timeoutMs: 10, ceilingMs: 30 });
@@ -90,9 +103,7 @@ test('a reply that expires while the socket is being replaced is not sent on the
   const hung = { sendMessage: () => new Promise(() => {}) };
   const fresh = recordingSocket();
   let sock = hung;
-  const { sendWithTimeout, socketOpened } = createSendQueue({
-    getSocket: () => sock, resetSocket: async () => {}, defaultTimeoutMs: 1000,
-  });
+  const { sendWithTimeout, socketOpened } = queueOn(null, { getSocket: () => sock });
 
   const reaction = sendWithTimeout('chat', { label: 'reaction' }, {}, { timeoutMs: 10, ceilingMs: 20 });
   const reply = sendWithTimeout('chat', { label: 'reply' }, {}, { timeoutMs: 50 });
@@ -106,9 +117,7 @@ test('a reply that expires while the socket is being replaced is not sent on the
 
 test('a failed socket reset frees the queue once the stalled call settles', async () => {
   const sock = recordingSocket({ reaction: 60 });
-  const { sendWithTimeout } = createSendQueue({
-    getSocket: () => sock, resetSocket: async () => { throw new Error('no reset'); }, defaultTimeoutMs: 1000,
-  });
+  const { sendWithTimeout } = queueOn(sock, { resetSocket: async () => { throw new Error('no reset'); } });
 
   const reaction = sendWithTimeout('chat', { label: 'reaction' }, {}, { timeoutMs: 10, ceilingMs: 20 });
   const reply = sendWithTimeout('chat', { label: 'reply' });
@@ -117,40 +126,92 @@ test('a failed socket reset frees the queue once the stalled call settles', asyn
   assert.deepEqual(sock.events, ['start reaction', 'end reaction', 'start reply', 'end reply']);
 });
 
-test('a slow regular send frees the queue at its deadline and keeps its socket', async () => {
+test('a reply waits for the replacement socket to open, not only to exist', async () => {
+  const hung = { sendMessage: () => new Promise(() => {}) };
+  const fresh = recordingSocket();
+  let sock = hung;
+  let connected = true;
+  const { sendWithTimeout, socketOpened, resets } = queueOn(null, { getSocket: () => sock, isConnected: () => connected });
+
+  const reaction = sendWithTimeout('chat', { label: 'reaction' }, {}, { timeoutMs: 10, ceilingMs: 30 });
+  const reply = sendWithTimeout('chat', { label: 'reply' });
+  await assert.rejects(reaction);
+  // The connection dropped by itself: bridge.js has the next socket, still connecting, at the ceiling.
+  sock = fresh;
+  connected = false;
+  await delay(50);
+  assert.deepEqual(fresh.events, []);
+
+  connected = true;
+  socketOpened();
+  await reply;
+  assert.deepEqual(fresh.events, ['start reply', 'end reply']);
+  assert.deepEqual(resets, []);
+});
+
+test('a slow regular send frees the queue for replies, but no reaction joins or ends its socket', async () => {
   const started = [];
+  let finishUpload;
   const sock = {
     sendMessage: (_chat, { label }) => {
       started.push(label);
-      return label === 'upload' ? new Promise(() => {}) : Promise.resolve({ key: { id: label } });
+      return label === 'upload' ? new Promise((resolve) => { finishUpload = resolve; }) : Promise.resolve({ key: { id: label } });
     },
   };
-  const { sendWithTimeout } = createSendQueue({ getSocket: () => sock, resetSocket: unused, defaultTimeoutMs: 1000 });
+  const { sendWithTimeout, resets } = queueOn(sock);
+  const react = (label) => sendWithTimeout('chat', { label }, {}, { timeoutMs: 20, ceilingMs: 30 });
 
   await assert.rejects(sendWithTimeout('chat', { label: 'upload' }, {}, { timeoutMs: 20 }), /timed out/);
+  await assert.rejects(react('skipped'), /still being sent/);
   assert.equal((await sendWithTimeout('chat', { label: 'reply' })).key.id, 'reply');
-  assert.deepEqual(started, ['upload', 'reply']);
+  finishUpload();
+  await delay(0);
+  await react('reaction');
+  assert.deepEqual(started, ['upload', 'reply', 'reaction']);
+  assert.deepEqual(resets, []);
 });
 
 test('a reply whose HTTP caller hung up in the queue never starts, one that started is finished', async (t) => {
-  const sock = recordingSocket({ slow: 80 });
-  const { sendWithTimeout } = createSendQueue({ getSocket: () => sock, resetSocket: unused, defaultTimeoutMs: 1000 });
+  const events = [];
+  let finishSlow;
+  const sock = {
+    sendMessage: (_chat, { label }) => {
+      events.push(`start ${label}`);
+      if (label !== 'slow') return Promise.resolve();
+      return new Promise((resolve) => {
+        finishSlow = () => { events.push('end slow'); resolve(); };
+      });
+    },
+  };
+  const { sendWithTimeout } = queueOn(sock);
+  const waiting = new Map(); // label -> resolvers for "the server queued it" and "it saw the hang-up"
   const server = http.createServer((req, res) => {
-    sendWithTimeout('chat', { label: req.url.slice(1) }, {}, { signal: callerGone(res) })
-      .then(() => res.end('sent'), () => res.end('failed'));
+    const label = req.url.slice(1);
+    const signal = callerGone(res);
+    signal.addEventListener('abort', () => waiting.get(label).hungUp());
+    sendWithTimeout('chat', { label }, {}, { signal }).then(() => res.end('sent'), () => res.end('failed'));
+    waiting.get(label).queued();
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
-  const call = (label, timeoutMs) => fetch(`http://127.0.0.1:${server.address().port}/${label}`, {
-    signal: AbortSignal.timeout(timeoutMs),
-  }).then((res) => res.text());
+  const call = async (label) => {
+    const abort = new AbortController();
+    const hungUp = new Promise((resolve) => waiting.set(label, { hungUp: resolve }));
+    const queued = new Promise((resolve) => { waiting.get(label).queued = resolve; });
+    const answer = fetch(`http://127.0.0.1:${server.address().port}/${label}`, { signal: abort.signal })
+      .then((res) => res.text(), () => 'no answer');
+    await queued;
+    return { answer, hangUp: () => { abort.abort(); return hungUp; } };
+  };
 
-  const slow = call('slow', 40);
-  while (!sock.events.length) await delay(1);
-  const gone = call('gone', 20);
-  const kept = call('kept', 1000);
+  const slow = await call('slow');
+  const gone = await call('gone');
+  const kept = await call('kept');
+  await slow.hangUp();
+  await gone.hangUp();
+  assert.deepEqual(events, ['start slow']);
+  finishSlow();
 
-  await Promise.all([assert.rejects(slow), assert.rejects(gone)]);
-  assert.equal(await kept, 'sent');
-  assert.deepEqual(sock.events, ['start slow', 'end slow', 'start kept', 'end kept']);
+  assert.equal(await kept.answer, 'sent');
+  assert.deepEqual(events, ['start slow', 'end slow', 'start kept']);
 });

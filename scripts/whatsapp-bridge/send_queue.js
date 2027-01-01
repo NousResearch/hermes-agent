@@ -1,5 +1,6 @@
-// Send queue: serialise all sock.sendMessage() calls across concurrent HTTP
-// handlers so a single Baileys socket never has overlapping sends. Overlapping
+// Send queue: serialise sock.sendMessage() calls across concurrent HTTP
+// handlers so sends do not overlap on a single Baileys socket, except that a
+// regular send past its deadline stops holding back the next one. Overlapping
 // sends are the root cause of cross-chat contamination (#33360): the WhatsApp
 // protocol-level routing can misdeliver when two sendMessage() Promises race on
 // the same socket. Each send also has a deadline (bridge.js explains the default).
@@ -34,9 +35,10 @@ export function callerGone(res) {
  * `resetSocket(socket)` ends a stalled socket so the bridge reconnects; the bridge
  * calls the returned `socketOpened()` whenever a socket is open again.
  */
-export function createSendQueue({ getSocket, resetSocket, defaultTimeoutMs }) {
+export function createSendQueue({ getSocket, isConnected, resetSocket, defaultTimeoutMs }) {
   let tail = Promise.resolve();
   let openWaiters = [];
+  const unsettled = new WeakMap(); // socket -> regular sends still running on it, also past their deadline
 
   function socketOpened() {
     const waiters = openWaiters;
@@ -47,8 +49,13 @@ export function createSendQueue({ getSocket, resetSocket, defaultTimeoutMs }) {
   // The stalled call may still write to its socket, so nothing else may use that one: end it
   // and wait for its replacement.
   async function replaceSocket(stalled, settled) {
-    if (getSocket() !== stalled) return;
+    const replaced = getSocket() !== stalled;
+    if (replaced && isConnected()) return;
     const opened = new Promise((resolve) => openWaiters.push(resolve));
+    if (replaced) { // a reconnect is under way
+      await opened;
+      return;
+    }
     try {
       await resetSocket(stalled);
     } catch {
@@ -59,8 +66,24 @@ export function createSendQueue({ getSocket, resetSocket, defaultTimeoutMs }) {
     await opened;
   }
 
+  function countSend(socket, change) {
+    unsettled.set(socket, (unsettled.get(socket) ?? 0) + change);
+  }
+
+  async function sendRegular(send, callerDeadline) {
+    const socket = getSocket();
+    const call = send(socket);
+    countSend(socket, 1);
+    const settle = () => countSend(socket, -1);
+    call.then(settle, settle);
+    return Promise.race([call, callerDeadline.promise]);
+  }
+
   async function sendWithCeiling(send, ceilingMs) {
     const socket = getSocket();
+    // Only a send past its deadline can still run here. It may be a slow upload, so a best-effort
+    // send must neither share its socket nor end it.
+    if (unsettled.get(socket)) throw new Error('An earlier message is still being sent');
     const ceiling = deadline(ceilingMs);
     const call = send(socket);
     try {
@@ -88,7 +111,7 @@ export function createSendQueue({ getSocket, resetSocket, defaultTimeoutMs }) {
     const queued = tail.then(() => {
       if (caller.expired()) return caller.promise;
       if (signal?.aborted) throw new Error('The caller gave up before this message was sent');
-      return ceilingMs ? sendWithCeiling(send, ceilingMs) : Promise.race([send(getSocket()), caller.promise]);
+      return ceilingMs ? sendWithCeiling(send, ceilingMs) : sendRegular(send, caller);
     });
     tail = queued.catch(() => {});
     return Promise.race([queued, caller.promise]).finally(caller.clear);

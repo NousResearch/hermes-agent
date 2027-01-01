@@ -18,10 +18,11 @@ export function buildReactionPayload({ chatId, messageId, emoji, senderId, fromM
   };
 }
 
-// The adapter waits 5 s for a reaction and 30 s for a reply. The caller's deadline stays inside
-// the first; the ceiling leaves a reply queued behind a stalled reaction time for a reconnect.
+// The adapter waits 5 s for a reaction, 15 s for an edit and 30 s for a reply. The caller's
+// deadline stays inside the first; the ceiling plus the 3 s reconnect delay stays inside the
+// second, so after a prompt reconnect what is queued behind a stalled reaction still goes out.
 export const REACTION_SEND_TIMEOUT_MS = 4000;
-export const REACTION_CEILING_MS = 15000;
+export const REACTION_CEILING_MS = 8000;
 
 export function registerReactionRoute(app, {
   getSocket,

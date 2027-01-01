@@ -22,6 +22,19 @@ afterEach(() => {
 })
 
 describe('installClipboardShim', () => {
+  it('keeps empty writes a no-op for the API and shim', async () => {
+    const writeClipboard = vi.fn()
+    const native = vi.fn()
+    installClipboard(native)
+    desktopWindow.hermesDesktop = { writeClipboard } as unknown as Window['hermesDesktop']
+    installClipboardShim()
+    await navigator.clipboard.writeText('')
+    await writeClipboardText('')
+    expect(await copyClipboardPayload('')).toBe(false)
+    expect(native).not.toHaveBeenCalled()
+    expect(writeClipboard).not.toHaveBeenCalled()
+  })
+
   it('routes an Electron write through IPC first', async () => {
     const nativeWrite = vi.fn().mockResolvedValue(undefined)
     const ipcWrite = vi.fn().mockResolvedValue(true)

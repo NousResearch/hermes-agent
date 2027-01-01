@@ -74,9 +74,9 @@ export async function copyClipboardPayload(
 }
 
 export async function writeClipboardText(text: string) {
-  // A fulfilled writeText promise is the caller's confirmation of a write.
-  if (!(await copyClipboardPayload(text))) {
-    throw new Error('No text to copy')
+  // Preserve the no-op for attachment-only sends and the clipboard shim.
+  if (text) {
+    await copyClipboardPayload(text)
   }
 }
 

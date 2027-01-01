@@ -15,6 +15,33 @@ afterEach(() => {
 })
 
 describe('preview console frame coalescing', () => {
+  it.each(['clear', 'reset'] as const)('forgets copy-all feedback on %s, even when IDs repeat', async action => {
+    const pending = Promise.withResolvers<boolean>()
+    vi.stubGlobal('hermesDesktop', { writeClipboard: () => pending.promise })
+    const consoleState = createPreviewConsoleState()
+    consoleState.append(entry(1))
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <PreviewConsolePanel
+          consoleBodyRef={{ current: null }}
+          consoleShouldStickRef={{ current: false }}
+          consoleState={consoleState}
+          startConsoleResize={() => {}}
+        />
+      </I18nProvider>
+    )
+    const button = () => view.getByRole('button', { name: 'Copy all to clipboard' })
+    fireEvent.click(button())
+    act(() => consoleState.append(entry(2)))
+    expect(button().dataset.copyFeedback).toBe('copying')
+    act(() => {
+      consoleState[action]()
+      consoleState.append(entry(3))
+    })
+    await act(async () => pending.resolve(true))
+    expect(button().dataset.copyFeedback).toBeUndefined()
+  })
+
   it('can copy a selection while the previous copy of all rows is pending', async () => {
     const pending = Promise.withResolvers<boolean>()
     const writeClipboard = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true)

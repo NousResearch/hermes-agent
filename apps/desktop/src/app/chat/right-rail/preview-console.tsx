@@ -273,7 +273,7 @@ export function PreviewConsolePanel({
           <CopyButton
             appearance="inline"
             className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.625rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
-            copyKey={visibleSelection.length ? visibleSelection : [consoleState]}
+            copyKey={visibleSelection.length ? visibleSelection : [consoleState, consoleState.generation]}
             disabled={sendableLogs.length === 0}
             errorMessage={copy.copyFailed}
             iconClassName="size-3"

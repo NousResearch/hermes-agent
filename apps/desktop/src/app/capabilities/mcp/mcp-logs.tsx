@@ -33,7 +33,7 @@ export function filterStdioSections(lines: string[], server: string): string[] {
 
 export type McpLogSource = 'agent' | 'stdio'
 
-export function useMcpLogLines(server: null | string, source: McpLogSource): null | string[] {
+export function useMcpLogLines(server: null | string, source: McpLogSource) {
   const [lines, setLines] = useState<null | string[]>(null)
   const activeProfile = useStore($activeGatewayProfile)
   // An agent page tails its owner's logs, not the app's active profile's.
@@ -56,5 +56,5 @@ export function useMcpLogLines(server: null | string, source: McpLogSource): nul
     })
   }, [server, source, activeProfile, owner])
 
-  return lines
+  return { lines, sourceKey: [server, source, activeProfile, owner] }
 }

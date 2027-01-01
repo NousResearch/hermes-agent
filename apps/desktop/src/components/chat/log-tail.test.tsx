@@ -111,3 +111,24 @@ it('keeps copy feedback while the log grows and resets it when the source change
     vi.unstubAllGlobals()
   }
 })
+
+it('keeps copy feedback on an identical poll, never on a replacement log', async () => {
+  const pending = Promise.withResolvers<boolean>()
+  const writeClipboard = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(true)
+  vi.stubGlobal('hermesDesktop', { writeClipboard })
+  try {
+    const { rerender } = render(<Harness lines={['agent']} />)
+    const button = screen.getByRole('button', { name: 'Copy' })
+    fireEvent.click(button)
+    rerender(<Harness lines={['agent']} />)
+    expect(button.dataset.copyFeedback).toBe('copying')
+    rerender(<Harness lines={['gateway']} />)
+    expect(button.dataset.copyFeedback).toBeUndefined()
+    await act(async () => pending.resolve(true))
+    expect(button.dataset.copyFeedback).toBeUndefined()
+    await act(async () => button.click())
+    expect(writeClipboard.mock.calls).toEqual([['agent'], ['gateway']])
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

@@ -1,18 +1,18 @@
 name: hermes-audio-api
 repo: https://github.com/axAilotl/hermes-audio-api
-sha: 079c6c21e73257c34247e8314c0f0aa4270d1f5f
+sha: 60d9e27cea2afc351b6707eda055bcd8b293bdfe
 title: Audio API
-description: "OpenAI-compatible /v1/audio/transcriptions and /v1/audio/speech endpoints backed by Hermes' configured STT and TTS providers. Disclosure — opens an HTTP listener (127.0.0.1:8643 by default) that starts with the gateway as soon as a key exists, protected by a bearer key (AUDIO_API_KEY, or the API server's API_SERVER_KEY when reuse is on, which is the default); uploaded audio and requested text go to whichever STT/TTS providers Hermes is configured to use; runs ffmpeg when it must convert the output format; calls Hermes' internal transcription and TTS helpers, which are not a stable plugin API."
+description: "OpenAI-compatible /v1/audio/transcriptions and /v1/audio/speech endpoints for the profile's configured speech providers. Starts a gateway HTTP listener (127.0.0.1:8643 by default) when a bearer key is available. Uses AUDIO_API_KEY or, by default, API_SERVER_KEY if the dedicated key is unset. Sends uploaded audio and requested text to the selected providers. Runs ffmpeg for conversion, joining or speed changes. Hermes manages generated originals in the profile media cache."
 maintainer: axAilotl
 tier: community
 category: voice
-version: "0.1.0"
-requires_hermes: ">=0.23.0"
+version: "0.2.0"
+requires_hermes: ">=1.1.0"
 docs_url: https://github.com/axAilotl/hermes-audio-api#readme
 platforms: [linux, macos, windows]
 known_issues:
-  - Calls Hermes' transcription and text-to-speech helpers, which are outside the documented plugin API; tested against 0.23.0 and main.
-  - Listens on its own port because plugins cannot add routes to the built-in API server.
+  - Uses a dedicated port. In a multiplex gateway only the default profile can start the listener.
+  - Uses the profile voice. Nonempty speech instructions and unsupported explicit voice overrides in strict mode return HTTP 400.
 capabilities:
   provides_tools: []
   provides_hooks: []

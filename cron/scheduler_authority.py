@@ -62,7 +62,11 @@ def replayable_completions(job_id, completions):
     return [eid for eid in completions or () if journal_path(job_id, eid).exists()]
 
 
-def pause_for_unknown(job_id, execution_id, reason):
+def _admission_params(job_id, request_id, extra_prompt):
+    return {'job_id': job_id, 'request_id': request_id, 'extra_prompt': extra_prompt}
+
+
+def pause_for_unknown(job_id, execution_id, reason, *, extra_prompt=None):
     """The firer pauses the job for this fire's unverified admission and records that exact pause
     on the fire's journal, so the receipt that later proves the run terminal can lift it."""
     from cron.jobs import pause_job
@@ -76,7 +80,7 @@ def pause_for_unknown(job_id, execution_id, reason):
     except CronExecutionUnknown:
         # Keep the evidence intact and let the firer mark this paused execution unknown.
         return
-    if record is not None:
+    if record is not None and record['params'] == _admission_params(job_id, execution_id, extra_prompt):
         record['pause_recorded'] = _pause_identity(paused)
         atomic_json_write(journal, record, mode=0o600, fsync_dir=True)
 
@@ -112,8 +116,7 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
     request_id = execution_id or job.get('execution_id')
     if not request_id:
         request_id = job['execution_id'] = uuid.uuid4().hex
-    params = {'job_id': job['id'], 'request_id': request_id,
-              'extra_prompt': extra_prompt}
+    params = _admission_params(job['id'], request_id, extra_prompt)
     root = get_hermes_home() / 'cron' / 'admissions'
     journal = journal_path(params['job_id'], params['request_id'])
     record: dict[str, Any] | None = _read_admission_journal(journal)

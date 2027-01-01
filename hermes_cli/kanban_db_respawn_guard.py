@@ -280,7 +280,7 @@ def _record_rate_limit_reset(
         stored = math.ceil(resets_at) if resets_at > now else int(resets_at)
         dead.event_payload["quota_resets_at"] = stored
         if resets_at > now:
-            dead.error_text += f" — provider window reopens at {_iso_utc(resets_at)}"
+            dead.error_text += f" — estimated route recovery at {_iso_utc(resets_at)}"
 
 
 def _inspect_rate_limit_evidence(
@@ -312,6 +312,10 @@ def _inspect_rate_limit_evidence(
             failure_reason = payload.get("failure_reason")
             if _is_temporary_failure(failure_reason, []):
                 return None, True
+            if payload.get("failure_resets_at_cleared") is True:
+                # The worker cleared the reset on purpose (a local retry timer reopens first);
+                # the reset sentence in its text must not re-assert the dismissed window.
+                return None, False
             for key in ("failure_resets_at", "resets_at", "quota_resets_at"):
                 val = _finite_positive_float(payload.get(key))
                 if val is not None:

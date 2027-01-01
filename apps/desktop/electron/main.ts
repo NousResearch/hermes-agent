@@ -1,5 +1,6 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
+import { createPrimaryRemoteChecks } from './global-remote-in-use'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
 import { cloudSelectionChanges, cloudSelectionFailure, prepareCloudSelection } from './light-cloud-selection'
@@ -85,6 +86,7 @@ import {
 import { createBackendConnectionState } from './backend-connection-state'
 import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, forgetStaleDescriptor, retireFailedDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
 import { BackendDialClaims } from './backend-dial-claim'
+import { createBackendDials } from './backend-dials'
 import { buildDesktopBackendEnv, POSIX_SANE_PATH_ENTRIES, profileBackendParentEnv } from './backend-env'
 import { isNousCloudAgentUrl, isReauthRequiredError, waitForHermesReady } from './backend-health'
 import { createBackendJsonFetcher } from './backend-json-fetch'
@@ -260,7 +262,6 @@ import {
 import {
   assertConnectionAllowed,
   availableConnections,
-  backendDialKey,
   IncompleteRemoteOverrideError,
   keepLightPrimary,
   registryPrimaryBootRoute,
@@ -504,7 +505,7 @@ import { PreviewReachPool } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
 import { previewHttpUrlTarget } from './preview-url-target'
 import { FirstRunSetupResetError, runPrimaryBackendStartup } from './primary-backend-startup'
-import { joinPrimaryBoot, primaryBootRequest, primaryDialClaimKey, primaryProfileRestorable } from './primary-boot-join'
+import { joinPrimaryBoot, primaryBootRequest, primaryProfileRestorable } from './primary-boot-join'
 import { rehomePrimaryConnection } from './primary-connection-rehome'
 import { PrimaryProfilePin, resolveLaunchProfile } from './primary-profile-pin'
 import { connectPrimaryRemote } from './primary-remote-startup'
@@ -587,7 +588,7 @@ import {
   probeCachedConnectionInstallId,
   rememberConnectionInstallId
 } from './registry-backend-identity'
-import { ensureRegistryLocalBackend, type RegistryLocalBackendDeps, registryLocalDescriptorKeys } from './registry-local-backend'
+import { ensureRegistryLocalBackend, type RegistryLocalBackendDeps, registryLocalDescriptorKeys, registryLocalRoute } from './registry-local-backend'
 import { mergeRegistrySessionRows, primaryRowsPerConnection } from './registry-session-merge'
 import { collectRegistrySessionSources } from './registry-session-sources'
 import { releaseHolderRetry } from './release-holder-consent'
@@ -1874,7 +1875,7 @@ function registerMediaProtocol(): void {
     // reconnect dial for the same (connectionId, profile) scope; coalescing
     // here avoids bootstrapping a second SSH tunnel / remote dashboard.
     resolveRemoteConnection: ({ connectionId, profile }) =>
-      backendDialClaims.run(backendDialKey(connectionId, profile), () =>
+      backendDials.run(connectionId, profile, () =>
         connectionId ? ensureRegistryBackend(connectionId, profile) : ensureBackend(profile)
       )
   })
@@ -8199,7 +8200,7 @@ function activeSshTerminalTarget(webContentsId?: number) {
 }
 
 const ensureGatewayBackend = (owner: TerminalGatewayOwner) =>
-  backendDialClaims.run(backendDialKey(owner.connectionId, owner.profile), () =>
+  backendDials.run(owner.connectionId, owner.profile, () =>
     ensureRegistryBackend(owner.connectionId, owner.profile)
   )
 
@@ -8210,7 +8211,7 @@ async function ensureTerminalBackend(webContentsId: number) {
   // reconnect dial for the same (connectionId, profile) scope; coalescing
   // here avoids bootstrapping a second SSH tunnel / remote dashboard.
   if (windowRoute?.registryScoped && windowRoute.connectionId) {
-    return backendDialClaims.run(backendDialKey(windowRoute.connectionId, windowRoute.profile), () =>
+    return backendDials.run(windowRoute.connectionId, windowRoute.profile, () =>
       ensureRegistryBackend(windowRoute.connectionId, windowRoute.profile)
     )
   }
@@ -8219,9 +8220,7 @@ async function ensureTerminalBackend(webContentsId: number) {
   // No window route: follow the primary, like a profile-less hermes:connection.
   const inheritsPrimary = !windowRoute?.profile
 
-  return backendDialClaims.run(primaryDialClaimKey(backendScopeKey(null, profile), inheritsPrimary), () =>
-    ensureBackend(profile, { inheritsPrimary })
-  )
+  return backendDials.run(null, profile, () => ensureBackend(profile, { inheritsPrimary }), { inheritsPrimary })
 }
 
 const previewReach = new PreviewReachPool()
@@ -8710,7 +8709,7 @@ function persistSshConnectionToken(profile, source, token, registryConnectionId 
 // the connection test (which pass no profile) are unchanged.
 async function resolveRemoteBackend(
   profile,
-  options: { forceRegistryPrimary?: boolean; poolKey?: string; primary?: boolean } = {}
+  options: { forceRegistryPrimary?: boolean; onRemote?: (source: string) => void; poolKey?: string; primary?: boolean } = {}
 ) {
   const profileKey = String(profile || '').trim() || 'default'
 
@@ -8745,6 +8744,7 @@ async function resolveRemoteBackend(
         ? currentRoute.source
         : `registry:${source.id}`
 
+    options.onRemote?.(persistenceSource)
     const connection = await bootstrapSshConnection(
       persistenceSource === 'profile' ? profileKey : null,
       sshConfig,
@@ -8780,6 +8780,8 @@ async function resolveRemoteBackend(
   if (!route) {
     return null
   }
+
+  options.onRemote?.(route.source)
 
   let connection
 
@@ -8831,52 +8833,21 @@ function configuredRemoteProfileNames() {
   return Object.keys(config.profiles || {}).filter(name => profileHasRemoteConnection(config, name))
 }
 
-// True when the app is in app-global remote mode (Settings → "All profiles" →
-// Remote/Cloud, or the env override): a SINGLE remote backend serves every
-// profile via ?profile=. Cloud counts — it resolves to a remote backend (Q6).
-// Distinct from per-profile overrides — here there's one host for all.
+const primaryRemote = createPrimaryRemoteChecks({
+  envUrl: () => process.env.HERMES_DESKTOP_REMOTE_URL,
+  primaryHasRemoteOverride: () => Boolean(profileHasRemoteOverride(primaryProfileKey())),
+  registry: readAvailableConnections,
+  pendingRemote: () => backendConnectionState.getPendingRemote(),
+  running: () => backendConnectionState.getConnection(),
+  savedMode: () => readDesktopConnectionConfig().mode
+})
+
 function globalRemoteActive() {
-  if (process.env.HERMES_DESKTOP_REMOTE_URL) {
-    return true
-  }
-
-  const mode = readDesktopConnectionConfig().mode
-
-  if (modeIsRemoteLike(mode) || mode === 'ssh') {
-    return true
-  }
-
-  // Registry-primary transport (#91564/#90316): a registered remote/cloud/ssh
-  // gateway promoted to primary via connections.json makes the primary
-  // backend remote even while the v1 config.mode still says 'local'. Every
-  // consumer of this flag ("one remote host serves every profile") must see
-  // that, or the local-entry routes delegate into a primary that now dials
-  // remote — respawning the exact loopback children the resolver rung in
-  // desktop-remote-route.ts eliminates.
-  return registryPrimaryIsRemote()
+  return primaryRemote.globalRemote()
 }
 
-// True when the v2 registry PRIMARY names a non-local connection. Mirrors the
-// registry fallback rung in resolveDesktopRemoteRoute.
-function registryPrimaryIsRemote() {
-  try {
-    const registry = readAvailableConnections()
-    const entry = registry.connections.find(c => c.id === registry.primary)
-
-    return Boolean(entry && (entry.kind === 'remote' || entry.kind === 'cloud' || entry.kind === 'ssh'))
-  } catch {
-    return false
-  }
-}
-
-// True when the PRIMARY profile's backend resolves to a remote/cloud host —
-// i.e. resolveRemoteBackend(primaryProfileKey()) would return a descriptor
-// rather than null. Mirrors that function's precedence (per-profile override →
-// env → global) so a startHermes() failure can be classified as remote (never
-// latch — transient, must stay retryable) vs local (latch to break install
-// loops) BEFORE the throwing resolve/mint runs.
 function primaryBackendIsRemote() {
-  return Boolean(profileHasRemoteOverride(primaryProfileKey())) || globalRemoteActive()
+  return primaryRemote.primaryIsRemote()
 }
 
 // GET a profile's resolved backend (remote pool or local primary), parsed JSON.
@@ -9335,10 +9306,19 @@ async function ensureBackend(
 
 const registryLocalBackendDeps: RegistryLocalBackendDeps<PoolEntry> = {
   assertCanStart: key => profileDeletionGate.assertCanStart(key), backendPool, delegate: ensureBackend,
-  dialForcedLocal: dialPoolBackend, globalRemote: globalRemoteActive, logSpawnFailure: logPoolSpawnFailure, newEntry: newPoolEntry,
+  dialForcedLocal: dialPoolBackend, globalRemote: key => primaryRemote.thisDeviceApart() || Boolean(backendPool.get(key)?.remote), logSpawnFailure: logPoolSpawnFailure, newEntry: newPoolEntry,
   localProfileExists: raw => directoryExists(path.join(HERMES_HOME, 'profiles', raw.toLowerCase())),
   profileRemoteOverride: key => Boolean(profileHasRemoteOverride(key))
 }
+
+const backendDials = createBackendDials({
+  claims: backendDialClaims,
+  localRoute: (profile, scope) => registryLocalRoute(registryLocalBackendDeps, profile, scope),
+  primaryProfile: primaryProfileKey,
+  ridesRemote: key => resolveProfileBackendRoute(key, profileRouteOptions(key)).backend === 'primary'
+    ? primaryRemote.primaryDialIsRemote()
+    : Boolean(profileHasRemoteOverride(key) || backendPool.get(key)?.remote)
+})
 
 // ── Registry-scoped backends (multi-connection, PR 2 of the campaign) ──────
 // Resolve a backend for (connectionId, profile) against the v2 registry.
@@ -9437,7 +9417,7 @@ async function ensureRegistryBackend(
   }
 
   if (source.kind === 'local') {
-    return ensureRegistryLocalBackend(registryLocalBackendDeps, profile, { authHost: opts.authHost, passive, thisDeviceOnly: opts.thisDeviceOnly })
+    return backendDials.checked(id, profile, await ensureRegistryLocalBackend(registryLocalBackendDeps, profile, { ...opts, passive }), opts)
   }
 
   const key = backendScopeKey(id, profile)
@@ -10085,7 +10065,8 @@ async function stopRegistryConnectionBackends(connectionId) {
   )
 }
 
-interface PoolEntry { connectionPromise: Promise<any> | null; remoteBaseUrl: string | null }
+// `remote`: this entry's dial chose a remote, set before that remote answers.
+interface PoolEntry { connectionPromise: Promise<any> | null; remote?: boolean; remoteBaseUrl: string | null }
 function newPoolEntry(): PoolEntry {
   return { connectionPromise: null, remoteBaseUrl: null }
 }
@@ -10119,7 +10100,7 @@ async function dialPoolBackend(profile, entry, opts: { forceLocal?: boolean; poo
   // `profiles[name]`), or inherit the app-wide remote (env / global settings).
   // In either case we just verify the remote is reachable and hand back its
   // connection descriptor.
-  const remote = opts.forceLocal ? null : await resolveRemoteBackend(profile, { poolKey })
+  const remote = opts.forceLocal ? null : await resolveRemoteBackend(profile, { onRemote: () => void (entry.remote = true), poolKey })
   profileDeletionGate.assertCanStart(profile)
 
   if (remote) {
@@ -10469,7 +10450,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
   // Classify this boot BEFORE the throwing resolve/mint runs: a remote failure
   // must NOT latch (it's transient — see shouldLatchBackendStartFailure), while
   // a local failure latches to break install-restart loops.
-  let attemptedRemote = managedPrimaryRestoreOwners.size > 0 || primaryBackendIsRemote()
+  let attemptedRemote = managedPrimaryRestoreOwners.size > 0 || primaryRemote.primaryDialIsRemote()
 
   const connectionPromise = (async () => {
     const connectRemote = remote =>
@@ -10543,9 +10524,9 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
       resolveRemote: () => {
         // Classify immediately before each throwing resolve. This callback runs
         // both for an already-saved remote and after first-run remote Apply.
-        attemptedRemote = managedPrimaryRestoreOwners.size > 0 || primaryBackendIsRemote()
+        attemptedRemote = managedPrimaryRestoreOwners.size > 0 || primaryRemote.primaryDialIsRemote()
 
-        return resolveRemoteBackend(primaryProfile, { primary: true })
+        return resolveRemoteBackend(primaryProfile, { onRemote: connectionAttempt.onRemote, primary: true })
       },
       selectRegistryPrimary: async () => {
         // The pre-update resolve can miss a registry primary (stale cache, v1
@@ -10554,7 +10535,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
         gatewayConnectionsStore.invalidate()
         attemptedRemote = true
 
-        return resolveRemoteBackend(primaryProfile, { primary: true, forceRegistryPrimary: true })
+        return resolveRemoteBackend(primaryProfile, { onRemote: connectionAttempt.onRemote, primary: true, forceRegistryPrimary: true })
       },
       waitForDecision: backend => getFirstRunSetupGate().wait(backend, bootstrapRepairRequested),
       // Mutual exclusion with an in-app update (#50238). Remote connections
@@ -12631,13 +12612,11 @@ async function connectDesktopProfileRoute(route: DesktopProfileRoute, sender?: E
   // both land here. The claim key mirrors ensureBackend()'s own profile
   // normalization so every spelling of the primary coalesces onto one dial.
   const inheritsPrimary = !route.connectionId && inherits
-  const scopeKey = primaryDialClaimKey(backendDialKey(route.connectionId, route.profile), inheritsPrimary)
 
-  const connection = await backendDialClaims.run(scopeKey, () =>
+  const connection = await backendDials.run(route.connectionId, route.profile, () =>
     route.connectionId
       ? ensureRegistryBackend(route.connectionId, route.profile)
-      : ensureBackend(route.profile, { inheritsPrimary })
-  )
+      : ensureBackend(route.profile, { inheritsPrimary }), { inheritsPrimary })
 
   // Every republish carries LIVE window state (#102451): the backend pool entry
   // (and the getWindowState() snapshot startHermes baked into it) outlives
@@ -12777,7 +12756,7 @@ function revalidatePool(opts?: { force?: boolean; matchKey?: (poolKey: string) =
 function redialPoolBackendAfterResume(poolKey: string) {
   const { connectionId, profile } = parseBackendScopeKey(poolKey)
 
-  return backendDialClaims.run(poolKey, () =>
+  return backendDials.run(connectionId, profile, () =>
     connectionId ? ensureRegistryBackend(connectionId, profile) : ensureBackend(profile)
   )
 }
@@ -13429,7 +13408,7 @@ const sshProfileInventory = createSshProfileInventory({
 
 const localRouteForRoster = () =>
   resolveRegistryLocalRoute('default', {
-    globalRemote: globalRemoteActive(),
+    globalRemote: primaryRemote.thisDeviceApart(),
     profileRemoteOverride: Boolean(profileHasRemoteOverride(primaryProfileKey()))
   })
 
@@ -13504,8 +13483,8 @@ async function enumerateRegistryAgentSources(registry = readAvailableConnections
             // bootstrapping a second SSH tunnel / remote dashboard.
             const descriptor: any = await withRosterEnumerationDeadline(
               Promise.resolve(
-                backendDialClaims.run(backendDialKey(connection.id, null), () =>
-                  launchedProfiles.rosterBackend(connection.kind, () => ensureRegistryBackend(connection.id, null))
+                launchedProfiles.rosterBackend(connection.kind, profile =>
+                  backendDials.run(connection.id, profile, () => ensureRegistryBackend(connection.id, profile))
                 )
               ),
               rosterSourceEnumerationTimeoutMs(connection)
@@ -13703,7 +13682,7 @@ ipcMain.handle('hermes:connections:update-all', async (_event, payload) => {
 
         // Claim-guarded (#90812): coalesce with a concurrent renderer dial
         // for the same connection instead of bootstrapping a second backend.
-        const descriptor: any = await backendDialClaims.run(backendDialKey(connection.id, null), () =>
+        const descriptor: any = await backendDials.run(connection.id, null, () =>
           ensureRegistryBackend(connection.id, null)
         )
 
@@ -13924,7 +13903,7 @@ registerProfileBackendIpc(ipcMain, {
   assertCanMutateRouting: assertCanMutateManagedPrimaryRouting,
   cancelAndWait: scope => sshBootstrapCoordinator.cancelAndWait(scope),
   encryptToken: token => encryptDesktopSecret(token, { allowPlainText: true }),
-  forgetDial: claimKey => backendDialClaims.forget(claimKey),
+  forgetDials: backendDials.forget,
   mainWindow: () => mainWindow,
   primaryProfile: primaryProfileKey,
   profileExists: profile => PROFILE_NAME_RE.test(profile) && directoryExists(path.join(HERMES_HOME, 'profiles', profile)),
@@ -14473,7 +14452,7 @@ async function fetchRegistryApiRequest(
     savedRow: () => readDesktopConnectionsRegistry().connections.find(c => c.id === registryConnectionId),
     ensure: () => request?.passive
       ? ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, passive: true, thisDeviceOnly })
-      : backendDialClaims.run(`${backendDialKey(registryConnectionId, routeProfile)}${authHost ? '#auth-host' : ''}${thisDeviceOnly ? '#this-device' : ''}`, () => ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, thisDeviceOnly })),
+      : backendDials.run(registryConnectionId, routeProfile, () => ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, thisDeviceOnly }), { authHost, thisDeviceOnly }),
     fetch: (current, currentPath) => request?.save ? request.save(current, currentPath) : fetchJsonForBackend(current, currentPath, { method: request?.method, body: request?.body,
       upload: request?.upload, timeoutMs: resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS) }),
     forget: failed => forgetRegistryLocalGatewayDescriptor(registryConnectionId, routeProfile, failed),

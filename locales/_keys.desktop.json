@@ -2002,6 +2002,7 @@
     "desktop.chatReconnecting",
     "desktop.chatUpdatesPaused",
     "desktop.clipboard",
+    "desktop.clipboardFileElsewhere",
     "desktop.clipboardPasteFailed",
     "desktop.createSessionFailed",
     "desktop.cwdChangeFailed",

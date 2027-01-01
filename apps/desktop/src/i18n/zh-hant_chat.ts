@@ -599,6 +599,8 @@ export const zhHantChat = {
     attachImages: '附加圖片',
     clipboard: '剪貼簿',
     noClipboardImage: '剪貼簿中沒有圖片',
+    clipboardFileElsewhere:
+      '複製的檔案沒有儲存在這台電腦上（可能是透過遠端桌面複製的），因此無法貼到這裡。請先把它貼到這台電腦的資料夾中，再從那裡附加。',
     clipboardPasteFailed: '剪貼簿貼上失敗',
     dropFiles: '拖曳檔案',
     dropFilesMore: (count: number) => `以及另外 ${count} 項`,

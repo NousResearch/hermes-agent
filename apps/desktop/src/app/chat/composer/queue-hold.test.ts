@@ -8,7 +8,11 @@ import { USER_STOP } from '@/api/pending-stops'
 import { stopHoldNotStored, stopInterruptParams } from '@/app/session/hooks/use-prompt-actions/stop-turn'
 import {
   $queuedPromptsBySession,
+  enqueueQueuedPrompt,
+  getQueuedPrompts,
   isQueueParked,
+  migrateQueuedPrompts,
+  parkQueuedPrompts,
   reconcileOwnerQueueHold,
   unparkQueuedPrompts
 } from '@/store/composer-queue'
@@ -81,6 +85,53 @@ it("marks a person's Stop even with nothing to hold, never Send now's interrupt"
 
   expect(advance).toEqual({ session_id: 'runtime' })
   expect(USER_STOP in advance).toBe(false)
+})
+
+// HADESK-1543: a stopped queue re-homes onto the key the panel reads next (a provisional id becoming
+// the stored one), and the bookkeeping that lets the owner lift that pause has to travel with it.
+const moving = [{ admission_id: 'adm-mig', input_id: 'in-mig', status: 'queued', user: 'waiting' }]
+
+it('lets the owner release a hold that migrated with its queue', () => {
+  $queuedPromptsBySession.set({})
+  reconcilePendingSubmissions('before', moving, { epoch: 'e', sequence: 10 }, true)
+  expect(isQueueParked('before')).toBe(true)
+
+  expect(migrateQueuedPrompts('before', 'after')).toBe(true)
+  expect(isQueueParked('after')).toBe(true)
+
+  reconcilePendingSubmissions('after', moving, { epoch: 'e', sequence: 11 }, false)
+
+  expect(isQueueParked('after')).toBe(false)
+  expect(getQueuedPrompts('after').map(entry => entry.id)).toEqual(['adm-mig'])
+})
+
+it('keeps a migrated hold until the owner reports it after the hold', () => {
+  $queuedPromptsBySession.set({})
+  reconcilePendingSubmissions('late-src', moving, { epoch: 'e', sequence: 10 }, true)
+  migrateQueuedPrompts('late-src', 'late-dst')
+
+  // A delayed snapshot read before the hold reaches the new key first: it still predates the Stop.
+  reconcilePendingSubmissions('late-dst', moving, { epoch: 'e', sequence: 7 }, false)
+  expect(isQueueParked('late-dst')).toBe(true)
+
+  reconcilePendingSubmissions('late-dst', moving, { epoch: 'e', sequence: 11 }, false)
+  expect(isQueueParked('late-dst')).toBe(false)
+  expect(getQueuedPrompts('late-dst').map(entry => entry.id)).toEqual(['adm-mig'])
+})
+
+it('keeps a local Stop at the destination through the owner’s own hold and release', () => {
+  $queuedPromptsBySession.set({})
+  enqueueQueuedPrompt('local-dst', { attachments: [], text: 'one of mine' })
+  expect(parkQueuedPrompts('local-dst')).toBe(true)
+
+  reconcilePendingSubmissions('local-src', moving, { epoch: 'e', sequence: 10 }, true)
+  migrateQueuedPrompts('local-src', 'local-dst')
+  expect(isQueueParked('local-dst')).toBe(true)
+
+  reconcilePendingSubmissions('local-dst', moving, { epoch: 'e', sequence: 11 }, true)
+  reconcilePendingSubmissions('local-dst', moving, { epoch: 'e', sequence: 12 }, false)
+
+  expect(isQueueParked('local-dst')).toBe(true)
 })
 
 it('warns only when the owner served the Stop but could not store its queue hold', () => {

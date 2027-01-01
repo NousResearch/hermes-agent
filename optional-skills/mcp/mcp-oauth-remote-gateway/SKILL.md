@@ -4,7 +4,7 @@ description: Manual OAuth for remote MCP servers on headless gateways.
 version: 1.0.0
 author: Ben Barclay (benbarclay), Hermes Agent
 license: MIT
-platforms: [linux, macos]
+platforms: [linux, macos, freebsd]
 metadata:
   hermes:
     tags: [MCP, OAuth, PKCE, Remote-Deployment]

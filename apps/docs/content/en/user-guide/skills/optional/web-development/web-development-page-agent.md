@@ -19,7 +19,7 @@ Embed an in-page natural-language GUI copilot in web apps.
 | Version | `1.0.0` |
 | Author | Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `web`, `javascript`, `agent`, `browser`, `gui`, `alibaba`, `embed`, `copilot`, `saas` |
 
 ## Reference: full SKILL.md

@@ -5,7 +5,7 @@ version: 1.0.0
 author: Anshu Chimala (adapted by Nous Research)
 license: MIT
 dependencies: []
-platforms: [linux, macos]
+platforms: [linux, macos, freebsd]
 metadata:
   hermes:
     tags: [3d, games, webgl, threejs, image-generation, visual-fidelity, creative]

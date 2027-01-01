@@ -20,7 +20,7 @@ Write ML papers for NeurIPS/ICML/ICLR: design→submit.
 | Author | Orchestra Research |
 | License | MIT |
 | Dependencies | `semanticscholar`, `arxiv`, `habanero`, `requests`, `scipy`, `numpy`, `matplotlib`, `SciencePlots` |
-| Platforms | linux, macos |
+| Platforms | linux, macos, freebsd |
 | Tags | `Research`, `Paper Writing`, `Experiments`, `ML`, `AI`, `NeurIPS`, `ICML`, `ICLR`, `ACL`, `AAAI`, `COLM`, `LaTeX`, `Citations`, `Statistical Analysis` |
 | Related skills | [`arxiv`](../../bundled/research/research-arxiv.md), [`subagent-driven-development`](../../optional/software-development/software-development-subagent-driven-development.md) |
 

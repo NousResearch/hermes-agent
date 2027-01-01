@@ -19,7 +19,7 @@ Draw code changes as animated architecture/data-flow SVGs.
 | Version | `1.0.0` |
 | Author | Coldtea AI (adapted by Nous Research) |
 | License | MIT |
-| Platforms | linux, macos |
+| Platforms | linux, macos, freebsd |
 | Tags | `diagrams`, `pull-requests`, `code-review`, `svg` |
 
 ## Reference: full SKILL.md

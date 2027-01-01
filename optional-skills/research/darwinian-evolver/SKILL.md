@@ -4,7 +4,7 @@ description: Evolve prompts/regex/SQL/code with Imbue's evolution loop.
 version: 0.1.0
 author: Bihruze (Asahi0x), Hermes Agent
 license: MIT
-platforms: [linux, macos]
+platforms: [linux, macos, freebsd]
 metadata:
   hermes:
     tags: [evolution, optimization, prompt-engineering, research]

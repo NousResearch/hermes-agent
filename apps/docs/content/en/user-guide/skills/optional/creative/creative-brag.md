@@ -19,7 +19,7 @@ Project launch video via Hyperframes, upstream-maintained.
 | Version | `0.4.0` |
 | Author | Shunit Haviv Hakimi (shunithaviv) |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `video`, `launch-video`, `marketing`, `hyperframes`, `motion-graphics`, `share-copy` |
 | Related skills | [`brag-slim`](../../optional/creative/creative-brag-slim.md), [`hyperframes`](../../optional/creative/creative-hyperframes.md) |
 

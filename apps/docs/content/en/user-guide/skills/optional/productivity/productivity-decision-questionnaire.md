@@ -19,7 +19,7 @@ Turn an unanswerable decision into a questionnaire doc.
 | Version | `1.0.0` |
 | Author | Matt Pocock (mattpocock/skills, to-questionnaire) + Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `questionnaire`, `decision`, `async`, `stakeholder`, `discovery`, `communication` |
 | Related skills | [`meeting-action-items`](../../bundled/productivity/productivity-meeting-action-items.md), [`document-to-action-items`](../../bundled/productivity/productivity-document-to-action-items.md) |
 

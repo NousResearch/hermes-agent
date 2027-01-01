@@ -19,7 +19,7 @@ Workout planning, macros, and body metrics via wger/USDA.
 | Version | `1.0.0` |
 | Author | Hailey Marshall (haileymarshall), Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `health`, `fitness`, `nutrition`, `gym`, `workout`, `diet`, `exercise` |
 
 ## Reference: full SKILL.md

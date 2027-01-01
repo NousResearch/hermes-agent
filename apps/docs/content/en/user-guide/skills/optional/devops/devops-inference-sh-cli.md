@@ -19,7 +19,7 @@ Run 150+ AI apps (image, video, LLM) via inference.sh CLI.
 | Version | `1.0.0` |
 | Author | okaris |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `AI`, `image-generation`, `video`, `LLM`, `search`, `inference`, `FLUX`, `Veo`, `Claude` |
 
 ## Reference: full SKILL.md

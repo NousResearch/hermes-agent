@@ -19,7 +19,7 @@ Validated interactive HTML diagrams, upstream-maintained.
 | Version | `2.17.0` |
 | Author | tt-a1i |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `diagram`, `architecture`, `workflow`, `sequence`, `dataflow`, `state-machine`, `mermaid`, `html`, `svg` |
 | Related skills | [`architecture-diagram`](../../bundled/creative/creative-architecture-diagram.md), [`excalidraw`](../../optional/creative/creative-excalidraw.md), [`concept-diagrams`](../../optional/creative/creative-concept-diagrams.md) |
 

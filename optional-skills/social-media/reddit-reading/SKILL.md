@@ -4,7 +4,7 @@ description: "Read Reddit: subreddits, search, threads, users. No browser."
 version: 1.0.0
 author: Teknium (teknium1), Hermes Agent
 license: MIT
-platforms: [linux, macos, windows]
+platforms: [linux, macos, windows, freebsd]
 metadata:
   hermes:
     tags: [Reddit, Social Media, Research, Discussions, Community]

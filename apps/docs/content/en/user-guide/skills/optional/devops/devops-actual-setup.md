@@ -19,7 +19,7 @@ Set up Actual Computer (actual.inc) inference in Hermes.
 | Version | `2.0.0` |
 | Author | shl0ms + Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `actual`, `actual-inc`, `provider`, `local-inference`, `relay`, `gguf`, `setup` |
 
 ## Reference: full SKILL.md

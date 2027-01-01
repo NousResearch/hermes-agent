@@ -20,7 +20,7 @@ Embedding database for RAG and semantic search.
 | Author | Orchestra Research |
 | License | MIT |
 | Dependencies | `chromadb`, `sentence-transformers` |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `RAG`, `Chroma`, `Vector Database`, `Embeddings`, `Semantic Search`, `Open Source`, `Self-Hosted`, `Document Retrieval`, `Metadata Filtering` |
 
 ## Reference: full SKILL.md

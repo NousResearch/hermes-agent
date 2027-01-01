@@ -19,7 +19,7 @@ Automate Unreal Engine editor scenes, actors, and renders.
 | Version | `1.0.0` |
 | Author | Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `unreal`, `unreal-engine`, `ue5`, `3d`, `mcp`, `scenes`, `cinematics`, `lighting`, `gamedev` |
 
 ## Reference: full SKILL.md

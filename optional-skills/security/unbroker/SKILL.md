@@ -4,7 +4,7 @@ description: Remove your info from data-broker sites, by name or phone.
 version: 1.0.0
 author: SHL0MS (github.com/SHL0MS)
 license: MIT
-platforms: [linux, macos, windows]
+platforms: [linux, macos, windows, freebsd]
 prerequisites:
   commands: [python]
 metadata:

@@ -19,7 +19,7 @@ Play Pokemon via headless emulator + RAM reads.
 | Version | `1.0.0` |
 | Author | Teknium (teknium1), Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 
 ## Reference: full SKILL.md
 

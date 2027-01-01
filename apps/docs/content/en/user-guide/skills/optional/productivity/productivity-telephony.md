@@ -19,7 +19,7 @@ Provision Twilio numbers, SMS/MMS, and AI outbound calls.
 | Version | `1.0.0` |
 | Author | Nous Research |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `telephony`, `phone`, `sms`, `mms`, `voice`, `twilio`, `bland.ai`, `vapi`, `calling`, `texting` |
 | Related skills | [`maps`](../../bundled/productivity/productivity-maps.md), [`google-workspace`](../../optional/productivity/productivity-google-workspace.md), [`agentmail`](../../optional/email/email-agentmail.md) |
 

@@ -19,7 +19,7 @@ Gateway to 400+ genomics and computational biology skills.
 | Version | `1.0.0` |
 | Author | Teknium (teknium1), Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos |
+| Platforms | linux, macos, freebsd |
 | Tags | `bioinformatics`, `genomics`, `sequencing`, `biology`, `research`, `science` |
 
 ## Reference: full SKILL.md

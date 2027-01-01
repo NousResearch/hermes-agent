@@ -19,7 +19,7 @@ List, auth, and call MCP servers/tools from the terminal.
 | Version | `1.0.0` |
 | Author | community |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `MCP`, `Tools`, `API`, `Integrations`, `Interop` |
 
 ## Reference: full SKILL.md

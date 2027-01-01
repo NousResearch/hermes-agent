@@ -19,7 +19,7 @@ Dark-themed SVG architecture/cloud/infra diagrams as HTML.
 | Version | `1.0.0` |
 | Author | Cocoon AI (hello@cocoon-ai.com), ported by Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `architecture`, `diagrams`, `SVG`, `HTML`, `visualization`, `infrastructure`, `cloud` |
 | Related skills | [`concept-diagrams`](../../optional/creative/creative-concept-diagrams.md), [`excalidraw`](../../optional/creative/creative-excalidraw.md) |
 

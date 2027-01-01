@@ -19,7 +19,7 @@ Use when an agent needs AgentMail CLI email inboxes.
 | Version | `1.0.0` |
 | Author | Haakam Aujla (Haakam21), AgentMail |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Email`, `CLI`, `AgentMail`, `Communication` |
 
 ## Reference: full SKILL.md

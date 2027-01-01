@@ -19,7 +19,7 @@ Set up op CLI, sign in, and read or inject secrets.
 | Version | `1.2.0` |
 | Author | arceus77-7, enhanced by Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `security`, `secrets`, `1password`, `op`, `cli` |
 
 ## Reference: full SKILL.md

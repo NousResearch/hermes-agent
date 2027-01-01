@@ -19,7 +19,7 @@ Hyperliquid market data, account history, trade review.
 | Version | `0.1.0` |
 | Author | Hugo Sequier (Hugo-SEQUIER), Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Hyperliquid`, `Blockchain`, `Crypto`, `Trading`, `Perpetuals`, `Spot`, `DeFi` |
 
 ## Reference: full SKILL.md

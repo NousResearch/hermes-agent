@@ -19,7 +19,7 @@ Passive recon of subdomains, SSL certs, WHOIS, and DNS.
 | Version | `1.0.0` |
 | Author | FurkanL0, Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Domains`, `OSINT`, `DNS`, `Research` |
 
 ## Reference: full SKILL.md

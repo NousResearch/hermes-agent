@@ -19,7 +19,7 @@ Find accounts for a username across 400+ platforms.
 | Version | `1.0.0` |
 | Author | unmodeled-tyler |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `osint`, `security`, `username`, `social-media`, `reconnaissance` |
 
 ## Reference: full SKILL.md

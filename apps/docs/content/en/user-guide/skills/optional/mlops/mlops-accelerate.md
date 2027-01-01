@@ -20,7 +20,7 @@ Run PyTorch training across GPUs with minimal changes.
 | Author | Orchestra Research |
 | License | MIT |
 | Dependencies | `accelerate`, `torch`, `transformers` |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Distributed Training`, `HuggingFace`, `Accelerate`, `DeepSpeed`, `FSDP`, `Mixed Precision`, `PyTorch`, `DDP`, `Unified API`, `Simple` |
 
 ## Reference: full SKILL.md

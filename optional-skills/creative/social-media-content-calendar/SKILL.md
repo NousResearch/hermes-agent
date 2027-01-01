@@ -4,7 +4,7 @@ description: "Plan multi-platform social campaigns: briefs to posting."
 version: 0.1.0
 author: Ben Barclay (benbarclay), Hermes Agent
 license: MIT
-platforms: [linux, macos, windows]
+platforms: [linux, macos, windows, freebsd]
 metadata:
   hermes:
     tags: [Social-Media, Content-Calendar, Campaigns, Publishing]

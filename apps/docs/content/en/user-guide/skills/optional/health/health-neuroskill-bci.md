@@ -19,7 +19,7 @@ Use live BCI cognitive and mood state from NeuroSkill.
 | Version | `1.0.0` |
 | Author | Hermes Agent + Nous Research |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `BCI`, `neurofeedback`, `health`, `focus`, `EEG`, `cognitive-state`, `biometrics`, `neuroskill` |
 
 ## Reference: full SKILL.md

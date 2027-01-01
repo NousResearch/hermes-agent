@@ -4,7 +4,7 @@ description: "Karpathy's LLM Wiki: build/query interlinked markdown KB."
 version: 2.2.0
 author: Hermes Agent
 license: MIT
-platforms: [linux, macos, windows]
+platforms: [linux, macos, windows, freebsd]
 metadata:
   hermes:
     tags: [wiki, knowledge-base, research, notes, markdown, rag-alternative]

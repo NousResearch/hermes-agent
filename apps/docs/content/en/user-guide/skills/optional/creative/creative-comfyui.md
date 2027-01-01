@@ -19,7 +19,7 @@ Generate images, video, and audio via diffusion workflows.
 | Version | `5.1.0` |
 | Author | ['kshitijk4poor', 'alt-glitch', 'purzbeats'] |
 | License | MIT |
-| Platforms | macos, linux, windows |
+| Platforms | macos, linux, windows, freebsd |
 | Tags | `comfyui`, `image-generation`, `stable-diffusion`, `flux`, `sd3`, `wan-video`, `hunyuan-video`, `creative`, `generative-ai`, `video-generation` |
 
 ## Reference: full SKILL.md

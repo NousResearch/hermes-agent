@@ -4,7 +4,7 @@ description: Render MP4/WebM videos from HTML compositions.
 version: 1.0.0
 author: heygen-com
 license: Apache-2.0
-platforms: [linux, macos, windows]
+platforms: [linux, macos, windows, freebsd]
 prerequisites:
   commands: [node, ffmpeg, npx]
 metadata:

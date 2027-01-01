@@ -19,7 +19,7 @@ Build explorable isometric architecture atlases as HTML.
 | Version | `1.0.0` |
 | Author | Harshyt Goel (adapted by Nous Research) |
 | License | MIT |
-| Platforms | linux, macos |
+| Platforms | linux, macos, freebsd |
 | Tags | `architecture`, `diagrams`, `isometric`, `documentation` |
 | Related skills | [`architecture-diagram`](../../bundled/creative/creative-architecture-diagram.md), [`excalidraw`](../../optional/creative/creative-excalidraw.md) |
 

@@ -19,7 +19,7 @@ Plan and run multi-agent video production pipelines.
 | Version | `1.0.0` |
 | Author | ['SHL0MS', 'alt-glitch'] |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `video`, `kanban`, `multi-agent`, `orchestration`, `production-pipeline` |
 | Related skills | [`ascii-video`](../../bundled/creative/creative-ascii-video.md), [`manim-video`](../../bundled/creative/creative-manim-video.md), [`p5js`](../../bundled/creative/creative-p5js.md), [`comfyui`](../../optional/creative/creative-comfyui.md), [`pixel-art`](../../optional/creative/creative-pixel-art.md), [`ascii-art`](../../optional/creative/creative-ascii-art.md), [`songwriting-and-ai-music`](../../bundled/creative/creative-songwriting-and-ai-music.md), [`heartmula`](../../optional/creative/creative-heartmula.md), [`songsee`](../../optional/media/media-songsee.md), [`youtube-content`](../../bundled/media/media-youtube-content.md), [`claude-design`](../../bundled/creative/creative-claude-design.md), [`excalidraw`](../../optional/creative/creative-excalidraw.md), [`architecture-diagram`](../../bundled/creative/creative-architecture-diagram.md), [`concept-diagrams`](../../optional/creative/creative-concept-diagrams.md), [`baoyu-comic`](../../optional/creative/creative-baoyu-comic.md), [`baoyu-infographic`](../../bundled/creative/creative-baoyu-infographic.md), [`humanizer`](../../bundled/creative/creative-humanizer.md), [`gif-search`](../../optional/media/media-gif-search.md), [`meme-generation`](../../optional/creative/creative-meme-generation.md) |
 

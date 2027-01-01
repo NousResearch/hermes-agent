@@ -19,7 +19,7 @@ p5.js sketches: gen art, shaders, interactive, 3D.
 | Version | `1.0.0` |
 | Author | SHL0MS, Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `creative-coding`, `generative-art`, `p5js`, `canvas`, `interactive`, `visualization`, `webgl`, `shaders`, `animation` |
 | Related skills | [`ascii-video`](../../bundled/creative/creative-ascii-video.md), [`manim-video`](../../bundled/creative/creative-manim-video.md), [`excalidraw`](../../optional/creative/creative-excalidraw.md) |
 

@@ -19,7 +19,7 @@ Agent payments via Stripe Link — cards, SPT, approvals.
 | Version | `0.1.0` |
 | Author | Teknium (teknium1), Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos |
+| Platforms | linux, macos, freebsd |
 | Tags | `Payments`, `Stripe`, `Link`, `Checkout`, `MPP` |
 | Related skills | [`stripe-projects`](../../optional/payments/payments-stripe-projects.md) |
 

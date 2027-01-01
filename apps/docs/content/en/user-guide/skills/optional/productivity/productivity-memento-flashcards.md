@@ -19,7 +19,7 @@ Spaced-repetition flashcards: create, review, quiz, export.
 | Version | `1.0.0` |
 | Author | Memento AI |
 | License | MIT |
-| Platforms | macos, linux |
+| Platforms | macos, linux, freebsd |
 | Tags | `Education`, `Flashcards`, `Spaced Repetition`, `Learning`, `Quiz`, `YouTube` |
 
 ## Reference: full SKILL.md

@@ -19,7 +19,7 @@ Design one-off HTML artifacts (landing, deck, prototype).
 | Version | `1.1.0` |
 | Author | BadTechBandit |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `design`, `html`, `prototype`, `ux`, `ui`, `creative`, `artifact`, `deck`, `motion`, `design-system` |
 | Related skills | [`design-md`](../../optional/creative/creative-design-md.md), [`popular-web-designs`](../../bundled/creative/creative-popular-web-designs.md), [`excalidraw`](../../optional/creative/creative-excalidraw.md), [`architecture-diagram`](../../bundled/creative/creative-architecture-diagram.md) |
 

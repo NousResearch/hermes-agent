@@ -19,7 +19,7 @@ Hybrid local search over notes, docs, and transcripts.
 | Version | `1.0.0` |
 | Author | Hermes Agent + Teknium |
 | License | MIT |
-| Platforms | macos, linux |
+| Platforms | macos, linux, freebsd |
 | Tags | `Search`, `Knowledge-Base`, `RAG`, `Notes`, `MCP`, `Local-AI` |
 | Related skills | [`obsidian`](../../bundled/note-taking/note-taking-obsidian.md), [`hermes-agent`](../../bundled/autonomous-ai-agents/autonomous-ai-agents-hermes-agent.md), [`arxiv`](../../bundled/research/research-arxiv.md) |
 

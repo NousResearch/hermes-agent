@@ -19,7 +19,7 @@ Manage Docker containers, images, volumes, and Compose.
 | Version | `1.0.0` |
 | Author | sprmn24 |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `docker`, `containers`, `devops`, `infrastructure`, `compose`, `images`, `volumes`, `networks`, `debugging` |
 
 ## Reference: full SKILL.md

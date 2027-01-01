@@ -19,7 +19,7 @@ Frontend design guidance, upstream-maintained (impeccable).
 | Version | `4.1.2` |
 | Author | Paul Bakaus (pbakaus) |
 | License | Apache-2.0 |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `design`, `frontend`, `ui`, `ux`, `web-design`, `anti-slop` |
 | Related skills | [`claude-design`](../../bundled/creative/creative-claude-design.md), [`popular-web-designs`](../../bundled/creative/creative-popular-web-designs.md) |
 

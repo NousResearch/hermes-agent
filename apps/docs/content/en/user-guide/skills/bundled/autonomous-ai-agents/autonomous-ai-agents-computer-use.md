@@ -19,7 +19,7 @@ Drive desktop apps using screenshots and UI controls.
 | Version | `2.2.0` |
 | Author | Francesco Bonacci (f-trycua), Hermes Agent |
 | License | MIT |
-| Platforms | macos, windows, linux |
+| Platforms | macos, windows, linux, freebsd |
 | Tags | `computer-use`, `desktop`, `automation`, `gui`, `cross-platform` |
 
 ## Reference: full SKILL.md

@@ -20,7 +20,7 @@ Fully sharded data-parallel training for large models.
 | Author | Orchestra Research |
 | License | MIT |
 | Dependencies | `torch>=2.0`, `transformers` |
-| Platforms | linux, macos |
+| Platforms | linux, macos, freebsd |
 | Tags | `Distributed Training`, `PyTorch`, `FSDP`, `Data Parallel`, `Sharding`, `Mixed Precision`, `CPU Offloading`, `FSDP2`, `Large-Scale Training` |
 
 ## Reference: full SKILL.md

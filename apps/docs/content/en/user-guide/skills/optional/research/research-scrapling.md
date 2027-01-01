@@ -19,7 +19,7 @@ Scrape sites with stealth browsing and Cloudflare bypass.
 | Version | `1.0.0` |
 | Author | FEUAZUR |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Web Scraping`, `Browser`, `Cloudflare`, `Stealth`, `Crawling`, `Spider` |
 | Related skills | [`domain-intel`](../../optional/research/research-domain-intel.md) |
 

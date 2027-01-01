@@ -19,7 +19,7 @@ description: "1-3-1 decision briefs: problem, three options, one pick"
 | Version | `1.0.0` |
 | Author | Willard Moore |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `communication`, `decision-making`, `proposals`, `trade-offs` |
 
 ## Reference: full SKILL.md

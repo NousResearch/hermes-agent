@@ -19,7 +19,7 @@ Triage an inbox: prioritize threads, draft replies safely.
 | Version | `0.2.0` |
 | Author | Ben Barclay (benbarclay), Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Email`, `Inbox`, `Triage`, `Replies`, `Productivity` |
 | Related skills | [`himalaya`](../../bundled/email/email-himalaya.md) |
 

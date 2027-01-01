@@ -19,7 +19,7 @@ Knowledge comics (知识漫画): educational, biography, tutorial.
 | Version | `1.56.1` |
 | Author | 宝玉 (JimLiu) |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `comic`, `knowledge-comic`, `creative`, `image-generation` |
 
 ## Reference: full SKILL.md

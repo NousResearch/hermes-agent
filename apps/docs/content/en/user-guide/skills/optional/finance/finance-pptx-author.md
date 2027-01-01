@@ -19,7 +19,7 @@ Build PowerPoint decks headless with python-pptx.
 | Version | `1.0.0` |
 | Author | Anthropic (adapted by Nous Research) |
 | License | Apache-2.0 |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `powerpoint`, `pptx`, `python-pptx`, `presentation`, `finance` |
 | Related skills | [`excel-author`](../../optional/finance/finance-excel-author.md), [`microsoft-office`](../../bundled/productivity/productivity-microsoft-office.md) |
 

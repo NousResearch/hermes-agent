@@ -19,7 +19,7 @@ Create, read, and edit Word, PowerPoint, and Excel files.
 | Version | `2.1.0` |
 | Author | Nous Research |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `office`, `word`, `docx`, `powerpoint`, `pptx`, `excel`, `xlsx`, `csv`, `documents`, `slides`, `spreadsheets` |
 | Related skills | [`pdf`](../../bundled/productivity/productivity-pdf.md), [`grounded-citations`](../../bundled/research/research-grounded-citations.md) |
 

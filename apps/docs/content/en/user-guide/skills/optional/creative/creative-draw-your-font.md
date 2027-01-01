@@ -19,7 +19,7 @@ Turn a handwriting photo into an installable TTF font.
 | Version | `0.1.0` |
 | Author | Danilo Znamerovszkij (https://github.com/danilo-znamerovszkij/draw-your-font), ported by Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `font`, `handwriting`, `typography`, `ttf`, `woff`, `vision`, `creative` |
 | Related skills | [`pixel-art`](../../optional/creative/creative-pixel-art.md) |
 

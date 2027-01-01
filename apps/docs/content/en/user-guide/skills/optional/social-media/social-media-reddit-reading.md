@@ -19,7 +19,7 @@ Read Reddit: subreddits, search, threads, users. No browser.
 | Version | `1.0.0` |
 | Author | Teknium (teknium1), Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Reddit`, `Social Media`, `Research`, `Discussions`, `Community` |
 | Related skills | [`rss-feeds`](../../optional/research/research-rss-feeds.md), [`grounded-citations`](../../bundled/research/research-grounded-citations.md), [`blocked-page-recovery`](../../bundled/web/web-blocked-page-recovery.md), [`xurl`](../../bundled/social-media/social-media-xurl.md) |
 

@@ -19,7 +19,7 @@ GitHub supply-chain forensics: recovery, IOCs, reporting.
 | Version | `1.0.0` |
 | Author | Teknium (teknium1), Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Security`, `Forensics`, `GitHub`, `Supply-Chain` |
 
 ## Reference: full SKILL.md

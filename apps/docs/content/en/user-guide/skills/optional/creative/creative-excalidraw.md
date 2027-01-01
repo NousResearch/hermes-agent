@@ -19,7 +19,7 @@ Hand-drawn Excalidraw JSON diagrams (arch, flow, seq).
 | Version | `1.0.1` |
 | Author | Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Excalidraw`, `Diagrams`, `Flowcharts`, `Architecture`, `Visualization`, `JSON` |
 
 ## Reference: full SKILL.md

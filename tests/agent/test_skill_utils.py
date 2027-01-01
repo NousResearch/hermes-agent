@@ -15,9 +15,44 @@ from agent.skill_utils import (
     parse_config_string_list,
     parse_frontmatter,
     resolve_skill_config_values,
+    skill_matches_platform,
+    skill_matches_platform_list,
 )
 
 
+class TestSkillMatchesPlatformFreeBSD:
+    """FreeBSD compatibility is opt-in: a skill declares ``freebsd`` explicitly.
+
+    A bare ``linux`` tag is not widened to FreeBSD — genuinely Linux-only
+    skills (TensorRT-LLM, s6-overlay container init) stay gated, and portable
+    skills opt in by adding ``freebsd`` to their ``platforms:`` list.
+    """
+
+    def test_explicit_freebsd_tag_matches_through_both_entry_points(self):
+        # Python <=3.13 reports "freebsd15"; 3.14+ reports plain "freebsd".
+        for spelling in ("freebsd", "freebsd15"):
+            assert skill_matches_platform_list(["freebsd"], current_platform=spelling) is True
+
+        frontmatter = {"platforms": ["linux", "macos", "windows", "freebsd"]}
+        assert skill_matches_platform(frontmatter, current_platform="freebsd15") is True
+
+    def test_linux_only_tag_stays_gated_on_freebsd(self):
+        frontmatter = {"platforms": ["linux"]}
+        assert skill_matches_platform(frontmatter, current_platform="freebsd15") is False
+        assert skill_matches_platform_list(["linux"], current_platform="freebsd15") is False
+
+    @pytest.mark.parametrize(
+        "platforms",
+        [
+            ["macos"],
+            ["windows"],
+            ["linux", "macos"],
+            ["linux", "macos", "windows"],
+        ],
+    )
+    def test_only_an_explicit_freebsd_tag_admits_freebsd(self, platforms):
+        # No other tag (including the portable linux+macos pairs) implies FreeBSD.
+        assert skill_matches_platform_list(platforms, current_platform="freebsd15") is False
 
 
 

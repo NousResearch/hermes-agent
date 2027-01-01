@@ -20,7 +20,7 @@ On-demand GPU cloud instances for ML training.
 | Author | Orchestra Research |
 | License | MIT |
 | Dependencies | `lambda-cloud-client>=1.0.0` |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Infrastructure`, `GPU Cloud`, `Training`, `Inference`, `Lambda Labs` |
 
 ## Reference: full SKILL.md

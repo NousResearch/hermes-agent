@@ -19,7 +19,7 @@ Watch named companies for material news; cited digests.
 | Version | `0.1.0` |
 | Author | Ben Barclay (benbarclay), Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Competitors`, `News`, `Market-Research`, `Monitoring` |
 | Related skills | [`blogwatcher`](../../optional/research/research-blogwatcher.md), [`rss-feeds`](../../optional/research/research-rss-feeds.md), [`reddit-reading`](../../optional/social-media/social-media-reddit-reading.md) |
 

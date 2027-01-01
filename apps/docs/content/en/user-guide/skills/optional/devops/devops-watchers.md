@@ -19,7 +19,7 @@ Poll RSS, JSON APIs, and GitHub with watermark dedup.
 | Version | `1.0.0` |
 | Author | Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos |
+| Platforms | linux, macos, freebsd |
 | Tags | `cron`, `polling`, `rss`, `github`, `http`, `automation`, `monitoring` |
 
 ## Reference: full SKILL.md

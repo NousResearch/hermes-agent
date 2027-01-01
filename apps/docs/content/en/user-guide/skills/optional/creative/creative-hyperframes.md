@@ -19,7 +19,7 @@ Render MP4/WebM videos from HTML compositions.
 | Version | `1.0.0` |
 | Author | heygen-com |
 | License | Apache-2.0 |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `creative`, `video`, `animation`, `html`, `gsap`, `motion-graphics` |
 | Related skills | [`manim-video`](../../bundled/creative/creative-manim-video.md), [`meme-generation`](../../optional/creative/creative-meme-generation.md) |
 

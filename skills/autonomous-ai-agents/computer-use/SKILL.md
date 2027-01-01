@@ -4,7 +4,7 @@ description: "Drive desktop apps using screenshots and UI controls."
 version: 2.2.0
 author: Francesco Bonacci (f-trycua), Hermes Agent
 license: MIT
-platforms: [macos, windows, linux]
+platforms: [macos, windows, linux, freebsd]
 metadata:
   hermes:
     tags: [computer-use, desktop, automation, gui, cross-platform]

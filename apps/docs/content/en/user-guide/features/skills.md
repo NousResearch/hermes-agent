@@ -243,11 +243,17 @@ Skills can restrict themselves to specific operating systems using the `platform
 | `macos` | macOS (Darwin) |
 | `linux` | Linux |
 | `windows` | Windows |
+| `freebsd` | FreeBSD |
 
 ```yaml
-platforms: [macos]            # macOS only (e.g., iMessage, Apple Reminders, FindMy)
-platforms: [macos, linux]     # macOS and Linux
+platforms: [macos]                 # macOS only (e.g., iMessage, Apple Reminders, FindMy)
+platforms: [macos, linux]          # macOS and Linux
+platforms: [linux, macos, freebsd] # portable POSIX skill, FreeBSD opted in
 ```
+
+A `linux` tag does not imply FreeBSD — genuinely Linux-only skills depend on
+Linux-specific primitives (e.g. TensorRT), so portable skills opt in by adding
+`freebsd` explicitly.
 
 When set, the skill is automatically hidden from the system prompt, `skills_list()`, and slash commands on incompatible platforms. If omitted, the skill loads on all platforms.
 

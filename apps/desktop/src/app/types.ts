@@ -120,6 +120,8 @@ export interface HandoffRequestResponse {
 export interface HandoffStateResponse {
   // '' | 'pending' | 'running' | 'completed' | 'failed'
   state?: string
+  // Pending until the platform's bot has logged in.
+  waiting?: boolean
   platform?: string
   error?: string
 }
@@ -164,6 +166,8 @@ export interface ClientSessionState {
   provider: string
   revision?: number
   modelRevision?: number
+  /** The newest revision that reported fast mode or the service tier; their defaults look like an answer. */
+  tierRevision?: number
   reasoningEffort: string
   /** Gateway-reported wire level for `reasoningEffort`; '' until the backend
    *  has stamped the current pick (so a clamp is never inferred client-side). */

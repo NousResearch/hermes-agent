@@ -28,12 +28,13 @@ it('signals each new approval of a gateway-owned room once, and no retry card', 
   pending = [action('approval', 'r-1')]
   await act(async () => { fireEvent.click(retry) })
   const refresh = await screen.findByRole('button', { name: 'Refresh' })
-  expect(paneNeedsUser.mock.calls).toEqual([['room-pane']])
+  // The signal follows the card a moment later.
+  await vi.waitFor(() => expect(paneNeedsUser.mock.calls).toEqual([['room-pane']]))
 
   await act(async () => { fireEvent.click(refresh) })
   expect(paneNeedsUser).toHaveBeenCalledTimes(1)
 
   pending = [action('approval', 'r-2')]
   await act(async () => { fireEvent.click(refresh) })
-  expect(paneNeedsUser).toHaveBeenCalledTimes(2)
+  await vi.waitFor(() => expect(paneNeedsUser).toHaveBeenCalledTimes(2))
 })

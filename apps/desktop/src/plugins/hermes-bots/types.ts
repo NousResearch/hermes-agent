@@ -249,6 +249,8 @@ export interface GroupChat {
   members?: GroupMember[]
   /** Immutable identity, so a rename doesn't fork the room. */
   roomId?: null | string
+  /** The room's real name when another room here already uses it (`group-chat-identity.ts`). */
+  sharedName?: string | undefined
   running?: boolean
   /** The immutable owner descriptor captured beside each plumbing session,
    *  keyed the same way as `sessions`. Partial: legacy records hold a bare

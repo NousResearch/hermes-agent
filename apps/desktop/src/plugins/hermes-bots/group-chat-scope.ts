@@ -52,6 +52,14 @@ export function drivenHere(room: Seated | null | undefined) {
   return [room?.sessions, room?.watermarks, room?.sessionOwners].some(map => Object.keys(map || {}).length > 0)
 }
 
+/** Nothing here is this Desktop's own: another Desktop's group chat that is only shown, or an empty place in
+ *  the list. What a mirror holds of it is then the newer truth. */
+export function onlyShownHere(room: (Seated & Partial<Pick<GroupChat, 'log'>>) | null | undefined) {
+  const members = Array.isArray(room?.members) ? room.members : []
+
+  return !drivenHere(room) && members.every(member => member?.mirrored) && (members.length > 0 || !room?.log?.length)
+}
+
 /** Driven here with every seat placed by this Desktop: its member list is
  *  the room's current membership, not another Desktop's copy. */
 export function ownsMembership(room: Seated | null | undefined) {

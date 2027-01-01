@@ -760,10 +760,10 @@ class SessionAuthority:
 
     def _schedule(self, ref):
         cancel_turn_warmup(self.runner)
-        from gateway.session_retirement import restore_retired
-        restore_retired(self, ref.session_id)
-        live = self.sessions[ref.session_id]
-        live.rescan = True
+        from gateway import early_attach, session_retirement
+        session_retirement.restore_retired(self, ref.session_id)
+        (live := self.sessions[ref.session_id]).rescan = True
+        if early_attach.holds(self, ref): return
         if ref.session_id in self.detached_resume_slots:
             from gateway.run_runtime import _start_detached_resumes
             _start_detached_resumes(self.runner, self)
@@ -1823,7 +1823,7 @@ class SessionAuthority:
             if row == 'held':
                 # Decided in the step the drain exits in: a Resume that landed while a held claim was
                 # being returned found this drain still running (``_schedule`` only set ``rescan``).
-                if session_queue_hold.holds_head(live, first):
+                if session_queue_hold.waits(self, ref, live, first):
                     return None
                 continue
             if row != 'classic_busy':

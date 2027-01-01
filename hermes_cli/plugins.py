@@ -252,6 +252,7 @@ class LoadedPlugin:
     enabled: bool = False
     error: Optional[str] = None
     load_failed: bool = False  # its import or register() raised or overran its deadline
+    missing_module: str = ""  # the Python package its import did not find (plugins_loader.missing_module_name)
     # Bundled platform recorded as a not-yet-imported loader (see _register_deferred_platform).
     deferred: bool = False
     # Declared requirements this process cannot import, as the turn-start notice last read them

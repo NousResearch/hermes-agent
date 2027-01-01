@@ -51,7 +51,8 @@ import {
   groupMemberKey,
   groupMembershipPatch,
   groupSessionMemberKey,
-  resolveLegacyMemberDescriptor
+  isSeatedByName,
+  rowOfSeat
 } from './group-membership'
 import { harvestStrandedGroupReply } from './group-turns'
 import { botsText, useBots } from './i18n'
@@ -79,7 +80,7 @@ async function commitGroupChatRoster(group: string, previous: RosterRow[], chang
   // the same Bot may own state under either, so drop both spellings, except the
   // bare name when that is a namesake who stays.
   const roster = $lastRoster.get()
-  const seatKey = (seat: GroupMember) => botRosterKey(resolveLegacyMemberDescriptor(seat, roster))
+  const seatKey = (seat: GroupMember) => botRosterKey(rowOfSeat(group, seat, roster))
   const staying = groupChatMemberBots(group, roster, $botMeta.get()).filter(member => !changed.has(botRosterKey(member)))
 
   // Confirmed where it was not certain: another machine or agent now has this seat. It starts clean, or it would
@@ -206,7 +207,7 @@ async function undoMembershipWrites(group: string, applied: AppliedWrite[]): Pro
   const stuck: AppliedWrite[] = []
 
   for (const write of [...applied].reverse()) {
-    const undo = (meta: BotMeta | null | undefined) => groupMembershipPatch(meta, group, !write.enabled)
+    const undo = (meta: BotMeta | null | undefined) => groupMembershipPatch(meta, group, !write.enabled, write.bot)
     const result = await saveBotMeta(write.bot, undo(botRosterMeta(write.bot, $botMeta.get())), undo)
 
     // A write that never reached its machine left nothing there to undo.
@@ -226,10 +227,10 @@ async function reconcileStuckWrites(group: string, previous: RosterRow[], stuck:
 
   for (const write of stuck) {
     const server = await readBotMetaFromServer(write.bot)
-    const groups = server ? botGroups(server) : botGroups(groupMembershipPatch(botRosterMeta(write.bot, $botMeta.get()), group, write.enabled))
+    const groups = server ? botGroups(server) : botGroups(groupMembershipPatch(botRosterMeta(write.bot, $botMeta.get()), group, write.enabled, write.bot))
     await setLocalBotMeta(write.bot, { group: groups[0] || null, groups })
 
-    const enabled = groups.includes(group)
+    const enabled = isSeatedByName(group, write.bot, { groups })
 
     if (enabled !== seatedIn(previous, write.bot)) {
       changes.push({ bot: write.bot, enabled })
@@ -252,7 +253,7 @@ async function writeMembershipChanges(group: string, writes: MembershipWrite[], 
   const applied: AppliedWrite[] = []
 
   for (const write of ordered) {
-    const patch = groupMembershipPatch(botRosterMeta(write.bot, $botMeta.get()), group, write.enabled)
+    const patch = groupMembershipPatch(botRosterMeta(write.bot, $botMeta.get()), group, write.enabled, write.bot)
     const { serverOutcome } = await saveBotMeta(write.bot, patch)
     applied.push({ ...write, outcome: serverOutcome })
 
@@ -306,7 +307,7 @@ async function saveGroupChatMembers(group: string, selected: RosterRow[]) {
   // back. An agent that was never proven to be the member may belong to
   // somebody else's group chat of that name, so its own list is left alone.
   const writes = changes.filter(({ bot, enabled }) =>
-    seatedIn($lastRoster.get(), bot) && !bot.unproven && botGroups(botRosterMeta(bot, meta)).includes(group) !== enabled)
+    seatedIn($lastRoster.get(), bot) && !bot.unproven && isSeatedByName(group, bot, botRosterMeta(bot, meta)) !== enabled)
 
   const connectionId = host.state.connectionId.get()
   const stranded = writes.find(write => !write.enabled && memberMachineOffline(write.bot, connectionId))

@@ -362,6 +362,8 @@ export const zhHantAssistant = {
       sendFailed: '無法傳送核准回應',
       alreadyAnswered: '此要求已有回覆，無法確認這次的選擇是否生效。',
       permanentUnconfirmed: '此要求已有回覆，無法確認永久授權是否生效。',
+      timedOutSystemLine:
+        '審核已逾時 — 指令未執行。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
       run: '執行',
       command: '指令',
       moreOptions: '更多核准選項',
@@ -587,7 +589,8 @@ export const zhHantAssistant = {
         session_search: { done: '已搜尋歷史對話', pending: '正在搜尋歷史對話' },
         skill_manage: { done: '已更新技能', pending: '正在更新技能' },
         skill_view: { done: '已載入技能', pending: '正在載入技能' },
-        skills_list: { done: '已查看技能', pending: '正在查看技能' }
+        skills_list: { done: '已查看技能', pending: '正在查看技能' },
+        text_to_speech: { done: '已產生語音', pending: '正在產生語音' }
       },
       actions: {
         read: '已讀取',

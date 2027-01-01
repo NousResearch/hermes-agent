@@ -869,6 +869,9 @@ gateway:
     compressing_history: "⏳ Sohbet geçmişi hâlâ sıkıştırılıyor. Bu mesaj işlenmedi. Lütfen biraz sonra tekrar gönderin."
     another_turn_running: "⏳ Bu oturumda başka bir tur hâlâ çalışıyor. Transkripti korumak için bu mesaj işlenmedi. Aktif turun bitmesini bekleyin, ardından yeniden gönderin."
     setup_timeout: "⏳ Tur hazırlığı ajan etkinliği olmadan takıldı ve iptal edildi. Lütfen mesajını yeniden gönder."
+    still_starting: "⏳ Hermes hâlâ başlıyor. Mesajınız bekliyor ve mümkün olur olmaz kendiliğinden çalışacak."
+    still_starting_retry: "Hermes hâlâ başlıyor. Birazdan tekrar deneyin."
+    result_late: "⏳ Arka plan sonucu henüz gelmedi. Mesajınız şimdi çalışıyor."
     setup_waiting: "⏳ Bu tur hâlâ başlıyor ({minutes} dk, henüz ajan etkinliği yok). Mesajın sırada. Bunu ve sıradaki her şeyi iptal etmek için /stop kullan."
     behavior_queue_short: "sonraki tur için sıraya alır"
     behavior_queue_long: "Hermes meşgulken mesajlar sonraki tur için sıraya alınır."
@@ -1055,6 +1058,7 @@ gateway:
     none_to_clear: "Temizlenecek alt hedef yok."
     added: "✓ {index}. alt hedef eklendi: {text}"
   loop:
+    paused_chat_too_long: "⏸ Döngü duraklatıldı — bu sohbet, modeli için çok uzun. Daha büyük bağlam penceresi olan bir modele geçin veya /compress komutunu deneyin; ardından devam etmek için /loop resume, bitirmek için /loop stop kullanın."
     unavailable: "Döngüler kullanılamıyor."
     no_session: "Döngüler kullanılamıyor (aktif oturum yok)."
     goal_defers_note: "\nNot: bu oturumu aktif bir /goal yönlendiriyor — döngü uyandırmaları hedef bitene, duraklatılana veya park edilene kadar ertelenir."
@@ -3050,6 +3054,7 @@ cli:
       already_in_flight: "Oturum zaten devredilmekte. Yerleşmesini bekleyin, sonra yeniden deneyin."
       queued: "'{title}' oturumunun devri sıraya alındı → {platform} (ana kanal: {home})."
       waiting: "Gateway'in devralması bekleniyor..."
+      waiting_login: "{platform} oturumunun açılması bekleniyor..."
       config_load_failed: "Gateway yapılandırması yüklenemedi: {error}"
       unknown_platform: "Bilinmeyen platform '{platform}'."
       platform_not_enabled: "'{platform}' platformu gateway'de yapılandırılmamış/etkin değil."
@@ -4169,3 +4174,7 @@ commands:
   platforms_messaging_only: "`/platforms {action}` çalışan bir ağ geçidinin bağdaştırıcısına etki eder: bir mesajlaşma sohbetinden gönderin."
   backup_usage: "Kullanım: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes yapılandırma/durum anlık görüntüleri\n/backup export [profile] [-o output.tar.gz] — bir profili paylaşılabilir bir arşive aktar\n/backup import <archive.tar.gz> [--name <name>] — paylaşılan bir profil arşivini yeni profil olarak içe aktar"
   reload_usage: "Kullanım: /reload <mcp|skills>\n/reload mcp — MCP sunucularını yapılandırmadan yeniden yükle\n/reload skills — Yeni kurulan veya kaldırılan skill'ler için ~/.hermes/skills/ dizinini yeniden tara"
+local_models:
+  engine_in_use: "Yerel modeli bu bilgisayardaki başka bir Hermes çalıştırıyor, bu yüzden motor şu anda güncellenemiyor. O Hermes'i (örneğin bir terminali) kapatıp yeniden deneyin."
+  restart_failed: "Yerel sunucu yeniden başlatılamadı. Yerel modeller bölümünden açın."
+  stop_failed: "Yerel sunucu durdurulamadı. llama-server işlemini sonlandırıp yeniden deneyin."

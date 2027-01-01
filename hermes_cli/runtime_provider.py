@@ -80,6 +80,22 @@ def deferred_token_mint():
         _DEFER_TOKEN_MINT.reset(token)
 
 
+_STORED_LOGINS_ONLY: ContextVar[bool] = ContextVar("_STORED_LOGINS_ONLY", default=False)
+
+
+@contextmanager
+def stored_logins_only():
+    """Answer "would a turn on this provider start now?" from the stored credentials alone: the pool is
+    built and chosen from in memory (nothing is counted, rotated, renewed or saved), and a provider with no
+    login ready to send raises where the ladder would renew, exchange or borrow one. No network. For the listed
+    providers with a pool of their own, not for the user's named endpoints."""
+    token = _STORED_LOGINS_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _STORED_LOGINS_ONLY.reset(token)
+
+
 # Late-bound delegates, deliberately NOT module-level from-imports: this module is often imported
 # lazily, so its first import can happen while a test has ``hermes_cli.config.load_config`` patched
 # — a from-import would bind the MagicMock permanently and poison every later caller.
@@ -683,7 +699,8 @@ def _get_model_config() -> dict[str, Any]:
             cfg["provider"] = cfg_provider
         _default = cfg_model
     base_url = (cfg.get("base_url") or "").strip()
-    if not str(_default or "").strip() and base_url and base_url_hostname(base_url) in ("localhost", "127.0.0.1"):
+    if (not str(_default or "").strip() and base_url_hostname(base_url) in ("localhost", "127.0.0.1")
+            and not _STORED_LOGINS_ONLY.get()):
         detected = _auto_detect_local_model(base_url)
         if detected:
             cfg["default"] = detected
@@ -718,7 +735,7 @@ from hermes_cli.runtime_provider_custom import (
 )
 from hermes_cli.runtime_provider_backends import (
     _is_external_process_provider, _resolve_azure_foundry_runtime, _resolve_bedrock_runtime,
-    _resolve_external_process_runtime, _resolve_openrouter_runtime,
+    _resolve_external_process_runtime, _resolve_openrouter_runtime, stored_pool,
 )
 
 
@@ -860,6 +877,7 @@ def choose_pool_key(pool: Optional[CredentialPool], provider: str, *, model: Opt
     ``peek`` reads the entry the pool is already on. None when no entry qualifies."""
     if pool is None or not pool.has_credentials():
         return None
+    mode = "choose" if _STORED_LOGINS_ONLY.get() else mode
     model = model or None
     where = {"endpoint_url": endpoint_url} if endpoint_url else {}  # a direct pick calls the pool exactly as before
     if mode == "select":
@@ -929,7 +947,7 @@ class PoolChoice:
 def _optional_runtime_pool(provider: str) -> Optional[CredentialPool]:
     """Preview and execution both continue to the singleton if the pool cannot be loaded."""
     try:
-        return load_pool(provider)
+        return stored_pool(provider) if _STORED_LOGINS_ONLY.get() else load_pool(provider)
     except Exception:  # health: allow BLE001 -- preserve the runtime's optional pool fallback
         return None
 
@@ -1441,8 +1459,9 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     target_model overrides model_cfg["default"] when computing provider-specific api_mode (e.g.
     OpenCode Zen/Go where different models route through different API surfaces)."""
     requested_provider = resolve_requested_provider(requested)
-    from hermes_cli.left_core_migration import recover_for_provider
-    recover_for_provider(requested_provider)  # a provider whose plugin left core: install it before resolving
+    if not _STORED_LOGINS_ONLY.get():
+        from hermes_cli.left_core_migration import recover_for_provider
+        recover_for_provider(requested_provider)  # a provider whose plugin left core: install it before resolving
     _raise_if_provider_disabled(requested_provider)
     # Same alias expansion the auxiliary client applies, so ``provider: openai`` means one thing on
     # every path (background review, curator, MoA slots, delegation) instead of "Unknown provider".
@@ -1524,6 +1543,8 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
                                     explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url,
                                     target_model=target_model)
     yield _resolve_from_pool(provider, requested_provider, model_cfg, explicit_api_key, explicit_base_url, target_model)
+    if _STORED_LOGINS_ONLY.get():
+        raise AuthError(f"No stored login for '{provider}' is ready to use.", provider=provider, code="missing_credentials")
     swallowed_auth_error = None
     if provider in _OAUTH_RUNTIME_PROVIDERS:
         try:

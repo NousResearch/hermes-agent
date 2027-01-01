@@ -32,7 +32,7 @@ const { $botMeta, $lastRoster } = await import('./data')
 const { currentGroupActivity } = await import('./group-activity')
 const { $groupChats, pullGroupChatServerState, scheduleGroupChatServerSync, updateGroupChat } = await import('./group-chat')
 const { groupDrivenByDesktop } = await import('./canonical-group-capabilities')
-const { GroupChatWorkspace } = await import('./group-chat-view')
+const { disbandGroupChat, GroupChatWorkspace, renameGroupChat } = await import('./group-chat-view')
 const { groupChatMemberBots } = await import('./group-membership')
 const { setGroupChatMembers, setGroupMembership } = await import('./group-chat-view-members')
 const { memberProvenAt, ownProof } = await import('./group-chat-scope')
@@ -207,12 +207,95 @@ it('leaves the copy a machine already has alone when a group chat withheld from 
   setUp([HOME, noId(MINE)], [HOME, THEIRS])
   const copy = { 'id:r1': { log: [{ at: 1, from: { kind: 'user', name: 'You' }, id: 'm0', text: 'old numbers' }], members: [{ name: 'support' }], name: 'Budget', revision: 3, roomId: 'r1' } }
   machines.get('work')!.meta = { 'hermes-bots-groups': { rooms: copy, version: 3 } }
-  $groupChats.set({ Plan: $groupChats.get().Budget })
-  scheduleGroupChatServerSync($groupChats.get(), { changedRooms: ['Plan'], deletedRooms: ['Budget'] })
+  await renameGroupChat('Budget', 'Plan', groupChatMemberBots('Budget', $lastRoster.get(), {}))
   await settle()
   const mirror = machines.get('work')!.meta['hermes-bots-groups'] as { deleted?: object; rooms: typeof copy }
   expect([mirror.rooms['id:r1'].name, mirror.rooms['id:r1'].members[0].name, mirror.deleted ?? {}, Object.keys($groupChats.get())])
-    .toEqual(['Budget', 'support', { 'name:Budget': expect.any(Number) }, ['Plan']])
+    .toEqual(['Budget', 'support', {}, ['Plan']])
+  expect(machines.get('work')!.writes ?? 0).toBe(0)
+})
+
+describe('another group chat of the same name on a machine that is not certain', () => {
+  const said = (id: string, text: string) => ({ at: 2, from: { kind: 'user' as const, name: 'You' }, id, text, thread: 't0' })
+  const other = () => ({ 'hermes-bots-groups': { rooms: { 'id:r2': { log: [said('t1', 'their plan')], members: [{ connectionId: 'work', name: 'support' }], name: 'Budget', revision: 30, roomId: 'r2' } }, version: 3 } })
+  const texts = () => Object.fromEntries(Object.entries($groupChats.get()).map(([name, room]) => [name, room.log.map(entry => entry.text)]))
+  const seatsOf = (name: string) => $groupChats.get()[name].members!.map(member => `${member.name}@${member.connectionId}`)
+  const rows = (name: string) => groupChatMemberBots(name, $lastRoster.get(), $botMeta.get())
+  const onWork = () => (machines.get('work')!.meta['hermes-bots-groups'] as { deleted?: object; rooms: object })
+  const untouched = () => expect([Object.keys(onWork().rooms), onWork().deleted ?? {}, copyOn('work').includes('numbers'), machines.get('work')!.writes ?? 0]).toEqual([['id:r2'], {}, false, 0])
+
+  const sync = async () => {
+    scheduleGroupChatServerSync($groupChats.get(), { changedRooms: Object.keys($groupChats.get()) })
+    await settle()
+  }
+
+  it.each([['with an id', 'r1'], ['without one', undefined]])('stays another one, complete, next to a withheld one %s', async (_case, roomId) => {
+    setUp([HOME, noId(MINE)], [HOME, THEIRS], { roomId, syncRevision: 5 })
+    Object.assign(machines.get('work')!, { meta: other(), revision: 40 })
+    await pullGroupChatServerState('work')
+    await sync()
+    expect(texts()).toEqual({ Budget: ['old numbers'], 'Budget 2': ['their plan'] })
+    expect([seatsOf('Budget'), seatsOf('Budget 2')]).toEqual([['finance@home', 'support@work'], ['support@work']])
+    untouched()
+  })
+
+  it('stays another one when ours is renamed to its name and then deleted', async () => {
+    setUp([HOME, noId(MINE)], [HOME, THEIRS], { roomId: 'r7', syncRevision: 5 }, { 'home::finance': { groups: ['Plan'] } })
+    Object.assign(machines.get('work')!, { meta: other(), revision: 40 })
+    $groupChats.set({ Plan: $groupChats.get().Budget })
+    expect(await renameGroupChat('Plan', 'Budget', rows('Plan'))).toBe('Budget')
+    await settle()
+    expect(texts()).toEqual({ Budget: ['old numbers'], 'Budget 2': ['their plan'] })
+    untouched()
+
+    $botMeta.set({ ...$botMeta.get(), 'work::support': named })
+    expect(await renameGroupChat('Budget', 'Budget 2', rows('Budget'))).toBeNull()
+    await disbandGroupChat('Budget', rows('Budget'))
+    await settle()
+    expect(texts()).toEqual({ 'Budget 2': ['their plan'] })
+    expect([Object.keys(onWork().rooms), $botMeta.get()['work::support'].groups]).toEqual([['id:r2'], ['Budget']])
+  })
+
+  it('keeps its place when a certain machine renames ours to its name', async () => {
+    setUp([HOME, noId(MINE)], [HOME, THEIRS], { syncRevision: 5 })
+    const { Budget } = $groupChats.get()
+    $groupChats.set({ Budget: { ...Budget, log: [said('t1', 'their plan')], roomId: 'r2' }, Plan: { ...Budget, members: [HOME] } })
+    const from = (key: string, name: string) => ({ 'hermes-bots-groups': { rooms: { [`id:${key}`]: { log: [], members: [{ connectionId: 'home', name: 'finance' }], name, revision: 60, roomId: key } }, version: 3 } })
+    Object.assign(machines.get('home')!, { meta: from('r1', 'Budget'), revision: 70 })
+    Object.assign(machines.get('work')!, { meta: from('r2', 'Old name'), revision: 70 })
+    await pullGroupChatServerState('work')
+    await pullGroupChatServerState('home')
+    expect(Object.fromEntries(Object.entries($groupChats.get()).map(([name, room]) => [name, [room.roomId, room.sharedName]]))).toEqual({ Budget: ['r2', undefined], 'Budget 2': ['r1', 'Budget'] })
+    expect(seatsOf('Budget')).toEqual(['finance@home', 'support@work'])
+  })
+
+  it.each<[string, Partial<GroupChat>, string]>([
+    ['is only shown here follows a rename and its members', { log: [said('t1', 'their plan')], members: [{ ...noId(MINE), mirrored: true } as GroupMember], roomId: 'r2' }, 'Old name'],
+    ['fills an empty place in the list, with its members', { log: [], members: [], roomId: undefined }, 'Budget']
+  ])('%s', async (_case, room, before) => {
+    setUp([], [HOME, THEIRS])
+    $groupChats.set({ [before]: { ...$groupChats.get().Budget, ...room, syncRevision: 5, watermarks: {} } })
+    Object.assign(machines.get('work')!, { meta: other(), revision: 40 })
+    await pullGroupChatServerState('work')
+    expect([texts(), seatsOf('Budget')]).toEqual([{ Budget: ['their plan'] }, ['support@work']])
+  })
+
+  it('does not double a member that is known here by another connection, and a failed edit leaves the list as it was', async () => {
+    const elsewhere = { ...OFFICE, connectionId: 'old-office' }
+    setUp([HOME, elsewhere, MINE], [HOME, OFFICE, THEIRS, LEGAL, row('audit', 'lab', 'i-lab')])
+    $groupChats.set({ ...$groupChats.get(), 'Budget 2': { ...$groupChats.get().Budget, members: [THEIRS], roomId: 'r2', sharedName: 'Budget' } })
+    const stored = JSON.stringify($groupChats.get().Budget.members)
+    machines.get('office')!.broken = 1
+    machines.get('lab')!.broken = 0
+    await expect(setGroupChatMembers('Budget', [...rows('Budget'), LEGAL, $lastRoster.get().at(-1)!])).rejects.toThrow()
+    expect(JSON.stringify($groupChats.get().Budget.members)).toBe(stored)
+
+    machines.get('office')!.broken = undefined
+    await setGroupChatMembers('Budget', [...rows('Budget'), LEGAL])
+    expect(seatsOf('Budget')).toEqual(['finance@home', 'support@old-office', 'support@work', 'legal@office'])
+    expect(JSON.stringify($groupChats.get().Budget.members!.slice(0, 3))).toBe(stored)
+    expect(machines.get('work')!.writes ?? 0).toBe(0)
+  })
 })
 
 describe('a copy that is withheld from a machine that is not certain', () => {
@@ -256,8 +339,7 @@ describe('a copy that is withheld from a machine that is not certain', () => {
     Object.assign(machines.get('work')!, { meta: older(), revision: 40 })
 
     for (const [from, to] of [['Budget', 'Plan'], ['Plan', 'Budget']]) {
-      $groupChats.set({ [to]: $groupChats.get()[from] })
-      scheduleGroupChatServerSync($groupChats.get(), { changedRooms: [to], deletedRooms: [from] })
+      await renameGroupChat(from, to, groupChatMemberBots(from, $lastRoster.get(), {}))
       await settle()
       expect(Object.keys($groupChats.get())).toEqual([to])
     }

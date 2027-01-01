@@ -106,6 +106,32 @@ configuration cannot recover information the old writer never stored. There is
 currently no supported migration command; do not retitle or edit database rows
 to bypass the ownership check.
 
+## Notify a Bot Chat for a named inbound peer
+
+To wake a local profile's canonical Bot Chat for messages from a specific named
+peer, set `notify_bot_chat` on the profile that receives the A2A request:
+
+```yaml
+platforms:
+  a2a:
+    extra:
+      peers:
+        alice:
+          notify_bot_chat: work
+```
+
+`alice` must match the name of a credential in `A2A_PEER_TOKENS`. A shared
+bearer, a localhost connection or a name in the message body does not count.
+The target (`work` in this example) must be an existing local profile. Use the
+receiving profile's name if the Bot Chat needs to use `a2a_history` directly;
+A2A conversation history stays on the receiving profile.
+
+The Bot Chat receives a fixed notice containing the conversation ID, not the
+peer's message. The Bot Chat can run a model turn even when its UI is closed.
+Replays with the same A2A `messageId` in the same conversation use one Bot
+Chat delivery ID. This is best-effort: check gateway logs if the target is
+unavailable. The original A2A task still runs and returns its usual reply.
+
 ## Security model
 
 Secure by default; every widening step is explicit:

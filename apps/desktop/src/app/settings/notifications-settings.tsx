@@ -169,20 +169,18 @@ function DockBounceRow({ disabled }: { disabled: boolean }) {
   return (
     <ListRow
       action={
-        <div aria-label={copy.dockBounce} role="group">
-          <SegmentedControl
-            disabled={disabled}
-            onChange={next => {
-              triggerHaptic('selection')
+        <SegmentedControl
+          disabled={disabled}
+          onChange={next => {
+            triggerHaptic('selection')
 
-              if (!setDockBounce(next)) {
-                notify({ kind: 'error', message: t.settings.config.autosaveFailed })
-              }
-            }}
-            options={DOCK_BOUNCE_MODES.map(id => ({ id, label: copy.dockBounceModes[id] }))}
-            value={mode}
-          />
-        </div>
+            if (!setDockBounce(next)) {
+              notify({ kind: 'error', message: t.settings.config.autosaveFailed })
+            }
+          }}
+          options={DOCK_BOUNCE_MODES.map(id => ({ id, label: copy.dockBounceModes[id] }))}
+          value={mode}
+        />
       }
       description={copy.dockBounceDesc}
       id={settingElementId(SETTING_IDS.notifications.dockBounce)}

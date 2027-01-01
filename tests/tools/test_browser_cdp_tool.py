@@ -210,7 +210,7 @@ class _FakeSupervisor:
         self._response = response
         self.has_driven_page = False
 
-    def set_driven_target(self, target_id):
+    def set_driven_target(self, target_id, *, by_exec: bool = True):
         self.has_driven_page = True
 
     def snapshot(self):

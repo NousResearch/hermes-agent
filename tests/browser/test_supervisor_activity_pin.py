@@ -44,6 +44,33 @@ def test_read_only_supervisor_lookups_do_not_refresh_the_janitor_clock(monkeypat
         assert bs._session_last_activity["idle-task"] > last
 
 
+def test_idle_override_keeps_selection_without_holding_the_socket(monkeypatch):
+    """The janitor closes a standalone supervisor's socket on idle but KEEPS the tab browser_exec drove
+    (``_idle_tabs``): the next call on the same endpoint restores that selection, so a fill never falls back
+    to the first page of a shared browser. Preview also stays off that kept tab while the socket is down."""
+    from browser import supervisor as supervisor_mod
+    from browser.supervisor import CDPSupervisor, _SupervisorRegistry
+
+    monkeypatch.setattr(supervisor_mod, "hermes_home_key", lambda: "/profile/home")
+    monkeypatch.setattr(supervisor_mod, "_touch_activity", lambda task_id: None)
+    registry = _SupervisorRegistry()
+    sup = CDPSupervisor(task_id="t", cdp_url="ws://127.0.0.1:1/devtools/browser/x")
+    sup.set_driven_target("T-own")
+    registry._by_task["t"] = sup
+    registry._home_by_task["t"] = "/profile/home"
+
+    assert registry.retire_idle_tab("t") is True
+    assert registry.get("t") is None  # the socket is gone, not the tab
+    assert registry._idle_tabs["t"] == ("/profile/home", sup.cdp_url, "T-own", "T-own")
+    assert registry.has_idle_tab("t") is True
+
+    monkeypatch.setattr(CDPSupervisor, "start", lambda self, timeout=15.0: None)  # no endpoint needed
+    fresh = registry.get_or_start("t", sup.cdp_url)
+    assert fresh is not sup and fresh._has_driven_page is True
+    assert (fresh._driven_target_id, fresh._exec_target_id) == ("T-own", "T-own")
+    assert registry.has_idle_tab("t") is False
+
+
 def test_a_pin_never_plants_activity_for_an_untracked_key(monkeypatch):
     """A sessionless route (``bu-named-kept``, a Desktop preview prompt) never registered activity:
     releasing its pin must not add a record, or the janitor would treat it as a live session."""

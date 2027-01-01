@@ -122,7 +122,8 @@ def test_a_probe_attached_supervisor_does_not_steal_the_preview_default(monkeypa
     import json
 
     from agent import inline_tool_executors as executors
-    from browser import session_cdp
+    from browser import session as bs
+    from browser import session_cdp, session_lifecycle as lifecycle
     from browser.supervisor import CDPSupervisor, SUPERVISOR_REGISTRY
     from tools import browser_cdp_tool
 
@@ -132,8 +133,11 @@ def test_a_probe_attached_supervisor_does_not_steal_the_preview_default(monkeypa
     monkeypatch.setattr("browser.session_lifecycle.update_session_activity", lambda task_id: None)
     monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {})
     monkeypatch.setattr(SUPERVISOR_REGISTRY, "_home_by_task", {})
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_idle_tabs", {})
     monkeypatch.setattr(session_cdp, "ensure_cdp_supervisor", lambda task_id: None)
     monkeypatch.setattr(browser_cdp_tool, "_browser_cdp_private_guard", lambda **kw: None)
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr(lifecycle, "start_cleanup_thread", lambda: None)
     sup = CDPSupervisor(task_id="t", cdp_url="http://127.0.0.1:1")
     SUPERVISOR_REGISTRY._by_task["t"] = sup
 
@@ -141,10 +145,14 @@ def test_a_probe_attached_supervisor_does_not_steal_the_preview_default(monkeypa
     assert "frame_id" in str(out.get("error") or "") and out.get("success") is not True
     assert sup.has_driven_page is False
     assert executors._preview_is_default_vault_target(agent, "t") is True
+    # A probe attached the supervisor but drove no page: the turn stops it as before.
+    assert lifecycle.defer_browser_cleanup("t", headed=False) is False
 
     sup.set_driven_target(None)  # browser_exec ran; the tab id it drove is unknown
     assert sup.has_driven_page is True
     assert executors._preview_is_default_vault_target(agent, "t") is False
+    # A driven page is kept for the next turn even when its id is unknown.
+    assert lifecycle.defer_browser_cleanup("t", headed=False) is True
 
 
 def test_plugin_fork_never_holds_browser_vault():

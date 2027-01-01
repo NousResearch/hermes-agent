@@ -97,6 +97,17 @@ def test_driven_tab_whose_form_has_not_rendered_is_still_the_only_candidate(supe
     assert cdp.attached == ["T-own"]  # no fall-through to a same-origin tab whose form did render
 
 
+def test_inspecting_an_unrelated_page_keeps_the_exec_tab(supervisor):
+    """browser_cdp inspecting another tab records that page (``has_driven_page``) with ``by_exec=False``:
+    it must not become the tab every later fill focuses — browser_exec's tab still wins when it is on the
+    origin, and only a tab browser_exec actually drove displaces it."""
+    sup, cdp = supervisor
+    sup.set_driven_target("T-own")  # browser_exec COMPLETED on this tab
+    sup.set_driven_target("T-stale", by_exec=False)  # browser_cdp then inspected a different page
+    assert sup.focus_page(_ORIGIN, accept="!!document.querySelector('input[type=password]')")["ok"] is True
+    assert cdp.attached == ["T-own"]
+
+
 def test_driven_tab_elsewhere_falls_back_to_the_origin_walk(supervisor):
     sup, cdp = supervisor
     sup.set_driven_target("T-closed-or-on-another-site")

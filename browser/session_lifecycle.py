@@ -619,15 +619,23 @@ def defer_browser_cleanup(task_id: str, *, headed: bool) -> bool:
     standalone supervisor with nothing to lose, or a task with a session record, keeps the old immediate
     cleanup (unless headed)."""
     task = task_id or "default"
-    supervisor = SUPERVISOR_REGISTRY.get(task)
-    if supervisor is None:
-        return headed
     bs = _bs()
     with bs._cleanup_lock:
         # The record may sit under an owned key: <task>@<home> (served profile) or <task>::local.
         if any(key == task or bs.owner_task_id(key) == task for key in bs._active_sessions):
             return headed
+    supervisor = SUPERVISOR_REGISTRY.get(task)
+    if supervisor is None:
+        # No socket: a selection kept across the idle close (``retire_idle_tab``) is still this task's
+        # page, so the janitor — not this turn — is what drops it.
+        if not SUPERVISOR_REGISTRY.has_idle_tab(task):
+            return headed
+        if not headed:
+            update_session_activity(task)
+            start_cleanup_thread()
+        return True
     if not (headed or _supervisor_driven_target(task, {}, allow_owner_lookup=False)
+            or getattr(supervisor, "has_driven_page", False)
             or supervisor.snapshot().pending_dialogs):
         return False
     update_session_activity(task)
@@ -766,7 +774,11 @@ def _cleanup_one_inactive(cache_key: str, elapsed: int) -> None:
     logger.info("Cleaning up inactive session %s (inactive for %ss)", cache_key, elapsed)
     try:
         with _session_owner_scope(cache_key):
-            cleanup_single_session(cache_key)
+            # A task with no session record but a supervisor that drove a page keeps that tab when only the
+            # socket goes idle (``retire_idle_tab``): the next fill/browser_exec reattaches to the same tab
+            # instead of landing on the first page of a shared browser.
+            if bs.session_for_task(cache_key) or not SUPERVISOR_REGISTRY.retire_idle_tab(cache_key):
+                cleanup_single_session(cache_key)
         _forget_session_tracking(cache_key)
     except Exception as e:  # health: allow BLE001 -- counted; force-reaped after MAX_INACTIVITY_CLEANUP_FAILURES
         with bs._cleanup_lock:

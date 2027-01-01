@@ -378,10 +378,11 @@ def _browser_cdp_via_supervisor(task_id: str, frame_id: str, method: str, params
 
     owning_page = frame_info.get("page_target_id")
     if owning_page:
-        supervisor.set_driven_target(owning_page)  # the tab that owns this frame is the task's page
+        # The tab that owns this frame is the task's page — an inspection, not the tab browser_exec drives.
+        supervisor.set_driven_target(owning_page, by_exec=False)
     elif not supervisor.has_driven_page:
         # Frame found, owning page unknown: still a page this task drove, never one to overwrite later.
-        supervisor.set_driven_target(None)
+        supervisor.set_driven_target(None, by_exec=False)
     return json.dumps({"success": True, "method": method, "frame_id": frame_id, "session_id": child_sid,
                        "result": _redact_cdp_method_result(method, result_msg.get("result", {}))}, ensure_ascii=False)
 
@@ -402,8 +403,9 @@ def _record_driven_target(task_id: str, target_id: str, endpoint: str) -> None:
     """Record the tab a targeted ``browser_cdp`` call drove on the task's supervisor, attaching one on the
     configured endpoint when the call was the first thing to touch it. Only a ``page`` target on the
     supervisor's OWN endpoint is the task's tab: inspecting a worker, or a target of another browser, leaves
-    the tab browser_exec recorded (and the Desktop preview default) untouched. A later ``browser_vault`` fill
-    then focuses that tab, and the task is known to drive a real page."""
+    the tab browser_exec recorded (and the Desktop preview default) untouched. The record is an inspection
+    (``by_exec=False``), so it never displaces the tab browser_exec drives; it only tells the task it has a
+    page of its own."""
     supervisor = SUPERVISOR_REGISTRY.get(task_id, touch=True)
     if supervisor is None:  # browser.cdp_url set without browser_exec: attach on demand
         browser_session_cdp.ensure_cdp_supervisor(task_id)
@@ -411,7 +413,7 @@ def _record_driven_target(task_id: str, target_id: str, endpoint: str) -> None:
     if supervisor is None or supervisor.cdp_url != endpoint:
         return
     if _target_is_page_on(endpoint, target_id):
-        supervisor.set_driven_target(target_id)
+        supervisor.set_driven_target(target_id, by_exec=False)
 
 
 def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id: Optional[str] = None,

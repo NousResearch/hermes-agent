@@ -26,6 +26,7 @@ from browser.supervisor_dialogs import (
     DialogSupervisionMixin, PendingDialog,
 )
 from browser.supervisor_frames import FrameInfo, FrameTrackingMixin
+from hermes_constants import hermes_home_key
 
 # ``websockets`` costs ~22 ms at import and is only needed once a supervisor connects.
 if TYPE_CHECKING:
@@ -176,6 +177,10 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         self._documents: dict[str, int] = {}
         # The tab the task's browser_exec daemon last drove (``set_driven_target``); ``focus_page`` prefers it.
         self._driven_target_id: Optional[str] = None
+        # The same tab as recorded by browser_exec only: a targeted ``browser_cdp`` may widen
+        # ``_driven_target_id`` to an unrelated page it inspected, but ``focus_page`` keeps returning to
+        # the tab browser_exec drives whenever it is one of the candidate pages.
+        self._exec_target_id: Optional[str] = None
         # True once browser_exec (or a targeted ``browser_cdp``) recorded the tab this task drives; an
         # on-demand attach for a dialog/frame probe alone must not count as a page of this task's own.
         self._has_driven_page = False
@@ -404,12 +409,18 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         with self._state_lock:
             return self._has_driven_page
 
-    def set_driven_target(self, target_id: Optional[str]) -> None:
+    def set_driven_target(self, target_id: Optional[str], *, by_exec: bool = True) -> None:
         """Record the CDP target the task's browser_exec session drives (None: unknown), mark the task as
         owning a driven page, and mark it active: this is browser_exec COMPLETING, so its idle clock
-        restarts here, not at launch. Only browser_exec and a targeted browser_cdp call it."""
+        restarts here, not at launch. A targeted ``browser_cdp`` call records what it inspected with
+        ``by_exec=False``: that page is still the task's, but it must never displace the tab browser_exec
+        keeps returning to."""
         with self._state_lock:
-            self._driven_target_id = target_id
+            if by_exec:
+                self._driven_target_id = target_id
+                self._exec_target_id = target_id
+            else:
+                self._driven_target_id = target_id
             self._has_driven_page = True
         _touch_activity(self.task_id)
 
@@ -460,6 +471,10 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                     continue
             with self._state_lock:
                 driven = self._driven_target_id
+                # browser_cdp inspecting an unrelated page widened ``driven``; the tab browser_exec
+                # drives still wins whenever it is one of the candidate pages.
+                if any(tid == self._exec_target_id for tid, _ in candidates):
+                    driven = self._exec_target_id
             probe = accept
             if own := [c for c in candidates if c[0] == driven]:
                 # Focus our own tab even before its form renders (the fill then finds no field) rather
@@ -860,6 +875,10 @@ class _SupervisorRegistry:
         self._lock = threading.Lock()
         self._by_task: dict[str, CDPSupervisor] = {}
         self._home_by_task: dict[str, str] = {}  # profile home that started it (``stop_home``)
+        # Tasks whose socket was closed on idle while KEEPING the tab they drove:
+        # task_id → (home, cdp_url, driven_target_id, exec_target_id). Bounded: a stale selection is not
+        # worth an unbounded map (a later ``get_or_start`` on the same endpoint restores it, others drop it).
+        self._idle_tabs: dict[str, tuple[str, str, Optional[str], Optional[str]]] = {}
 
     def get(self, task_id: str, *, touch: bool = False) -> Optional[CDPSupervisor]:
         """The running supervisor for ``task_id``, read-only by default: the janitor's sweeps
@@ -878,6 +897,33 @@ class _SupervisorRegistry:
             self._home_by_task.pop(task_id, None)
             return self._by_task.pop(task_id, None)
 
+    def has_idle_tab(self, task_id: str) -> bool:
+        """Whether ``task_id`` closed its supervisor on idle but kept the tab it drove for THIS profile home:
+        a vault fill or a preview decision must treat that tab as the task's own page even without a socket."""
+        with self._lock:
+            saved = self._idle_tabs.get(task_id)
+        return saved is not None and saved[0] == hermes_home_key()
+
+    def retire_idle_tab(self, task_id: str) -> bool:
+        """Stop ``task_id``'s supervisor on idle WITHOUT losing the tab it drove: its selection is kept in
+        ``_idle_tabs`` (``get_or_start`` restores it on the same endpoint) and the socket closes. Returns
+        ``False`` when the supervisor drove no page (nothing worth keeping) or is not ours to retire, so
+        the janitor falls back to a full session cleanup."""
+        with self._lock:
+            supervisor = self._by_task.get(task_id)
+            if not isinstance(supervisor, CDPSupervisor) or not supervisor.has_driven_page:
+                return False
+            home = self._home_by_task.pop(task_id, None)
+            if not home:
+                return False
+            self._idle_tabs[task_id] = (home, supervisor.cdp_url,
+                                        supervisor._driven_target_id, supervisor._exec_target_id)
+            while len(self._idle_tabs) > 128:  # FIFO: drop the oldest selection
+                self._idle_tabs.pop(next(iter(self._idle_tabs)), None)
+            del self._by_task[task_id]
+        supervisor.stop()
+        return True
+
     def capture(self, task_id: str, *, timeout: float = 10.0) -> CapturedCDP:
         """Public CDP seam for trusted in-process plugins: a handle pinned to this task's
         current connection and default page session (``browser.supervisor_capture``)."""
@@ -890,7 +936,6 @@ class _SupervisorRegistry:
         """Idempotently ensure a supervisor runs for ``(task_id, cdp_url)``; one bound to a
         different ``cdp_url`` or unhealthy (dead thread / stopped loop) is stopped and replaced."""
         _touch_activity(task_id)  # a browser tool just attached/used it: keep the reaper off it
-        from hermes_constants import hermes_home_key
         home = hermes_home_key()
         with self._lock:
             existing = self._by_task.get(task_id)
@@ -912,12 +957,18 @@ class _SupervisorRegistry:
             if already is not None and already.cdp_url == cdp_url:
                 supervisor.stop()
                 return already
+            saved = self._idle_tabs.pop(task_id, None)  # its idle selection, if this is the same browser
+            if saved is not None and saved[:2] == (home, cdp_url):
+                supervisor._driven_target_id, supervisor._exec_target_id = saved[2], saved[3]
+                supervisor._has_driven_page = True
             self._by_task[task_id] = supervisor
             self._home_by_task[task_id] = home
         return supervisor
 
     def stop(self, task_id: str) -> None:
         supervisor = self._pop(task_id)
+        with self._lock:
+            self._idle_tabs.pop(task_id, None)  # an explicit stop drops the kept selection too
         if supervisor is not None:
             supervisor.stop()
 
@@ -925,15 +976,17 @@ class _SupervisorRegistry:
         """Stop the supervisors one profile home started (``/browser connect`` on a multiplexed gateway)."""
         with self._lock:
             tasks = [task for task, home in self._home_by_task.items() if home == home_key]
+            self._idle_tabs = {task: saved for task, saved in self._idle_tabs.items() if saved[0] != home_key}
         for task_id in tasks:
             self.stop(task_id)
 
     def stop_all(self) -> None:
-        """Stop every running supervisor. For shutdown / test teardown."""
+        """Stop every supervisor and drop every kept selection. For shutdown / test teardown."""
         with self._lock:
             items = list(self._by_task.values())
             self._by_task.clear()
             self._home_by_task.clear()
+            self._idle_tabs.clear()
         for supervisor in items:
             supervisor.stop()
 

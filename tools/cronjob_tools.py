@@ -51,6 +51,7 @@ from cron.constants import NOT_RUNNABLE_ERROR
 from cron.extra_fire import release_unstarted_manual_claim
 from cron.prompt_scan import _scan_cron_prompt
 from cron.scheduler_failure_copy import source_failure_for_model
+from cron.scheduler_prompt import _archive_answer
 from cron.job_args import (
     _apply_continuity,
     _canonical_skills,
@@ -1181,8 +1182,6 @@ def _parse_output_document(text: str) -> Optional[dict[str, Any]]:
     status rows (silent, no_change, script/monitor failure), blank/silent
     responses and truncated response frames are all skipped.
     """
-    from cron.scheduler_prompt import _archive_answer
-
     # Metadata rows live above the prompt (or above the no_agent separator); a
     # prompt that quotes "**Status:**" or "**Mode:**" must not mask the run.
     prompt_at = text.find("\n## Prompt\n")

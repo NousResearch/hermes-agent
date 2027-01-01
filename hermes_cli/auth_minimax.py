@@ -202,20 +202,17 @@ def _minimax_save_auth_state(
     only usable token. Returns the state the store holds afterwards.
     """
     from hermes_cli.auth import (
-        _auth_store_lock, _load_auth_store, _provider_state_in, _save_auth_store, _save_provider_state_to_source,
-        _store_provider_state)
+        _auth_store_lock, _load_auth_store, _provider_state_in, _save_auth_store, _store_provider_state)
     wait = AUTH_LOCK_TIMEOUT_SECONDS if replaces is None else _LATE_ANSWER_SECONDS
-    with _auth_store_lock(wait), _auth_store_lock(wait, target_path=source_path):
+    # Only the store that is written: waiting for the root must not hold up this profile's other providers.
+    with _auth_store_lock(wait, target_path=source_path):
+        auth_store = _load_auth_store(source_path)
         if replaces is not None:
-            stored = _provider_state_in(_load_auth_store(source_path), "minimax-oauth") or {}
+            stored = _provider_state_in(auth_store, "minimax-oauth") or {}
             if stored.get("refresh_token") != replaces:
                 return stored
-        auth_store = _load_auth_store()
-        if source_path is not None:
-            _save_provider_state_to_source(auth_store, "minimax-oauth", auth_state, source_path)
-            return auth_state
         _store_provider_state(auth_store, "minimax-oauth", auth_state, set_active=set_active)
-        _save_auth_store(auth_store)
+        _save_auth_store(auth_store, source_path)
         return auth_state
 
 

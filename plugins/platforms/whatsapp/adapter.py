@@ -148,7 +148,7 @@ def _kill_port_process(port: int) -> None:
                 from hermes_cli._subprocess_compat import windows_hide_flags
                 # Only SubprocessError is swallowed per-PID; an OSError (e.g. taskkill missing) aborts the scan.
                 with suppress(subprocess.SubprocessError):
-                    subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, stdin=subprocess.DEVNULL, timeout=5, creationflags=windows_hide_flags(), check=False)
+                    subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, stdin=subprocess.DEVNULL, timeout=5, creationflags=windows_hide_flags(), check=False)  # windows-footgun: ok — the OS searches System32 before PATH for it
             else:
                 with suppress(OSError):  # ProcessLookupError/PermissionError are OSError subclasses
                     os.kill(pid, signal.SIGTERM)
@@ -348,7 +348,7 @@ def _terminate_bridge_process(proc, *, force: bool = False) -> None:
     if _IS_WINDOWS:
         try:
             result = subprocess.run(
-                ["taskkill", "/PID", str(proc.pid), "/T"] + (["/F"] if force else []),
+                ["taskkill", "/PID", str(proc.pid), "/T"] + (["/F"] if force else []),  # windows-footgun: ok — the OS searches System32 before PATH for it
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=10,
                 check=False,
             )
@@ -1562,7 +1562,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             if not (isinstance(path, str) and os.path.isabs(path) and _is_allowed_bridge_path(path)):
                 print(f"[{self.name}] Rejected quoted-media path outside cache dir: {path}", flush=True)
                 continue
-            accepted.append((path, _QUOTED_MIME_BY_BRIDGE_KIND.get(quoted_type, "application/octet-stream")))
+            mime = _QUOTED_MIME_BY_BRIDGE_KIND.get(quoted_type, "application/octet-stream")
+            # An animated sticker is a zip: labelled as a picture it would go to the model as one.
+            accepted.append((path, "application/was" if path.endswith(".was") else mime))
         if not accepted and raw_reply_id is not None:
             from gateway import rich_sent_store
             accepted = rich_sent_store.lookup_media(data.get("chatId", ""), str(raw_reply_id))
@@ -1608,6 +1610,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             quoted = bool(data.get("hasQuotedMessage"))
             raw_reply_id = data.get("quotedMessageId") if quoted else None
             quoted_media = self._quoted_media(data, raw_reply_id) if quoted else []
+            typed_text, media_origin = body, {path: "quoted" for path, _ in quoted_media}
+            if data.get("isForwarded"):
+                media_origin.update(dict.fromkeys(cached_urls, "forwarded"))
             cached_urls += [path for path, _ in quoted_media]
             media_types += [mime for _, mime in quoted_media]
             media_text_inlined: list[bool] = []
@@ -1629,6 +1634,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return MessageEvent(
                 text=body, message_type=msg_type, source=source, raw_message=data, message_id=data.get("messageId"),
                 media_urls=cached_urls, media_types=media_types, media_text_inlined=media_text_inlined, metadata=metadata,
+                typed_text=typed_text, media_origin=media_origin,
                 reply_to_message_id=str(raw_reply_id) if raw_reply_id is not None else None,
                 reply_to_text=str(data.get("quotedText") or "").strip() or None,
                 reply_to_author_id=(self._normalize_whatsapp_id(data.get("quotedParticipant")) or None) if quoted else None,

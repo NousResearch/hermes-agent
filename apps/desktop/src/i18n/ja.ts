@@ -65,10 +65,27 @@ export const jaOverrides = {
   },
   simplifiedAgents: simplifiedAgentsCopy['ja'],
   keybinds: {
+    categories: {
+      editor: 'ファイルエディター（固定キー）'
+    },
     actions: {
+      'browser.reload': 'ブラウザーのページ: 再読み込み',
+      'browser.hardReload': 'ブラウザーのページ: キャッシュを使わず再読み込み',
+      'browser.address': 'ブラウザーのページ: アドレス欄へ移動',
+      'browser.print': 'ブラウザーのページ: PDF に印刷',
+      'editor.save': 'ファイルを保存',
+      'editor.comment': '行のコメントを切り替え',
+      'editor.indent': 'インデントを増やす',
+      'editor.outdent': 'インデントを減らす',
+      'editor.moveLine': '行を上 / 下へ移動',
+      'editor.deleteLine': '行を削除',
+      'editor.undo': '元に戻す',
+      'editor.redo': 'やり直す',
+      'editor.cancel': '編集をキャンセル',
       'agents.new': '新しいプロファイル（プロファイルページ）',
       'nav.back': '戻る',
       'nav.forward': '進む',
+      'view.editPreview': 'プレビュー中のファイルを編集',
       'composer.voice': '音声会話を開始 / 停止',
       'composer.dictate': '音声入力を開始 / 停止'
     }
@@ -128,6 +145,7 @@ export const jaOverrides = {
     send: '送信',
     set: '設定',
     skip: 'スキップ',
+    suggestions: '候補',
     update: '更新',
     tryHint: term => `「${term}」を試す`,
     on: 'オン',
@@ -163,6 +181,9 @@ export const jaOverrides = {
 
   notifications: {
     region: '通知',
+    providerAuth: {
+      signInExpired: provider => `${provider} のサインインの有効期限が切れました。もう一度サインインしてください。`
+    },
     hide: '非表示',
     show: '表示',
     more: count => `他 ${count} 件の通知`,
@@ -240,9 +261,11 @@ export const jaOverrides = {
       microphoneNeedsHttps:
         'マイクには安全な接続が必要です。使うには、Webapp を HTTPS か 127.0.0.1 への SSH トンネル経由で開いてください。',
       microphonePermissionDenied: 'マイクのアクセス許可が拒否されました。',
+      microphoneBlockedByWindows: 'Windows がマイクをブロックしています。Windows の設定 > プライバシーとセキュリティ > マイクで Hermes Agent(またはデスクトップ アプリ)をオンにして、もう一度お試しください。',
       microphoneStartFailed: 'マイクの録音を開始できませんでした。',
       microphoneUnsupported: 'このランタイムはマイク録音をサポートしていません。',
       noMicrophone: 'マイクが見つかりませんでした。',
+      chosenMicrophoneMissing: name => `「${name}」が接続されていません。既定のマイクを使用します。`,
       noSpeechDetected: '音声が検出されませんでした',
       playbackFailed: '音声再生に失敗しました',
       ackCode: '対応中です。',
@@ -251,6 +274,7 @@ export const jaOverrides = {
       ackWeb: '今確認します。',
       promptApproval: what => `Hermesが次を実行しようとしています: ${what}。進めてよいですか？「はい」か「いいえ」で答えてください。`,
       promptChoices: list => `選択肢: ${list}。`,
+      promptNotChosen: 'まだ何も選んでいません。',
       fullAnswerInChat: '詳しい回答はチャットにあります。',
       progressCode: 'まだ作業中です。細かいところを確認しています。',
       progressCodeLater: 'まだ作業中です。全体をまとめています。',
@@ -658,6 +682,9 @@ export const jaOverrides = {
       hideThreadTimelineDesc: '各会話の右端にあるナビゲーションバーを非表示にします。',
       reasoningCollapsedTitle: '思考ブロックをデフォルトで折りたたむ',
       reasoningCollapsedDesc: 'ストリーミング中の推論を、開くまで折りたたんだまま利用できるようにします。',
+      turnWorkFoldTitle: '完了したターンを1行に折りたたむ',
+      turnWorkFoldDesc:
+        'ターンが終わると、ツールの行とその間に書かれたメモを「作業しました」の1行に折りたたみます。オフにすると、作業の内容がチャットに残ります。',
       uiScaleTitle: 'UI スケール',
       uiScaleDesc: (percent: number) =>
         `アプリ全体の文字と UI を拡大縮小します。Cmd/Ctrl と +、-、0 でも変更できます。現在: ${percent}%`,
@@ -1365,7 +1392,8 @@ export const jaOverrides = {
       sshErrPlatform:
         'サポートされていないリモートプラットフォームです。Hermes Desktop の SSH モードは Linux、macOS、Windows のリモートホストに対応しています。',
       sshRetryPaused: (seconds: number) => `再試行を ${seconds} 秒間停止しています。`,
-      sshErrTimeout: 'SSH 接続がタイムアウトしました。ホストが到達不能、またはスリープ中の可能性があります。',
+      sshErrTimeout:
+        'SSH 接続がタイムアウトしました。ホストが到達不能、またはスリープ中の可能性があります。SSH 鍵の使用に承認が必要な場合は、承認待ちのリクエストがないか確認してください。',
       sshErrUpdateRequired: 'Desktop SSH で接続する前に、リモートホストの Hermes を更新してください。',
       sshErrInteractiveAuth:
         'Tailscale SSH では対話的なブラウザー確認が必要です。ターミナルで `ssh <host> true` を実行して確認を完了し、再試行してください。Hermes は SSH を非対話的に実行します。',
@@ -1395,6 +1423,9 @@ export const jaOverrides = {
       noResults: query => `「${query}」に一致する設定がありません。`,
       searchAll: 'すべての設定を検索',
       agentPrefix: 'エージェント'
+    },
+    customEndpoints: {
+      emptyDescription: 'エージェントごとに独自のカスタムエンドポイントがあります。下で OpenAI 互換のエンドポイントを追加してください。'
     },
     profileScope: {
       appliesTo: '適用対象',
@@ -1458,6 +1489,9 @@ export const jaOverrides = {
       connectAnother: '別のプロバイダーを接続',
       otherProviders: 'その他のプロバイダー',
       removeConfirm: provider => `${provider} を削除しますか？`,
+      openDefaultProfile: 'デフォルトのプロファイルのアカウントを開く',
+      removeInherited: (provider, command) =>
+        `${provider} はデフォルトのプロファイル経由でログインしています。そこで切断してください。\`${command}\` を実行すると、このプロファイル専用のログインになります。`,
       removeKeyManaged: provider => `${provider} は API キーで設定されています。API Keys から削除してください。`,
       removedTitle: 'アカウントを削除しました',
       removedMessage: provider => `${provider} を削除しました。`,
@@ -1688,7 +1722,13 @@ export const jaOverrides = {
       searching: '検索中…',
       noResults: '一致するスキルがハブにありません。',
       installed: 'インストール済み',
-      installStarted: name => `「${name}」をインストール中…`
+      installStarted: name => `「${name}」をインストール中…`,
+      uninstallConfirmTitle: name => `「${name}」を削除しますか？`,
+      uninstallConfirmBody: name => `「${name}」をこのエージェントからアンインストールします。後でスキルハブから再インストールできます。`,
+      uninstallStarted: name => `「${name}」を削除中…`,
+      updateOneUnsupported:
+        'このエージェントが動作している Hermes は古いため、スキルを 1 つだけ更新することはできません。「Update installed」を使うか、その Hermes を更新してください。',
+      updateSkillStarted: name => `「${name}」を更新中…`
     },
     tabSkills: 'スキル',
     tabToolsets: 'ツールセット',
@@ -1848,7 +1888,10 @@ export const jaOverrides = {
       generatedTag: '生成',
       adoptFailed: 'ペットを採用できませんでした。',
       toggleFailed: enabled => `ペットを${enabled ? 'オン' : 'オフ'}にできませんでした。`,
-      noneAvailable: '利用可能なペットがありません。'
+      noneAvailable: '利用可能なペットがありません。',
+      otherConnection: machine => `このチャットは${machine}で実行されています。ペットを変更するには${machine}に切り替えてください。`,
+      unclearConnection: 'このチャットがどのマシンで実行されているか特定できません。ペットを変更するには別のチャットを開いてください。',
+      madeElsewhere: machine => `このペットは${machine}で作成されました。仕上げるには${machine}に切り替えてください。`
     },
     generatePet: {
       title: 'ペットを生成',
@@ -2000,6 +2043,8 @@ export const jaOverrides = {
       installedDetail: '認証情報を入力して接続してください。',
       installFailed: (name: string) => `${name} をインストールできませんでした`,
       lazyOff: 'プラグインの自動インストールがオフ (security.allow_lazy_installs) のため、ここからはインストールしません。',
+      pluginNeedsPackage: module => `このプラグインには Python パッケージ ${module} が必要ですが、インストールされていません。プラグインを更新または再インストールしてから、ゲートウェイを再起動してください。`,
+      pluginNotLoaded: 'このプラグインを読み込めませんでした。原因はゲートウェイのログを確認してください。',
       runCommand: 'ターミナルでインストール:',
     },
     search: 'メッセージングを検索...',
@@ -2238,6 +2283,7 @@ export const jaOverrides = {
     importProfile: 'プロファイルをインポート…',
     exportProfile: 'プロファイルをエクスポート…',
     imported: 'プロファイルをインポートしました',
+    importLeftOut: '共有された config.yaml からコピーしなかった設定（必要なら自分で設定してください）',
     exported: 'プロファイルをエクスポートしました',
     failedImport: 'プロファイルのインポートに失敗しました',
     failedExport: 'プロファイルのエクスポートに失敗しました',
@@ -2397,6 +2443,7 @@ export const jaOverrides = {
     },
     deliveryLabels: {
       local: 'このデスクトップ',
+      inbox: '受信トレイ',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -2825,6 +2872,8 @@ export const jaOverrides = {
     voiceAccessNextNous: '次の通話: Nous クレジット（秒単位で課金）',
     voiceAccessNextNone: '次の通話: まだ利用できません。',
     voiceAccessNextPinned: '次の通話: この設定では利用できません。サインインするか、上で別の項目を選んでください。',
+    voiceAccessVoiceChatGptOnly: 'この音声は ChatGPT でサインインした場合のみ利用できるため、通話では既定の音声が使われます。',
+    voiceAccessVoiceIgnored: 'この音声は ChatGPT のサインインでは利用できないため、通話では ChatGPT の既定の音声が使われます。',
     voiceEngineGeminiLiveShort: 'Gemini Live',
     voiceEngine: '音声チャットエンジン',
     voiceEngineChained: '音声認識 + Hermes 音声',
@@ -2937,6 +2986,9 @@ export const jaOverrides = {
     attach: '添付',
     queued: count => `${count} 件キュー済み`,
     queuedPaused: count => `${count} 件キュー済み — 一時停止中`,
+    queuedOffline: count => `${count} 件キュー済み — 再接続待ち`,
+    queueUnconfirmedNote: 'すでに実行された可能性があります。再送信する前にチャットを確認してください。',
+    queueNotSentNote: '送信できませんでした。もう一度送信してください。',
     queuedAutomatic: count => `自動 ${count} 件`,
     queueAutomaticNote: '自動追加（あなたの送信ではありません）',
     attachmentOnly: '添付のみのターン',
@@ -3000,6 +3052,7 @@ export const jaOverrides = {
     removeAttachment: label => `${label} を削除`,
     dictating: '口述中',
     preparingAudio: '音声を準備中',
+    tapToHearReply: 'タップして応答を聞く',
     speakingResponse: '応答を読み上げ中',
     readingAloud: '読み上げ中',
     themeSuggestions: 'デスクトップテーマの候補',
@@ -3155,6 +3208,8 @@ export const jaOverrides = {
       continuationBusy:
         'ゴールを再開しました — セッションが実行中です。続行するには、まず現在の応答を停止してください（Stop ボタンまたは Esc）',
       controlUnavailable: msg => `セッション制御を利用できません: ${msg}`,
+      mustUsePlatform: platform => `これは ${platform} のチャットです。この操作は ${platform} で行ってください。`,
+      cannotControl: 'ここからこのチャットを操作することはできません。',
       dismissError: 'エラーを閉じる',
       add: '追加'
     },
@@ -3188,6 +3243,11 @@ export const jaOverrides = {
       noChanges: '変更なし',
       notRepo: 'Git リポジトリではありません',
       noDiff: '表示する差分がありません',
+      noDiffBecause: {
+        failed: '変更を読み込めませんでした。',
+        outside: 'このファイルは、ここで表示できるフォルダーの外にあります。',
+        refused: 'このファイルは保護されているため、ここでは表示できません。'
+      },
       scopeUncommitted: '未コミット',
       scopeBranch: 'ブランチ',
       scopeLastTurn: '前のターン',
@@ -3574,7 +3634,14 @@ export const jaOverrides = {
       off: 'オフ',
       offDescription: '承認プロンプトなしで実行します',
       unread: '不明',
-      unreadDescription: 'このエージェントは現在接続されていないため、承認モードをまだ読み取れません。'
+      unreadDescription: 'このエージェントは現在接続されていないため、承認モードをまだ読み取れません。',
+      managedDescription: '管理者、または Hermes をインストールしたパッケージマネージャーが設定しているため、ここでは変更できません。',
+      notSaved: '新しいモードをこのエージェントの設定に保存できませんでした。',
+      yoloDescription:
+        'このチャットは YOLO がオンのため、承認を求めずに実行されます。オフにするにはチャットで /yolo と入力してください。下のモードはこのエージェントの他のチャットに適用されます。',
+      unchangedTitle: '承認モードは変更されていません',
+      unchangedMessage: mode => `承認モードは${mode}のままです。要求した変更は反映されませんでした。`,
+      updateFailed: mode => `承認モードは${mode}のままです`
     },
     statusbar: {
       unknown: '不明',
@@ -3737,9 +3804,16 @@ export const jaOverrides = {
     terminalGatewayNoShellBody:
       'このゲートウェイにはシェルアクセスがないため、このターミナルは再度開けません。このタブを閉じてください。',
     terminalGatewayTooOldBody: 'このゲートウェイの Hermes はリモートターミナルに対応していない古いバージョンです。そちらの Hermes を更新してから、新しいターミナルを開いてください。',
+    terminalGatewayUnsupportedSurfaceBody:
+      '接続先の Hermes はターミナルのないダッシュボードとして動作しています。そのコンピューターで `hermes gateway migrate --backends --apply` を実行してから、新しいターミナルを開いてください。',
+    terminalGatewayNoTerminalBody:
+      'このアドレスはターミナルを開かず、理由も返しませんでした。ターミナルを提供していないか、Hermes が古すぎる可能性があります。アドレスを確認し、そちらの Hermes を更新してください。',
     terminalGatewayUnresolvedBody: 'Desktop が保存済みのゲートウェイを読み込めなかったため、このターミナルはまだ開けません。読み込まれると開きます。',
+    terminalPasteRefused: 'ブラウザーが貼り付けをブロックしました。Shift+Insert を押すか、ブラウザーの設定で貼り付けを許可してからもう一度お試しください。',
     terminalDisconnectedBody:
       'ターミナルが切断されました。Enter キーで新しいシェルを開始します。スクロールバックは保持されます。',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `シェルが終了しました (${code ? `終了コード ${code}` : `シグナル ${signal}`})。Enter キーで新しいシェルを開始します。スクロールバックは保持されます。`,
     addToChat: 'チャットに追加'
   },
 
@@ -3783,6 +3857,8 @@ export const jaOverrides = {
     diskChangedTitle: 'ファイルがディスク上で変更されました',
     diskChangedBody:
       'このファイルは開いてから変更されています。あなたの版で上書きするか、編集を破棄して再読み込みしますか？',
+    diskChangedKeepBoth: '編集中に、Hermes または別のプログラムがこのファイルを変更しました。変更箇所が重なっていないため、両方を残せます。',
+    keepBoth: '両方を残す',
     overwrite: '上書き',
     discardReload: '破棄して再読み込み',
     console: {
@@ -3901,12 +3977,18 @@ export const jaOverrides = {
     },
     page: {
       copyPageUrl: 'ページの URL をコピー',
+      print: 'PDF に印刷…',
+      saveAs: 'ページを保存…',
       inspectElement: '要素を調査'
     }
   },
 
   assistant: {
     mcpSetup: {
+      signInGatewayOld: 'もう一方のマシンの Hermes が古いため、ここからサインインを完了できません。更新してからもう一度お試しください。',
+      signInNoAddress: 'Hermes を実行しているマシンに公開ウェブアドレスがないため、サインインページからこのブラウザに戻れません。そのマシンで webapp.public_url を設定するか、Hermes Desktop からサインインしてください。',
+      signInDeclined: 'ブラウザでサインインが拒否されました。',
+      signInTimedOut: 'サインインが時間内に完了しませんでした。',
       launchCommand: target => `実行: ${target}`,
       launchRemote: target => `接続先: ${target}`,
       updateTitle: 'MCP サーバーを更新',
@@ -3952,6 +4034,8 @@ export const jaOverrides = {
       loadingResponse: 'Hermes が応答を読み込み中',
       waitingForModel: model => `${model} を待機中`,
       waitingForResponse: '応答を待機中',
+      waitingForNetwork: host =>
+        `ネットワークを待機中: ${host} に接続できません。復旧すると自動で続行します。終了するには停止を押してください。`,
       waitingSlowModel: model => `${model} を待機中 · 通常より時間がかかっています`,
       waitingSlowResponse: '通常より時間がかかっています',
       stillThinking: '思考を継続中',
@@ -4219,7 +4303,8 @@ export const jaOverrides = {
         session_search: { done: '過去のチャットを検索', pending: '過去のチャットを検索中' },
         skill_manage: { done: 'スキルを更新', pending: 'スキルを更新中' },
         skill_view: { done: 'スキルを読み込み', pending: 'スキルを読み込み中' },
-        skills_list: { done: 'スキル一覧を確認', pending: 'スキル一覧を確認中' }
+        skills_list: { done: 'スキル一覧を確認', pending: 'スキル一覧を確認中' },
+        text_to_speech: { done: '音声を生成', pending: '音声を生成中' }
       },
       actions: {
         read: '読み取り完了',
@@ -4292,7 +4377,12 @@ export const jaOverrides = {
         cronjob: { done: 'Cron ジョブ', pending: 'Cron ジョブをスケジュール中', pendingAction: 'スケジュール中' },
         edit_file: { done: 'ファイルを編集しました', pending: 'ファイルを編集中', pendingAction: '編集中' },
         execute_code: { done: 'コードを実行しました', pending: 'スクリプト作成中', pendingAction: 'スクリプト作成中' },
-        image_generate: { done: '画像を生成しました', pending: '画像を生成中', pendingAction: '生成中' },
+        image_generate: {
+          done: '画像を生成しました',
+          failed: '画像を生成できませんでした',
+          pending: '画像を生成中',
+          pendingAction: '生成中'
+        },
         list_files: {
           done: 'ファイルを一覧表示しました',
           pending: 'ファイルを一覧表示中',
@@ -4408,6 +4498,8 @@ export const jaOverrides = {
     regenerateFailed: '再生成に失敗しました',
     editFailed: '編集に失敗しました',
     editTurnUnavailable: 'このターンはサーバー履歴にありません（圧縮で削除された可能性があります）。',
+    rewindTargetUnknown:
+      '保存済みのチャットにこのメッセージが見つからなかったため、何も変更していません。少し待ってからもう一度お試しください。',
     resumeFailed: '再開に失敗しました',
     readOnlyTranscriptTitle: '読み取り専用で開きました',
     readOnlyTranscriptBody:
@@ -4476,6 +4568,8 @@ export const jaOverrides = {
     attachImages: '画像を添付',
     clipboard: 'クリップボード',
     noClipboardImage: 'クリップボードに画像が見つかりません',
+    clipboardFileElsewhere:
+      'コピーしたファイルはこのコンピューターに保存されていないため（リモートデスクトップ経由でコピーされた可能性があります）、ここに貼り付けられません。先にこのコンピューターのフォルダーに貼り付けてから、そこから添付してください。',
     clipboardPasteFailed: 'クリップボードからの貼り付けに失敗しました',
     dropFiles: 'ファイルをドロップ',
     dropFilesMore: (count: number) => `ほか ${count} 件`,
@@ -4566,9 +4660,10 @@ export const jaOverrides = {
     }
   },
   pageDescriptions: {
+    inbox: 'エージェントから届いた結果を新しい順に表示します。',
     library: 'エージェントが作成または保存した画像・ファイル・リンクを、ひとつの場所にまとめます。',
     agent: 'このエージェントにできること、知っていること、そして自律的に動くタイミング。',
-    providers: 'エージェントが利用する AI サービスです。アカウントでサインインするか、キーを追加してください。',
+    providers: 'このエージェントが利用する AI サービスです。アカウントでサインインするか、キーを追加してください。',
     toolsKeys: 'ウェブ検索や音声など、外部ツールをエージェントが使うためのキーです。',
     mainModel: '新しいチャットが使うモデルと、その思考の深さ。',
     behavior: 'エージェントの話し方と、チャットでの表示内容。',

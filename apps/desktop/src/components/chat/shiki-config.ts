@@ -15,6 +15,9 @@ export interface HighlightTheme {
   light: string
 }
 
+/** The file preview and its editor: the palette `code-editor-theme.ts` is built from. */
+export const SOURCE_VIEW_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
+
 /**
  * Cache-key scope for the content-addressed highlight cache. Bump it whenever
  * the rendering (highlighter, themes) changes: a key must never produce a

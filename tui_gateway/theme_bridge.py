@@ -20,7 +20,13 @@ def theme_request(sid: str, payload: dict) -> dict:
 
     if "picker" not in payload:
         answer = _ask("theme.apply", sid, dict(payload), timeout=THEME_TIMEOUT_S)
-        return json.loads(answer) if answer else dict(_UNANSWERED)
+        if not answer:
+            return dict(_UNANSWERED)
+        try:
+            parsed = json.loads(answer)
+        except ValueError:
+            return {"success": True, "text": answer}
+        return parsed if isinstance(parsed, dict) else {"success": True, "text": answer}
     started = time.monotonic()
     result = server_requests.send("theme.pick", sid, dict(payload), timeout=THEME_PICK_TIMEOUT_S)
     if result is None:

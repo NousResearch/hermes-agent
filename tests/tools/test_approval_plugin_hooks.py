@@ -235,7 +235,7 @@ class TestSmartModeFiresHooks:
         self._configure(monkeypatch, "approve")
         force_values = []
 
-        def redact(text, *, force=False):
+        def redact(text, *, force=False, **_kwargs):
             force_values.append(force)
             return f"redacted:{text}"
 
@@ -275,7 +275,7 @@ class TestSmartModeFiresHooks:
         self._configure(monkeypatch, verdict)
         captured = []
 
-        def fail_observer_redaction(text, *, force=False):
+        def fail_observer_redaction(text, *, force=False, **_kwargs):
             if force:
                 raise RuntimeError("observer redactor failed")
             return text

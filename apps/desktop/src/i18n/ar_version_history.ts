@@ -32,5 +32,8 @@ export const arVersionHistory: VersionHistoryTranslations = {
   restored: when => `تمت استعادة إصدار ${when}.`,
   conflict: 'لم يُستعد شيء لأن الملف تغيّر بعد فتح هذه المقارنة. المقارنة محدّثة الآن: راجعها ثم أعد الاستعادة.',
   restoreFailed: reason => `لم تتم استعادة الملف. ${reason}`,
-  unsaved: 'يحتوي هذا الملف على تعديلات غير محفوظة في معاينته. احفظها أو ألغها قبل استعادة إصدار.'
+  unsaved: 'يحتوي هذا الملف على تعديلات غير محفوظة في معاينته. احفظها أو ألغها قبل استعادة إصدار.',
+  saveCopy: 'حفظ نسخة',
+  copySaved: when => `تم حفظ نسخة من إصدار ${when}.`,
+  copyFailed: reason => `لم يتم حفظ النسخة. ${reason}`
 }

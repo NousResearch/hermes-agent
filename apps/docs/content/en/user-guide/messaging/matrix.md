@@ -241,6 +241,8 @@ MATRIX_USER_ID=@hermes:your-server.org
 MATRIX_PASSWORD=your-password
 ```
 
+For encrypted rooms, also set `MATRIX_DEVICE_ID`. Without a configured device ID the homeserver registers a new device at every start, and the bot gets a new encryption identity each time.
+
 ## Step 3: Find Your Matrix User ID
 
 Hermes Agent uses your Matrix User ID to control who can interact with the bot. Matrix User IDs follow the format `@username:server`.
@@ -413,8 +415,12 @@ With E2EE set to `optional` or `required` (`MATRIX_E2EE_MODE`, or the agent's `p
 
 Any other value selects no backend, so `MATRIX_E2EE_MODE=required` refuses to connect.
 
+One backend serves the whole gateway. If a gateway runs several profiles, set `MATRIX_E2EE_BACKEND` in the `.env` of the profile that starts the gateway, normally the default profile. In any other profile's `.env` it is ignored. `MATRIX_E2EE_MODE` can differ per profile.
+
 :::info[Upgrading an existing E2EE bot from libolm]
 The first start on vodozemac migrates `crypto.db` in place: the Olm account (same identity keys and device), Olm sessions and every inbound Megolm session are kept, so existing rooms keep decrypting. Outbound Megolm sessions written by libolm cannot be imported and are rotated: the bot simply shares a fresh room key on its next encrypted message. Before migrating, Hermes copies the store to `crypto.db.libolm-backup-<timestamp>` (mode `0600`; it holds the bot's private keys). If that copy cannot be written, E2EE setup stops and the store is left untouched.
+
+The identity is kept only while the bot keeps its device. An access token belongs to one device, so there is nothing to do unless you replace the token. With password login, set `MATRIX_DEVICE_ID` to the bot's current device before upgrading. If it was never set, stop the gateway and take the `device_id=` value from the latest `Matrix: E2EE enabled` line in `agent.log` that names the bot's `crypto.db`. If the bot's profile is served by another profile's gateway, check the `agent.log` of both.
 
 The migration is one-way. To go back to libolm on Linux, stop the gateway, install `matrix-libolm`, set `MATRIX_E2EE_BACKEND=libolm`, and [generate a new access token](#upgrading-from-a-previous-version-with-e2ee). The new token gives the bot a new device, so contacts can reach it again; it cannot read messages from before the switch. Do not just restore the backup under the old token: the homeserver still hands out one-time keys the bot created after the backup, and messages from contacts who get one are lost. Keep the backup only as a last resort, and delete it once the bot works.
 :::

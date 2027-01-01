@@ -530,7 +530,7 @@ platforms:
 
 Hermes 支持 Slack 上的语音功能：
 
-- **传入：** 语音/音频消息使用配置的 STT 提供商自动转录：本地 `faster-whisper`、Groq Whisper（`GROQ_API_KEY`）或 OpenAI Whisper（`VOICE_TOOLS_OPENAI_KEY`）
+- **传入：** 语音/音频消息使用配置的 STT 提供商自动转录：本地转录（默认，无需密钥）、Groq Whisper（`GROQ_API_KEY`）或 OpenAI Whisper（`VOICE_TOOLS_OPENAI_KEY`）
 - **传出：** TTS 响应以音频文件附件形式发送
 
 ---

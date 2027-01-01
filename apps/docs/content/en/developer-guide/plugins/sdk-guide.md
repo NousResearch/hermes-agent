@@ -263,8 +263,7 @@ you trust anything in it, and compare secrets with `hmac.compare_digest`. Leave 
 platform always uses webhooks. The user sets the host, port and path in the platform's `extra` settings;
 return them from `seed` to also accept environment variables. The default profile listens on that port.
 Another profile's address is `/p/<profile>/courier/webhook` on the default profile's API server or webhook
-listener. Only bundled plugins and official or verified catalog plugins at the reviewed version may declare
-a webhook.
+listener.
 
 On the platform's own port, `request.body` holds the bytes as they were sent. If `content-encoding` says the
 body is compressed, verify the signature first, then decompress it with a size limit of your own. The shared

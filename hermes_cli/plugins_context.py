@@ -981,11 +981,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     ) -> PluginRegistration | None:
         """``create`` builds one transport per gateway adapter; in the host it returns a hosted proxy.
         ``required_env`` names must be in the manifest. ``declared`` is the rest of the declaration
-        (``hermes_cli.plugin_sdk.platform_entry``). A webhook needs a bundled or reviewed catalog plugin."""
-        from hermes_cli.plugin_sdk.platform_entry import platform_entry, required_env_names, webhook_refusal
+        (``hermes_cli.plugin_sdk.platform_entry``)."""
+        from hermes_cli.plugin_sdk.platform_entry import platform_entry, required_env_names
 
-        if why := webhook_refusal(self.manifest, declared["traits"], self._manager.owner_home):
-            raise self._refuse(f"platform '{name}' with a webhook: {why}")
         factory, fields = platform_entry(name, label, create, **declared)
         fields["required_env"] = required_env_names(self.manifest, required_env)
         return self.register_platform(name, label, factory, available, **fields)

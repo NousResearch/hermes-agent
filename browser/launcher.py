@@ -29,7 +29,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
@@ -841,11 +841,23 @@ def _discard_fresh_launch(key: str, browser: LaunchedBrowser) -> None:
 def _abandon_launch(proc: subprocess.Popen, starting: LaunchedBrowser) -> None:
     with _lock:
         _launching.pop(proc.pid, None)
-    if proc.poll() is None:  # one that already exited is reaped by poll(); its pid is no longer ours
+    exited = proc.poll() is not None  # reaped by poll(); its pid is no longer ours
+    if not exited:
         _terminate(proc.pid, starting.start_time, proc)
     _remove_record(starting)
     if starting.ephemeral:
         shutil.rmtree(starting.user_data_dir, ignore_errors=True)
+    elif exited:
+        _record_survivor(starting)
+
+
+def _record_survivor(starting: LaunchedBrowser) -> None:
+    """Record the browser an exited launch left running on its shared profile under another pid, so its last
+    holder can still stop it. One that started before the launch, or cannot be dated, is not ours to record."""
+    pid = _pid_naming_dir(starting.user_data_dir)
+    start_time = _start_time(pid) if pid is not None else None
+    if start_time is not None and starting.start_time is not None and start_time >= starting.start_time:
+        _write_record(replace(starting, pid=pid, start_time=start_time))
 
 
 # ── Lookup / stop ────────────────────────────────────────────────────────────────────────────────────

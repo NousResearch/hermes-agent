@@ -754,6 +754,11 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
     ]
   )
 
+  // Outcome contract: the bound session id on success, null when the resume
+  // was refused or failed (no session bound), undefined when a newer flight
+  // superseded this one or the setup-required panel already handled it.
+  // Startup callers (gateway.ready) use null to tell a refused explicit
+  // --resume apart from a superseded one.
   const resumeById = useCallback(
     (id: string) => {
       const flight = ++attachmentFlight.current
@@ -804,8 +809,9 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
 
               if (!r) {
                 sys(`error: ${t('session.common.invalidResponse', 'session.resume')}`)
+                patchUiState({ status: keptViewStatus() })
 
-                return patchUiState({ status: keptViewStatus() })
+                return null
               }
 
               const storedSid = r.session_key || r.info?.stored_session_id || r.stored_session_id || r.resumed || id
@@ -866,6 +872,8 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
               }
 
               adoptAttachment(r, previousSid, previousSubscription, closesPrevious)
+
+              return r.session_id
             })
             .catch(async (e: Error) => {
               if (flight !== attachmentFlight.current) {
@@ -882,11 +890,14 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
 
               if (setup?.provider_configured === false) {
                 panel(setupRequiredTitle(), buildSetupRequiredSections())
+                patchUiState({ status: t('session.status.setupRequired') })
 
-                return patchUiState({ status: t('session.status.setupRequired') })
+                return undefined
               }
 
               patchUiState({ status: keptViewStatus() })
+
+              return null
             })
             .finally(() => gw.settleAttach?.(hold))
         })

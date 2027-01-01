@@ -4,25 +4,59 @@ client). Sibling of ``agent.agent_runtime_helpers``, which owns the pool-socket 
 from __future__ import annotations
 
 import contextlib
+import errno
 import logging
+import socket
 from typing import Any
 
 logger = logging.getLogger("run_agent")  # origin module's logger name: log records / caplog filters unchanged
 
+_WSAEWOULDBLOCK = getattr(errno, "WSAEWOULDBLOCK", 10035)
+_WOULD_BLOCK_ERRNOS = frozenset(
+    code
+    for code in (
+        getattr(errno, "EAGAIN", None),
+        getattr(errno, "EWOULDBLOCK", None),
+        _WSAEWOULDBLOCK,
+    )
+    if code is not None
+)
+
 
 def _socket_is_dead(sock) -> bool:
     """Probe socket health with a non-blocking recv peek."""
-    import socket as _socket
+    has_timeout = callable(getattr(sock, "gettimeout", None)) and callable(
+        getattr(sock, "settimeout", None)
+    )
+    prev_timeout = None
+    restore_timeout = False
+    restore_blocking = False
     try:
-        sock.setblocking(False)
-        return sock.recv(1, _socket.MSG_PEEK | _socket.MSG_DONTWAIT) == b""
-    except BlockingIOError:
+        if has_timeout:
+            prev_timeout = sock.gettimeout()
+            if prev_timeout != 0.0:
+                sock.settimeout(0.0)
+                restore_timeout = True
+        else:
+            sock.setblocking(False)
+            restore_blocking = True
+        # Non-blocking mode (settimeout(0.0) / setblocking(False)) makes MSG_PEEK
+        # non-blocking across POSIX and Windows without POSIX-only MSG_DONTWAIT,
+        # and prevents CPython's internal_select() from blocking on timed sockets.
+        return sock.recv(1, socket.MSG_PEEK) == b""
+    except (BlockingIOError, TimeoutError):
         return False  # no data available: socket is healthy
-    except OSError:
-        return True
+    except OSError as exc:
+        return not (
+            exc.errno in _WOULD_BLOCK_ERRNOS
+            or getattr(exc, "winerror", None) == _WSAEWOULDBLOCK
+        )
     finally:
         with contextlib.suppress(OSError):
-            sock.setblocking(True)
+            if restore_timeout:
+                sock.settimeout(prev_timeout)
+            elif restore_blocking:
+                sock.setblocking(True)
 
 
 def _count_dead_pool_sockets(client: Any) -> int:

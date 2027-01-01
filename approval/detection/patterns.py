@@ -661,6 +661,16 @@ DANGEROUS_PATTERNS = [
     # Windows-form credential paths; the POSIX ~/.ssh patterns never match drive-letter or backslash spellings.
     (r'\busers[\\/][^\\/\s]+[\\/]\.ssh\b', "access to SSH keys (Windows path)"),
     (r'\bappdata[\\/](?:local|roaming)[\\/]hermes[^\n]*\.env\b', "access to Hermes secrets (Windows path)"),
+    # Bare deletes of system directories and administrative shares warrant approval even without
+    # destructive switches. Do not gate ordinary UNC shares: normal network-file housekeeping can
+    # be unattended. Match operands at command position (including -Path:/-LiteralPath: and lists),
+    # using the existing slash-normalized Windows variants. A quoted argument is a whole token,
+    # not prose to search for paths embedded in it. Keep existing Windows keys above unchanged.
+    (_CMDPOS + _PS_DELETE_VERB + r'(?=[ \t])'
+     r'(?:[ \t,]++(?:[^\s,;&|<>"\'`#]++|"[^"\r\n]*"|\'[^\'\r\n]*\'))*?'
+     r'[ \t,]++(?:-(?:literalpath|path):)?["\']?'
+     r'(?:[a-z]:/+windows|//[^/\s,;&|<>"\'`#]++/+(?:admin\$|[a-z]\$))(?=[/\s"\'`,;&|<>)]|$)',
+     "Windows destructive delete (sensitive target)"),
     # ── end of Windows tier
     (r'\bchmod\s+(-[^\s]*\s+)*(777|666|o\+[rwx]*w|a\+[rwx]*w)\b', "world/other-writable permissions"),
     (r'\bchmod\s+--recursive\b.*(777|666|o\+[rwx]*w|a\+[rwx]*w)', "recursive world/other-writable (long flag)"),
@@ -1670,9 +1680,10 @@ def _single_command_detection_variants(
     # reaches the patterns as `del C:Usersme.sshid_rsa`. When the RAW command has a drive-letter or UNC backslash
     # path, also yield a variant with backslashes flattened to `/` BEFORE normalization. Gated on a real path shape so
     # POSIX escape semantics (`echo a\"b`) are untouched elsewhere.
+    # Include ordinary UNC paths with two leading backslashes and a server/share component.
     # See #69472.
     pending = [(normalized, eval_depth)]
-    if re.search(r"(?:[A-Za-z]:|\\\\)[\\\\]", command) or re.search(r"[A-Za-z]:\\", command):
+    if re.search(r"[A-Za-z]:\\|\\\\(?:\\|[^\\\s\"']+\\[^\\\s\"']+)", command):
         win_variant = _normalize_command_for_detection(_mask_quoted_newlines(command.replace("\\", "/")))
         if fresh(win_variant):
             yield win_variant

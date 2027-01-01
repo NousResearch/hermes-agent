@@ -221,7 +221,7 @@ def prepare_iteration(
     # the turn-end hand-back, so no row already sent or persisted is ever reordered.
     _deliver_pending_steer_at_tool_tail(agent, messages)
 
-    # One-shot run-budget wrap-up notice at 80% of agent.run_budget_seconds, appended to the
+    # Latest due run-budget checkpoint (50/75/90% elapsed), appended to the
     # newest tool result; off with no budget.
     if getattr(agent, "run_budget_seconds", None):
         _maybe_inject_run_budget_wrapup(agent, messages)

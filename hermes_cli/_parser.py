@@ -308,7 +308,7 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
         help="Maximum tool-calling iterations per conversation turn (default: unlimited, or agent.max_turns in config)")
     add("--run-budget", type=float, default=None, metavar="SECONDS", dest="run_budget", help=(
         "Optional wall-clock budget in seconds for each conversation run. "
-        "At 80%% elapsed the agent gets a one-time wrap-up notice, and "
+        "The agent gets initial guidance and checkpoints at 50%%, 75%% and 90%% elapsed, and "
         "implicit provider stale timeouts are capped to the remaining "
         "budget so one hung call can't consume the run. Unset = off. "
         "Also configurable as agent.run_budget_seconds in config.yaml. "

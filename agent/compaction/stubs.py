@@ -331,6 +331,7 @@ _LOOP_APPENDED_OPENERS = tuple(
     )
 ) + (
     "\n\n[SYSTEM NOTICE — iteration budget checkpoint] ",
+    "\n\n[SYSTEM NOTICE — run time budget checkpoint] ",
     "\n\n[SYSTEM NOTICE — run time budget nearly exhausted] ",
     "\n\nLSP diagnostics introduced by your earlier edit of ",
     "\n\n[System note: plugin ",

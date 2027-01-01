@@ -777,7 +777,7 @@ def _apply_launch_overrides(params, config):
             _refuse('service_tier', f"not a known tier: {params['service_tier']!r}")
         config.setdefault('agent', {})['service_tier'] = tier or 'normal'
     if 'run_budget' in params:
-        # `--run-budget SECONDS`: the wall-clock budget per run (80% wrap-up notice, capped provider
+        # `--run-budget SECONDS`: the wall-clock budget per run (staged pacing, capped provider
         # timeouts), frozen as the session's `agent.run_budget_seconds` like main's CLI flag over config.
         value = params['run_budget']
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:

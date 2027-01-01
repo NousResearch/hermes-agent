@@ -91,11 +91,18 @@ _STALE_MARKER_RE = re.compile(r"^\[[A-Za-z_][A-Za-z0-9_.-]*\]$")
 _INTERRUPT_SCAFFOLD_MARKER = "[This response was interrupted by a user correction.]"
 
 
-# One-time wrap-up notice appended when a wall-clock run budget (--run-budget) crosses 80%.
 RUN_BUDGET_WRAPUP_NOTICE = (
-    "[SYSTEM NOTICE — run time budget nearly exhausted] Run time budget nearly exhausted. "
-    "Stop new discovery/verification work now. Produce the required final deliverable "
-    "(answer/JSON/summary) from the state you already have, completing only mandatory writes."
+    "[SYSTEM NOTICE — run time budget nearly exhausted] At least 90% elapsed. "
+    "Stop new exploration. Save the working output, finish mandatory checks and deliver now. "
+    "State any remaining gaps."
+)
+# Most urgent first: a long tool call may cross several thresholds.
+_RUN_BUDGET_NOTICES = (
+    (90, RUN_BUDGET_WRAPUP_NOTICE),
+    (75, "[SYSTEM NOTICE — run time budget checkpoint] At least 75% elapsed. "
+         "Save a usable result now. Focus on required checks and critical fixes, not new scope."),
+    (50, "[SYSTEM NOTICE — run time budget checkpoint] At least 50% elapsed. "
+         "Prioritize a working first version now, then test and refine it."),
 )
 
 
@@ -141,37 +148,30 @@ def _review_input_budget_exhausted(agent: Any) -> bool:
 
 
 def _maybe_inject_run_budget_wrapup(agent: Any, messages: list[dict[str, Any]]) -> bool:
-    """Inject the one-time wall-clock wrap-up notice when past 80% of budget.
-
-    Appends to the NEWEST ``role:"tool"`` message (cache-safe, like /steer); latches
-    ``_run_budget_wrapup_injected`` only on a successful append."""
+    """Deliver only the latest due checkpoint, and advance only on a mutable tool tail."""
     budget = getattr(agent, "run_budget_seconds", None)
     started = getattr(agent, "_run_budget_started_at", None)
-    if not budget or not started or getattr(agent, "_run_budget_wrapup_injected", False) or (
-        (time.time() - started) < 0.8 * float(budget)
-    ):
+    previous = getattr(agent, "_run_budget_stage", 0)
+    if not budget or started is None or previous >= 90 or not messages:
         return False
     from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
-    for msg in reversed(messages):
-        if isinstance(msg, dict) and msg.get("role") == "tool":
-            # Only the current tool-result tail is mutable; an older turn may already be
-            # cached (same contract as _maybe_inject_iteration_budget_warning).
-            if msg.get(_DB_PERSISTED_MARKER):
-                return False
-            existing = msg.get("content", "")
-            if isinstance(existing, str):
-                msg["content"] = existing + f"\n\n{RUN_BUDGET_WRAPUP_NOTICE}"
-            else:  # multimodal content blocks — append a text block
-                try:
-                    msg["content"] = [*(existing or []), {"type": "text", "text": RUN_BUDGET_WRAPUP_NOTICE}]
-                except Exception:
-                    return False
-            agent._run_budget_wrapup_injected = True
-            logger.info(
-                "Run budget wrap-up notice injected (budget=%.0fs, elapsed=%.0fs)",
-                float(budget), time.time() - started,
-            )
-            return True
+    msg = messages[-1]
+    if not isinstance(msg, dict) or msg.get("role") != "tool" or msg.get(_DB_PERSISTED_MARKER):
+        return False
+    elapsed = time.time() - started
+    for stage, notice in _RUN_BUDGET_NOTICES:
+        if stage <= previous or elapsed < budget * (stage / 100):
+            continue
+        existing = msg.get("content", "")
+        if isinstance(existing, str):
+            msg["content"] = existing + f"\n\n{notice}"
+        elif isinstance(existing, list) or existing is None:
+            msg["content"] = [*(existing or []), {"type": "text", "text": notice}]
+        else:
+            return False
+        agent._run_budget_stage = stage
+        logger.info("Run budget checkpoint %d%% (budget=%.0fs, elapsed=%.0fs)", stage, budget, elapsed)
+        return True
     return False
 
 

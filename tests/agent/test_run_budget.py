@@ -11,10 +11,10 @@ Covers:
      ``HERMES_API_CALL_STALE_TIMEOUT`` env var) always wins untouched;
    - no budget => completely unchanged behavior.
 
-2. One-time-ness of the 80% wrap-up notice injection in
+2. Opening guidance and staged checkpoint injection in
    ``agent.conversation_loop._maybe_inject_run_budget_wrapup``:
-   - fires once (latched), not repeatedly;
-   - never fires when no budget is set or before the 80% threshold;
+   - fires once per stage, not repeatedly;
+   - never fires when no budget is set or before the 50% threshold;
    - appended to the newest tool message (cache-safe /steer channel), no
      synthetic user message.
 
@@ -220,13 +220,79 @@ def test_local_stream_patience_is_independent_of_run_budget(monkeypatch, tmp_pat
     assert call._stream_stale_timeout == without_clock == 900.0
 
 
-# ── wrap-up injection one-time-ness ────────────────────────────────────────
+# ── Opening guidance and elapsed checkpoints ───────────────────────────────
+
+@pytest.mark.parametrize("budget", [None, 900])
+def test_run_budget_opening_context_and_replay(tmp_path, monkeypatch, budget):
+    from agent.turn_context import (
+        _merge_gateway_notes, _reset_per_turn_agent_state, _stamp_turn_user_row, build_api_messages,
+    )
+
+    agent = _make_agent(tmp_path, monkeypatch, run_budget_seconds=budget)
+    _reset_per_turn_agent_state(agent)
+    messages = [{"role": "user", "content": "task"}]
+    context = _merge_gateway_notes(agent, messages, 0, "plugin note", "")
+    _stamp_turn_user_row(agent, messages, 0, "", context, None, "task", preflight_compressed=False)
+
+    def wire(idx, notes):
+        return build_api_messages(agent, messages, current_turn_user_idx=idx,
+                                  ext_prefetch_cache="", plugin_user_context=notes,
+                                  active_system_prompt="fixed")[0]
+
+    live = wire(0, context)
+    assert [row["role"] for row in live] == ["system", "user"]
+    assert live[0]["content"] == "fixed"
+    assert messages[0]["content"] == "task"
+    assert "plugin note" in live[1]["content"]
+    if budget:
+        assert "900s" in live[1]["content"] and "working" in live[1]["content"]
+    else:
+        assert context == "plugin note"
+    messages.extend([{"role": "assistant", "content": "done"}, {"role": "user", "content": "next"}])
+    assert wire(2, "")[1]["content"] == live[1]["content"]
+
+
+def test_run_budget_stages_and_reset(tmp_path, monkeypatch):
+    from agent.conversation_loop import _maybe_inject_run_budget_wrapup
+    from agent.turn_context import _reset_per_turn_agent_state
+
+    agent = _make_agent(tmp_path, monkeypatch, run_budget_seconds=100)
+    monkeypatch.setattr(time, "time", lambda: 1000)
+    for _ in range(2):
+        _reset_per_turn_agent_state(agent)
+        assert agent._run_budget_started_at == 1000
+        for stage in (50, 75, 90):
+            messages = _tool_messages()
+            agent._run_budget_started_at = 1000 - stage + 0.01
+            assert not _maybe_inject_run_budget_wrapup(agent, messages)
+            agent._run_budget_started_at = 1000 - stage
+            assert _maybe_inject_run_budget_wrapup(agent, messages)
+            assert f"{stage}%" in messages[-1]["content"]
+            assert not _maybe_inject_run_budget_wrapup(agent, _tool_messages())
+
+
+def test_run_budget_skips_history_and_coalesces(monkeypatch):
+    from agent.conversation_loop import _maybe_inject_run_budget_wrapup
+
+    agent = _StubAgent(budget=100, started=100)
+    monkeypatch.setattr(time, "time", lambda: 180)
+    history = _tool_messages() + [{"role": "assistant", "content": "done"},
+                                  {"role": "user", "content": "new task"}]
+    assert not _maybe_inject_run_budget_wrapup(agent, history)
+    assert history[:-2] == _tool_messages()
+    messages = _tool_messages()
+    assert _maybe_inject_run_budget_wrapup(agent, messages)
+    assert "75%" in messages[-1]["content"] and "50%" not in messages[-1]["content"]
+    assert not _maybe_inject_run_budget_wrapup(agent, _tool_messages())
+    monkeypatch.setattr(time, "time", lambda: 205)
+    assert _maybe_inject_run_budget_wrapup(agent, _tool_messages())
+
 
 class _StubAgent:
     def __init__(self, budget=None, started=None):
         self.run_budget_seconds = budget
         self._run_budget_started_at = started
-        self._run_budget_wrapup_injected = False
+        self._run_budget_stage = 0
 
 def _tool_messages():
     return [
@@ -249,17 +315,17 @@ def test_wrapup_not_injected_before_threshold():
     agent = _StubAgent(budget=900, started=time.time() - 100)  # 11% elapsed
     messages = _tool_messages()
     assert _maybe_inject_run_budget_wrapup(agent, messages) is False
-    assert agent._run_budget_wrapup_injected is False
+    assert agent._run_budget_stage == 0
 
 def test_wrapup_injected_once_after_threshold():
     from agent.conversation_loop import (
         RUN_BUDGET_WRAPUP_NOTICE,
         _maybe_inject_run_budget_wrapup,
     )
-    agent = _StubAgent(budget=900, started=time.time() - 800)  # 89% elapsed
+    agent = _StubAgent(budget=900, started=time.time() - 850)  # 94% elapsed
     messages = _tool_messages()
     assert _maybe_inject_run_budget_wrapup(agent, messages) is True
-    assert agent._run_budget_wrapup_injected is True
+    assert agent._run_budget_stage == 90
     # Appended to the NEWEST tool message; earlier messages untouched.
     assert RUN_BUDGET_WRAPUP_NOTICE in messages[-1]["content"]
     assert messages[-1]["content"].startswith("result two")
@@ -282,10 +348,10 @@ def test_wrapup_retries_when_no_tool_message_yet():
         RUN_BUDGET_WRAPUP_NOTICE,
         _maybe_inject_run_budget_wrapup,
     )
-    agent = _StubAgent(budget=900, started=time.time() - 800)
+    agent = _StubAgent(budget=900, started=time.time() - 850)
     messages = [{"role": "user", "content": "do the task"}]
     assert _maybe_inject_run_budget_wrapup(agent, messages) is False
-    assert agent._run_budget_wrapup_injected is False
+    assert agent._run_budget_stage == 0
 
     messages += [
         {"role": "assistant", "content": "", "tool_calls": [{"id": "t1"}]},
@@ -307,13 +373,13 @@ def test_wrapup_skips_already_persisted_tool_row():
     from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from agent.conversation_loop import _maybe_inject_run_budget_wrapup
 
-    agent = _StubAgent(budget=900, started=time.time() - 800)
+    agent = _StubAgent(budget=900, started=time.time() - 850)
     messages = _tool_messages()
     messages[-1][_DB_PERSISTED_MARKER] = True
     snapshot = [dict(m) for m in messages]
 
     assert _maybe_inject_run_budget_wrapup(agent, messages) is False
-    assert agent._run_budget_wrapup_injected is False
+    assert agent._run_budget_stage == 0
     assert messages == snapshot
 
 def test_wrapup_multimodal_tool_content():
@@ -322,7 +388,7 @@ def test_wrapup_multimodal_tool_content():
         RUN_BUDGET_WRAPUP_NOTICE,
         _maybe_inject_run_budget_wrapup,
     )
-    agent = _StubAgent(budget=900, started=time.time() - 800)
+    agent = _StubAgent(budget=900, started=time.time() - 850)
     messages = [
         {"role": "user", "content": "task"},
         {"role": "assistant", "content": "", "tool_calls": [{"id": "t1"}]},
@@ -348,14 +414,14 @@ def test_wrapup_lands_in_the_persisted_row_via_pre_flush_hook(monkeypatch, tmp_p
     session_db = open_persistence(profile_scope(home=tmp_path))
     try:
         agent = _make_agent(tmp_path, monkeypatch, persistence=session_db, run_budget_seconds=900)
-        agent._run_budget_started_at = time.time() - 800  # 89% elapsed
+        agent._run_budget_started_at = time.time() - 850  # 94% elapsed
         messages = _tool_messages()
 
         assert _flush_session_db_after_tool_progress(agent, messages, stage="checkpoint")
 
         persisted = transcript_rows(session_db, agent.session_id)
         assert any(RUN_BUDGET_WRAPUP_NOTICE in str(row["content"]) for row in persisted)
-        assert agent._run_budget_wrapup_injected is True
+        assert agent._run_budget_stage == 90
     finally:
         session_db.close()
 

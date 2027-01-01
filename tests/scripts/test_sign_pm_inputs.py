@@ -86,7 +86,7 @@ def test_real_repo_selects_only_windows_engine_zips_and_excludes_vc_vsix():
     pins = signable_windows_pins(ROOT)
     assert pins
     assert all(p.url.endswith(".zip") for p in pins)
-    assert all(p.name.startswith(("llamacpp-", "hermes-asr@")) for p in pins)
+    assert all(p.name.startswith(("llamacpp-", "hermes-asr@", "chromium@")) for p in pins)
     assert all("@win32-" in p.name for p in pins)
     assert not any(".vsix" in p.url for p in pins)
     assert not any("darwin" in p.name or "linux" in p.name for p in pins)

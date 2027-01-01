@@ -149,6 +149,7 @@ export const pt: Translations = {
     noMatch: "Nenhuma sessão corresponde à pesquisa",
     startConversation: "Inicie uma conversa para a ver aqui",
     noMessages: "Sem mensagens",
+    showEarlier: "Mostrar mensagens anteriores",
     untitledSession: "Sessão sem título",
     deleteSession: "Eliminar sessão",
     confirmDeleteTitle: "Eliminar sessão?",

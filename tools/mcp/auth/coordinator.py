@@ -458,6 +458,7 @@ def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_h
         "oauth_flow": cfg.get("flow", "browser"),
         "configured_client_id": cfg.get("client_id") or None,
         "configured_client_secret": cfg.get("client_secret") or None,
+        "secret_method_unset": _auth_flows.secret_method_unset(cfg),
         **_auth_flows.cimd_provider_kwargs(cfg),
     }
 
@@ -540,6 +541,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         hermes_home: str = "",
         configured_client_id: str | None = None,
         configured_client_secret: str | None = None,
+        secret_method_unset: bool = False,
         scope_filled_in: bool = False,
         **kwargs: Any,
     ):
@@ -564,6 +566,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         # oauth.client_id from config: its first successful sign-in binds it to that authorization server.
         self._hermes_configured_client_id = configured_client_id
         self._hermes_configured_client_secret = configured_client_secret
+        self._hermes_secret_method_unset = secret_method_unset
         # Set once the live record is not the configured registration: the SDK refused it for this
         # server, the device flow registered instead, or a (re)load read a record Hermes did not write
         # from config. Whatever client_id such a record was handed, it never binds the configured client.
@@ -1087,14 +1090,23 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
 
     def _coerce_client_secret_post(self) -> None:
         """Same rule as ``HermesTokenStorage._coerce_secret_auth_method``, applied to the
-        in-memory client info BEFORE the SDK builds a token-endpoint request from it."""
+        in-memory client info BEFORE the SDK builds a token-endpoint request from it. For a
+        configured client that default gives way to HTTP Basic when the server's metadata lists Basic and
+        not post (it would answer ``invalid_client``). A method set in config or registered is kept."""
         info = self.context.client_info
         if not info:
             return
         from mcp.shared.auth import OAuthClientInformationFull
         from tools.mcp.auth.storage import HermesTokenStorage
         data = info.model_dump(mode="json", exclude_none=True)
-        if HermesTokenStorage._coerce_secret_auth_method(data):
+        changed = HermesTokenStorage._coerce_secret_auth_method(data)
+        supported = getattr(self.context.oauth_metadata, "token_endpoint_auth_methods_supported", None) or ()
+        if (self._hermes_secret_method_unset and not self._hermes_configured_client_refused
+                and data.get("client_secret") and data["token_endpoint_auth_method"] == "client_secret_post"
+                and "client_secret_basic" in supported and "client_secret_post" not in supported):
+            data["token_endpoint_auth_method"] = "client_secret_basic"
+            changed = True
+        if changed:
             self.context.client_info = OAuthClientInformationFull.model_validate(data)
 
     async def _exchange_token_authorization_code(self, *args: Any, **kwargs: Any):

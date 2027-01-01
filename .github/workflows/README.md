@@ -30,7 +30,7 @@ pull_request / push main
  ├─ ci.yaml  (CI)  ── detect ──┬─ tests.yml ─────────────── (e2e jobs: release/dispatch only)
  │                             ├─ tests-os.yml ──────────── windows-install-update-e2e.yml
  │                             ├─ lint.yml, js-tests.yml, rust-tests.yml, catalog-tests.yml, plugin-catalog-ci.yml
- │                             ├─ remote-backends.yml, bootstrap-installer.yml, docs-site-checks.yml
+ │                             ├─ remote-backends.yml, mcp-conformance.yml, bootstrap-installer.yml, docs-site-checks.yml
  │                             ├─ e2e-desktop-core.yml (full: release/dispatch; deflake: PRs touching core specs)
  │                             ├─ e2e-desktop-update.yml (release/dispatch only)
  │                             ├─ desktop-perf.yml (release/dispatch only; advisory, not in all-checks-pass)
@@ -244,6 +244,7 @@ Then a gate step in `ci.yaml` rewrites the result:
 | `desktop_updater` | `scripts/desktop-update/` and its Windows hand-off tests |
 | `windows_arm64` | `pm/`, `hermes_platform/`, `pyproject.toml`, `uv.lock`, `setup-hermes.ps1`, `scripts/install.ps1` and its suites, `hermes_cli/main_desktop.py`, `hermes_cli/windows_ssh_runtime.py`, `scripts/desktop-update/`, Windows build-dep scripts |
 | `remote_backends` | the SSH/Docker terminal backends, the terminal tool, their real-backend tests |
+| `mcp_conformance` | the MCP client (`tools/mcp/`), its loopback sign-in listener, `tests/conformance/mcp_client/`, `uv.lock` |
 | `uv_lock` | `pyproject.toml` or `uv.lock` |
 | `deps` | `pyproject.toml` |
 | `scan` | Python files, `.pth`, setup hooks |
@@ -282,6 +283,7 @@ of every suite that reads it.
 | ↳ `structural` (schema of the whole directory) | | always inside `plugin-catalog-ci.yml` | |
 | ↳ `pinned-source-validate` (the pinned SHA is reachable and the plugin passes `hermes plugins validate`) | | PR; its steps skip when no entry file changed. See [When a plugin's repository is down](#when-a-plugins-repository-is-down) | push, dispatch, release |
 | Remote terminal backends | `remote-backends.yml` | `remote_backends` | no backend change |
+| MCP client conformance | `mcp-conformance.yml` | `mcp_conformance` | no MCP client or SDK pin change |
 | Bootstrap installer | `bootstrap-installer.yml` | `bootstrap` | no installer change |
 | Desktop core E2E | `e2e-desktop-core.yml` | `e2e_desktop_core` (release or dispatch) or `desktop_core_deflake` (PR touching 1–6 core specs) | PRs with no eligible specs, more than 6 specs or 300+ changed files; pushes to `main` |
 | ↳ `Desktop core E2E (Linux, 1/10 … 10/10)` | | `e2e_desktop_core` (release or dispatch; one shard for a direct dispatch with selected specs; excludes quarantined `desktop-core-e2e` entries from blocking shards, runs them non-blocking on shard 1, and uploads Playwright JSON flake reports) | PRs and pushes |
@@ -320,7 +322,7 @@ ones. OSV runs on a weekly schedule.
 - **Regular mode (PR / push / dispatch without `release`):** any non-success
   that is not an allowed skip fails the gate. Skips are allowed, except for
   the lane-bound consumers `tests`, `tests-os`, `e2e-desktop-core`,
-  `e2e-desktop-update`, `remote-backends`, `catalog-tests` and
+  `e2e-desktop-update`, `remote-backends`, `mcp-conformance`, `catalog-tests` and
   `plugin-catalog-ci`: when `detect` selected their lane, they must succeed.
 - **Cancelled duplicate (PR runs, `--allow-superseded`):** GitHub can deliver
   one push as two `pull_request` runs (seen when the push also dismisses a
@@ -947,6 +949,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `label-rerun.yml` | Label rerun | PR labeled | none |
 | `lint.yml` | Lint (ruff + ty) | R | ci |
 | `live-providers.yml` | Live provider canaries | tags `v*`, dispatch | none |
+| `mcp-conformance.yml` | MCP client conformance | R | ci |
 | `nix.yml` | Nix flake check | PR, main, call | stable |
 | `osv-scanner.yml` | OSV-Scanner | cron Mon 09:00, dispatch | none |
 | `plugin-catalog-ci.yml` | Plugin Catalog CI | R | ci |

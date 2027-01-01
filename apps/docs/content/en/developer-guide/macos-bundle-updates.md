@@ -60,6 +60,36 @@ not trigger installation. Downloads and native-verification failures leave
 backends running. Concurrent checks cannot replace an apply operation's target.
 The existing checkout updater never mutates the sealed app bundle.
 
+### Why the cache can hold two identical ZIPs
+
+In `electron-updater` 6.8.12, the cache under `~/Library/Caches` is named by
+`updaterCacheDirName` in the installed bundle's `app-update.yml` (falling back to
+its app name). The two ZIPs in [#178228](https://github.com/NousResearch/hermes-agent/issues/178228)
+are in that cache, not in the separate Squirrel.Mac/ShipIt cache:
+
+- `pending/<release ZIP>` is the file served to Squirrel.Mac over loopback.
+  `pending/update-info.json` identifies the download by filename and digest.
+  A later updater process can reuse this ZIP for a retry after validating it
+  against the feed. A later download with a different digest invalidates the
+  old pending entry.
+- `update.zip` is copied from that download before native installation when
+  differential downloads are enabled. It is the input ZIP for the next delta,
+  not a spare download. `current.blockmap`, when present, helps plan that delta.
+
+Native `update-downloaded` means the signed app was accepted for staging. Hermes
+reports a handoff after calling `quitAndInstall`. Neither confirms that ShipIt
+replaced the installed bundle. The relaunch marker checks the exact target
+version when the app next starts, but does not record an artifact digest or
+reserve the pending cache. A newer update can already be staged there. Byte
+equality establishes duplication, not which path can be deleted.
+
+Do not reclaim either file based on a size, digest or version match alone. A
+cleanup would need a verified post-swap receipt for the same bundle and artifact,
+plus coordination with the owner of the pending cache so a newer stage or retry
+cannot use the file being removed. Preserve the differential baseline, blockmaps,
+pending metadata and ShipIt state. A read-only diagnostic may report matching ZIPs,
+but should not label those bytes safe to reclaim.
+
 ## Release environment
 
 The existing `release-signing` environment supplies:

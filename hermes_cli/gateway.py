@@ -4810,16 +4810,10 @@ def _stop_installed_service(system: bool) -> bool:
         return gateway_service_writes.refuse_unconfirmed_stop(get_service_name()) or False  # before any manual stop
 
 
-def _refuse_from_inside_gateway(verb: str, reason: str) -> None:
-    """Refuse self-targeting stop/restart/uninstall from inside the gateway process (#92560)."""
-    from gateway.systemd_scope import _is_supervised_gateway_process
-    if _is_supervised_gateway_process():
-        print_error(
-            f"Refusing to {verb} the gateway from inside the gateway process.\n"
-            f"This command was blocked to prevent {reason}.\n"
-            f"Use `hermes gateway {verb}` from a shell outside the running gateway."
-        )
-        sys.exit(1)
+def _refuse_from_inside_gateway(verb, reason, owner=None, all_profiles=False, *, systemd_autostart_only=False):
+    from hermes_cli.gateway_process_context import refuse_from_inside_gateway, stop_all_host_pid
+    refuse_from_inside_gateway(verb, reason, stop_all_host_pid(owner) if all_profiles else None,
+                               all_profiles=all_profiles, systemd_autostart_only=systemd_autostart_only)
 
 
 def _print_lines(*lines: str) -> None:
@@ -5118,11 +5112,12 @@ def _cmd_start(args):
 
 
 def _cmd_stop(args):
-    _refuse_from_inside_gateway("stop", "restart loops")
     from hermes_cli.gateway_profile_lifecycle import host_scope_for_all_verb, profile_lifecycle, report_profile_stop_failure
+    stop_all = getattr(args, "all", False)
+    owner = _host_multiplexer_for_all_verb() if stop_all else None
+    _refuse_from_inside_gateway("stop", "restart loops", owner, stop_all)
     if profile_lifecycle("stop", args):
         return
-    stop_all = getattr(args, "all", False)
     system = getattr(args, "system", False)
     if not stop_all and not find_gateway_pids() and (
             _served_by_another_host_gateway() or named_profile_served_by_running_multiplexer()):
@@ -5151,7 +5146,7 @@ def _cmd_stop(args):
     if stop_all:
         # Stop the HOST's installed service (a bare pkill under a supervisor is a restart, not a
         # stop), whichever profile invoked the CLI.
-        with host_scope_for_all_verb(_host_multiplexer_for_all_verb()):
+        with host_scope_for_all_verb(owner):
             service_available = _stop_installed_service(system)
         total = kill_gateway_processes(all_profiles=True) + (1 if service_available else 0)
         if total:
@@ -5244,12 +5239,17 @@ def _restart_all_as_host(owner, system: bool, detach: bool = False, owe_online_n
 
 
 def _cmd_restart(args):
-    _refuse_from_inside_gateway("restart", "restart loops")
     from hermes_cli.gateway_profile_lifecycle import profile_lifecycle
+    # This validated operation only swaps the acceptor. Never fall back to a service restart.
+    if getattr(args, "listener_only", False):
+        profile_lifecycle("restart", args)
+        return
+    restart_all = getattr(args, "all", False)
+    owner = _host_multiplexer_for_all_verb() if restart_all else None
+    _refuse_from_inside_gateway("restart", "restart loops", owner, restart_all)
     if profile_lifecycle("restart", args):
         return
     system = getattr(args, "system", False)
-    restart_all = getattr(args, "all", False)
     force = getattr(args, "force", False)
     # `--all` targets the ONE host multiplexer and _restart_all does its own ownership check with
     # the right one-liner; running the generic named-profile guard first made that branch

@@ -136,8 +136,11 @@ def disable_login_service(args) -> None:
     for the scope it targeted (systemd checks only that scope, never the other one)."""
     from hermes_cli import gateway as gw
 
-    gw._refuse_from_inside_gateway("uninstall", "the gateway from modifying its own service")
     backend = None if gw._service_mgmt_blocked() else gw._service_backend()
+    # systemd disable without --now is safe for descendants, but even that must not
+    # let the supervised gateway itself change its own start-at-login setting.
+    gw._refuse_from_inside_gateway("uninstall", "the gateway from modifying its own service",
+                                   systemd_autostart_only=backend == "systemd")
     still_on: bool | None = False
     probe_warning = "Could not confirm start-at-login state after disabling"
     if backend == "systemd":

@@ -1,11 +1,11 @@
 name: simplex
 repo: https://github.com/NousResearch/hermes-labs-plugins
-sha: 8d20cc1dd04024156d3128fcfaa185be614bac36
+sha: e75b009e65847416ea631251eceb900690ebce9b
 subdir: simplex
 description: "SimpleX Chat gateway platform: private messages and opted-in groups through your own local simplex-chat daemon, with images, voice notes, files, a contact allowlist or pairing, and cron delivery. Formerly built into Hermes core; existing users are migrated automatically. A Hermes Labs plugin: built by Nous Research, not supported, and likely not maintained going forward. Fixes from the community are welcome. Disclosure — messages and attachments pass between Hermes and the simplex-chat daemon at SIMPLEX_WS_URL over a WebSocket; the daemon does the end-to-end encrypted transport. No vendor account or API key."
 maintainer: NousResearch
 tier: community
-version: "2.0.1"
+version: "2.1.1"
 category: platform
 docs_url: https://github.com/NousResearch/hermes-labs-plugins/tree/main/simplex
 platforms: []

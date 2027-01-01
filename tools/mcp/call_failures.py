@@ -14,6 +14,8 @@ from tools.mcp.models import _exc_str, _sanitize_error
 # tools/call failure can name what the server actually said instead of only the SDK's opaque -32603.
 _TOOL_CALL_REJECTIONS: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
     "mcp_tool_call_rejections", default=None)
+# Set while an idle connection's keepalive runs: the request that may renew a sign-in before it expires.
+_KEEPALIVE_PROBE: contextvars.ContextVar[bool] = contextvars.ContextVar("mcp_keepalive_probe", default=False)
 
 
 def _unwrap_exception_group(exc: BaseException) -> BaseException:

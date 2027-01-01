@@ -17,6 +17,7 @@ import queue
 import threading
 import time
 from concurrent.futures import CancelledError
+from functools import partial
 
 from hermes_cli.gateway_client import (DEFAULT_RPC_TIMEOUT, DISCONNECTED, NO_ANSWER, NOT_SENT, RESUME_KEY_MISMATCH,
                                        CLI_IDENTITY, GatewayClientError, GatewayRPCError, cli_reply_surface)
@@ -376,7 +377,7 @@ class GatewayConnection:
         connect = self._connect
         if connect is None:
             from hermes_cli.gateway_client import connect_gateway
-            connect = connect_gateway
+            connect = partial(connect_gateway, early=True)
         try:
             async with connect() as client:
                 if self.epoch:
@@ -658,7 +659,7 @@ class GatewayConnection:
         connect = self._connect
         if connect is None:
             from hermes_cli.gateway_client import connect_gateway
-            connect = connect_gateway
+            connect = partial(connect_gateway, early=True)
         task = asyncio.current_task()
         stop = asyncio.ensure_future(asyncio.to_thread(wake.wait))
         stop.add_done_callback(lambda _stop: answer.done() or task.cancel())

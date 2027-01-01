@@ -36,6 +36,9 @@ export const arBoot = {
         'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
       machineUpdating: machine => `يجري تحديث Hermes على ${machine}`,
       machineUpdatingDetail: 'ستفتح محادثاته من جديد عند انتهاء التحديث. يعيد Hermes الاتصال تلقائيًا.',
+      gatewayStopped: machine => (machine ? `Hermes متوقف على ${machine}` : 'Hermes متوقف على ذلك الجهاز'),
+      gatewayStoppedDetail: 'أوقفه أحدهم هناك، لذلك لن يعمل من جديد تلقائيًا. شغّله عندما تحتاج إلى محادثاته.',
+      startStoppedGateway: 'تشغيل Hermes',
       gatewaySignInRequired: 'تسجيل الدخول للبوابة مطلوب',
       machineSignedOut: machine => `تم تسجيل خروجك من ${machine}`,
       ipcBridgeUnavailable: 'جسر IPC لسطح المكتب غير متاح.'
@@ -88,7 +91,7 @@ export const arBoot = {
   },
   previewDraft: {
     discardTitle: 'تجاهل التغييرات غير المحفوظة؟',
-    discardBody: label => `يحتوي ${label} على تعديلات لم تُحفظ. إغلاق التبويب يتجاهلها.`,
+    discardBody: label => `يحتوي ${label} على تعديلات لم تُحفظ. لا يمكن التراجع عن تجاهلها.`,
     discardConfirm: 'تجاهل التغييرات'
   },
   butterbar: {
@@ -320,6 +323,11 @@ export const arBoot = {
     haveApiKey: 'لديك مفتاح API',
     chooseLater: 'سأختار مزوّدا لاحقا',
     recommended: 'موصى به',
+    otherProvider: {
+      title: provider => `لا يمكن استخدام ${provider} حالياً`,
+      message: other => `لا يزال ${other} متصلاً. اختر أحد نماذجه لمتابعة الدردشة.`,
+      chooseModel: 'اختيار نموذج'
+    },
     connected: 'متصل',
     featuredPitch: 'اشتراك واحد، أكثر من 300 نموذج متقدم — الطريقة الموصى بها لتشغيل Hermes',
     fireworksPitch: 'نماذج مفتوحة سريعة مع استضافة Fireworks.',

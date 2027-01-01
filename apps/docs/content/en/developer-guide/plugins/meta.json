@@ -1,9 +1,9 @@
 {
   "title": "Plugins",
-  "pagesIndex": "index",
+  "pagesIndex": "sdk-guide",
   "pages": [
-    "sdk-guide",
     "sdk",
+    "index",
     "../plugin-llm-access",
     "../skill-catalog-provider",
     "../observer-hooks",
@@ -23,6 +23,7 @@
     "../delegation-provider-plugin",
     "application-declarations",
     "catalog-submission",
+    "../agent-catalog-submission",
     "public-api"
   ]
 }

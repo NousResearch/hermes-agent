@@ -298,17 +298,17 @@ description: "Hermes Agent 使用的所有环境变量完整参考"
 | `SIGNAL_HOME_CHANNEL_NAME` | Signal 主频道的显示名称 |
 | `SIGNAL_IGNORE_STORIES` | 忽略 Signal 故事/状态更新 |
 | `SIGNAL_ALLOW_ALL_USERS` | 无需白名单允许所有 Signal 用户 |
-| `TWILIO_ACCOUNT_SID` | Twilio Account SID（与电话技能共享） |
-| `TWILIO_AUTH_TOKEN` | Twilio Auth Token（与电话技能共享；也用于 webhook 签名验证） |
-| `TWILIO_PHONE_NUMBER` | E.164 格式的 Twilio 手机号码（与电话技能共享） |
-| `SMS_WEBHOOK_URL` | Twilio 签名验证的公共 URL——必须与 Twilio Console 中的 webhook URL 一致（必填） |
-| `SMS_WEBHOOK_PORT` | 入站 SMS 的 webhook 监听端口（默认：`8080`） |
-| `SMS_WEBHOOK_HOST` | webhook 绑定地址（默认：`0.0.0.0`） |
-| `SMS_INSECURE_NO_SIGNATURE` | 设为 `true` 可禁用 Twilio 签名验证（仅用于本地开发——不适用于生产环境） |
-| `SMS_ALLOWED_USERS` | 允许聊天的逗号分隔 E.164 手机号码 |
-| `SMS_ALLOW_ALL_USERS` | 无需白名单允许所有 SMS 发送者 |
-| `SMS_HOME_CHANNEL` | cron 任务/通知投递的手机号码 |
-| `SMS_HOME_CHANNEL_NAME` | SMS 主频道的显示名称 |
+| `TWILIO_ACCOUNT_SID` | SMS 插件：Twilio Account SID（与电话技能共享） |
+| `TWILIO_AUTH_TOKEN` | SMS 插件：Twilio Auth Token（与电话技能共享；也用于 webhook 签名验证） |
+| `TWILIO_PHONE_NUMBER` | SMS 插件：E.164 格式的 Twilio 手机号码（与电话技能共享） |
+| `SMS_WEBHOOK_URL` | SMS 插件：Twilio 签名验证的公共 URL——必须与 Twilio Console 中的 webhook URL 一致（必填） |
+| `SMS_WEBHOOK_PORT` | SMS 插件：入站 SMS 的 webhook 监听端口（默认：`8080`） |
+| `SMS_WEBHOOK_HOST` | SMS 插件：webhook 绑定地址（默认：`0.0.0.0`） |
+| `SMS_INSECURE_NO_SIGNATURE` | SMS 插件：设为 `true` 可禁用 Twilio 签名验证（仅用于本地开发——不适用于生产环境） |
+| `SMS_ALLOWED_USERS` | SMS 插件：允许聊天的逗号分隔 E.164 手机号码 |
+| `SMS_ALLOW_ALL_USERS` | SMS 插件：无需白名单允许所有 SMS 发送者 |
+| `SMS_HOME_CHANNEL` | SMS 插件：cron 任务/通知投递的手机号码 |
+| `SMS_HOME_CHANNEL_NAME` | SMS 插件：SMS 主频道的显示名称 |
 | `EMAIL_ADDRESS` | Email gateway 适配器的邮箱地址 |
 | `EMAIL_PASSWORD` | 邮箱账户的密码或应用密码 |
 | `EMAIL_IMAP_HOST` | 邮件适配器的 IMAP 主机名 |

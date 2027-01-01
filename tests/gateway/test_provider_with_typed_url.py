@@ -117,9 +117,9 @@ async def test_the_named_providers_own_key_goes_to_the_typed_url(launch, provide
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('named, adopted', [({'provider': 'deepseek'}, False), ({}, True)])
+@pytest.mark.parametrize('named, adopted', [({'provider': 'deepseek'}, False), ({}, False)])
 async def test_an_address_in_env_does_not_replace_the_typed_one_at_the_next_turn(launch, named, adopted):
-    """The official address typed with ``--provider`` while ``.env`` names another. Without it, as before."""
+    """The official address typed with ``--provider`` while ``.env`` names another. Also when it is typed alone."""
     from agent.client_lifecycle import ClientLifecycleMixin
     official = 'https://api.deepseek.com/v1'
     launch({'provider': 'deepseek'}, {'DEEPSEEK_BASE_URL': MIRROR}, {**named, 'base_url': official})

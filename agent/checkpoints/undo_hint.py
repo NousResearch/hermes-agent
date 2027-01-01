@@ -105,7 +105,7 @@ def undo_changed_files(mgr, cwd: str, since, *, task_id: Optional[str] = "defaul
     try:
         if task_id is not None and mgr.unsupported_backend_reason(task_id):
             return []
-        abs_dir = str(cm._normalize_path(cwd))
+        abs_dir = mgr.checkpoint_dir_for(cwd)
         tree = _span_base_tree(mgr, abs_dir, since_ts)
         return (_changed_files(abs_dir, tree) or []) if tree else []
     except Exception as exc:  # health: allow BLE001 -- an advisory line must never fail the /undo it follows

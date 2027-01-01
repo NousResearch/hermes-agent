@@ -29,6 +29,8 @@ hermes fallback
 
 `hermes fallback` reuses the provider picker from `hermes model` — same provider list, same credential prompts, same validation. Use the subcommands `add`, `list` (alias `ls`), `remove` (alias `rm`), and `clear` to manage the chain, and `check` to verify it (see [Checking the chain](#checking-the-chain)). Changes persist under the top-level `fallback_providers:` list in `config.yaml`.
 
+To change the order, run `hermes fallback list`, then `hermes fallback move FROM TO` using the displayed positions (starting at 1). For example, `hermes fallback move 3 1` makes the third fallback the first one tried. Moving an entry to its current position leaves the file untouched. If duplicate routes hide entries, resolve the duplicates before reordering.
+
 If you'd rather edit the YAML directly, add a top-level `fallback_providers` list to `~/.hermes/config.yaml`:
 
 ```yaml

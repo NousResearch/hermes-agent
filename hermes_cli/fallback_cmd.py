@@ -1,6 +1,7 @@
 """hermes fallback — manage the fallback provider chain (tried in order when the primary fails).
 
-Subcommands: ``list`` (default), ``add`` (same picker as `hermes model`), ``remove``, ``clear``, ``check``
+Subcommands: ``list`` (default), ``add`` (same picker as `hermes model`), ``move FROM TO``,
+``remove``, ``clear``, ``check``
 (readiness, in :mod:`hermes_cli.fallback_check`).
 """
 from __future__ import annotations
@@ -243,6 +244,65 @@ def cmd_fallback_remove(args) -> None:
     print(f"  Chain is now {_entries(len(chain))} long.\n" if chain else "  Fallback chain is now empty.\n")
 
 
+def cmd_fallback_move(args) -> None:
+    """Reorder by displayed position, writing only the user's unexpanded declarations."""
+    from hermes_cli.config import is_managed, managed_error
+    from hermes_cli.config_backend import ConfigWriteError, supports_file_tooling
+    from hermes_cli.config_env_refs import expand_config_refs
+    from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
+
+    config, chain = _load_chain("  No fallback providers configured — nothing to move.")
+    if chain is None:
+        return
+    if dropped := describe_dropped_fallback_entries(config):
+        print_dropped_entries(dropped, len(chain))
+    source, target = args.from_position, args.to_position
+    for label, position in (("FROM", source), ("TO", target)):
+        if not 1 <= position <= len(chain):
+            print(f"{label} must be between 1 and {len(chain)}.")
+            raise SystemExit(2)
+    if source == target:
+        print(f"  Fallback already at position {source}.")
+        return
+    if is_managed():
+        managed_error("reorder fallback providers")
+        raise SystemExit(1)
+
+    store = ConfigStore.active()
+    guard = {"expected_version": store.cas_version()} if supports_file_tooling() else {}
+    raw = store.read(ConfigLayer.RAW, on_error=OnReadError.RAISE)
+    rows = []
+    for key in ("fallback_providers", "fallback_model"):
+        value = raw.get(key, [])
+        rows.extend(value if isinstance(value, list) else [value])
+
+    # Keep unusable declarations in their slots. A hidden duplicate could become the
+    # winning route after a move, so require a one-to-one match with `fallback list`.
+    expanded = expand_config_refs(rows)
+    slots = [
+        i for i, row in enumerate(expanded)
+        if isinstance(row, dict) and row and not describe_dropped_fallback_entries({"fallback_providers": row})
+    ]
+    visible = [expanded[i] for i in slots]
+    if len(slots) != len(chain) or _read_chain({"fallback_providers": visible}) != chain:
+        raise SystemExit("Cannot safely reorder this chain. Check for duplicate or managed entries in config.yaml.")
+
+    entries = [rows[i] for i in slots]
+    entries.insert(target - 1, entries.pop(source - 1))
+    for i, entry in zip(slots, entries):
+        rows[i] = entry
+    try:
+        store.patch_keys(
+            set_keys={"fallback_providers": rows},
+            unset_keys=("fallback_model",) if "fallback_model" in raw else (),
+            **guard,
+        )
+    except ConfigWriteError as exc:
+        raise SystemExit(str(exc)) from exc
+    print(f"\n  Moved fallback from position {source} to {target}.\n")
+    _print_chain("Fallback chain", entries)
+
+
 def cmd_fallback_clear(args) -> None:
     """Remove all fallback entries (with confirmation)."""
     from hermes_cli.config import save_config
@@ -270,7 +330,7 @@ def cmd_fallback(args) -> None:
     handler = _SUBCOMMANDS.get(sub)
     if handler is None:
         print(f"Unknown fallback subcommand: {sub}")
-        print("Use one of: list, add, remove, clear, check")
+        print("Use one of: list, add, move, remove, clear, check")
         raise SystemExit(2)
     handler(args)
 
@@ -278,5 +338,6 @@ def cmd_fallback(args) -> None:
 _SUBCOMMANDS = {
     **dict.fromkeys((None, "", "list", "ls"), cmd_fallback_list), "add": cmd_fallback_add,
     **dict.fromkeys(("remove", "rm"), cmd_fallback_remove), "clear": cmd_fallback_clear,
+    "move": cmd_fallback_move,
     "check": cmd_fallback_check,
 }

@@ -25,6 +25,11 @@ def build_fallback_parser(subparsers) -> None:
     fallback_subparsers.add_parser(
         "add",
         help="Pick a provider + model (same picker as `hermes model`) and append to the chain")
+    move = fallback_subparsers.add_parser(
+        "move", help="Move a fallback entry to a different position",
+        description="Use the 1-based positions shown by `hermes fallback list`.")
+    move.add_argument("from_position", metavar="FROM", type=int)
+    move.add_argument("to_position", metavar="TO", type=int)
     fallback_subparsers.add_parser(
         "remove", aliases=["rm"], help="Pick an entry to delete from the chain")
     fallback_subparsers.add_parser("clear", help="Remove all fallback entries")

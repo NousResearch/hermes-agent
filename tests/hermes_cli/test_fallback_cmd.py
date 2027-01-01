@@ -1,4 +1,4 @@
-"""Tests for `hermes fallback` — chain reading, add/remove/clear, legacy migration."""
+"""Tests for `hermes fallback` — chain reading, add/move/remove/clear, legacy migration."""
 from __future__ import annotations
 
 import types
@@ -365,6 +365,77 @@ class TestRemoveCommand:
             {"provider": "openrouter", "model": "gpt-5.4"},
             {"provider": "anthropic", "model": "claude-sonnet-4-6"},
         ]
+
+class TestMoveCommand:
+    @staticmethod
+    def move(source, destination):
+        from hermes_cli.fallback_cmd import cmd_fallback
+        cmd_fallback(types.SimpleNamespace(
+            fallback_command="move", from_position=source, to_position=destination))
+
+    @pytest.mark.parametrize("source, destination, order", [
+        (1, 3, [1, 2, 0]), (3, 1, [2, 0, 1]), (2, 1, [1, 0, 2]),
+    ])
+    def test_move_uses_displayed_positions(self, isolated_home, source, destination, order):
+        entries = [{"provider": "p", "model": model} for model in ("a", "b", "c")]
+        ignored = {"provider": "incomplete"}
+        _write_config(isolated_home, {
+            "fallback_providers": [entries[0], ignored, entries[1]], "fallback_model": entries[2],
+        })
+        self.move(source, destination)
+        saved = _read_config(isolated_home)
+        first, second, third = (entries[i] for i in order)
+        assert saved["fallback_providers"] == [first, ignored, second, third]
+        assert "fallback_model" not in saved
+
+    def test_move_cli_preserves_raw_fields(self, isolated_home, monkeypatch):
+        import subprocess
+        import sys
+
+        monkeypatch.setenv("MOVE_A", "example-a")
+        monkeypatch.setenv("MOVE_B", "example-b")
+        first = {"provider": "custom:a", "model": "a", "api_key": "${MOVE_A}",
+                 "base_url": "https://${MOVE_A}.invalid/v1/", "api_mode": "chat_completions"}
+        second = {"provider": "custom:b", "model": "b", "api_key": "${MOVE_B}",
+                  "options": {"name": "${MOVE_B}"}}
+        _write_config(isolated_home, {"fallback_providers": [first, second], "other": "${MOVE_B}"})
+        result = subprocess.run(
+            [sys.executable, "-m", "hermes_cli.main", "fallback", "move", "2", "1"],
+            capture_output=True, text=True, timeout=30, check=False)
+        assert result.returncode == 0, result.stderr
+        assert "Moved fallback from position 2 to 1" in result.stdout
+        assert _read_config(isolated_home) == {"fallback_providers": [second, first], "other": "${MOVE_B}"}
+
+    @pytest.mark.parametrize("source, destination", [(1, 1), (0, 1), (1, 0), (3, 1), (1, 3), (3, 3)])
+    def test_noop_and_out_of_bounds_never_write(self, isolated_home, source, destination):
+        path = isolated_home / ".hermes" / "config.yaml"
+        original = (b"# Keep this comment and all four declarations\nfallback_providers:\n"
+                    b"  - {provider: p, model: a}\n  - {provider: incomplete}\n"
+                    b"  - {provider: p, model: a}\n  - {provider: p, model: b}\n")
+        path.write_bytes(original)
+        if (source, destination) == (1, 1):
+            self.move(source, destination)
+        else:
+            with pytest.raises(SystemExit) as error:
+                self.move(source, destination)
+            assert error.value.code == 2
+        assert path.read_bytes() == original
+
+    def test_move_does_not_discard_shadowed_duplicates(self, isolated_home):
+        first = {"provider": "p", "model": "a"}
+        _write_config(isolated_home, {"fallback_providers": [first, first, {"provider": "p", "model": "b"}]})
+        path = isolated_home / ".hermes" / "config.yaml"
+        original = path.read_bytes()
+        with pytest.raises(SystemExit, match="duplicate"):
+            self.move(1, 2)
+        assert path.read_bytes() == original
+
+    def test_empty(self, isolated_home, capsys):
+        _write_config(isolated_home, {})
+        self.move(1, 1)
+        assert "nothing to move" in capsys.readouterr().out
+        assert _read_config(isolated_home) == {}
+
 
 # ---------------------------------------------------------------------------
 # cmd_fallback_clear

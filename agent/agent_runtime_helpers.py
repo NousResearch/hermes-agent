@@ -702,6 +702,7 @@ def _apply_primary_runtime_fields(agent, rt: dict[str, Any]) -> None:
     agent._reasoning_echo_flag = rt.get("reasoning_echo_flag", False)
     agent.request_overrides = dict(rt.get("request_overrides") or {})
     agent._client_kwargs = dict(rt["client_kwargs"])
+    agent.acp_command, agent.acp_args = rt.get("acp_command"), list(rt.get("acp_args") or [])
 
 
 def _build_anthropic_client_from_runtime(agent, rt: dict[str, Any]) -> None:
@@ -1708,20 +1709,9 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
             "refusing to keep the previous provider's endpoint"
         )
     agent.api_mode = api_mode
-    # A provider change also changes executable authority. Reuse the launch
-    # resolver without reselecting credentials; children inherit these fields.
     if old_norm != new_norm:
-        from hermes_cli.runtime_provider_backends import _is_external_process_provider
-        if _is_external_process_provider(new_provider):
-            from hermes_cli.auth_external_process import external_process_args, external_process_command_and_path
-            from providers import get_provider_profile
-            profile = get_provider_profile(new_norm)
-            command, resolved = external_process_command_and_path(profile)
-            agent.acp_command = resolved or command or None
-            agent.acp_args = external_process_args(profile)
-        elif _is_external_process_provider(old_provider):
-            agent.acp_command = None
-            agent.acp_args = []
+        from hermes_cli.auth_external_process import external_process_launch
+        agent.acp_command, agent.acp_args = external_process_launch(new_norm)
     # New api_mode may need a different transport.
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()

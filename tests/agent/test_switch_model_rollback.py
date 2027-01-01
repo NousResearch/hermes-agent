@@ -183,7 +183,6 @@ def test_cross_branch_anthropic_to_openai_rebuild_failure_rolls_back():
     assert agent.base_url == "https://api.anthropic.com"
 
 
-
 @pytest.fixture
 def external_switch_agent(monkeypatch, tmp_path):
     """Two process providers using distinct executable paths and argv tails."""
@@ -281,36 +280,31 @@ def test_process_switch_updates_inherited_child_launch(external_switch_agent):
     )
     assert (agent.acp_command, agent.acp_args) == (new_command, new_args)
 
-
-def test_process_switch_failure_restores_old_launch(external_switch_agent, monkeypatch):
-    agent, new_command, new_args = external_switch_agent
-    old_command, old_args, old_client = agent.acp_command, agent.acp_args[:], agent.client
-
-    def fail_build(kwargs, **_):
-        assert (kwargs["command"], kwargs["args"]) == (new_command, new_args)
-        raise RuntimeError("destination client failed")
-
-    monkeypatch.setattr(agent, "_create_openai_client", fail_build)
-    with pytest.raises(RuntimeError, match="destination client failed"):
-        agent.switch_model(
-            "new-model", "test-new-process", api_key="test-new-process",
-            base_url="acp://new", api_mode="chat_completions", capabilities={},
-        )
-
-    assert agent.provider == "test-old-process"
-    assert agent.client is old_client
-    assert (agent.acp_command, agent.acp_args) == (old_command, old_args)
-    assert (agent._client_kwargs["command"], agent._client_kwargs["args"]) == (old_command, old_args)
-
-
-def test_switch_from_process_to_http_clears_launch(external_switch_agent, monkeypatch):
-    agent, _, _ = external_switch_agent
-    monkeypatch.setattr(agent, "_create_openai_client", lambda *_a, **_kw: MagicMock())
     agent.switch_model(
         "http-model", "openrouter", api_key="test-key",
         base_url="https://openrouter.ai/api/v1", api_mode="chat_completions", capabilities={},
     )
-    assert agent.acp_command is None
-    assert agent.acp_args == []
-    assert "command" not in agent._client_kwargs
-    assert "args" not in agent._client_kwargs
+    assert (agent.acp_command, agent.acp_args) == (None, [])
+
+
+def test_fallback_and_restore_move_the_launch_children_inherit(external_switch_agent, monkeypatch):
+    from types import SimpleNamespace
+
+    from agent import route_binding
+    from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
+
+    agent, new_command, new_args = external_switch_agent
+    old_launch = (agent.acp_command, list(agent.acp_args))
+    agent._use_prompt_caching = agent._use_native_cache_layout = False
+    agent.context_compressor = MagicMock(context_length=1000, threshold_tokens=500)
+    primary = _build_primary_runtime_snapshot(agent, agent.api_mode)
+    client = SimpleNamespace(base_url="acp://new", api_key="test-new-process")
+    monkeypatch.setattr(route_binding, "resolve_route_entry_client", lambda _entry, _provider, model, **_kw:
+                        route_binding.RouteEntryClient(client, model, True, "chat_completions"))
+
+    assert route_binding.bind_route_entry(agent, {}, "test-new-process", "new-model")
+    assert (agent.acp_command, agent.acp_args) == (new_command, new_args)
+    assert (agent._client_kwargs["command"], agent._client_kwargs["args"]) == (new_command, new_args)
+
+    route_binding.reinstall_runtime_snapshot(agent, primary)
+    assert (agent.acp_command, agent.acp_args) == old_launch

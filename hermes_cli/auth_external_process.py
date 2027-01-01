@@ -32,6 +32,18 @@ def external_process_args(profile) -> list[str]:
     return shlex.split(raw_args) if raw_args else list(getattr(profile, "process_args", ()) or [])
 
 
+def external_process_launch(provider: str) -> tuple[Optional[str], list[str]]:
+    """``(command, args)`` an agent on ``provider`` launches, and its subagents inherit; ``(None, [])`` for a
+    provider that is not a process. Credentials are not touched."""
+    from hermes_cli.runtime_provider_backends import _is_external_process_provider
+    if not _is_external_process_provider(provider):
+        return None, []
+    from providers import get_provider_profile
+    profile = get_provider_profile(provider)
+    command, resolved = external_process_command_and_path(profile)
+    return resolved or command or None, external_process_args(profile)
+
+
 def resolve_external_process_command(command: str) -> Optional[str]:
     """Absolute path of the provider CLI ``command``, or ``None`` when nothing executable matches."""
     if not command:

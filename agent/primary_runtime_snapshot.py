@@ -38,6 +38,8 @@ def _snapshot_primary_runtime(agent):
         "explicit_credential": explicit_credential_route(agent),
         "request_overrides": dict(getattr(agent, "request_overrides", {}) or {}),
         "client_kwargs": dict(agent._client_kwargs),
+        "acp_command": getattr(agent, "acp_command", None),
+        "acp_args": list(getattr(agent, "acp_args", None) or []),
         "use_prompt_caching": agent._use_prompt_caching,
         "use_native_cache_layout": agent._use_native_cache_layout,
         # Without this, restore_primary_runtime keeps the fallback's re-resolved effort (e.g. none).
@@ -91,6 +93,8 @@ def _build_primary_runtime_snapshot(agent, api_mode) -> dict[str, Any]:
         "api_mode": agent.api_mode,
         "api_key": getattr(agent, "api_key", ""),
         "client_kwargs": dict(agent._client_kwargs),
+        "acp_command": getattr(agent, "acp_command", None),
+        "acp_args": list(getattr(agent, "acp_args", None) or []),
         "use_prompt_caching": agent._use_prompt_caching,
         "use_native_cache_layout": agent._use_native_cache_layout,
         # Provenance rides with the route: a provider switch resets it (that key is resolved from

@@ -44,7 +44,7 @@ from hermes_constants import (
 from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_only_env_key, get_process_hermes_home
 from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
 from utils.files import read_regular_text
-from hermes_cli.config_set_scalars import _legacy_boolean_word, _looks_structured_value, parse_setting_text
+from hermes_cli.config_set_scalars import _legacy_boolean_word, _looks_structured_value, is_plugin_text, parse_setting_text
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_env_refs import (
     _ENV_REF_RE, _env_ref_lookup, _env_ref_var_name, _expand_env_vars, env_ref_scan_text, env_snapshot_current,
@@ -2660,8 +2660,8 @@ def _coerce_config_set_value(key: str, value: str) -> Any:
     literal there is parsed for the section guard to gate instead of riding into model.default
     as a bogus id (#131435). ``${VAR}`` references share the parsing (:func:`parse_setting_text`)."""
     default = _default_value_for_key(key)
-    if isinstance(default, str) and _legacy_boolean_word(key, value) is None and not (
-            key == "model" and _looks_structured_value(value)):
+    if is_plugin_text(_split_key_path(key)) or (isinstance(default, str) and _legacy_boolean_word(key, value) is None
+                                                and not (key == "model" and _looks_structured_value(value))):
         return value
     try:
         return parse_setting_text(value, default)

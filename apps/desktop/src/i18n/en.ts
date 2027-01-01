@@ -501,6 +501,7 @@ export const en: Translations = {
       microphoneNeedsHttps:
         'The microphone needs a secure connection. Open the Webapp over HTTPS, or through an SSH tunnel to 127.0.0.1, to use it.',
       microphonePermissionDenied: 'Microphone permission was denied.',
+      microphoneBlockedByWindows: 'Windows is blocking the microphone. Turn on Hermes Agent (or desktop apps) in Windows Settings > Privacy & security > Microphone, then try again.',
       microphoneStartFailed: 'Could not start microphone recording.',
       microphoneUnsupported: 'This runtime does not support microphone recording.',
       noMicrophone: 'No microphone was found.',

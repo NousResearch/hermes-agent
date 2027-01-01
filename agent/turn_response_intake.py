@@ -19,6 +19,7 @@ from agent.reasoning_carriers import typed_block_reasoning
 from agent.reasoning_promotion import is_signed_thinking_block
 from agent.stream_ending import REASONING_DEADLINE_EXCEEDED
 from agent.think_scrubber import THINK_TAG_NAMES
+from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.trajectory import has_incomplete_scratchpad
 from agent.turn_truncation import (
     CODEX_FALLBACK_ACTIVATED, continue_codex_incomplete, normalize_response_for_agent, partial_result,
@@ -289,6 +290,7 @@ def normalize_model_response(
         agent._vprint(f"{agent.log_prefix}❌ Max retries (2) for incomplete scratchpad. Saving as partial.", force=True, diagnostic=True)
         agent._incomplete_scratchpad_retries = 0
         rolled_back_messages = agent._get_messages_up_to_last_assistant(messages)
+        _reset_read_dedup_caches(effective_task_id)
         agent._cleanup_task_resources(effective_task_id)
         agent._persist_session(messages, conversation_history)
         return _verdict("return", partial_result(

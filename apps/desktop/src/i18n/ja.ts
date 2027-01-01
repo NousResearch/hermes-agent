@@ -261,6 +261,7 @@ export const jaOverrides = {
       microphoneNeedsHttps:
         'マイクには安全な接続が必要です。使うには、Webapp を HTTPS か 127.0.0.1 への SSH トンネル経由で開いてください。',
       microphonePermissionDenied: 'マイクのアクセス許可が拒否されました。',
+      microphoneBlockedByWindows: 'Windows がマイクをブロックしています。Windows の設定 > プライバシーとセキュリティ > マイクで Hermes Agent(またはデスクトップ アプリ)をオンにして、もう一度お試しください。',
       microphoneStartFailed: 'マイクの録音を開始できませんでした。',
       microphoneUnsupported: 'このランタイムはマイク録音をサポートしていません。',
       noMicrophone: 'マイクが見つかりませんでした。',

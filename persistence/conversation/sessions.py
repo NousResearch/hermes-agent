@@ -99,6 +99,8 @@ __all__ = [
     "is_explicit_close_reason",
     "normalize_activity_provenance",
     "parse_model_config",
+    "path_text",
+    "repo_root_text",
     "sanitize_title",
     "session_yolo_enabled",
     "workspace_key",
@@ -238,6 +240,22 @@ def normalize_activity_provenance(provenance: Optional[str]) -> str:
 def workspace_key(row: Mapping[str, Any]) -> Optional[str]:
     """Workspace grouping key of a session row: the git repo root, else the cwd, else ``None``."""
     return (row.get("git_repo_root") or "").strip() or (row.get("cwd") or "").strip() or None
+
+
+def path_text(path: Any) -> Any:
+    """A folder path as a ``sessions`` row stores it. A name that is not valid UTF-8 reaches Python as lone
+    surrogates, which SQLite cannot bind: each becomes U+FFFD plus its code (``caf\\udce9`` -> ``caf\ufffdDCE9``), so
+    two such folders never share one text (``-c`` and ``prune --cwd`` select by it). Any other path is unchanged."""
+    if not isinstance(path, str) or path.isascii():
+        return path
+    return re.sub("[\ud800-\udfff]", lambda m: f"\ufffd{ord(m[0]):04X}", path)
+
+
+def repo_root_text(cwd: str, root: Optional[str]) -> str:
+    """The git root to record for *cwd*, or ``""``. Git probes decode with ``errors="replace"``, which merges
+    folder names that are not valid UTF-8, so such a root identifies no single repo."""
+    root = (root or "").strip()
+    return "" if "\ufffd" in root and path_text(cwd) != cwd else root
 
 
 def parse_model_config(raw: Any) -> dict[str, Any]:
@@ -539,6 +557,8 @@ class SessionQuery:
 
     sources: Optional[tuple[str, ...]] = None
     exclude_sources: tuple[str, ...] = ()
+    #: Leave out one-shot runs the runtime started one turn for, unless a person pinned, titled or branched them.
+    exclude_oneshot_runs: bool = False
     cwd_prefix: Optional[str] = None
     include_children: bool = False
     min_message_count: int = 0
@@ -563,6 +583,8 @@ class SessionCountQuery:
 
     sources: Optional[tuple[str, ...]] = None
     exclude_sources: tuple[str, ...] = ()
+    #: Leave out one-shot runs the runtime started one turn for, unless a person pinned, titled or branched them.
+    exclude_oneshot_runs: bool = False
     cwd_prefix: Optional[str] = None
     min_message_count: int = 0
     include_archived: bool = False

@@ -185,6 +185,13 @@ class TestModelApiModeNormalization:
         ("opencode-go", "gpt-5.6-luna", "codex_responses"),
         ("opencode-go", "grok-4.5", "codex_responses"),
         ("opencode-go", "muse-spark-1.2", "codex_responses"),  # chat/completions returns HTTP 503
+        ("opencode-go", "muse-ember-1.1", "codex_responses"),
+        ("opencode-go", "opencode-go/muse-ember-1.1", "codex_responses"),  # own prefix stripped first
+        ("opencode-go", "muse-ember-1.1-free", "codex_responses"),
+        ("opencode-go", "opencode-go/muse-ember-1.1-free", "codex_responses"),
+        # subq routes to Responses: a tool result in history 400s on chat/completions.
+        ("opencode-go", "subq-savant-1.4-free", "codex_responses"),
+        ("opencode-go", "opencode-go/subq-savant-1.4-free", "codex_responses"),
         ("opencode-go", "claude-haiku-5-5", "anthropic_messages"),  # chat/completions 400s (#134844)
         ("opencode-go", "minimax-m2.5", "anthropic_messages"),
         ("opencode-go", "qwen3.7-max", "anthropic_messages"),

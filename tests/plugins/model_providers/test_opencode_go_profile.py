@@ -303,3 +303,183 @@ def test_go_usage_never_coerces_a_command_key_or_resolves_an_ambient_replacement
     monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", lambda **kw: {"api_key": key})
     assert opencode_go_profile.fetch_account_usage() is None
     assert not conversions
+
+
+
+_TOOL_RESULT_MESSAGES = [
+    {"role": "user", "content": "Give the tool result."},
+    {"role": "assistant", "tool_calls": [
+        {"id": "call_1", "type": "function", "function": {"name": "echo", "arguments": "{}"}}
+    ]},
+    {"role": "tool", "tool_call_id": "call_1", "content": "hola-subq"},
+]
+
+
+def _responses_wire_payload(*, model, provider, base_url, reasoning_config):
+    """Serialized JSON body of a real Responses request, captured at the HTTP layer.
+
+    Builds kwargs through the real transport, then sends them through the OpenAI
+    SDK against an ``httpx.MockTransport`` — no network, no authenticated call.
+    """
+    import httpx
+    from openai import OpenAI
+
+    from agent.transports.codex import ResponsesApiTransport
+
+    captured = {}
+
+    def capture(request):
+        captured["method"] = request.method
+        captured["path"] = request.url.path
+        import json as _json
+
+        captured["payload"] = _json.loads(request.content)
+        return httpx.Response(200, json={"id": "resp_local", "object": "response"})
+
+    request = ResponsesApiTransport().build_kwargs(
+        model, _TOOL_RESULT_MESSAGES, provider=provider, base_url=base_url,
+        reasoning_config=reasoning_config,
+    )
+    with OpenAI(api_key="local-test-key", base_url=base_url, max_retries=0,
+               http_client=httpx.Client(transport=httpx.MockTransport(capture))) as sdk:
+        assert sdk.responses.create(**request).id == "resp_local"
+    return captured
+
+
+class TestOpenCodeGoResponsesEffortVocabulary:
+    """muse-ember/subq on Go are Responses-only and announce ``max`` in the Go catalog.
+
+    Without a profile declaration the Responses transport clamped onto the legacy
+    Codex ladder, demoting a configured ``max`` to ``xhigh`` (and ``minimal`` to
+    ``low``) on the wire even though the relay accepts both. These tests assert
+    on the serialized HTTP JSON (``reasoning.effort``), not the internal clamp.
+    """
+
+    @pytest.mark.parametrize("model", ["muse-ember-1.1", "muse-ember-1.1-free", "opencode-go/muse-ember-1.1"])
+    def test_muse_ember_declares_full_announced_vocabulary(self, opencode_go_profile, model):
+        assert opencode_go_profile.supported_reasoning_efforts(model) == (
+            "minimal", "low", "medium", "high", "xhigh", "max")
+
+    @pytest.mark.parametrize("model", ["subq-savant-1.4", "subq-savant-1.4-free", "subq-savant-1.5"])
+    def test_subq_declares_announced_vocabulary(self, opencode_go_profile, model):
+        assert opencode_go_profile.supported_reasoning_efforts(model) == ("low", "high", "max")
+
+    @pytest.mark.parametrize("model", ["glm-5.2", "deepseek-v4-pro", "", None])
+    def test_other_go_models_keep_default_ladder(self, opencode_go_profile, model):
+        assert opencode_go_profile.supported_reasoning_efforts(model) is None
+
+    @pytest.mark.parametrize("effort", ["minimal", "high", "xhigh", "max"])
+    def test_configured_effort_reaches_responses_wire_json(self, opencode_go_profile, effort):
+        from hermes_cli.runtime_provider import resolve_runtime_provider
+        from hermes_constants import resolve_reasoning_config
+
+        model = "muse-ember-1.1"
+        config = {"agent": {"reasoning_effort": effort}}
+        runtime = resolve_runtime_provider(
+            requested="opencode-go", explicit_api_key="local-test-key", target_model=model)
+        assert runtime["api_mode"] == "codex_responses"
+
+        captured = _responses_wire_payload(
+            model=model, provider=runtime["provider"], base_url=runtime["base_url"],
+            reasoning_config=resolve_reasoning_config(config, model),
+        )
+        assert captured["method"] == "POST"
+        assert captured["path"] == "/zen/go/v1/responses"
+        payload = captured["payload"]
+        assert payload["model"] == model
+        assert payload["reasoning"]["effort"] == effort
+        outputs = [item["output"] for item in payload["input"] if item["type"] == "function_call_output"]
+        assert outputs == ["hola-subq"]
+
+    @pytest.mark.parametrize("model", ["muse-ember-1.1-free", "subq-savant-1.4-free"])
+    def test_max_is_not_demoted_to_xhigh_on_the_wire(self, opencode_go_profile, model):
+        from hermes_cli.runtime_provider import resolve_runtime_provider
+        from hermes_constants import resolve_reasoning_config
+
+        runtime = resolve_runtime_provider(
+            requested="opencode-go", explicit_api_key="local-test-key", target_model=model)
+        captured = _responses_wire_payload(
+            model=model, provider=runtime["provider"], base_url=runtime["base_url"],
+            reasoning_config=resolve_reasoning_config({"agent": {"reasoning_effort": "max"}}, model),
+        )
+        assert captured["payload"]["reasoning"]["effort"] == "max"
+
+    def test_delegation_model_map_effort_survives_to_wire_json(self, opencode_go_profile, monkeypatch):
+        """The real delegation chain for a ``model_map`` option, end to wire JSON.
+
+        The official model_map plugin is not in this repo; this registers a
+        minimal provider with the same name and contract (``options`` in
+        ``delegation.backends.model_map``, one named route per task) so core's
+        real ``resolve_task_routes`` -> ``_route_overrides`` ->
+        ``_resolve_child_runtime`` chain runs unmodified. Only a fake API key
+        (env) and the HTTP transport (MockTransport) are stubbed — no
+        authenticated network call, no simulated provider resolution.
+        """
+        from types import SimpleNamespace
+
+        from agent.delegation_provider import DelegationProvider
+        from agent.delegation_registry import _registry
+        from agent.subagents.config import _resolve_child_runtime
+        from agent.subagents.routes import resolve_task_routes
+        from agent.subagents.spawn import _route_overrides
+
+        class ModelMap(DelegationProvider):
+            @property
+            def name(self):
+                return "model_map"
+
+            def task_parameters(self, config):
+                options = self.settings(config).get("options") or []
+                return {"option": {"type": "string", "enum": [o["name"] for o in options]}}
+
+            def route_task(self, task, config):
+                for option in self.settings(config).get("options") or []:
+                    if option["name"] == task.get("option"):
+                        return {"provider": option["provider"], "model": option["model"],
+                                "reasoning_effort": option.get("reasoning_effort"),
+                                "label": option["name"]}
+                return dict(config)
+
+        plugin = ModelMap()
+        _registry.register(plugin)
+        monkeypatch.setenv("OPENCODE_GO_API_KEY", "local-test-key")
+        config = {
+            "backend": "model_map",
+            "backends": {"model_map": {"options": [
+                {"name": "ember", "provider": "opencode-go", "model": "muse-ember-1.1",
+                 "reasoning_effort": "max"},
+            ]}},
+        }
+        parent = SimpleNamespace(
+            model="parent-model", provider="openrouter", base_url="https://openrouter.ai/api/v1",
+            reasoning_config={"enabled": True, "effort": "low"}, request_overrides={})
+        try:
+            routes, error = resolve_task_routes(
+                [{"goal": "Check the tool result", "option": "ember"}], config, parent)
+            assert error is None and len(routes) == 1, (routes, error)
+            route, = routes
+            assert route.error is None, route.error
+            assert (route.backend, route.reasoning_effort) == ("model_map", "max")
+
+            route_args = _route_overrides(route)
+            # Keys only _build_child_agent consumes; the runtime resolver takes the rest.
+            for argument in ("profile_home", "route_instructions", "route_toolsets",
+                             "override_request_overrides", "override_service_tier"):
+                route_args.pop(argument)
+            child = _resolve_child_runtime(parent, config, None, model=route.creds["model"], **route_args)
+        finally:
+            _registry.restore_registration("model_map", plugin, None)
+
+        assert child["api_mode"] == "codex_responses"
+        assert child["provider"] == "opencode-go"
+        captured = _responses_wire_payload(
+            model=child["model"], provider=child["provider"], base_url=child["base_url"],
+            reasoning_config=child["reasoning_config"],
+        )
+        assert captured["method"] == "POST"
+        assert captured["path"] == "/zen/go/v1/responses"
+        payload = captured["payload"]
+        assert payload["model"] == "muse-ember-1.1"
+        assert payload["reasoning"]["effort"] == "max"
+        outputs = [item["output"] for item in payload["input"] if item["type"] == "function_call_output"]
+        assert outputs == ["hola-subq"]

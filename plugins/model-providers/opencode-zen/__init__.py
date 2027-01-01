@@ -65,6 +65,24 @@ class OpenCodeGoProfile(ProviderProfile):
         cap = self._MODEL_MAX_TOKENS.get(_flat_model_name(model))
         return self.default_max_tokens if cap is None else cap
 
+    def supported_reasoning_efforts(self, model: str | None) -> tuple[str, ...] | None:
+        """Responses-wire effort vocabulary announced for the Go-only Responses models.
+
+        Without this declaration the Responses transport clamps onto the legacy
+        Codex ladder (``codex_supported_efforts``), where ``max`` is absent — so a
+        configured ``max`` was silently demoted to ``xhigh`` (and ``minimal`` to
+        ``low``) on the wire. The Go catalog (``GET /zen/go/v1/models``) announces
+        ``[minimal, low, medium, high, xhigh, max]`` for muse-ember and
+        ``[low, high, max]`` for subq; no ``none`` is announced for either, so none
+        is declared. Other Go models keep the default ladder (None).
+        """
+        flat = _flat_model_name(model)
+        if flat.startswith("muse-ember"):
+            return ("minimal", "low", "medium", "high", "xhigh", "max")
+        if flat.startswith("subq-"):
+            return ("low", "high", "max")
+        return None
+
     def fetch_account_usage(self, *, base_url: str | None = None, api_key: str | Callable[[], str] | None = None):
         """Go subscription windows for /usage via ``/zen/go/v1/usage`` (anomalyco/opencode#16513).
 

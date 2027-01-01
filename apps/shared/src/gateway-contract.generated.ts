@@ -943,6 +943,7 @@ export interface ModelOptionProvider {
   slug: string
   name: string
   models?: string[]
+  catalog_status?: 'pending' | 'fallback' | null
   total_models?: number | null
   is_current?: boolean | null
   is_user_defined?: boolean | null

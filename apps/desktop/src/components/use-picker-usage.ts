@@ -1,4 +1,5 @@
-import type { ModelOptionProvider, ProviderUsage } from '@hermes/shared'
+import type { ModelOptionProvider, ModelOptionsResult, ProviderUsage } from '@hermes/shared'
+import type { UseQueryResult } from '@tanstack/react-query'
 import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 
 import { modelOptionsQueryKey, type ModelOptionsRequest, requestModelOptions } from '@/lib/model-options'
@@ -21,25 +22,39 @@ export function hasPersistentUsage(row: ModelOptionProvider) {
 // The gateway answers from its cache and reads the accounts in the background, one after another.
 const CATCH_UP_DELAYS_MS = [2_000, 3_000, 5_000, 8_000, 13_000]
 
-/** Re-read the catalog while an open picker still has logins without a reading. Bounded per open:
- *  a provider with no usage API leaves its accounts unknown forever. */
-export function useAccountUsageCatchUp(rows: ModelOptionProvider[] | undefined, refetch: () => unknown, open = true) {
-  const waiting =
-    open &&
-    Boolean(rows?.some(row => row.usage_pending || row.usage?.accounts?.some(account => account.state === 'unknown')))
+function isUsagePending(row: ModelOptionProvider) {
+  return row.usage_pending || row.usage?.accounts?.some(account => account.state === 'unknown')
+}
 
-  const reread = useEffectEvent(() => void refetch())
+interface PickerCatchUpOptions {
+  open?: boolean
+  includeUsage?: boolean
+}
+
+/** The retries are bounded because a provider without a usage API can leave accounts unknown indefinitely. */
+export function usePickerCatchUp(
+  { data, refetch }: Pick<UseQueryResult<ModelOptionsResult>, 'data' | 'refetch'>,
+  { open = true, includeUsage = true }: PickerCatchUpOptions = {}
+) {
+  const rows = data?.providers
+  const pending = open && Boolean(rows?.some(row => row.catalog_status === 'pending'))
+  const waiting = pending || (open && includeUsage && Boolean(rows?.some(isUsagePending)))
+  const reread = useEffectEvent(() => void refetch({ cancelRefetch: false }))
 
   useEffect(() => {
     if (!waiting) {
       return
     }
 
+    if (pending) {
+      reread()
+    }
+
     let elapsed = 0
     const timers = CATCH_UP_DELAYS_MS.map(delay => setTimeout(reread, (elapsed += delay)))
 
     return () => timers.forEach(clearTimeout)
-  }, [waiting])
+  }, [pending, waiting])
 }
 
 function isOnDemand(row: ModelOptionProvider) {

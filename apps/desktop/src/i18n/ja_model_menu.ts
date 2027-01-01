@@ -9,6 +9,11 @@ export const jaModelMenu = {
   refreshModelsUnchanged: 'モデル一覧に変更はありません。',
   refreshModelsFailed: 'モデル一覧を更新できませんでした。',
   refreshModelsUnreachable: (names: string) => `接続できませんでした: ${names}`,
+  refreshModelsFallback: (names: string) => `最新の一覧を取得できません：${names}`,
+  catalogStatus: {
+    fallback: '最新の一覧を取得できませんでした。内蔵リストの一部のモデルは使えない場合があります。',
+    pending: '利用可能なモデルを確認中です。一覧は変わる場合があります。'
+  },
   favorites: 'お気に入り',
   addFavorite: 'お気に入りに追加',
   removeFavorite: 'お気に入りから削除',

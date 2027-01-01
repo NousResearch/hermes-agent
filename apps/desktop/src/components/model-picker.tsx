@@ -50,6 +50,7 @@ import type { HermesGateway } from '../hermes'
 import { startManualOnboarding, startManualProviderOAuth } from '../store/onboarding'
 
 import { InlineNotice } from './notifications'
+import { ProviderCatalogStatus } from './provider-catalog-status'
 import { ProviderStatusChip } from './provider-status-chip'
 import { PersistentUsageHeading } from './provider-usage-heading'
 import { Badge } from './ui/badge'
@@ -58,7 +59,7 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
 import { HighlightMatches } from './ui/highlight-matches'
 import { Skeleton } from './ui/skeleton'
-import { hasPersistentUsage, useAccountUsageCatchUp, usePickerUsage } from './use-picker-usage'
+import { hasPersistentUsage, usePickerCatchUp, usePickerUsage } from './use-picker-usage'
 
 interface ModelPickerDialogProps {
   open: boolean
@@ -136,7 +137,7 @@ export function ModelPickerDialog({
     enabled: open
   })
 
-  useAccountUsageCatchUp(modelOptions.data?.providers, modelOptions.refetch, open)
+  usePickerCatchUp(modelOptions, { open })
 
   // Live load state for the managed local server: which model is loading
   // into memory right now, with a REAL percent (per-tensor callback relayed
@@ -544,6 +545,7 @@ function ModelResults({
                 {heading}
               </div>
             )}
+            <ProviderCatalogStatus className="px-6" provider={provider} />
             {provider.plan_usage && <PlanUsageSummary provider={provider} usage={provider.plan_usage} />}
             {provider.warning && (
               <div className="px-2 pb-2">

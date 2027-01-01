@@ -71,7 +71,9 @@ Hermes saves the list in `~/.hermes/cache/model_catalog.json`. The adjacent `mod
 
 ### Per-provider model lists in the GUI picker
 
-The Desktop, TUI and dashboard pickers (`model.options`) build each provider's row from the disk-cached live catalog (`~/.hermes/provider_models_cache.json`) or, when nothing is cached yet, the curated list. Opening the picker never waits on a provider's `/v1/models` probe or on an auth probe: stale or missing catalogs are refreshed in a background thread and land on the next open, so one slow, rate-limited or unreachable provider cannot hold the whole picker on its loading state. **Refresh models** (or `/model --refresh`) is the explicit action that busts the cache and probes every provider live.
+The Desktop, TUI and dashboard pickers (`model.options`) build each provider's row from the disk-cached live catalog (`~/.hermes/provider_models_cache.json`) or, when nothing is cached yet, the curated list. Opening the picker never waits on a provider's `/v1/models` probe or on an auth probe. Hermes refreshes stale or missing catalogs in the background. **Refresh models** (or `/model --refresh`) bypasses the cache and probes every provider live.
+
+Desktop marks provisional lists and checks the cache again while the picker is open or when you reopen it. If Hermes falls back to built-in models, a warning under the provider's name explains that some may be unavailable. **Refresh models** also names the affected providers, even if the list hasn't changed. You can still pick a model or try the refresh again.
 
 ## Config
 

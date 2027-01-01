@@ -1,10 +1,11 @@
-import type { ModelOptionsResult } from '@hermes/shared'
+import type { ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { useChatSetupOwner } from '@/app/chat/use-chat-owner'
+import { Badge } from '@/components/ui/badge'
 import { Codicon } from '@/components/ui/codicon'
 import { DropdownMenuItem, dropdownMenuRow } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
@@ -44,6 +45,7 @@ const listedModels = (options: ModelOptionsResult | undefined) =>
 interface RefreshState {
   catalog: string
   outcome?: 'refreshModelsFailed' | 'refreshModelsUnchanged' | 'refreshModelsUpdated'
+  fallbackProviders?: string
   unreachable?: string
 }
 
@@ -102,9 +104,13 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
       // The refreshed catalog is a hint list, never a reason to move the pick:
       // a custom slug the row lacks is still what the user selected.
       queryClient.setQueryData<ModelOptionsResult>(queryKey, next)
+      const names = (matches: (row: ModelOptionProvider) => boolean) =>
+        (next.providers ?? []).filter(matches).map(row => row.name).join(', ')
+
       finish({
         outcome: before === listedModels(next) ? 'refreshModelsUnchanged' : 'refreshModelsUpdated',
-        unreachable: (next.providers ?? []).flatMap(row => (row.unreachable ? [row.name] : [])).join(', ')
+        fallbackProviders: names(row => row.catalog_status === 'fallback'),
+        unreachable: names(row => row.unreachable === true)
       })
     } catch {
       // Network/backend hiccup — fall back to a plain invalidate so the next
@@ -138,6 +144,11 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
           >
             <Codicon name="sync" size="0.75rem" spinning={refreshing} />
             {copy.refreshModels}
+            {refresh?.fallbackProviders && (
+              <Badge className="ms-auto min-w-0 shrink" variant="warn">
+                <span className="truncate">{copy.refreshModelsFallback(refresh.fallbackProviders)}</span>
+              </Badge>
+            )}
           </DropdownMenuItem>
           <div className="px-2 text-xs text-(--ui-text-secondary)" role="status">
             {refresh?.outcome && copy[refresh.outcome]}

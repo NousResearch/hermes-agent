@@ -9,6 +9,11 @@ export const frModelMenu = {
   refreshModelsUnchanged: 'Aucun changement dans la liste des modèles.',
   refreshModelsFailed: 'Impossible d’actualiser les modèles.',
   refreshModelsUnreachable: (names: string) => `Impossible de joindre : ${names}`,
+  refreshModelsFallback: (names: string) => `Liste à jour indisponible : ${names}`,
+  catalogStatus: {
+    fallback: 'Impossible de charger la liste à jour. Certains modèles intégrés peuvent être indisponibles.',
+    pending: 'Vérification des modèles disponibles. La liste peut changer.'
+  },
   favorites: 'Favoris',
   addFavorite: 'Ajouter aux favoris',
   removeFavorite: 'Retirer des favoris',

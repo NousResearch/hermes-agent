@@ -27,6 +27,7 @@ import {
 import type { ChatSetupOwner } from '@/app/chat/use-chat-owner'
 import { ExpiredProviderLabel, splitExpiredProviders } from '@/components/expired-provider'
 import { PlanLimitLine, UsageBasisLine, UsageMultiplierChip } from '@/components/model-picker'
+import { ProviderCatalogStatus } from '@/components/provider-catalog-status'
 import { ProviderStatusChip } from '@/components/provider-status-chip'
 import { PersistentUsageHeading } from '@/components/provider-usage-heading'
 import { Badge } from '@/components/ui/badge'
@@ -45,7 +46,7 @@ import {
 import { HighlightMatches } from '@/components/ui/highlight-matches'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tip, TipHintLabel } from '@/components/ui/tooltip'
-import { hasPersistentUsage, useAccountUsageCatchUp, usePickerUsage } from '@/components/use-picker-usage'
+import { hasPersistentUsage, usePickerCatchUp, usePickerUsage } from '@/components/use-picker-usage'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { contextBudgetLabel } from '@/lib/context-variant'
@@ -398,7 +399,7 @@ export function ModelCatalogMenu({
     refetchInterval: query => nousPricingPoll(query.state.data, query.state.dataUpdateCount)
   })
 
-  useAccountUsageCatchUp(modelOptions.data?.providers, modelOptions.refetch)
+  usePickerCatchUp(modelOptions)
 
   const loading = modelOptions.isPending && !modelOptions.data
 
@@ -884,10 +885,8 @@ export function ModelCatalogMenu({
               <DropdownMenuLabel className={catalogGroupLabel} data-model-picker-heading="true">{copy.favorites}</DropdownMenuLabel>
               {favoriteRows.map(({ family, provider }, index) => (
                 <Fragment key={`${provider.slug}:${family.id}`}>
-                  {favoritesSpanProviders && favoriteRows[index - 1]?.provider.slug !== provider.slug ? (
-                    <DropdownMenuLabel className={favoriteProviderLabel} data-model-picker-heading="subheading">
-                      {providerDisplayName(provider.name)}
-                    </DropdownMenuLabel>
+                  {favoriteRows[index - 1]?.provider.slug !== provider.slug ? (
+                    <FavoriteProviderHeading groups={groups} multipleProviders={favoritesSpanProviders} provider={provider} />
                   ) : null}
                   <ModelFamilyRow
                     controller={controller}
@@ -921,6 +920,7 @@ export function ModelCatalogMenu({
                   provider={group.provider}
                   search={search}
                 />
+                <ProviderCatalogStatus provider={group.provider} />
                 {/* Window plans past an allowance: one line saying what happens next (pay as you go
                     or wait for the reset) instead of a note on every row. */}
                 {!collapsed && !search ? <PlanLimitLine className="px-2 pb-1" provider={group.provider} /> : null}
@@ -1016,6 +1016,29 @@ interface KbRowProps {
 interface FavoriteRow {
   family: ModelFamily
   provider: ModelOptionProvider
+}
+
+interface FavoriteProviderHeadingProps {
+  groups: readonly ProviderGroup[]
+  multipleProviders: boolean
+  provider: ModelOptionProvider
+}
+
+function FavoriteProviderHeading({ groups, multipleProviders, provider }: FavoriteProviderHeadingProps) {
+  const showStatusHere = provider.catalog_status && !groups.some(group => group.provider.slug === provider.slug)
+
+  if (!multipleProviders && !showStatusHere) {
+    return null
+  }
+
+  return (
+    <>
+      <DropdownMenuLabel className={favoriteProviderLabel} data-model-picker-heading="subheading">
+        {providerDisplayName(provider.name)}
+      </DropdownMenuLabel>
+      {showStatusHere && <ProviderCatalogStatus className="ps-8" provider={provider} />}
+    </>
+  )
 }
 
 /** Resolve stored favorites into paintable rows, in the order the user
@@ -1588,16 +1611,11 @@ function groupModels(
   return groups
 }
 
-// The Nous row: the only one the menu re-reads on open or while its pricing warms (window-plan labels).
 function isNous(provider: ModelOptionProvider): boolean {
   return provider.slug === 'nous'
 }
 
-// Nous only: re-read on every open (cached list shows instantly, the re-read swaps in when it
-// lands). The plan (usage-window labels, used-up notes) loads with the first turn, after the
-// list was first fetched at boot, so the 60s cache would hide it until "Refresh models".
-// A cheap local cache-only read (the plan may not be known yet, so any Nous row); every other
-// provider keeps the 60s cache.
+// The first turn can populate the Nous plan after the boot read, within the 60s cache window.
 function nousRefetchOnMount(data: ModelOptionsResult | undefined): 'always' | true {
   return data?.providers?.some(isNous) ? 'always' : true
 }

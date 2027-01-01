@@ -716,6 +716,8 @@ class ModelOptionProvider(OpenModel):
     slug: str
     name: str
     models: list[str] = Field(default_factory=list)
+    catalog_status: Literal["pending", "fallback"] | None = Field(
+        None, description="Pending while the catalog loads in the background; fallback for a curated placeholder.")
     total_models: int | None = None
     is_current: bool | None = None
     is_user_defined: bool | None = None

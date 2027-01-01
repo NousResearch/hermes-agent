@@ -11,6 +11,11 @@ export const enModelMenu: Translations['shell']['modelMenu'] = {
   refreshModelsUnchanged: 'No changes to the model list.',
   refreshModelsFailed: 'Could not refresh models.',
   refreshModelsUnreachable: (names: string) => `Could not reach: ${names}`,
+  refreshModelsFallback: (names: string) => `Live list unavailable: ${names}`,
+  catalogStatus: {
+    fallback: 'Could not load live models. Some built-in models may be unavailable.',
+    pending: 'Checking available models. This list may change.'
+  },
   favorites: 'Favorites',
   addFavorite: 'Add to favorites',
   removeFavorite: 'Remove from favorites',

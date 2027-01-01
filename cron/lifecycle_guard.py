@@ -1161,6 +1161,17 @@ def _references_at(segment: list[str], index: int, cwd: Optional[str]) -> Iterat
         arg_index = 0
         while arg_index < len(arguments):
             argument = arguments[arg_index]
+            # Bash accepts short-option clusters; in `-neuo pipefail`, `-o` takes the
+            # following word as its value. Treat the option and value as consumed together.
+            option_cluster = argument[1:] if argument.startswith("-") else ""
+            if option_cluster and not argument.startswith("--"):
+                option_with_value = next(
+                    (option for option in _SHELL_OPTIONS_WITH_VALUES if option.startswith(argument[:1]) and option[1:] in option_cluster),
+                    None,
+                )
+                if option_with_value is not None:
+                    arg_index += 2 if option_cluster.endswith(option_with_value[1:]) else 1
+                    continue
             if argument == "--":
                 arg_index += 1
                 break

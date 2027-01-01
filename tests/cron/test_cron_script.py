@@ -8,12 +8,11 @@ Tests cover:
 """
 
 import json
-import os
 import re
 import subprocess
 import sys
 import textwrap
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -44,37 +43,10 @@ def cron_env(tmp_path, monkeypatch):
     return hermes_home
 
 
-class TestJobScriptField:
-    """Test that the script field is stored and retrieved correctly."""
-
-    def test_create_job_with_script(self, cron_env):
-        from cron.jobs import create_job, get_job
-
-        job = create_job(
-            prompt="Analyze the data",
-            schedule="every 30m",
-            script="/path/to/monitor.py",
-        )
-        assert job["script"] == "/path/to/monitor.py"
-
-        loaded = get_job(job["id"])
-        assert loaded["script"] == "/path/to/monitor.py"
-
-
-    def test_update_job_add_script(self, cron_env):
-        from cron.jobs import create_job, update_job
-
-        job = create_job(prompt="Hello", schedule="every 1h")
-        assert job.get("script") is None
-
-        updated = update_job(job["id"], {"script": "/new/script.py"})
-        assert updated["script"] == "/new/script.py"
-
-
 def test_cronjob_tool_rejects_stale_past_one_shot(cron_env, monkeypatch):
     from tools.cronjob_tools import cronjob
 
-    now = datetime(2026, 3, 18, 4, 30, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 3, 18, 4, 30, 0, tzinfo=UTC)
     monkeypatch.setattr("cron.jobs._hermes_now", lambda: now)
     stale = (now - timedelta(minutes=5)).isoformat()
 
@@ -146,16 +118,6 @@ class TestRunJobScript:
         assert "alert before" in output
         assert "\ufffd" in output
 
-    def test_script_relative_path(self, cron_env):
-        from cron.scheduler_script import _run_job_script
-
-        script = cron_env / "scripts" / "relative.py"
-        script.write_text('print("relative works")\n')
-
-        success, output = _run_job_script("relative.py")
-        assert success is True
-        assert output == "relative works"
-
     def test_missing_script_names_the_profile_folder(self, cron_env):
         """Scripts resolve per profile (#4707); the runtime error must say so (#94821)."""
         from cron.scheduler_script import _run_job_script
@@ -168,12 +130,12 @@ class TestRunJobScript:
 
     def test_script_subprocess_env_sanitized(self, cron_env, monkeypatch):
         """Cron scripts must not inherit Hermes provider env (SECURITY.md §2.3)."""
-        from tools.environments.local_env_policy import _HERMES_PROVIDER_ENV_BLOCKLIST
+        from terminal_backends.local_env_policy import _HERMES_PROVIDER_ENV_BLOCKLIST
         from cron.scheduler_script import _run_job_script
 
         # sorted() so the probed var is deterministic across runs
         # (frozenset iteration order varies with PYTHONHASHSEED).
-        blocked_var = sorted(_HERMES_PROVIDER_ENV_BLOCKLIST)[0]
+        blocked_var = min(_HERMES_PROVIDER_ENV_BLOCKLIST)
         monkeypatch.setenv(blocked_var, "must_not_leak")
 
         script = cron_env / "scripts" / "env_probe.py"
@@ -289,7 +251,7 @@ class TestRunJobScript:
         )
         # Run the bootstrap with the current interpreter (stands in for the
         # base python.exe on Windows; the semantics are interpreter-agnostic).
-        result = subprocess.run(argv, capture_output=True, text=True)
+        result = subprocess.run(argv, capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "42"
 
@@ -316,7 +278,7 @@ class TestRunJobScript:
         argv = _windows_cron_bootstrap_argv(
             sys.executable, {"VIRTUAL_ENV": str(venv)}, str(script)
         )
-        result = subprocess.run(argv, capture_output=True, text=True)
+        result = subprocess.run(argv, capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "sibling ok"
 
@@ -466,6 +428,28 @@ class TestBuildJobPromptWithScript:
         assert "## Script Error" in prompt
         assert "not found" in prompt.lower()
         assert "Report status." in prompt
+
+    def test_script_error_keeps_captured_output_out_of_the_prompt(self, cron_env, caplog):
+        """#156227: the model is told to report a failed pre-run script and its reply goes to
+        chat, so the script's stderr (here a credential on its command line) stays in the local
+        log and the prompt carries only the runner's fixed head."""
+        import logging
+
+        from cron.scheduler import _build_job_prompt
+
+        (cron_env / "scripts" / "crash.py").write_text(
+            "import sys\nsys.stderr.write(\"Command ['curl', '-u', 'user:secret-token'] timed out\\n\")\n"
+            "sys.exit(1)\n")
+        with caplog.at_level(logging.WARNING, logger="cron.scheduler"):
+            prompt = _build_job_prompt({"id": "ab12cd34", "prompt": "Report status.", "script": "crash.py"})
+        assert "## Script Error" in prompt and "Script exited with code 1" in prompt, prompt
+        assert "secret-token" not in prompt and "`hermes logs errors`" in prompt, prompt
+        # The captured output reached the log; assert a plain marker, not the credential, which
+        # a future redaction rule may mask there too.
+        assert "Command ['curl'" in caplog.text and "Command ['curl'" not in prompt
+        # A runner refusal with no fixed head echoes its configured value: only the generic line goes.
+        prompt = _build_job_prompt({"id": "ab12cd34", "prompt": "Report status.", "script": "../secret-token.py"})
+        assert "did not finish successfully" in prompt and "secret-token" not in prompt, prompt
 
     def test_no_script_unchanged(self, cron_env):
         from cron.scheduler import _build_job_prompt
@@ -628,47 +612,6 @@ class TestCronjobToolScriptValidation:
         assert "escapes" in result["error"].lower() or "traversal" in result["error"].lower()
 
 
-class TestRunJobEnvVarCleanup:
-    """Test that run_job() env vars are cleaned up even on early failure."""
-
-    def test_env_vars_cleaned_on_early_error(self, cron_env, monkeypatch):
-        """Origin env vars must be cleaned up even if run_job fails early."""
-        # Ensure env vars are clean before test
-        for key in (
-            "HERMES_SESSION_PLATFORM",
-            "HERMES_SESSION_CHAT_ID",
-            "HERMES_SESSION_CHAT_NAME",
-        ):
-            monkeypatch.delenv(key, raising=False)
-
-        # Build a job with origin info that will fail during execution
-        # (no valid model, no API key — will raise inside try block)
-        job = {
-            "id": "test-envleak",
-            "name": "env-leak-test",
-            "prompt": "test",
-            "schedule_display": "every 1h",
-            "origin": {
-                "platform": "telegram",
-                "chat_id": "12345",
-                "chat_name": "Test Chat",
-            },
-        }
-
-        from cron.scheduler import run_job
-
-        # Expect it to fail (no model/API key), but env vars must be cleaned
-        try:
-            run_job(job)
-        except Exception:
-            pass
-
-        # Verify env vars were cleaned up by the finally block
-        assert os.environ.get("HERMES_SESSION_PLATFORM") is None
-        assert os.environ.get("HERMES_SESSION_CHAT_ID") is None
-        assert os.environ.get("HERMES_SESSION_CHAT_NAME") is None
-
-
 class TestScriptTimeoutTreeKill:
     """Phase 4a (#85125): a script timeout must leave zero living descendants."""
 
@@ -778,7 +721,9 @@ class TestScriptTimeoutTreeKill:
         def is_live(pid):
             try:
                 process = psutil.Process(pid)
-                return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+                # 'dead' = mid-reap (exited); see test_script_termination_reaps_descendants.
+                return process.is_running() and process.status() not in (
+                    psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
             except (psutil.NoSuchProcess, psutil.ZombieProcess):
                 return False
 

@@ -13,7 +13,8 @@ RESOURCE_ENV = {
     "optional-skills": "HERMES_OPTIONAL_SKILLS",
     "plugins": "HERMES_BUNDLED_PLUGINS",
     "locales": "HERMES_BUNDLED_LOCALES",
-    "optional-mcps": "HERMES_OPTIONAL_MCPS",
+    "agent-catalog": "HERMES_BUNDLED_AGENT_CATALOG",
+    "plugin-catalog": "HERMES_BUNDLED_PLUGIN_CATALOG",
 }
 
 
@@ -80,7 +81,7 @@ class AgentInputs:
             raise ValueError("bin_dir must be one output-relative directory")
         if self.resources.keys() - RESOURCE_ENV.keys():
             raise ValueError("unknown resource names")
-        if self.frontends.keys() - {"tui", "web"}:
+        if self.frontends.keys() - {"tui", "web", "webapp"}:
             raise ValueError("unknown frontend names")
         paths = [self.project, self.code, self.python, self.site_packages, self.environment,
                  self.pm_runtime, *self.resources.values(), *self.frontends.values()]

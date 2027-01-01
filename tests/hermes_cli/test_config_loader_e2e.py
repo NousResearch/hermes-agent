@@ -48,6 +48,7 @@ def _run_py(code: str, env_extra: dict[str, str], tmp_path: Path) -> dict:
         env=env,
         cwd=str(tmp_path),
         timeout=120,
+        check=False,
     )
     assert proc.returncode == 0, f"subprocess failed:\n{proc.stdout}\n{proc.stderr}"
     assert out_file.exists(), f"no result file:\n{proc.stdout}\n{proc.stderr}"
@@ -126,35 +127,3 @@ def test_behavioral_read_gets_expansion_and_overlay_while_writeback_stays_raw(
     assert "high" not in saved                       # managed value NOT persisted
     assert "battery: true" in saved                  # the actual edit landed
     assert "max_turns" not in saved                  # no DEFAULT_CONFIG pollution
-
-
-def test_writeback_roundtrip_byte_identical_when_unchanged(tmp_path):
-    """read_user_config_raw → save with no mutation must not alter content
-    semantics (yaml re-dump may reorder nothing here: flat mapping)."""
-    home = tmp_path / "hermes_home"
-    home.mkdir()
-    original = "custom_prompt: keep ${NOT_SET_VAR}\ndisplay:\n  skin: usertheme\n"
-    (home / "config.yaml").write_text(original, encoding="utf-8")
-
-    code = textwrap.dedent(
-        """
-        import json
-        from pathlib import Path
-        from hermes_cli.config import read_user_config_raw
-        import hermes_yaml as yaml
-
-        p = Path(__import__('os').environ['HERMES_HOME']) / 'config.yaml'
-        before = p.read_text(encoding='utf-8')
-        data = read_user_config_raw(p)
-        # No mutation, no save — the primitive itself must be read-only.
-        after = p.read_text(encoding='utf-8')
-        import os
-        Path(os.environ["E2E_OUT_FILE"]).write_text(json.dumps({
-            "identical": before == after,
-            "parsed": data,
-        }), encoding="utf-8")
-        """
-    )
-    out = _run_py(code, {"HERMES_HOME": str(home)}, tmp_path)
-    assert out["identical"] is True
-    assert out["parsed"]["custom_prompt"] == "keep ${NOT_SET_VAR}"

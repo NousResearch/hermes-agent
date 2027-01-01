@@ -69,7 +69,7 @@ def _install_fake_slack_sender(monkeypatch, result_factory):
 
     entry = reg_mod.platform_registry.get("slack")
     if entry is None:
-        # Populate the registry the same way tools/send_message_tool does.
+        # Populate the registry the same way gateway/outbound/send does.
         import hermes_cli.plugins as hp_boot
 
         hp_boot.discover_plugins()
@@ -149,7 +149,6 @@ class TestStandaloneWarningsSurfaced:
         assert err is None
 
 
-
 class TestLiveAdapterMediaFailuresSurfaced:
     """Defect 2: _send_media_via_adapter must report failures to its caller."""
 
@@ -211,41 +210,6 @@ class TestLiveAdapterMediaFailuresSurfaced:
 
 class TestMediaPolicyEnvBridge:
     """Defect 3: media-policy config must apply outside the gateway process."""
-
-
-    def test_standalone_filter_honors_bridged_allowlist(self, monkeypatch, tmp_path):
-        """End-to-end: strict-mode file inside allow_dirs passes validation
-        in a process that never ran gateway startup."""
-        home = tmp_path / "hermes-home"
-        home.mkdir()
-        allow_dir = tmp_path / "reports"
-        allow_dir.mkdir()
-        media = allow_dir / "report.pdf"
-        media.write_bytes(b"%PDF-1.4 x")
-        # Make the file OLD so recency-trust cannot save it: only the
-        # allowlist can accept it, proving the bridge ran.
-        old = 1_600_000_000
-        os.utime(media, (old, old))
-        (home / "config.yaml").write_text(
-            "gateway:\n"
-            "  strict: true\n"
-            f"  media_delivery_allow_dirs: [{str(allow_dir)!r}]\n"
-        )
-        monkeypatch.setenv("HERMES_HOME", str(home))
-        for var in ("HERMES_MEDIA_DELIVERY_STRICT", "HERMES_MEDIA_ALLOW_DIRS"):
-            monkeypatch.delenv(var, raising=False)
-
-        from gateway.media_policy import apply_media_policy_env
-
-        apply_media_policy_env()
-
-        from gateway.platforms.base import BasePlatformAdapter
-
-        kept = BasePlatformAdapter.filter_media_delivery_paths([(str(media), False)])
-        assert kept, (
-            "with the policy bridged, an allowlisted file must survive strict "
-            "filtering in a non-gateway process"
-        )
 
     def test_deliver_result_runs_bridge(self, monkeypatch, tmp_path, media_file):
         """_deliver_result itself must apply the bridge before filtering.

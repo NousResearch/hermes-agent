@@ -13,13 +13,13 @@ from pm import paths
 from pm.package import InstallError
 from pm.plugin_inputs import Members, Selection
 from pm.runtime import runtime_python
-from tests.pm._range_server import RangeHandler, dl_server, url  # noqa: F401
-from tests.pm.test_runtime_wheelhouse import locked_wheelhouse  # noqa: F401
+from tests.pm._range_server import RangeHandler, dl_server, url
+from tests.pm.test_runtime_wheelhouse import locked_wheelhouse
 from tests.pm._fixtures import (
     _wheel,
-    build_worker as build_worker,
-    client as client,
-    isolated_python as isolated_python,
+    build_worker as build_worker,  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
+    client as client,  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
+    isolated_python as isolated_python,  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
 )
 
 # Spawns children with a home it builds itself; the parent's must stay real.
@@ -504,6 +504,138 @@ def test_worker_death_reports_transport_failure(client, monkeypatch, isolated_py
         client.ensure("node", explicit=True)
 
 
+@pytest.mark.parametrize("shared", [False, True], ids=["own-worker", "shared-worker"])
+def test_worker_dead_before_the_request_write_reports_transport_failure(client, monkeypatch, isolated_python, shared):
+    """A worker already gone when the request is written fails as the transport, not BrokenPipeError."""
+    marker = "import os; os._exit(7)"
+    monkeypatch.setattr(client, "runtime_command", lambda path, **kwargs: [str(isolated_python), "-I", "-c", marker])
+    real_popen = subprocess.Popen
+
+    def popen_after_worker_exit(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        if kwargs.get("stdin") is subprocess.PIPE and marker in args[0]:
+            process.wait()  # the worker's death lands before the request is written
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", popen_after_worker_exit)
+    with pytest.raises(InstallError, match="worker.*result"):
+        if shared:
+            with client.one_worker():
+                client.ensure("node", explicit=True)
+        else:
+            client.ensure("node", explicit=True)
+
+
+@pytest.fixture
+def refused_python(client, tmp_path, monkeypatch, isolated_python):
+    """A Store build: Windows refuses to start the PM Python it ships. Yields what did start, the
+    writable store, and a ``lazy(allowed)`` switch for ``security.allow_lazy_installs``."""
+    from types import SimpleNamespace
+
+    from pm import registry, runtime, user_facing
+    from pm.lock import Facts, Lockfile
+    from pm.packages import Python
+    from pm.store import current_target, tree_digest
+
+    shipped, writable = tmp_path / "payload" / "tools", tmp_path / "home" / "tools"
+    package, target, sha = Python(), current_target(), "3" * 64
+    package.verify = lambda entry, target: ""
+    monkeypatch.setitem(registry._packages, "python", package)
+    lock = Lockfile(tmp_path / "lock.json")
+    lock.set_pin("python", "test", {target: {"url": "https://test.invalid", "sha256": sha}})
+    lock.save()
+    entry = shipped / package.store_entry("test", target)
+    packaged = package.binary(entry, target)
+    packaged.parent.mkdir(parents=True)
+    packaged.write_text(f'#!/bin/sh\nexec "{isolated_python}" "$@"\n')
+    packaged.chmod(0o755)
+    Facts(shipped / "facts.json").record("python", "test", entry.name, package.env(entry, target), shipped,
+                                         target=target, artifacts=[sha], digest=tree_digest(entry))
+    site = next((isolated_python.parent.parent / "lib").glob("python*/site-packages"))
+    _current_environment(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(paths, "store_root", lambda: shipped)
+    monkeypatch.setattr(paths, "writable_store_root", lambda: writable)
+    monkeypatch.setattr(runtime, "_resident_runtime", lambda: (packaged, site))
+    monkeypatch.setattr(client, "is_runtime", lambda: False)
+    monkeypatch.setattr(user_facing, "applies", lambda: True)
+    monkeypatch.setattr(user_facing, "in_package", lambda: True)
+    real_popen, started = subprocess.Popen, []
+
+    def windows_popen(argv, *args, **kwargs):
+        if Path(argv[0]).is_relative_to(tmp_path / "payload"):
+            raise PermissionError(13, "Access is denied")
+        started.append(Path(argv[0]))
+        return real_popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", windows_popen)
+
+    def lazy(allowed):
+        monkeypatch.setattr("pm.install.lazy_installs_allowed", lambda: allowed)
+
+    return SimpleNamespace(started=started, writable=writable, lazy=lazy)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("shared", [False, True], ids=["own-worker", "shared-worker"])
+def test_a_packaged_python_windows_refuses_to_start_runs_from_its_copy(client, monkeypatch, refused_python, shared):
+    """What the user asked for makes PM's copy even with lazy installs off, a check only uses it, and
+    the check then answers instead of raising "Access is denied" (#178013)."""
+    from contextlib import nullcontext
+
+    from pm import user_facing
+    from pm.runtime import run_cli
+
+    refused_python.lazy(True)
+    assert client.venv_is_current(plugins=Members([])) is False
+    with pytest.raises(InstallError, match="hermes pm install"):
+        run_cli(["status"])
+    assert not refused_python.started and not refused_python.writable.exists()  # checks copied nothing
+
+    refused_python.lazy(False)
+    with pytest.raises(InstallError, match="lazy installs are disabled"):
+        client.sync_venv()
+    assert not refused_python.started
+
+    with client.one_worker() if shared else nullcontext():
+        with pytest.raises(InstallError, match="not in the lockfile"):  # the worker's own answer
+            client.ensure("node", explicit=True)
+        assert client.venv_is_current(plugins=Members([])) is True
+    assert refused_python.started
+    assert all(python.is_relative_to(refused_python.writable) for python in refused_python.started)
+
+    # No copy to run (not a Store build): callers see PM's own runtime missing, not an OS error.
+    monkeypatch.setattr(user_facing, "in_package", lambda: False)
+    assert client.venv_is_current(plugins=Members([])) is False
+
+
+@pytest.mark.platforms("posix")
+def test_hermes_pm_install_makes_the_copy_a_refused_python_needs(refused_python):
+    from pm.runtime import run_cli
+
+    refused_python.lazy(False)
+    assert run_cli(["install", "no-such-tool"]) == 1  # PM itself ran and answered
+    assert refused_python.started[-1].is_relative_to(refused_python.writable)
+
+
+def test_a_temporary_start_failure_is_not_a_missing_runtime(client, monkeypatch):
+    """Out of processes says nothing about the dependencies: callers get the OS error, and only a
+    missing interpreter reads as PM's runtime missing."""
+    import errno
+
+    failure: list[OSError] = [BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")]
+
+    def popen(*args, **kwargs):
+        raise failure[-1]
+
+    monkeypatch.setattr(client, "is_runtime", lambda: False)
+    monkeypatch.setattr(client, "runtime_command", lambda script, **kwargs: ["python", str(script)])
+    monkeypatch.setattr(client.subprocess, "Popen", popen)
+    with pytest.raises(BlockingIOError):
+        client.venv_is_current()
+    failure.append(FileNotFoundError(errno.ENOENT, "No such file"))
+    assert client.venv_is_current() is False
+
+
 def test_foreign_checkout_sync_uses_its_own_pm_generation(client, tmp_path, monkeypatch, isolated_python):
     from pm import venv_is_current
     from pm.environments import selected_venv, runtime_facts_path
@@ -528,6 +660,7 @@ def test_foreign_checkout_sync_uses_its_own_pm_generation(client, tmp_path, monk
     assert not runtime_facts_path(original_root).exists()
 
 
+@pytest.mark.allow_network  # locked_wheelhouse downloads real wheels from PyPI
 def test_cold_manager_build_does_not_bootstrap_a_worker(client, tmp_path, monkeypatch, locked_wheelhouse):
     import pm
 
@@ -542,7 +675,7 @@ def test_cold_manager_build_does_not_bootstrap_a_worker(client, tmp_path, monkey
     python = pm.stage_manager_runtime(python=Path(sys.executable), destination=tmp_path / "manager",
                                      project=project, wheelhouse=wheels, offline=True)
     result = subprocess.run([str(python), "-I", "-c", "import packaging, tomli_w, truststore; from ruamel.yaml import YAML"],
-                            capture_output=True, text=True, timeout=30)
+                            capture_output=True, text=True, timeout=30, check=False)
     assert result.returncode == 0, result.stderr
     with pytest.raises(FileExistsError):
         pm.stage_manager_runtime(python=Path(sys.executable), destination=python.parent.parent)
@@ -563,7 +696,7 @@ def test_worker_side_environment_reuses_and_keeps_selection_on_failed_tool(clien
     assert environment_python("proof", root=root) is None
     executable = client.ensure_python_tool("proof", requirements, "side-proof", root=root, explicit=True)
     assert python_tool("proof", "side-proof", root=root) == executable
-    result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30)
+    result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30, check=False)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "real side dependency"
     selected = environment_python("proof", root=root)
@@ -599,9 +732,55 @@ def test_unknown_worker_operation_is_not_dispatched(client, monkeypatch, tmp_pat
         worker = Path(client.__file__).with_name("worker.py")
         result = subprocess.run(client.runtime_command(worker), input=json.dumps(request) + "\n",
                                 capture_output=True, text=True, encoding="utf-8", timeout=30,
-                                env=client.runtime_environment())
+                                env=client.runtime_environment(), check=False)
         assert result.returncode == 0, result.stderr
         response = json.loads(result.stdout)
         assert response["error"]["type"] == "KeyError", response
         assert operation in response["error"]["message"]
     assert not paths.facts_path().exists()
+
+
+def test_one_worker_replaces_a_dead_worker_and_a_concurrent_request_gets_its_own(client, tmp_path, monkeypatch,
+                                                                                isolated_python):
+    """Inside ``one_worker()`` requests share a worker; one that dies mid-request is replaced for the next, and a
+    request made while the shared worker is busy (another thread in the same block) runs in a worker of its own."""
+    import contextvars
+    import threading
+    import time
+    from tests.pm._fixtures import worker_toolchain
+
+    worker_toolchain(client, monkeypatch, isolated_python,
+        "import os, time\nfrom pm import build_operations\n"
+        "def probe(cache, ci=False):\n"
+        "    if cache.endswith('die'):\n        os._exit(3)\n"
+        "    if cache.endswith('hold'):\n"
+        "        open(cache + '.started', 'w').close()\n"
+        "        while not os.path.exists(cache + '.go'):\n            time.sleep(0.01)\n"
+        "    return os.getpid()\n"
+        "build_operations.prune_cache = probe\n")
+    monkeypatch.setattr(client, "is_runtime", lambda: False)
+
+    def worker_pid(name):
+        return client._python_operation("prune_cache", {"cache": tmp_path / name})
+
+    with client.one_worker():
+        first = worker_pid("a")
+        assert worker_pid("b") == first, "a second request started a new worker"
+        with pytest.raises(InstallError, match="without a result"):
+            worker_pid("die")
+        replacement = worker_pid("c")
+        assert replacement != first
+
+        held: list = []
+        busy = threading.Thread(target=contextvars.copy_context().run, args=(lambda: held.append(worker_pid("hold")),))
+        busy.start()
+        deadline = time.monotonic() + 30
+        while not (tmp_path / "hold.started").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert (tmp_path / "hold.started").exists(), "the held request never reached the shared worker"
+        concurrent = worker_pid("d")
+        (tmp_path / "hold.go").touch()
+        busy.join(timeout=30)
+
+    assert held == [replacement], "the held request did not run in the shared worker"
+    assert concurrent not in (first, replacement), "a request ran in a worker busy with another"

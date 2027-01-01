@@ -1,0 +1,51 @@
+name: ceo-pack
+title: CEO Pack
+repo: https://github.com/tradersurfer/ceo-pack
+sha: 3236a4672eb75ea840dcea33b9bfbfe37647bb0c
+description: "CEO Pack gives you an AI C-suite inside Hermes. You say what your business needs in plain words, and the pack turns it into a plan — it works out which seat should own each job (money, legal, marketing, tech, operations, or the chief of staff), assigns it, and checks the work before calling it done. Anything big, priced, or hard to undo stops and asks for your approval first, so you stay the boss. v0.6 adds a chat bar to talk to any seat while you watch the work (messages become tasks on the board), a choice between one agent for every job or one agent per seat, one switch to turn CEO Pack on or off for the whole team, a compact dashboard, the same page on Hermes Desktop, and a safety check on agent tool calls that is warn-only for now (it flags risky actions, it does not block them yet). Every answer is ELI5 — plain words a business owner can follow. For developers — stdlib-only, no network calls and no model calls of its own. The plugin routes and verifies work on your Hermes model, suggests a free model by default, and keeps every task, decision, and run in one local registry in the active Hermes profile; only if you pick one agent per seat does it move to a registry in the root Hermes home shared by your seat profiles (your current registry is copied there once, on that choice). Type 1 approval is owner-only: there is no model-callable approval tool, and you approve from the dashboard or with /task-approve. Disclosure — the ceo_pack delegation mode can route a seat's subagents to another Hermes profile you pick, which then runs with that profile's credentials, skills and terminal settings, and saving a delegation mode writes delegation settings to config.yaml. In one-agent-per-seat mode, setup links your existing Hermes profiles to seats; it creates a new profile only when you explicitly pick Create, and copies nothing into it unless you tick the option to share your API keys and model (never your logins — OAuth logins are never copied). A seat with no choice stays unbound. CEO Pack never installs itself into other profiles or changes their config: Get connected on the dashboard shows the Hermes commands for you to run for each seat profile (hermes -p <profile> plugins install … --ref <sha> --enable, then hermes -p <profile> config set plugins.entries.ceo-pack.allow_gateway_injection true so its slash commands can start a reply) and ticks each one off as it appears. Type 1 tasks can only be approved by you from the dashboard or with /task-approve."
+maintainer: tradersurfer93
+tier: community
+category: tools
+requires_hermes: ">=0.23.2"
+docs_url: https://github.com/tradersurfer/ceo-pack/blob/3236a4672eb75ea840dcea33b9bfbfe37647bb0c/README.md
+image: https://raw.githubusercontent.com/tradersurfer/ceo-pack/3236a4672eb75ea840dcea33b9bfbfe37647bb0c/assets/ceo-pack-cover-v060.png
+screenshots:
+  - https://raw.githubusercontent.com/tradersurfer/ceo-pack/3236a4672eb75ea840dcea33b9bfbfe37647bb0c/assets/readme/ceo-pack-dashboard-org.png
+  - https://raw.githubusercontent.com/tradersurfer/ceo-pack/3236a4672eb75ea840dcea33b9bfbfe37647bb0c/assets/readme/ceo-pack-dashboard-board.png
+readme: true
+platforms: []
+known_issues:
+  - "Type 1 approval is owner-only: approve from the dashboard approval center or with /task-approve; the agent has no approval tool, and ceo_task_assign refuses an unapproved Type 1 task."
+  - "The safety check on agent tool calls is warn-only in v0.6.x: it flags risky actions and records them, it does not block them yet."
+  - "Plugins are per-profile: in one-agent-per-seat mode, run the commands Get connected shows on the dashboard so each seat's profile has CEO Pack (CEO Pack does not install itself there). The commands pin the commit you run; run them again after you update."
+  - The Desktop page needs a full Desktop app restart after updating (the shell syncs the desktop file at startup, not on reload); the gateway must also restart for live seat times.
+  - ceo_assign does not track duplicates.
+version: "0.6.1"
+capabilities:
+  provides_tools:
+    - ceo_brief
+    - ceo_assign
+    - ceo_decision_log
+    - ceo_route
+    - q4_closeout_checklist
+    - ceo_orchestrate
+    - ceo_choose_model
+    - ceo_tool_call
+    - ceo_verify
+    - ceo_closeout_checklist
+    - ceo_daily_check
+    - ceo_performance_check
+    - ceo_status_check
+    - ceo_roster
+    - ceo_task_create
+    - ceo_task_status
+    - ceo_task_list
+    - ceo_task_assign
+    - ceo_task_complete
+    - ceo_run_create
+    - ceo_run_status
+  provides_hooks:
+    - post_tool_call
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

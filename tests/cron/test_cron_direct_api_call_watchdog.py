@@ -26,13 +26,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-sys.modules.setdefault("fire", types.SimpleNamespace(Fire=lambda *a, **k: None))
-sys.modules.setdefault("firecrawl", types.SimpleNamespace(Firecrawl=object))
-sys.modules.setdefault("fal_client", types.SimpleNamespace())
 
 import run_agent
 
-import agent.chat_completion_helpers as chat_completion_helpers
+from agent import chat_completion_helpers
 from agent.chat_completion_helpers import direct_api_call
 
 

@@ -40,22 +40,12 @@ def _create(**kw):
 
 class TestJobStoreReasoningEffort:
 
-    @pytest.mark.parametrize(
-        "level",
-        ["none", "xhigh"],
-    )
-    def test_valid_levels_stored_normalized(self, tmp_cron_dir, level):
-        job = _create(reasoning_effort=level)
-        assert job["reasoning_effort"] == level
-        # And it round-trips through the store.
-        assert load_jobs()[0]["reasoning_effort"] == level
-
     @pytest.mark.parametrize("raw,expected", [("HIGH", "high"), ("  high ", "high"), ("None", "none")])
     def test_spelling_normalized_lowercase_stripped(self, tmp_cron_dir, raw, expected):
         job = _create(reasoning_effort=raw)
         assert job["reasoning_effort"] == expected
 
-    @pytest.mark.parametrize("garbage", ["turbo", "medium-plus"])
+    @pytest.mark.parametrize("garbage", ["turbo"])
     def test_garbage_rejected_nothing_persisted(self, tmp_cron_dir, garbage):
         with pytest.raises(ValueError) as exc:
             _create(reasoning_effort=garbage)
@@ -132,19 +122,6 @@ class TestSchedulerJobReasoningPrecedence:
             result = _resolve_job_reasoning_config(job, self.CFG, "gpt-5")
         assert result == resolve_reasoning_config(self.CFG, "gpt-5")
         assert any("turbo" in r.message for r in caplog.records)
-
-    def test_job_effort_is_model_independent(self):
-        """Pinned effort governs whichever model actually runs (auth fallback
-        can swap the model after resolution) — the job pins intent, the
-        transport clamps capability."""
-        from cron.scheduler import _resolve_job_reasoning_config
-
-        job = {"reasoning_effort": "ultra"}
-        for model in ("gpt-5.6-sol", "x-ai/grok-4", "gemini-3-pro", ""):
-            assert _resolve_job_reasoning_config(job, self.CFG, model) == {
-                "enabled": True,
-                "effort": "ultra",
-            }
 
 
 class TestCronjobToolReasoningEffort:

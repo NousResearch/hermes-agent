@@ -5,6 +5,7 @@ import { createReadStream } from 'node:fs'
 import fs from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
+import { Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import zlib from 'node:zlib'
@@ -167,6 +168,25 @@ export async function downloadAgent(
 export const downloadedBytes = (directory: string, release: AgentRelease) =>
   sizeOf(path.join(directory, archiveName(release)))
 
+/** tar can exit before its input is closed, which a pipeline straight into it reports as a failure. */
+function feedTar(stdin: Writable): Writable {
+  stdin.on('error', () => undefined)
+
+  return new Writable({
+    write(chunk, _encoding, done) {
+      if (stdin.destroyed) {
+        done()
+      } else {
+        stdin.write(chunk, () => done())
+      }
+    },
+    final(done) {
+      stdin.end()
+      done()
+    }
+  })
+}
+
 /** Decompressed here because many systems have tar but no zstd. */
 export async function unpackAgent(archive: string, into: string): Promise<void> {
   const tar = spawn('tar', ['-xf', '-', '--no-same-owner', '-C', into], { stdio: ['pipe', 'ignore', 'pipe'] })
@@ -179,7 +199,7 @@ export async function unpackAgent(archive: string, into: string): Promise<void> 
   })
 
   const [fed, code] = await Promise.allSettled([
-    pipeline(createReadStream(archive), zlib.createZstdDecompress(), tar.stdin),
+    pipeline(createReadStream(archive), zlib.createZstdDecompress(), feedTar(tar.stdin)),
     exited
   ])
 
@@ -194,8 +214,7 @@ export async function unpackAgent(archive: string, into: string): Promise<void> 
     )
   }
 
-  // tar may stop reading at the end-of-archive marker.
-  if (fed.status === 'rejected' && (fed.reason as NodeJS.ErrnoException).code !== 'EPIPE') {
+  if (fed.status === 'rejected') {
     throw new LocalAgentFailure('verify', `The download could not be unpacked: ${String(fed.reason)}`)
   }
 }

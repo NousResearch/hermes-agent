@@ -4,7 +4,8 @@ WG: modelcontextprotocol/experimental-ext-triggers-events ``docs/design-sketch-p
 Opt-in per server (``mcp_servers.<name>.events: true``): the SDK drops the server's ``events``
 capability while parsing, so it cannot gate these tools the way ``resources``/``prompts`` do. Each
 subscription is a dynamic webhook route (``webhook_subscriptions.json``) with an ``mcp_event`` block
-(server, event name, arguments); its grant and replay cursor live in ``mcp_event_subscriptions.json``.
+(server, event name, arguments). Routes and callback configuration belong to the listener host;
+its grant and replay cursor stay in the subscribing profile's ``mcp_event_subscriptions.json``.
 The gateway's webhook adapter receives the deliveries (``gateway/platforms/webhook_mcp_events.py``) and
 the server task keeps every route's subscription alive with :func:`run_refresh_loop`. Delivery modes
 ``poll`` and ``push`` are not implemented.
@@ -22,6 +23,8 @@ import time
 from datetime import datetime
 from typing import Any, Optional
 
+from hermes_constants import get_hermes_home, get_routing_process_hermes_home, profile_name_for_home
+from tui_gateway.launch_profile_policy import launch_profile_runtime_scope
 from tools.mcp.models import _parse_boolish
 from tools.mcp.models import _check_call_admission
 from tools.registry import tool_error
@@ -45,8 +48,28 @@ def events_enabled(config: dict) -> bool:
     return _parse_boolish((config or {}).get("events"), default=False)
 
 
+def _subscription_profile() -> str:
+    if get_hermes_home().resolve() == get_routing_process_hermes_home().resolve():
+        return "default"
+    profile = profile_name_for_home(get_hermes_home())
+    if profile is None:
+        raise ValueError("MCP event subscriptions need a canonical served profile")
+    return profile
+
+
+def _listener_scope():
+    host = get_routing_process_hermes_home()
+    if get_hermes_home().resolve() == host.resolve():
+        return contextlib.nullcontext()
+    return launch_profile_runtime_scope(host)
+
+
 def _route_name(server_name: str, name: str, arguments: dict) -> str:
-    digest = hashlib.sha256(json.dumps([server_name, name, arguments], sort_keys=True).encode()).hexdigest()
+    identity = [server_name, name, arguments]
+    profile = _subscription_profile()
+    if profile != "default":
+        identity.append(profile)
+    digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     return f"mcp-{_ROUTE_SLUG_RE.sub('-', server_name.lower()).strip('-')[:32]}-{digest[:12]}"
 
 
@@ -60,14 +83,16 @@ def _callback_base() -> Optional[str]:
     """The HTTPS origin servers POST to: ``platforms.webhook.extra.public_url`` (servers reject
     non-https callbacks, and the listener itself is plain HTTP on port 8644 behind it)."""
     from hermes_cli.webhook import _get_webhook_config
-    webhook = _get_webhook_config()
+    with _listener_scope():
+        webhook = _get_webhook_config()
     url = (webhook.get("extra") or {}).get("public_url") or webhook.get("public_url") or ""
     url = url.strip().rstrip("/") if isinstance(url, str) else ""
     return url if url.startswith("https://") else None
 
 
-def _callback_url(url_base: str, route_name: str) -> str:
-    return f"{url_base}/webhooks/{route_name}"
+def _callback_url(url_base: str, route_name: str, profile: str = "default") -> str:
+    prefix = "" if profile == "default" else f"/p/{profile}"
+    return f"{url_base}{prefix}/webhooks/{route_name}"
 
 
 def _server_routes(subscriptions: dict, server_name: str) -> dict[str, dict]:
@@ -99,7 +124,7 @@ def _mcp_error(exc: BaseException) -> Optional[dict]:
 def _subscribe_params(route_name: str, route: dict, url_base: str, state: dict) -> dict:
     event = route["mcp_event"]
     params = {"name": event["name"], "arguments": event["arguments"],
-              "delivery": {"mode": "webhook", "url": _callback_url(url_base, route_name), "secret": route["secret"]},
+              "delivery": {"mode": "webhook", "url": _callback_url(url_base, route_name, route.get("profile", "default")), "secret": route["secret"]},
               "ttlMs": event.get("ttl_ms", _DEFAULT_TTL_MS)}
     if state.get("cursor"):
         params["cursor"] = state["cursor"]
@@ -126,11 +151,17 @@ def _mutate_state(mutate, *, route_must_exist: Optional[str] = None) -> Any:
     and None is returned when that route is gone."""
     from hermes_cli.webhook import _load_subscriptions_unlocked, _subscriptions_lock
     from utils import atomic_json_write
-    with _subscriptions_lock():
-        if route_must_exist is not None:
-            route = _load_subscriptions_unlocked().get(route_must_exist)
-            if not (isinstance(route, dict) and isinstance(route.get("mcp_event"), dict)):
-                return None
+    profile = _subscription_profile()
+    with contextlib.ExitStack() as locks:
+        with _listener_scope():
+            locks.enter_context(_subscriptions_lock())
+            if route_must_exist is not None:
+                route = _load_subscriptions_unlocked().get(route_must_exist)
+                if not (isinstance(route, dict) and isinstance(route.get("mcp_event"), dict)
+                        and route.get("profile", "default") == profile):
+                    return None
+        # Keep the host route lock while writing the subscriber's state: a late grant
+        # must not resurrect state after an unsubscribe removed the shared route.
         state = _load_state()
         result = mutate(state)
         atomic_json_write(_state_path(), state, mode=0o600)
@@ -182,19 +213,31 @@ def _refresh_due_at(state: dict) -> float:
 def _write_route(route_name: str, route: Optional[dict]) -> None:
     from hermes_cli.webhook import _mutate_subscriptions
 
+    profile = _subscription_profile()
+
     def mutate(subscriptions: dict) -> None:
+        current = subscriptions.get(route_name)
+        if isinstance(current, dict) and current.get("profile", "default") != profile:
+            raise ValueError("Cannot change another profile's MCP event route")
         if route is None:
             subscriptions.pop(route_name, None)
-        else:
+        elif route.get("profile", "default") == profile:
             subscriptions[route_name] = route
-    _mutate_subscriptions(mutate)
+        else:
+            raise ValueError("MCP event route must belong to the subscribing profile")
+    with _listener_scope():
+        _mutate_subscriptions(mutate)
     if route is None:
         drop_state(route_name)
 
 
 def _load_routes(server_name: str) -> dict[str, dict]:
     from hermes_cli.webhook import _load_subscriptions
-    return _server_routes(_load_subscriptions(), server_name)
+    profile = _subscription_profile()
+    with _listener_scope():
+        subscriptions = _load_subscriptions()
+    return {name: route for name, route in _server_routes(subscriptions, server_name).items()
+            if route.get("profile", "default") == profile}
 
 
 async def _subscribe_route(session, route_name: str, route: dict, url_base: str) -> Optional[dict]:
@@ -339,7 +382,7 @@ async def _subscribe_event(session, args: dict, server_name: str) -> dict:
         "description": f"MCP event {args['name']} from {server_name}",
         "secret": (existing or {}).get("secret") or _new_secret(),
         "prompt": _event_prompt(server_name, args["name"], args.get("instructions") or ""),
-        "deliver": args.get("deliver") or "log", "profile": "default",
+        "deliver": args.get("deliver") or "log", "profile": _subscription_profile(),
         **({"deliver_extra": deliver_extra} if deliver_extra else {}),
         "created_at": (existing or {}).get("created_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "mcp_event": {"server": server_name, "name": args["name"], "arguments": arguments}}
@@ -375,7 +418,7 @@ async def _unsubscribe_event(session, args: dict, server_name: str) -> dict:
     if route is None:
         return {"error": f"No subscription to '{args['name']}' with these arguments on '{server_name}'"}
     state = (await asyncio.to_thread(_load_state)).get(route_name, {})
-    url = state.get("url") or _callback_url(_callback_base() or "", route_name)
+    url = state.get("url") or _callback_url(_callback_base() or "", route_name, route.get("profile", "default"))
     try:
         await _send(session, "events/unsubscribe",
                     {"name": args["name"], "arguments": arguments, "delivery": {"url": url}})

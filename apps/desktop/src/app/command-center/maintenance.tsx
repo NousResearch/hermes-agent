@@ -23,6 +23,7 @@ import {
 } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { AlertCircle } from '@/lib/icons'
+import { formatDateTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { upsertDesktopActionTask } from '@/store/activity'
 import { confirm } from '@/store/confirm'
@@ -75,7 +76,7 @@ function useBackupGate() {
 }
 
 export function MaintenancePanel() {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const mm = t.commandCenter.maintenance
   const backup = useBackupGate()
 
@@ -327,7 +328,9 @@ export function MaintenancePanel() {
               <div className="mt-0.5 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
                 {mm.curatorDesc}
                 {' · '}
-                {curator.last_run_at ? mm.curatorLastRun(curator.last_run_at) : mm.curatorNeverRan}
+                {curator.last_run_at
+                  ? mm.curatorLastRun(formatDateTime(new Date(curator.last_run_at), locale))
+                  : mm.curatorNeverRan}
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">

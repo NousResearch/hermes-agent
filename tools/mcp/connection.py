@@ -14,6 +14,7 @@ import time
 from collections import deque
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 from uuid import uuid4
 
@@ -177,6 +178,7 @@ class MCPServerTask:
         self._auth_park: Optional[tuple] = None
         self._header_auth_park: Optional[str] = None
         self._sends_header_credentials = False
+        self._oauth_token_file: Optional[Path] = None
         self._resolved_identity: Optional[str] = None
         self._single_instance: bool = False
         self._parked_probe_failures: int = 0
@@ -1293,7 +1295,10 @@ class MCPServerTask:
             return None
         try:
             from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- keep OAuth coordinator lazy
-            return get_manager().get_or_build_provider(self.name, url, config.get("oauth"), headers)
+            provider = get_manager().get_or_build_provider(self.name, url, config.get("oauth"), headers)
+            storage = provider._hermes_storage() if provider is not None else None
+            self._oauth_token_file = storage._tokens_path() if storage is not None else None
+            return provider
         except Exception as exc:
             logger.warning("MCP OAuth setup failed for '%s': %s", self.name, exc)
             raise

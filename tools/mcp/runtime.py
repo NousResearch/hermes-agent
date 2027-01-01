@@ -621,7 +621,7 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
             for server, result in zip(servers_snapshot, results):
                 if isinstance(result, Exception):
                     logger.debug("Error closing MCP server '%s': %s", server.name, result)
-            await settle_refreshes({server.name for server in servers_snapshot})
+            await settle_refreshes({server._oauth_token_file for server in servers_snapshot})
             with _store.lock:
                 for key in selected:
                     _store.servers.pop(key, None)

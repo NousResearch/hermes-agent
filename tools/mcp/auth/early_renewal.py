@@ -35,9 +35,10 @@ class EarlyRenewal:
 
     def on_request(self, provider: Any) -> None:
         """Called with the sign-in settled, as *provider* sends a resource request."""
-        if _KEEPALIVE_PROBE.get() and (self.task is None or self.task.done()):
+        storage = provider._hermes_storage()
+        if storage is not None and _KEEPALIVE_PROBE.get() and (self.task is None or self.task.done()):
             self.task = asyncio.create_task(self._renew(provider))
-            track_refresh(self.task, provider._hermes_server_name)
+            track_refresh(self.task, storage)
 
     async def _renew(self, provider: Any) -> None:
         from pydantic import ValidationError  # health: allow PLC0415 -- loads with the mcp SDK

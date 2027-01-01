@@ -9,7 +9,7 @@ import pytest
 
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, RunningFakeOAuthServer, get_server_entry, reset_mcp_state
 from tests.tools.mcp.test_mcp_oauth_refresh_outage import _SignedIn
-from tools.mcp.auth import coordinator, login_device, refresh, suppress_interactive_oauth
+from tools.mcp.auth import HermesTokenStorage, coordinator, login_device, refresh, suppress_interactive_oauth
 from tools.mcp.connection import sdk_httpx
 from tools.mcp.manager import register_mcp_servers
 from tools.mcp.models import get_runtime_store
@@ -89,7 +89,7 @@ def test_refresh_in_flight(hermes_home, monkeypatch, caplog, leave):
                 async with signed_in.provider.context.lock:
                     pass
         if leave == 'save_error':
-            await refresh.settle_refreshes({'srv'})  # the refresh outlives its caller and reports the failure itself
+            await refresh.settle_refreshes({signed_in.storage._tokens_path()})  # the refresh outlives its caller and reports the failure itself
             assert 'OSError' in caplog.text and 'was not saved' in caplog.text
             assert 'private-test-detail' not in caplog.text
             return
@@ -160,3 +160,18 @@ def test_reload_during_stalled_refresh(hermes_home, monkeypatch, names):
             assert asyncio.run_coroutine_threadsafe(new.session.list_tools(), store.loop).result(3).tools
         finally:
             pending.cancel()
+
+
+def test_stopping_a_server_leaves_the_refresh_of_another_profiles_namesake(tmp_path, monkeypatch):
+    monkeypatch.setattr(refresh, '_SHUTDOWN_GRACE_SECONDS', 0.05)
+
+    async def run():
+        files = [HermesTokenStorage('srv', hermes_home=tmp_path / profile) for profile in ('a', 'b')]
+        tasks = [asyncio.create_task(asyncio.Event().wait()) for _ in files]
+        for task, storage in zip(tasks, files):
+            refresh.track_refresh(task, storage)
+        await refresh.settle_refreshes({files[0]._tokens_path(), None})
+        assert [task.cancelled() for task in tasks] == [True, False]
+        tasks[1].cancel()
+
+    asyncio.run(run())

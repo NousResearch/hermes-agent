@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+from pathlib import Path
 from typing import Any
 
 from tools.mcp.auth.storage import release_refresh_fence
@@ -21,12 +22,12 @@ LATE_ANSWER_SECONDS = 120.0
 # Server shutdown can spend 10s waiting for its task before cancelling it.
 # Leave cleanup time inside the 15s reload budget, even for a silent issuer.
 _SHUTDOWN_GRACE_SECONDS = 3.0
-_active: dict[asyncio.Task, str] = {}
+_active: dict[asyncio.Task, Path] = {}
 
 
-def track_refresh(task: asyncio.Task, server_name: str) -> None:
-    """Keep *task* referenced, and known to shutdown, until it ends."""
-    _active[task] = server_name
+def track_refresh(task: asyncio.Task, storage: Any) -> None:
+    """Keep *task*, which refreshes the sign-in in *storage*, referenced and known to shutdown until it ends."""
+    _active[task] = storage._tokens_path()
     task.add_done_callback(lambda done: _active.pop(done, None))
 
 
@@ -34,11 +35,12 @@ def is_refresh_exchange(task: asyncio.Task) -> bool:
     return task in _active
 
 
-async def settle_refreshes(server_names: set[str]) -> None:
+async def settle_refreshes(token_files: set[Path | None]) -> None:
     """Give the refreshes of servers being shut down a moment to end, then stop them: a server added again must
-    not find its sign-in locked by a token endpoint that says nothing."""
+    not find its sign-in locked by a token endpoint that says nothing. Keyed by the token file, because another
+    profile may have a server of the same name."""
     loop = asyncio.get_running_loop()
-    tasks = [task for task, name in list(_active.items()) if name in server_names and task.get_loop() is loop]
+    tasks = [task for task, path in list(_active.items()) if path in token_files and task.get_loop() is loop]
     if tasks:
         _, stalled = await asyncio.wait(tasks, timeout=_SHUTDOWN_GRACE_SECONDS)
         for task in stalled:
@@ -118,7 +120,7 @@ async def finish_refresh(provider, new_client, request, inner, timeout):
             await save_late(task.result())
 
     task = asyncio.create_task(run())
-    track_refresh(task, provider._hermes_server_name)
+    track_refresh(task, storage)
     try:
         answered, _ = await asyncio.wait({task}, timeout=timeout)
     except asyncio.CancelledError:

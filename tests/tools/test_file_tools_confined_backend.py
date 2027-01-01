@@ -15,6 +15,7 @@ import pytest
 
 from tools import terminal_tool
 from terminal_backends.local import LocalEnvironment
+from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.tool import clear_file_ops_cache
 from tools.registry import registry
 
@@ -107,3 +108,53 @@ def test_host_backend_keeps_the_host_fast_path(mounted):
     assert "error" not in written, written
     assert (view / "b.txt").read_text(encoding="utf-8") == "gamma\n"
     assert not (real / "b.txt").exists()
+
+
+@pytest.mark.parametrize("backend", ["ssh", "docker"])
+def test_relative_patch_headers_are_judged_where_the_backend_writes(tmp_path, monkeypatch, backend):
+    """A relative V4A header names a file in the session's directory on the backend. The write guards
+    must judge that file, as they do for write_file, not one in the Hermes process's own directory.
+    HERMES_WRITE_SAFE_ROOT names folders of this host, so it does not start to refuse such a header."""
+    home, elsewhere = tmp_path / "home", tmp_path / "elsewhere"
+    (home / ".ssh").mkdir(parents=True)
+    elsewhere.mkdir()
+    keys = home / ".ssh" / "authorized_keys"
+    keys.write_text("mine\n", encoding="utf-8")
+    (home / "old.txt").write_text("one\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    monkeypatch.setenv("TERMINAL_CWD", str(home))
+    monkeypatch.setenv("HERMES_WRITE_SAFE_ROOT", str(elsewhere))
+    task = f"relative-{backend}"
+    env = _ConfinedEnv(str(home), str(home))
+    env.env_type, env._remote_home, env._remote_home_detected = backend, str(home), True
+    monkeypatch.setattr(terminal_tool, "_session_cwd", {})
+    terminal_tool.record_session_cwd(task, str(home))
+    monkeypatch.setitem(terminal_tool._active_environments, terminal_tool._resolve_container_task_id(task), env)
+
+    def patch(body):
+        return _dispatch("patch", task, patch=f"*** Begin Patch\n{body}\n*** End Patch")
+
+    try:
+        for body in ("*** Add File: .ssh/id_rsa\n+x",
+                     "*** Update File: .ssh/authorized_keys\n@@\n-mine\n+x",
+                     "*** Delete File: .ssh/authorized_keys",
+                     "*** Move File: old.txt -> .ssh/id_rsa",
+                     "*** Add File: first.txt\n+x\n*** Add File: .ssh/id_rsa\n+x"):
+            result = patch(body)
+            assert "protected system/credential file" in result.get("error", ""), (body, result)
+        assert [p.name for p in keys.parent.iterdir()] == ["authorized_keys"]
+        assert keys.read_text(encoding="utf-8") == "mine\n"
+        assert not (home / "first.txt").exists(), "a refused patch applied its first operation"
+        ops = ShellFileOperations(env)
+        assert "protected" in (ops.write_file(".ssh/id_rsa", "x").error or "")
+        assert (ops.patch_replace(".ssh/authorized_keys", "mine", "x").error or "").startswith("Write denied")
+
+        for body in ("*** Update File: old.txt\n@@\n-one\n+two", "*** Move File: old.txt -> new.txt"):
+            assert not patch(body).get("error"), body
+        assert (home / "new.txt").read_text(encoding="utf-8") == "two\n"
+        assert not list(elsewhere.iterdir())
+    finally:
+        clear_file_ops_cache()
+        env.cleanup()

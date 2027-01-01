@@ -20,11 +20,12 @@ import re
 import unicodedata
 from collections.abc import Callable
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from approval import preapproved
 from agent.file_safety import (
-    deny_key, get_nt_namespace_error, get_write_denied_error, is_pseudo_filesystem_write_path, write_approval_key)
+    _classify_write_denial, deny_key, get_nt_namespace_error, get_write_denied_error, is_pseudo_filesystem_write_path,
+    write_approval_key)
 from agent.redact import redact_approval_display
 from hermes_constants import get_hermes_home, named_profile_home
 from tools.builtin.files import state as file_state
@@ -118,6 +119,22 @@ def _writes_host_filesystem(task_id: str) -> bool:
     probing the same string here would judge an unrelated host file."""
     from terminal_backends.hosted_scope import hosted_scope
     return hosted_scope() is None and _terminal_env_type_for_task(task_id) == "local"
+
+
+def backend_write_denied(shell, path: str, *, verb: str = "Write", entry: bool = False) -> str | None:
+    """``get_write_denied_error`` for a *path* that is about to go to *shell*'s backend, ``~`` expanded.
+
+    The backend opens a relative path in its own working directory, but the denylist would place it in
+    this process's, so ``.ssh/authorized_keys`` was written while the shell was in the home folder. It is
+    judged in the backend's directory too, for protected files only: HERMES_WRITE_SAFE_ROOT names folders
+    of this host, and applying it to the backend's directory would refuse edits that work today."""
+    denied = get_write_denied_error(path, verb=verb, entry=entry)
+    if denied or not path or path.startswith(("~", "/")) or PureWindowsPath(path).is_absolute():
+        return denied
+    target = shell.expand_path(os.path.join(shell.cwd, path))
+    if _classify_write_denial(target, entry=entry) in (None, "safe_root"):
+        return None
+    return get_write_denied_error(target, verb=verb, entry=entry)
 
 
 def _same_existing_file(path: str, other: str) -> bool:

@@ -28,13 +28,13 @@ from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, m
 from tools import results as _results
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.binary import has_binary_extension, is_columnar_data
-from agent.file_safety import get_write_denied_error
 from agent.redaction.cut import CONTEXT_CHARS, CUT_LINE_MARK
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult, past_eof_note,
     _UTF8_BOM, _decode_utf16_bom, _detect_line_ending, _has_bom, _normalize_line_endings,
     _strip_bom, _strip_terminal_fence_leaks, _utf16_bom_encoding, filename_match_key, normalize_read_pagination,
     page_chunks, settle_tail, similar_names, skip_dense_prefix, tail_offset, tail_start)
+from tools.builtin.files.guards import backend_write_denied
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.masks import shown_diff
 from tools.builtin.files.search import Searcher, _bundled_rg
@@ -1566,7 +1566,7 @@ class ShellFileOperations(FileOperations):
         """Why deleting or moving the directory entry ``path`` is refused, or None. An entry operation removes
         the entry itself (a symlink, not its target), so the guards vet the entry as well as the target it
         resolves to. V4A validation calls this too, so a refused entry fails the patch before anything applies."""
-        return get_write_denied_error(self._expand_path(path), verb=verb, entry=True)
+        return backend_write_denied(self.shell, self._expand_path(path), verb=verb, entry=True)
 
     def delete_file(self, path: str) -> WriteResult:
         """Delete a single file (directories rejected) via the backend's ``python -c``
@@ -1817,7 +1817,7 @@ class ShellFileOperations(FileOperations):
         """
         started = time.monotonic()
         path = self._expand_path(path)
-        denied = get_write_denied_error(path)
+        denied = backend_write_denied(self.shell, path)
         if denied:
             return WriteResult(error=denied)
         refused = self._reject_unencodable(path, content)
@@ -1930,7 +1930,7 @@ class ShellFileOperations(FileOperations):
         """Replace text in a file using fuzzy matching (``old_string`` must be
         unique unless ``replace_all``). Returns a PatchResult with diff + lint."""
         path = self._expand_path(path)
-        denied = get_write_denied_error(path)
+        denied = backend_write_denied(self.shell, path)
         if denied:
             return PatchResult(error=denied)
         data, failed = self._read_exact_bytes(path)
@@ -1980,7 +1980,7 @@ class ShellFileOperations(FileOperations):
         # the apply loop writes in order, so a later refusal would leave earlier edits on disk.
         for op in operations:
             if op.operation in (OperationType.ADD, OperationType.UPDATE):
-                if denied := get_write_denied_error(self._expand_path(op.file_path)):
+                if denied := backend_write_denied(self.shell, self._expand_path(op.file_path)):
                     return PatchResult(error=denied)
         return apply_v4a_operations(operations, self)
 

@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 _PLUGIN_MODULE_PREFIXES = ("plugins.model_providers", "_hermes_user_provider")
-_TABLES = ("_REGISTRY", "_ALIASES", "_SOURCES", "_BUNDLED")
+_TABLES = ("_REGISTRY", "_ALIASES", "_SOURCES", "_BUNDLED", "_BUNDLED_FOLDERS")
 
 
 def _plugin_modules() -> dict[str, ModuleType]:

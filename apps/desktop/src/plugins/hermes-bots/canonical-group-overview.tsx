@@ -26,6 +26,7 @@ import { type GroupMethods, offersGroupMethod } from './canonical-group-capabili
 import type { CanonicalGroupEvent } from './canonical-group-history'
 import { type CanonicalGroupLabels, useCanonicalGroupLabels } from './canonical-group-labels'
 import { isWholeLog } from './canonical-group-log'
+import { useShownMembers } from './canonical-group-names'
 import { peerMemberStates } from './canonical-group-peers'
 import type {
   CanonicalGroupBinding,
@@ -42,6 +43,7 @@ export interface ActiveGroupOverview {
   key: string
   /** Main-tab workspace pane id when mounted as a main tab, omitted for in-panel fallback. */
   paneId?: string
+  workspace?: sdk.OverviewContribution['workspace']
   binding: CanonicalGroupBinding
   room: CanonicalRoom
   context?: CanonicalRoomContext | null
@@ -71,6 +73,7 @@ export function publishGroupOverview(entry: ActiveGroupOverview): void {
     sdk.publishOverviewContribution({
       key: entry.key,
       paneId: entry.paneId,
+      workspace: entry.workspace,
       render: () => <CanonicalGroupOverview group={entry} />
     })
   }
@@ -351,7 +354,7 @@ function useGroupItemRows(group: ActiveGroupOverview, labels: CanonicalGroupLabe
 
             void fetchCanonicalGroupAttachment(group.binding, eventId, attachmentId).then(
               result => downloadCanonicalAttachment(result.bytes, result.name, result.mime),
-              error => host.notifyError(error, labels.download)
+              error => host.notifyError(error, labels.download, { durationMs: 0 })
             )
           },
           title: attachment.name
@@ -503,8 +506,8 @@ function GroupOverviewItemsSection({ itemRows, loading }: { itemRows: readonly G
  *  exact same `overview-pane.css` primitives, geometry, and tokens as the single-agent Overview. */
 export function CanonicalGroupOverview({ group }: { group: ActiveGroupOverview }) {
   const labels = useCanonicalGroupLabels()
-  const members = group.room.members ?? EMPTY_MEMBERS
-  const statusLine = resolveGroupOverviewStatus(group, labels)
+  const members = useShownMembers(group.binding.connectionId, group.room.members ?? EMPTY_MEMBERS)
+  const statusLine = resolveGroupOverviewStatus({ ...group, room: { ...group.room, members } }, labels)
   const memberById = useMemo(() => new Map(members.map(member => [member.member_id, member])), [members])
   const peerStatusById = useMemo(
     () => new Map(peerMemberStates(members, group.driver?.peer_routes).map(({ member, status }) => [member.member_id, status])),

@@ -45,11 +45,12 @@ import {
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { $activeGatewayProfile, $newChatProfile } from '@/store/profile'
-import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
+import { refreshProjects, refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
 import { $gatewayState, $selectedStoredSessionId, knownSessionOwner, sessionPinId } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { $sidebarSnapshotRefreshing } from '@/store/sidebar-snapshot'
+import { trackGlassRail } from '@/store/translucency'
 
 import type { ChatSidebar } from '../index'
 import { ProjectDialog } from '../project-dialog'
@@ -67,12 +68,11 @@ import { useSidebarMessagingViewMetric } from '../use-sidebar-messaging'
 import { agentKey, agentOwner, sessionAgentKey, sessionAgentLabeler, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { AGENT_CHAT_CAP, computeAgentChatLimits } from './agent-chat-cap'
-import type { TurnActivity, TurnRank } from './agent-chat-order'
+import type { TurnActivity } from './agent-chat-order'
 import { CreateAccountCard } from './create-account-card'
 import { AgentSessions, isOwnerSessionPinned } from './portal-agent-sessions'
 import { PortalBotAgentDialogs } from './portal-bot-agent-items'
 import { countPortalTopLevelClusters } from './portal-branch-groups'
-import { PortalCreateProjectDialog } from './portal-create-project-dialog'
 import { PortalActiveFilterBar } from './portal-filter-menu'
 import {
   type GroupChatMatches,
@@ -128,11 +128,11 @@ function pagesByAgent<Page>(
 
 /** The running chats each agent ranks by their turn. */
 function turnsByAgent(turns: TurnActivity | undefined, owner: null | string) {
-  const byAgent = new Map<string, Map<SessionInfo, TurnRank>>()
+  const byAgent = new Map<string, Map<SessionInfo, number>>()
 
-  for (const [row, rank] of turns ?? NO_TURNS) {
+  for (const [row, activity] of turns ?? NO_TURNS) {
     const key = sessionAgentKey(row, owner)
-    byAgent.set(key, (byAgent.get(key) ?? new Map<SessionInfo, TurnRank>()).set(row, rank))
+    byAgent.set(key, (byAgent.get(key) ?? new Map<SessionInfo, number>()).set(row, activity))
   }
 
   return byAgent
@@ -267,35 +267,6 @@ function resolveAgentProjectSessions(
   return { looseCount: countPortalTopLevelClusters(loose), map }
 }
 
-function countExpandedProjectRows(
-  projects: readonly { id: string }[],
-  expandedProjects: Record<string, boolean>,
-  resolvedMap: Map<string, string | null>,
-  projectCounts?: ReadonlyMap<string, number>
-): number {
-  let rows = projects.length
-
-  for (const project of projects) {
-    if (!expandedProjects[project.id]) {
-      continue
-    }
-
-    let inProject = projectCounts?.get(project.id) ?? 0
-
-    if (projectCounts === undefined) {
-      for (const pid of resolvedMap.values()) {
-        if (pid === project.id) {
-          inProject += 1
-        }
-      }
-    }
-
-    rows += Math.max(1, inProject)
-  }
-
-  return rows
-}
-
 /** What every agent's cap is measured from: its resolved projects and the rows its open card
  *  spends. Selection-independent, so it is memoized on these inputs alone. */
 function measureAgentChats(params: {
@@ -313,7 +284,14 @@ function measureAgentChats(params: {
   pinnedKeys: ReadonlySet<string>
 }) {
   const machineIds = new Set(params.agents.agents.map(a => a.connectionId))
-  const openAgents: { connectionId: null | string; count: number; key: string; profile: string; showAll: boolean }[] = []
+  const openAgents: {
+    connectionId: null | string
+    count: number
+    folder: boolean
+    key: string
+    profile: string
+    showAll: boolean
+  }[] = []
   const resolvedProjectsByAgent = new Map<string, Map<string, string | null>>()
   const backendOwnersByAgent = new Map<string, Map<string, string>>()
   let collapsedAgentCount = 0
@@ -350,9 +328,19 @@ function measureAgentChats(params: {
 
     provisionalRowsOverhead += agentRows.length - rawAgentSessions.length
 
-    const projectCounts = new Map<string, number>()
+    // Folder headers take a row each; an open folder's chats then share the rest with the loose ones.
+    const activeProjects = activePortalProjects(agentProjects.projects)
+    projectRowsOverhead += activeProjects.length
+    openAgents.push({
+      connectionId: agent.connectionId,
+      count: resolved.looseCount,
+      folder: false,
+      key,
+      profile: agent.profile,
+      showAll: false
+    })
     // Only an expanded project's chats take rows, so only those are counted here.
-    const expandedList = activePortalProjects(agentProjects.projects).filter(p => params.expandedProjects[p.id])
+    const expandedList = activeProjects.filter(p => params.expandedProjects[p.id])
     const loadedByProject = new Map(expandedList.map(project => [project.id, [] as SessionInfo[]]))
 
     if (expandedList.length) {
@@ -383,22 +371,21 @@ function measureAgentChats(params: {
         removedIds: params.removedIds,
         searching: false
       })
-      projectCounts.set(project.id, view.hasMore ? view.sessions.length + 1 : view.count)
-    }
+      const listed = countPortalTopLevelClusters(view.sessions)
 
-    projectRowsOverhead += countExpandedProjectRows(
-      activePortalProjects(agentProjects.projects),
-      params.expandedProjects,
-      resolved.map,
-      projectCounts
-    )
-    openAgents.push({
-      connectionId: agent.connectionId,
-      count: resolved.looseCount,
-      key,
-      profile: agent.profile,
-      showAll: false
-    })
+      if (listed === 0) {
+        projectRowsOverhead += 1
+      }
+
+      openAgents.push({
+        connectionId: agent.connectionId,
+        count: view.hydrated ? listed + (view.hasMore ? 1 : 0) : Math.max(listed, view.count),
+        folder: true,
+        key: portalProjectCacheKey(owner, project.id),
+        profile: agent.profile,
+        showAll: false
+      })
+    }
   }
 
   return {
@@ -459,7 +446,10 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       return
     }
 
-    const timer = window.setTimeout(() => void refreshProjectTree().finally(() => void scanAndRecordRepos()), 1_200)
+    const timer = window.setTimeout(() => {
+      void refreshProjects()
+      void refreshProjectTree().finally(() => void scanAndRecordRepos())
+    }, 1_200)
 
     return () => window.clearTimeout(timer)
   }, [activeConnection, activeProfile, gatewayState])
@@ -493,6 +483,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   } = useAgentSidebar(props)
   useSidebarMessagingViewMetric()
 
+  const canOrderPins = ordering === 'updated' || ordering === 'manual'
   const searchBox = usePortalSidebarSearch(setQuery)
   const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null)
   const [layoutMetrics, setLayoutMetrics] = useState({ agentsViewportHeight: 0, screenChromePx: 0, sectionsHeight: 0 })
@@ -515,9 +506,10 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const selectedStoredSessionId = useStoreSelector($selectedStoredSessionId, id => (pendingProjectNewChat ? id : null))
   const keepOwners = useMapKeeper<string, string>()
   const keepResolved = useMapKeeper<string, string | null>()
-  const keepTurns = useMapKeeper<SessionInfo, TurnRank>()
+  const keepTurns = useMapKeeper<SessionInfo, number>()
   const keepPages = useObjectKeeper<Record<string, PortalProjectBackendSessions>>()
   const keepLocalPages = useObjectKeeper<Record<string, PortalLocalProjectReads>>()
+  const keepLimits = useObjectKeeper<Record<string, number>>()
   const keepIds = useListKeeper<string>()
   const projectSessionsByAgent = useMemo(
     () => keepPages(pagesByAgent(agents.agents, allProjects, projectSessionsCache)),
@@ -729,6 +721,8 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       screenChromePx: layoutMetrics.screenChromePx,
       sectionsHeight: layoutMetrics.sectionsHeight
     })
+    const projectLimitsByAgent = keepLimits(pagesByAgent(agents.agents, allProjects, dynamicLimits))
+
     return (
       <>
         {nothingFound && (
@@ -747,17 +741,10 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             <SimplifiedPinnedSessions
               {...shared}
               agentLabel={pinnedAgentLabel}
-              onReorder={
-                ordering === 'updated' || ordering === 'manual'
-                  ? rows => setPinnedSessionOrder(rows.map(row => sessionPinId(row)))
-                  : undefined
-              }
+              onReorder={canOrderPins ? rows => setPinnedSessionOrder(rows.map(row => sessionPinId(row))) : undefined}
               onResumeSession={resumePinned}
-              sessions={
-                ordering === 'updated' || ordering === 'manual'
-                  ? pinned
-                  : sortPortalSessions(pinned, ordering, dotStates)
-              }
+              sessions={canOrderPins ? pinned : sortPortalSessions(pinned, ordering, dotStates)}
+              turnActivity={turnActivity}
             />
           ) : (
             !searching && !statusOrArchivedFiltering && <PortalPinnedShelf />
@@ -806,6 +793,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                   onNewSessionSplit={props.onNewSessionSplit}
                   optimisticMap={optimisticMap}
                   ordering={ordering}
+                  projectLimits={projectLimitsByAgent.get(key) ?? NO_PROJECT_PAGES}
                   projectSessions={projectSessionsByAgent.get(key) ?? NO_PROJECT_PAGES}
                   removedIds={removedSessionIds}
                   resolvedMap={resolvedProjectsByAgent.get(key)}
@@ -824,9 +812,12 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   }
 
   return (
-    <Sidebar className="portal-sidebar" collapsible="none" data-tour="sessions-sidebar">
+    <Sidebar className="portal-sidebar" collapsible="none" data-tour="sessions-sidebar" ref={trackGlassRail}>
       <SidebarContent className="portal-sidebar-content">
-        <PortalSidebarHead search={searchBox} />
+        <PortalSidebarHead
+          onMarkedRead={read => read.forEach(row => search.saveUnread(row, false))}
+          search={searchBox}
+        />
         {/* One slot under the header: New chat's row, or the search field in its place while it is
             out — never both, so the sections below keep their place when search opens (HADESK-53).
             SimplifiedNewSession stays mounted (`hidden`) so its `session.new` agent claim survives
@@ -867,7 +858,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         />
       </SidebarContent>
       <ProjectDialog />
-      <PortalCreateProjectDialog />
       {botModeLoaded && <PortalBotAgentDialogs />}
       {/* One mount for the whole app. The header of WorktreeDialog tells why. */}
       <WorktreeDialog />

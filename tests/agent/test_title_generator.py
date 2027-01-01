@@ -8,6 +8,7 @@ import pytest
 
 from agent.title_generator import (
     MAX_TITLE_INPUT_CHARS,
+    TitleReply,
     _EXAMPLE_ECHO_REJECT,
     build_title_input,
     derive_title,
@@ -120,6 +121,9 @@ class TestGenerateTitle:
 
         assert is_titleable_user_message(msg) is True
         assert derive_title(msg) == "Review @file:notes.txt and fix the off-by-one"
+        # A dropped file leads the message: the instant title is the request, not the path.
+        dropped = "@file:`/srv/shared documents/Q3 plan.pdf` Please review this"
+        assert derive_title(dropped) == derive_title("@file:/srv/plan.pdf\n\nPlease review this") == "Please review this"
 
     def test_title_input_budget_and_manual_attachments_stay_unread(self):
         title_input = build_title_input("Describe the release plan", "p" * MAX_TITLE_INPUT_CHARS)
@@ -374,6 +378,16 @@ class TestGenerateTitle:
             "Fix login button on desktop"
         )
 
+    @pytest.mark.parametrize("leak", ["<|channel|>final", "<|open|>response", "Fix login<|end|>",
+                                      '{"title": "<|im_start|>assistant"}', "Fix the login bug " + "x" * 57 + "<|end|>"])
+    def test_rejects_leaked_control_token(self, fake_llm, leak):
+        """A title model that emits its chat-template token instead of a title is rejected (so the
+        next exchange retries); a token the user typed survives. Port of can1357/oh-my-pi#22502."""
+        fake_llm.push_aux(Text(leak))
+        assert generate_title("fix the login bug") is None
+        fake_llm.push_aux(Text("Explain <|endoftext|> token"))
+        assert generate_title("what does <|endoftext|> do?") == "Explain <|endoftext|> token"
+
     def test_invokes_failure_callback_on_exception(self, fake_llm):
         """failure_callback must fire so the user sees a warning (issue #15775)."""
         captured = []
@@ -403,10 +417,10 @@ class TestAutoTitleSession:
 
         def generate_after_manual_title(*_args, **_kwargs):
             db.sessions.set_title("sess-1", "Manual Title")
-            return "Auto Title"
+            return TitleReply("Auto Title")
 
         with patch(
-            "agent.title_generator.generate_title",
+            "agent.title_generator.request_title",
             side_effect=generate_after_manual_title,
         ):
             auto_title_session(
@@ -467,7 +481,7 @@ class TestAutoTitleSession:
         seen = []
 
         boom = ImportError("stale module")
-        with patch("agent.title_generator.generate_title", side_effect=boom):
+        with patch("agent.title_generator.request_title", side_effect=boom):
             auto_title_session(
                 db,
                 "sess-1",
@@ -1009,3 +1023,19 @@ class TestTitlesThroughTheStorageInterface:
         assert title == "Subagent: Audit the billing module"
         assert handle.sessions.get_title("sess-1") == title
         assert store.method_calls == []
+
+
+@pytest.mark.parametrize("opening, title", [
+    ('```json\n{"a": 1}\n```\nwhy?', '{"a": 1}'),
+    ("~~~ c#\nvar x = 1;\n~~~", "var x = 1;"),
+    ("![](https://img.example/a_(1).png) ![b](b.png)\n\nwhy does this crash?", "why does this crash?"),
+    ("```notafence but prose", "```notafence but prose"),
+    ("![chart](a.png) explain this", "![chart](a.png) explain this"),
+    ("Fix `a**2` in [CI](https://ci.example)\n```js\ncode\n```", "Fix `a**2` in [CI](https://ci.example)"),
+    ("```\n```", "```"),
+])
+def test_instant_title_skips_fence_and_image_lines_and_changes_no_other(opening, title):
+    """The same cases as apps/desktop/src/lib/draft-title.test.ts: the draft label is the title stored on send."""
+    from agent.title_generator import derive_title
+
+    assert derive_title(opening) == title

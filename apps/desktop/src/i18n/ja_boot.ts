@@ -32,7 +32,13 @@ export const jaBoot = {
       gatewayConnectionLost: 'ゲートウェイへの接続が切断されました',
       gatewayConnectionLostDetail:
         'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
+      machineUpdating: machine => `${machine} の Hermes を更新しています`,
+      machineUpdatingDetail: '更新が終わるとチャットを再び開けます。Hermes は自動的に再接続します。',
+      gatewayStopped: machine => (machine ? `${machine} の Hermes は停止しています` : 'そのマシンの Hermes は停止しています'),
+      gatewayStoppedDetail: 'そのマシンで停止されたため、自動では再起動しません。チャットが必要なときに起動してください。',
+      startStoppedGateway: 'Hermes を起動',
       gatewaySignInRequired: 'ゲートウェイへのサインインが必要です',
+      machineSignedOut: machine => `${machine} からサインアウトしました`,
       ipcBridgeUnavailable: 'デスクトップ IPC ブリッジが利用できません。'
     },
     causes: {

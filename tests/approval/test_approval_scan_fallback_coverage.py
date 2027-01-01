@@ -23,7 +23,6 @@ gate = _gate_fixture  # the shared manual-mode, isolated-grant-store fixture
 GLUED_SPELLINGS = [
     pytest.param("true; rm -rf ${HOME}", id="semicolon-rm-home-brace"),
     pytest.param("(rm -rf ${HOME})", id="subshell-rm-home-brace"),
-    pytest.param('true; dd if=/dev/zero "of=/dev/sda"', id="dd-quoted-of"),
     pytest.param("r$'m' -rf /", id="ansi-c-rm"),
     pytest.param("$'\\x72'eboot", id="ansi-c-reboot"),
 ]
@@ -53,7 +52,7 @@ def _corpus() -> list[str]:
                 *blocklist._TRUE_POSITIVES_93392, *blocklist._QUOTED_NEWLINE_THREATS_BLOCK,
                 *(command for command, _ in blocklist._HARDLINE_LINE_CONTINUATION),
                 "r$'m' -rf /", "$'\\x72'eboot", "$'\\x72\\x6d' -rf /", "rm -rf $'\\x2f'",
-                "true; rm -rf ${HOME}", 'dd if=/dev/zero "of=/dev/sda"']
+                "true; rm -rf ${HOME}"]
     refused = []
     for command in dict.fromkeys(commands):
         hardline, description = detect_hardline_command(command)
@@ -69,9 +68,26 @@ def test_the_glued_spellings_are_refused_by_the_full_scan_unpadded(tail):
 
 def test_the_fallback_refuses_every_corpus_command_the_full_scan_refuses():
     corpus = _corpus()
-    assert len(corpus) > 140
+    assert len(corpus) > 100
     missed = [command for command in corpus if not _hardline_fallback(GREP + "\n" + command)]
     assert missed == []
+
+
+def test_the_fallback_still_asks_about_every_disk_wipe(gate):
+    # The fallback has no wrapper grammar, so `timeout 5 X` is not read as X there, for any rule.
+    for command in (wipe for wipe in blocklist.DISK_WIPES if "timeout" not in wipe):
+        wipes = []
+        assert _hardline_fallback(GREP + "\n" + command, wipes) is None
+        assert wipes, command
+    # Through the guard: a person is asked once with no way to save it, and YOLO-like modes refuse.
+    command = _padded(500, 'true; dd if=/dev/zero "of=/dev/sda"')
+    callback = MagicMock(return_value="once", spec=["__call__"])  # a bare mock reads as an automatic answerer
+    assert check_all_command_guards(command, "local", approval_callback=callback)["approved"] is True
+    assert "/dev/sda" in callback.call_args.args[1]
+    assert callback.call_args.kwargs["allow_session"] is False
+    gate("off")
+    assert check_all_command_guards(command, "local", approval_callback=callback)["approved"] is False
+    callback.assert_called_once()
 
 
 @pytest.mark.parametrize("store", ["permanent", "session"])

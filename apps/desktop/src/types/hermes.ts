@@ -29,6 +29,8 @@ export interface ConfigFieldSchema {
 export interface ConfigSchemaResponse {
   category_order?: string[]
   fields: Record<string, ConfigFieldSchema>
+  /** Keys a save cannot change on that machine (pinned by an administrator); absent on older backends. */
+  locked_keys?: string[]
 }
 
 export interface AudioTranscriptionResponse {
@@ -87,6 +89,8 @@ export interface OAuthProviderStatus {
   account_email?: null | string
   /** External CLI providers: whether a login is actually there (`logged_in` only says the CLI is installed). */
   auth_verified?: boolean
+  /** The gateway could not read this login's state: neither signed in nor signed out. Absent on older gateways. */
+  check_failed?: boolean
   /** Nous only: the tier name the token resolves to, when the backend knows
    *  one. Null for a free-tier identity and for older backends. */
   account_tier?: null | string
@@ -450,6 +454,8 @@ export interface MessagingPlatformInfo {
   /** Served secondary under a multiplexed gateway: the /p/<profile>/ URL on the shared listener
    *  the client (or vendor console) must call. Null for standalone and default-profile platforms. */
   ingress_url?: null | string
+  /** With `error_code: 'plugin_load_failed'`: the Python package the plugin did not find, when that is the cause. */
+  missing_module?: null | string
   name: string
   /** Team Gateway's shared bot carries this platform: setup links a chat account to it. */
   relay_fronted?: boolean
@@ -497,6 +503,7 @@ export interface MessagingCatalogPlatform {
   blocked: string
   blocked_reason: string
   disclosure: string
+  disclosure_more?: string
   /** The one command that installs it into this profile from a terminal. */
   install_command: string
   name: string
@@ -649,6 +656,10 @@ export interface PaginatedSessions {
   /** Saved gateways this all-profiles answer holds no rows from (not connected, or their read
    *  failed): their known rows are kept, not dropped. Set by the native app's main process. */
   uncovered_connections?: string[]
+  /** By covered connection: the agents it was asked for and could not read. Read it through `agentReads`. */
+  unread_agents?: Record<string, string[]>
+  /** Each machine's own `profile_totals`, by connection id, when the answer spans machines. */
+  agent_totals?: Record<string, Record<string, number>>
 }
 
 export interface SessionCreateResponse {
@@ -709,6 +720,12 @@ export interface SessionInfo {
   actual_cost_usd?: null | number
   estimated_cost_usd?: null | number
   is_active: boolean
+  /** True only when the backend reported a live running turn on this row
+   *  (stamped on `projects.tree` / `projects.project_sessions` rows from
+   *  in-process running sessions and active turn leases). Unlike
+   *  {@link is_active} (a 300s activity window), this is never true for a
+   *  finished chat (#175950). */
+  is_running?: boolean
   /** Cron run rows only (`source === 'cron'`): the scheduler still OWNS this
    *  never-closed run — its in-flight execution is held by a live process.
    *  Unlike {@link is_active} (a 300s activity window) it stays true through a
@@ -758,13 +775,18 @@ export interface SessionInfo {
    *  survive a refresh (#113273). Undefined against older backends; treat
    *  as visible. */
   hidden?: boolean
-  /** Derived read state (backend watermark: `last_read_at` vs `last_active`,
+  /** Derived read state (backend watermark: `last_read_at` vs the newest message,
    *  see `session_unread` in persistence/sqlite/conversation/_store/sessions.py). True when the conversation was
    *  explicitly marked unread or a response arrived after it was last read.
    *  Undefined against a backend predating the flag; treat as read. */
   unread?: boolean
+  /** The watermark itself, shared by every device: null = never tracked (reads as read), 0 = marked
+   *  unread by hand. Undefined against a backend that does not send it. */
+  last_read_at?: null | number
   preview: null | string
   source: null | string
+  /** Where the chat was started (`desktop`, `cli`, `telegram`, …); {@link source} names the app it is routed to now. */
+  created_source?: null | string
   started_at: number
   title: null | string
   /** Title provenance from the backend (`'derived' | 'llm' | 'user'`). */
@@ -793,6 +815,9 @@ export interface SessionInfo {
    *  The sidebar paints it as the muted provisional row under its agent; it is
    *  never part of session history and disappears with its unsent tab. */
   provisional?: boolean
+  /** Client-only marker for a search hit in an agent's own Bot Chat. No list shows that chat; a search may,
+   *  and its row only opens it, as the agent's card does. */
+  bot_chat?: boolean
 }
 
 export type TimelineDisplayMetadata =
@@ -847,6 +872,8 @@ export interface SessionMessage {
   content_chars?: number
   /** Backend-projected user-visible content when a physical row also carries internal model scaffolding. */
   display_content?: unknown
+  /** The stored row is a compaction summary (or a reply one was merged into); sent only when true. */
+  _compressed_summary?: boolean
   /** Sanitized, profile-authorized public commentary supplied by the history backend. Never recover this from raw replay. */
   display_commentary?: string[]
   /** Display-only reasoning after removing exact public commentary; stored reasoning remains unmodified. */
@@ -889,6 +916,8 @@ export interface SessionMessage {
   archived_truncated?: boolean
   /** Row visibility (0/1; `include_compacted` also serves archived rows) and its rotated-lineage segment. */
   active?: boolean | number
+  /** Client-derived (`asSnapshotRow`): a compacted row or one of a rotated ancestor segment: never a rewind target. */
+  archived?: boolean
   compacted?: boolean | number
   session_id?: string
   message_uid?: string | null
@@ -910,6 +939,8 @@ export interface SessionMessagesResponse {
    *  request named none). Absent on backends that predate the field. */
   profile?: string
   messages: SessionMessage[]
+  /** Read contracts the serving backend honours (`session-history-reads-v1`); absent on an older one. */
+  capabilities?: string[]
   pagination?: {
     has_more?: boolean
     limit: number
@@ -1010,6 +1041,8 @@ export interface SessionResumeResult {
 
 export interface SessionRuntimeInfo {
   stored_session_id?: string
+  /** No agent is bound yet: the backend answered from the stored row (see `usage`). */
+  lazy?: boolean
   pending_submissions?: unknown
   /** Canonical snapshot only: a Stop held the queued rows (`session.interrupt` `hold_queue`). */
   queue_held?: boolean
@@ -1064,50 +1097,6 @@ export interface UsageStats {
   /** Window plans only (tui_gateway `_get_usage`): today's allowance (else the binding one), for the status bar. */
   plan_gauge?: { id: string; label: string; resets_at_ms?: null | number; used_bp: number }
   total: number
-}
-
-/** One graph node in the star map (learned skill or memory chunk). */
-export interface StarmapNode {
-  id: string
-  label: string
-  kind: 'memory' | 'skill'
-  memorySource?: 'memory' | 'profile'
-  timestamp?: null | number
-  category: string
-  useCount: number
-  state: string
-  createdBy: null | string
-  pinned: boolean
-}
-
-/** A declared `related_skills` link; both endpoints are guaranteed to be nodes. */
-export interface StarmapEdge {
-  source: string
-  target: string
-}
-
-export interface StarmapCluster {
-  category: string
-  count: number
-}
-
-/** Freeform memory rendered as a card — never a graph node. */
-export interface StarmapMemoryCard {
-  source: 'memory' | 'profile'
-  timestamp?: null | number
-  title: string
-  body: string
-  /** Digest of the card's text, carried in its node id so an edit names this card and not
-   *  whatever now sits at its index. Absent on an imported or pre-fingerprint graph. */
-  fingerprint?: string
-}
-
-export interface StarmapGraph {
-  nodes: StarmapNode[]
-  edges: StarmapEdge[]
-  clusters: StarmapCluster[]
-  memory: StarmapMemoryCard[]
-  stats: Record<string, unknown>
 }
 
 export interface ContextUsageCategory {
@@ -1222,6 +1211,12 @@ export interface ProfileInfo {
   /** Bot Mode title (profile.yaml ui_meta['hermes-bots'].title) — the name the
    *  Bots roster shows for this profile. Presentation-only. */
   bot_title?: string
+  distribution_name?: null | string
+  distribution_source?: null | string
+  /** Short profile description from profile.yaml when present. */
+  description?: string
+  /** True when the profile stores a server-side avatar asset. */
+  has_avatar?: boolean
   has_env: boolean
   is_default: boolean
   model: null | string
@@ -1229,6 +1224,8 @@ export interface ProfileInfo {
   path: string
   provider: null | string
   skill_count: number
+  /** Compact plugin UI metadata (such as Bot Mode sections, pins, and appearance). */
+  ui_meta?: Record<string, unknown>
 }
 
 export interface ProfileSetupCommand {
@@ -1302,6 +1299,8 @@ export interface ProfilesResponse {
   profiles: ProfileInfo[]
   /** Absent on older backends. */
   unfinished_deletes?: UnfinishedProfileDelete[]
+  /** This gateway answers `POST /api/profiles/sessions/locate`. Absent on older backends. */
+  locate_sessions?: boolean
 }
 
 export interface SkillInfo extends Partial<CatalogManagedInstallation> {
@@ -1315,6 +1314,11 @@ export interface SkillInfo extends Partial<CatalogManagedInstallation> {
   /** 'agent' = learned/local (editable), 'bundled' = ships with Hermes, 'hub' = installed,
    * 'external' = mounted from skills.external_dirs (externally authored, still editable). */
   provenance?: 'agent' | 'bundled' | 'external' | 'hub' | 'provider'
+  /** The skill's folder on its machine. Absent on older backends. */
+  path?: string
+  /** The name a hub install is recorded under (its folder), which update and removal act on; null for any
+   *  other skill. Absent on older backends. */
+  hub_name?: string | null
   /** User lock: the AGENT may not change this skill (the user still can). Absent on older backends. */
   locked?: boolean
   /** Set when the installed skill is on the revocation list and cannot load. */
@@ -1524,6 +1528,7 @@ export interface SessionSearchResult {
   session_started: number | null
   snippet: string
   source: string | null
+  created_source?: string | null
   /** Real session title from the sessions table; the backend enriches every
    *  search hit with it (web_routers/sessions.py add_lineage_result), absent
    *  for untitled sessions. The sidebar maps it onto the synthesized row so
@@ -1626,17 +1631,7 @@ export interface LocalModelsStatus {
   models_dir: string
 }
 
-export interface LocalHardware {
-  uma: boolean
-  vram_total_bytes: number
-  vram_usable_bytes: number
-  ram_total_bytes: number
-  ram_available_bytes: number
-  vram_label: string
-  gpu_name: string | null
-  gpu_util_percent: number | null
-  vram_used_bytes: number | null
-}
+export type { LocalGpu, LocalHardware } from './local-hardware'
 
 export interface LocalCatalogModel {
   id: string
@@ -1762,6 +1757,8 @@ export interface ActionStatusResponse {
   receipt?: UpdateReceiptSummary
   /** hermes-update only: true while waiting on in-flight work before pausing. */
   waiting_for_idle?: boolean
+  /** hermes-update only, from Desktop's SSH update gate: a live updater that has not stalled holds the machine's marker. */
+  update_marker_held?: boolean
   /** hermes-update only: true before checkout/package mutation begins. */
   can_cancel?: boolean
   /** hermes-update only: true after Cancel won the pre-commit gate while rollback finishes. */
@@ -1937,14 +1934,16 @@ export interface MemoryStatusResponse {
     available: boolean
     configured: boolean
     status: MemoryProviderStatus
+    /** Listed without loading it, so its readiness is not known yet; absent on older backends. */
+    not_loaded?: boolean
   }[]
   builtin_files: { memory: number; user: number }
   /** Write-approval records waiting for review; absent on older backends. */
   pending_count?: number
 }
 
-// Pending memory writes live in their own module; re-exported here so the
-// REST type surface stays one import path.
+// Pending memory writes and the star map graph live in their own modules;
+// re-exported here so the REST type surface stays one import path.
 export type {
   PendingMemoryApproveResponse,
   PendingMemoryDiscardResponse,
@@ -1952,6 +1951,7 @@ export type {
   PendingMemoryOperation,
   PendingMemoryResponse
 } from './pending-memory'
+export type { StarmapCluster, StarmapEdge, StarmapGraph, StarmapMemoryCard, StarmapNode } from './starmap'
 
 /** `GET /api/curator` — background skill-curator status. */
 export interface CuratorStatusResponse {

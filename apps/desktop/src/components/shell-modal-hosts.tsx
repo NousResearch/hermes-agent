@@ -1,8 +1,14 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
+import { lazy, Suspense } from 'react'
 
+import { AppQuestionHost } from '@/components/app-question-host'
 import { ConfirmHost } from '@/components/confirm-host'
 import { FirstRunRemoteSetup } from '@/components/remote-setup/first-run'
+import { $fileHistoryTarget } from '@/store/file-history'
+
+// The file viewers behind it load on first use.
+const FileHistoryDialog = lazy(() => import('@/components/file-history-dialog'))
 
 /**
  * The install gate's "Connect to existing" step. Shell-level state (like
@@ -22,14 +28,24 @@ export function FirstRunRemoteSetupHost() {
   return <FirstRunRemoteSetup allowPortal onBack={() => $firstRunRemoteSetupOpen.set(false)} />
 }
 
-/** One mount point for the shell's modal hosts: confirm()'s question and the
- *  install gate's connect-to-existing step. Both must outlive the sidebar that
- *  raised them. */
+function FileHistoryHost() {
+  return useStore($fileHistoryTarget) ? (
+    <Suspense>
+      <FileHistoryDialog />
+    </Suspense>
+  ) : null
+}
+
+/** One mount point for the shell's modal hosts: confirm()'s question, the
+ *  install gate's connect-to-existing step and a file's version history. Each must
+ *  outlive the surface that raised it. */
 export function ShellModalHosts() {
   return (
     <>
       <ConfirmHost />
+      <AppQuestionHost />
       <FirstRunRemoteSetupHost />
+      <FileHistoryHost />
     </>
   )
 }

@@ -133,6 +133,40 @@ describe('useSessionTileDelegate resumeTile', () => {
     return states
   }
 
+  it.each([
+    ['unchanged', [], ['hello', 'reply', 'slash:/usage', 'review:Memory updated']],
+    ['continued', [['user', 'more'], ['assistant', 'done']], ['hello', 'reply', 'slash:/usage', 'review:Memory updated', 'more', 'done']]
+  ])('keeps command and review lines of a pane on a reconnect with an %s history', async (_what, newer, expected) => {
+    const page = [['user', 'hello'], ['assistant', 'reply'], ...newer].map(([role, content], index) => ({
+      content,
+      id: index + 1,
+      role,
+      timestamp: index + 1
+    }))
+
+    const states = renderWarmReplayTile([
+      ...toChatMessages(page.slice(0, 2) as never),
+      { id: 'system-1', parts: [textPart('slash:/usage')], role: 'system' },
+      { id: 'review-1', parts: [textPart('review:Memory updated')], role: 'system' }
+    ])
+
+    vi.mocked(getLatestSessionMessages).mockResolvedValue({ messages: page, session_id: 'stored-tile' } as never)
+    vi.mocked(requestGatewayForAgent).mockResolvedValue({
+      info: {},
+      message_count: page.length,
+      messages: [],
+      messages_omitted: true,
+      running: false,
+      session_id: 'runtime-tile'
+    } as never)
+
+    await sessionTileDelegate()!.resumeTile('stored-tile', { authoritativeSnapshot: true })
+
+    expect((states.current.get('runtime-tile')!.messages as never[]).map(message => chatMessageText(message))).toEqual(
+      expected
+    )
+  })
+
   it('shows a tab its page while the resume is still out, and its cached tail at once on the next open', async () => {
     const stored = 'slow-resume'
     setSessions([row({ id: stored, profile: 'default' })])
@@ -1371,6 +1405,68 @@ describe('useSessionTileDelegate resumeTile', () => {
     expect(latestState.busy).toBe(false)
     expect(latestState.streamId).toBeNull()
     expect(getLatestSessionMessages).toHaveBeenCalledTimes(2)
+  })
+
+  // An older gateway reports a live turn without saying when it started. The
+  // clock this window ran for an earlier turn must not count on for this one.
+  // A reported start (seconds) always wins.
+  it.each([
+    { clock: 'counts from now', running: 'turn-2', startedAt: undefined },
+    { clock: 'keeps counting', running: 'turn-1', startedAt: undefined },
+    { clock: "takes the gateway's start", running: 'turn-1', startedAt: 1_700_000_000 }
+  ])('$clock when a resume names $running after turn-1, started at $startedAt', async ({ running, startedAt }) => {
+    setSessions([row({ id: 'stored-stale-clock', profile: 'default' })])
+
+    const staleBusyState = {
+      ...createClientSessionState('stored-stale-clock', [
+        { id: 'u1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'Run long task' }] }
+      ]),
+      awaitingResponse: true,
+      busy: true,
+      turnLive: true,
+      turnAdmissionId: 'turn-1',
+      turnStartedAt: 10_000
+    }
+
+    const sessionStateByRuntimeIdRef = { current: new Map<string, ClientSessionState>([['rt-stale-clock', staleBusyState]]) }
+    let latestState: ClientSessionState = staleBusyState
+
+    const updateSessionState = vi.fn((runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+      latestState = updater(sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-stale-clock'))
+      sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
+
+      return latestState
+    })
+
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
+      info: { running: true },
+      messages: [],
+      messages_omitted: true,
+      resumed: 'stored-stale-clock',
+      pending: [{ admission_id: running, status: 'started' }],
+      running: true,
+      session_id: 'rt-stale-clock',
+      session_key: 'stored-stale-clock',
+      ...(startedAt && { turn_started_at: startedAt })
+    } as never)
+
+    const before = Date.now()
+
+    renderTile(vi.fn(async () => ({}) as never), {
+      runtimeIdByStoredSessionIdRef: { current: new Map<string, string>() },
+      sessionStateByRuntimeIdRef,
+      updateSessionState
+    })
+
+    await sessionTileDelegate()!.resumeTile('stored-stale-clock')
+
+    expect(latestState.busy).toBe(true)
+
+    if (running === 'turn-1') {
+      expect(latestState.turnStartedAt).toBe(startedAt ? startedAt * 1000 : 10_000)
+    } else {
+      expect(latestState.turnStartedAt).toBeGreaterThanOrEqual(before)
+    }
   })
 
   // A long disconnected turn can push every loaded row off the newest

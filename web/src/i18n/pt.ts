@@ -149,6 +149,7 @@ export const pt: Translations = {
     noMatch: "Nenhuma sessão corresponde à pesquisa",
     startConversation: "Inicie uma conversa para a ver aqui",
     noMessages: "Sem mensagens",
+    showEarlier: "Mostrar mensagens anteriores",
     untitledSession: "Sessão sem título",
     deleteSession: "Eliminar sessão",
     confirmDeleteTitle: "Eliminar sessão?",
@@ -217,7 +218,6 @@ export const pt: Translations = {
 
   models: {
     modelsUsed: "Modelos utilizados",
-    estimatedCost: "Custo est.",
     tokens: "tokens",
     sessions: "sessões",
     avgPerSession: "média/sessão",
@@ -800,6 +800,12 @@ export const pt: Translations = {
     logTruncated: "(a mostrar os últimos 100 KB — registo completo em ",
     logAt: ")",
   },
+  mcpSignIn: {
+    kept: (name: string) => `O seu início de sessão anterior em ${name} continua em uso.`,
+    keep: "Manter",
+    signOut: "Terminar sessão",
+    signedOut: (name: string) => `Sessão terminada em ${name}.`,
+  },
   channelsCatalog: {
     title: "Disponível para instalar",
     hint: "Plataformas de mensagens do catálogo de plugins do Hermes. Instalar uma adiciona e ativa o plugin e depois abre a configuração.",
@@ -807,6 +813,8 @@ export const pt: Translations = {
     badgeVerified: "Verificado",
     disclosure: "Aviso:",
     lazyInstallsOff: "As instalações automáticas de plugins estão desativadas (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Este plugin precisa do pacote Python ${module}, que não está instalado. Atualize ou reinstale o plugin e reinicie o gateway.`,
+    pluginNotLoaded: "Não foi possível carregar este plugin. Consulte a causa no log do gateway.",
     run: "Execute:",
     install: "Instalar",
     installing: "Instalando…",

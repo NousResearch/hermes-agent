@@ -97,6 +97,23 @@ def test_anthropic_message_stop_accepts_completed_stream_without_retry():
     assert agent._anthropic_client.messages.stream.call_count == 1
 
 
+def test_anthropic_message_stop_without_stop_reason_is_a_drop_not_a_finish():
+    """message_stop with no message_delta (so no stop_reason) after text is a cut stream: it must
+    come back as the clean-EOF continuation stub, not as a finished reply."""
+    from hermes_constants import PARTIAL_STREAM_STUB_ID
+
+    agent = _agent()
+    cut = SimpleNamespace(content=[SimpleNamespace(type="text", text="HALF")], stop_reason=None)
+    agent._anthropic_client.messages.stream.return_value = _stream_cm(
+        cut, [_event("message_start"), _text_delta("HALF"), _event("message_stop")],
+    )
+
+    response = agent._interruptible_streaming_api_call({"model": "claude-test"})
+
+    assert response.id == PARTIAL_STREAM_STUB_ID and response._clean_eof is True
+    assert response.stop_reason == "max_tokens" and response.content[0].text == "HALF"
+
+
 def test_auxiliary_anthropic_eof_before_message_stop_raises_empty_stream():
     from agent.anthropic_adapter import _stream_final_message
     from agent.errors import EmptyStreamError
@@ -296,3 +313,37 @@ def test_chunked_server_withholding_zero_chunk_exits_promptly_at_message_stop():
 
     assert [block.text for block in msg.content] == ["DONE"]
     assert elapsed < 5, f"chunked held-open reply waited {elapsed:.1f}s"
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_capitalised_stop_reason_reads_like_the_anthropic_one(stream):
+    """A gateway that answers MAX_TOKENS still reports a cut reply, on the streamed and the plain wire."""
+    import anthropic
+    import httpx
+
+    from agent.anthropic_adapter import create_anthropic_message
+    from agent.transports import get_transport
+
+    message = {"id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+               "content": [{"type": "text", "text": "CUT"}], "stop_reason": "MAX_TOKENS", "stop_sequence": None,
+               "usage": {"input_tokens": 1, "output_tokens": 1}}
+    frames = [
+        {"type": "message_start", "message": {**message, "content": [], "stop_reason": None}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "CUT"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "MAX_TOKENS", "stop_sequence": None}, "usage": {"output_tokens": 2}},
+        {"type": "message_stop"},
+    ]
+
+    def reply(request):
+        if json.loads(request.content).get("stream"):
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, text="".join(
+                f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n" for frame in frames))
+        return httpx.Response(200, json=message)
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as http_client:
+        client = anthropic.Anthropic(api_key="dummy-key", base_url="http://gateway.test", max_retries=0, http_client=http_client)
+        response = create_anthropic_message(
+            client, {"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]}, prefer_stream=stream)
+    assert get_transport("anthropic_messages").normalize_response(response).finish_reason == "length"

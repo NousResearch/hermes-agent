@@ -1,6 +1,15 @@
+export interface RemoteRoute {
+  mode: 'remote'
+  source?: string
+}
+
 export type BackendConnectionAttempt<TConnection> = {
   generation: number
   promise: Promise<TConnection> | null
+  /** The remote this attempt is dialling, once its route is chosen. */
+  remote?: RemoteRoute
+  /** Record that remote. Call it before the dial, which can take a minute. */
+  onRemote: (source: string) => void
   signal: AbortSignal
 }
 
@@ -31,6 +40,10 @@ export interface BackendConnectionState<TProcess, TConnection> {
   getProcess(): TProcess | null
   getPromise(): Promise<TConnection> | null
   getPendingPromise(): Promise<TConnection> | null
+  /** What the current promise settled to; null while it is pending, failed or gone. */
+  getConnection(): TConnection | null
+  /** The remote the pending attempt is dialling; null once it settled, failed or was replaced. */
+  getPendingRemote(): null | RemoteRoute
   invalidate(): TProcess | null
   stopProcess(stop: (current: TProcess) => Promise<void>): Promise<void>
 }
@@ -41,6 +54,8 @@ export function createBackendConnectionState<TProcess, TConnection>(): BackendCo
   let process: TProcess | null = null
   let promise: Promise<TConnection> | null = null
   let pendingPromise: Promise<TConnection> | null = null
+  let pendingAttempt: BackendConnectionAttempt<TConnection> | null = null
+  let settled: { connection: TConnection; promise: Promise<TConnection> } | null = null
   let stopping: PendingBackendStop<TProcess> | null = null
 
   function invalidate(): TProcess | null {
@@ -62,7 +77,14 @@ export function createBackendConnectionState<TProcess, TConnection>(): BackendCo
         throw new Error('The previous backend has not stopped. Retry its shutdown before starting a replacement.')
       }
 
-      return { generation, promise: null, signal: lifetime.signal }
+      const attempt: BackendConnectionAttempt<TConnection> = {
+        generation,
+        promise: null,
+        signal: lifetime.signal,
+        onRemote: source => void (attempt.remote = { mode: 'remote', source })
+      }
+
+      return attempt
     },
 
     setPromise(attempt: BackendConnectionAttempt<TConnection>, nextPromise: Promise<TConnection>): boolean {
@@ -73,11 +95,13 @@ export function createBackendConnectionState<TProcess, TConnection>(): BackendCo
       attempt.promise = nextPromise
       promise = nextPromise
       pendingPromise = nextPromise
+      pendingAttempt = attempt
 
       void nextPromise.then(
-        () => {
+        connection => {
           if (attempt.generation === generation && promise === nextPromise) {
             pendingPromise = null
+            settled = { connection, promise: nextPromise }
           }
         },
         () => {
@@ -162,6 +186,14 @@ export function createBackendConnectionState<TProcess, TConnection>(): BackendCo
 
     getPendingPromise(): Promise<TConnection> | null {
       return pendingPromise
+    },
+
+    getConnection(): TConnection | null {
+      return promise && settled?.promise === promise ? settled.connection : null
+    },
+
+    getPendingRemote(): null | RemoteRoute {
+      return (pendingPromise && pendingAttempt?.remote) || null
     },
 
     invalidate,

@@ -33,6 +33,7 @@ class ConnectorToolSchema(BaseModel):
     description: str = ''
     input_schema: dict[str, Any] = Field(default={}, alias='inputSchema')
     file_downloadable: bool | None = Field(default=None, alias='fileDownloadable')
+    requires_context: list[str] | None = Field(default=None, alias='requiresContext')
 
 
 class SearchToolSchema(BaseModel):
@@ -45,6 +46,7 @@ class SearchToolSchema(BaseModel):
     description: str = ''
     input_schema: dict[str, Any] = Field(default={}, alias='inputSchema')
     file_downloadable: bool | None = Field(default=None, alias='fileDownloadable')
+    requires_context: list[str] | None = Field(default=None, alias='requiresContext')
     source: str = 'composio'
     search_hint: str | None = Field(default=None, alias='searchHint')
     display_name: str | None = Field(default=None, alias='displayName')

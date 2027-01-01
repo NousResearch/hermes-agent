@@ -13,7 +13,8 @@ export const $hideThreadTimeline = atom(storedBoolean(HIDE_THREAD_TIMELINE_STORA
 persistStore(
   $hideThreadTimeline,
   (value, options) => persistBoolean(HIDE_THREAD_TIMELINE_STORAGE_KEY, value, options),
-  false
+  false,
+  { key: HIDE_THREAD_TIMELINE_STORAGE_KEY, read: () => storedBoolean(HIDE_THREAD_TIMELINE_STORAGE_KEY, false) }
 )
 
 export function setHideThreadTimeline(value: boolean) {

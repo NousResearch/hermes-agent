@@ -15,13 +15,16 @@
 
 import { closeMeterContext } from '@/lib/mic-meter-context'
 import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
-import { cutMicFrames, type TalkFrame } from '@/lib/voice-talk-over'
+import { followVoiceMicrophone } from '@/lib/voice-mic-follow'
+import { SOUND_LEVEL } from '@/lib/voice-silent-take'
+import { cutMicFrames, openUncancelled, type TalkFrame } from '@/lib/voice-talk-over'
 
 type BrowserAudioContext = typeof AudioContext
 
 export type MicLevelListener = (level: number, audioTimeMs: number, isCurrent: boolean) => void
 
 export interface SharedMic {
+  /** The open capture; another one after `onSwitch`. */
   readonly stream: MediaStream
   /** PCM rate of `onPcm` chunks (the context's rate); 0 when there is no context. */
   readonly sampleRate: number
@@ -37,12 +40,20 @@ export interface SharedMic {
   /** One reading per ~100 ms frame of whether the user talks over the voice; never fires
    *  without an uncancelled capture. */
   onTalk: (listener: (talk: TalkFrame) => void) => () => void
+  /** The system microphone changed and `stream` is the new one. Levels and PCM go on by themselves;
+   *  a recorder on the old stream ends here. */
+  onSwitch: (listener: () => void) => () => void
   /** The last ~PRE_ROLL_MS of PCM, oldest first. */
   preRoll: () => ArrayBuffer[]
   release: () => void
 }
 
+/** How the conversation's capture is opened (again, when the microphone changes). */
+export const SHARED_MIC_AUDIO: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true }
+
 export const PRE_ROLL_MS = 1_000
+/** A microphone switch ends the running recording: it waits for this long a pause (a turn's own hold). */
+const SWITCH_PAUSE_MS = 1_250
 /** Talk-over frames are read at speech rate; nothing is sent anywhere. */
 const TALK_FRAME_RATE = 16_000
 
@@ -79,11 +90,13 @@ function trackEchoCancellation(stream: MediaStream): boolean {
 
 /** Build the shared graph on an already-open capture stream. Resolves once
  *  the level worklet runs (or failed: `failed` says which); never rejects. */
-export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTalkOver): Promise<SharedMic> {
+export async function createSharedMic(opened: MediaStream, talkOver: SharedMicTalkOver): Promise<SharedMic> {
+  let stream = opened
   const levelListeners = new Set<MicLevelListener>()
   const pcmListeners = new Set<(chunk: ArrayBuffer) => void>()
   const failureListeners = new Set<() => void>()
   const talkListeners = new Set<(talk: TalkFrame) => void>()
+  const switchListeners = new Set<() => void>()
   const ring: ArrayBuffer[] = []
   let ringSamples = 0
   let failed = false
@@ -93,6 +106,9 @@ export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTa
   let tap: ScriptProcessorNode | null = null
   let talkTap: ScriptProcessorNode | null = null
   let twin: MediaStream | null = null
+  let switchSource: (next: MediaStream) => void = () => undefined
+  let unfollow = () => {}
+  let soundAt = -Infinity
 
   const fail = () => {
     if (failed || released) {
@@ -111,6 +127,7 @@ export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTa
     }
 
     released = true
+    unfollow()
     stopMeter?.()
     stopMeter = null
     tap?.disconnect()
@@ -121,6 +138,7 @@ export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTa
     pcmListeners.clear()
     failureListeners.clear()
     talkListeners.clear()
+    switchListeners.clear()
     closeMeterContext(context)
     context = null
     stream.getTracks().forEach(track => track.stop())
@@ -136,18 +154,36 @@ export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTa
   } else {
     try {
       const audioContext = new AudioContextCtor()
-      const source = audioContext.createMediaStreamSource(stream)
+      let source = audioContext.createMediaStreamSource(stream)
       context = audioContext
       sampleRate = audioContext.sampleRate
 
       const meter = startVoiceLevelMeter(
         audioContext,
         source,
-        (level, audioTimeMs, isCurrent) => levelListeners.forEach(listener => listener(level, audioTimeMs, isCurrent)),
+        (level, audioTimeMs, isCurrent) => {
+          if (level >= SOUND_LEVEL) {
+            soundAt = performance.now()
+          }
+
+          levelListeners.forEach(listener => listener(level, audioTimeMs, isCurrent))
+        },
         fail
       )
 
       stopMeter = meter.stop
+
+      switchSource = next => {
+        const nextSource = audioContext.createMediaStreamSource(next)
+        meter.setSource(nextSource)
+
+        if (tap) {
+          source.disconnect(tap)
+          nextSource.connect(tap)
+        }
+
+        source = nextSource
+      }
 
       if (!(await meter.ready)) {
         fail()
@@ -182,12 +218,15 @@ export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTa
   }
 
   // The twin opens (or fails) on its own time; one arriving after End is closed at once.
-  void talkOver.uncancelled.then(uncancelled => {
+  const attachTwin = async (opening: Promise<MediaStream | null>) => {
+    const beside = stream
+    const uncancelled = await opening
+
     if (!uncancelled) {
       return
     }
 
-    if (released || !context || !tap) {
+    if (released || !context || !tap || stream !== beside) {
       uncancelled.getTracks().forEach(track => track.stop())
 
       return
@@ -196,8 +235,26 @@ export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTa
     twin = uncancelled
     const onFrame = (_frame: Float32Array, talk: TalkFrame) => talkListeners.forEach(listener => listener(talk))
     const io = { onFrame, voicePlaying: talkOver.voiceAudible }
-    talkTap = cutMicFrames(context, TALK_FRAME_RATE, [stream, uncancelled], io, () => false)
-  })
+    talkTap = cutMicFrames(context, TALK_FRAME_RATE, [beside, uncancelled], io, () => false)
+  }
+
+  void attachTwin(talkOver.uncancelled)
+
+  const adopt = (next: MediaStream) => {
+    switchSource(next)
+    talkTap?.disconnect()
+    talkTap = null
+    twin?.getTracks().forEach(track => track.stop())
+    twin = null
+    stream = next
+    switchListeners.forEach(listener => listener())
+    void attachTwin(openUncancelled(next))
+  }
+
+  if (!released) {
+    const quiet = () => performance.now() - soundAt >= SWITCH_PAUSE_MS
+    unfollow = followVoiceMicrophone({ adopt, audio: SHARED_MIC_AUDIO, quiet, stream })
+  }
 
   const subscribe =
     <T>(set: Set<T>) =>
@@ -210,9 +267,13 @@ export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTa
     }
 
   return {
-    stream,
+    get stream() {
+      return stream
+    },
     sampleRate,
-    echoCancellation: trackEchoCancellation(stream),
+    get echoCancellation() {
+      return trackEchoCancellation(stream)
+    },
     // A capture the OS ended (device switch, another app took the mic) is as
     // dead as a failed meter: the next take must open a fresh stream.
     get failed() {
@@ -223,6 +284,7 @@ export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTa
     onPcm: subscribe(pcmListeners),
     onFailure: subscribe(failureListeners),
     onTalk: subscribe(talkListeners),
+    onSwitch: subscribe(switchListeners),
     preRoll: () => [...ring],
     release
   }

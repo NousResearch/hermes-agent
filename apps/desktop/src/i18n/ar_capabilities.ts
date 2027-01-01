@@ -16,6 +16,7 @@ export const arCapabilities = {
     source: 'المصدر'
   },
   skills: {
+    edit: 'تحرير',
     inventoryScopeHint:
       'تخص عمليات التثبيت الوكيل والجهاز المحددين. تُدار خيارات تفعيل الأدوات والتجاوز الخاصة بكل وكيل في إعداداته. تُشارك حسابات الموصلات المستضافة بين الوكلاء الذين يستخدمون حساب Nous نفسه.',
     agentScopeHint: 'تنطبق التغييرات على هذا الوكيل فقط. تحتفظ المحادثات الحالية بأدواتها الحالية.',
@@ -25,6 +26,14 @@ export const arCapabilities = {
     openToolLibrary: 'تصفح مكتبة الأدوات',
     remotePluginHint: 'افتح هذا الملف الشخصي على بوابته لإدارة إضافاته. يستخدم تثبيت الإضافات البوابة المتصلة.',
     showAllToolsets: (count: number) => `عرض الكل (${count})`,
+    hub: {
+      uninstallConfirmTitle: name => `إزالة ${name}؟`,
+      uninstallConfirmBody: name => `ستتم إزالة ${name} من هذا الوكيل. يمكنك إعادة تثبيتها لاحقًا من مركز المهارات.`,
+      uninstallStarted: name => `جارٍ إزالة ${name}…`,
+      updateOneUnsupported:
+        'إصدار Hermes الذي يعمل عليه هذا الوكيل أقدم من أن يحدّث مهارة واحدة. استخدم «Update installed» أو حدّث ذلك الـ Hermes.',
+      updateSkillStarted: name => `جارٍ تحديث ${name}…`
+    },
     plugins: {
       capabilitiesTitle: 'قدرات المضيف',
       pinInspectionFailed: (pin, reason) => `تعذر فحص الإيداع ${pin}: ${reason}`,

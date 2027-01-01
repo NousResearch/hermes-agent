@@ -1,6 +1,7 @@
-import { type ChangeEvent, type KeyboardEvent } from 'react'
+import { type ChangeEvent, type KeyboardEvent, useId } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { FieldLabelProvider } from '@/components/ui/field-label'
 import { Input } from '@/components/ui/input'
 import { translateNow, useI18n } from '@/i18n'
 import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
@@ -113,10 +114,11 @@ export function KeyField({
   }
 
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+    <div className="flex items-center gap-2">
       <Input
         autoFocus={editing}
-        className={cn(CREDENTIAL_CONTROL_CLASS, bare && CRED_BARE)}
+        className={cn(CREDENTIAL_CONTROL_CLASS, 'min-w-0 flex-1', bare && CRED_BARE)}
+        data-key-field=""
         onChange={update}
         onFocus={() => {
           if (!editing) {
@@ -132,7 +134,7 @@ export function KeyField({
           No floating hint row that reflows the grid or overlaps the card body;
           Esc still cancels via keydown. */}
       {editing && (dirty || (stored && removeControl)) && (
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           {stored && removeControl && (
             <Button
               aria-label={t.settings.credentials.remove}
@@ -180,7 +182,8 @@ function StoredKeyValue({
   // field to its click-to-replace mask.
   const stored = (
     <Input
-      className={className}
+      className={cn(className, revealable && 'pe-(--key-field-eye-room,2rem)! @2xl:pe-(--key-field-eye-room,2rem)!')}
+      data-key-field=""
       onFocus={revealedValue === undefined ? onEdit : undefined}
       readOnly
       value={revealedValue ?? masked}
@@ -194,12 +197,12 @@ function StoredKeyValue({
   const shown = revealedValue !== undefined
 
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+    <div className="relative">
       {stored}
       <Button
         aria-label={shown ? t.settings.envActions.hideValue : t.settings.envActions.revealValue}
         aria-pressed={shown}
-        className="text-muted-foreground"
+        className="absolute inset-y-0 end-1 my-auto text-muted-foreground"
         onClick={() => rowProps.onReveal(varKey)}
         size="icon-xs"
         type="button"
@@ -247,6 +250,7 @@ export function CredentialKeyCard({
   stored,
   varKey
 }: CredentialKeyCardProps) {
+  const labelId = useId()
   const redesign = usePortalShell()
   const docsUrl = info.url?.trim()
   const description = info.description?.trim()
@@ -300,7 +304,10 @@ export function CredentialKeyCard({
             className={cn('size-2 shrink-0 rounded-full', info.is_set ? 'bg-primary' : 'bg-(--ui-stroke-secondary)')}
           />
 
-          <span className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
+          <span
+            className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] font-medium text-foreground"
+            id={labelId}
+          >
             {label}
           </span>
 
@@ -323,15 +330,17 @@ export function CredentialKeyCard({
             }
           }}
         >
-          <KeyField
-            expanded={open}
-            info={info}
-            placeholder={placeholder}
-            revealable
-            rowProps={rowProps}
-            stored={stored}
-            varKey={varKey}
-          />
+          <FieldLabelProvider value={labelId}>
+            <KeyField
+              expanded={open}
+              info={info}
+              placeholder={placeholder}
+              revealable
+              rowProps={rowProps}
+              stored={stored}
+              varKey={varKey}
+            />
+          </FieldLabelProvider>
         </div>
 
         {open && (
@@ -353,6 +362,7 @@ export function CredentialKeyCard({
 /** Provider API key group — collapsible card; description, docs link, and advanced fields expand on click. */
 export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps }: ProviderKeyRowsProps) {
   const { t } = useI18n()
+  const labelId = useId()
   const redesign = usePortalShell()
   const docsUrl = group.docsUrl?.trim()
   const description = group.description?.trim()
@@ -416,7 +426,10 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
             )}
           />
 
-          <span className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
+          <span
+            className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] font-medium text-foreground"
+            id={labelId}
+          >
             {group.name}
           </span>
 
@@ -454,17 +467,19 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
             }
           }}
         >
-          <KeyField
-            editKey={`${group.name}:${group.primary[0]}`}
-            expanded={expanded}
-            info={group.primary[1]}
-            placeholder={t.settings.credentials.pasteLabelKey(group.name)}
-            // The row's name line already carries the Remove button for this key; a second one
-            // trailing the field put two trash icons on the same row.
-            removeControl={false}
-            rowProps={rowProps}
-            varKey={group.primary[0]}
-          />
+          <FieldLabelProvider value={labelId}>
+            <KeyField
+              editKey={`${group.name}:${group.primary[0]}`}
+              expanded={expanded}
+              info={group.primary[1]}
+              placeholder={t.settings.credentials.pasteLabelKey(group.name)}
+              // The row's name line already carries the Remove button for this key; a second one
+              // trailing the field put two trash icons on the same row.
+              removeControl={false}
+              rowProps={rowProps}
+              varKey={group.primary[0]}
+            />
+          </FieldLabelProvider>
         </div>
 
         {expanded && (

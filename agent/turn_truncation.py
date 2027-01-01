@@ -15,12 +15,14 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.dsml_markup import strip_dsml_markup
 from agent.error_classifier import FailoverReason
 from agent.interrupt_control import note_model_response
 from agent.message_metadata import append_message
 from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.post_fallback_transition import FallbackResume, PostFallbackTransition, activate_fallback_transition
 from agent.repetition_guard import is_repetition_dominated
+from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import content_policy_copy, provider_label_for, site_copy, stamp_failure
 from agent.route_verdicts import count_failed_route_attempt
@@ -233,6 +235,11 @@ class TruncationVerdict:
     compression_attempts: int
 
 
+def _cut_as_loop(response) -> bool:
+    """Hermes stopped this response itself because it was repeating."""
+    return bool(getattr(response, "_runaway_repetition", False))
+
+
 @dataclass(kw_only=True)
 class _Trunc(TruncationVerdict):
     """Working state for the truncation phases — the verdict itself, plus the read-only
@@ -264,10 +271,15 @@ class _Trunc(TruncationVerdict):
         if cleanup:
             agent._cleanup_task_resources(self.effective_task_id)
         agent._persist_session(self.messages, self.conversation_history)
-        return self.done("return", stamp_failure(partial_result(
+        result = stamp_failure(partial_result(
             self.messages if result_messages is None else result_messages, self.api_call_count,
             final_response, error, failed=failed, answer_kept=answer_kept,
-        ), *failure))
+        ), *failure)
+        # ``failure_reason="truncated"`` also covers a dropped stream, a full context window and a loop
+        # Hermes cut itself; only this says the model's own output cap ended the turn (ACP ``max_tokens``).
+        result["output_capped"] = not (
+            self.is_stub or self.window_filled or _cut_as_loop(self.response))
+        return self.done("return", result)
 
     @property
     def is_stub(self) -> bool:
@@ -344,6 +356,9 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
     if not _interim_content and not st.is_stub:
         # Thinking-only truncation: continuing with thinking ON re-burns the budget.
         agent._ephemeral_reasoning_off = True
+    if isinstance(_interim_content, str):
+        # Cut inside a leaked call: joined raw, its open tag would swallow the next piece.
+        _interim_content = strip_dsml_markup(_interim_content)
     if _interim_content:
         interim_msg = agent._build_assistant_message(assistant_message, st.finish_reason)
         # A loose seam (_join_truncated_parts): the next piece won't resume at the cut. The row carries it
@@ -510,7 +525,7 @@ def recover_from_truncation(
         truncated_tool_call_retries=truncated_tool_call_retries, retry_count=retry_count,
         compression_attempts=compression_attempts,
     )
-    if getattr(response, "_runaway_repetition", False):
+    if _cut_as_loop(response):
         # The streaming call cut a live repetition loop: a continuation would only re-enter it,
         # whatever the partial or its tool calls look like.
         line, user_response, error = _REPETITION_STREAM_CUT
@@ -762,9 +777,10 @@ def continue_codex_incomplete(
     agent._codex_incomplete_retries = 0
     agent._codex_reasoning_only_streak = 0
     agent._persist_session(messages, conversation_history)
-    return partial_result(
-        messages, api_call_count, "Codex response remained incomplete after 3 continuation attempts"
-    )
+    result = partial_result(
+        messages, api_call_count, "Codex response remained incomplete after 3 continuation attempts")
+    result["output_capped"] = responses_stream_ending(response).hit_output_cap
+    return result
 
 
 @dataclass
@@ -841,6 +857,7 @@ def handle_content_policy_refusal(
         label=provider_label_for(agent.provider),
         summary=_refusal_text or "the model returned no explanation",
     )
+    _reset_read_dedup_caches(effective_task_id)  # the refused turn leaves the history, and what it read with it
     agent._cleanup_task_resources(effective_task_id)
     # Do not persist the refused turn. A safety refusal is deterministic for the unchanged
     # conversation (the filter judges the whole thread), so a durable refused turn re-trips the

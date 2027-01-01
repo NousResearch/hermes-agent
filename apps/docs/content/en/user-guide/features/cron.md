@@ -482,6 +482,20 @@ creates a new draft, so check the list first. A retry cannot restore a deleted
 or expired routine. The profile keeps an empty marker named by a hash of the
 draft key, not the routine's name, instructions, or schedule.
 
+To make a routine by typing, open **Routines** and write what should happen and when
+in the field at the top, for example `every weekday at 8, summarize my unread mail`.
+Enter opens a new chat with the agent you are using and sends the request. Hermes asks
+for what is missing or suggests it, then shows a card with the name, the time and the
+first run: Enter or **Allow** saves the routine, and it appears in **Routines**. Without a
+connected model or machine nothing is sent, and the text stays in the field. **New routine** opens the form.
+
+To change a routine in words instead of the form, open it in **Routines** and choose
+**Ask agent to edit**. Desktop opens a new chat with that routine's own agent, on
+the machine it lives on, and fills the composer with an unsent request naming the
+routine and its job id, so another agent's routine with the same name is never the
+one changed. Finish the sentence and send it when ready. The request also asks the
+agent to say so, rather than create a new routine, if the job no longer exists.
+
 Pausing prevents automatic fires, not operator overrides: existing
 explicit **Run now** / force-run behavior remains available and can resume and run
 the job. It is not a security boundary against an operator who can run jobs.
@@ -674,11 +688,15 @@ run-nows (`cronjob run`, dashboard Run), whose one-off prompt is used up by the
 failed run and whose pending scheduled slot must stay in place. Their failure
 alerts as usual.
 
+A one-time job gets the same 5, 15 and 30 minute re-runs when the provider was
+down, but only if it may run late (`--catch-up on`), and only for that cause.
+Any other one-time job fails once and alerts. A run in which the model replied
+even once is never repeated, so the task is not done twice.
+
 While a re-run is pending, the interim failure notice is suppressed — you get
 the real result when a re-run succeeds, or a normal failure alert once the
 ladder is exhausted. Any run that gets past the transient gate (success or
-failure) resets the ladder. One-shot jobs are excluded: their dispatch
-accounting is at-most-times and a consumed dispatch is never resurrected.
+failure) resets the ladder.
 Retries never fire past the schedule's own next occurrence when that comes
 sooner.
 

@@ -32,6 +32,8 @@ vi.mock('@/i18n', () => ({
           showAllCount: (count: number) => `Show all ${count} sessions`,
           autoDiscovered: 'Auto-discovered'
         },
+        loading: 'Loading',
+        loadOlder: 'Load older',
         showMoreIn: (count: number, label: string) => `Show ${count} more in ${label}`
       }
     }
@@ -82,7 +84,7 @@ describe('ProjectOverviewRow', () => {
   it('offers "Show all N sessions" past the preview cap and reveals the rest of the project inline', async () => {
     workspaceOpen.value = true
     const five = Array.from({ length: 5 }, (_, index) => session(`s${index + 1}`, 500 - index))
-    const busy = { ...project, sessionCount: 5 } as SidebarProjectTree
+    const busy = { ...project, hasMore: false, sessionCount: 5 } as SidebarProjectTree
     projectsStore.fetchProjectSessions.mockResolvedValue({
       ...busy,
       repos: [{ groups: [{ sessions: five }] }]
@@ -109,7 +111,7 @@ describe('ProjectOverviewRow', () => {
     workspaceOpen.value = true
     const initial = [session('s5', 500), session('s6', 400), session('s7', 300)]
     const older = [session('s8', 200), session('s9', 100)]
-    const busy = { ...project, sessionCount: 5 } as SidebarProjectTree
+    const busy = { ...project, hasMore: false, sessionCount: 5 } as SidebarProjectTree
     projectsStore.fetchProjectSessions.mockResolvedValue({
       ...busy,
       repos: [{ groups: [{ sessions: [...initial, ...older] }] }]
@@ -147,7 +149,14 @@ describe('ProjectOverviewRow', () => {
       _lineage_root_id: root,
       connection_id
     })
-    const home = { id: '__home__', isNoProject: true, label: 'Home', sessionCount: 3 } as unknown as SidebarProjectTree
+    const home = {
+      hasMore: false,
+      id: '__home__',
+      isNoProject: true,
+      label: 'Home',
+      sessionCount: 3
+    } as unknown as SidebarProjectTree
+
     projectsStore.fetchProjectSessions.mockResolvedValue({
       ...home,
       repos: [{ groups: [{ sessions: [chat('trip', 'local', 20), chat('notes', 'local', 10)] }] }]
@@ -189,7 +198,7 @@ describe('ProjectOverviewRow', () => {
 
     const shown = () => screen.getByTestId('rows').textContent?.split(',').length
 
-    fireEvent.click(screen.getByText('Show all 120 sessions'))
+    fireEvent.click(screen.getByText('Load older'))
 
     await waitFor(() => expect(shown()).toBe(50))
     fireEvent.click(screen.getByText('Show 50 more in Test D'))
@@ -199,13 +208,46 @@ describe('ProjectOverviewRow', () => {
     expect(screen.queryByText(/Show .* more in Test D/)).toBeNull()
   })
 
+  // #174526: "Show all 231 sessions" showed one page of them. The row names a
+  // number only when the click shows that many.
+  it.each([
+    ['the whole project is on the first page', false, 20, 'Show all 20 sessions'],
+    ['the project goes on past the first page', true, 231, 'Load older'],
+    ['the gateway does not say', undefined, 20, 'Load older'],
+    ['one click draws only a part', false, 60, 'Load older']
+  ])('labels the first step by what it shows: %s', async (_name, hasMore, count, label) => {
+    workspaceOpen.value = true
+    const all = Array.from({ length: count }, (_, index) => session(`s${index + 1}`, 1000 - index))
+    const busy = { ...project, hasMore, sessionCount: count } as SidebarProjectTree
+    const page = hasMore ? all.slice(0, 25) : all
+    projectsStore.fetchProjectSessions.mockResolvedValue({
+      ...busy,
+      repos: [{ groups: [{ sessions: page }] }]
+    } as unknown as SidebarProjectTree)
+
+    render(
+      <ProjectOverviewRow
+        previewSessions={all.slice(0, 3)}
+        project={busy}
+        renderRows={items => <div data-testid="rows">{items.map(item => item.id).join(',')}</div>}
+      />
+    )
+
+    const shown = () => screen.getByTestId('rows').textContent?.split(',').length
+    expect(screen.getAllByText(/^(Show \d|Show all|Load)/).map(row => row.textContent)).toEqual([label])
+    fireEvent.click(screen.getByText(label))
+    await waitFor(() => expect(shown()).toBe(Math.min(50, page.length)))
+    expect(label.startsWith('Load') || shown() === count).toBe(true)
+    expect(projectsStore.fetchProjectSessions.mock.calls).toEqual([['p1', { supersedable: false }]])
+  })
+
   // The hydrated lanes are the raw backend payload: pinned, filtered-out and
   // just-deleted sessions must go through the same exclusion the previews did,
   // and N must not promise rows the view hides.
   it('"Show all" runs the hydrated lanes through the tree exclusion and counts only what it will render', async () => {
     workspaceOpen.value = true
     const five = Array.from({ length: 5 }, (_, index) => session(`s${index + 1}`, 500 - index))
-    const busy = { ...project, sessionCount: 5 } as SidebarProjectTree
+    const busy = { ...project, hasMore: false, sessionCount: 5 } as SidebarProjectTree
     projectsStore.fetchProjectSessions.mockResolvedValue({
       ...busy,
       repos: [{ groups: [{ sessions: five }] }]
@@ -271,7 +313,7 @@ describe('expanded project archive lifecycle', () => {
   it('keeps committed archives hidden after prune and restores failed or undone archives', async () => {
     workspaceOpen.value = true
     const five = Array.from({ length: 5 }, (_, i) => session(`archive-${i}`, 500 - i))
-    const busy = { ...project, sessionCount: 5 } as SidebarProjectTree
+    const busy = { ...project, hasMore: false, sessionCount: 5 } as SidebarProjectTree
     projectsStore.fetchProjectSessions.mockResolvedValue({
       ...busy,
       repos: [{ groups: [{ sessions: five }] }]

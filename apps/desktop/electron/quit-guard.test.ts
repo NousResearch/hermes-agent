@@ -65,7 +65,7 @@ test('quitPromptFor summarizes past the list cap and counts untitled work', () =
 // #79579: only a backend the app owns (started over SSH) dies with it. The
 // local profile gateway is attached (`hermes gateway ensure`), and a remote URL
 // or Hermes Cloud backend is supervised elsewhere: all keep the turn running
-// after the app quits, so the prompt must not claim the work is lost.
+// after the app quits, so there is nothing to ask.
 test('backendOwnedByApp: the local gateway is attached, not owned', () => {
   assert.equal(backendOwnedByApp({ ownedBackendCount: 0, primaryRouteKind: null }), false)
 })
@@ -78,7 +78,6 @@ test('backendOwnedByApp: an SSH primary attached to its host gateway is not owne
   // The host's gateway keeps the turn running after the app quits; a private serve the app owns does not.
   assert.equal(backendOwnedByApp({ ownedBackendCount: 0, primaryRouteKind: 'ssh', primarySshAttached: true }), false)
   assert.equal(backendOwnedByApp({ ownedBackendCount: 1, primaryRouteKind: 'ssh', primarySshAttached: true }), true)
-  assert.equal(quitPromptFor({ count: 1, titles: ['t'] }, false, false)?.buttons[1], 'Quit')
 })
 
 test('backendOwnedByApp: a remote URL or cloud primary with nothing spawned is not owned', () => {
@@ -101,15 +100,16 @@ test('quitPromptFor warns about lost work when the app owns the backend (SSH)', 
 })
 
 for (const primaryRouteKind of [null, 'remote', 'cloud'] as const) {
-  test(`quitPromptFor says the agent keeps running on a ${primaryRouteKind ?? 'local gateway'} backend`, () => {
+  test(`a running chat alone does not hold up a quit on a ${primaryRouteKind ?? 'local gateway'} backend, but what would be lost does`, () => {
     const owned = backendOwnedByApp({ ownedBackendCount: 0, primaryRouteKind })
-    const prompt = quitPromptFor({ count: 1, titles: ['Fix login'] }, false, owned)
+    const running = { count: 1, titles: ['Fix login'] }
 
-    assert.ok(prompt)
-    assert.ok(prompt.detail.includes('• Fix login'))
-    assert.ok(!prompt.detail.includes('lost'), 'a backend that outlives the app loses nothing')
-    assert.ok(prompt.detail.includes('keeps running'))
-    assert.notDeepEqual(prompt.buttons, ['Keep Running', 'Quit Anyway'])
+    assert.equal(quitPromptFor(running, false, owned), null)
+    assert.equal(quitPromptFor({ ...running, unsavedPages: ['Form'] }, false, owned)?.message, 'Leave this page?')
+    assert.equal(
+      quitPromptFor({ ...running, unsavedFiles: ['notes.md'] }, false, owned)?.message,
+      'You have unsaved changes in 1 file.'
+    )
   })
 }
 
@@ -118,6 +118,21 @@ for (const primaryRouteKind of [null, 'remote', 'cloud'] as const) {
 test('shouldGuardWindowClose guards active work on the last chat window', () => {
   assert.equal(shouldGuardWindowClose({ count: 1, titles: ['Fix login'] }, false, false, false), true)
   assert.equal(shouldGuardWindowClose({ count: 3, titles: ['a', 'b', 'c'] }, false, false, false), true)
+})
+
+test('shouldGuardWindowClose leaves the app to its other windows when only an attached gateway is working', () => {
+  // Asking would find nothing to ask, and then quit a popped-out Browser along with the chat window.
+  const running = { count: 1, titles: ['Fix login'] }
+
+  assert.equal(shouldGuardWindowClose(running, false, false, false, false), false)
+  assert.equal(shouldGuardWindowClose({ ...running, unsavedFiles: ['notes.md'] }, false, false, false, false), true)
+})
+
+test('closing beside a Browser popout leaves file edits to the window guard, not Quit', () => {
+  const dirty = { count: 0, titles: [], unsavedFiles: ['notes.md'] }
+
+  assert.equal(shouldGuardWindowClose(dirty, false, false, false, false, true), false)
+  assert.equal(shouldGuardWindowClose(dirty, false, false, false, false, false), true)
 })
 
 test('shouldGuardWindowClose does not guard when no work is active', () => {

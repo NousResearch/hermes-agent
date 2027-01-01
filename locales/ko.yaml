@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ 명령이 승인되었습니다 (패턴 영구 승인됨) ({count}개). 에이전트가 재개됩니다..."
   background:
     usage: "사용법: /bg <prompt>\n예시: /bg 오늘 HN 인기 글을 요약해줘\n\n프롬프트를 별도 세션에서 실행합니다. 계속 대화할 수 있으며, 완료되면 결과가 여기에 표시됩니다."
+    voice_prompt: "🎙️ 음성 메시지"
     started: "🔄 백그라운드 작업이 시작되었습니다: \"{preview}\"\n작업 ID: {task_id}\n계속 대화하실 수 있습니다 — 완료되면 결과가 여기에 표시됩니다."
     task_finished: "✅ 백그라운드 작업이 끝났어요"
     task_failed: "❌ 백그라운드 작업이 실패했어요"
@@ -868,6 +869,9 @@ gateway:
     compressing_history: "⏳ 대화 기록을 압축하는 중입니다. 이 메시지는 처리되지 않았습니다. 잠시 후 다시 보내 주세요."
     another_turn_running: "⏳ 이 세션에서 다른 턴이 아직 실행 중이에요. 대화 기록을 보호하기 위해 이 메시지는 처리하지 않았어요. 활성 턴이 끝난 뒤 다시 보내 주세요."
     setup_timeout: "⏳ 에이전트 활동 없이 턴 준비가 멈춰 취소되었습니다. 메시지를 다시 보내 주세요."
+    still_starting: "⏳ Hermes가 아직 시작 중입니다. 메시지는 대기 중이며 준비되는 대로 자동으로 실행됩니다."
+    still_starting_retry: "Hermes가 아직 시작 중입니다. 잠시 후 다시 시도하세요."
+    result_late: "⏳ 백그라운드 결과가 아직 도착하지 않았습니다. 메시지를 지금 실행합니다."
     setup_waiting: "⏳ 이 턴은 아직 시작 중입니다({minutes}분, 아직 에이전트 활동 없음). 메시지는 대기열에 있습니다. /stop을 사용하면 이 턴과 대기열의 모든 메시지가 취소됩니다."
     behavior_queue_short: "다음 턴 대기열에 추가"
     behavior_queue_long: "Hermes가 바쁠 때 받은 메시지는 다음 턴 대기열에 추가돼요."
@@ -1054,6 +1058,7 @@ gateway:
     none_to_clear: "지울 하위 목표가 없어요."
     added: "✓ 하위 목표 {index} 추가됨: {text}"
   loop:
+    paused_chat_too_long: "⏸ 루프 일시 중지됨 — 이 채팅이 현재 모델에 비해 너무 깁니다. 컨텍스트 창이 더 큰 모델로 전환하거나 /compress를 시도한 다음, /loop resume으로 계속하거나 /loop stop으로 종료하세요."
     unavailable: "루프를 사용할 수 없어요."
     no_session: "루프를 사용할 수 없어요 (활성 세션 없음)."
     goal_defers_note: "\n참고: 활성 /goal이 이 세션을 이끌고 있어요 — 루프 깨우기는 목표가 끝나거나, 일시 중지되거나, 보류될 때까지 미뤄져요."
@@ -1591,9 +1596,6 @@ platform:
   email:
     image_line: "이미지: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent를 종료하는 중"
-    standalone_quit: "전송됨"
   relay:
     confirm_approve_once: "한 번 승인"
     confirm_always_approve: "항상 승인"
@@ -2764,6 +2766,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v 대화를 저장했어요: {path} ({label})"
     save_resume_hint: "라이브 세션 재개: hermes --resume {session_id}"
+    save_kept_existing: "{name} 파일이 이미 있어 그대로 두었습니다 (바꾸려면 `overwrite`를 추가하세요)."
     save_failed: "(x_x) 저장에 실패했어요: {error}"
     retry_no_messages: "(._.) 다시 시도할 메시지가 없어요."
     retry_no_user_message: "(._.) 다시 시도할 사용자 메시지를 찾을 수 없어요."
@@ -3052,6 +3055,7 @@ cli:
       already_in_flight: "세션이 이미 핸드오프 진행 중이에요. 정리될 때까지 기다린 뒤 다시 시도하세요."
       queued: "'{title}' 핸드오프를 {platform}(으)로 대기열에 넣었어요 (홈: {home})."
       waiting: "게이트웨이가 가져가기를 기다리는 중..."
+      waiting_login: "{platform} 로그인을 기다리는 중..."
       config_load_failed: "게이트웨이 설정을 불러올 수 없어요: {error}"
       unknown_platform: "알 수 없는 플랫폼 '{platform}'."
       platform_not_enabled: "플랫폼 '{platform}'이(가) 게이트웨이에 설정/활성화되어 있지 않아요."
@@ -4171,3 +4175,7 @@ commands:
   platforms_messaging_only: "`/platforms {action}`은(는) 실행 중인 게이트웨이의 어댑터에 적용됩니다. 메시징 채팅에서 보내세요."
   backup_usage: "사용법: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 설정/상태 스냅샷\n/backup export [profile] [-o output.tar.gz] — 프로필을 공유 가능한 아카이브로 내보내기\n/backup import <archive.tar.gz> [--name <name>] — 공유된 프로필 아카이브를 새 프로필로 가져오기"
   reload_usage: "사용법: /reload <mcp|skills>\n/reload mcp — 설정에서 MCP 서버 다시 불러오기\n/reload skills — ~/.hermes/skills/를 다시 스캔해 새로 설치되거나 제거된 스킬 반영"
+local_models:
+  engine_in_use: "이 컴퓨터의 다른 Hermes가 로컬 모델을 실행 중이라 지금은 엔진을 업데이트할 수 없습니다. 해당 Hermes(예: 터미널)를 닫고 다시 시도하세요."
+  restart_failed: "로컬 서버를 다시 시작하지 못했습니다. 로컬 모델에서 서버를 켜세요."
+  stop_failed: "로컬 서버를 중지하지 못했습니다. llama-server 프로세스를 종료하고 다시 시도하세요."

@@ -5,6 +5,8 @@ export const jaApproval: Partial<ApprovalCopy> = {
   sendFailed: '承認応答を送信できませんでした',
   alreadyAnswered: 'このリクエストは回答済みです。今回の選択は確認できませんでした。',
   permanentUnconfirmed: 'このリクエストは回答済みです。常に許可されたかどうかは確認できませんでした。',
+  timedOutSystemLine:
+    '承認がタイムアウトしました — コマンドは実行されませんでした。Hermes にもう一度依頼するか、設定 → 安全 → 承認タイムアウトで上限を引き上げてください。',
   run: '実行',
   command: 'コマンド',
   moreOptions: 'その他の承認オプション',
@@ -38,6 +40,21 @@ export const jaApproval: Partial<ApprovalCopy> = {
     alwaysTitle: 'このサイトを常に許可しますか？',
     alwaysDescription:
       'サイトがこのプロファイルの許可済みサイトに追加されます。Hermes はどのチャットでも再度尋ねません。'
+  },
+  spoken: {
+    asksCommand: who => `${who} がコマンドの実行を求めています`,
+    asksAccess: who => `${who} がフォルダーへのアクセスを求めています`,
+    asksNetwork: who => `${who} がウェブサイトへのアクセスを求めています`,
+    position: (index, total) => `${total} 件中 ${index} 件目`,
+    needed: card => `承認が必要です: ${card}`,
+    runLasts: run => `${run} は今回だけ許可します。`,
+    allowLasts: (allow, until) => `${allow}: ${until}。`,
+    approvedOnce: target => `今回のみ承認: ${target}`,
+    allowed: target => `許可しました: ${target}`,
+    allowedSession: target => `このセッションで許可: ${target}`,
+    alwaysAllowed: target => `常に許可: ${target}`,
+    rejected: target => `拒否しました: ${target}`,
+    denied: target => `拒否しました: ${target}`
   },
   device: {
     badge: 'あなたのコンピューター',

@@ -1,5 +1,11 @@
 import type { ThreadMessageLike } from '@assistant-ui/react'
-import { type BillingBlock, type MessageCompletePayload, type PersistedTurn, type ToolLabel } from '@hermes/shared'
+import {
+  type BillingBlock,
+  type MessageCompletePayload,
+  type PersistedTurn,
+  type ReplySegment,
+  type ToolLabel
+} from '@hermes/shared'
 
 import type { ErrorSurface } from '@/lib/error-surface'
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
@@ -90,8 +96,12 @@ export type ChatMessage = {
   asyncResultKind?: 'delegation' | 'log' | 'process'
   /** A process notice stored as a plain user row before producers declared presentation. */
   legacyProcessNotice?: true
+  /** One live line drawn like a finished process, but no turn's prompt: a `/bg` task that ended silently. */
+  processNotice?: true
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
   pluginCard?: PluginCard
+  /** A command's answer as styled runs; the text part holds the same words without Markdown marks. */
+  slashSegments?: ReplySegment[]
   timestamp?: number
   completedAt?: number
   pending?: boolean
@@ -117,6 +127,10 @@ export type ChatMessage = {
   /** The first reply of a turn whose prompt no client paints (a hidden prompt: a muted notice's
    *  wake, a goal control, a widget intent). It starts new work: the answer before it never folds into it. */
   afterHiddenPrompt?: true
+  /** The only hidden prompt before this reply is a compaction summary: it can go on with the turn above. */
+  afterSummary?: true
+  /** The "resumed interrupted turn" notice: the prompt of the turn below it. */
+  resumesTurn?: true
   /** A projected queued prompt (`user-queued-…`) whose own turn has started:
    *  `message.start` arrived after it was drawn. It is now that turn's user
    *  row, not a prompt still waiting for a later turn. */
@@ -158,6 +172,9 @@ export type ChatMessage = {
   serverRowSpan?: number
   /** Emoji reactions on this message — one per author (see MessageReaction). */
   reactions?: MessageReaction[]
+  /** The stored row a reaction on this message goes to, when the message joins several: the one that
+   *  holds the user's reaction, else its last text. Absent means `rowId`. */
+  reactionRowId?: number
   /** A safety-refused turn kept for display only. The backend dropped the whole
    *  refused turn from the model's context but retained the user's own message
    *  (projected as a `content_refused` user row). It renders as a greyed,

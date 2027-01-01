@@ -47,7 +47,6 @@ def _drive(cli, script):
     from prompt_toolkit.output import DummyOutput
 
     editor = cli._tui_build_input_area()
-    cli._input_area = editor
 
     async def run():
         with create_pipe_input() as pipe:
@@ -131,6 +130,7 @@ def test_right_with_a_draft_moves_the_caret_as_before(cli):
     async def script(pipe, editor):
         editor.buffer.text = "ab"
         editor.buffer.cursor_position = 0
+        assert prompt_suggestion.painted_suggestion(cli) is None  # a draft hides the suggestion
         pipe.send_text("\x1b[C")
         await _until(lambda: editor.buffer.cursor_position == 1)
         assert editor.text == "ab"

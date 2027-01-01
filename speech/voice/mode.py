@@ -29,6 +29,7 @@ from agent.memory_provider import spawn_context_thread
 from hermes_constants import apply_secure_dir_policy, get_hermes_home, is_termux as _is_termux_environment
 from hermes_platform.host.runtime import is_wsl
 from hermes_platform.resolver import locate_command
+from speech.portaudio_device import resolve_input_device
 from speech.transcription import speech_check
 from speech.voice_mode_transcript import _voice_config, is_voice_stop_phrase, is_whisper_hallucination
 
@@ -179,8 +180,9 @@ def _describe_audio_devices() -> list[str]:
         return []
     lines = []
     for kind, selector in (("input", _input_device()), ("output", _output_device())):
+        query_selector = resolve_input_device(selector, sd) if kind == "input" else selector
         try:
-            name = sd.query_devices(selector, kind).get("name") or "?"
+            name = sd.query_devices(query_selector, kind).get("name") or "?"
         except (ValueError, sd.PortAudioError) as e:  # stale name/index: say so before record time
             name = f"NOT FOUND ({e})"
         source = f"voice.{kind}_device={selector!r}" if selector is not None else "system default"
@@ -194,7 +196,8 @@ def _describe_audio_devices() -> list[str]:
 def _default_input_samplerate(sd, device: int | str | None = None) -> int:
     """Native rate of *device* (None = system default input), else the Whisper-friendly SAMPLE_RATE."""
     with suppress(Exception):
-        info = sd.query_devices(device, "input")
+        resolved = resolve_input_device(device, sd)
+        info = sd.query_devices(resolved, "input")
         rate = info.get("default_samplerate") if isinstance(info, dict) else getattr(info, "default_samplerate", None)
         if isinstance(rate, (int, float)) and rate > 0:
             return round(rate)
@@ -892,9 +895,10 @@ class AudioRecorder(_RecorderBase):
                 self._on_audio_block(np, indata)
 
         stream = None
+        resolved_device = resolve_input_device(self._device, sd)
         for attempt in range(2):
             try:  # may block on CoreAudio (first call only)
-                stream = sd.InputStream(device=self._device, samplerate=self._sample_rate, channels=CHANNELS,
+                stream = sd.InputStream(device=resolved_device, samplerate=self._sample_rate, channels=CHANNELS,
                                         dtype=DTYPE, callback=_callback)
                 stream.start()
                 break
@@ -931,7 +935,7 @@ class AudioRecorder(_RecorderBase):
             self._peak_rms = 0
             self._current_rms = 0
             self._on_silence_stop = on_silence_stop
-        self._device = _input_device()
+        self._device = resolve_input_device(_input_device(), sd)
         self._sample_rate = _default_input_samplerate(sd, self._device)
         self._ensure_stream()
         self._open_live_session(self._sample_rate)
@@ -1318,7 +1322,7 @@ def listen_for_speech(
 
     # Native device rate (some devices reject a bare 16 kHz stream, PaErrorCode -9997); the
     # block is sized off it so every *_blocks count still spans 30 ms of wall clock.
-    device = _input_device()
+    device = resolve_input_device(_input_device(), sd)
     capture_rate = _default_input_samplerate(sd, device)
     block = int(capture_rate * 0.03)  # 30ms blocks
     calib_blocks = max(1, calibration_ms // 30)
@@ -1580,7 +1584,7 @@ def full_duplex_listen(
         sd, np = _import_audio()
     except (ImportError, OSError):
         return None
-    device = _input_device()
+    device = resolve_input_device(_input_device(), sd)
     capture_rate = _default_input_samplerate(sd, device)  # see listen_for_speech
     block = int(capture_rate * 0.03)  # 30ms blocks
     endpoint_blocks = max(1, endpoint_silence_ms // 30)

@@ -52,10 +52,18 @@ class Backend:
         async def aread():
             return attempt(lambda: facts(dashboard.services))
 
+        @routes.get("/shared")
+        def shared():
+            return attempt(lambda: str(dashboard.services.shared_data_dir))
+
         @routes.get("/secret")
         def secret(name: str, value: str = ""):
             secrets = dashboard.services.secrets
             return attempt(lambda: secrets.set(name, value) if value else secrets.get(name))
+
+        @routes.get("/platform")
+        def platform(name: str):
+            return attempt(lambda: dashboard.services.settings.platform(name).token)
 
         @routes.get("/save")
         def save(mode: str):
@@ -207,6 +215,37 @@ def test_each_request_gets_its_own_profiles_settings_and_secrets(panel, discover
     saved = panel.get("save", beta=True, mode="edited")
     assert saved["mode"] == "edited"
     assert panel.get("facts")["value"]["mode"] == "launch-mode"
+
+
+@pytest.mark.platforms("posix")
+def test_routes_of_every_profile_reach_one_shared_folder_once_the_install_is_reviewed(panel):
+    if not panel.in_process[panel.beta]:  # a user plugin with no catalog record yet
+        assert [panel.get("shared", beta=beta)["error"] for beta in (False, True)] == ["PermissionError"] * 2
+    block = {"name": NAME, "repo": "https://example.invalid/r", "tier": "official", "pin": "a" * 40, "sha": "a" * 40}
+    for home in (panel.launch, panel.beta):
+        (home / "plugins").mkdir(exist_ok=True)
+        (home / "plugins" / ".install-metadata.json").write_text(json.dumps({NAME: {"catalog": block}}))
+    launch, beta = (Path(panel.get("shared", beta=beta)["value"]) for beta in (False, True))
+    assert launch == beta and launch.parent == panel.launch / "shared-plugin-data"
+    assert NAME in launch.name and not launch.parent.exists()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("isolation", ["in_process", "host"])
+def test_a_platform_plugin_not_loaded_here_reads_its_own_platform_and_no_other(served, isolation):
+    for home in (served.launch, served.beta):
+        _configure(home, isolation=isolation)
+        config = json.loads((home / "config.yaml").read_text())
+        config["platforms"] = {name: {"token": f"{home.name}-{name}"} for name in ("push", "telegram", "beacon")}
+        (home / "config.yaml").write_text(json.dumps(config))
+        root = _panel(home / "plugins")
+        (root / "plugin.yaml").write_text(
+            f"name: {NAME}\nversion: '1.0'\nkind: platform\nprovides_platforms: [push, telegram]\n"
+            f"requires_env: [{KEY}]\n")
+    for beta, home in ((False, served.launch), (True, served.beta)):
+        assert served.get("platform", beta=beta, name="push") == {"value": f"{home.name}-push"}
+        for name in ("telegram", "beacon"):
+            assert served.get("platform", beta=beta, name=name)["error"] == "ValueError"
 
 
 @pytest.mark.platforms("posix")

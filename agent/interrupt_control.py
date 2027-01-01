@@ -38,11 +38,15 @@ def interrupt_issuer(agent) -> Optional[str]:
     return str(reason).strip().replace(" ", "_")
 
 
+def _hard_stop_event(agent):
+    return getattr(agent, "_hard_interrupt_requested", None)
+
+
 def is_user_stop(agent) -> bool:
     """True when the pending interrupt is the user's own Stop: a hard cancel with no system issuer.
     An incoming message (soft) and system producers (watchdogs, timeouts, shutdown, a lost lease)
     are not a Stop, so they never drop an acknowledged steer."""
-    hard = getattr(agent, "_hard_interrupt_requested", None)
+    hard = _hard_stop_event(agent)
     is_set = getattr(hard, "is_set", None)
     return (
         callable(is_set) and bool(is_set())
@@ -121,6 +125,13 @@ def interrupted_during_api_call_reason(agent) -> str:
     return f"interrupted_during_api_call({issuer})" if issuer else "interrupted_during_api_call"
 
 
+def interrupted_by_system_reason(agent) -> Optional[str]:
+    """Turn exit reason naming the pending interrupt's system producer, or ``None`` for a human stop.
+    Read it before the turn-end settlement clears the interrupt."""
+    issuer = interrupt_issuer(agent)
+    return f"interrupted_by_system({issuer})" if issuer else None
+
+
 def _fence_cancel_before_commit(fence, *, when_in_flight: bool, failure_log: str) -> None:
     """Call ``type(fence).cancel_before_commit(fence)`` when ``commit_in_flight`` matches.
 
@@ -157,10 +168,13 @@ def _ic_slot(agent, lock_attr: str, slot: str):
 
 class SteerPart(NamedTuple):
     """One buffered steer. ``ticket`` names one submission (a gateway transfer); ``voice`` is the mode the
-    surface said it was spoken in (agent/voice_turn_route.py ``VOICE_ASIDE_MODES``), None when typed."""
+    surface said it was spoken in (agent/voice_turn_route.py ``VOICE_ASIDE_MODES``), None when typed.
+    ``submission`` is the id the gateway acknowledged it with; the row it becomes carries it, so a client
+    can tell its own bubble from an equal message."""
     ticket: Any
     text: str
     voice: Optional[str] = None
+    submission: Optional[str] = None
 
 
 def _steer_parts(agent) -> list:
@@ -174,6 +188,8 @@ def _steer_parts(agent) -> list:
 
 
 def _set_steer_parts(agent, parts: list) -> None:
+    if not parts:
+        agent._steer_yield_pending = False
     agent._pending_steer_parts = parts
     agent._pending_steer = "\n".join(part.text for part in parts) or None
 
@@ -239,7 +255,7 @@ _STEER_STAGE_KEY = "_hermes_steer_stage_id"
 
 
 def _is_row_unpersisted(row: dict) -> bool:
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     return not row.get(_DB_PERSISTED_MARKER)
 
 
@@ -277,10 +293,39 @@ def reconcile_steer_tickets(agent) -> dict:
     return states
 
 
+def hand_back_unapplied_redirect(agent) -> None:
+    """The restart cap ended the turn with corrections it never took: buffer each as a steer again, with its
+    own voice and submission id, so they become the next user turn (``_drain_leftover_steer``)."""
+    text = agent._drain_pending_redirect(unapplied=True)
+    parts = vars(agent).pop("_redirect_unapplied_parts", None) or ([SteerPart(None, text)] if text else [])
+    for part in parts:
+        agent.steer(part.text, **({"voice": part.voice} if part.voice else {}),
+                    **({"submission": part.submission} if part.submission else {}))
+
+
+def _submission_metadata(parts: list[SteerPart]) -> dict:
+    """The row metadata naming every acknowledged send in *parts*, ``{}`` without one."""
+    ids = [part.submission for part in parts if part.submission]
+    return {"submission_id": ids[0], **({"submission_ids": ids} if len(ids) > 1 else {})} if ids else {}
+
+
+def name_leftover_row(agent, text: Any, row: dict) -> None:
+    """Stamp the row of the turn the steers a finished turn left over became (``_drain_leftover_steer``).
+    Only the very next turn can be it, and only one that runs those words and names no send of its own."""
+    words, metadata = vars(agent).pop("_steer_leftover_named", None) or (None, None)
+    own = row.get("display_metadata") or {}
+    if metadata and isinstance(text, str) and text.strip() == words and "submission_id" not in own:
+        row["display_metadata"] = {**own, **metadata}
+
+
 def _stage_drained_row(agent, drain_attr: str, expected_text: str, row: dict) -> None:
     with _ic_lock(agent, "_pending_steer_lock"):
         drained, parts = vars(agent).get(drain_attr, (None, None))
-        if drained == expected_text and parts and any(part.ticket is not None for part in parts):
+        if drained != expected_text or not parts:
+            return
+        if named := _submission_metadata(parts):
+            row["display_metadata"] = {**(row.get("display_metadata") or {}), **named}
+        if any(part.ticket is not None for part in parts):
             seq = vars(agent).get("_steer_stage_seq", 0) + 1
             vars(agent)["_steer_stage_seq"] = seq
             row[_STEER_STAGE_KEY] = seq
@@ -288,7 +333,8 @@ def _stage_drained_row(agent, drain_attr: str, expected_text: str, row: dict) ->
 
 
 def stage_steer_row(agent, steer_text: str, row: dict) -> None:
-    """Record the row a drain of *steer_text* became, when that drain held a ticketed steer: until a
+    """Stamp the row a drain of *steer_text* became with its submission ids and, when that drain held a
+    ticketed steer, record it: until a
     request carrying it is dispatched, ``take_back_undispatched_steers`` can still return it unread."""
     _stage_drained_row(agent, "_steer_last_drain", steer_text, row)
 
@@ -422,6 +468,22 @@ def _ic_abort_active_request(agent, reason: str, failure_log: str) -> None:
             logger.debug(failure_log, exc_info=True)
 
 
+def inherit_pending_stop(agent, tid) -> None:
+    """Recheck after registration: an earlier hard stop missed this worker, and later ones reach it directly."""
+    hard = _hard_stop_event(agent)
+    if hard is not None and hard.is_set() is True and agent._interrupt_requested is True:
+        _set_interrupt(True, tid, reason=_interrupt_reason(agent), hard=True)
+
+
+def inherit_pending_yield(agent, tid) -> None:
+    """Recheck after registration: a redirect fanned its yield out to the workers running at that moment, so
+    the batch's next tool takes it here while the user's message is still undelivered."""
+    with _ic_lock(agent, "_pending_steer_lock"):
+        pending = vars(agent).get("_steer_yield_pending", False) and _steer_parts(agent)
+    if pending:
+        _request_yield(tid)
+
+
 def _ic_signal_tool_workers(agent, active: bool, **kw) -> None:
     """Fan the tool interrupt bit out to concurrent-tool worker tids.
 
@@ -453,9 +515,22 @@ def _reset_interrupt_flags(agent, *, preserve_redirect: bool) -> None:
 
 def _clear_interrupt_signals(agent) -> None:
     agent._interrupt_thread_signal_pending = False
-    if agent._execution_thread_id is not None:
-        _set_interrupt(False, agent._execution_thread_id)
+    tid = agent._execution_thread_id  # read once: a closing turn unbinds it
+    if tid is not None:
+        _set_interrupt(False, tid)
     _ic_signal_tool_workers(agent, False)
+
+
+def unbind_execution_thread(agent) -> None:
+    """The turn on this thread is over: pooled threads run other agents next, so a later interrupt of
+    *agent* must not land here, nor its unread one stay. The agent keeps a pending request itself."""
+    tid = threading.get_ident()
+    with _ic_lock(agent, "_pending_redirect_lock"):
+        if agent._execution_thread_id != tid:  # never bound, or its next turn already runs elsewhere
+            return
+        agent._execution_thread_id = None
+        if agent._interrupt_requested:
+            _set_interrupt(False, tid)
 
 
 def _drop_pending_steers(agent) -> None:
@@ -547,6 +622,13 @@ class InterruptControlMixin:
             self._pending_redirect = None
             vars(self).pop("_pending_redirect_parts", None)
 
+        if hard_cancel or tool_interrupt_reason == _REASON_USER_INTERRUPT:  # a new message keeps the pass
+            from agent.compaction.modes.prepared import stop_checkpoint_for_agent
+            try:
+                stop_checkpoint_for_agent(self)
+            except Exception:
+                logger.debug("Failed to stop the background checkpoint request", exc_info=True)
+
         # Codex watches a private interrupt event rather than Hermes' per-thread flag.
         _request_interrupt = _ic_codex_method(self, "request_interrupt")
         if _request_interrupt is not None:
@@ -559,14 +641,15 @@ class InterruptControlMixin:
         # is registered here so this cross-thread interrupt can still shut the sockets.
         _ic_abort_active_request(self, "interrupt_abort", "Failed to abort active inline request")
         # Scope the tool interrupt to this agent's execution thread so other in-process agents are unaffected.
-        if self._execution_thread_id is not None:
-            _set_interrupt(True, self._execution_thread_id, reason=tool_interrupt_reason)
+        execution_tid = self._execution_thread_id  # read once: a closing turn unbinds it
+        if execution_tid is not None:
+            _set_interrupt(True, execution_tid, reason=tool_interrupt_reason, hard=hard_cancel)
             self._interrupt_thread_signal_pending = False
         else:
             # Interrupt arrived before run_conversation bound the execution thread: defer the tool-level
             # signal instead of targeting the caller thread.
             self._interrupt_thread_signal_pending = True
-        _ic_signal_tool_workers(self, True, reason=tool_interrupt_reason)
+        _ic_signal_tool_workers(self, True, reason=tool_interrupt_reason, hard=hard_cancel)
         # Propagate interrupt to any running child agents (subagent delegation)
         with self._active_children_lock:
             children_copy = list(self._active_children)
@@ -627,22 +710,30 @@ class InterruptControlMixin:
             _undispatched_steer_rows(self).clear()
         return TurnEndSettlement(leftover, user_stop)
 
-    def steer(self, text: str, *, ticket=None, voice: Optional[str] = None) -> bool:
+    def steer(self, text: str, *, ticket=None, voice: Optional[str] = None,
+              submission: Optional[str] = None) -> bool:
         """Queue user text for delivery as its own user row after the current tool batch finishes (no
         interrupt); multiple calls concatenate with newlines. Returns False for empty text. ``ticket``
         names the submission, so ``withdraw_steer`` can settle exactly it, whatever text others carry.
         ``voice``: the surface heard it said aloud, in that mode (voice_turn_route.VOICE_ASIDE_MODES)."""
         if not text or not text.strip():
             return False
-        cleaned = text.strip()
+        self._buffer_steer(SteerPart(ticket, text.strip(), voice, submission))
+        return True
+
+    def _buffer_steer(self, part: SteerPart, *, yields: bool = False) -> None:
+        """Queue *part*. ``yields`` (a redirect) marks the buffer in the same locked step, so tool workers that
+        start before it is drained yield too (``inherit_pending_yield``)."""
         with _ic_lock(self, "_pending_steer_lock"):
-            _set_steer_parts(self, _steer_parts(self) + [SteerPart(ticket, cleaned, voice)])
+            _set_steer_parts(self, _steer_parts(self) + [part])
+            if yields:
+                self._steer_yield_pending = True
             self._turn_user_steered = True
         # The turn no longer ran on its own (first-task-done detection reads this off the result).
         self._turn_user_intervened = True
-        return True
 
-    def redirect(self, text: str, *, ticket=None, voice: Optional[str] = None) -> bool:
+    def redirect(self, text: str, *, ticket=None, voice: Optional[str] = None,
+                 submission: Optional[str] = None) -> bool:
         """Redirect the active turn without converting it into a new task: during a model request only that
         request is cancelled (completed messages kept, partial reasoning becomes assistant context, the
         correction is appended as a real user message, the loop retries); during tool execution it degrades
@@ -686,16 +777,15 @@ class InterruptControlMixin:
         # `sleep` poller, a build), so ask the tool workers to YIELD: terminal hands the live
         # process to the background registry and returns; tools that don't yield are unaffected.
         if getattr(self, "_executing_tools", False):
-            accepted = self.steer(cleaned, voice=voice, **({"ticket": ticket} if ticket is not None else {}))
-            if accepted:
-                tracker = getattr(self, "_tool_worker_threads", None)
-                tracker_lock = getattr(self, "_tool_worker_threads_lock", None)
-                if tracker is not None and tracker_lock is not None:
-                    with tracker_lock:
-                        worker_tids = list(tracker)
-                    for tid in worker_tids:
-                        _request_yield(tid)
-            return accepted
+            self._buffer_steer(SteerPart(ticket, cleaned, voice, submission), yields=True)
+            tracker = getattr(self, "_tool_worker_threads", None)
+            tracker_lock = getattr(self, "_tool_worker_threads_lock", None)
+            if tracker is not None and tracker_lock is not None:
+                with tracker_lock:
+                    worker_tids = list(tracker)
+                for tid in worker_tids:
+                    _request_yield(tid)
+            return True
 
         _model_active = getattr(self, "_model_request_active", None)
         with _ic_lock(self, "_pending_redirect_lock"):
@@ -707,7 +797,7 @@ class InterruptControlMixin:
             # Until the next iteration takes this correction, Stop may still erase the draft.
             # Leave its admission withdrawable even if the redirect is cleared without a drain.
             earlier = vars(self).get("_pending_redirect_parts") or ([SteerPart(None, existing)] if existing else [])
-            self._pending_redirect_parts = [*earlier, SteerPart(ticket, cleaned, voice)]
+            self._pending_redirect_parts = [*earlier, SteerPart(ticket, cleaned, voice, submission)]
             self._pending_redirect = _redirect_text(self._pending_redirect_parts)
             if ticket is not None:
                 with _ic_lock(self, "_pending_steer_lock"):
@@ -739,7 +829,7 @@ class InterruptControlMixin:
             self._pending_redirect = None
             parts = vars(self).pop("_pending_redirect_parts", []) if text else []
             if unapplied and parts:
-                parts = [part for part in parts if part.ticket is None]
+                self._redirect_unapplied_parts = parts = [part for part in parts if part.ticket is None]
                 text = _redirect_text(parts)
             elif parts:
                 with _ic_lock(self, "_pending_steer_lock"):
@@ -771,7 +861,10 @@ class InterruptControlMixin:
             _set_steer_parts(self, [part for part in parts if part.ticket is not None])
         leftover = [part for part in parts if part.ticket is None]
         self._steer_leftover_voices = [part.voice for part in leftover]  # voice_turn_route.note_leftover_aside
-        return "\n".join(part.text for part in leftover) or None
+        text = "\n".join(part.text for part in leftover) or None
+        if text:  # an empty drain after it must not unname the hand-back
+            self._steer_leftover_named = (text.strip(), _submission_metadata(leftover))
+        return text
 
     def steer_evidence(self, ticket) -> Optional[str]:
         """What a drained ticketed steer reached: ``consumed`` (a model response came back after it was

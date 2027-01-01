@@ -69,7 +69,8 @@ def _matching_active_ids(active: Sequence[_StoredRow], held: HeldMessage, floor:
         return []
     stored = policy.loaded_view(held.role, held.content)
     return [row.id for row in active if row.message.role == held.role and row.message.content == stored
-            and (floor is None or row.id <= floor)]
+            and (floor is None or row.id <= floor)
+            and (held.persisted or not held.message_uid or row.message.message_uid in (None, held.message_uid))]
 
 
 def _retired_matches(active: Sequence[_StoredRow], retired: HeldMessage, floor: Optional[int]) -> list[int]:
@@ -141,6 +142,12 @@ def _proved_ids(active: Sequence[_StoredRow], coverage: Optional[HeldCoverage], 
         run = _merged_run(active, held, floor)
         if held.merged_durable_rows and not run:
             return None
+        named = [] if run or not held.message_uid else [
+            row for row in active if row.message.message_uid == held.message_uid and (floor is None or row.id <= floor)]
+        if named:  # the uid names the message; a row edited after the load stays live
+            proved.extend(row.id for row in named if held.db_row_snapshot in (None, _row_snapshot(row.message))
+                          or _stored_identity(row) == _held_identity(held))
+            continue
         matches = [] if run else _matching_active_ids(active, held, floor)
         if len(matches) > 1 or (held.persisted and len(matches) != 1 and not run):
             return None
@@ -160,11 +167,48 @@ def _tail_originals(covered_active: list[int], tail_count: int, merged_away: set
         width = need
 
 
-def held_mismatches(transcript: Optional[_Transcript], held: Sequence[HeldMessage]) -> list[int]:
-    """Ids of persisted held messages whose active row no longer holds what they hold (``SessionPruneRewriteMixin.held_row_mismatches``): the ownership version when the message carries one, else the load-lens identity; a message without a row id is named by its uid when it carries a version. Absent and inactive rows are not reported."""
+def _held_uid_rows(transcript: _Transcript, role: str, uid: str, count: int,
+                   committing: Optional[SessionId]) -> list[_StoredRow]:
+    """The newest ``count`` active rows of one ``(role, message_uid)`` group.
+
+    A commit (``committing`` is the session) with no active row left but an inactive one refuses: every
+    copy the caller holds was rewound, archived by another compaction, or dropped, so the prune would
+    republish it. A read reports only active rows and never refuses (#180228).
+    """
+    rows = [row for row in transcript.active()
+            if row.message.role == role and row.message.message_uid == uid][-count:]
+    if committing is not None and not rows and any(
+            row.visibility is not RowVisibility.ACTIVE and row.message.role == role
+            and row.message.message_uid == uid for row in transcript.rows):
+        raise HeldRowRewritten(committing)
+    return rows
+
+
+def held_mismatches(transcript: Optional[_Transcript], held: Sequence[HeldMessage], *,
+                    committing: Optional[SessionId] = None) -> list[int]:
+    """Ids of persisted held messages whose active row no longer holds what they hold (``SessionPruneRewriteMixin.held_row_mismatches``): the ownership version when the message carries one, else the load-lens identity; a message without a row id is named by its uid when it carries a version, and paired with its own row while as many active rows as copies carry that uid; a copy whose own row a writer archived refuses through the newest survivor, as does a committing call whose whole uid group is left inactive. Absent and inactive rows are not reported."""
     if transcript is None:
         return []
     by_id = {row.id: row for row in transcript.rows}
+    # A logical uid can have several active rows; the held copies and the newest of those rows are
+    # paired in ascending order, each copy against the row it was loaded from (#180228).
+    by_uid: dict[tuple[str, str], list[HeldMessage]] = {}
+    for message in held:
+        if (message.persisted and message.role in ("user", "assistant", "tool") and message.row_id is None
+                and message.db_row_snapshot is not None and message.message_uid):
+            by_uid.setdefault((message.role, message.message_uid), []).append(message)
+    by_uid_row: dict[int, _StoredRow] = {}
+    unpaired: dict[int, int] = {}
+    for (role, uid), copies in by_uid.items():
+        rows = _held_uid_rows(transcript, role, uid, len(copies), committing)
+        paired = list(zip(copies, rows))
+        for message, row in paired:
+            by_uid_row[id(message)] = row
+        if rows and len(rows) < len(copies):
+            # A copy whose own row another writer archived has nothing left to compare; the
+            # generation it holds is gone, so it refuses through the newest survivor (#180228).
+            for message in copies[len(paired):]:
+                unpaired[id(message)] = rows[-1].id
     mismatches: list[int] = []
     for message in held:
         if not message.persisted or message.role not in ("user", "assistant", "tool"):
@@ -172,7 +216,11 @@ def held_mismatches(transcript: Optional[_Transcript], held: Sequence[HeldMessag
         if message.row_id is not None:
             row = by_id.get(int(message.row_id))
         elif message.db_row_snapshot is not None and message.message_uid:
-            row = next((r for r in reversed(transcript.active()) if r.message.role == message.role and r.message.message_uid == message.message_uid), None)
+            if id(message) in unpaired:
+                if unpaired[id(message)] not in mismatches:
+                    mismatches.append(unpaired[id(message)])
+                continue
+            row = by_uid_row.get(id(message))
         else:
             continue
         if row is None or row.visibility is not RowVisibility.ACTIVE:
@@ -329,6 +377,8 @@ def _superseded(active: Sequence[_StoredRow], replacement: Sequence[NewMessage],
     claimed, weak = _carried_tail(active, tail, replacement)
     below = replacement_tail - _carried_tail_slots(claimed, len(replacement), replacement_tail)
     if proved is not None:
+        edited = {row.message.message_uid for row in tail if row.id not in claimed} - {None}
+        below -= sum(message.message_uid in edited for message in replacement[len(replacement) - replacement_tail:])
         tail_ids = set(_tail_originals(covered_ids, below, proved[1])) if below > 0 else set()
         originals = [row for row in active if row.id in tail_ids]
     else:
@@ -380,14 +430,14 @@ class MessageCompactMixin(MessageBase):
     def compact(self, session_id: SessionId, replacement: Sequence[NewMessage], *, watermark: Optional[Watermark] = None,
                 carried_tail_count: int = 0, lock_holder: Optional[str] = None, model_config_patch: Optional[Mapping[str, JsonValue]] = None,
                 carried: Sequence[HeldMessage] = (), coverage: Optional[HeldCoverage] = None,
-                held_for_cas: Optional[Sequence[HeldMessage]] = None) -> CompactionResult:
+                held_for_cas: Optional[Sequence[HeldMessage]] = None, system_prompt: Optional[str] = None) -> CompactionResult:
         scope = self._backend.scope
         verify_lease(self._backend, scope, session_id, lock_holder)
         if model_config_patch is not None and str(session_id) not in self._sessions(scope):
             raise ValueError(f"Session not found: {session_id}")
         with self._write_transaction(scope):
             transcript = self._created(scope, session_id)
-            if held_for_cas and held_mismatches(transcript, held_for_cas):
+            if held_for_cas and held_mismatches(transcript, held_for_cas, committing=session_id):
                 raise HeldRowRewritten(session_id)
             if replacement:
                 self._require_session(scope, session_id)
@@ -401,6 +451,8 @@ class MessageCompactMixin(MessageBase):
             transcript.recount()
             if model_config_patch is not None:
                 self._merge_model_config(scope, session_id, model_config_patch)
+            if system_prompt is not None and (session := self._sessions(scope).get(str(session_id))) is not None:
+                session["system_prompt"] = system_prompt
         return CompactionResult(active_count=len(transcript.active()), rows=tuple(row_stamp(row) for row in inserted))
 
     def rewritten_held_row_ids(self, session_id: SessionId, held: Sequence[HeldMessage]) -> tuple[MessageId, ...]:

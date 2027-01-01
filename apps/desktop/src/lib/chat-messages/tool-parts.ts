@@ -1,13 +1,16 @@
 import type { ToolLabel } from '@hermes/shared'
 
 import { TOOL_LABELS_ARG } from '@/lib/connector-tools'
+import { losesNumbers } from '@/lib/json-precision'
 import { firstStringField, normalize } from '@/lib/text'
 import { isTodoToolName, parseTodos } from '@/lib/todos'
 import { effectiveToolCall } from '@/lib/tool-media-renderers'
 import { isCardToolName } from '@/lib/tool-render-class'
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
+import { untrustedToolPayload } from '@/lib/untrusted-tool-result'
 import type { SessionMessage, StoredToolCallLabels } from '@/types/hermes'
 
+import { storedRowId } from './stored-ids'
 import { textFromUnknown } from './text-coerce'
 import type { ChatMessage, ChatMessagePart, GatewayEventPayload } from './types'
 
@@ -192,7 +195,7 @@ function findToolPartIndex(
             part =>
               part.type === 'tool-call' &&
               part.toolCallId === stableId &&
-              (payload?.result === undefined || JSON.stringify(payload.result) === JSON.stringify(part.result))
+              (payload?.result === undefined || sameResult(payload.result, part.result))
           )
         : -1
 
@@ -506,6 +509,19 @@ export function toolCallOwnerMessageId(
 
 const sameJson = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
 
+/** A completion's result against a row's: one of them may still be the tool's own text (kept for a
+ *  number parsing would change) while an older backend sent the other already parsed. */
+const sameResult = (left: unknown, right: unknown) =>
+  sameJson(left, right) || (typeof left !== typeof right && sameJson(plainResult(left), plainResult(right)))
+
+function plainResult(value: unknown): unknown {
+  try {
+    return typeof value === 'string' ? JSON.parse(value) : value
+  } catch {
+    return value
+  }
+}
+
 // Keys `toolArgs` folds into a row's args from the event itself, not the call:
 // `todos` is the snapshot a todo tool's completion carries beside its args.
 const EVENT_ARG_KEYS = new Set(['context', 'preview', 'todos', TOOL_LABELS_ARG])
@@ -552,6 +568,9 @@ export function toolEventOwnerMessageId(
     ? settledId
     : toolCallOwnerMessageId(messages, payload, phase, turnAnchorId)
 }
+
+// Background cards render as system messages but start a turn just like a user prompt.
+export const isTurnPrompt = (message: ChatMessage) => message.role === 'user' || Boolean(message.asyncResultKind)
 
 const isQueuedPromptRow = (message: ChatMessage) => message.role === 'user' && message.id.startsWith('user-queued-')
 
@@ -622,13 +641,13 @@ export function isRedeliveredToolEvent(
 
   const repeats = (part: Extract<ChatMessagePart, { type: 'tool-call' }>) =>
     phase === 'complete'
-      ? payload?.result !== undefined && sameJson(payload.result, part.result)
+      ? payload?.result !== undefined && sameResult(payload.result, part.result)
       : sameCallArgs(part.args, payload)
 
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
     const message = messages[messageIndex]
 
-    if (message.id === ownerId || (message.role === 'user' && !(queuedIsNextTurn && isQueuedPromptRow(message)))) {
+    if (message.id === ownerId || (isTurnPrompt(message) && !(queuedIsNextTurn && isQueuedPromptRow(message)))) {
       return false
     }
 
@@ -1071,14 +1090,16 @@ export function parseStoredToolResult(content: unknown): unknown {
     return content
   }
 
-  const textContent = textFromUnknown(content)
+  const storedText = textFromUnknown(content)
+  const textContent = untrustedToolPayload(storedText) ?? storedText
 
   if (!textContent.trim()) {
     return ''
   }
 
   try {
-    return JSON.parse(textContent)
+    // Kept as the tool's own text when parsing would change a number; a live result arrives the same way.
+    return losesNumbers(textContent) ? textContent : JSON.parse(textContent)
   } catch {
     return textContent
   }
@@ -1124,23 +1145,25 @@ function storedToolResultMetadata(toolMessage: SessionMessage): ToolResultMetada
   return typeof metadata.inline_diff === 'string' ? { inline_diff: metadata.inline_diff } : undefined
 }
 
-function storedToolPreviewFields(toolMessage: SessionMessage): {
+function storedResultFields(toolMessage: SessionMessage): {
+  storedResultRowId?: number
   resultRowId?: number
   resultTruncated?: boolean
   resultBytes?: number
   resultChars?: number
 } {
-  if (toolMessage.content_truncated !== true) {
-    return {}
-  }
-
-  const rowId = toolMessage.row_id ?? (typeof toolMessage.id === 'number' ? toolMessage.id : undefined)
+  const rowId = storedRowId(toolMessage)
 
   if (typeof rowId !== 'number' || !Number.isInteger(rowId) || rowId <= 0) {
     return {}
   }
 
+  if (toolMessage.content_truncated !== true) {
+    return { storedResultRowId: rowId }
+  }
+
   return {
+    storedResultRowId: rowId,
     resultRowId: rowId,
     resultTruncated: true,
     ...(typeof toolMessage.content_bytes === 'number' ? { resultBytes: toolMessage.content_bytes } : {}),
@@ -1204,7 +1227,7 @@ export function applyStoredToolResultToParts(
     storedResultToolName: toolName,
     result: parseStoredToolResult(content),
     toolResultMetadata: storedToolResultMetadata(toolMessage),
-    ...storedToolPreviewFields(toolMessage),
+    ...storedResultFields(toolMessage),
     isError: false
   } as ChatMessagePart
 
@@ -1227,13 +1250,14 @@ export function storedToolMessagePart(toolMessage: SessionMessage, fallbackIndex
     toolCallId: toolMessage.tool_call_id || `stored-tool-message-${fallbackIndex}`,
     toolName: name,
     unpairedStoredToolResult: true,
+    ...(fallbackIndex === 0 ? { startsResultPage: true } : {}),
     args: args as never,
     argsText: Object.keys(args).length ? JSON.stringify(args) : '',
     timestamp: toolMessage.timestamp,
     completedAt: toolMessage.timestamp,
     result: toolMessage.content !== undefined ? parseStoredToolResult(toolMessage.content) : context ? { context } : {},
     toolResultMetadata: storedToolResultMetadata(toolMessage),
-    ...storedToolPreviewFields(toolMessage),
+    ...storedResultFields(toolMessage),
     isError: false
   }
 }

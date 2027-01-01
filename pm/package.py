@@ -89,6 +89,10 @@ class InstallError(RuntimeError):
         super().__init__(f"{package}: {cause} — {self.remedy}")
 
 
+class InstallBusy(InstallError):
+    """Another process holds the install lock: nothing was tried, so nothing failed."""
+
+
 def probe_base_env() -> dict[str, str]:
     """Native version checks need host paths and locale, not the calling session."""
     names = (

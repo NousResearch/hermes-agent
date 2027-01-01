@@ -22,6 +22,7 @@ from agent.proxy_bypass import is_loopback_host
 from agent.sleep_clock import SleepWatch
 from agent.stream_diag import api_timing_owned_start
 from agent.stream_max_lifetime import StreamLifetime, StreamLifetimeExceeded, resolve_stream_max_lifetime
+from agent.stream_wire_activity import KEEPALIVE_PATIENCE_FACTOR, watch_raw_bytes
 from agent.usage_pricing import has_chat_usage_counts
 from hermes_constants import PARTIAL_STREAM_STUB_ID
 logger = logging.getLogger(__name__)
@@ -164,6 +165,28 @@ class StreamingWaitMonitor:
     def _has_held_receipt(self) -> bool:
         with self._receipt_lock:
             return any(i not in self._booked_attempts for i in self._owned_receipts)
+
+    _stream_attempt_is_active: Any  # set by the streaming call that mixes this in
+    _last_wire_ts = 0.0  # last raw bytes, SSE keepalive comments included (#151280)
+    _keepalives_extend = False  # may keepalives stretch the stale limit? Once per request, never a user's own limit.
+
+    def _watch_wire(self, raw_stream: Any) -> Any:
+        """Note this attempt's raw bytes: the SDK drops keepalive comments before they become chunks."""
+        with self.stream_attempt_lock:
+            attempt = int(self.stream_attempt_state["current"])
+
+        def note_bytes() -> None:
+            if self._stream_attempt_is_active(attempt):
+                self._last_wire_ts = time.time()
+        watch_raw_bytes(raw_stream, note_bytes)
+        return raw_stream
+
+    def _stale_limit(self) -> float:
+        """Silence allowed since the last chunk: longer, but bounded, while keepalive bytes still arrive."""
+        stale = self._stream_stale_timeout
+        if not self._keepalives_extend or time.time() - self._last_wire_ts >= stale:
+            return stale
+        return stale * KEEPALIVE_PATIENCE_FACTOR
 
     def _claims_liveness(self) -> bool:
         since = self._liveness_withheld_at
@@ -423,7 +446,7 @@ class StreamingWaitMonitor:
         if waiting_secs >= 60.0:
             # No chunks for 60s+: say WHAT the wait is and WHEN recovery kicks in —
             # once per silence, not every heartbeat (#92550).
-            stale = self._stream_stale_timeout
+            stale = self._stale_limit()
             watchdog = ("stream stale", stale - waiting_secs) if stale is not None and stale != float("inf") else None
             diag = getattr(getattr(self, "clients", None), "diag", None)
             phase = "post_chunk" if isinstance(diag, dict) and diag.get("first_chunk_at") else "first_chunk"
@@ -526,7 +549,7 @@ class StreamingWaitMonitor:
                 self._mon.last_heartbeat = _hb_now
                 self._heartbeat(int(_hb_now - self.last_chunk_time["t"]))
             _stale_elapsed = time.time() - self.last_chunk_time["t"]
-            if _stale_elapsed > self._stream_stale_timeout:
+            if _stale_elapsed > self._stale_limit():
                 self._mon.wait_notice_started_ts = None  # Reconnect status has its own owner.
                 self._mon.wait_notice.reset()
                 self._kill_stale_stream(_stale_elapsed)
@@ -542,13 +565,18 @@ class StreamingWaitMonitor:
         crashed endpoint forever. Cloud values scale with context size and are
         floored for known reasoning models (else BrokenPipeError from the gateway)."""
         # Presence, not value: an explicit 180 is the operator's deadline, not the unset default.
+        # A default the provider's profile declares replaces the local ceiling, which the user can still set.
         if (not _cch()._stream_stale_timeout_is_explicit(self.agent)
-                and _cch().waits_like_local(self.agent.base_url, self.agent.provider)):
+                and _cch().waits_like_local(self.agent.base_url, self.agent.provider)
+                and _cch().get_provider_default_stale_timeout(self.agent.provider, local=True) is None):
             self._stream_stale_timeout = _cch()._local_stream_stale_timeout_default()
             logger.debug("Local provider detected (%s) — stale stream timeout set to %.0fs",
                 self.agent.base_url, self._stream_stale_timeout)
             return
         self._stream_stale_timeout = _cch()._cloud_stale_timeout_for(self.agent, self.api_kwargs)
+        # The user's own deadline or run budget is never stretched.
+        self._keepalives_extend = not (_cch()._stream_stale_timeout_is_explicit(self.agent)
+                                       or getattr(self.agent, "run_budget_seconds", None))
 
     def _cancel_current_stream_attempt(self, reason: str) -> None:
         with self.stream_attempt_lock:
@@ -557,6 +585,12 @@ class StreamingWaitMonitor:
                 self.stream_attempt_state["cancelled"].add(current)
         if current:
             logger.debug("Marked stream attempt %s cancelled: %s", current, reason)
+
+    def _stream_ended(self) -> bool:
+        """This request was stopped or abandoned, or its current attempt was killed."""
+        with self.stream_attempt_lock:
+            return bool(self._request_cancelled["value"]
+                        or int(self.stream_attempt_state["current"]) in self.stream_attempt_state["cancelled"])
 
     def _shutdown_stale_attempt_socket(self, response: Any) -> None:
         """Best-effort ``shutdown()`` on the killed attempt's socket (monitor thread).
@@ -607,9 +641,12 @@ class StreamingWaitMonitor:
         still be unwinding SSL BIOs (FD-recycle corruption); the OpenAI primary
         is replaced lazily."""
         _est_ctx = _cch().estimate_request_context_tokens(self.api_kwargs)
+        limit = self._stale_limit()
+        self._keepalives_extend = False  # retries of this request get the normal limit
         logger.warning(
-            "Stream stale for %.0fs (threshold %.0fs) — no chunks received. model=%s context=~%s tokens. Killing connection.",
-            elapsed, self._stream_stale_timeout, self.api_kwargs.get("model", "unknown"), f"{_est_ctx:,}",
+            "Stream stale for %.0fs (threshold %.0fs) — no chunks received%s. model=%s context=~%s tokens. Killing connection.",
+            elapsed, limit, ", only keepalives" if limit > self._stream_stale_timeout else "",
+            self.api_kwargs.get("model", "unknown"), f"{_est_ctx:,}",
         )
         self.agent._buffer_diagnostic_status(
             f"⚠️ No response from provider for {int(elapsed)}s (model: {self.api_kwargs.get('model', 'unknown')}, "

@@ -41,8 +41,8 @@ function badgeFavicon(): void {
   const image = new Image()
 
   image.onload = () => {
-    // The flash may have ended while the icon loaded.
-    if (!originalIconHrefs.size) {
+    // The flash may have ended, or the icon changed, while this one loaded.
+    if (originalIconHrefs.get(links[0]) !== source) {
       return
     }
 
@@ -76,6 +76,18 @@ function badgeFavicon(): void {
 function restoreFavicon(): void {
   originalIconHrefs.forEach((href, link) => (link.href = href))
   originalIconHrefs.clear()
+}
+
+/** Change the icon the tab rests on. A badge already up moves onto the new one. */
+export function setTabIcon(href: string): void {
+  const badged = originalIconHrefs.size > 0
+
+  restoreFavicon()
+  iconLinks().forEach(link => (link.href = href))
+
+  if (badged) {
+    badgeFavicon()
+  }
 }
 
 function stop(): void {

@@ -28,17 +28,19 @@ async def readiness(authority, actor, params, *, runtime):
     def probe():
         from gateway.run import _profile_runtime_scope
         from hermes_cli.main import _has_any_provider_configured
-        from hermes_cli.runtime_readiness import check_runtime_readiness
+        from hermes_cli.runtime_readiness import check_runtime_readiness, name_other_provider, readiness_failure
+        requested = params.get('provider') or None
         with _profile_runtime_scope(Path(authority.profile_id)):
             try:
                 if runtime:
-                    return check_runtime_readiness(params.get('provider') or None, strict_profile_scope=True)
+                    answer = check_runtime_readiness(requested, strict_profile_scope=True)
+                    return answer if requested else name_other_provider(answer)
                 return {'provider_configured': bool(_has_any_provider_configured(strict_profile_scope=True))}
             except Exception as exc:  # a readiness probe reports, never raises
                 logger.debug('readiness probe failed', exc_info=True)
                 if runtime:
-                    from hermes_cli.runtime_readiness import readiness_failure
-                    return readiness_failure(exc)
+                    answer = readiness_failure(exc)
+                    return answer if requested else name_other_provider(answer)
                 return {'ok': False, 'error': str(exc)}
 
     return await asyncio.to_thread(probe)

@@ -12,8 +12,15 @@ The classes are deliberately narrow:
 
 Either way, re-running cannot double a tool side effect — unlike a generic failure
 retry (see PR #16512), which has to answer for one-shot dispatch accounting and mid-run
-side effects. Recurring jobs only: finite one-shots are pre-claimed by
-``claim_dispatch`` (at-most-times, #38758) and must not regain a consumed dispatch here.
+side effects. Recurring jobs only: a one-shot is pre-claimed by ``claim_dispatch``
+(at-most-times, #38758); ``cron/oneshot_retry.py`` decides whether it gets its dispatch back.
+
+Cowork v5.1231.0 (2026-11-10) widened the same idea to provider-side outages: "retry a run
+that fails on a server error from your provider or gateway, such as 500 or 529, before Claude
+responds." Hermes matches that: a turn the agent itself ends with a transient provider verdict
+(``agent.error_classifier.TRANSIENT_REASONS``: server_error / overloaded / timeout) after its own
+retries, still with zero completed model calls, rides the same ladder. Rate limits and quota
+walls stay with ``cron/quota_hold.py``; auth, billing and policy refusals never retry.
 
 While a retry is pending the failure notice is suppressed (Cowork re-runs silently); a
 run that gets past the transient gate — success or not — resets the ladder. Disable with
@@ -51,7 +58,8 @@ _RETRY_DELAYS_BY_CAUSE: dict[str, tuple[int, ...]] = {
 
 # Persisted on the job while a retry cycle is active: {"attempt": <1-based count of
 # retries already scheduled>, "at": <ISO instant of the pending retry>, "expr": <the cron
-# expression it was planned under>, "cause": <which transient class parked it>}. Cleared
+# expression it was planned under>, "cause": <which transient class parked it>, "natural": <the
+# schedule's own next instant it was pulled ahead of>}. Cleared
 # by any run that gets past the transient gate.
 STATE_KEY = "unreachable_retry"
 
@@ -72,13 +80,25 @@ def retry_enabled(cfg: Optional[dict] = None) -> bool:
     return cron_cfg.get("retry_unreachable") is not False
 
 
+def failed_turn_error(result: dict[str, Any], final_response_text: str = "") -> RuntimeError:
+    """The exception the scheduler raises for a failed turn: the same text as before, plus the
+    turn's classified ``failure_reason`` for ``is_model_unreachable_failure``."""
+    error = RuntimeError(result.get("error") or final_response_text or "agent reported failure")
+    error.__dict__["failure_reason"] = result.get("failure_reason")
+    return error
+
+
 def is_model_unreachable_failure(exc: BaseException, agent: Any = None) -> bool:
-    """True when *exc* is a transient network/DNS failure and *agent* (may be ``None``)
-    never completed a model call — the run consumed nothing and executed nothing."""
+    """True when *agent* (may be ``None``) never completed a model call — the run consumed
+    nothing and executed nothing — and *exc* is a transient network/DNS failure or a failed
+    turn whose verdict is a transient provider outage (5xx / overloaded / timeout)."""
     if int(getattr(agent, "session_api_calls", 0) or 0) > 0:
         return False
+    from agent.error_classifier import TRANSIENT_REASONS
     from cron.scheduler_preflight import _is_transient_provider_resolve_error
 
+    if getattr(exc, "failure_reason", None) in {r.value for r in TRANSIENT_REASONS}:
+        return True
     return _is_transient_provider_resolve_error(exc)
 
 
@@ -167,6 +187,9 @@ def _ladder_instant(job: dict[str, Any], natural_next: Optional[datetime],
 def will_retry(job: dict[str, Any]) -> bool:
     """True iff ``plan_retry`` will park a re-run for this flagged failure, so the scheduler
     may hold the interim notice. Called before ``mark_job_run``."""
+    from cron import oneshot_retry
+    if oneshot_retry.will_park(job):
+        return True
     repeat = job.get("repeat") or {}
     times = repeat.get("times")
     counted = 0 if is_retry_run(job) else 1  # a ladder re-run does not count (``ladder_rung``)
@@ -187,6 +210,41 @@ def will_retry(job: dict[str, Any]) -> bool:
 def clear_state(job: dict[str, Any]) -> None:
     """A run got past the transient gate (any outcome): the ladder resets."""
     job.pop(STATE_KEY, None)
+
+
+def parked_key(job: dict[str, Any]) -> Optional[str]:
+    """The field that holds the parked re-run's instant (``RESTORE_KEY`` while a run-now is queued),
+    or None when the schedule no longer stands on it."""
+    at = (job.get(STATE_KEY) or {}).get("at")
+    key = extra_fire.RESTORE_KEY if extra_fire.queued(job) else "next_run_at"
+    return key if at and at == job.get(key) else None
+
+
+def drop_retry(job: dict[str, Any]) -> None:
+    """A manual run succeeded while a re-run was parked: the report is in, so the slot goes back to
+    the occurrence the re-run was pulled ahead of. (A cron-expression slot would re-anchor by itself;
+    an interval has no lattice to notice.)"""
+    if key := parked_key(job):
+        from cron.jobs import compute_next_run
+
+        natural = job[STATE_KEY].get("natural") or compute_next_run(
+            job["schedule"], _hermes_now().isoformat(), timezone=job.get("timezone"))
+        job[key] = natural or job[key]
+
+
+def keep_retry(job: dict[str, Any], now: str, slot: str) -> bool:
+    """A manual run failed while a re-run was parked: the re-run stays. One that came due during that
+    run (*slot*, pending when it started) found the job busy and was taken off the schedule: it is due now."""
+    from cron.jobs import _already_due
+
+    if parked_key(job):
+        return True
+    state = job.get(STATE_KEY) or {}
+    if (state.get("at") != slot or extra_fire.queued(job) or not _already_due(slot) or _already_due(state.get("natural"))
+            or not _ladder_applies(job)):
+        return False
+    state["at"] = job["next_run_at"] = now
+    return True
 
 
 def is_retry_fire(job: dict[str, Any], next_run: str) -> bool:
@@ -237,7 +295,7 @@ def plan_retry(job: dict[str, Any], *, cause: Any = MODEL_UNREACHABLE_CAUSE) -> 
     retry_at = retry_dt.isoformat()
     job[STATE_KEY] = {
         "attempt": attempt + 1, "at": retry_at,
-        "expr": job["schedule"].get("expr"), "cause": cause,
+        "expr": job["schedule"].get("expr"), "cause": cause, "natural": job.get("next_run_at"),
     }
     job["next_run_at"] = retry_at
     if job.get("state") != "paused":

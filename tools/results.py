@@ -19,7 +19,7 @@ read_file pagination) are different products and stay separate.
 **Storage.** Tool result persistence -- preserves large outputs instead of truncating. Layers against
 context overflow: (1) per-tool caps inside each tool; (2) ``maybe_persist_tool_result`` —
 output over the tool's threshold is persisted and replaced by a preview + path; canonical home
-is ALWAYS host-side ``$HERMES_HOME/cache/spillover/{id}.txt`` (works for sessions that never
+is ALWAYS host-side ``$HERMES_HOME/cache/spillover/{id}_{digest}.txt`` (works for sessions that never
 ran a terminal), remote backends get the translated in-sandbox path (probed for readability)
 else a copy in the sandbox temp dir; (3) ``enforce_turn_budget``.
 
@@ -39,14 +39,21 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import PurePath
+from collections.abc import Iterable
 from typing import Any, Dict, NamedTuple
 from uuid import uuid4
 
 from agent.model_metadata import CHARS_PER_TOKEN
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
+import hermes_constants
 from hermes_constants import hermes_home_key
-from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
+from session_rules.media import (
+    _ARCHIVE_NAME_RES, PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text, spillover_names_in_text,
+)
+from session_rules.tool_result_pairing import calls_for_rows
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
 
 logger = logging.getLogger(__name__)
@@ -176,7 +183,7 @@ def _coerce_int(value: Any, default: int, minimum: int) -> int:
     """Return ``value`` as an int >= ``minimum``, or ``default`` on any issue."""
     try:
         iv = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return default if iv < minimum else iv
 
@@ -218,6 +225,19 @@ def get_max_lines() -> int: return get_tool_output_limits()["max_lines"]
 def get_max_line_length() -> int: return get_tool_output_limits()["max_line_length"]
 
 
+# What an execute_code cell's terminal() may hold; past it the head/tail window and spill file return.
+CELL_TERMINAL_MAX_CHARS = 5_000_000
+
+
+def terminal_output_limit() -> int:
+    """Foreground terminal window. An ``execute_code`` cell gets the output whole: code parses it
+    (the notice would land inside a JSON string), and the cell's own stdout cap guards the context. A limit
+    the user changed applies there too."""
+    from tools.builtin.files.tracking import is_programmatic_read  # health: allow PLC0415 -- file tools import this module
+    limit = get_max_bytes()
+    return CELL_TERMINAL_MAX_CHARS if limit == DEFAULT_MAX_BYTES and is_programmatic_read() else limit
+
+
 # --- Truncation ---
 
 HEAD_RATIO = 0.4
@@ -251,6 +271,7 @@ def truncate_head_tail(text: str, max_chars: int, *, label: str = "OUTPUT") -> s
 
 PERSISTED_OUTPUT_TAG = "<persisted-output>"
 PERSISTED_OUTPUT_CLOSING_TAG = "</persisted-output>"
+_LINK_HEAD_BYTES = 16_384
 STORAGE_DIR = os.path.join(tempfile.gettempdir(), "hermes-results")
 _ARCHIVE_SUBDIRS = (SPILLOVER_SUBDIR, PRUNED_SUBDIR)
 # Fallback spillover age only (unreadable config); the real default is the session
@@ -316,11 +337,29 @@ def expired_archive_fields(path: str) -> dict:
 
 def referenced_spillover_names(spill_dir) -> set | None:
     """Basenames under *spill_dir* (``cache/spillover`` or ``cache/pruned``) still referenced by any
-    message in the home's ``state.db``; ``None`` when the reference set is unknown (see
-    :func:`referenced_archive_refs`)."""
-    refs = referenced_archive_refs(spill_dir.parent.parent)
+    message in the home's ``state.db``, or for a spill by a prune original such a message names;
+    ``None`` when the reference set is unknown (see :func:`referenced_archive_refs`)."""
+    home = spill_dir.parent.parent
+    refs = referenced_archive_refs(home)
     prefix = f"cache/{spill_dir.name}/"
+    if refs and prefix == SPILLOVER_SUBDIR + "/":
+        try:
+            for ref in [ref for ref in refs if ref.startswith(PRUNED_SUBDIR + "/")]:
+                refs.update(prefix + name for name in spills_linked_from(home / ref))
+        except OSError:
+            return None  # an unreadable original may link any spill: keep them all
     return None if refs is None else {ref[len(prefix):] for ref in refs if ref.startswith(prefix)}
+
+
+def spills_linked_from(original) -> set:
+    """Spill basenames the prune original at *original* links to. The original of an oversized result is
+    only its preview and the path of the full file. That block is small, so a bounded head is read."""
+    try:
+        with open(original, "rb") as fh:
+            head = fh.read(_LINK_HEAD_BYTES).decode("utf-8", errors="replace")
+    except FileNotFoundError:
+        return set()
+    return spillover_names_in_text(head) if PERSISTED_OUTPUT_TAG in head else set()
 
 
 def referenced_archive_refs(home) -> set | None:
@@ -423,7 +462,17 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
     The write is read back and compared byte-for-byte before the caller tells the model "Full
     output saved": a partially-flushed or corrupted file (quota, ENOSPC race) fails closed to the
     bounded inline truncation instead of referencing an archive that silently lost bytes.
+
+    The file is owner-only: it holds raw tool output (``env``, a config file, an MCP reply). The folder keeps
+    its own mode, because the sandboxes mount it. The Docker backend keeps the umask: an image that runs as
+    another non-root user could not open the file through the mount. A prune original has no other copy, and
+    a spill's fallback copy is in the container's ``/tmp``, a tmpfs that a restart empties.
     """
+    mode = 0o666 if _archive_backend() == "docker" else 0o600
+
+    def create(name, flags):
+        return os.open(name, flags, mode)
+
     data = content.encode("utf-8", errors="replace")
     created = False
     try:
@@ -431,14 +480,43 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
         spill_dir = get_hermes_home() / subdir
         spill_dir.mkdir(parents=True, exist_ok=True)
         path = spill_dir / filename
-        with open(path, "xb" if exclusive else "wb") as fh:  # exclusive: never overwrite another original
+        # Call IDs repeat across sessions. Claim each filename atomically, including
+        # the fallback: a prior transcript may still refer to either path.
+        while True:
+            try:
+                stream = open(path, "xb", opener=create)
+            except FileExistsError:
+                if exclusive:
+                    raise
+                if path.stat().st_size == len(data) and path.read_bytes() == data:
+                    if mode == 0o600 and (current := path.stat().st_mode) & 0o077:
+                        # Saved before files were owner-only, or on Docker. Only ever tightened here.
+                        try:
+                            os.chmod(path, current & mode)
+                        except OSError as exc:  # a filesystem without modes: the saved result still counts
+                            logger.debug("Could not make %s owner-only: %s", path, exc)
+                    # Renew before cleanup: this turn has not recorded its reference yet.
+                    os.utime(path, None)
+                    _prune_spillover_once()
+                    return str(path)
+                if path.name == filename:
+                    path = path.with_name(f"{path.stem}_{hashlib.sha256(data).hexdigest()[:16]}{path.suffix}")
+                else:
+                    # An identical retry may reach the fallback while it is still being
+                    # written. Save a separate copy rather than waiting or losing the link.
+                    path = path.with_name(f"{path.stem}_{uuid4().hex}{path.suffix}")
+                    stream = open(path, "xb", opener=create)
+                    break
+            else:
+                break
+        with stream as fh:
             created = True
             fh.write(data)
         persisted_size = os.stat(path).st_size
         # Size first (cheap), then the bytes: the content is already in memory.
         exact = persisted_size == len(data) and path.read_bytes() == data
     except OSError as exc:
-        if exclusive and created:
+        if created:
             try:
                 path.unlink()
             except OSError as cleanup_error:
@@ -484,6 +562,17 @@ def _sandbox_visible_spillover_path(host_path: str, env) -> str | None:
     except Exception as exc:
         logger.debug("Spillover readability probe failed: %s", exc)
     return None
+
+
+def _path_before_sandbox_starts(host_path: str) -> str:
+    """Where the first ``read_file`` finds *host_path* when no sandbox runs yet: starting one mounts or syncs
+    ``cache/spillover``, and the host's own path does not exist there (#154749). Unchanged on the local backend."""
+    from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- backends import tools.results
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable  # health: allow PLC0415 -- same cycle
+    try:
+        return to_agent_visible_cache_path(host_path) or host_path
+    except TerminalPolicyUnavailable:
+        return host_path
 
 
 def _resolve_storage_dir(env) -> str:
@@ -557,10 +646,48 @@ def _archive_stub_path(host_path: str) -> str | None:
     return f"{PurePath(display_hermes_home()).as_posix()}/{rel.as_posix()}"
 
 
+# A saved result whose name ends in the digest of its content (a retry suffix may follow).
+_CONTENT_NAMED_RE = re.compile(
+    r"(?:^|/)(cache/(?:spillover|pruned)/[A-Za-z0-9_.-]*_([0-9a-f]{16})(?:_[0-9a-f]{32})?\.(?:txt|json))\Z")
+
+
+def _content_named(filename: str, content: str) -> str:
+    """*filename* plus a digest of *content*, which is how a moved file proves it is the result a pointer names."""
+    stem, ext = os.path.splitext(filename)
+    return f"{stem}_{hashlib.sha256(content.encode('utf-8', errors='replace')).hexdigest()[:16]}{ext}"
+
+
+@lru_cache(maxsize=32)
+def _file_digest(path: str, _mtime_ns: int, _size: int) -> str:
+    """Digest of the file at *path*, streamed; the stat arguments let every later page of an unchanged file reuse it."""
+    with open(path, "rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()[:16]
+
+
+def current_archive_path(path: str, resolved):
+    """The file to read for *path*: *resolved* while it exists, else this home's copy of the saved result it names
+    (a pointer recorded before the home moved), else *resolved*, which reports the miss.
+
+    Session and call ids repeat across homes, so the name alone proves nothing: a copy counts only when its bytes
+    match the digest in its name. Results saved before names carried one are readable in place only."""
+    match = _CONTENT_NAMED_RE.search(path.replace("\\", "/"))
+    if match is None or os.path.exists(resolved):
+        return resolved
+    candidate = hermes_constants.get_hermes_home() / match[1]
+    try:
+        if candidate.is_file():
+            info = candidate.stat()
+            if _file_digest(str(candidate), info.st_mtime_ns, info.st_size) == match[2]:
+                return candidate
+    except OSError as exc:
+        logger.debug("Moved archive %s is unreadable: %s", candidate, exc)
+    return resolved
+
+
 def write_pruned_original(content: str, session_id: str, tool_name: str, tool_call_id: str) -> tuple[str, str] | None:
     """Archive one tool result's full original before the proactive prune shortens it.
 
-    Writes ``$HERMES_HOME/cache/pruned/<session>_<UTC stamp>_<tool>_<short id>.<json|txt>`` (``.json``
+    Writes ``$HERMES_HOME/cache/pruned/<session>_<UTC stamp>_<tool>_<short id>_<digest>.<json|txt>`` (``.json``
     when the body parses as JSON), read back and compared byte-for-byte like a spill. Returns
     ``(host path, stub path)``; the stub path is the ``~/``-relative display path, always ``/``-separated so
     the reference scan finds ``cache/pruned/<name>``; on a sandboxed backend it is the path the sandbox reads
@@ -570,22 +697,24 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
     try:
         json.loads(content)
         ext = "json"
-    except ValueError:
+    except (ValueError, RecursionError):  # malformed, or nested past the decoder's limit
         ext = "txt"
-    from hermes_constants import get_hermes_home
-    if _archive_backend() is None:
+    if (backend := _archive_backend()) is None:
         return None
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     short_id = hashlib.sha256(str(tool_call_id or "").encode("utf-8")).hexdigest()[:8]
-    archive_dir = get_hermes_home() / PRUNED_SUBDIR
+    home = hermes_constants.get_hermes_home()
+    archive_dir = home / PRUNED_SUBDIR
     # Resumed histories can repeat a tool_call_id: suffix until the name is free, then create exclusively.
     filename = next(
         name for n in range(1_000)
-        if not (archive_dir / (name := _safe_result_filename(
-            f"{session_id}_{stamp}_{tool_name}_{short_id}" + (f"_{n}" if n else ""), ext))).exists())
+        if not (archive_dir / (name := _content_named(_safe_result_filename(
+            f"{session_id}_{stamp}_{tool_name}_{short_id}" + (f"_{n}" if n else ""), ext), content))).exists())
     host_path = str(archive_dir / filename)
-    if _write_to_spillover(content, filename, PRUNED_SUBDIR, exclusive=True) is None:
+    if (written := _write_to_spillover(content, filename, PRUNED_SUBDIR, exclusive=True)) is None:
         return None
+    if backend == "local" and written == host_path:  # saved under this home: its name is already relative to it
+        return host_path, f"{PurePath(hermes_constants.display_hermes_home(home)).as_posix()}/{PRUNED_SUBDIR}/{filename}"
     stub = _archive_stub_path(host_path)
     return (host_path, stub) if stub else None
 
@@ -596,14 +725,20 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
 # back. A result whose write fails keeps its full body; the files share the spillover sweeper above.
 
 ARCHIVE_POINTER_SEP = " — full result: "
-_ARCHIVE_POINTER_RE = re.compile(r" — full result: \S*cache/pruned/[A-Za-z0-9_.-]+")
+# A displayed home may contain spaces. The writer appends the pointer at the end of the stub,
+# before any safety suffix. A read_file result can itself quote a stub, so don't search a whole envelope.
+_ARCHIVE_POINTER_RE = re.compile(
+    r' — full result: (?:\S*|(?:~/|/|[A-Za-z]:/)[^\r\n"]*/)cache/pruned/[A-Za-z0-9_.-]+\Z')
 _ARCHIVE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")  # the names the writer makes and the sweeper finds
 
 
 def has_archive_pointer(content: str) -> bool:
     """True for a prune stub that names its archived original: already shortened, never re-summarized
     (the pointer is the only way back to the body)."""
-    return len(content) < 2_000 and ARCHIVE_POINTER_SEP in content and _ARCHIVE_POINTER_RE.search(content) is not None
+    if len(content) >= 2_000 or ARCHIVE_POINTER_SEP not in content:
+        return False
+    from agent.compaction.attempt import without_skill_safety_rule  # health: allow PLC0415 -- tail imports results
+    return _ARCHIVE_POINTER_RE.search(without_skill_safety_rule(content)) is not None
 
 
 def _with_pointer(content: Any, display_path: str) -> Any:
@@ -611,7 +746,7 @@ def _with_pointer(content: Any, display_path: str) -> Any:
     pointer = f"{ARCHIVE_POINTER_SEP}{display_path}"
     if isinstance(content, list):
         return [*content, {"type": "text", "text": pointer.strip(" —")}]
-    from agent.context_compressor_tail import _SKILL_SAFETY_SUFFIX
+    from agent.compaction.attempt import _SKILL_SAFETY_SUFFIX
 
     head, sep, rule = str(content).partition(_SKILL_SAFETY_SUFFIX)
     return f"{head}{pointer}{sep}{rule}"
@@ -628,7 +763,7 @@ def _readback_archive_path(tool_name: str, tool_args: str) -> str | None:
         return None
     from pathlib import Path, PurePath
 
-    from agent.context_compressor import _json_dict
+    from agent.compaction.context_compressor import _json_dict
     from hermes_constants import display_hermes_home, get_hermes_home
 
     path = _json_dict(tool_args).get("path")
@@ -647,23 +782,6 @@ def _readback_archive_path(tool_name: str, tool_args: str) -> str | None:
     return f"{PurePath(display_hermes_home()).as_posix()}/{PRUNED_SUBDIR}/{candidate.name}"
 
 
-def _calls_for_rows(messages: list[dict[str, Any]]) -> list[tuple[str, str]]:
-    """``(tool_name, raw_arguments)`` of the call each row answers, by row index: the nearest PRECEDING assistant
-    call with that id. A resumed history can repeat an id, and a whole-transcript map would hand an older result a
-    later call's arguments (a later archive read-back would then skip saving that result's own original)."""
-    from agent.context_compressor import _tc_get
-
-    seen: dict[str, tuple[str, str]] = {}
-    out: list[tuple[str, str]] = []
-    for msg in messages:
-        out.append(seen.get(str(msg.get("tool_call_id") or ""), ("unknown", "")) if isinstance(msg, dict) else ("unknown", ""))
-        if isinstance(msg, dict) and msg.get("role") == "assistant":
-            for tc in msg.get("tool_calls") or []:
-                fn = _tc_get(tc, "function", {})
-                seen[_tc_get(tc, "id") or ""] = (_tc_get(fn, "name", "unknown"), _tc_get(fn, "arguments"))
-    return out
-
-
 def archive_pruned_originals(
     messages: list[dict[str, Any]], pruned: list[dict[str, Any]], session_id: str,
 ) -> tuple[list[dict[str, Any]], list[str], int]:
@@ -673,7 +791,9 @@ def archive_pruned_originals(
     so the caller re-checks its reclaim gate and never commits a stub without a file behind it. A row
     that already names its archive is left as the prune made it: its original is on disk.
     """
-    call_at = _calls_for_rows(messages)
+    # One pairing rule with compaction: a repeated id must not hand an older result a later call's arguments
+    # (a read-back would then skip saving that result's own original).
+    call_at = calls_for_rows(messages)
     rows, written, reverted = list(pruned), [], 0
     for i, (original, replacement) in enumerate(zip(messages, pruned)):
         if (not isinstance(original, dict) or original.get("role") != "tool"
@@ -712,9 +832,16 @@ def archive_compaction_drops(
 
 
 ARCHIVE_LIST_HEADING = "Archived tool output (exact originals; read_file a path to recover one):"
-# Exactly what archive_list_for_summary appends: the heading, then only "- <path>/cache/pruned/<name>" lines.
+# Hard cap on one appended list (heading and overflow line included). A tool-heavy window can replace
+# hundreds of results; listing every path grew committed summaries to 40-75KB of file names.
+ARCHIVE_LIST_MAX_CHARS = 4_000
+_ARCHIVE_LIST_OVERFLOW = "- ... {count:,} older archived output(s) not listed; their originals stay in session history"
+# Exactly what archive_list_for_summary appends: the heading, then only "- <path>/cache/pruned/<name>" lines,
+# then at most one overflow line.
 _ARCHIVE_LIST_BLOCK_RE = re.compile(
-    r"\n*" + re.escape(ARCHIVE_LIST_HEADING) + r"(?:\n- [^\n]*cache/pruned/[A-Za-z0-9_.-]+)+(?=\n|$)")
+    r"\n*" + re.escape(ARCHIVE_LIST_HEADING) + r"(?:\n- [^\n]*cache/pruned/[A-Za-z0-9_.-]+)+"
+    + r"(?:\n" + re.escape(_ARCHIVE_LIST_OVERFLOW.split("{", 1)[0]) + r"\d[\d,]* older archived output\(s\) not listed"
+    + r"[^\n]*)?(?=\n|$)")
 
 
 def strip_archive_list(summary: str) -> str:
@@ -734,19 +861,81 @@ def pruned_archive_refs(rows: Any) -> set[str]:
     return {ref for ref in archive_refs_in_text(*map(_row_text, rows)) if ref.startswith(PRUNED_SUBDIR + "/")}
 
 
-def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str:
+def ordered_pruned_archive_refs(rows: Any) -> list[str]:
+    """``pruned_archive_refs`` in transcript order, oldest first, each kept at its LAST mention. Archive names
+    carry a one-second timestamp then a tool name and a hash, so a batch archived in one second sorts by tool
+    and hash, not age: only the transcript knows which result is newest."""
+    last: dict[str, None] = {}
+    for text in map(_row_text, rows):
+        for name in _ARCHIVE_NAME_RES[PRUNED_SUBDIR].findall(text):  # the one pointer grammar
+            ref = f"{PRUNED_SUBDIR}/{name}"
+            last.pop(ref, None)
+            last[ref] = None
+    return list(last)
+
+
+def _sandbox_archive_paths(home: Any, refs: list[str]) -> list[str]:
+    """Where the sandbox reads each archive. One folder holds them all, so the first translation (backend, container
+    mounts) answers for every plain name; a name that can lead out of the folder is translated on its own."""
+    paths, folder, known = [], None, False
+    for ref in refs:
+        host_path, name = str(home / ref), ref[len(PRUNED_SUBDIR) + 1:]
+        plain = name not in (".", "..") and not os.path.islink(host_path)
+        if plain and known:
+            path = folder and folder + name
+        else:
+            path = _archive_stub_path(host_path)
+            if plain and (path is None or path.endswith("/" + name)):
+                folder, known = path and path[:-len(name)], True
+        if path:
+            paths.append(path)
+    return paths
+
+
+def bounded_archive_list(paths: list[str], max_chars: int | None = None) -> str:
+    """The appended list block for *paths* (oldest first), never longer than *max_chars* (default
+    ``ARCHIVE_LIST_MAX_CHARS``): the newest paths that fit, then one line counting the older ones left out.
+    An unlisted archive loses only its file pointer (the retention sweep may reclaim it); the row it came
+    from stays in session history."""
+    if not paths:
+        return ""
+    max_chars = ARCHIVE_LIST_MAX_CHARS if max_chars is None else max_chars
+    lead = "\n\n" + ARCHIVE_LIST_HEADING
+    lines = [f"\n- {path}" for path in paths]
+    if len(lead) + sum(map(len, lines)) <= max_chars:
+        return lead + "".join(lines)
+    kept: list[str] = []
+    size = len(lead)
+    for line in reversed(lines):
+        overflow = "\n" + _ARCHIVE_LIST_OVERFLOW.format(count=len(lines) - len(kept) - 1)
+        if size + len(line) + len(overflow) > max_chars:
+            break
+        kept.append(line)
+        size += len(line)
+    if not kept:  # not even one path fits beside the count: say nothing rather than overrun the cap
+        return ""
+    return lead + "".join(reversed(kept)) + "\n" + _ARCHIVE_LIST_OVERFLOW.format(count=len(lines) - len(kept))
+
+
+def archive_list_for_summary(named: Iterable[str], kept: list[dict[str, Any]]) -> str:
     """The *named* archives no row of *kept* (the committed transcript, summary included) points at, as a
     deterministic list to append to the committed summary; ``""`` when none. The generated summary may drop
     a pointer: this list keeps the model's recovery path, and the reference the retention sweep reads,
-    whatever the summarizer wrote."""
-    from hermes_constants import get_hermes_home
+    whatever the summarizer wrote. Bounded by ``bounded_archive_list``, which keeps the newest: pass *named*
+    oldest first (``ordered_pruned_archive_refs``); an unordered set is listed sorted."""
 
-    missing = named - pruned_archive_refs(kept)
+    ordered = sorted(named) if isinstance(named, (set, frozenset)) else list(dict.fromkeys(named))
+    present = pruned_archive_refs(kept)
+    missing = [ref for ref in ordered if ref not in present]
     if not missing:
         return ""
-    home = get_hermes_home()
-    paths = [path for ref in sorted(missing) if (path := _archive_stub_path(str(home / ref)))]
-    return "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {path}" for path in paths) if paths else ""
+    home = hermes_constants.get_hermes_home()
+    if _backend_reads_host_files():  # refs are already relative to this home: one display prefix serves all
+        prefix = PurePath(hermes_constants.display_hermes_home(home)).as_posix()
+        paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in missing]
+    else:
+        paths = _sandbox_archive_paths(home, missing)
+    return bounded_archive_list(paths)
 
 
 def discard_archives(paths: list[str]) -> None:
@@ -811,7 +1000,48 @@ def _pageable_tool_json(content: str, payload: dict) -> _Pageable:
                      command_output="exit_code" in payload)
 
 
-def _pageable_text(content: str) -> _Pageable:
+def _quotes_mcp_boundary(text: str, *, archive_width: int = 0) -> bool:
+    # Match the archive reader's splitlines semantics without rewriting the file.
+    if _ENVELOPE_METADATA_TAG not in text:
+        return False
+    # A genuine trailer ends on its closing tag. No JSON document ends
+    # that way, so even deeply nested or large-number JSON needs no parse.
+    lines = text.splitlines()
+    if lines[-1] != _ENVELOPE_METADATA_CLOSING_TAG:
+        return False
+    # Validate a whole field object, not an XML root or a JSON-looking prefix.
+    # splitlines() also splits Unicode separators inside quoted field values;
+    # allow those projected newlines when recognizing (not consuming) JSON.
+    decoder = json.JSONDecoder(strict=False)
+    body = "\n".join(lines[:-1])
+    marker = f"\n\n{_ENVELOPE_METADATA_TAG}\n"
+    pos = body.rfind(marker)
+    # Copied display rows can split even a JSON escape. Rejoin possible
+    # soft breaks in the suffix only and still require a complete field
+    # object. A full-width XML child alone is not evidence of metadata.
+    if archive_width and pos >= 0 and body.endswith("}"):
+        start = pos + len(marker)
+        suffix = body[start:]
+        if suffix.startswith("{"):
+            body = body[:start] + "".join(
+                row.removesuffix("\n") if len(row) == archive_width + 1 else row
+                for row in suffix.splitlines(keepends=True)
+            )
+    while pos >= 0:
+        start = pos + len(marker)
+        if body.startswith("{", start):
+            try:
+                fields, end = decoder.raw_decode(body, start)
+            except (ValueError, RecursionError):
+                pass
+            else:
+                if end == len(body) and set(fields) <= _MCP_ENVELOPE_KEYS - {"result"}:
+                    return True
+        pos = body.rfind(marker, 0, start - 1)
+    return False
+
+
+def _pageable_text(content: str, *, archive_width: int = 0) -> _Pageable:
     """Split a JSON tool result into the text it wraps and its metadata, else keep *content* whole.
 
     Persisting a JSON result verbatim put the whole document on ONE line with escaped newlines,
@@ -835,24 +1065,38 @@ def _pageable_text(content: str) -> _Pageable:
     """
     try:
         payload = json.loads(content)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return _Pageable(content)
     if not isinstance(payload, dict) or not payload:
         return _Pageable(content)
     if "result" not in payload or not set(payload) <= _MCP_ENVELOPE_KEYS:
-        return _pageable_tool_json(content, payload)
+        try:
+            return _pageable_tool_json(content, payload)
+        except RecursionError:  # metadata may decode but be too deep to pretty-print
+            return _Pageable(content)
     text = payload.get("result")
     if not isinstance(text, str) or not text:
         return _Pageable(content)
     extras = {key: value for key, value in payload.items() if key != "result"}
-    if not extras:
+    # Text can itself quote a complete trailer. Always terminate such a result
+    # with its actual fields (even {}), so the last standalone opening tag
+    # identifies the boundary. JSON strings escape embedded line breaks.
+    quoted = _quotes_mcp_boundary(text, archive_width=archive_width)
+    if not quoted and archive_width and _ENVELOPE_METADATA_TAG in text:
+        # A virtual line break can complete the boundary. Test the reader's
+        # projection without changing the underlying text or plain spills.
+        wrapped, changed = _wrap_archive_lines(text, archive_width)
+        quoted = changed and _quotes_mcp_boundary(wrapped, archive_width=archive_width)
+    if not extras and not quoted:
         return _Pageable(text)
     try:
         metadata = json.dumps(extras, ensure_ascii=False, indent=1, sort_keys=True, default=str)
-    except (TypeError, ValueError):
-        return _Pageable(text)
+    except (TypeError, ValueError, RecursionError):
+        return _Pageable(content)
     return _Pageable(
-        text, trail=f"\n\n{_ENVELOPE_METADATA_TAG}\n{metadata}\n{_ENVELOPE_METADATA_CLOSING_TAG}\n")
+        text, trail=f"\n\n{_ENVELOPE_METADATA_TAG}\n{metadata}\n{_ENVELOPE_METADATA_CLOSING_TAG}\n",
+        preview_lead=("Only the final <mcp-result-metadata> block is metadata; earlier tags are result text.\n"
+                      if quoted else ""))
 
 
 _PRUNED_ARCHIVE_RE = re.compile(r"(?:^|[/\\])cache[/\\]pruned[/\\][^/\\]+\.(?:json|txt)$")
@@ -863,16 +1107,40 @@ def is_pruned_archive(path: str) -> bool:
     return isinstance(path, str) and _PRUNED_ARCHIVE_RE.search(path) is not None
 
 
-def _json_archive_text(raw: str) -> str:
+def _too_deep_to_indent(payload: list) -> bool:
+    """Avoid quadratic whitespace growth even on runtimes that decode very deep arrays."""
+    stack = [iter(payload)]
+    while stack:
+        for item in stack[-1]:
+            if isinstance(item, (list, dict)):
+                if len(stack) >= 128:
+                    return True
+                stack.append(iter(item.values() if isinstance(item, dict) else item))
+                break
+        else:
+            stack.pop()
+    return False
+
+
+def _json_archive_text(raw: str, width: int) -> str:
     """A JSON archive pages by the text it wraps; a top-level array is printed one item per line."""
     if raw.lstrip().startswith("["):
         try:
             payload = json.loads(raw)
+            if isinstance(payload, list):
+                return raw if _too_deep_to_indent(payload) else json.dumps(payload, ensure_ascii=False, indent=2)
+        except RecursionError:
+            return raw
         except (TypeError, ValueError):
-            payload = None
-        if isinstance(payload, list):
-            return json.dumps(payload, ensure_ascii=False, indent=2)
-    return _pageable_text(raw).content
+            pass
+    page = _pageable_text(raw, archive_width=width)
+    # Only this virtual view uses splitlines() and wraps expanded rows.
+    # Plain spills must not grow past the reader's line cap. JSON already
+    # escapes C0 controls; escape the three other separators in fields only.
+    if page.trail.startswith(f"\n\n{_ENVELOPE_METADATA_TAG}\n"):
+        trail = page.trail.replace("\x85", "\\u0085").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+        return page.preview_lead + page.text + trail
+    return page.content
 
 
 def pageable_archive_text(raw: str, path: str, max_line_length: int) -> tuple[str, bool]:
@@ -881,8 +1149,12 @@ def pageable_archive_text(raw: str, path: str, max_line_length: int) -> tuple[st
     A JSON archive pages by the text it wraps (the spill files' own rendering). Any line still longer than
     *max_line_length* is split into consecutive lines of that width, so ``offset``/``limit`` reach every
     character: the per-line cap otherwise cut a one-line 300K-char archive at its first 2,000."""
-    text = _json_archive_text(raw) if path.endswith(".json") else raw
     width = max(1, max_line_length)
+    text = _json_archive_text(raw, width) if path.endswith(".json") else raw
+    return _wrap_archive_lines(text, width)
+
+
+def _wrap_archive_lines(text: str, width: int) -> tuple[str, bool]:
     lines = text.split("\n")
     if all(len(line) <= width for line in lines):
         return text, False
@@ -973,27 +1245,31 @@ def spill_session_text(content: str) -> str | None:
     return path if _write_to_sandbox(content, path, env) else None
 
 
-def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
-    """Write content into the sandbox via env.execute(); True on success. Content goes through
+def _write_to_sandbox(content: str, remote_path: str, env, run=None) -> bool:
+    """Write content into the sandbox via *run* (default ``env.execute``); True on success. Content goes through
     stdin, not the command string: Linux ``MAX_ARG_STRLEN`` caps one argv element at 128 KB,
     so a heredoc-in-command silently failed for exactly the oversized results this handles.
 
     The write is round-trip verified with ``wc -c`` (one extra exec RTT per oversized result):
     a zero exit from ``cat`` does not prove the bytes landed (quota/ENOSPC races, API-body
     truncation on payload backends). A measured mismatch removes the archive and fails closed;
-    an unprobeable backend (no ``wc``, exec error, unparseable output) stays best-effort success."""
+    an unprobeable backend (no ``wc``, exec error, unparseable output) stays best-effort success.
+    With *run* the writing shell removes the file itself when the write fails, times out or is stopped."""
     storage_dir = os.path.dirname(remote_path)
     # Private dir: archived results carry tool output (can hold secrets) under a
     # shared temp root on remote backends. The umask also covers the cat redirect.
     from tools.code_execution_rpc import _private_dirs_cmd
-    cmd = (f"{_private_dirs_cmd(storage_dir)} "
-           f"&& cat > {shlex.quote(remote_path)}")
-    if env.execute(cmd, timeout=30, stdin_data=content).get("returncode", 1) != 0:
+    write = f"cat > {shlex.quote(remote_path)}"
+    if run is not None:
+        write = f"(trap {shlex.quote('rm -f ' + shlex.quote(remote_path))} EXIT; {write} && trap - EXIT)"
+    cmd = f"{_private_dirs_cmd(storage_dir)} && {write}"
+    run = run or env.execute
+    if run(cmd, timeout=30, stdin_data=content).get("returncode", 1) != 0:
         return False
 
     expected = len(content.encode("utf-8", errors="replace"))
     try:
-        probe = env.execute(f"wc -c < {shlex.quote(remote_path)}", timeout=15)
+        probe = run(f"wc -c < {shlex.quote(remote_path)}", timeout=15)
     except Exception as exc:
         logger.debug("Sandbox size probe failed for %s: %s", remote_path, exc)
         return True
@@ -1008,7 +1284,7 @@ def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
     logger.warning("Sandbox spill for %s is not lossless (%d bytes in sandbox, expected %d) — discarding archive",
                    remote_path, persisted_size, expected)
     try:
-        env.execute(f"rm -f {shlex.quote(remote_path)}", timeout=15)
+        run(f"rm -f {shlex.quote(remote_path)}", timeout=15)
     except Exception:
         pass
     return False
@@ -1059,7 +1335,7 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     # and the preview carry the pageable text inside an MCP envelope (#90426).
     page = _pageable_text(content)
     persisted_content = page.content
-    filename = _safe_result_filename(tool_use_id)
+    filename = _content_named(_safe_result_filename(tool_use_id), persisted_content)
     preview, has_more = _head_tail_preview(page, config.preview_size) or generate_preview(
         page.preview_lead + persisted_content, max_chars=config.preview_size)
 
@@ -1078,14 +1354,14 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     host_path = _write_to_spillover(persisted_content, filename)
     host_side = _is_host_side_env(env)
     if host_side and host_path is not None:
-        return _persisted(host_path)
+        return _persisted(_path_before_sandbox_starts(host_path) if env is None else host_path)
     if not host_side:
         # Remote backend: reference the mounted/synced path when the sandbox can actually read
         # it, else write into the sandbox temp dir (containers without the spillover mount).
         visible = _sandbox_visible_spillover_path(host_path, env) if host_path else None
         if visible is not None:
             return _persisted(visible, f" [host: {host_path}]")
-        remote_path = f"{_resolve_storage_dir(env)}/{filename}"
+        remote_path = f"{_resolve_storage_dir(env)}/{os.path.basename(host_path or filename)}"
         try:
             if _write_to_sandbox(persisted_content, remote_path, env):
                 return _persisted(remote_path)
@@ -1229,6 +1505,28 @@ def is_user_decline(result: Any) -> bool:
     return isinstance(data, dict) and data.get(USER_DECLINED_KEY) is True
 
 
+# Set on a refusal by an unattended approval policy (``approvals.<ctx>_mode: deny``) once the turn's
+# denial breaker has told the model to STOP trying variations (``approval.policy_breaker``). It is
+# still a failure; only the loop guardrail's "try a different command" hint must not contradict it.
+POLICY_STOP_KEY = "policy_stop"
+
+
+def policy_stop_fields(verdict: Any) -> dict[str, bool]:
+    """The marker to copy from an approval verdict into the tool result built from it, else ``{}``."""
+    return {POLICY_STOP_KEY: True} if isinstance(verdict, dict) and verdict.get(POLICY_STOP_KEY) is True else {}
+
+
+def is_policy_stop(result: Any) -> bool:
+    """Return True when ``result`` (JSON string or parsed dict) carries the policy breaker's stop."""
+    data = result
+    if isinstance(result, str):
+        try:
+            data = json.loads(result.strip())
+        except ValueError:
+            return False
+    return isinstance(data, dict) and data.get(POLICY_STOP_KEY) is True
+
+
 # A quoted "error"/"failed" in a result's head marks it failed UNLESS it is a key whose value is
 # empty: success payloads routinely carry ``"error": null`` per item (web_extract) or a
 # ``"failed": 0`` count, and a bare substring test flagged every one of them.
@@ -1259,7 +1557,7 @@ def is_rate_limited(result: Any) -> bool:
     if isinstance(result, str):
         try:
             data = json.loads(result.strip())
-        except ValueError:
+        except (ValueError, RecursionError):
             return bool(_RATE_LIMIT_RE.search(result[:500]))
     if not isinstance(data, dict):
         return False

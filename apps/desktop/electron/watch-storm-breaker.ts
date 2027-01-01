@@ -22,6 +22,7 @@
  */
 
 import fs from 'node:fs'
+import path from 'node:path'
 
 export const WATCH_STORM_MAX_EVENTS = 1000
 export const WATCH_STORM_WINDOW_MS = 1000
@@ -50,7 +51,7 @@ export interface GuardedWatchOptions {
   /** Platform as data (process.platform in production) so tests can pick. */
   platform: string
   /** Create the underlying watcher (fs.watch in production). */
-  watch: (listener: WatchListener) => ClosableWatcher
+  watch: (listener: WatchListener, onError?: (error: Error) => void) => ClosableWatcher
   /** Forwarded for every event while in watch mode. */
   onEvent: WatchListener
   /** Cheap fingerprint of the watched target, compared between polls. */
@@ -200,35 +201,44 @@ export function guardedWatch(options: GuardedWatchOptions): GuardedWatch {
   if (pollOnly) {
     startPolling(options.pollMs ?? DARWIN_WATCH_POLL_MS)
   } else {
-    watcher = options.watch((eventType, filename) => {
-      if (state !== 'watch') {
-        return
+    const onWatchError = () => {
+      if (state === 'watch') {
+        trip()
       }
+    }
 
-      if (armed) {
-        const t = now()
-
-        if (t - windowStart >= windowMs) {
-          windowStart = t
-          count = 0
-        }
-
-        count += 1
-
-        if (count > maxEvents) {
-          // Trip first so the baseline snapshot is taken before the consumer
-          // reacts, then forward this event: it may be the one change the
-          // consumer cares about (a target-file write after 1000 sibling
-          // events), and the poll baseline already includes it.
-          trip()
-          options.onEvent(eventType, filename)
-
+    watcher = options.watch(
+      (eventType, filename) => {
+        if (state !== 'watch') {
           return
         }
-      }
 
-      options.onEvent(eventType, filename)
-    })
+        if (armed) {
+          const t = now()
+
+          if (t - windowStart >= windowMs) {
+            windowStart = t
+            count = 0
+          }
+
+          count += 1
+
+          if (count > maxEvents) {
+            // Trip first so the baseline snapshot is taken before the consumer
+            // reacts, then forward this event: it may be the one change the
+            // consumer cares about (a target-file write after 1000 sibling
+            // events), and the poll baseline already includes it.
+            trip()
+            options.onEvent(eventType, filename)
+
+            return
+          }
+        }
+
+        options.onEvent(eventType, filename)
+      },
+      onWatchError
+    )
   }
 
   return {
@@ -247,5 +257,95 @@ export function guardedWatch(options: GuardedWatchOptions): GuardedWatch {
       }
     },
     mode: () => state
+  }
+}
+
+// Linux refuses a new fs.watch once the user's inotify budget is spent (ENOSPC:
+// max_user_watches, EMFILE: max_user_instances). Every process of that user (editors, file
+// sync) shares it, so this is host state, not a fault of the watched path.
+const WATCH_LIMIT_ERROR_CODES = new Set(['EMFILE', 'ENOSPC'])
+
+/** `guardedWatch` for one file: when the OS watch limit refuses the watch, poll the file instead of
+ *  failing. Directory watches keep the refusal, because a directory snapshot misses nested changes
+ *  that their caller's own rescan (the plugin loader) finds. */
+export function guardedFileWatch(options: GuardedWatchOptions): GuardedWatch {
+  try {
+    return guardedWatch(options)
+  } catch (error) {
+    const code = String((error as NodeJS.ErrnoException | null)?.code)
+
+    if (!WATCH_LIMIT_ERROR_CODES.has(code)) {
+      throw error
+    }
+
+    console.warn(`[hermes] fs.watch refused (${code}: OS watch limit); polling the file instead`)
+
+    // `darwin` is guardedWatch's poll-only platform.
+    return guardedWatch({ ...options, platform: 'darwin', pollMs: options.pollMs ?? WATCH_STORM_POLL_MS })
+  }
+}
+
+export interface WatchFileInParentDirOptions {
+  platform?: string
+  pollMs?: number
+}
+
+async function safeFileWatchSnapshot(filePath: string): Promise<string> {
+  try {
+    return await fileWatchSnapshot(filePath)
+  } catch {
+    return ''
+  }
+}
+
+function unrefInterval(fn: () => void, ms: number): ReturnType<typeof setInterval> {
+  const handle = setInterval(fn, ms)
+  handle.unref?.()
+
+  return handle
+}
+
+/** Watch a single file that may not exist yet or be replaced via atomic
+ *  temp+rename without incurring `fs.watchFile`'s libuv stat-poll wake-ups on
+ *  Linux/Windows. On Linux (`inotify`) and Windows (storm-broken `fs.watch`),
+ *  watches the parent directory and filters events to `basename(filePath)`.
+ *  On macOS (where `fs.watch` close blocks on FSEvents, #118974) or when the
+ *  parent directory cannot be watched, falls back to unref'd polling. */
+export function watchFileInParentDir(
+  filePath: string,
+  onChange: () => void,
+  options: WatchFileInParentDirOptions = {}
+): () => void {
+  const platform = options.platform ?? process.platform
+  const pollMs = options.pollMs ?? WATCH_STORM_POLL_MS
+  const dir = path.dirname(filePath)
+  const base = path.basename(filePath)
+
+  try {
+    const guarded = guardedWatch({
+      platform,
+      pollMs,
+      setInterval: unrefInterval,
+      watch: (listener, onError) => {
+        const watcher = fs.watch(dir, { persistent: false }, listener)
+        watcher.on('error', err => onError?.(err))
+
+        return watcher
+      },
+      onEvent: (_eventType, filename) => {
+        if (filename == null || filename.toString() === base) {
+          onChange()
+        }
+      },
+      snapshot: () => safeFileWatchSnapshot(filePath),
+      onPollChange: onChange
+    })
+
+    return () => guarded.close()
+  } catch {
+    const onStat = () => onChange()
+    fs.watchFile(filePath, { interval: pollMs, persistent: false }, onStat)
+
+    return () => fs.unwatchFile(filePath, onStat)
   }
 }

@@ -23,7 +23,8 @@ async def wired(bot, monkeypatch):
     from bots import live_delivery as mailbox
 
     loop = asyncio.get_running_loop()
-    connection = _rpc_connection(bot)
+    # Cron dials the local control socket, whose interactive grant is ``session:operator``.
+    connection = _rpc_connection(bot, operator=True)
     monkeypatch.setattr(connection, '_sibling_for', lambda profile: None)
 
     def authority_delivery(home, params):

@@ -122,6 +122,76 @@ def test_collect_update_active_work_enriches_session_titles_and_filters_restart_
     assert work[0]["current_tool"] == "process_manage"
 
 
+def test_a_source_update_lists_only_the_gateways_it_would_stop(tmp_path, monkeypatch, capsys) -> None:
+    """The update leaves another checkout's gateway alone, and one on a home it does not own."""
+    from hermes_cli import source_active_work
+    other = tmp_path / "profiles" / "other"
+    other.mkdir(parents=True)
+    (other / "config.yaml").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(update_wait, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_wait, "get_default_hermes_root", lambda home=None: tmp_path)
+    pids = {tmp_path.resolve(): 11, other.resolve(): 22}
+    monkeypatch.setattr("gateway.control_socket.query_gateway_control", lambda home, verb, **_kw: {
+        "pid": pids[Path(home)], "active_work": [{"kind": "api", "pid": pids[Path(home)]}]})
+    monkeypatch.setattr("hermes_cli.update_fleet_scope.gateway_pid_foreign_checkout",
+                        lambda pid: "/other/checkout" if pid == 22 else None)
+    scope = {tmp_path.resolve(), other.resolve()}
+    monkeypatch.setattr("hermes_cli.update_fleet_scope.update_scope_homes", lambda: scope)
+
+    stoppable = {11, 22}
+
+    def discover() -> set[int]:
+        print("  ↷ skipping another installation's gateway")  # a notice must not reach the JSON on stdout
+        return stoppable
+
+    monkeypatch.setattr("hermes_cli.update_cmd_posix_pause.stoppable_gateway_pids", discover)
+
+    def listed():
+        source_active_work.main()
+        answer = json.loads(capsys.readouterr().out)
+        assert answer["can_stop"] is (bool(answer["active_work"]) and 11 in stoppable)
+        return [unit["pid"] for unit in answer["active_work"]]
+
+    assert listed() == [11]
+    stoppable.remove(11)  # another supervisor runs it: still named, but the update can only wait
+    assert listed() == [11]
+    scope.remove(tmp_path.resolve())  # a scratch home nested in the account's: the update owns only itself
+    assert listed() == []
+    assert [unit["pid"] for unit in update_wait.collect_update_active_work()] == [11, 22]
+
+
+def test_only_gateways_force_can_stop_count_as_stoppable(monkeypatch) -> None:
+    from hermes_cli import update_cmd_posix_pause as pause
+    units = [{"pid": 1, "scope": "user"}, {"pid": 2, "scope": "system"}]
+    monkeypatch.setattr(pause, "_discover_systemd", lambda: units)
+    monkeypatch.setattr(pause, "_discover_launchd", lambda: [{"pid": 3}])
+    bare = [{"pid": 4}, *({"pid": pid, "unpausable": True} for pid in (5, 6, 7))]
+    monkeypatch.setattr(pause, "_discover_bare", lambda _services: (bare, []))
+    # 5 runs under another supervisor; 6 under the wrapper of launchd job 3; 7 under system unit 2.
+    monkeypatch.setattr("hermes_cli.dashboard_procs._process_ancestors", {5: [99], 6: [30, 3], 7: [2]}.get)
+    monkeypatch.setattr(pause, "_manage_cmd", lambda scope: ["systemctl"] if scope == "user" else None)
+    assert pause.stoppable_gateway_pids() == {1, 3, 4, 6}
+
+
+def test_work_without_a_name_of_its_own_is_left_for_the_client_to_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Desktop names these in the user's language, from the kind and the side prompt's thread."""
+    monkeypatch.setattr(update_wait, "get_default_hermes_root", lambda home=None: tmp_path)
+    units = [{"kind": "api"}, {"kind": "side_agent", "thread": "side-agent-bg_1a2b3c"},
+             {"kind": "side_agent", "thread": "side-agent-btw_4d5e6f"}]
+    monkeypatch.setattr("gateway.control_socket.query_gateway_control",
+                        lambda home, verb, **_kw: {"pid": 1, "active_work": [{**unit, "pid": 1} for unit in units]})
+
+    work = update_wait.collect_gateway_active_work([tmp_path], timeout=1.0)
+
+    assert [(unit["kind"], unit["title"], unit["work_id"]) for unit in work] == [
+        ("api", None, None),
+        ("side_agent", None, "side-agent-bg_1a2b3c"),
+        ("side_agent", None, "side-agent-btw_4d5e6f"),
+    ]
+
+
 class _FakeProc:
     def __init__(self, pid: int = 777) -> None:
         self.pid = pid
@@ -462,6 +532,7 @@ def test_stop_gateways_cancels_pending_pause_and_raises_when_cancel_requested(
     monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
     monkeypatch.setattr(update_pause_record, "mark_stop_sent", lambda *_a, **_kw: None)
+    monkeypatch.setattr(update_pause_record, "mark_waiting", lambda *_a, **_kw: None)
     monkeypatch.setattr(update_cmd_posix_pause, "_drain_budget", lambda: 60.0)
     monkeypatch.setattr(update_cmd_posix_pause, "_alive", lambda pid, _ct=None: pid in (99999, 88888, 77777))
     monkeypatch.setattr(

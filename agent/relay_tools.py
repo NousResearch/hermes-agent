@@ -42,14 +42,14 @@ def execute(
         except BaseException as exc:
             callback_error = exc
             raise
-        raw_result.update(value=result, json=_jsonable(result))
+        raw_result.update(value=result, json=relay_llm._jsonable(result))
         return runtime.relay.ToolExecutionResult(raw_result["json"])
 
     try:
         managed = _run_awaitable(
             runtime.run_in_session_async(
-                session, runtime.relay.tools.execute, tool_name, _jsonable(args), invoke,
-                handle=parent, metadata=_jsonable(metadata or {}), tool_call_id=tool_call_id or None,
+                session, runtime.relay.tools.execute, tool_name, relay_llm._jsonable(args), invoke,
+                handle=parent, metadata=relay_llm._jsonable(metadata or {}), tool_call_id=tool_call_id or None,
             )
         )
     except BaseException as exc:
@@ -67,35 +67,12 @@ def execute(
         return raw_result["value"], observed_args
     if isinstance(managed_result, str):
         return managed_result, observed_args
-    return json.dumps(_jsonable(managed_result), ensure_ascii=False), observed_args
-
-
-def _jsonable(value: Any) -> Any:
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if isinstance(value, dict):
-        return {str(key): _jsonable(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple, set)):
-        return [_jsonable(item) for item in value]
-    model_dump = getattr(value, "model_dump", None)
-    if callable(model_dump):
-        try:
-            # warnings=False: pydantic's generic-union warning would leak to the CLI mid-turn.
-            try:
-                return _jsonable(model_dump(mode="json", warnings=False))
-            except TypeError:
-                return _jsonable(model_dump())
-        except Exception:
-            pass
-    try:
-        return _jsonable(vars(value))
-    except (TypeError, AttributeError):
-        return str(value)
+    return json.dumps(relay_llm._jsonable(managed_result), ensure_ascii=False), observed_args
 
 
 def _json_equal(left: Any, right: Any) -> bool:
     try:
-        return relay_llm._canonical_json(left, _jsonable) == relay_llm._canonical_json(right, _jsonable)
+        return relay_llm._canonical_json(left) == relay_llm._canonical_json(right)
     except (TypeError, ValueError):
         return left == right
 

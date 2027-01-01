@@ -161,3 +161,37 @@ def test_tool_error_is_preserved_from_relay_wrapper_suffix(relay_turn, monkeypat
         )
 
     assert caught.value is tool_error
+
+
+def test_tool_serialization_omits_private_attrs_and_uses_class_model_dump(relay_turn, monkeypatch):
+    """Tool payload serialization matches relay_llm._jsonable: private `_` attrs stay out
+    and instance attributes named `model_dump` are not invoked as class methods."""
+    relay = relay_turn
+    seen = {}
+
+    async def capture_execute(_name, args, callback, **kwargs):
+        seen["metadata"] = kwargs.get("metadata")
+        out = callback(args)
+        seen["result"] = out.result
+        return out
+
+    monkeypatch.setattr(relay.tools, "execute", capture_execute)
+
+    class Payload:
+        def __init__(self):
+            self.public = "visible"
+            self._secret = "never-leak"
+            self.model_dump = lambda **_kw: {"leaked": True}
+
+    relay_tools.execute(
+        "inspect",
+        {"ok": True},
+        lambda _args: Payload(),
+        session_id="session-1",
+        metadata={"ctx": Payload()},
+    )
+
+    assert seen["result"]["public"] == "visible"
+    assert "_secret" not in seen["result"]
+    assert "leaked" not in seen["result"]
+    assert "_secret" not in seen["metadata"]["ctx"]

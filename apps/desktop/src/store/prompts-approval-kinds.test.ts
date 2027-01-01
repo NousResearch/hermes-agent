@@ -176,7 +176,9 @@ describe('schedule approvals', () => {
     })
 
     expect(approvalKindFields(params)).toEqual({ kind: 'schedule' })
-    expect(approvalKindFields(canonicalPromptParams('approval', 's1', { command: 'rm -rf x', prompt_id: 'p2' }))).toEqual({})
+    expect(
+      approvalKindFields(canonicalPromptParams('approval', 's1', { command: 'rm -rf x', prompt_id: 'p2' }))
+    ).toEqual({})
   })
 
   it("reads a batched card's jobs, and sends include on the approval.respond fallback of an allow only", async () => {

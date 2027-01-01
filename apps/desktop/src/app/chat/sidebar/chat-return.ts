@@ -6,7 +6,12 @@ import { $activeSessionId, $selectedStoredSessionId, $sessions, idsShareLineage 
 import { $focusedTreePaneId, TILE_PANE_PREFIX } from '@/store/session-focus'
 import { currentUserSessionOpen } from '@/store/session-open-intent'
 import { isSessionRemovalPending } from '@/store/session-removal'
-import { $sessionTiles, focusOpenSession, type SessionTile, type SessionTileWorkspaceScope } from '@/store/session-states'
+import {
+  $sessionTiles,
+  focusOpenSession,
+  type SessionTile,
+  type SessionTileWorkspaceScope
+} from '@/store/session-states'
 import { sameSessionOwner, tileWorkspaceMode } from '@/store/session-tile-identity'
 
 import { type ParsedSessionRouteOwner, routeSessionId, sessionRoute } from '../../routes'
@@ -16,13 +21,7 @@ import { type ParsedSessionRouteOwner, routeSessionId, sessionRoute } from '../.
  *  re-matched against `$sessionTiles` instead of held by reference. */
 export type TileIdentity = Pick<
   SessionTile,
-  | 'openedIn'
-  | 'ownerProfile'
-  | 'ownerRoute'
-  | 'runtimeId'
-  | 'storedSessionId'
-  | 'workspaceMode'
-  | 'workspaceOwnerKey'
+  'openedIn' | 'ownerProfile' | 'ownerRoute' | 'runtimeId' | 'storedSessionId' | 'workspaceMode' | 'workspaceOwnerKey'
 >
 
 /** What a Chats return needs, captured while a chat is on screen.
@@ -188,9 +187,7 @@ function liveTile(remembered: TileIdentity): SessionTile | null {
     return null
   }
 
-  const rotated = tiles.filter(
-    tile => tile.runtimeId === remembered.runtimeId && sameTileIdentity(remembered, tile)
-  )
+  const rotated = tiles.filter(tile => tile.runtimeId === remembered.runtimeId && sameTileIdentity(remembered, tile))
 
   return rotated.length === 1 ? rotated[0] : null
 }
@@ -203,17 +200,13 @@ function sameTileIdentity(remembered: TileIdentity, live: SessionTile): boolean 
   }
 
   if (mode === 'bots' && (remembered.workspaceOwnerKey || live.workspaceOwnerKey)) {
-    return (
-      Boolean(remembered.workspaceOwnerKey) && remembered.workspaceOwnerKey === live.workspaceOwnerKey
-    )
+    return Boolean(remembered.workspaceOwnerKey) && remembered.workspaceOwnerKey === live.workspaceOwnerKey
   }
 
   // An exact route is the tab's identity. One routed and one unrouted tab are different tabs, not
   // a match with a missing detail.
   if (remembered.ownerRoute || live.ownerRoute) {
-    return Boolean(
-      remembered.ownerRoute && live.ownerRoute && sameSessionOwner(remembered.ownerRoute, live.ownerRoute)
-    )
+    return Boolean(remembered.ownerRoute && live.ownerRoute && sameSessionOwner(remembered.ownerRoute, live.ownerRoute))
   }
 
   // Legacy ownerless tabs: the profile pool and the backend scope the tab was opened in are all the

@@ -162,7 +162,10 @@ it('takes a chat it deletes for good out of the saved page of its agent, and kee
   const chat = { ...archivedMatrixSession, id: 'old-chat', profile: 'work', source: 'desktop' }
   const page = sidebarSnapshotScopeKey('local', 'work')
   const saved = () => readSidebarSnapshot(page)?.map(session => session.id)
-  saveSidebarSnapshot(page, [{ ...chat, archived: false }, { ...chat, archived: false, id: 'kept-chat' }])
+  saveSidebarSnapshot(page, [
+    { ...chat, archived: false },
+    { ...chat, archived: false, id: 'kept-chat' }
+  ])
   listEveryArchivedSession.mockResolvedValue([chat])
   render(<SessionsSettings />)
   fireEvent.click(await screen.findByRole('button', { name: settingsPagesCopy('en').archiveChats.view }))

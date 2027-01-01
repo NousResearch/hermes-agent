@@ -11,7 +11,13 @@ test('a folder shared by two profiles is archived only when both archived it', a
       ['default', 'work'],
       async profile => ({
         projects: [
-          { id: '/repo', mergeKey: '/repo', path: '/repo', isAuto: true, ...(archived.includes(profile) && { inArchivedProject: true }) }
+          {
+            id: '/repo',
+            mergeKey: '/repo',
+            path: '/repo',
+            isAuto: true,
+            ...(archived.includes(profile) && { inArchivedProject: true })
+          }
         ],
         errors: []
       })

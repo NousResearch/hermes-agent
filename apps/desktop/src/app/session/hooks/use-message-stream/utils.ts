@@ -1,4 +1,10 @@
-import { type ChatMessage, chatMessageText, type GatewayEventPayload, isTurnPrompt, textPart } from '@/lib/chat-messages'
+import {
+  type ChatMessage,
+  chatMessageText,
+  type GatewayEventPayload,
+  isTurnPrompt,
+  textPart
+} from '@/lib/chat-messages'
 import { normalizePersonalityValue } from '@/lib/chat-runtime'
 import type { ErrorSurface } from '@/lib/error-surface'
 import { isTodoToolName } from '@/lib/todos'
@@ -63,7 +69,9 @@ export function stripPatchKeys(
 }
 
 type KnownRuntimeState = Pick<ClientSessionState, 'model' | 'modelRevision' | 'provider' | 'revision'> &
-  Partial<Pick<ClientSessionState, 'fast' | 'reasoningEffort' | 'reasoningEffortPending' | 'serviceTier' | 'tierRevision'>>
+  Partial<
+    Pick<ClientSessionState, 'fast' | 'reasoningEffort' | 'reasoningEffortPending' | 'serviceTier' | 'tierRevision'>
+  >
 
 /** The effort and tier fields of a slice that some frame already reported. */
 function reportedPolicyKeys(known: KnownRuntimeState): (keyof SessionRuntimeStatePatch)[] {

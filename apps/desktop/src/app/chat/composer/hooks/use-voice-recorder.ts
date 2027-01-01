@@ -284,8 +284,8 @@ export function useVoiceRecorder({
     }
 
     // Persistent: sending a message clears other notices, and this one holds the only recording.
-    // A take over the gateway's size limit (HTTP 413) is refused every time: hand over the file instead.
-    const tooLarge = /\b413: /.test(String(error))
+    // A take over the gateway's or the provider's size limit (HTTP 413) is refused every time: hand over the file.
+    const tooLarge = /\b413: /.test(String(error)) || (error as { reason?: unknown } | null)?.reason === 413
 
     const saveTake = () => {
       downloadBlob(audio, `recording.${audio.type.split(/[/;]/)[1] || 'webm'}`)

@@ -592,6 +592,54 @@ def test_proxy_does_not_append_done_after_malformed_trailing_frame():
 
 
 # ---------------------------------------------------------------------------
+# Body ceiling tracks the effective media limit
+# ---------------------------------------------------------------------------
+
+
+def _encoded_ceiling(limit: int) -> int:
+    """The request-body allowance for a media limit: base64 expansion plus headroom."""
+    return (limit * 4 + 2) // 3 + 1_048_576
+
+
+@pytest.mark.parametrize(("limit", "expected_status", "forwarded"), [
+    (11 * 1024 * 1024, 200, True),
+    (7 * 1024 * 1024, 413, False),
+])
+def test_proxy_client_max_size_ceiling_tracks_media_limit(monkeypatch, limit, expected_status, forwarded):
+    """``client_max_size`` is fixed when ``create_app`` builds the app, so patch the
+    media limit before building it: an 11 MB body forwards when the encoded
+    allowance covers it and is rejected (413, never forwarded) when it does not."""
+    assert (_encoded_ceiling(limit) > 11 * 1024 * 1024) is forwarded
+    monkeypatch.setattr("gateway.platforms.base.get_inbound_media_max_bytes", lambda: limit)
+
+    async def run():
+        from aiohttp.test_utils import TestClient, TestServer
+
+        captured: list[dict[str, Any]] = []
+
+        async def echo(request):
+            body = await request.read()
+            captured.append({"body": body})
+            return web.json_response({"echoed": True})
+
+        upstream_app = web.Application(client_max_size=32 * 1024 * 1024)
+        upstream_app.router.add_route("*", "/v1/chat/completions", echo)
+        async with TestClient(TestServer(upstream_app)) as upstream:
+            app = create_app(FakeAdapter(str(upstream.make_url("/v1"))), proxy_token=PROXY_TOKEN)
+            async with TestClient(TestServer(app)) as client:
+                async with client.post("/v1/chat/completions", data=b"x" * (11 * 1024 * 1024),
+                                       headers=PROXY_AUTH) as resp:
+                    await resp.read()
+                    return resp.status, captured
+
+    status, captured = asyncio.run(run())
+    assert status == expected_status
+    assert bool(captured) is forwarded
+    if forwarded:
+        assert len(captured[0]["body"]) == 11 * 1024 * 1024
+
+
+# ---------------------------------------------------------------------------
 # CLI handlers
 # ---------------------------------------------------------------------------
 

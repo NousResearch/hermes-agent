@@ -18,6 +18,7 @@ import asyncio
 import http.cookiejar
 import json
 import logging
+import sys
 import urllib.parse
 from typing import Optional
 
@@ -77,8 +78,19 @@ _MESSAGING_FIELDS: dict[tuple[str, str], frozenset[str]] = {
     ("POST", "api/sessions/*/chat/stream"): frozenset({"message", "author"}),
     ("POST", "v1/runs"): frozenset({"input", "session_id", "author"}),
 }
-#: The api_server's request size limit (``api_server.MAX_REQUEST_BYTES``).
-_MAX_BODY_BYTES = 10_000_000
+
+
+def _max_body_bytes() -> int:
+    """Encoded request-body ceiling for this request, from the effective inbound
+    media limit: base64 expansion plus headroom, as ``request_body_max_bytes``
+    computes it; ``sys.maxsize`` when the media limit is unlimited (``<= 0``)."""
+    from gateway.platforms.base import get_inbound_media_max_bytes
+
+    limit = get_inbound_media_max_bytes()
+    if limit <= 0:
+        return sys.maxsize
+    return (limit * 4 + 2) // 3 + 1_048_576
+
 
 _HOP_BY_HOP = frozenset({"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
                          "trailer", "transfer-encoding", "upgrade"})
@@ -176,11 +188,12 @@ def _gateway_auth_refused() -> JSONResponse:
 
 
 async def _json_object(request: Request) -> tuple[Optional[dict], Optional[JSONResponse]]:
-    """The request body as a JSON object, read once with the api_server's size limit."""
+    """The request body as a JSON object, read once under the media-limit ceiling."""
+    max_bytes = _max_body_bytes()
     chunks, size = [], 0
     async for chunk in request.stream():
         size += len(chunk)
-        if size > _MAX_BODY_BYTES:
+        if size > max_bytes:
             return None, _refusal("request_too_large", "The request body is too large.", 413)
         chunks.append(chunk)
     try:

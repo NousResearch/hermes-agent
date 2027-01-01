@@ -252,9 +252,40 @@ def test_a_messaging_pass_sends_only_what_hermes_peer_sends(peer, path, body):
 
 
 def test_a_body_over_the_api_servers_limit_is_refused_here(peer, monkeypatch):
-    monkeypatch.setattr(peer_routes, "_MAX_BODY_BYTES", 64)
+    monkeypatch.setattr(peer_routes, "_max_body_bytes", lambda: 64)
     resp = peer.client.post("/api/peer/v1/runs", headers=_bearer("pass-control"),
                             json={"input": "x" * 100, "session_id": "bot-1"})
+    assert resp.status_code == 413 and resp.json()["error"] == "request_too_large"
+    assert peer.seen == []
+
+
+def _encoded_ceiling(limit: int) -> int:
+    """The request-body allowance for a media limit: base64 expansion plus headroom."""
+    return (limit * 4 + 2) // 3 + 1_048_576
+
+
+def _peer_11mb_body() -> bytes:
+    return json.dumps({"input": "x" * (11 * 1024 * 1024), "session_id": "bot-1"}).encode()
+
+
+def test_peer_body_ceiling_forwards_11mb_when_media_limit_above(peer, monkeypatch):
+    limit = 11 * 1024 * 1024
+    assert _encoded_ceiling(limit) > len(_peer_11mb_body())
+    monkeypatch.setattr("gateway.platforms.base.get_inbound_media_max_bytes", lambda: limit)
+    resp = peer.client.post("/api/peer/v1/runs", headers={**_bearer("pass-control"),
+                            "Content-Type": "application/json"}, content=_peer_11mb_body())
+    assert resp.status_code == 202, resp.text
+    assert len(json.loads(peer.seen[-1]["body"])["input"]) == 11 * 1024 * 1024
+
+
+def test_peer_body_ceiling_rejects_11mb_when_encoded_allowance_below(peer, monkeypatch):
+    limit = 7 * 1024 * 1024
+    # A limit below 11 MB does not by itself reject an 11 MB body: only the
+    # encoded allowance does, and this limit's allowance is below the body.
+    assert _encoded_ceiling(limit) < len(_peer_11mb_body())
+    monkeypatch.setattr("gateway.platforms.base.get_inbound_media_max_bytes", lambda: limit)
+    resp = peer.client.post("/api/peer/v1/runs", headers={**_bearer("pass-control"),
+                            "Content-Type": "application/json"}, content=_peer_11mb_body())
     assert resp.status_code == 413 and resp.json()["error"] == "request_too_large"
     assert peer.seen == []
 

@@ -12,6 +12,7 @@ import hmac
 import ipaddress
 import logging
 import signal
+import sys
 from typing import Callable, Optional
 from urllib.parse import urlsplit
 
@@ -43,9 +44,20 @@ _RESPONSE_DROP_HEADERS = _HOP_BY_HOP_HEADERS | {"content-encoding", "content-len
 
 DEFAULT_PORT = 8645
 DEFAULT_HOST = "127.0.0.1"
-# Mirrors api_server's MAX_REQUEST_BYTES (10 MB); client_max_size bounds every read path,
-# including chunked bodies.
-MAX_REQUEST_BYTES = 10_000_000
+
+
+def _client_max_size() -> int:
+    """``client_max_size`` for a newly built app, from the effective inbound media
+    limit: base64 expansion plus headroom, as ``request_body_max_bytes`` computes
+    it; ``sys.maxsize`` when the media limit is unlimited (``<= 0``). Computed once
+    at app creation, so a config change takes effect on proxy restart."""
+    from gateway.platforms.base import get_inbound_media_max_bytes
+
+    limit = get_inbound_media_max_bytes()
+    if limit <= 0:
+        return sys.maxsize
+    return (limit * 4 + 2) // 3 + 1_048_576
+
 
 # Lets the operator pin the caller token (from .env) over the published one; it is the
 # proxy's own token, never the upstream credential, and is never forwarded upstream.
@@ -271,7 +283,7 @@ def create_app(adapter: UpstreamAdapter, bound_host: str = DEFAULT_HOST, *, prox
             return _json_error(401, "invalid or missing proxy bearer token", code="unauthorized")
         return await handler(request)
 
-    app = web.Application(client_max_size=MAX_REQUEST_BYTES, middlewares=[local_only, caller_token])
+    app = web.Application(client_max_size=_client_max_size(), middlewares=[local_only, caller_token])
     # AppKey: forward-compat with aiohttp versions that strip bare-string keys.
     app[web.AppKey("adapter", UpstreamAdapter)] = adapter
 

@@ -46,6 +46,8 @@ from utils import TRUTHY_STRINGS
 logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_LENGTH = 8000  # Signal message size limit
+SIGNAL_LONG_TEXT_CONTENT_TYPE = "text/x-signal-plain"
+SIGNAL_MAX_INLINE_LONG_TEXT_BYTES = 256 * 1024
 SSE_RETRY_DELAY_INITIAL = 2.0
 SSE_RETRY_DELAY_MAX = 60.0
 HEALTH_CHECK_INTERVAL = 30.0  # seconds between health checks
@@ -89,6 +91,20 @@ def _is_image_ext(ext: str) -> bool:
 
 def _is_audio_ext(ext: str) -> bool:
     return ext.lower() in {".mp3", ".wav", ".ogg", ".m4a", ".aac"}
+
+
+def _is_signal_long_text_attachment(attachment: Any) -> bool:
+    """True for Signal's unnamed ``text/x-signal-plain`` long-message overflow attachment."""
+    if not isinstance(attachment, dict):
+        return False
+    content_type = str(attachment.get("contentType") or "").split(";", 1)[0].strip().lower()
+    if content_type != SIGNAL_LONG_TEXT_CONTENT_TYPE:
+        return False
+    for key in ("filename", "fileName", "name", "originalFilename"):
+        raw_name = attachment.get(key)
+        if isinstance(raw_name, str) and raw_name.strip():
+            return False
+    return True
 
 
 def _ext_to_mime(ext: str) -> str:
@@ -404,8 +420,17 @@ class SignalAdapter(BasePlatformAdapter):
             text = text.replace("  ", " ").strip()  # collapse only the doubled space; newlines preserved
         return True, text
 
-    async def _collect_attachments(self, attachments_data: list) -> tuple[list[str], list[str]]:
-        """Fetch + cache inbound attachments; returns (media_urls, media_types)."""
+    async def _collect_attachments(
+        self, attachments_data: list, *, inline_long_text: Optional[list[str]] = None,
+    ) -> tuple[list[str], list[str]]:
+        """Fetch + cache inbound attachments; returns (media_urls, media_types).
+
+        When *inline_long_text* is provided, Signal's unnamed ``text/x-signal-plain``
+        long-message overflow attachments (up to ``SIGNAL_MAX_INLINE_LONG_TEXT_BYTES``)
+        are decoded as UTF-8 and appended to *inline_long_text* instead of being cached
+        as ``.bin`` document attachments. Oversized or non-UTF-8 overflows fall back to
+        caching with a ``.txt`` extension so ``read_file`` can still read them.
+        """
         media_urls: list[str] = []
         media_types: list[str] = []
         for att in attachments_data:
@@ -416,7 +441,21 @@ class SignalAdapter(BasePlatformAdapter):
                 logger.warning("Signal: attachment too large (%d bytes), skipping", att_size)
                 continue
             try:
-                cached_path, ext = await self._fetch_attachment(att_id)
+                if inline_long_text is not None and _is_signal_long_text_attachment(att):
+                    raw_data = await self._fetch_attachment_bytes(att_id)
+                    if raw_data is None:
+                        continue
+                    if len(raw_data) <= SIGNAL_MAX_INLINE_LONG_TEXT_BYTES:
+                        try:
+                            full_text = raw_data.decode("utf-8")
+                        except UnicodeDecodeError:
+                            full_text = ""
+                        if full_text:
+                            inline_long_text.append(full_text)
+                            continue
+                    cached_path, ext = await self._cache_attachment_bytes(raw_data, fallback_ext=".txt")
+                else:
+                    cached_path, ext = await self._fetch_attachment(att_id)
                 if cached_path:
                     media_urls.append(cached_path)
                     media_types.append(att.get("contentType") or _ext_to_mime(ext))
@@ -482,7 +521,17 @@ class SignalAdapter(BasePlatformAdapter):
         if attachments_data:
             # source.is_bot (bot_users) so a peer bot gets the gateway's bot verdict (loop-guard cooldown).
             if await authorization_ready(self) and self._is_sender_authorized(sender, source.chat_type, chat_id, is_bot=source.is_bot) is True:
-                media_urls, media_types = await self._collect_attachments(attachments_data)
+                inlined_long_texts: list[str] = []
+                media_urls, media_types = await self._collect_attachments(
+                    attachments_data, inline_long_text=inlined_long_texts,
+                )
+                if inlined_long_texts:
+                    full_text = inlined_long_texts[-1]
+                    if mentions := data_message.get("mentions", []):
+                        full_text = _render_mentions(full_text, mentions)
+                    if is_group:
+                        _, full_text = self._apply_group_mention_rules(full_text, data_message)
+                    text = full_text
             else:
                 logger.debug("Signal: skipping attachments for unauthorized sender %s", redact_phone(sender))
         # Skip contentless envelopes (profile key updates, empty messages) that still carry a
@@ -601,18 +650,23 @@ class SignalAdapter(BasePlatformAdapter):
             params["recipient"] = [await self._resolve_recipient(chat_id) if resolve else chat_id]
         return params
 
-    async def _fetch_attachment(self, attachment_id: str) -> tuple:
-        """Fetch an attachment via JSON-RPC and cache it. Returns (path, ext)."""
+    async def _fetch_attachment_bytes(self, attachment_id: str) -> Optional[bytes]:
+        """Fetch raw attachment bytes via JSON-RPC."""
         result = await self._rpc("getAttachment", {"account": self.account, "id": attachment_id})
         if not result:
-            return None, ""
+            return None
         if isinstance(result, dict):  # signal-cli returns {"data": "base64..."}
             result = result.get("data")
             if not result:
                 logger.warning("Signal: attachment response missing 'data' key")
-                return None, ""
-        raw_data = base64.b64decode(result)
+                return None
+        return base64.b64decode(result)
+
+    async def _cache_attachment_bytes(self, raw_data: bytes, *, fallback_ext: str = ".bin") -> tuple:
+        """Classify and cache already-fetched attachment bytes. Returns (path, ext)."""
         ext = _guess_extension(raw_data)
+        if ext == ".bin" and fallback_ext != ".bin":
+            ext = fallback_ext
         # Android voice notes are raw ADTS AAC, which Whisper-style STT rejects; remux losslessly
         # to .m4a. Without ffmpeg the raw file is cached as-is (no downstream remux fallback).
         if ext == ".aac":
@@ -620,6 +674,13 @@ class SignalAdapter(BasePlatformAdapter):
         cache = (cache_image_from_bytes_async if _is_image_ext(ext)
                  else cache_audio_from_bytes_async if _is_audio_ext(ext) else cache_document_from_bytes_async)
         return await cache(raw_data, ext), ext
+
+    async def _fetch_attachment(self, attachment_id: str) -> tuple:
+        """Fetch an attachment via JSON-RPC and cache it. Returns (path, ext)."""
+        raw_data = await self._fetch_attachment_bytes(attachment_id)
+        if raw_data is None:
+            return None, ""
+        return await self._cache_attachment_bytes(raw_data)
 
     async def _rpc(self, method: str, params: dict, rpc_id: str | None = None, *, log_failures: bool = True,
                    raise_on_rate_limit: bool = False, timeout: float = 30.0) -> Any:

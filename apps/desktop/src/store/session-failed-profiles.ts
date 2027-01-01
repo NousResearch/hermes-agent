@@ -44,7 +44,11 @@ export function carryForwardFailedProfileSessions(
     // failed-slice carry must not ride it back into the sidebar (#113273).
     if (
       session.hidden ||
-      !(failed.has(ALL_PROFILES_SCAN) || failed.has(sidebarProfileKey(session)) || unread.has(session.connection_id ?? '')) ||
+      !(
+        failed.has(ALL_PROFILES_SCAN) ||
+        failed.has(sidebarProfileKey(session)) ||
+        unread.has(session.connection_id ?? '')
+      ) ||
       incomingIds.has(sessionListIdentity(session))
     ) {
       continue

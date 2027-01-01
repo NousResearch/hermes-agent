@@ -140,11 +140,14 @@ describe('sheet behaviour', () => {
     })
 
     const watcher = { onclose: null as (() => void) | null, destroy: vi.fn() }
-    vi.stubGlobal('CloseWatcher', class {
-      constructor() {
-        return watcher
+    vi.stubGlobal(
+      'CloseWatcher',
+      class {
+        constructor() {
+          return watcher
+        }
       }
-    })
+    )
 
     const { container } = render(<Shell />)
     act(() => openShellSheet('nav'))

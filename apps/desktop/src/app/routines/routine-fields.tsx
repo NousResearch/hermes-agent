@@ -69,11 +69,20 @@ export function ScheduleField({ invalid = false, onChange, pick }: ScheduleField
   const readBack = pick ? describePick(pick, words) : null
 
   return (
-    <fieldset aria-invalid={invalid || undefined} className="routines-field" data-sheet-reveal="children" id="routine-frequency">
+    <fieldset
+      aria-invalid={invalid || undefined}
+      className="routines-field"
+      data-sheet-reveal="children"
+      id="routine-frequency"
+    >
       <legend>{copy.frequency}</legend>
       <div className="routines-when">
         <Select onValueChange={value => set({ frequency: value as Frequency })} value={pick?.frequency ?? ''}>
-          <SelectTrigger aria-invalid={invalid || undefined} aria-label={copy.frequency} className="routines-when-frequency">
+          <SelectTrigger
+            aria-invalid={invalid || undefined}
+            aria-label={copy.frequency}
+            className="routines-when-frequency"
+          >
             <SelectValue placeholder={copy.selectFrequency} />
           </SelectTrigger>
           <SelectContent>
@@ -217,7 +226,9 @@ export function DeliveryField({ onChange, profile, scope, scriptOnly = false, va
   const label = (id: string, name: string) => {
     const chat = agentChatTarget(id)
 
-    return chat === null ? (t.cron.deliveryLabels[id] ?? name) : copy.agentChat(agentLabel(chat || profile, scope.connectionId))
+    return chat === null
+      ? (t.cron.deliveryLabels[id] ?? name)
+      : copy.agentChat(agentLabel(chat || profile, scope.connectionId))
   }
 
   return (
@@ -244,9 +255,7 @@ export function DeliveryField({ onChange, profile, scope, scriptOnly = false, va
             </label>
           )
         })}
-        {!targets.isPending && !hasChannel && (
-          <p className="routines-field-note">{copy.noChannels}</p>
-        )}
+        {!targets.isPending && !hasChannel && <p className="routines-field-note">{copy.noChannels}</p>}
         <p className="routines-field-note">{copy.nothingSelected}</p>
       </div>
     </fieldset>

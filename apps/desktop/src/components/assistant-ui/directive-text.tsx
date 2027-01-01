@@ -387,9 +387,7 @@ export const SessionRefChip: FC<{
 }> = ({ label, value }) => {
   const resolved = useSessionLinkTitle(value, label)
 
-  return (
-    <DirectiveChip id={value} label={resolved} onClick={() => openSessionRef(value)} type="session" />
-  )
+  return <DirectiveChip id={value} label={resolved} onClick={() => openSessionRef(value)} type="session" />
 }
 
 /** A `@session:` reference in assistant markdown (`#session/` links rewritten

@@ -235,8 +235,7 @@ export function referenceFileName(path: string): string {
 }
 
 // A quoted value may lose its closing quote to a length cut: then it runs to the end of the text.
-const LEADING_PATH_REF_RE =
-  /^\s*@(?:file|folder|image|line):(?:([`"'])(.+?)(?:\1(?::\d+(?:-\d+)?)?[,.;!?]*|$)|(\S+))/
+const LEADING_PATH_REF_RE = /^\s*@(?:file|folder|image|line):(?:([`"'])(.+?)(?:\1(?::\d+(?:-\d+)?)?[,.;!?]*|$)|(\S+))/
 
 /**
  * A chat's label without the file references its first message opens with; their

@@ -15,13 +15,13 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
-from agent.compaction.policy import MESSAGE_COUNT_LIMIT
+from agent.compaction.policy import MESSAGE_COUNT_LIMIT, WINDOW_IN_UNITS
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.google_quota_errors import google_quota_wall
 from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
-from agent.provider_error_resets import body_reset, names_spent_minute_window
+from agent.provider_error_resets import names_spent_minute_window, rate_limit_reset_seconds
 from agent.retry_utils import (
-    _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, reset_delay_from_message,
+    _from_cause_chain, _status_of, in_flight_credit_hold, provider_error_source, reset_delay_from_message,
     reset_envelope, unwrap_error_list, zero_model_allowance,
 )
 
@@ -1009,7 +1009,8 @@ def _nous_welcome_tier(c: _Ctx) -> Optional[Verdict]:
         from agent.nous_rate_guard import welcome_refusal_from_headers
         refusal = parse_welcome_refusal(c.body)
         if not refusal or not refusal["retry_after"]:
-            wait = _rate_limit_reset_seconds(c.msg, reset_envelope(c.rate_limit_error, c.body), c.headers)
+            envelope = reset_envelope(c.rate_limit_error, c.body)
+            wait = rate_limit_reset_seconds(c.msg, (_error_obj(envelope), envelope), c.headers)
             fallback = welcome_refusal_from_headers(c.headers, body_wait=wait)
             refusal = {**refusal, "retry_after": fallback["retry_after"]} if refusal else fallback
         ctx = {"welcome_refusal": refusal}
@@ -1460,7 +1461,7 @@ def _status_429(c: _Ctx) -> Verdict:
     if quota_wall and not explicit_rate_limit and not transient:
         return _V_BILLING
     # Carry the reset window so the terminal copy can name it instead of "wait a minute" (#89401).
-    reset = _rate_limit_reset_seconds(c.msg, body, c.headers)
+    reset = rate_limit_reset_seconds(c.msg, (_error_obj(body), body), c.headers)
     if reset:
         return _v(_R.rate_limit, **_ROTATE_FALLBACK, error_context={"reset_at": time.time() + reset})
     return _V_RATE_LIMIT
@@ -1694,6 +1695,8 @@ def _status_401(c: _Ctx) -> Verdict:
         return _V_TIMEOUT
     if any(w in c.msg for w in _CREDENTIAL_VERDICT_WORDS):
         return _V_AUTH_ROTATE
+    if WINDOW_IN_UNITS.search(c.msg):  # Kimi: the conversation is too long for this model, the key is fine
+        return _V_CONTEXT_OVERFLOW
     wrapped = _WRAPPED_STATUS_RE.search(c.msg)
     if wrapped:
         return _WRAPPED_STATUS_VERDICTS.get(wrapped.group(1), _V_SERVER_ERROR)
@@ -1747,18 +1750,6 @@ def _has_usage_limit_transient_signal(error_msg: str, body: dict, response_heade
     if response_headers and hasattr(response_headers, "get"):
         return any(response_headers.get(h) not in (None, "") for h in _RESET_HEADERS)
     return False
-
-
-def _rate_limit_reset_seconds(error_msg: str, body: dict, response_headers) -> Optional[float]:
-    """Prefer explicit reset fields, then the header, inner/outer retry_after and finally prose."""
-    payloads = (_error_obj(body), body)
-    for payload in payloads:
-        if (reset := body_reset(payload)) is not None:
-            return reset[1]
-    for value in (response_headers, *(p.get("retry_after") for p in payloads)):
-        if seconds := parse_retry_after_seconds(value):
-            return seconds
-    return reset_delay_from_message(error_msg)
 
 
 def _model_id_missing_known_prefix(model: str, provider: str) -> bool:

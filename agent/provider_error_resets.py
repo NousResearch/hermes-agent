@@ -12,7 +12,7 @@ import time
 from typing import Any, Optional
 
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
-from agent.retry_utils import http_date_timestamp, parse_retry_after_seconds
+from agent.retry_utils import http_date_timestamp, parse_retry_after_seconds, reset_delay_from_message
 
 
 # "tpm"/"rpm" (tokens/requests per minute) as the thing that ran out. A plan or credit wall that only quotes its
@@ -62,6 +62,17 @@ def body_reset(payload: dict[str, Any], *, keep_expired: bool = False) -> Option
         if math.isfinite(seconds) and seconds > 0:
             return time.time() + seconds, seconds
     return None
+
+
+def rate_limit_reset_seconds(error_msg: str, payloads: tuple[dict[str, Any], ...], response_headers: Any) -> Optional[float]:
+    """Prefer explicit reset fields, then the header, inner/outer retry_after and finally prose."""
+    for payload in payloads:
+        if (reset := body_reset(payload)) is not None:
+            return reset[1]
+    for value in (response_headers, *(p.get("retry_after") for p in payloads)):
+        if seconds := parse_retry_after_seconds(value):
+            return seconds
+    return reset_delay_from_message(error_msg)
 
 
 def set_reset_from_retry_after(context: dict[str, Any], retry_after: Any) -> None:

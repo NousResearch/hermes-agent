@@ -28,7 +28,7 @@ from typing import Callable
 
 import psutil
 
-from agent.skill_utils import EXCLUDED_SKILL_DIRS
+from agent.skill_utils import EXCLUDED_SKILL_DIRS, is_skill_bookkeeping
 from hermes_constants import get_hermes_home
 from terminal_backends.environment import _file_mtime_key
 from terminal_backends.teardown_scope import profile_home_scope, teardown_in_progress
@@ -191,8 +191,10 @@ def _is_pruned_skill_path(skill_path: str | None) -> bool:
     entry. The upload prunes those trees, so the remote copy was never the host's: writing it back
     would plant host state such as a skill's ``.git/config``. The last component counts (a regular
     ``.git`` file is a gitdir pointer) and names compare by Unicode casefold, so ``.GIT`` on a
-    case-insensitive host is caught. Cache and attachment mappings (no *skill_path*) keep every name."""
-    return skill_path is not None and any(part.casefold() in _EXCLUDED_SKILL_NAMES for part in skill_path.split("/"))
+    case-insensitive host is caught. Cache and attachment mappings (no *skill_path*) keep every name.
+    The profile's bookkeeping beside the skills is not uploaded either; a copy found there is another profile's."""
+    return skill_path is not None and (is_skill_bookkeeping(skill_path) or any(
+        part.casefold() in _EXCLUDED_SKILL_NAMES for part in skill_path.split("/")))
 
 
 def _resolve_host_path_str(host_path: str) -> str:
@@ -266,6 +268,7 @@ class FileSyncManager:
         self._synced_files: dict[str, tuple[int, int, int, int]] = {}  # remote_path -> file_signature
         self._pushed_hashes: dict[str, str] = {}  # remote_path -> sha256 hex digest
         self._upload_only_host_paths: set[str] = set()
+        self._only_records_mapped = False  # a scan succeeded, but there was nothing to upload except bookkeeping
         self._last_sync_time: float = 0.0  # monotonic; 0 ensures first sync runs
         self._sync_interval = sync_interval
 
@@ -318,6 +321,8 @@ class FileSyncManager:
 
             if not to_upload and not to_delete:
                 self._synced_files = new_files  # content-confirmed keys, nothing to push
+                self._only_records_mapped = not new_files and any(
+                    _is_pruned_skill_path(entry.skill_path) for entry in current_files)
                 self._last_sync_time = _monotonic()
                 return
 
@@ -349,7 +354,9 @@ class FileSyncManager:
     def _plan_sync(
         self, current_files: list[SyncEntry]
     ) -> tuple[list[tuple[str, str]], dict[str, tuple[int, int, int, int]], list[str]]:
-        """Diff *current_files* against synced state -> ``(to_upload, new_synced_state, to_delete)``."""
+        """Diff *current_files* against synced state -> ``(to_upload, new_synced_state, to_delete)``. The
+        profile's own bookkeeping is mapped (sync-back finds the skill root by it) but never uploaded."""
+        current_files = [e for e in current_files if e.skill_path is None or not is_skill_bookkeeping(e.skill_path)]
         to_upload: list[tuple[str, str]] = []
         new_files = dict(self._synced_files)
         for entry in current_files:
@@ -406,7 +413,12 @@ class FileSyncManager:
         # Nothing was ever committed (initial push failed or never ran): skip
         # to avoid retry storms against an uninitialized remote .hermes/.
         if not self._pushed_hashes and not self._synced_files:
-            logger.debug("sync_back: no prior push state — skipping")
+            if self._only_records_mapped:
+                logger.warning(
+                    "sync_back: no skill of profile %s was uploaded, so new skills on the remote cannot be told from "
+                    "another profile's. Nothing was copied back; copy skills made there by hand", self._hermes_home)
+            else:
+                logger.debug("sync_back: no prior push state — skipping")
             return
 
         lock_path = (hermes_home or get_hermes_home()) / ".sync.lock"

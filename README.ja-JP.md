@@ -1,26 +1,33 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Hermes Agent" width="100%">
+  <a href="https://hermesagent.com/"><img src="assets/banner.png" alt="Hermes Agent" width="100%"></a>
 </p>
 
-# Hermes Agent ☤
+<h1 align="center">Hermes Agent ☤</h1>
+
 <p align="center">
-  <a href="https://hermes-agent.nousresearch.com/">Hermes Agent</a> | <a href="https://hermes-agent.nousresearch.com/">Hermes Desktop</a>
+  <strong><a href="https://nousresearch.com">Nous Research</a>が開発した、自己改善型のAIエージェント</strong>
 </p>
+
 <p align="center">
-  <a href="https://hermes-agent.nousresearch.com/docs/"><img src="https://img.shields.io/badge/Docs-hermes--agent.nousresearch.com-FFD700?style=for-the-badge" alt="Documentation"></a>
-  <a href="https://discord.gg/NousResearch"><img src="https://img.shields.io/badge/Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
-  <a href="https://github.com/NousResearch/hermes-agent/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT"></a>
-  <a href="https://nousresearch.com"><img src="https://img.shields.io/badge/Built%20by-Nous%20Research-blueviolet?style=for-the-badge" alt="Built by Nous Research"></a>
-  <a href="README.md"><img src="https://img.shields.io/badge/Lang-English-lightgrey?style=for-the-badge" alt="English"></a>
-  <a href="README.zh-CN.md"><img src="https://img.shields.io/badge/Lang-中文-red?style=for-the-badge" alt="中文"></a>
-  <a href="README.ur-pk.md"><img src="https://img.shields.io/badge/Lang-اردو-green?style=for-the-badge" alt="اردو"></a>
-  <a href="README.es.md"><img src="https://img.shields.io/badge/Lang-Español-orange?style=for-the-badge" alt="Español"></a>
-  <a href="README.ja-JP.md"><img src="https://img.shields.io/badge/Lang-日本語-1E90FF?style=for-the-badge" alt="日本語"></a>
+  <a href="https://hermesagent.com/">hermesagent.com</a> ·
+  <a href="https://hermesagent.com/docs/">ドキュメント</a> ·
+  <a href="https://discord.gg/NousResearch">Discord</a> ·
+  <a href="LICENSE">MIT</a>
 </p>
 
-**[Nous Research](https://nousresearch.com)が構築した、自己改善型のAIエージェントです。** 学習ループを組み込んだ唯一のエージェントであり、経験からスキルを生成し、使用中にそれらを改善し、自身に知識の永続化を促し、過去の会話を自ら検索し、セッションをまたいであなたという人物への理解を深めていきます。月5ドルのVPSでも、GPUクラスタでも、アイドル時にはほぼゼロコストのサーバーレス基盤でも動作します。ノートPCに縛られることはなく、Telegramから話しかけている間にクラウドVM上で作業を進めさせることもできます。
+<p align="center" dir="ltr">
+  <a href="https://apps.apple.com/us/app/hermes-agent-by-nous-research/id6807440627"><img src="assets/app-store-badge.svg" height="40" alt="App StoreでiPhone版Hermes Agentをダウンロード"></a>&nbsp;
+  <a href="https://play.google.com/store/apps/details?id=ai.nousresearch.hermes.mobile"><img src="assets/google-play-badge.png" width="134" height="40" alt="Google PlayでAndroid版Hermes Agentを入手"></a>
+</p>
 
-どんなモデルでも使用できます — [Nous Portal](https://portal.nousresearch.com)、OpenRouter、OpenAI、独自のエンドポイント、その他[多数](https://hermes-agent.nousresearch.com/docs/integrations/providers)。`hermes model`で切り替え可能 — コード変更もロックインも不要です。
+<p align="center" dir="ltr"><a href="README.md">English</a> · <a href="README.es.md">Español</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>日本語</strong> · <a href="README.ur-pk.md">اردو</a></p>
+
+Hermesはあなたの好みを記憶し、過去の会話を検索し、複雑なタスクを再利用可能なスキルに変えます。ノートPCやサーバーで動かし、会話の続きはスマートフォンからどうぞ。
+
+<details>
+<summary><strong>Hermesでできること</strong></summary>
+
+どんなモデルでも使用できます — [Nous Portal](https://portal.nousresearch.com)、OpenRouter、OpenAI、独自のエンドポイント、その他[多数](https://hermesagent.com/docs/integrations/providers)。`hermes model`で切り替え可能 — コード変更もロックインも不要です。
 
 <table>
 <tr><td><b>本格的なターミナルインターフェース</b></td><td>マルチライン編集、スラッシュコマンドの自動補完、会話履歴、割り込みとリダイレクト、ストリーミングツール出力に対応したフル機能のTUI。</td></tr>
@@ -29,35 +36,57 @@
 <tr><td><b>スケジュール自動化</b></td><td>任意のプラットフォームへの配信に対応した、組み込みcronスケジューラ。日次レポート、深夜バックアップ、週次監査 — すべて自然言語で指示し、無人で実行できます。</td></tr>
 <tr><td><b>委譲と並列化</b></td><td>独立したサブエージェントを生成し、並列ワークストリームを実行。Desktopでは、設定 → Model → Subagents でサブエージェントのプロバイダ、モデル、上限を選び、ルート全体を適用（Apply）します。RPC経由でツールを呼び出すPythonスクリプトを書くことで、複数ステップのパイプラインをコンテキストコストゼロのターンに圧縮します。</td></tr>
 <tr><td><b>ノートPCだけでなく、どこでも動作</b></td><td>6つの組み込みターミナルバックエンド — local、Docker、SSH、Modal、Daytona、Vercel Sandbox — に加え、Singularity/Apptainerなどのプラグインバックエンドにも対応。DaytonaとModalはサーバーレス永続性を提供し、エージェントの環境はアイドル時に休止し、必要に応じて目覚めるため、セッション間のコストはほぼゼロです。月5ドルのVPSでもGPUクラスタでも動かせます。</td></tr>
-<tr><td><b>研究にすぐ使える</b></td><td>バッチでの軌跡生成、次世代のツール呼び出しモデルを訓練するための軌跡圧縮。</td></tr>
+<tr><td><b>研究にすぐ使える</b></td><td>次世代のツール呼び出しモデルを訓練するための、バッチでの軌跡生成。</td></tr>
 </table>
 
----
+</details>
 
 ## クイックインストール
 
-### Linux、macOS、WSL2
+<table dir="ltr">
+<tr>
+  <td width="33%" align="center" valign="top">
+    <a href="https://hermesagent.com/desktop#downloads"><img src="assets/install-desktop.svg" width="32" height="32" alt=""><br><strong>Hermes Desktop</strong></a>
+    <p dir="auto">macOS、Windows、Linuxでアプリを使えます。</p>
+    <a href="https://hermesagent.com/desktop#downloads"><strong>Desktopをダウンロード →</strong></a>
+  </td>
+  <td width="33%" align="center" valign="top">
+    <a href="#hermes-cli"><img src="assets/install-cli.svg" width="32" height="32" alt=""><br><strong>Hermes CLI</strong></a>
+    <p dir="auto">ターミナルでの作業、スクリプトの実行、SSH接続に使えます。</p>
+    <a href="#hermes-cli"><strong>CLIをインストール →</strong></a>
+  </td>
+  <td width="33%" align="center" valign="top">
+    <a href="https://hermesagent.com/mobile#download"><img src="assets/install-mobile.svg" width="32" height="32" alt=""><br><strong>Hermes Mobile</strong></a>
+    <p dir="auto">iPhoneやAndroidで会話を続けられます。</p>
+    <a href="https://hermesagent.com/mobile#download"><strong>アプリを入手 →</strong></a>
+  </td>
+</tr>
+</table>
+
+### Hermes CLI
+
+#### Linux、macOS、WSL2
 
 ```bash
-curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+curl -fsSL https://hermesagent.com/install.sh | bash
 ```
 
-### Windows（ネイティブ、PowerShell）
+#### Windows（ネイティブ、PowerShell）
 
 > **ご注意:** WindowsネイティブはWSLなしでHermesを実行します — CLI、ゲートウェイ、TUI、ツールはすべてネイティブで動作します。WSL2を使いたい場合は、上記のLinux/macOS用ワンライナーもそのまま使えます。バグを見つけたら[Issueを起票](https://github.com/NousResearch/hermes-agent/issues)してください。
 
 PowerShellで以下を実行します:
 
 ```powershell
-iex (irm https://hermes-agent.nousresearch.com/install.ps1)
+iex (irm https://hermesagent.com/install.ps1)
 ```
 
 ソースインストーラは、Python 3.14、Node.js、npm、pnpm、ripgrep、FFmpeg、Pythonの依存関係をPMに委ねます。
 Gitがない場合は、検証済みのGit for WindowsアーカイブをHermesのツールストアに配置します。
 システムのGitを置き換えることはありません。別配布のMSIX/App Installerパッケージとその更新管理については
-[インストール方法](https://hermes-agent.nousresearch.com/docs/getting-started/installation)を参照してください。
+[インストール方法](https://hermesagent.com/docs/getting-started/installation)を参照してください。
 
-> **Android / Termux:** aarch64デバイス向けに署名付きAPTリポジトリが用意されており、`stable`チャンネル（タグ付きリリース）とプレリリースの`canary`チャンネルがあります。パッケージにはPython、Node.js、TUIが含まれます。デスクトップ/サーバー向けのインストールスクリプトではなく、[Termuxガイド](https://hermes-agent.nousresearch.com/docs/getting-started/termux)に従ってください。
+> **Android / Termux:** aarch64デバイス向けに署名付きAPTリポジトリが用意されており、`stable`チャンネル（タグ付きリリース）とプレリリースの`canary`チャンネルがあります。パッケージにはPython、Node.js、TUIが含まれます。デスクトップ/サーバー向けのインストールスクリプトではなく、[Termuxガイド](https://hermesagent.com/docs/getting-started/termux)に従ってください。
 >
 > **Windows:** Windowsネイティブは完全にサポートされています — 上記のPowerShellワンライナーがすべてをインストールします。WSL2を使いたい場合は、Linuxコマンドがそのまま使えます。Windowsネイティブのインストール先は`%LOCALAPPDATA%\hermes`、WSL2のインストール先はLinuxと同じく`~/.hermes`です。
 
@@ -119,7 +148,7 @@ hermes update       # 最新バージョンへ更新
 hermes doctor       # 問題を診断
 ```
 
-📖 **[完全なドキュメント →](https://hermes-agent.nousresearch.com/docs/)**
+📖 **[完全なドキュメント →](https://hermesagent.com/docs/)**
 
 ---
 
@@ -136,7 +165,7 @@ Hermesは好きなプロバイダで動作します — それは変わりませ
 hermes setup --portal
 ```
 
-これでOAuthによるログイン、Nousのプロバイダ設定、Tool Gatewayの有効化が行われます。何が構成されているかは`hermes portal info`でいつでも確認できます。詳細は[Tool Gatewayドキュメントページ](https://hermes-agent.nousresearch.com/docs/user-guide/features/tool-gateway)を参照してください。
+これでOAuthによるログイン、Nousのプロバイダ設定、Tool Gatewayの有効化が行われます。何が構成されているかは`hermes portal info`でいつでも確認できます。詳細は[Tool Gatewayドキュメントページ](https://hermesagent.com/docs/user-guide/features/tool-gateway)を参照してください。
 
 ツールごとに独自のキーを使うこともいつでも可能です — ゲートウェイはバックエンド単位であり、全か無かではありません。
 
@@ -158,31 +187,31 @@ Hermesには2つのエントリポイントがあります: `hermes`でターミ
 | 現在の作業を中断 | `Ctrl+C` または新規メッセージ送信 | `/stop` または新規メッセージ送信 |
 | プラットフォーム固有のステータス | `/platforms` | `/status`、`/sethome` |
 
-完全なコマンド一覧は[CLIガイド](https://hermes-agent.nousresearch.com/docs/user-guide/cli)と[メッセージングゲートウェイガイド](https://hermes-agent.nousresearch.com/docs/user-guide/messaging)を参照してください。
+完全なコマンド一覧は[CLIガイド](https://hermesagent.com/docs/user-guide/cli)と[メッセージングゲートウェイガイド](https://hermesagent.com/docs/user-guide/messaging)を参照してください。
 
 ---
 
 ## ドキュメント
 
-すべてのドキュメントは **[hermes-agent.nousresearch.com/docs](https://hermes-agent.nousresearch.com/docs/)** にあります:
+すべてのドキュメントは **[hermesagent.com/docs](https://hermesagent.com/docs/)** にあります:
 
 | セクション | 内容 |
 |---------|---------------|
-| [クイックスタート](https://hermes-agent.nousresearch.com/docs/getting-started/quickstart) | インストール → セットアップ → 2分で最初の会話 |
-| [CLIの使い方](https://hermes-agent.nousresearch.com/docs/user-guide/cli) | コマンド、キーバインド、パーソナリティ、セッション |
-| [設定](https://hermes-agent.nousresearch.com/docs/user-guide/configuration) | 設定ファイル、プロバイダ、モデル、全オプション |
-| [メッセージングゲートウェイ](https://hermes-agent.nousresearch.com/docs/user-guide/messaging) | Telegram、Discord、Slack、WhatsApp、Signal、Home Assistant |
-| [セキュリティ](https://hermes-agent.nousresearch.com/docs/user-guide/security) | コマンド承認、DMペアリング、コンテナ隔離 |
-| [ツールとツールセット](https://hermes-agent.nousresearch.com/docs/user-guide/features/tools) | 40以上のツール、ツールセットシステム、ターミナルバックエンド |
-| [スキルシステム](https://hermes-agent.nousresearch.com/docs/user-guide/features/skills) | 手続き的記憶、Skills Hub、スキルの作成 |
-| [メモリ](https://hermes-agent.nousresearch.com/docs/user-guide/features/memory) | 永続メモリ、ユーザープロファイル、ベストプラクティス |
-| [MCP統合](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) | 任意のMCPサーバーを接続して機能を拡張 |
-| [Cronスケジューリング](https://hermes-agent.nousresearch.com/docs/user-guide/features/cron) | プラットフォーム配信付きのスケジュールタスク |
-| [コンテキストファイル](https://hermes-agent.nousresearch.com/docs/user-guide/features/context-files) | 全会話に影響するプロジェクトコンテキスト |
-| [アーキテクチャ](https://hermes-agent.nousresearch.com/docs/developer-guide/architecture) | プロジェクト構造、エージェントループ、主要クラス |
-| [コントリビューション](https://hermes-agent.nousresearch.com/docs/developer-guide/contributing) | 開発セットアップ、PRプロセス、コードスタイル |
-| [CLIリファレンス](https://hermes-agent.nousresearch.com/docs/reference/cli-commands) | 全コマンドとフラグ |
-| [環境変数](https://hermes-agent.nousresearch.com/docs/reference/environment-variables) | 環境変数の完全リファレンス |
+| [クイックスタート](https://hermesagent.com/docs/getting-started/quickstart) | インストール → セットアップ → 2分で最初の会話 |
+| [CLIの使い方](https://hermesagent.com/docs/user-guide/cli) | コマンド、キーバインド、パーソナリティ、セッション |
+| [設定](https://hermesagent.com/docs/user-guide/configuration) | 設定ファイル、プロバイダ、モデル、全オプション |
+| [メッセージングゲートウェイ](https://hermesagent.com/docs/user-guide/messaging) | Telegram、Discord、Slack、WhatsApp、Signal、Home Assistant |
+| [セキュリティ](https://hermesagent.com/docs/user-guide/security) | コマンド承認、DMペアリング、コンテナ隔離 |
+| [ツールとツールセット](https://hermesagent.com/docs/user-guide/features/tools) | 40以上のツール、ツールセットシステム、ターミナルバックエンド |
+| [スキルシステム](https://hermesagent.com/docs/user-guide/features/skills) | 手続き的記憶、Skills Hub、スキルの作成 |
+| [メモリ](https://hermesagent.com/docs/user-guide/features/memory) | 永続メモリ、ユーザープロファイル、ベストプラクティス |
+| [MCP統合](https://hermesagent.com/docs/user-guide/features/mcp) | 任意のMCPサーバーを接続して機能を拡張 |
+| [Cronスケジューリング](https://hermesagent.com/docs/user-guide/features/cron) | プラットフォーム配信付きのスケジュールタスク |
+| [コンテキストファイル](https://hermesagent.com/docs/user-guide/features/context-files) | 全会話に影響するプロジェクトコンテキスト |
+| [アーキテクチャ](https://hermesagent.com/docs/developer-guide/architecture) | プロジェクト構造、エージェントループ、主要クラス |
+| [コントリビューション](https://hermesagent.com/docs/developer-guide/contributing) | 開発セットアップ、PRプロセス、コードスタイル |
+| [CLIリファレンス](https://hermesagent.com/docs/reference/cli-commands) | 全コマンドとフラグ |
+| [環境変数](https://hermesagent.com/docs/reference/environment-variables) | 環境変数の完全リファレンス |
 
 ---
 
@@ -213,15 +242,15 @@ OpenClawからのインポート対象:
 - **TTSアセット** — ワークスペースの音声ファイル
 - **ワークスペース指示** — AGENTS.md（`--workspace-target`使用時）
 
-従来の`hermes claw migrate`も引き続き使えます。詳しくは[OpenClaw移行ガイド](https://hermes-agent.nousresearch.com/docs/guides/migrate-from-openclaw)と[他のエージェントからのインポート](https://hermes-agent.nousresearch.com/docs/user-guide/import-from-other-agents)を参照してください。
+従来の`hermes claw migrate`も引き続き使えます。詳しくは[OpenClaw移行ガイド](https://hermesagent.com/docs/guides/migrate-from-openclaw)と[他のエージェントからのインポート](https://hermesagent.com/docs/user-guide/import-from-other-agents)を参照してください。
 
 ---
 
 ## コントリビューション
 
-コントリビューションを歓迎します！開発セットアップ、コードスタイル、PRプロセスについては[コントリビューションガイド](https://hermes-agent.nousresearch.com/docs/developer-guide/contributing)を参照してください。
+コントリビューションを歓迎します！開発セットアップ、コードスタイル、PRプロセスについては[コントリビューションガイド](https://hermesagent.com/docs/developer-guide/contributing)を参照してください。
 
-アクティベーション、日常的な使い方、依存関係の変更、環境からの離脱については、まず[PM開発者ワークフロー](website/docs/reference/package-management.md#developer-workflow)を参照してください。
+アクティベーション、日常的な使い方、依存関係の変更、環境からの離脱については、まず[PM開発者ワークフロー](apps/docs/content/en/reference/package-management.md#developer-workflow)を参照してください。
 独立したテスト環境と検証コマンドについては[Development Setup](CONTRIBUTING.md#development-setup)で説明しています。
 
 ---
@@ -239,5 +268,7 @@ OpenClawからのインポート対象:
 ## ライセンス
 
 MIT — [LICENSE](LICENSE)を参照。
+
+**フォークとサードパーティの認証情報:** Hermes Agentのオープンソースのフォークや再配布物では、独自のGoogle Cloud OAuthクライアントを用意する必要があり、Nous ResearchのクライアントIDを再利用してはいけません。フォーク独自のクライアントは、Googleの承認を得ない限りConnect with Geminiを利用できません。
 
 [Nous Research](https://nousresearch.com)が構築。

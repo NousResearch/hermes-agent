@@ -92,6 +92,21 @@ def _provider_default_routes(provider: str) -> set[str]:
     return routes
 
 
+def _same_profile_host_route(configured_route: str, active_route: str) -> bool:
+    """Two different URLs that one registered provider profile claims via its ``hostnames``.
+
+    A provider whose auth exchange rewrites the endpoint to an account host (Copilot:
+    ``api.githubcopilot.com`` -> ``api.individual.githubcopilot.com``) is still one route.
+    """
+    try:
+        from providers import profile_for_host
+        configured = profile_for_host(configured_route)
+        active = profile_for_host(active_route)
+    except Exception:
+        return False
+    return configured is not None and configured is active
+
+
 def _context_route_mismatch(
     configured_base_url: Any, active_base_url: Any, configured_provider: Any, active_provider: Any,
     *, already_normalized: bool = False,
@@ -100,7 +115,9 @@ def _context_route_mismatch(
     _norm = (lambda v: str(v or "")) if already_normalized else normalize_route_base_url
     configured_route, active_route = _norm(configured_base_url), _norm(active_base_url)
     if configured_route:
-        return configured_route != active_route
+        return configured_route != active_route and not _same_profile_host_route(
+            configured_route, active_route
+        )
 
     configured_provider = str(configured_provider or "").strip()
     active_provider = str(active_provider or "").strip()

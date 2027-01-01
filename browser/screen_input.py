@@ -320,6 +320,10 @@ class _TargetCDPSession:
                         return msg.get("result") or {}
                     if "method" in msg:
                         self._handle_event_locked(msg)
+                        if self.dialog_open and method.startswith("Input."):
+                            # Chromium may defer this reply until the dialog is answered.
+                            # The input landed. Stop the batch and ignore its late reply.
+                            return {}
             except (ConnectionError, OSError, TimeoutError, WebSocketException):
                 self._close_locked()
                 raise
@@ -492,11 +496,15 @@ def _dispatch_click(sess: _TargetCDPSession, event: dict[str, Any], state: dict[
     sess.call("Emulation.setFocusEmulationEnabled", {"enabled": True}, check_still_holder=check)
     try:
         sess.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "buttons": 0}, check_still_holder=check)
+        if sess.dialog_open:
+            return
         sess.call(
             "Input.dispatchMouseEvent",
             {"type": "mousePressed", "x": x, "y": y, "button": btn_name, "buttons": btn_mask, "clickCount": clicks},
             check_still_holder=check,
         )
+        if sess.dialog_open:
+            return
         sess.call(
             "Input.dispatchMouseEvent",
             {"type": "mouseReleased", "x": x, "y": y, "button": btn_name, "buttons": 0, "clickCount": clicks},
@@ -505,7 +513,10 @@ def _dispatch_click(sess: _TargetCDPSession, event: dict[str, Any], state: dict[
     finally:
         # A click can close the tab. Cleanup must not report a delivered click as failed
         # or reattach an old session just to clear its override.
-        if sess.detached or sess.dialog_open or sess._ws is None:
+        if sess.dialog_open:
+            # Drop the focus override after dispatch_input reports the blocking dialog.
+            state["close_after_dialog"] = True
+        elif sess.detached or sess._ws is None:
             sess.close()
         else:
             try:
@@ -587,7 +598,8 @@ def _dispatch_key(sess: _TargetCDPSession, event: dict[str, Any], state: dict[st
         down["text"] = text
         down["unmodifiedText"] = text
     sess.call("Input.dispatchKeyEvent", down, check_still_holder=check)
-    sess.call("Input.dispatchKeyEvent", {**base, "type": "keyUp"}, check_still_holder=check)
+    if not sess.dialog_open:
+        sess.call("Input.dispatchKeyEvent", {**base, "type": "keyUp"}, check_still_holder=check)
 
 
 def _dispatch_text(sess: _TargetCDPSession, event: dict[str, Any], state: dict[str, Any]) -> None:
@@ -646,7 +658,9 @@ def dispatch_input(
             "focused_field": None,
             "focus_read": False,
         }
-        if check_focus and sent == len(events[:MAX_INPUT_EVENTS]) and not sess.navigated and not sess.dialog_open:
+        if state.get("close_after_dialog"):
+            sess.close()
+        if check_focus and not result["blocked_by_dialog"] and sent == len(events[:MAX_INPUT_EVENTS]) and not sess.navigated:
             if check_still_holder is not None and not check_still_holder():
                 raise ControlLostError("browser control changed before focus check")
             try:

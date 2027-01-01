@@ -441,9 +441,13 @@ def _transition(
     state = (lease.holder, lease.epoch, lease.viewer_id)
     remote_changed = False
     with _lock:
+        prev_obs = _observed_state.get(key)
+        # Another process can publish and we can observe a newer epoch before
+        # this writer gets here. Never announce the end of that newer lease.
+        if prev_obs is not None and 0 < lease.epoch < prev_obs[1]:
+            return lease
         if lease.epoch < _notified_ended_epoch.get(key, 0):
             _notified_ended_epoch[key] = 0
-        prev_obs = _observed_state.get(key)
         _observed_state[key] = state
         if prev_obs is not None and prev_obs != state:
             remote_changed = True

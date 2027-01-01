@@ -670,6 +670,15 @@ async def stream_target(
         epoch = capture_epoch()
         return (epoch is not None), epoch
 
+    hidden = asyncio.Event()
+
+    async def _on_visibility(params: dict[str, Any], sid: Optional[str]) -> None:
+        if sid == page_sid_box[0]:
+            if params.get("visible") is False:
+                hidden.set()
+            else:
+                hidden.clear()
+
     async def _on_screencast_frame(params: dict[str, Any], sid: Optional[str]) -> None:
         if sid != page_sid_box[0]:
             return
@@ -731,6 +740,7 @@ async def stream_target(
 
     event_handlers = {
         "Page.screencastFrame": _on_screencast_frame,
+        "Page.screencastVisibilityChanged": _on_visibility,
         "Page.frameNavigated": _on_frame_navigated,
         "Target.targetInfoChanged": _on_target_info_changed,
         "Target.targetDestroyed": _on_target_destroyed,
@@ -833,36 +843,42 @@ async def stream_target(
                 },
                 session_id=sid,
             )
-            # Immediate initial frame so a completely static page renders right away without waiting
-            # for Chromium's next compositor repaint.
-            with contextlib.suppress(RuntimeError, TimeoutError, ValueError):
-                shot_ok, shot_epoch = _current_capture_epoch()
-                if shot_ok:
-                    metrics = await cdp("Page.getLayoutMetrics", session_id=sid, timeout=_INITIAL_CAPTURE_TIMEOUT_S)
-                    w, h, sx, sy = _extract_viewport_metrics(metrics)
-                    scale = min(1.0, max_width / max(1.0, w), max_height / max(1.0, h))
-                    shot = await cdp(
-                        "Page.captureScreenshot",
-                        {
-                            "format": "jpeg",
-                            "quality": quality,
-                            "clip": {"x": sx, "y": sy, "width": w, "height": h, "scale": scale},
-                        },
-                        session_id=sid,
-                        timeout=_INITIAL_CAPTURE_TIMEOUT_S,
-                    )
-                    after_ok, after_epoch = _current_capture_epoch()
-                    if after_ok and after_epoch == shot_epoch and isinstance(shot.get("data"), str) and shot["data"]:
-                        _enqueue_out(
-                            "frame",
-                            encode_frame(base64.b64decode(shot["data"]), css_width=w, css_height=h, url=meta_state["url"], scroll_x=sx, scroll_y=sy),
-                            shot_epoch,
-                        )
+            # Chromium stops reporting repaints on background tabs. Only sample a hidden
+            # target, on the same connection, without activating the page. A capture
+            # itself can toggle visibility, so always wait between successive samples.
+            async def _capture() -> None:
+                while True:
+                    with contextlib.suppress(RuntimeError, TimeoutError, ValueError):
+                        shot_ok, shot_epoch = _current_capture_epoch()
+                        if shot_ok:
+                            metrics = await cdp("Page.getLayoutMetrics", session_id=sid, timeout=_INITIAL_CAPTURE_TIMEOUT_S)
+                            w, h, sx, sy = _extract_viewport_metrics(metrics)
+                            scale = min(1.0, max_width / max(1.0, w), max_height / max(1.0, h))
+                            shot = await cdp(
+                                "Page.captureScreenshot",
+                                {
+                                    "format": "jpeg",
+                                    "quality": quality,
+                                    "clip": {"x": sx, "y": sy, "width": w, "height": h, "scale": scale},
+                                },
+                                session_id=sid,
+                                timeout=_INITIAL_CAPTURE_TIMEOUT_S,
+                            )
+                            after_ok, after_epoch = _current_capture_epoch()
+                            if after_ok and after_epoch == shot_epoch and isinstance(shot.get("data"), str) and shot["data"]:
+                                _enqueue_out(
+                                    "frame",
+                                    encode_frame(base64.b64decode(shot["data"]), css_width=w, css_height=h, url=meta_state["url"], scroll_x=sx, scroll_y=sy),
+                                    shot_epoch,
+                                )
+                    await asyncio.sleep(0.5)
+                    await hidden.wait()
 
+            capture_task = asyncio.create_task(_capture(), name="browser-screen-capture")
             stop_wait = asyncio.create_task(stop_event.wait())
             closed_wait = asyncio.create_task(tab_closed.wait())
-            wait_tasks = {stop_wait, closed_wait}
-            done, rest = await asyncio.wait({sender_task, stop_wait, closed_wait, reader_task}, return_when=asyncio.FIRST_COMPLETED)
+            wait_tasks = {stop_wait, closed_wait, capture_task}
+            done, rest = await asyncio.wait({sender_task, stop_wait, closed_wait, reader_task, capture_task}, return_when=asyncio.FIRST_COMPLETED)
             for t in rest:
                 t.cancel()
             await asyncio.gather(*rest, return_exceptions=True)

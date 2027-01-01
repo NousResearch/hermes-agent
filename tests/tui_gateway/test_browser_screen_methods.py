@@ -75,6 +75,7 @@ class _FakeCDPServer:
                     "sessionId": sid,
                     "params": {"message": "Confirm?"},
                 }))
+                continue  # Chromium withholds the reply until the dialog closes.
             conn.send(json.dumps({"id": mid, "result": {}}))
 
     def stop(self) -> None:
@@ -590,3 +591,13 @@ def test_conflicting_target_claims_never_pick_a_session(order, tmp_path, monkeyp
     supervisors["bob"].set_driven_target("T1")
     for task in order:
         assert browser_screen.list_profile_tabs(session_id=task, only_owned=True, home_key=home) == (True, [])
+
+
+def test_click_opening_dialog_does_not_wait_or_send_the_next_input(fake_cdp):
+    fake_cdp.trigger_dialog_on_call = "Input.dispatchMouseEvent"
+    result = screen_input.dispatch_input(fake_cdp.url, "T1", [
+        {"kind": "click", "x": 20, "y": 30},
+        {"kind": "text", "text": "never sent"},
+    ])
+    assert result["sent"] == 1 and result["blocked_by_dialog"]
+    assert [m for m, _ in fake_cdp.calls if m.startswith("Input.")] == ["Input.dispatchMouseEvent"]

@@ -27,6 +27,8 @@ _TINY_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\
 class _FakeScreencastCDP:
     def __init__(self) -> None:
         self.acked = threading.Event()
+        self.captures = 0
+        self.background_refresh = threading.Event()
         self.close_trigger = threading.Event()
         self._conn = None
         self._server = serve(self._handle, "127.0.0.1", 0)
@@ -58,6 +60,9 @@ class _FakeScreencastCDP:
             }))
 
         def _screenshot(mid):
+            self.captures += 1
+            if self.captures > 1:
+                self.background_refresh.set()
             conn.send(json.dumps({
                 "id": mid,
                 "result": {"data": base64.b64encode(_TINY_JPEG).decode("ascii")},
@@ -141,6 +146,20 @@ def _decode_frame(packet: bytes) -> tuple[dict, bytes]:
     header_len = struct.unpack(">I", packet[:4])[0]
     header = json.loads(packet[4 : 4 + header_len].decode("utf-8"))
     return header, packet[4 + header_len :]
+
+
+def test_hidden_tab_refreshes_without_activation(tmp_path, boundary):
+    cdp = _FakeScreencastCDP()
+    try:
+        ticket = _mint(tmp_path, cdp.url)
+        with TestClient(_app()).websocket_connect(f"/api/browser/ws?browser_ticket={ticket}") as ws:
+            assert json.loads(ws.receive_text())["type"] == "ready"
+            ws.receive_bytes()
+            cdp._conn.send(json.dumps({"method": "Page.screencastVisibilityChanged", "sessionId": "sid-T1",
+                                       "params": {"visible": False}}))
+            assert cdp.background_refresh.wait(3.0)
+    finally:
+        cdp.stop()
 
 
 def test_browser_ws_streams_ready_and_framed_jpegs_and_closes_4004_on_tab_close(tmp_path, boundary):

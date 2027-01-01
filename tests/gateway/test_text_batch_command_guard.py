@@ -10,7 +10,7 @@ from gateway.config import Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
-from plugins.platforms.simplex.adapter import SimplexAdapter
+from plugins.platforms.discord.adapter import DiscordAdapter
 from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
 from tests.waiting import async_wait_until
 
@@ -20,14 +20,14 @@ def _event(platform: Platform, text: str, user: str = "ann") -> MessageEvent:
         platform=platform, chat_id="room", chat_type="group", user_id=user))
 
 
-@pytest.fixture(params=["whatsapp", "simplex"])
+@pytest.fixture(params=["whatsapp", "discord"])
 def chat(request):
     """``(send, turns, state)``: a real adapter whose dispatch records turns and runs the gateway's own
     accepted-/stop step when ``state["accept"]``."""
     if request.param == "whatsapp":
         adapter = WhatsAppAdapter(PlatformConfig(enabled=True, extra={}))
     else:
-        adapter = SimplexAdapter(PlatformConfig(enabled=True, extra={"ws_url": "ws://127.0.0.1:1"}))
+        adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fixture-token"))
     platform, turns, state = Platform(request.param), [], {"accept": True}
     runner = GatewayRunner.__new__(GatewayRunner)
     runner._intake_adapter_for = lambda source: adapter

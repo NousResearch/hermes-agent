@@ -444,8 +444,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     _IMG_MAX_DIMENSION = 1600  # above this, resize before JPEG
     _IMG_COMPRESS_THRESHOLD_BYTES = 1_048_576  # 1MB
 
-    # edit_message applies MarkdownV2 only on finalize=True; without this flag stream_consumer skips
-    # the final edit when raw text is unchanged (#25710).
+    # MarkdownV2 is applied only on finalize=True; unset, stream_consumer skips an unchanged final edit (#25710).
     REQUIRES_EDIT_FINALIZE: bool = True
     SPLITS_OVERSIZED_FINAL_EDIT: bool = True  # edit_message(finalize=True) posts the overflow as continuations
     FALLBACK_ON_FINAL_EDIT_FLOOD: bool = True  # retrying a final edit burns the same flood budget
@@ -456,6 +455,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     _TEXT_BATCH_FAST_LEN = 320
     _TEXT_BATCH_FAST_DELAY_S = 0.18
     _TEXT_BATCH_SHORT_LEN = 1024
+    _COMMAND_PASTE_LEN = _TEXT_BATCH_SHORT_LEN + 1  # clients cut a paste at a paragraph, well below the limit (#180990)
     _TEXT_BATCH_SHORT_DELAY_S = 0.24
     # Cover the observed 1.177 s delivery gap without slowing short tiers.
     _TEXT_BATCH_DEFAULT_DELAY_S = 1.5

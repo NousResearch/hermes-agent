@@ -2273,11 +2273,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
     # ``_SPLIT_THRESHOLD``; ``_text_batch_delay_for`` / ``_pop_text_batch`` /
     # ``_dispatch_text_batch`` are the override seams for platform-specific policy.
     _SPLIT_THRESHOLD: int = 4000
+    _COMMAND_PASTE_LEN: Optional[int] = None  # a command this long may start a paste: wait for the rest (None: _SPLIT_THRESHOLD)
     _text_batch_delay_seconds: float = 0.0
     _text_batch_split_delay_seconds: float = 0.0
-    # Shared cadence for adapters that batch: a quiet period long enough to merge a client-side
-    # split (Telegram's measured envelope), short enough that a single short message is not
-    # visibly delayed (#44883). Ceilings bound a misconfigured value fed to asyncio.sleep().
+    # Shared cadence for adapters that batch: long enough to merge a client-side split (Telegram's measured
+    # envelope), too short to notice on one message (#44883). Ceilings bound a misconfigured sleep.
     _TEXT_BATCH_DEFAULT_DELAY_S: float = 0.3
     _TEXT_BATCH_MAX_DELAY_S: float = 2.0
     _TEXT_BATCH_DEFAULT_SPLIT_DELAY_S: float = 1.0

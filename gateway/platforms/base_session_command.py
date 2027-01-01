@@ -93,11 +93,11 @@ async def _restore_after_refused_command(adapter, session_key, command_guard, cu
 def dispatch_command_without_batching(adapter, event) -> bool:
     """True when *event* is a slash command, which runs at once as its own event: joined behind earlier
     text it would lose its leading slash and never run, and joined ahead of later text it would swallow
-    it (#162716). Text already held keeps its own timer. A command near the client's split point is the
-    first piece of a longer paste, so it opens a batch of its own for the pieces that follow."""
+    it (#162716). Text already held keeps its own timer. A command as long as ``_COMMAND_PASTE_LEN`` may
+    be the first piece of a longer paste, so it opens a batch of its own for the pieces that follow."""
     if not event.get_command():
         return False
-    if len(event.text or "") >= adapter._SPLIT_THRESHOLD:
+    if len(event.text or "") >= (adapter._COMMAND_PASTE_LEN or adapter._SPLIT_THRESHOLD):
         _close_text_batch(adapter, event)
         return False
     close_text_batch_at_stop(adapter, event)

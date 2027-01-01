@@ -18,7 +18,7 @@ _TEXT = "한글 이름 ✓"
 
 
 def _assert_literal(result: str) -> None:
-    assert _TEXT in result and "\\u" not in result
+    assert _TEXT in result and "\\u" not in result.replace("\\\\", "")  # an escaped backslash may precede a "u"
     assert _TEXT in json.dumps(json.loads(result), ensure_ascii=False)
 
 

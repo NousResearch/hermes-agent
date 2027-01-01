@@ -1046,7 +1046,7 @@ def skill_manage(
         if _folders is not None and _pre and Path(_pre["path"]).resolve() not in _folders:
             return json.dumps(_err(
                 f"'{name}' now means the skill in {_pre['path']}, because an earlier operation changed a display "
-                "name. This batch has no copy of that skill to undo to. Name it by its folder and retry."), ensure_ascii=False)
+                "name. This batch has no copy of that skill to undo to. Name it by its folder and retry."))
         handler = _ACTION_HANDLERS.get(action, lambda a: _err(
             f"Unknown action '{action}'. Use: create, edit, patch, delete, write_file, remove_file"))
         result = handler({"name": name, **args})

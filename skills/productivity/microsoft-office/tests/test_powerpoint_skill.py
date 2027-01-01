@@ -168,9 +168,19 @@ def test_read_picture_in_placeholder(workdir, sample_png):
     out = run("pptx_read.py", src, "--images", str(workdir / "ph_images"))
     assert len(out["exported"]) == 1
 
+    import base64
+    blue = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg"
+        "YPj/HwADAgH/p5UronAAAAAASUVORK5CYII=")
+    blue_path = workdir / "ph_blue.png"
+    blue_path.write_bytes(blue)
     name = Presentation(src).slides[0].placeholders[1].name
-    run("pptx_edit.py", src, "--output", str(workdir / "ph_swapped.pptx"),
-        "--swap-image", "0", name, sample_png)
+    swapped = workdir / "ph_swapped.pptx"
+    run("pptx_edit.py", src, "--output", str(swapped),
+        "--swap-image", "0", name, str(blue_path))
+    result = run("pptx_read.py", str(swapped), "--images", str(workdir / "ph_swapped_images"))
+    with open(result["exported"][0], "rb") as fh:
+        assert fh.read() == blue
 
 
 def test_template_fill_non_ascii(workdir):

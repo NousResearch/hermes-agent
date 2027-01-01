@@ -1,0 +1,24 @@
+name: linkmcp
+title: LinkMCP
+repo: https://github.com/linkmcp-io/linkmcp
+sha: 032ba3c3519a0868450584be349436dea684b7c2
+subdir: hermes
+version: "1.0.0"
+description: "LinkMCP (https://linkmcp.io) LinkedIn tools through its hosted MCP server (Streamable HTTP at https://app.linkmcp.io/api/mcp, OAuth, 36 tools: 28 read, 8 write): look up profiles and companies, read posts, comments and reactions, search people, Sales Navigator and jobs, read the inbox, and send messages and connection requests, publish posts, comment and react. Bundles one skill, which runs only when the user names LinkMCP or continues a LinkMCP task. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration and Markdown only. Disclosure: paid hosted service with a free 7-day trial (no card); the tools that use your own LinkedIn account need a paid plan (Starter $39, Pro $49 or Max $199 per month). Hosted only, no local code: every tool call goes to app.linkmcp.io, and calls on your LinkedIn account act as you (messages, connection requests, posts, comments and reactions that other people see). LinkMCP is not affiliated with LinkedIn and does not use an official LinkedIn API; LinkedIn's User Agreement limits automated access, and LinkedIn can restrict an account. Hermes stores the OAuth token. The server is marked untrusted: Hermes asks before every call by default, reads included, and refuses unattended calls without a grant. The tools are served at run time by the remote server and are not covered by this pin."
+maintainer: LinkMCP
+tier: community
+category: tools
+docs_url: https://linkmcp.io/docs/tool-reference
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+known_issues:
+  - "Sign in once after installing: run hermes mcp login linkmcp in a terminal and open the link that Hermes prints. Hermes does not start this sign-in by itself, and a cron job or another unattended run cannot complete it."
+  - "hermes mcp list, hermes mcp get and hermes mcp test show only servers in config.yaml, so the plugin's server does not appear there; hermes mcp login and hermes mcp logout work on it."
+  - "An existing linkmcp entry under mcp_servers in config.yaml takes precedence over the plugin's server, and tool filters set for the plugin's server (plugins.mcp_tools) do not apply to it."
+  - "Uninstalling the plugin does not delete the saved sign-in; run hermes mcp logout linkmcp first."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

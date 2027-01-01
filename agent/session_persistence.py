@@ -775,10 +775,17 @@ class SessionPersistenceMixin:
             self._session_messages = messages
             saved = self._flush_messages_to_session_db(messages, conversation_history)
             # Drain async token-accounting deltas at every persist point; cheap no-op when nothing queued.
-            if (store := agent_interface(self)) is not None:
-                store.usage.flush_usage()
-            elif self._session_db is not None:
-                self._session_db.flush_token_counts()
+            # Best-effort: close() can clear `persistence` and close the store handle while the turn is
+            # still finalizing, leaving only a closed store handle on `_session_db` (it forwards no
+            # token-flush verb and refuses reads). The drain is a reader barrier, not a write the turn
+            # owes — never fail the persist step on it (#181054).
+            try:
+                if (store := agent_interface(self)) is not None:
+                    store.usage.flush_usage()
+                elif callable(flush := getattr(self._session_db, "flush_token_counts", None)):
+                    flush()
+            except RuntimeError as exc:
+                logger.debug("Token flush skipped during persist: %s", exc)
             note_turn_persisted(self)
             return saved
 

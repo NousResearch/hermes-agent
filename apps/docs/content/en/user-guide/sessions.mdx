@@ -748,8 +748,7 @@ reuse its prompt cache across a long conversation. The side effect: changes to
 `SOUL.md`, installed or edited skills, or project context files (`AGENTS.md`
 and friends) do not reach a session that is already running. A gateway
 restart does not change that, because the gateway restores each session's
-stored prompt. Until now the only way in was `/new`, which also drops the
-conversation.
+stored prompt.
 
 After updating an agent's prompt sources, ask its sessions to adopt them:
 
@@ -780,6 +779,34 @@ byte for byte.
   the request already has the new prompt and does not rebuild again.
 - **Without the command** nothing changes: sessions keep replaying their
   stored prompt as before.
+
+#### Check whether a refresh took effect
+
+Use `--status` to check a request without issuing another one:
+
+```bash
+hermes sessions refresh-prompts --status
+hermes sessions refresh-prompts --status --session SESSION_ID --json
+```
+
+For one session, `requested_epoch` is the newer of the profile and session
+requests. `applied_epoch` is the request number saved with the prompt. Zero
+means no request or stamp, respectively. If the conversation was compressed,
+the original ID resolves to its current continuation.
+
+- `pending`: the stored prompt predates the request. Check again after the
+  next turn. Repeating the request would advance the number.
+- `applied`: the stored prompt satisfies the latest request. This does not
+  check for files edited since then.
+- `not_requested`: no refresh was requested for this session.
+- `no_prompt`: the saved prompt is missing or empty.
+
+Without `--session`, the command counts nonempty prompts in the active
+profile by status, including archived sessions. After compression it counts
+the continuation instead of the parent. A profile-wide **request** still
+counts all stored prompts, including empty ones and superseded parents.
+`--json` returns `pending`, `applied`, `not_requested` and
+`profile_epoch` (the last profile-wide request, not a per-session request).
 
 ### Repair Stranded Gateway Sessions
 

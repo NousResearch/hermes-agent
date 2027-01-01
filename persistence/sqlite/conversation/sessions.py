@@ -17,7 +17,7 @@ from persistence.core.conventions import UNTRUSTED_INSTANT, stored_instant
 from persistence.conversation.sessions import (
     END_REASON_SESSION_RESET, ArchiveChange, BotChatHead, CanonicalTitleLocked, CronRunEntry, CronRunIdentity, DeclaredScopeIdentity, DeleteManyOutcome,
     ONBOARDING_RUN_KEY, LiveListingFacts, LiveListingRow, NewSession, OnboardingAdvance, PendingAdmissionRef, PickerFacts,
-    PickerRoot, PickerSegment, RecentBrowseQuery, RecentBrowseTimeout,
+    PickerRoot, PickerSegment, PromptRefreshSummary, RecentBrowseQuery, RecentBrowseTimeout,
     RecentSessionEntry, ReplaceSessionConfig, RosterSession, RosterSessions, RosterWorker, RuntimeLock,
     SessionCountQuery, SessionCwdUsage, SessionEdge, SessionExists, SessionFacetEntry, SessionLifecycleStatus,
     SessionLineageKind, SessionListEntry, SessionListRow, SessionOrder, SessionQuery, SessionRecencyEntry,
@@ -43,7 +43,9 @@ from ._store.portability import (
     _get_session_rich_rows_batch, cron_run_identity, distinct_session_cwds, get_session_rich_row, list_cron_job_runs,
     list_skill_scaffolded_sessions, session_last_active,
 )
-from ._store.prompt_refresh import count_sessions_with_stored_prompt, prompt_refresh_epoch, request_prompt_refresh
+from ._store.prompt_refresh import (
+    count_sessions_with_stored_prompt, prompt_refresh_epoch, prompt_refresh_summary, request_prompt_refresh,
+)
 from ._store.search import search_sessions_by_id
 from ._store.sql_common import _sql_last_message_at, absent_optional_columns
 from ._store.sessions import (
@@ -836,6 +838,11 @@ class SQLiteSessionRepository:
         holder = self._store.holder()
         with refusals(holder, session_id):
             return prompt_refresh_epoch(holder, session_id)
+
+    def prompt_refresh_summary(self) -> PromptRefreshSummary:
+        holder = self._store.holder()
+        with refusals(holder):
+            return prompt_refresh_summary(holder)
 
     def count_with_stored_prompt(self) -> int:
         holder = self._store.holder()

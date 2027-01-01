@@ -58,6 +58,56 @@ def test_count_with_stored_prompt_counts_sessions_a_refresh_rebuilds(backend, sc
     assert backend.open(scope_b).sessions.count_with_stored_prompt() == 0
 
 
+def test_prompt_refresh_summary_counts_only_current_stored_prompts(backend, scope_a, scope_b):
+    from persistence.conversation.sessions import PromptRefreshSummary
+
+    store = backend.open(scope_a)
+    sessions = store.sessions
+    sessions.create(NewSession("pr-bare", "cli"))
+    sessions.create(NewSession("pr-root", "cli", system_prompt="before compression"))
+    store.lineage.publish_compression_child(
+        "pr-root", CompressionChild("pr-tip", "cli"), [NewMessage("user", "summary", timestamp=1.0)],
+        require_compression_lease=False,
+    )
+    sessions.update_system_prompt("pr-tip", "after compression")
+    sessions.create(NewSession("pr-b", "cli", system_prompt="other"))
+    sessions.request_prompt_refresh("pr-tip")
+    assert sessions.prompt_refresh_summary() == PromptRefreshSummary(profile_epoch=0, pending=1, not_requested=1)
+    sessions.patch_model_config("pr-tip", {"prompt_refresh_epoch": 1})
+    sessions.patch_model_config("pr-b", {"prompt_refresh_epoch": "2"})
+    assert sessions.request_prompt_refresh() == 2
+    assert sessions.prompt_refresh_summary() == PromptRefreshSummary(profile_epoch=2, pending=2)
+    sessions.patch_model_config("pr-tip", {"prompt_refresh_epoch": 2})
+    assert sessions.prompt_refresh_summary() == PromptRefreshSummary(profile_epoch=2, applied=1, pending=1)
+    assert backend.open(scope_b).sessions.prompt_refresh_summary() == PromptRefreshSummary()
+
+
+def test_interrupted_compression_keeps_the_parent_in_the_summary(backend, scope_a):
+    from persistence.conversation.sessions import SessionLineageKind
+
+    sessions = backend.open(scope_a).sessions
+    sessions.create(NewSession("pr-orphan", "cli", system_prompt="still current"))
+    sessions.end("pr-orphan", "compression")
+    sessions.request_prompt_refresh("pr-orphan")
+    assert sessions.prompt_refresh_summary().pending == 1
+    # A markerless worker is not the chat's continuation, but can have one of its own.
+    sessions.create(NewSession("pr-worker", "subagent", parent_session_id="pr-orphan", system_prompt="worker"))
+    sessions.end("pr-worker", "compression")
+    sessions.create(NewSession("pr-worker-tip", "subagent", parent_session_id="pr-worker"))
+    summary = sessions.prompt_refresh_summary()
+    assert (summary.pending, summary.not_requested) == (1, 0)
+    # A fork does not claim the handoff.
+    sessions.create(NewSession("pr-fork", "cli", parent_session_id="pr-orphan", lineage_kind=SessionLineageKind.BRANCH))
+    assert sessions.prompt_refresh_summary().pending == 1
+
+
+def test_an_empty_prompt_is_not_replayed(backend, scope_a):
+    sessions = backend.open(scope_a).sessions
+    sessions.create(NewSession("pr-empty", "cli", system_prompt=""))
+    sessions.request_prompt_refresh()
+    assert sessions.prompt_refresh_summary().pending == 0
+
+
 def test_a_compression_child_keeps_the_parents_prompt_refresh_epoch(backend, scope_a):
     store = backend.open(scope_a)
     store.sessions.create(NewSession("pr-root", "cli", model_config={"keep": 1}))

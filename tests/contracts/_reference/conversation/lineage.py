@@ -77,11 +77,19 @@ def _non_continuation(row: Mapping[str, Any], parent_id: str) -> bool:
 
 
 def _descent_child(table: Mapping[str, dict[str, Any]], row: Mapping[str, Any]) -> bool:
-    """A child a resume descends into: no fork marker at all, no legacy reset child of a reset-ended parent on the same routing key, not a tool row."""
+    """Follow a continuation, not a fork, tool call, worker run or legacy reset."""
     if row["source"] == "tool" or any(row["model_config"].get(marker) is not None for marker in _FORK_MARKERS):
         return False
     parent = table.get(row["parent_session_id"]) if row["parent_session_id"] else None
-    return not (parent is not None and parent["end_reason"] in RESET_END_REASONS and row["session_key"] and row["session_key"] == parent["session_key"])
+    if parent is None:
+        return True
+    if row.get("created_source") == "subagent" and row["model_config"].get("_chat_adopted") is None:
+        # A worker can continue its own compression chain, but never the chat that spawned it.
+        worker = (parent.get("created_source") == "subagent" or parent["source"] == "subagent"
+                  or bool(parent["model_config"].get("_delegate_from")))
+        return (worker and parent["end_reason"] == END_REASON_COMPRESSION
+                and parent["model_config"].get("_chat_adopted") is None)
+    return not (parent["end_reason"] in RESET_END_REASONS and row["session_key"] and row["session_key"] == parent["session_key"])
 
 
 def _carry_parent_timestamps(parent: Optional[_Transcript], handoff: Sequence[NewMessage]) -> list[NewMessage]:

@@ -1389,27 +1389,61 @@ def _cmd_repair_prompts(args, *, persistence=None):
     return 0
 
 
-def _cmd_refresh_prompts(args, *, persistence=None):
-    """Ask continuing sessions to rebuild their stored system prompt once, on their next turn.
+def _print_refresh_summary(args, summary) -> int:
+    if getattr(args, "json", False):
+        from dataclasses import asdict
+        print(json.dumps(asdict(summary)))
+    else:
+        print(f"Profile refresh epoch: {summary.profile_epoch}")
+        print(f"Stored prompts: {summary.pending} pending, {summary.applied} applied, "
+              f"{summary.not_requested} without a request.")
+    return 0
 
-    For operators who update SOUL.md, skills or context files under a running profile: the
-    request is a refresh epoch in this profile's state.db, so it works with the gateway running
-    and survives a restart. History and session ids are untouched.
-    """
+
+def _print_session_refresh_status(args, row, requested: int) -> int:
+    stamp = row.model_config.get("prompt_refresh_epoch")
+    applied = stamp if isinstance(stamp, int) else 0
+    if not row.system_prompt:
+        status = "no_prompt"
+    elif not requested:
+        status = "not_requested"
+    elif applied < requested:
+        status = "pending"
+    else:
+        status = "applied"
+    if getattr(args, "json", False):
+        print(json.dumps({"session_id": row.session_id, "status": status,
+                          "requested_epoch": requested, "applied_epoch": applied}))
+    else:
+        print(f"{row.session_id}: {status.replace('_', ' ')} (requested epoch: {requested}, applied epoch: {applied})")
+    return 0
+
+
+def _cmd_refresh_prompts(args, *, persistence):
+    """Request a one-time rebuild on the next turn, or inspect the last request without recording one."""
     target = getattr(args, "session", None)
+    status = getattr(args, "status", False)
+    sessions = persistence.sessions
     session_id = None
-    if target:
-        session_id = persistence.sessions.resolve_id(target)
+    if target is not None:
+        session_id = sessions.resolve_id(target) if target else None
         if not session_id:
             print(f"No session matches {target!r}.")
             return 1
         # A compressed conversation continues on its tip; a request keyed on the ended root never fires.
         session_id = persistence.lineage.tip(session_id) or session_id
-        row = persistence.sessions.get(session_id)
-        count = 1 if row is not None and row.system_prompt else 0
-    if not target:
-        count = persistence.sessions.count_with_stored_prompt()
-    epoch = persistence.sessions.request_prompt_refresh(session_id)
+        row = sessions.get(session_id)
+        if row is None:
+            print(f"No session matches {target!r}.")
+            return 1
+        if status:
+            return _print_session_refresh_status(args, row, sessions.prompt_refresh_epoch(session_id))
+        count = 1 if row.system_prompt else 0
+    else:
+        if status:
+            return _print_refresh_summary(args, sessions.prompt_refresh_summary())
+        count = sessions.count_with_stored_prompt()
+    epoch = sessions.request_prompt_refresh(session_id)
     if getattr(args, "json", False):
         print(json.dumps({"epoch": epoch, "session_id": session_id, "sessions": count}))
         return 0
@@ -1473,8 +1507,14 @@ _DB_HANDLERS = {
 }
 
 
-def _print_empty_store(action: str, args) -> None:
+def _print_empty_store(action: str, args) -> int | None:
     """A profile that never created state.db: report empty instead of opening a writer that creates it."""
+    if action == "refresh-prompts":
+        from persistence.conversation.sessions import PromptRefreshSummary
+        if args.session is not None:
+            print(f"No session matches {args.session!r}.")
+            return 1
+        return _print_refresh_summary(args, PromptRefreshSummary())
     if action == "stats":
         print("Total sessions: 0\nTotal messages: 0")
     elif action == "pinned":
@@ -1502,7 +1542,10 @@ def cmd_sessions(args, sessions_parser=None):
         and getattr(args, "yes", False) and getattr(args, "session_id", None)
         and getattr(args, "format", None) in ("md", "qmd")
     )
-    observational = action in _OBSERVATIONAL_DB_ACTIONS or (action == "export" and not deleting_export)
+    observational = (
+        action in _OBSERVATIONAL_DB_ACTIONS or (action == "export" and not deleting_export)
+        or (action == "refresh-prompts" and getattr(args, "status", False))
+    )
     if action == "prune":
         # The always-on gateway owns the store: this process only reads the preview, the owner
         # deletes. No gateway: the local prune below, behind the holder scan, as before.

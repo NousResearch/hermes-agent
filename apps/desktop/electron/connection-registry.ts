@@ -545,11 +545,11 @@ export async function reuseMatchingPrimarySshBackend({
 export function registrySourceOwnsPrimaryBackend(
   registry: ConnectionRegistry,
   connectionId: null | string | undefined,
-  descriptor: ResolvedConnectionDescriptor
+  descriptor: null | ResolvedConnectionDescriptor | undefined
 ): boolean {
   const id = String(connectionId ?? '').trim()
 
-  return Boolean(id) && id === registry.primary && resolvedConnectionId(registry, descriptor) === id
+  return Boolean(id && descriptor && id === registry.primary && resolvedConnectionId(registry, descriptor) === id)
 }
 
 export interface ReuseMatchingPrimaryRemoteBackendOptions<T extends ResolvedConnectionDescriptor> {

@@ -31,6 +31,12 @@ def _split(message: dict[str, Any]) -> tuple[str, str, Any] | None:
     return (f'Cronjob "{name}" output', body, declared) if found and body.strip() else None
 
 
+def is_undeclared_cron_brief(message: dict[str, Any]) -> bool:
+    """A row worded like a report that declares no author. The words prove nothing: see ``cron.bot_chat_provenance``."""
+    parts = _split(message)
+    return parts is not None and parts[2] is None
+
+
 def cron_notice_view(message: dict[str, Any]) -> dict[str, Any] | None:
     """A display copy of a declared cron notice: the report as content, its title as ``display_text``.
     None for any other row; an undeclared (older) one keeps its stored rendering."""

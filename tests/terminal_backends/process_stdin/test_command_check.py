@@ -357,7 +357,7 @@ def test_a_carriage_return_on_a_pipe_is_read_as_a_character_of_the_line(pipe_sin
     refused = pipe_sink.call("write", "dd if=/dev/zero \rof=/dev/sda\n")
     assert pipe_sink.call("write", "after")["status"] == "ok"
 
-    assert refused["status"] == "blocked" and "hardline" in refused["error"]
+    assert refused["status"] == "blocked" and "erases a disk" in refused["error"]
     pipe_sink.wait_seen(b"after")
 
 

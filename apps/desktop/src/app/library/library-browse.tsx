@@ -7,10 +7,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useI18n } from '@/i18n'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { ownerItems } from '@/store/item-index'
+import { keepKey, type KeepList } from '@/store/library-keep'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
+import { chatOfItem } from './library-actions'
 import { useLibraryCopy } from './library-copy'
 
 export type LibraryView = 'grouped' | 'list' | 'grid'
@@ -26,6 +28,12 @@ type Browse = typeof initialBrowse
 
 export function activeFilters(filters: Browse) {
   return [filters.profile, filters.chat, filters.connection, filters.days].filter(Boolean).length
+}
+
+/** The filters a list's contents depend on, as one key: `view` and `sort` only change how the
+ *  same items are drawn. A change here means work done for the old filters no longer applies. */
+export function browseScope(filters: Browse) {
+  return [filters.profile, filters.connection, filters.chat, filters.days].join('|')
 }
 
 /** True when a stage lists many items at once, where reading every unseen link's title would be a
@@ -68,6 +76,43 @@ function sourceChats(chats: Record<string, IndexedChat>, { profile, connection, 
         (!connection || chat.connectionId === connection) &&
         (!key || chat.key === key)
     )
+  )
+}
+
+/** Every chat's items narrowed to a saved view's list: a source filter then lists only those. */
+export function scopedChats(items: readonly ArtifactRecord[], chats: Record<string, IndexedChat>) {
+  const scoped: Record<string, IndexedChat> = Object.fromEntries(
+    Object.entries(chats).map(([key, chat]) => [key, { ...chat, items: [] as ArtifactRecord[] }])
+  )
+
+  for (const item of items) {
+    const chat = chatOfItem(chats, item)
+    const slot = chat ? scoped[chat.key] : undefined
+
+    if (slot) {
+      slot.items.push(item)
+    }
+  }
+
+  return scoped
+}
+
+/** Everything every chat names; a saved list only the chat's saved items. */
+export const browseChatsFor = (
+  view: string,
+  chats: Record<string, IndexedChat>,
+  scoped: Record<string, IndexedChat>
+) => (view === 'all' ? chats : scoped)
+
+/** Everything keeps each chat's own mentions, but never an item Hidden leaves out. */
+export function chatsWithoutHidden(chats: Record<string, IndexedChat>, hidden: KeepList) {
+  const keys = new Set(Object.keys(hidden))
+
+  return Object.fromEntries(
+    Object.entries(chats).map(([key, chat]) => [
+      key,
+      { ...chat, items: chat.items.filter(item => !keys.has(keepKey(chat.connectionId, item))) }
+    ])
   )
 }
 

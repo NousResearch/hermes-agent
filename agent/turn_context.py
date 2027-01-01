@@ -722,6 +722,9 @@ def _refresh_mcp_tools_between_turns(agent: Any) -> None:
         if "tools.connectors.mcp" in sys.modules:
             from tools.connectors.mcp import adopt_late_connections
             adopt_late_connections(agent)
+        if notice := vars(agent).pop("_mcp_left_out_notice", None):
+            from agent.credits_tracker import AgentNotice
+            agent._emit_notice(AgentNotice(notice, kind="ttl", ttl_ms=30_000, key="mcp.left_out"))
         # Import-cost gate: MCP tools are only registered by code that already imported
         # ``tools.mcp.manager``; not in sys.modules => nothing to do.
         if not getattr(agent, "_skip_mcp_refresh", False) and "tools.mcp.manager" in sys.modules:
@@ -838,7 +841,7 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
         time.time() if getattr(agent, "run_budget_seconds", None) else None
     )
     # Reset the streaming context / think scrubbers at the top of each turn.
-    for name in ("_stream_context_scrubber", "_stream_think_scrubber", "_stream_handoff_hold"):
+    for name in ("_stream_context_scrubber", "_stream_think_scrubber", "_stream_dsml_scrubber", "_stream_handoff_hold"):
         scrubber = getattr(agent, name, None)
         if scrubber is not None:
             scrubber.reset()
@@ -880,10 +883,14 @@ def _stage_turn_user_message(
     if supplied_turn_uid:
         user_msg["message_uid"] = persist_user_message_uid
     # A supplied uid still names this turn's own new prompt row, so the turn owns it: reserving the id keeps a
-    # retry after a lost turn-start acknowledgement from inserting the prompt a second time.
+    # retry after a lost turn-start acknowledgement from inserting the prompt a second time. A CLI prompt that
+    # was withdrawn and is re-staged keeps the ownership its first staging recorded.
+    from agent.session_persistence import issued_turn_user_uid
+    restaged = (user_msg is pending_cli_message
+                and issued_turn_user_uid(agent) == (agent.session_id, message_uid_or_none(user_msg)))
     agent._issued_turn_user_uid = (
         (agent.session_id, stamp_message_uid(user_msg))
-        if supplied_turn_uid or message_uid_or_none(user_msg) is None else None)
+        if supplied_turn_uid or message_uid_or_none(user_msg) is None or restaged else None)
     # This turn's identity: every current-turn lookup (re-anchor, export, persist override) selects by it.
     agent._current_turn_message_uid, agent._current_turn_staged = message_uid_or_none(user_msg), user_msg
     agent._current_turn_uids = {agent._current_turn_message_uid}  # staged once per turn, right after the reset

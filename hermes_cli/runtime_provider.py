@@ -12,7 +12,7 @@ import functools
 import json
 import logging
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional
@@ -712,6 +712,7 @@ from hermes_cli.runtime_provider_custom import (
     _get_named_custom_provider, _lift_common_custom_fields, _lift_extra_headers,
     _lift_model_capabilities, _normalize_base_url_for_match, _normalize_custom_provider_name, _resolve_named_custom_runtime,
     _try_resolve_from_custom_pool, canonical_custom_identity, codex_model_provider_id, expand_direct_api_alias,
+    mark_launch_key, runtime_credential_source,
     find_custom_provider_identity,
     find_custom_provider_identity_by_model, has_named_custom_provider, is_routable_provider,
 )
@@ -1465,7 +1466,7 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     from hermes_cli.runtime_provider_missing_key import raise_if_declared_key_missing
     raise_if_declared_key_missing(requested_provider, runtime, _get_model_config(), _FROZEN_RUNTIME_CONFIG.get(),
                                   explicit_api_key=explicit_api_key)
-    return runtime
+    return mark_launch_key(runtime, explicit_api_key)
 
 
 def _raise_for_credentialless_bare_custom(requested_provider: str, runtime: dict[str, Any]) -> None:
@@ -1606,7 +1607,11 @@ def resolve_named_at_url(*, requested: Optional[str] = None, explicit_base_url: 
         raise AuthError(cooldown or (
             f"No usable credentials for provider '{provider}' at the --base-url address. Run `hermes auth add {provider}` "
             "or pass --api-key."), provider=provider, code=MODEL_RATE_LIMITED_CODE if cooldown else "missing_credentials")
-    return resolve_runtime_provider(requested=requested, explicit_api_key=key or None, explicit_base_url=url, target_model=target_model)
+    runtime = resolve_runtime_provider(requested=requested, explicit_api_key=key or None, explicit_base_url=url,
+                                       target_model=target_model)
+    if not explicit_api_key:
+        runtime["explicit_credential"] = False  # the endpoint's stored credential, not a launch key
+    return runtime
 
 
 def format_runtime_provider_error(error: Exception) -> str:
@@ -1616,6 +1621,7 @@ def format_runtime_provider_error(error: Exception) -> str:
 def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested: Optional[str] = None,
                                   target_model: Optional[str] = None, explicit_base_url: Optional[str] = None,
                                   explicit_api_key: Optional[str] = None, resolve: Optional[Callable[..., dict[str, Any]]] = None,
+                                  backups: Optional[Callable[[], Optional[dict[str, Any]]]] = None,
                                   ) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
     """``resolve_runtime_provider`` plus resolution-time fallback: ``(runtime, fallback_entry_or_None)``.
 
@@ -1626,6 +1632,8 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
     rerouted onto a provider the operator did not ask for. When every entry fails, the *primary* error is
     re-raised: a fallback entry's failure is not what the operator configured first (#81209). The entry's
     ``model`` is the model the caller must send. *resolve* resolves the primary only (:func:`resolve_named_at_url`).
+    *backups*, asked only once the primary failed and *config* has no chain, returns another config whose chain is
+    walked instead, each entry resolved in that config (its providers and keys): never the primary.
     """
     from hermes_cli.auth import AuthError, primary_failure_wording
     from hermes_cli.fallback_config import effective_runtime_provider, fallback_entry_runtime_kwargs, get_fallback_chain
@@ -1634,18 +1642,21 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
                                            explicit_base_url=explicit_base_url, explicit_api_key=explicit_api_key)
         # Explicit URLs and OpenRouter can resolve to a URL without a usable key. With no
         # chain, leave the caller's endpoint-specific missing-key diagnostic intact.
-        if not runtime_has_credentials(primary) and get_fallback_chain(config):
+        if not runtime_has_credentials(primary) and (get_fallback_chain(config) or (backups and backups())):
             provider = str(primary.get("provider") or requested or "auto")
             raise AuthError(f"No usable credentials for provider '{provider}'.", provider=provider, code="missing_credentials")
         return primary, None
     except AuthError as primary_exc:
-        for entry in get_fallback_chain(config):
+        chain = get_fallback_chain(config)
+        live = backups() if backups and not chain else None
+        for entry in get_fallback_chain(live) if live else chain:
             provider = (entry.get("provider") or "").strip().lower()
             model = (entry.get("model") or "").strip()
             if not provider or not model:
                 continue
             try:
-                runtime = resolve_runtime_provider(**fallback_entry_runtime_kwargs(entry))
+                with frozen_runtime_config(live) if live else nullcontext():
+                    runtime = resolve_runtime_provider(**fallback_entry_runtime_kwargs(entry))
             except AuthError as fb_exc:
                 logger.debug("Fallback entry %s/%s failed: %s", provider, model, fb_exc)
                 continue

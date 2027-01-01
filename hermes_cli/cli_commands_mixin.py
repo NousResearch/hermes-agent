@@ -10,6 +10,7 @@ import argparse
 import atexit
 import io
 import json
+import mimetypes
 import os
 import shlex
 import subprocess
@@ -41,8 +42,9 @@ from hermes_cli.browser_connect import (
     DEFAULT_BROWSER_CDP_URL, discover_local_cdp_url, find_free_debug_port, is_browser_debug_ready,
     launch_chrome_debug, local_port_in_use, manual_chrome_debug_command)
 from hermes_cli.cli_browser_gateway import _normalize_cdp_url
-from hermes_cli.cli_loops_mixin import AutomaticPrompt
+from hermes_cli.cli_loops_mixin import AutomaticPrompt, queue_slash_turn
 from hermes_cli.cli_commands_handoff import CLIHandoffMixin, _db_unavailable_line
+from hermes_cli.cli_stream_mixin import expand_paste_references
 
 
 # Output helpers. Slash-command text is user-visible: every literal below is load-bearing.
@@ -1146,7 +1148,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if ack:
             __import__("cli")._cli_visible_print("\n" + ack)
         if hasattr(self, "_pending_input"):
-            self._pending_input.put(AutomaticPrompt(msg))
+            queue_slash_turn(self, AutomaticPrompt(msg))
         else:  # pragma: no cover - defensive (no live input loop)
             print(f"  {_t('shared.needs_active_session', command=command)}")
 
@@ -1507,6 +1509,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             mgr, _command_arg(cmd), authorize_gate=lambda: None,
             progress=lambda text: _cp(_dim_line(text)),
             last_user_message=last_user_message_content(getattr(self, "conversation_history", None)),
+            expand=expand_paste_references,
         )
         for line in result.output.splitlines():
             _cp(f"  {line}")
@@ -1518,7 +1521,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
     def _kick_goal(self, prompt: str) -> bool:
         """Queue the next turn without mutating cached conversation history."""
         try:
-            self._pending_input.put(AutomaticPrompt(prompt))
+            queue_slash_turn(self, AutomaticPrompt(prompt))
             return True
         except Exception:
             return False
@@ -1529,7 +1532,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if (mgr := self._session_manager(self._get_loop_manager, _t("loop.label"))) is None:
             return
         from hermes_cli.loops import dispatch_loop_command
-        result = dispatch_loop_command(mgr, _command_arg(cmd), heartbeat=self._get_heartbeat_manager())
+        files = [(str(path), mimetypes.guess_type(str(path))[0] or "")
+                 for path in getattr(self, "_slash_submit_images", None) or ()]
+        result = dispatch_loop_command(mgr, _command_arg(cmd), heartbeat=self._get_heartbeat_manager(), files=files)
+        if result.get("files_used"):
+            self._slash_submit_images = None  # else they go back on the composer
         if result.get("heartbeat") == "resume":  # /loop resume woke the session's /heartbeat
             self._start_heartbeat_watchdog()
         for line in (result.get("output") or "").splitlines():

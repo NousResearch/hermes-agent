@@ -86,7 +86,10 @@ _QUOTED_RE = re.compile(r"'[^']*+'")
 _ANSI_C_QUOTED_RE = re.compile(r"'(?:\\.|[^'\\])*+'", re.DOTALL)
 _WORD_RE = re.compile(r"[^\s\"'=]+")
 _WORK_PER_CHAR, _WORK_FLOOR = 4, 1_000_000  # characters masked per command, a fraction of a second
-_GUARD = "x "  # keeps a piece that does not start a command from matching the start-of-line rules
+# Keeps a piece that does not start a command from matching the start-of-line rules without naming a
+# program for the assignment scan either: a word in front of ``KEY= value`` makes it a data argument.
+# A ``|`` separates nothing else: a ``;`` starts the semicolon-delimited connection-string reading.
+_GUARD = "| "
 
 
 class ShellCommand(str):
@@ -142,10 +145,14 @@ def _mask_reference_literals(shown: str, redact: Callable[[str], str]) -> str:
     return _REFERENCE_WORD_RE.sub(one, shown)
 
 
-def _heredocs_end(text: str, i: int, heredocs: list[tuple[str, str]]) -> int:
-    """Where the here-document bodies that begin after the line break at *i* end: the text's end when one never does."""
+def _heredocs_end(text: str, i: int, heredocs: list[tuple[str, str]],
+                  bodies: list[tuple[int, int]] | None = None) -> int:
+    """Where the here-document bodies that begin after the line break at *i* end: the text's end when one
+    never does. *bodies* collects each body's span."""
     for dash, word in heredocs:
         last = re.compile(rf"^{dash and chr(9) + '*'}{re.escape(word)}$", re.MULTILINE).search(text, i + 1)
+        if bodies is not None:
+            bodies.append((i + 1, last.start() if last else len(text)))
         if not last:
             return len(text)
         i = last.end()
@@ -162,10 +169,12 @@ def _is_group_paren(text: str, i: int, begin: int, parens: list[str]) -> bool:
     return (parens.pop() if parens else "") != "word" and text[i + 1:i + 2] in ("", *" \t\n;&|)<>`")
 
 
-def _scan(text: str, i: int, closer: str, depth: int) -> tuple[int, list[tuple[int, int]], list[tuple[int, int]]]:
+def _scan(text: str, i: int, closer: str, depth: int,
+          bodies: list[tuple[int, int]] | None = None) -> tuple[int, list[tuple[int, int]], list[tuple[int, int]]]:
     """Read shell text from *i* to *closer*: its end (-1 when it never closes), and the spans of the
     separators and command substitutions on this level. The body of a here-document is not split, nor what
-    follows an unclosed quote. A parenthesis inside a word (``pw=a(b)c``) separates nothing."""
+    follows an unclosed quote. A parenthesis inside a word (``pw=a(b)c``) separates nothing. *bodies*
+    collects this level's here-document bodies; a ``$(…)`` body is read by its own recursive scan."""
     separators: list[tuple[int, int]] = []
     substitutions: list[tuple[int, int]] = []
     parens: list[str] = []
@@ -207,7 +216,7 @@ def _scan(text: str, i: int, closer: str, depth: int) -> tuple[int, list[tuple[i
                 break
             continue
         elif c == "\n" and heredocs:
-            i, heredocs = _heredocs_end(text, i, heredocs), []
+            i, heredocs = _heredocs_end(text, i, heredocs, bodies), []
             continue
         elif text.startswith("<<", i):
             opened = None if "math" in parens or text.startswith("<<<", i) else _HEREDOC_RE.match(text, i)
@@ -221,9 +230,17 @@ def _scan(text: str, i: int, closer: str, depth: int) -> tuple[int, list[tuple[i
     return -1, separators, substitutions
 
 
-def redact_shell_text(text: str, redact: Callable[[str], str]) -> str:
-    """*redact* applied to a shell command without losing its separators or substitutions. A command that
-    would take too long piece by piece is masked whole, as plain text is."""
+def _mask_heredoc(body: str, redact: Callable[[str], str]) -> str:
+    """A here-document body is the file's content, not the command's own words, so *redact* masks it as
+    plain text; a literal written into a ``${…}`` fallback is masked with it."""
+    return _mask_reference_literals(redact(body), redact)
+
+
+def redact_shell_text(text: str, redact: Callable[[str], str],
+                      plain_redact: Callable[[str], str] | None = None) -> str:
+    """*redact* applied to a shell command without losing its separators or substitutions; *plain_redact*
+    masks here-document bodies, a file's content rather than the command's own words (#179755). A command
+    that would take too long piece by piece is masked whole, as plain text is."""
     from agent.redact import _redact_exact_values
     text = _redact_exact_values(text)  # a registered value may itself hold a separator
     # Only we write the mark: the same text in the command gets a name of that length the command does not use.
@@ -239,14 +256,36 @@ def redact_shell_text(text: str, redact: Callable[[str], str]) -> str:
             raise _OverBudget
         return redact(part)
 
+    def bounded_plain(part: str) -> str:
+        nonlocal left
+        left -= len(part)
+        if left < 0:
+            raise _OverBudget
+        return (plain_redact or redact)(part)
+
     try:
-        shown = _redact_shell(text, lambda part: _mask_reference_literals(bounded(part), bounded), 0)
-    except _OverBudget:
-        shown = redact(text)
+        shown = _redact_shell(text, lambda part: _mask_reference_literals(bounded(part), bounded), 0, bounded_plain)
+    except _OverBudget:  # the whole text at once, with the body reading a here-document needs
+        shown = (plain_redact or redact)(text)
     return shown.replace(f"${{HERMES_{own}_", SUBSTITUTION_MARK)
 
 
-def _redact_shell(text: str, redact: Callable[[str], str], depth: int) -> str:
+def _redact_shell(text: str, redact: Callable[[str], str], depth: int,
+                  plain_redact: Callable[[str], str] | None = None) -> str:
+    bodies: list[tuple[int, int]] = []
+    _scan(text, 0, "", depth, bodies)
+    if bodies:
+        out, pos = [], 0
+        for start, end in bodies:
+            out += [_redact_command(text[pos:start], redact, depth, plain_redact),
+                    _mask_heredoc(text[start:end], plain_redact or redact)]
+            pos = end
+        return "".join(out) + _redact_command(text[pos:], redact, depth, plain_redact)
+    return _redact_command(text, redact, depth, plain_redact)
+
+
+def _redact_command(text: str, redact: Callable[[str], str], depth: int,
+                    plain_redact: Callable[[str], str] | None) -> str:
     whole = redact(text)
     swallowed = any(whole.count(mark) < text.count(mark) for mark in _STRUCTURE)
     if not swallowed and "$(" not in text and "`" not in text:
@@ -259,7 +298,7 @@ def _redact_shell(text: str, redact: Callable[[str], str], depth: int) -> str:
             inner.append(substitutions[index])
             index += 1
         starts_command = not pos or swallowed and text[pos - 1] in ";|&"
-        out += [_redact_piece(text, pos, start, inner, redact, starts_command, depth), text[start:end]]
+        out += [_redact_piece(text, pos, start, inner, redact, starts_command, depth, plain_redact), text[start:end]]
         pos = end
     return "".join(out)
 
@@ -320,8 +359,23 @@ def _mask_operands(body: str, depth: int) -> tuple[str, list[str]]:
     return shown + rest, literals
 
 
+def _operand_names_credential(literal: str) -> bool:
+    """Whether an echoed operand is a ``key= value`` pair the text rules call a secret (``password=
+    hunter2``): config data the command writes out, so it is masked as text rather than read as shell.
+    The same gate as the assignment passes: a key naming a credential is not enough for a value that is
+    plainly not one (``token=local``), and the shell's own reading calls ``key= value`` empty anyway."""
+    from agent.redact import _should_redact_assignment
+
+    parts = re.split(r"[=:]", literal, maxsplit=1)
+    if len(parts) < 2:
+        return False
+    key, value = parts[0].strip(), parts[1].strip()
+    return bool(value) and _should_redact_assignment(key, value, check_keyword=True)
+
+
 def _redact_piece(text: str, start: int, end: int, substitutions: list[tuple[int, int]],
-                  redact: Callable[[str], str], starts_command: bool, depth: int) -> str:
+                  redact: Callable[[str], str], starts_command: bool, depth: int,
+                  plain_redact: Callable[[str], str] | None = None) -> str:
     def masked(piece: str) -> str:
         shown = piece if starts_command else _GUARD + piece
         shown = redact(shown)
@@ -345,11 +399,13 @@ def _redact_piece(text: str, start: int, end: int, substitutions: list[tuple[int
         # ``PW=$(echo hunter2 | rev)`` writes a password out: masked when the rules would mask ``PW=hunter2``,
         # or took the whole value. What a literal's own shape hides is left to the body's masking below.
         hidden, literals = _mask_operands(body, depth + 1)
+        literal_redact = plain_redact or redact  # an echoed operand is data, not a command line
         if mark not in template or any(
-                masked(piece.replace(mark, literal)) != template.replace(mark, redact(literal))
+                masked(piece.replace(mark, literal)) != template.replace(mark, literal_redact(literal))
+                or _operand_names_credential(literal)
                 for literal in sorted(set(literals), key=len)[-_MAX_JUDGED:]):
             body = hidden
-        run = opener + _redact_shell(body, redact, depth + 1) + text[b - 1]
+        run = opener + _redact_shell(body, redact, depth + 1, plain_redact) + text[b - 1]
         # A rule that masks the whole value drops the reference: still say what it runs.
         shown = shown.replace(mark, run) if mark in shown else f"{shown} ⟨masked value runs {run}⟩"
     return shown
@@ -368,6 +424,7 @@ def redact_approval_display(text: str | None, *, force: bool = False, prose: boo
     if not (is_command or isinstance(text, ShellCommand)):
         return sanitize_command_for_display(redact_sensitive_text(str(text or ""), force=force), prose=prose)
     source, masked = str(text or ""), force or _redact_enabled()
-    shown = redact_shell_text(source, lambda t: redact_sensitive_text(t, force=force))
+    shown = redact_shell_text(source, lambda t: redact_sensitive_text(t, force=force, command=True),
+                              lambda t: redact_sensitive_text(t, force=force))
     return ShellCommand(sanitize_command_for_display(shown, prose=prose), masked=masked,
                         source=source if masked and not force else None)

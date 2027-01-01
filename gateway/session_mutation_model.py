@@ -80,6 +80,29 @@ def resolve_model_pick(**kwargs):
     return result
 
 
+def _pick_source(authority, live, old, payload):
+    """``(config, current route, None)``, or, when the profile no longer has the key this chat runs on and the
+    pick names another provider, ``({}, the dead route's names, its remaining secrets)``. A chat may leave such
+    a route; it never runs on it, and staying on that provider with its new key is not a switch away."""
+    from gateway.session_policy_credentials import recover_config_secrets
+    from hermes_cli.runtime_provider_custom import named_custom_provider_config_path
+    try:
+        return (*_current_route(authority, live, old), None)
+    except AuthorityRefusal as exc:
+        target, frozen = (payload.get('provider') or '').strip(), old.config()
+        provider = (frozen.get('model') or {}).get('provider') or ''
+        entry = named_custom_provider_config_path(provider, frozen)
+        if (exc.reason != 'launch_credentials_unavailable' or not old.config_secret_ref or old.credential_ref is not None
+                or old.ignore_user_config or old.followed_sections or target.lower() in ('', 'auto', 'custom')
+                or _provider_key_slug(target) == _provider_key_slug(provider)
+                or (entry and named_custom_provider_config_path(target, frozen) == entry)):
+            raise
+        # Every other refusal (another profile's reference, a moved endpoint) still applies.
+        remaining = recover_config_secrets(authority, old, leaving=True)
+        # Resolved against the owning profile only: the dead route's URL and the other frozen entries are not offered.
+        return {}, _Route(provider, old.model, '', ''), remaining
+
+
 async def prepare_model(authority, live, payload, prepared):
     from gateway.session_policy import restore_policy, bind_launch_key, bound_route_holds, route_launch_key
     from gateway.session_policy_credentials import recover_config_secrets
@@ -89,7 +112,7 @@ async def prepare_model(authority, live, payload, prepared):
     reset = is_model_reset(payload)
     if reset and awaits_first_model(old):
         return await asyncio.to_thread(_freeze_configured_route, authority, old, prepared)
-    config, current = _current_route(authority, live, old)
+    config, current, remaining = _pick_source(authority, live, old, payload)
     if reset:
         payload = await asyncio.to_thread(_reset_payload, authority, old, current)
         if 'status' in payload:
@@ -122,6 +145,11 @@ async def prepare_model(authority, live, payload, prepared):
     # A pick off the trial makes a trial chat an ordinary one, so it holds whatever the default becomes.
     old = await asyncio.to_thread(leave_trial_policy, authority, session_id, old, result) or old
     frozen = old.config()
+    if remaining is not None:
+        from gateway.session_policy_credentials import retire_dead_route
+        remaining = retire_dead_route(frozen, remaining)
+        for key in (*ROUTE_BOUND_KEYS, 'headers', 'extra_headers'):
+            frozen['model'].pop(key, None)
     # The committed selection freezes the ONE picked endpoint (its key stays a private secret).
     provider_secrets, retired, moved = ({}, (), {}) if old.follows_profile else _freeze_selected_provider(
         resolution, frozen, result.target_provider)
@@ -169,9 +197,16 @@ async def prepare_model(authority, live, payload, prepared):
         frozen['model'].update(api_key=None, api_key_from=list(source))
     elif 'api_key' not in frozen['model']:
         frozen['model'].pop('api_key_from', None)
+    from gateway.session_policy import ALIAS_KEY, SESSION_PINS
+    from hermes_cli.model_switch_providers import expand_default_alias
+    (frozen.get(SESSION_PINS) or {}).pop(ALIAS_KEY, None)
+    if expand_default_alias(frozen) is not frozen:  # the picked id is an alias name too: never re-read it as one
+        frozen[SESSION_PINS] = {**(frozen.get(SESSION_PINS) or {}), 'model': True}
     # Creation identity (request_json) remains immutable; runtime selection lives in the policy.
     policy = replace(old, model=result.new_model, config_json=json.dumps(frozen))
-    secrets = recover_config_secrets(authority, old) if old.config_secret_ref else {}
+    secrets = remaining
+    if secrets is None:
+        secrets = recover_config_secrets(authority, old) if old.config_secret_ref else {}
     # The picked entry's private subtree is replaced whole: a key or header its current declaration
     # withdrew must not follow it to the new endpoint.
     # An unrelated entry the pick displaced carries its own secrets to its new index.
@@ -249,11 +284,14 @@ def configured_default(authority):
     """``(model, provider)`` the owning profile's config.yaml names now (``auto`` reads as no provider)."""
     from gateway.run import _resolve_gateway_model
     from gateway.session_policy import profile_config
+    from hermes_cli.model_switch_providers import expand_default_alias
     profile = profile_config(authority)
     block = profile.get('model')
     if not block:
         return '', ''
     provider = str(block.get('provider') or '') if isinstance(block, dict) else ''
+    if expand_default_alias(profile) is not profile:
+        provider = ''  # an alias names its own provider
     return _resolve_gateway_model(profile), '' if provider.lower() == 'auto' else provider
 
 

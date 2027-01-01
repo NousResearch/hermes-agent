@@ -162,6 +162,21 @@ def test_non_todo_completion_stays_suppressed_when_progress_is_off(monkeypatch):
     assert events == []
 
 
+def test_result_with_an_id_a_double_cannot_hold_goes_out_as_text(monkeypatch):
+    sid = "long-id-test"
+    events = []
+    monkeypatch.setitem(server._sessions, sid, {"agent": None})
+    monkeypatch.setattr(server, "_tool_progress_enabled", lambda _sid: True)
+    monkeypatch.setattr(server, "_emit", lambda *args: events.append(args))
+    long_id = '{"channel": {"id": -1234567890123457553}}'
+
+    server._on_tool_complete(sid, "call-1", "lookup", {}, long_id)
+    server._on_tool_complete(sid, "call-2", "lookup", {}, '{"id": 9007199254740992, "count": 0}')
+
+    results = [payload["result"] for event, _sid, payload in events if event == "tool.complete"]
+    assert results == [long_id, {"id": 9007199254740992, "count": 0}]
+
+
 def test_live_snapshot_prefers_the_highest_revision():
     class Store:
         @staticmethod

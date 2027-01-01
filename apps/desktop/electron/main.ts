@@ -1,5 +1,6 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
+import { createPrimaryRemoteChecks } from './global-remote-in-use'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
 import { cloudSelectionChanges, cloudSelectionFailure, prepareCloudSelection } from './light-cloud-selection'
@@ -74,6 +75,7 @@ import {
   packagedReleaseChannel
 } from './app-version'
 import { installApplicationMenuAfterFirstWindow } from './application-menu-startup'
+import { watchHeldKeys } from './ask-once'
 import { stopBackendChild as stopBackendChildImpl, waitForBackendExit } from './backend-child'
 import {
   execText,
@@ -84,6 +86,7 @@ import {
 import { createBackendConnectionState } from './backend-connection-state'
 import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, forgetStaleDescriptor, retireFailedDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
 import { BackendDialClaims } from './backend-dial-claim'
+import { createBackendDials } from './backend-dials'
 import { buildDesktopBackendEnv, POSIX_SANE_PATH_ENTRIES, profileBackendParentEnv } from './backend-env'
 import { isNousCloudAgentUrl, isReauthRequiredError, waitForHermesReady } from './backend-health'
 import { createBackendJsonFetcher } from './backend-json-fetch'
@@ -259,7 +262,6 @@ import {
 import {
   assertConnectionAllowed,
   availableConnections,
-  backendDialKey,
   IncompleteRemoteOverrideError,
   keepLightPrimary,
   registryPrimaryBootRoute,
@@ -426,7 +428,7 @@ import {
   waitForManagedUpdateOperations
 } from './managed-ssh-update'
 import { registerMcpOauthCallbackIpc } from './mcp-oauth-callback-ipc'
-import { isMediaCapturePermission } from './media-capture-permission'
+import { askSystemForCapture, isMediaCapturePermission } from './media-capture-permission'
 import { createMediaProtocolHandler, MEDIA_PROTOCOL, mediaProtocolDownloadName } from './media-protocol'
 import { fetchLocalMedia } from './media-range'
 import { createMinimizeToTray } from './minimize-to-tray'
@@ -492,17 +494,18 @@ import { attachPresenceSource, sendToEveryWindow } from './presence'
 import { capturePreviewContents } from './preview-capture'
 import { installPreviewFileScope } from './preview-file-scope'
 import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './preview-file-watch'
-import { previewGuestInputAction } from './preview-guest-escape'
+import { guestHoldsScreen, handBackScreen, previewGuestInputAction, trackGuestFullscreen } from './preview-guest-escape'
 import { registerPreviewGuestIpc } from './preview-guest-ipc'
 import { commandFocusedGuest } from './preview-guest-offscreen'
 import { focusedAppWindow, installPreviewGuestPopups } from './preview-guest-popups'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
+import { allPreviewGuests, guardBrowserWindowClose } from './preview-guest-unsaved'
 import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
-import { PreviewReachRegistry } from './preview-reach'
+import { PreviewReachPool } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
 import { previewHttpUrlTarget } from './preview-url-target'
 import { FirstRunSetupResetError, runPrimaryBackendStartup } from './primary-backend-startup'
-import { joinPrimaryBoot, primaryBootRequest, primaryDialClaimKey, primaryProfileRestorable } from './primary-boot-join'
+import { joinPrimaryBoot, primaryBootRequest, primaryProfileRestorable } from './primary-boot-join'
 import { rehomePrimaryConnection } from './primary-connection-rehome'
 import { PrimaryProfilePin, resolveLaunchProfile } from './primary-profile-pin'
 import { connectPrimaryRemote } from './primary-remote-startup'
@@ -512,27 +515,35 @@ import { createProfileArchiveDownloader } from './profile-archive-download'
 import { registerProfileBackendIpc } from './profile-backend-ipc'
 import {
   assertLocalProfileCanStart,
-  decideProfileDeleteAction,
   dispatchConnectionScopedProfileDelete,
   localProfilePoolKeys,
+  prepareLocalProfileDelete,
   ProfileDeletionGate,
   profileNameFromDeleteRequest,
   resolveRouteProfile
 } from './profile-delete-routing'
 import { migrateActiveProfileIfMissing as migrateActiveProfileIfMissingPure } from './profile-migration'
-import { prepareProfileRenameLifecycle, profileRenameFromRequest } from './profile-rename-routing'
+import {
+  dispatchConnectionScopedProfileRename,
+  prepareProfileRenameLifecycle,
+  type ProfileRename,
+  profileRenameFromRequest,
+  sendProfileRename,
+  thisDevicePrimaryKey
+} from './profile-rename-routing'
 import {
   applyRemoteProfileSessionOutcomes,
   buildSidebarSessionSliceParams,
+  canAggregatePinnedRegistryRead,
   composeUnifiedSessionResponse,
   fetchOwnedPrimarySessions,
   fetchProfileRemoteSessionList,
   findRemoteOwnerProfileForSession,
-  hasPinnedRegistrySessionSource,
   isAllProfilesSessionListRequest,
   isNotFoundApiError,
   isRemoteSessionRequestPath,
   ownerSessionScope,
+  primaryAggregateConnectionId,
   type RegistrySessionSource,
   remoteOwnerRoutePath,
   remoteProfileQueryScope,
@@ -558,10 +569,10 @@ import {
   backendOwnedByApp,
   mergeActiveWork,
   normalizeActiveWork,
-  quitPromptFor,
   shouldGuardWindowClose,
   type UnsavedEditsAction
 } from './quit-guard'
+import { createQuitHold } from './quit-hold'
 import {
   backendQuitNeedsWait,
   backendTeardownOptions,
@@ -577,22 +588,16 @@ import {
   probeCachedConnectionInstallId,
   rememberConnectionInstallId
 } from './registry-backend-identity'
-import { ensureRegistryLocalBackend, type RegistryLocalBackendDeps, registryLocalDescriptorKeys } from './registry-local-backend'
+import { ensureRegistryLocalBackend, type RegistryLocalBackendDeps, registryLocalDescriptorKeys, registryLocalRoute } from './registry-local-backend'
 import { mergeRegistrySessionRows, primaryRowsPerConnection } from './registry-session-merge'
 import { collectRegistrySessionSources } from './registry-session-sources'
 import { releaseHolderRetry } from './release-holder-consent'
 import { resolveRemoteLaunchTarget, waitForRemoteBackendWithCloudCascade } from './remote-launch-target'
 import * as remoteLifecycle from './remote-lifecycle'
 import {
-  attachPowerResumeRemoteRevalidation,
-  ensureHealthyPooledRemoteBackendForDispatch,
-  REMOTE_POOLED_LIVENESS_FAILURE_WINDOW_MS,
-  RemoteLivenessTracker,
-  type RemoteRevalidateOptions,
-  RemoteRevalidationCoordinator,
-  revalidatePooledRemoteBackends,
-  revalidateRemoteConnection,
-  revalidateSuspectPooledRemoteBackends
+  attachPowerResumeRemoteRevalidation, ensureHealthyPooledRemoteBackendForDispatch, evictDeadSshConnectionsAfterResume,
+  REMOTE_POOLED_LIVENESS_FAILURE_WINDOW_MS, RemoteLivenessTracker, type RemoteRevalidateOptions,
+  RemoteRevalidationCoordinator, revalidatePooledRemoteBackends, revalidateRemoteConnection, revalidateSuspectPooledRemoteBackends
 } from './remote-liveness'
 import { type RemoteLogins, windowLogins } from './remote-logins'
 import {
@@ -644,6 +649,7 @@ import {
 import { writeSettingFile } from './setting-file'
 import { ensureLoginShellPath } from './shell-path'
 import { adoptShellPreference, shellMessages } from './shell-wording'
+import { registerSignInAnnouncements } from './sign-in-announce'
 import { createSourcePythonBackend, resolveSourceInstallationBackend, type SourceBackend } from './source-backend'
 import { resolveSourcePython } from './source-python'
 import { registerSpellcheckDictionaryIpc } from './spellcheck-dictionary-ipc'
@@ -662,7 +668,7 @@ import { createStreamThrottle } from './stream-throttle'
 import { registerStreamWorkClock } from './stream-work-clock'
 import { createSyncReceiptReader } from './sync-receipt'
 import { installSystemCaTrust } from './system-ca'
-import { terminalGatewayTarget } from './terminal-gateway-target'
+import { requestedTerminalGateway, type TerminalGatewayOwner, terminalGatewayTarget } from './terminal-gateway-target'
 import { registerTerminalIpc } from './terminal-ipc'
 import { applyTitleBarOverlay, isHexColor, nativeOverlayWidth, titleBarOverlayOptions } from './titlebar-overlay-width'
 import { requireTransferRoute } from './transfer-destination'
@@ -683,7 +689,7 @@ import {
 } from './translucency'
 import { tryReadUiPreferences, uiPreferencesPath, uiPreferencesRoot } from './ui-preferences'
 import { registerMachineUiPreferences } from './ui-preferences-ipc'
-import { confirmQuit, confirmUpdateDiscardsUnsaved, installUnsavedEditsUnloadGuard, revealUnsavedWindow } from './unsaved-edits-guard'
+import { confirmUpdateDiscardsUnsaved, installUnsavedEditsUnloadGuard, revealUnsavedWindow } from './unsaved-edits-guard'
 import {
   UPDATE_HANDOFF_DWELL_MS,
   UPDATE_WAIT_POLL_MS,
@@ -709,6 +715,7 @@ import { heldWaitMessage, holdTicker } from './update-marker-gate'
 import { updateAllConnections } from './update-order'
 import {
   resolveUpdaterMechanism,
+  type UpdaterApplyOptions,
   type UpdaterApplyResultWire,
   type UpdaterStatusWire,
   type UpdaterStrategy
@@ -740,19 +747,20 @@ import {
   reportFailedMacUpdate
 } from './updater/relaunch'
 import { startUpdateRelaunchWaiter } from './updater/relaunch-waiter'
-import { localUpdateAllRow, runningWorkRefusal } from './updater/running-work'
+import { applyFailed, localUpdateAllRow, runningWorkRefusal } from './updater/running-work'
 import { preflightStateDb } from './updater/state-db-preflight'
 import { filenameFromUrl } from './url-filename'
 import { dialedRoute, dialedSource, registerUserDeviceIpc } from './user-device/ipc'
 import { isExternalVenvHolder, isHermesOwnedVenvDaemon } from './venv-holder-select'
 import { createWakeIndicatorWindowController } from './wake-indicator-window'
-import { dirWatchSnapshot, fileWatchSnapshot, guardedWatch } from './watch-storm-breaker'
+import { dirWatchSnapshot, fileWatchSnapshot, guardedFileWatch, guardedWatch } from './watch-storm-breaker'
 import { toggleWindowFullscreen, windowAcceleratorAction } from './window-accelerator'
 import { enumerateWindowsFrontToBack, enumerationFailed, readWindowBelow } from './window-below'
 import { type WindowChromeKind } from './window-chrome'
 import { createWindowChromeBands } from './window-chrome-bands'
 import { bindWindowChromeEvents } from './window-chrome-events'
-import { appliedPrimaryWindowRoute, WindowConnectionRouteRegistry } from './window-connection-route'
+import { appliedPrimaryWindowRoute, moveRenamedWindows, WindowConnectionRouteRegistry } from './window-connection-route'
+import { installContextMenuBridge, installDragAreaMenu, lastContextMenuPoint } from './window-context-menu'
 import { registerWindowControlIpc, windowControlState } from './window-controls'
 import { revealAction, shouldFocusToTakeKeyboard } from './window-focus-policy'
 import { isAppSized, registerWindowSizing } from './window-growth'
@@ -1867,7 +1875,7 @@ function registerMediaProtocol(): void {
     // reconnect dial for the same (connectionId, profile) scope; coalescing
     // here avoids bootstrapping a second SSH tunnel / remote dashboard.
     resolveRemoteConnection: ({ connectionId, profile }) =>
-      backendDialClaims.run(backendDialKey(connectionId, profile), () =>
+      backendDials.run(connectionId, profile, () =>
         connectionId ? ensureRegistryBackend(connectionId, profile) : ensureBackend(profile)
       )
   })
@@ -3380,7 +3388,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
 }
 
 async function resolveCheckoutUpdateStrategy(): Promise<CheckoutStrategy> {
-  const [{ createCheckoutStrategy }, { readSourceUpdate }] = await Promise.all([
+  const [{ createCheckoutStrategy }, { readSourceActiveWork, readSourceUpdate }] = await Promise.all([
     import('./updater/checkout'), import('./updater/checkout-source')
   ])
 
@@ -3407,6 +3415,7 @@ async function resolveCheckoutUpdateStrategy(): Promise<CheckoutStrategy> {
     resolveUpdaterBinary,
     remoteGatewayActive: globalRemoteActive,
 
+    activeWork: async updateRoot => readSourceActiveWork({ python: await findPythonForRoot(updateRoot), updateRoot, hermesHome: HERMES_HOME }, rememberLog),
     emitUpdateProgress,
     rememberLog,
     startHermes,
@@ -3522,12 +3531,6 @@ async function restoreBundledBackend(mode?: 'store-rollback'): Promise<void> {
 // set, window-all-closed calls app.quit() on every platform so the process
 // actually dies and the hand-off script can proceed immediately.
 let isQuittingForHandoff = false
-
-// Quit-guard latches: one while the confirmation is on screen (a second
-// Cmd-Q must not stack dialogs), one after the user has said "quit anyway"
-// (the app.quit() that follows re-enters before-quit and must pass through).
-let quitPromptOpen = false
-let quitConfirmedWithActiveWork = false
 
 // Resolve the staged updater binary the desktop may hand an update to. On
 // Windows that binary owns ALL repo mutation — running `hermes update` +
@@ -4136,7 +4139,7 @@ const declinedRestartForUnsavedEdits = (action: UnsavedEditsAction = 'update') =
 //
 // Detection (checkUpdates / commit changelog / "N behind") stays in the UI;
 // only this apply action changed.
-async function applyUpdates(opts?: { confirmActiveWork?: boolean }): Promise<UpdaterApplyResultWire> {
+async function applyUpdates(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
   return updateOperation.apply(async (): Promise<UpdaterApplyResultWire> => {
     const declined = await declinedRestartForUnsavedEdits()
 
@@ -5373,7 +5376,7 @@ async function watchPreviewFile(owner, rawUrl) {
   }
 
   // guardedWatch: polls asynchronously on darwin and breaks win32 event storms (#118974).
-  const watcher = guardedWatch({
+  const watcher = guardedFileWatch({
     platform: process.platform,
     watch: listener => fs.watch(watchDir, listener),
     onEvent: (_eventType, filename) => {
@@ -5673,18 +5676,18 @@ function sendClosePreviewRequested(target: BrowserWindow | null = mainWindow) {
  * pane. `reload` also has an app-level fallback (reload the window); `back` and
  * `forward` mean nothing outside the browser, so the renderer just ignores them.
  */
-function sendPreviewNavCommand(command: 'back' | 'forward' | 'reload') {
+function sendPreviewNavCommand(command: 'back' | 'forward' | 'reload', target = mainWindow) {
   // The user is inside the page itself — main is the only party that can see
   // that, so act here and never round-trip.
   if (commandFocusedGuest(command, electronWebContents.getFocusedWebContents())) {
     return
   }
 
-  if (!mainWindow || mainWindow.isDestroyed()) {
+  if (!target || target.isDestroyed()) {
     return
   }
 
-  const { webContents } = mainWindow
+  const { webContents } = target
 
   if (!webContents || webContents.isDestroyed()) {
     return
@@ -5880,8 +5883,8 @@ function buildApplicationMenu() {
     submenu: [
       // Not `role: 'reload'`: that hard-reloads the RENDERER (every pane, the
       // whole shell) and a focused in-app browser needs ⌘R to mean "reload
-      // this page", the way it does in every other browser. ⇧⌘R
-      // (`forceReload`) below stays the unconditional escape hatch.
+      // this page", the way it does in every other browser. ⇧⌘R does
+      // too (browser-nav-gestures.ts); the `forceReload` item reloads the app.
       //
       // No accelerator: ⌘R is claimed in `installPreviewShortcut`, which works
       // on every platform (this menu exists only on macOS). Declaring it here
@@ -6027,11 +6030,11 @@ function installPreviewShortcut(window) {
     // ⌘R rides here rather than on the View menu item for the same reason:
     // the application menu only exists on macOS (it is set to null elsewhere,
     // see #77845), so a menu accelerator would leave Windows and Linux with no
-    // way to reload a page at all. ⇧⌘R is left alone — that is `forceReload`,
-    // the unconditional whole-window escape hatch.
+    // way to reload a page at all. ⇧⌘R is claimed in
+    // browser-nav-gestures.ts.
     if (action === 'reload') {
       event.preventDefault()
-      sendPreviewNavCommand('reload')
+      sendPreviewNavCommand('reload', window)
     }
   })
 }
@@ -6135,33 +6138,6 @@ function syncZoomChrome(window) {
 function changeWindowZoom(window: BrowserWindow, action: ZoomAction) {
   const step = action === 'zoom-in' ? ZOOM_STEP : -ZOOM_STEP
   setAndPersistZoomLevel(window, action === 'zoom-reset' ? DEFAULT_ZOOM_LEVEL : window.webContents.getZoomLevel() + step)
-}
-
-/**
- * The custom (renderer) context menu's main-process half.
- *
- * The app popups no native menus: the renderer owns the menu UI so labels
- * are translated with the rest of the app. Main keeps only what Chromium
- * reports here and the renderer cannot see:
- *  - spell-check facts (misspelled word + suggestions) — forwarded so the
- *    renderer appends them to its already-open menu,
- *  - the gesture coordinates — kept for copyImageAt, which needs them.
- */
-const lastContextMenuPoint = new Map<number, { x: number; y: number }>()
-
-function installContextMenuBridge(window: BrowserWindow) {
-  window.webContents.on('context-menu', (_event, params) => {
-    lastContextMenuPoint.set(window.webContents.id, { x: params.x, y: params.y })
-
-    const suggestions = Array.isArray(params.dictionarySuggestions) ? params.dictionarySuggestions : []
-
-    if (params.isEditable && params.misspelledWord) {
-      window.webContents.send('hermes:context-menu-spellcheck', {
-        misspelledWord: params.misspelledWord,
-        suggestions
-      })
-    }
-  })
 }
 
 // Chromium-initiated downloads (renderer anchor/blob downloads, drag-outs, a
@@ -8223,6 +8199,11 @@ function activeSshTerminalTarget(webContentsId?: number) {
   return state && state.ssh ? { ssh: state.ssh, scope } : 'pending'
 }
 
+const ensureGatewayBackend = (owner: TerminalGatewayOwner) =>
+  backendDials.run(owner.connectionId, owner.profile, () =>
+    ensureRegistryBackend(owner.connectionId, owner.profile)
+  )
+
 async function ensureTerminalBackend(webContentsId: number) {
   const windowRoute = windowConnectionRoutes.get(webContentsId)
 
@@ -8230,7 +8211,7 @@ async function ensureTerminalBackend(webContentsId: number) {
   // reconnect dial for the same (connectionId, profile) scope; coalescing
   // here avoids bootstrapping a second SSH tunnel / remote dashboard.
   if (windowRoute?.registryScoped && windowRoute.connectionId) {
-    return backendDialClaims.run(backendDialKey(windowRoute.connectionId, windowRoute.profile), () =>
+    return backendDials.run(windowRoute.connectionId, windowRoute.profile, () =>
       ensureRegistryBackend(windowRoute.connectionId, windowRoute.profile)
     )
   }
@@ -8239,34 +8220,10 @@ async function ensureTerminalBackend(webContentsId: number) {
   // No window route: follow the primary, like a profile-less hermes:connection.
   const inheritsPrimary = !windowRoute?.profile
 
-  return backendDialClaims.run(primaryDialClaimKey(backendScopeKey(null, profile), inheritsPrimary), () =>
-    ensureBackend(profile, { inheritsPrimary })
-  )
+  return backendDials.run(null, profile, () => ensureBackend(profile, { inheritsPrimary }), { inheritsPrimary })
 }
 
-// Loopback reach for the browser pane. Scoped to the SSH connection that
-// authorized it: a different host (or none) must never inherit live forwards
-// into somebody else's machine.
-const previewReachByWebContents = new Map<number, { registry: PreviewReachRegistry; scope: string }>()
-
-async function resetPreviewReach(webContentsId?: number) {
-  if (typeof webContentsId === 'number') {
-    const current = previewReachByWebContents.get(webContentsId)
-
-    previewReachByWebContents.delete(webContentsId)
-
-    if (current) {
-      await current.registry.closeAll()
-    }
-
-    return
-  }
-
-  const open = [...previewReachByWebContents.values()]
-
-  previewReachByWebContents.clear()
-  await Promise.allSettled(open.map(entry => entry.registry.closeAll()))
-}
+const previewReach = new PreviewReachPool()
 
 /**
  * Rewrite a gateway-loopback URL into one this machine can actually load.
@@ -8276,32 +8233,36 @@ async function resetPreviewReach(webContentsId?: number) {
  * remote with no tunnel to borrow. Callers must not treat an unchanged URL as
  * failure; the pane explains an unreachable one on its own.
  */
-async function reachablePreviewUrl(webContentsId: number, rawUrl: string): Promise<string> {
-  let target = activeSshTerminalTarget(webContentsId)
+async function reachablePreviewUrl(
+  webContentsId: number,
+  rawUrl: string,
+  from: null | TerminalGatewayOwner = null
+): Promise<string> {
+  // `from`: the gateway the address was written on; the window's own takes the window's route.
+  const route = windowConnectionRoutes.get(webContentsId)
+  const owner = from && (from.connectionId !== route?.connectionId || (from.profile && from.profile !== route?.profile)) ? from : null
+
+  const currentTarget = () =>
+    owner
+      ? terminalGatewayTarget(owner, readDesktopConnectionsRegistry(), sshConnections)
+      : activeSshTerminalTarget(webContentsId)
+
+  let target = currentTarget()
 
   if (target === 'pending') {
-    await ensureTerminalBackend(webContentsId).catch(() => undefined)
-    target = activeSshTerminalTarget(webContentsId)
+    await (owner ? ensureGatewayBackend(owner) : ensureTerminalBackend(webContentsId)).catch(() => undefined)
+    target = currentTarget()
   }
 
-  if (!target || target === 'pending') {
-    // No SSH transport behind this renderer's gateway. Another window's forward must never be reused for this preview.
-    await resetPreviewReach(webContentsId)
-
+  if (!target || typeof target === 'string') {
+    // No SSH transport behind that gateway. Forwards already open serve other chats' pages.
     return rawUrl
   }
 
   const { scope, ssh } = target as { scope: string; ssh: any }
-  let reach = previewReachByWebContents.get(webContentsId)
-
-  if (!reach || reach.scope !== scope) {
-    await resetPreviewReach(webContentsId)
-    reach = { registry: new PreviewReachRegistry(), scope }
-    previewReachByWebContents.set(webContentsId, reach)
-  }
 
   try {
-    const rewritten = await reach.registry.resolve(rawUrl, {
+    const rewritten = await previewReach.registry(webContentsId, scope).resolve(rawUrl, {
       cancel: (localPort, remotePort) => ssh.cancelForward(localPort, remotePort),
       forward: (localPort, remotePort, remoteHost) => ssh.forward(localPort, remotePort, remoteHost),
       isCurrent: () => sshConnections.get(scope)?.ssh === ssh,
@@ -8551,7 +8512,8 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
 
   let ssh = sshConnections.get(scope)?.ssh
 
-  if (ssh && !(await ssh.isAlive())) {
+  // Verify the mux channel (not just local -O check) before reusing a cached master (#178393).
+  if (ssh && !(await ssh.isAlive({ signal: lease.signal, verifyMux: true }))) {
     await discardDeadSshState(sshConnections, scope, key => sshIsolatedKeepalives.stop(key))
     ssh = null
   }
@@ -8747,7 +8709,7 @@ function persistSshConnectionToken(profile, source, token, registryConnectionId 
 // the connection test (which pass no profile) are unchanged.
 async function resolveRemoteBackend(
   profile,
-  options: { forceRegistryPrimary?: boolean; poolKey?: string; primary?: boolean } = {}
+  options: { forceRegistryPrimary?: boolean; onRemote?: (source: string) => void; poolKey?: string; primary?: boolean } = {}
 ) {
   const profileKey = String(profile || '').trim() || 'default'
 
@@ -8782,6 +8744,7 @@ async function resolveRemoteBackend(
         ? currentRoute.source
         : `registry:${source.id}`
 
+    options.onRemote?.(persistenceSource)
     const connection = await bootstrapSshConnection(
       persistenceSource === 'profile' ? profileKey : null,
       sshConfig,
@@ -8817,6 +8780,8 @@ async function resolveRemoteBackend(
   if (!route) {
     return null
   }
+
+  options.onRemote?.(route.source)
 
   let connection
 
@@ -8868,52 +8833,21 @@ function configuredRemoteProfileNames() {
   return Object.keys(config.profiles || {}).filter(name => profileHasRemoteConnection(config, name))
 }
 
-// True when the app is in app-global remote mode (Settings → "All profiles" →
-// Remote/Cloud, or the env override): a SINGLE remote backend serves every
-// profile via ?profile=. Cloud counts — it resolves to a remote backend (Q6).
-// Distinct from per-profile overrides — here there's one host for all.
+const primaryRemote = createPrimaryRemoteChecks({
+  envUrl: () => process.env.HERMES_DESKTOP_REMOTE_URL,
+  primaryHasRemoteOverride: () => Boolean(profileHasRemoteOverride(primaryProfileKey())),
+  registry: readAvailableConnections,
+  pendingRemote: () => backendConnectionState.getPendingRemote(),
+  running: () => backendConnectionState.getConnection(),
+  savedMode: () => readDesktopConnectionConfig().mode
+})
+
 function globalRemoteActive() {
-  if (process.env.HERMES_DESKTOP_REMOTE_URL) {
-    return true
-  }
-
-  const mode = readDesktopConnectionConfig().mode
-
-  if (modeIsRemoteLike(mode) || mode === 'ssh') {
-    return true
-  }
-
-  // Registry-primary transport (#91564/#90316): a registered remote/cloud/ssh
-  // gateway promoted to primary via connections.json makes the primary
-  // backend remote even while the v1 config.mode still says 'local'. Every
-  // consumer of this flag ("one remote host serves every profile") must see
-  // that, or the local-entry routes delegate into a primary that now dials
-  // remote — respawning the exact loopback children the resolver rung in
-  // desktop-remote-route.ts eliminates.
-  return registryPrimaryIsRemote()
+  return primaryRemote.globalRemote()
 }
 
-// True when the v2 registry PRIMARY names a non-local connection. Mirrors the
-// registry fallback rung in resolveDesktopRemoteRoute.
-function registryPrimaryIsRemote() {
-  try {
-    const registry = readAvailableConnections()
-    const entry = registry.connections.find(c => c.id === registry.primary)
-
-    return Boolean(entry && (entry.kind === 'remote' || entry.kind === 'cloud' || entry.kind === 'ssh'))
-  } catch {
-    return false
-  }
-}
-
-// True when the PRIMARY profile's backend resolves to a remote/cloud host —
-// i.e. resolveRemoteBackend(primaryProfileKey()) would return a descriptor
-// rather than null. Mirrors that function's precedence (per-profile override →
-// env → global) so a startHermes() failure can be classified as remote (never
-// latch — transient, must stay retryable) vs local (latch to break install
-// loops) BEFORE the throwing resolve/mint runs.
 function primaryBackendIsRemote() {
-  return Boolean(profileHasRemoteOverride(primaryProfileKey())) || globalRemoteActive()
+  return primaryRemote.primaryIsRemote()
 }
 
 // GET a profile's resolved backend (remote pool or local primary), parsed JSON.
@@ -9179,6 +9113,13 @@ function broadcastConnectionsChanged(payload: ConnectionsChange) {
   sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:connections:changed', payload)
 }
 
+const announceSignIn = registerSignInAnnouncements(ipcMain, {
+  broadcast: broadcastConnectionsChanged,
+  dropDials: id => { void stopRegistryConnectionBackends(id); backendDialClaims.forgetScope(backendScopePrefix(id)) },
+  log: rememberLog, loginsFor, partitionFor: resolveOauthPartitionForUrl, registry: readDesktopConnectionsRegistry,
+  v1RemoteUrl: () => readDesktopConnectionConfig()?.remote?.url
+})
+
 // The profile the primary (window) backend was actually LAUNCHED as. Pinned by
 // startHermes() and cleared when the primary is torn down; while a primary is
 // live this must NOT follow active-profile.json (see primary-profile-pin.ts).
@@ -9211,15 +9152,14 @@ function profileRouteOptions(
   const key = connectionScopeKey(profile) || primaryProfileKey()
 
   return launchedProfiles.routeOptions(config, {
-    // A desktop profile can be only a client-side routing alias. Keep backend
-    // endpoint filters in the target's namespace (e.g. mara → default for a
-    // managed SSH, gris → main-gris for a URL-remote/cloud per-profile host).
+    // Desktop labels are aliases: keep backend filters in the target's namespace.
     backendProfile: sshOverride?.remoteProfile || urlOverride?.remoteProfile,
     globalRemote: globalRemoteActive(),
     primaryProfile: primaryProfileKey(),
     localPrimaryOwner: primaryProfilePin.localOwner,
     profileRemoteOverride: Boolean(urlOverride || sshOverride),
     profileUrlOverride: Boolean(urlOverride && !urlOverride.launcher && !sshOverride),
+    profileSshOverride: Boolean(sshOverride),
     // The primary profile's own backend resolves to a remote host (its
     // per-profile override, env, or global). Unknown sub-profiles on that
     // gateway must route THROUGH it, not spawn local backends (#88296).
@@ -9366,10 +9306,19 @@ async function ensureBackend(
 
 const registryLocalBackendDeps: RegistryLocalBackendDeps<PoolEntry> = {
   assertCanStart: key => profileDeletionGate.assertCanStart(key), backendPool, delegate: ensureBackend,
-  dialForcedLocal: dialPoolBackend, globalRemote: globalRemoteActive, logSpawnFailure: logPoolSpawnFailure, newEntry: newPoolEntry,
+  dialForcedLocal: dialPoolBackend, globalRemote: key => primaryRemote.thisDeviceApart() || Boolean(backendPool.get(key)?.remote), logSpawnFailure: logPoolSpawnFailure, newEntry: newPoolEntry,
   localProfileExists: raw => directoryExists(path.join(HERMES_HOME, 'profiles', raw.toLowerCase())),
   profileRemoteOverride: key => Boolean(profileHasRemoteOverride(key))
 }
+
+const backendDials = createBackendDials({
+  claims: backendDialClaims,
+  localRoute: (profile, scope) => registryLocalRoute(registryLocalBackendDeps, profile, scope),
+  primaryProfile: primaryProfileKey,
+  ridesRemote: key => resolveProfileBackendRoute(key, profileRouteOptions(key)).backend === 'primary'
+    ? primaryRemote.primaryDialIsRemote()
+    : Boolean(profileHasRemoteOverride(key) || backendPool.get(key)?.remote)
+})
 
 // ── Registry-scoped backends (multi-connection, PR 2 of the campaign) ──────
 // Resolve a backend for (connectionId, profile) against the v2 registry.
@@ -9449,6 +9398,7 @@ async function ensureRegistryBackend(
     return {
       ...primary,
       profile: profileKey,
+      remoteProfile: primary.ssh?.remoteProfile || '',
       ...dialedSource(source)
     }
   }
@@ -9467,7 +9417,7 @@ async function ensureRegistryBackend(
   }
 
   if (source.kind === 'local') {
-    return ensureRegistryLocalBackend(registryLocalBackendDeps, profile, { authHost: opts.authHost, passive, thisDeviceOnly: opts.thisDeviceOnly })
+    return backendDials.checked(id, profile, await ensureRegistryLocalBackend(registryLocalBackendDeps, profile, { ...opts, passive }), opts)
   }
 
   const key = backendScopeKey(id, profile)
@@ -10115,7 +10065,8 @@ async function stopRegistryConnectionBackends(connectionId) {
   )
 }
 
-interface PoolEntry { connectionPromise: Promise<any> | null; remoteBaseUrl: string | null }
+// `remote`: this entry's dial chose a remote, set before that remote answers.
+interface PoolEntry { connectionPromise: Promise<any> | null; remote?: boolean; remoteBaseUrl: string | null }
 function newPoolEntry(): PoolEntry {
   return { connectionPromise: null, remoteBaseUrl: null }
 }
@@ -10149,7 +10100,7 @@ async function dialPoolBackend(profile, entry, opts: { forceLocal?: boolean; poo
   // `profiles[name]`), or inherit the app-wide remote (env / global settings).
   // In either case we just verify the remote is reachable and hand back its
   // connection descriptor.
-  const remote = opts.forceLocal ? null : await resolveRemoteBackend(profile, { poolKey })
+  const remote = opts.forceLocal ? null : await resolveRemoteBackend(profile, { onRemote: () => void (entry.remote = true), poolKey })
   profileDeletionGate.assertCanStart(profile)
 
   if (remote) {
@@ -10374,55 +10325,33 @@ async function exitAfterBackendShutdown(code) {
   relauncher.exit(code)
 }
 
-// Returns the profile name whose backend was torn down, or null when the
-// request is not a profile-delete.  The caller uses this to skip ensureBackend
-// for the just-torn-down profile — otherwise ensureBackend respawns a pool
-// backend whose ensure_hermes_home() recreates the deleted profile directory.
-//
-// The routing *decision* (which branch fires, what profile name gets
-// returned) lives in the pure decideProfileDeleteAction() in
-// profile-delete-routing.ts; this function only performs the side effects
-// that decision calls for.
-async function prepareProfileDeleteRequest(request) {
-  const profile = profileNameFromDeleteRequest(request)
-
-  const decision = decideProfileDeleteAction(profile, {
-    isDefaultProfile: p => p === 'default',
-    isValidProfileName: p => PROFILE_NAME_RE.test(p),
-    primaryProfileKey
+// The profile whose backends were torn down, or null; see prepareLocalProfileDelete.
+function prepareProfileDeleteRequest(request, primaryKey: null | string = primaryProfileKey()) {
+  return prepareLocalProfileDelete(request, {
+    isDefaultProfile: profile => profile === 'default',
+    isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
+    primaryProfileKey: () => primaryKey,
+    teardownPoolBackendAndWait, teardownPrimaryBackendAndWait, writeActiveDesktopProfile
   })
-
-  if (decision.action === 'noop') {
-    return null
-  }
-
-  if (decision.action === 'teardown-primary') {
-    writeActiveDesktopProfile('default')
-    await Promise.all([teardownPrimaryBackendAndWait(), teardownPoolBackendAndWait(decision.profile)])
-
-    return decision.profile
-  }
-
-  await teardownPoolBackendAndWait(decision.profile)
-
-  return decision.profile
 }
 
-async function prepareProfileRenameRequest(request) {
+const localPrimaryKey = () => thisDevicePrimaryKey(backendConnectionState.getPromise(), primaryBackendIsRemote, primaryProfileKey)
+
+const moveWindowsToRenamedProfile = (connectionId: null | string, rename: ProfileRename, source?: Electron.WebContents) =>
+  moveRenamedWindows(connectionId, rename, {
+    reconnectPrimary: sendConnectionApplied, record: recordWindowConnectionRoute, routes: windowConnectionRoutes, source,
+    unscoped: primaryBackendIsRemote() ? null : LOCAL_CONNECTION_ID,
+    windows: BrowserWindow.getAllWindows().filter(win => !win.isDestroyed()).map(win => win.webContents)
+  })
+
+function prepareProfileRenameRequest(request, primaryKey: () => null | string | Promise<null | string> = primaryProfileKey) {
   return prepareProfileRenameLifecycle(request, {
     isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
-    primaryProfileKey,
-    reloadPrimaryWindow: () => {
-      mainWindow?.reload()
-    },
-    restartPrimaryBackend: async () => {
-      await startHermes()
-    },
-    teardownPoolBackendAndWait,
-    teardownPrimaryBackendAndWait,
-    writeActiveDesktopProfile: profile => {
-      writeActiveDesktopProfile(profile)
-    }
+    primaryProfileKey: primaryKey,
+    profileExists: profile => directoryExists(path.join(HERMES_HOME, 'profiles', profile)),
+    readActiveDesktopProfile,
+    restartPrimaryBackend: profile => startHermes(profile).then(() => undefined),
+    teardownPoolBackendAndWait, teardownPrimaryBackendAndWait, writeActiveDesktopProfile
   })
 }
 
@@ -10521,7 +10450,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
   // Classify this boot BEFORE the throwing resolve/mint runs: a remote failure
   // must NOT latch (it's transient — see shouldLatchBackendStartFailure), while
   // a local failure latches to break install-restart loops.
-  let attemptedRemote = managedPrimaryRestoreOwners.size > 0 || primaryBackendIsRemote()
+  let attemptedRemote = managedPrimaryRestoreOwners.size > 0 || primaryRemote.primaryDialIsRemote()
 
   const connectionPromise = (async () => {
     const connectRemote = remote =>
@@ -10595,9 +10524,9 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
       resolveRemote: () => {
         // Classify immediately before each throwing resolve. This callback runs
         // both for an already-saved remote and after first-run remote Apply.
-        attemptedRemote = managedPrimaryRestoreOwners.size > 0 || primaryBackendIsRemote()
+        attemptedRemote = managedPrimaryRestoreOwners.size > 0 || primaryRemote.primaryDialIsRemote()
 
-        return resolveRemoteBackend(primaryProfile, { primary: true })
+        return resolveRemoteBackend(primaryProfile, { onRemote: connectionAttempt.onRemote, primary: true })
       },
       selectRegistryPrimary: async () => {
         // The pre-update resolve can miss a registry primary (stale cache, v1
@@ -10606,7 +10535,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
         gatewayConnectionsStore.invalidate()
         attemptedRemote = true
 
-        return resolveRemoteBackend(primaryProfile, { primary: true, forceRegistryPrimary: true })
+        return resolveRemoteBackend(primaryProfile, { onRemote: connectionAttempt.onRemote, primary: true, forceRegistryPrimary: true })
       },
       waitForDecision: backend => getFirstRunSetupGate().wait(backend, bootstrapRepairRequested),
       // Mutual exclusion with an in-app update (#50238). Remote connections
@@ -10765,7 +10694,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
 // sprite in unzoomed CSS px (overlayWindowSize -> setBounds) and has its own
 // Alt+wheel scale, so inheriting the global UI zoom would render the mascot
 // larger than its window and crop it. Chat windows keep zoom on.
-function wireCommonWindowHandlers(win, { zoom = true }: { zoom?: boolean } = {}) {
+function wireCommonWindowHandlers(win, { zoom = true, appMenu = zoom }: { appMenu?: boolean; zoom?: boolean } = {}) {
   installPreviewShortcut(win)
   installDevToolsShortcut(win)
   installBrowserNavGestures(win, {
@@ -10801,6 +10730,7 @@ function wireCommonWindowHandlers(win, { zoom = true }: { zoom?: boolean } = {})
   }
 
   installContextMenuBridge(win)
+  if (appMenu) { installDragAreaMenu(win) } // only where the page has a menu of its own to open instead
   const unsavedFiles = () => activeWorkByWebContents.get(win.webContents.id)?.unsavedFiles ?? []
   installUnsavedEditsUnloadGuard(win, { allowUnload: () => SKIP_QUIT_CONFIRM || quitInProgress || isQuittingForHandoff, host: dialog, onStay: () => { appQuitting = false }, unsavedFiles })
   // Always deny, never open as a side effect: GHSA-9f4c-93c8-jc8g. Trusted
@@ -10829,14 +10759,11 @@ function installPreviewGuestEscapeHatch() {
       const msSinceFocus = windowFocusClock.msSinceFocus(owner)
       const hostOwnsF11 = Boolean(owner && f11ShortcutActiveWindows.has(owner.webContents.id))
 
-      switch (previewGuestInputAction(input, Boolean(owner?.isFullScreen()), IS_MAC, msSinceFocus, hostOwnsF11)) {
-        case 'exit-fullscreen': {
+      switch (previewGuestInputAction(input, Boolean(owner?.isFullScreen()), IS_MAC, msSinceFocus, hostOwnsF11, guestHoldsScreen(owner))) {
+        case 'exit-fullscreen':
           event.preventDefault()
-          if (owner && !owner.isDestroyed()) {
-            owner.setFullScreen(false)
-          }
+          handBackScreen(owner)
           break
-        }
         case 'toggle-fullscreen':
           event.preventDefault()
           toggleWindowFullscreen(owner)
@@ -10890,9 +10817,10 @@ function installPreviewGuestPreload() {
         installPreviewFileScope(session.fromPartition(p))
       )
     })
-    contents.on('did-attach-webview', (_attachEvent, guest) =>
+    contents.on('did-attach-webview', (_attachEvent, guest) => {
       installPreviewGuestPopups(guest, contents, { log: rememberLog, openExternal: openExternalUrl })
-    )
+      trackGuestFullscreen(guest, BrowserWindow.fromWebContents(contents))
+    })
   })
 }
 
@@ -10913,13 +10841,15 @@ function installPreviewGuestPreload() {
 // builder live in session-windows.ts so they stay unit-testable.
 const sessionWindows = createSessionWindowRegistry()
 
+const showMainWindow = () =>
+  ensureMainWindow(mainWindow, { isReady: app.isReady(), createWindow, focusWindow: activateWindow })
+
 const minimizeToTray = createMinimizeToTray({
   preferencesPath: path.join(app.getPath('userData'), 'minimize-to-tray.json'),
   getIconPath: getAppIconPath,
   // A tray click is an explicit relaunch gesture (#130810): restore with
   // activation (show + focus), not the ambient showInactive path.
-  restoreMainWindow: () =>
-    ensureMainWindow(mainWindow, { isReady: app.isReady(), createWindow, focusWindow: activateWindow }),
+  restoreMainWindow: showMainWindow,
   isQuittingForHandoff: () => isQuittingForHandoff,
   log: rememberLog
 })
@@ -11083,7 +11013,7 @@ function spawnBrowserWindow(tabId) {
   bindWindowChromeEvents(win, sendWindowStateChanged)
 
   streamThrottle.register(win)
-  wireCommonWindowHandlers(win, zoomWiringForWindowKind('chat'))
+  wireCommonWindowHandlers(win, { ...zoomWiringForWindowKind('chat'), appMenu: false })
   attachRendererConsoleCapture(win, 'browser-window', rememberLog)
 
   installWindowRendererLifecycle(win, {
@@ -11101,6 +11031,7 @@ function spawnBrowserWindow(tabId) {
   })
 
   minimizeToTray.registerWindow(win)
+  guardBrowserWindowClose(win, () => quitInProgress || quitHold.isSettled())
   win.on('closed', () => {
     notifyBrowserPopoutClosed(tabId)
     // Deferred: browserWindows' own self-delete 'closed' listener is attached
@@ -12681,13 +12612,11 @@ async function connectDesktopProfileRoute(route: DesktopProfileRoute, sender?: E
   // both land here. The claim key mirrors ensureBackend()'s own profile
   // normalization so every spelling of the primary coalesces onto one dial.
   const inheritsPrimary = !route.connectionId && inherits
-  const scopeKey = primaryDialClaimKey(backendDialKey(route.connectionId, route.profile), inheritsPrimary)
 
-  const connection = await backendDialClaims.run(scopeKey, () =>
+  const connection = await backendDials.run(route.connectionId, route.profile, () =>
     route.connectionId
       ? ensureRegistryBackend(route.connectionId, route.profile)
-      : ensureBackend(route.profile, { inheritsPrimary })
-  )
+      : ensureBackend(route.profile, { inheritsPrimary }), { inheritsPrimary })
 
   // Every republish carries LIVE window state (#102451): the backend pool entry
   // (and the getWindowState() snapshot startHermes baked into it) outlives
@@ -12741,7 +12670,7 @@ function recordWindowConnectionRoute(sender: Electron.WebContents, route: unknow
     previous?.profile !== next?.profile ||
     previous?.registryScoped !== next?.registryScoped
   ) {
-    void resetPreviewReach(id)
+    void previewReach.close(id)
   }
 
   if (!windowConnectionRouteOwners.has(id)) {
@@ -12749,7 +12678,7 @@ function recordWindowConnectionRoute(sender: Electron.WebContents, route: unknow
     sender.once('destroyed', () => {
       windowConnectionRoutes.delete(id)
       windowConnectionRouteOwners.delete(id)
-      void resetPreviewReach(id)
+      void previewReach.close(id)
     })
   }
 }
@@ -12793,9 +12722,10 @@ ipcMain.handle('hermes:connection:revalidate', async (_event, opts?: RemoteReval
     ])
 
     if (result.rebuilt) {
-      if ((await connectionPromise.catch(() => null))?.remoteKind === 'ssh') {
-        const profile = primaryProfileKey()
-        await sshBootstrapCoordinator.cancelAndWait(sshScopeKey(profile), () => teardownSshConnection(profile))
+      const rebuilt = await connectionPromise.catch(() => null)
+      if (rebuilt?.remoteKind === 'ssh') {
+        const sshTarget = rebuilt.source === 'profile' ? primaryProfileKey() : null
+        await sshBootstrapCoordinator.cancelAndWait(sshScopeKey(sshTarget), () => teardownSshConnection(sshTarget))
       }
     }
 
@@ -12826,7 +12756,7 @@ function revalidatePool(opts?: { force?: boolean; matchKey?: (poolKey: string) =
 function redialPoolBackendAfterResume(poolKey: string) {
   const { connectionId, profile } = parseBackendScopeKey(poolKey)
 
-  return backendDialClaims.run(poolKey, () =>
+  return backendDials.run(connectionId, profile, () =>
     connectionId ? ensureRegistryBackend(connectionId, profile) : ensureBackend(profile)
   )
 }
@@ -12836,31 +12766,25 @@ function redialPoolBackendAfterResume(poolKey: string) {
 // in-flight sweep instead of stacking probes.
 const suspectPoolSweepScope = {}
 
-// Sleep/wake recovery for POOLED remote/SSH backends (#93910). The primary
-// renderer socket already has wake-path probe/reconnect nudges, but pooled
-// descriptors (Bots pane, secondary connections) kept serving dead SSH
-// tunnels after macOS resume: no child 'exit' fires for a remote, and the
-// background failure-streak policy takes several rounds to drop one. On
-// resume every pooled remote is suspect — probe each once (bounded), tear
-// down the dead ones (pool entry + SSH bootstrap + tunnel/master) and rebuild
-// them through the claim-guarded dial path.
+// Sleep/wake recovery for cached SSH transports and pooled remotes (#93910, #178393).
 function revalidateSuspectPoolAfterResume() {
-  return remoteRevalidation.run(suspectPoolSweepScope, () =>
-    revalidateSuspectPooledRemoteBackends({
-      entries: backendPool.entries(),
-      log: rememberLog,
+  return remoteRevalidation.run(suspectPoolSweepScope, async () => {
+    await evictDeadSshConnectionsAfterResume({
+      bootstraps: sshBootstrapCoordinator, connections: sshConnections.entries(), currentConnection: scope => sshConnections.get(scope),
+      currentPrimaryPromise: () => backendConnectionState.getPromise(),
+      discard: (scope, state) => discardDeadSshState(sshConnections, scope, key => sshIsolatedKeepalives.stop(key), state),
+      log: sshRememberLog, resetPrimary: () => resetHermesConnectionState({ soft: true })
+    })
+    return revalidateSuspectPooledRemoteBackends({
+      entries: backendPool.entries(), log: rememberLog, tracker: remoteLiveness,
       probe: (connection, path, options) => fetchJsonForBackend(connection, path, { ...options, freshSocket: true }),
       rebuild: poolKey => redialPoolBackendAfterResume(poolKey),
       retire: async poolKey => {
         await stopPoolBackend(poolKey)
-        // The pool key doubles as the SSH scope for registry SSH backends and
-        // resolves through sshScopeKey() for bare-profile remotes; both
-        // teardown calls no-op when the scope holds no SSH state.
         await sshBootstrapCoordinator.cancelAndWait(poolKey, () => teardownSshConnection(poolKey))
-      },
-      tracker: remoteLiveness
+      }
     })
-  )
+  })
 }
 
 ipcMain.handle('hermes:gateway:ws-url', async (_event, profile, opts) => {
@@ -13484,7 +13408,7 @@ const sshProfileInventory = createSshProfileInventory({
 
 const localRouteForRoster = () =>
   resolveRegistryLocalRoute('default', {
-    globalRemote: globalRemoteActive(),
+    globalRemote: primaryRemote.thisDeviceApart(),
     profileRemoteOverride: Boolean(profileHasRemoteOverride(primaryProfileKey()))
   })
 
@@ -13559,8 +13483,8 @@ async function enumerateRegistryAgentSources(registry = readAvailableConnections
             // bootstrapping a second SSH tunnel / remote dashboard.
             const descriptor: any = await withRosterEnumerationDeadline(
               Promise.resolve(
-                backendDialClaims.run(backendDialKey(connection.id, null), () =>
-                  launchedProfiles.rosterBackend(connection.kind, () => ensureRegistryBackend(connection.id, null))
+                launchedProfiles.rosterBackend(connection.kind, profile =>
+                  backendDials.run(connection.id, profile, () => ensureRegistryBackend(connection.id, profile))
                 )
               ),
               rosterSourceEnumerationTimeoutMs(connection)
@@ -13758,7 +13682,7 @@ ipcMain.handle('hermes:connections:update-all', async (_event, payload) => {
 
         // Claim-guarded (#90812): coalesce with a concurrent renderer dial
         // for the same connection instead of bootstrapping a second backend.
-        const descriptor: any = await backendDialClaims.run(backendDialKey(connection.id, null), () =>
+        const descriptor: any = await backendDials.run(connection.id, null, () =>
           ensureRegistryBackend(connection.id, null)
         )
 
@@ -13899,6 +13823,7 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
       // Confirmed sign-in — release the reauth latch so the next
       // startHermes() re-dials instead of replaying the stale rejection.
       remoteReauthFailure = null
+      announceSignIn(baseUrl, { connectionId: loginConnectionId, pendingAuthMode, pendingKind }, true)
 
       return { ok: true, baseUrl, connected: true, connectionId: loginConnectionId || undefined }
     } catch (error) {
@@ -13933,6 +13858,7 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
     nativeAccessTokenCoordinator.clearTokens(baseUrl)
     loginsFor(_event.sender).signIn(baseUrl, null)
     remoteReauthFailure = null
+    announceSignIn(baseUrl, identity, false)
   }
 
   return { ok: true, baseUrl, connected, connectionId: loginConnectionId || undefined }
@@ -13977,7 +13903,7 @@ registerProfileBackendIpc(ipcMain, {
   assertCanMutateRouting: assertCanMutateManagedPrimaryRouting,
   cancelAndWait: scope => sshBootstrapCoordinator.cancelAndWait(scope),
   encryptToken: token => encryptDesktopSecret(token, { allowPlainText: true }),
-  forgetDial: claimKey => backendDialClaims.forget(claimKey),
+  forgetDials: backendDials.forget,
   mainWindow: () => mainWindow,
   primaryProfile: primaryProfileKey,
   profileExists: profile => PROFILE_NAME_RE.test(profile) && directoryExists(path.join(HERMES_HOME, 'profiles', profile)),
@@ -14120,13 +14046,7 @@ registerEditMenuShortcuts()
 registerWindowShortcutOwnership(ipcMain, app, f12ShortcutActiveWindows, 'hermes:f12ShortcutActive')
 registerWindowShortcutOwnership(ipcMain, app, f11ShortcutActiveWindows, 'hermes:f11ShortcutActive')
 
-ipcMain.handle('hermes:requestMicrophoneAccess', async () => {
-  if (!IS_MAC || typeof systemPreferences.askForMediaAccess !== 'function') {
-    return true
-  }
-
-  return systemPreferences.askForMediaAccess('microphone')
-})
+ipcMain.handle('hermes:requestMicrophoneAccess', () => askSystemForCapture('microphone', systemPreferences))
 
 // read_window_below tool: which OS window is directly underneath this one.
 // Metadata only (app, title, bounds) — never pixels. On macOS, other apps'
@@ -14183,9 +14103,7 @@ async function interceptSessionRequestForRemote(request, registryConnectionId = 
       return undefined // no remote profiles and no connected registry gateways → local fast path
     }
 
-    if (
-      !hasPinnedRegistrySessionSource(registryConnectionId, request?.profile, registrySources, !globalRemoteActive())
-    ) {
+    if (!(await pinnedRegistryAggregateAvailable(registryConnectionId, request?.profile, registrySources))) {
       // Do not manufacture a partial all-gateways response while the selected
       // registry backend is still dialing or has just gone idle. The caller
       // falls back to the direct pinned route, which is slower but complete
@@ -14219,9 +14137,7 @@ async function interceptSessionRequestForRemote(request, registryConnectionId = 
       return undefined // local fast path → batched endpoint's single DB open
     }
 
-    if (
-      !hasPinnedRegistrySessionSource(registryConnectionId, request?.profile, registrySources, !globalRemoteActive())
-    ) {
+    if (!(await pinnedRegistryAggregateAvailable(registryConnectionId, request?.profile, registrySources))) {
       return undefined
     }
 
@@ -14453,8 +14369,11 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
   const archivedOnly = searchParams.get('archived') === 'only'
   const ownerScope = ownerSessionScope(primaryProfileTotals, remoteOutcomes, pinned, primaryOwner, registryTotals)
 
-  return { ...composeUnifiedSessionResponse(base, merged, offset, limit, total, profileTotals, remoteErrors, { archivedOnly, perConnectionWindow: !archivedOnly && offset === 0, ownerProfileTotals: ownerScope.profileTotals, ownerConnectionId: ownerScope.ownerConnectionId, requireOwnerTag: Boolean(pinned && pinned !== primaryOwner) }), uncovered_connections: uncoveredRegistryConnections(readDesktopConnectionsRegistry().connections, answered) }
+  return { ...composeUnifiedSessionResponse(base, merged, offset, limit, total, profileTotals, remoteErrors, { archivedOnly, perConnectionWindow: !archivedOnly && offset === 0, ownerProfileTotals: ownerScope.profileTotals, ownerConnectionId: ownerScope.ownerConnectionId, requireOwnerTag: Boolean(pinned && pinned !== primaryOwner), agentTotals: ownerScope.agentTotals }), uncovered_connections: uncoveredRegistryConnections(readDesktopConnectionsRegistry().connections, answered, !globalRemoteActive()) }
 }
+
+// A URL/cloud registry primary is never pooled; see canAggregatePinnedRegistryRead.
+function pinnedRegistryAggregateAvailable(id: null | string, profile: null | string | undefined, sources: RegistrySessionSource[]): Promise<boolean> { return canAggregatePinnedRegistryRead(id, profile, sources, !globalRemoteActive(), () => primaryAggregateConnectionId(globalRemoteSessions.aggregateBackend)) }
 
 // Every CONNECTED registry gateway as a session source (see the module); never dials.
 async function pooledRegistrySessionSources(includeLocal = false): Promise<RegistrySessionSource[]> {
@@ -14508,7 +14427,7 @@ const primaryBackendInstallId = createPrimaryInstallIdResolver({
   negativeTtlMs: INSTALL_ID_NEGATIVE_TTL_MS
 })
 
-async function dispatchRegistryApiRequest(
+async function fetchRegistryApiRequest(
   request,
   registryConnectionId,
   routeProfile = request?.profile,
@@ -14533,12 +14452,19 @@ async function dispatchRegistryApiRequest(
     savedRow: () => readDesktopConnectionsRegistry().connections.find(c => c.id === registryConnectionId),
     ensure: () => request?.passive
       ? ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, passive: true, thisDeviceOnly })
-      : backendDialClaims.run(`${backendDialKey(registryConnectionId, routeProfile)}${authHost ? '#auth-host' : ''}${thisDeviceOnly ? '#this-device' : ''}`, () => ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, thisDeviceOnly })),
+      : backendDials.run(registryConnectionId, routeProfile, () => ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, thisDeviceOnly }), { authHost, thisDeviceOnly }),
     fetch: (current, currentPath) => request?.save ? request.save(current, currentPath) : fetchJsonForBackend(current, currentPath, { method: request?.method, body: request?.body,
       upload: request?.upload, timeoutMs: resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS) }),
     forget: failed => forgetRegistryLocalGatewayDescriptor(registryConnectionId, routeProfile, failed),
     pathFor: current => pathForRegistryBackendRequest(request.path, requestProfile, current, request?.method || 'GET', request?.body)
   })
+
+  return { connection, requestPath, response }
+}
+
+async function dispatchRegistryApiRequest(...args: Parameters<typeof fetchRegistryApiRequest>) {
+  const [request, registryConnectionId] = args
+  const { connection, requestPath, response } = await fetchRegistryApiRequest(...args)
 
   desktopProfilePreferences.afterProfileRequest(registryConnectionId, request, response, connection.mode)
 
@@ -14588,7 +14514,7 @@ async function handleHermesApiRequest(request) {
           kind: () => registryConnectionKind(registryConnectionId)
         }
       : undefined,
-    async () => withUncoveredConnections(request, await forwardHermesApiRequest(request, registryConnectionId), isAllProfilesSessionListRequest(request?.method, request?.path) ? readDesktopConnectionsRegistry().connections : undefined, registryConnectionId)
+    async () => withUncoveredConnections(request, await forwardHermesApiRequest(request, registryConnectionId), isAllProfilesSessionListRequest(request?.method, request?.path) ? readDesktopConnectionsRegistry().connections : undefined, registryConnectionId, !globalRemoteActive())
   )
 }
 
@@ -14641,10 +14567,8 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
     ? profileRename.routeProfile
     : resolveRouteProfile(tornDownProfile, apiRoute.backendProfile)
 
-  let response
-  let connection
-
-  try {
+  // A failed rename PATCH must not strand the app on the temporary primary: the old agent comes back.
+  const { connection, response } = await sendProfileRename(profileRename, () => {
     const timeoutMs = resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
 
     // Main's shared transport for every descriptor: configured headers, a native
@@ -14653,7 +14577,7 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
     // The redial reuses the original request's method/path: without them an
     // unscopable mutation's retry resolves the shared primary and writes in the
     // wrong profile (B2-15).
-    const sent = await sendProfileApiRequest({
+    return sendProfileApiRequest({
       body: request?.body,
       ensure: (targetProfile, ensureOpts) => ensureBackend(targetProfile, ensureOpts),
       fetch: (current, reqPath, fetchOpts) => {
@@ -14669,33 +14593,20 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
       timeoutMs,
       upload: request?.upload
     })
-
-    connection = sent.connection
-    response = sent.response
-  } catch (error) {
-    // A failed rename PATCH must not strand the app on the temporary primary:
-    // restore the original active profile and restart its backend.
-    if (profileRename) {
-      try {
-        await profileRename.rollback()
-      } catch (rollbackError) {
-        rememberLog(`Failed to restore primary profile after rename error: ${String(rollbackError)}`)
-      }
-    }
-
-    throw error
-  }
+  }, error => rememberLog(`Failed to restore primary profile after rename error: ${String(error)}`))
 
   try {
     desktopProfilePreferences.afterProfileRequest(null, request, response, connection.mode)
   } finally {
     await profileRename?.complete()
+
+    if (profileRename) { moveWindowsToRenamedProfile(primaryBackendIsRemote() ? null : LOCAL_CONNECTION_ID, profileRename.rename) }
   }
 
   return tagAppWideResponse(request, connection, response, () => readDesktopConnectionsRegistry().connections)
 }
 
-ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => {
+ipcMain.handle('hermes:api', withCloudSignInSentinel(async (event, request) => {
   // Hold the deletion gate for BOTH profile deletes and renames: a concurrent
   // renderer reconnect entering ensureBackend() mid-mutation would otherwise
   // respawn the old-name backend and recreate its HERMES_HOME (#45474).
@@ -14712,9 +14623,31 @@ ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => 
           dispatchRegistryApiRequest(request, registryConnectionId, routeProfile, deletingProfile, scope),
         isDefaultProfile: profile => profile === 'default',
         isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
-        prepareLocal: localRequest => prepareProfileDeleteRequest(localRequest).then(() => undefined),
+        prepareLocal: async localRequest => void (await prepareProfileDeleteRequest(localRequest, await localPrimaryKey())),
         teardownConnection: (connectionId, profile) => teardownConnectionScopedProfileBackend(connectionId, profile)
       })
+    }
+
+    // Registry-pinned rename: its own lifecycle, dispatched without dialling the gated old name.
+    if (mutatingProfile && registryConnectionId) {
+      return (await dispatchConnectionScopedProfileRename(request, {
+        acquire: profile => profileDeletionGate.acquire(profile),
+        afterResponse: ({ connection, response }) =>
+          desktopProfilePreferences.afterProfileRequest(registryConnectionId, request, response, connection.mode),
+        connectionKind: connectionId => registryConnectionKind(connectionId),
+        dispatch: (routeProfile: 'default' | null, scope: { thisDeviceOnly: boolean }) => fetchRegistryApiRequest(request, registryConnectionId, routeProfile, mutatingProfile, scope),
+        isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
+        logRollbackError: error => rememberLog(`Failed to restore primary profile after rename error: ${error}`),
+        isRemotePrimary: async (id, profile) => primaryProfilePin.booted === profile &&
+          registrySourceOwnsPrimaryBackend(readAvailableConnections(), id, await backendConnectionState.getPromise()?.catch(() => null)),
+        followRemotePrimary: (id, profile) => {
+          desktopProfilePreferences.rememberConnectionProfile(id, profile)
+          setActiveGatewayProfile(primaryProfilePin.pin(profile))
+        },
+        moveWindows: (id, rename) => moveWindowsToRenamedProfile(id, rename, event.sender),
+        prepareLocal: localRequest => prepareProfileRenameRequest(localRequest, localPrimaryKey),
+        teardownConnection: teardownConnectionScopedProfileBackend
+      })).response
     }
 
     if (!mutatingProfile) {
@@ -15458,7 +15391,9 @@ ipcMain.handle('hermes:stop-find-in-page', event => {
 
 // The renderer can't know whether a loopback URL is reachable — only main
 // knows which transport backs this gateway. Ask before loading one.
-ipcMain.handle('hermes:preview:reach', async (event, url) => reachablePreviewUrl(event.sender.id, String(url || '')))
+ipcMain.handle('hermes:preview:reach', async (event, url, owner) =>
+  reachablePreviewUrl(event.sender.id, String(url || ''), requestedTerminalGateway(owner))
+)
 
 ipcMain.handle('hermes:openPreviewInBrowser', async (_event, url) => {
   if (!(await openPreviewInBrowser(url))) {
@@ -15626,10 +15561,7 @@ const terminalIpc = registerTerminalIpc({
   ensureBackend: webContentsId => ensureTerminalBackend(webContentsId),
   getSshConnectionState: scope => sshConnections.get(scope),
   gatewayTarget: owner => terminalGatewayTarget(owner, readDesktopConnectionsRegistry(), sshConnections),
-  ensureGatewayBackend: owner =>
-    backendDialClaims.run(backendDialKey(owner.connectionId, owner.profile), () =>
-      ensureRegistryBackend(owner.connectionId, owner.profile)
-    )
+  ensureGatewayBackend
 })
 
 const disposeTerminalSession = terminalIpc.disposeTerminalSession
@@ -15656,11 +15588,7 @@ ipcMain.handle(
 )
 
 ipcMain.handle('hermes:updates:apply', async (_event, payload) =>
-  applyUpdates(payload).catch(error => ({
-    ok: false,
-    error: 'apply-failed',
-    message: error?.message || String(error)
-  }))
+  applyUpdates(payload).catch(applyFailed)
 )
 
 ipcMain.handle('hermes:updates:channel:set', async (_event, name: unknown): Promise<UpdaterStatusWire> => {
@@ -16300,13 +16228,12 @@ app.whenReady().then(async () => {
   onSessionEnd({
     app,
     powerMonitor,
-    quit: () => app.quit(),
     settle: reason => {
       settleExit()
       rememberLog(`[quit] the desktop session is ending (${reason})`)
       // Windows ends the process without a quit, so the buffered line would be lost.
       flushDesktopLogBufferSync()
-      quitConfirmedWithActiveWork = true
+      quitHold.confirm()
     }
   })
   const launchGuards = await runBundleLaunchGuards({
@@ -16399,6 +16326,7 @@ app.whenReady().then(async () => {
 
   installPreviewGuestEscapeHatch()
   installPreviewGuestPreload()
+  watchHeldKeys(app)
   installPreviewPageZoom()
 
   ensureWslWindowsFonts()
@@ -16566,63 +16494,44 @@ function quitStopsBackendWork(): boolean {
   return backendOwnedByApp({ ownedBackendCount, primaryRouteKind, primarySshAttached })
 }
 
-// Ask before a quit kills a turn in flight. True when the quit was intercepted
-// and the confirmation is on screen; the confirm button re-enters before-quit with
-// the latch set and falls straight through to the teardown below.
-function heldQuitForActiveWork(event: Electron.Event): boolean {
-  if (SKIP_QUIT_CONFIRM || quitConfirmedWithActiveWork || isQuittingForHandoff) {
-    return false
-  }
-
-  if (quitPromptOpen) {
-    event.preventDefault()
-
-    return true
-  }
-
+// Ask before a quit kills a turn in flight, or takes a page with unsaved text (quit-hold.ts).
+const quitHold = createQuitHold({
+  hiddenWindow: () => unsavedEditsWindow() ?? [...chatWindows][0],
+  mustGo: () => SKIP_QUIT_CONFIRM || isQuittingForHandoff,
+  ownsBackend: quitStopsBackendWork,
+  pages: () => (quitInProgress ? [] : allPreviewGuests()),
+  prompts: dialog,
+  quit: () => app.quit(),
+  // A tray quit with live work still needs the ordinary visible confirmation.
+  restoreFromTray: () => {
+    if (minimizeToTray.status().available) {
+      minimizeToTray.restore()
+    }
+  },
+  showMainWindow,
+  unhide: () => app.show?.(),
+  windows: () => [focusedAppWindow(), ...BrowserWindow.getAllWindows()].filter(window => window !== null),
+  // A hidden aux window must never parent the quit prompt: the dialog would
+  // be invisible and the held quit unanswerable (#116376 §E).
+  workWindow: () =>
+    focusedAppWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow(),
   // The per-webContents map can read empty at quit time even though a turn
   // is live (a stream can reload its webContents mid-turn, dropping the entry
   // before the guard runs), so merge in the cache across every window.
-  const work = mergeActiveWork([...activeWorkByWebContents.values(), activeWorkCache.current()])
-
-  const prompt = quitPromptFor(work, isQuittingForHandoff, quitStopsBackendWork())
-
-  // A tray quit with live work still needs the ordinary visible confirmation.
-  if (prompt && minimizeToTray.status().available) {
-    minimizeToTray.restore()
-  }
-
-  // A hidden aux window must never parent the quit prompt: the dialog would
-  // be invisible and the held quit unanswerable (#116376 §E).
-  const parent = focusedAppWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow()
-
-  if (!prompt || !parent || parent.isDestroyed()) {
-    return false
-  }
-
-  event.preventDefault()
-  quitPromptOpen = true
-
-  void confirmQuit(prompt, parent, dialog, Boolean(work.unsavedFiles)).then(confirmed => {
-    quitPromptOpen = false
-
-    if (confirmed) {
-      quitConfirmedWithActiveWork = true
-      app.quit()
-    }
-  })
-
-  return true
-}
+  work: () => mergeActiveWork([...activeWorkByWebContents.values(), activeWorkCache.current()])
+})
 
 // Intercept the close of the LAST chat window while the window and its
 // active-work report are still alive. On Windows/Linux the primary quit
 // gesture is the title-bar close button: closing the final window destroys
 // its webContents (clearing the active-work map) BEFORE window-all-closed
-// reactively calls app.quit() — by the time before-quit runs, heldQuitForActiveWork
+// reactively calls app.quit() — by the time before-quit runs, quitHold
 // finds nothing and the app exits silently (#96139). Running the same guard
 // here, on the close event itself, catches it in time; "Quit Anyway" re-enters
 // before-quit with the latch set and falls through.
+// Browser pages count only where this close ends the app: a popped-out Browser window keeps it running.
+const endsWithChatWindow = () => browserWindows.size === 0 && quitHold.hasPages()
+
 function registerChatWindow(window: BrowserWindow) {
   chatWindows.add(window)
   window.on('close', (event: Electron.Event) => {
@@ -16635,11 +16544,11 @@ function registerChatWindow(window: BrowserWindow) {
 
     const work = mergeActiveWork(activeWorkByWebContents.values())
 
-    if (!shouldGuardWindowClose(work, isQuittingForHandoff, IS_MAC, hasOtherChatWindows(window))) {
+    if (!shouldGuardWindowClose({ ...work, unsavedPages: endsWithChatWindow() ? [''] : [] }, isQuittingForHandoff, IS_MAC, hasOtherChatWindows(window))) {
       return
     }
 
-    heldQuitForActiveWork(event)
+    quitHold.hold(event)
   })
   window.once('closed', () => {
     chatWindows.delete(window)
@@ -16670,7 +16579,7 @@ app.on('before-quit', event => {
   // Runs ahead of every teardown below, so "Keep Running" leaves the app
   // exactly as it was: a held quit is not a quit in progress, and the
   // overlay-suppression latch must not leak into the next close (#130810).
-  if (heldQuitForActiveWork(event)) {
+  if (quitHold.hold(event)) {
     appQuitting = false
     quitInProgress = false
 

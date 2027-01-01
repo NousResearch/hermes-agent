@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Callable, Literal
 from urllib.parse import urlsplit
 
 from hermes_cli.gateway_lock_repair import decided, holding, lock_decision
+from hermes_cli.gateway_runtime_presocket import presocket_owner, unload_login_job
 
 if TYPE_CHECKING:
     from gateway.runtime_contract import RuntimeState
@@ -295,8 +296,13 @@ def _served_by_multiplexer(home: Path, *, timeout: float) -> GatewayDiscovery | 
         if host_serves_named_profile(root, home) is False:
             return None
         return named
-    except (FileNotFoundError, ConnectionRefusedError, TimeoutError, DiscoveryError,
-            OSError, ValueError, TypeError):
+    except (FileNotFoundError, ConnectionRefusedError):
+        # No socket: a multiplexer that is down or still booting, or one too old to have a socket.
+        from hermes_cli.gateway_runtime_multiplex import implied_host_root
+        if presocket_owner(root) is None or implied_host_root(home) is None:
+            return None
+        return GatewayDiscovery("incompatible", reason_code="runtime_protocol")
+    except (TimeoutError, DiscoveryError, OSError, ValueError, TypeError):
         return None
     result = _endpoint(payload, home, control_home=root)
     if result.state == "inaccessible" and result.reason_code == "profile_mismatch":
@@ -355,9 +361,12 @@ def _refused(home: Path, *, windows: bool = _NATIVE_WINDOWS) -> GatewayDiscovery
 
 def _missing_owner_verdict(home: Path, *, repair: bool | None = None) -> GatewayDiscovery:
     """Discovery's verdict when no control socket answers for *home*: its lock state, plus the
-    repair for a lock another user left behind. The control socket's ``resolve-profile`` verb
+    repair for a lock another user left behind. A lock held by a gateway too old to have a socket is
+    ``incompatible``, not a start to wait for. The control socket's ``resolve-profile`` verb
     answers an unserved secondary with this same verdict."""
     state = _owner_state(home, decided(home, repair))
+    if state == "starting" and presocket_owner(home) is not None:
+        return GatewayDiscovery("incompatible", reason_code="runtime_protocol")
     if state == "inaccessible" and os.name != "nt":
         from gateway.runtime_ownership import unreadable_lock_recovery
         if detail := unreadable_lock_recovery(home / "gateway.lock"):
@@ -432,14 +441,23 @@ def _update_fenced(homes) -> bool:
     return False
 
 
-def _fenced_verdict(home: Path, timeout: float) -> GatewayDiscovery:
-    """What ensure answers while an update owns the install. The update's own drain
-    (``pause-for-update``) is a restart's after-turn wait whose owner may hold a turn parked on
-    approval/clarify, so it is handed out for clients to answer it (#139041). Discovery only:
-    nothing is started or replaced while fenced, and any other owner state stays ``update_paused``."""
+def _fenced_verdict(home: Path, timeout: float, *, elsewhere: bool) -> GatewayDiscovery:
+    """What ensure answers while an update owns the install: the owner the update is waiting for,
+    which still runs its turns and may hold one parked on approval/clarify (#139041), else
+    ``update_paused``. That owner is in a restart wait whether it says so (``draining``) or keeps
+    serving as ``ready`` until it is idle, which only the update's pause record tells apart from an
+    owner running while files move (#159338). Discovery only: nothing is started or replaced.
+    *elsewhere*: a plugin runs the profile elsewhere, so a local owner is never handed out."""
+    if elsewhere:
+        return GatewayDiscovery("draining", reason_code="update_paused")
     observed = discover_gateway_endpoint(home, timeout=timeout)
     if observed.state == "draining" and attachable(observed):
         return observed
+    if observed.state == "ready" and observed.endpoint is not None:
+        from gateway.drain_control import RESTART_WAIT_REASON
+        from hermes_cli.update_pause_record import waiting_for_gateway
+        if waiting_for_gateway(control_home_for(home, observed.endpoint)):
+            return GatewayDiscovery("draining", observed.endpoint, reason_code=RESTART_WAIT_REASON)
     return GatewayDiscovery("draining", reason_code="update_paused")
 
 
@@ -583,9 +601,10 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
     Never installs anything. The one owner it replaces is a gateway an older Hermes left running on
     this install's own home (``incompatible``/``runtime_protocol``, the upgrade case): it is stopped
     the way ``hermes gateway stop`` stops it, once, and the current one started like any absent
-    owner. Another install's or a newer Hermes's gateway stays refused, with the reason in ``detail``
-    (``hermes_cli.gateway_runtime_replace``). A profile a plugin runs elsewhere is never started or
-    attached to (``inaccessible``/``profile_runs_elsewhere``, the profile and plugin in ``detail``).
+    owner, as a full gateway like the one it replaces. One that is working, another install's or a newer
+    Hermes's gateway stays refused, with the reason in ``detail`` (``hermes_cli.gateway_runtime_replace``).
+    A profile a plugin runs elsewhere is never started or attached to
+    (``inaccessible``/``profile_runs_elsewhere``, the profile and plugin in ``detail``).
 
     A successful service command or Popen is not session readiness. After an
     owner/start request is observed this invocation never launches another.
@@ -626,7 +645,8 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
         while True:
             # The install-root marker also covers profiles.
             if _update_fenced({home, get_process_hermes_home(), get_default_hermes_root()}):
-                return _fenced_verdict(home, remaining(deadline))
+                elsewhere = run_elsewhere_verdict(profile_home) or run_elsewhere_verdict(home)
+                return _fenced_verdict(home, remaining(deadline), elsewhere=elsewhere is not None)
             # Sampled before every probe, for the starts this call awaits (``waiting``: one it saw
             # pending, joined or started, multiplexer root included), so a probe that spent its whole
             # budget on a starved owner is still followed by a progress verdict. An owner never seen
@@ -645,6 +665,8 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
             if observed.reason_code == "control_timeout":
                 continue  # the probe used its whole budget; the next one raises unless extended
             if observed.state == "draining" and observed.reason_code in _RETIRING:
+                # An older gateway ran everything: its bots and cron must not end with it.
+                sessions_only &= observed.reason_code != "replaced"
                 retiring, requested, child = True, False, None
                 waiting.clear()
                 time.sleep(min(0.1, remaining(deadline)))
@@ -694,6 +716,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
                     start_existing_gateway_service(service, deadline=deadline)
                 else:
                     from hermes_cli.gateway_runtime_start import spawn_unmanaged_gateway, stdio_log_size
+                    unload_login_job(target, deadline=deadline)
                     child_home, child_offset = target, stdio_log_size(target)
                     child = spawn_unmanaged_gateway(target, deadline=deadline, idle_exit=idle_exit,
                                                     **_spawn_mode(sessions_only))

@@ -6,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { NotificationStack, ToastAskButton } from '@/components/notifications'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $hermesQuestions, $onlyAgent } from '@/store/ask-hermes'
-import { $billingBlock } from '@/store/billing-block'
+import { $billingBlocks, setBillingBlock } from '@/store/billing-block'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
@@ -56,7 +56,7 @@ afterEach(() => {
   cleanup()
   clearNotifications()
   $hermesQuestions.set([])
-  $billingBlock.set(null)
+  $billingBlocks.set({})
   $providerAuthHealth.set(EMPTY_PROVIDER_AUTH_HEALTH_STATE)
   $visitorAccess.set(access)
   $desktopOnboarding.set(ready)
@@ -110,7 +110,7 @@ describe('stays away when it cannot help', () => {
 
   it.each<[string, () => void]>([
     ['the connection is down', () => $gatewayState.set('closed')],
-    ['the agent is out of credits', () => $billingBlock.set({ at: 1, block: {} as never, sessionId: 's' })],
+    ['the agent is out of credits', () => void setBillingBlock('s', { provider: 'nous' } as never)],
     [
       "the agent's sign-in has expired",
       () => {
@@ -127,6 +127,16 @@ describe('stays away when it cannot help', () => {
     expect(button()).not.toBeNull()
     act(change)
     expect(button()).toBeNull()
+  })
+
+  it('but not while only another agent, or the same name on another machine, is out of credits', () => {
+    notifyError(new Error('It broke'), 'Failed')
+    show()
+    act(() => {
+      setBillingBlock('s', { provider: 'nous' } as never, { profile: 'scout' })
+      setBillingBlock('t', { provider: 'nous' } as never, { connectionId: 'studio' })
+    })
+    expect(button()).not.toBeNull()
   })
 
   it('while the machine the error came from is out of reach', () => {

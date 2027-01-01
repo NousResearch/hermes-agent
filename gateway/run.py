@@ -1937,6 +1937,7 @@ from gateway.session import (
 # DeliveryRouter's private-chat reply-anchor requirement. Compute the routed metadata ONCE so both the text
 # send (via DeliveryRouter) and the media send agree.
 from gateway.delivery import DeliveryRouter
+from gateway.telegram_identity import conversation_key
 from gateway.turn_lease import SessionTurnLeaseRegistry
 from gateway.session_state import SessionState, legacy_dict_property
 from gateway.authz_mixin import GatewayAuthorizationMixin
@@ -2052,17 +2053,18 @@ def _resolve_runtime_agent_kwargs(target_model: Optional[str] = None) -> dict:
     ``resolve_runtime_provider()`` may fall back to env vars; behavioral config is config.yaml only.
     An ``AuthError`` from the primary walks the configured fallback chain through the shared
     ``resolve_runtime_with_fallback`` (the gateway keeps no resolver loop of its own). ``target_model``: a provider-less override's."""
-    from hermes_cli.runtime_provider import (
-        resolve_runtime_with_fallback, format_runtime_provider_error, _get_model_config)
+    from hermes_cli.model_switch_providers import default_alias_request
+    from hermes_cli.runtime_provider import _get_model_config, format_runtime_provider_error, resolve_runtime_with_fallback
 
-    # Capture primary provider/model from config before the try block so we
-    # can include it in the fallback notice if the primary fails (#74349).
+    # A ``model.default`` alias runs its own model, endpoint and key; an explicit *target_model* is never one.
+    config = _load_gateway_config()
+    alias = (not target_model and default_alias_request(config)) or {}
+    # The primary the fallback notice names if it fails (#74349).
     _model_cfg = _get_model_config()
-    _primary_model = (target_model or _model_cfg.get("default") or "").strip()
-    _primary_provider = (_model_cfg.get("provider") or "").strip()
-
+    _primary_model = (target_model or alias.get("target_model") or _model_cfg.get("default") or "").strip()
+    _primary_provider = (alias.get("requested") or _model_cfg.get("provider") or "").strip()
     try:
-        runtime, fallback_entry = resolve_runtime_with_fallback(_load_gateway_config(), target_model=_primary_model or None)
+        runtime, fallback_entry = resolve_runtime_with_fallback(config, **(alias or {"target_model": _primary_model or None}))
     except Exception as exc:
         raise RuntimeError(format_runtime_provider_error(exc)) from exc
 
@@ -2077,16 +2079,14 @@ def _resolve_runtime_agent_kwargs(target_model: Optional[str] = None) -> dict:
                     fallback_entry.get("model") or "default")}
 
     capabilities = runtime.get("capabilities")
-    capabilities = (
-        {k: v for k, v in capabilities.items() if isinstance(k, str) and isinstance(v, bool)}
-        if isinstance(capabilities, dict) else {})
-
-    return {**_runtime_agent_kwargs(runtime), "capabilities": capabilities}
+    capabilities = ({k: v for k, v in capabilities.items() if isinstance(k, str) and isinstance(v, bool)}
+                    if isinstance(capabilities, dict) else {})
+    return {**_runtime_agent_kwargs(runtime), "capabilities": capabilities, **({"model": _primary_model} if alias else {})}
 
 
 def _runtime_agent_kwargs(runtime: dict) -> dict:
-    """AIAgent constructor kwargs shared by every runtime-provider resolution.
-    ``request_overrides`` passes through as resolved so the provider's request body reaches each turn."""
+    """AIAgent constructor kwargs shared by every runtime-provider resolution (``request_overrides`` as resolved)."""
+    from hermes_cli.runtime_provider_custom import runtime_credential_source
     return {
         "api_key": runtime.get("api_key"),
         "base_url": runtime.get("base_url"),
@@ -2095,7 +2095,7 @@ def _runtime_agent_kwargs(runtime: dict) -> dict:
         "api_mode": runtime.get("api_mode"),
         "command": runtime.get("command"),
         "args": list(runtime.get("args") or []),
-        "credential_pool": runtime.get("credential_pool"),
+        "credential_pool": runtime.get("credential_pool"), "credential_source": runtime_credential_source(runtime),
         "request_overrides": runtime.get("request_overrides")}
 
 
@@ -2130,9 +2130,8 @@ def _resolve_gateway_model_context(
     def _read_config() -> None:
         nonlocal config_context_length, provider, base_url, custom_providers
         nonlocal configured_model, configured_provider, configured_base_url
-        data = _load_gateway_config()
-        if not data:
-            return
+        from hermes_cli.model_switch_providers import expand_default_alias
+        data = expand_default_alias(_load_gateway_config())
         model_cfg = data.get("model", {})
         if isinstance(model_cfg, dict):
             configured_model = model_cfg.get("default") or model_cfg.get("model")
@@ -2149,7 +2148,7 @@ def _resolve_gateway_model_context(
             custom_providers = data.get("custom_providers")
 
     def _read_runtime() -> None:
-        nonlocal provider, base_url, api_key
+        nonlocal provider, base_url, api_key, resolved_model
         if route and (route.get("base_url") or route.get("_runtime_resolved")):
             # A session route with its own endpoint (a /model switch), or provider-specific runtime
             # already resolved by the caller, replaces the default runtime read. A persisted route
@@ -2162,6 +2161,7 @@ def _resolve_gateway_model_context(
         provider = runtime.get("provider") or provider
         base_url = runtime.get("base_url") or base_url
         api_key = runtime.get("api_key")
+        resolved_model = model or ("_fallback_notice" not in runtime and runtime.get("model")) or resolved_model  # default alias
 
     def _pin_still_applies() -> bool:
         # Drop a configured context_length pin when the effective route no longer matches (or on error).
@@ -2279,31 +2279,6 @@ def _build_media_placeholder(event) -> str:
         location = url if to_agent_visible_cache_path(url, host_spill=os.path.isabs(url)) else "unavailable in this sandbox"
         parts.append(f"[User sent {kind}: {location}]")
     return "\n".join(parts)
-
-
-def _build_document_context_note(
-    display_name: str, agent_path: str | None, mtype: str, *, content_inlined: bool = True) -> str:
-    """Context note prepended to a user turn when they attach a document.
-    ``content_inlined=False`` = cached without content, so tell the agent to read it. Binary docs must
-    say *extract* the text; "ask the user" made it punt."""
-    if agent_path is None:
-        inline = " Its content has been included below." if content_inlined else ""
-        return f"[The user sent a document: '{display_name}'. File unavailable in this sandbox.{inline}]"
-    if mtype.startswith("text/") and content_inlined:
-        return (
-            f"[The user sent a text document: '{display_name}'. Its content has been included below. "
-            f"The file is also saved at: {agent_path}]")
-    if mtype.startswith("text/"):
-        return (
-            f"[The user sent a text document: '{display_name}'. It is saved at: {agent_path}. "
-            f"Its content is not inlined here. Read the cached file yourself before answering "
-            f"when the user's request involves its contents.]")
-    return (
-        f"[The user sent a document: '{display_name}'. It is saved at: {agent_path}. "
-        f"Its text is not inlined here (it's a binary format such as PDF or DOCX). "
-        f"To read it, extract the document's text yourself — for example with the "
-        f"terminal tool or the pdf skill's OCR support — before answering, instead "
-        f"of asking the user to paste the contents.]")
 
 
 def _format_duration(seconds: float) -> str:
@@ -3290,9 +3265,8 @@ class GatewayRunner(
                 except Exception:
                     _profile = None
         from gateway.session_dm_threads import dm_thread_key_source, telegram_extra_for
-        return build_session_key(dm_thread_key_source(source, telegram_extra_for(source, config), self._sync_session_db),
-            group_sessions_per_user=getattr(config, "group_sessions_per_user", True),
-            thread_sessions_per_user=getattr(config, "thread_sessions_per_user", False), profile=_profile)
+        return conversation_key(dm_thread_key_source(source, telegram_extra_for(source, config), self._sync_session_db), (), lambda src: build_session_key(
+            src, getattr(config, "group_sessions_per_user", True), getattr(config, "thread_sessions_per_user", False), _profile))
 
     # Telegram General topic in forum-enabled private chats: clients omit message_thread_id or send "1"; both = root.
     _TELEGRAM_GENERAL_TOPIC_IDS = frozenset({"", "1"})
@@ -4516,12 +4490,12 @@ def _owner_is_standalone() -> bool:
     is treated as a multiplexer, which keeps the second-gateway refusal as the default.
     """
     try:
-        from gateway.host_attach import host_gateway, profile_name_for_home, request_serve_profile
+        from gateway import host_attach
 
-        owner = host_gateway()
+        owner = host_attach.host_gateway(wait_for_channel=host_attach.ATTACH_CHANNEL_WAIT_S)
         if owner is None or owner.pid == os.getpid():
             return False
-        answered = request_serve_profile(profile_name_for_home(get_hermes_home()), owner=owner)
+        answered = host_attach.request_serve_profile(host_attach.profile_name_for_home(get_hermes_home()), owner=owner)
         return bool(answered is not None and answered.standalone)
     except Exception:
         logger.debug("standalone-owner probe failed; keeping the second-gateway refusal",

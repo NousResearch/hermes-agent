@@ -321,6 +321,47 @@ class TestSegmentBreakOnToolBoundary:
         assert sent_texts == ["Checking.", "All done.\n\nBye"]
 
     @pytest.mark.asyncio
+    async def test_post_tool_previews_have_no_leading_blank_lines(self):
+        """The same while the answer is still being written: the first preview and the edit
+        after it keep the paragraph spacing, and so does the authoritative final that replaces
+        the streamed text at the end (here with a footer the stream never carried)."""
+        adapter = MagicMock()
+        adapter.send = AsyncMock(side_effect=[
+            SimpleNamespace(success=True, message_id=f"msg_{i}") for i in range(3)
+        ])
+        adapter.edit_message = AsyncMock(return_value=SimpleNamespace(success=True))
+        adapter.MAX_MESSAGE_LENGTH = 4096
+
+        config = StreamConsumerConfig(edit_interval=0.01, buffer_threshold=5, cursor="")
+        consumer = GatewayStreamConsumer(adapter, "chat_123", config)
+
+        async def until(condition):
+            async with asyncio.timeout(5):
+                while not condition():
+                    await asyncio.sleep(0.01)
+
+        def texts(call):
+            return [c.kwargs["content"] for c in call.call_args_list]
+
+        running = asyncio.create_task(consumer.run())
+        consumer.on_delta("Checking.")
+        consumer.on_delta(None)  # tool boundary
+        consumer.on_delta("\n\n")
+        consumer.on_delta("\n\nAll done.")
+        await until(lambda: len(texts(adapter.send)) == 2)
+        assert texts(adapter.send) == ["Checking.", "All done."]
+
+        edits = len(texts(adapter.edit_message))
+        consumer.on_delta("\n\nBye")
+        await until(lambda: len(texts(adapter.edit_message)) > edits)
+        assert texts(adapter.edit_message)[edits:] == ["All done.\n\nBye"]
+
+        consumer.finish("All done.\n\nBye\n\n1 file changed")
+        await running
+        assert texts(adapter.edit_message)[-1] == "All done.\n\nBye\n\n1 file changed"
+        assert len(texts(adapter.send)) == 2
+
+    @pytest.mark.asyncio
     async def test_segment_break_clears_failed_edit_fallback_state(self):
         """A tool boundary after edit failure must flush the undelivered tail
         without duplicating the prefix the user already saw (#8124)."""

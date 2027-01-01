@@ -19,12 +19,12 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
-from urllib.parse import urlsplit
 
 from browser.supervisor_dialogs import (
     DEFAULT_DIALOG_POLICY, DEFAULT_DIALOG_TIMEOUT_S, RECENT_DIALOGS_MAX, _VALID_POLICIES, DialogRecord,
     DialogSupervisionMixin, PendingDialog,
 )
+from browser.supervisor_frame_discovery import FrameAttacher
 from browser.supervisor_frames import FrameInfo, FrameTrackingMixin
 from hermes_constants import hermes_home_key
 
@@ -70,17 +70,6 @@ def _schedule(coro, loop, *, timeout: float):
     return fut.result(timeout=timeout)
 
 
-def _frame_in_tree(tree: dict[str, Any], frame_id: str) -> Optional[dict[str, Any]]:
-    """The raw ``Page.getFrameTree`` node for ``frame_id`` at any depth, or None."""
-    frame = tree.get("frame") or {}
-    if frame.get("id") == frame_id:
-        return frame
-    for child in tree.get("childFrames") or []:
-        if (found := _frame_in_tree(child, frame_id)) is not None:
-            return found
-    return None
-
-
 def _touch_activity(task_id: str) -> None:
     """Refresh the idle reaper's clock while a browser TOOL holds ``task_id``'s supervisor. A standalone
     ``browser.cdp_url`` supervisor has no session record, so this is the only activity mark keeping the
@@ -92,15 +81,6 @@ def _touch_activity(task_id: str) -> None:
         session_lifecycle.update_session_activity(task_id)
     except Exception:  # health: allow BLE001 -- an activity mark must never break a browser call
         logger.debug("CDP supervisor: activity mark for %s failed", task_id)
-
-
-def _origin_of(url: str) -> str:
-    """``scheme://host:port`` of ``url`` ("" when it carries no host)."""
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return ""
-    return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
 
 
 def _fail(error: str, *, code: str = "") -> dict[str, Any]:
@@ -522,165 +502,8 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             self._probing_targets.pop(target_id, None)
 
     def attach_frame(self, frame_id: str, *, timeout: float = 10.0) -> Optional[dict[str, Any]]:
-        """Discover and attach the target holding ``frame_id`` when it is not one the supervisor tracks:
-        the initial attach picks the FIRST page target, so a frame in a second tab is unknown (#179925).
-        An OOPIF's frame id IS its iframe target id, so that target is attached directly and its child
-        session recorded for ``browser_cdp(frame_id=...)`` routing; an other-frame is located in a page's
-        frame tree (no dedicated session) and returned without one. None when no open target holds it."""
-        loop = self._loop
-        if loop is None or not loop.is_running():
-            return None
-
-        async def _lookup() -> Optional[dict[str, Any]]:
-            targets = (await self._cdp("Target.getTargets", timeout=timeout)).get("result", {}).get("targetInfos", [])
-
-            page_targets = [t for t in targets if t.get("type") == "page"]
-            page_ids = {t["targetId"] for t in page_targets}
-            iframe_ids = {t["targetId"] for t in targets if t.get("type") == "iframe"}
-
-            async def _parent_of(session_id: str) -> Optional[str]:
-                """``frameTree.frame.parentId`` on an attached session; None when that probe fails."""
-                try:
-                    tree = (await self._cdp("Page.getFrameTree", session_id=session_id, timeout=timeout)).get(
-                        "result", {}).get("frameTree") or {}
-                except Exception:  # health: allow BLE001 -- a probe must never discard the attached OOPIF
-                    return None
-                return str((tree.get("frame") or {}).get("parentId") or "") or None
-
-            async def _parent_of_iframe(target_id: str) -> Optional[str]:
-                """Walk up through a nested OOPIF: reuse the session we already hold (or the parent we
-                already know); only an untracked one is attached to read its own parentId and released.
-                A probe's attach/detach events must never rewrite the frame we track (see
-                ``_probing_targets``)."""
-                with self._state_lock:
-                    tracked = self._frames.get(target_id)
-                if tracked is not None and tracked.cdp_session_id:
-                    if parent := await _parent_of(tracked.cdp_session_id):
-                        return parent
-                if tracked is not None and tracked.parent_frame_id:
-                    return tracked.parent_frame_id
-                probe = None
-                try:
-                    self._hold_probe(target_id)
-                    attach = await self._cdp("Target.attachToTarget", {"targetId": target_id, "flatten": True},
-                                             timeout=timeout)
-                    probe = attach["result"]["sessionId"]
-                    return await _parent_of(probe)
-                except Exception:  # health: allow BLE001 -- a probe must never discard the attached OOPIF
-                    return None
-                finally:
-                    if probe:
-                        try:
-                            await self._cdp("Target.detachFromTarget", {"sessionId": probe}, timeout=timeout)
-                        except Exception:  # health: allow BLE001 -- releasing a probe is best effort
-                            logger.debug("CDP supervisor %s: probe detach failed", self.task_id)
-                    self._release_probe(target_id)
-
-            async def _probe_page_for(parent_frame_id: str) -> Optional[str]:
-                """The page target holding a non-OOPIF frame id (probe only: every attach is released)."""
-                for page in page_targets:
-                    probe = None
-                    try:
-                        attach = await self._cdp("Target.attachToTarget", {"targetId": page["targetId"], "flatten": True},
-                                                 timeout=timeout)
-                        probe = attach["result"]["sessionId"]
-                        tree = (await self._cdp("Page.getFrameTree", session_id=probe, timeout=timeout)).get(
-                            "result", {}).get("frameTree") or {}
-                        if _frame_in_tree(tree, parent_frame_id) is not None:
-                            return page["targetId"]
-                    except Exception:  # health: allow BLE001 -- a closing unrelated tab must not fail the lookup
-                        continue
-                    finally:
-                        if probe:
-                            try:
-                                await self._cdp("Target.detachFromTarget", {"sessionId": probe}, timeout=timeout)
-                            except Exception:  # health: allow BLE001 -- releasing a probe is best effort
-                                logger.debug("CDP supervisor %s: probe detach failed", self.task_id)
-                return None
-
-            async def _owner_of(session_id: str) -> Optional[str]:
-                """The page target owning the OOPIF attached as ``session_id``. Chromium's page frame trees
-                skip OOPIF children, so the OOPIF's OWN tree gives the parent: a page's main frame id IS its
-                target id (returned with no extra attach), a nested OOPIF is walked up, and a same-origin
-                child frame is located by probing page frame trees."""
-                parent = await _parent_of(session_id)
-                seen: set[str] = set()
-                while parent and parent not in seen:
-                    seen.add(parent)
-                    if parent in page_ids:
-                        return parent
-                    if parent in iframe_ids:
-                        parent = await _parent_of_iframe(parent)
-                        continue
-                    return await _probe_page_for(parent)
-                return None
-
-            if (iframe := next((t for t in targets if t.get("targetId") == frame_id and t.get("type") == "iframe"),
-                               None)) is not None:
-                with self._state_lock:
-                    old = self._frames.get(frame_id)
-                # Chrome emits Target.attachedToTarget for this target BEFORE the call's reply: hold
-                # the probe guard so that event cannot record a stub frame while _owner_of yields.
-                self._hold_probe(frame_id)
-                try:
-                    attach = await self._cdp("Target.attachToTarget", {"targetId": frame_id, "flatten": True},
-                                             timeout=timeout)
-                finally:
-                    self._release_probe(frame_id)
-                sid = attach["result"]["sessionId"]
-                with self._state_lock:
-                    fresh = self._frames.get(frame_id)  # an already-tracked version, when one exists
-                # The iframe may have navigated while detached: prefer the target's current URL.
-                frame_url = str(iframe.get("url") or "") or getattr(fresh, "url", "") or getattr(old, "url", "")
-                known_origin = getattr(old, "origin", "")
-                moved_origin = _origin_of(frame_url)
-                frame = FrameInfo(
-                    frame_id=frame_id,
-                    url=frame_url,
-                    # keep the tracked origin unless that URL moved the frame to another site
-                    origin=(moved_origin if moved_origin and moved_origin != known_origin else known_origin)
-                    or getattr(fresh, "origin", ""),
-                    parent_frame_id=getattr(old, "parent_frame_id", None) or getattr(fresh, "parent_frame_id", None),
-                    is_oopif=True, cdp_session_id=sid,
-                    name=getattr(old, "name", "") or str(iframe.get("title") or ""),
-                    page_target_id=await _owner_of(sid) or getattr(old, "page_target_id", None),
-                )
-                self._set_frame(frame)
-                # Page domains enable nested auto-attach: a nested OOPIF attached on this session must
-                # inherit this frame's owner, so the frame is recorded before the attach is enabled.
-                await self._enable_page_domains(sid, timeout=timeout)
-                await self._install_dialog_bridge(sid)
-                return frame.to_dict()
-            for target in page_targets:
-                probe = None
-                try:
-                    attach = await self._cdp("Target.attachToTarget", {"targetId": target["targetId"], "flatten": True},
-                                             timeout=timeout)
-                    probe = attach["result"]["sessionId"]
-                    tree = (await self._cdp("Page.getFrameTree", session_id=probe, timeout=timeout)).get(
-                        "result", {}).get("frameTree") or {}
-                    frame = _frame_in_tree(tree, frame_id)
-                except Exception:  # health: allow BLE001 -- a closing unrelated tab must not fail the lookup
-                    continue
-                finally:  # a probe only: the page the supervisor drives stays the one it already had
-                    if probe:
-                        try:
-                            await self._cdp("Target.detachFromTarget", {"sessionId": probe}, timeout=timeout)
-                        except Exception:  # health: allow BLE001 -- releasing a probe is best effort
-                            logger.debug("CDP supervisor %s: probe detach failed", self.task_id)
-                if frame is None:
-                    continue
-                return {"frame_id": frame_id, "url": str(frame.get("url") or ""),
-                        "origin": str(frame.get("securityOrigin") or frame.get("origin") or ""), "is_oopif": False,
-                        "page_target_id": target["targetId"]}
-            return None
-
-        try:
-            return _schedule(_lookup(), loop, timeout=timeout + 1)
-        except Exception as exc:  # health: allow BLE001 -- discovery is best effort; the caller refuses
-            logger.debug("CDP supervisor %s: frame lookup for %s failed: %s", self.task_id, frame_id,
-                         _redact_cdp_error_text(exc))
-            return None
+        """Attach the target holding ``frame_id``: any open tab, incl. a nested OOPIF (``FrameAttacher``)."""
+        return FrameAttacher(self).attach_frame(frame_id, timeout=timeout)
 
     # ── Supervisor loop internals ────────────────────────────────────────────
 

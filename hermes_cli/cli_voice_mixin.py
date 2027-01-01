@@ -260,8 +260,6 @@ class CLIVoiceMixin:
             if rec is None:
                 return
             wav_path = rec.stop()
-            if self._voice_call_ended(call):
-                return
             # Audio cue: double beep after stream stopped (no CoreAudio conflict)
             self._voice_beep(frequency=660, count=2)
             if wav_path is None:
@@ -274,7 +272,10 @@ class CLIVoiceMixin:
             else:
                 _cprint(f"{_DIM}{t('cli.voice.transcribing')}{_RST}")
             from speech.voice_mode_transcript import is_voice_stop_phrase
-            from speech.voice.mode import transcribe_recording
+            from speech.voice.mode import discard_recording, transcribe_recording
+            if self._voice_call_ended(call):  # right before the upload: the beep above takes a while
+                discard_recording(wav_path)
+                return
             result = transcribe_recording(wav_path, model=stt_model, hands_free=hands_free)
             if self._voice_call_ended(call):
                 return

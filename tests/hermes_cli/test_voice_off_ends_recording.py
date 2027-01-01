@@ -130,18 +130,26 @@ def _tui_take(monkeypatch, take, transcribe, submitted, wav):
         monkeypatch.setattr("speech.voice.mode.transcribe_recording", transcribe_then_off)
         server._full_duplex_listener(server._fd_gen, {"session": None, "sid": "s", "transport": None, "turn": None})
         return
-    monkeypatch.setattr(voice, "_play_beep", lambda **_kw: None)
+    before_upload = take == "tui, off before the upload"
+    # Voice off stops the loop, which beeps too: by then there is nothing left to switch off.
+    monkeypatch.setattr(voice, "_play_beep",
+                        lambda frequency, **_kw: toggle("off") if before_upload and frequency == 660 else None)
     monkeypatch.setattr(voice, "_continuous_recorder", _Recorder(wav))
     monkeypatch.setattr(voice, "transcribe_recording", transcribe_then_off)
-    for action in ("start", "stop"):
+    for action in ("start",) if before_upload else ("start", "stop"):
         server.handle_request({"id": "v", "method": "voice.record", "params": {"action": action, "session_id": "s"}})
+    if before_upload:
+        voice._continuous_on_silence()
     assert idle.wait(10)
 
 
 @pytest.mark.parametrize("on_again", [False, True])
-@pytest.mark.parametrize("take", ["dictated", "spoken over the reply", "tui dictated", "tui spoken over the reply"])
+@pytest.mark.parametrize("take", ["dictated", "dictated, off before the upload", "spoken over the reply", "tui dictated",
+                                  "tui, off before the upload", "tui spoken over the reply"])
 def test_a_take_being_transcribed_when_voice_goes_off_is_not_submitted(cli, monkeypatch, tmp_path, take, on_again):
     def transcribe(off, on):
+        if "before the upload" in take:
+            submitted.append("uploaded")
         off()
         if on_again:
             on()
@@ -155,7 +163,9 @@ def test_a_take_being_transcribed_when_voice_goes_off_is_not_submitted(cli, monk
     else:
         monkeypatch.setattr("speech.voice.mode.transcribe_recording",
                             lambda *_a, **_kw: transcribe(cli._disable_voice_mode, lambda: _voice_on_again(cli)))
-        if take == "dictated":
+        if take.startswith("dictated"):
+            if "before the upload" in take:
+                monkeypatch.setattr(cli, "_voice_beep", lambda **_kw: cli._disable_voice_mode())
             cli._voice_recording = True
             cli._voice_stop_and_transcribe(hands_free=True)
         else:

@@ -69,7 +69,8 @@ const VIEW_PENDING_DELAY_MS = 1000
 /** Views that never send `ui/notifications/initialized` still get their data. */
 const INITIALIZED_GRACE_MS = 500
 
-/** CSP has no say over WebRTC, whose ICE servers are any host the page names. */
+/** CSP has no say over WebRTC, whose ICE servers are any host the page names. This removes it from the view
+ *  itself; a `srcdoc` frame the view nests still has it, and can send what this server sent or the user typed. */
 const NO_WEBRTC =
   '<script>for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection"]) ' +
   'Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false })</script>'

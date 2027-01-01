@@ -91,6 +91,32 @@ Examples:
 
 `--forever` drops the backstop budget for that loop: it runs until the agent says `LOOP_COMPLETE`, an `--until` condition is met, or you stop it. `--times N` still caps a `--forever` loop if you give both.
 
+## Pacing a loop
+
+**`--delay`** holds the first wakeup. Bare `--delay` is the same as `--later` (one interval out); with a
+value the first fire is that far away — a duration (`--delay 3h`) or a clock time (`--delay 22:00`,
+today or tomorrow, whichever comes first). Later wakeups follow the normal cadence; the delay only moves
+the first one.
+
+```
+/loop 30m check the deploy --delay 3h      # first look three hours from now
+/loop 30m check the deploy --delay 22:00   # first look at 22:00
+```
+
+**`--grace`** makes the loop yield to you. When a due tick comes up and a human message landed inside
+the grace window just before it, the wakeup is pushed to `message + wait` instead of firing — the loop
+waits for you to finish, then resumes on the same cadence.
+
+| Form | Window |
+|---|---|
+| `--grace` (bare) | The whole wait — any message since the last tick restarts it. |
+| `--grace 15m` | Only messages in the last 15 minutes before the due time. |
+| no `--grace` | Off — the tick fires on schedule, as without the flag. |
+
+Grace never cancels a tick, it only defers it (and it never defers past one full wait, so a chatty
+window cannot starve the loop forever). `/loop now` ignores it for one tick: the next wakeup fires
+immediately and the cadence re-anchors from there.
+
 ## Commands
 
 | Command | What it does |
@@ -101,6 +127,12 @@ Examples:
 | `/loop resume` | Pick it back up. In a chat with an [admin list](../messaging/index.md), a loop over a slash command is resumed only by the member who set it or by an admin. |
 | `/loop stop` (or `/loop off`) | End the loop. |
 | `/loop file <interval> [path]` | Run the loop's orders from a file, re-read **fresh on every wakeup** (see [Standing orders from a file](#standing-orders-from-a-file)). |
+| `/loop … [--grace [<duration>]] [--delay [<duration>\|HH:MM]]` | Pace the wakeups: `--grace` restarts the wait when a human message lands just before a due tick; `--delay` holds the first wakeup (see [Pacing a loop](#pacing-a-loop)). |
+| `/loop again` (or `/loop last`) | Restore the last loop set in this profile — every field, in another session too. |
+| `/loop save <name>` | Snapshot the running loop into `~/.hermes/loops/<name>.md` (see [Saved loop files](#saved-loop-files)). |
+| `/loop load <name>` (or `/loop recall <name>`) | Start a saved loop file. `/loop load` alone lists them. |
+| `/loop list` | List the saved loop files. |
+| `/loop now` (or `/loop fire`) | Fire the next wakeup immediately — even a paused loop, even inside a grace window. The cadence re-anchors from that tick. |
 
 Works on the CLI, the TUI (`hermes --tui`), the web dashboard chat, the desktop app, and every gateway platform (Telegram, Discord, Slack, WhatsApp, …). On messaging platforms the gateway fires wakeups even between your messages — the loop belongs to the chat's session, and its results arrive as ordinary replies — also when that session is open in the TUI / Desktop app, which leaves the routed wakeup to the gateway.
 
@@ -147,6 +179,36 @@ The file form arms like a heartbeat — the first wakeup comes one interval out,
 standing orders are meant to outlast a session's attention. `--times N` still caps it, and `--until`
 still applies. Status shows the file's name (`File loaded: HEARTBEAT.md`, plus `(blank — idle)` when it is
 empty), never the absolute path.
+
+## Saved loop files
+
+`/loop save <name>` snapshots the running loop — prompt, cadence and every flag — into
+`~/.hermes/loops/<name>.md`, and `/loop load <name>` starts it again later (in this session or another).
+`/loop list` shows what is saved; `/loop again` re-runs the last loop you set, saved or not.
+
+```
+/loop save deploy            # writes ~/.hermes/loops/deploy.md
+/loop list
+/loop load deploy            # starts it — live, see below
+/loop now                    # fire it right away the first time
+```
+
+The file is a small `key: value` header, a `---` line, and the orders body:
+
+```markdown
+interval: 30m
+grace: 15m
+---
+Check the deploy queue and report anything new.
+```
+
+| Key | Meaning |
+|---|---|
+| `interval` | `30m`, `1h`, … — or `self-paced` for a self-paced loop. |
+| `times`, `until`, `forever`, `later` | The loop's [stop conditions](#stop-conditions) and first-wakeup flag, as in the command. |
+| `grace`, `delay` | See [Pacing a loop](#pacing-a-loop). `grace: on` is the bare form. |
+| `live` | `true` (default): the loop's prompt is `file:<this file>` and the **body is re-read on every wakeup** — edit the file and the next tick obeys it. `false`: the body is frozen into the loop at load time. |
+| `orders` | Path to an **external** orders file instead of the body (anything `file:` accepts). |
 
 ## Heartbeats are loops now
 

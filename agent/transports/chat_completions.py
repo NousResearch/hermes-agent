@@ -17,7 +17,7 @@ from agent.reasoning_effort import (
 from agent.message_metadata import DATA_USE, MESSAGE_UID, data_use_requirement
 from agent.message_sanitization import PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason
 from session_rules.replay_blocks import without_closed_summary_reasoning
-from session_rules.turns import coalesce_tool_call_id
+from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary, coalesce_tool_call_id
 from agent.moonshot_schema import is_moonshot_model, sanitize_moonshot_tools
 from tools.schema_sanitizer import cut_required_ref_loops
 from agent.request_compat import resolve_request_compat
@@ -442,6 +442,34 @@ def _mistral_tool_id(key: str) -> str:
     return "".join(chars)
 
 
+# Content-part ``type`` -> the key that carries its payload. A tool result is a part list only when every item
+# has both, so plain data that happens to use a ``type`` field is not mistaken for one.
+_CONTENT_PART_PAYLOAD_KEYS = {
+    "text": "text", "image_url": "image_url", "input_image": "image_url", "image": "source",
+    "input_audio": "input_audio", "video_url": "video_url",
+}
+
+
+def _is_content_part_list(content: Any) -> bool:
+    return isinstance(content, list) and bool(content) and all(
+        isinstance(part, dict) and isinstance(part.get("type"), str)
+        and _CONTENT_PART_PAYLOAD_KEYS.get(part["type"]) in part
+        for part in content
+    )
+
+
+def _tool_content_needs_stringify(msg: dict[str, Any]) -> bool:
+    """True for a tool result whose content is raw data, which strict providers reject with
+    ``messages.N.content: Invalid input`` (#19814). Registry dispatch refuses such results, but a
+    ``tool_execution`` middleware can return one, and a stored one is replayed as is on resume. Content-part
+    lists (prepared screenshots, cache-marked text) and multimodal envelopes are left alone."""
+    content = msg.get("content")
+    return (
+        msg.get("role") == "tool" and content is not None and not isinstance(content, str)
+        and not _is_content_part_list(content) and not _is_multimodal_tool_result(content)
+    )
+
+
 def _sanitize_message(
     msg: Any, strip_extra_content: bool, strip_reasoning: frozenset = frozenset(),
     native_reasoning_details_type: str | None = None, *, mistral_tool_ids: bool = False,
@@ -460,6 +488,7 @@ def _sanitize_message(
     ``mistral_tool_ids`` maps the call ``id`` and the result ``tool_call_id`` through
     ``_mistral_tool_id`` from the pairing key the result writers use (``coalesce_tool_call_id``:
     ``call_id`` first, call half of a composite ``call|item`` id), so each pair stays matched.
+    A tool result holding raw data becomes JSON text (``_tool_content_needs_stringify``).
     """
     if not isinstance(msg, dict):
         return None
@@ -481,6 +510,9 @@ def _sanitize_message(
     if msg.get("role") == "tool" and "name" in msg:
         strip_keys.append("name")
     out_msg = {k: v for k, v in msg.items() if k not in strip_keys}
+    stringified = _tool_content_needs_stringify(msg)
+    if stringified:
+        out_msg["content"] = _multimodal_text_summary(msg["content"])
     remapped = False
     if mistral_tool_ids and msg.get("role") == "tool":
         result_key = coalesce_tool_call_id({"id": msg.get("tool_call_id")})
@@ -513,7 +545,7 @@ def _sanitize_message(
                     copied_tool_calls[tc_idx]["id"] = mapped
         if copied_tool_calls is not None:
             out_msg["tool_calls"] = copied_tool_calls
-    return out_msg if strip_keys or remapped or copied_tool_calls is not None else None
+    return out_msg if strip_keys or stringified or remapped or copied_tool_calls is not None else None
 
 
 def _reconcile_chat_tool_ids(sanitized_pairs, *, mistral_tool_ids: bool = False):

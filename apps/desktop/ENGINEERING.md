@@ -195,7 +195,10 @@ A unified plugin package has two halves, and each one has a single scope:
   (`installed_source`, `installed_sha`) and the app moves its copy to that commit on
   connect, hourly, and after an update (`electron/desktop-plugin-follow.ts`). It follows
   one agent (`follows` in the marker), only within the repository it was installed from,
-  and never installs or enables anything new. Every other difference is a mismatch:
+  and never installs or enables anything new. The marker names that agent from the moment
+  the page is installed together with its package there, and no pass replaces such a page
+  with a same-named package on this computer; a page installed alone names nobody and is
+  still replaced by one. Every other difference is a mismatch:
 - **A mismatch is shown, never resolved silently.** When an agent's installed package
   (its manifest's version, or the catalog commit when both name one) differs from
   the app's copy (the package marker stamps both), the plugin's detail sheet and

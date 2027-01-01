@@ -13,6 +13,7 @@ import pytest
 from hermes_cli.desktop_plugin_halves import (
     PACKAGE_MARKER,
     adopt_desktop_half,
+    materialize_desktop_half,
     reconcile_desktop_halves,
     reconcile_desktop_halves_report,
 )
@@ -113,3 +114,43 @@ def test_an_update_that_keeps_plugin_js_mtime_runs_the_new_js_not_a_relabelled_c
     assert reconcile_desktop_halves(root, app_root) == [str(copy)]
     assert (copy / "plugin.js").read_text(encoding="utf-8") == "v2"
     assert json.loads((copy / PACKAGE_MARKER).read_text(encoding="utf-8"))["version"] == "2.0.0"
+
+
+def _git_page(app_root: Path, body: str, **marker) -> Path:
+    """A page native Desktop installed from Git: its marker names its own folder as the source."""
+    copy = app_root / "xpanel"
+    copy.mkdir(parents=True)
+    (copy / "plugin.js").write_text(body, encoding="utf-8")
+    record = {"package": "xpanel", "repo": "https://example.invalid/x/xpanel", "sha": "a" * 40, "version": "2.0.0",
+              "source": str(copy), "sourceMtimeMs": 1, **marker}
+    (copy / PACKAGE_MARKER).write_text(json.dumps(record), encoding="utf-8")
+    return copy
+
+
+def test_a_page_that_follows_an_agent_on_another_machine_is_not_swapped_for_a_package_here(tmp_path):
+    root = tmp_path / "hermes"
+    app_root = root / "desktop-plugins"
+    _package(root, "1.0.0", "v1")
+    copy = _git_page(app_root, "reviewed", follows='["spark","default"]')
+
+    assert reconcile_desktop_halves_report(root, app_root) == {"touched": [], "refused": []}
+    # Decided on the marker the copy step itself reads: native Desktop may install the page while a pass runs.
+    assert materialize_desktop_half(root / "plugins" / "xpanel", app_root, "xpanel") is None
+    assert (copy / "plugin.js").read_text(encoding="utf-8") == "reviewed"
+    assert json.loads((copy / PACKAGE_MARKER).read_text(encoding="utf-8"))["follows"] == '["spark","default"]'
+
+    # The explicit pick still switches copies, and later passes keep it.
+    assert adopt_desktop_half(root, app_root, "default", "xpanel")["published"] == [str(copy)]
+    assert reconcile_desktop_halves(root, app_root) == []
+    assert (copy / "plugin.js").read_text(encoding="utf-8") == "v1"
+    assert "follows" not in json.loads((copy / PACKAGE_MARKER).read_text(encoding="utf-8"))
+
+
+def test_a_page_installed_for_no_agent_is_replaced_by_the_package_as_before(tmp_path):
+    root = tmp_path / "hermes"
+    app_root = root / "desktop-plugins"
+    _package(root, "1.0.0", "v1")
+    copy = _git_page(app_root, "page only")
+
+    assert reconcile_desktop_halves(root, app_root) == [str(copy)]
+    assert (copy / "plugin.js").read_text(encoding="utf-8") == "v1"

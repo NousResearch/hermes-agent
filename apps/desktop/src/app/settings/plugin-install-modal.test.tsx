@@ -628,11 +628,40 @@ describe('Unified package desktop half on a local backend', () => {
 
     await waitFor(() => expect(installDesktopPlugin).toHaveBeenCalled())
     expect(installCalls()[0]?.[1]).toMatchObject({ action: 'install', inspected_sha: reviewed })
+    // The agent half went onto the other machine: the page is installed as following that agent.
     expect(installDesktopPlugin).toHaveBeenCalledWith({
       identifier: 'https://github.com/example/pkg',
       force: false,
-      sha: reviewed
+      sha: reviewed,
+      follower: JSON.stringify(['', 'default'])
     })
+  })
+
+  it('names the machine the install started on when the window moves to another one meanwhile', async () => {
+    const reply = deferred<unknown>()
+    $connection.set({ mode: 'remote', connectionId: 'spark' } as NonNullable<ReturnType<typeof $connection.get>>)
+    probePluginRepo.mockResolvedValue({ ok: true, agent: true, agentName: 'pkg', desktop: true, warnings: [] })
+    requestGateway.mockImplementation(async (method, params) =>
+      method === 'plugins.manage' && params?.action === 'install' ? reply.promise : { plugins: [] }
+    )
+    installDesktopPlugin.mockResolvedValue({ ok: true, pluginName: 'pkg' })
+    vi.stubGlobal('hermesDesktop', { installDesktopPlugin, probePluginRepo, reconcileDesktopPlugins })
+    renderFlow()
+    act(() => openPluginInstallRequest({ repo: 'https://github.com/example/pkg' }))
+    expect(await screen.findByText('This package includes')).toBeTruthy()
+    await waitFor(() => expect(installButton().disabled).toBe(false))
+    fireEvent.click(installButton())
+    await waitFor(() => expect(installCalls()).toHaveLength(1))
+
+    act(() =>
+      $connection.set({ mode: 'remote', connectionId: 'other' } as NonNullable<ReturnType<typeof $connection.get>>)
+    )
+    reply.resolve({ ok: true, plugin_name: 'pkg' })
+
+    await waitFor(() => expect(installDesktopPlugin).toHaveBeenCalled())
+    expect(installDesktopPlugin).toHaveBeenCalledWith(
+      expect.objectContaining({ follower: JSON.stringify(['spark', 'default']) })
+    )
   })
 
   it('still clones the desktop half for a remote backend', async () => {
@@ -640,6 +669,7 @@ describe('Unified package desktop half on a local backend', () => {
     // the separate clone remains the only door for its desktop half.
     await installHybrid('remote')
 
+    // No agent half went in with it: the page is installed for nobody, as a page installed alone is.
     expect(installDesktopPlugin).toHaveBeenCalledWith({ identifier: 'https://github.com/example/pkg', force: false })
     expect(reconcileDesktopPlugins).not.toHaveBeenCalled()
   })

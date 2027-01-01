@@ -371,12 +371,13 @@ def _keep_current_copy(target: Path, existing: dict, marker: dict, skip: tuple[s
     return True
 
 
-def materialize_desktop_half(package_dir: Path, app_root: Path, name: str) -> Path | None:
+def materialize_desktop_half(package_dir: Path, app_root: Path, name: str, *, picked: bool = False) -> Path | None:
     """Copy *package_dir*'s desktop half to ``<app_root>/<name>/``: its ``desktop/`` folder, or the
     package root (minus :data:`ROOT_LAYOUT_SKIP`) when ``plugin.js`` sits at the root, as the
     installers publish a root-layout repository. Returns the folder when it was copied or adopted, ``None`` when it is
     already current, absent, or a user's own plugin. Raises :class:`OSError` with the reason when the tree is refused
-    (a link or an oversized tree), as Electron's ``materializeDesktopHalf`` throws."""
+    (a link or an oversized tree), as Electron's ``materializeDesktopHalf`` throws. *picked* is the user's
+    "Use vX in the app": only that replaces a page which follows an agent on another machine."""
     found = _desktop_entry(package_dir, name)
     if found is None:
         return None
@@ -385,6 +386,10 @@ def materialize_desktop_half(package_dir: Path, app_root: Path, name: str) -> Pa
 
     target = app_root / name
     existing = read_package_marker(target)
+    # A page native Desktop installed from Git that follows an agent on another machine (``follows``) is the
+    # app's copy of this name. No pass swaps it for a same-named package on this host: that is a mismatch.
+    if not picked and existing and existing.get("follows") and os.path.abspath(existing["source"]) == os.path.abspath(target):
+        return None
     linked = _is_link(package_dir)
     # A link at ``<app_root>/<name>`` is never a copy this pass may keep or stamp: a marker-less one is
     # the user's own linked plugin, and one carrying a marker is an earlier copy of a linked checkout
@@ -568,7 +573,7 @@ def adopt_desktop_half(hermes_root: Path, app_root: Path, profile: str, name: st
     if desktop_source(package_dir) is None:
         raise ValueError(f"{profile} has no desktop half of {name}")
     with ROOT_WRITER:
-        published = materialize_desktop_half(package_dir, app_root, name)
+        published = materialize_desktop_half(package_dir, app_root, name, picked=True)
     return {"published": [str(published)] if published is not None else [], "refused": []}
 
 

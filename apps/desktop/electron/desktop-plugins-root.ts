@@ -412,11 +412,13 @@ async function keepCurrentCopy(
  *  the package root (minus `ROOT_LAYOUT_SKIP`) when `plugin.js` sits at the root, as the
  *  installers publish a root-layout repository. Skips when the root copy is
  *  already current for this source; replaces it when the source is newer.
- *  Returns the target path when a copy (or an adoption) happened. */
+ *  Returns the target path when a copy (or an adoption) happened. `picked` is the user's
+ *  "Use vX in the app": only that replaces a page which follows an agent on another machine. */
 export async function materializeDesktopHalf(
   packageDir: string,
   appRoot: string,
-  packageName = path.basename(packageDir)
+  packageName = path.basename(packageDir),
+  picked = false
 ): Promise<null | string> {
   const found = await desktopHalfEntry(packageDir, packageName)
 
@@ -430,6 +432,13 @@ export async function materializeDesktopHalf(
 
   const target = path.join(appRoot, packageName)
   const existing = await readMarker(target)
+
+  // A page installed from Git that follows an agent on another machine (`follows`) is the app's copy of
+  // this name. No pass swaps it for a same-named package on this computer: that is a mismatch.
+  if (!picked && existing?.follows && path.resolve(existing.source) === path.resolve(target)) {
+    return null
+  }
+
   const linked = (await fs.promises.lstat(packageDir)).isSymbolicLink()
   // A link at `<appRoot>/<name>` is never a copy this pass may keep or stamp: a marker-less one is
   // the user's own linked plugin, and one carrying a marker is an earlier copy of a linked checkout
@@ -688,7 +697,7 @@ export function adoptDesktopHalf(
       throw new Error(`${profile} has no desktop half of ${name}`)
     }
 
-    const published = await materializeDesktopHalf(packageDir, appRoot, name)
+    const published = await materializeDesktopHalf(packageDir, appRoot, name, true)
 
     return { published: published ? [published] : [], refused: [] }
   })

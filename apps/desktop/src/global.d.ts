@@ -928,6 +928,8 @@ declare global {
         sha?: string
         /** The catalog entry being installed: a standalone plugin records it so its card shows it installed. */
         catalogName?: string
+        /** The agent on another machine the page is installed for (`followerFor`): it follows that agent. */
+        follower?: string
       }) => Promise<{
         ok: boolean
         pluginName?: string

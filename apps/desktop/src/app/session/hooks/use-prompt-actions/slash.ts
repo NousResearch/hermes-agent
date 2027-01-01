@@ -1,5 +1,5 @@
-import { LOCAL_CONNECTION_ID, skillInvocationText } from '@hermes/shared'
-import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from '@hermes/shared'
+import { jsonRpcErrorReason, LOCAL_CONNECTION_ID, skillInvocationText } from '@hermes/shared'
+import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid, type ReplySegment } from '@hermes/shared'
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
 import { freezeCapabilityScope, profileScopeKey } from '@/api/client'
@@ -71,7 +71,6 @@ import {
   applyWakeStartResult,
   applyWakeStatus,
   applyWakeStopResult,
-  type WakeInputDeviceStatus,
   type WakeStartResponse,
   type WakeStatusResponse,
   type WakeStopResponse
@@ -108,6 +107,7 @@ import {
   type SubmitTextOptions,
   withSessionNotFoundResume
 } from './utils'
+import { renderWakeStatus } from './wake-status'
 
 // Manual compression is LLM-bound and routinely outlives the desktop's 30s
 // default WS request timeout on large sessions. The gateway blocks its own
@@ -121,42 +121,6 @@ const WAKE_START_TIMEOUT_MS = 180_000
 
 const compressNoticeAction = (summary: NonNullable<SessionCompressResponse['summary']>) =>
   summary.blocked_by_data_policy ? { action: RECOVERY_ACTIONS.openCompressionModel() } : {}
-
-const wakeDeviceLabel = (device?: WakeInputDeviceStatus): string => {
-  if (!device) {
-    return 'system default'
-  }
-
-  const selector = device.selector
-  const name = device.name?.trim() || (selector == null ? 'system default' : String(selector))
-
-  return device.hostapi?.trim() ? `${name} (${device.hostapi.trim()})` : name
-}
-
-const renderWakeStatus = (status: WakeStatusResponse): string => {
-  const lines = [
-    'Wake Word Status',
-    `State: ${status.listening ? 'LISTENING' : 'OFF'}`,
-    `Phrase: "${status.phrase?.trim() || 'hey hermes'}"`,
-    `Provider: ${status.provider?.trim() || 'unknown'}`,
-    `Surface: ${status.owner_surface?.trim() || status.configured_surface?.trim() || 'auto'}`,
-    `Input: ${wakeDeviceLabel(status.input_device)}`
-  ]
-
-  if (status.audio_silent) {
-    lines.push('Audio: silent')
-  }
-
-  if (status.input_device?.error?.trim()) {
-    lines.push(`Input error: ${status.input_device.error.trim()}`)
-  }
-
-  if (status.hint?.trim()) {
-    lines.push(`Hint: ${status.hint.trim()}`)
-  }
-
-  return lines.join('\n')
-}
 
 /** Everything a slash handler needs about the invocation it's serving. */
 interface SlashActionCtx {
@@ -177,7 +141,8 @@ interface SlashCommandDeps {
     sessionId: string,
     role: ChatMessage['role'],
     text: string,
-    storedSessionId?: string | null
+    storedSessionId?: string | null,
+    options?: { slashSegments?: ReplySegment[] }
   ) => void
   // Forks the chat the command resolved against, never the foreground one.
   branchCurrentSession: (target?: BranchTarget) => Promise<boolean>
@@ -529,7 +494,11 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       // build-renderSlashOutput boilerplate every exec-style handler repeats.
       const withSlashOutput = async (
         ctx: SlashActionCtx
-      ): Promise<{ render: (text: string) => void; sessionId: string; storedSessionId: string | null } | null> => {
+      ): Promise<{
+        render: (text: string, segments?: ReplySegment[]) => void
+        sessionId: string
+        storedSessionId: string | null
+      } | null> => {
         // A slash on a fresh draft creates the backend session; seed the
         // sidebar preview with the typed command so the row doesn't sit as
         // "Untitled session" (auto-title only fires after a full exchange,
@@ -558,13 +527,18 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // Header carries the command token only. The full invocation would
         // duplicate long args — `/goal <prose>` echoed the whole goal in the
         // mono header, then again in the backend notice right under it.
-        const render = (text: string) =>
+        const render = (output: string, segments?: ReplySegment[]) => {
+          // Styled runs carry the words without their Markdown marks: that is what the row shows and copies.
+          const text = segments?.length ? segments.map(segment => segment.text).join('') : output
+
           appendSessionTextMessage(
             sessionId,
             'system',
             ctx.recordInput ? slashStatusText(`/${ctx.name}`, text) : text,
-            storedSessionId
+            storedSessionId,
+            ...(segments?.length ? [{ slashSegments: segments }] : [])
           )
+        }
 
         return { render, sessionId, storedSessionId }
       }
@@ -686,7 +660,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               applyGoalStatusText(sessionId, dispatch.output)
             }
 
-            renderSlashOutput(dispatch.output ?? '(no output)')
+            renderSlashOutput(dispatch.output ?? '(no output)', dispatch.segments)
 
             return
           }
@@ -879,7 +853,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return
           }
 
-          renderSlashOutput(slashErrorText(err))
+          // `command.dispatch` has no `/model`: its bare reason code hid why the owner refused the switch.
+          const refused = jsonRpcErrorReason(slashExecError) === 'model_resolution_failed'
+          renderSlashOutput(slashErrorText(refused ? slashExecError : err))
         }
       }
 

@@ -14,6 +14,7 @@ import threading as _threading
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
 from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
+from hermes_cli.catalog_reach import watch_catalog_requests
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, get_label
 from utils import base_url_host_matches, same_base_url_origin
 
@@ -86,6 +87,10 @@ def _discovered_catalog_stale(entry: dict, model_ids: list[str]) -> bool:
 
 class _NativePickerModelList(list[str]):
     """A successful native catalog, including an authoritative empty one."""
+
+
+class _UnreachableModelList(list[str]):
+    """Fallback models of a server that could not be reached."""
 
 
 # A server that is switched off costs an endpoint nobody is using, or an Ollama tag list, this much.
@@ -937,6 +942,8 @@ class _PickerBuild:
             "slug": slug, "name": name, "is_current": is_current, "is_user_defined": False,
             "models": _cap_models(model_ids, self.max_models, slug if uncapped_ok else ""),
             "total_models": len(model_ids), "source": source}
+        if isinstance(self.curated.get(slug), _UnreachableModelList):
+            row["unreachable"] = True
         if slug == "nous":
             # Free-tier identity: one row "Nous · free tier" / nous/welcome, or no row when
             # nous.guest is off. Still marks the slug seen so a later lap cannot re-emit it.
@@ -948,12 +955,13 @@ class _PickerBuild:
 
     def add_endpoint_row(
         self, slug: str, name: str, api_url: str, models: list, is_current: bool, native_catalog_empty: bool,
-        *, source: str = "user-config", shown: list | None = None) -> None:
+        *, asked: dict[str, bool], source: str = "user-config", shown: list | None = None) -> None:
         """Append a user-defined endpoint row (sections 3, 3b, 4)."""
         self.results.append({
             "slug": slug, "name": name, "is_current": is_current, "is_user_defined": True,
             "models": models if shown is None else shown, "total_models": len(models), "source": source,
-            "api_url": api_url, "native_catalog_empty": native_catalog_empty})
+            "api_url": api_url, "native_catalog_empty": native_catalog_empty,
+            **({"unreachable": True} if asked.get("reached") is False else {})})
         self.seen_slugs.add(slug.lower())
 
     def record_section3_pair(self, name: str, url_norm: str) -> bool:
@@ -1211,6 +1219,7 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
         ep_url_norm = _norm_url(api_url)
         ep_aliases = {str(alias).lower() for alias in grp["aliases"]}
         is_current = b.endpoint_is_current(ep_name, ep_aliases, ep_url_norm)
+        asked = watch_catalog_requests()
         discovered, native_catalog_empty, _ = b.discover_endpoint(
             grp["api_key"], api_url,
             ep_name if str(ep_name).strip().lower() in {"ollama", "custom:ollama"} else "custom",
@@ -1221,7 +1230,7 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
         elif b.incomplete_catalogs is not None and grp["discovery_allowed"]:
             b.incomplete_catalogs.add(ep_name)
 
-        b.add_endpoint_row(ep_name, display_name, api_url, models_list, is_current, native_catalog_empty)
+        b.add_endpoint_row(ep_name, display_name, api_url, models_list, is_current, native_catalog_empty, asked=asked)
         b.seen_slugs.update(ep_aliases)
         # Record every raw member name so section 4 can match per-model custom_providers rows
         # even though the group label was collapsed.
@@ -1270,6 +1279,7 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
     models = [default_model] if default_model else []
     native_catalog_empty = False
     discovered = None
+    asked = watch_catalog_requests()
     try:
         from hermes_cli.auth_declared_providers import custom_catalog_probe_api_key
         from hermes_cli.config import load_config
@@ -1288,7 +1298,7 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
         b.incomplete_catalogs.add("custom")
     b.add_endpoint_row(
         "custom", "Custom endpoint", api_url, models, is_current, native_catalog_empty,
-        source="model-config", shown=_cap_models(models, b.max_models))
+        asked=asked, source="model-config", shown=_cap_models(models, b.max_models))
 
 
 def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
@@ -1353,6 +1363,7 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
         is_current = b.endpoint_is_current(
             slug, {str(alias).lower() for alias in grp["aliases"]}, grp_url_norm,
             url_match_ok=current_url_group_count == 1)
+        asked = watch_catalog_requests()
         discovered, native_catalog_empty, probe_live = b.discover_endpoint(
             api_key, api_url,
             "ollama" if "ollama" in {str(slug).strip().lower(), str(grp.get("name") or "").strip().lower()} else "custom",
@@ -1370,7 +1381,7 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
                     pass
         elif b.incomplete_catalogs is not None and api_url and grp.get("discover_models", True):
             b.incomplete_catalogs.add(slug)
-        b.add_endpoint_row(slug, grp["name"], grp["api_url"], grp["models"], is_current, native_catalog_empty)
+        b.add_endpoint_row(slug, grp["name"], grp["api_url"], grp["models"], is_current, native_catalog_empty, asked=asked)
         section4_slugs.add(slug.lower())
 
 
@@ -1409,13 +1420,14 @@ def _build_curated_lists(current_provider: str, current_base_url: str, current_m
             lm_env_base
             or (current_base_url if is_current_lmstudio and current_base_url else None)
             or "http://127.0.0.1:1234/v1")
+        asked = watch_catalog_requests()
         try:
             live = fetch_lmstudio_models(api_key=lm_key, base_url=lm_base, timeout=1.5)
         except AuthError:
             live = []
         if not live and is_current_lmstudio and current_model:
             live = [current_model]
-        curated["lmstudio"] = live
+        curated["lmstudio"] = _UnreachableModelList(live) if asked.get("reached") is False else live
     return curated
 
 

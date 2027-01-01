@@ -17,6 +17,7 @@ import '@/styles.css'
 import '@/components/assistant-ui/thread/redesign.css'
 import '@/app/redesign/portal-composer.css'
 import '@/app/redesign/portal-controls.css'
+import '@/app/redesign/portal-artwork.css'
 import '@/app/chat/stage.css'
 
 import { AssistantRuntimeProvider, type ThreadMessageLike, useExternalStoreRuntime } from '@assistant-ui/react'

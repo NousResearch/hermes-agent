@@ -426,9 +426,16 @@
   background-blend-mode: normal;
 }
 
-/* The docked composer's floor and no-artwork / custom-skin sticky prompt fade use the flattened
-   stage fill so plain modes avoid redundant multi-layer artwork composition. */
-:root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before,
+/* The docked composer's floor, drawn on plain pages only (app/chat/stage.css): the page's own layers,
+   so it is the page's colour in every theme. */
+:root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before {
+  background:
+    var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)),
+    linear-gradient(var(--portal-surface-canvas), var(--portal-surface-canvas));
+}
+
+/* The no-artwork / custom-skin sticky prompt fade uses the flattened stage fill so plain modes avoid
+   redundant multi-layer artwork composition. */
 :root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'] {
   background: var(--artwork-stage-noise), var(--portal-surface-stage);
   background-blend-mode: normal;

@@ -23,6 +23,7 @@ const FIELDS = {
   'voice.gemini_live.instructions': { type: 'string' },
   'voice.gpt_live.auth': { options: ['auto', 'api_key'], type: 'select' },
   'voice.gpt_live.instructions': { type: 'string' },
+  'voice.gpt_live.voice': { type: 'string' },
   'voice.voice_chat_mode': { options: ['auto', 'chained', 'gemini-live', 'elevenlabs-live'], type: 'select' }
 }
 
@@ -175,6 +176,87 @@ describe('Voice page rows', () => {
     await settle()
 
     expect(['gpt-live', 'grok-live', 'gemini-live', 'elevenlabs-live'].filter(isOpen)).toEqual([])
+  })
+})
+
+describe('GPT-Live voices on the Voice page (#170142)', () => {
+  const statusWith = (held: Parameters<typeof engine>[0]) => ({
+    ...nothingSetUp,
+    engines: { ...nothingSetUp.engines, 'gpt-live': engine({ nous: false, ...held }) }
+  })
+
+  const suggestions = () => screen.queryAllByRole('option').map(option => option.textContent)
+
+  for (const [name, held, offered, missing, ignored] of [
+    ['a ChatGPT sign-in', { api_key: true, subscription: true }, 'spruce', 'marin', true],
+    ['an API key', { api_key: true }, 'marin', 'spruce', false]
+  ] as const) {
+    it(`under Auto, offers what ${name} can use${ignored ? ' and says a saved voice is ignored' : ''}`, async () => {
+      readConfig.mockReturnValue({ voice: { ...VOICE, gpt_live: { ...VOICE.gpt_live, voice: 'delta' } } })
+      readStatus.mockResolvedValue(statusWith(held))
+      openVoicePage()
+      await statusShown()
+      await settle()
+
+      // Opened on the saved voice, the list still offers every other one.
+      act(() => field<HTMLInputElement>('voice.gpt_live.voice').focus())
+      await waitFor(() => expect(suggestions()).toContain(offered))
+      expect(suggestions()).not.toContain(missing)
+      expect(Boolean(screen.queryByText(/not available with your ChatGPT sign-in/))).toBe(ignored)
+    })
+  }
+
+  it('says so when a changed route no longer has the saved voice', async () => {
+    const notice = () => screen.queryByText(/only works with a ChatGPT sign-in/)
+    const saved = (auth: string, voice = 'spruce') => ({ voice: { ...VOICE, gpt_live: { ...VOICE.gpt_live, auth, voice } } })
+    readStatus.mockResolvedValue(statusWith({ api_key: true, nous: true, subscription: true }))
+
+    for (const [auth, voice, shown] of [
+      ['auto', 'spruce', false],
+      ['api_key', 'spruce', true],
+      ['nous', 'spruce', true],
+      ['api_key', 'voice_abc123', false]
+    ] as const) {
+      readConfig.mockReturnValue(saved(auth, voice))
+      openVoicePage()
+      await statusShown()
+      await settle()
+      expect(Boolean(notice()), `${voice} on ${auth}`).toBe(shown)
+      cleanup()
+    }
+  })
+})
+
+describe('a sign-in choice spelled by hand in config.yaml', () => {
+  it.each([
+    ['api-key', 'marin', 'spruce'],
+    [' API_KEY ', 'marin', 'spruce'],
+    ['NOUS', 'marin', 'spruce'],
+    ['Subscription', 'spruce', 'marin']
+  ])('reads %j as the backend does: offers its voices and keeps the saved one', async (auth, works, ignored) => {
+    readStatus.mockResolvedValue({
+      ...nothingSetUp,
+      engines: { ...nothingSetUp.engines, 'gpt-live': engine({ api_key: true, nous: true, subscription: true }) }
+    })
+
+    for (const voice of [works, ignored]) {
+      readConfig.mockReturnValue({ voice: { ...VOICE, gpt_live: { ...VOICE.gpt_live, auth, voice } } })
+      openVoicePage()
+      await statusShown()
+      await settle()
+
+      const input = field<HTMLInputElement>('voice.gpt_live.voice')
+      expect(Boolean(screen.queryByText(/so calls use/)), `${voice} on ${auth}`).toBe(voice === ignored)
+      act(() => input.focus())
+      await waitFor(() => expect(screen.queryAllByRole('option').map(option => option.textContent)).toContain(works))
+      expect(input.value).toBe(voice)
+
+      if (voice === works) {
+        expect(screen.queryAllByRole('option').map(option => option.textContent)).not.toContain(ignored)
+      }
+
+      cleanup()
+    }
   })
 })
 

@@ -1853,6 +1853,7 @@ export const deOverrides = {
     },
     credentials: {
       pasteKey: 'Schlüssel einfügen',
+      addedWithAuthAdd: 'Schlüssel mit hermes auth add hinzugefügt',
       pasteLabelKey: label => `Schlüssel für ${label} einfügen`,
       optional: 'Optional',
       enterValueFirst: 'Geben Sie zuerst einen Wert ein.',

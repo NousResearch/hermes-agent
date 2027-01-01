@@ -1564,6 +1564,7 @@ export const zhOverrides = {
     },
     credentials: {
       pasteKey: '粘贴密钥',
+      addedWithAuthAdd: '已通过 hermes auth add 添加密钥',
       pasteLabelKey: label => `粘贴 ${label} 密钥`,
       optional: '可选',
       enterValueFirst: '请先输入一个值。',

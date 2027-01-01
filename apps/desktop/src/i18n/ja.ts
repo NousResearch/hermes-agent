@@ -1261,6 +1261,7 @@ export const jaOverrides = {
     },
     credentials: {
       pasteKey: 'キーを貼り付け',
+      addedWithAuthAdd: 'hermes auth add で追加済みのキー',
       pasteLabelKey: label => `${label} キーを貼り付け`,
       optional: '省略可能',
       enterValueFirst: '最初に値を入力してください。',

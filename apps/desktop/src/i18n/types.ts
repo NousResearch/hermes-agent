@@ -1203,6 +1203,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
     credentials: {
       pasteKey: string
+      addedWithAuthAdd: string
       pasteLabelKey: (label: string) => string
       optional: string
       enterValueFirst: string

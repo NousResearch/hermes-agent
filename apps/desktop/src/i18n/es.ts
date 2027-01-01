@@ -1853,6 +1853,7 @@ export const esOverrides = {
     },
     credentials: {
       pasteKey: 'Pegar clave',
+      addedWithAuthAdd: 'Clave añadida con hermes auth add',
       pasteLabelKey: label => `Pegar clave de ${label}`,
       optional: 'Opcional',
       enterValueFirst: 'Introduce primero un valor.',

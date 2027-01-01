@@ -1421,6 +1421,7 @@ export const en: Translations = {
     },
     credentials: {
       pasteKey: 'Paste key',
+      addedWithAuthAdd: 'Key added with hermes auth add',
       pasteLabelKey: label => `Paste ${label} key`,
       optional: 'Optional',
       enterValueFirst: 'Enter a value first.',

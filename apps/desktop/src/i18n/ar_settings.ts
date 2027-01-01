@@ -820,6 +820,7 @@ export const arSettings = {
     },
     credentials: {
       pasteKey: 'لصق المفتاح',
+      addedWithAuthAdd: 'أُضيف المفتاح عبر hermes auth add',
       pasteLabelKey: label => `لصق مفتاح ${label}`,
       optional: 'اختياري',
       enterValueFirst: 'أدخل قيمة أولا.',

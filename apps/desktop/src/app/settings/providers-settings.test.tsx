@@ -814,25 +814,17 @@ describe('ProvidersSettings', () => {
     expect(await screen.findByText('No providers match your search.')).toBeTruthy()
   })
 
-  it('lists a credential-pool provider with the configured keys in the redesign', async () => {
+  it('lists a provider whose key came from `hermes auth add` with the configured keys', async () => {
     $shellChoice.set(true)
     getEnvVars.mockResolvedValue({
-      // `hermes auth add acme`: nothing in .env, but the backend reports the
-      // pool credential as configured, so Acme lists without Add key.
-      ACME_API_KEY: keyVar({
-        configured: true,
-        is_set: false,
-        provider: 'acme',
-        provider_label: 'Acme',
-        source: 'credential_pool'
-      }),
-      ZEBRA_API_KEY: keyVar({ configured: false, provider: 'zebra', provider_label: 'Zebra', source: null })
+      ACME_API_KEY: keyVar({ in_credential_pool: true, provider: 'acme', provider_label: 'Acme' }),
+      ZEBRA_API_KEY: keyVar({ provider: 'zebra', provider_label: 'Zebra' })
     })
     listOAuthProviders.mockResolvedValue({ providers: [] })
 
     render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />)
 
-    await screen.findByText('Acme')
+    expect(await screen.findByPlaceholderText('Key added with hermes auth add')).toBeTruthy()
     expect(screen.queryByText('Zebra')).toBeNull()
   })
 

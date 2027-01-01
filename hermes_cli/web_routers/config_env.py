@@ -364,7 +364,6 @@ def _catalog_provider_env_metadata() -> dict:
                 d, d.description, d.signup_url or None, is_password=True, advanced=False,
             )
             entry["provider_primary"] = index == 0
-            entry["provider_key"] = True
             _add_provider_env(
                 env_var,
                 entry,
@@ -395,48 +394,28 @@ async def get_env_vars(profile: Optional[str] = None):
     return await asyncio.to_thread(_get_env_vars_sync, profile)
 
 
-def _credential_pool_providers() -> set:
-    """Provider ids holding a usable API-key credential in auth.json's pool.
+def _credential_pool_providers() -> set[str]:
+    """Providers with an API key added through Hermes (``hermes auth add``), which lives in auth.json and not in
+    ``.env``. Copies of an environment key and OAuth sign-ins are not counted: other rows show those."""
+    from hermes_cli.auth import _pool_entry_is_explicit, read_credential_pool
 
-    Presence only: entry values are checked for existence and never returned.
-    Explicit-flow entries only (``hermes auth add`` and friends), via the same
-    check explicit-configuration detection uses, so borrowed logins (gh CLI,
-    Claude Code) and stale env-seeded rows whose env var is gone do not count.
-    OAuth pool entries are excluded: those surface through the OAuth providers
-    endpoint, not the API-key card. Best effort — an unreadable pool degrades
-    to the old .env-only answer instead of failing the listing.
-    """
+    def added_key(entry: Any) -> bool:
+        return (isinstance(entry, dict) and _pool_entry_is_explicit(entry)
+                and not str(entry.get("source")).strip().lower().startswith("env:")
+                and (entry.get("auth_type") or "api_key") == "api_key"
+                and entry.get("last_status") != "dead" and bool(entry.get("access_token")))
+
     try:
-        from hermes_cli.auth import _pool_entry_is_explicit, read_credential_pool
-
         pool = read_credential_pool()
-    except Exception:
+    except Exception:  # health: allow BLE001 -- an unreadable auth.json must not take the whole key list down
+        _log.warning("Could not read the credential pool for the key list", exc_info=True)
         return set()
-    providers = set()
-    if not isinstance(pool, dict):
-        return providers
-    for provider_id, entries in pool.items():
-        if not isinstance(entries, list):
-            continue
-        for entry in entries:
-            if not isinstance(entry, dict) or not _pool_entry_is_explicit(entry):
-                continue
-            if str(entry.get("auth_type") or "api_key").strip().lower() != "api_key":
-                continue
-            if str(entry.get("last_status") or "").strip().lower() == "dead":
-                continue
-            token = entry.get("access_token") or entry.get("agent_key")
-            if isinstance(token, str) and token.strip():
-                providers.add(str(provider_id).strip().lower())
-                break
-    return providers
+    return {provider for provider, entries in pool.items() if isinstance(entries, list) and any(map(added_key, entries))}
 
 
 def _get_env_vars_sync(profile: Optional[str] = None):
     with _config_profile_scope(profile), SAVE_GATE.read():
         env_on_disk = load_env()
-        # Inside the profile scope: auth.json is per-profile (with the global
-        # fallback read_credential_pool already applies), like load_env().
         pool_providers = _credential_pool_providers()
     channel_keys = _channel_managed_env_keys()
     catalog_meta = _catalog_provider_env_metadata()
@@ -444,31 +423,12 @@ def _get_env_vars_sync(profile: Optional[str] = None):
     def _row(var_name: str, info: dict, *, custom: bool = False) -> dict:
         value = env_on_disk.get(var_name)
         cat_meta = catalog_meta.get(var_name) or {}
-        is_set = bool(value)
-        # `is_set` stays ".env presence" (what the Keys page edits). A provider
-        # key added via `hermes auth add` lives in auth.json's credential pool
-        # instead, so `configured`/`source` carry that presence too — otherwise
-        # Desktop reports a working provider as unconfigured (#181184). Only
-        # catalog API-key rows count pool presence; base-URL/region rows and
-        # non-provider vars keep configured == is_set.
-        pool_configured = bool(cat_meta.get("provider_key")) and (
-            str(cat_meta.get("provider") or "").strip().lower() in pool_providers
-        )
-        def _profile_row(profile: dict) -> dict:
-            in_pool = str(profile.get("provider") or "").strip().lower() in pool_providers
-            return {
-                **profile,
-                "configured": is_set or in_pool,
-                "source": "env_file" if is_set else ("credential_pool" if in_pool else None),
-            }
-
-        profiles = [_profile_row(profile) for profile in cat_meta.get("provider_profiles", [])]
         # Hand OPTIONAL_ENV_VARS prose wins where present; the catalog fills any
         # gaps (description/url) and always supplies provider grouping hints.
         return {
-            "is_set": is_set,
-            "configured": is_set or pool_configured,
-            "source": "env_file" if is_set else ("credential_pool" if pool_configured else None),
+            "is_set": bool(value),
+            # A key `hermes auth add` stored for this provider. Separate from is_set, which is what this page edits.
+            "in_credential_pool": bool(cat_meta.get("is_password")) and cat_meta.get("provider") in pool_providers,
             "redacted_value": redacted_credential_preview(value),
             "description": info.get("description") or cat_meta.get("description", ""),
             "url": info.get("url") if info.get("url") is not None else cat_meta.get("url"),
@@ -486,7 +446,8 @@ def _get_env_vars_sync(profile: Optional[str] = None):
             # One credential can intentionally serve multiple built-in routes.
             # Preserve those identities so Desktop can render distinct cards
             # that edit the same underlying env var.
-            "provider_profiles": profiles,
+            "provider_profiles": [{**profile, "in_credential_pool": profile["provider"] in pool_providers}
+                                  for profile in cat_meta.get("provider_profiles", [])],
             # The provider's own index-0 credential flag. Desktop picks a card's
             # main "Paste key" field from this FIRST, so a shared alias that a
             # peer profile contributes (DASHSCOPE_API_KEY for the CN Coding /

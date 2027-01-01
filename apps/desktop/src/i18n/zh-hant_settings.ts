@@ -971,6 +971,7 @@ export const zhHantSettings = {
     },
     credentials: {
       pasteKey: '貼上金鑰',
+      addedWithAuthAdd: '已透過 hermes auth add 新增金鑰',
       pasteLabelKey: label => `貼上 ${label} 金鑰`,
       optional: '選填',
       enterValueFirst: '請先輸入一個值。',

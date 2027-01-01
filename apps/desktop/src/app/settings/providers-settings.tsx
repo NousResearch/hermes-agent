@@ -142,12 +142,11 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
     const scopedInfos = info.provider_profiles?.length
       ? info.provider_profiles.map(profile => ({
           ...info,
-          configured: profile.configured ?? info.configured,
           description: profile.description || info.description,
+          in_credential_pool: profile.in_credential_pool,
           provider: profile.provider,
           provider_label: profile.provider_label,
           provider_primary: profile.primary,
-          source: profile.source ?? info.source,
           url: profile.url ?? info.url
         }))
       : [info]
@@ -192,9 +191,7 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
         .sort(([a], [b]) => a.localeCompare(b)),
       description: meta?.description ?? primary[1].description,
       docsUrl: meta?.docsUrl ?? primary[1].url ?? undefined,
-      // A credential-pool key (`hermes auth add`) configures the provider
-      // even with nothing in .env; older backends omit `configured`.
-      hasAnySet: entries.some(([, i]) => i.configured ?? i.is_set),
+      hasAnySet: entries.some(([, i]) => i.is_set || i.in_credential_pool),
       name,
       primary,
       priority: providerPriority(name)

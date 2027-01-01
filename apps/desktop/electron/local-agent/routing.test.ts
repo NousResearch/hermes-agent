@@ -1,3 +1,7 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
 import { afterEach, expect, test, vi } from 'vitest'
 
 import type { ConnectionRegistry } from '../connection-registry'
@@ -65,12 +69,12 @@ async function light(primary: string, remotes = ['lab', 'home']) {
 
     return routing.leaveRemoved(io, fallback)
   }
-  const start = () =>
+  const start = (prepare: () => { kind: string } = () => ({ kind: 'python' })) =>
     runPrimaryBackendStartup({
       assertCurrentAttempt: () => undefined,
       connectRemote: async id => id,
-      ensureLocalRuntime: async () => 'runtime',
-      prepareLocalBackend: () => ({ kind: 'python' }),
+      ensureLocalRuntime: async backend => (backend.kind === 'python' ? 'runtime' : backend.kind),
+      prepareLocalBackend: prepare,
       resolveRemote: async () => io.route(routes.availableConnections(disk.registry))?.connectionId ?? null,
       waitForDecision: gate.wait,
       waitForLocalStart: async () => undefined
@@ -126,4 +130,43 @@ test('removing an agent that was never primary leaves the live remote alone', as
 
   expect(app.io.resetPrimary).not.toHaveBeenCalled()
   expect(app.boots()).toBe('lab')
+})
+
+test('setup starts the agent that replaced a lost install while it waited', async () => {
+  const app = await light('local', [])
+  app.add()
+  let kind = 'bootstrap-needed'
+  const boot = app.start(() => ({ kind }))
+  await vi.waitFor(() => expect(app.gate.hasWaiter()).toBe(true))
+  kind = 'python'
+  await app.open()
+
+  await expect(boot).resolves.toEqual({ kind: 'local', backend: 'runtime' })
+})
+
+test('local preferences made after adding count, inherited ones do not', async () => {
+  const app = await light('local')
+  const { createDesktopProfilePreferences } = await import('../desktop-profile')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-prefs-'))
+  const file = path.join(dir, 'prefs.json')
+  const local = { connectionId: 'local', profile: 'work' }
+  fs.writeFileSync(file, JSON.stringify({ defaultRoute: local }))
+  const fallback = app.add()
+  const prefs = createDesktopProfilePreferences(file, {
+    onLocalDefaultChosen: () => app.stamp.setAddedLocalAgent({ fallback, chosen: ['default'] })
+  })
+
+  try {
+    expect(prefs.getDefault()).toBeNull()
+    expect(app.routes.availableConnections(app.disk.registry).lastUsed).toBe('lab')
+
+    prefs.setDefault(local)
+    expect(prefs.getDefault()).toEqual(local)
+    expect(app.routes.availableConnections(app.disk.registry).lastUsed).toBe('lab')
+
+    app.stamp.setAddedLocalAgent({ fallback, chosen: ['lastUsed'] })
+    expect(app.routes.availableConnections(app.disk.registry)).toMatchObject({ primary: 'lab', lastUsed: 'local' })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

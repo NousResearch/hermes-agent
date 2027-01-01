@@ -391,7 +391,7 @@ import { notifyLauncherWindowRevealed } from './linux-launcher-ready'
 import { parseNvidiaDriverMajor, parseNvidiaDriverVersion } from './linux-nvidia-egl-fallback'
 import { createNvidiaEglRecovery } from './linux-nvidia-egl-recovery'
 import { relaunchIfNoSandboxCameTooLate } from './linux-sandbox-relaunch'
-import { assertLocalAgentStartable, localAgentPrimaryChosen, prepareLocalAgentUpdate, registerLocalAgent, runnablePayload } from './local-agent/host'
+import { assertLocalAgentStartable, localAgentDefaultChosen, localAgentPrimaryChosen, localAgentUsed, prepareLocalAgentUpdate, registerLocalAgent, runnablePayload } from './local-agent/host'
 import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-lifecycle'
 import { createLocalFileUploader, requestPayload, writePayload } from './local-file-upload'
 import { isLaunchableLocalPath } from './local-filesystem-path'
@@ -7638,7 +7638,7 @@ async function publishRegistrySave(change: ConnectionsChange) {
 // Last-used profile and explicit app-wide default share the existing desktop
 // preference file, but only the explicit action changes the default route.
 const desktopProfilePreferences = createDesktopProfilePreferences(DESKTOP_PROFILE_CONFIG_PATH, {
-  validateRoute: validateDesktopProfileRoute,
+  validateRoute: validateDesktopProfileRoute, onLocalDefaultChosen: localAgentDefaultChosen,
   onDefaultChanged: (route, change) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.webContents.isDestroyed()) {
@@ -13179,7 +13179,7 @@ ipcMain.handle('hermes:connections:set-launch-mode', async (_event, mode) => {
 ipcMain.handle('hermes:connections:set-last-used', async (_event, id) => {
   assertConnectionAllowed(id)
   const registry = setLastUsedConnection(readDesktopConnectionsRegistry(), String(id || ''))
-  writeDesktopConnectionsRegistry(registry)
+  writeDesktopConnectionsRegistry(localAgentUsed(registry))
 
   return { ok: true, registry: sanitizeConnectionsRegistry(registry) }
 })
@@ -13226,7 +13226,7 @@ ipcMain.handle('hermes:connections:test', async (_event, id) => {
 
   if (entry.kind === 'local') {
     assertLocalBackendAllowed()
-    const local = await startHermes()
+    const local = await (isLightVariant() ? ensureRegistryBackend(entry.id, 'default', '', { thisDeviceOnly: true }) : startHermes())
     baseUrl = local.baseUrl
     token = local.token
     authMode = normAuthMode(local.authMode)

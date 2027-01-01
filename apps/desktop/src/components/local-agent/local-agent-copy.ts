@@ -20,6 +20,7 @@ export interface LocalAgentCopy {
   readyWelcome: string
   recoveryTitle: string
   recovery: string
+  fallback: string
   open: string
   autostart: string
   removeTitle: string
@@ -53,6 +54,7 @@ const copy: Record<BundledLocale, LocalAgentCopy> = {
     readyWelcome: 'Hermes is installed and ready to use here.',
     recoveryTitle: 'Hermes on this computer',
     recovery: 'If Hermes won’t start here, you can take it out of this app.',
+    fallback: 'You can use Hermes on this computer instead.',
     open: 'Open',
     autostart: 'Start at login',
     removeTitle: 'Remove Hermes from this computer?',
@@ -92,6 +94,7 @@ const copy: Record<BundledLocale, LocalAgentCopy> = {
     readyWelcome: 'Hermes ist installiert und kann hier verwendet werden.',
     recoveryTitle: 'Hermes auf diesem Computer',
     recovery: 'Wenn Hermes hier nicht startet, kannst du es aus dieser App nehmen.',
+    fallback: 'Du kannst stattdessen Hermes auf diesem Computer verwenden.',
     open: 'Öffnen',
     autostart: 'Bei der Anmeldung starten',
     removeTitle: 'Hermes von diesem Computer entfernen?',
@@ -132,6 +135,7 @@ const copy: Record<BundledLocale, LocalAgentCopy> = {
     readyWelcome: 'Hermes está instalado y listo para usarse aquí.',
     recoveryTitle: 'Hermes en este equipo',
     recovery: 'Si Hermes no se inicia aquí, puedes quitarlo de esta aplicación.',
+    fallback: 'Puedes usar Hermes en este equipo en su lugar.',
     open: 'Abrir',
     autostart: 'Ejecutar al iniciar sesión',
     removeTitle: '¿Quitar Hermes de este equipo?',
@@ -172,6 +176,7 @@ const copy: Record<BundledLocale, LocalAgentCopy> = {
     readyWelcome: 'Hermes est installé et prêt à être utilisé ici.',
     recoveryTitle: 'Hermes sur cet ordinateur',
     recovery: 'Si Hermes ne démarre pas ici, vous pouvez le retirer de cette application.',
+    fallback: 'Vous pouvez utiliser Hermes sur cet ordinateur à la place.',
     open: 'Ouvrir',
     autostart: 'Démarrer à l’ouverture de session',
     removeTitle: 'Supprimer Hermes de cet ordinateur ?',
@@ -212,6 +217,7 @@ const copy: Record<BundledLocale, LocalAgentCopy> = {
     readyWelcome: 'Hermes がインストールされ、ここで使えるようになりました。',
     recoveryTitle: 'このコンピューターの Hermes',
     recovery: 'ここで Hermes が起動しない場合は、このアプリから外せます。',
+    fallback: '代わりにこのコンピューターの Hermes を使用できます。',
     open: '開く',
     autostart: 'ログイン時に起動',
     removeTitle: 'このコンピューターから Hermes を削除しますか？',
@@ -252,6 +258,7 @@ const copy: Record<BundledLocale, LocalAgentCopy> = {
     readyWelcome: 'Hermes установлен и готов к работе здесь.',
     recoveryTitle: 'Hermes на этом компьютере',
     recovery: 'Если Hermes здесь не запускается, его можно убрать из этого приложения.',
+    fallback: 'Вместо этого можно использовать Hermes на этом компьютере.',
     open: 'Открыть',
     autostart: 'Запускать при входе в систему',
     removeTitle: 'Удалить Hermes с этого компьютера?',
@@ -291,6 +298,7 @@ const copy: Record<BundledLocale, LocalAgentCopy> = {
     readyWelcome: 'Hermes 已安装，可以在这里使用了。',
     recoveryTitle: '此电脑上的 Hermes',
     recovery: '如果 Hermes 无法在这里启动，你可以将它从此应用中移除。',
+    fallback: '你可以改用此电脑上的 Hermes。',
     open: '打开',
     autostart: '登录时启动',
     removeTitle: '要从此电脑移除 Hermes 吗？',
@@ -330,6 +338,7 @@ const copy: Record<BundledLocale, LocalAgentCopy> = {
     readyWelcome: 'Hermes 已安裝完成，可以在這裡使用了。',
     recoveryTitle: '這台電腦上的 Hermes',
     recovery: '如果 Hermes 無法在這裡啟動，你可以將它從這個應用程式中移除。',
+    fallback: '你可以改用這台電腦上的 Hermes。',
     open: '開啟',
     autostart: '登入時啟動',
     removeTitle: '要從這台電腦移除 Hermes 嗎？',
@@ -369,6 +378,7 @@ const copy: Record<BundledLocale, LocalAgentCopy> = {
     readyWelcome: 'تم تثبيت Hermes وهو جاهز للاستخدام هنا.',
     recoveryTitle: 'Hermes على هذا الكمبيوتر',
     recovery: 'إذا لم يبدأ Hermes هنا، يمكنك إخراجه من هذا التطبيق.',
+    fallback: 'يمكنك استخدام Hermes على هذا الكمبيوتر بدلًا من ذلك.',
     open: 'فتح',
     autostart: 'التشغيل عند تسجيل الدخول',
     removeTitle: 'هل تريد إزالة Hermes من هذا الكمبيوتر؟',

@@ -6,10 +6,12 @@ import { I18nProvider } from '@/i18n'
 import { de } from '@/i18n/de'
 import { en } from '@/i18n/en'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
+import { $pendingConnectionId } from '@/store/connections'
 import { _resetLocalAgentForTests, followLocalAgent } from '@/store/local-agent'
 import { $notifications } from '@/store/notifications'
 import { $newChatRoute } from '@/store/profile'
 import { $connection } from '@/store/session'
+import { noteUserSessionOpen } from '@/store/session-open-intent'
 import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
 import { fakeLocalAgent } from '@/test/fake-local-agent'
@@ -53,7 +55,8 @@ vi.mock('@/store/notifications', async importOriginal => {
 vi.mock('@nanostores/react', () => ({
   useStore: (store: any) => (typeof store.get === 'function' ? store.get() : store.value)
 }))
-vi.mock('@/store/connections', () => ({
+vi.mock('@/store/connections', async () => ({
+  $pendingConnectionId: (await import('nanostores')).atom<null | string>(null),
   $connectionsRegistry: registry,
   $activeConnectionId: activeId,
   refreshConnectionsRegistry: vi.fn().mockResolvedValue(null),
@@ -186,9 +189,52 @@ describe('GatewaySettings', () => {
     }
 
     if (open) {
+      selectConnection.mockImplementation(async () => $connection.set({ connectionId: 'local', mode: 'local' } as any))
       fireEvent.click(open)
       await waitFor(() => expect($newChatRoute.get()).toEqual({ connectionId: 'local', profile: 'default' }))
     }
+  })
+
+  it.each([
+    ['picked another machine', () => $pendingConnectionId.set('saved-c')],
+    ['opened a chat', () => noteUserSessionOpen()],
+    ['left Settings', () => void (window.location.hash = '#/artifacts')]
+  ])('does not open the local agent when the user %s meanwhile', async (_name, meanwhile) => {
+    $connection.set({ connectionId: 'saved-b', mode: 'remote' } as any)
+    window.location.hash = '#/settings'
+    onTestFinished(() => {
+      _resetLocalAgentForTests()
+      $connection.set(null)
+      $newChatRoute.set(null)
+      $pendingConnectionId.set(null)
+      window.location.hash = ''
+    })
+    const saved = {
+      connections: [{ headerNames: [], id: 'local', kind: 'local', label: 'This device' }],
+      launchMode: 'primary',
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 1
+    }
+    registry.value = saved
+    Object.assign(window.hermesDesktop, {
+      connections: { list: vi.fn().mockResolvedValue(saved), onChanged: vi.fn(() => () => {}) },
+      localAgent: fakeLocalAgent({ status: 'ready' }).bridge,
+      remoteOnlyBackend: true
+    })
+    selectConnection.mockImplementation(async () => {
+      $connection.set({ connectionId: 'local', mode: 'local' } as any)
+      meanwhile()
+    })
+    followLocalAgent()
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+
+    render(<GatewaySettings subpage="connection" />)
+    const row = (await screen.findByText('This computer is ready')).closest('[data-slot="settings-row"]') as HTMLElement
+    fireEvent.click(within(row).getByRole('button', { name: 'Open' }))
+    await waitFor(() => expect(selectConnection).toHaveBeenCalledOnce())
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+    expect($newChatRoute.get()).toBeNull()
   })
 
   it('keeps Saved connections and Advanced on the redesign overview and links Web access', async () => {

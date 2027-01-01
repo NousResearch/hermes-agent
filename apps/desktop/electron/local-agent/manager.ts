@@ -2,9 +2,10 @@
 import fs from 'node:fs'
 
 import { releaseTagVersion } from '../feature-flags'
+import type { LocalChoice } from '../install-stamp'
 import type { PayloadInfo } from '../payload-backend'
 
-import { downloadAgent, downloadedBytes, unpackAgent } from './download'
+import { downloadAgent, downloadedBytes, keepOnlyDownload, unpackAgent } from './download'
 import { type AgentRelease, canaryTagForVersion, isNewerRelease, LocalAgentFailure } from './release'
 import {
   addBuild,
@@ -29,7 +30,8 @@ const PROGRESS_EVERY_MS = 250
 const LOOKUP_TTL_MS = 60_000
 
 export interface LifecycleResult {
-  status: 'busy' | 'failed' | 'in-use' | 'ok'
+  /** `broken`: the helper gave no answer. */
+  status: 'broken' | 'busy' | 'failed' | 'in-use' | 'ok'
   detail: string
 }
 
@@ -99,6 +101,7 @@ export class LocalAgent {
   private maintenance: Promise<unknown> = Promise.resolve()
   private background: AbortController | null = null
   private settled: Promise<void> = Promise.resolve()
+  private sourceLost = false
 
   constructor(private readonly host: LocalAgentHost) {
     this.record = readRecord(host.root)
@@ -165,7 +168,7 @@ export class LocalAgent {
     }
 
     if (record.borrowed === '') {
-      return { version: null }
+      return this.sourceLost ? null : { version: null }
     }
 
     const found = readPayload(record.borrowed)
@@ -215,8 +218,12 @@ export class LocalAgent {
   }
 
   lostSourceInstall(): void {
-    if (this.record?.borrowed === '' && !this.job && this.state.status === 'ready') {
-      this.publish({ status: 'damaged' })
+    if (this.record?.borrowed === '') {
+      this.sourceLost = true
+
+      if (!this.job && this.state.status === 'ready') {
+        this.publish({ status: 'damaged' })
+      }
     }
   }
 
@@ -227,7 +234,8 @@ export class LocalAgent {
   async act(action: LocalAgentAction): Promise<LocalAgentState> {
     const actions: Record<LocalAgentAction, () => Promise<void> | void> = {
       state: () => this.refresh(),
-      install: () => this.install(),
+      install: () => this.install(false),
+      repair: () => this.install(true),
       cancel: () => this.stopDownload(),
       remove: () => this.remove(),
       start: () => this.start()
@@ -246,14 +254,12 @@ export class LocalAgent {
       const record = this.record
 
       if (record.borrowed === '') {
-        if (!(await this.host.hasSourceInstall())) {
-          this.lostSourceInstall()
+        const lost = !(await this.host.hasSourceInstall())
+
+        if (this.record === record) {
+          this.sourceLost = lost
         }
-
-        return
-      }
-
-      if (record.borrowed) {
+      } else if (record.borrowed) {
         await this.followBorrowed(record)
       }
 
@@ -314,8 +320,8 @@ export class LocalAgent {
     return this.job
   }
 
-  private install(): void {
-    if (this.job || this.state.status === 'ready') {
+  private install(repair: boolean): void {
+    if (this.job || (this.state.status === 'ready' && !(repair && this.owned))) {
       return
     }
 
@@ -328,13 +334,15 @@ export class LocalAgent {
     const before = this.record
     const offered = this.offer
     const fallback = before ? before.fallback : this.host.currentRemote()
+    const kept = () => (this.record ? { fallback: this.record.fallback, chosen: this.record.chosen } : { fallback })
 
     if (!before || before.borrowed !== null) {
       const existing = await this.host.findExisting()
       signal.throwIfAborted()
 
       if (existing !== null) {
-        this.save({ build: '', borrowed: existing, fallback })
+        this.sourceLost = false
+        this.save({ ...kept(), build: '', borrowed: existing })
         this.host.forget()
         this.host.added()
 
@@ -361,17 +369,19 @@ export class LocalAgent {
 
     this.publish({ status: 'downloading', size: release.size, installedSize: release.unpackedSize })
     this.background?.abort()
-    const build = await this.exclusive(
-      async () =>
-        this.takeFetched(release) ??
-        this.fetchBuild(release, {
-          signal,
-          staged: false,
-          onProgress: this.progress(),
-          onUnpack: () => this.publish({ status: 'installing' })
-        })
-    )
-    this.save({ build: build.key, borrowed: null, fallback })
+    const unpacking = () => this.publish({ status: 'installing' })
+    const build = await this.exclusive(async () => {
+      const fetched = this.takeFetched(release)
+
+      if (fetched) {
+        unpacking()
+
+        return fetched
+      }
+
+      return this.fetchBuild(release, { signal, staged: false, onProgress: this.progress(), onUnpack: unpacking })
+    })
+    this.save({ ...kept(), build: build.key, borrowed: null })
     this.host.forget()
     this.host.linkCli(build.payload)
     this.host.added()
@@ -419,6 +429,7 @@ export class LocalAgent {
     const downloads = downloadsDir(root)
     await fs.promises.mkdir(root, { recursive: true, mode: 0o700 })
     await discardPartials(root)
+    await keepOnlyDownload(downloads, release)
     const needed = release.size - (await downloadedBytes(downloads, release)) + release.unpackedSize + RESERVE_BYTES
     const free = await this.host.freeBytes(root)
 
@@ -464,6 +475,7 @@ export class LocalAgent {
       }
 
       this.offer = null
+      this.sourceLost = false
       this.host.forget()
       await this.host.removed(record.fallback)
       await this.clearStore()
@@ -482,14 +494,19 @@ export class LocalAgent {
   private async retire(): Promise<void> {
     const { root } = this.host
     const helper = (this.record && readBuild(root, this.record.build)) ?? listBuilds(root)[0]
+    const { detail, status }: LifecycleResult = helper
+      ? await this.host.lifecycle(helper.payload, 'retire')
+      : { detail: '', status: 'broken' }
 
-    if (helper) {
-      const result = await this.host.lifecycle(helper.payload, 'retire')
+    if (status === 'ok') {
+      return
+    }
 
-      if (result.status !== 'ok') {
-        throw new LocalAgentFailure(result.status, result.detail)
-      }
-    } else if (await this.host.storeInUse()) {
+    if (status !== 'broken') {
+      throw new LocalAgentFailure(status, detail)
+    }
+
+    if (await this.host.storeInUse()) {
       throw new LocalAgentFailure('in-use', `Something still runs from ${root}. Repair Hermes first.`)
     }
   }
@@ -531,6 +548,12 @@ export class LocalAgent {
   forgetFallback(): void {
     if (this.record?.fallback) {
       this.save({ ...this.record, fallback: '' })
+    }
+  }
+
+  chose(choice: LocalChoice): void {
+    if (this.record?.fallback && !this.record.chosen?.includes(choice)) {
+      this.save({ ...this.record, chosen: [...(this.record.chosen ?? []), choice] })
     }
   }
 

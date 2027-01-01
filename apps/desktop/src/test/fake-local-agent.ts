@@ -24,6 +24,7 @@ export function fakeLocalAgent(initial: Partial<LocalAgentState> = {}, answers: 
     cancel: { status: 'available' },
     install: { status: 'downloading' },
     remove: { status: 'available' },
+    repair: { status: 'downloading' },
     ...answers
   }
 

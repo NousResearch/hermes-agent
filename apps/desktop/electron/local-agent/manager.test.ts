@@ -309,6 +309,56 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     expect(buildKeys(root)).toHaveLength(1)
   })
 
+  test('an agent that looks intact can be repaired, and removed when its helper cannot run', async () => {
+    publish(OLD)
+    let inUse = true
+    const run = launch(OLD, {
+      lifecycle: async () => ({ status: 'broken', detail: 'no module' }),
+      storeInUse: async () => inUse
+    })
+    await run.install()
+    run.agent.chose('lastUsed')
+    const before = run.seen.record!.build
+    expect((await run.agent.act('install')).status).toBe('ready')
+
+    await run.agent.act('repair')
+    await vi.waitFor(() => expect(run.seen.state?.status).toBe('ready'), { timeout: 5000 })
+    expect(run.seen.record!.build).not.toBe(before)
+    expect(launch().seen.record?.chosen).toEqual(['lastUsed'])
+
+    expect(await run.agent.act('remove')).toMatchObject({ status: 'ready', error: 'in-use' })
+    inUse = false
+    expect(await run.agent.act('remove')).toMatchObject({ status: 'available', error: null })
+  })
+
+  test('a lost source install stays damaged when its repair is cancelled or fails', async () => {
+    publish(OLD)
+    let source: null | string = ''
+    const run = launch(OLD, { findExisting: async () => source, hasSourceInstall: async () => source === '' })
+    await run.install()
+    source = null
+    expect((await run.agent.act('state')).status).toBe('damaged')
+
+    serve = (body, _from, res) => void res.write(body.subarray(0, 50_000))
+    await run.agent.act('install')
+    await vi.waitFor(() => expect(run.seen.state?.received).toBe(50_000))
+    expect(await run.agent.act('cancel')).toMatchObject({ status: 'damaged', error: null })
+
+    serve = (_body, _from, res) => void res.destroy()
+    expect(await run.install()).toMatchObject({ status: 'damaged', error: 'network' })
+    serve = whole
+    expect(await run.install()).toMatchObject({ status: 'ready', borrowed: false })
+  })
+
+  test('space held by another release’s partial download counts as free', async () => {
+    publish(OLD)
+    fs.mkdirSync(path.join(root, '.downloads'), { recursive: true })
+    const stale = path.join(root, '.downloads', `${'c'.repeat(64)}.tar.zst`)
+    fs.writeFileSync(stale, 'old')
+    const run = launch(OLD, { freeBytes: async () => (fs.existsSync(stale) ? 0 : 1e12) })
+    expect((await run.install()).status).toBe('ready')
+  })
+
   test('repair downloads once, and uses a build already fetched', async () => {
     publish(OLD)
     publish(NEW)

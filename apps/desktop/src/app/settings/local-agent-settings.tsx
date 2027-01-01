@@ -11,10 +11,11 @@ import type { DesktopConnectionsRegistry } from '@/global'
 import { useI18n } from '@/i18n'
 import { isLocalGatewayTarget } from '@/lib/gateway-autostart'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { refreshConnectionsRegistry, selectConnection } from '@/store/connections'
+import { $pendingConnectionId, refreshConnectionsRegistry, selectConnection } from '@/store/connections'
 import { localAgentBridge } from '@/store/local-agent'
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
+import { currentUserSessionOpen } from '@/store/session-open-intent'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { useGatewayAutostartShown } from './gateway-autostart-setting'
@@ -29,6 +30,37 @@ const ensureListed = async () => {
   if (!listed()) {
     await refreshConnectionsRegistry()
   }
+}
+
+async function openLocalAgent(): Promise<void> {
+  const from = window.location.hash
+  const userOpenSince = currentUserSessionOpen()
+  let superseded = false
+  await ensureListed()
+
+  const off = $pendingConnectionId.listen(id => {
+    superseded ||= id !== null && id !== LOCAL_CONNECTION_ID
+  })
+
+  try {
+    await selectConnection(LOCAL_CONNECTION_ID, { preserveRoute: true, profile: 'default', userOpenSince })
+  } finally {
+    off()
+  }
+
+  // selectConnection also resolves when a newer pick or chat took over.
+  if (
+    superseded ||
+    $connection.get()?.connectionId !== LOCAL_CONNECTION_ID ||
+    $pendingConnectionId.get() !== null ||
+    currentUserSessionOpen() !== userOpenSince ||
+    window.location.hash !== from
+  ) {
+    return
+  }
+
+  window.location.hash = `#${NEW_CHAT_ROUTE}`
+  startSimplifiedAgentSession({ connectionId: LOCAL_CONNECTION_ID, profile: 'default' })
 }
 
 function LocalAgentSettingsCard() {
@@ -55,10 +87,7 @@ function LocalAgentSettingsCard() {
     setOpening(true)
 
     try {
-      await ensureListed()
-      await selectConnection(LOCAL_CONNECTION_ID, { preserveRoute: true, profile: 'default' })
-      window.location.hash = `#${NEW_CHAT_ROUTE}`
-      startSimplifiedAgentSession({ connectionId: LOCAL_CONNECTION_ID, profile: 'default' })
+      await openLocalAgent()
     } catch (error) {
       notifyError(error, t.settings.gateway.applyFailed)
     } finally {

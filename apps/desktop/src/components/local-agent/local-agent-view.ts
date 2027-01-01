@@ -4,8 +4,8 @@ import type { LocalAgentState } from '@/store/local-agent'
 
 import type { LocalAgentCopy } from './local-agent-copy'
 
-export type LocalAgentSurface = 'recovery' | 'settings' | 'welcome'
-export type LocalAgentControl = 'ask' | 'cancel' | 'install' | 'keep' | 'open' | 'remove' | 'state'
+export type LocalAgentSurface = 'fallback' | 'recovery' | 'settings' | 'welcome'
+export type LocalAgentControl = 'ask' | 'cancel' | 'install' | 'keep' | 'open' | 'remove' | 'repair' | 'state'
 type ShownStatus = Exclude<LocalAgentState['status'], 'unavailable'>
 
 export interface LocalAgentButton {
@@ -45,6 +45,7 @@ const askToRemove = (input: ViewInput): LocalAgentButton => ({
 })
 
 const READY: Record<LocalAgentSurface, (copy: LocalAgentCopy) => { title: string; body: string }> = {
+  fallback: copy => ({ title: copy.readyTitle, body: copy.fallback }),
   recovery: copy => ({ title: copy.recoveryTitle, body: copy.recovery }),
   settings: copy => ({ title: copy.readyTitle, body: copy.ready }),
   welcome: copy => ({ title: copy.readyTitle, body: copy.readyWelcome })
@@ -84,6 +85,9 @@ const VIEWS: Record<ShownStatus, (input: ViewInput) => LocalAgentView> = {
     ...READY[input.surface](input.copy),
     buttons: [
       ...(input.canOpen ? [{ control: 'open', label: input.copy.open, variant: 'default' } as const] : []),
+      ...(input.surface === 'recovery' && !input.state.borrowed
+        ? [{ control: 'repair', label: input.copy.repair, variant: 'secondary' } as const]
+        : []),
       ...(input.surface === 'welcome' ? [] : [askToRemove(input)])
     ]
   }),

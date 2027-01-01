@@ -37,8 +37,9 @@ export interface LocalAgentState {
 }
 
 /** `install` resolves once the download has started; progress arrives through `onChanged`.
+ *  `repair` replaces an agent that looks intact but does not start.
  *  `start` makes the installed agent the main one and leaves first-run setup. */
-export type LocalAgentAction = 'cancel' | 'install' | 'remove' | 'start' | 'state'
+export type LocalAgentAction = 'cancel' | 'install' | 'remove' | 'repair' | 'start' | 'state'
 
 export interface LocalAgentAutostart {
   available: boolean

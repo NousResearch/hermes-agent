@@ -7,7 +7,7 @@ import { $connectionsRegistry, $pendingConnectionId } from '@/store/connections'
 import { $gateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { $dirtyPreviewUrls } from '@/store/preview-edit'
 import { $connection } from '@/store/session'
-import { reloadWithoutLaunchRoute, restartOnConnection } from '@/store/windows'
+import { reloadWithoutLaunchRoute, restartInPlace, restartOnConnection } from '@/store/windows'
 
 import { followSavedGateways, noteOpening } from './follow-saved-gateways'
 
@@ -20,6 +20,7 @@ vi.mock(import('@/store/windows'), async importOriginal => {
     // What a window was opened as is read once, when its page loads.
     isMainWindow: () => !popOut.is && !real.isPeerInstanceWindow(),
     reloadWithoutLaunchRoute: vi.fn(),
+    restartInPlace: vi.fn(),
     restartOnConnection: vi.fn()
   }
 })
@@ -117,7 +118,7 @@ it('restarts where it is when the added local agent is removed, even after its s
   const left = saved(['a', 'b'], 'a')
   save({ ...left, connections: left.connections.filter(row => row.id !== 'local') })
   await settle()
-  expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('b')
+  expect(restartInPlace).toHaveBeenCalledExactlyOnceWith('b', 'default')
   expect(window.location.hash).toBe('#/chat-on-b')
 })
 

@@ -10,7 +10,7 @@ import type {
 export type { LocalAgentAutostart, LocalAgentState } from '../../electron/local-agent/types'
 
 type Command = LocalAgentAction
-export type LocalAgentJob = 'install' | 'remove'
+export type LocalAgentJob = 'install' | 'remove' | 'repair'
 
 /** Null until the main process has answered, and wherever this build cannot add an agent. */
 export const $localAgent = atom<LocalAgentState | null>(null)
@@ -21,7 +21,9 @@ const WORKING: ReadonlySet<LocalAgentStatus> = new Set(['downloading', 'installi
 const INSTALLED: ReadonlySet<LocalAgentStatus> = new Set(['damaged', 'ready'])
 
 const SUCCEEDED: Record<LocalAgentJob, (state: LocalAgentState) => boolean> = {
-  install: state => state.status === 'ready',
+  install: state => state.status === 'ready' && !state.error,
+  // A cancelled repair ends ready too, without having installed anything.
+  repair: state => state.status === 'ready' && !state.error && reachedInstall,
   remove: state => !INSTALLED.has(state.status) && !state.error
 }
 
@@ -29,6 +31,7 @@ let bound: LocalAgentBridge | undefined
 let unbind: () => void = () => undefined
 let reading: null | Promise<void> = null
 let events = 0
+let reachedInstall = false
 
 export const localAgentBridge = (): LocalAgentBridge | undefined => window.hermesDesktop?.localAgent
 
@@ -42,6 +45,7 @@ const sameState = (a: LocalAgentState | null, b: LocalAgentState) =>
 
 function publish(state: LocalAgentState): void {
   $localAgentUnread.set(false)
+  reachedInstall ||= state.status === 'installing'
 
   if (!sameState($localAgent.get(), state)) {
     $localAgent.set(state)
@@ -142,6 +146,7 @@ export async function runLocalAgent(command: Command): Promise<LocalAgentState |
 export function awaitLocalAgent(job: LocalAgentJob, onDone: () => void): () => void {
   let waiting = true
   let answered = false
+  reachedInstall = false
   let stop: () => void = () => undefined
 
   const finish = (done: boolean) => {

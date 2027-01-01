@@ -89,6 +89,16 @@ describe('renamed bots stay taggable', () => {
     expect(mentionNameForms('')).toEqual([])
   })
 
+  it('folds diacritics instead of dashing them, keeping pre-fold forms resolvable', () => {
+    expect(mentionNameForms('Gözcü')[0]).toBe('gozcu')
+    expect(mentionNameForms('Gözcü')).toContain('g-zc')
+    expect(mentionNameForms('Gözcü')).toContain('gzc')
+    expect(mentionNameForms('Café Bot')[0]).toBe('cafe-bot')
+    expect(mentionNameForms('Şirket Takibi')[0]).toBe('sirket-takibi')
+    expect(mentionNameForms('İşler')[0]).toBe('isler')
+    expect(mentionNameForms('Hermès')).toEqual([])
+  })
+
   it('inserts the renamed slug, falling back to the profile handle', () => {
     $botMeta.set({ writer: { title: 'Research Buddy' } })
 

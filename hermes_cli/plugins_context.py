@@ -716,6 +716,11 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         from hermes_cli.plugin_session import context_surface
         return context_surface(self._manager)
 
+    def live_sessions(self) -> list[dict]:
+        """Live CLI/TUI/Desktop/ACP sessions this process hosts for this plugin's profile (``plugin_session``)."""
+        from hermes_cli.plugin_session import live_sessions
+        return live_sessions(self._manager)
+
     def turn_client(self) -> dict | None:
         """The client that submitted the running turn, or ``None`` (``plugin_session.turn_client``).
         Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""

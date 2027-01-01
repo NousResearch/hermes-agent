@@ -69,8 +69,9 @@ export function hostedArtifactAt(
 }
 
 /** The tab a hosted artifact opens in beside a chat, when `target` is the address of one and this host
- *  draws artifacts: it is not a page of the Browser. Never kept across a restart, so an account that
- *  lost the feature finds no tab of it. */
+ *  draws artifacts: whoever asked, it is not a page of the Browser but a `hosted` target, drawn in a
+ *  view of its own that no page tool reaches. Never kept across a restart, so an account that lost the
+ *  feature finds no tab of it. */
 export function hostedArtifactTarget(target: PreviewTarget, owner = activeOwner()): null | PreviewTarget {
   const hosted = target.kind === 'url' && drawsArtifactsInline() ? hostedArtifactAt(target.url, owner) : null
 

@@ -388,7 +388,6 @@ function previewContainer(beside: boolean, label: string) {
 export function LibraryPage(props: ComponentProps<'section'>) {
   const { t } = useI18n()
   const copy = useLibraryCopy()
-  const artifactsCopy = useLibraryArtifactsCopy()
   const previewCopy = useLibraryPreviewCopy()
   const navigate = useNavigate()
   const index = useLibraryItems()
@@ -419,7 +418,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const ordered = useMemo(() => browseItems(items, browseChats, filters), [browseChats, filters, items])
   const selection = useLibrarySelection(items, chats)
   // Artifacts are the account's, not a chat's: a saved list or a chat filter holds none.
-  const artifacts = keep.view === 'all' && activeFilters(filters) === 0 ? hosted.items : NO_ARTIFACTS
+  const artifacts = shownArtifacts(keep.view, filters, hosted.items)
 
   // The browse filters decide which files a search may read; its sort is only a display order, so
   // the newest files are still the ones the 200-file cap keeps.
@@ -431,7 +430,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const typed = useDeferredValue(searchText).trim()
   const query = normalize(typed)
   const inside = useLibraryTextSearch(searchable, chats, typed, browseScope(filters))
-  const loading = items.length === 0 && index.checkedAt === null && !index.error && !index.outdated
+  const loading = listIsLoading(items.length, index)
 
   // A kind with nothing has no tab. What the address names is kept while the list is still on its way.
   const tabs = useMemo(
@@ -687,30 +686,6 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     [chats, items, openPreview, selectTab, tab]
   )
 
-  const refreshing = index.refreshing || hosted.refreshing
-  const refresh = (
-    <Tip label={refreshing ? copy.refreshing : copy.refresh}>
-      <Button
-        aria-label={refreshing ? copy.refreshing : copy.refresh}
-        className="library-refresh"
-        data-busy={refreshing || undefined}
-        disabled={refreshing}
-        onClick={() => void refreshItems()}
-        size="icon"
-        variant="secondary"
-      >
-        <PixelIcon name={refreshing ? 'loader' : 'refresh'} />
-      </Button>
-    </Tip>
-  )
-
-  // What arrived since the page was read: shown when asked for, so no row moves under the reader.
-  const waiting = (index.waiting?.added ?? 0) + (hosted.waiting?.added ?? 0)
-  const showWaiting = () => {
-    index.showWaiting()
-    hosted.showWaiting()
-  }
-
   const search = (
     <SearchField
       aria-label={copy.search[tab]}
@@ -772,8 +747,8 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       aria-label={t.simplifiedAgents.library}
       className="library-page"
       data-page-surface=""
-      data-preview-beside={beside ? '' : undefined}
-      data-selecting={selection.ids.size > 0 ? '' : undefined}
+      data-preview-beside={flag(beside)}
+      data-selecting={flag(selection.ids.size > 0)}
       onKeyDown={event => {
         // Beside the list, Escape closes the preview from the list too.
         if (beside && event.key === 'Escape' && !event.defaultPrevented) {
@@ -783,20 +758,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       }}
     >
       {opened ? (
-        <div className="library-artifact-stage">
-          {/* The viewer names the artifact and holds its menu: this bar is only the way back and the way out. */}
-          <div className="library-artifact-bar">
-            <Button onClick={() => setOpened(null)} size="sm" variant="ghost">
-              <PixelIcon name="chevron-left" />
-              {copy.tabs[tab]}
-            </Button>
-            <Button onClick={() => openArtifactInPortal(hosted.portalUrl, opened.id)} size="sm" variant="ghost">
-              {artifactsCopy.openInPortal}
-              <PixelIcon name="external-link" />
-            </Button>
-          </div>
-          <HostedArtifactViewer id={opened.id} owner={hosted.owner} portalUrl={hosted.portalUrl} title={opened.title} />
-        </div>
+        <OpenedArtifact backLabel={copy.tabs[tab]} hosted={hosted} onBack={() => setOpened(null)} opened={opened} />
       ) : (
         (!previewView || beside) && (
           <div className="library-stage page-stage" data-scrolls="" ref={setScrollNode}>
@@ -814,16 +776,12 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               }
               title={t.simplifiedAgents.library}
             >
-              {waiting > 0 && (
-                <Button className="library-new" onClick={showWaiting} size="sm" variant="secondary">
-                  {copy.newItems(waiting)}
-                </Button>
-              )}
+              <NewItems hosted={hosted} index={index} />
               {search}
               <SavedMenu onSearch={openSearch} search={{ browse, query: searchText, tab }} />
-              {refresh}
+              <RefreshButton onRefresh={() => void refreshItems()} refreshing={index.refreshing || hosted.refreshing} />
             </PageStickyBar>
-            {tab !== 'artifact' && (items.length > 0 || browse !== initialBrowse) && (
+            {showsBrowse(tab, items.length, browse) && (
               <LibraryBrowse
                 chats={browseChats}
                 filters={filters}
@@ -834,9 +792,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
                 }}
               />
             )}
-            {index.outdated && <p className="library-note">{copy.outdated}</p>}
-            {index.unread.length > 0 && <p className="library-note">{copy.unreadProfiles(index.unread.join(', '))}</p>}
-            {hosted.offline && hosted.items.length > 0 && <p className="library-note">{artifactsCopy.offline}</p>}
+            <LibraryNotes hosted={hosted} index={index} />
             <LibraryTextResults
               chats={chats}
               onOpen={hit => openItem(hit.item, textHitKey(hit))}
@@ -849,8 +805,8 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               error={index.error}
               filtered={activeFilters(filters) > 0}
               foundInside={Boolean(INSIDE_TABS[tab] && inside.scan?.hits.length)}
-              indexed={tab === 'artifact' ? 0 : indexed[tab]}
-              listed={tab === 'artifact' ? 0 : kinds[tab]}
+              indexed={filesOfTab(tab, indexed)}
+              listed={filesOfTab(tab, kinds)}
               loading={loading}
               noMatches={query ? searchText : ''}
               onRetry={() => void refreshItems()}
@@ -871,3 +827,113 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 }
 
 const NO_ARTIFACTS: HostedArtifact[] = []
+
+type ListedItems = ReturnType<typeof useLibraryItems>
+type ListedArtifacts = ReturnType<typeof useHostedArtifacts>
+
+/** A data attribute that is there or not. */
+const flag = (on: boolean) => (on ? '' : undefined)
+
+/** Nothing listed yet and nothing said about why: the first list is still on its way. */
+const listIsLoading = (listed: number, index: Pick<ListedItems, 'checkedAt' | 'error' | 'outdated'>) =>
+  listed === 0 && index.checkedAt === null && !index.error && !index.outdated
+
+/** Artifacts are the account's, not a chat's: a saved list or a chat filter holds none. */
+const shownArtifacts = (view: string, filters: ReturnType<typeof reconcileBrowse>, artifacts: HostedArtifact[]) =>
+  view === 'all' && activeFilters(filters) === 0 ? artifacts : NO_ARTIFACTS
+
+/** The browse filters belong to files, and stay while one of them is what emptied the list. */
+const showsBrowse = (tab: ArtifactFilter, listed: number, browse: typeof initialBrowse) =>
+  tab !== 'artifact' && (listed > 0 || browse !== initialBrowse)
+
+/** How many files a tab holds; the Artifacts tab holds none. */
+const filesOfTab = (tab: ArtifactFilter, perKind: Record<Exclude<ArtifactFilter, 'artifact'>, number>) =>
+  tab === 'artifact' ? 0 : perKind[tab]
+
+function RefreshButton({ onRefresh, refreshing }: { onRefresh: () => void; refreshing: boolean }) {
+  const copy = useLibraryCopy()
+  const label = refreshing ? copy.refreshing : copy.refresh
+
+  return (
+    <Tip label={label}>
+      <Button
+        aria-label={label}
+        className="library-refresh"
+        data-busy={refreshing || undefined}
+        disabled={refreshing}
+        onClick={onRefresh}
+        size="icon"
+        variant="secondary"
+      >
+        <PixelIcon name={refreshing ? 'loader' : 'refresh'} />
+      </Button>
+    </Tip>
+  )
+}
+
+/** What arrived since the page was read: shown when asked for, so no row moves under the reader. */
+function NewItems({ hosted, index }: { hosted: ListedArtifacts; index: ListedItems }) {
+  const copy = useLibraryCopy()
+  const waiting = (index.waiting?.added ?? 0) + (hosted.waiting?.added ?? 0)
+
+  if (waiting === 0) {
+    return null
+  }
+
+  const show = () => {
+    index.showWaiting()
+    hosted.showWaiting()
+  }
+
+  return (
+    <Button className="library-new" onClick={show} size="sm" variant="secondary">
+      {copy.newItems(waiting)}
+    </Button>
+  )
+}
+
+/** What the lists could not do: an older machine, profiles left unread, a Portal out of reach. */
+function LibraryNotes({ hosted, index }: { hosted: ListedArtifacts; index: ListedItems }) {
+  const copy = useLibraryCopy()
+  const artifactsCopy = useLibraryArtifactsCopy()
+
+  return (
+    <>
+      {index.outdated && <p className="library-note">{copy.outdated}</p>}
+      {index.unread.length > 0 && <p className="library-note">{copy.unreadProfiles(index.unread.join(', '))}</p>}
+      {hosted.offline && hosted.items.length > 0 && <p className="library-note">{artifactsCopy.offline}</p>}
+    </>
+  )
+}
+
+/** An opened artifact fills the page. The viewer names it and holds its menu: this bar is only the way
+ *  back and the way out. */
+function OpenedArtifact({
+  backLabel,
+  hosted,
+  onBack,
+  opened
+}: {
+  backLabel: string
+  hosted: ListedArtifacts
+  onBack: () => void
+  opened: HostedArtifact
+}) {
+  const copy = useLibraryArtifactsCopy()
+
+  return (
+    <div className="library-artifact-stage">
+      <div className="library-artifact-bar">
+        <Button onClick={onBack} size="sm" variant="ghost">
+          <PixelIcon name="chevron-left" />
+          {backLabel}
+        </Button>
+        <Button onClick={() => openArtifactInPortal(hosted.portalUrl, opened.id)} size="sm" variant="ghost">
+          {copy.openInPortal}
+          <PixelIcon name="external-link" />
+        </Button>
+      </div>
+      <HostedArtifactViewer id={opened.id} owner={hosted.owner} portalUrl={hosted.portalUrl} title={opened.title} />
+    </div>
+  )
+}

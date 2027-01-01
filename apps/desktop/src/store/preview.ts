@@ -28,7 +28,7 @@ import {
 import { readJson, writeKey } from '@/lib/storage'
 import { normalize } from '@/lib/text'
 
-import { $browserPages, addressToSave, forgetBrowserPage, forgetReplacedPage, noteBrowserPage } from './browser-pages'
+import { $browserPages, addressToSave, blankPage, forgetBrowserPage, forgetReplacedPage, noteBrowserPage } from './browser-pages'
 import { recordFeatureUse } from './desktop-metrics'
 import { hostedArtifactTarget } from './hosted-artifact-list'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
@@ -95,9 +95,7 @@ export interface PreviewTarget {
   dataUrl?: string
   /** `artifact` targets have nothing behind them on disk or on the network —
    * `url` is an id into the artifact registry, which owns the content. They
-   * are what lets the rail preview generated HTML the workspace never saw.
-   * `hosted` targets are the account's hosted artifacts: `url` is the artifact's address in the
-   * Portal, drawn in a view of its own that no page tool reaches (store/hosted-artifacts.ts). */
+   * are what lets the rail preview generated HTML the workspace never saw. */
   kind: 'artifact' | 'file' | 'hosted' | 'url'
   label: string
   large?: boolean
@@ -1453,10 +1451,7 @@ function trackedPreviewTabMeta(
  *  the pinned ones), so one session's open never takes over another
  *  session's tab; a reused tab keeps its owner and pin. Opening for a session
  *  that is not focused does not touch the focused drawer's selection — the
- *  tab is fronted when that session's drawer shows.
- *
- *  An address of one of the account's hosted artifacts opens in its own view (`hosted`), whoever
- *  asked: it is never a page of the Browser. */
+ *  tab is fronted when that session's drawer shows. */
 export function openPreview(
   asked: PreviewTarget,
   requestedOwner: null | string = $focusedStoredSessionId.get(),
@@ -1568,8 +1563,6 @@ export const $offscreenPreviewOpen = atom<null | { id: string }>(null)
 /** Signaled by every explicit `openPreview` so `preview-tile.tsx` can surface
  *  a narrow overlay sheet even when the tab was already selected. */
 export const $previewReveal = atom<null | { id: string; seq: number }>(null)
-
-const blankPage = (): PreviewTarget => ({ kind: 'url', label: 'Browser', source: 'about:blank', url: 'about:blank' })
 
 /** Tombstone the tabs for a confirmed-missing file: keep them open this
  *  session (the pane shows "file no longer exists"), but flag the target so

@@ -9,7 +9,7 @@
  * requests the page's own top frame sends to the Artifacts service. The artifact itself runs one frame
  * down and is never given it.
  */
-import type { Event, Session, WebContents, WebPreferences } from 'electron'
+import type { Event, IpcMain, Session, WebContents, WebPreferences } from 'electron'
 
 import { GESTURE_LIFE_MS } from './preview-guest-gesture'
 import { denyAllPermissions, installSessionPermissionPolicy } from './session-permission-policy'
@@ -247,4 +247,27 @@ export function createHostedArtifactGuests(deps: HostedArtifactGuestDeps) {
       return true
     }
   }
+}
+
+export type HostedArtifactGuests = ReturnType<typeof createHostedArtifactGuests>
+
+/** This app's hosted artifact guests, signed by the app's own window alone: a guest page or a subframe
+ *  has no say. */
+export function installHostedArtifactGuests(ipcMain: IpcMain, deps: Omit<HostedArtifactGuestDeps, 'askForPass'>) {
+  const guests = createHostedArtifactGuests({
+    ...deps,
+    askForPass: embedder => {
+      if (!embedder.isDestroyed()) {
+        embedder.send('hermes:hosted-artifact-pass-needed')
+      }
+    }
+  })
+
+  ipcMain.on('hermes:hosted-artifact-pass', (event, pass) => {
+    if (event.sender.getType() === 'window' && event.senderFrame === event.sender.mainFrame) {
+      guests.sign(pass)
+    }
+  })
+
+  return guests
 }

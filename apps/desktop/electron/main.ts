@@ -328,6 +328,7 @@ import { resolveGatewayVersion } from './gateway-version'
 import { checkGatewayWebSocket } from './gateway-ws-probe'
 import { windowsGitCandidates, windowsGitEnv } from './git-binary-candidates'
 import { registerGitIpc } from './git-ipc'
+import { installGuestAttachRules } from './guest-attach'
 import {
   assertExistingPathForOpen,
   ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES,
@@ -353,7 +354,7 @@ import {
 } from './hardening'
 import { isHermesProcess } from './hermes-process'
 import { assertNotPassiveSpawn } from './host-backend-singleton'
-import { createHostedArtifactGuests, HOSTED_ARTIFACT_PARTITION } from './hosted-artifact-guest'
+import { HOSTED_ARTIFACT_PARTITION, installHostedArtifactGuests } from './hosted-artifact-guest'
 import { requestHudClose } from './hud-close'
 import { cursorPointInWindow } from './hud-cursor'
 import { startHudGameOverlayWatch } from './hud-game-overlay'
@@ -10760,57 +10761,24 @@ function installPreviewGuestEscapeHatch() {
   })
 }
 
-const hostedArtifactGuests = createHostedArtifactGuests({
-  askForPass: embedder => {
-    if (!embedder.isDestroyed()) {
-      embedder.send('hermes:hosted-artifact-pass-needed')
-    }
-  },
+const hostedArtifactGuests = installHostedArtifactGuests(ipcMain, {
   log: line => rememberLog(line),
   openExternal: url => void openExternalUrl(url),
   session: () => session.fromPartition(HOSTED_ARTIFACT_PARTITION)
 })
 
-// Only the app's own window signs the viewer: a guest page or a subframe has no say.
-ipcMain.on('hermes:hosted-artifact-pass', (event, pass) => {
-  if (event.sender.getType() === 'window' && event.senderFrame === event.sender.mainFrame) {
-    hostedArtifactGuests.sign(pass)
-  }
-})
-
-/**
- * Give the preview pane's `<webview>` guests a preload and a file:// gate (preview-file-scope.ts) — and ONLY
- * those guests. The pane's webview always carries a preview-family partition, so the partition is the
- * ownership key: a hosted artifact's guest (hosted-artifact-guest.ts) and any other webview that does not opt
- * into that partition gets no preload at all, not even one it names itself; web security stays on for every guest.
- *
- * What a guest page may open (tabs, sign-in popups) and the click that has to be behind it live in
- * preview-guest-popups.ts (GHSA-9f4c-93c8-jc8g).
- */
+/** What a webview gets when it attaches, the Browser's guests and a hosted artifact's: guest-attach.ts. */
 function installPreviewGuestPreload() {
-  app.on('web-contents-created', (_event, contents) => {
-    if (contents.getType() !== 'window') {
-      return
-    }
-
-    contents.on('will-attach-webview', (attachEvent, webPreferences, params) => {
-      if (hostedArtifactGuests.attach(attachEvent, webPreferences, params)) {
-        return
-      }
-
-      applyPreviewGuestAttachPrefs(webPreferences, params.partition, PREVIEW_GUEST_PRELOAD_PATH, p =>
+  installGuestAttachRules(app, {
+    applyPreviewPrefs: (webPreferences, partition) =>
+      applyPreviewGuestAttachPrefs(webPreferences, partition, PREVIEW_GUEST_PRELOAD_PATH, p =>
         installPreviewFileScope(session.fromPartition(p))
-      )
-    })
-    contents.on('did-attach-webview', (_attachEvent, guest) => {
-      // A hosted artifact's guest has its own rules, and none of the Browser's.
-      if (hostedArtifactGuests.lock(guest, contents)) {
-        return
-      }
-
+      ),
+    hostedArtifacts: hostedArtifactGuests,
+    installPreviewGuest: (guest, contents) => {
       installPreviewGuestPopups(guest, contents, { log: rememberLog, openExternal: openExternalUrl })
       trackGuestFullscreen(guest, BrowserWindow.fromWebContents(contents))
-    })
+    }
   })
 }
 

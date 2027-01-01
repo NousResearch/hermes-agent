@@ -173,6 +173,12 @@ def test_chatgpt_subscription_call_forwards_per_call_overrides(monkeypatch):
     voice_live._chatgpt_call(cred, "v=0\r\n", None, 10.0, voice="cedar")
     assert "audio" not in captured["session"]
 
+    # ChatGPT-only voice override falls back to the default API voice on API-key / Nous routes.
+    api_cfg = voice_live.build_session_config(voice="spruce")
+    assert api_cfg["audio"] == {"output": {"voice": voice_live.DEFAULT_LIVE_VOICE}}
+    custom_cfg = voice_live.build_session_config(voice="voice_custom123")
+    assert custom_cfg["audio"] == {"output": {"voice": {"id": "voice_custom123"}}}
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("settings", [

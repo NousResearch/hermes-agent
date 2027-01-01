@@ -270,11 +270,13 @@ def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _api_voice(live: dict[str, Any]) -> str:
-    """The configured API/Nous voice, trimmed: what status reports and the session request sends. A
-    voice only the ChatGPT sign-in has gives way to the default, also when a call falls back; the
-    saved setting is left alone, and any other name (a custom voice) is sent as it is."""
-    voice = str(live.get("voice") or "").strip()
+def _api_voice(live: dict[str, Any], voice_override: Optional[str] = None) -> str:
+    """The configured or per-call API/Nous voice, trimmed: what status reports and the session
+    request sends. A voice only the ChatGPT sign-in has gives way to the default, also when a call
+    falls back; the saved setting is left alone, and any other name (a custom voice) is sent as it
+    is."""
+    raw = live.get("voice") if voice_override is None else voice_override
+    voice = str(raw or "").strip()
     return DEFAULT_LIVE_VOICE if not voice or voice.lower() in CHATGPT_LIVE_VOICES else voice
 
 
@@ -284,7 +286,7 @@ def _voice_param(live: dict[str, Any], voice_override: Optional[str] = None) -> 
     OpenAI refuses a custom voice id (``voice_...``) sent as a bare string with 403
     "Voice session access denied"; custom voices must be referenced by object.
     """
-    voice = _api_voice(live) if voice_override is None else voice_override
+    voice = _api_voice(live, voice_override)
     return {"id": voice} if voice.startswith("voice_") else voice
 
 

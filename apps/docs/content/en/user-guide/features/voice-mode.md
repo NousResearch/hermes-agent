@@ -374,8 +374,10 @@ profile configuration.
   instructions. It must be a nonblank string of at most 32,768 characters.
 - `voice` selects the speaking voice for this call only. It must be a nonblank,
   printable name of at most 128 characters, with no surrounding whitespace.
-  Custom voice names are allowed on API-key and Nous-gateway sessions; on a ChatGPT
-  subscription call, voices outside the ChatGPT catalog fall back to the vendor default.
+  Custom voice names are allowed on API-key and Nous-gateway sessions; a ChatGPT-only
+  voice falls back to the default API voice on API-key and Nous routes (including on auth
+  fallback), and on a ChatGPT subscription call, voices outside the ChatGPT catalog fall
+  back to the vendor default.
 
 For example, a request with `"voice": "cedar"` and no `instructions` uses Cedar with
 the profile's usual instructions. Other calls keep their own settings, including

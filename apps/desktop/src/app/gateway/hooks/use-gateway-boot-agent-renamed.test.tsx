@@ -72,7 +72,10 @@ function fakeDesktop() {
       timestamp: Date.now()
     })),
     getConnection: vi.fn(async (profile?: string) => ({ ...localAlpha, profile: profile ?? 'alpha' })),
-    getConnectionFor: vi.fn(async ({ profile }: { connectionId: string; profile: string }) => ({ ...boxAlpha, profile })),
+    getConnectionFor: vi.fn(async ({ profile }: { connectionId: string; profile: string }) => ({
+      ...boxAlpha,
+      profile
+    })),
     getGatewayWsUrl: vi.fn(async (conn?: { wsUrl?: string }) => conn?.wsUrl ?? localAlpha.wsUrl),
     getVersion: vi.fn(async () => ({ appVersion: 'test' })),
     onBackendExit: vi.fn(unsubscribe),
@@ -164,7 +167,11 @@ async function boot(on: 'box' | 'local', serves = 'alpha') {
 
   if (serves !== 'alpha') {
     // One gateway serves every agent of this device over the socket the window started with.
-    desktop.getConnection.mockImplementation(async (profile = serves) => ({ ...localAlpha, profile, sharedPrimary: profile !== serves }))
+    desktop.getConnection.mockImplementation(async (profile = serves) => ({
+      ...localAlpha,
+      profile,
+      sharedPrimary: profile !== serves
+    }))
     desktop.profile.get.mockResolvedValue({ profile: serves })
   }
 
@@ -199,7 +206,10 @@ it.each([
   expect($gatewayState.get()).toBe('open')
   expect($activeGatewayProfile.get()).toBe('renamed')
   expect($apiRequestScope.get()).toEqual({ connectionId: on, profile: 'renamed' })
-  const asked = on === 'box' ? desktop.getConnectionFor.mock.calls.map(([c]) => c.profile) : desktop.getConnection.mock.calls.map(([p]) => p)
+  const asked =
+    on === 'box'
+      ? desktop.getConnectionFor.mock.calls.map(([c]) => c.profile)
+      : desktop.getConnection.mock.calls.map(([p]) => p)
   expect(new Set(asked)).toEqual(new Set(['renamed']))
   expect(beforeConnectionSwitch).not.toHaveBeenCalled()
   expect($sessions.get()).toHaveLength(1)

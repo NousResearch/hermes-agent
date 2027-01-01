@@ -6,16 +6,14 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   appFailedToBoot: 'Preview app failed to boot',
   serverNotFound: 'Server not found',
   siteSignInTitle: 'Sign in to this site',
-  siteSignInBody:
-    'This site is asking for a user name and password. The request comes from the site, not from Hermes.',
+  siteSignInBody: 'This site is asking for a user name and password. The request comes from the site, not from Hermes.',
   siteSignInUser: 'User name',
   siteSignInPassword: 'Password',
   siteSignInRetry: 'The site did not accept that user name and password. Try again.',
   siteSignInSubmit: 'Sign in',
   siteSignInPopup: 'The window this page opened is asking.',
   leaveTitle: 'Leave this page?',
-  commentsAdded: (count, chat) =>
-    count === 1 ? `Comment added to “${chat}”` : `${count} comments added to “${chat}”`,
+  commentsAdded: (count, chat) => (count === 1 ? `Comment added to “${chat}”` : `${count} comments added to “${chat}”`),
   leaveAsk: {
     back: 'Going back can lose what you entered on this page.',
     chat: 'Deleting this chat closes its page, which can lose what you entered on it.',
@@ -27,7 +25,8 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   },
   leaveConfirm: 'Leave',
   leaveGone: 'The page you were going to is no longer in this tab’s history, so you are still on this one.',
-  printPart: 'This page prints only a part of itself, which Hermes cannot do. Open it in your browser to print that part.',
+  printPart:
+    'This page prints only a part of itself, which Hermes cannot do. Open it in your browser to print that part.',
   printFailed: 'Could not print this page',
   leaveStay: 'Stay',
   permissionAsk: {

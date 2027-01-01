@@ -191,7 +191,11 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
   const chooseConsent = (choice: SharedMetricsChoice) =>
     act(async () => {
       // Pinned to the guide's owner: an answer that lands after a switch saves but opens no gate.
-      await answerSharedMetricsOffer(request, choice, `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`)
+      await answerSharedMetricsOffer(
+        request,
+        choice,
+        `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
+      )
       setConsent(await request<SharedMetricsConsent>('shared_metrics.status'))
     })
 

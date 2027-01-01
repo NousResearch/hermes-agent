@@ -6,19 +6,32 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { translateBots } from './i18n-test-helper'
 import type { BotMeta, GroupChat, GroupMember, RosterRow } from './types'
 
-interface Machine { agents?: Record<string, object>; broken?: number; installId?: string; meta: Record<string, unknown>; revision: number; writes?: number }
+interface Machine {
+  agents?: Record<string, object>
+  broken?: number
+  installId?: string
+  meta: Record<string, unknown>
+  revision: number
+  writes?: number
+}
 
-const { host, machines, onTurn, prompts, turns } = vi.hoisted(() => ({ prompts: new Map<string, string>(), host: {} as Record<string, unknown>, machines: new Map<string, Machine>(), onTurn: { current: undefined as (() => void) | undefined }, turns: [] as string[] }))
+const { host, machines, onTurn, prompts, turns } = vi.hoisted(() => ({
+  prompts: new Map<string, string>(),
+  host: {} as Record<string, unknown>,
+  machines: new Map<string, Machine>(),
+  onTurn: { current: undefined as (() => void) | undefined },
+  turns: [] as string[]
+}))
 
 vi.mock('@hermes/plugin-sdk', async importOriginal => ({
-  ...await importOriginal<object>(),
+  ...(await importOriginal<object>()),
   host: new Proxy(host, { get: (target, prop) => target[prop as string] }),
   usePluginI18n: () => translateBots
 }))
 
 // Every agent passes, so a run ends at once.
 vi.mock('./group-turns', async importOriginal => ({
-  ...await importOriginal<object>(),
+  ...(await importOriginal<object>()),
   runGroupChatMemberTurn: async (_group: string, member: GroupMember, prompt: string) => {
     prompts.set(member.connectionId!, prompt)
     turns.push(`${member.connectionId}/${member.targetProfile || member.name}`)
@@ -30,7 +43,14 @@ vi.mock('./group-turns', async importOriginal => ({
 
 const { $botMeta, $lastRoster } = await import('./data')
 const { currentGroupActivity } = await import('./group-activity')
-const { $groupChats, pullGroupChatServerState, scheduleGroupChatServerSync, setGroupChatHoldDetection, setGroupChatImage, updateGroupChat } = await import('./group-chat')
+const {
+  $groupChats,
+  pullGroupChatServerState,
+  scheduleGroupChatServerSync,
+  setGroupChatHoldDetection,
+  setGroupChatImage,
+  updateGroupChat
+} = await import('./group-chat')
 const { groupDrivenByDesktop } = await import('./canonical-group-capabilities')
 const { disbandGroupChat, GroupChatWorkspace, renameGroupChat } = await import('./group-chat-view')
 const { groupChatMemberBots } = await import('./group-membership')
@@ -40,8 +60,19 @@ const { memberProvenAt, ownProof } = await import('./group-chat-scope')
 const row = (name: string, connectionId: string, installId?: string, extra: Partial<RosterRow> = {}): RosterRow => {
   const targetProfile = extra.targetProfile || name
 
-  return { connectionId, connectionLabel: connectionId, handle: name, installId, name, remoteSource: true, sourceReachable: true, sourceScoped: true,
-    route: { connectionId, mode: 'remote', profile: name, targetProfile }, targetProfile, ...extra }
+  return {
+    connectionId,
+    connectionLabel: connectionId,
+    handle: name,
+    installId,
+    name,
+    remoteSource: true,
+    sourceReachable: true,
+    sourceScoped: true,
+    route: { connectionId, mode: 'remote', profile: name, targetProfile },
+    targetProfile,
+    ...extra
+  }
 }
 
 const HOME = row('finance', 'home', 'i-home')
@@ -51,22 +82,46 @@ const OFFICE = row('support', 'office', 'i-office', { handle: 'support-office' }
 const noId = (bot: RosterRow): RosterRow => ({ ...bot, installId: undefined })
 
 /** The gateways that `roster` was read from, and the group chat as this Desktop has it. */
-function setUp(members: RosterRow[] | undefined, roster: RosterRow[], room: Partial<GroupChat> = {}, meta: Record<string, BotMeta> = {}) {
+function setUp(
+  members: RosterRow[] | undefined,
+  roster: RosterRow[],
+  room: Partial<GroupChat> = {},
+  meta: Record<string, BotMeta> = {}
+) {
   machines.clear()
   roster.forEach(bot => machines.set(bot.connectionId!, { installId: bot.installId, meta: {}, revision: 0 }))
   $botMeta.set(meta)
   $lastRoster.set(roster)
-  $groupChats.set(members ? { Budget: {
-    engine: 'desktop', log: [{ at: 1, from: { kind: 'user', name: 'You' }, id: 'm0', text: 'old numbers', thread: 't0' }],
-    members: structuredClone(members), roomId: 'r1', sessions: {}, watermarks: { 't0::home::finance': 1 }, ...room } } : {})
+  $groupChats.set(
+    members
+      ? {
+          Budget: {
+            engine: 'desktop',
+            log: [{ at: 1, from: { kind: 'user', name: 'You' }, id: 'm0', text: 'old numbers', thread: 't0' }],
+            members: structuredClone(members),
+            roomId: 'r1',
+            sessions: {},
+            watermarks: { 't0::home::finance': 1 },
+            ...room
+          }
+        }
+      : {}
+  )
 }
 
 function Room() {
-  return <GroupChatWorkspace group="Budget" members={groupChatMemberBots('Budget', useValue($lastRoster), useValue($botMeta), useValue($groupChats))} />
+  return (
+    <GroupChatWorkspace
+      group="Budget"
+      members={groupChatMemberBots('Budget', useValue($lastRoster), useValue($botMeta), useValue($groupChats))}
+    />
+  )
 }
 
 async function send(text: string) {
-  if (!screen.queryByRole('textbox', { name: /Budget/ })) {render(<Room />)}
+  if (!screen.queryByRole('textbox', { name: /Budget/ })) {
+    render(<Room />)
+  }
   const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: /Budget/ })
   fireEvent.change(box, { target: { value: text } })
   fireEvent.submit(box.closest('form')!)
@@ -78,7 +133,8 @@ const question = () => screen.findByRole('dialog', { name: /Which machine/ })
 const press = async (name: RegExp | string) => fireEvent.click(await screen.findByRole('button', { name }))
 const sent = () => $groupChats.get().Budget.log.map(entry => entry.text)
 const got = () => [...new Set(turns)].sort()
-const seats = () => $groupChats.get().Budget.members!.map(member => `${member.name}@${member.connectionId} ${member.installId}`)
+const seats = () =>
+  $groupChats.get().Budget.members!.map(member => `${member.name}@${member.connectionId} ${member.installId}`)
 const settle = () => new Promise(resolve => setTimeout(resolve, 600))
 const copyOn = (connectionId: string) => JSON.stringify(machines.get(connectionId)?.meta ?? {})
 const holders = () => [...machines.keys()].filter(id => /numbers/.test(copyOn(id)))
@@ -89,14 +145,27 @@ beforeEach(() => {
   onTurn.current = undefined
   prompts.clear()
   Element.prototype.scrollIntoView = vi.fn()
-  const state = (value: unknown) => ({ get: () => value, listen: () => () => undefined, subscribe: (fn: (v: unknown) => void) => { fn(value); return () => undefined } })
+  const state = (value: unknown) => ({
+    get: () => value,
+    listen: () => () => undefined,
+    subscribe: (fn: (v: unknown) => void) => {
+      fn(value)
+      return () => undefined
+    }
+  })
 
-  const requestProfile = async (route: { connectionId: string }, method: string, params: { name?: string; ui_meta?: Record<string, unknown> } = {}) => {
+  const requestProfile = async (
+    route: { connectionId: string },
+    method: string,
+    params: { name?: string; ui_meta?: Record<string, unknown> } = {}
+  ) => {
     const machine = machines.get(route.connectionId)!
 
     if (method === 'profiles.configure') {
       // Down from the second write on: an edit reaches it, its undo does not.
-      if (machine.broken !== undefined && machine.broken-- < 1) {throw new Error('connection refused')}
+      if (machine.broken !== undefined && machine.broken-- < 1) {
+        throw new Error('connection refused')
+      }
 
       if (params.ui_meta?.['hermes-bots']) {
         machine.agents = { ...machine.agents, [params.name!]: params.ui_meta }
@@ -112,13 +181,32 @@ beforeEach(() => {
     }
 
     // Everybody has an agent called support: a name proves nothing.
-    return method === 'profiles.list' ? { install_id: machine.installId, profiles: [
-      { name: 'default', ui_meta: machine.meta, ui_meta_revisions: { 'hermes-bots-groups': machine.revision } }, ...['finance', 'support', 'legal', 'audit', 'tax'].map(name => ({ name, ui_meta: machine.agents?.[name] ?? {} }))] } : {}
+    return method === 'profiles.list'
+      ? {
+          install_id: machine.installId,
+          profiles: [
+            { name: 'default', ui_meta: machine.meta, ui_meta_revisions: { 'hermes-bots-groups': machine.revision } },
+            ...['finance', 'support', 'legal', 'audit', 'tax'].map(name => ({
+              name,
+              ui_meta: machine.agents?.[name] ?? {}
+            }))
+          ]
+        }
+      : {}
   }
 
-  Object.assign(host, { notify: vi.fn(), profileRoutes: async () => [...machines.keys()].map(connectionId => ({ connectionId, targetProfile: 'default' })),
-    request: async (method: string, params: object) => requestProfile({ connectionId: 'home' }, method, params), requestProfile,
-    state: { connectionId: state('home'), gateway: state('open'), gatewayProfile: state('default'), profile: state('default') } })
+  Object.assign(host, {
+    notify: vi.fn(),
+    profileRoutes: async () => [...machines.keys()].map(connectionId => ({ connectionId, targetProfile: 'default' })),
+    request: async (method: string, params: object) => requestProfile({ connectionId: 'home' }, method, params),
+    requestProfile,
+    state: {
+      connectionId: state('home'),
+      gateway: state('open'),
+      gatewayProfile: state('default'),
+      profile: state('default')
+    }
+  })
 })
 
 describe('a member whose machine is not certain', () => {
@@ -129,37 +217,72 @@ describe('a member whose machine is not certain', () => {
     expect([sent(), got(), box.value]).toEqual([['old numbers'], [], 'private numbers'])
 
     await press('Cancel')
-    await waitFor(() => expect([sent(), got(), box.value, screen.queryByRole('dialog')]).toEqual([['old numbers'], [], 'private numbers', null]))
+    await waitFor(() =>
+      expect([sent(), got(), box.value, screen.queryByRole('dialog')]).toEqual([
+        ['old numbers'],
+        [],
+        'private numbers',
+        null
+      ])
+    )
     await send('private numbers')
     await press('Send without Support')
     await settle()
-    expect([sent(), got(), holders(), seats()]).toEqual([['old numbers', 'private numbers'], ['home/finance'], ['home'], ['finance@home i-home', 'support@work i-mine']])
+    expect([sent(), got(), holders(), seats()]).toEqual([
+      ['old numbers', 'private numbers'],
+      ['home/finance'],
+      ['home'],
+      ['finance@home i-home', 'support@work i-mine']
+    ])
   })
 
   it.each([
     ['the row shown', 'work', 'support@work i-theirs', 'work/support', [HOME, MINE], [HOME, THEIRS, OFFICE]],
     ['another machine', 'office', 'support@office i-office', 'office/support', [HOME, MINE], [HOME, THEIRS, OFFICE]],
-    ['a machine in an older group chat where none reports an id', 'work', 'support@work undefined', 'work/support', [HOME, MINE].map(noId), [HOME, MINE, OFFICE].map(noId)]
-  ])('is certain once the person ticks %s in Manage members', async (_case, connection, seat, turn, members, roster) => {
-    setUp(members, roster)
-    const box = await send('private numbers')
-    await press('Choose machine')
-    const editor = await screen.findByTestId('group-member-picker')
-    expect(within(editor).getAllByRole('checkbox').map(item => item.getAttribute('aria-checked'))).toEqual(['true', 'mixed', 'false'])
-    fireEvent.click(within(editor).getByRole('checkbox', { name: new RegExp(connection) }))
-    await press('Save members')
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect([sent(), box.value, seats()[1]]).toEqual([['old numbers'], 'private numbers', seat])
+    [
+      'a machine in an older group chat where none reports an id',
+      'work',
+      'support@work undefined',
+      'work/support',
+      [HOME, MINE].map(noId),
+      [HOME, MINE, OFFICE].map(noId)
+    ]
+  ])(
+    'is certain once the person ticks %s in Manage members',
+    async (_case, connection, seat, turn, members, roster) => {
+      setUp(members, roster)
+      const box = await send('private numbers')
+      await press('Choose machine')
+      const editor = await screen.findByTestId('group-member-picker')
+      expect(
+        within(editor)
+          .getAllByRole('checkbox')
+          .map(item => item.getAttribute('aria-checked'))
+      ).toEqual(['true', 'mixed', 'false'])
+      fireEvent.click(within(editor).getByRole('checkbox', { name: new RegExp(connection) }))
+      await press('Save members')
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect([sent(), box.value, seats()[1]]).toEqual([['old numbers'], 'private numbers', seat])
 
-    for (const text of ['private numbers', 'more numbers']) {
-      await send(text)
-      await settle()
+      for (const text of ['private numbers', 'more numbers']) {
+        await send(text)
+        await settle()
+      }
+
+      expect([sent().length, got(), holders(), screen.queryByRole('dialog')]).toEqual([
+        3,
+        ['home/finance', turn],
+        ['home', connection],
+        null
+      ])
     }
+  )
 
-    expect([sent().length, got(), holders(), screen.queryByRole('dialog')]).toEqual([3, ['home/finance', turn], ['home', connection], null])
+  const reply = (gateway: string) => ({
+    log: [
+      { at: 2, from: { gateway, kind: 'member' as const, name: 'support', source: 'work' }, text: 'ok', thread: 't0' }
+    ]
   })
-
-  const reply = (gateway: string) => ({ log: [{ at: 2, from: { gateway, kind: 'member' as const, name: 'support', source: 'work' }, text: 'ok', thread: 't0' }] })
   const talked = { watermarks: { 't0::home::finance': 1, 't0::work::support': 1 } }
 
   it.each<[string, boolean, RosterRow, RosterRow, Partial<GroupChat>?]>([
@@ -168,7 +291,13 @@ describe('a member whose machine is not certain', () => {
     ['its machine is off', false, noId(MINE), { ...MINE, sourceReachable: false }],
     ['no id was saved and this Desktop already talked to it there', false, noId(MINE), MINE, talked],
     ['no id was saved and its last reply came from there', false, noId(MINE), MINE, reply('i-mine')],
-    ['no id was saved and its last reply came from another machine', true, noId(MINE), THEIRS, { ...talked, ...reply('i-mine') }],
+    [
+      'no id was saved and its last reply came from another machine',
+      true,
+      noId(MINE),
+      THEIRS,
+      { ...talked, ...reply('i-mine') }
+    ],
     ['nothing says where it is', true, noId(MINE), MINE]
   ])('when %s: asked %s', async (_case, asked, member, live, room) => {
     setUp([HOME, member], [HOME, live, OFFICE], room)
@@ -182,7 +311,9 @@ describe('a member whose machine is not certain', () => {
     await send('private numbers')
     await settle()
     expect([got(), holders()]).toEqual([['home/finance'], ['home']])
-    expect(currentGroupActivity('Budget')).toContainEqual(expect.objectContaining({ kind: 'failed', member: 'work::support', reason: 'member_unavailable' }))
+    expect(currentGroupActivity('Budget')).toContainEqual(
+      expect.objectContaining({ kind: 'failed', member: 'work::support', reason: 'member_unavailable' })
+    )
   })
 
   it('gets no copy at start, on reconnect or after an import, where nobody sent anything', async () => {
@@ -205,32 +336,76 @@ describe('a member whose machine is not certain', () => {
 
 it('leaves the copy a machine already has alone when a group chat withheld from it is renamed', async () => {
   setUp([HOME, noId(MINE)], [HOME, THEIRS])
-  const copy = { 'id:r1': { log: [{ at: 1, from: { kind: 'user', name: 'You' }, id: 'm0', text: 'old numbers' }], members: [{ name: 'support' }], name: 'Budget', revision: 3, roomId: 'r1' } }
+  const copy = {
+    'id:r1': {
+      log: [{ at: 1, from: { kind: 'user', name: 'You' }, id: 'm0', text: 'old numbers' }],
+      members: [{ name: 'support' }],
+      name: 'Budget',
+      revision: 3,
+      roomId: 'r1'
+    }
+  }
   machines.get('work')!.meta = { 'hermes-bots-groups': { rooms: copy, version: 3 } }
   await pullGroupChatServerState('work')
   await renameGroupChat('Budget', 'Plan', groupChatMemberBots('Budget', $lastRoster.get(), {}))
   await settle()
   const mirror = machines.get('work')!.meta['hermes-bots-groups'] as { deleted?: object; rooms: typeof copy }
-  expect([mirror.rooms['id:r1'].name, mirror.rooms['id:r1'].members[0].name, mirror.deleted ?? {}, Object.keys($groupChats.get())])
-    .toEqual(['Budget', 'support', {}, ['Plan']])
+  expect([
+    mirror.rooms['id:r1'].name,
+    mirror.rooms['id:r1'].members[0].name,
+    mirror.deleted ?? {},
+    Object.keys($groupChats.get())
+  ]).toEqual(['Budget', 'support', {}, ['Plan']])
   expect(machines.get('work')!.writes ?? 0).toBe(0)
 })
 
 describe('another group chat of the same name on a machine that is not certain', () => {
-  const said = (id: string, text: string) => ({ at: 2, from: { kind: 'user' as const, name: 'You' }, id, text, thread: 't0' })
-  const other = () => ({ 'hermes-bots-groups': { rooms: { 'id:r2': { log: [said('t1', 'their plan')], members: [{ connectionId: 'work', name: 'support' }], name: 'Budget', revision: 30, roomId: 'r2' } }, version: 3 } })
-  const texts = () => Object.fromEntries(Object.entries($groupChats.get()).map(([name, room]) => [name, room.log.map(entry => entry.text)]))
-  const seatsOf = (name: string) => $groupChats.get()[name].members!.map(member => `${member.name}@${member.connectionId}`)
+  const said = (id: string, text: string) => ({
+    at: 2,
+    from: { kind: 'user' as const, name: 'You' },
+    id,
+    text,
+    thread: 't0'
+  })
+  const other = () => ({
+    'hermes-bots-groups': {
+      rooms: {
+        'id:r2': {
+          log: [said('t1', 'their plan')],
+          members: [{ connectionId: 'work', name: 'support' }],
+          name: 'Budget',
+          revision: 30,
+          roomId: 'r2'
+        }
+      },
+      version: 3
+    }
+  })
+  const texts = () =>
+    Object.fromEntries(
+      Object.entries($groupChats.get()).map(([name, room]) => [name, room.log.map(entry => entry.text)])
+    )
+  const seatsOf = (name: string) =>
+    $groupChats.get()[name].members!.map(member => `${member.name}@${member.connectionId}`)
   const rows = (name: string) => groupChatMemberBots(name, $lastRoster.get(), $botMeta.get())
-  const onWork = () => (machines.get('work')!.meta['hermes-bots-groups'] as { deleted?: object; rooms: object })
-  const untouched = () => expect([Object.keys(onWork().rooms), onWork().deleted ?? {}, copyOn('work').includes('numbers'), machines.get('work')!.writes ?? 0]).toEqual([['id:r2'], {}, false, 0])
+  const onWork = () => machines.get('work')!.meta['hermes-bots-groups'] as { deleted?: object; rooms: object }
+  const untouched = () =>
+    expect([
+      Object.keys(onWork().rooms),
+      onWork().deleted ?? {},
+      copyOn('work').includes('numbers'),
+      machines.get('work')!.writes ?? 0
+    ]).toEqual([['id:r2'], {}, false, 0])
 
   const sync = async () => {
     scheduleGroupChatServerSync($groupChats.get(), { changedRooms: Object.keys($groupChats.get()) })
     await settle()
   }
 
-  it.each([['with an id', 'r1'], ['without one', undefined]])('stays another one, complete, next to a withheld one %s', async (_case, roomId) => {
+  it.each([
+    ['with an id', 'r1'],
+    ['without one', undefined]
+  ])('stays another one, complete, next to a withheld one %s', async (_case, roomId) => {
     setUp([HOME, noId(MINE)], [HOME, THEIRS], { roomId, syncRevision: 5 })
     Object.assign(machines.get('work')!, { meta: other(), revision: 40 })
     await pullGroupChatServerState('work')
@@ -241,7 +416,12 @@ describe('another group chat of the same name on a machine that is not certain',
   })
 
   it('stays another one when ours is renamed to its name and then deleted', async () => {
-    setUp([HOME, noId(MINE)], [HOME, THEIRS], { roomId: 'r7', syncRevision: 5 }, { 'home::finance': { groups: ['Plan'] } })
+    setUp(
+      [HOME, noId(MINE)],
+      [HOME, THEIRS],
+      { roomId: 'r7', syncRevision: 5 },
+      { 'home::finance': { groups: ['Plan'] } }
+    )
     Object.assign(machines.get('work')!, { meta: other(), revision: 40 })
     $groupChats.set({ Plan: $groupChats.get().Budget })
     expect(await renameGroupChat('Plan', 'Budget', rows('Plan'))).toBe('Budget')
@@ -260,18 +440,42 @@ describe('another group chat of the same name on a machine that is not certain',
   it('keeps its place when a certain machine renames ours to its name', async () => {
     setUp([HOME, noId(MINE)], [HOME, THEIRS], { syncRevision: 5 })
     const { Budget } = $groupChats.get()
-    $groupChats.set({ Budget: { ...Budget, log: [said('t1', 'their plan')], roomId: 'r2', syncRevision: 60 }, Plan: { ...Budget, members: [HOME] } })
-    const from = (key: string, name: string) => ({ 'hermes-bots-groups': { rooms: { [`id:${key}`]: { log: [], members: [{ connectionId: 'home', name: 'finance' }], name, revision: 60, roomId: key } }, version: 3 } })
+    $groupChats.set({
+      Budget: { ...Budget, log: [said('t1', 'their plan')], roomId: 'r2', syncRevision: 60 },
+      Plan: { ...Budget, members: [HOME] }
+    })
+    const from = (key: string, name: string) => ({
+      'hermes-bots-groups': {
+        rooms: {
+          [`id:${key}`]: {
+            log: [],
+            members: [{ connectionId: 'home', name: 'finance' }],
+            name,
+            revision: 60,
+            roomId: key
+          }
+        },
+        version: 3
+      }
+    })
     Object.assign(machines.get('home')!, { meta: from('r1', 'Budget'), revision: 70 })
     Object.assign(machines.get('work')!, { meta: from('r2', 'Old name'), revision: 70 })
     await pullGroupChatServerState('work')
     await pullGroupChatServerState('home')
-    expect(Object.fromEntries(Object.entries($groupChats.get()).map(([name, room]) => [name, [room.roomId, room.sharedName]]))).toEqual({ Budget: ['r2', undefined], 'Budget 2': ['r1', 'Budget'] })
+    expect(
+      Object.fromEntries(
+        Object.entries($groupChats.get()).map(([name, room]) => [name, [room.roomId, room.sharedName]])
+      )
+    ).toEqual({ Budget: ['r2', undefined], 'Budget 2': ['r1', 'Budget'] })
     expect(seatsOf('Budget')).toEqual(['finance@home', 'support@work'])
   })
 
   it.each<[string, Partial<GroupChat>, string]>([
-    ['is only shown here follows a rename and its members', { log: [said('t1', 'their plan')], members: [{ ...noId(MINE), mirrored: true } as GroupMember], roomId: 'r2' }, 'Old name'],
+    [
+      'is only shown here follows a rename and its members',
+      { log: [said('t1', 'their plan')], members: [{ ...noId(MINE), mirrored: true } as GroupMember], roomId: 'r2' },
+      'Old name'
+    ],
     ['fills an empty place in the list, with its members', { log: [], members: [], roomId: undefined }, 'Budget']
   ])('%s', async (_case, room, before) => {
     setUp([], [HOME, THEIRS])
@@ -284,7 +488,10 @@ describe('another group chat of the same name on a machine that is not certain',
   it('does not double a member that is known here by another connection, and a failed edit leaves the list as it was', async () => {
     const elsewhere = { ...OFFICE, connectionId: 'old-office' }
     setUp([HOME, elsewhere, MINE], [HOME, OFFICE, THEIRS, LEGAL, row('audit', 'lab', 'i-lab')])
-    $groupChats.set({ ...$groupChats.get(), 'Budget 2': { ...$groupChats.get().Budget, members: [THEIRS], roomId: 'r2', sharedName: 'Budget' } })
+    $groupChats.set({
+      ...$groupChats.get(),
+      'Budget 2': { ...$groupChats.get().Budget, members: [THEIRS], roomId: 'r2', sharedName: 'Budget' }
+    })
     const stored = JSON.stringify($groupChats.get().Budget.members)
     machines.get('office')!.broken = 1
     machines.get('lab')!.broken = 0
@@ -301,51 +508,101 @@ describe('another group chat of the same name on a machine that is not certain',
 
 describe('a copy that is withheld from a machine that is not certain', () => {
   const LEGAL_SEAT = row('legal', 'home', 'i-home')
-  const user = (id: string, text: string, at: number) => ({ at, from: { kind: 'user' as const, name: 'You' }, id, text, thread: 't0' })
+  const user = (id: string, text: string, at: number) => ({
+    at,
+    from: { kind: 'user' as const, name: 'You' },
+    id,
+    text,
+    thread: 't0'
+  })
 
   /** The older copy on that machine, with a higher revision and a message that exists only there. */
-  const older = () => ({ 'hermes-bots-groups': { rooms: { 'id:r1': { holdDetection: true, image: 'data:image/png;base64,AA', log: [user('m0', 'old numbers', 1), user('m9', 'only there', 2)],
-    members: [{ connectionId: 'work', name: 'support' }], name: 'Budget', revision: 30, roomId: 'r1' } }, version: 3 } })
+  const older = () => ({
+    'hermes-bots-groups': {
+      rooms: {
+        'id:r1': {
+          holdDetection: true,
+          image: 'data:image/png;base64,AA',
+          log: [user('m0', 'old numbers', 1), user('m9', 'only there', 2)],
+          members: [{ connectionId: 'work', name: 'support' }],
+          name: 'Budget',
+          revision: 30,
+          roomId: 'r1'
+        }
+      },
+      version: 3
+    }
+  })
 
   const readBack: [string, (name: string) => Promise<unknown>][] = [
     ['at start', () => pullGroupChatServerState('work')],
-    ['on reconnect', async () => { scheduleGroupChatServerSync(); await settle() }],
-    ['after a flush', async name => { scheduleGroupChatServerSync($groupChats.get(), { changedRooms: [name] }); await settle() }]
+    [
+      'on reconnect',
+      async () => {
+        scheduleGroupChatServerSync()
+        await settle()
+      }
+    ],
+    [
+      'after a flush',
+      async name => {
+        scheduleGroupChatServerSync($groupChats.get(), { changedRooms: [name] })
+        await settle()
+      }
+    ]
   ]
 
   const edits: [string, string, () => unknown][] = [
     ['a rename', 'Plan', () => renameGroupChat('Budget', 'Plan', groupChatMemberBots('Budget', $lastRoster.get(), {}))],
-    ['a member change', 'Budget', () => setGroupChatMembers('Budget', [...groupChatMemberBots('Budget', $lastRoster.get(), {}), LEGAL_SEAT])],
+    [
+      'a member change',
+      'Budget',
+      () => setGroupChatMembers('Budget', [...groupChatMemberBots('Budget', $lastRoster.get(), {}), LEGAL_SEAT])
+    ],
     ['a picture', 'Budget', () => setGroupChatImage('Budget', 'data:image/png;base64,BB')],
     ['a setting', 'Budget', () => setGroupChatHoldDetection('Budget', false)],
-    ['a message', 'Budget', () => updateGroupChat('Budget', room => ({ ...room, log: [...room.log, user('m1', 'new here', 3)] }))]
+    [
+      'a message',
+      'Budget',
+      () => updateGroupChat('Budget', room => ({ ...room, log: [...room.log, user('m1', 'new here', 3)] }))
+    ]
   ]
 
-  it.each(edits.flatMap(([edit, ...rest]) => readBack.map(([when, read]) => [edit, when, read, ...rest] as const)))('does not undo %s when it is read back %s', async (_edit, _when, read, name, change) => {
-    setUp([HOME, noId(MINE)], [HOME, THEIRS, LEGAL_SEAT], { syncRevision: 5 })
-    const copy = older()
-    copy['hermes-bots-groups'].rooms['id:r1'].members = [HOME, noId(MINE)] as never
-    Object.assign(machines.get('work')!, { meta: copy, revision: 40 })
-    await pullGroupChatServerState('work')
-    await change()
-    const local = $groupChats.get()[name]
-    await read(name)
-    const all = $groupChats.get()
-    const picture = (room: GroupChat) => [room.members!.map(member => `${member.name}@${member.connectionId}`), room.holdDetection, room.image]
-    expect(Object.keys(all)).toEqual([name])
-    expect(picture(all[name])).toEqual(picture(local))
-    expect(all[name].log.map(entry => entry.text)).toEqual(local.log.map(entry => entry.text))
-    expect(local.log.map(entry => entry.text)).toContain('only there')
-    // And that machine still gets nothing of it.
-    expect([copyOn('work').includes('new here'), copyOn('work').includes('Plan')]).toEqual([false, false])
-  })
+  it.each(edits.flatMap(([edit, ...rest]) => readBack.map(([when, read]) => [edit, when, read, ...rest] as const)))(
+    'does not undo %s when it is read back %s',
+    async (_edit, _when, read, name, change) => {
+      setUp([HOME, noId(MINE)], [HOME, THEIRS, LEGAL_SEAT], { syncRevision: 5 })
+      const copy = older()
+      copy['hermes-bots-groups'].rooms['id:r1'].members = [HOME, noId(MINE)] as never
+      Object.assign(machines.get('work')!, { meta: copy, revision: 40 })
+      await pullGroupChatServerState('work')
+      await change()
+      const local = $groupChats.get()[name]
+      await read(name)
+      const all = $groupChats.get()
+      const picture = (room: GroupChat) => [
+        room.members!.map(member => `${member.name}@${member.connectionId}`),
+        room.holdDetection,
+        room.image
+      ]
+      expect(Object.keys(all)).toEqual([name])
+      expect(picture(all[name])).toEqual(picture(local))
+      expect(all[name].log.map(entry => entry.text)).toEqual(local.log.map(entry => entry.text))
+      expect(local.log.map(entry => entry.text)).toContain('only there')
+      // And that machine still gets nothing of it.
+      expect([copyOn('work').includes('new here'), copyOn('work').includes('Plan')]).toEqual([false, false])
+    }
+  )
 
   it('does not delete the group chat when it is renamed and gets its old name back', async () => {
     setUp([HOME, noId(MINE)], [HOME, THEIRS], { syncRevision: 5 })
     Object.assign(machines.get('work')!, { meta: older(), revision: 40 })
     await pullGroupChatServerState('work')
 
-    for (const [from, to] of [['Budget', 'Plan'], ['Plan', 'Budget']]) {
+    for (const [from, to] of [
+      ['Budget', 'Plan'],
+      ['Plan', 'Budget']
+    ]) {
       await renameGroupChat(from, to, groupChatMemberBots(from, $lastRoster.get(), {}))
       await settle()
       expect(Object.keys($groupChats.get())).toEqual([to])
@@ -355,7 +612,10 @@ describe('a copy that is withheld from a machine that is not certain', () => {
     expect(sent()).toContain('old numbers')
   })
 
-  it.each([['id:r1', 'r1'], ['name:Budget', undefined]])('is still deleted when another Desktop deleted it: %s', async (key, roomId) => {
+  it.each([
+    ['id:r1', 'r1'],
+    ['name:Budget', undefined]
+  ])('is still deleted when another Desktop deleted it: %s', async (key, roomId) => {
     setUp([HOME, noId(MINE)], [HOME, THEIRS], { roomId, syncRevision: 5 })
     machines.get('work')!.meta = { 'hermes-bots-groups': { deleted: { [key]: 30 }, rooms: {}, version: 3 } }
     await pullGroupChatServerState('work')
@@ -373,18 +633,29 @@ describe('a copy that is withheld from a machine that is not certain', () => {
 /** What the group chat keeps for one member, and how often an edit wrote to its machine. */
 const stateFor = (connectionId: string, name: string) => {
   const room = $groupChats.get().Budget
-  const mine = (map: object | undefined) => Object.entries(map ?? {}).filter(([key]) => key.endsWith(`${connectionId}::${name}`))
+  const mine = (map: object | undefined) =>
+    Object.entries(map ?? {}).filter(([key]) => key.endsWith(`${connectionId}::${name}`))
 
-  return JSON.stringify([room.members!.find(member => member.connectionId === connectionId && member.name === name),
-    ...[room.sessions, room.sessionOwners, room.holds, room.heldMessages, room.watermarks].map(mine), machines.get(connectionId)?.writes ?? 0])
+  return JSON.stringify([
+    room.members!.find(member => member.connectionId === connectionId && member.name === name),
+    ...[room.sessions, room.sessionOwners, room.holds, room.heldMessages, room.watermarks].map(mine),
+    machines.get(connectionId)?.writes ?? 0
+  ])
 }
 
 const LEGAL = row('legal', 'office', 'i-office')
 const named = { groups: ['Budget'] }
-const uncertain = () => groupChatMemberBots('Budget', $lastRoster.get(), $botMeta.get()).filter(bot => bot.unproven).map(bot => bot.name)
+const uncertain = () =>
+  groupChatMemberBots('Budget', $lastRoster.get(), $botMeta.get())
+    .filter(bot => bot.unproven)
+    .map(bot => bot.name)
 
 describe('a member the person did not touch', () => {
-  const kept = { holds: { 'work::support': { at: 1 } }, sessions: { 'thread:t0::work::support': 'sid' }, watermarks: { 't0::home::finance': 1, 't0::work::support': 1 } }
+  const kept = {
+    holds: { 'work::support': { at: 1 } },
+    sessions: { 'thread:t0::work::support': 'sid' },
+    watermarks: { 't0::home::finance': 1, 't0::work::support': 1 }
+  }
 
   it('stays as it was when Manage members adds an unrelated agent, and leaves when it is unticked', async () => {
     setUp([HOME, MINE], [HOME, THEIRS, LEGAL], kept)
@@ -395,7 +666,9 @@ describe('a member the person did not touch', () => {
     fireEvent.click(box(/legal/i))
     expect(box(/support/i).getAttribute('aria-checked')).toBe('mixed')
     await press('Save members')
-    await waitFor(() => expect(seats()).toEqual(['finance@home i-home', 'support@work i-mine', 'legal@office i-office']))
+    await waitFor(() =>
+      expect(seats()).toEqual(['finance@home i-home', 'support@work i-mine', 'legal@office i-office'])
+    )
     expect([stateFor('work', 'support'), uncertain()]).toEqual([before, ['support']])
 
     fireEvent.click(screen.getByRole('button', { name: 'Manage members' }))
@@ -409,20 +682,34 @@ describe('a member the person did not touch', () => {
 
   it.each<[string, () => Promise<unknown>]>([
     ['Manage groups adds another agent', () => setGroupMembership(LEGAL, 'Budget', true)],
-    ['the others are sent a message', async () => { await send('private numbers'); await press('Send without Support'); await settle() }],
-    ['a failed edit is repaired', async () => {
-      $lastRoster.set([...$lastRoster.get(), row('audit', 'lab', 'i-lab')])
-      machines.get('office')!.broken = 1
-      machines.set('lab', { broken: 0, installId: 'i-lab', meta: {}, revision: 0 })
-      const members = groupChatMemberBots('Budget', $lastRoster.get(), $botMeta.get())
-      await expect(setGroupChatMembers('Budget', [...members, LEGAL, $lastRoster.get().at(-1)!])).rejects.toThrow()
-      expect(seats()).toContain('legal@office i-office')
-    }]
+    [
+      'the others are sent a message',
+      async () => {
+        await send('private numbers')
+        await press('Send without Support')
+        await settle()
+      }
+    ],
+    [
+      'a failed edit is repaired',
+      async () => {
+        $lastRoster.set([...$lastRoster.get(), row('audit', 'lab', 'i-lab')])
+        machines.get('office')!.broken = 1
+        machines.set('lab', { broken: 0, installId: 'i-lab', meta: {}, revision: 0 })
+        const members = groupChatMemberBots('Budget', $lastRoster.get(), $botMeta.get())
+        await expect(setGroupChatMembers('Budget', [...members, LEGAL, $lastRoster.get().at(-1)!])).rejects.toThrow()
+        expect(seats()).toContain('legal@office i-office')
+      }
+    ]
   ])('stays a member that is not certain, known only from its agent, when %s', async (_case, edit) => {
     setUp([], [HOME, THEIRS, LEGAL], {}, { 'home::finance': named, 'work::support': named })
     expect(uncertain()).toEqual(['support'])
     await edit()
-    expect([uncertain(), machines.get('work')!.writes ?? 0, got().includes('work/support')]).toEqual([['support'], 0, false])
+    expect([uncertain(), machines.get('work')!.writes ?? 0, got().includes('work/support')]).toEqual([
+      ['support'],
+      0,
+      false
+    ])
   })
 
   it("does not write to an agent of somebody else's group chat of that name", async () => {
@@ -435,53 +722,94 @@ describe('a member the person did not touch', () => {
     const lab = row('support', 'lab', 'i-lab')
     const spare = row('support', 'spare', 'i-spare')
 
-    for (const [others, expected] of [[[{ ...lab, installId: 'i-other' }], ['mixed', 'mixed']], [[], ['false']]] as const) {
+    for (const [others, expected] of [
+      [[{ ...lab, installId: 'i-other' }], ['mixed', 'mixed']],
+      [[], ['false']]
+    ] as const) {
       cleanup()
       setUp([HOME, MINE, ...(others.length ? [lab] : [])], [HOME, THEIRS, ...others, spare])
       await send('private numbers')
       await press('Choose machine')
       const boxes = () => within(screen.getByTestId('group-member-picker'))
       fireEvent.click(boxes().getByRole('checkbox', { name: /spare/ }))
-      expect(boxes().getAllByRole('checkbox', { name: /work|lab/ }).map(item => item.getAttribute('aria-checked'))).toEqual(expected)
+      expect(
+        boxes()
+          .getAllByRole('checkbox', { name: /work|lab/ })
+          .map(item => item.getAttribute('aria-checked'))
+      ).toEqual(expected)
     }
   })
 
   it('is byte-identical after any edit of the others', async () => {
     const all: [RosterRow, RosterRow][] = [
-      [HOME, HOME], [row('support', 'home', 'i-home'), row('support', 'home', 'i-home')], [MINE, THEIRS],
+      [HOME, HOME],
+      [row('support', 'home', 'i-home'), row('support', 'home', 'i-home')],
+      [MINE, THEIRS],
       [noId(row('audit', 'work')), row('audit', 'work', 'i-theirs')],
-      [{ ...row('tax', 'lab', 'i-lab'), mirrored: true } as RosterRow, row('tax', 'lab', 'i-lab', { sourceReachable: false })]]
+      [
+        { ...row('tax', 'lab', 'i-lab'), mirrored: true } as RosterRow,
+        row('tax', 'lab', 'i-lab', { sourceReachable: false })
+      ]
+    ]
 
     const id = (bot: RosterRow) => `${bot.connectionId}::${bot.name}`
-    const each = (value: (bot: RosterRow) => unknown, prefix = '') => Object.fromEntries(all.filter(([bot]) => bot.name !== 'audit').map(([bot]) => [prefix + id(bot), value(bot)]))
+    const each = (value: (bot: RosterRow) => unknown, prefix = '') =>
+      Object.fromEntries(all.filter(([bot]) => bot.name !== 'audit').map(([bot]) => [prefix + id(bot), value(bot)]))
     const picks = all.map((_, at) => at)
     let edits = 0
 
-    for (const door of ['members', 'groups']) {for (const add of [false, true]) {for (const at of [-1, ...picks]) {for (const kind of ['remove', 'confirm']) {
-      const bot = all[at]?.[1]
-      const offline = bot?.sourceReachable === false
+    for (const door of ['members', 'groups']) {
+      for (const add of [false, true]) {
+        for (const at of [-1, ...picks]) {
+          for (const kind of ['remove', 'confirm']) {
+            const bot = all[at]?.[1]
+            const offline = bot?.sourceReachable === false
 
-      if ((!add && at < 0) || offline || (door === 'groups' && add && at >= 0)) {continue}
-      setUp(all.map(([seat]) => seat), [...all.map(([, live]) => live), LEGAL], {
-        heldMessages: each(() => ['m0']) as GroupChat['heldMessages'], holds: each(() => ({ at: 1 })) as GroupChat['holds'], sessions: each(() => 'sid', 'thread:t0::') as GroupChat['sessions'],
-        sessionOwners: each(seat => ({ connectionId: seat.connectionId, name: seat.name }), 'thread:t0::') as GroupChat['sessionOwners'], watermarks: each(() => 1, 't0::') as GroupChat['watermarks']
-      }, Object.fromEntries(all.map(([seat]) => [id(seat), named])))
-      const states = () => all.filter((_, other) => other !== at).map(([seat]) => stateFor(seat.connectionId!, seat.name).replace(/\d+\]$/, ''))
-      const before = states()
-      const members = groupChatMemberBots('Budget', $lastRoster.get(), $botMeta.get())
-      const rest = members.flatMap(member => !bot || id(member) !== id(bot) ? [member] : kind === 'confirm' ? [bot] : [])
+            if ((!add && at < 0) || offline || (door === 'groups' && add && at >= 0)) {
+              continue
+            }
+            setUp(
+              all.map(([seat]) => seat),
+              [...all.map(([, live]) => live), LEGAL],
+              {
+                heldMessages: each(() => ['m0']) as GroupChat['heldMessages'],
+                holds: each(() => ({ at: 1 })) as GroupChat['holds'],
+                sessions: each(() => 'sid', 'thread:t0::') as GroupChat['sessions'],
+                sessionOwners: each(
+                  seat => ({ connectionId: seat.connectionId, name: seat.name }),
+                  'thread:t0::'
+                ) as GroupChat['sessionOwners'],
+                watermarks: each(() => 1, 't0::') as GroupChat['watermarks']
+              },
+              Object.fromEntries(all.map(([seat]) => [id(seat), named]))
+            )
+            const states = () =>
+              all
+                .filter((_, other) => other !== at)
+                .map(([seat]) => stateFor(seat.connectionId!, seat.name).replace(/\d+\]$/, ''))
+            const before = states()
+            const members = groupChatMemberBots('Budget', $lastRoster.get(), $botMeta.get())
+            const rest = members.flatMap(member =>
+              !bot || id(member) !== id(bot) ? [member] : kind === 'confirm' ? [bot] : []
+            )
 
-      if (door === 'members') {
-        await setGroupChatMembers('Budget', [...rest, ...(add ? [LEGAL] : [])])
-      } else {
-        await setGroupMembership(add ? LEGAL : bot, 'Budget', add || kind === 'confirm')
+            if (door === 'members') {
+              await setGroupChatMembers('Budget', [...rest, ...(add ? [LEGAL] : [])])
+            } else {
+              await setGroupMembership(add ? LEGAL : bot, 'Budget', add || kind === 'confirm')
+            }
+
+            const touched = new Set([bot?.connectionId, add ? 'office' : undefined])
+            expect(states(), `${door} ${add} ${at} ${kind}`).toEqual(before)
+            expect(
+              [...machines].filter(([connection, machine]) => machine.writes && !touched.has(connection)),
+              `${door} ${add} ${at} ${kind}`
+            ).toEqual([])
+            edits += 1
+          }
+        }
       }
-
-      const touched = new Set([bot?.connectionId, add ? 'office' : undefined])
-      expect(states(), `${door} ${add} ${at} ${kind}`).toEqual(before)
-      expect([...machines].filter(([connection, machine]) => machine.writes && !touched.has(connection)), `${door} ${add} ${at} ${kind}`).toEqual([])
-      edits += 1
-    }}}}
+    }
 
     expect(edits).toBe(28)
   })
@@ -494,12 +822,32 @@ describe('a machine that was removed and added again, so its connection has a ne
   const spoken = { watermarks: { 't0::home::finance': 1, 't0::old::support': 1 } }
 
   it.each<[string, RosterRow[], RosterRow[], [boolean, string[]]]>([
-    ['the member has a machine id: found there, no question', [HOME, OLD], [HOME, AGAIN], [false, ['again/support', 'home/finance']]],
+    [
+      'the member has a machine id: found there, no question',
+      [HOME, OLD],
+      [HOME, AGAIN],
+      [false, ['again/support', 'home/finance']]
+    ],
     ['the member has no machine id: asked', [HOME, noId(OLD)], [HOME, AGAIN], [true, []]],
-    ['another Desktop added the member, its connection is unknown here: asked', [HOME, { ...noId(OLD), connectionId: 'their-name', mirrored: true } as RosterRow], [HOME, AGAIN], [true, []]],
+    [
+      'another Desktop added the member, its connection is unknown here: asked',
+      [HOME, { ...noId(OLD), connectionId: 'their-name', mirrored: true } as RosterRow],
+      [HOME, AGAIN],
+      [true, []]
+    ],
     ['the agent names the group chat but is no stored member: asked', [HOME, LEGAL], [HOME, LEGAL, AGAIN], [true, []]],
-    ['the machine is gone and nobody else names the group chat: not asked', [HOME, noId(OLD)], [HOME], [false, ['home/finance', 'old/support']]],
-    ['another agent of that machine is there instead: not taken for it', [HOME, row('default', 'old', 'i-mine', { targetProfile: 'budget' })], [HOME, row('default', 'again', 'i-mine', { targetProfile: 'sales' })], [true, []]]
+    [
+      'the machine is gone and nobody else names the group chat: not asked',
+      [HOME, noId(OLD)],
+      [HOME],
+      [false, ['home/finance', 'old/support']]
+    ],
+    [
+      'another agent of that machine is there instead: not taken for it',
+      [HOME, row('default', 'old', 'i-mine', { targetProfile: 'budget' })],
+      [HOME, row('default', 'again', 'i-mine', { targetProfile: 'sales' })],
+      [true, []]
+    ]
   ])('%s', async (_case, members, roster, expected) => {
     const away = roster.find(bot => bot.connectionId === 'again')
     setUp(members, roster, spoken, { 'home::finance': named, ...(away ? { [`again::${away.name}`]: named } : {}) })
@@ -509,7 +857,10 @@ describe('a machine that was removed and added again, so its connection has a ne
     expect(copyOn('again').includes('private')).toBe(expected[1].includes('again/support'))
   })
 
-  it.each([['no machine id', [HOME, noId(OLD)], 2], ['no stored member', [HOME, LEGAL], 3]] as const)('one tick in Manage members repairs it: %s', async (_case, members, count) => {
+  it.each([
+    ['no machine id', [HOME, noId(OLD)], 2],
+    ['no stored member', [HOME, LEGAL], 3]
+  ] as const)('one tick in Manage members repairs it: %s', async (_case, members, count) => {
     setUp([...members], [HOME, LEGAL, AGAIN], spoken, { 'again::support': named })
     await send('private numbers')
     await press('Choose machine')
@@ -521,7 +872,10 @@ describe('a machine that was removed and added again, so its connection has a ne
     expect([seats().length, got()]).toEqual([count, []])
     await send('private numbers')
     await settle()
-    expect([asks(), got()]).toEqual([false, ['again/support', 'home/finance', ...(count === 3 ? ['office/legal'] : [])]])
+    expect([asks(), got()]).toEqual([
+      false,
+      ['again/support', 'home/finance', ...(count === 3 ? ['office/legal'] : [])]
+    ])
   })
 
   it('leaves the stored member as it is while it is not confirmed', async () => {
@@ -543,7 +897,12 @@ describe('a member removed while its machine is not certain', () => {
     expect([list().map(bot => bot.connectionId), machines.get('local')!.writes ?? 0]).toEqual([['home', 'office'], 0])
 
     await setGroupChatMembers('Budget', [HOME, OFFICE, HERE])
-    expect([list().map(bot => bot.connectionId).sort(), uncertain()]).toEqual([['home', 'local', 'office'], []])
+    expect([
+      list()
+        .map(bot => bot.connectionId)
+        .sort(),
+      uncertain()
+    ]).toEqual([['home', 'local', 'office'], []])
   })
 })
 
@@ -555,10 +914,18 @@ describe('two saves in a row', () => {
     ['certain', MINE, []],
     ['not certain and left alone the second time', THEIRS, ['support']]
   ])('end with the later choice for a member that is %s', async (_case, live, unsure) => {
-    setUp([HOME, MINE, LEGAL], [HOME, live, LEGAL], {}, Object.fromEntries(['home::finance', 'work::support', 'office::legal'].map(key => [key, named])))
+    setUp(
+      [HOME, MINE, LEGAL],
+      [HOME, live, LEGAL],
+      {},
+      Object.fromEntries(['home::finance', 'work::support', 'office::legal'].map(key => [key, named]))
+    )
     const all = members()
     await Promise.all([save(all.filter(bot => bot.name !== 'support')), save(all)])
-    expect([seats().sort(), uncertain()]).toEqual([['finance@home i-home', 'legal@office i-office', 'support@work i-mine'], unsure])
+    expect([seats().sort(), uncertain()]).toEqual([
+      ['finance@home i-home', 'legal@office i-office', 'support@work i-mine'],
+      unsure
+    ])
     await Promise.all([save(all), save(all.filter(bot => bot.name !== 'support'))])
     expect(seats().sort()).toEqual(['finance@home i-home', 'legal@office i-office'])
   })
@@ -580,18 +947,36 @@ describe('proof belongs to this very agent', () => {
   const machine = { connectionId: 'work', installId: 'i-work' }
 
   it('never to another agent there, in turns, sessions or replies', () => {
-    const talked = { members: [support, billing], sessions: { 'thread:t0::work::support': 'sid' }, watermarks: { 't0::work::support': 1 } }
+    const talked = {
+      members: [support, billing],
+      sessions: { 'thread:t0::work::support': 'sid' },
+      watermarks: { 't0::work::support': 1 }
+    }
     expect([support, billing].map(member => memberProvenAt(member, machine, talked))).toEqual([true, false])
 
-    const reply = { at: 1, from: { gateway: 'i-work', kind: 'member' as const, name: 'support', source: 'Work' }, text: 'ok' }
+    const reply = {
+      at: 1,
+      from: { gateway: 'i-work', kind: 'member' as const, name: 'support', source: 'Work' },
+      text: 'ok'
+    }
     const twin = { ...support, connectionId: 'work-2' }
     expect(memberProvenAt(support, machine, { log: [reply], members: [support] })).toBe(true)
-    expect(memberProvenAt(support, machine, { log: [reply], members: [support, twin], watermarks: { 't0::work-2::support': 1 } })).toBe(false)
+    expect(
+      memberProvenAt(support, machine, {
+        log: [reply],
+        members: [support, twin],
+        watermarks: { 't0::work-2::support': 1 }
+      })
+    ).toBe(false)
   })
 
   it('is not handed to another agent that a newer copy puts in its place', () => {
     const own = { ...billing, installId: 'i-work', name: 'default', placed: true, targetProfile: 'budget' }
-    expect(ownProof(own, { connectionId: 'work', name: 'default' })).toEqual({ installId: 'i-work', placed: true, targetProfile: 'budget' })
+    expect(ownProof(own, { connectionId: 'work', name: 'default' })).toEqual({
+      installId: 'i-work',
+      placed: true,
+      targetProfile: 'budget'
+    })
     expect(ownProof(own, { connectionId: 'work', name: 'default', targetProfile: 'sales' })).toEqual({})
   })
 
@@ -603,12 +988,26 @@ describe('proof belongs to this very agent', () => {
 })
 
 describe('a reply in a thread', () => {
-  const asked = (name: string) => ({ log: [{ at: 1, from: { kind: 'member' as const, name: 'finance', source: 'home' }, id: 'm1', text: `Please check, @${name}`, thread: 't0' }] })
+  const asked = (name: string) => ({
+    log: [
+      {
+        at: 1,
+        from: { kind: 'member' as const, name: 'finance', source: 'home' },
+        id: 'm1',
+        text: `Please check, @${name}`,
+        thread: 't0'
+      }
+    ]
+  })
 
   const replyInThread = async (text: string) => {
     render(<Room />)
     // The reply box stays open between visits.
-    await waitFor(() => expect(screen.queryAllByLabelText('Reply in thread').length + screen.queryAllByText('Reply in thread').length).toBeGreaterThan(0))
+    await waitFor(() =>
+      expect(
+        screen.queryAllByLabelText('Reply in thread').length + screen.queryAllByText('Reply in thread').length
+      ).toBeGreaterThan(0)
+    )
     screen.queryAllByText('Reply in thread').forEach(link => fireEvent.click(link))
     const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Reply in thread' })
     fireEvent.change(box, { target: { value: text } })
@@ -627,11 +1026,26 @@ describe('a reply in a thread', () => {
   })
 
   const PINNED = row('default', 'work', 'i-mine', { targetProfile: 'budget' })
-  const answered = { log: [{ at: 2, from: { gateway: 'i-mine', kind: 'member' as const, name: 'support', source: 'work' }, id: 'm1', text: 'ok', thread: 't0' }] }
+  const answered = {
+    log: [
+      {
+        at: 2,
+        from: { gateway: 'i-mine', kind: 'member' as const, name: 'support', source: 'work' },
+        id: 'm1',
+        text: 'ok',
+        thread: 't0'
+      }
+    ]
+  }
 
   it.each<[string, RosterRow, RosterRow, boolean, Partial<GroupChat>?]>([
     ['another machine starts clean', MINE, THEIRS, true],
-    ['another agent of the same machine starts clean', PINNED, row('default', 'work', 'i-mine', { targetProfile: 'sales' }), true],
+    [
+      'another agent of the same machine starts clean',
+      PINNED,
+      row('default', 'work', 'i-mine', { targetProfile: 'sales' }),
+      true
+    ],
     ['another machine than the last reply came from starts clean', noId(MINE), THEIRS, true, answered],
     ['the same machine goes on', MINE, MINE, false],
     ['the same machine that does not give its id goes on', MINE, noId(MINE), false],
@@ -639,32 +1053,51 @@ describe('a reply in a thread', () => {
   ])('after it was ticked in Manage members, %s', async (_case, member, live, clean, room) => {
     const key = `work::${member.name}`
     setUp([HOME, member], [HOME, live], {
-      holds: { [key]: { at: 1 } }, log: [{ at: 1, from: { kind: 'user', name: 'You' }, id: 'm0', text: 'old numbers', thread: 't0' }, ...(room?.log ?? [])],
-      sessionOwners: {}, sessions: { [`thread:t0::${key}`]: 'sid' }, watermarks: { 't0::home::finance': 1, [`t0::${key}`]: 1 }
+      holds: { [key]: { at: 1 } },
+      log: [
+        { at: 1, from: { kind: 'user', name: 'You' }, id: 'm0', text: 'old numbers', thread: 't0' },
+        ...(room?.log ?? [])
+      ],
+      sessionOwners: {},
+      sessions: { [`thread:t0::${key}`]: 'sid' },
+      watermarks: { 't0::home::finance': 1, [`t0::${key}`]: 1 }
     })
     await setGroupChatMembers('Budget', [HOME, live])
     const { holds, sessions, watermarks } = $groupChats.get().Budget
-    expect([holds, sessions, watermarks]).toEqual(clean ? [{}, {}, { 't0::home::finance': 1 }]
-      : [{ [key]: { at: 1 } }, { [`thread:t0::${key}`]: 'sid' }, { 't0::home::finance': 1, [`t0::${key}`]: 1 }])
+    expect([holds, sessions, watermarks]).toEqual(
+      clean
+        ? [{}, {}, { 't0::home::finance': 1 }]
+        : [{ [key]: { at: 1 } }, { [`thread:t0::${key}`]: 'sid' }, { 't0::home::finance': 1, [`t0::${key}`]: 1 }]
+    )
 
     // What the agent there is told: a new one gets the thread from its start.
     updateGroupChat('Budget', now => ({ ...now, holds: {} }))
     machines.get('work')!.installId = live.installId ?? member.installId
     await replyInThread('more')
-    expect([/old numbers/.test(prompts.get('work') ?? ''), /more/.test(prompts.get('work') ?? '')]).toEqual([clean, true])
+    expect([/old numbers/.test(prompts.get('work') ?? ''), /more/.test(prompts.get('work') ?? '')]).toEqual([
+      clean,
+      true
+    ])
   })
 
-  it.each([['nobody was asked there', asked('nobody'), THEIRS], ['that agent was told to stop', { ...asked('support'), holds: { 'work::support': { at: 1 } } }, THEIRS], ['that agent is certain', asked('support'), MINE]])(
-    'does not ask when %s', async (_case, room, live) => {
-      setUp([HOME, MINE], [HOME, live], room as Partial<GroupChat>)
-      expect([await replyInThread('@finance more'), sent().length]).toEqual([false, 2])
-    })
+  it.each([
+    ['nobody was asked there', asked('nobody'), THEIRS],
+    ['that agent was told to stop', { ...asked('support'), holds: { 'work::support': { at: 1 } } }, THEIRS],
+    ['that agent is certain', asked('support'), MINE]
+  ])('does not ask when %s', async (_case, room, live) => {
+    setUp([HOME, MINE], [HOME, live], room as Partial<GroupChat>)
+    expect([await replyInThread('@finance more'), sent().length]).toEqual([false, 2])
+  })
 })
 
 describe('a message sent without a member', () => {
   it('never reaches it, also when it becomes certain while the others answer', async () => {
     setUp([HOME, noId(MINE)], [HOME, MINE])
-    onTurn.current = () => updateGroupChat('Budget', room => ({ ...room, sessions: { ...room.sessions, 'thread:t0::work::support': 'sid' } }))
+    onTurn.current = () =>
+      updateGroupChat('Budget', room => ({
+        ...room,
+        sessions: { ...room.sessions, 'thread:t0::work::support': 'sid' }
+      }))
     await send('private numbers')
     await press('Send without Support')
     await settle()
@@ -672,15 +1105,26 @@ describe('a message sent without a member', () => {
   })
 })
 
-it.each([['refuses to answer', true], ['answers without its id', false]])('gives no turn and no copy to a machine that %s, and says so in Activity', async (_case, refuses) => {
+it.each([
+  ['refuses to answer', true],
+  ['answers without its id', false]
+])('gives no turn and no copy to a machine that %s, and says so in Activity', async (_case, refuses) => {
   setUp([HOME, MINE], [HOME, noId(MINE)])
   const work = machines.get('work')!
 
-  if (refuses) {Object.defineProperty(work, 'installId', { get() { throw new Error('refused') } })}
+  if (refuses) {
+    Object.defineProperty(work, 'installId', {
+      get() {
+        throw new Error('refused')
+      }
+    })
+  }
   await send('private numbers')
   await settle()
   expect([got(), holders()]).toEqual([['home/finance'], ['home']])
-  expect(currentGroupActivity('Budget')).toContainEqual(expect.objectContaining({ kind: 'failed', member: 'work::support', reason: 'member_unavailable' }))
+  expect(currentGroupActivity('Budget')).toContainEqual(
+    expect.objectContaining({ kind: 'failed', member: 'work::support', reason: 'member_unavailable' })
+  )
 })
 
 describe('the review cases', () => {
@@ -689,22 +1133,28 @@ describe('the review cases', () => {
     await setGroupChatMembers('Budget', [HOME, OFFICE])
     await send('private numbers')
     await settle()
-    expect([got(), holders()]).toEqual([['home/finance', 'office/support'], ['home', 'office']])
+    expect([got(), holders()]).toEqual([
+      ['home/finance', 'office/support'],
+      ['home', 'office']
+    ])
   })
 
-  it.each([['private numbers', ['home/finance']], ['@support-work private numbers', []]])(
-    'stores nothing where the person sent without, and keeps the mention: %s', async (text, expected) => {
-      setUp([HOME, noId(MINE)], [HOME, { ...THEIRS, handle: 'support-work' }, OFFICE])
-      const box = await send(text)
-      await question()
-      expect(box.value).toBe(text)
-      await press('Send without Support')
-      await settle()
-      expect([sent().at(-1), got(), holders()]).toEqual([text, expected, ['home']])
-    })
+  it.each([
+    ['private numbers', ['home/finance']],
+    ['@support-work private numbers', []]
+  ])('stores nothing where the person sent without, and keeps the mention: %s', async (text, expected) => {
+    setUp([HOME, noId(MINE)], [HOME, { ...THEIRS, handle: 'support-work' }, OFFICE])
+    const box = await send(text)
+    await question()
+    expect(box.value).toBe(text)
+    await press('Send without Support')
+    await settle()
+    expect([sent().at(-1), got(), holders()]).toEqual([text, expected, ['home']])
+  })
 
   it('does not take another agent of the same machine for the member', async () => {
-    const pinned = (targetProfile: string, connectionId: string) => row('default', connectionId, 'i-host', { connectionKind: 'ssh', targetProfile })
+    const pinned = (targetProfile: string, connectionId: string) =>
+      row('default', connectionId, 'i-host', { connectionKind: 'ssh', targetProfile })
     setUp([HOME, pinned('budget', 'ssh')], [HOME, pinned('sales', 'ssh'), pinned('sales', 'ssh-sales')])
     await send('private numbers')
     await question()
@@ -718,9 +1168,13 @@ describe('the review cases', () => {
     setUp([HOME, MINE], [HOME, here, THEIRS], { engine: undefined })
     await send('private numbers')
     await press('Choose machine')
-    fireEvent.click(within(await screen.findByTestId('group-member-picker')).getByRole('checkbox', { name: /support.*home/i }))
+    fireEvent.click(
+      within(await screen.findByTestId('group-member-picker')).getByRole('checkbox', { name: /support.*home/i })
+    )
     await press('Save members')
     await waitFor(() => expect(seats()).toEqual(['finance@home i-home', 'support@home i-home']))
-    expect(groupDrivenByDesktop($groupChats.get().Budget, groupChatMemberBots('Budget', $lastRoster.get(), {}), 'home')).toBe(true)
+    expect(
+      groupDrivenByDesktop($groupChats.get().Budget, groupChatMemberBots('Budget', $lastRoster.get(), {}), 'home')
+    ).toBe(true)
   })
 })

@@ -20,7 +20,8 @@ REMOTE, LOOPBACK = "https://provider.example/v1", "http://127.0.0.1:8080/v1"
 
 
 class _Computer:
-    """Sleeps ``seconds`` once ``at`` awake seconds have passed, for each planned ``(at, seconds)``."""
+    """Sleeps ``seconds`` once ``at`` awake seconds have passed, for each planned ``(at, seconds)``.
+    ``(at, seconds, "busy")`` is a poll that comes late on an awake machine instead."""
 
     def __init__(self, *sleeps, until):
         self.wall, self.awake, self.sleeps, self.until = 1_000_000.0, 0.0, list(sleeps), until
@@ -30,7 +31,9 @@ class _Computer:
         self.awake += timeout
         self.wall += timeout
         if self.sleeps and self.awake >= self.sleeps[0][0]:
-            self.wall += self.sleeps.pop(0)[1]
+            _at, seconds, *busy = self.sleeps.pop(0)
+            self.wall += seconds
+            self.awake += seconds if busy else 0.0
 
     def kill(self, *_args):
         self.killed_at = self.killed_at or self.awake
@@ -110,6 +113,7 @@ def watch(monkeypatch):
     def run(route, *sleeps, until, base_url=REMOTE, **kw):
         computer, agent = _Computer(*sleeps, until=until), _agent(base_url)
         monkeypatch.setattr(time, "time", lambda: computer.wall)
+        monkeypatch.setattr("agent.sleep_clock.awake_seconds", lambda: computer.awake)
         threads = SimpleNamespace(**{**vars(threading), "Thread": lambda **_kw: _Worker(computer)})
         monkeypatch.setattr(h, "threading", threads)
         monkeypatch.setattr(h, "_derive_stream_stale_timeout", lambda *_a: PATIENCE)
@@ -135,6 +139,16 @@ def test_a_long_sleep_reconnects_a_dead_remote_connection_soon_without_blaming_t
     said = "\n".join(text for text in agent.said if not text.startswith("resumed after the computer slept"))
     assert "after the computer slept" in said
     assert not re.search(r"\d{4,}", said), said
+
+
+@ROUTES
+def test_a_late_poll_on_a_busy_machine_is_not_a_sleep(watch, route):
+    """The watcher thread was starved for a while, but the provider was silent all along: main's rules."""
+    idle, idle_agent = watch(route, until=700.0)
+    computer, agent = watch(route, (100.0, 30.0, "busy"), until=700.0)
+    assert computer.killed_at == pytest.approx(idle.killed_at, abs=2.0)
+    assert agent._consecutive_stale_streams == idle_agent._consecutive_stale_streams
+    assert "the computer slept" not in "\n".join(agent.said)
 
 
 @ROUTES

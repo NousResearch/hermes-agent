@@ -436,3 +436,65 @@ it('does not synthesize foreign-connection agents from sessions in a pinned rela
     window.history.replaceState(null, '', '/')
   }
 })
+
+it('shows one pinned SSH agent while the active inventory and fleet arrive in either order', () => {
+  const id = 'studio'
+  const pin = 'worker'
+  const connection = { id, kind: 'ssh' as const, label: 'Studio', tokenSet: false, tokenPreview: null }
+  $apiRequestScope.set({ connectionId: id, profile: pin })
+  $connectionsRegistry.set({
+    version: 2,
+    primary: id,
+    secureTokenStorage: false,
+    connections: [
+      { ...connection, remoteProfile: pin },
+      { ...connection, id: 'other', label: 'Other' }
+    ]
+  })
+  const inventory = [
+    { name: 'default', is_default: true, display_name: 'Root' },
+    { name: pin, is_default: false, bot_title: 'Work Desk' },
+    { name: 'sibling', is_default: false }
+  ] as typeof $profiles.value
+  const chat = makeSessionInfo({ id: 'chat', connection_id: id, profile: pin })
+  const stale = makeSessionInfo({ id: 'old', connection_id: id, profile: 'default' })
+  const other = makeSessionInfo({ id: 'elsewhere', connection_id: 'other', profile: 'default' })
+  $profiles.set(inventory)
+  const { result, unmount } = renderHook(() => useSimplifiedAgents([chat, stale, other]))
+  const here = () => result.current.agents.filter(agent => agent.connectionId === id)
+
+  try {
+    expect(here().map(agent => agent.label)).toEqual(['Work Desk'])
+    act(() => {
+      $fleetRoster.set({
+        primaryConnectionId: id,
+        sources: [{ connectionId: id, label: 'Studio', kind: 'ssh', reachable: true }],
+        agents: [
+          {
+            connectionId: id,
+            connectionKind: 'ssh',
+            connectionLabel: 'Studio',
+            handle: 'default',
+            profile: 'default',
+            targetProfile: pin,
+            profileMetadata: { title: 'Work Desk' }
+          }
+        ]
+      })
+    })
+    const checkAgent = () => {
+      expect(here()).toEqual([expect.objectContaining({ profile: 'default', targetProfile: pin, label: 'Work Desk' })])
+      expect(result.current.sessionsByAgent.get(agentKey(here()[0]))).toEqual([chat])
+    }
+    checkAgent()
+    act(() => $profiles.set([]))
+    checkAgent()
+    act(() => $profiles.set(inventory))
+    checkAgent()
+    expect(result.current.agents.some(agent => agent.connectionId === 'other' && agent.profile === 'default')).toBe(
+      true
+    )
+  } finally {
+    unmount()
+  }
+})

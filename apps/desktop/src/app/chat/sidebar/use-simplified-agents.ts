@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useMemo } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
-import type { DesktopConnectionKind, DesktopConnectionsRegistry } from '@/global'
+import type { DesktopConnectionKind, DesktopConnectionsRegistry, DesktopRosterAgent } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { useListKeeper, useObjectKeeper } from '@/lib/keep-identical'
@@ -180,6 +180,39 @@ export function sidebarConnectionFilter(registry: DesktopConnectionsRegistry | n
   return pinned ? (id: null | string | undefined) => id === pinned : savedConnectionFilter(registry)
 }
 
+/** A pinned SSH machine has one listed route (default -> remoteProfile), even
+ *  when the gateway inventory lists its siblings. Map each input onto that route
+ *  without treating ordinary aliases on unpinned machines as duplicates. */
+function sidebarProfileRoutes(registry: DesktopConnectionsRegistry | null) {
+  const pins = new Map<string, string>()
+  for (const { id, kind, remoteProfile } of registry?.connections ?? []) {
+    if (kind === 'ssh' && remoteProfile) {
+      pins.set(id, remoteProfile)
+    }
+  }
+
+  return {
+    // Only the fleet roster uses the default alias. A default chat in the gateway
+    // inventory is a different profile, not a chat to reassign to the pin.
+    roster(agent: DesktopRosterAgent) {
+      const pin = pins.get(agent.connectionId)
+      return {
+        profile: pin ? 'default' : agent.profile,
+        labelProfile: pin || agent.profile,
+        targetProfile: pin || agent.targetProfile
+      }
+    },
+    served(connectionId: null | string, name: string) {
+      const pin = connectionId && pins.get(connectionId)
+      if (!pin) {
+        return { profile: name, targetProfile: undefined }
+      }
+
+      return name === pin ? { profile: 'default', targetProfile: pin } : null
+    }
+  }
+}
+
 export function useSimplifiedAgents(sessions: SessionInfo[]) {
   const profiles = useStore($profiles)
   const roster = useStore($fleetRoster)
@@ -196,6 +229,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
   // search re-renders the sidebar without re-bucketing every session into every agent.
   const { agentsById, sessionsByAgent } = useMemo(() => {
     const allowed = sidebarConnectionFilter(registry)
+    const routes = sidebarProfileRoutes(registry)
     const agents = new Map<string, SimplifiedAgent>()
     // The machine's own name only, without the localized generic title the label fallback shows:
     // an untitled default agent must read as Hermes on a machine with no real name yet.
@@ -214,15 +248,16 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
         continue
       }
 
-      const id = JSON.stringify([agent.connectionId, agent.profile])
+      const route = routes.roster(agent)
+      const id = JSON.stringify([agent.connectionId, route.profile])
       const gateway = machineLabel(agent.connectionId, agent.connectionLabel)
       agents.set(id, {
         id,
-        profile: agent.profile,
+        profile: route.profile,
         label: agentLabel(
           metaAll,
           agent.connectionId,
-          agent.profile,
+          route.labelProfile,
           {
             displayName: agent.profileMetadata?.display_name,
             rosterCopy: true,
@@ -233,7 +268,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
         connectionId: agent.connectionId,
         gateway,
         connectionKind: agent.connectionKind,
-        targetProfile: agent.targetProfile
+        targetProfile: route.targetProfile
       })
     }
 
@@ -247,12 +282,17 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     const profileOwner = owner ?? (hasLocalSource ? 'local' : null)
 
     for (const profile of profiles) {
-      const id = JSON.stringify([profileOwner, profile.name])
+      const route = routes.served(profileOwner, profile.name)
+      if (!route) {
+        continue
+      }
+
+      const id = JSON.stringify([profileOwner, route.profile])
       const existing = agents.get(id)
       const gateway = machineLabel(profileOwner)
       agents.set(id, {
         id,
-        profile: profile.name,
+        profile: route.profile,
         label: agentLabel(
           metaAll,
           profileOwner,
@@ -267,7 +307,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
           existing?.connectionKind ??
           roster?.sources.find(source => source.connectionId === profileOwner)?.kind ??
           registry?.connections.find(connection => connection.id === profileOwner)?.kind,
-        targetProfile: existing?.targetProfile,
+        targetProfile: route.targetProfile ?? existing?.targetProfile,
         connectionId: profileOwner,
         gateway
       })
@@ -280,7 +320,9 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     for (const session of sessions) {
       const sessionConnectionId = session.connection_id || profileOwner
 
-      if (!allowed(sessionConnectionId)) {
+      const name = session.profile || 'default'
+      const route = routes.served(sessionConnectionId, name)
+      if (!allowed(sessionConnectionId) || !route) {
         continue
       }
 
@@ -292,14 +334,15 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
       // Keep chats reachable while the profile roster is loading or incomplete.
       if (!known.has(key)) {
         const connectionId = sessionConnectionId
-        const profile = session.profile || 'default'
+        const { profile, targetProfile } = route
         const id = JSON.stringify([connectionId, profile])
         const gateway = machineLabel(connectionId)
         known.add(key)
         agents.set(id, {
           id,
           profile,
-          label: agentLabel(metaAll, connectionId, profile, {}, machineName(connectionId)),
+          label: agentLabel(metaAll, connectionId, name, {}, machineName(connectionId)),
+          targetProfile,
           connectionId,
           gateway
         })

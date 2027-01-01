@@ -438,13 +438,18 @@ function useTabStripOverflow(scrollerRef: React.RefObject<HTMLDivElement | null>
     direction.current = readStripDirection(el)
 
     const onWheel = (event: WheelEvent) => {
+      // Not a scroll: Ctrl+wheel zooms the app, and only if nothing cancels it first.
+      if (event.ctrlKey || event.metaKey) {
+        return
+      }
+
       if (el.scrollWidth <= el.clientWidth + OVERFLOW_EPSILON) {
         return
       }
 
       if (event.deltaY !== 0 && Math.abs(event.deltaY) >= Math.abs(event.deltaX)) {
         event.preventDefault()
-        el.scrollLeft += event.deltaY
+        el.scrollLeft += direction.current.rtl ? -event.deltaY : event.deltaY
         scheduleMeasure()
       }
     }

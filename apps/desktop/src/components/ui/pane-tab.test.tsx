@@ -218,6 +218,28 @@ describe('PaneTabStrip horizontal overflow & scrolling', () => {
     expect(list.scrollLeft).toBe(80)
   })
 
+  it('leaves a Ctrl or ⌘ wheel uncancelled, so Ctrl+wheel can still zoom the app', () => {
+    render(
+      <PaneTabStrip>
+        <PaneTab active role="tab">
+          <PaneTabLabel>Browser</PaneTabLabel>
+        </PaneTab>
+      </PaneTabStrip>
+    )
+
+    const list = screen.getByRole('tablist')
+    stubOverflow(list, { clientWidth: 300, scrollLeft: 180, scrollWidth: 900 })
+
+    // fireEvent returns false once a handler cancels the event.
+    for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+      expect(fireEvent.wheel(list, { deltaY: 100, ...modifier })).toBe(true)
+      expect(list.scrollLeft).toBe(180)
+    }
+
+    expect(fireEvent.wheel(list, { deltaY: 100 })).toBe(false)
+    expect(list.scrollLeft).toBe(280)
+  })
+
   it('shows left/right scroll buttons only on overflowing edges and scrolls without dragging', () => {
     const onStripPointerDown = vi.fn()
     render(
@@ -296,6 +318,41 @@ describe('PaneTabStrip horizontal overflow & scrolling', () => {
     // 0 is the rightmost start in RTL: left/right swap, and only the left edge remains.
     expect(list.getAttribute('data-overflow-left')).toBe('true')
     expect(list.hasAttribute('data-overflow-right')).toBe(false)
+  })
+
+  it('scrolls toward the hidden tabs on wheel down in RTL', () => {
+    render(
+      <PaneTabStrip>
+        <PaneTab active role="tab">
+          <PaneTabLabel>Browser</PaneTabLabel>
+        </PaneTab>
+      </PaneTabStrip>
+    )
+
+    const list = screen.getByRole('tablist')
+    stubOverflow(list, { clientWidth: 300, scrollLeft: 0, scrollWidth: 900 })
+
+    const computedStyle = vi
+      .spyOn(window, 'getComputedStyle')
+      .mockReturnValue({ direction: 'rtl' } as CSSStyleDeclaration)
+    globalThis.document.documentElement.dir = 'rtl'
+
+    try {
+      fireEvent.scroll(list)
+      flushFrame()
+      computedStyle.mockClear()
+
+      // The origin is the right edge, so the hidden tabs are at negative offsets.
+      expect(fireEvent.wheel(list, { deltaY: 100 })).toBe(false)
+      expect(list.scrollLeft).toBe(-100)
+
+      expect(fireEvent.wheel(list, { deltaY: -100 })).toBe(false)
+      expect(list.scrollLeft).toBe(0)
+      expect(computedStyle.mock.calls.filter(([node]) => node === list)).toHaveLength(0)
+    } finally {
+      computedStyle.mockRestore()
+      globalThis.document.documentElement.dir = ''
+    }
   })
 
   it('coalesces a mutation and scroll burst into one measurement per frame without re-reading style', () => {

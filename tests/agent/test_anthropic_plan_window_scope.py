@@ -139,11 +139,18 @@ def _refused_turn(monkeypatch, error, *, platform="tui", key="cc-fixture", url="
     ("five_hour", 2, 15),  # The account window, not the shorter request timer, governs both notices.
 ])
 def test_long_claude_limit_releases_the_attended_turn(monkeypatch, claim, retry_after, minutes):
-    now = time.time()
-    result, calls, waits = _refused_turn(monkeypatch, _plan_429(claim, now + 900, retry_after))
+    refused_at = 0.0
+
+    def refuse(*args, **kwargs):
+        nonlocal refused_at
+        # Retry-After starts at the response, not before the agent's cold start.
+        refused_at = time.time()
+        raise _plan_429(claim, refused_at + 900, retry_after)
+
+    result, calls, waits = _refused_turn(monkeypatch, refuse)
     assert (calls, waits) == (1, [])
     assert result["failed"] and result["failure_reason"] == "rate_limit"
-    assert abs(result["failure_resets_at"] - (now + minutes * 60)) < 5
+    assert abs(result["failure_resets_at"] - (refused_at + minutes * 60)) < 5
     assert f"usage limit resets in ~{minutes} min" in result["final_response"]
     assert "/model" in result["final_response"] and "/retry" in result["final_response"]
 

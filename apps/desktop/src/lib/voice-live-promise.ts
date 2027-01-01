@@ -6,8 +6,11 @@
  * function call, only transcript deltas and `session.delegation.created` (live-delegation guide).
  * So the reply's words are the signal, kept narrow: a short first-person promise to check / look
  * up / get something, or a "one moment"-style hold. An answer, an offer ("I can look that up") or
- * a question back ("Which city should I check?") is not a promise.
+ * a question back ("Which city should I check?") is not a promise. Other languages have only the fixed
+ * sentences of voice-fixed-phrases.ts.
  */
+
+import { promisesWorkElsewhere } from './voice-fixed-phrases'
 
 /** The persona caps the hand-off line at twelve words; a reply much longer than that answered. */
 const PROMISE_MAX_WORDS = 16
@@ -45,5 +48,5 @@ export function promisesWork(reply: string): boolean {
     return false
   }
 
-  return PROMISE_RE.test(text)
+  return PROMISE_RE.test(text) || promisesWorkElsewhere(text)
 }

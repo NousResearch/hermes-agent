@@ -22,6 +22,7 @@ from gateway import hosted_room_driver as state
 from gateway import hosted_rooms
 from gateway.hosted_room_discussion import addressees, turn_tool_records
 from tui_gateway.hosted_room_lease_keeper import LeaseKeeper
+from persistence.core.errors import AuthorityRefusal
 from persistence.gateway.hosted_rooms import (
     TERMINAL_STATUSES, DriverLease, DriverStateError, HostedPlacement, HostedTaskIdentity, InvalidTaskTransitionError,
     LeaseHeldError, RoomUnavailableError, StaleLeaseError, StaleTaskError, TaskAttempt, TerminalStatus)
@@ -69,6 +70,14 @@ def _not_reached(task: Mapping[str, Any]) -> bool:
 
 def _input_seqs(task: Mapping[str, Any]) -> list[int]:
     return list((task["payload"].get("input_context") or {}).get("event_seqs") or ())
+
+
+class MemberMovingError(AuthorityRefusal):
+    """The member's profile is being renamed, or its gateway is still moving what a rename left behind: nothing
+    was sent, and its turn goes back to the queue."""
+
+    def __init__(self, profile: str) -> None:
+        super().__init__("runtime_draining", detail=f"profile '{profile}' is being renamed")
 
 
 class MemberOutageMonitor(Protocol):
@@ -1442,7 +1451,8 @@ class HostedRoomRuntime:
             if getattr(exc, "refused_before_submit", False):
                 # File preparation refused work that never started; no retry can change it.
                 self._settle_failure_if_current(attempt, exc)
-            elif (submit_attempted and not bool(getattr(exc, "ambiguous", False))
+            elif (isinstance(exc, MemberMovingError) and not submit_attempted) or (
+                    submit_attempted and not bool(getattr(exc, "ambiguous", False))
                     and bool(getattr(exc, "not_admitted", False))):
                 try:
                     state.requeue_not_admitted_task(self.store, attempt, placement=self.placement, clock=self.clock)

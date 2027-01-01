@@ -1,0 +1,9 @@
+name: x-pulse
+title: X Pulse
+description: "Catch up on X without scrolling. Needs an xAI sign-in or API key. Follow a topic, see what people love and what frustrates them, and open the posts behind the story."
+maintainer: NousResearch
+tier: official
+category: research
+bundled: true
+version: "1.0.0"
+tags: [Twitter, social listening, community, feedback, daily digest, Hermes Agent]

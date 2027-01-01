@@ -347,7 +347,7 @@ The `deliver` field controls where the agent's response goes after processing th
 | Deliver Type | Description |
 |-------------|-------------|
 | `log` | Logs the response to the gateway log output. This is the default and is useful for testing. |
-| `github_comment` | Posts the response as a PR/issue comment via the `gh` CLI. Requires `deliver_extra.repo` and `deliver_extra.pr_number`. The `gh` CLI must be installed and authenticated on the gateway host (`gh auth login`). |
+| `github_comment` | Posts the response as a PR/issue comment via the `gh` CLI. Requires `deliver_extra.repo` and `deliver_extra.pr_number`. The `gh` CLI must be installed and authenticated on the gateway host (`gh auth login`). Only the agent's answer is posted: retry notices, reasoning and provider error details stay in the gateway log, and a failed run posts what the agent had written, if anything, followed by one neutral line. |
 | `telegram` | Routes the response to Telegram. Uses the home channel, or specify `chat_id` in `deliver_extra`. |
 | `discord` | Routes the response to Discord. Uses the home channel, or specify `chat_id` in `deliver_extra`. |
 | `slack` | Routes the response to Slack. Uses the home channel, or specify `chat_id` in `deliver_extra`. |
@@ -580,7 +580,20 @@ The agent can create subscriptions via the terminal tool when guided by the `web
 
 ## Per-route toolsets [#per-route-toolsets]
 
-Webhook agent runs default to a deliberately constrained toolset (`web_search`, `web_extract`, `vision_analyze`, `clarify`) because webhook payloads can carry untrusted third-party content — a public PR title or issue comment should never be able to prompt-inject its way into your terminal.
+Webhook agent runs default to a deliberately constrained set of built-in tools (`web_search`, `web_extract`, `vision_analyze`, `clarify`) because webhook payloads can carry untrusted third-party content — a public PR title or issue comment should never be able to prompt-inject its way into your terminal.
+
+**MCP servers are not part of that restriction.** Every MCP server you have enabled is also available to webhook runs, unless the toolset list names specific servers. If a server can run commands, read files or change data, a webhook payload could try to use it. To leave all MCP servers out:
+
+```yaml
+platform_toolsets:
+  webhook: [hermes-webhook, no_mcp]
+```
+
+To allow only some, name them instead: `webhook: [hermes-webhook, github]`. A route's own `toolsets` list follows the same rule.
+
+Naming a server only limits webhook runs if its name is not also a toolset name, such as `memory`, `browser` or `debugging`. With such a name, runs also get that toolset's built-in tools and can still get every other enabled server. Writing it as `mcp-memory` does not keep the built-in tools out. Rename the server under `mcp_servers` first, for example to `memory-server`.
+
+**`hermes tools` removes `no_mcp` from `platform_toolsets.webhook`.** Saving webhook tools in its checklist, or running `hermes tools enable` or `hermes tools disable` for a toolset with `--platform webhook`, drops the entry without a message, and webhook runs get every enabled MCP server again. Add `no_mcp` back afterwards. Server names in the list are kept if they are not also toolset names.
 
 For **trusted** routes — a localhost monitoring daemon pushing system alerts, an internal CI system — you can grant a wider toolset to that route only, without widening every other webhook route:
 
@@ -610,6 +623,8 @@ For dynamic subscriptions, add the `toolsets` key by editing `~/.hermes/webhook_
 }
 ```
 
+**Updating a dynamic subscription removes this key.** Running `hermes webhook subscribe` again for the same name, saving the same name again from the dashboard, or subscribing to the same [MCP event](../features/mcp.md) again rewrites the route without `toolsets`, and its runs go back to the platform-level webhook list. Add the key again after an update. For a limit that subscription updates do not remove, such as leaving out MCP servers, use `platform_toolsets.webhook` as shown above; it applies to every webhook route without its own `toolsets` list.
+
 Behavior and safety properties:
 
 - The route list **replaces** the platform-level webhook toolset resolution for that route's runs (it is not merged). An explicit empty list (`toolsets: []`) is an override too: that route gets no platform toolsets and no MCP servers, the same as `platform_toolsets.webhook: []`.
@@ -630,7 +645,7 @@ The adapter validates incoming webhook signatures using the appropriate method f
 - **GitHub**: `X-Hub-Signature-256` header — HMAC-SHA256 hex digest prefixed with `sha256=`
 - **GitLab**: `X-Gitlab-Token` header — plain secret string match
 - **Standard Webhooks**: `webhook-id`, `webhook-timestamp`, and `webhook-signature` headers — signed content is `{id}.{timestamp}.{raw_body}` with a `v1,<base64-hmac-sha256>` signature
-- **Generic (V2, recommended)**: `X-Webhook-Signature-V2` + `X-Webhook-Timestamp` headers — HMAC-SHA256 hex digest of `<timestamp>.<body>`. The timestamp (Unix seconds) must be within ±300 seconds of the server clock, which prevents captured requests from being replayed later.
+- **Generic (V2, recommended)**: `X-Webhook-Signature-V2` + `X-Webhook-Timestamp` headers — HMAC-SHA256 hex digest of `<timestamp>.<body>`. The timestamp (Unix seconds) must be within ±300 seconds of the server clock, which prevents captured requests from being replayed later. Another Hermes instance's [outbound webhooks](../features/hooks.md) sign this way, so one Hermes can wake another by pointing `hooks.outbound` at this route with the route's secret.
 - **Generic (V1, rejected)**: `X-Webhook-Signature` signs only the body, so a captured request remains valid once its delivery identity is no longer remembered. V1-only requests receive the same `404` as an unknown route, including on loopback. Switch senders to the timestamp-bound V2 format above; the gateway logs migration instructions once per route.
 
 If a secret is configured but no recognized signature header is present, the request is rejected.

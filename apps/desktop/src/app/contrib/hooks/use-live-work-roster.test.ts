@@ -3,12 +3,15 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/hermes'
+import { $backgroundStatusBySession, reconcileBackgroundProcesses } from '@/store/composer-status'
+import { $durableStatusItemsByStoredSession } from '@/store/composer-status-durable'
+import { clearDurableStatusState } from '@/store/durable-status-holds'
 import type * as GatewayStore from '@/store/gateway'
 import { $changeEventsAvailable, notifySessionsChanged, resetLiveSync } from '@/store/live-sync'
 import { $liveWorkRoster, $liveWorkRosterRoutes } from '@/store/live-work-roster'
 import { $onBattery, BATTERY_POLL_MULTIPLIER } from '@/store/power'
 import type * as SessionStore from '@/store/session'
-import { $delegatingSessionIds } from '@/store/session-dot-state'
+import { $delegatingSessionIds, $sessionDotStateById } from '@/store/session-dot-state'
 import type * as RequestRouter from '@/store/session-request-router'
 import type * as SessionStates from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
@@ -94,6 +97,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $backgroundStatusBySession.set({})
+  clearDurableStatusState()
   vi.useRealTimers()
   vi.restoreAllMocks()
   $changeEventsAvailable.set(false)
@@ -222,21 +227,51 @@ describe('useLiveWorkRoster', () => {
     expect(callsFor('flaky')).toBe(6)
   })
 
-  it('stops for good only on a backend without the RPC', async () => {
-    withRows({ old: 'old' })
-    h.open.add('::old')
-    h.request.mockImplementation(async (owner: unknown) => {
-      if (owner === 'old') {
-        throw Object.assign(new Error('method not found'), { code: -32601 })
-      }
-
-      return { sessions: [] }
-    })
+  it.each([
+    ['transient failure', new Error('socket closed'), 20_000],
+    ['missing method', Object.assign(new Error('method not found'), { code: -32601 }), 300_000]
+  ] as const)('keeps background work visible through a %s until a successful idle read', async (_, error, delay) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    withRows({ job: 'default' })
+    h.request.mockResolvedValueOnce({ sessions: [{ session_id: 'job', background: 1 }] }).mockRejectedValueOnce(error)
     renderHook(() => useLiveWorkRoster())
     await tick(0)
-    await tick(10 * 60_000)
+    expect($sessionDotStateById.get().job).toBe('background')
+    await tick()
+    await tick(delay - 10_000)
+    expect(h.request).toHaveBeenCalledTimes(2)
+    expect($sessionDotStateById.get().job).toBe('background')
+    expect(warn).toHaveBeenCalledTimes(1)
+    await tick()
+    expect(h.request).toHaveBeenCalledTimes(3)
+    expect($sessionDotStateById.get().job).not.toBe('background')
+  })
 
-    expect(callsFor('old')).toBe(1)
+  it('a retained read never relights a process the event feed has since seen finish', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    withRows({ job: 'default' })
+    h.request
+      .mockResolvedValueOnce({ sessions: [{ session_id: 'job', background: 1 }] })
+      .mockRejectedValue(new Error('socket closed'))
+    renderHook(() => useLiveWorkRoster())
+    await tick(0)
+    await tick()
+    reconcileBackgroundProcesses('job', [{ command: 'sleep', session_id: 'p1', status: 'running' }])
+    expect($sessionDotStateById.get().job).toBe('background')
+
+    await tick(1_000)
+    reconcileBackgroundProcesses('job', [{ command: 'sleep', exit_code: 0, session_id: 'p1', status: 'exited' }])
+    expect($sessionDotStateById.get().job).not.toBe('background')
+    // The finished row clears itself, leaving only the old roster read.
+    await tick(5_000)
+    expect($sessionDotStateById.get().job).not.toBe('background')
+    expect($durableStatusItemsByStoredSession.get().job).toBeUndefined()
+
+    // A newer read still wins over the finish.
+    h.request.mockReset()
+    h.request.mockResolvedValue({ sessions: [{ session_id: 'job', background: 1 }] })
+    await tick(20_000)
+    expect($sessionDotStateById.get().job).toBe('background')
   })
 
   it('a read from a superseded connection never prunes buckets the new one published', async () => {

@@ -93,7 +93,12 @@ function sanitizePersistedAvatarConfig(value: unknown): Omit<PortalAgentAvatarCo
   const raw = value as Record<string, unknown>
   const out: Omit<PortalAgentAvatarConfig, 'image'> = {}
 
-  if (typeof raw.index === 'number' && Number.isInteger(raw.index) && raw.index >= 0 && raw.index < PORTAL_AVATAR_COUNT) {
+  if (
+    typeof raw.index === 'number' &&
+    Number.isInteger(raw.index) &&
+    raw.index >= 0 &&
+    raw.index < PORTAL_AVATAR_COUNT
+  ) {
     out.index = raw.index
   }
 
@@ -158,7 +163,31 @@ function dropPortalAvatarKey(key: string): void {
   }
 }
 
+type AvatarField = 'color' | 'image' | 'orb'
+const avatarWrites = new Map<string, number>()
+let avatarClock = 0
+
+export const portalAvatarClock = (): number => avatarClock
+export const portalAvatarWrittenSince = (key: string, field: AvatarField, clock: number): boolean =>
+  (avatarWrites.get(`${field}:${key}`) ?? 0) > clock
+
+function stampAvatarWrite(key: string, field: AvatarField): void {
+  avatarClock += 1
+  avatarWrites.set(`${field}:${key}`, avatarClock)
+}
+
+function stampAvatarEdit(key: string, patch: PortalAgentAvatarConfig): void {
+  if ('color' in patch) {
+    stampAvatarWrite(key, 'color')
+  }
+
+  if (patch.index !== undefined || patch.inverted !== undefined) {
+    stampAvatarWrite(key, 'orb')
+  }
+}
+
 function setPortalPhotoKey(key: string, image: null | string | undefined): void {
+  stampAvatarWrite(key, 'image')
   const photos = $portalAgentPhotos.get()
   const nextPhoto = isSafeAvatarDataUrl(image) ? image : null
 
@@ -170,7 +199,9 @@ function setPortalPhotoKey(key: string, image: null | string | undefined): void 
 export function setPortalAgentAvatar(
   profile: string,
   patch: PortalAgentAvatarConfig | null,
-  connectionId?: null | string
+  connectionId?: null | string,
+  /** The user chose these values, so an older read must not replace them even if they look unchanged. */
+  edited = false
 ): void {
   const key = portalAgentAvatarKey(profile, connectionId)
 
@@ -178,6 +209,10 @@ export function setPortalAgentAvatar(
     dropPortalAvatarKey(key)
 
     return
+  }
+
+  if (edited) {
+    stampAvatarEdit(key, patch)
   }
 
   if ('image' in patch) {
@@ -190,7 +225,7 @@ export function setPortalAgentAvatar(
 
   const current = $portalAgentAvatars.get()
 
-  const prev = current[key] ?? {}
+  const prev = (Object.hasOwn(current, key) ? current[key] : undefined) ?? {}
   const merged: Omit<PortalAgentAvatarConfig, 'image'> = {
     ...(prev.index !== undefined ? { index: prev.index } : {}),
     ...(prev.inverted !== undefined ? { inverted: prev.inverted } : {}),
@@ -227,11 +262,7 @@ export function setPortalAgentAvatar(
   $portalAgentAvatars.set({ ...current, [key]: sanitized })
 }
 
-export function rekeyPortalAgentAvatar(
-  fromProfile: string,
-  toProfile?: string,
-  connectionId?: null | string
-): void {
+export function rekeyPortalAgentAvatar(fromProfile: string, toProfile?: string, connectionId?: null | string): void {
   const fromKey = portalAgentAvatarKey(fromProfile, connectionId)
   const current = $portalAgentAvatars.get()
   const photos = $portalAgentPhotos.get()
@@ -272,7 +303,7 @@ function storedAvatarFor(
   const key = normalizeProfileKey(profile)
   const scopedKey = portalAgentAvatarKey(key, connectionId)
   const photos = $portalAgentPhotos.get()
-  const base = storedAvatars[scopedKey]
+  const base = Object.hasOwn(storedAvatars, scopedKey) ? storedAvatars[scopedKey] : undefined
   const resolvedPhoto = Object.hasOwn(photos, scopedKey) ? photos[scopedKey] : undefined
 
   if (!base && resolvedPhoto === undefined) {
@@ -303,15 +334,15 @@ export function resolvePortalAgentAvatar(
   const isRemote = portalAgentAvatarKey(key, connectionId) !== key
   const stored = storedAvatarFor(storedAvatars, key, connectionId)
   const parsedShape = parseOrbShape(overrides?.shape)
-  const index = clampAvatarIndex(
-    overrides?.index ?? parsedShape?.index ?? stored?.index ?? defaultAvatarIndexFor(key)
-  )
+  const index = clampAvatarIndex(overrides?.index ?? parsedShape?.index ?? stored?.index ?? defaultAvatarIndexFor(key))
   const inverted = overrides?.inverted ?? parsedShape?.inverted ?? stored?.inverted ?? false
   const image = overrides && 'image' in overrides ? (overrides.image ?? null) : (stored?.image ?? null)
+  const ownProfileColor = Object.hasOwn(profileColors, key) ? profileColors[key] : undefined
   const resolvedColor =
     overrides?.color !== undefined && overrides.color !== null
       ? overrides.color
-      : (stored?.color ?? (isRemote ? resolveProfileColor(key, {}) : (profileColors[key] ?? resolveProfileColor(key, profileColors))))
+      : (stored?.color ??
+        (isRemote ? resolveProfileColor(key, {}) : (ownProfileColor ?? resolveProfileColor(key, profileColors))))
   const mask = portalAgentSwatch(resolvedColor)
 
   return { image, index, inverted, mask }

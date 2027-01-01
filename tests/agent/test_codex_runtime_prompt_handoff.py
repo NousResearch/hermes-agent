@@ -165,3 +165,14 @@ def test_only_the_spoken_reply_note_rides_the_codex_turn_input(monkeypatch):
                                 _should_review_memory=False, turn_id=1)
         conversation_loop._codex_app_server_turn(agent, state)
     assert sent == [("hi\n\n[Voice: reply briefly]", "hi"), ("hi", "hi"), ("hi", "hi")]
+
+
+def test_developer_instructions_omit_ephemeral_when_suppressed_for_turn():
+    """A per-call system_message overrides the ephemeral prompt for that call (#177819)."""
+    agent = _agent(_ephemeral_suppressed_for_turn=True)
+    assert codex_runtime._codex_developer_instructions(agent) == "SOUL: you are Hermes"
+    agent._ephemeral_suppressed_for_turn = False
+    assert (
+        codex_runtime._codex_developer_instructions(agent)
+        == "SOUL: you are Hermes\n\nAlways start with ZZZ"
+    )

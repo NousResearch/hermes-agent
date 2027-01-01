@@ -614,7 +614,9 @@ def _consume_user_interrupt(agent, active: bool = True) -> tuple[bool, Any]:
 def _codex_developer_instructions(agent) -> str:
     """The prompt composition the standard loop sends as its system message (turn_context order)."""
     developer_instructions = getattr(agent, "_cached_system_prompt", None) or ""
-    if getattr(agent, "ephemeral_system_prompt", None):
+    if getattr(agent, "ephemeral_system_prompt", None) and not getattr(
+        agent, "_ephemeral_suppressed_for_turn", False
+    ):
         developer_instructions = (developer_instructions + "\n\n" + agent.ephemeral_system_prompt).strip()
     return developer_instructions
 

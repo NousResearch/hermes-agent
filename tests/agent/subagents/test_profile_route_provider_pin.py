@@ -56,7 +56,7 @@ def test_profile_route_keeps_prefix_for_legacy_custom_providers_custom_entry(mon
         "    api_key: stub-key\n    api_mode: chat_completions\n")
     creds = routes._profile_route(home).creds
     assert (creds["model"], creds["provider"], creds["base_url"]) == (
-        "hf:zai-org/GLM-5.3-Flash", "custom", "http://127.0.0.1:9/v1")
+        "hf:zai-org/GLM-5.3-Flash", "custom:custom", "http://127.0.0.1:9/v1")
 
 
 def test_profile_route_keeps_prefix_for_builtin_alias_named_user_provider(monkeypatch):

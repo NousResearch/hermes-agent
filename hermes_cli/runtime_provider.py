@@ -36,6 +36,7 @@ from hermes_cli.auth import (  # resolve_external_process_provider_credentials i
 )
 from hermes_cli.auth_declared_providers import provider_env_base_url
 from hermes_cli import config as _config_mod
+from hermes_cli.config_providers import provider_block_disabled
 from hermes_cli import models as _models  # attribute access keeps ``hermes_cli.models.<name>`` patches effective
 from hermes_constants import OPENROUTER_BASE_URL, get_hermes_home
 from providers import list_providers
@@ -1300,8 +1301,7 @@ def _raise_if_provider_disabled(requested_provider: str) -> None:
     covers custom blocks); a typed error lets the fallback chain advance."""
     full_cfg = load_config()
     provs_cfg = full_cfg.get("providers") if isinstance(full_cfg, dict) else None
-    block = provs_cfg.get(requested_provider) if isinstance(provs_cfg, dict) else None
-    if isinstance(block, dict) and not _config_mod.is_provider_enabled(block):
+    if provider_block_disabled(requested_provider, provs_cfg):
         raise ValueError(f"provider {requested_provider!r} is disabled in config "
                          f"(providers.{requested_provider}.enabled: false)")
 

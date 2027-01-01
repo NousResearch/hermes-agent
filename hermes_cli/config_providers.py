@@ -648,6 +648,12 @@ def is_provider_enabled(provider_cfg: Optional[dict[str, Any]]) -> bool:
     return bool(flag)
 
 
+def provider_block_disabled(name: str, providers: Any) -> bool:
+    """Whether ``providers.<name>`` exists and is disabled: the runtime refuses that name, built-ins included."""
+    block = providers.get(name) if isinstance(providers, dict) else None
+    return isinstance(block, dict) and not is_provider_enabled(block)
+
+
 def _matches_declaration(source: dict[str, Any], entry: dict[str, Any], fields: Iterable[str]) -> bool:
     from hermes_cli.config import _expand_env_vars
 

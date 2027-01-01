@@ -11,6 +11,7 @@ import logging
 import os
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
+from hermes_cli.config_providers import provider_block_disabled
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider, provider_identity
 from agent.custom_entry_pool import (bare_custom_key_owner, bare_custom_withheld, custom_entry_for_endpoint,
                                      entry_declares_credential, entry_scoped_pool)
@@ -185,7 +186,9 @@ def _warn_model_key_withheld(model_cfg: dict[str, Any], base_url: str, api_key: 
 
 
 def _entry_url(entry: dict[str, Any]) -> str:
-    return next((v.strip() for k in ("api", "url", "base_url") if isinstance((v := entry.get(k)), str) and v.strip()), "")
+    """The entry's endpoint: its first URL field that is a non-blank string."""
+    urls = (_clean(entry.get(key)) for key in ("api", "url", "base_url") if isinstance(entry.get(key), str))
+    return next(filter(None, urls), "")
 
 
 # ── field lifting shared by ``providers:`` and legacy ``custom_providers:`` entries ────────
@@ -393,47 +396,27 @@ def named_custom_provider_config_path(requested_provider: str, config: dict[str,
     return found[1] if found else None
 
 
-def startup_pin_keeps_prefix(
-    pinned_provider: str,
-    qualified_provider: str,
-    raw_model: str,
-    *,
-    user_providers: Any = None,
-    custom_providers: Any = None,
-    has_custom_endpoint: bool = False,
-) -> bool:
-    """Whether a config-pinned ``model.provider`` keeps a ``<provider>:`` prefix in ``raw_model``
-    instead of rerouting startup or profile delegation to ``qualified_provider`` (#125578, #179812).
+def startup_pin_entry(pin: str, config: dict[str, Any]) -> Optional[tuple]:
+    """The config path of the user's own entry a pinned ``model.provider`` runs on, else None."""
+    return None if pin in _rp()._ENTRY_BYPASSING_NAMES else named_custom_provider_config_path(pin, config)
 
-    Resolves both sides through ``named_custom_provider_config_path`` (no credential reads) so a
-    legacy ``custom_providers:`` entry named ``custom`` satisfies a bare ``custom`` pin and a
-    ``providers:`` entry named after a built-in alias (e.g. ``providers.glm``) compares as its
-    config entry rather than the built-in."""
-    from hermes_cli.config import is_provider_enabled
-    pin_raw = _clean(pinned_provider)
-    if not qualified_provider or not pin_raw:
+
+def startup_pin_holds(pin: str, prefixed: str, config: dict[str, Any], *,
+                      endpoint_config: Optional[dict[str, Any]] = None) -> bool:
+    """Whether config's ``model.provider`` (*pin*) keeps the model id whole when its prefix names *prefixed*:
+    they are different providers, or *pin* is the user's own entry and *prefixed* is not that entry (#125578,
+    #179812). *endpoint_config* is the snapshot bare ``custom`` reads ``model.base_url`` from (None: the active
+    profile's config). Reads no entry credential."""
+    if provider_block_disabled(pin, config.get("providers")):
+        return True  # the runtime refuses this pin by name; following the prefix would slip past the refusal
+    identity = provider_identity(pin)
+    if identity == "auto":
         return False
-    if raw_model.split(":", 1)[0].strip().lower() in ("custom", "moa"):
-        return False
-    pin_id = provider_identity(pin_raw)
-    if pin_id == "auto":
-        return False
-    if isinstance(user_providers, dict):
-        block = user_providers.get(pin_raw.lower())
-        if isinstance(block, dict) and not is_provider_enabled(block):
-            # Mirror _raise_if_provider_disabled: keep the prefix so runtime refuses the disabled
-            # pin instead of rewriting requested_provider to the built-in and bypassing enabled: false.
-            return True
-    bypass = _rp()._ENTRY_BYPASSING_NAMES
-    config = {"providers": user_providers or {}, "custom_providers": custom_providers or []}
-    pin_path = None if pin_raw.lower() in bypass else named_custom_provider_config_path(pin_raw, config)
-    if pin_raw.lower() == "custom" and not (has_custom_endpoint or pin_path):
-        return False
-    qual_path = (None if qualified_provider.strip().lower() in bypass
-                 else named_custom_provider_config_path(qualified_provider, config))
-    pin_route = ("entry", pin_path) if pin_path else ("builtin", pin_id)
-    qual_route = ("entry", qual_path) if qual_path else ("builtin", provider_identity(qualified_provider))
-    return pin_route != qual_route
+    entry = startup_pin_entry(pin, config)
+    if pin == "custom" and not (entry or custom_endpoint_source(endpoint_config)):
+        return False  # bare custom without an endpoint is the OpenRouter rung, not a pinned endpoint
+    return identity != provider_identity(prefixed) or (
+        entry is not None and entry != named_custom_provider_config_path(prefixed, config))
 
 
 def custom_provider_config_path_for_url(base_url: Any, config: dict[str, Any]) -> Optional[tuple]:
@@ -812,7 +795,8 @@ def custom_endpoint_source(config: Optional[dict[str, Any]] = None) -> str:
     """The endpoint the credential ladder prefers over its OpenRouter rung for bare ``custom``:
     ``CUSTOM_BASE_URL``, else the config's ``model.base_url`` when that config backs bare custom.
     Non-empty means a resolved URL matching the mirror came from a configured custom endpoint (two
-    env vars pointed at one proxy), so the mirror guard must not call it a fallback."""
+    env vars pointed at one proxy), so the mirror guard must not call it a fallback. *config* is a
+    caller's snapshot to read ``model`` from instead of the active profile's config."""
     try:
         env_url = (get_secret_str("CUSTOM_BASE_URL", "") or "").strip()
         if env_url:

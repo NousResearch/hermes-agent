@@ -14,7 +14,7 @@ import { releaseTagVersion } from '../feature-flags'
 import { unpackAgent } from './download'
 import { type LifecycleResult, LocalAgent, type LocalAgentHost } from './manager'
 import { fetchAgentRelease, findAgentRelease, LocalAgentFailure } from './release'
-import { type AgentRecord, agentStoreRoot, buildKeys } from './store'
+import { type AgentRecord, agentStoreRoot, buildKeys, linkedInPlace } from './store'
 import type { LocalAgentState } from './types'
 
 const OLD = 'canary.20270101T000000Z-v1.0.0'
@@ -550,5 +550,26 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     expect(buildKeys(root)).toHaveLength(0)
     expect(run.host.unlinkCli).toHaveBeenCalled()
     expect(errors).not.toContain(null)
+  })
+
+  test('an app unpacked outside the shared cache is found through its CLI link', () => {
+    const bin = path.join(tmp, 'bin')
+    const cache = path.join(tmp, 'share', 'hermes', 'bundles')
+    const link = (dir: string) => {
+      payload(dir, OLD)
+      fs.rmSync(path.join(bin, 'hermes'), { force: true })
+      fs.symlinkSync(path.join(dir, 'agent-payload', 'bin', 'hermes'), path.join(bin, 'hermes'))
+    }
+    fs.mkdirSync(bin)
+    expect(linkedInPlace(bin, cache)).toBeNull()
+
+    for (const managed of [path.join(cache, 'k1'), path.join(tmp, 'share', 'hermes', 'light-agent', 'k2')]) {
+      link(managed)
+      expect(linkedInPlace(bin, cache)).toBeNull()
+    }
+
+    const unpacked = path.join(fs.realpathSync(tmp), 'squashfs-root', 'resources')
+    link(unpacked)
+    expect(linkedInPlace(bin, cache)).toBe(unpacked)
   })
 })

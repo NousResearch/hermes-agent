@@ -37,7 +37,7 @@ import { readUpdatesFeedBaseFromConfig } from '../updater/feed-config'
 import { DAMAGED, type LifecycleResult, LocalAgent } from './manager'
 import { fetchAgentRelease, findAgentRelease, LocalAgentFailure, releaseOrigin } from './release'
 import { announceAdded, currentRemote, leaveRemoved, type LocalAgentRouting, openAsPrimary } from './routing'
-import { agentStoreRoot, linkedPayloads, readPayload } from './store'
+import { agentStoreRoot, linkedInPlace, linkedPayloads, readPayload } from './store'
 import type { LocalAgentAction, LocalAgentAutostart } from './types'
 
 const ACTIONS: readonly LocalAgentAction[] = ['cancel', 'install', 'remove', 'repair', 'start', 'state']
@@ -155,8 +155,15 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
 
       return base ? fetchAgentRelease(base, next, process.arch) : null
     },
-    findExisting: async (skip = []) =>
-      (await otherBundle(payloadCopiesRoot(process.env, home), skip)) ?? ((await hasSourceInstall()) ? '' : null),
+    findExisting: async (skip = []) => {
+      const cache = payloadCopiesRoot(process.env, home)
+      const inPlace = linkedInPlace(binDir, cache)
+
+      return (
+        (await otherBundle(cache, skip)) ??
+        (inPlace && !skip.includes(inPlace) ? inPlace : (await hasSourceInstall()) ? '' : null)
+      )
+    },
     hasSourceInstall,
     holdBorrowed: dir => {
       if (borrowed !== dir) {

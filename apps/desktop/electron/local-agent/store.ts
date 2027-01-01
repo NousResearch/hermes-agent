@@ -167,6 +167,32 @@ export function readPayload(dir: string): null | { payload: PayloadInfo; stamp: 
   }
 }
 
+const realOr = (dir: string): string => {
+  try {
+    return fs.realpathSync(dir)
+  } catch {
+    return dir
+  }
+}
+
+/** The folder holding the payload that `binDir`'s CLI link runs in place, as an unpacked AppImage does.
+ *  Copies in the shared cache and in Light's stores are judged by their owners' rules instead. */
+export function linkedInPlace(binDir: string, cache: string): null | string {
+  const payload = path.dirname(path.dirname(realOr(path.join(binDir, 'hermes'))))
+  const dir = path.dirname(payload)
+  const store = path.dirname(dir)
+
+  if (
+    path.basename(payload) !== PAYLOAD ||
+    store === realOr(cache) ||
+    store.endsWith(path.join(path.sep, 'hermes', 'light-agent'))
+  ) {
+    return null
+  }
+
+  return readPayload(dir) ? dir : null
+}
+
 export function readBuild(root: string, key: string): AgentBuild | null {
   if (!key) {
     return null

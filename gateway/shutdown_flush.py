@@ -515,10 +515,8 @@ def recover_gateway_pending(runner) -> int:
 
     store = runner.session_store
 
-    def resolve(session_key, *, not_after=None):
-        # The id the session store resolves, with the handle beside the store owning the key.
-        resolved = store.resolve_session_id_for_key(session_key, not_after=not_after)
-        return (resolved[0], store._persistence_for_key(session_key)) if resolved else None
+    # Keep the resolver's handle: a known slot with no safe replay target returns (id, None).
+    resolve = store.resolve_session_id_for_key
 
     def source_key(source):
         # The store's own key for the queued event's source, whatever the adapter keyed it by.

@@ -10,6 +10,7 @@ Both tests drive the real shutdown entry points (``adapter.cancel_background_tas
 ``runner.stop()``) and the real boot pass (``recover_gateway_pending``) against a real store.
 """
 
+import json
 import sqlite3
 from datetime import datetime
 from types import SimpleNamespace
@@ -20,7 +21,7 @@ import pytest
 from gateway.config import GatewayConfig, Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionEntry, SessionStore
-from gateway.shutdown_flush import recover_gateway_pending
+from gateway.shutdown_flush import flush_pending_to_file, recover_gateway_pending
 from tests.fixtures.storage_read import transcript_rows
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.restart_test_helpers import make_restart_runner, make_restart_source
@@ -89,6 +90,29 @@ async def test_adapter_shutdown_flush_replays_into_the_routed_session(home, rout
 
     assert _next_boot(home, routed_key) == (1, ["queued while busy"])
     assert not list(home.glob("pending_messages/*.json"))
+
+
+@pytest.mark.parametrize("start", ["same-second", "later", "unknown-time", "missing-row"])
+def test_shutdown_flush_checks_the_mapped_session_at_flush_time(home, start):
+    """A stale slot mapping must neither receive the message nor redirect it to the source's key."""
+    boot = _boot_store(home, ADAPTER_KEY)
+    db = boot._persistence_for_key(ADAPTER_KEY)
+    seed_session(db, "sid-other", "telegram", session_key=STORE_KEY)
+    flush_pending_to_file({ADAPTER_KEY: _event("queued before reset")})
+    path, = home.glob("pending_messages/*.json")
+    ts = json.loads(path.read_text(encoding="utf-8"))["ts"]
+    if start != "missing-row":
+        started_at = {"same-second": ts + 0.8, "later": ts + 1, "unknown-time": 0}[start]
+        with patch("time.time", return_value=started_at):
+            seed_session(db, "sid-900", "telegram", session_key=ADAPTER_KEY)
+
+    recovered = recover_gateway_pending(SimpleNamespace(config=boot.config, session_store=boot))
+
+    expected = ["queued before reset"] if start == "same-second" else []
+    assert recovered == len(expected)
+    assert [m["content"] for m in transcript_rows(db, "sid-900")] == expected
+    assert transcript_rows(db, "sid-other") == []
+    assert path.exists() == (start != "same-second")
 
 
 @pytest.mark.asyncio

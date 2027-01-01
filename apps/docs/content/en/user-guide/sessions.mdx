@@ -369,6 +369,10 @@ hermes sessions list
 # Filter by platform
 hermes sessions list --source telegram
 
+# Exclude sessions from a source (repeatable — pass it once per source)
+hermes sessions list --exclude-source telegram
+hermes sessions list --exclude-source telegram --exclude-source discord
+
 # Show more sessions
 hermes sessions list --limit 50
 
@@ -376,7 +380,7 @@ hermes sessions list --limit 50
 hermes sessions list --all
 ```
 
-The list holds the conversations you resume: one row per thread, ranked by its last message. A thread that was compressed shows once, under the id of its live continuation (the one `hermes --resume` continues) and the title of the most recent part of the thread that has one. Subagent runs never appear here. Cron, webhook, push, kanban, tool and one-shot runs and empty sessions stay out unless you pass `--all` (or name a `--source`).
+The list holds the conversations you resume: one row per thread, ranked by its last message. A thread that was compressed shows once, under the id of its live continuation (the one `hermes --resume` continues) and the title of the most recent part of the thread that has one. Subagent runs never appear here. Cron, webhook, push, kanban, tool and one-shot runs and empty sessions stay out unless you pass `--all` (or name a `--source`). Pass `--exclude-source` (repeatable) to hide additional sources on top of the defaults, or combine it with `--all` (for example, `hermes sessions list --all --exclude-source cron`) to include other automated sources while keeping one out. `--exclude-source` also works with `hermes sessions browse`.
 
 When more sessions exist than `--limit` allows, the listing ends with a `… more not shown (use --limit N to see more)` footer, so a capped page is never mistaken for the full list.
 

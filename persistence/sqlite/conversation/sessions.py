@@ -948,7 +948,9 @@ class SQLiteSessionRepository:
                 archived_only=query.archived_only, id_query=query.id_query, search_query=query.search_text,
                 compact_rows=compact_rows, include_pinned=query.include_pinned, session_key=query.session_key,
                 include_hidden=query.include_hidden, include_subagents=query.include_subagents,
-                local_created_sources=_optional_list(query.local_created_sources), workspace_key=query.workspace_key,
+                local_created_sources=_optional_list(query.local_created_sources),
+                exclude_local_created_sources=_optional_list(query.exclude_local_created_sources),
+                workspace_key=query.workspace_key,
                 include_preview=include_preview,
             )
         return tuple(_list_entry(holder, row, compact=compact_rows) for row in rows)
@@ -1039,7 +1041,9 @@ class SQLiteSessionRepository:
                 sources=_listed(query.sources), cwd_prefix=query.cwd_prefix, min_message_count=query.min_message_count,
                 include_archived=query.include_archived, archived_only=query.archived_only,
                 exclude_children=query.exclude_children, exclude_sources=_listed(query.exclude_sources),
-                include_subagents=query.include_subagents, local_created_sources=_optional_list(query.local_created_sources),
+                include_subagents=query.include_subagents,
+                local_created_sources=_optional_list(query.local_created_sources),
+                exclude_local_created_sources=_optional_list(query.exclude_local_created_sources),
                 include_hidden=query.include_hidden,
             ))
 

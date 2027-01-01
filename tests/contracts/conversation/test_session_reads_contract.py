@@ -480,6 +480,16 @@ def test_local_rows_match_sources_by_their_creating_surface(backend, scope_a):
     assert {e.session.session_id for e in listed} == {"lc-cli", "lc-tui"}
     assert store_a.sessions.count_sessions(SessionCountQuery(sources=("local",), local_created_sources=("tui",))) == 1
 
+    # CONTRACT: exclude_local_created_sources excludes only local rows created by those surfaces (leaving NULL/other local rows intact).
+    store_a.sessions.create(_new("lc-unlabelled", source="local"))
+    excluded = store_a.sessions.list_sessions(
+        SessionQuery(exclude_sources=("cli",), exclude_local_created_sources=("tui",)), SessionWindow(limit=10)
+    )
+    assert {e.session.session_id for e in excluded} == {"lc-desktop", "lc-unlabelled"}
+    assert store_a.sessions.count_sessions(
+        SessionCountQuery(exclude_sources=("cli",), exclude_local_created_sources=("tui",))
+    ) == 2
+
 
 def test_search_sessions_skips_launch_stubs_on_request(backend, scope_a):
     store_a = backend.open(scope_a)

@@ -343,11 +343,14 @@ _AUTOMATED_SOURCES = ("cron", "webhook", "push", "kanban", "tool", "oneshot")
 def _listing_scope(args) -> dict:
     """``list_sessions_rich`` scope of ``sessions list`` / ``browse``: human threads ranked by their
     last message, one row per compression lineage (the tip you resume). ``--all`` brings back
-    automated (``tool`` included) and empty rows; an explicit ``--source`` does for its own rows."""
+    automated (``tool`` included) and empty rows; an explicit ``--source`` does for its own rows;
+    ``--exclude-source`` adds explicit exclusions on top."""
     source = getattr(args, "source", None)
     show_all = getattr(args, "all", False)
     unfiltered = show_all or bool(source)
-    exclude = None if show_all else _default_exclude(args) if source else list(_AUTOMATED_SOURCES)
+    base_exclude = [] if unfiltered else list(_AUTOMATED_SOURCES)
+    user_exclude = [s for s in (getattr(args, "exclude_source", None) or ()) if s]
+    exclude = list(dict.fromkeys([*base_exclude, *user_exclude])) or None
     return dict(source=source, exclude_sources=exclude, min_message_count=0 if unfiltered else 1,
                 order_by_last_active=True)
 
@@ -547,7 +550,6 @@ def _export_flat(kind, args, collect):
                 else f"hermes_sessions.{args.format}")
         args.output = _output_file_in_dir(args.output, name)
         _write_output(args.output, *render(args, sessions))
-
 
 def _export_trace(store, args, filters):
     """Claude Code JSONL trace export — local file or HF upload. Redaction is ON by default (traces

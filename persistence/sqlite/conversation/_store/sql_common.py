@@ -315,6 +315,28 @@ def _source_match_clause(sources, local_created_sources=None) -> tuple[str, list
     )
 
 
+def _source_exclude_clause(exclude_sources, exclude_local_created_sources=None) -> tuple[str, list]:
+    """``sessions s`` source exclusion predicate, inverting ``_source_match_clause``. Rows whose
+    ``source`` is in ``exclude_sources`` are excluded; when ``exclude_local_created_sources`` is
+    given, ``source='local'`` rows whose ``created_source`` is one of those surfaces are also
+    excluded (keeping ``NULL``/``'unknown'`` and other local surfaces)."""
+    labels = list(exclude_sources or ())
+    surfaces = list(exclude_local_created_sources or ())
+    if not labels and not surfaces:
+        return "", []
+    parts: list[str] = []
+    params: list = []
+    if labels:
+        parts.append(f"s.source NOT IN ({_placeholders(labels)})")
+        params.extend(labels)
+    if surfaces:
+        parts.append(
+            f"NOT (s.source = 'local' AND COALESCE(s.created_source, '') IN ({_placeholders(surfaces)}))"
+        )
+        params.extend(surfaces)
+    return " AND ".join(parts), params
+
+
 # Ids per ``IN (?,...)`` list: SQLite caps bound parameters at SQLITE_MAX_VARIABLE_NUMBER (999 on builds
 # < 3.32, 32766 after); a bulk prune of a cron-heavy store bound tens of thousands of ids into one list and
 # died with "too many SQL variables". Every IN-list over session ids goes through ``_id_chunks``.

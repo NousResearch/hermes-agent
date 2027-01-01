@@ -306,7 +306,8 @@ class _SessionDB:
         include_archived: "bool" = False, archived_only: "bool" = False, id_query: "Optional[str]" = None,
         search_query: "Optional[str]" = None, compact_rows: "bool" = False, include_pinned: "bool" = False,
         session_key: "Optional[str]" = None, include_hidden: "bool" = False, include_subagents: "bool" = False,
-        local_created_sources: "Optional[list[str]]" = None, workspace_key: "Optional[str]" = None,
+        local_created_sources: "Optional[list[str]]" = None,
+        exclude_local_created_sources: "Optional[list[str]]" = None, workspace_key: "Optional[str]" = None,
     ) -> "list[dict[str, Any]]":
         from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
 
@@ -320,6 +321,9 @@ class _SessionDB:
             search_text=search_query, include_pinned=include_pinned, session_key=session_key,
             include_hidden=include_hidden, include_subagents=include_subagents,
             local_created_sources=tuple(local_created_sources) if local_created_sources else None,
+            exclude_local_created_sources=(
+                tuple(exclude_local_created_sources) if exclude_local_created_sources else None
+            ),
             workspace_key=workspace_key)
         # The old class handed both to SQLite, where a negative LIMIT means every row and a negative OFFSET none.
         window = SessionWindow(limit=None if limit is not None and limit < 0 else limit, offset=max(offset, 0))
@@ -333,6 +337,7 @@ class _SessionDB:
         archived_only: "bool" = False, exclude_children: "bool" = False,
         exclude_sources: "Optional[list[str]]" = None, include_subagents: "bool" = False,
         local_created_sources: "Optional[list[str]]" = None,
+        exclude_local_created_sources: "Optional[list[str]]" = None,
     ) -> "int":
         from persistence.conversation.sessions import SessionCountQuery
 
@@ -341,7 +346,10 @@ class _SessionDB:
             sources=tuple(requested) if requested else None, exclude_sources=tuple(exclude_sources or ()),
             cwd_prefix=cwd_prefix, min_message_count=min_message_count, include_archived=include_archived,
             archived_only=archived_only, exclude_children=exclude_children, include_subagents=include_subagents,
-            local_created_sources=tuple(local_created_sources) if local_created_sources else None))
+            local_created_sources=tuple(local_created_sources) if local_created_sources else None,
+            exclude_local_created_sources=(
+                tuple(exclude_local_created_sources) if exclude_local_created_sources else None
+            )))
 
     @_held
     def list_gateway_sessions(self, *, platform: "Optional[str]" = None,

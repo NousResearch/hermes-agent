@@ -62,6 +62,8 @@ def _add_browse(sessions_subparsers) -> None:
     browse = sessions_subparsers.add_parser(
         "browse", help="Interactive session picker — browse, search, and resume sessions")
     browse.add_argument("--source", help="Filter by source (cli, telegram, discord, etc.)")
+    browse.add_argument("--exclude-source", action="append", metavar="SOURCE",
+        help="Exclude sessions from this source (repeatable)")
     browse.add_argument("--limit", type=int, default=500, help="Max sessions to load (default: 500)")
     _flag(browse, "--all", help=_ALL_HELP)
 
@@ -76,6 +78,8 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
 
     sessions_list = sessions_subparsers.add_parser("list", help="List recent sessions")
     sessions_list.add_argument("--source", help="Filter by source (cli, telegram, discord, etc.)")
+    sessions_list.add_argument("--exclude-source", action="append", metavar="SOURCE",
+        help="Exclude sessions from this source (repeatable)")
     _flag(sessions_list, "--all", help=_ALL_HELP)
     sessions_list.add_argument("--limit", type=int, default=20, help="Max sessions to show")
     sessions_list.add_argument("--workspace", metavar="NEEDLE",

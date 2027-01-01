@@ -169,6 +169,34 @@ class TestCursesBrowse:
 
 # ─── Argument parser registration ──────────────────────────────────────────
 
+class TestSessionBrowseArgparse:
+    """Verify the production ``sessions browse`` parser registration."""
+
+    def _parse_browse(self, argv):
+        import argparse
+        from hermes_cli.subcommands.sessions import build_sessions_parser
+
+        parser = argparse.ArgumentParser()
+        subparsers = parser.add_subparsers(dest="command")
+        build_sessions_parser(subparsers, cmd_sessions=lambda *a, **k: None)
+        return parser.parse_args(["sessions", "browse", *argv])
+
+    def test_browse_default_limit_is_500(self):
+        args = self._parse_browse([])
+        assert args.sessions_action == "browse"
+        assert args.limit == 500
+
+        args = self._parse_browse(["--limit", "42"])
+        assert args.limit == 42
+
+    def test_browse_exclude_source_is_repeatable(self):
+        """--exclude-source appends on the real production parser: absent -> None, repeated -> all values."""
+        assert self._parse_browse([]).exclude_source is None
+        assert self._parse_browse(["--exclude-source", "telegram"]).exclude_source == ["telegram"]
+        assert self._parse_browse(
+            ["--exclude-source", "telegram", "--exclude-source", "discord"]
+        ).exclude_source == ["telegram", "discord"]
+
 
 # ─── Integration: cmd_sessions browse action ────────────────────────────────
 

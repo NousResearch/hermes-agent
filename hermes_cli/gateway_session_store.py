@@ -552,6 +552,28 @@ class SurfaceLabelReader:
             return None
         return sorted(live | {"local"}), sorted(created)
 
+    def _expand_excludes(self, exclude_sources):
+        """``(exclude_sources tuple, exclude_local_created_sources tuple or None)``.
+
+        Inverts ``_expand``: excluding a surface in ``SURFACE_GROUPS`` (e.g. ``cli``, ``desktop``)
+        excludes every live label in its group plus ``source='local'`` rows whose ``created_source``
+        belongs to that group, without excluding unrelated ``source='local'`` rows.
+        """
+        raw = tuple(exclude_sources or ())
+        if not raw:
+            return (), None
+        from gateway.session_policy import SURFACE_GROUPS
+        wanted = set(raw)
+        created: set[str] = set()
+        live: set[str] = set(wanted)
+        for name, group in SURFACE_GROUPS.items():
+            if name in wanted:
+                live |= group
+                created |= group
+        if not created or not self._has_created_source_column():
+            return raw, None
+        return tuple(sorted(live)), tuple(sorted(created))
+
     def _labelled(self, requested, limit, offset, call):
         expanded = self._expand(requested)
         # No column (and so no gateway ``local`` rows yet): naming it would raise, and the caller
@@ -585,8 +607,10 @@ class SurfaceLabelReader:
     def _list(self, sources, limit, offset, local_created_sources, *, exclude_sources=None,
               order_by_last_active=False, search_query=None, compact_rows=False, **filters):
         from persistence.conversation.sessions import SessionOrder, SessionQuery
+        excluded, excluded_local = self._expand_excludes(exclude_sources)
         query = SessionQuery(
-            sources=tuple(sources) if sources else None, exclude_sources=tuple(exclude_sources or ()),
+            sources=tuple(sources) if sources else None, exclude_sources=excluded,
+            exclude_local_created_sources=excluded_local,
             order=SessionOrder.LAST_ACTIVE if order_by_last_active else SessionOrder.STARTED_AT,
             search_text=search_query,
             local_created_sources=tuple(local_created_sources) if local_created_sources else None, **filters)
@@ -604,8 +628,10 @@ class SurfaceLabelReader:
 
     def _count(self, sources, local_created_sources, *, exclude_sources=None, **filters):
         from persistence.conversation.sessions import SessionCountQuery
+        excluded, excluded_local = self._expand_excludes(exclude_sources)
         return self.persistence.sessions.count_sessions(SessionCountQuery(
-            sources=tuple(sources) if sources else None, exclude_sources=tuple(exclude_sources or ()),
+            sources=tuple(sources) if sources else None, exclude_sources=excluded,
+            exclude_local_created_sources=excluded_local,
             local_created_sources=tuple(local_created_sources) if local_created_sources else None, **filters))
 
     # -- rows and titles -------------------------------------------------------------------

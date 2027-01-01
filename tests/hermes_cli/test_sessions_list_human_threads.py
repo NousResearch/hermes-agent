@@ -63,6 +63,16 @@ def _rows(out):
     return [line.split() for line in out.splitlines()[2:] if line.strip()]
 
 
+def _parse_sessions(argv):
+    import argparse
+    from hermes_cli.subcommands.sessions import build_sessions_parser
+
+    parser = argparse.ArgumentParser()
+    subparsers = parser.add_subparsers(dest="command")
+    build_sessions_parser(subparsers, cmd_sessions=sessions_cmd.cmd_sessions)
+    return parser.parse_args(["sessions", *argv])
+
+
 def test_list_shows_lineage_tips_with_inherited_titles_not_cron(home, capsys):
     from persistence_assembly import open_persistence_reader
     with open_persistence_reader(home / "state.db") as store:
@@ -76,6 +86,57 @@ def test_list_shows_lineage_tips_with_inherited_titles_not_cron(home, capsys):
         assert {"tool-run", "local-cron1"} <= listed  # --all is every source, tool included
         sessions_cmd._cmd_pinned(Namespace(source=None, json=True), persistence=store)
         assert "local-cron0" in capsys.readouterr().out  # a pin outlives the automated-source filter
+
+
+def test_exclude_source_respects_defaults_all_source_and_local_surfaces(home, capsys):
+    """Real ``build_sessions_parser`` + persistence listing: repeated exclusions stack on
+    the automated-source defaults, pair with ``--all`` and ``--source``, and exclude local rows
+    by creating surface so ``--exclude-source cli`` cleanly inverts ``--source cli``."""
+    from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
+    from tests.fixtures.storage_holder import raw_holder
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    msg = {"role": "user", "content": "hi"}
+    with open_persistence(profile_scope(home=home)) as store:
+        for sid, src, title in [
+            ("tg-chat", "telegram", "Telegram chat"),
+            ("dc-chat", "discord", "Discord chat"),
+            ("local-cli", "local", "Local CLI chat"),
+            ("local-desk", "local", "Local Desktop chat"),
+            ("webhook-run", "webhook", "Webhook run"),
+        ]:
+            seed_session(store, sid, src, title=title)
+            seed_messages(store, sid, msg)
+        raw_holder(store)._execute_write(lambda conn: (
+            conn.execute("UPDATE sessions SET created_source='cli' WHERE id='local-cli'"),
+            conn.execute("UPDATE sessions SET created_source='desktop' WHERE id='local-desk'"),
+        ))
+
+    with open_persistence_reader(home / "state.db") as store:
+        def listed_ids(argv):
+            sessions_cmd._cmd_list(_parse_sessions(["list", "--limit", "50", *argv]), persistence=store)
+            out = capsys.readouterr().out
+            if "No sessions found." in out:
+                return set()
+            return {r[-1] for r in _rows(out)}
+
+        # Repeated --exclude-source hides named platforms + local-created cli while keeping defaults hidden.
+        ids = listed_ids(["--exclude-source", "telegram", "--exclude-source", "cli"])
+        assert {"dc-chat", "local-desk", "tip", "saved-tip"} <= ids
+        assert not ({"tg-chat", "old-cli", "local-cli", "tool-run", "webhook-run", "local-cron1"} & ids)
+
+        # --all brings back automated and empty rows except what --exclude-source hides.
+        all_no_cron = listed_ids(["--all", "--exclude-source", "cron", "--exclude-source", "telegram"])
+        assert {"tool-run", "webhook-run", "dc-chat", "old-cli", "local-cli"} <= all_no_cron
+        assert not ({"local-cron1", "tg-chat"} & all_no_cron)
+
+        # --exclude-source cli cleanly inverts --source cli (both direct and local-created).
+        assert {"old-cli", "local-cli"} == listed_ids(["--source", "cli"])
+        assert listed_ids(["--source", "cli", "--exclude-source", "cli"]) == set()
+        # --source local with --exclude-source cli keeps other local surfaces and unlabelled local rows.
+        local_non_cli = listed_ids(["--source", "local", "--exclude-source", "cli"])
+        assert {"local-desk", "tip", "saved-tip"} <= local_non_cli
+        assert "local-cli" not in local_non_cli
 
 
 def test_bare_sessions_off_a_terminal_prints_the_list(home, capsys, monkeypatch):

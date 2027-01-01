@@ -141,6 +141,21 @@ def _source_matches(row: Mapping[str, Any], sources: Sequence[str], local_create
     return row["source"] in sources
 
 
+def _source_excluded(
+    row: Mapping[str, Any],
+    exclude_sources: Sequence[str],
+    exclude_local_created_sources: Optional[Sequence[str]],
+) -> bool:
+    """The store's source exclusion predicate: excludes rows by ``source`` or local creating surface."""
+    if row["source"] in exclude_sources:
+        return True
+    return bool(
+        exclude_local_created_sources
+        and row["source"] == "local"
+        and row.get("created_source") in exclude_local_created_sources
+    )
+
+
 def _scoped(query: RecentBrowseQuery, row: Mapping[str, Any]) -> bool:
     """The browse's ``sender_scope`` judged on a stored row (always True without one)."""
     scope = query.sender_scope
@@ -214,7 +229,7 @@ class SessionListingMixin:
         session_key = getattr(query, "session_key", None)
         if session_key and row["session_key"] != session_key:
             return False
-        if row["source"] in query.exclude_sources:
+        if _source_excluded(row, query.exclude_sources, query.exclude_local_created_sources):
             return False
         if query.cwd_prefix and not _under(row["cwd"], query.cwd_prefix):
             return False

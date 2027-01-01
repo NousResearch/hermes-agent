@@ -1359,6 +1359,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 |---|---|---|---|---|
 | `tools.connectors.enabled` | `true` |  |  | [Tool Search](../user-guide/features/tool-search.md) |
 | `tools.tool_search.defer` | `["computer_use", "session_search", "image_generate", "todo_list", "process_manage", "cronjob_manage", "browser_vault", "text_to_speech", "drive_preview", "gui_tour", "desktop_preview", "annotate_preview", "manage_catalog", "show_tip", "desktop_project", "close_terminal", "set_theme", "read_terminal", "read_window_below", "focus_pane"]` |  |  | [Subagent Delegation](../user-guide/features/delegation.md) |
+| `tools.tool_search.eager` | empty |  |  | [Tool Search](../user-guide/features/tool-search.md) |
 | `tools.tool_search.enabled` | `"auto"` |  |  | [Tool Search](../user-guide/features/tool-search.md) |
 | `tools.tool_search.listing` | `"auto"` |  |  | [Tool Search](../user-guide/features/tool-search.md) |
 | `tools.tool_search.listing_max_tokens` | `4000` |  |  | [Tool Search](../user-guide/features/tool-search.md) |

@@ -1467,8 +1467,8 @@ class ModelServices:
         """This package's `login_dir` in the default profile, while the serving profile inherits its logins.
 
         `None` in the default profile and with `auth.inherit_default_logins: false`. Refreshing an inherited
-        login may need files kept there. Not created. Raises `PermissionError` where `logins` would for the
-        install.
+        login may need files kept there. Not created. Raises `PermissionError` unless the package is bundled or
+        an official or verified catalog install at the reviewed pin.
         """
         return self._host.inherited_login_dir()
 
@@ -1554,8 +1554,9 @@ class ModelServices:
     def logins(self, provider: str, *, subject_extra_keys: Sequence[str] = ()) -> OwnedLogins:
         """The pooled logins of *provider*, an OAuth or external-process provider this package published.
 
-        Only for plugins bundled with Hermes or installed from the catalog at tier verified or official, at
-        the reviewed pin. Any other plugin, and any provider of someone else, raises `PermissionError`.
+        Any enabled plugin may use it, however it was installed. Any provider of someone else raises
+        `PermissionError`, and so does a name that another loaded plugin, Hermes or an endpoint in
+        `config.yaml` also uses. Logins another package saved through this handle are not listed.
 
         `subject_extra_keys` names the fields where logins this plugin saved without `add` keep their account
         ID, as in `OAuthPKCEConfig`. `add` then finds and replaces those too. Naming a token field raises

@@ -555,7 +555,7 @@ OwnedExternalLogins.reinstate(login_id: str) -> bool
 ### OwnedExternalLogins.current [#owned-external-logins-current]
 
 The login Hermes would use next and its reference, or `None` when none is usable. Nothing is
-counted or rotated.
+counted or rotated. `None` too when that login is not a CLI login this package may use.
 
 ```python
 OwnedExternalLogins.current() -> tuple[OwnedLogin, str] | None
@@ -565,7 +565,8 @@ See [`OwnedLogin`](./models.md#owned-login).
 
 ### OwnedExternalLogins.reference [#owned-external-logins-reference]
 
-The reference stored for a login, or `None` when the ID is unknown.
+The reference stored for a login, or `None` when the ID is unknown or the login holds an OAuth token
+or API key instead.
 
 ```python
 OwnedExternalLogins.reference(login_id: str) -> str | None

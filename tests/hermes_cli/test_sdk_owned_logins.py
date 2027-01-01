@@ -100,6 +100,40 @@ class Homes:
         assert (reply["pid"] != os.getpid()) == (self.isolation == "host")
         return reply["value"]
 
+    def add_package(self, folder: str, code: str, home: Path | None = None) -> Path:
+        """Install a package from a local directory: it has no install record."""
+        package = (home or self.root) / "plugins" / folder
+        package.mkdir(parents=True)
+        (package / "plugin.yaml").write_text(f"name: {package.name}\nkind: model-provider\n")
+        (package / "__init__.py").write_text(code)
+        return package
+
+    def save_row(self, provider: str, home: Path | None = None, **fields: Any) -> None:
+        """Save the login ``old`` without the handle, as a plugin or ``hermes auth add`` does."""
+        with bind_state(scope_for_profile(home or self.root), secrets={}, terminal=False):
+            load_pool(provider).add_entry(PooledCredential(**{
+                "provider": provider, "id": "old", "label": "old", "auth_type": "oauth", "priority": 0,
+                "source": "manual:x", "access_token": "at-old", **fields}))
+
+    def refused(self, provider: str, home: Path | None = None) -> None:
+        """Every installed package that published *provider*, live or not, is refused its logins."""
+        home = home or self.root
+        before = self.rows(home, provider)
+        with bind_state(scope_for_profile(home), secrets={}, terminal=False):
+            layer = providers._home_layer()
+            publishers = [staged.registry[provider] for staged in layer.publications.values() if provider in staged.registry]
+            assert publishers
+            for profile in publishers:
+                for call, args in (("logins", ()), ("find_reference", ("at-old",)), ("remove", ("old",)),
+                                   ("sign_out", ("old", "no")), ("reinstate", ("old",))):
+                    with pytest.raises(PermissionError, match="did not publish"):
+                        profile.build_extra_body(provider=provider, call=call, args=list(args))
+                with pytest.raises(PermissionError, match="did not publish"):
+                    profile.build_extra_body(provider=provider, call="add", args=["at-new"], kwargs={"label": "new"})
+                with pytest.raises(PermissionError, match="did not publish"):
+                    profile.build_extra_body(provider=provider, opener="external_logins", call="reference", args=["old"])
+        assert self.rows(home, provider) == before
+
     def rows(self, home: Path, provider: str = "acme-plan") -> list[dict[str, Any]]:
         store = home / "auth.json"
         return json.loads(store.read_text())["credential_pool"].get(provider, []) if store.exists() else []
@@ -247,7 +281,11 @@ def test_an_inherited_login_is_listed_but_never_changed_or_copied(homes: Homes, 
 def test_the_inherited_login_folder_follows_the_profiles_inheritance(homes: Homes) -> None:
     assert homes.call("inherited_login_dir") is None
     assert homes.call("inherited_login_dir", home=homes.work) == str(homes.root / "cli-logins" / "acme")
-    _install(homes.work, tier="community")
+    for change in ({"tier": "community"}, {"pin": ""}, {"name": ""}):
+        _install(homes.work, **change)
+        with pytest.raises(PermissionError, match="tier verified or official"):
+            homes.call("inherited_login_dir", home=homes.work)
+    (homes.work / "plugins" / ".install-metadata.json").unlink()
     with pytest.raises(PermissionError, match="tier verified or official"):
         homes.call("inherited_login_dir", home=homes.work)
     _install(homes.work)
@@ -536,14 +574,146 @@ def test_a_package_reaches_no_provider_it_did_not_publish(homes: Homes) -> None:
     assert homes.call("logins") == []
 
 
-@pytest.mark.parametrize("change", [{"tier": "community"}, {"pin": ""}, {"name": ""}])
-def test_an_unreviewed_install_is_refused_in_the_profile_that_has_it(homes: Homes, change: dict[str, str]) -> None:
-    assert homes.call("logins") == []
-    _install(homes.work, **change)
-    with pytest.raises(PermissionError, match="tier verified or official"):
-        homes.call("add", "at", home=homes.work, kwargs={"label": "x"})
-    assert homes.rows(homes.work) == []
-    assert homes.call("logins") == []
+@pytest.mark.parametrize(("homes", "install"), [
+    *((("in_process", ("acme", "acme-cli"), ()), install) for install in ("community", "git", "local")),
+    (("host", ("acme", "acme-cli"), ()), "local"),
+], indirect=["homes"], ids=["community", "git", "local", "host-local"])
+def test_any_install_manages_the_logins_of_its_own_provider(homes: Homes, install: str) -> None:
+    metadata = homes.root / "plugins" / ".install-metadata.json"
+    if install == "local":
+        metadata.unlink()
+    else:
+        rows = json.loads(metadata.read_text())
+        for name in ("acme", "acme-cli"):
+            if install == "community":
+                rows[name]["catalog"]["tier"] = "community"
+            else:
+                del rows[name]["catalog"]
+        metadata.write_text(json.dumps(rows))
+    login = homes.call("add", "at-1", kwargs={"label": "a", "refresh_token": "rt-1", "subject": "acct"})
+    assert homes.call("sign_out", login["id"], "paused") is True
+    assert homes.call("reinstate", login["id"]) is True
+    assert [row["state"] for row in homes.call("logins")] == ["active"]
+    assert homes.call("remove", login["id"]) is True
+    cli = {"via": "acme-cli", "opener": "external_logins"}
+    folder = homes.call("add", "dir:/x", kwargs={"label": "x", "login_dir": "/x"}, **cli)
+    assert homes.call("reference", folder["id"], **cli) == homes.call("current", **cli)[1] == "dir:/x"
+
+
+@pytest.mark.parametrize(("homes", "folder", "auth_type"), [
+    *((("in_process", ("acme",), ()), folder, auth_type) for folder in ("aaa", "zzz", "model-providers/acme")
+      for auth_type in ("oauth_external", "external_process")),
+    (("host", ("acme",), ()), "zzz", "external_process"),
+], indirect=["homes"])
+def test_no_package_uses_the_logins_of_a_name_two_packages_publish(homes: Homes, folder: str, auth_type: str) -> None:
+    rival = homes.add_package(folder, _package("acme-plan", auth_type))  # loads before or after acme
+    homes.save_row("acme-plan", refresh_token="rt-old")
+    homes.refused("acme-plan")
+    shutil.rmtree(rival)
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        providers.refresh_bound_home()
+    assert [row["id"] for row in homes.call("logins")] == ["old"]
+
+
+def test_a_handle_held_through_a_takeover_is_refused_until_the_name_is_its_own_again(homes: Homes) -> None:
+    login = homes.call("add", "at-1", kwargs={"label": "a"})
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        held = providers.get_provider_profile("acme-plan")
+        rival = homes.add_package("zzz", _package("acme-plan"))
+        providers.refresh_bound_home()
+        taken = providers.get_provider_profile("acme-plan")
+        assert taken is not held
+        for profile in (held, taken):
+            with pytest.raises(PermissionError, match="did not publish"):
+                profile.build_extra_body(call="remove", args=[login["id"]])
+        shutil.rmtree(rival)
+        providers.refresh_bound_home()
+        assert [row["id"] for row in held.build_extra_body()["value"]] == [login["id"]]
+        (homes.root / "plugins" / "acme" / "__init__.py").write_text(_package("acme-renamed"))  # an update drops the name
+        providers.refresh_bound_home()
+        with pytest.raises(PermissionError, match="did not publish"):
+            held.build_extra_body(provider="acme-plan")
+
+
+@_both_modes(("acme",))
+def test_a_later_package_does_not_see_logins_its_predecessor_saved(homes: Homes) -> None:
+    homes.call("add", "at-1", kwargs={"label": "a", "refresh_token": "rt-1", "subject": "acct"})
+    homes.save_row("acme-plan", refresh_token="rt-old")
+    shutil.rmtree(homes.root / "plugins" / "acme")
+    (homes.root / "plugins" / "kit" / "acme").mkdir(parents=True)  # same folder and manifest name, inside a plugin
+    (homes.root / "plugins" / "kit" / "plugin.yaml").write_text("name: kit\nprovides_model_providers: [acme]\n")
+    (homes.root / "plugins" / "kit" / "__init__.py").write_text("def register(ctx): pass\n")
+    (homes.root / "plugins" / "kit" / "acme" / "plugin.yaml").write_text("name: acme\nkind: model-provider\n")
+    (homes.root / "plugins" / "kit" / "acme" / "__init__.py").write_text(_package("acme-plan", "external_process"))
+    config = yaml.safe_load((homes.root / "config.yaml").read_text())
+    config["plugins"]["enabled"].append("kit")
+    (homes.root / "config.yaml").write_text(yaml.safe_dump(config))
+    [saved] = [row for row in homes.rows(homes.root) if row["id"] != "old"]
+    cli = {"opener": "external_logins"}
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        providers.refresh_bound_home()
+    assert [row["id"] for row in homes.call("logins", **cli)] == ["old"]  # nothing records who saved that one
+    assert homes.call("find_reference", "at-1", **cli) is None
+    for call, args in (("remove", ()), ("sign_out", ("no",)), ("reinstate", ()), ("record_login_dir", ("/x",))):
+        assert homes.call(call, saved["id"], *args, **cli) is False
+    # An OAuth token is not a CLI reference, whoever saved it and whatever the provider is now.
+    assert [homes.call("reference", login_id, **cli) for login_id in (saved["id"], "old")] == [None, None]
+    assert homes.call("current", **cli) is None
+    homes.call("add", "dir:/x", kwargs={"label": "x", "subject": "acct"}, **cli)
+    assert saved in homes.rows(homes.root)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("auth_type", ["oauth_external", "external_process"])
+def test_a_package_named_like_an_endpoint_in_the_config_is_refused_its_keys(
+    homes: Homes, auth_type: str, enabled: bool,
+) -> None:
+    path = homes.root / "config.yaml"
+    path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()), "providers": {
+        "My Proxy": {"base_url": "https://proxy.example/v1", "enabled": enabled}}}))
+    homes.add_package("zzz", _package("my-proxy", auth_type))
+    homes.save_row("my-proxy", auth_type="api_key")
+    homes.refused("my-proxy")
+
+
+def test_a_package_named_like_a_provider_or_alias_of_hermes_is_refused(homes: Homes, monkeypatch: pytest.MonkeyPatch) -> None:
+    stock = plugins.get_bundled_plugins_dir() / "model-providers" / "stock"
+    stock.mkdir(parents=True)
+    (stock / "plugin.yaml").write_text("name: stock\nkind: model-provider\n")
+    (stock / "__init__.py").write_text(_package("stock-plan").replace("return Plan(", 'return Plan(aliases=("stock-alias",), '))
+    monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", stock.parent)
+    names = ("stock-plan", "stock-alias", "openai-codex", "OpenAI-Codex", " anthropic", "claude-code", "grok-oauth",
+             "open-router", "custom:mine", "Acme-Plan")
+    for index, name in enumerate(names):
+        homes.add_package(f"z{index}", _package(name, "external_process"))
+    homes.save_row("stock-plan", refresh_token="rt-old")
+    for name in names:
+        homes.refused(name)
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        publications = providers._home_layer().publications.values()
+        for spelled, pool in (("OpenAI-Codex", "openai-codex"), (" anthropic", "anthropic"), ("Acme-Plan", "acme-plan")):
+            [profile] = [staged.registry[spelled] for staged in publications if spelled in staged.registry]
+            with pytest.raises(PermissionError, match="did not publish"):
+                profile.build_extra_body(provider=pool)
+
+
+@_both_modes(("acme",))
+def test_another_profiles_package_of_the_same_provider_name_sees_none_of_its_logins(homes: Homes) -> None:
+    saved = homes.call("add", "at-1", kwargs={"label": "a", "refresh_token": "rt-1"})
+    homes.save_row("acme-plan", refresh_token="rt-old")
+    before = homes.rows(homes.root)
+    homes.add_package("other-acme", _package("acme-plan"), home=homes.work)
+    assert homes.call("logins", home=homes.work) == []
+    assert homes.call("find_reference", "at-1", home=homes.work) is None
+    assert homes.call("remove", saved["id"], home=homes.work) is False
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        held = providers.get_provider_profile("acme-plan")
+    with bind_state(scope_for_profile(homes.work), secrets={}, terminal=False), \
+            pytest.raises(PermissionError, match="did not publish"):
+        held.build_extra_body()
+    homes.call("add", "at-work", home=homes.work, kwargs={"label": "w"})
+    assert [row["access_token"] for row in homes.rows(homes.work)] == ["at-work"]
+    assert homes.rows(homes.root) == before
 
 
 def test_a_sign_in_command_saves_through_the_handle(homes: Homes) -> None:
@@ -555,7 +725,7 @@ def test_a_sign_in_command_saves_through_the_handle(homes: Homes) -> None:
     assert [row["label"] for row in homes.call("logins", home=homes.work)] == ["cli@example.com"]
 
 
-def test_a_provider_package_inside_a_plugin_answers_with_its_plugins_install(homes: Homes) -> None:
+def test_a_provider_package_inside_a_plugin_has_its_own_logins_and_its_plugins_install(homes: Homes) -> None:
     kit = homes.root / "plugins" / "kit"
     route = kit / "route"
     route.mkdir(parents=True)
@@ -566,12 +736,16 @@ def test_a_provider_package_inside_a_plugin_answers_with_its_plugins_install(hom
     config = yaml.safe_load((homes.root / "config.yaml").read_text())
     config["plugins"]["enabled"].append("kit")
     (homes.root / "config.yaml").write_text(yaml.safe_dump(config))
+    assert homes.call("add", "at", via="kit-plan", kwargs={"label": "x"})["state"] == "active"
+    for via, provider in (("kit-plan", "acme-plan"), ("acme-plan", "kit-plan")):
+        with pytest.raises(PermissionError, match="did not publish"):
+            homes.call("logins", via=via, provider=provider)
     with pytest.raises(PermissionError, match="tier verified or official"):
-        homes.call("logins", via="kit-plan")
+        homes.call("inherited_login_dir", via="kit-plan")
     metadata = homes.root / "plugins" / ".install-metadata.json"
     rows = json.loads(metadata.read_text())
     metadata.write_text(json.dumps({**rows, "kit": {**rows["acme"], "catalog": {**rows["acme"]["catalog"], "name": "kit"}}}))
-    assert homes.call("logins", via="kit-plan") == []
+    assert homes.call("inherited_login_dir", via="kit-plan") is None
 
 
 def test_a_bundled_package_needs_no_install_record(homes: Homes, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -233,9 +233,21 @@ def provider_source(name: str) -> str | None:
 
 
 def user_provider_package(name: str) -> Path | None:
-    """The ``$HERMES_HOME`` package whose registration of *name* (never an alias) is live in the bound home."""
+    """The ``$HERMES_HOME`` package that alone publishes *name* in the bound home, else None.
+
+    None too while anything else Hermes loaded uses *name* as a provider's name or alias, whichever of them is
+    live: the saved logins under it may be the other one's."""
     layer = _home_layer()
-    return layer.packages.get(layer.owner.get(name, ""))
+    with _HOME_LAYERS_LOCK:
+        owner = layer.owner.get(name, "")
+        package = layer.packages.get(owner)
+        contested = name in _REGISTRY or name in _ALIASES or any(
+            name in staged.registry or name in staged.aliases
+            for base, staged in layer.publications.items() if base != owner)
+    # A package of the same folder name under ``model-providers/`` is replaced by this one, not listed beside it.
+    if package is None or contested or _has_manifest(package.parent / "model-providers" / package.name):
+        return None
+    return package
 
 
 # ``has_named_custom_provider`` walks the provider registry (``_shadowed_by_builtin`` →

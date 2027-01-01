@@ -21,6 +21,7 @@ import re
 import threading
 import time
 import uuid
+import weakref
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple, TYPE_CHECKING, Union
 from urllib.parse import urlparse, parse_qs, urlunparse
@@ -3290,18 +3291,14 @@ def _should_skip_same_provider_retry(task: Optional[str], failure: aux_errors.Fa
 
 
 def _evict_cached_clients(provider: str) -> None:
-    """Drop this profile's cached auxiliary clients for a provider so fresh creds are used.
+    """Invalidate cached and pending builds for this profile and provider only.
 
-    Scoped to the calling profile (``hermes_home_key()`` is the first key slot): a rotation in
-    one profile must not drop another profile's client for the same provider in a multiplexing
-    gateway, since that profile's credentials did not change. Entries are popped, not closed:
-    a concurrent caller may be mid-request on the shared client (closing it raises ReadError /
-    "client has been closed" for them); the dropped client is retired by GC like the FIFO
-    overflow path in ``_get_cached_client``.
+    Pop rather than close: a concurrent caller can still be using the client.
     """
     normalized = _normalize_aux_provider(provider)
     home = hermes_home_key()
     with _client_cache_lock:
+        _client_builds.pop((home, normalized), None)
         for key in [key for key in _client_cache
                     if key[0] == home and _normalize_aux_provider(str(key[1])) == normalized]:
             _client_cache.pop(key, None)
@@ -5434,11 +5431,13 @@ def auxiliary_max_tokens_param(value: int, *, model: Optional[str] = None) -> di
 # ── Centralized LLM Call API: call_llm()/async_call_llm() own resolve → cached client → shape
 # request → call → return. Every auxiliary LLM consumer should use these.
 
-# Client cache: (provider, async_mode, base_url, api_key, api_mode, runtime_key) -> (client, default_model, loop)
-# Loop identity is NOT part of the key: stale-loop entries are replaced in place on async hits,
-# bounding growth to one entry per provider config (avoids fd accumulation in gateways).
-# This bounds cache growth to one entry per unique provider config rather than one per (config ×
-# event-loop), which previously caused unbounded fd accumulation in long-running gateway processes (#10200).
+
+class _CacheGeneration:
+    """Shared by overlapping misses; only the builders keep it alive."""
+
+
+_client_builds: weakref.WeakValueDictionary[tuple, _CacheGeneration] = weakref.WeakValueDictionary()
+# One entry per profile and provider config, not per event loop (#10200).
 _client_cache: dict[tuple, tuple] = {}
 _client_cache_lock = threading.Lock()
 _CLIENT_CACHE_MAX_SIZE = 64  # safety belt — evict oldest when exceeded
@@ -5703,14 +5702,8 @@ def _get_cached_client(
     api_key: str | None = None, api_mode: str | None = None, main_runtime: Optional[dict[str, Any]] = None,
     is_vision: bool = False, task: Optional[str] = None,
 ) -> tuple[Optional[Any], Optional[str]]:
-    """Get or create a cached client for the given provider.
-
-    Async clients bind to the loop they were created on, so every async hit validates the cached
-    loop is the current, open loop; stale entries are replaced in place (bounded, no cross-loop reuse).
-
-    This keeps cache size bounded to one entry per unique provider config, preventing the fd-exhaustion that
-    previously occurred in long-running gateways where recycled worker threads created unbounded entries
-    (#10200).
+    """Get or build a cached client. Async clients bind to the loop they were created on:
+    require the same still-open loop on a hit, replacing stale entries in place (#10200).
     """
     # A bare llama.cpp alias keys on the live local endpoint: a restarted server (new port/key)
     # must not be served the old client, and a stopped one resolves to nothing, not a cloud client.
@@ -5726,6 +5719,7 @@ def _get_cached_client(
         provider, async_mode=async_mode, base_url=base_url, api_key=api_key, api_mode=api_mode,
         main_runtime=main_runtime, is_vision=is_vision, task=task, model=model,
     )
+    scope = (cache_key[0], _normalize_aux_provider(provider))
     with _client_cache_lock:
         if cache_key in _client_cache:
             cached_client, cached_default, cached_loop = _client_cache[cache_key]
@@ -5738,6 +5732,7 @@ def _get_cached_client(
             # foreign loop stays force-neutered.
             _close_cached_client(cached_client, close_async=cached_loop is not None and cached_loop.is_closed())
             del _client_cache[cache_key]
+        generation = _client_builds.setdefault(scope, _CacheGeneration())
     # Build outside the lock. For pool-backed providers derive the key from the pool entry:
     # resolve_api_key_provider_credentials prefers env vars, which would bypass pool rotation
     # and retry an exhausted key. A custom entry peeks only its rows bound to the address called.
@@ -5763,17 +5758,16 @@ def _get_cached_client(
         return client, model or default_model
     if client is not None:
         with _client_cache_lock:
-            if cache_key not in _client_cache:
-                # FIFO safety-belt eviction. Do NOT close evicted clients: another caller may be
-                # mid-request on one; refcount/GC handles it.
-                while len(_client_cache) >= _CLIENT_CACHE_MAX_SIZE:
-                    del _client_cache[next(iter(_client_cache))]
-                _client_cache[cache_key] = (client, default_model, current_loop)
-            else:
+            if cache_key in _client_cache:
                 built_client = client
                 client, default_model, _ = _client_cache[cache_key]
                 # Race loser was never exposed to a caller — safe to close now.
                 _close_cached_client(built_client, close_async=async_mode)
+            elif _client_builds.get(scope) is generation:
+                # A rotation during the build must not put the spent client back into circulation.
+                while len(_client_cache) >= _CLIENT_CACHE_MAX_SIZE:
+                    del _client_cache[next(iter(_client_cache))]  # an in-flight caller may still own it
+                _client_cache[cache_key] = (client, default_model, current_loop)
     return client, _compat_model(client, model, default_model)
 
 
@@ -7472,6 +7466,12 @@ def _ladder_credential_rungs(
     Returns ``(response, None)`` or ``(None, first_err)`` to fall through."""
     client, task, tag, resolved_provider = route.client, route.task, route.tag, route.resolved_provider
     accept = functools.partial(aux_errors.ladder_accepts, rung_spent=bool(repairs))
+
+    def evict_route(backend: str) -> None:
+        # Recovery evicts the backend, but an auto client is cached under "auto".
+        if _normalize_aux_provider(backend) != _normalize_aux_provider(resolved_provider):
+            _evict_cached_clients(resolved_provider)
+
     auth_refresh_provider = _auth_refresh_provider_for_route(
         resolved_provider, route.base_info, _effective_provider_for_client(client, ""))
     if (aux_errors.auth_refresh(first_err.verdict) and auth_refresh_provider not in {"auto", "", None}
@@ -7479,10 +7479,7 @@ def _ladder_credential_rungs(
         refresh_kwargs = ({"failed_api_key": getattr(client, "api_key", "")}
                           if auth_refresh_provider == "anthropic" else {})
         if _refresh_provider_credentials(auth_refresh_provider, **refresh_kwargs):
-            if auth_refresh_provider != _normalize_aux_provider(resolved_provider):
-                # The stale client is cached under the route label (e.g. "auto"), not the
-                # concrete backend we refreshed.
-                _evict_cached_clients(resolved_provider)
+            evict_route(auth_refresh_provider)
             logger.info("Auxiliary %s%s: refreshed %s credentials after auth error, retrying",
                         task or "call", tag, auth_refresh_provider)
             step = _LadderStep(
@@ -7507,6 +7504,7 @@ def _ladder_credential_rungs(
             if first_err is None:
                 return resp, None
         if _recover_failure_pool(route, first_err):
+            evict_route(pool_provider)
             logger.info("Auxiliary %s%s: recovered %s via credential-pool rotation after %s",
                         task or "call", tag, pool_provider, type(first_err.error).__name__)
             step = _LadderStep("retry_same_provider", (resolved_provider, route.resolved_model, repairs))
@@ -7514,8 +7512,8 @@ def _ladder_credential_rungs(
             if first_err is None:
                 return resp, None
             # Rotated key also hit a wall: mark it now so concurrent processes skip it, then fall back.
-            if first_err.verdict.should_rotate_credential:
-                _recover_failure_pool(route, first_err)
+            if first_err.verdict.should_rotate_credential and _recover_failure_pool(route, first_err):
+                evict_route(pool_provider)
     return None, first_err
 
 

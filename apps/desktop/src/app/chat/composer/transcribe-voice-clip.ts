@@ -3,6 +3,10 @@ import { type ResolvedOwner, resolveOwnerNow, transcribeAudio } from '@/hermes'
 import { assertOwnerSttEnabled } from '@/lib/stt-gate'
 import { DirectSttError, transcribeAudioClientDirect } from '@/lib/voice-client-direct'
 
+// Providers also cap one request by length (gpt-4o-transcribe drops words past ~8 minutes and refuses 23).
+// The gateway knows those limits and splits the audio, so a longer take goes there: ~6 minutes of 32 kbit/s.
+const MAX_DIRECT_BYTES = 1_500_000
+
 /** One recorded take, pinned to the connection and profile that opened the mic.
  *  `handsFree`: an open-mic take, on whichever path writes it down. */
 export async function transcribeVoiceClip(
@@ -17,7 +21,7 @@ export async function transcribeVoiceClip(
   const clip = audio.type.split(';')[0] === 'audio/mp4a-latm' ? audio.slice(0, audio.size, 'audio/m4a') : audio
 
   try {
-    const direct = await transcribeAudioClientDirect(clip, owner, handsFree)
+    const direct = clip.size > MAX_DIRECT_BYTES ? null : await transcribeAudioClientDirect(clip, owner, handsFree)
 
     if (direct !== null) {
       return direct

@@ -1253,6 +1253,91 @@ ClawRouter requires a USDC-funded wallet on Base or Solana for payment. All requ
 
 ---
 
+### Neon AI Gateway
+
+[Neon AI Gateway](https://neon.com/docs/ai-gateway/overview) is an OpenAI-compatible inference gateway that gives you models from several providers through one Neon credential. It suits projects that already run on Neon and want to manage database and inference access in one place.
+
+The services in [Other Compatible Providers](#other-compatible-providers) each have one account-wide URL, but Neon gives every branch its own gateway host. A custom endpoint for Neon therefore points at exactly one branch.
+
+To get the credential and the host, open the [Neon Console](https://console.neon.tech/), click **Connect** and select the **AI Gateway** tab. The snippet there contains `NEON_AI_GATEWAY_TOKEN`, which starts with `nt_live_`, and `NEON_AI_GATEWAY_BASE_URL`, which is the gateway host for the branch and not the database connection string. If you use the Neon CLI, `neon env pull --file .env --service ai-gateway` writes both values for the current branch. The Connect dialog has no **AI Gateway** tab on the Free plan, so use the CLI there or create a credential with the `ai_gateway:invoke` scope under **Settings** > **Credentials**.
+
+`NEON_AI_GATEWAY_BASE_URL` is a bare host with no path, and Hermes posts to `{base_url}/chat/completions`, so you need to append `/v1` yourself. Replace `<your-neon-branch-host>` in this example with your branch's host:
+
+```yaml
+# ~/.hermes/config.yaml
+providers:
+  neon:
+    api: "https://<your-neon-branch-host>/v1"   # NEON_AI_GATEWAY_BASE_URL plus /v1
+    key_env: NEON_AI_GATEWAY_TOKEN
+    models:
+      gpt-5-4-mini:
+        context_length: 400000
+
+model:
+  default: gpt-5-4-mini
+  provider: custom:neon
+```
+
+```bash
+# ~/.hermes/.env
+NEON_AI_GATEWAY_TOKEN=nt_live_your-neon-credential
+```
+
+Only the token belongs in `.env`. The branch host is not a secret, so it stays in `config.yaml` even though `neon env pull` writes both values to the same file.
+
+You can also create the entry with `hermes model` → Custom endpoint by entering the branch host with `/v1` appended, the credential and a model ID.
+
+#### Choose a Neon model
+
+Neon model IDs are short and need no vendor prefix, for example `gpt-5-4-mini`, `llama-4-maverick` or `gpt-oss-120b`. Neon answers `GET /v1/models`, so `hermes model` can list the models for you. Bare `/model custom` selects a model only when an endpoint reports exactly one, and Neon reports many, so name the model you want. [Neon's model catalog](https://neon.com/docs/ai-gateway/overview#available-models) lists the current IDs, prices and context windows.
+
+Neon includes `context_length` in its model list, and [context length detection](#context-length-detection) can read it from there. A `context_length` in `config.yaml` takes precedence over the detected value, so set one when you want to pin the window or use a smaller one.
+
+#### Models that reject `stream_options`
+
+Hermes sends `stream_options` with streaming requests to report token usage, and some models may answer with `400 Unknown name "stream_options"`. If the error arrives before any output has been streamed, Hermes retries the request without the field and leaves it out of later requests on the same route. You do not need to configure anything for this retry.
+
+To skip the rejected first request, set `stream_usage: false` for the model. Named custom providers use the `custom` key under `model_overrides`:
+
+```yaml
+model_overrides:
+  custom:
+    <model-id>:
+      stream_usage: false
+```
+
+See the chat request compatibility overrides in [Named Custom Providers](#named-custom-providers) for the other fields you can set.
+
+#### Use several Neon branches
+
+A credential works on the branch where it was created and on every branch descended from it. Give each branch its own named provider, and reuse the token when the branches share that lineage:
+
+```yaml
+providers:
+  neon-main:
+    api: "https://<your-main-branch-host>/v1"
+    key_env: NEON_AI_GATEWAY_TOKEN
+  neon-preview:
+    api: "https://<your-preview-branch-host>/v1"
+    key_env: NEON_AI_GATEWAY_TOKEN
+```
+
+Switch between them with `/model custom:neon-preview:gpt-5-4-mini`. A branch outside that lineage needs its own credential and its own `key_env`.
+
+:::warning[Availability]
+Neon AI Gateway needs prepaid credits, which you can buy on any Neon plan, and a project in a [supported region](https://neon.com/docs/ai-gateway/overview). The gateway returns `403` with `credential not authorized for this branch` when you use a credential outside its branch lineage. It returns `429 Too Many Requests` when you exceed your account's [rate or daily spend limits](https://neon.com/docs/ai-gateway/models#rate-limits).
+:::
+
+:::info[Some models need the Responses API]
+Neon serves a few models, such as `gpt-5-3-codex` and `gpt-5-5-pro`, only through the OpenAI Responses API under `/openai/v1`. The configuration above uses chat completions and cannot reach them. Check the Endpoints column in [Neon's model catalog](https://neon.com/docs/ai-gateway/overview#available-models) and choose a model that lists `chat/completions`.
+:::
+
+:::note[Response content shape]
+Some models on Neon return `message.content` as an array of typed content blocks instead of a plain string. If a model's reply looks empty, check whether it is in [Neon's list of affected models](https://neon.com/docs/ai-gateway/models#which-endpoint-to-use). `gpt-5-4-mini` returns a plain string.
+:::
+
+---
+
 ### Other Compatible Providers
 
 Any service with an OpenAI-compatible API works. Some popular options:

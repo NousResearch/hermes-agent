@@ -1,5 +1,6 @@
 import asyncio
 
+import pytest
 
 from gateway.config import Platform
 from gateway.kanban_watchers_common import (
@@ -581,6 +582,10 @@ class _StubEvent:
 
 class _StubNotif:
     head = "H123"
+    title = "deploy"
+    task = None
+    task_id = "t1"
+    board_tag = ""
 
 
 def _fmt_block_loop(payload):
@@ -719,3 +724,59 @@ def test_block_loop_detected_wakes_the_origin_session(tmp_path, monkeypatch):
 
     assert len(adapter.sent) == 1
     assert tid in _wake_text(adapter)
+
+
+# ---------------------------------------------------------------------------
+# Every notifier ping is delivered to the origin chat, an external boundary —
+# a worker summary, block reason, or provider error may carry a secret the
+# worker's tool output picked up.
+# ---------------------------------------------------------------------------
+
+_SECRET = "sk-proj-" + "a" * 48
+
+
+@pytest.mark.parametrize("kind,payload", [
+    ("completed", {"summary": "used key " + _SECRET}),
+    ("review_requested", {"summary": _SECRET}),
+    ("blocked", {"reason": _SECRET}),
+    ("gave_up", {"failures": 3, "error": "401 " + _SECRET}),
+    ("block_loop_detected", {"kind": "transient", "recurrences": 2, "reason": _SECRET}),
+    ("completed", {"summary": "done", "missing_artifacts": ["out/" + _SECRET + ".txt"]}),
+    # The 200-character cut lands inside the key.
+    ("review_requested", {"summary": "x" * 170 + " " + _SECRET}),
+])
+def test_notifier_ping_never_carries_a_raw_secret(kind, payload):
+    """A secret in summary/reason/error must never reach the rendered chat message,
+    for every event kind the notifier formats — not only `changes_requested`."""
+    from gateway.kanban_watchers_notifier import _EVENT_FORMATTERS
+
+    msg, wake_handoff, _ = _EVENT_FORMATTERS[kind](_StubEvent(payload), _StubNotif())
+    for text in (msg, wake_handoff or ""):
+        assert _SECRET[:20] not in text
+
+
+def test_a_card_typed_with_a_secret_reaches_the_chat_and_the_wake_masked(tmp_path, monkeypatch):
+    """The board keeps text as typed; the ping and the wake turn mask it even with
+    ``security.redact_secrets`` off, and a link in the summary still opens."""
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "typed-secret.db"))
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    kb.init_db()
+    link = "https://files.example.invalid/report?token=abcdef0123456789abcdef"
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title=f"rotate {_SECRET}", assignee="worker",
+                             session_id="agent:main:telegram:dm:chat-1")
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1", chat_type="dm",
+                           delivery_mode="notify+wake")
+        assert kb.complete_task(conn, tid, summary=f"{link} made with {_SECRET}")
+    finally:
+        conn.close()
+
+    adapter = RecordingAdapter()
+    asyncio.run(_run_one_notifier_tick(monkeypatch, _make_runner(adapter)))
+
+    assert len(adapter.sent) == 1
+    for text in (adapter.sent[0]["text"], _wake_text(adapter)):
+        assert _SECRET not in text
+        assert "rotate " in text
+        assert link in text

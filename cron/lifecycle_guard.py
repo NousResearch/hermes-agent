@@ -1110,6 +1110,7 @@ def _resolved_or_nothing(candidate: str, cwd: Optional[str]) -> Iterator[Path]:
     host_path = _git_bash_host_path(candidate)
     if host_path is not None:
         yield host_path
+    candidate = re.sub(r"^\$(?:HOME|\{HOME\})(?=/|$)", "~", candidate)
     path = _expand_candidate_path(candidate)
     if path is None:
         return

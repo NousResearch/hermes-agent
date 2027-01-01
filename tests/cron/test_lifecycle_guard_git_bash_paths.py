@@ -42,3 +42,17 @@ def test_cron_script_calling_a_git_bash_path_is_refused(tmp_path):
 
     with pytest.raises(GatewayLifecycleBlocked):
         check_gateway_lifecycle(None, "wrapper.sh")
+
+
+@pytest.mark.parametrize(("command", "body", "blocked"), [
+    ("bash $HOME/target.sh", "hermes gateway restart", True),
+    ('bash "${HOME}/target.sh"', "hermes gateway restart", True),
+    ("source $HOME/target.sh", "hermes gateway restart", True),
+    ("bash $HOME/target.sh", "echo done", False),
+])
+def test_script_named_under_home_variable_is_scanned(tmp_path, monkeypatch, command, body, blocked):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    _script(tmp_path / "target.sh", body)
+
+    assert guard(command, cwd=str(tmp_path / "elsewhere")) is blocked

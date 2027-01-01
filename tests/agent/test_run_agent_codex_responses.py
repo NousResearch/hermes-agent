@@ -1835,11 +1835,9 @@ def test_app_server_bridge_commentary_then_final_agent_messages_are_each_already
     from agent.codex_runtime import make_codex_app_server_event_bridge
 
     agent = _build_agent(monkeypatch)
-    agent.stream_delta_callback = lambda text: None
-    deliveries = []
-    agent.interim_assistant_callback = lambda text, *, already_streamed=False: deliveries.append(
-        (text, already_streamed)
-    )
+    live, deliveries = [], []
+    agent.stream_delta_callback = live.append
+    agent.interim_assistant_callback = lambda text, *, already_streamed=False: deliveries.append((text, already_streamed))
     on_event = make_codex_app_server_event_bridge(agent)
 
     def _agent_message(item_id, text, phase):
@@ -1847,10 +1845,12 @@ def test_app_server_bridge_commentary_then_final_agent_messages_are_each_already
         on_event({"method": "item/completed", "params": {
             "item": {"id": item_id, "type": "agentMessage", "text": text, "phase": phase}}})
 
-    _agent_message("m1", "Checking the config.", "commentary")
-    _agent_message("m2", "Native compaction is active.", "final_answer")
+    # A line with a backtick and "<" is held until its message completes, not until the next one.
+    _agent_message("m1", "Checking `Map<K>`.", "commentary")
+    _agent_message("m2", "Use `git show <sha>`", "final_answer")
 
-    assert deliveries == [("Checking the config.", True), ("Native compaction is active.", True)]
+    assert deliveries == [("Checking `Map<K>`.", True), ("Use `git show <sha>`", True)]
+    assert "".join(live) == "Checking `Map<K>`.Use `git show <sha>`"
     assert agent._current_streamed_assistant_text == ""
 
 

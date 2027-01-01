@@ -528,6 +528,7 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
             agent_cb(attr, f"{attr} raised", args=(text,))
 
     def _fire_agent_message_completed(item: dict) -> None:
+        agent_cb("_flush_stream_tail", "_flush_stream_tail raised")
         text = item.get("text") or ""
         # display.show_commentary=false keeps mid-turn narration off the interim path too (codex_responses contract).
         if isinstance(text, str) and text.strip() and getattr(agent, "show_commentary", True):

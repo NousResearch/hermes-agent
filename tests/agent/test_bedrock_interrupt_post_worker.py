@@ -31,6 +31,9 @@ class _FakeAgent:
     def _has_stream_consumers(self):
         return False
 
+    def _flush_stream_tail(self):
+        pass
+
     def _buffer_status(self, *a, **k):
         pass
 

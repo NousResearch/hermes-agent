@@ -3792,19 +3792,19 @@ class _StreamingCall(StreamingWaitMonitor):
 
 
 def interruptible_streaming_api_call(agent, api_kwargs: dict, *, on_first_delta=None):
-    """Streaming variant of _interruptible_api_call: fires the delta callbacks per
-    text token (tool-call turns suppress them) and returns a SimpleNamespace in
-    the non-streaming response shape. codex_responses delegates to the already-
-    streaming codex runner; cron turns and delegated children run inline."""
+    """Streaming variant of _interruptible_api_call: fires the delta callbacks per text token (tool-call turns
+    suppress them) and returns the non-streaming response shape. Cron turns and delegated children run inline."""
     if agent._interrupt_requested:
         raise InterruptedError("Agent interrupted before streaming API call")
-    if agent.api_mode == "codex_responses":
-        return _stream_codex_passthrough(agent, api_kwargs, on_first_delta)
-    if agent.api_mode == "bedrock_converse":
-        return _BedrockStream(agent, api_kwargs, on_first_delta).run()
-    # Cross-turn stale-stream circuit breaker (see ``_stale_streak()``).
-    _check_stale_giveup(agent)
-    return _StreamingCall(agent, api_kwargs, on_first_delta).run()
+    try:
+        if agent.api_mode == "codex_responses":
+            return _stream_codex_passthrough(agent, api_kwargs, on_first_delta)
+        if agent.api_mode == "bedrock_converse":
+            return _BedrockStream(agent, api_kwargs, on_first_delta).run()
+        _check_stale_giveup(agent)  # cross-turn stale-stream circuit breaker (see ``_stale_streak()``)
+        return _StreamingCall(agent, api_kwargs, on_first_delta).run()
+    finally:
+        agent._flush_stream_tail()
 
 
 __all__ = [

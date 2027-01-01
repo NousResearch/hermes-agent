@@ -97,6 +97,32 @@ class TestPartialStreamStubFinishReason:
         )
 
 
+class TestUnfinishedLastLine:
+    """A line with a backtick and "<" is held while it streams; the end of the stream must release it."""
+
+    @pytest.mark.parametrize("dropped", [False, True])
+    @patch("run_agent.AIAgent._create_request_openai_client")
+    @patch("run_agent.AIAgent._close_request_openai_client")
+    def test_held_line_is_shown_when_the_stream_ends(self, _mock_close, mock_create, dropped, monkeypatch):
+        monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
+
+        def _stream():
+            yield _make_stream_chunk(content="`git show ")
+            yield _make_stream_chunk(content="<sha>`")
+            if dropped:
+                raise RuntimeError("simulated upstream stall")
+            yield _make_stream_chunk(finish_reason="stop")
+
+        mock_create.return_value.chat.completions.create.side_effect = lambda *a, **kw: _stream()
+        agent = _make_agent()
+        live = []
+        agent.stream_delta_callback = live.append
+        response = agent._interruptible_streaming_api_call({})
+
+        assert "".join(live) == agent._current_streamed_assistant_text == "`git show <sha>`"
+        assert response.choices[0].message.content == "`git show <sha>`"
+
+
 class TestTerminalChunkFenceException:
     """A superseded writer must still accept the provider's terminal
     finish_reason chunk. Fending that chunk leaves finish_reason None

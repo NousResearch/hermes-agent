@@ -1204,11 +1204,15 @@ ctx.registerSettingsPage?.({
   selected. In a unified package (agent half plus `desktop/plugin.js`), when
   the desktop half also registers a page, the schema form shows up as that
   entry's **Agent settings** sub-page, so the package has one entry.
-  If your landing page already edits the entire schema, pass
-  `hideAgentSettings: true` to `ctx.registerSettingsPage`. The agent gear
-  and existing agent links then open your landing page. Your own sub-pages
-  stay available. This requires a matching desktop package and agent name.
-  Omitting the option keeps the generated form.
+- **One page instead of two: `hideAgentSettings: true`.** When your landing page
+  already edits everything in the `config_schema`, pass this option to
+  `registerSettingsPage` and the generated **Agent settings** sub-page is not
+  listed. Your own sub-pages stay. Links to the generated form (`&agent=<key>`)
+  open your landing page. The form still appears when your page cannot be
+  shown: under the error if the landing page crashes, and as the package's
+  entry if `desktop/plugin.js` is turned off or does not load. Keep the
+  `config_schema` either way, because `hermes plugins config <name>` and
+  validation read it. Hosts without the option ignore it and list both pages.
 
 `src/plugins/hello-runtime/plugin.runtime.js` is a complete runtime example: one
 page and two sub-pages, backed by `ctx.storage`.

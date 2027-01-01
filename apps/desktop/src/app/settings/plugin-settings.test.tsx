@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -197,6 +197,53 @@ describe('Settings ▸ Plugins', () => {
       fireEvent.click(tab('Notes'))
       expect(screen.getByText('Notes home')).toBeTruthy()
     } finally {
+      $shellChoice.set(previousChoice)
+    }
+  })
+
+  it.each([
+    ['redesign', true],
+    ['classic', false]
+  ])('hides the generated form for a page that replaces it, until that page crashes (%s)', async (_name, portal) => {
+    const previousChoice = $shellChoice.get()
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    $shellChoice.set(portal)
+
+    try {
+      const ctx = createPluginContext('notes', dispose => disposers.push(dispose))
+      const page = { hideAgentSettings: true, id: 'main', title: 'Notes' }
+      const remove = ctx.registerSettingsPage({ ...page, render: () => <p>Notes home</p> })
+
+      render(<Harness />)
+      await waitFor(() => expect($agentPlugins.get()).toHaveLength(1))
+      fireEvent.click(railItem('plugins:desktop:notes:main')!)
+
+      expect(screen.getByText('Notes home')).toBeTruthy()
+      expect(screen.queryByText('Agent settings')).toBeNull()
+      expect(railItem('plugins:agent:notes')).toBeNull()
+      expect(screen.queryByLabelText(/Region/)).toBeNull()
+
+      act(() => {
+        remove()
+        ctx.registerSettingsPage({
+          ...page,
+          render: () => {
+            throw new Error('page broke')
+          }
+        })
+      })
+
+      expect(screen.getByText('page broke')).toBeTruthy()
+      fireEvent.change(screen.getByLabelText(/Region/), { target: { value: 'eu' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      await waitFor(() =>
+        expect(requestGateway).toHaveBeenCalledWith(
+          'plugins.manage',
+          expect.objectContaining({ action: 'settings', key: 'notes', values: { region: 'eu' } })
+        )
+      )
+    } finally {
+      quiet.mockRestore()
       $shellChoice.set(previousChoice)
     }
   })

@@ -53,7 +53,8 @@ export interface PluginSettingsPage {
   icon?: string
   /** Ascending; ties sort alphabetically by title. */
   order?: number
-  /** Replace this package's generated Agent settings form with the landing page. */
+  /** Your landing page already edits everything in the package's `config_schema`: the generated Agent settings
+   *  page is not listed. It stays the way in when your page cannot be shown. */
   hideAgentSettings?: boolean
   /** The page's landing content. */
   render: () => ReactNode
@@ -86,7 +87,8 @@ export interface PluginSettingsEntry extends PluginSettingsNode {
   order: number
   /** Registering desktop plugin id, when contributed by one. */
   pluginId?: string
-  /** Keep agent deep links working when the desktop page supplies the form. */
+  /** Agent plugin key whose generated form this entry's landing page replaces (`hideAgentSettings`): links to the
+   *  form open the landing page, and a landing page that crashes shows the form under its error. */
   replacesAgentKey?: string
   children: PluginSettingsNode[]
 }
@@ -191,12 +193,15 @@ export interface PluginSettingsEntriesInput {
   /** Desktop plugin id → its package folder name (the agent row's `name`),
    *  for unified packages. */
   packageOf?: (pluginId: string) => null | string | undefined
+  /** Agent row → its package folder name, which need not be its manifest name. */
+  packageOfRow?: (row: AgentPluginRow) => string
 }
 
 export function pluginSettingsEntries({
   configTitle,
   contributions,
   packageOf,
+  packageOfRow,
   rows
 }: PluginSettingsEntriesInput): PluginSettingsEntry[] {
   const entries: PluginSettingsEntry[] = []
@@ -244,9 +249,11 @@ export function pluginSettingsEntries({
     })
 
     if (owner) {
-      // An arbitrary plugin id can match a different package. Only let the
-      // package that supplied the form suppress the generated settings.
-      if (customForms.has(owner) && owner.pluginId && packageOf?.(owner.pluginId) === row.name) {
+      // A plugin id can equal the name of another package's agent plugin: a desktop half that belongs to some other
+      // package never hides this one's form. A desktop half installed on its own has no package to compare.
+      const pkg = owner.pluginId && packageOf?.(owner.pluginId)
+
+      if (customForms.has(owner) && (!pkg || pkg === row.name || pkg === packageOfRow?.(row))) {
         owner.replacesAgentKey = row.key
         continue
       }

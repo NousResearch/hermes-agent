@@ -37,7 +37,7 @@ import { notify, notifyError } from '@/store/notifications'
 import { $settingsRequestProfile, setSettingsScope } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 
-import { desktopPackageName } from '../capabilities/plugins/plugin-packages'
+import { agentPackageName, desktopPackageName } from '../capabilities/plugins/plugin-packages'
 import type { OverlayNavLink } from '../overlays/overlay-split-layout'
 import { CAPABILITIES_ROUTE } from '../routes'
 
@@ -218,6 +218,7 @@ export function usePluginSettingsEntries(): PluginSettingsEntry[] {
 
           return record ? desktopPackageName(record) : null
         },
+        packageOfRow: agentPackageName,
         rows: rows.filter(isDesktopRelevantPlugin)
       }),
     [configTitle, contributions, records, rows, pinnedOwner]
@@ -511,6 +512,8 @@ export function PluginSettingsPane({
 
   const { child, entry } = target
   const { agentKey, render } = child ?? entry
+  // The form a crashed landing page falls back to, when that page is what hides it.
+  const replacedKey = child ? undefined : entry.replacesAgentKey
 
   if (!agentKey && !render) {
     return <PluginSettingsOverview entries={entries} missing onOpen={onOpen} />
@@ -526,7 +529,14 @@ export function PluginSettingsPane({
         <PluginSchemaSettingsPage agentKey={agentKey} key={JSON.stringify([owner, agentKey])} owner={owner} />
       ) : (
         <Fragment key={JSON.stringify([entry.uid, child?.id ?? null])}>
-          <ContribBoundary id={entry.key}>
+          <ContribBoundary
+            id={entry.key}
+            instead={
+              replacedKey && (
+                <PluginSchemaSettingsPage agentKey={replacedKey} key={JSON.stringify([owner, replacedKey])} owner={owner} />
+              )
+            }
+          >
             <ContribRender render={render!} />
           </ContribBoundary>
         </Fragment>

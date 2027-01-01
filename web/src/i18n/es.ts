@@ -149,6 +149,7 @@ export const es: Translations = {
     noMatch: "Ninguna sesión coincide con tu búsqueda",
     startConversation: "Inicia una conversación para verla aquí",
     noMessages: "Sin mensajes",
+    showEarlier: "Mostrar mensajes anteriores",
     untitledSession: "Sesión sin título",
     deleteSession: "Eliminar sesión",
     confirmDeleteTitle: "¿Eliminar sesión?",

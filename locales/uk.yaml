@@ -4169,3 +4169,7 @@ commands:
   platforms_messaging_only: "`/platforms {action}` діє на адаптер запущеного шлюзу: надішліть команду з чату месенджера."
   backup_usage: "Використання: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — знімки стану й конфігурації Hermes\n/backup export [profile] [-o output.tar.gz] — експорт профілю в архів для обміну\n/backup import <archive.tar.gz> [--name <name>] — імпорт спільного архіву профілю як нового профілю"
   reload_usage: "Використання: /reload <mcp|skills>\n/reload mcp — Перезавантажити MCP-сервери з конфігурації\n/reload skills — Пересканувати ~/.hermes/skills/ на нові встановлені чи видалені навички"
+local_models:
+  engine_in_use: "Локальну модель запустив інший Hermes на цьому комп'ютері, тому зараз рушій не можна оновити. Закрийте той Hermes (наприклад, термінал) і спробуйте ще раз."
+  restart_failed: "Не вдалося знову запустити локальний сервер. Увімкніть його в розділі локальних моделей."
+  stop_failed: "Не вдалося зупинити локальний сервер. Завершіть процес llama-server і спробуйте ще раз."

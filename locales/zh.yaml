@@ -4169,3 +4169,7 @@ commands:
   platforms_messaging_only: "`/platforms {action}` 作用于运行中网关的适配器：请从消息聊天中发送。"
   backup_usage: "用法: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 配置/状态快照\n/backup export [profile] [-o output.tar.gz] — 将配置档导出为可分享的归档\n/backup import <archive.tar.gz> [--name <name>] — 将分享的配置档归档导入为新配置档"
   reload_usage: "用法: /reload <mcp|skills>\n/reload mcp — 从配置重新加载 MCP 服务器\n/reload skills — 重新扫描 ~/.hermes/skills/ 以发现新安装或已移除的技能"
+local_models:
+  engine_in_use: "这台电脑上的另一个 Hermes 正在运行本地模型，因此现在无法更新引擎。请关闭那个 Hermes（例如某个终端），然后重试。"
+  restart_failed: "无法重新启动本地服务器。请在“本地模型”中将其打开。"
+  stop_failed: "无法停止本地服务器。请结束 llama-server 进程，然后重试。"

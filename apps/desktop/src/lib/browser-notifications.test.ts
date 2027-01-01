@@ -130,11 +130,29 @@ describe('showBrowserNotification', () => {
         options: {
           body: 'rm -rf build',
           data: { focusSessionId: 'stored-1', profile: 'default', tab: expect.any(String) },
+          icon: '/nous-girl.png',
           tag: 'hermes:approval:["local","default","stored-1"]'
         },
         title: 'Approval needed'
       }
     ])
+  })
+
+  it("wears the Desktop app's brand-mark icon at the Webapp's base path", async () => {
+    FakeNotification.permission = 'granted'
+    const registration = new FakeRegistration()
+    stubServiceWorker(registration)
+    notifications.installBrowserNotifications('/hermes')
+
+    await notifications.showBrowserNotification({ kind: 'input', title: 'Input needed' })
+
+    expect(registration.shown[0].options?.icon).toBe('/hermes/nous-girl.png')
+    // A browser with no worker takes the same options through the constructor.
+    FakeNotification.refuses = false
+    Reflect.deleteProperty(window.navigator, 'serviceWorker')
+    await notifications.showBrowserNotification({ kind: 'input', title: 'Input needed' })
+
+    expect(created[0].options?.icon).toBe('/hermes/nous-girl.png')
   })
 
   it("names this tab, and the profile it is on now or else the server's own, for the click", async () => {

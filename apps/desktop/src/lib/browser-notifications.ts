@@ -420,6 +420,11 @@ function buildNotificationOptions(
 
   const options: NotificationOptions = {
     body: payload.body,
+    // The Web Notifications API takes no sender identity, so without an icon the OS toast wears the
+    // browser's own (or the page favicon). The Desktop app notifies under its app icon, the brand
+    // mark — this is the same artwork served beside the worker at the Webapp's base path, so a
+    // prefix-mounted Webapp keeps a URL the browser can load.
+    icon: `${basePath}/nous-girl.png`,
     // The worker brings a click back to this tab; with no Webapp tab open, it opens the Webapp on this
     // notification's gateway and profile.
     data: {

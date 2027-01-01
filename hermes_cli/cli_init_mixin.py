@@ -299,6 +299,9 @@ class CLIInitMixin:
             _moa_provider_override or provider or _startup_provider_override or _typed_provider
             or _nested_provider or _cfg_provider or "auto"
         )
+        if base_url:
+            from hermes_cli.runtime_provider_custom import typed_address_provider
+            self.requested_provider = typed_address_provider(self.requested_provider, base_url)
         # The gateway decides for the chat; this process's own lookups must not find a key for that URL either.
         self._keyless_url = base_url if _typed_mark == "keyless" else None
         # Only a provider the command line chose is gateway launch policy: the config default is the

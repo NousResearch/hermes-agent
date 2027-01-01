@@ -928,6 +928,24 @@ def migrate_profile_identity_verb(runner):
     return _handler
 
 
+def migrate_group_seats_verb(runner):
+    """Build the ``migrate-group-seats`` control-verb handler: a rename asks the gateway that owns ``home``'s
+    store to move the group chat seats and member sessions in it (``move_home_seats``)."""
+
+    def _handler(params: dict) -> dict:
+        from hermes_cli.profile_identity import move_home_seats
+        home = Path(params["home"])
+        authority = runner.session_authorities.require(home.resolve())
+        try:
+            moved, left = move_home_seats(home, params["old"], params["new"])
+        except Exception:
+            authority.hosted_room_service.seats_owed = True  # no new member session there before a retry
+            raise
+        return {"moved": moved, "left": left}
+
+    return _handler
+
+
 def purge_profile_identity_verb(runner):
     """Build the ``purge-profile-identity`` control-verb handler for ``hermes profile delete``
     (#111926, delete side). The live multiplexer owns the routing index in memory and writes it back

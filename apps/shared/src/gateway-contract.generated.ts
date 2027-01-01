@@ -357,16 +357,18 @@ export interface HandoffRequestResult {
   platform: string
   home_name: string
 }
-/** Any method addressed at one live session. */
-export interface SessionParams {
+/** ``wait``: sent only after a reply said ``waiting``; the client goes on waiting for the login. */
+export interface HandoffStateParams {
   session_id: string
   profile?: string | null
+  wait?: boolean | null
 }
-/** ``state`` is pending | running | completed | failed, or '' when nothing was requested. */
+/** ``state`` is pending | running | completed | failed, or '' when nothing was requested. ``waiting``: pending until the platform's bot has logged in. */
 export interface HandoffStateResult {
   state: string
   platform: string
   error: string
+  waiting?: boolean | null
 }
 export interface HandoffFailParams {
   session_id: string
@@ -684,6 +686,8 @@ export interface SetupRuntimeCheckResult {
   source?: string | null
   error?: string | null
   error_code?: string | null
+  other_provider?: string | null
+  other_provider_label?: string | null
   free_tier_route?: boolean | null
   profile?: string | null
 }
@@ -963,6 +967,7 @@ export interface ModelOptionProvider {
   usage_basis?: string | null
   usage_basis_name?: string | null
   usage_free_models?: string[] | null
+  unreachable?: boolean | null
   limit?: ProviderLimit | null
   usage?: ProviderUsage | null
   selection_warnings?: Record<string, string> | null
@@ -2234,6 +2239,25 @@ export interface BotDeliveryRow {
   error?: string | null
 }
 export type BotDeliveryState = 'queued' | 'claimed' | 'working' | 'waiting_on_you' | 'failed'
+/** Fetch the current Hermes Mail workspace view for the signed-in user. */
+export interface HermesMailStatusParams {
+  profile?: string | null
+}
+/** Response from ``hermes_mail.status`` or ``hermes_mail.control``. */
+export interface HermesMailControlResult {
+  available: boolean
+  view?: Record<string, unknown> | null
+  links?: Record<string, unknown> | null
+  expires_at?: string | null
+  sync_state?: Record<string, unknown> | null
+  error_code?: string | null
+  error_message?: string | null
+}
+/** Dispatch a typed Hermes Mail control action on behalf of the signed-in user. */
+export interface HermesMailControlParams {
+  profile?: string | null
+  action: Record<string, unknown>
+}
 export interface I18nLanguagesResult {
   languages: LanguageOption[]
 }
@@ -2816,6 +2840,11 @@ export interface SessionForeignImportResult {
   session_id: string
   already_imported?: boolean
 }
+/** Any method addressed at one live session. */
+export interface SessionParams {
+  session_id: string
+  profile?: string | null
+}
 /** ``delegations``: recently failed async delegation tasks for the session (durable store), newest first. ``outcomes``: every finished task of the session's recent calls (whole calls only), so a fan-out card settles after a process reload; absent from older backends. */
 export interface SubagentListResult {
   subagents?: SubagentSnapshot[]
@@ -3058,6 +3087,8 @@ export interface ProjectTreeNode {
   icon?: string | null
   isAuto?: boolean
   isNoProject?: boolean
+  inArchivedProject?: boolean | null
+  linkedCwds?: string[] | null
   folders?: string[] | null
   sessionCount?: number
   lastActive?: number
@@ -4495,6 +4526,7 @@ export interface CommandDispatchParams {
 export interface CommandDispatchResult {
   type: DispatchType
   output?: string | null
+  segments?: ReplySegment[] | null
   target?: string | null
   message?: string | null
   notice?: string | null
@@ -4505,6 +4537,13 @@ export interface CommandDispatchResult {
 }
 /** ``apps/shared/src/slash.ts::parseCommandDispatch`` branches on this. */
 export type DispatchType = 'exec' | 'alias' | 'plugin' | 'send' | 'skill' | 'prefill'
+/** One run of a command's answer without its Markdown marks; no ``style`` is plain text. Text a person or a plugin wrote (a chat title, a personality name) arrives verbatim, whatever marks it holds. */
+export interface ReplySegment {
+  text: string
+  style?: ReplyStyle | null
+}
+/** How a run of a command's answer is set. ``link``: the text is an address of Hermes' own. */
+export type ReplyStyle = 'strong' | 'em' | 'code' | 'link'
 export interface SlashExecParams {
   session_id: string
   command: string
@@ -4515,6 +4554,7 @@ export interface SlashExecParams {
 /** Plain worker/plugin text in ``output`` (+ ``warning``), or — when the command was rerouted to ``command.dispatch`` — that method's directive fields with ``type`` set. */
 export interface SlashExecResult {
   output?: string | null
+  segments?: ReplySegment[] | null
   warning?: string | null
   type?: DispatchType | null
   target?: string | null
@@ -5771,9 +5811,11 @@ export interface InboxListParams {
   profile?: string | null
   limit?: number
 }
+/** ``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A gateway that does not say so keeps listing archived runs. */
 export interface InboxListResult {
   items: InboxItem[]
   unread_count: number
+  archive?: boolean
 }
 /** A scheduled job's finished (or still running) run session filed into the profile's Inbox. */
 export interface InboxItem {
@@ -5784,6 +5826,7 @@ export interface InboxItem {
   preview: string
   unread: boolean
   running: boolean
+  failed?: boolean | null
 }
 export interface InboxReadParams {
   profile?: string | null
@@ -6978,6 +7021,7 @@ export interface MessageCompletePayload {
   unsaved?: string | null
   silent?: boolean | null
   runtime_footer?: string | null
+  stop_reason?: 'max_tokens' | 'max_turn_requests' | null
 }
 /** ``prompt_turn._result_status``. */
 export type TurnStatus = 'complete' | 'error' | 'interrupted'
@@ -7543,7 +7587,11 @@ export interface RpcMethods {
   /** Queue a handoff to a messaging platform's home channel; the gateway watcher claims it. */
   'handoff.request': { params: HandoffRequestParams; result: HandoffRequestResult }
   /** Poll the handoff row for this session. */
-  'handoff.state': { params: SessionParams; result: HandoffStateResult }
+  'handoff.state': { params: HandoffStateParams; result: HandoffStateResult }
+  /** Run a human-initiated Hermes Mail action (claim, settings, approve/discard, release/block, compose, calendar, trust codes). */
+  'hermes_mail.control': { params: HermesMailControlParams; result: HermesMailControlResult }
+  /** Read the signed-in user's Hermes Mail status, inboxes, approvals, held mail, and claimability. */
+  'hermes_mail.status': { params: HermesMailStatusParams; result: HermesMailControlResult }
   /** Pack + overlay messages for one language and surface; the renderer merges them over its bundled catalog. */
   'i18n.catalog': { params: I18nCatalogParams; result: I18nCatalogResult }
   /** Every language some layer supplies (bundled ∪ user overlay ∪ plugin packs), en first. */
@@ -8011,6 +8059,8 @@ export const RPC_METHODS = [
   'handoff.fail',
   'handoff.request',
   'handoff.state',
+  'hermes_mail.control',
+  'hermes_mail.status',
   'i18n.catalog',
   'i18n.languages',
   'image.attach',

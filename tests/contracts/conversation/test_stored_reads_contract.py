@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
+import pytest
+
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import ConversationRequest, NewMessage, TranscriptView, Watermark
 from persistence.conversation.sessions import NewSession, SessionLineageKind, SessionOrder, SessionQuery, SessionWindow
@@ -251,6 +253,19 @@ def test_picker_facts_read_roots_segments_and_the_last_shown_reply(backend, scop
     segment = facts.segments[S]
     assert (segment.preview, segment.pinned) == ("the first prompt", True) and segment.last_active is not None
     assert facts.last_replies == {S: "the reply", SessionId("stored-reads-quiet"): None}
+
+
+@pytest.mark.parametrize("content, metadata, preview", [
+    ("[IMPORTANT: scheduled job]\n\nSum up my inbox", {"job_prompt": "Sum up my inbox"}, "Sum up my inbox"),
+    ("[screenshot] what is this", {"typed_ask": "what is this"}, "[screenshot] what is this"),
+])
+def test_a_preview_shows_a_scheduled_jobs_own_prompt(backend, scope_a, content, metadata, preview):
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(session_id=S, source="cron"))
+    store.messages.append(S, NewMessage(role="user", content=content, timestamp=ts(1), display_metadata=metadata))
+    assert store.sessions.previews_for([S]) == {S: preview}
+    (entry,) = store.sessions.list_sessions(SessionQuery(), SessionWindow(limit=5))
+    assert entry.preview == preview
 
 
 def test_latest_outcomes_read_the_newest_of_a_reply_a_failed_turn_and_a_refusal(backend, scope_a):

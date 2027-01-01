@@ -235,6 +235,9 @@ class WorkerRPC:
         discovery = discover_gateway_endpoint(self.home, timeout=5)
         if discovery.state == 'ready' and discovery.endpoint is not None:
             self.endpoint = discovery.endpoint
+        elif (early := getattr(discovery, 'early', None)) is not None and (
+                self.endpoint is None or self.endpoint.instance_id == early.instance_id):
+            self.endpoint = early  # our own owner, still logging in; a new owner is waited for as before
         elif discovery.state == 'starting':
             raise WorkerOwnerStarting('owner_unavailable')
         elif discovery.state != 'draining' or self.endpoint is None:

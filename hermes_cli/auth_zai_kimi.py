@@ -6,10 +6,12 @@ lazily per function so ``hermes_cli.auth.<helper>`` patches still intercept and 
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import hashlib
 import threading
 import time
+from contextlib import contextmanager
 from typing import Dict, Optional
 from hermes_cli.auth_constants import httpx
 from hermes_constants import get_hermes_home
@@ -24,6 +26,23 @@ _zai_unpersisted_endpoints: dict[str, str] = {}
 _zai_probe_outcomes: dict[str, tuple[float, str | None]] = {}
 _zai_probe_locks: dict[str, threading.Lock] = {}
 _zai_probe_locks_guard = threading.Lock()
+
+# Set on a thread that must not wait on the network (the GUI model picker's read). Per thread, not a
+# ContextVar: background refreshes copy the context and must still detect the real endpoint.
+_zai_probe_deferred = threading.local()
+
+
+@contextmanager
+def deferred_zai_probe():
+    """Inside this block, on this thread, an uncached endpoint resolves to the fallback at once and is
+    probed in the background."""
+    previous = getattr(_zai_probe_deferred, "active", False)
+    _zai_probe_deferred.active = True
+    try:
+        yield
+    finally:
+        _zai_probe_deferred.active = previous
+
 
 # Z.AI bills general/coding plans and global/China endpoints separately ("Insufficient balance" on
 # the wrong one), so probe once and cache. Candidate models are tried in order: newer coding-plan
@@ -121,6 +140,26 @@ def detect_zai_endpoint(api_key: str, timeout: float = 8.0) -> Optional[dict[str
         pool.shutdown(wait=False)
 
 
+def zai_saved_address(api_key: str, address: str, saved: str) -> tuple[str, str | None]:
+    """For an *address* resolved for the key and the one *saved* for it before (or ""): what to use now, and
+    what the login row keeps on disk, None when that is the address itself.
+
+    Only a detected address is saved. A fallback, taken while a check is pending or after it failed, is used
+    for this read and leaves the saved one in place; a pending check uses the saved one meanwhile."""
+    from hermes_cli.auth import _load_auth_store, _load_provider_state
+
+    key_hash = zai_key_hash(api_key)
+    outcome = _zai_probe_outcomes.get(f"{get_hermes_home()}\0{key_hash}", (0.0, None))[1]
+    if address in (outcome, _zai_unpersisted_endpoints.get(key_hash)):
+        return address, None
+    cached = (_load_provider_state(_load_auth_store(), "zai") or {}).get("detected_endpoint")
+    if isinstance(cached, dict) and (cached.get("key_hash"), cached.get("base_url")) == (key_hash, address):
+        return address, None
+    pending = getattr(_zai_probe_deferred, "active", False)
+    # Any other saved address came from a GLM_BASE_URL that is gone: never use it for the key.
+    return (saved if pending and saved in {endpoint[1] for endpoint in ZAI_ENDPOINTS} else address), saved
+
+
 def _zai_cached_endpoint(key_hash: str, default_url: str) -> tuple[str | None, str]:
     """The endpoint to use without probing (or None), and the fallback if a probe fails."""
     from hermes_cli.auth import _load_auth_store, _load_provider_state
@@ -169,6 +208,13 @@ def detect_cached_zai_base_url(api_key: str, default_url: str) -> str:
     flight = f"{get_hermes_home()}\0{key_hash}"  # each profile persists to its own auth.json
     with _zai_probe_locks_guard:
         lock = _zai_probe_locks.setdefault(flight, threading.Lock())
+    if getattr(_zai_probe_deferred, "active", False):
+        if not lock.locked():
+            # The copied context keeps the caller's profile home and secret scope.
+            threading.Thread(target=contextvars.copy_context().run,
+                             args=(detect_cached_zai_base_url, api_key, default_url),
+                             name="zai-endpoint-probe", daemon=True).start()
+        return fallback
     with lock:
         finished, outcome = _zai_probe_outcomes.get(flight, (0.0, None))
         if finished >= asked:

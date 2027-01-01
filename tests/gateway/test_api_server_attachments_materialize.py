@@ -598,3 +598,52 @@ async def test_materialize_real_cache_mp3_named_png_is_audio():
     assert "audio" in Path(result.path).parts
     assert Path(result.path).suffix == ".mp3"
     assert "documents" not in Path(result.path).parts
+
+
+@pytest.mark.asyncio
+async def test_materialize_real_cache_ftyp_m4a_named_mp4_is_audio():
+    m4a = b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00" + b"payload"
+    result = await materialize_attachment(
+        AttachmentRef(kind_hint=None, source="base64", data=_b64(m4a),
+                      filename="x.mp4", mime="video/mp4"),
+        max_bytes=1000)
+    assert (result.kind, result.mime) == ("audio", "audio/mp4")
+    assert result.cached is not None
+    assert (result.cached.kind, result.cached.media_type) == ("audio", "audio/mp4")
+    assert "audio" in Path(result.path).parts
+    assert Path(result.path).suffix == ".m4a"
+    assert "videos" not in Path(result.path).parts
+
+
+@pytest.mark.asyncio
+async def test_materialize_real_cache_audio_webm_is_audio_not_video():
+    webm = b"\x1a\x45\xdf\xa3" + b"\x00" * 16
+    result = await materialize_attachment(
+        AttachmentRef(kind_hint=None, source="base64", data=_b64(webm),
+                      filename="voice.webm", mime="audio/webm"),
+        max_bytes=1000)
+    assert (result.kind, result.mime) == ("audio", "audio/webm")
+    assert result.cached is not None
+    assert (result.cached.kind, result.cached.media_type) == ("audio", "audio/webm")
+    assert "audio" in Path(result.path).parts
+    assert Path(result.path).suffix == ".webm"
+    assert "videos" not in Path(result.path).parts
+
+
+# ---------------------------------------------------------------------------
+# text injection gated on authoritative classification
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("payload", "mime", "ext"), [
+    (b"%PDF-1.4 fakepdf", "application/pdf", ".pdf"),
+    (b"PK\x03\x04fakezip", "application/zip", ".zip"),
+])
+async def test_materialize_content_sniffed_binary_named_txt_not_inlined(payload, mime, ext):
+    out = await materialize_content(
+        [_marker(kind_hint=None, source="base64", data=_b64(payload),
+                 filename="notes.txt", mime="text/plain")],
+        role="user", cache_fn=PathOnlyCache(), max_bytes=1000)
+    assert out == [{"type": "text",
+                    "text": f"[Attachment 'notes.txt' saved at: /cache/notes{ext}]"}]

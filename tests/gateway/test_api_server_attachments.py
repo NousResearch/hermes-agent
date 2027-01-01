@@ -41,6 +41,14 @@ def test_sniff_mp3_frame_header_not_utf16_bom():
     assert classify_attachment("", "text/plain", b"\xff\xfe\x00binary") == ("document", "text/plain")
 
 
+def test_sniff_mp3_layer_bits_accepts_mpeg25_and_rejects_utf16le_text():
+    # FF E3 80 00: MPEG-2.5 (version 00) Layer III (layer 01), valid bitrate/sampling.
+    assert _sniff(b"\xff\xe3\x80\x00") == ("audio", "audio/mpeg")
+    # FF FE 41 00 is UTF-16 LE "A" (layer bits 11, not Layer III), not MP3.
+    assert _sniff(b"\xff\xfe\x41\x00") is None
+    assert classify_attachment("", "text/plain", b"\xff\xfe\x41\x00") == ("document", "text/plain")
+
+
 def test_classify_sniff_wins_over_extension_and_mime():
     mp3 = b"ID3\x03\x00\x00\x00\x00\x00\x00"
     jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF"

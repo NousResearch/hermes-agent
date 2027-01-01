@@ -13,6 +13,7 @@ import base64
 import binascii
 import hashlib
 import inspect
+import re
 from dataclasses import dataclass, is_dataclass, replace
 from typing import Any, Literal
 from urllib.parse import urljoin, urlparse
@@ -23,8 +24,11 @@ from gateway.platforms.base import (
     CachedMedia,
     SUPPORTED_DOCUMENT_TYPES,
     _TEXT_INJECT_EXTENSIONS,
+    cache_audio_from_bytes_async,
     cache_document_from_bytes_async,
+    cache_image_from_bytes_async,
     cache_media_bytes_async,
+    cache_video_from_bytes_async,
     get_inbound_media_max_bytes,
     read_httpx_body_with_limit,
     validate_inbound_media_size,
@@ -80,7 +84,11 @@ _MIME_TO_EXT: dict[str, str] = {}
 for _table in (_IMAGE_EXTS, _VIDEO_EXTS, _AUDIO_EXTS, SUPPORTED_DOCUMENT_TYPES):
     for _ext, _mime in _table.items():
         _MIME_TO_EXT.setdefault(_mime, _ext)
+_MIME_TO_EXT.setdefault("audio/mp4", ".m4a")  # ftypM4A sniffs as audio/mp4
 _DOCUMENT_MIMES = frozenset(SUPPORTED_DOCUMENT_TYPES.values())
+_TEXT_DOCUMENT_MIMES = frozenset(
+    mime for ext, mime in SUPPORTED_DOCUMENT_TYPES.items() if ext in _TEXT_INJECT_EXTENSIONS)
+_BINARY_DOCUMENT_MIMES = _DOCUMENT_MIMES - _TEXT_DOCUMENT_MIMES
 _CANONICAL_AUDIO_MIMES = {"audio/wav", "audio/x-wav", "audio/wave", "audio/mpeg", "audio/mp3"}
 
 
@@ -108,10 +116,11 @@ def _sniff(header: bytes) -> tuple[str, str] | None:
         return "document", "application/zip"
     if header.startswith(b"ID3") or (
             len(header) >= 4 and header[0] == 0xFF and header[1] & 0xE0 == 0xE0
-            and (header[1] >> 3) & 0x03 != 0  # layer bits: 00 is reserved
+            and (header[1] >> 1) & 0x03 == 0x01  # layer bits: 01 = Layer III
+            and (header[1] >> 3) & 0x03 != 0x01  # version bits: 01 is reserved
             and (header[2] >> 4) not in (0, 15)  # bitrate index: 0/15 are reserved
             and (header[2] >> 2) & 0x03 != 3):  # sampling index: 11 is reserved
-        # A bare 0xFF 0xFE sync (UTF-16 LE BOM / reserved frame) must not
+        # A bare 0xFF 0xFE sync (UTF-16 LE BOM / Layer I bits) must not
         # hijack a declared text/plain body now that sniffing runs first.
         return "audio", "audio/mpeg"
     if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE":
@@ -411,6 +420,25 @@ async def _call_cache_fn(cache_fn: Any, data: bytes, *, filename: str, mime_type
     return await _awaitable(cache_fn(data, **kwargs))
 
 
+async def _cache_authoritatively(data: bytes, *, filename: str, ext: str,
+                                 mime: str, kind: str) -> CachedMedia | None:
+    """Cache real bytes under the authoritative kind; filename inference can disagree."""
+    if kind == "document":
+        return await cache_media_bytes_async(data, filename=filename, mime_type=mime,
+                                             default_kind=kind)
+    display = re.sub(r"[^\w.\- ]", "_", filename) if filename else (ext.lstrip(".") or "file")
+    if kind == "image":
+        try:
+            path = await cache_image_from_bytes_async(data, ext=ext or ".jpg")
+        except ValueError:
+            return None
+    elif kind == "video":
+        path = await cache_video_from_bytes_async(data, ext=ext or ".mp4")
+    else:
+        path = await cache_audio_from_bytes_async(data, ext=ext or ".ogg")
+    return CachedMedia(path, mime, kind, display)
+
+
 async def _resolve_attachment(ref, files_store, fetch_url, max_bytes) -> tuple[AttachmentRef, bytes]:
     if ref.source == "base64":
         data = (ref.data or "").strip()
@@ -455,7 +483,8 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
     # The cache reclassifies by filename/MIME alone, so give it the
     # authoritative extension (stem preserved) instead of a lying label.
     cache_filename = filename
-    if (cache_ext := _MIME_TO_EXT.get(mime)) and "." in filename[1:]:
+    cache_ext = _MIME_TO_EXT.get(mime)
+    if cache_ext and "." in filename[1:]:
         cache_filename = f"{filename.rsplit('.', 1)[0]}{cache_ext}"
     elif cache_ext:
         cache_filename = f"{filename}{cache_ext}"
@@ -465,9 +494,12 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
         elif is_dataclass(cached) and hasattr(cached, "display_name"):
             cached = replace(cached, display_name=filename)
     else:
-        cached = await _call_cache_fn(cache_fn or cache_media_bytes_async, raw,
-                                      filename=cache_filename, mime_type=mime,
-                                      default_kind=kind)
+        if cache_fn is None:
+            cached = await _cache_authoritatively(
+                raw, filename=cache_filename, ext=cache_ext or "", mime=mime, kind=kind)
+        else:
+            cached = await _call_cache_fn(cache_fn, raw, filename=cache_filename,
+                                          mime_type=mime, default_kind=kind)
         if cached is None:
             kind = "document"
             cached = await cache_document_from_bytes_async(raw, filename)
@@ -483,8 +515,12 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
                 if kind == "image" else None)
     text = None
     file_ext = "." + ext.lower() if ext else ""
-    if kind == "document" and len(raw) <= 100_000 and (
-            file_ext in _TEXT_INJECT_EXTENSIONS or mime == "text/plain"):
+    declared_mime = (ref.mime or "").strip().lower().split(";", 1)[0].strip()
+    if (kind == "document" and len(raw) <= 100_000
+            and mime not in _BINARY_DOCUMENT_MIMES
+            and declared_mime not in _BINARY_DOCUMENT_MIMES
+            and (mime.startswith("text/") or mime in _TEXT_DOCUMENT_MIMES
+                 or (mime == "application/octet-stream" and file_ext in _TEXT_INJECT_EXTENSIONS))):
         if file_ext in _TEXT_INJECT_EXTENSIONS:
             text = raw.decode("utf-8", errors="replace")
         else:

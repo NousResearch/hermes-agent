@@ -87,6 +87,14 @@ async def recording_cron_delivery(send: Awaitable, record: Callable[..., Any]) -
     return result
 
 
+def is_cron_delivery(platform: Any, chat_id: Any, message_id: Any, text: str) -> bool:
+    """Whether a message is a wrapped cron report: by its header, or by the tag on a later chunk."""
+    if text.lstrip().startswith(CRON_DELIVERY_PREFIX):
+        return True
+    from gateway import rich_sent_store
+    return bool(message_id and rich_sent_store.lookup_marker(_chat_key(platform, chat_id), message_id, _CRON_MARKER))
+
+
 def reply_pointer(reply_text: str, *, own_message: bool = False, replied_to: Optional[tuple] = None) -> str:
     """The prefix line for a reply to *reply_text*; cron deliveries are framed as reference-only.
     ``replied_to`` = ``(platform, chat_id, message_id)`` finds a later chunk of a split delivery.

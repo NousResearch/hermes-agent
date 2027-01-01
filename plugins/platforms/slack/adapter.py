@@ -50,9 +50,9 @@ from gateway.platforms._shared import (
 )
 from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.helpers import (
-    MD_LINK_LABEL, MessageDeduplicator, authorization_ready, clarify_text_with_choices, inline_document_text,
-    skipped_attachment_notice, capped_attachment_notice, fence_step, split_table_line_breaks, tag_safe_display_name,
-    unescape_md_link_label)
+    MD_LINK_LABEL, MessageDeduplicator, authorization_ready, clarify_text_with_choices, cron_report_note,
+    inline_document_text, skipped_attachment_notice, capped_attachment_notice, fence_step, split_table_line_breaks,
+    tag_safe_display_name, unescape_md_link_label)
 from plugins.platforms.slack.adapter_config_readers import _extra_or_env_channel_set_getter, _extra_or_env_flag_getter
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt, approval_expired_text, approval_kind_scope, ea_t,
@@ -6130,11 +6130,11 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
         is_bot = self._event_declares_bot_sender(msg)
         msg_user = msg.get("user", "")
         msg_team = msg.get("team") or team_id  # our own bot for this message's workspace
-        self_bot_uid = (
-            self._team_bot_user_ids.get(msg_team) if msg_team else None
-        ) or self._bot_user_id
+        self_bot_uid = (self._team_bot_user_ids.get(msg_team) if msg_team else None) or self._bot_user_id
         is_self_bot_reply = is_bot and not is_parent and self_bot_uid and msg_user == self_bot_uid
         prefix = "[thread parent] " if is_parent else "[assistant] " if is_self_bot_reply else ""
+        if is_bot:  # A thread reply never sets ``reply_to_text``: frame a cron report here (#26714).
+            prefix += await asyncio.to_thread(cron_report_note, "slack", channel_id, msg.get("ts"), msg_text)
         if is_self_bot_reply:
             return f"{prefix}{msg_text}"
         display_user = msg_user or "unknown"

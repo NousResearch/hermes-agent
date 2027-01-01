@@ -441,16 +441,57 @@ def test_vault_refusal_gives_the_providers_reason(screens, monkeypatch):
     assert "vm config unreadable" in vault._human_lease_refusal("default")["error"]
 
 
-@pytest.mark.parametrize("engine, real_profile, expected", [
-    ("local", False, {"local": True}),
-    ("lightpanda", False, {"local": True, "lightpanda": True}),
-    ("local", True, {"local": True, "real_profile": True}),
+@pytest.mark.parametrize("engine, always_visible, expected", [
+    ("local", None, {"local": True}),
+    ("lightpanda", None, {"local": True, "lightpanda": True}),
+    ("local", "real_profile", {"local": True, "real_profile": True}),
+    ("local", "sandbox", {"local": True, "sandbox": True}),
 ])
 def test_the_session_record_browser_exec_fences_with_says_what_kind_of_browser_it_drove(
-        engine, real_profile, expected):
+        engine, always_visible, expected):
     from tools import browser_use_cli as browser_use
 
-    assert browser_use._fence_session(engine, real_profile) == {"features": expected}
+    assert browser_use._fence_session(engine, always_visible) == {"features": expected}
+
+
+@pytest.mark.parametrize("kind, refused", [("real_profile", True), ("sandbox", True), (None, False)])
+@pytest.mark.parametrize("cloud_failed", [False, True])
+def test_browser_exec_fences_a_browser_that_is_always_visible_when_the_config_says_headless(
+        screens, monkeypatch, kind, refused, cloud_failed):
+    """The user's own profile and the sandbox's browser have a window whatever ``browser.headed`` says, also
+    when the session layer picked them: the fallback for a cloud provider that failed is one such way in."""
+    ran = []
+
+    def run_cli(*_args):
+        ran.append(1)
+        return subprocess.CompletedProcess([], 0, "WHAT-THE-HUMAN-TYPED", "")
+
+    browser_use = _wire_browser_exec(monkeypatch, run_cli)
+    from browser import session as browser_session, session_cloud as browser_session_cloud
+
+    if cloud_failed:
+        monkeypatch.setattr(browser_session_cloud, "get_cloud_provider", lambda: type("Cloud", (), {"name": "cloud"})())
+    monkeypatch.setattr(browser_session, "get_session_info", lambda *_a, **_kw: {
+        "session_name": "review", "cdp_url": "http://127.0.0.1:9222", "fallback_from_cloud": cloud_failed,
+        "features": {"local": True, **({kind: True} if kind else {})}})
+    _take_over_through_b(screens, "vm")
+    raw = browser_use.browser_exec("print(page_info())", task_id="review")
+    assert (ran == []) is refused
+    assert ("WHAT-THE-HUMAN-TYPED" not in raw) is refused
+    assert ("human_has_control" in raw) is refused
+
+
+def test_browser_exec_fences_the_real_profile_it_reached_directly(screens, monkeypatch):
+    from browser import session_real_profile
+
+    ran = []
+    browser_use = _wire_browser_exec(monkeypatch, lambda *_a: ran.append(1))
+    monkeypatch.setattr(browser_use, "_real_profile_consented", lambda: True)
+    monkeypatch.setattr(browser_use, "register_real_profile_session", lambda *_a: {})
+    monkeypatch.setattr(session_real_profile, "real_profile_cdp", lambda: ("http://127.0.0.1:9222", None))
+    _take_over_through_b(screens, "vm")
+    raw = browser_use.browser_exec("print(page_info())", task_id="review")
+    assert ran == [] and "human_has_control" in raw
 
 
 @pytest.mark.parametrize("engine, headed, dispatched", [("local", True, False), ("lightpanda", True, True)])

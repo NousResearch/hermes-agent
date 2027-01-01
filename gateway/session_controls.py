@@ -41,7 +41,7 @@ def _refusal_data(exc: AuthorityRefusal) -> dict:
     """The ``error.data`` for one ``AuthorityRefusal``: always the reason, plus the field and the
     detail when the raiser named them."""
     data = _storage_failure_data(exc.__cause__) if exc.reason == 'storage_unavailable' else {'reason': exc.reason}
-    for key in ('field', 'detail', 'model_reasoning_effort'):
+    for key in ('field', 'detail', 'platform', 'model_reasoning_effort'):
         value = getattr(exc, key, None)
         if value:
             data[key] = value
@@ -490,8 +490,9 @@ class AuthorityConnection:
         handlers['session.automation'] = partial(automation, self)
         from gateway.session_reactions import react
         handlers['message.react'] = partial(react, self)
-        from gateway.session_clarify_lock import clarify_lock
+        from gateway.session_clarify_lock import clarify_activity, clarify_lock
         handlers['clarify.lock'] = partial(clarify_lock, self)
+        handlers['clarify.activity'] = partial(clarify_activity, self)
         from gateway.session_connections import handlers as connection_handlers
         handlers.update(connection_handlers(self))
         from gateway.session_handoff import handlers as handoff_handlers
@@ -525,8 +526,13 @@ class AuthorityConnection:
                 'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params'}}}
         from gateway.drain_control import ws_method_refused_while_draining
         from tui_gateway.connection_capabilities import owner_draining
-        with owner_draining(bool(getattr(getattr(self.authority, 'runner', None), '_draining', False))):
-            return await self._dispatch_checked(request, rid, method, params)
+        from gateway.early_attach import client_request
+        token = client_request.set(True)
+        try:
+            with owner_draining(bool(getattr(getattr(self.authority, 'runner', None), '_draining', False))):
+                return await self._dispatch_checked(request, rid, method, params)
+        finally:
+            client_request.reset(token)
 
     async def _dispatch_checked(self, request, rid, method, params):
         from gateway.drain_control import ws_method_refused_while_draining
@@ -1074,8 +1080,11 @@ class AuthorityConnection:
         history, display = list(snapshot.history), {}
         if params.get('display_projection'):
             # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
-            display['display_messages'] = display_projection(
-                [row for row in history if not model_only(row)], self.authority.profile_id)
+            from cron.bot_chat_provenance import holds_old_reports
+            shown = [row for row in history if not model_only(row)]
+            display['display_messages'] = (
+                await to_thread(display_projection, shown, self.authority.profile_id) if holds_old_reports(shown)
+                else display_projection(shown, self.authority.profile_id))
         transcript = await _resume_transcript(self.authority, ref, snapshot, history, omit)
         if params.get('source') == 'desktop' and not omit:
             # Desktop paints ``messages`` as it paints a REST history page, so they get that page's display
@@ -1085,6 +1094,8 @@ class AuthorityConnection:
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id, **transcript, **display,
                 'running': snapshot.handle.execution_state == 'running',
                 'turn_started_at': snapshot.turn_started_at,
+                'wait_notice': (live.event_stream.wait_for(snapshot.handle.execution_generation)
+                                if snapshot.handle.execution_state == 'running' else None),
                 'authority_epoch': snapshot.handle.authority_epoch,
                 'replay_epoch': snapshot.replay_epoch, 'last_sequence': snapshot.last_sequence,
                 'subscription_id': snapshot.subscription_id, 'revision': snapshot.handle.revision,
@@ -1196,6 +1207,8 @@ class AuthorityConnection:
         self.authority.authorize(self.actor, ref, 'session:submit')
         from gateway.session_inbox import continue_if_inbox
         await continue_if_inbox(self, ref)  # a finished inbox run becomes this client's chat, once
+        from gateway.session_cron_fork import note_reply_client
+        note_reply_client(self, ref, submission.request_id)  # any other job's chat forks the reply, if this client may
         # The interactive WS is the one surface a restart's after-turn wait admits (#139041). The
         # person's new input resumes the queue their Stop held (``session_queue_hold``).
         # A session closed and restored during those waits is a new ``LiveSession`` with its own Stop count.

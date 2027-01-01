@@ -320,6 +320,7 @@ class InstallPlan:
     preserves_config: bool = True
     has_cron: bool = False
     revision: str | None = None
+    left_out: list[str] = field(default_factory=list)  # shipped settings the recipient has to make
 
 
 def _has_cron_jobs(staged: Path) -> bool:
@@ -658,7 +659,7 @@ def _refuse_symlinked_targets(target: Path, entries) -> None:
 
 
 def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifest, preserve_config: bool,
-                       *, revision: str | None, installing: bool = False) -> None:
+                       *, revision: str | None, installing: bool = False) -> list[str]:
     """Copy distribution-owned files (see ``_owned_entries``) from *staged* into *target*.
 
     User-owned paths are never touched. ``config.yaml`` is replaced only when
@@ -667,7 +668,9 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
 
     A top-level owned directory, and an owned container (``_is_container``), is merged per
     authored root. ``cron/jobs.json`` is special: it is one multi-record runtime store, so
-    shipped definitions merge by job id instead of replacing the file."""
+    shipped definitions merge by job id instead of replacing the file.
+
+    Returns the shipped settings left out of ``config.yaml`` (``reset_shared_consent``)."""
     from hermes_cli.config_backend import (
         drop_other_access, keeps_other_access, path_write_lock, require_file_tooling,
     )
@@ -679,6 +682,7 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
     _refuse_symlinked_targets(target, entries)
     config = target / "config.yaml"
     shipped = next((src for src, rel in entries if rel == ("config.yaml",)), None)
+    left_out: list[str] = []
     # Stay on the destination filesystem without reserving a new profile name.
     target.parent.mkdir(parents=True, exist_ok=True)
     staging_root = target if target.is_dir() else target.parent
@@ -690,7 +694,7 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
             shutil.copyfile(shipped, prepared)  # config-reader: ok — file tooling on the distribution source
             try:
                 if replace:
-                    reset_shared_consent(prepared, recipient)
+                    left_out = reset_shared_consent(prepared, recipient)
                 else:
                     read_consent_config(prepared)
             except InvalidConsentConfig as exc:
@@ -733,6 +737,7 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
 
     # Make sure the manifest on disk reflects resolved name + source
     write_manifest(target, manifest)
+    return left_out
 
 
 def _preflight_distribution(target: Path, entries, manifest: DistributionManifest, installing: bool, scratch: Path) -> None:
@@ -805,8 +810,8 @@ def install_distribution(
 
         # Fresh install (or --force): config.yaml comes from the distribution. Roots the
         # payload does not ship are left alone either way, so --force keeps user skills.
-        _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=False,
-                           revision=plan.revision, installing=True)
+        plan.left_out = _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=False,
+                                           revision=plan.revision, installing=True)
         if create_alias and check_alias_collision(plan.manifest.name) is None:
             create_wrapper_script(plan.manifest.name)
         return plan
@@ -840,8 +845,8 @@ def update_distribution(profile_name: str, force_config: bool = False) -> Instal
     with tempfile.TemporaryDirectory(prefix="hermes_dist_update_") as tmp:
         plan = plan_install(existing_manifest.source, Path(tmp), override_name=canon)
         plan.preserves_config = not force_config
-        _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=plan.preserves_config,
-                           revision=plan.revision)
+        plan.left_out = _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest,
+                                           preserve_config=plan.preserves_config, revision=plan.revision)
         return plan
 
 

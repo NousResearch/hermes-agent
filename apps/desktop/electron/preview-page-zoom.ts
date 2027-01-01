@@ -9,7 +9,8 @@
  * whenever the page or the embedding window may have changed it.
  *
  * Keys pressed inside a guest never reach the renderer, so the zoom chords
- * typed in a page are answered here too, and its find chord is passed on.
+ * typed in a page are answered here too, and its other browser keys are passed
+ * on.
  */
 
 import fs from 'node:fs'
@@ -17,7 +18,10 @@ import path from 'node:path'
 
 import { app, ipcMain, type Session, type WebContents, webContents } from 'electron'
 
+import { isAskingIn } from './app-question'
+import { isHardReloadChord } from './preview-guest-escape'
 import { findIsUnanswered, GUEST_FIND_CHANNEL, GUEST_FIND_READY_CHANNEL, isFindChord } from './preview-guest-find'
+import { GUEST_KEY_CHANNEL, isPageChord, type PageKey, type PageKeyEvent } from './preview-guest-keys'
 import { isPreviewGuestSession } from './preview-guest-throttle'
 import { installZoomShortcuts, percentToZoomLevel, type ZoomAction } from './zoom'
 
@@ -175,9 +179,16 @@ function adoptGuest(guest: WebContents): void {
 
   installZoomShortcuts(guest, isMac, action => changePageZoom(guest, action))
 
+  // A busy page can hand a key over late, when the window around it already asks whether to quit.
+  const passOn = (channel: string, ...args: unknown[]) => {
+    if (!isAskingIn(guest.hostWebContents)) {
+      guest.hostWebContents?.send(channel, ...args)
+    }
+  }
+
   // The host sees its `<webview>` element focused, which is what scopes the
   // find bar to this page (store/find-in-page.ts).
-  const openFindBar = () => guest.hostWebContents?.send('hermes:open-find-bar')
+  const openFindBar = () => passOn('hermes:open-find-bar')
 
   // The page had first refusal (preview-guest-find.ts), except in a frame
   // nothing listens in: there the key is claimed before the page sees it.
@@ -186,10 +197,39 @@ function adoptGuest(guest: WebContents): void {
 
   guest.ipc.on(GUEST_FIND_READY_CHANNEL, ({ senderFrame }) => senderFrame && listening.add(senderFrame.frameToken))
   guest.ipc.on(GUEST_FIND_CHANNEL, openFindBar)
+
+  const sendKey = ({ altKey, code, ctrlKey, key, metaKey, shiftKey }: PageKey) =>
+    passOn('hermes:preview-page-key', {
+      altKey,
+      code,
+      ctrlKey,
+      key,
+      metaKey,
+      shiftKey,
+      webContentsId: guest.id
+    } satisfies PageKeyEvent)
+
+  guest.ipc.on(GUEST_KEY_CHANNEL, (_event, key: PageKey) => sendKey(key))
   guest.on('before-input-event', (event, input) => {
-    if (input.type === 'keyDown' && isFindChord(input, isMac) && findIsUnanswered(guest.focusedFrame, frame => listening.has(frame.frameToken))) {
-      event.preventDefault()
-      openFindBar()
+    if (isMac && input.type === 'keyDown') {
+      // The View menu's item for this key reloads the whole app. The page still gets the key.
+      guest.setIgnoreMenuShortcuts(isHardReloadChord(input))
+    }
+
+    if (input.type !== 'keyDown' || input.isAutoRepeat) {
+      return
+    }
+
+    const { alt: altKey, code, control: ctrlKey, key, meta: metaKey, shift: shiftKey } = input
+    const pageKey = { altKey, code, ctrlKey, key, metaKey, shiftKey }
+
+    if (findIsUnanswered(guest.focusedFrame, frame => listening.has(frame.frameToken))) {
+      if (isFindChord(input, isMac)) {
+        event.preventDefault()
+        openFindBar()
+      } else if (isPageChord(pageKey, isMac, ctrlKey && altKey)) {
+        sendKey(pageKey)
+      }
     }
   })
 }

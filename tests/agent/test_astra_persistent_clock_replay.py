@@ -145,7 +145,8 @@ def test_timing_items_minted_by_another_model_or_issuer_are_not_replayed():
 
 
 def test_expired_deadline_finishes_terminally_and_token_truncation_still_continues():
-    from agent.codex_responses_adapter import REASONING_DEADLINE_EXCEEDED, _normalize_codex_response
+    from agent.codex_responses_adapter import _normalize_codex_response
+    from agent.stream_ending import REASONING_DEADLINE_EXCEEDED
 
     expired = NS(status="incomplete", incomplete_details=NS(reason="reasoning_deadline_exceeded"),
                  output=_timing_output())

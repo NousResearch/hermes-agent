@@ -1,6 +1,16 @@
-import { ActionBarPrimitive, BranchPickerPrimitive, MessagePrimitive, useAuiState } from '@assistant-ui/react'
+import { ActionBarPrimitive, BranchPickerPrimitive, MessagePrimitive, useAui, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type FC, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type FC,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { $widthClass } from '@/app/redesign/breakpoints'
@@ -342,7 +352,7 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
       {showStop ? (
         <button
           aria-label={copy.stop}
-          className={cn('pointer-events-auto', touch ? 'size-11' : 'size-5', USER_ACTION_ICON_BUTTON_CLASS)}
+          className={cn('pointer-events-auto', touch ? 'size-11' : 'size-6', USER_ACTION_ICON_BUTTON_CLASS)}
           onClick={event => {
             event.preventDefault()
             event.stopPropagation()
@@ -372,7 +382,8 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
             }}
             type="button"
           >
-            <Codicon name="discard" size="0.875rem" />
+            {/* Not `discard`: beside Reply, its arrow reads as a second Reply. */}
+            <Codicon name="debug-restart" size="0.875rem" />
           </button>
         </Tip>
       ) : null}
@@ -380,7 +391,46 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
   )
 }
 
+// Shorter than a platform long press (Android 400 ms, iOS 500 ms), which selects text.
+const TAP_MAX_MS = 400
+const TAP_MAX_TRAVEL_PX = 10
+/** Content inside a bubble that answers its own tap: links, chips, media. */
+const OWN_TAP_TARGET = 'a, button, summary, [role="button"], img, video, audio'
+
+/** Tells a short tap from a long press, a drag-select or a scroll. The click is
+ *  judged against how its press began: a tap on a touch host can leave a
+ *  selection behind by click time (Firefox Android selects under the finger),
+ *  so the live selection would read a plain tap as a drag-select. */
+function useTapPress() {
+  const pressRef = useRef<{ hadSelection: boolean; time: number; touch: boolean; x: number; y: number } | null>(null)
+
+  const onPress = (event: ReactPointerEvent) => {
+    const touch = isTouchInteraction(event.nativeEvent)
+    pressRef.current = { hadSelection: hasTextSelection(), time: event.timeStamp, touch, x: event.clientX, y: event.clientY }
+
+    return touch
+  }
+
+  const isTap = (event: ReactMouseEvent) => {
+    const press = pressRef.current
+
+    return (
+      press !== null &&
+      !press.hadSelection &&
+      event.timeStamp - press.time < TAP_MAX_MS &&
+      Math.hypot(event.clientX - press.x, event.clientY - press.y) <= TAP_MAX_TRAVEL_PX
+    )
+  }
+
+  // A mouse or the keyboard on the edit button: a live text highlight wins.
+  const opensEditor = (event: ReactMouseEvent) =>
+    event.detail !== 0 && pressRef.current?.touch ? isTap(event) : !hasTextSelection()
+
+  return { isTap, onPress, opensEditor, pressRef }
+}
+
 interface TouchUserBubbleProps {
+  canReply: boolean
   children: ReactNode
   className: string
   editable: boolean
@@ -393,11 +443,12 @@ interface TouchUserBubbleProps {
 }
 
 /** Touch bubble: the prose stays plain selectable text, so a long press keeps
- *  the platform's selection handles and Copy, and editing is an explicit button
- *  below it instead of a tap on the bubble. A clamped prompt gets an explicit
- *  expand toggle in the same row. The row leaves room for the Stop/Restore
- *  cluster pinned over its end. */
+ *  the platform's selection handles and Copy, and a short tap edits. The edit
+ *  button below it stays as the visible, labelled way in. A clamped prompt gets
+ *  an explicit expand toggle in the same row. The row leaves room for the
+ *  Reply and Stop/Restore cluster pinned over its end. */
 function TouchUserBubble({
+  canReply,
   children,
   className,
   editable,
@@ -409,13 +460,33 @@ function TouchUserBubble({
   showStop
 }: TouchUserBubbleProps) {
   const copy = useI18n().t.assistant.thread
+  const aui = useAui()
+  const takesEdits = useAuiState(s => s.thread.capabilities.edit)
+  const { isTap, onPress } = useTapPress()
+  const stopOrRestore = showStop || showRestore
+  const clusterRoom = canReply && stopOrRestore ? 'pr-22' : (canReply || stopOrRestore) && 'pr-11'
+
+  const editOnTap = (event: ReactMouseEvent) => {
+    if (!isTap(event) || (event.target as Element).closest(OWN_TAP_TARGET)) {
+      return
+    }
+
+    notifyThreadEditOpen()
+    triggerHaptic('selection')
+    aui.composer().beginEdit()
+  }
 
   return (
     <>
-      <div className={cn(className, 'cursor-text')} data-selectable-text="true">
+      <div
+        className={cn(className, 'cursor-text')}
+        data-selectable-text="true"
+        onClick={editable && takesEdits ? editOnTap : undefined}
+        onPointerDown={onPress}
+      >
         {children}
       </div>
-      <div className={cn('flex justify-end', (showStop || showRestore) && 'pr-11')}>
+      <div className={cn('flex justify-end', clusterRoom)}>
         {pinnable && <PromptPinButton touch />}
         {expandable && (
           <Button
@@ -516,8 +587,8 @@ function CornerPromptPin({ offered, touch }: { offered: boolean; touch: boolean 
 /** Sticky human bubbles clamp with a soft fade so a long prompt doesn't
  *  dominate the viewport while the response streams underneath. On a mouse the
  *  clamp lifts only in the edit composer (see styles.css), never on hover.
- *  Touch and watch windows open no editor on tap, so there an explicit
- *  `expanded` toggle lifts the clamp instead. We measure the *unclamped* inner
+ *  Touch and watch windows also get an explicit `expanded` toggle, to read a
+ *  long prompt without editing it. We measure the *unclamped* inner
  *  wrapper so the ResizeObserver only fires on real content / width changes,
  *  not on every frame while the outer max-height animates open, and compare it
  *  with the clamp's own max-height so the fade and toggle only appear when
@@ -698,6 +769,7 @@ export const UserMessage: FC<{
   // edited, restored, or stopped from here. The bubble stays a button that
   // toggles the 2-line clamp so long prompts are still fully readable.
   const readOnly = isWatchWindow()
+  const { onPress, opensEditor, pressRef } = useTapPress()
   const { bodyClamped, clampActive, clampInnerRef, expanded, setExpanded } = useUserBubbleClamp(readOnly, touch)
   useClampLineDirection(clampInnerRef)
   const pinnable = usePromptPinOffered()
@@ -819,6 +891,7 @@ export const UserMessage: FC<{
               >
                 {touch ? (
                   <TouchUserBubble
+                    canReply={Boolean(onReply)}
                     className={bubbleClassName}
                     editable={!readOnly}
                     expandable={bodyClamped}
@@ -860,7 +933,7 @@ export const UserMessage: FC<{
                       aria-label={copy.editMessage}
                       className={bubbleClassName}
                       onClick={event => {
-                        if (hasTextSelection()) {
+                        if (!opensEditor(event)) {
                           event.preventDefault()
                           event.stopPropagation()
 
@@ -869,15 +942,18 @@ export const UserMessage: FC<{
 
                         // A keyboard activation (Enter/Space: a click with no pointer
                         // presses, detail 0) never had the pointerdown that takes the
-                        // edit hold, so take it here before the editor mounts.
-                        if (event.detail === 0) {
+                        // edit hold, and a touch press may still become a scroll: both
+                        // take it here before the editor mounts.
+                        if (event.detail === 0 || pressRef.current?.touch) {
                           notifyThreadEditOpen()
                         }
 
                         triggerHaptic('selection')
                       }}
-                      onPointerDown={() => {
-                        if (hasTextSelection()) {
+                      onPointerDown={event => {
+                        const touchPress = onPress(event)
+
+                        if (touchPress || hasTextSelection()) {
                           return
                         }
 

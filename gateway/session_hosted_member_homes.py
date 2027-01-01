@@ -77,6 +77,26 @@ def _recorded_homes(store, room_id, member_id):
     return [Path(home) for home in store.hosted_rooms.member_homes(room_id=room_id, member_id=member_id)]
 
 
+def rename_under_way(profile, served):
+    """Whether *profile*, reached at *served* (None: nowhere), left or took that name within the last
+    minute. A rename marks the old home before its runtime drains, moves the directory, then the seats, and
+    only then is the profile served under its new name: a turn that meets one of those gaps can wait."""
+    import time
+    from hermes_cli.profiles import get_profile_dir, read_profile_meta
+    from hermes_constants import TOMBSTONE_INCOMPLETE, named_profile_is_live, profile_tombstone_path
+    try:
+        home = get_profile_dir(profile)
+        changed = profile_tombstone_path(home)
+        if named_profile_is_live(home):
+            changed = home / 'profile.yaml'
+            moving = served is None and bool(read_profile_meta(home)['previous_names'])
+        else:
+            moving = served in (None, home.resolve()) and changed.read_bytes().strip() == TOMBSTONE_INCOMPLETE.strip()
+        return moving and time.time() - changed.stat().st_mtime < 60
+    except (OSError, ValueError):  # never renamed, or a ``hosted_rooms.profiles`` name no profile can have
+        return False
+
+
 def _served_here(home):
     from hermes_constants import named_profile_home, named_profile_is_deleted
     return home.is_dir() and not (named_profile_home(home) is not None and named_profile_is_deleted(home))

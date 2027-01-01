@@ -29,6 +29,7 @@ _VENDOR_WINDOWS = {
     "claude-haiku-5-5": 1_000_000,  # platform.claude.com models overview
     "gpt-5.6": 1_050_000,  # developers.openai.com: the gpt-5.6 alias routes to Sol
     "solar-mini4": 524_288,  # console.upstage.ai solar-mini-4: 512K
+    "grok-5-beta": 576_000,  # docs.grok.com grok-5-beta: input + output
     "grok-4.7": 500_000,  # docs.x.ai grok-4.7
     "grok-4.20": 1_000_000, "grok-4.20-multi-agent": 1_000_000,  # docs.x.ai grok-4.20 pages
     # Zhipu documents "1M"; Nous, OpenRouter and NanoGPT (?detailed=true) all list exactly 1,048,576.

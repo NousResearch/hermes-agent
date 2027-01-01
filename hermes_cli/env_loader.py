@@ -1072,6 +1072,42 @@ def remove_whole_dotenv_assignments(env_path: Path, key: str, write) -> bool | N
     return found
 
 
+def save_whole_dotenv_assignment(env_path: Path, key: str, new_line: str, write) -> bool:
+    """Put *new_line* (``KEY=value`` and a newline) in place of the first assignment of *key* and drop the later
+    ones, in the same files and by the same whole-assignment rule as :func:`remove_whole_dotenv_assignments`; a
+    new key goes last. False, with nothing written, for any other file (the line-by-line edit is exact there).
+    Bytes that are not UTF-8 are replaced, as in the line-by-line edit."""
+    raw = env_path.read_bytes()
+    if not dotenv_multiline(raw) and not _quoted_name(raw, key):
+        return False
+    from hermes_cli.config import _env_line_defines_key, _env_var_policy_name
+    name = _env_var_policy_name(key)  # Windows names ignore case
+    text = raw.decode("utf-8", errors="replace")
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    eol = "\r\n" if "\r\n" in text else "\n"
+    new_line = new_line.rstrip("\n") + eol
+    kept, found = [bom], False
+    todo = list(parse_dotenv_bindings_text(text[len(bom):]))
+    while todo:
+        binding = todo.pop(0)
+        original = binding.original.string
+        body = original.lstrip()
+        first, _, rest = body.partition("\n")
+        broken = binding.error and _env_line_defines_key(first, key)
+        if not broken and (binding.error or _env_var_policy_name(binding.key or "") != name):
+            kept.append(original)
+            continue
+        lead = original[:len(original) - len(body)]
+        kept += [lead[:lead.rfind("\n") + 1], "" if found else new_line]
+        found = True
+        if broken:  # an unclosed quote: only its own line goes, and what follows reads differently without it
+            todo = list(parse_dotenv_bindings_text(rest + "".join(b.original.string for b in todo)))
+    if not found:
+        kept += ["" if text.endswith("\n") else eol, new_line]
+    write(env_path, ["".join(kept)], preserve_mode=True, newline="")
+    return True
+
+
 def _load_user_dotenv(path: Path, *, load_pass: int, override: bool = True) -> bool:
     """Load a profile env file (``.env``, or ``.op.env`` with ``override=False``); False when it exists
     but cannot be read and managed scope pins ``terminal.backend``. A sandbox launcher withholds the

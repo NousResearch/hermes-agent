@@ -147,6 +147,16 @@ async function readGitFor(cwd, gitBin) {
   return { env, git: simpleGitFor(cwd, gitBin, READ_GIT_CONFIG, { env, pinned }) }
 }
 
+// simple-git warns about each setting outside its known-safe list, and will refuse it in its next major
+// version. Name exactly the ones this app sets: its `-c` flags and the pins repoProgramEnv adds for the
+// checkout. A `*` there is a wildcard, and a repository picks its own filter and hook names.
+function ownConfigKeys(config: string[], env: NodeJS.ProcessEnv = {}): string[] {
+  const flags = config.map(entry => entry.slice(0, entry.indexOf('=')))
+  const pins = Array.from({ length: Number(env.GIT_CONFIG_COUNT ?? 0) }, (_, i) => env[`GIT_CONFIG_KEY_${i}`] ?? '')
+
+  return [...flags, ...pins].filter(key => key && !key.includes('*'))
+}
+
 function simpleGitFor(cwd, gitBin, config: string[], read?: { env: NodeJS.ProcessEnv; pinned: string[] }) {
   // `gitBin` is resolved inside the Electron main process from known install
   // locations or PATH — never renderer/user input, and the Windows tuple below is
@@ -168,6 +178,7 @@ function simpleGitFor(cwd, gitBin, config: string[], read?: { env: NodeJS.Proces
   const unsafeBinary = Boolean(gitBin) || Array.isArray(binary)
 
   const git = simpleGit({
+    allowConfig: ownConfigKeys(config, read?.env),
     allowEnvironment: [...SIMPLE_GIT_ALLOWED_ENV, ...(read?.pinned ?? [])],
     baseDir: cwd,
     binary,

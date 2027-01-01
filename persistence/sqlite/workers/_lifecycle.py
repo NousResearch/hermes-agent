@@ -103,7 +103,8 @@ def worker_next_title(holder, conn, session_id, payload):
     attempted = conn.execute(
         "SELECT 1 FROM worker_receipts r JOIN worker_executions w ON w.execution_id=r.execution_id "
         "WHERE w.session_id=? AND w.status='running' "
-        "AND json_extract(r.result_json,'$.title_candidate')=? LIMIT 1",
+        "AND CASE WHEN json_valid(r.result_json) "
+        "THEN json_extract(r.result_json,'$.title_candidate') END=? LIMIT 1",
         (session_id, candidate)).fetchone()
     if candidate != title and attempted is None:
         raise AuthorityRefusal('permission_denied')

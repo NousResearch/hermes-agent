@@ -1,19 +1,19 @@
 name: hermes-crux
 title: Crux — Decision Atlas
 repo: https://github.com/tony-simons-aiowa/hermes-crux
-image: https://raw.githubusercontent.com/tony-simons-aiowa/hermes-crux/138f3d813f3d048ca187b8c0e3c2a0ee728921eb/docs/banner.png
-sha: 2249e11a820678aee446141d4c4d9e2d432b7a5f
+image: https://raw.githubusercontent.com/tony-simons-aiowa/hermes-crux/8e4c1b88e3285ce309faeca61fe18476103fddbc/docs/banner.png
+sha: 8e4c1b88e3285ce309faeca61fe18476103fddbc
 description: "Explore explicit assumptions, exact affine decision thresholds, hard-constraint conflicts, and a live visual atlas."
 maintainer: tony-simons-aiowa
 tier: community
 category: desktop
-requires_hermes: ">=0.23.0"
-version: "0.1.0"
-docs_url: https://github.com/tony-simons-aiowa/hermes-crux/blob/2249e11a820678aee446141d4c4d9e2d432b7a5f/README.md
+requires_hermes: ">=1.1.2"
+version: "0.1.1"
+docs_url: https://github.com/tony-simons-aiowa/hermes-crux/blob/8e4c1b88e3285ce309faeca61fe18476103fddbc/README.md
 screenshots:
-  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-crux/2249e11a820678aee446141d4c4d9e2d432b7a5f/docs/screenshots/atlas.png
-  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-crux/2249e11a820678aee446141d4c4d9e2d432b7a5f/docs/screenshots/native-hermes.png
-  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-crux/2249e11a820678aee446141d4c4d9e2d432b7a5f/docs/screenshots/mobile.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-crux/8e4c1b88e3285ce309faeca61fe18476103fddbc/docs/screenshots/atlas.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-crux/8e4c1b88e3285ce309faeca61fe18476103fddbc/docs/screenshots/native-hermes.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-crux/8e4c1b88e3285ce309faeca61fe18476103fddbc/docs/screenshots/mobile.png
 readme: true
 capabilities:
   provides_tools: [crux_create, crux_inspect, crux_evaluate, crux_snapshot]

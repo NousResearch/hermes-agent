@@ -31,12 +31,16 @@ def test_media_skips_home_credentials(tmp_path, monkeypatch, basename):
     project = tmp_path / "project"
     project.mkdir()
     for directory in (tmp_path, project):
+        (directory / basename).parent.mkdir(parents=True, exist_ok=True)
         (directory / basename).write_text("fixture")
 
     media, _ = BasePlatformAdapter.extract_media(
         f"MEDIA:{tmp_path / basename}\nMEDIA:{project / basename}\n"
     )
-    assert [Path(path) for path, _ in media] == [(project / basename).resolve()]
+    if not basename.endswith(".json"):  # a known extension is extracted unchecked and refused at send time
+        assert [Path(path) for path, _ in media] == [(project / basename).resolve()]
+    assert validate_media_delivery_path(str(tmp_path / basename)) is None
+    assert validate_media_delivery_path(str(project / basename)) == str((project / basename).resolve())
 
 
 @pytest.mark.parametrize("basename", [".env", ".envrc", ".env.bak-20261214T122529Z", ".env.pre-docker-migrate.20261214-122529"])

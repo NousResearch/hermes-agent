@@ -59,6 +59,16 @@ def test_control_files_and_lookalikes_outside_home_stay_writable(hermes_layout, 
     assert fs.is_write_denied(str(_touch(tmp_path / "myproject", "vault/vault.key"))) is False
 
 
+def test_cli_token_files_are_write_denied_but_not_their_folders(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    for rel in (".vault-token", ".cargo/credentials.toml", ".cargo/credentials", ".config/hub",
+                ".terraform.d/credentials.tfrc.json"):
+        assert fs.get_write_denied_error(str(tmp_path / rel)), rel
+    for rel in (".cargo/config.toml", ".terraform.d/plugins/x", ".config/hubble/config", "project/.vault-token"):
+        assert fs.get_write_denied_error(str(tmp_path / rel)) is None, rel
+
+
 class TestProfileHomeProcessHome:
     """With the process HOME pinned to ``{HERMES_HOME}/home`` (TERMINAL_HOME_MODE=profile,
     containers, spawned workers) the write guards must still cover every home a write can

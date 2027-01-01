@@ -341,9 +341,14 @@ def _hermes_write_denied_files(stores: list[Path]) -> list[str]:
             *map(os.path.realpath, ("/etc/sudoers", "/etc/passwd", "/etc/shadow"))]
 
 
-# Home-root single-file credential stores. Also hidden by the dashboard Files API (hermes_cli.web_routers.files);
-# agent/redact.py treats a read of one as secret-bearing output. ``_netrc`` is the name curl and git use on Windows.
-HOME_CREDENTIAL_FILES = (".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials")
+# Single-file credential stores, as POSIX paths relative to a home. Also hidden by the dashboard Files API (hermes_cli.web_routers.files);
+# there an SSH workspace judges plain names only, and so does agent/redact.py, which treats a read of one as secret-bearing output. ``_netrc`` is the name curl and git use on Windows.
+# The nested ones are exact files because their folders hold ordinary config too (~/.cargo/config.toml, Terraform plugins).
+HOME_CREDENTIAL_FILES = (
+    ".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials", ".vault-token",
+    ".cargo/credentials.toml", ".cargo/credentials",  # crates.io token; the second name is cargo's older one
+    ".config/hub",  # the hub CLI's GitHub token: a file, not a folder
+    ".terraform.d/credentials.tfrc.json")
 
 # Home-relative credential directories (POSIX paths). Also dropped from profile exports (hermes_cli.profiles)
 # and hidden by the dashboard Files API.

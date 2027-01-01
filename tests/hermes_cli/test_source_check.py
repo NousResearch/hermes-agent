@@ -439,6 +439,31 @@ def test_deleted_remote_branch_heals_only_when_its_commits_are_in_main(installat
         assert json.loads(branch_file.read_text())["branch"] == "main"
 
 
+def test_pinned_local_branch_reports_behind_instead_of_nothing(installation):
+    """A kept-pinned branch must still report ``behind``.
+
+    Regression guard (#105042): leaving it unset silences the banner, ``hermes --version``
+    and ``--check`` on exactly the carried-commits checkout that needs the notice. Without a
+    GitHub repository the count cannot be established, so the -1 sentinel is the honest value.
+    """
+    from hermes_cli.source_check import UPDATE_AVAILABLE_NO_COUNT, check_for_updates
+
+    root, _linked, home, _base, _head, _responses, _requests, git = installation
+    _bare_origin(installation)
+    git("branch", "local-work")
+    _commit_on(git, "local-work", "unpushed work")
+    _commit_on(git, "main", "upstream moved on")
+    git("push", "-q", "origin", "main")
+    git("checkout", "-q", "local-work")
+
+    status = check_for_updates(install_root=root, home=home)
+
+    assert status["branch"] == "local-work", status
+    assert status["error"] == "branch-local-only"
+    assert status["behind"] == UPDATE_AVAILABLE_NO_COUNT
+    assert "targetSha" not in status
+
+
 def test_inherited_git_target_cannot_redirect_an_explicit_install(installation, monkeypatch):
     from hermes_cli.source_check import check_for_updates
     root, linked, home, _base, head, responses, _requests, _git = installation

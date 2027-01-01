@@ -1,0 +1,19 @@
+name: clipy
+title: Clipy
+repo: https://github.com/clipy-recorder/clipy
+sha: 9682b0992e697e9ee44ff882efec0eb50eb0b36a
+subdir: plugins/clipy
+version: "1.0.1"
+description: "Clipy is an AI screen recorder. Read, search and organize screen recordings through Clipy's hosted MCP server (Streamable HTTP at clipy.online): the transcript, summary and key moments with screenshots. Bundles the recordings skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: a hosted-only connector with no local code; every tool call goes to clipy.online, and answers enter the session and so reach the user's model provider. Four read tools answer for public links without an account. The rest need `hermes mcp login clipy` (OAuth 2.1 with PKCE). Tools that rename, file, comment on, cut, share or send a recording appear only if the user allows changes at sign-in. Links given to watch_video go to Clipy and the services it uses to fetch and read public videos. It cannot upload or delete a recording. The server is marked untrusted, so Hermes asks before every tool not annotated read-only. The tool set is served at runtime and is not covered by the pinned sha."
+maintainer: Clipy
+tier: community
+category: tools
+docs_url: https://clipy.online/docs/mcp
+requires_hermes: ">=0.23.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

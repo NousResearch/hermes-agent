@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_cli import config, config_show, doctor_tools, setup, setup_terminal, status
-from hermes_cli.terminal_env import DaytonaSettings, configured_terminal_env
+from hermes_cli.terminal_env import DaytonaSettings, configured_terminal_env, resolve_terminal_env
 
 
 @pytest.fixture()
@@ -113,10 +113,24 @@ def test_config_set_round_trips_structured_settings(profile, key, value):
     profile()
     config.set_config_value(f"terminal.daytona_{key}", json.dumps(value))
     assert config.read_raw_config()["terminal"][f"daytona_{key}"] == value
+    assert f"TERMINAL_DAYTONA_{key.upper()}" not in config.load_env()
     resolved = configured_terminal_env()
     assert resolved.sources[f"TERMINAL_DAYTONA_{key.upper()}"] == "config"
     settings = DaytonaSettings.from_env(resolved.values.get)
     assert getattr(settings, key) == value
+
+
+def test_removing_upload_settings_from_yaml_revokes_the_opt_in(profile, tmp_path):
+    profile()
+    config.set_config_value("terminal.daytona_sync_cwd_source", str(tmp_path / "project"))
+    config.set_config_value("terminal.daytona_sync_cwd", "true")
+    assert DaytonaSettings.from_env(configured_terminal_env().values.get).sync_cwd
+
+    # Edit config.yaml directly, then resolve a fresh process from the two files on disk.
+    profile()
+    fresh = resolve_terminal_env(raw_terminal=config.read_raw_config()["terminal"], base_env=config.load_env())
+    settings = DaytonaSettings.from_env(fresh.values.get)
+    assert not settings.sync_cwd and not settings.sync_cwd_source
 
 
 @pytest.mark.parametrize("mode", ["image", "snapshot"])

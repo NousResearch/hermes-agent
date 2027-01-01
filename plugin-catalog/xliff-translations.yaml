@@ -1,0 +1,23 @@
+name: xliff-translations
+title: XLIFF Translations
+repo: https://github.com/nftpoetrist/hermes-xliff-translations
+sha: 31e27561e1a73f8329898dfbcf43bca50b072b21
+description: "Lets the agent work with a project's XLIFF translation files (.xlf and .xliff, as Xcode, Angular, Symfony, TYPO3, .NET and translation tools exchange), offline and read-only. xliff_status shows how complete each file and language is, with translated, needs-review and untranslated counts; xliff_search finds segments by text or state, with file and line, notes and inline codes, and shows a string in every language; xliff_check finds translations that do not fit their source: inline codes or placeholders (%@, %1$s, {0}, {{name}}, %name%, plural arguments) missing or added, longer than maxwidth, white space that counts, marked translated but empty, and units with the same id. Reads XLIFF 1.0 to 1.2 and 2.x; agrees with translate-toolkit on all 99,642 segments of 601 real and OASIS test files. The agent edits the files with its own file tools; this plugin does not translate or change them. Needs nothing installed beyond Hermes. Not affiliated with OASIS or any translation tool. Disclosure — source texts, translations and translator notes are returned to the model; reads only what plugins.entries.xliff-translations.settings.paths names: a file named there is read whatever its extension, also when it is hidden or a symbolic link; in a folder named there, which may itself be hidden or a link, only .xlf and .xliff files are read, and hidden files, hidden folders, symbolic links and installed packages (such as node_modules) inside it are skipped; refuses files with an internal DTD, so XML entities are never expanded, and fetches no external DTD; writes nothing, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands."
+maintainer: nftpoetrist
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+version: "0.1.0"
+docs_url: https://github.com/nftpoetrist/hermes-xliff-translations#readme
+readme: true
+known_issues:
+  - "States that some translation tools keep in their own attributes, such as those of SDL Trados and memoQ, are not read."
+  - "Nothing is cached: each call reads the files again (about 0.4 s for 56,000 segments)."
+capabilities:
+  provides_tools:
+    - xliff_check
+    - xliff_search
+    - xliff_status
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

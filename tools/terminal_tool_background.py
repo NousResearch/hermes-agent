@@ -185,20 +185,36 @@ def _register_completion_watcher(process_registry, proc_session, session_key) ->
     process_registry.pending_watchers.append(watcher)
 
 
-# A command that dies this soon (missing binary, bad flag, port taken, import error) answers its
-# start call with the failure instead of "started": the agent would otherwise build on a server
-# that never came up until a later poll or notice told it. Clean exits keep the started contract.
-# Every healthy local start pays the whole window, so it stays short: a slower failure reports as before.
-START_FAILURE_WINDOW_SECONDS = 0.2
 # Launch notes that still explain a failed start (a replaced working folder is often its cause).
 _FAILED_START_NOTES = ("cwd_fallback", "approval", "pty_note", "watch_patterns_ignored")
 
 
-def _failed_at_start(process_registry, proc_session, started: dict, completion_output_chars: int) -> dict | None:
-    """The start call's answer when a local command failed inside the window, else ``None``. A caller that sized
-    its completion output (a bot message runner) delivers its outcome there, a refusal as a non-zero exit
-    included: that is an answer, not a failed start."""
-    snapshot = None if completion_output_chars else process_registry.failed_at_start(proc_session, START_FAILURE_WINDOW_SECONDS)
+def _start_failure_notice(process_registry, proc_session, session_key: str):
+    """What hands a failed start nobody asked to hear about to the completion notice, as if it had been asked for;
+    None where no later turn can take one (only the running turn is told: agent.completion_notices.start_failures)."""
+    from gateway.session_context import get_session_env  # health: allow PLC0415 -- lazy like the gateway imports above
+    from gateway.session_finite import is_finite_turn  # health: allow PLC0415 -- as above
+    from tools.process_registry_wait_policy import _can_deliver_completion  # health: allow PLC0415 -- as above
+    if is_finite_turn() or not _can_deliver_completion():
+        return None
+    _stamp_gateway_routing(proc_session, get_session_env)
+
+    def deliver() -> None:
+        process_registry.arm_completion_notice(proc_session)
+        if proc_session.watcher_platform:
+            _register_completion_watcher(process_registry, proc_session, session_key)
+    return deliver
+
+
+def _failed_start(process_registry, proc_session, started: dict, *, env_type: str, session_key: str,
+                  notify: bool, completion_output_chars: int) -> dict | None:
+    """The start call's answer when a local command has already failed, else ``None``; never waits. A failure in
+    the next seconds reaches the agent by itself. Sandboxes report through their poller, and a caller that sized
+    its completion output (a bot message runner) gets every outcome there: a non-zero exit is its answer."""
+    if env_type != "local" or completion_output_chars:
+        return None
+    notice = None if notify else _start_failure_notice(process_registry, proc_session, session_key)
+    snapshot = process_registry.watch_start(proc_session, notice)
     if snapshot is None:
         return None
     from terminal_backends.process_registry import _redact_process_result  # health: allow PLC0415 -- lazy like the registry import below (importing the terminal tool must not load the local backend)
@@ -235,8 +251,8 @@ def spawn_background_process(
     ``auto_backgrounded`` marks a trailing-`&` conversion: the result carries the conversion note
     and skips the silent-background hint, whose "re-launch" advice would start a second copy.
 
-    Never inline-polls ``is_interrupted()``: the spawn detaches, so the stale-interrupt kill cannot
-    occur here. A local spawn waits at most ``START_FAILURE_WINDOW_SECONDS`` for an instant failure.
+    Never inline-polls ``is_interrupted()``: the spawn detaches and returns
+    immediately, so the stale-interrupt kill cannot occur here.
     """
     from terminal_backends.process_registry import process_registry
     from tools.terminal_tool import (
@@ -287,12 +303,10 @@ def spawn_background_process(
         if conflict_note:
             logger.warning("background proc %s: %s", proc_session.id, conflict_note)
             result_data["watch_patterns_ignored"] = conflict_note
-        if watch_patterns:
-            proc_session.watch_patterns = list(watch_patterns)
-            result_data["watch_patterns"] = proc_session.watch_patterns
-        # Patterns are armed first (a readiness line printed inside the window is still reported), the
-        # completion notice after (a failure returned here must not also queue one).
-        failed = _failed_at_start(process_registry, proc_session, result_data, completion_output_chars)
+        # Before the completion notice is armed: a failure returned here must not also queue one.
+        failed = _failed_start(
+            process_registry, proc_session, result_data, env_type=env_type, session_key=session_key,
+            notify=bool(notify_on_complete), completion_output_chars=completion_output_chars)
         if failed is not None:
             return json.dumps(failed, ensure_ascii=False)
         if notify_on_complete:
@@ -315,6 +329,9 @@ def spawn_background_process(
                 result_data["heartbeat_seconds"] = process_registry.arm_heartbeat(proc_session, heartbeat_seconds)
         elif heartbeat_seconds:
             result_data["heartbeat_ignored"] = "heartbeat needs notify=true delivery, which this session cannot receive"
+        if watch_patterns:
+            proc_session.watch_patterns = list(watch_patterns)
+            result_data["watch_patterns"] = proc_session.watch_patterns
         if notify_on_complete or watch_patterns:
             # The spawn checkpointed before these flags and the chat routing were set; persist
             # them so a restart's recovery re-arms the completion instead of a silent process.

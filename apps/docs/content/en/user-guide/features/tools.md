@@ -265,6 +265,10 @@ process(action="write", session_id="proc_abc123", data="y")  # Send input
 
 PTY mode (`pty=true`) enables interactive CLI tools like Codex and Claude Code.
 
+The start call returns at once. If a command on this machine then exits with an error within 5 seconds (port in
+use, missing module, bad flag), the agent is given the exit code and output by itself, without `notify` and without
+polling: with its next tool results, before it finishes its answer, or as a completion notice if the turn is over.
+
 A foreground command whose only backgrounding is a trailing `&` (for example
 `python3 -m http.server 8765 &` or `cd app && npm start > app.log 2>&1 &`) runs
 as `background=true` with the `&` removed, and the result carries an

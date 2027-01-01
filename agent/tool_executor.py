@@ -47,7 +47,8 @@ from agent.inline_tool_executors import (
     emit_on_tool_start, emit_terminal_post_tool_call, resolve_tool_executor, tool_hook_ids, tool_route,
 )
 from agent.interpreter_shutdown import interpreter_shutting_down
-from agent.message_metadata import stamp_data_use, tag_turn_row
+from agent.completion_notices.start_failures import start_failure_row
+from agent.message_metadata import append_message, stamp_data_use, tag_turn_row
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_batch_publication import ConcurrentBatchLanding
 from agent.tool_dispatch_evidence import DISPATCH_INTERRUPTED, refuse_unrecorded_dispatch
@@ -1260,7 +1261,7 @@ def _persist_multimodal_text_parts(result: dict, tool_name: str, tool_call_id: s
 
 def _finalize_tool_batch(agent, messages: list, effective_task_id: str, num_tools: int, budget: BudgetConfig) -> None:
     """Per-turn aggregate budget enforcement, then /steer injection — in that order, so the
-    steer marker is never truncated/discarded when enforcement replaces a result."""
+    steer marker is never truncated/discarded when enforcement replaces a result — then failed starts."""
     if num_tools <= 0:
         return
     batch = messages[-num_tools:]
@@ -1271,6 +1272,8 @@ def _finalize_tool_batch(agent, messages: list, effective_task_id: str, num_tool
     record_tool_batch(agent, batch, contents_before)
     release_replaced_skill_views(effective_task_id, batch, contents_before)
     agent._apply_pending_steer_to_tool_results(messages, num_tools)
+    if failed_start := start_failure_row(agent, effective_task_id):
+        append_message(messages, failed_start)
 
 
 def _tool_progress_enabled(agent) -> bool:

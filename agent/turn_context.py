@@ -755,7 +755,7 @@ def _bind_turn_identity(
     agent._persist_user_message_platform_id = persist_user_platform_id
     # Unique task_id when not provided isolates VMs between tasks.
     effective_task_id = task_id or str(uuid.uuid4())
-    agent._current_task_id = effective_task_id
+    agent._current_task_id, agent._current_turn_began_at = effective_task_id, time.time()
     agent._process_owner_task_ids = {*getattr(agent, "_process_owner_task_ids", ()), effective_task_id}
     from terminal_backends.process_owner import conversation_home  # health: allow PLC0415 -- the package loads the tool environments
     agent._process_owner_home = conversation_home()  # those ids count in this profile; teardown runs outside its scope

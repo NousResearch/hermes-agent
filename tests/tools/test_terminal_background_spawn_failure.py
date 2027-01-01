@@ -2,12 +2,10 @@
 
 import json
 import os
-import queue
 
 import pytest
 
 from terminal_backends.process_registry import process_registry
-from tools import terminal_tool_background
 from tools.terminal_tool_background import spawn_background_process
 
 
@@ -54,36 +52,27 @@ class _LocalEnv:
     env: dict = {}
 
 
-@pytest.fixture
-def roomy_window(monkeypatch):
-    """The wait ends at the exit, so a wide window only absorbs a slow interpreter start."""
-    monkeypatch.setattr(terminal_tool_background, "START_FAILURE_WINDOW_SECONDS", 10.0, raising=False)
+def _queued(session_id: str) -> list[dict]:
+    return [evt for evt in list(process_registry.completion_queue.queue) if evt.get("session_id") == session_id]
 
 
-def _spawn_local(command: str) -> dict:
-    return json.loads(spawn_background_process(
-        command=command, env=_LocalEnv(), env_type="local", effective_task_id="bg-quick",
-        task_id="bg-quick", session_key="", workdir=None, cwd=os.getcwd(), effective_pty=False,
-        notify_on_complete=True, watch_patterns=None, approval_note=None, pty_disabled_reason=None,
-    ))
-
-
-def test_local_command_failing_at_start_returns_its_failure_once(roomy_window):
-    result = _spawn_local("echo 'port in use' >&2; exit 3")
-
-    assert (result["status"], result["exit_code"]) == ("exited", 3)
-    assert "port in use" in result["output"] and result["error"]
-    # Its failure is the answer: no completion notice repeats it after the turn.
-    with pytest.raises(queue.Empty):
-        while True:
-            assert process_registry.completion_queue.get(timeout=2)["session_id"] != result["session_id"]
-
-
-def test_env_dump_failing_at_start_is_masked_like_its_completion_notice(roomy_window, monkeypatch):
-    """The inline failure is the only copy of the output the agent gets, so it is redacted with its command."""
+def test_a_silent_start_that_fails_is_noticed_once_and_masked(monkeypatch):
+    """Nobody asked for a notice, and the start call has answered "started" before the command fails."""
     secret = "opaque" + "Value1234567890"
     monkeypatch.setattr(_LocalEnv, "env", {"MY_API_TOKEN": secret})
-    result = _spawn_local("env | grep '^MY_API_TOKEN='; exit 3")
 
-    assert result["exit_code"] == 3 and "MY_API_TOKEN=" in result["output"]
-    assert secret not in json.dumps(result)
+    def spawn(command: str) -> dict:
+        return json.loads(spawn_background_process(
+            command=command, env=_LocalEnv(), env_type="local", effective_task_id="bg-quick", task_id="bg-quick",
+            session_key="", workdir=None, cwd=os.getcwd(), effective_pty=False, notify_on_complete=False,
+            watch_patterns=None, approval_note=None, pty_disabled_reason=None))
+
+    killed = spawn("sleep 30")
+    process_registry.kill_process(killed["session_id"], source="agent_close", consume_output=False)
+    clean, failing = spawn("sleep 0.3"), spawn("sleep 0.3; env | grep '^MY_API_TOKEN='; exit 3")
+    assert clean["output"] == failing["output"] == "Background process started"
+    for result in (clean, failing):
+        process_registry.get(result["session_id"])._completion_event.wait(20)
+    assert _queued(clean["session_id"]) == _queued(killed["session_id"]) == []
+    (notice,) = _queued(failing["session_id"])
+    assert notice["exit_code"] == 3 and "MY_API_TOKEN=" in notice["output"] and secret not in json.dumps(notice)

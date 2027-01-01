@@ -134,7 +134,7 @@ def test_background_command_prefers_recorded_session_cwd_over_init_time_cwd(monk
             self.calls.append(kwargs)
             return SimpleNamespace(id="proc_test", pid=1234)
 
-        def failed_at_start(self, session, window):
+        def watch_start(self, session, notice):
             return None  # the stub session is still running
 
     import terminal_backends.process_registry as process_registry_mod
@@ -188,7 +188,7 @@ def test_host_local_background_command_bypasses_configured_backend(tmp_path, mon
             calls.append(("local", kwargs))
             return SimpleNamespace(id="proc_host", pid=1234)
 
-        def failed_at_start(self, session, window):
+        def watch_start(self, session, notice):
             return None  # the stub session is still running
 
         def spawn_via_env(self, **kwargs):

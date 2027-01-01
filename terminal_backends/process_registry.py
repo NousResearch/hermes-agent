@@ -24,7 +24,7 @@ from terminal_backends.hosted_scope import hosted_scope, producer_fields
 from terminal_backends.local import _find_shell, _prepare_background_command, _resolve_safe_cwd, _sanitize_subprocess_env, _terminal_env, routed_terminal_base
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from hermes_cli.config import get_hermes_home
 from agent.redaction.cut import CONTEXT_CHARS, LONG_RUN_CHARS, clean_cut, seal
@@ -182,6 +182,8 @@ class ProcessSession:
     _watch_consecutive_strikes: int = field(default=0, repr=False)
     _completion_event: threading.Event = field(default_factory=threading.Event, repr=False)
     _finish_claimed: bool = field(default=False, repr=False)
+    start_failed: bool = field(default=False, repr=False)  # see ``ProcessLingerMixin.watch_start``, like the next
+    _start_notice: Optional[Callable[[], object]] = field(default=None, repr=False)
     _receipt_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     # The last stop of ``systemd_unit`` failed, so its descendants may still be alive; bulk
     # cleanup retries the stop even after the session finished.
@@ -1124,6 +1126,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         Idempotent: kill_process() and the reader thread can both call this; only
         the FIRST move enqueues the completion notification, so no duplicates.
         Returns True when this call is the one that persisted the session."""
+        self._note_start_failure(session)
         with self._lock:
             was_running = session.id in self._running
             # Read under the lock: arm_completion_notice flips the flag under it, so a spawn that
@@ -1168,7 +1171,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             self._queue_completion(session)
 
     def _queue_completion(self, session: ProcessSession) -> None:
-        notification = {
+        self.completion_queue.put(self._completion_notice(session))
+
+    def _completion_notice(self, session: ProcessSession) -> dict:
+        return _redact_process_result({
             "type": "completion",
             "session_id": session.id,
             "session_key": session.session_key,
@@ -1183,9 +1189,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # Stable producer identity across checkpoint recovery (unlike a
             # consumer-observed completion timestamp).
             "started_at": session.started_at,
-        }
-        _redact_process_result(notification)
-        self.completion_queue.put(notification)
+        })
 
     @staticmethod
     def _exit_fields(session: ProcessSession) -> dict:
@@ -1270,12 +1274,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     def _drain_should_skip(self, session_id: str, *, skip_poll_observed: bool = True) -> bool:
         """Skip a completion the CLI agent already has this turn — consumed via wait/log
         or observed inline via poll(). Gateway/tui watchers check only
-        ``is_completion_consumed`` so a read-only poll never suppresses their turn.
-
-        Skips when the agent has either truly consumed the output (wait/log → ``_completion_consumed``) or
-        observed the exit inline via poll() (``_poll_observed``). In both cases the CLI agent already has
-        the result this turn, so injecting a [SYSTEM: ...] completion would be a duplicate (#8228).
-        """
+        ``is_completion_consumed`` so a read-only poll never suppresses their turn (#8228)."""
         return session_id in self._completion_consumed or (skip_poll_observed and session_id in self._poll_observed)
 
     @staticmethod
@@ -1518,7 +1517,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # A preview taken before the reader's final drain is partial and must not suppress the completion.
             if not finalizing:
                 self._poll_observed.add(session.id)
-                if acknowledge:
+                if acknowledge or session.start_failed:  # a failed start is reported once
                     self._completion_consumed.add(session.id)
         if session.detached and not session.output_log:
             result.update(detached=True, note="Process recovered after restart -- output history unavailable")
@@ -1740,6 +1739,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         """Deliver the kill via PTY, local Popen tree, sandbox exec or recovered host
         PID. Returns a final result dict when the kill cannot proceed (recycled/dead
         recovered PID, or no runtime handle), else None."""
+        session._start_notice = None  # the exit its reader is about to see is no failed start
         if session._pty:
             try:
                 session._pty.terminate(force=True)

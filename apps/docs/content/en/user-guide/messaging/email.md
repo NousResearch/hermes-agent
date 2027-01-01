@@ -139,6 +139,7 @@ The adapter polls the IMAP inbox for UNSEEN messages at a configurable interval 
   - Images (JPEG, PNG, GIF, WebP) → available to the vision tool
   - Documents (PDF, ZIP, etc.) → available for file access
 - **HTML-only emails** have tags stripped for plain text extraction
+- **"View this email in your browser" messages**, whose plain version is only that line, arrive with the text of their HTML version below it
 - **Self-messages** are filtered out to prevent reply loops
 - **Automated/noreply senders** are silently ignored — `noreply@`, `mailer-daemon@`, `bounce@`, `no-reply@`, and emails with `Auto-Submitted`, `Precedence: bulk`, or `List-Unsubscribe` headers
 

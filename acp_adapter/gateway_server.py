@@ -27,6 +27,7 @@ import acp_adapter.modes
 import acp_adapter.permissions
 import acp_adapter.prompt_dispatch
 import acp_adapter.provenance
+import acp_adapter.request_errors
 from acp_adapter.gateway_reply import GatewayReplyMixin, _text
 from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
 
@@ -189,6 +190,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             add_observer(self._observe_client_message)
         # One malformed prompt block must not reject the whole session/prompt (#181008).
         acp_adapter.prompt_dispatch.install_lenient_prompt_dispatch(connection)
+        acp_adapter.request_errors.install_explained_errors(connection)
 
     def _observe_client_message(self, event):
         """``initialize``'s raw capabilities (the SDK's typed model drops ``elicitation``)."""
@@ -956,10 +958,13 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
     async def _submit_prompt(self, session_id, retry_key, input_id, staged, submit):
         self._enter_submitting(session_id)
         self._inflight_inputs.setdefault(session_id, set()).add(input_id)
+        # A retry of an un-acked submit: the owner may hold the first try, whatever happens to this one.
+        acp_adapter.request_errors.SENT.set(input_id in self._unacked_inputs.get(session_id, ()))
         try:
             # Inside the try: a failed reconnect is as ambiguous for a retained identity as a lost ack.
             client = await self._client()
             link, resumes = self._link, self._resumes.get(session_id, 0)
+            acp_adapter.request_errors.SENT.set(True)
             receipt = await client.rpc("prompt.submit", session_id=session_id, input_id=input_id, **submit)
         except BaseException as exc:
             from hermes_cli.gateway_client import GatewayRPCError
@@ -1091,6 +1096,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             return False, text
         from acp_adapter.gateway_commands import CommandRefused, run_command
         parts = text.strip().split(None, 1)
+        acp_adapter.request_errors.SENT.set(True)
         try:
             reply, text = await run_command(self, session_id, command, parts[1].strip() if len(parts) > 1 else '')
         except CommandRefused as exc:

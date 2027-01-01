@@ -15,7 +15,9 @@ from agent.reasoning_effort import (
     kimi_supported_efforts, requested_effort, tokenhub_effort,
 )
 from agent.message_metadata import DATA_USE, MESSAGE_UID, data_use_requirement
-from agent.message_sanitization import PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason
+from agent.message_sanitization import (
+    PROVIDER_ERROR_FINISH_REASONS, clamp_outbound_tool_call_ids, normalize_finish_reason as _normalize_finish_reason,
+)
 from session_rules.replay_blocks import without_closed_summary_reasoning
 from session_rules.turns import coalesce_tool_call_id
 from agent.moonshot_schema import is_moonshot_model, sanitize_moonshot_tools
@@ -402,6 +404,17 @@ def _route_requires_mistral_tool_ids(provider: str | None, model: str | None, ba
     return any(marker in model_lower for marker in _MISTRAL_MODEL_MARKERS)
 
 
+def _route_caps_tool_call_ids(model: str | None, base_url: str | None) -> bool:
+    """A route that answers 400 to a tool-call id over 64 characters: an OpenAI model on any host, or any
+    model name on OpenAI's own or Azure OpenAI's hosts. Claude, Gemini and Grok accept longer ids, and
+    Gemini behind a LiteLLM-style proxy needs the thought signature carried inside them."""
+    from utils import base_url_host_matches
+
+    bare = (model or "").strip().lower().rsplit("/", 1)[-1]
+    return bare.startswith(("gpt-", "chatgpt-", "o1", "o3", "o4")) or any(
+        base_url_host_matches(str(base_url or ""), host) for host in ("openai.com", "openai.azure.com"))
+
+
 def _is_mistral_native(provider: str | None, base_url: str | None) -> bool:
     """A route on Mistral's native schema: the ``mistral`` provider or a ``mistral.ai`` host (the Mistral row
     of ``_REASONING_CARRIER_ROUTES``), except the OpenAI-compatible ``/openai/v1`` route, on any host."""
@@ -634,6 +647,8 @@ class ChatCompletionsTransport(ProviderTransport):
         sanitized_pairs = _reconcile_chat_tool_ids(sanitized_pairs, mistral_tool_ids=mistral_ids)
         if any(s is not None for _, s in sanitized_pairs):
             messages = [m if s is None else s for m, s in sanitized_pairs]
+        if not mistral_ids and _route_caps_tool_call_ids(kwargs.get("model"), kwargs.get("base_url")):
+            messages = clamp_outbound_tool_call_ids(messages)
         if _is_mistral_native(provider, kwargs.get("base_url")):
             shaped = [_mistral_native_think_chunk(m) for m in messages]
             if any(a is not b for a, b in zip(shaped, messages)):

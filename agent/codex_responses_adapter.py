@@ -1237,7 +1237,8 @@ def _preflight_function_call(item: dict[str, Any], idx: int, ctx: _PreflightCtx)
     if not _nonblank(name):
         raise ValueError(f"Codex Responses input[{idx}] function_call is missing name.")
     return {
-        "type": "function_call", "call_id": call_id.strip(), "name": coerce_tool_name(name, fallback="fn"),
+        "type": "function_call", "call_id": _clamp_responses_call_id(call_id.strip()),
+        "name": coerce_tool_name(name, fallback="fn"),
         "arguments": ctx.sanitize_text(_coerce_arguments(item.get("arguments", "{}"))),
     }
 
@@ -1261,7 +1262,7 @@ def _preflight_function_call_output(item: dict[str, Any], idx: int, ctx: _Prefli
         output_value: Any = cleaned or ""
     else:
         output_value = ctx.sanitize_text(_str_or_empty(output))
-    return {"type": "function_call_output", "call_id": call_id.strip(), "output": output_value}
+    return {"type": "function_call_output", "call_id": _clamp_responses_call_id(call_id.strip()), "output": output_value}
 
 
 def _preflight_video_item(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> dict[str, Any]:

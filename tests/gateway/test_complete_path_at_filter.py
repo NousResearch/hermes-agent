@@ -276,14 +276,15 @@ def test_fuzzy_paths_relative_to_cwd_inside_subdir(tmp_path, monkeypatch):
 
 def test_fuzzy_finds_top_level_entries_outside_a_git_repo(tmp_path, monkeypatch):
     """Outside a repo the fallback walk can exhaust its file budget on one
-    deep subtree before reaching a sibling, hiding top-level folders. The
-    root listdir seed guarantees immediate children are always candidates.
+    wide folder before reaching a sibling's files, hiding top-level folders.
+    The root listdir seed guarantees immediate children are always candidates.
     """
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(server, "_FUZZY_CACHE_MAX_FILES", 5)
 
-    # A deep subtree that soaks up the entire (patched) file budget...
-    deep = tmp_path / "aaa_hog"
+    # A wide folder that soaks up the entire (patched) file budget (uppercase so it
+    # sorts before "Desktop": the walk lists each level by name)...
+    deep = tmp_path / "AAA_hog"
     deep.mkdir()
     for i in range(40):
         (deep / f"f{i:03d}.txt").write_text("x")
@@ -293,6 +294,104 @@ def test_fuzzy_finds_top_level_entries_outside_a_git_repo(tmp_path, monkeypatch)
     (tmp_path / "Desktop" / "note.txt").write_text("x")
 
     assert "@folder:Desktop/" in [t for t, _, _ in _items("@Desktop")]
+
+
+# ── Fallback walk order ──────────────────────────────────────────────────
+# The non-git walk is cut at `_FUZZY_CACHE_MAX_FILES`, so its order decides which
+# files are searchable at all. Depth-first (`os.walk`), one deep subtree used the
+# whole budget and the shallow files of every other folder never reached the index.
+
+
+def _walk(root: Path) -> list[str]:
+    return list(server._walk_repo_files(str(root)))
+
+
+def test_a_deep_subtree_does_not_hide_shallow_files_in_other_folders(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(server, "_FUZZY_CACHE_MAX_FILES", 50)
+    # Each folder holds one shallow file and a deep subtree that alone exceeds the budget,
+    # so a depth-first walk misses at least one shallow file whatever the listing order.
+    for name in ("alpha", "beta"):
+        deep = tmp_path / name / "src" / "pkg"
+        deep.mkdir(parents=True)
+        for i in range(60):
+            (deep / f"module_{i}.py").write_text("x")
+        (tmp_path / name / f"{name}_report.pdf").write_text("x")
+
+    texts = [t for t, _, _ in _items("@report")]
+
+    assert "@file:alpha/alpha_report.pdf" in texts
+    assert "@file:beta/beta_report.pdf" in texts
+
+
+def test_fallback_walk_lists_each_level_before_the_next_and_keeps_the_skip_rules(tmp_path):
+    root = tmp_path / "tree"  # tmp_path also holds the isolated HERMES_HOME
+    (root / "a" / "b").mkdir(parents=True)
+    (root / "a" / "b" / "deep.txt").write_text("x")
+    (root / "a" / "mid.txt").write_text("x")
+    (root / "z").mkdir()
+    (root / "z" / "shallow.txt").write_text("x")
+    (root / "top.txt").write_text("x")
+    (root / ".env").write_text("x")
+    (root / ".git").mkdir()
+    (root / ".git" / "HEAD").write_text("x")
+    (root / "node_modules").mkdir()
+    (root / "node_modules" / "dep.js").write_text("x")
+
+    assert _walk(root) == [
+        ".env", "top.txt", "a/mid.txt", "z/shallow.txt", "a/b/deep.txt"]
+
+
+@pytest.mark.platforms("macos")
+def test_fallback_walk_skips_app_data_but_not_cloud_documents_in_the_home_library_on_macos(tmp_path, monkeypatch):
+    above = tmp_path / "users"  # tmp_path also holds the isolated HERMES_HOME
+    home = above / "me"
+    monkeypatch.setenv("HOME", str(home))
+    app_data = ("Application Support", "Caches", "Containers", "Group Containers")
+    for rel in (
+        *(f"Library/{name}/some.app/state.plist" for name in app_data),
+        *(f"Docs/{name}/notes.txt" for name in app_data),  # same names elsewhere: ordinary folders
+        "Library/CloudStorage/Drive/shared.txt",
+        "Library/Mobile Documents/com~apple~CloudDocs/cloud.txt",
+    ):
+        (home / rel).parent.mkdir(parents=True)
+        (home / rel).write_text("x")
+
+    cloud = ["CloudStorage/Drive/shared.txt", "Mobile Documents/com~apple~CloudDocs/cloud.txt"]
+    from_home = [*(f"Docs/{name}/notes.txt" for name in app_data), *(f"Library/{rel}" for rel in cloud)]
+    assert _walk(home) == from_home
+    assert _walk(above) == [f"me/{rel}" for rel in from_home]  # skipped from above home too
+    assert _walk(home / "Library") == cloud
+    if (home / "library").exists():  # case-insensitive volume: the same folder under another spelling
+        assert _walk(home / "library") == cloud
+    for name in app_data:
+        assert _walk(home / "Library" / name) == ["some.app/state.plist"]  # walked when it is the root
+
+
+@pytest.mark.platforms("macos")
+def test_fallback_walk_keeps_documents_an_app_data_folder_links_to(tmp_path, monkeypatch):
+    home = tmp_path / "me"
+    monkeypatch.setenv("HOME", str(home))
+    (home / "Docs" / "Caches").mkdir(parents=True)
+    (home / "Docs" / "Caches" / "notes.txt").write_text("x")
+    (home / "Library").mkdir()
+    (home / "Library" / "Caches").symlink_to(home / "Docs" / "Caches", target_is_directory=True)
+
+    assert _walk(home) == ["Docs/Caches/notes.txt"]
+    assert _walk(home / "Docs") == ["Caches/notes.txt"]
+
+
+@pytest.mark.platforms("posix")
+def test_fallback_walk_lists_file_symlinks_but_neither_lists_nor_enters_directory_symlinks(tmp_path):
+    root = tmp_path / "tree"
+    (root / "real").mkdir(parents=True)
+    (root / "real" / "inner.txt").write_text("x")
+    (root / "note.txt").write_text("x")
+    os.symlink(root / "real", root / "linked-dir")
+    os.symlink(root / "note.txt", root / "linked-note.txt")
+
+    # Same set as os.walk(followlinks=False); sorted because os.walk lists in directory order.
+    assert sorted(_walk(root)) == ["linked-note.txt", "note.txt", "real/inner.txt"]
 
 
 # ── Leading slash is a separator, not necessarily an absolute path ───────

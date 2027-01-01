@@ -6,7 +6,11 @@ method_ctx.bind_module), so they reference server.py globals bare.
 
 from __future__ import annotations
 
+import os
 import threading
+
+# This module's functions run on the server's globals; bind_module skips unaliased plain functions.
+from hermes_platform.host.facts import os_family as _os_family
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -17,6 +21,9 @@ _FUZZY_CACHE_MAX_FILES = 20000
 _FUZZY_FALLBACK_EXCLUDES = frozenset(
     {".git", ".hg", ".svn", ".next", ".cache", ".venv", "venv", "node_modules", "__pycache__",
      "dist", "build", "target", ".mypy_cache", ".pytest_cache", ".ruff_cache"})
+# Folders of the macOS home ``Library`` that mainly hold what apps manage for themselves: data, caches,
+# sandbox containers. iCloud Drive (``Mobile Documents``) and ``CloudStorage`` are deliberately not here.
+_MACOS_LIBRARY_APP_DATA = ("Application Support", "Caches", "Containers", "Group Containers")
 _fuzzy_cache_lock = threading.Lock()
 _fuzzy_cache: dict[str, tuple[float, list[str]]] = {}
 
@@ -65,17 +72,57 @@ def _git_repo_files(root: str):
                 yield rel
 
 
-def _walk_repo_files(root: str):
-    """Non-git fallback: ``os.walk`` skipping vendor/build dirs + dot-dirs; dotfiles survive
-    (the ranker decides based on whether the query starts with `.`)."""
+def _is_home_library(path: str) -> bool:
+    """Whether ``path`` is the home folder's ``Library``, under any spelling or alias."""
     try:
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            dirnames[:] = [d for d in dirnames if d not in _FUZZY_FALLBACK_EXCLUDES and not d.startswith(".")]
-            rel_dir = os.path.relpath(dirpath, root)
-            for f in filenames:
-                yield (f if rel_dir == "." else f"{rel_dir}/{f}").replace(os.sep, "/")
+        return os.path.samefile(path, os.path.join(os.path.expanduser("~"), "Library"))
     except OSError:
-        return
+        return False
+
+
+def _walk_repo_files(root: str):
+    """Non-git fallback: a breadth-first walk skipping vendor/build dirs + dot-dirs; dotfiles survive
+    (the ranker decides based on whether the query starts with `.`).
+
+    Breadth-first because the caller keeps only the first ``_FUZZY_CACHE_MAX_FILES`` paths: walked
+    depth-first, one deep subtree (a copied checkout, a dataset under a home folder) used up the
+    whole budget and every later folder's files were missing from bare ``@name`` search. Like
+    ``os.walk(followlinks=False)``, a symlinked directory is neither listed nor entered.
+
+    On macOS the app data folders of the home ``Library`` (``_MACOS_LIBRARY_APP_DATA``) are not
+    entered: they hold thousands of folders, over a hundred of which refuse ``scandir`` only after
+    several milliseconds, and made a breadth-first walk of ``~`` take over a second. The rest of
+    ``Library`` is walked, so iCloud Drive and File Provider documents stay searchable."""
+    from collections import deque
+    app_data = _MACOS_LIBRARY_APP_DATA if _os_family() == "darwin" else ()
+    pending = deque([""])
+    while pending:
+        rel_dir = pending.popleft()
+        try:
+            with os.scandir(os.path.join(root, rel_dir) if rel_dir else root) as entries:
+                listed = sorted(entries, key=lambda entry: entry.name)
+        except OSError:
+            continue
+        for entry in listed:
+            rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+            # Mirrors os.walk(followlinks=False): an entry that can't be stat'ed is listed as a file,
+            # a directory symlink is neither listed nor entered.
+            try:
+                is_dir = entry.is_dir()
+            except OSError:
+                is_dir = False
+            if not is_dir:
+                yield rel
+                continue
+            try:
+                walk_into = not entry.is_symlink()
+            except OSError:
+                walk_into = False
+            if not walk_into or entry.name in _FUZZY_FALLBACK_EXCLUDES or entry.name.startswith("."):
+                continue
+            if entry.name in app_data and _is_home_library(os.path.join(root, rel_dir)):
+                continue
+            pending.append(rel)
 
 
 def _list_repo_files(root: str) -> list[str]:

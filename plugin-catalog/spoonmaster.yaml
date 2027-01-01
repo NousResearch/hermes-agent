@@ -1,13 +1,20 @@
 name: spoonmaster
 title: Spoonmaster
 repo: https://github.com/gueysito/spoonmaster
-sha: 20d0b1178321f4ef357b514f2ec757a6e6962dec
-description: "Compare restaurants using local recommendations, venue facts, and optional private tastes. Disclosure — Spoonmaster runs restaurant research through your enabled Hermes search/extract tools (search providers and venue sites see the queries), observes your own native `browser_exec` calls in its named `spoon-<request>` browser session to keep their printed page text as evidence, adds about 2 KB of dining guidance to every turn, and stores optional tastes and saved companion groups, including other people's dietary needs, in a local 0600 SQLite file in this profile's plugin data; viewing them puts them in your transcript and model provider."
+sha: fcf72402d832cd55b9d1bbd0dabc7195212dfed9
+description: "A better answer to \"Where should we eat?\" Tell Spoonmaster your city, your neighborhood, or the hotel you're standing in front of, and what you're craving. It digs through local critics and native-language reviews, with 58 city guides built in, to find where locals actually eat, what critics rave about, and the classics with real history. You get up to three confident picks, with what to order, honest caveats, and a map link. Want steak, then cocktails within walking distance? Just ask. It can even remember the dishes you love and the people you eat with. No setup needed. Install it and eat like a local tonight."
 maintainer: gueysito
 tier: community
 category: tools
 requires_hermes: ">=0.21.5"
-version: "0.1.0"
+version: "0.2.0"
+image: https://raw.githubusercontent.com/gueysito/spoonmaster/fcf72402d832cd55b9d1bbd0dabc7195212dfed9/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/gueysito/spoonmaster/fcf72402d832cd55b9d1bbd0dabc7195212dfed9/docs/screenshots/boston.png
+  - https://raw.githubusercontent.com/gueysito/spoonmaster/fcf72402d832cd55b9d1bbd0dabc7195212dfed9/docs/screenshots/tel-aviv.png
+  - https://raw.githubusercontent.com/gueysito/spoonmaster/fcf72402d832cd55b9d1bbd0dabc7195212dfed9/docs/screenshots/amsterdam.png
+  - https://raw.githubusercontent.com/gueysito/spoonmaster/fcf72402d832cd55b9d1bbd0dabc7195212dfed9/docs/screenshots/hong-kong.png
+  - https://raw.githubusercontent.com/gueysito/spoonmaster/fcf72402d832cd55b9d1bbd0dabc7195212dfed9/docs/screenshots/dubai.png
 known_issues:
   - Research time depends on the host model and sources. A long conversation ended before presenting one result.
 capabilities:

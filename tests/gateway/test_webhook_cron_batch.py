@@ -8,6 +8,7 @@ while events that arrive during it stay queued for the next one.
 import asyncio
 import json
 import threading
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -161,49 +162,55 @@ async def test_disconnect_closes_runner_immediately_without_waiting_on_long_runn
 
 
 @pytest.mark.asyncio
-async def test_persisted_running_and_pending_events_recover_after_interrupted_shutdown(tmp_path, monkeypatch):
-    from gateway.platforms.webhook_batch import BATCH_SPOOL_FILENAME, recover_pending_cron_batches
+async def test_a_restart_hands_interrupted_and_waiting_events_to_one_new_run(tmp_path, monkeypatch):
+    """The shutdown kills the run, which still returns ``claimed`` while the loop is alive: that must
+    not count as handled. A second cut-off run ends it, so an event cannot restart the gateway forever."""
+    from gateway.platforms import webhook_batch, webhook_batch_store as store
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.delenv("HERMES_PROFILE", raising=False)
+    monkeypatch.setattr(webhook_batch, "_GATEWAY_POLL_SECONDS", 0.01)
+    runs: list[str] = []
+    entered, killed = threading.Event(), threading.Event()
 
-    started_runs = []
-    block_first_run = threading.Event()
-    first_entered = threading.Event()
+    def execute(_job_ref, extra_prompt=None):
+        runs.append(extra_prompt)
+        entered.set()
+        killed.wait(5)
+        return {"claimed": True, "success": False, "error": "interrupted"}
 
-    def _execute(job_ref, extra_prompt=None):
-        started_runs.append(extra_prompt)
-        if len(started_runs) == 1:
-            first_entered.set()
-            block_first_run.wait(5)
-        return {"claimed": True, "success": True, "error": None}
+    def saved():
+        return sorted(json.loads(p.read_text(encoding="utf-8"))["delivery_id"] for p in (tmp_path / store.DIRNAME).glob("*.json"))
 
-    adapter1, cli1 = _client({"window_seconds": 0.05})
-    with patch("tools.cronjob_tools.execute_job_for_event", side_effect=_execute):
-        async with cli1:
-            r1 = await _post(cli1, "d-1", 1)
-            assert r1[0] == 202
-            assert await asyncio.to_thread(first_entered.wait, 2.0)
-            r2 = await _post(cli1, "d-2", 2)
-            assert r2[0] == 202
-            await adapter1.disconnect()
-            for task in list(adapter1._batcher._running.values()):
-                task.cancel()
-            await asyncio.gather(*adapter1._batcher._running.values(), return_exceptions=True)
+    async def stop(adapter):
+        assert await asyncio.to_thread(entered.wait, 5)
+        adapter.gateway_runner = SimpleNamespace(_draining=True, _running=True)
+        killed_runs = list(adapter._batcher._running.values())
+        killed.set()
+        await asyncio.wait_for(asyncio.gather(*killed_runs), 5)
+        for task in list(adapter._batcher._running.values()):
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        store._owned.clear()  # the process is gone
+        entered.clear()
+        killed.clear()
 
-    block_first_run.set()
-    spool_file = tmp_path / BATCH_SPOOL_FILENAME
-    assert spool_file.exists()
-    spooled = json.loads(spool_file.read_text(encoding="utf-8"))
-    assert [e["delivery_id"] for e in spooled["triage"]] == ["d-1", "d-2"]
+    with patch("tools.cronjob_tools.execute_job_for_event", side_effect=execute):
+        first, cli = _client({"max_events": 1})
+        async with cli:
+            for n in (1, 2):
+                assert (await _post(cli, f"d-{n}", n))[0] == 202
+            await stop(first)
+        assert len(runs) == 1 and len(saved()) == 2
 
-    adapter2, _ = _client({"window_seconds": 0.05})
-    with patch("tools.cronjob_tools.execute_job_for_event", side_effect=_execute):
-        count = await recover_pending_cron_batches(adapter2)
-        assert count == 2
-        await _settle(adapter2)
+        second, _ = _client({"max_events": 1})
+        await webhook_batch.recover_cron_batches(second)
+        await stop(second)
+        assert len(runs) == 2
+        assert "issue 1" in runs[1] and "issue 2" in runs[1] and "interrupted an earlier run" in runs[1]
 
-    assert len(started_runs) == 2
-    assert "recovered after a gateway restart" in started_runs[1]
-    assert "issue 1" in started_runs[1] and "issue 2" in started_runs[1]
-    assert json.loads(spool_file.read_text(encoding="utf-8")) == {}
+        third, _ = _client({"max_events": 1})
+        killed.set()
+        await webhook_batch.recover_cron_batches(third)
+        await _settle(third)
+    assert len(runs) == 3 and "issue 1" not in runs[2] and "issue 2" in runs[2]
+    assert saved() == []

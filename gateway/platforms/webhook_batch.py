@@ -11,27 +11,31 @@ A batch is claimed atomically: the timer, ``max_events`` and a manual flush all 
 object, so whichever runs first starts the one run and the others find nothing to start. Events
 that arrive after the pop form the next batch, which waits until the running batch finishes.
 Only ever driven from the aiohttp event loop, so there is no locking.
+
+Each event is on disk (``webhook_batch_store``) before its 202 and until its run ends, so a restart or a
+crash hands the waiting and the interrupted ones to a new run.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import math
-import threading
+import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
+from agent.hook_output_spill import spill_injected
+from gateway.platforms import webhook_batch_store as store
+from gateway.platforms.api_server_fire_startup import runner_is_draining, startup_verdict
 from hermes_constants import get_hermes_home
-from utils.files import atomic_json_write
 
 logger = logging.getLogger(__name__)
 
-BATCH_SPOOL_FILENAME = "webhook_cron_batch.json"
-_spool_lock = threading.Lock()
-
+_GATEWAY_POLL_SECONDS = 0.5
+_CRON_SETTLE_SECONDS = 300.0  # the ticker settles a dead gateway's runs on its first ticks
 DEFAULT_WINDOW_SECONDS = 30.0
 DEFAULT_MAX_WAIT_SECONDS = 300.0
 DEFAULT_MAX_EVENTS = 20
@@ -72,7 +76,7 @@ class QueuedEvent:
     event_type: str
     prompt: str
     render: Optional[Callable[[int], str]] = None  # the same prompt held to a character limit
-    recovered: bool = False
+    runs: int = 0  # runs already started with it: above 0 it may be partly handled
 
 
 @dataclass
@@ -194,108 +198,6 @@ class CronEventBatcher:
                 logger.warning("[webhook] shutdown leaving queued cron batch waiting job=%s profile=%s deliveries=%s",
                                key[1], key[0] or "default", ",".join(pending_ids))
 
-    def remove_pending_event(self, key: tuple[str, str], event: QueuedEvent) -> None:
-        """Roll back an unpersisted event from the pending queue."""
-        batch = self._pending.get(key)
-        if batch is None:
-            return
-        batch.events = [
-            e for e in batch.events
-            if (e.route_name, e.delivery_id) != (event.route_name, event.delivery_id)
-        ]
-        if not batch.events:
-            if batch.timer is not None and not batch.timer.done():
-                batch.timer.cancel()
-            del self._pending[key]
-
-
-def _read_spool(path: Path) -> dict[str, list[dict[str, str]]]:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError, RecursionError):
-        logger.warning("[webhook] Cron batch spool %s is unreadable", path, exc_info=True)
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    out: dict[str, list[dict[str, str]]] = {}
-    for job_ref, raw_events in data.items():
-        if isinstance(job_ref, str) and isinstance(raw_events, list):
-            items = [item for item in raw_events if isinstance(item, dict)]
-            if items:
-                out[job_ref] = items
-    return out
-
-
-def spool_record_event(home: Path, job_ref: str, event: QueuedEvent) -> None:
-    """Persist an accepted cron batch event to the profile's home before answering 202."""
-    path = Path(home) / BATCH_SPOOL_FILENAME
-    with _spool_lock:
-        data = _read_spool(path)
-        bucket = data.setdefault(job_ref, [])
-        identity = (event.route_name, event.delivery_id)
-        if not any((item.get("route_name"), item.get("delivery_id")) == identity for item in bucket):
-            bucket.append({
-                "delivery_id": event.delivery_id,
-                "route_name": event.route_name,
-                "event_type": event.event_type,
-                "prompt": event.prompt,
-            })
-            atomic_json_write(path, data, indent=None, mode=0o600)
-
-
-def spool_remove_events(home: Path, job_ref: str, events: list[QueuedEvent]) -> None:
-    """Remove completed or released batch events from the profile's spool."""
-    path = Path(home) / BATCH_SPOOL_FILENAME
-    done = {(e.route_name, e.delivery_id) for e in events}
-    if not done:
-        return
-    with _spool_lock:
-        data = _read_spool(path)
-        bucket = data.get(job_ref)
-        if not bucket:
-            return
-        remaining = [item for item in bucket if (item.get("route_name"), item.get("delivery_id")) not in done]
-        if len(remaining) == len(bucket):
-            return
-        if remaining:
-            data[job_ref] = remaining
-        else:
-            del data[job_ref]
-        atomic_json_write(path, data, indent=None, mode=0o600)
-
-
-def spool_load_all(home: Path) -> dict[str, list[QueuedEvent]]:
-    """Load persisted cron batch events from one profile home, marked as recovered."""
-    path = Path(home) / BATCH_SPOOL_FILENAME
-    with _spool_lock:
-        data = _read_spool(path)
-    loaded: dict[str, list[QueuedEvent]] = {}
-    for job_ref, raw_events in data.items():
-        events: list[QueuedEvent] = []
-        for item in raw_events:
-            delivery_id = item.get("delivery_id")
-            route_name = item.get("route_name")
-            event_type = item.get("event_type")
-            prompt = item.get("prompt")
-            if (
-                isinstance(delivery_id, str)
-                and isinstance(route_name, str)
-                and isinstance(event_type, str)
-                and isinstance(prompt, str)
-            ):
-                events.append(QueuedEvent(
-                    delivery_id=delivery_id,
-                    route_name=route_name,
-                    event_type=event_type,
-                    prompt=prompt,
-                    recovered=True,
-                ))
-        if events:
-            loaded[job_ref] = events
-    return loaded
-
 
 def _share_one_limit(events: list[QueuedEvent]) -> list[str]:
     """The events' prompts, together near ONE tool-result limit: each may be whole alone, but twenty whole
@@ -311,10 +213,10 @@ def _share_one_limit(events: list[QueuedEvent]) -> list[str]:
 def batch_context(events: list[QueuedEvent]) -> str:
     """Per-run context listing every queued event, oldest first."""
     recovery_note = ""
-    if any(e.recovered for e in events):
+    if any(e.runs for e in events):
         recovery_note = (
-            "Note: this batch includes events recovered after a gateway restart; "
-            "an interrupted run may already have handled part of them.\n\n"
+            "Note: a gateway restart interrupted an earlier run for these events. "
+            "It may already have handled part of them, so check before repeating an action.\n\n"
         )
     if len(events) == 1:
         e = events[0]
@@ -335,14 +237,30 @@ async def run_cron_batch(adapter, key: tuple[str, str], events: list[QueuedEvent
     with adapter._profile_scope(profile):  # a trimmed event is saved in the routed profile's home
         home = get_hermes_home()
         context = batch_context(events)
-    result = await adapter._fire_cron_job(key[1], context, events[0].route_name, profile)
-    if not (result or {}).get("claimed"):
+    try:
+        # A stopping gateway would kill the run: leave the events to the next start (or a called-off stop).
+        while runner_is_draining(adapter.gateway_runner):
+            await asyncio.sleep(_GATEWAY_POLL_SECONDS)
+        for e in events:
+            e.runs += 1
+        try:
+            await asyncio.to_thread(store.save, home, key, events)
+        except OSError:  # each is on disk already, only without this run's count
+            logger.warning("[webhook] Could not count this run on its saved events", exc_info=True)
+        result = await adapter._fire_cron_job(key[1], context, events[0].route_name, profile) or {}
+        if not result.get("success") and runner_is_draining(adapter.gateway_runner):
+            logger.warning("[webhook] batch interrupted by shutdown job=%s profile=%s, kept for the next start: %s",
+                           key[1], key[0] or "default", ",".join(e.delivery_id for e in events))
+            return
+        await asyncio.to_thread(store.remove, home, key, events)
+    finally:
+        store.disown(home, key, events)
+    if not result.get("claimed"):
         by_route: dict[str, list[str]] = {}
         for e in events:
             by_route.setdefault(e.route_name, []).append(e.delivery_id)
         for route_name, ids in by_route.items():
             await adapter._release_deliveries(profile, route_name, tuple(ids))
-    await asyncio.to_thread(spool_remove_events, home, key[1], events)
 
 
 async def queue_cron_event(adapter, route_config: dict, route_name: str, event_type: str, delivery_id: str,
@@ -352,59 +270,56 @@ async def queue_cron_event(adapter, route_config: dict, route_name: str, event_t
     job_ref = str(route_config["cron_job"])
     key = batch_key(profile, job_ref)
     event = QueuedEvent(delivery_id, route_name, event_type, prompt, render)
+    with adapter._profile_scope(profile):
+        home = get_hermes_home()
+    try:  # before it is queued: a run that starts at once must find it saved
+        await asyncio.to_thread(store.save, home, key, [event])
+    except OSError:
+        logger.exception("[webhook] Could not save batched event %s for route %s", delivery_id, route_name)
+        await adapter._release_deliveries(profile, route_name, (delivery_id,))
+        return web.json_response({"status": "error", "error": "Event could not be saved; retry this delivery"},
+                                 status=503)
     state = adapter._batcher.add(key, event, route_config["batch"])
     body = {"route": route_name, "cron_job": job_ref, "event": event_type, "delivery_id": delivery_id,
             "pending": state["pending"], "running": state["running"]}
     if state.get("full"):
+        await asyncio.to_thread(store.remove, home, key, [event])
         await adapter._release_deliveries(profile, route_name, (delivery_id,))
         return web.json_response({**body, "status": "error", "error": "Batch queue is full"}, status=429)
-    if state.get("queued"):
-        with adapter._profile_scope(profile):
-            home = get_hermes_home()
-        try:
-            await asyncio.to_thread(spool_record_event, home, job_ref, event)
-        except OSError:
-            logger.exception("[webhook] Could not persist batched event %s for route %s", delivery_id, route_name)
-            adapter._batcher.remove_pending_event(key, event)
-            await adapter._release_deliveries(profile, route_name, (delivery_id,))
-            return web.json_response({"status": "error", "error": "Batch persistence unavailable; retry this delivery"},
-                                     status=503)
     return web.json_response({**body, "status": "queued"}, status=202)
 
 
-async def recover_pending_cron_batches(adapter) -> int:
-    """Re-queue any persisted ``cron_job`` batch events left over from a previous gateway run."""
-    profiles_to_check: list[Optional[str]] = [None]
+async def recover_cron_batches(adapter) -> None:
+    """Hand the events a stopped or crashed gateway left behind to one run per job, once this gateway has
+    finished starting (a run before that has no live platform to deliver to)."""
+    while (started := startup_verdict(adapter.gateway_runner)) is not True:
+        if started is False:
+            return
+        await asyncio.sleep(_GATEWAY_POLL_SECONDS)
     with adapter._profile_scope(None):
-        default_home = get_hermes_home()
-    profiles_dir = Path(default_home) / "profiles"
-    if profiles_dir.is_dir():
-        for child in sorted(profiles_dir.iterdir()):
-            if child.is_dir():
-                profiles_to_check.append(child.name)
-    for route in adapter._routes.values():
-        if isinstance(route, dict) and isinstance(route.get("profile"), str) and route["profile"] not in profiles_to_check:
-            profiles_to_check.append(route["profile"])
+        homes = [("", get_hermes_home())]
+    if getattr(getattr(adapter.gateway_runner, "config", None), "multiplex_profiles", False):
+        from hermes_cli.profiles import profiles_to_serve
+        homes += [served for served in profiles_to_serve(multiplex=True) if served[1] != homes[0][1]]
+    await asyncio.gather(*(_recover_home(adapter, profile, home) for profile, home in homes))
 
-    seen_homes: set[Path] = set()
-    recovered_count = 0
-    for profile in profiles_to_check:
-        with adapter._profile_scope(profile):
-            home = get_hermes_home().resolve()
-        if home in seen_homes:
-            continue
-        seen_homes.add(home)
-        spooled = await asyncio.to_thread(spool_load_all, home)
-        for job_ref, events in spooled.items():
-            key = batch_key(profile, job_ref)
-            for event in events:
-                route_cfg = adapter._routes.get(event.route_name, {})
-                settings = route_cfg.get("batch") if isinstance(route_cfg, dict) else None
-                adapter._batcher.add(key, event, settings if isinstance(settings, dict) else {})
-                recovered_count += 1
-    if recovered_count:
-        logger.info("[webhook] Recovered %d pending/interrupted cron batch event(s) from disk", recovered_count)
-    return recovered_count
+
+async def _recover_home(adapter, profile: str, home: Path) -> None:
+    """Wait until cron settled the runs the last gateway left open: a job stays paused until then, and
+    would refuse the events."""
+    unsettled = set((home / "cron" / "admissions").glob("*.json"))
+    deadline = time.monotonic() + _CRON_SETTLE_SECONDS
+    while any(path.exists() for path in unsettled) and time.monotonic() < deadline:
+        await asyncio.sleep(_GATEWAY_POLL_SECONDS)
+    for (saved_profile, job_ref), rows in (await asyncio.to_thread(store.take_left_behind, home)).items():
+        key = batch_key(profile or saved_profile, job_ref)
+        for row in rows:
+            event = QueuedEvent(**row)
+            event.render = lambda limit, e=event: spill_injected(
+                e.prompt, source=f"webhook event {e.delivery_id}", limit=limit)
+            adapter._batcher.add(key, event, {"max_events": sys.maxsize})  # already accepted: never refused
+        logger.info("[webhook] batch recovered job=%s profile=%s events=%d", job_ref, key[0] or "default", len(rows))
+        adapter._batcher.flush(key)
 
 
 async def handle_batch_control(adapter, request):

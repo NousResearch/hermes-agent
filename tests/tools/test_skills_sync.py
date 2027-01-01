@@ -11,6 +11,7 @@ from unittest.mock import patch
 from tools.skills_sync import (
     _get_bundled_dir,
     _read_manifest,
+    read_reference_inventory,
     read_skill_name,
     _write_manifest,
     _discover_bundled_skills,
@@ -412,6 +413,253 @@ class TestSyncSkills:
         stack.enter_context(patch("tools.skills_sync.SKILLS_DIR", skills_dir))
         stack.enter_context(patch("tools.skills_sync.MANIFEST_FILE", manifest_file))
         return stack
+
+    def _write_skill(self, directory, name, author, body="body", include_name=True):
+        """Write a minimal SKILL.md with frontmatter (omitted field when None)."""
+        directory.mkdir(parents=True, exist_ok=True)
+        name_line = f"name: {name}\n" if include_name else ""
+        author_line = f"author: {author}\n" if author else ""
+        (directory / "SKILL.md").write_text(
+            f"---\n{name_line}{author_line}---\n{body}\n", encoding="utf-8")
+
+    def _shared_body(self, extra=""):
+        """Twelve shared lines, optionally plus one changed line (old vs current revision)."""
+        lines = [f"- shared step {i}: follow the common procedure" for i in range(12)]
+        if extra:
+            lines.append(extra)
+        return "\n".join(lines)
+
+    def test_restored_bundled_revision_records_provenance(self, tmp_path):
+        """A backup restore brings an older bundled revision without the manifest entry.
+        Explicit matching name+author plus shared body content re-establish provenance
+        without touching the local copy."""
+        bundled = tmp_path / "bundled_skills"
+        self._write_skill(bundled / "category" / "restored", "restored", "Hermes Agent",
+                          self._shared_body("- new revision step"))
+        (bundled / "category" / "restored" / "references").mkdir()
+        (bundled / "category" / "restored" / "references" / "guide.md").write_text("guide\n", encoding="utf-8")
+        skills_dir = tmp_path / "user_skills"
+        manifest_file = skills_dir / ".bundled_manifest"
+        self._write_skill(skills_dir / "category" / "restored", "restored", "Hermes Agent",
+                          self._shared_body("- older revision step"))
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            result = sync_skills(quiet=True)
+            manifest = _read_manifest()
+            inventory = read_reference_inventory(manifest_file)
+
+        assert result["baselined"] == ["restored"]
+        assert manifest["restored"] == dir_hash(bundled / "category" / "restored")
+        # Provenance only: the user's bytes survive untouched.
+        assert "older revision step" in (skills_dir / "category" / "restored" / "SKILL.md").read_text(encoding="utf-8")
+        # Current main's reference inventory still records the exact baseline.
+        assert inventory["restored"]["hash"] == manifest["restored"]
+        assert "references/guide.md" in inventory["restored"]["paths"]
+
+    def test_same_named_local_fork_with_shipped_header_stays_local(self, tmp_path):
+        """A customized fork retaining the shipped name+author is not an upstream revision:
+        header text alone must not claim bundled ownership."""
+        bundled = tmp_path / "bundled_skills"
+        self._write_skill(bundled / "category" / "github", "github", "Hermes Agent", self._shared_body())
+        skills_dir = tmp_path / "user_skills"
+        manifest_file = skills_dir / ".bundled_manifest"
+        fork_body = "\n".join(f"- my own fork step {i}" for i in range(12))
+        self._write_skill(skills_dir / "category" / "github", "github", "Hermes Agent", fork_body)
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            result = sync_skills(quiet=True)
+            manifest = _read_manifest()
+
+        assert result["baselined"] == []
+        assert "github" not in manifest
+        assert "my own fork step 0" in (skills_dir / "category" / "github" / "SKILL.md").read_text(encoding="utf-8")
+
+    def test_same_named_skill_by_another_author_stays_local(self, tmp_path):
+        """Same name and body, different author = the user's own skill; never record provenance."""
+        bundled = tmp_path / "bundled_skills"
+        self._write_skill(bundled / "category" / "github", "github", "Hermes Agent", self._shared_body())
+        skills_dir = tmp_path / "user_skills"
+        manifest_file = skills_dir / ".bundled_manifest"
+        self._write_skill(skills_dir / "category" / "github", "github", "Mashie", self._shared_body())
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            result = sync_skills(quiet=True)
+            manifest = _read_manifest()
+
+        assert result["baselined"] == []
+        assert "github" not in manifest
+
+    def test_same_named_skill_without_author_stays_local(self, tmp_path):
+        """No author on the local copy is not enough evidence to claim bundled provenance."""
+        bundled = tmp_path / "bundled_skills"
+        self._write_skill(bundled / "category" / "github", "github", "Hermes Agent", self._shared_body())
+        skills_dir = tmp_path / "user_skills"
+        manifest_file = skills_dir / ".bundled_manifest"
+        self._write_skill(skills_dir / "category" / "github", "github", None, self._shared_body())
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            result = sync_skills(quiet=True)
+            manifest = _read_manifest()
+
+        assert result["baselined"] == []
+        assert "github" not in manifest
+
+    def test_same_named_skill_with_missing_name_stays_local(self, tmp_path):
+        """A missing local frontmatter name never falls back to the directory name as evidence."""
+        bundled = tmp_path / "bundled_skills"
+        self._write_skill(bundled / "category" / "github", "github", "Hermes Agent", self._shared_body())
+        skills_dir = tmp_path / "user_skills"
+        manifest_file = skills_dir / ".bundled_manifest"
+        self._write_skill(skills_dir / "category" / "github", "github", "Hermes Agent", self._shared_body(),
+                          include_name=False)
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            result = sync_skills(quiet=True)
+            manifest = _read_manifest()
+
+        assert result["baselined"] == []
+        assert "github" not in manifest
+
+    def test_baselined_revision_is_retained_after_upstream_change(self, tmp_path):
+        """Once the restored revision is baselined against the shipped hash, a later upstream
+        change sees a hash mismatch and keeps the local copy as user-modified."""
+        bundled = tmp_path / "bundled_skills"
+        self._write_skill(bundled / "category" / "restored", "restored", "Hermes Agent",
+                          self._shared_body("- revision 2 step"))
+        skills_dir = tmp_path / "user_skills"
+        manifest_file = skills_dir / ".bundled_manifest"
+        self._write_skill(skills_dir / "category" / "restored", "restored", "Hermes Agent",
+                          self._shared_body("- revision 1 step"))
+        origin_hash = dir_hash(bundled / "category" / "restored")
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            first = sync_skills(quiet=True)
+            assert first["baselined"] == ["restored"]
+            # Upstream ships revision 3.
+            self._write_skill(bundled / "category" / "restored", "restored", "Hermes Agent",
+                              self._shared_body("- revision 3 step"))
+            second = sync_skills(quiet=True)
+            manifest = _read_manifest()
+
+        assert "restored" in second["user_modified"]
+        assert "restored" not in second["updated"]
+        assert manifest["restored"] == origin_hash
+        assert "revision 1 step" in (skills_dir / "category" / "restored" / "SKILL.md").read_text(encoding="utf-8")
+
+    def test_opted_out_profile_backfills_provenance_without_seeding(self, tmp_path):
+        """An opted-out profile never runs the seeding loop. Bundled copies already on disk
+        must still get their provenance recorded, and nothing may be copied or overwritten."""
+        bundled = tmp_path / "bundled_skills"
+        self._write_skill(bundled / "hermes-agent", "hermes-agent", "Hermes Agent", self._shared_body("- upstream essential"))
+        self._write_skill(bundled / "category" / "github", "github", "Hermes Agent",
+                          self._shared_body("- new revision step"))
+        skills_dir = tmp_path / "user_skills"
+        manifest_file = skills_dir / ".bundled_manifest"
+        self._write_skill(skills_dir / "hermes-agent", "hermes-agent", "Hermes Agent",
+                          self._shared_body("- my local edits"))
+        self._write_skill(skills_dir / "category" / "github", "github", "Hermes Agent",
+                          self._shared_body("- older revision step"))
+        (tmp_path / ".no-bundled-skills").write_text("opted out\n", encoding="utf-8")
+
+        with self._patches(bundled, skills_dir, manifest_file), \
+                patch("tools.skills_sync._hermes_home", return_value=tmp_path):
+            result = sync_skills(quiet=True)
+            manifest = _read_manifest()
+            inventory = read_reference_inventory(manifest_file)
+
+        assert result["skipped_opt_out"] is True
+        assert "github" in result["baselined"]
+        assert "github" in manifest
+        assert inventory["github"]["hash"] == manifest["github"]
+        # Nothing was seeded or overwritten.
+        assert "my local edits" in (skills_dir / "hermes-agent" / "SKILL.md").read_text(encoding="utf-8")
+        assert "older revision step" in (skills_dir / "category" / "github" / "SKILL.md").read_text(encoding="utf-8")
+
+    def test_pristine_authorless_opted_out_copy_is_recovered(self, tmp_path):
+        """The opted-out path accepts an exact package hash even without an author, matching
+        normal seeding's exact-content recovery."""
+        bundled = tmp_path / "bundled_skills"
+        self._write_skill(bundled / "category" / "pristine", "pristine", None, self._shared_body())
+        skills_dir = tmp_path / "user_skills"
+        manifest_file = skills_dir / ".bundled_manifest"
+        self._write_skill(skills_dir / "category" / "pristine", "pristine", None, self._shared_body())
+        (tmp_path / ".no-bundled-skills").write_text("opted out\n", encoding="utf-8")
+
+        with self._patches(bundled, skills_dir, manifest_file), \
+                patch("tools.skills_sync._hermes_home", return_value=tmp_path):
+            result = sync_skills(quiet=True)
+            manifest = _read_manifest()
+
+        assert result["skipped_opt_out"] is True
+        assert result["baselined"] == ["pristine"]
+        assert manifest["pristine"] == dir_hash(bundled / "category" / "pristine")
+
+    @pytest.mark.parametrize("opted_out", [False, True])
+    def test_hub_owned_destination_is_not_baselined(self, tmp_path, opted_out):
+        """The Skills Hub lock owns its install path; bundled recovery must not claim it."""
+        bundled = tmp_path / "bundled_skills"
+        self._write_skill(bundled / "category" / "github", "github", "Hermes Agent",
+                          self._shared_body("- new revision step"))
+        skills_dir = tmp_path / "user_skills"
+        manifest_file = skills_dir / ".bundled_manifest"
+        self._write_skill(skills_dir / "category" / "github", "github", "Hermes Agent",
+                          self._shared_body("- older revision step"))
+        hub = skills_dir / ".hub"
+        hub.mkdir(parents=True)
+        (hub / "lock.json").write_text(
+            json.dumps({"version": 1, "installed": {"github": {"install_path": "category/github"}}}),
+            encoding="utf-8")
+        if opted_out:
+            (tmp_path / ".no-bundled-skills").write_text("opted out\n", encoding="utf-8")
+
+        with self._patches(bundled, skills_dir, manifest_file), \
+                patch("tools.skills_sync._hermes_home", return_value=tmp_path):
+            result = sync_skills(quiet=True)
+            manifest = _read_manifest()
+
+        assert result["baselined"] == []
+        assert "github" not in manifest
+
+    def test_recovered_provenance_hides_from_unmanaged_and_blocks_adoption(self, tmp_path):
+        """Drive the actual skill_usage listings/adoption guards after recovery."""
+        bundled = tmp_path / "bundled_skills"
+        self._write_skill(bundled / "category" / "restored", "restored", "Hermes Agent",
+                          self._shared_body("- new revision step"))
+        skills_dir = tmp_path / "user_skills"
+        manifest_file = skills_dir / ".bundled_manifest"
+        self._write_skill(skills_dir / "category" / "restored", "restored", "Hermes Agent",
+                          self._shared_body("- older revision step"))
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            sync_skills(quiet=True)
+
+        from tools import skill_usage
+        with patch.object(skill_usage, "_skills_dir", return_value=skills_dir):
+            assert "restored" not in skill_usage.list_unmanaged_skill_names()
+            assert "restored" not in [r["name"] for r in skill_usage.unmanaged_report()]
+            assert skill_usage.provenance("restored") == "bundled"
+            ok, message = skill_usage.adopt_skill("restored")
+        assert not ok
+        assert "bundled" in message
+
+    def test_local_fork_stays_unmanaged_and_adoptable(self, tmp_path):
+        """A same-named local fork that kept the shipped header still lists as unmanaged
+        and remains explicitly adoptable."""
+        bundled = tmp_path / "bundled_skills"
+        self._write_skill(bundled / "category" / "github", "github", "Hermes Agent", self._shared_body())
+        skills_dir = tmp_path / "user_skills"
+        manifest_file = skills_dir / ".bundled_manifest"
+        fork_body = "\n".join(f"- my own fork step {i}" for i in range(12))
+        self._write_skill(skills_dir / "category" / "github", "github", "Hermes Agent", fork_body)
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            sync_skills(quiet=True)
+
+        from tools import skill_usage
+        with patch.object(skill_usage, "_skills_dir", return_value=skills_dir):
+            assert "github" in skill_usage.list_unmanaged_skill_names()
+            ok, _message = skill_usage.adopt_skill("github")
+        assert ok is True
 
     def test_suppressed_builtin_not_reseeded(self, tmp_path):
         """A curator-pruned built-in in the suppression list must NOT be

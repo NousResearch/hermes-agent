@@ -710,6 +710,8 @@ def _print_bundled_skills_sync_report() -> None:
         print(f"  + {len(result['copied'])} new: {', '.join(result['copied'])}")
     if result.get("updated"):
         print(f"  ↑ {len(result['updated'])} updated: {', '.join(result['updated'])}")
+    if result.get("baselined"):
+        print(f"  ✓ {len(result['baselined'])} provenance recorded: {', '.join(result['baselined'])}")
     if result.get("user_modified"):
         print(f"  ~ {len(result['user_modified'])} user-modified (kept)")
         print("    → see them: hermes skills list-modified  (diff/reset to resume updates)")
@@ -717,7 +719,7 @@ def _print_bundled_skills_sync_report() -> None:
         print(f"  − {len(result['cleaned'])} removed from manifest")
     if result.get("relocated"):
         print(f"  → {len(result['relocated'])} moved to new upstream paths: {', '.join(result['relocated'])}")
-    if not result["copied"] and not result.get("updated"):
+    if not result["copied"] and not result.get("updated") and not result.get("baselined"):
         print("  ✓ Skills are up to date")
 
 
@@ -1112,15 +1114,16 @@ def _sweep_bytecode_after_update(branch: str) -> None:
 
 
 def _profile_skill_sync_status(r) -> str:
-    if r and r.get("skipped_opt_out"):
-        return "opted out (--no-skills)"
     if not r:
         return "sync failed"
     parts = []
-    for key, fmt in (("copied", "+{} new"), ("updated", "↑{} updated"), ("user_modified", "~{} user-modified")):
+    for key, fmt in (("copied", "+{} new"), ("updated", "↑{} updated"), ("baselined", "✓{} recorded"),
+                     ("user_modified", "~{} user-modified")):
         count = len(r.get(key, []))
         if count:
             parts.append(fmt.format(count))
+    if r.get("skipped_opt_out"):
+        return f"opted out (--no-skills) — {', '.join(parts)}" if parts else "opted out (--no-skills)"
     return ", ".join(parts) if parts else "up to date"
 
 

@@ -27,7 +27,7 @@ for _stream in (sys.stdout, sys.stderr):
         with suppress(ValueError, TypeError):
             _reconfigure(encoding="utf-8", errors="replace")
 from hermes_constants import get_bundled_skills_dir, get_hermes_home, get_optional_skills_dir
-from agent.skill_utils import ESSENTIAL_SKILLS, is_excluded_skill_path, iter_installed_skill_mds
+from agent.skill_utils import ESSENTIAL_SKILLS, is_excluded_skill_path, iter_installed_skill_mds, parse_frontmatter
 from tools.skill_usage import read_skill_name
 from tools.skills_sync_optional import (
     _backfill_optional_provenance, _ignore_runtime_cache, _is_runtime_cache, _read_hub_install_paths,
@@ -296,6 +296,89 @@ def local_reference_additions(directory: Path, source: Path, origin_hash: str,
         return None
 
 
+def _read_skill_document(skill_md: Path) -> Optional[tuple[dict, str]]:
+    """Best-effort ``(frontmatter, body)`` for one SKILL.md; None when unreadable."""
+    try:
+        meta, body = parse_frontmatter(skill_md.read_text(encoding="utf-8-sig", errors="replace"))
+        return (meta if isinstance(meta, dict) else {}), (body or "")
+    except Exception:  # attribution is cosmetic, never fatal
+        return None
+
+
+def _content_lines(body: str) -> set[str]:
+    """Non-empty, stripped body lines used as the content-overlap fingerprint."""
+    return {line.strip() for line in body.splitlines() if line.strip()}
+
+
+# A differing copy is only treated as an older/newer bundled revision when it shares
+# substantial SKILL.md content with the current bundle. Header-only agreement (name +
+# author) is not ownership evidence: a local fork can retain the shipped frontmatter.
+_BUNDLED_BODY_MIN_SHARED_LINES = 10
+_BUNDLED_BODY_MIN_OVERLAP = 0.5
+
+
+def _same_bundled_revision(dest: Path, src: Path, skill_name: str) -> bool:
+    """True when a *differing* local copy is a recognisable revision of the shipped skill.
+
+    Requires explicit matching frontmatter names in both copies (never the directory-name
+    fallback), a non-empty shipped author matched exactly, and substantial SKILL.md body
+    overlap (at least half of each side's non-empty lines, with ten lines shared). A restored
+    profile can hold an older bundled revision; a same-named local fork that merely kept the
+    shipped header fails the content check and stays local.
+    """
+    local_md, shipped_md = dest / "SKILL.md", src / "SKILL.md"
+    if not local_md.is_file() or not shipped_md.is_file():
+        return False
+    local_doc, shipped_doc = _read_skill_document(local_md), _read_skill_document(shipped_md)
+    if local_doc is None or shipped_doc is None:
+        return False
+    local_meta, local_body = local_doc
+    shipped_meta, shipped_body = shipped_doc
+    local_name = str(local_meta.get("name") or "").strip()
+    shipped_name = str(shipped_meta.get("name") or "").strip()
+    if not local_name or local_name != shipped_name or local_name != skill_name:
+        return False
+    author = str(shipped_meta.get("author") or "").strip()
+    if not author or str(local_meta.get("author") or "").strip() != author:
+        return False
+    local_lines, shipped_lines = _content_lines(local_body), _content_lines(shipped_body)
+    if not local_lines or not shipped_lines:
+        return False
+    shared = local_lines & shipped_lines
+    return (
+        len(shared) >= _BUNDLED_BODY_MIN_SHARED_LINES
+        and len(shared) / len(local_lines) >= _BUNDLED_BODY_MIN_OVERLAP
+        and len(shared) / len(shipped_lines) >= _BUNDLED_BODY_MIN_OVERLAP
+    )
+
+
+def _is_hub_owned(st: "_SyncState", dest: Path) -> bool:
+    """Whether *dest*'s skills-relative path belongs to the Skills Hub lock."""
+    try:
+        rel = _rel_skills_posix(dest)
+    except ValueError:
+        return False
+    if st.hub_paths is None:
+        st.hub_paths = _read_hub_install_paths()
+    return rel in st.hub_paths
+
+
+def _recover_existing_bundled_provenance(
+    st: "_SyncState", skill_name: str, skill_src: Path, dest: Path, bundled_hash: str
+) -> bool:
+    """True when an untracked existing *dest* may be recorded as the bundled skill.
+
+    Exact package content is accepted even without frontmatter (a pristine copy whose manifest
+    entry was lost); a differing copy must prove it is a revision of the same shipped skill.
+    Hub-owned install paths are never claimed.
+    """
+    if _is_hub_owned(st, dest):
+        return False
+    if dir_hash(dest) == bundled_hash:
+        return True
+    return _same_bundled_revision(dest, skill_src, skill_name)
+
+
 def _move_dir(src: Path, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(src), str(dest))
@@ -363,9 +446,10 @@ class _SyncState:
     user_modified: list[str] = field(default_factory=list)
     suppressed: list[str] = field(default_factory=list)
     relocated: list[str] = field(default_factory=list)
+    baselined: list[str] = field(default_factory=list)  # provenance recorded without touching files
     shadowed_by_external: list[str] = field(default_factory=list)
     active_index: Optional[dict[str, list[Path]]] = None  # rename-recovery indexes are expensive on
-    hub_paths: set[str] = field(default_factory=set)  # bind mounts: built lazily, only when needed
+    hub_paths: Optional[set[str]] = None  # bind mounts: built lazily, only when needed
 
     def say(self, msg: str) -> None:
         if not self.quiet:
@@ -401,11 +485,16 @@ def _install_new_skill(st: _SyncState, skill_name: str, skill_src: Path, dest: P
     """Handle a skill never offered before (not in manifest)."""
     try:
         if dest.exists():
-            # Never overwrite a same-named user skill. Baseline the manifest only when
-            # byte-identical: a differing copy's bundled_hash reads as "user-modified" forever.
+            # Never overwrite a same-named user skill. Record provenance only when the copy is
+            # provably ours — byte-identical, or a recognisable revision of the shipped skill
+            # (restored profile: files restored, manifest entry lost).
             st.skipped += 1
-            if dir_hash(dest) == bundled_hash:
+            if _recover_existing_bundled_provenance(st, skill_name, skill_src, dest, bundled_hash):
+                # Provenance only: a differing copy still reads as user-modified against the
+                # recorded origin hash, so later updates keep their hands off it.
                 st.manifest[skill_name] = bundled_hash
+                st.baselined.append(skill_name)
+                st.say(f"  ✓ {skill_name} (recorded as bundled; local copy kept)")
             else:
                 st.say(
                     f"  ⚠ {skill_name}: bundled version shipped but you already have a local skill "
@@ -453,6 +542,31 @@ def _replace_skill_dir(skill_src: Path, dest: Path, local_references=()) -> None
         _rmtree_writable(backup)
     except OSError:
         logger.debug("Could not remove backup %s", backup, exc_info=True)
+
+
+def _backfill_existing_provenance(st: _SyncState, bundled_dir: Path, bundled_skills: list[tuple[str, Path]],
+                                  external_index: set[str], suppressed: set[str]) -> None:
+    """Record provenance for bundled copies already on disk when seeding is off.
+
+    An opted-out profile (``.no-bundled-skills``) never runs the seeding loop, so a copy
+    restored from backup would otherwise keep no provenance forever. This pass records the
+    manifest entry only - nothing is copied, updated or deleted.
+    """
+    for skill_name, skill_src in bundled_skills:
+        if skill_name in st.manifest or skill_name in external_index or skill_name in suppressed:
+            continue
+        dest = _compute_relative_dest(skill_src, bundled_dir)
+        if not dest.exists():
+            continue
+        bundled_hash = dir_hash(skill_src)
+        if _recover_existing_bundled_provenance(st, skill_name, skill_src, dest, bundled_hash):
+            st.manifest[skill_name] = bundled_hash
+            st.baselined.append(skill_name)
+            st.reference_inventory[skill_name] = {
+                "hash": bundled_hash,
+                "paths": sorted(p.as_posix() for p in reference_paths(skill_src)),
+            }
+            st.say(f"  ✓ {skill_name} (recorded as bundled; local copy kept)")
 
 
 def _update_existing_skill(st: _SyncState, skill_name: str, skill_src: Path, dest: Path, bundled_hash: str) -> None:
@@ -506,12 +620,13 @@ def sync_skills(quiet: bool = False) -> dict:
         print("  (profile opted out of bundled skills via .no-bundled-skills — seeding essential skills only)")
     bundled_dir = _get_bundled_dir()
     if not bundled_dir.exists():
-        return {"copied": [], "updated": [], "skipped": 0, "user_modified": [], "cleaned": [],
+        return {"copied": [], "updated": [], "skipped": 0, "user_modified": [], "baselined": [], "cleaned": [],
                 "suppressed": [], "total_bundled": 0, "optional_provenance_backfilled": []}
     _skills_dir().mkdir(parents=True, exist_ok=True)
-    bundled_skills = _discover_bundled_skills(bundled_dir)
+    all_bundled = _discover_bundled_skills(bundled_dir)
+    bundled_skills = all_bundled
     if essential_only:
-        bundled_skills = [(name, src) for name, src in bundled_skills if name in ESSENTIAL_SKILLS]
+        bundled_skills = [(name, src) for name, src in all_bundled if name in ESSENTIAL_SKILLS]
     suppressed = _read_suppressed_names()
     external_index = _build_external_skill_index()
     st = _SyncState(
@@ -549,6 +664,10 @@ def sync_skills(quiet: bool = False) -> dict:
                 "hash": bundled_hash,
                 "paths": sorted(p.as_posix() for p in reference_paths(skill_src)),
             }
+    if essential_only:
+        # Opted-out profiles still carry bundled copies from before the opt-out (or from a
+        # restore); record their provenance without seeding anything.
+        _backfill_existing_provenance(st, bundled_dir, all_bundled, external_index, suppressed)
     # Clean manifest entries for skills removed upstream once no copy is left. A dropped built-in still
     # on disk (active or archived) keeps its entry: it is the only provenance record, and without it the
     # copy reads as agent-authored ("Learned", editable) (#95415). Skipped when opted out: bundled_skills
@@ -572,6 +691,7 @@ def sync_skills(quiet: bool = False) -> dict:
     _write_manifest(st.manifest)
     return {
         "copied": st.copied, "updated": st.updated, "skipped": st.skipped, "user_modified": st.user_modified,
+        "baselined": st.baselined,
         "cleaned": cleaned, "suppressed": st.suppressed, "relocated": st.relocated,
         "total_bundled": len(bundled_skills),
         "optional_provenance_backfilled": _backfill_optional_provenance(quiet=quiet),
@@ -609,6 +729,8 @@ if __name__ == "__main__":
     print("Syncing bundled skills into ~/.hermes/skills/ ...")
     result = sync_skills(quiet=False)
     parts = [f"{len(result['copied'])} new", f"{len(result['updated'])} updated", f"{result['skipped']} unchanged"]
+    if result.get("baselined"):
+        parts.append(f"{len(result['baselined'])} provenance recorded")
     if names := result["user_modified"]:
         shown = ", ".join(names[:5]) + (f", +{len(names) - 5} more" if len(names) > 5 else "")
         parts.append(f"{len(names)} user-modified (kept): {shown}")

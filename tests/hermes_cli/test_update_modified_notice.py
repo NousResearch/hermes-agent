@@ -4,6 +4,36 @@ from tools import skills_sync
 from hermes_cli.update_cmd_maint import _print_bundled_skills_sync_report
 
 
+def test_bundled_sync_report_shows_recovered_provenance(monkeypatch, capsys):
+    from hermes_cli import update_cmd_maint as maint
+
+    monkeypatch.setattr(
+        skills_sync,
+        "sync_skills",
+        lambda quiet=True: {
+            "copied": [],
+            "updated": [],
+            "baselined": ["restored"],
+            "user_modified": [],
+            "cleaned": [],
+            "relocated": [],
+        },
+    )
+    maint._print_bundled_skills_sync_report()
+    out = capsys.readouterr().out
+    assert "1 provenance recorded: restored" in out
+    assert "Skills are up to date" not in out
+
+
+def test_profile_sync_status_reports_recoveries_for_opted_out_profiles():
+    from hermes_cli.update_cmd_maint import _profile_skill_sync_status
+
+    status = _profile_skill_sync_status({"skipped_opt_out": True, "baselined": ["restored"]})
+    assert status == "opted out (--no-skills) — ✓1 recorded"
+    assert _profile_skill_sync_status({"skipped_opt_out": True, "baselined": []}) == "opted out (--no-skills)"
+    assert "✓1 recorded" in _profile_skill_sync_status({"baselined": ["restored"]})
+
+
 def test_kept_skill_edits_have_an_actionable_update_report(tmp_path, monkeypatch, capsys):
     bundled = tmp_path / "bundled"
     source = bundled / "example/SKILL.md"

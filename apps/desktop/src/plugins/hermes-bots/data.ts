@@ -1491,6 +1491,29 @@ export function claimDefaultHandles<T extends Partial<RosterRow>>(rows: T[]): T[
   )
 }
 
+// Letters with no NFD decomposition that still have a plain ASCII spelling.
+const NON_DECOMPOSING_LETTERS: Record<string, string> = {
+  æ: 'ae',
+  ß: 'ss',
+  ð: 'd',
+  đ: 'd',
+  ł: 'l',
+  ø: 'o',
+  œ: 'oe',
+  þ: 'th',
+  ı: 'i'
+}
+
+/** Fold diacritics to their ASCII base letters ("Gözcü" → "gozcu",
+ *  "Café" → "cafe") so a friendly name's mention form keeps its letters
+ *  instead of turning each accented one into a dash. */
+function foldMentionName(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[æßðđłøœþı]/g, letter => NON_DECOMPOSING_LETTERS[letter] || letter)
+}
+
 /** Taggable @-forms derived from a bot's friendly names — the core profile
  *  display name (`hermes profile rename`) and the Bot Mode title. Free text
  *  reduces to the mention charset two ways: slugified ("Research Buddy" →
@@ -1506,10 +1529,15 @@ export function mentionNameForms(value: null | string | undefined): string[] {
     return []
   }
 
-  const slug = name.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
-  const collapsed = name.replace(/[^a-z0-9_-]+/g, '')
+  const folded = foldMentionName(name)
+  const slug = folded.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+  const collapsed = folded.replace(/[^a-z0-9_-]+/g, '')
+  // Mentions typed before folding existed ("@g-zc", "@gzc" for "Gözcü")
+  // keep resolving; the picker inserts the folded slug, which comes first.
+  const legacySlug = name.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+  const legacyCollapsed = name.replace(/[^a-z0-9_-]+/g, '')
 
-  return [...new Set([slug, collapsed])].filter(
+  return [...new Set([slug, collapsed, legacySlug, legacyCollapsed])].filter(
     form => /^[a-z0-9][a-z0-9_-]*$/.test(form) && !['all', 'everyone', 'user', 'default', 'hermes'].includes(form)
   )
 }

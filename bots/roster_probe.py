@@ -16,6 +16,7 @@ import json
 import os
 import re
 import threading
+import unicodedata
 from collections.abc import Collection
 from pathlib import Path
 
@@ -196,14 +197,37 @@ def _display_name(name: str, profile_dir: Path, names: Collection[str]) -> str:
 _RESERVED_ALIASES = frozenset({"all", "everyone", "user", "default", "hermes"})
 
 
+# Letters with no NFD decomposition that still have a plain ASCII spelling.
+_NON_DECOMPOSING_LETTERS = {
+    ord("æ"): "ae", ord("ß"): "ss", ord("ð"): "d", ord("đ"): "d",
+    ord("ł"): "l", ord("ø"): "o", ord("œ"): "oe", ord("þ"): "th",
+    ord("ı"): "i",
+}
+
+
+def _fold_mention_name(name: str) -> str:
+    """Fold diacritics to their ASCII base letters ("Gözcü" → "gozcu"),
+    mirroring the Desktop's ``foldMentionName``."""
+    decomposed = unicodedata.normalize("NFD", name)
+    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return stripped.translate(_NON_DECOMPOSING_LETTERS)
+
+
 def alias_forms(value: str) -> set[str]:
     """Lower-cased mention forms of a friendly name, mirroring the Desktop's
     ``mentionNameForms``: slugified (``"Dr. Foo"`` → ``dr-foo``, what autocomplete inserts)
-    and collapsed (``drfoo``). Reserved tokens and empty forms are dropped."""
+    and collapsed (``drfoo``), with diacritics folded to ASCII ("Gözcü" →
+    ``gozcu``). The pre-fold dashed/collapsed forms stay as aliases so older
+    mentions keep resolving. Reserved tokens and empty forms are dropped."""
     name = str(value or "").strip().lower()
-    slug = re.sub(r"[^a-z0-9_-]+", "-", name).strip("-")
-    collapsed = re.sub(r"[^a-z0-9_-]+", "", name)
-    return {f for f in (slug, collapsed)
+    folded = _fold_mention_name(name)
+    forms = (
+        re.sub(r"[^a-z0-9_-]+", "-", folded).strip("-"),
+        re.sub(r"[^a-z0-9_-]+", "", folded),
+        re.sub(r"[^a-z0-9_-]+", "-", name).strip("-"),
+        re.sub(r"[^a-z0-9_-]+", "", name),
+    )
+    return {f for f in forms
             if f and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", f) and f not in _RESERVED_ALIASES}
 
 

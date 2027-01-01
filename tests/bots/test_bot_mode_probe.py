@@ -428,3 +428,14 @@ def test_roster_resolves_default_to_root_home_over_stray_directory(tmp_path):
     assert homes["researcher"] == home / "profiles" / "researcher"
     names = [name for name, _ in roster]
     assert names.count("default") == 1
+
+
+def test_alias_forms_fold_diacritics_and_keep_legacy_forms():
+    forms = bot_mode_probe.alias_forms("Gözcü")
+    assert "gozcu" in forms
+    assert "g-zc" in forms  # pre-fold dashed form still resolves
+    assert "gzc" in forms  # pre-fold collapsed form still resolves
+    assert "cafe-bot" in bot_mode_probe.alias_forms("Café Bot")
+    assert "sirket-takibi" in bot_mode_probe.alias_forms("Şirket Takibi")
+    assert "isler" in bot_mode_probe.alias_forms("İşler")
+    assert bot_mode_probe.alias_forms("Hermès") == set()  # reserved after folding

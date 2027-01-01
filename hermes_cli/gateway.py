@@ -2908,7 +2908,7 @@ def _build_service_path_dirs(project_root: Path | None = None) -> list[str]:
     # Python and dependency executable paths are selected at boot, not persisted.
 
     hermes_home = get_hermes_home()
-    extras = (project_root / "node_modules" / ".bin", hermes_home / "node" / "bin", hermes_home / "node_modules" / ".bin")
+    extras = (project_root / "node_modules" / ".bin", hermes_home / "node_modules" / ".bin")  # retired node/bin: PM owns the runtime; the no-PM fallback in _append_node_dir_for_service is the only legacy source (#126934)
     for extra in extras:
         if _is_dir(extra):
             candidates.append(str(extra))

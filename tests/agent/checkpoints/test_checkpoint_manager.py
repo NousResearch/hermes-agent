@@ -1095,6 +1095,87 @@ class TestWarmTakeReusesProvenFacts:
         assert (work_dir / "main.py").read_text() == "print('hello')\n"
 
 
+VANISHED_DURING_ADD = (
+    "fatal: unable to stat 'claude-directsdk-roldywqs/inert_mcp.py':"
+    " No such file or directory")
+
+
+def _scripted_adds(monkeypatch, failures, before_first=None):
+    """Fail the take's first ``len(failures)`` ``git add`` calls; later ones run real git."""
+    import agent.checkpoints.manager as cm
+
+    real = cm._run_git
+    calls: list[list[str]] = []
+
+    def spy(args, *a, **kw):
+        if args and args[0] == "add":
+            calls.append(list(args))
+            if len(calls) == 1 and before_first is not None:
+                before_first()
+            if len(calls) <= len(failures):
+                return False, "", failures[len(calls) - 1]
+        return real(args, *a, **kw)
+
+    monkeypatch.setattr(cm, "_run_git", spy)
+    return calls
+
+
+class TestProviderScratchDirAndVanishingFiles:
+    """The provider's own temp dirs are never snapshotted, and losing one mid-``add`` is retried."""
+
+    def test_provider_scratch_dir_is_excluded_from_the_snapshot(self, mgr, work_dir):
+        scratch = work_dir / "claude-directsdk-roldywqs"
+        scratch.mkdir()
+        (scratch / "inert_mcp.py").write_text("inert\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "with provider scratch") is True
+        tree = _tree(work_dir)
+        assert "main.py" in tree
+        assert not any(p.startswith("claude-directsdk-") for p in tree)
+
+    def test_a_file_deleted_during_add_is_retried_once(self, mgr, work_dir, monkeypatch):
+        (work_dir / "main.py").write_text("print('two')\n")
+        calls = _scripted_adds(monkeypatch, [VANISHED_DURING_ADD])
+        assert mgr.ensure_checkpoint(str(work_dir), "vanished during add") is True
+        assert len(calls) == 2
+        assert len(mgr.list_checkpoints(str(work_dir))) == 1
+        assert "main.py" in _tree(work_dir)
+
+    def test_the_retry_rescans_a_file_that_grew_past_the_cap(
+        self, work_dir, checkpoint_base, monkeypatch,
+    ):
+        mgr = CheckpointManager(enabled=True, max_snapshots=5, max_file_size_mb=1)
+        growing = work_dir / "growing.bin"
+        growing.write_bytes(b"\0" * 1024)  # under the cap for the first scan
+        (work_dir / "main.py").write_text("print('two')\n")
+        calls = _scripted_adds(
+            monkeypatch, [VANISHED_DURING_ADD],
+            before_first=lambda: growing.write_bytes(b"\0" * (2 * 1024 * 1024)))
+        assert mgr.ensure_checkpoint(str(work_dir), "grew while add failed") is True
+        assert len(calls) == 2
+        # Attempt 1 scanned a small file, so only the rescan hands git a pathspec file.
+        assert not any(a.startswith("--pathspec-from-file=") for a in calls[0])
+        assert any(a.startswith("--pathspec-from-file=") for a in calls[1])
+        assert "growing.bin" not in _tree(work_dir)
+        assert "main.py" in _tree(work_dir)
+
+    @pytest.mark.parametrize("failure", [
+        "fatal: unable to stat 'secret': Permission denied",
+        "fatal: unable to stat 'long-name': File name too long",
+        "fatal: Unable to create 'index.lock': File exists.",
+    ])
+    def test_a_persistent_add_failure_is_not_retried(self, mgr, work_dir, monkeypatch, failure):
+        (work_dir / "main.py").write_text("print('two')\n")
+        calls = _scripted_adds(monkeypatch, [failure])
+        assert mgr.ensure_checkpoint(str(work_dir), "add failed") is False
+        assert len(calls) == 1
+
+    def test_repeated_vanishing_failures_stop_after_one_retry(self, mgr, work_dir, monkeypatch):
+        (work_dir / "main.py").write_text("print('two')\n")
+        calls = _scripted_adds(monkeypatch, [VANISHED_DURING_ADD] * 2)
+        assert mgr.ensure_checkpoint(str(work_dir), "still vanishing") is False
+        assert len(calls) == 2
+
+
 def _on_add(monkeypatch, effect):
     """Run ``effect`` once, just before the take's ``git add`` reads the worktree."""
     import agent.checkpoints.manager as cm

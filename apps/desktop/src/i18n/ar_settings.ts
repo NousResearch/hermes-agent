@@ -391,6 +391,9 @@ export const arSettings = {
       hideThreadTimelineDesc: 'إخفاء أشرطة التنقل على الحافة اليمنى لكل محادثة.',
       reasoningCollapsedTitle: 'طي التفكير افتراضيًا',
       reasoningCollapsedDesc: 'أبقِ التفكير المتدفق متاحًا دون توسيعه حتى تفتحه.',
+      turnWorkFoldTitle: 'طي الجولات المنتهية في سطر واحد',
+      turnWorkFoldDesc:
+        'عندما تنتهي الجولة، تُطوى صفوف الأدوات وما بينها من ملاحظات في سطر واحد «عمل». عطّل هذا الخيار للإبقاء على سجل العمل داخل المحادثة.',
       translucencyTitle: 'شفافية النافذة',
       translucencyDesc: 'إظهار سطح المكتب من خلال النافذة بالكامل، بما في ذلك النص.',
       translucencyGlassDesc: 'زجاج غير لامع: يظهر سطح المكتب كضبابية ناعمة بينما يبقى النص واضحًا.',
@@ -818,6 +821,10 @@ export const arSettings = {
       clear: 'مسح'
     },
     gateway: {
+      sshErrTimeout:
+        'انتهت مهلة اتصال SSH. قد يكون المضيف غير قابل للوصول أو في وضع السكون. إذا كان مفتاح SSH لديك يتطلب موافقة، فتحقّق من وجود طلب معلّق.',
+      sshErrInteractiveAuth:
+        'يتطلب Tailscale SSH تحققًا تفاعليًا في المتصفح. شغّل `ssh <host> true` في الطرفية وأكمل التحقق ثم أعد المحاولة؛ يشغّل Hermes اتصال SSH دون تفاعل.',
       sshRetryPaused: (seconds: number) => `أُوقفت إعادة المحاولة مؤقتًا لمدة ${seconds} ث.`,
       loading: 'جار تحميل إعدادات البوابة...',
       unavailableTitle: 'إعدادات البوابة غير متاحة',
@@ -984,6 +991,18 @@ export const arSettings = {
       searchAll: 'البحث في جميع الإعدادات',
       agentPrefix: 'الوكيل'
     },
+    localModels: {
+      hardwareTitleOn: machine => `عتاد ${machine}`,
+      installDetailOn: machine =>
+        `ينزّل محرك الاستدلال llama.cpp (بضع مئات من الميغابايت) على ${machine}. تعمل النماذج التي تنزّلها بالكامل على ${machine} ودون حساب.`,
+      quickstartDetailOn: (model, size, machine) =>
+        `نقرة واحدة تُعِدّ كل شيء على ${machine}: المحرك المحلي و${model} (تنزيل ${size}) والنموذج الافتراضي للمحادثات الجديدة.`,
+      quickstartDetailReadyOn: (model, machine) =>
+        `نقرة واحدة تجعل ${model} النموذج الافتراضي للمحادثات الجديدة. يعمل كل شيء على ${machine}.`
+    },
+    customEndpoints: {
+      emptyDescription: 'لكل وكيل نقاط نهايته المخصصة. أضف أدناه نقطة نهاية متوافقة مع OpenAI.'
+    },
     profileScope: {
       appliesTo: 'ينطبق على',
       editsProfile: profile => `تنطبق التغييرات في هذه الصفحة على الملف الشخصي «${profile}».`
@@ -1146,6 +1165,9 @@ export const arSettings = {
       disconnectInTerminal: 'قطع الاتصال (يشغّل أمر الإزالة في الطرفية)',
       removeConfirm: provider => `إزالة ${provider}؟`,
       removeExternalGeneric: provider => `${provider} يُدار عبر CLI خاص به — أزله من هناك.`,
+      openDefaultProfile: 'افتح حسابات الملف الشخصي الافتراضي',
+      removeInherited: (provider, command) =>
+        `${provider} مسجّل الدخول عبر الملف الشخصي الافتراضي؛ افصله من هناك. يمنحك \`${command}\` تسجيل دخول خاصًا بهذا الملف الشخصي.`,
       removeKeyManaged: provider => `${provider} مُعدّ من مفتاح API. أزله من مفاتيح API.`,
       removeTerminalConfirm: (provider, command) =>
         `قطع اتصال ${provider}؟ هذا يشغّل "${command}" في الطرفية لمسح بيانات الاعتماد.`,

@@ -4,6 +4,10 @@ import { zhHantThemePicker } from './zh-hant_theme_picker'
 export const zhHantAssistant = {
   assistant: {
     mcpSetup: {
+      signInGatewayOld: '另一台機器上的 Hermes 版本過舊，無法從這裡完成登入。請更新後再試一次。',
+      signInNoAddress: '執行 Hermes 的機器沒有公開網址，登入頁面無法返回此瀏覽器。請在該機器上設定 webapp.public_url，或從 Hermes Desktop 登入。',
+      signInDeclined: '登入在瀏覽器中遭到拒絕。',
+      signInTimedOut: '登入未在時限內完成。',
       launchCommand: target => `將執行：${target}`,
       launchRemote: target => `將連線：${target}`,
       updateTitle: '更新 MCP 伺服器',
@@ -49,6 +53,7 @@ export const zhHantAssistant = {
       loadingResponse: 'Hermes 正在載入回覆',
       waitingForModel: model => `正在等待 ${model}`,
       waitingForResponse: '正在等待回覆',
+      waitingForNetwork: host => `正在等待網路：無法連線到 ${host}。恢復後 Hermes 會自動繼續。按「停止」可結束。`,
       waitingSlowModel: model => `正在等待 ${model} · 耗時較平時更長`,
       waitingSlowResponse: '耗時較平時更長',
       stillThinking: '仍在思考',
@@ -274,6 +279,14 @@ export const zhHantAssistant = {
           title: '此聊天的 API 金鑰已變更',
           body: '此聊天開始時使用的 API 金鑰後來已被變更或刪除，因此你的訊息未送出。開啟中的聊天不會自行切換到其他金鑰。請使用「開始新工作階段」以使用目前的金鑰。'
         },
+        local_model_not_found: {
+          title: (_provider, model) => `在這台電腦上找不到 ${model || '該本機模型'}`,
+          body: '它可能已被刪除，或名稱輸入有誤。你的訊息沒有傳送給任何模型。請選擇其他模型。'
+        },
+        local_pick_pending: {
+          title: '尚未完成切換到本機模型',
+          body: '你的訊息沒有傳送給任何模型。請重試以完成切換並依提示確認，或選擇其他模型。'
+        },
         local_runtime_unavailable: {
           title: '無法連線到本機模型伺服器',
           body: '本機模型伺服器尚未執行：它可能仍在啟動中。請稍後重試，或切換到其他模型。',
@@ -357,6 +370,8 @@ export const zhHantAssistant = {
       sendFailed: '無法傳送核准回應',
       alreadyAnswered: '此要求已有回覆，無法確認這次的選擇是否生效。',
       permanentUnconfirmed: '此要求已有回覆，無法確認永久授權是否生效。',
+      timedOutSystemLine:
+        '審核已逾時 — 指令未執行。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
       run: '執行',
       command: '指令',
       moreOptions: '更多核准選項',
@@ -386,6 +401,21 @@ export const zhHantAssistant = {
         timedOut: site => `要求已逾時 — 未授予 ${site} 的存取權。請讓 Hermes 重試。`,
         alwaysTitle: '一律允許此網站？',
         alwaysDescription: '此網站將加入此設定檔的允許網站。Hermes 在任何對話中都不會再詢問。'
+      },
+      spoken: {
+        asksCommand: who => `${who} 要求執行指令`,
+        asksAccess: who => `${who} 要求存取資料夾`,
+        asksNetwork: who => `${who} 要求存取網站`,
+        position: (index, total) => `第 ${index} 個，共 ${total} 個`,
+        needed: card => `需要核准：${card}`,
+        runLasts: run => `「${run}」僅允許這一次。`,
+        allowLasts: (allow, until) => `「${allow}」：${until}。`,
+        approvedOnce: target => `已核准一次：${target}`,
+        allowed: target => `已允許：${target}`,
+        allowedSession: target => `本工作階段已允許：${target}`,
+        alwaysAllowed: target => `一律允許：${target}`,
+        rejected: target => `已拒絕：${target}`,
+        denied: target => `已拒絕：${target}`
       },
       device: {
         badge: '你的電腦',
@@ -567,7 +597,8 @@ export const zhHantAssistant = {
         session_search: { done: '已搜尋歷史對話', pending: '正在搜尋歷史對話' },
         skill_manage: { done: '已更新技能', pending: '正在更新技能' },
         skill_view: { done: '已載入技能', pending: '正在載入技能' },
-        skills_list: { done: '已查看技能', pending: '正在查看技能' }
+        skills_list: { done: '已查看技能', pending: '正在查看技能' },
+        text_to_speech: { done: '已產生語音', pending: '正在產生語音' }
       },
       actions: {
         read: '已讀取',

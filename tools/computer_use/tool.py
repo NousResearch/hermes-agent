@@ -672,7 +672,7 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     if result.get("approved"):
         return None
     return json.dumps({"error": result.get("message") or "denied by user", "action": action,
-                       **({"policy_stop": True} if result.get("policy_stop") else {})})
+                       **{key: result[key] for key in ("user_summary", "policy_stop") if result.get(key)}})
 
 def _summarize_action(action: str, args: dict[str, Any]) -> str:
     fg = " [FOREGROUND — briefly raises the window / changes focus]" if args.get("delivery_mode") == "foreground" else ""
@@ -1609,12 +1609,8 @@ def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
     lost_detail = len(cap.elements) > len(visible) or any(len(e.label) > _MAX_ELEMENT_LABEL_CHARS for e in visible)
     too_small = bool(dims) and min(dims) < _MIN_PROVIDER_IMAGE_DIMENSION
     has_image = bool(cap.png_b64) and cap.mode != "ax" and not too_small
-    # The driver's own AX walk may have stopped at the ``max_elements`` the backend sent: then the spill file is
-    # NOT the full tree, and the hint must not promise one.
-    ax_capped = len(cap.elements) >= cap.ax_max_elements > 0
     return SimpleNamespace(cap=cap, visible=visible, total=len(cap.elements), width=width, height=height,
                            truncated=len(cap.elements) - len(visible), bounds_scale=scale, bounds_note=note,
-                           ax_capped=cap.ax_max_elements if ax_capped else 0,
                            elements_file=_spill_elements_to_file(cap) if lost_detail else None,
                            screenshot_path=_persist_capture_image(cap) if has_image else None,
                            dims_omitted=dims if too_small else None, has_image=has_image)
@@ -1627,10 +1623,10 @@ def _capture_summary_lines(v: SimpleNamespace, *, has_elements_field: bool = Fal
                                            f"{v.bounds_scale} ≈ native coordinate)" if v.bounds_scale else ""),
         v.screenshot_path and f"shareable screenshot saved to {v.screenshot_path}",
         v.cap.note,
-        v.elements_file and (f"{'' if v.ax_capped else 'full '}element tree with untruncated labels "
+        v.elements_file and (f"{'partial ' if v.cap.walk_note else 'full '}element tree with untruncated labels "
                              f"saved to {v.elements_file} — read_file/search_files it if you need dropped label "
                              "text or elements beyond the cap"),
-        v.ax_capped and (f"accessibility walk capped at {v.ax_capped} elements; pass app= to narrow"),
+        v.cap.walk_note,  # a walk that stopped early: neither the list nor the file is the full tree
     )
     # A single control doubles as a useful inline preview for summary-only clients.
     if has_elements_field and len(v.visible) > 1:
@@ -1656,7 +1652,7 @@ def _text_capture_payload(v: SimpleNamespace, summary: str, extra: Optional[dict
         "elements": [_element_to_dict(e) for e in v.visible], "total_elements": v.total, "summary": summary,
         **(extra or {}),
         **_present(truncated_elements=v.truncated, elements_file=v.elements_file, screenshot_path=v.screenshot_path,
-                   bounds_scale=v.bounds_scale),
+                   bounds_scale=v.bounds_scale, walk_truncated=bool(v.cap.walk_note)),
     })
 
 def _capture_digest(cap: CaptureResult) -> str:
@@ -1717,7 +1713,7 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
                      f"omitted.{advice})")
         extra = {"vision_unavailable": True}
     if v.truncated:  # text paths carry the `elements` array, so the truncation note applies
-        hint = ("the full tree is in elements_file — read_file/search_files it, or " if v.elements_file
+        hint = (f"{'all captured elements are' if v.cap.walk_note else 'the full tree is'} in elements_file — read_file/search_files it, or " if v.elements_file
                 else "element file unavailable; ")
         lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements; {hint}pass app= to narrow scope)")
     return _text_capture_payload(v, "\n".join(lines), extra)
@@ -1872,8 +1868,9 @@ def _persist_capture_image(cap: CaptureResult) -> Optional[str]:
     )
 
 def _spill_elements_to_file(cap: CaptureResult) -> Optional[str]:
-    """FULL element tree (untruncated labels) in a cache file — the read_file/search_files escape hatch for capped text."""
+    """Every captured element (untruncated labels) in a cache file — the read_file/search_files escape hatch for capped text."""
     payload = {"app": cap.app, "window_title": cap.window_title, "total_elements": len(cap.elements),
+               **_present(walk_truncated=bool(cap.walk_note)),
                "elements": [{"index": e.index, "role": e.role, **_disabled_field(e), "label": e.label,
                              "bounds": list(e.bounds), "app": e.app}
                             for e in cap.elements]}

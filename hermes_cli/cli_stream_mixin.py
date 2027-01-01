@@ -70,6 +70,33 @@ def _pop_call_entry(entries_by_name: dict, name, call_id):
     return value
 
 
+COMPOSER_PASTES: set[str] = set()  # the placeholders this process's composer made
+
+
+def expand_paste_references(text: str | None, *, composer_only: bool = True) -> str:
+    """Expand [Pasted text #N -> file] placeholders into file contents. ``composer_only`` leaves text that
+    merely looks like one (a copied transcript, a typed path) as it is."""
+    from cli import logger
+    if not isinstance(text, str) or "[Pasted text #" not in text:
+        return text or ""
+    paste_ref_re = re.compile(r'\[Pasted text #\d+: \d+ lines \u2192 (.+?)\]')
+
+    def _expand_ref(match):
+        if composer_only and match.group(0) not in COMPOSER_PASTES:
+            return match.group(0)
+        path = Path(match.group(1))
+        # try/except rather than path.exists(): the paste file may be deleted between
+        # check and read (TOCTOU), silently dropping the input.
+        try:
+            # See #17666.
+            return path.read_text(encoding="utf-8-sig")
+        except OSError:
+            logger.warning("Paste file gone or unreadable, returning placeholder: %s", path)
+            return match.group(0)
+
+    return paste_ref_re.sub(_expand_ref, text)
+
+
 class CLIStreamMixin:
     """Streaming output, reasoning preview, tool progress callbacks, and busy-command spinner for the interactive CLI"""
 
@@ -236,24 +263,7 @@ class CLIStreamMixin:
         return "\n".join(preview_lines)
 
     def _expand_paste_references(self, text: str | None) -> str:
-        """Expand [Pasted text #N -> file] placeholders into file contents."""
-        from cli import logger
-        if not isinstance(text, str) or "[Pasted text #" not in text:
-            return text or ""
-        paste_ref_re = re.compile(r'\[Pasted text #\d+: \d+ lines \u2192 (.+?)\]')
-
-        def _expand_ref(match):
-            path = Path(match.group(1))
-            # try/except rather than path.exists(): the paste file may be deleted between
-            # check and read (TOCTOU), silently dropping the input.
-            try:
-                # See #17666.
-                return path.read_text(encoding="utf-8-sig")
-            except OSError:
-                logger.warning("Paste file gone or unreadable, returning placeholder: %s", path)
-                return match.group(0)
-
-        return paste_ref_re.sub(_expand_ref, text)
+        return expand_paste_references(text, composer_only=False)
 
     def _print_user_message_preview(self, user_input: str) -> None:
         """Render a user message using the normal chat scrollback style."""
@@ -500,11 +510,13 @@ class CLIStreamMixin:
             _cprint(f"{_STREAM_PAD}{_tc}{row}{_RST}" if _tc else f"{_STREAM_PAD}{row}")
 
     def _mark_stream_breaks(self, line: str) -> str:
-        """*line* with its ``<br>`` tags marked as line breaks, unless it is code or markdown is shown raw."""
+        """*line* with its ``<br>`` tags marked as line breaks and its ``$...$`` math as symbols, unless it is
+        code or markdown is shown raw."""
+        from agent.latex_macros import math_row_as_unicode
         from agent.markdown_tables import mark_line_breaks
         from hermes_cli.cli_modern_layout import _next_fence
         is_code, self._stream_fence = _next_fence(line, getattr(self, "_stream_fence", None))
-        return line if is_code or self.final_response_markdown == "raw" else mark_line_breaks(line)
+        return line if is_code or self.final_response_markdown == "raw" else mark_line_breaks(math_row_as_unicode(line))
 
     def _emit_answer_line(self, line: str) -> None:
         """Print one source line of the answer: more than one row when it holds ``<br>`` tags."""

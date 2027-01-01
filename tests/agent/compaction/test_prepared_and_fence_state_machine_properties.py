@@ -967,7 +967,8 @@ _LOCK_SETTINGS = settings(max_examples=6, deadline=None, suppress_health_check=[
        holder_finishes_during_wait=st.booleans())
 def test_overflow_while_another_path_holds_the_lock_waits_and_recovers(chat_server, holder, holder_finishes_during_wait):
     """A provider 413 whose compaction loses the real per-session lock waits for the holder, never summarising
-    meanwhile. A holder that lets go while the turn waits has the same turn compact for real and answer; one that
+    meanwhile. A holder that lets go while the turn waits has the same turn compact for real before its next send
+    and answer; one that
     outlasts the wait ends the turn as a soft deferral (the user turn kept, no session wipe) that spends no
     attempt: once the holder lets go, the next 413 compacts and the retried request is answered."""
     from agent.compaction import conversation_compression
@@ -1009,9 +1010,10 @@ def test_overflow_while_another_path_holds_the_lock_waits_and_recovers(chat_serv
             agent.status_callback = turn_waits
             try:
                 assert db.coordination.try_acquire_compression_lock(session_id=sid, holder=holder, ttl_seconds=300)
+                sent_before = chat_server.requests
                 if holder_finishes_during_wait:
-                    # The holder saved nothing, so the request the turn sends after the wait overflows again.
-                    chat_server.script = [413, 413]
+                    # The holder saved nothing: the turn's own pass compacts after the wait, before the next send.
+                    chat_server.script = [413]
                     first = agent.run_conversation("next question", conversation_history=copy.deepcopy(history))
                 else:
                     # The holder outlasts a short wait budget instead of the production ceiling.
@@ -1024,6 +1026,7 @@ def test_overflow_while_another_path_holds_the_lock_waits_and_recovers(chat_serv
                     assert first.get("completed") is True, first
                     assert first["final_response"] == "Recovered after the lock was released"
                     assert not first.get("compression_exhausted") and not first.get("compression_deferred")
+                    assert chat_server.requests - sent_before == 2, "the rejected request was re-sent uncompacted"
                     assert model.count("inline") == 1
                     assert db.coordination.get_compression_lock_holder(session_id=sid) is None, "lock leaked"
                     return

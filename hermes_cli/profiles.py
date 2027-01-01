@@ -29,7 +29,7 @@ from hermes_cli.profiles_export_scrub import (
     copy_unless_vanished, scrub_export_secrets as _scrub_export_secrets)
 from hermes_cli.profiles_run_elsewhere import own_profile_dir_when_unlistable, without_profiles_run_elsewhere
 from hermes_constants import (
-    LOCAL_RUNTIME_ROOT_DIRS, PROFILE_ID_RE, clear_named_profile_deleted, mark_named_profile_deleted,
+    LOCAL_RUNTIME_ROOT_DIRS, PROFILE_ID_RE, SHARED_PLUGIN_DATA_DIR, clear_named_profile_deleted, mark_named_profile_deleted,
     named_profile_delete_incomplete, named_profile_has_identity, named_profile_is_deleted, named_profile_is_live, profile_layout_root,
 )
 from hermes_cli.config_backend import (
@@ -86,7 +86,7 @@ _CLONE_ALL_DEFAULT_EXCLUDE_ROOT: frozenset[str] =  frozenset({
     # (install/profile bucket split; see test_install_bucket_separation).
     ".hermes-runtime",
     "node",
-}) | LOCAL_RUNTIME_ROOT_DIRS | HOST_MANAGED_ROOT_DIRS
+}) | LOCAL_RUNTIME_ROOT_DIRS | HOST_MANAGED_ROOT_DIRS | {SHARED_PLUGIN_DATA_DIR}  # shared: every profile reads the root copy
 
 # Per-profile history excluded from --clone-all for ANY source: SQLite session store
 # (+wal/shm, can reach many GB), session dirs, `hermes backup` archives, quick-backup
@@ -1422,11 +1422,11 @@ def _purge_identity(canon: str) -> bool:
 
 
 def _live_default_multiplexer() -> bool:
-    """True when a live default gateway has recorded a served-profile set: every dir under
-    profiles/ is then served by it, so a profile-identity change must be unrouted first."""
+    """True when a default gateway is live: it may serve every dir under profiles/, so a profile-identity change must
+    be unrouted first. Its pid, not its served set: a starting gateway owns the homes before it publishes that."""
     try:
-        from hermes_cli.gateway_multiplex_served import recorded_served_profiles
-        return recorded_served_profiles() is not None
+        from hermes_cli.gateway_multiplex_served import live_default_gateway_pid
+        return live_default_gateway_pid() is not None
     except Exception:
         return False
 

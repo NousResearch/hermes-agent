@@ -6,7 +6,7 @@ import { type NewSessionSplitHandler, startNewSessionDrag } from '@/app/chat/new
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { $sidebarShowAllSessions } from '@/store/layout'
 import { fetchProjectSessions, projectProfile } from '@/store/projects'
@@ -206,6 +206,11 @@ function OverviewLoadOlderRow({
     />
   )
 }
+
+// The first click loads one page and shows one step of it, so only a project that
+// fits in both is promised whole (#174526).
+const firstStepLabel = (project: SidebarProjectTree, total: number, s: Translations['sidebar']): string =>
+  project.hasMore === false && total <= PROJECT_SESSION_PAGE ? s.projects.showAllCount(total) : s.loadOlder
 
 export function ProjectOverviewRow({
   project,
@@ -409,7 +414,7 @@ export function ProjectOverviewRow({
         <SidebarRowNest>
           {renderRows?.(rows)}
           {offerShowAll && (
-            <WorkspaceShowMoreRow disabled={expanding} label={s.projects.showAllCount(total)} onClick={showAll} />
+            <WorkspaceShowMoreRow disabled={expanding} label={firstStepLabel(project, total, s)} onClick={showAll} />
           )}
           {expanded && page.more > 0 && (
             <WorkspaceShowMoreRow label={s.showMoreIn(page.more, project.label)} onClick={page.showMore} />

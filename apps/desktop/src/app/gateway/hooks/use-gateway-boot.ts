@@ -27,6 +27,7 @@ import { hostHas } from '@/lib/host-capabilities'
 import { browserLaunchProfile } from '@/lib/platform'
 import {
   BACKEND_BOOT_WAIT_TIMEOUT_MS,
+  localTicketWaitMs,
   RECONNECT_ATTEMPT_TIMEOUT_MS,
   withPausableTimeout,
   withTimeout
@@ -69,6 +70,7 @@ import {
   setPrimaryGateway,
   setPrimaryGatewayConnection
 } from '@/store/gateway'
+import { shownSocketState } from '@/store/gateway-dial-failures'
 import { liveSecondaryConnectionIds, liveSecondaryGatewayScopes } from '@/store/gateway-live-secondaries'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
@@ -79,6 +81,7 @@ import {
 } from '@/store/gateway-reconnect'
 import { primaryDialTarget } from '@/store/gateway-registry-state'
 import { setFocusedRuntimeIdReader } from '@/store/gateway-socket-entry'
+import { noteGatewayStopped } from '@/store/gateway-stopped'
 import {
   $gatewaySwitching,
   beginGatewaySwitch,
@@ -102,6 +105,7 @@ import {
   normalizeProfileKey,
   refreshActiveProfile
 } from '@/store/profile'
+import { $agentRenamed, type AgentRename } from '@/store/profile-owner-rename'
 import { requestBackendRestart } from '@/store/recovery-requests'
 import {
   $activeSessionId,
@@ -124,6 +128,7 @@ import {
   $sessionOwnerHoldRevision,
   $sessionTiles,
   $workingSessionIds,
+  followAgentRename,
   foregroundSessionScopes,
   forgetProfileOnlyRuntimeOwners,
   liveSessionScopes,
@@ -132,6 +137,7 @@ import {
   recordSessionEventScope,
   resetTileRuntimeBindings
 } from '@/store/session-states'
+import { gatewayLiveness } from '@/store/silent-gateways'
 import { isMainWindow, isPeerInstanceWindow, isRestartedWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
@@ -146,7 +152,7 @@ import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
 import { escalateLostConnection } from './reconnect-escalation'
 import { createReconnectGate } from './reconnect-gate'
-import { redialMovedProfile } from './redial-moved-profile'
+import { redialMovedProfile, takeRenamedAgent } from './redial-moved-profile'
 import { restoreSameBackendTranscript, snapshotOpenChat } from './same-backend-transcript'
 import { useConnectionsRegistry } from './use-connections-registry'
 import { useDefaultProfilePreference } from './use-default-profile-preference'
@@ -534,9 +540,12 @@ export function useGatewayBoot({
         // explicit auth rejection asks for sign-in; transport failures stay in
         // this reconnect loop. For local/token gateways the URL carries a
         // long-lived token and the re-mint is a cheap no-op.
+        const ticketWait = localTicketWaitMs(conn)
+        const dialBudget = () => budget() + ticketWait
+
         const wsUrl = await withTimeout(
           cloudPrimary.wakingPrimary(source, resolveDesktopGatewayWsUrl(desktop, conn, userWakeOpts(source))),
-          budget(),
+          dialBudget(),
           'Timed out re-minting the gateway WebSocket URL'
         )
 
@@ -550,7 +559,7 @@ export function useGatewayBoot({
         // minting above re-ensured main's descriptor, so re-read and publish it
         // when the minted origin moved (#162473).
         conn = await syncMovedPrimaryConnection({
-          budget,
+          budget: dialBudget,
           conn,
           fetchPrimaryConnection,
           isCurrent: () => !cancelled && dialRevision === primaryRouteRevision,
@@ -607,11 +616,13 @@ export function useGatewayBoot({
         }
 
         cloudPrimary.notePrimaryDialOutcome(null, answeredRow())
+        noteGatewayStopped(null, null)
         wakeRecovery.settleReconnectDial(attempt, { connected: true, reauthError: null })
       } catch (err) {
         const reauthError = wakeRecovery.isRouteCurrent(attempt) ? primaryReauth.recordFailure(err) : null
         cloudPrimary.notePrimaryDialOutcome(err, answeredRow())
         void (isActivePrimary() && noteMachineUpdating(err))
+        noteGatewayStopped(null, err, isActivePrimary())
         wakeRecovery.settleReconnectDial(attempt, { connected: false, reauthError })
       } finally {
         // A Cloud primary's real failure waits on the user (its reason shown); no background redial.
@@ -845,6 +856,12 @@ export function useGatewayBoot({
         return false
       }
 
+      await redialPrimarySocket(profile)
+
+      return true
+    }
+
+    const redialPrimarySocket = async (profile: string): Promise<void> => {
       // A reconnect still looking up the OLD route drops it and looks again.
       primaryRouteRevision += 1
       primaryReauth.clear()
@@ -855,7 +872,7 @@ export function useGatewayBoot({
       resetReconnectBackoff()
 
       if (wakeRecovery.isReconnecting()) {
-        return true
+        return
       }
 
       const shown = normalizeProfileKey($activeGatewayProfile.get())
@@ -869,15 +886,26 @@ export function useGatewayBoot({
           console.warn(`[gateway] redial of "${shown}" after "${profile}" moved failed`, error)
         })
       }
+    }
 
-      return true
+    const followRenamedAgent = async (rename: AgentRename): Promise<void> => {
+      const taken = !cancelled && takeRenamedAgent(rename, primaryConnection, gateway, next => void (primaryConnection = next))
+
+      // Boot and a connection switch dial by themselves, and ask main, which knows the new name.
+      if (taken && bootCompleted && !$gatewaySwitching.get()) {
+        await redialPrimarySocket(rename.to)
+      }
     }
 
     // Soft gateway-mode apply: main tore down the primary without reloading.
     // Wipe session lists so skeletons retrigger, then re-dial in place.
-    const softSwitch = async (detail?: { profile?: string }) => {
+    const softSwitch = async (detail?: { profile?: string; renamed?: AgentRename }) => {
       if (cancelled) {
         return
+      }
+
+      if (detail?.renamed) {
+        return followAgentRename(detail.renamed)
       }
 
       // Only one profile's backend moved. Any other apply raises its switch
@@ -961,7 +989,7 @@ export function useGatewayBoot({
         // ticket mint would otherwise hang the gateway switch forever.
         const wsUrl = await withTimeout(
           resolveDesktopGatewayWsUrl(desktop, conn),
-          RECONNECT_ATTEMPT_TIMEOUT_MS,
+          RECONNECT_ATTEMPT_TIMEOUT_MS + localTicketWaitMs(conn),
           'Timed out re-minting the gateway WebSocket URL'
         )
 
@@ -1116,7 +1144,7 @@ export function useGatewayBoot({
     setFocusedRuntimeIdReader(() => $focusedRuntimeId.get())
     const gateway = adoptedFromHmr
       ? survivor!.gateway
-      : new HermesGateway({ dialTarget: primaryDialTarget, focusedRuntimeId: () => $focusedRuntimeId.get(), workingSessionCount: () => $workingSessionIds.get().length })
+      : new HermesGateway({ ...gatewayLiveness(() => primaryConnection, () => primaryConnection?.connectionId), dialTarget: primaryDialTarget, focusedRuntimeId: () => $focusedRuntimeId.get(), workingSessionCount: () => $workingSessionIds.get().length })
 
     // Every socket this window owns (the primary below, every registry
     // secondary via onEvent) funnels through this one gate before any store
@@ -1208,7 +1236,7 @@ export function useGatewayBoot({
     const offState = gateway.onState(st => {
       // Mirror to the composer only while the primary is the active profile —
       // a background secondary reconnect mustn't flip the foreground state.
-      reportPrimaryGatewayState(st)
+      reportPrimaryGatewayState(shownSocketState(gateway, st))
 
       if (st === 'open') {
         bootSnapshotSuperseded = true
@@ -1324,6 +1352,7 @@ export function useGatewayBoot({
 
     const offPowerResume = desktop.onPowerResume?.(() => void forceReconnectNow('power-resume'))
     const offConnectionApplied = desktop.onConnectionApplied?.(detail => void softSwitch(detail))
+    const offAgentRenamed = $agentRenamed.listen(rename => void (rename && followRenamedAgent(rename)))
 
     const startRequestReconnect = () => {
       clearReconnectTimer()
@@ -1741,7 +1770,7 @@ export function useGatewayBoot({
                 attemptWsUrl ??
                 (await withTimeout(
                   resolveDesktopGatewayWsUrl(desktop, conn),
-                  RECONNECT_ATTEMPT_TIMEOUT_MS,
+                  RECONNECT_ATTEMPT_TIMEOUT_MS + localTicketWaitMs(conn),
                   'Timed out minting the gateway WebSocket URL'
                 ))
 
@@ -1922,6 +1951,7 @@ export function useGatewayBoot({
       window.removeEventListener('focus', onFocus)
       offPowerResume?.()
       offConnectionApplied?.()
+      offAgentRenamed()
       offConnectionsChanged?.()
       offPrimaryRecovery()
       offGatewayReconnect()

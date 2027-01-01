@@ -12,6 +12,7 @@ import {
   normalizeSessionSource
 } from '@/lib/session-source'
 import { $agentChatDepths, $agentChatPages, agentChatPage, isOwnAgent, setAgentChatPages } from '@/store/agent-chat-pages'
+import { agentReads } from '@/store/agent-reads'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
 import { gatewayActivationEpoch } from '@/store/gateway'
@@ -34,7 +35,6 @@ import {
   $selectedStoredSessionId,
   $sessions,
   CRON_SECTION_LIMIT,
-  keepFailedProfileMeta,
   mergeSessionPage,
   MESSAGING_SECTION_LIMIT,
   type MessagingListServer,
@@ -53,6 +53,7 @@ import {
   setSessionsLoading,
   stampMessagingRowsWithListServer
 } from '@/store/session'
+import { keepFailedProfileMeta } from '@/store/session-failed-profiles'
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
 import { distinctChatCount, messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'
@@ -409,6 +410,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             incoming: page,
             previous: previousMessaging,
             slice: 'messaging',
+            agentWasRead: agentReads(result),
+            startedAt: fetchStartedAt,
             uncoveredConnections: result.uncovered_connections
           })
         ),
@@ -527,6 +530,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
               errors: result.errors,
               incoming,
               previous: previousInPlatform,
+              agentWasRead: agentReads(result),
               uncoveredConnections: result.uncovered_connections
             }),
             sessionsToKeep(displayProfile)
@@ -730,6 +734,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
                 previous,
                 previousOnScreen: prev,
                 slice: 'recents',
+                agentWasRead: agentReads(recents),
+                startedAt: fetchStartedAt,
                 uncoveredConnections: recents.uncovered_connections
               })
             )
@@ -822,6 +828,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
                   incoming: page,
                   previous: prev,
                   slice: 'cron',
+                  agentWasRead: agentReads(result.cron),
+                  startedAt: fetchStartedAt,
                   uncoveredConnections: result.cron.uncovered_connections
                 })
               ),
@@ -858,6 +866,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
                 incoming: messagingPage,
                 previous: previousMessaging,
                 slice: 'messaging',
+                agentWasRead: agentReads(result.messaging),
+                startedAt: fetchStartedAt,
                 uncoveredConnections: result.messaging.uncovered_connections
               })
             ),

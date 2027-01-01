@@ -32,11 +32,13 @@ def _pc():
 @dataclass
 class UpdatePlan:
     """What ``update`` with no name would do: *movable* rows it updates, *skipped* ``(row, reason)``
-    pairs it cannot move, *current* the count already up to date."""
+    pairs it cannot move, *current* the count already up to date (and their names, for settling a
+    pending update notice)."""
 
     movable: list[Any] = field(default_factory=list)
     skipped: list[tuple[Any, str]] = field(default_factory=list)
     current: int = 0
+    current_names: tuple[str, ...] = ()
 
 
 def plan_update_all(results: list[Any], installs: dict | None = None) -> UpdatePlan:
@@ -64,6 +66,7 @@ def plan_update_all(results: list[Any], installs: dict | None = None) -> UpdateP
             plan.skipped.append((row, row.reason))
         else:
             plan.current += 1
+            plan.current_names += (row.name,)
     return plan
 
 
@@ -130,6 +133,9 @@ def cmd_update_all(*, yes: bool = False) -> None:
     plugins_dir = _pc()._plugins_dir()
     checked = snapshot_installs(plugins_dir)
     plan = plan_update_all(run_checks(plugins_dir), checked)
+    from hermes_cli.plugins_cadence import clear_update_notices
+    for name in plan.current_names:  # already at its target: a pending review asked for an update that ran
+        clear_update_notices(name)
     if not plan.movable:
         for row, reason in plan.skipped:
             console.print(f"  [dim]skipped {escape(row.name)} ({row.klass}): {escape(reason)}[/dim]")

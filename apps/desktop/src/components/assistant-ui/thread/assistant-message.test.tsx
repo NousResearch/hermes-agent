@@ -682,7 +682,7 @@ describe('error card layout (Error System Overhaul)', () => {
       fireEvent.click(await screen.findByRole('button', { name: en.assistant.thread.errorOpenBillingSettings }))
       expect(openExternalLink).toHaveBeenCalledWith('https://platform.openai.com/settings/organization/billing')
     } finally {
-      clearBillingBlock()
+      clearBillingBlock('wall-session')
       $activeSessionId.set(null)
     }
   })
@@ -713,7 +713,7 @@ describe('error card layout (Error System Overhaul)', () => {
       fireEvent.click(await screen.findByRole('button', { name: en.assistant.thread.errorOpenBillingSettings }))
       expect(openExternalLink).not.toHaveBeenCalled()
     } finally {
-      clearBillingBlock()
+      clearBillingBlock('wall-session')
       $activeSessionId.set(null)
     }
   })
@@ -936,6 +936,18 @@ describe('used-up free allowance', () => {
     await waitFor(() => expect(screen.getByTestId('location').textContent).toMatch(/\?tab=providers$/))
     expect($settingsScopeProfile.get()).toBe('work')
   })
+
+  it('signs in on the machine of the chat when the window is on another one', async () => {
+    const owner = { connectionId: 'studio', profile: 'work' }
+    render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, ...owner }}>
+        <Harness assistant={failedMessage({ code: 'free_tier_rate_limited', layer: 'provider', retryable: true })} />
+      </ComposerScopeProvider>
+    )
+
+    ;(await screen.findByRole('button', { name: en.assistant.thread.errorSignInFreeTier })).click()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', owner)
+  })
 })
 
 describe('switch provider on a live session (#95066)', () => {
@@ -1059,6 +1071,20 @@ describe('expired OAuth grant recovery', () => {
 
     ;(await screen.findByRole('button', { name: 'Sign in to Nous Portal again' })).click()
     expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'gw-b', profile: 'bot-b' })
+  })
+
+  it.each([
+    ['default', 'default'],
+    [null, null]
+  ])('keeps an agent named %s apart from an unnamed one', async (profile, sent) => {
+    render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'gw-b', profile }}>
+        <Harness assistant={oauthExpiredMessage()} />
+      </ComposerScopeProvider>
+    )
+
+    ;(await screen.findByRole('button', { name: 'Sign in to Nous Portal again' })).click()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'gw-b', profile: sent })
   })
 })
 

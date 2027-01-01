@@ -13,8 +13,8 @@ export function noteActiveTreeGroup(groupId: null | string) {
 }
 
 /** The zone the pointer is currently over, or null off every zone. Transient —
- *  it only OVERRIDES the focused zone while the mouse actually sits in one, so
- *  moving the pointer away reverts the tab verbs to real focus rather than
+ *  it only OVERRIDES the focused zone while the mouse actually sits in one (and
+ *  never one chat with another, see `tabTargetGroup`), so moving the pointer away reverts the tab verbs to real focus rather than
  *  stranding them on whatever the mouse last brushed past. */
 export const $hoveredTreeGroup = atom<null | string>(null)
 

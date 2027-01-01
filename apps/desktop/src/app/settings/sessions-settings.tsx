@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useId, useState } from 'react'
 
 import { captureLibraryRecords } from '@/app/session/hooks/use-session-actions/deletion-owner'
-import { restoreListedSession } from '@/app/session/hooks/use-session-actions/utils'
+import { restoreListedSession } from '@/app/session/hooks/use-session-actions/listed-rows'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -21,6 +21,7 @@ import { forgetArchivedSession } from '@/store/archive-undo'
 import { confirm } from '@/store/confirm'
 import { bindingsFor } from '@/store/keybinds'
 import { notify, notifyError } from '@/store/notifications'
+import { forgetRemovedChat } from '@/store/removed-chat-copies'
 import { $connection, applyConfiguredDefaultProjectDir, ensureDefaultWorkspaceCwd } from '@/store/session'
 import { untombstoneSessions } from '@/store/session-removal'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
@@ -163,7 +164,9 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
 
       try {
         await deleteSession(session.id, owner)
-        forgetLibraryRecords([session.id, session._lineage_root_id, ...(session._lineage_ids ?? [])])
+        const removedIds = [session.id, session._lineage_root_id, ...(session._lineage_ids ?? [])]
+        forgetLibraryRecords(removedIds)
+        forgetRemovedChat(session, removedIds)
         forgetArchivedSession(session.id, session)
         // Permanent delete bypasses removeSession, so retire the persisted
         // unread state here too rather than leaving it to rot.

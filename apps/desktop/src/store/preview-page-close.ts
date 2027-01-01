@@ -52,6 +52,9 @@ export function holdPagesToAsk(requested: ReadonlySet<string>, finish: (tabId: s
   return new Set([...requested].filter(tabId => !isTaken(tabId)))
 }
 
+/** Whether the close under way is an agent's. Ask as it starts: a page that is asked ends it later. */
+export const isAgentClosing = (): boolean => agentCloses !== null
+
 /** Tabs closed by `run` are closed for an agent, not by the user. False when a page asked to stay. */
 export async function closingForAgent(run: () => void): Promise<boolean> {
   const answers: Promise<boolean>[] = []
@@ -64,4 +67,44 @@ export async function closingForAgent(run: () => void): Promise<boolean> {
   }
 
   return (await Promise.all(answers)).every(Boolean)
+}
+
+/** A page that is on in this window, for what takes it away without sending it anywhere. */
+interface LivePage {
+  /** Runs `run` at once, or after the user's Leave when the page has something unsaved. */
+  ask: (run: () => void) => void
+  guestId: () => null | number
+}
+
+const livePages = new Map<string, LivePage>()
+
+export function noteLivePage(tabId: string, page: LivePage): () => void {
+  livePages.set(tabId, page)
+
+  return () => {
+    if (livePages.get(tabId) === page) {
+      livePages.delete(tabId)
+    }
+  }
+}
+
+/** Do `run`, which loads `tabId`'s page anew somewhere else, unless the user wants to keep what is in it. */
+export function movePage(tabId: string, run: () => void): void {
+  const page = livePages.get(tabId)
+
+  if (page) {
+    page.ask(run)
+  } else {
+    run()
+  }
+}
+
+/** Whether a page of `tabIds` holds something unsaved, here or in a window of its own. Null: there is none to ask. */
+export function pagesUnsaved(tabIds: readonly string[], popped: ReadonlySet<string>): null | Promise<boolean> {
+  const ask = window.hermesDesktop?.previewPagesUnsaved
+  const guests = tabIds.map(tabId => livePages.get(tabId)?.guestId() ?? null).filter(id => id !== null)
+  const elsewhere = tabIds.filter(tabId => popped.has(tabId))
+
+  // What cannot be asked must not hold anything up.
+  return ask && guests.length + elsewhere.length > 0 ? ask(guests, elsewhere).catch(() => false) : null
 }

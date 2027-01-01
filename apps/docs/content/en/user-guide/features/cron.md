@@ -37,6 +37,8 @@ A job Hermes makes without naming toolsets, and that only messages you, runs wit
 
 **Deny** saves nothing. **Always allow new jobs** is permanent: it is stored as `cron_create` in `command_allowlist` in `config.yaml` and holds in every later session until you delete that entry (**Allow for this chat** lasts only for the session). It stops the *Hermes suggested* cards: those jobs save at once and Hermes says in one line what it saved. It still asks for jobs that act outward, and for every edit. **Change this job?** lists each change to an existing job's prompt, schedule, runs, delivery, monitor, script, toolsets, working directory or model as old → new, and also asks before Hermes resumes a job you paused; pausing, running and removing never ask. A card answered after the run time it showed has passed saves nothing; when that run comes before the card's own deadline, the card says *Answer before …*.
 
+If an optional suggestion expires in Desktop, Hermes saves nothing and names the unsaved jobs in the original chat. You won't see a timeout warning in another chat. Required approvals, such as changes to an existing job, still show a warning if they expire.
+
 #### Repeating a task you just had done
 
 In the CLI, TUI and Desktop app, Hermes can also offer to repeat a task it just finished: a morning news brief, a weekly report, an inbox digest, a price or status check. The offer comes on the same card, under the reply, with a schedule and instructions already filled in and *you just had this done once* as the reason. Nothing is saved unless you allow it. If the task used files, the terminal or your apps, the card says the job can use them too.

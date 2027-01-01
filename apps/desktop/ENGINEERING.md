@@ -83,6 +83,22 @@ workspace ownership and per-runtime turn state. A terminal running=false still
 flushes owned queued text before settling. Watchdog deadlines use the monotonic
 clock for both activity stamps and remaining-delay calculations.
 
+### An expired schedule suggestion has one outcome
+
+An approval card belongs to one chat. A warning from `notify` appears across
+Desktop, even if another chat is active. Keep the gateway's `optional: true`
+flag when `canonicalPromptParams` decodes a live or restored prompt. Only a
+`schedule` approval with that flag is a suggestion. The job name, the number
+of jobs, and the choices on the card do not tell you whether it is optional.
+
+On `approval.settled` with `reason: timeout`, `withdrawApproval` still removes
+the matching card and checks whether the chat needs input. For a suggestion,
+`tools/cronjob_turn_proposals.py` reports the result separately in a
+`status.update` with `kind: schedule_outcome`. `gateway-event/status.ts` keeps
+that line in the originating chat. Do not add a second transcript line or a
+global warning. Required approvals, including job edits and schedules without
+the flag, keep their timeout notices.
+
 ## Voice detection follows audio, not paint
 
 Microphone endpointing and barge-in detection use `voice-level-meter.ts` and its

@@ -135,9 +135,8 @@ function approvalTimeoutNotice(approval: ApprovalRequest) {
   }
 }
 
-/** Take down the card of an approval that ended without this window's answer. The card vanishing is
- *  the only thing the user would otherwise see after a timeout: say what happened in the chat, and
- *  point at the setting that controls the wait. */
+/** Take down an approval that ended without this window's answer. For required approvals,
+ *  explain the timeout and point at the setting that controls the wait when applicable. */
 function withdrawApproval(ctx: GatewayEventContext, approval: ApprovalRequest, id: string): void {
   const { deps, occurredAt, payload, sessionId } = ctx
 
@@ -147,7 +146,9 @@ function withdrawApproval(ctx: GatewayEventContext, approval: ApprovalRequest, i
     return
   }
 
-  if ((payload as { reason?: unknown } | undefined)?.reason === 'timeout') {
+  // An unanswered suggestion already gets a named schedule_outcome in its chat. It isn't a
+  // failed action, so don't also warn every open chat or duplicate the outcome here.
+  if (!approval.suggestedSchedule && (payload as { reason?: unknown } | undefined)?.reason === 'timeout') {
     const { action, line } = approvalTimeoutNotice(approval)
 
     deps.flushQueuedDeltas(sessionId)

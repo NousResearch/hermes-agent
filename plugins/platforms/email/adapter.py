@@ -45,6 +45,7 @@ from .sender_auth import (
     _NO_AUTH_RESULTS_REASON,
     _UNTRUSTED_AUTHSERV_REASON,
     _verify_sender_authentication,
+    parse_receiver_ids,
 )
 
 logger = logging.getLogger(__name__)
@@ -409,7 +410,12 @@ class EmailAdapter(BasePlatformAdapter):
             self._require_authenticated_sender = not _esecret_bool("EMAIL_TRUST_FROM_HEADER", False)
         # Pin Authentication-Results to the operator's receiving MTA. With sender auth on, an absent pin fails
         # closed for EVERY sender rather than trusting a sender-supplied result header; connect() warns once per account.
-        self._authserv_id = (extra.get("authserv_id", "") or _get_secret("EMAIL_AUTHSERV_ID", "")).strip().lower()
+        pins = extra.get("authserv_id")
+        if pins is None or pins == "":
+            pins = _get_secret("EMAIL_AUTHSERV_ID", "")
+        self._authserv_id = parse_receiver_ids(pins)
+        if pins and not self._authserv_id:
+            logger.warning("[Email] Invalid authserv_id list; use exact receiver names without wildcards or empty entries")
         self._seen_uids: set = set()
         self._seen_uids_max: int = 2000   # cap to prevent unbounded memory growth
         self._poll_task: Optional[asyncio.Task] = None

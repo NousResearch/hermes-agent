@@ -9,7 +9,7 @@ from typing import Optional
 # fold onto an allowlisted address while authentication only proves the domain.
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 # Authentication-Results clause head (``dmarc=pass``), matched only at the start of a clause.
-_AUTH_METHOD_RE = re.compile(r"\s*(dmarc|dkim|spf)\s*=\s*([a-z]+)", re.IGNORECASE)
+_AUTH_METHOD_RE = re.compile(r"\s*(dmarc|dkim|spf)\s*=\s*([a-z]+)(?=\s|$)", re.IGNORECASE | re.ASCII)
 _NO_AUTH_RESULTS_REASON = "no Authentication-Results header"
 _UNTRUSTED_AUTHSERV_REASON = "no Authentication-Results from trusted authserv-id"
 _MISSING_AUTHSERV_REASON = "authserv-id is not configured; refusing to trust Authentication-Results"
@@ -77,27 +77,86 @@ def _domains_aligned(a: str, b: str) -> bool:
     return bool(a and b) and (a == b or a.endswith("." + b) or b.endswith("." + a))
 
 
-def _verify_sender_authentication(msg: Message, from_addr: str, *, authserv_id: str) -> tuple[bool, str]:
-    """Verify the ``From:`` domain is authenticated; returns ``(authenticated, reason)``.
-    ``From:`` is attacker-controlled (GHSA-rxqh-5572-8m77); the only trustworthy signal is the
-    ``Authentication-Results`` header stamped by the *receiving* server. It prepends, so only the
-    FIRST instance is authoritative, and it must match the required, already-normalised *authserv_id* exactly. A matching id is a
-    pin, not proof of provenance: the receiving MTA must strip inbound results claiming its id (RFC 8601).
-    True on DMARC pass, aligned SPF pass, or aligned DKIM pass. No header or no pin → fail-closed
-    (opt out via ``EmailAdapter._require_authenticated_sender``)."""
+# Receiver IDs are opaque, not necessarily hostnames. Keep the quotes as
+# part of the pin, just as the topmost field comparison does.
+_RECEIVER_NAME = rf'(?:{_QUOTED}|[^\s",;()*\\]+)'
+_RECEIVER = re.compile(rf'{_RECEIVER_NAME}(?: [0-9]+)?')
+_VERSIONED_RECEIVER = re.compile(rf'({_RECEIVER_NAME})[ \t]+([0-9]+)')
+_SEPARATOR = re.compile(rf'{_QUOTED}|,')
+_MAX_PINS = 1024
+_MAX_PIN_LENGTH = 1024
+
+
+def parse_receiver_ids(value: object) -> frozenset[str]:
+    """Accept a YAML list or comma-delimited exact names. Reject the entire set on a typo."""
+    if isinstance(value, str):
+        # Split only on commas outside quoted IDs. YAML lists already have boundaries.
+        names = []
+        start = 0
+        for match in _SEPARATOR.finditer(value):
+            if match[0] == ",":
+                if len(names) >= _MAX_PINS - 1:
+                    return frozenset()
+                names.append(value[start:match.start()])
+                start = match.end()
+        names.append(value[start:])
+    elif isinstance(value, list):
+        names = value
+    else:
+        return frozenset()
+    pins: set[str] = set()
+    if len(names) > _MAX_PINS:
+        return frozenset()
+    for item in names:
+        if not isinstance(item, str):
+            return frozenset()
+        name = item.strip()
+        if len(name) > _MAX_PIN_LENGTH:
+            return frozenset()
+        if versioned := _VERSIONED_RECEIVER.fullmatch(name):
+            name = f"{versioned[1]} {versioned[2]}"
+        if not name.isascii() or not name.isprintable() or name == '""':
+            return frozenset()
+        if not _RECEIVER.fullmatch(name):
+            return frozenset()
+        pins.add(name.lower())
+    return frozenset(pins)
+
+
+def _parse_stamp(raw: str) -> list[str] | None:
+    # Unfold continuation lines without merging distinct spaces inside quoted IDs.
+    stamp = re.sub(r"\r?\n(?=[ \t])", "", raw).strip()
+    clauses = _ar_clauses(stamp)
+    if not clauses or not clauses[0].isascii():
+        return None
+    # Match the original spelling up to the version, then check the whole
+    # comment-free ID. Trailing comments are fine, quoted spaces stay exact.
+    if (versioned := _VERSIONED_RECEIVER.match(stamp)) and versioned[0] == clauses[0].strip():
+        clauses[0] = f"{versioned[1]} {versioned[2]}".lower()
+    else:
+        clauses[0] = clauses[0].strip().lower()
+    return clauses
+
+
+def _verify_sender_authentication(
+    msg: Message, from_addr: str, *, authserv_id: str | frozenset[str],
+) -> tuple[bool, str]:
+    """Anchor trust to the first stamp. Never search for a better receiver further down."""
     from_domain = _domain_of(from_addr)
     if not from_domain:
         return False, "missing From domain"
-    if not (headers := msg.get_all("Authentication-Results")):
+    fields = iter(msg.raw_items())
+    top = next((v for k, v in fields if k.lower() == "authentication-results"), None)
+    if top is None:
         return False, _NO_AUTH_RESULTS_REASON
-    trusted = " ".join(str(headers[0]).split())
-    # _ar_clauses removes RFC 8601 CFWS comments and ignores semicolons inside them, so supported
-    # receiver variants remain valid without allowing a lower field or a related domain to satisfy the pin.
-    if (clauses := _ar_clauses(trusted)) is None:
-        return False, "unbalanced quote or comment in Authentication-Results"
-    if not authserv_id:  # without a pin the topmost header may be one the sender wrote
+    pins = parse_receiver_ids(authserv_id) if isinstance(authserv_id, str) else authserv_id
+    if not pins:
         return False, _MISSING_AUTHSERV_REASON
-    if clauses[0].strip().lower() != authserv_id:
+    head = _parse_stamp(str(top))
+    if not head:
+        return False, "invalid or unsupported Authentication-Results"
+    receiver, *clauses = head
+    if receiver not in pins:
         return False, _UNTRUSTED_AUTHSERV_REASON
     # Each verdict comes from the head of its own clause (split outside quotes/comments) and its domains only from that
     # clause: a quoted local part or comment can otherwise smuggle ``spf=pass``/``header.d=`` (GHSA-rxqh-5572-8m77).
@@ -128,4 +187,4 @@ def _verify_sender_authentication(msg: Message, from_addr: str, *, authserv_id: 
         identity = "header.d" if any(p == "header.d" for p, _ in props) else "header.i"
         if aligned(props, (identity,)):
             return True, "dkim=pass aligned"
-    return False, f"authentication failed ({trusted[:120]})"
+    return False, "no aligned sender authentication pass"

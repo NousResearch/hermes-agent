@@ -76,6 +76,7 @@ export const zhHantDiagnostics = {
       microphoneInUse: '麥克風正被其他應用程式使用中。',
       microphoneNeedsHttps: '麥克風需要安全連線。請透過 HTTPS 或到 127.0.0.1 的 SSH 通道開啟 Webapp 後使用。',
       microphonePermissionDenied: '麥克風權限被拒絕。',
+      microphoneBlockedByWindows: 'Windows 正在封鎖麥克風。請在 Windows 設定 > 隱私權與安全性 > 麥克風中開啟 Hermes Agent（或傳統型應用程式），然後再試一次。',
       microphoneStartFailed: '無法開始麥克風錄音。',
       microphoneUnsupported: '目前執行環境不支援麥克風錄音。',
       noMicrophone: '找不到麥克風。',

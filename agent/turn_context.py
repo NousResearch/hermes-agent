@@ -30,6 +30,7 @@ from session_rules.turns import (
     PRE_LLM_BLOCK_WITHHELD_PROMPT, VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, message_uid_or_none,
     stamp_message_uid,
 )
+from session_rules.typed_ask import JOB_PROMPT
 from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
@@ -41,7 +42,7 @@ from agent.stream_diag import turn_trace_mark
 from agent.prompt_refresh import refresh_warm_prompt
 from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
-    PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, begin_turn_token, stamp_message_timestamp,
+    PERSISTENCE_ONLY_MESSAGE_FIELDS, _set_display_metadata_key, append_message, begin_turn_token, stamp_message_timestamp,
     TYPED_ASK, stamp_typed_ask, typed_ask_fields, typed_ask_text, REQUEST_REASONING_TOKENS, stamped_reasoning_tokens,
     data_use_requirement, MERGED_TURN_PREFIX,
 )
@@ -907,6 +908,9 @@ def _stage_turn_user_message(
     from session_rules.display_kinds import declare_user_presentation
     if metadata := declare_user_presentation(user_msg.get("display_kind"), user_msg.get("display_metadata")):
         user_msg["display_metadata"] = metadata
+    # A scheduled job's own prompt: transcripts and previews show it instead of the frame around it.
+    if job_prompt := _pop_turn_note(agent, "_job_prompt"):
+        _set_display_metadata_key(user_msg, JOB_PROMPT, job_prompt)
     # The platform message id survives the turn-start flush; restart drain-window
     # recovery dedups via ``has_platform_message_id`` against this row.
     if persist_user_platform_id is not None:

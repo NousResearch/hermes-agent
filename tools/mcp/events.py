@@ -112,11 +112,17 @@ def _learn_event_types(session, events: list) -> list:
         if not isinstance(event, dict) or not isinstance(event.get("name"), str):
             continue
         if reason := find_invalid_x_mcp_header(event.get("inputSchema")):
+            maps.pop(event["name"], None)
             logger.warning("MCP events: skipping event type %r with an invalid x-mcp-header: %s", event["name"], reason)
             continue
         maps[event["name"]] = x_mcp_header_map(event.get("inputSchema"))
         kept.append(event)
     return kept
+
+
+class _DiscoveryError(Exception):
+    """``events/list`` failed while looking up an event type's headers. Its error says nothing about the
+    subscription itself, so callers keep the route and retry instead of treating it as a refusal."""
 
 
 async def _event_headers(session, name: str, arguments: dict) -> dict[str, str]:
@@ -126,7 +132,10 @@ async def _event_headers(session, name: str, arguments: dict) -> dict[str, str]:
     if name not in _header_maps.get(session, {}):
         cursor, pages = None, 0
         while pages < _MAX_LIST_PAGES:
-            result = await _send(session, "events/list", {"cursor": cursor} if cursor else {})
+            try:
+                result = await _send(session, "events/list", {"cursor": cursor} if cursor else {})
+            except Exception as exc:
+                raise _DiscoveryError(f"events/list failed: {exc}") from exc
             _learn_event_types(session, result.get("events") or [])
             cursor, pages = result.get("nextCursor"), pages + 1
             if not cursor or name in _header_maps.get(session, {}):
@@ -137,6 +146,8 @@ async def _event_headers(session, name: str, arguments: dict) -> dict[str, str]:
 
 def _mcp_error(exc: BaseException) -> Optional[dict]:
     from mcp.shared.exceptions import MCPError
+    if isinstance(exc, _DiscoveryError):
+        exc = exc.__cause__
     if not isinstance(exc, MCPError):
         return None
     return {"code": exc.code, "message": exc.message, **({"data": exc.data} if exc.data is not None else {})}
@@ -297,7 +308,7 @@ async def refresh_server_subscriptions(server, *, force: bool,
                     continue
             except Exception as exc:
                 error = _mcp_error(exc)
-                if error and error["code"] in _TERMINAL_REFRESH_CODES:
+                if error and error["code"] in _TERMINAL_REFRESH_CODES and not isinstance(exc, _DiscoveryError):
                     logger.warning("MCP server '%s': event subscription %s refused by the server (%s); removing it",
                                    server.name, route_name, error)
                     await asyncio.to_thread(_write_route, route_name, None)
@@ -425,6 +436,12 @@ async def _unsubscribe_event(session, args: dict, server_name: str) -> dict:
     url = state.get("url") or _callback_url(_callback_base() or "", route_name)
     try:
         headers = await _event_headers(session, args["name"], arguments)
+    except _DiscoveryError as exc:
+        error = _mcp_error(exc)
+        if error is None:
+            raise
+        return {"error": f"Could not list the server's event types, so the subscription was kept: {error}"}
+    try:
         await _send(session, "events/unsubscribe",
                     {"name": args["name"], "arguments": arguments, "delivery": {"url": url}}, headers)
     except Exception as exc:

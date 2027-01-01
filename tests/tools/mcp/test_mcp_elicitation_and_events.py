@@ -202,3 +202,91 @@ def test_elicitation_invalid_answer_retry_and_sampling_handler_config() -> None:
 
     sampling = SamplingHandler("srv", {"enabled": True, "max_rpm": 5, "max_tokens_cap": 256})
     assert sampling.session_kwargs()["sampling_callback"] is sampling
+
+
+def test_mcp_events_discovery_failure_keeps_the_route_and_annotated_unsubscribe(hermes_home) -> None:
+    from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+    from tools.mcp import runtime as mcp_runtime
+    from tools.mcp.events import _header_maps, _load_state, _subscribe_event, _unsubscribe_event, refresh_server_subscriptions
+    from tools.mcp.manager import discover_mcp_tools
+    from tools.mcp.models import get_runtime_store
+
+    with reset_mcp_state(), RunningFakeHttpMcpServer() as srv:
+        srv.faults.handle_events_rpc = True
+        hermes_home.write_config({
+            "platforms": {"webhook": {"extra": {"public_url": "https://hook.example"}}},
+            "mcp_servers": {"evsrv": {"url": srv.url, "trust": "full", "events": True}},
+        })
+        discover_mcp_tools()
+        store = get_runtime_store()
+        with store.lock:
+            server_task = next(iter(store.servers.values()))
+        args = {"name": "issue.opened", "arguments": {"repo": "hermes"}, "deliver": "log"}
+        sub_out = mcp_runtime._run_on_mcp_loop(lambda: _subscribe_event(server_task.session, args, "evsrv"), timeout=10.0)
+        assert "error" not in sub_out, sub_out
+        route_key = next(iter(_load_routes("evsrv")))
+        cursor = _load_state()[route_key].get("cursor")
+
+        # A fresh session has not listed event types yet, and events/list fails with a code that
+        # would be terminal from events/subscribe. The refresh must not drop the route or its cursor.
+        _header_maps.pop(server_task.session, None)
+        srv.faults.events_list_error_code = -32602
+        mcp_runtime._run_on_mcp_loop(lambda: refresh_server_subscriptions(server_task, force=True), timeout=10.0)
+        assert route_key in _load_routes("evsrv")
+        assert _load_state()[route_key].get("cursor") == cursor
+
+        # Unsubscribing while discovery fails sends nothing, reports the error and keeps the route for a retry.
+        unsub_args = {"name": "issue.opened", "arguments": {"repo": "hermes"}}
+        failed = mcp_runtime._run_on_mcp_loop(lambda: _unsubscribe_event(server_task.session, unsub_args, "evsrv"), timeout=10.0)
+        assert "error" in failed, failed
+        assert route_key in _load_routes("evsrv")
+        assert not [m for m, _ in srv.faults.events_seen if m == "events/unsubscribe"]
+
+        # Once discovery works again, the unsubscribe carries the annotated argument's header.
+        srv.faults.events_list_error_code = None
+        _header_maps.pop(server_task.session, None)
+        done = mcp_runtime._run_on_mcp_loop(lambda: _unsubscribe_event(server_task.session, unsub_args, "evsrv"), timeout=10.0)
+        assert "error" not in done, done
+        assert _load_routes("evsrv") == {}
+        unsub_headers = [h for m, h in srv.faults.events_headers_seen if m == "events/unsubscribe"]
+        assert unsub_headers[-1].get("mcp-name") == "issue.opened"
+        assert unsub_headers[-1].get("mcp-param-repo") == "hermes"
+
+
+def test_mcp_events_listing_drops_a_type_whose_annotations_became_invalid() -> None:
+    from tools.mcp.events import _header_maps, _learn_event_types
+
+    class _Session:
+        pass
+
+    session = _Session()
+    valid = {"name": "build.failed", "inputSchema": {"type": "object", "properties": {"run": {"type": "string", "x-mcp-header": "Run"}}}}
+    invalid = {"name": "build.failed", "inputSchema": {"type": "object", "properties": {"run": {"type": "number", "x-mcp-header": "Run"}}}}
+    assert _learn_event_types(session, [valid]) == [valid]
+    assert "build.failed" in _header_maps[session]
+    assert _learn_event_types(session, [invalid]) == []
+    assert "build.failed" not in _header_maps[session]
+
+
+def test_mcp_events_subscribe_reports_a_discovery_error(hermes_home) -> None:
+    from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+    from tools.mcp import runtime as mcp_runtime
+    from tools.mcp.events import _subscribe_event
+    from tools.mcp.manager import discover_mcp_tools
+    from tools.mcp.models import get_runtime_store
+
+    with reset_mcp_state(), RunningFakeHttpMcpServer() as srv:
+        srv.faults.handle_events_rpc = True
+        srv.faults.events_list_error_code = -32602
+        hermes_home.write_config({
+            "platforms": {"webhook": {"extra": {"public_url": "https://hook.example"}}},
+            "mcp_servers": {"evsrv": {"url": srv.url, "trust": "full", "events": True}},
+        })
+        discover_mcp_tools()
+        store = get_runtime_store()
+        with store.lock:
+            server_task = next(iter(store.servers.values()))
+        args = {"name": "issue.opened", "arguments": {"repo": "hermes"}, "deliver": "log"}
+        out = mcp_runtime._run_on_mcp_loop(lambda: _subscribe_event(server_task.session, args, "evsrv"), timeout=10.0)
+        assert out.get("error", {}).get("code") == -32602, out
+        assert _load_routes("evsrv") == {}

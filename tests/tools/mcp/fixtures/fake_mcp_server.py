@@ -167,6 +167,7 @@ class HttpFaultConfig:
     serve_html_landing: bool = False
     handle_events_rpc: bool = False
     events_subscribe_error_code: int | None = None
+    events_list_error_code: int | None = None
     hold_stale_401_count: int = 0
     stale_401_rejected: int = 0
     _stale_401_all_arrived: threading.Event | None = None
@@ -264,6 +265,13 @@ class _FaultASGIWrapper:
             self._state.events_seen.append((rpc_method, params))
             self._state.events_headers_seen.append((rpc_method, self._state.custom_headers_seen[-1]))
             if rpc_method == "events/list":
+                if self._state.events_list_error_code is not None:
+                    await self._send_json(
+                        send,
+                        200,
+                        {"jsonrpc": "2.0", "id": req_id, "error": {"code": self._state.events_list_error_code, "message": "listing refused"}},
+                    )
+                    return True
                 if params.get("cursor") == "page-2":
                     res = {"events": [
                         {"name": "pr.merged", "description": "PR merged"},

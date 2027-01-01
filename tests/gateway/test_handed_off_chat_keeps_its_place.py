@@ -1,7 +1,7 @@
-"""A chat started on Desktop that a messaging app continues stays filed where it was started (#173114).
+"""A chat started on Desktop that a messaging app continues keeps saying where it was started (#173114).
 
-Its row's ``source`` must name the app: replies, recovery and permissions follow it. Filing reads
-``created_source``. A command the person types on Desktop is not held to the app's admin list, and one
+Its row's ``source`` must name the app: replies, recovery and permissions follow it. The redesigned sidebar
+files by ``created_source``; the project tree, which the classic one counts from, goes by ``source``. A command the person types on Desktop is not held to the app's admin list, and one
 written in the app still is.
 """
 import json
@@ -85,7 +85,7 @@ def _project_chats(agent):
 
 
 @pytest.mark.asyncio
-async def test_a_handed_off_chat_stays_in_its_project_and_a_signal_chat_does_not_enter(agents, monkeypatch):
+async def test_a_handed_off_chat_leaves_the_project_tree_and_keeps_its_origin(agents, monkeypatch):
     from persistence.conversation.messages import NewMessage
     for agent in agents.values():
         _activate(agent, monkeypatch)
@@ -99,12 +99,12 @@ async def test_a_handed_off_chat_stays_in_its_project_and_a_signal_chat_does_not
             _signal().__class__(**{**_signal().__dict__, 'chat_id': '+15550002', 'user_id': '+15550002'})).session_id
         agent.authority.persistence.messages.append(
             born_on_signal, NewMessage.from_live({'role': 'user', 'content': 'from the phone'}))
-        listed = _project_chats(agent)
-        assert set(listed) == {sid}
-        assert listed[sid]['created_source'] == 'desktop'
+        # The classic sidebar lists it under Signal, so its project must not count it too.
+        assert set(_project_chats(agent)) == (set() if agent.name == 'ada' else {sid})
 
 
 @pytest.mark.asyncio
+@pytest.mark.platforms("posix")  # the command reads its folder from $PWD
 async def test_a_command_follows_where_it_was_typed(agents, monkeypatch):
     from gateway.platforms.base import MessageEvent
     for agent in agents.values():
@@ -129,7 +129,7 @@ async def test_a_command_follows_where_it_was_typed(agents, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('source', ['oneshot', 'kanban', 'tool'])
 async def test_a_run_a_messaging_app_continues_is_filed_under_that_app(agents, monkeypatch, source):
-    """It has no place among the chats started here to keep: lists show it as the app's chat, no project holds it."""
+    """It has no place among the chats started here to keep: lists show it as the app's chat."""
     from hermes_cli.session_listing import hide_internal_sources
     from hermes_cli.web_server_sessions import _listing_filters
     from persistence.conversation.messages import NewMessage
@@ -159,6 +159,61 @@ async def test_a_run_a_messaging_app_continues_is_filed_under_that_app(agents, m
     _continue_on_signal(agent, run)
     assert store.sessions.get(run).source == 'signal'
     assert listed() == {chat, run}
-    assert set(_project_chats(agent)) == {chat}
+    assert set(_project_chats(agent)) == set()
     refused = await agent.dispatch('slash.exec', session_id=run, command='end')
     assert refused['error']['data']['field'] == 'session_source', json.dumps(refused)
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms("posix")  # the command reads its folder from $PWD
+@pytest.mark.parametrize('start, runs', [
+    ('desktop', True), ('tui', True), ('tui -w', True), ('desktop compacted', True), ('desktop branched', True),
+    ('desktop moved', True), ('desktop deleted', False), ('cli', False), ('cli -w', False), ('cli /new', False),
+    ('cli -w branched', False), ('cli -w compacted', False)])
+async def test_a_command_runs_in_the_folder_the_chat_worked_in_or_not_at_all(agents, monkeypatch, start, runs):
+    """The CLI records where it was launched (the repo root for ``-w``, nothing for ``/new``), not where its tools run."""
+    from gateway.session_policy import restore_policy
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from tests.fixtures.storage_read import session_row
+    agent = agents['ada']
+    _activate(agent, monkeypatch)
+    store, repo, worktree = agent.authority.persistence, agent.folder, agent.folder / '.worktrees' / 'hermes-1'
+    worktree.mkdir(parents=True)
+    surface, *how = start.split()
+    folder = worktree if '-w' in how else repo
+    row_cwd = {} if surface != 'cli' else {'row_cwd': '' if '/new' in how else str(repo)}  # GatewaySessionStore._create_params
+    made = await agent.dispatch('session.create', request_id='chat', cwd=str(folder), toolsets=[],
+                                source='gui' if surface == 'desktop' else surface, **row_cwd)
+    sid = made['result']['session_id']
+    store.messages.append(sid, NewMessage.from_live({'role': 'user', 'content': 'plan the trip'}))
+
+    async def mutate(operation, payload):
+        row = session_row(store, sid)
+        done = await agent.dispatch('session.mutate', session_id=sid, request_id=operation, operation=operation, payload=payload,
+                                    expected_revision=row['runtime_revision'], expected_generation=row['runtime_generation'])
+        return done['result']
+    if 'moved' in how:
+        folder = repo / 'next'
+        folder.mkdir()
+        await mutate('workspace', {'cwd': str(folder)})
+    if 'branched' in how:
+        sid = (await mutate('branch', {}))['branched_session_id']
+    assert restore_policy(store.bindings.receipt(sid).policy).cwd == str(folder)  # where its tools run
+    _continue_on_signal(agent, sid)
+    if 'compacted' in how:  # as a turn in the messaging chat does: it names no folder
+        store.lineage.publish_compression_child(
+            sid, CompressionChild(session_id='tip', source='signal'),
+            [NewMessage.from_live({'role': 'user', 'content': 'summary'})], require_compression_lease=False)
+        assert store.lineage.tip(sid) == 'tip'
+    if 'deleted' in how:
+        worktree.rmdir()
+        worktree.parent.rmdir()
+        repo.rmdir()
+    typed = await agent.dispatch('slash.exec', session_id=sid, command='end')
+    if runs:
+        assert typed.get('result', {}).get('output') == f'ada in {folder}', typed
+    else:
+        assert typed.get('error', {}).get('data', {}).get('field') == 'cwd', typed
+        assert "does not know this chat's folder" in typed['error']['data']['detail']
+        assert typed['error']['data']['detail'].endswith('in the right folder.')  # one whole sentence, not cut

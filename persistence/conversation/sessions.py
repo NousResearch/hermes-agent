@@ -575,8 +575,6 @@ class SessionQuery:
     local_created_sources: Optional[tuple[str, ...]] = None
     #: Only rows in this workspace (``hermes -c``'s rule): the git repo root equals it, or a row without one has its cwd at or under it.
     workspace_key: Optional[str] = None
-    #: Like ``exclude_sources``, except that a row created on a home surface (``HOME_SURFACES``) stays listed.
-    exclude_lane_sources: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

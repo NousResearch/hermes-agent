@@ -38120,18 +38120,6 @@
             "default": null,
             "title": "Source"
           },
-          "created_source": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Created Source"
-          },
           "model": {
             "anyOf": [
               {

@@ -859,30 +859,6 @@ def test_list_oneshot_run_filter(backend, scope_a):
     assert sessions.count_sessions(SessionCountQuery(exclude_oneshot_runs=True)) == 6
 
 
-def test_list_lane_filter_with_the_oneshot_filter(backend, scope_a):
-    store = backend.open(scope_a)
-    made = {"local-desk": "desktop", "local-term": "cli", "local-phone": "signal", "local-unknown": "unknown",
-            "local-moved-run": "oneshot", "local-moved-card": "kanban", "local-run": "oneshot",
-            "local-continued": "oneshot", "local-chat": "cli"}
-    for sid, created in made.items():
-        store.sessions.create(_new(sid, source=created))
-        for request in ("r1", "r2") if sid == "local-continued" else ("r1",):
-            store.messages.append(SessionId(sid), NewMessage(role="user", content=request))
-            seed_admission(store, sid, request, "terminal", "completed")
-        if sid not in {"local-run", "local-continued", "local-chat"}:  # a Signal chat took it over
-            store.routing.record_session_peer(SessionId(sid), source="signal", session_key=f"agent:main:signal:dm:{sid}")
-    both = SessionQuery(exclude_oneshot_runs=True, exclude_lane_sources=("signal",))
-    # CONTRACT: exclude_lane_sources keeps a row of that source only when it was created on a home surface. A run that a
-    # messaging app continues was not, and the one-shot filter still decides on its own about rows that are runs now.
-    kept = {"local-desk", "local-term", "local-continued", "local-chat"}
-    assert _ids(backend, scope_a, both) == kept
-    assert _ids(backend, scope_a, SessionQuery(exclude_oneshot_runs=True)) == set(made) - {"local-run"}
-    assert store.sessions.count_sessions(SessionCountQuery(exclude_oneshot_runs=True)) == len(made) - 1
-    # CONTRACT: both filters apply before the window, so no page comes back short.
-    windows = _windows(backend, scope_a, both, 2, len(kept))
-    assert [len(window) for window in windows] == [2, 2] and {sid for window in windows for sid in window} == kept
-
-
 def test_list_source_filters(backend, scope_a):
     _seed_listing(backend, scope_a)
     # CONTRACT: sources narrows to the given set; exclude_sources removes.

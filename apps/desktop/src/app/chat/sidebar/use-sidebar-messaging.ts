@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo } from 'react'
 
 import type { SessionInfo } from '@/hermes'
-import { filedSource, isMessagingSource } from '@/lib/session-source'
+import { isMessagingSource } from '@/lib/session-source'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
 import { $sidebarOpen } from '@/store/layout'
 import {
@@ -14,18 +14,16 @@ import {
 import { filterSessionsByProfileScope } from './profile-scope'
 import type { SidebarProjectTree } from './projects'
 
-type FiledRow = Pick<SessionInfo, 'created_source' | 'source'>
-
 /** Shared source predicate for Hide messaging chats across all Classic and Portal row pools. */
-export function isHiddenMessagingSession(row: FiledRow, hideMessaging: boolean): boolean {
-  return hideMessaging && isMessagingSource(filedSource(row))
+export function isHiddenMessagingSession(row: Pick<SessionInfo, 'source'>, hideMessaging: boolean): boolean {
+  return hideMessaging && isMessagingSource(row.source)
 }
 
-export function filterHiddenMessagingRows<T extends FiledRow>(
+export function filterHiddenMessagingRows<T extends Pick<SessionInfo, 'source'>>(
   rows: readonly T[],
   hideMessaging: boolean
 ): T[] {
-  return hideMessaging ? rows.filter(row => !isMessagingSource(filedSource(row))) : [...rows]
+  return hideMessaging ? rows.filter(row => !isMessagingSource(row.source)) : [...rows]
 }
 
 export function mergeWithProjectShelf(
@@ -57,15 +55,12 @@ export function useSidebarMessagingViewMetric(): void {
 /** Classic sidebar messaging slice: filters by profile scope, exposes the shared hide-messaging
  *  predicate for pinned/search/archived/project filtering, and records the eligible view signal. */
 export function useClassicMessagingFilter(
-  sessions: SessionInfo[],
   messagingSessions: SessionInfo[],
   displayScope: string
 ): {
-  filterRows: <T extends FiledRow>(rows: readonly T[]) => T[]
+  filterRows: <T extends Pick<SessionInfo, 'source'>>(rows: readonly T[]) => T[]
   hideMessaging: boolean
-  isHiddenRow: (row: FiledRow) => boolean
-  /** The local chats, with those started here that a messaging app continues. */
-  listedSessions: SessionInfo[]
+  isHiddenRow: (row: Pick<SessionInfo, 'source'>) => boolean
   visibleMessagingSessions: SessionInfo[]
 } {
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
@@ -73,26 +68,17 @@ export function useClassicMessagingFilter(
   useSidebarMessagingViewMetric()
 
   const visibleMessagingSessions = useMemo(
-    () =>
-      hideMessaging
-        ? []
-        : filterSessionsByProfileScope(messagingSessions, displayScope).filter(row => isMessagingSource(filedSource(row))),
+    () => (hideMessaging ? [] : filterSessionsByProfileScope(messagingSessions, displayScope)),
     [messagingSessions, displayScope, hideMessaging]
   )
-  const listedSessions = useMemo(() => {
-    const listed = new Set(sessions.map(row => row.id))
-    const handedOff = messagingSessions.filter(row => !listed.has(row.id) && !isMessagingSource(filedSource(row)))
-
-    return handedOff.length ? [...sessions, ...handedOff] : sessions
-  }, [messagingSessions, sessions])
   const filterRows = useCallback(
-    <T extends FiledRow>(rows: readonly T[]) => filterHiddenMessagingRows(rows, hideMessaging),
+    <T extends Pick<SessionInfo, 'source'>>(rows: readonly T[]) => filterHiddenMessagingRows(rows, hideMessaging),
     [hideMessaging]
   )
   const isHiddenRow = useCallback(
-    (row: FiledRow) => isHiddenMessagingSession(row, hideMessaging),
+    (row: Pick<SessionInfo, 'source'>) => isHiddenMessagingSession(row, hideMessaging),
     [hideMessaging]
   )
 
-  return { filterRows, hideMessaging, isHiddenRow, listedSessions, visibleMessagingSessions }
+  return { filterRows, hideMessaging, isHiddenRow, visibleMessagingSessions }
 }

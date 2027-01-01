@@ -4,7 +4,6 @@ import { atom, computed } from 'nanostores'
 import { $apiRequestScope, type ProfileScope } from '@/api/client'
 import {
   $discoveredMessagingSourcesVersion,
-  filedSource,
   isMessagingSource,
   isNonMessagingSourceId,
   messagingSessionSource,
@@ -151,7 +150,7 @@ $apiRequestScope.listen(next => {
 })
 
 function hasUnremovedMessagingRow(rows: readonly SessionInfo[], removed: ReadonlySet<string>): boolean {
-  return rows.some(row => !row.hidden && !removed.has(row.id) && isMessagingSource(filedSource(row)))
+  return rows.some(row => !row.hidden && !removed.has(row.id) && isMessagingSource(row.source))
 }
 
 /** True when ANY live, unremoved session pool contains messaging chat history

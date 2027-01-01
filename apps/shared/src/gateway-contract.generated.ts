@@ -3125,7 +3125,6 @@ export interface ProjectTreeSession {
   title?: string | null
   preview?: string | null
   source?: string | null
-  created_source?: string | null
   model?: string | null
   started_at?: number | null
   ended_at?: number | null

@@ -308,20 +308,28 @@ def _runner_command(name):
     return ('plugin', registered) if registered else None
 
 
+_UNKNOWN_FOLDER = ("Hermes does not know this chat's folder, or it is gone, so the command did not run: "
+                   "run it in a new chat started in the right folder.")
+
+
 async def _handed_off_folder(authority, ref, runner_command):
     """The folder a viewer's ``type: exec`` quick command runs in on a chat started on this machine that a
     messaging app continues (``/handoff``, ``/resume``), else None. The viewer typed it here, so it runs as in
     any other chat of theirs: the app's admin list is for people writing in the app, whose commands still meet
-    it (``run_inbound_hooks``). Everything that acts on the conversation stays with the chat that owns it."""
+    it (``run_inbound_hooks``). Everything that acts on the conversation stays with the chat that owns it.
+
+    ``''`` when that folder is gone or not known. The take-over retired the policy that named it, and only the
+    Desktop and the TUI record the same folder on the row: the CLI's row names the folder it was launched from
+    (the repo root for ``-w``), or none after ``/new``."""
     from gateway.session_persistence import authority_persistence
-    from gateway.session_policy import create_workspace
     from session_rules.surfaces import HOME_SURFACES
     if runner_command is None or runner_command[0] != 'exec':
         return None
     row = await authority_persistence(authority).aio.sessions.get(authority.physical_target(ref))
     if row is None or row.created_source not in HOME_SURFACES:
         return None
-    return row.cwd or create_workspace({})[0]
+    folder = row.cwd if row.created_source != 'cli' and row.cwd and os.path.isabs(row.cwd) else ''
+    return folder if folder and await asyncio.to_thread(os.path.isdir, folder) else ''
 
 
 async def _run_runner_command(runner, live, name, arg, kind, shell, handed_off=None):
@@ -608,6 +616,8 @@ async def _admit_command_source(connection, ref, live, verdict, canonical, arg, 
         return True
     if live.source is None or live.source.platform == Platform.LOCAL:
         raise AuthorityRefusal('permission_denied')
+    if handed_off == '':
+        raise AuthorityRefusal('unsupported_command', field='cwd', detail=_UNKNOWN_FOLDER)
     if handed_off is not None:
         return None
     write_form = _read_command_write_form(canonical, arg, verdict)

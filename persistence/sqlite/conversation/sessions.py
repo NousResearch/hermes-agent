@@ -950,7 +950,6 @@ class SQLiteSessionRepository:
                 include_hidden=query.include_hidden, include_subagents=query.include_subagents,
                 local_created_sources=_optional_list(query.local_created_sources), workspace_key=query.workspace_key,
                 include_preview=include_preview, exclude_oneshot_runs=query.exclude_oneshot_runs,
-                exclude_lane_sources=query.exclude_lane_sources,
             )
         return tuple(_list_entry(holder, row, compact=compact_rows) for row in rows)
 

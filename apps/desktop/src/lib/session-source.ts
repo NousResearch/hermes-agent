@@ -210,8 +210,9 @@ const HOME_SOURCE_IDS = new Set(['cli', 'desktop', 'tui'])
 
 /** The source a chat is filed and badged under. `/handoff` or `/resume` moves a chat started here to a
  *  messaging app: `source` then names that app, and replies, permissions and unread follow it, but the
- *  chat keeps its place in the sidebar (#173114). A row that does not say where it was started is filed
- *  by `source`. */
+ *  redesigned sidebar keeps the chat where it was (#173114); the classic one files by `source`, as its
+ *  platform sections, totals and paging do. A row that does not say where it was started is filed by
+ *  `source`. */
 export function filedSource(row: {
   created_source?: null | string
   source?: null | string
@@ -247,14 +248,12 @@ export function normalizeSessionSource(source: null | string | undefined): strin
  * normalized platform id (e.g. 'telegram') when the session completed a handoff
  * from a real messaging platform, otherwise null. After a handoff the live
  * source is local, so this is what drives the row's origin-platform badge.
- * A chat started here and sent TO that platform did not originate there.
  */
 export function handoffOriginSource(
   handoffState: null | string | undefined,
-  handoffPlatform: null | string | undefined,
-  createdSource?: null | string
+  handoffPlatform: null | string | undefined
 ): string | null {
-  if (handoffState !== 'completed' || HOME_SOURCE_IDS.has(normalize(createdSource))) {
+  if (handoffState !== 'completed') {
     return null
   }
 

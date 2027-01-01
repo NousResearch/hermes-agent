@@ -163,7 +163,6 @@ class StoredSessionRow(OpenModel):
     title: str | None = None
     preview: str | None = None
     source: str | None = None
-    created_source: str | None = None
     model: str | None = None
     started_at: float | None = None
     ended_at: float | None = None

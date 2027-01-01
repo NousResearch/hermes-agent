@@ -521,13 +521,13 @@ export function ChatSidebar({
   // Archived rows are excluded from the sessions query, so Archived is a view of
   // its own set rather than a filter over this one — a flat list of archived
   // rows, no project tree, no date or status dividers.
-  const { filterRows, hideMessaging, isHiddenRow, listedSessions, visibleMessagingSessions } = useClassicMessagingFilter(sessions, messagingSessions, displayScope)
+  const { filterRows, hideMessaging, isHiddenRow, visibleMessagingSessions } = useClassicMessagingFilter(messagingSessions, displayScope)
 
   const scopedSessions = useMemo(() => {
-    const pool = showArchived ? archivedSessions : listedSessions
+    const pool = showArchived ? archivedSessions : sessions
 
     return filterRows(filterSessionsByProfileScope(pool, displayScope))
-  }, [listedSessions, archivedSessions, showArchived, displayScope, filterRows])
+  }, [sessions, archivedSessions, showArchived, displayScope, filterRows])
 
   // One predicate for the status/project filters, so the flat list and the
   // project lanes narrow by the same rule. A project lane holds rows the loaded

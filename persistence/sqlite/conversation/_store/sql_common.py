@@ -20,7 +20,6 @@ from session_rules.turns import (
     LEGACY_SUMMARY_PREFIX, SKILL_EXCERPT_JOINT, SUMMARY_PREFIX, _HISTORICAL_SUMMARY_PREFIXES, _MERGED_PRIOR_CONTEXT_HEADER,
     _MERGED_SUMMARY_DELIMITER, _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER,
 )
-from session_rules.surfaces import HOME_SURFACES
 from session_rules.typed_ask import JOB_PROMPT
 
 
@@ -231,15 +230,6 @@ _LISTABLE_CHILD_SQL = (f"(s.parent_session_id IS NULL OR {_BRANCH_CHILD_SQL.form
 _NOT_A_BARE_ONESHOT_SQL = f"""(s.source != 'oneshot' OR s.pinned = 1 OR s.title_source = 'user'
     OR s.runtime_generation > 1 OR (s.runtime_generation = 0 AND s.message_count > 0)
     OR s.id NOT GLOB '{LOCAL_CHAT_PREFIX}*' OR {_sql_json_extract('s.model_config', '$._branched_from')} IS NOT NULL)"""
-
-
-def _exclude_lane_clause(sources) -> tuple[str, list]:
-    """Leaves rows of these messaging sources out, except a chat started on a home surface (#173114). A one-shot, kanban or
-    tool run keeps its own label as ``created_source``, so a messaging app that continues one is where it is filed."""
-    if not sources:
-        return "", []
-    return (f"(s.source NOT IN ({_placeholders(sources)}) OR s.created_source IN ({_placeholders(HOME_SURFACES)}))",
-            [*sources, *HOME_SURFACES])
 
 
 _SQL_IN_WINDOW = f"BETWEEN {EPOCH_MIN!r} AND {EPOCH_MAX!r}"

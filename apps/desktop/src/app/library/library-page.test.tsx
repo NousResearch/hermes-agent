@@ -244,6 +244,53 @@ it('holds what arrives while the page is being read behind a control, and shows 
 
   expect(await screen.findByRole('button', { name: /^shot-03\.png/ })).toBeTruthy()
   expect(screen.queryByRole('button', { name: /new$/ })).toBeNull()
+
+  // Replies that finish while the list is being read: the read under way began before them, so the
+  // list is asked for once more, however many finished.
+  const reading = (items: ReturnType<typeof libraryRow>[]) => {
+    let answer = () => {}
+
+    getLibraryItems.mockClear()
+    getLibraryItems.mockReturnValueOnce(new Promise(resolve => (answer = () => resolve({ items }))))
+
+    return () => act(async () => answer())
+  }
+
+  let answer = reading(shots(4))
+
+  list(...shots(5))
+  act(() => {
+    noteLibraryChanged()
+    noteLibraryChanged()
+    noteLibraryChanged()
+  })
+  await answer()
+
+  expect(await screen.findByRole('button', { name: '1 new' })).toBeTruthy()
+  expect(getLibraryItems).toHaveBeenCalledTimes(2)
+
+  // The reader refreshes while a read they did not ask for is under way: what the list holds after
+  // their keypress shows at once.
+  answer = reading(shots(5))
+  list(...shots(6))
+  act(() => noteLibraryChanged())
+  fireEvent.keyDown(screen.getByRole('tab', { name: /Images and videos/ }), { key: 'r' })
+  await answer()
+
+  expect(await screen.findByRole('button', { name: /^shot-05\.png/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /new$/ })).toBeNull()
+  expect(getLibraryItems).toHaveBeenCalledTimes(2)
+
+  // The page opens while such a read is under way: nobody was reading, so its answer shows at once.
+  cleanup()
+  answer = reading(shots(7))
+  act(() => noteLibraryChanged())
+  mount('/?tab=media')
+  await answer()
+
+  expect(await screen.findByRole('button', { name: /^shot-06\.png/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /new$/ })).toBeNull()
+  expect(getLibraryItems).toHaveBeenCalledTimes(1)
 })
 
 it('clears a source filter whose chat went away on refresh instead of hiding every item', async () => {
@@ -276,7 +323,7 @@ it('closes a preview whose image went away, and opens the next image on the stag
 
   // The chat was deleted: the gateway's next list no longer names its images.
   list(brief)
-  await act(async () => refreshLibraryItems('asked'))
+  await act(async () => refreshLibraryItems('refresh'))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
   list(...shots(), brief)

@@ -30,11 +30,11 @@ export function useLibraryItems({ ask = true }: { ask?: boolean } = {}): Library
       return
     }
 
-    void refreshLibraryItems('asked', owner)
+    void refreshLibraryItems('open', owner)
 
     const onFocus = () => {
       if (Date.now() - (libraryItemsOf(owner).checkedAt ?? 0) > STALE_AFTER_MS) {
-        void refreshLibraryItems('noticed', owner)
+        void refreshLibraryItems('back', owner)
       }
     }
 
@@ -43,7 +43,7 @@ export function useLibraryItems({ ask = true }: { ask?: boolean } = {}): Library
     return () => window.removeEventListener('focus', onFocus)
   }, [ask, owner])
 
-  const refresh = useCallback(() => refreshLibraryItems('asked', owner), [owner])
+  const refresh = useCallback(() => refreshLibraryItems('refresh', owner), [owner])
   const showWaiting = useCallback(() => showWaitingLibraryItems(owner), [owner])
 
   return { ...list, refresh, showWaiting }

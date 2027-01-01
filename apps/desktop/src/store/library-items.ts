@@ -160,28 +160,63 @@ function addedCount(shown: readonly ArtifactRecord[], next: readonly ArtifactRec
   return next.filter(item => (seen.get(`${item.profile}\n${item.id}`) ?? -1) < item.timestamp).length
 }
 
-const inFlight = new Map<string, Promise<void>>()
+/**
+ * Why the list is asked for.
+ * - `open`: the person opened the page. The answer shows at once.
+ * - `refresh`: they pressed Refresh. The answer shows at once.
+ * - `changed`: a reply finished or a chat moved on while they may be reading. An answer that adds items
+ *   waits in `waiting` until they ask to see it.
+ * - `back`: the window came back to a list gone stale. It waits the same way.
+ */
+export type LibraryCue = 'back' | 'changed' | 'open' | 'refresh'
+
+interface Reading {
+  done: Promise<void>
+  /** Whether the answer shows at once; the page opening during a read it did not start makes it so. */
+  atOnce: boolean
+  /** The one read to make after this one, for what happened since this one began. */
+  next: 'changed' | 'refresh' | null
+  after: Promise<void> | null
+}
+
+const reading = new Map<string, Reading>()
 
 /**
- * Ask the gateway for its list. `asked`: the person opened the page or pressed Refresh, so the
- * answer shows at once. `noticed`: something changed while they may be reading, so an answer that
- * adds items waits in `waiting` until they ask to see it.
+ * Ask the gateway for its list. While a read is under way, `open` and `back` are answered by it. A
+ * `changed` or a `refresh` is not: that read began before the change or the keypress, so one more read
+ * follows it, however many of them arrive meanwhile.
  */
-export function refreshLibraryItems(how: 'asked' | 'noticed', owner = activeLibraryOwner()): Promise<void> {
-  const running = inFlight.get(owner)
+export function refreshLibraryItems(cue: LibraryCue, owner = activeLibraryOwner()): Promise<void> {
+  const running = reading.get(owner)
+
+  if (running && (cue === 'open' || cue === 'back')) {
+    running.atOnce ||= cue === 'open'
+
+    return running.done
+  }
 
   if (running) {
-    return running
+    running.next = running.next === 'refresh' ? 'refresh' : (cue as 'changed' | 'refresh')
+    running.after ??= running.done.then(() => refreshLibraryItems(running.next ?? 'changed', owner))
+
+    return running.after
   }
 
   set(owner, { refreshing: true })
 
-  const run = getLibraryItems(owner)
+  const current: Reading = {
+    after: null,
+    atOnce: cue === 'open' || cue === 'refresh',
+    done: Promise.resolve(),
+    next: null
+  }
+
+  current.done = getLibraryItems(owner)
     .then(
       answer => {
         const listing = listingOf(owner, answer.items)
         const held = libraryItemsOf(owner)
-        const added = how === 'noticed' && held.items.length > 0 ? addedCount(held.items, listing.items) : 0
+        const added = !current.atOnce && held.items.length > 0 ? addedCount(held.items, listing.items) : 0
 
         const checkedAt = Date.now()
 
@@ -202,13 +237,13 @@ export function refreshLibraryItems(how: 'asked' | 'noticed', owner = activeLibr
       }
     )
     .finally(() => {
-      inFlight.delete(owner)
+      reading.delete(owner)
       set(owner, { refreshing: false })
     })
 
-  inFlight.set(owner, run)
+  reading.set(owner, current)
 
-  return run
+  return current.done
 }
 
 /** Show the list that was held back. */
@@ -223,7 +258,7 @@ export function showWaitingLibraryItems(owner = activeLibraryOwner()): void {
 /** A turn finished or a chat went away: if this window has shown the list, ask for it again. */
 export function noteLibraryChanged(owner = activeLibraryOwner()): void {
   if ($libraryItems.get()[owner]) {
-    void refreshLibraryItems('noticed', owner)
+    void refreshLibraryItems('changed', owner)
   }
 }
 
@@ -246,6 +281,6 @@ onResetLibraryItems(() => {
 })
 
 export function _resetLibraryItemsForTests(): void {
-  inFlight.clear()
+  reading.clear()
   $libraryItems.set({})
 }

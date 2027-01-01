@@ -53,7 +53,7 @@ export function useChatItems(sessionId: null | string, owner: ChatOwner): ChatIt
   // The list is asked for again when the chat has moved on; a running turn asks once, when it ends.
   useEffect(() => {
     if (rowId && !isWorking) {
-      void refreshLibraryItems('noticed', listOwner)
+      void refreshLibraryItems('changed', listOwner)
     }
   }, [isWorking, listOwner, rowId, rowLastActive, rowMessageCount])
 

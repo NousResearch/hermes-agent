@@ -14,6 +14,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from tools import results
+
 
 def _truncate_command_output(output: str) -> str:
     """Keep the configured number of output characters across the head and tail.
@@ -30,9 +32,7 @@ def _truncate_command_output(output: str) -> str:
     near-constant compression (context loss). Reuse the shared head+tail
     truncation so behaviour is consistent across runtimes.
     """
-    from tools.results import get_max_bytes, truncate_head_tail
-
-    return truncate_head_tail(output, get_max_bytes())
+    return results.truncate_head_tail(output, results.get_max_bytes())
 
 
 def _deterministic_call_id(item_type: str, item_id: str) -> str:

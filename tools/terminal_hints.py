@@ -23,7 +23,7 @@ def _regex_hint(pattern: str, message: str | Callable[[str], str], flags: int = 
     def hint(command: str, output: str) -> Optional[str]:
         m = rx.search(output)
         if m:
-            return message(m.group(1)) if callable(message) else message.format(*m.groups())
+            return message.format(*m.groups()) if isinstance(message, str) else message(m.group(1))
         return None
 
     return hint
@@ -76,11 +76,16 @@ _OUTPUT_HINTS: list[Callable[[str, str], Optional[str]]] = [
 # cover per-command. Checked after output patterns.
 _EXIT_CODE_HINTS: dict[int, str] = {
     126: "Exit 126: the file was found but is not executable — `chmod +x` it or invoke it via its interpreter (e.g. `bash script.sh`).",
-    124: "Exit 124: the command hit its timeout. Raise timeout= (foreground max 600s) or run it with background=true and notify_on_complete=true.",
+    # A timeout kills the command partway: re-running a job that writes or sends repeats the part that
+    # already ran (weak-model replay A/B: blind full re-runs 84% -> 62%, legitimate test/build re-runs flat).
+    124: ("Exit 124: the command hit its timeout and was stopped partway. Raise timeout= (foreground max 600s) "
+          "or run it with background=true and notify_on_complete=true. If the command writes, sends, creates or "
+          "charges anything, the part it already did has happened and was not undone: check what finished and "
+          "continue from there instead of re-running all of it."),
 }
 
-# Every backend's per-command wrapper runs ``builtin cd -- <cwd> || exit 126`` before the
-# command (tools/environments/base_session_env.py), so a 126 whose last line is bash's error
+# The per-command wrapper runs ``builtin cd -- <cwd> || exit 126`` before the command when it
+# may not fall back (an explicit workdir; terminal_backends/environment_session_env.py), so a 126 whose last line is bash's error
 # for that ``cd`` means the command never ran: the working directory is the problem, and the
 # chmod hint above sends the model after the wrong file. The shell path may start with a drive
 # letter, and bash localizes "line N: " ("Zeile 2: ", "ligne 2 : ").
@@ -153,14 +158,30 @@ def _first_token(command: str) -> str:
     return ""
 
 
+# The parallel runner counts collection failures and crashes separately from
+# failed tests. Only its explicit failed-file footer is decisive, not "0 failed".
+_RUNNER_FAILURE = re.compile(
+    r"(?m)^=== Summary: \d+ files, \d+ tests passed, \d+ failed[^\n;]*; FAILED: [1-9]\d* of \d+ files?\b"
+)
+
+
 def annotate_masked_success(command: str, output: str) -> Optional[str]:
     """Warning note when an exit-0 result likely masks a failure (caller gates on exit 0)."""
     cmd = command or ""
     window = (output or "")[:_SCAN_CHARS]
-    if (not cmd or not window or _first_token(cmd) in _READONLY_HEADS
-            or not _FAILURE_SHAPES.search(window)):
+    if not cmd or not window or _first_token(cmd) in _READONLY_HEADS:
         return None
-    return next((note for rx, note in _MASKING_SHAPES if rx.search(cmd)), None)
+    if _FAILURE_SHAPES.search(window):
+        for rx, note in _MASKING_SHAPES:
+            if rx.search(cmd):
+                return note
+    # A trailing successful command can hide the runner's status without a
+    # pipeline. Keep both scans bounded; progress can push the footer past the head.
+    if (re.search(r"(?:^|[\s/'\"])run_tests(?:\.sh|_parallel\.py)(?=[\s'\";&|)]|$)", cmd)
+            and (_RUNNER_FAILURE.search(window) or _RUNNER_FAILURE.search(output[-_SCAN_CHARS:]))):
+        return ("The test runner reported failed files despite shell exit_code 0. Check the failed-file "
+                "summary before treating this as a pass; run the tests separately if needed.")
+    return None
 
 
 def annotate_failure(command: str, exit_code: int, output: str) -> Optional[str]:

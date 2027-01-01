@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // Loaded for its primary-follow wiring: a new primary selection re-fronts the
 // workspace, which the last case asserts through the focus derivation.
 import '@/store/session-states'
@@ -69,6 +70,29 @@ describe('session focus while interacting with the sidebar', () => {
 
     main.focus()
     expect($focusedStoredSessionId.get()).toBe('main')
+  })
+
+  it('keeps the split layout still until a draggable Library item is clicked, not while picking it up', () => {
+    const tile = target('split')
+    const card = target('main')
+
+    card.setAttribute('data-tree-focus-on-click', '')
+    tile.focus()
+    card.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+    card.focus()
+    expect($activeTreeGroup.get()).toBe('split')
+    card.dispatchEvent(new Event('pointercancel', { bubbles: true }))
+    expect($activeTreeGroup.get()).toBe('split')
+
+    tile.focus()
+    card.focus()
+    expect($activeTreeGroup.get()).toBe('main')
+    tile.focus()
+    card.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+    card.focus()
+    card.dispatchEvent(new Event('pointerup', { bubbles: true }))
+    card.click()
+    expect($activeTreeGroup.get()).toBe('main')
   })
 
   it('keeps the remembered chat while Files or Terminal own focus', () => {

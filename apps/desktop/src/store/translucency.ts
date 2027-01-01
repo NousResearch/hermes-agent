@@ -141,7 +141,7 @@ export function setAppearance(appearance: Appearance): void {
  * persisted, so a stuck profile heals on its first launch.
  */
 export const $translucency = computed([$translucencyBook, $appearance], (book, appearance) => {
-  const state = resolveTranslucency(book, appearance, isWindowsPlatform())
+  const state = resolveTranslucency(book, appearance, isWindowsPlatform(), GLASS_SUPPORTED)
 
   return TRANSLUCENCY_SUPPORTED ? state : { ...state, intensity: 0, fade: 0 }
 })
@@ -192,8 +192,10 @@ export const isChatWindow = (search = typeof window === 'undefined' ? '' : windo
    can split its paint there (glass left of the seam, opaque chrome right of
    it — the Finder shape). The rail is an in-flow div whose WIDTH animates
    (components/ui/sidebar.tsx, collapsible='none' branch), so a
-   ResizeObserver sees every collapse/expand frame; a window resize listener
-   and a re-measure on every store sync cover the rest. RTL flips which side
+   ResizeObserver sees every collapse/expand frame. The layout tree is observed
+   too: collapsing the global nav beside it slides the rail without resizing it.
+   A rail that mounts later reports itself (trackGlassRail); a window resize
+   listener and a re-measure on store sync cover the rest. RTL flips which side
    the seam is measured from; styles.css picks the matching gradient
    direction off html[dir]. */
 let railObserver: null | ResizeObserver = null
@@ -205,14 +207,17 @@ const measureRailEdge = (): void => {
   const rail = document.querySelector('[data-slot="sidebar"]')
 
   if (rail !== railTarget) {
-    if (railObserver && railTarget) {
-      railObserver.unobserve(railTarget)
-    }
-
+    railObserver?.disconnect()
     railTarget = rail
 
     if (railObserver && rail) {
+      const tree = rail.closest('[data-slot="layout-tree"]')
+
       railObserver.observe(rail)
+
+      if (tree) {
+        railObserver.observe(tree)
+      }
     }
   }
 
@@ -260,6 +265,17 @@ const startRailTracking = (): void => {
   measureRailEdge()
 }
 
+/**
+ * Ref for the chat sidebar. This module applies Glass at startup, before any
+ * sidebar exists; without this the seam stayed at the window edge, so the
+ * default Glass sidebar was painted solid until a setting changed.
+ */
+export const trackGlassRail = (rail: HTMLElement | null): void => {
+  if (rail && railTrackingOn) {
+    measureRailEdge()
+  }
+}
+
 const stopRailTracking = (): void => {
   if (!railTrackingOn) {
     return
@@ -267,10 +283,7 @@ const stopRailTracking = (): void => {
 
   railTrackingOn = false
 
-  if (railObserver && railTarget) {
-    railObserver.unobserve(railTarget)
-  }
-
+  railObserver?.disconnect()
   railTarget = null
   window.removeEventListener('resize', measureRailEdge)
   document.documentElement.style.removeProperty('--glass-rail-edge')
@@ -370,6 +383,23 @@ const applyGlassSurfaces = ({ intensity, mode, scope }: TranslucencyState): void
   }
 }
 
+/** `mine` (edited from `base`) on top of `theirs`, setting by setting: each window's edits survive. */
+function mergeBooks(base: TranslucencyBook, theirs: TranslucencyBook, mine: TranslucencyBook): TranslucencyBook {
+  const slot = (name: 'base' | Appearance) => ({
+    ...theirs[name],
+    ...Object.fromEntries(
+      Object.entries(mine[name]).filter(([key, value]) => value !== base[name][key as keyof TranslucencyValues])
+    )
+  })
+
+  return {
+    mode: mine.mode === base.mode ? theirs.mode : mine.mode,
+    base: slot('base'),
+    light: slot('light'),
+    dark: slot('dark')
+  }
+}
+
 if (typeof window !== 'undefined') {
   // The intensity slider fires ~100 updates per drag. The expensive per-tick
   // work is the synchronous localStorage.setItem — so THAT is debounced.
@@ -379,6 +409,9 @@ if (typeof window !== 'undefined') {
   // state and debounces its own disk write, so per-tick sends cost one
   // setOpacity in clear mode and nothing at all under glass.
   let storageTimer: null | number = null
+  // The book an unsaved edit started from: another window may store its own edit meanwhile.
+  let savedBook = $translucencyBook.get()
+  let adopting = false
 
   // Only an edit is written. The book this window loaded, or adopted from a
   // sibling or the machine's shared preferences, already resolves from
@@ -388,7 +421,8 @@ if (typeof window !== 'undefined') {
   // v2 on first load, since v2 does not resolve to it yet.
   const persist = () => {
     storageTimer = null
-    const book = $translucencyBook.get()
+    const book = mergeBooks(savedBook, read(), $translucencyBook.get())
+    savedBook = book
 
     if (JSON.stringify(book) !== JSON.stringify(normalizeBook(readJson<unknown>(KEY), GLASS_SUPPORTED))) {
       writeJson(KEY, book)
@@ -406,6 +440,12 @@ if (typeof window !== 'undefined') {
   // Persistence follows the BOOK, so an appearance switch (which changes the
   // resolved state but not the settings) never schedules a pointless write.
   $translucencyBook.subscribe(() => {
+    // A sibling's book is already stored. Scheduling a write for it could put it back over the
+    // sibling's next value.
+    if (adopting) {
+      return
+    }
+
     if (storageTimer !== null) {
       window.clearTimeout(storageTimer)
     }
@@ -431,10 +471,19 @@ if (typeof window !== 'undefined') {
       return
     }
 
-    const next = read()
+    const stored = read()
+    // A slider being dragged here keeps its value; everything else follows the sibling.
+    const next = storageTimer === null ? stored : mergeBooks(savedBook, stored, $translucencyBook.get())
+    savedBook = stored
 
     if (JSON.stringify(next) !== JSON.stringify($translucencyBook.get())) {
-      $translucencyBook.set(next)
+      adopting = true
+
+      try {
+        $translucencyBook.set(next)
+      } finally {
+        adopting = false
+      }
     }
   })
 

@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from hermes_cli import worktree_ops
+from hermes_cli._subprocess_compat import supports_no_lazy_fetch, workspace_git
 
 
 @pytest.fixture
@@ -628,16 +629,6 @@ class TestShallowCloneDeepening:
         self._age(wt)
         return up, clone, wt
 
-    def test_shallow_disconnect_reproduces_false_unpushed(self, tmp_path):
-        """Sanity: without deepening, the primitive misreports unpushed."""
-        import cli
-
-        _, _clone, wt = self._stuck_worktree(tmp_path)
-        assert cli._worktree_has_unpushed_commits(str(wt)), (
-            "expected the shallow disconnect to look like unpushed commits — "
-            "if this stops reproducing, the fixture no longer exercises the bug"
-        )
-
     def test_repo_is_shallow_detection(self, tmp_path, git_repo):
         import cli
 
@@ -658,9 +649,13 @@ class TestShallowCloneDeepening:
         assert not cli._repo_is_shallow(str(clone))
         # The blobless unshallow made the clone partial; its old packs must carry the partial-clone
         # marker, or git 2.53+ crashes every later fetch (#124272).
-        assert self._run(["git", "config", "--get", "remote.origin.promisor"], clone).stdout.strip() == "true"
-        packs = list((clone / ".git" / "objects" / "pack").glob("pack-*.pack"))
-        assert packs and all(p.with_suffix(".promisor").exists() for p in packs)
+        guarded = workspace_git(clone)
+        assert guarded is not None, "deepening must leave the checkout usable by workspace Git"
+        partial = self._run(["git", "config", "--get", "remote.origin.promisor"], clone).stdout.strip() == "true"
+        assert partial == supports_no_lazy_fetch(*guarded)
+        if partial:
+            packs = list((clone / ".git" / "objects" / "pack").glob("pack-*.pack"))
+            assert packs and all(p.with_suffix(".promisor").exists() for p in packs)
         assert not cli._worktree_has_unpushed_commits(str(wt)), (
             "after deepening, the worktree's HEAD is an ancestor of "
             "origin/main and must no longer count as unpushed"
@@ -812,3 +807,29 @@ class TestPrMergedEscapeHatch:
             "False must not be memoized — the PR can merge later with the "
             "same (branch, head) key"
         )
+
+
+@pytest.mark.parametrize("surface", ["cli", "kanban"])
+def test_worktree_from_a_repo_with_no_commits(tmp_path, surface):
+    """A just-``git init`` repo gets an empty first commit to branch from; what the user staged stays
+    staged and uncommitted."""
+    from hermes_cli.kanban_db_workspace import _ensure_git_worktree
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False).stdout
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git("init", "-q", "-b", "main")
+    for name in ("staged.txt", "untracked.txt"):
+        (repo / name).write_text("draft\n", encoding="utf-8")
+    git("add", "staged.txt")
+    if surface == "cli":
+        info = worktree_ops._setup_worktree(str(repo), sync_base=False)
+        assert info is not None and os.path.isdir(info["path"])
+    else:
+        _ensure_git_worktree(repo, repo / ".worktrees" / "t1", "wt/t1")
+        assert (repo / ".worktrees" / "t1").is_dir()
+    assert git("log", "--format=%an %s", "HEAD") == "Hermes Initial commit\n"
+    assert git("ls-tree", "-r", "--name-only", "HEAD") == ""
+    assert {"A  staged.txt", "?? untracked.txt"} <= set(git("status", "--short").splitlines())

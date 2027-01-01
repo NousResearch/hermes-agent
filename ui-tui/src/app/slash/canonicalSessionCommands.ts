@@ -19,7 +19,7 @@ import { usageTotalsSections } from './usagePanel.js'
 
 const COMPACTION_MARKERS = ['[CONTEXT COMPACTION', '[CONTEXT SUMMARY]:', '[END OF PRIOR CONTEXT']
 
-/** A human-authored live user turn (`agent/context_compressor.py::split_user_originated_turn`): no
+/** A human-authored live user turn (`agent/compaction/context_compressor.py::split_user_originated_turn`): no
  * display-only kind other than a typed /steer, not a compaction handoff carrier, and not a row a
  * compression archived (history the snapshot shows, never a turn to rewind to). */
 export const isUserTurn = (row: Record<string, unknown>) =>
@@ -38,7 +38,7 @@ export function lastTurnRewind(snapshot: MutationSnapshot): null | { target_mess
 
 const TEXT_PARTS = new Set(['input_text', 'output_text', 'text'])
 
-/** Lossless /retry text (agent/context_compressor_retry.py::retryable_user_text): '' when the turn has
+/** Lossless /retry text (session_rules/turns.py::retryable_user_text): '' when the turn has
  * no text, null when it carries media, unknown or annotated parts (no replay protocol: fail closed). */
 export function retryText(content: unknown): null | string {
   let text = ''
@@ -227,7 +227,6 @@ export function rewindBusyText(error: unknown, intent: 'retry' | 'rewind' | 'und
 
 interface CommittedResult {
   api_calls?: number
-  estimated_cost_usd?: number
   input_tokens?: number
   model?: string
   output_tokens?: number

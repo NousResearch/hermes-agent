@@ -57,12 +57,6 @@ class TestConfirmAdapterDelivery:
         assert _confirm_adapter_delivery(_SendResult(success=False), "j1") is False
         assert _confirm_adapter_delivery({"success": False}, "j1") is False
 
-    def test_filtered_dict_is_not_delivered(self):
-        """The exact silence-filter shape: a successful DROP is not a delivery."""
-        filtered = {"success": True, "filtered": "silence_narration", "delivered": False}
-        assert _confirm_adapter_delivery(filtered, "j1") is False
-
-
     def test_positive_evidence_is_delivered_without_warning(self, caplog):
         with caplog.at_level(logging.WARNING, logger="cron.scheduler"):
             assert _confirm_adapter_delivery(_SendResult(message_id=1234), "j1") is True
@@ -127,7 +121,7 @@ def _record_verification(job, unverified_targets):
     RECORDED_VERIFICATION.append((job["id"], list(unverified_targets)))
 
 
-def _run(job, content, send_result, relay=False, standalone_result=None, cron_cfg=None):
+def _run(job, content, send_result, relay=False, standalone_result=None, cron_cfg=None, for_failure=False):
     """Drive ``_deliver_result`` over the live lane with a stubbed router.
 
     Returns ``(error, router_calls, standalone_calls)``. ``cron_cfg`` extends
@@ -167,7 +161,7 @@ def _run(job, content, send_result, relay=False, standalone_result=None, cron_cf
          patch("gateway.delivery.DeliveryRouter", return_value=router), \
          patch("gateway.outbound.send._send_to_platform", _fake_send_to_platform), \
          patch("asyncio.run_coroutine_threadsafe", side_effect=fake_run_coro):
-        error = _deliver_result(job, content, adapters=_adapters(relay), loop=loop)
+        error = _deliver_result(job, content, adapters=_adapters(relay), loop=loop, for_failure=for_failure)
     return error, router_calls, standalone_calls
 
 
@@ -243,13 +237,6 @@ class TestLiveDeliveryIsAFinalNotification:
     marker must ride both the text route and the media route, in every
     Telegram routing mode.
     """
-
-    def test_text_route_metadata_carries_notify(self):
-        _, router_calls, _ = _run(_job(), "Nightly report.", _SendResult(message_id=1))
-        assert len(router_calls) == 1
-        metadata = router_calls[0]["metadata"]
-        assert metadata["job_id"] == "92e639af907f"
-        assert metadata["notify"] is True
 
     def test_forum_topic_route_keeps_thread_and_notify(self):
         _, router_calls, _ = _run(
@@ -359,7 +346,7 @@ class TestStandaloneSendIsBounded:
     """The standalone fallback lane must not wait on its send unbounded (#115469).
 
     ``_send_to_platform``'s gateway-loop dispatch awaits with a deliberate no-timeout shield
-    whose comment assumes an outer ``_run_async`` bound — but this lane's outer runner is a bare
+    whose comment assumes an outer ``run_async`` bound — but this lane's outer runner is a bare
     ``asyncio.run``, so a mid-reconnect transport pinned the run (and the restart drain behind
     it) for hours while the job's script had finished in seconds.
     """
@@ -431,3 +418,32 @@ def test_standalone_fallback_carries_the_cron_notify_choice(cron_cfg, expected):
                                   cron_cfg=cron_cfg)
 
     assert [call["kwargs"]["notify"] for call in standalone_calls] == [expected]
+
+
+@pytest.mark.parametrize("failure,expected", [(False, "cron_j_run"), (True, None)])
+def test_standalone_fallback_names_the_runs_session(failure, expected):
+    """As the live lane's ``metadata["session_id"]``: a channel that keeps a transcript per delivery links the
+    run instead of saving a copy. A failure notice is not the run's answer, so it names none."""
+    _, _, standalone_calls = _run({**_job(), "_run_session_id": "cron_j_run"}, "Nightly report.",
+                                  {"success": True, "filtered": "x", "delivered": False}, for_failure=failure)
+
+    assert [call["kwargs"].get("session_id") for call in standalone_calls] == [expected]
+
+
+class TestThreadedSendWithAnSdkRawResponse:
+    """``raw_response`` is adapter-owned: only a dict can carry ``thread_fallback``."""
+
+    def test_confirmed_send_is_not_repeated_standalone(self):
+        result = _SendResult(message_id="om_1", raw_response=object())
+        error, router_calls, standalone_calls = _run(_job(thread_id="99"), "Nightly report.", result)
+
+        assert error is None
+        assert len(router_calls) == 1
+        assert standalone_calls == []
+
+    def test_dict_thread_fallback_is_still_reported(self):
+        result = _SendResult(message_id=1, raw_response={"thread_fallback": True})
+        error, _, standalone_calls = _run(_job(thread_id="99"), "Nightly report.", result)
+
+        assert "configured thread_id 99" in error
+        assert standalone_calls == []

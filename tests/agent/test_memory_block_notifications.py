@@ -5,8 +5,9 @@ from unittest.mock import Mock
 import pytest
 
 
+@pytest.mark.parametrize("hidden", [False, True])
 @pytest.mark.parametrize("stage", ["startup", "compression"])
-def test_memory_block_is_reported_at_each_prompt_load(tmp_path, monkeypatch, stage):
+def test_memory_block_is_reported_at_each_prompt_load(tmp_path, monkeypatch, stage, hidden):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "config.yaml").write_text("memory:\n  provider: ''\n", encoding="utf-8")
     memories = tmp_path / "memories"
@@ -25,6 +26,7 @@ def test_memory_block_is_reported_at_each_prompt_load(tmp_path, monkeypatch, sta
     agent = AIAgent(
         api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test-model",
         platform="discord", quiet_mode=True, skip_context_files=True,
+        skip_memory=hidden, skip_memory_prompt=hidden, enabled_toolsets=["memory"],
         notice_callback=notices.append if stage == "compression" else None,
     )
     try:
@@ -37,6 +39,10 @@ def test_memory_block_is_reported_at_each_prompt_load(tmp_path, monkeypatch, sta
             path.write_text(blocked, encoding="utf-8")
             invalidate_system_prompt(agent)
         warnings = [notice for notice in notices if "USER.md" in notice.text]
+        assert agent._memory_store is not None
+        if hidden:  # the store serves the tool only: nothing was excluded from a prompt
+            assert warnings == []
+            return
         assert len(warnings) == 1
         assert warnings[0].level == "warn" and "unchanged" in warnings[0].text
         assert blocked not in warnings[0].text

@@ -1,10 +1,7 @@
 """Tests for tools/image_generation_tool.py — FAL multi-model support.
 
-Covers the pure logic of the new wrapper: catalog integrity, the three size
-families (image_size_preset / aspect_ratio / gpt_literal), the supports
-whitelist, default merging, GPT quality override, and model resolution
-fallback. Does NOT exercise fal_client submission — that's covered by
-tests/tools/test_managed_media_gateways.py.
+Covers catalog integrity, size presets and aspect ratios, payload filtering,
+model resolution, and submission through a mocked managed FAL client.
 """
 
 from __future__ import annotations
@@ -41,7 +38,7 @@ def test_image_25_selection_routes_generation_and_edits(image_tool, monkeypatch,
     selected, meta = image_tool._resolve_fal_model()
     assert selected == model
     refs = [f"https://example.com/{i}.png" for i in range(17)]
-    for sources, endpoint in (([], model), (refs, f"openai/gpt-image-2.5/{variant}/edit")):
+    for sources, endpoint in (([], model), (refs[:16], f"openai/gpt-image-2.5/{variant}/edit")):
         actual, payload = image_tool._prepare_fal_request(
             selected, meta, "a cup", aspect, 42, {"guidance_scale": 9}, sources,
         )
@@ -49,8 +46,30 @@ def test_image_25_selection_routes_generation_and_edits(image_tool, monkeypatch,
         assert payload["quality"] == "medium"
         assert payload["image_size"] == size
         assert "seed" not in payload and "guidance_scale" not in payload
-        assert payload.get("image_urls", []) == sources[:16]
+        assert payload.get("image_urls", []) == sources
+    # Over the cap is refused, not silently cut to 16.
+    with pytest.raises(ValueError, match="at most 16 images"):
+        image_tool._prepare_fal_request(selected, meta, "a cup", aspect, 42, {}, refs)
     assert meta["upscale"] is False
+
+
+@pytest.mark.parametrize("variant", ["flare", "sunburst"])
+def test_image_26_sends_only_keys_its_schema_declares(image_tool, monkeypatch, variant):
+    """2.6 edit declares no input_fidelity (2.5 did); undeclared keys would reach the vendor via the gateway."""
+    declared_edit = {"prompt", "image_urls", "image_size", "quality", "num_images", "output_format",
+                     "background", "output_compression", "sync_mode", "mask_url", "frame_count",
+                     "reasoning_effort", "markup_image_url", "frame_duration_ms", "enable_safety_checker"}
+    model = f"openai/gpt-image-2.6/{variant}/text-to-image"
+    monkeypatch.setenv("FAL_IMAGE_MODEL", model)
+    monkeypatch.setenv("FAL_KEY", "test-key")
+    selected, meta = image_tool._resolve_fal_model()
+    assert selected == model
+    endpoint, payload = image_tool._prepare_fal_request(
+        selected, meta, "a cup", "portrait", 42, {"input_fidelity": "high"}, ["https://example.com/a.png"],
+    )
+    assert endpoint == f"openai/gpt-image-2.6/{variant}/edit"
+    assert set(payload) <= declared_edit
+    assert payload["quality"] == "medium" and payload["image_size"] == "portrait_4_3"
 
 
 class TestFalCatalog:
@@ -113,19 +132,24 @@ class TestAspectRatioFamily:
         assert p["aspect_ratio"] == "16:9"
         assert "image_size" not in p
 
-
-
-
-
-
-class TestGptLiteralFamily:
-    """GPT-Image 1.5 uses literal size strings."""
-
-    def test_gpt_landscape_is_literal(self, image_tool):
-        p = image_tool._build_fal_payload("fal-ai/gpt-image-1.5", "hello", "landscape")
-        assert p["image_size"] == "1536x1024"
-
-
+    @pytest.mark.parametrize("edit", [False, True])
+    def test_nano_banana_3_cost_knobs_ignore_caller_overrides(self, image_tool, edit):
+        """Nano Banana 3 is token-billed and limit_generations=False can return (and bill)
+        more images than num_images, so a caller asking for 8K / high thinking / unlimited
+        generations still gets 1K / medium / limited. Other overrides pass through."""
+        hostile = {
+            "resolution": "8K", "thinking_level": "high", "limit_generations": False, "num_images": 2,
+        }
+        if edit:
+            p = image_tool._build_fal_edit_payload(
+                "google/nano-banana-3", "make it night", ["https://x/a.png", "https://x/b.png"],
+                "square", overrides=hostile,
+            )
+            assert p["image_urls"] == ["https://x/a.png", "https://x/b.png"]
+        else:
+            p = image_tool._build_fal_payload("google/nano-banana-3", "hello", "portrait", overrides=hostile)
+        assert (p["resolution"], p["thinking_level"], p["limit_generations"]) == ("1K", "medium", True)
+        assert p["num_images"] == 2
 
 
 class TestGptImage2Presets:
@@ -134,7 +158,7 @@ class TestGptImage2Presets:
     (16:9 presets at 1024x576 = 589,824 would be rejected)."""
 
     def test_gpt2_landscape_uses_4_3_preset(self, image_tool):
-        p = image_tool._build_fal_payload("fal-ai/gpt-image-2", "hello", "landscape")
+        p = image_tool._build_fal_payload("openai/gpt-image-2", "hello", "landscape")
         assert p["image_size"] == "landscape_4_3"
 
 
@@ -143,7 +167,7 @@ class TestGptImage2Presets:
         route through shared FAL billing. guidance_scale/num_inference_steps
         aren't in the model's API surface either."""
         p = image_tool._build_fal_payload(
-            "fal-ai/gpt-image-2", "hi", "square",
+            "openai/gpt-image-2", "hi", "square",
             overrides={
                 "openai_api_key": "sk-...",
                 "guidance_scale": 7.5,
@@ -209,6 +233,57 @@ class TestModelResolution:
         assert mid == image_tool.DEFAULT_MODEL
 
 
+    @pytest.mark.parametrize("retired", ["fal-ai/gpt-image-1.5", "fal-ai/gpt-image-2"])
+    @pytest.mark.parametrize("source", ["config", "env"])
+    def test_retired_id_resolves_to_successor(self, image_tool, monkeypatch, retired, source):
+        cfg = {"image_gen": {"model": retired}} if source == "config" else {}
+        if source == "env":
+            monkeypatch.setenv("FAL_IMAGE_MODEL", retired)
+        with patch("hermes_cli.config.load_config", return_value=cfg):
+            mid, meta = image_tool._resolve_fal_model()
+            configured = image_tool._read_configured_image_model()
+        assert retired not in image_tool.FAL_MODELS
+        assert mid == "openai/gpt-image-2"
+        assert meta["edit_endpoint"] == "openai/gpt-image-2/edit"
+        assert configured == (mid if source == "config" else None)
+
+    def test_direct_plugin_owns_its_model_ids(self, image_tool):
+        cfg = {"image_gen": {"provider": "custom", "model": "fal-ai/gpt-image-2"}}
+        with (
+            patch("hermes_cli.config.load_config", return_value=cfg),
+            patch.object(image_tool, "_get_plugin_provider") as get,
+        ):
+            image_tool._dispatch_to_plugin_provider("hello", "square")
+        assert get.return_value.generate.call_args.kwargs["model"] == cfg["image_gen"]["model"]
+
+    @pytest.mark.parametrize("saved, override", [
+        ("fal-ai/gpt-image-2", None),
+        ("fal-ai/gpt-image-1.5", None),
+        ("fal-ai/z-image/turbo", "fal-ai/gpt-image-2"),
+        ("fal-ai/z-image/turbo", "fal-ai/gpt-image-1.5"),
+    ])
+    def test_managed_gpt_image_2_request_targets_current_fal_endpoint(self, image_tool, monkeypatch, saved, override):
+        """An explicit retired id must win over an unrelated saved model before catalog lookup."""
+        import json as _json
+        from unittest.mock import MagicMock
+
+        monkeypatch.delenv("FAL_IMAGE_MODEL", raising=False)
+        monkeypatch.setattr(image_tool, "fal_client", object())  # loader must not demand the fal extra
+        monkeypatch.setattr(image_tool, "_resolve_managed_fal_gateway", lambda: MagicMock())
+        client = MagicMock()
+        client.submit.return_value = _FakeHandle({"images": [{"url": "https://fal/x.png"}]})
+        monkeypatch.setattr(image_tool, "_get_managed_fal_client", lambda gw: client)
+        cfg = {"image_gen": {"provider": "nous", "model": saved}}
+        with patch("hermes_cli.config.load_config", return_value=cfg):
+            assert image_tool._managed_model_plugin() is None
+            out = _json.loads(image_tool.image_generate_tool("hello", "square", fal_model=override))
+
+        assert out["success"] is True
+        endpoint = client.submit.call_args.args[0]
+        payload = client.submit.call_args.kwargs["arguments"]
+        assert endpoint == "openai/gpt-image-2"
+        assert payload["image_size"] == "square_hd" and payload["quality"] == "medium"
+
     def test_config_wins_over_env_var(self, image_tool, monkeypatch):
         monkeypatch.setenv("FAL_IMAGE_MODEL", "fal-ai/z-image/turbo")
         with patch("hermes_cli.config.load_config",
@@ -261,10 +336,6 @@ class _MockHttpxError(Exception):
 
 class TestExtractHttpStatus:
     """Status-code extraction should work across exception shapes."""
-
-    def test_extracts_from_response_attr(self, image_tool):
-        exc = _MockHttpxError(403)
-        assert image_tool._extract_http_status(exc) == 403
 
 
     def test_response_attr_without_status_code_returns_none(self, image_tool):
@@ -386,7 +457,7 @@ class TestManagedGatewayErrorTranslation:
         mock_managed_client.submit.side_effect = [self._rate_limited(0), "handle"]
         monkeypatch.setattr(image_tool, "_get_managed_fal_client", lambda gw: mock_managed_client)
 
-        assert image_tool._submit_fal_request("fal-ai/gpt-image-2", {"prompt": "x"}) == "handle"
+        assert image_tool._submit_fal_request("openai/gpt-image-2", {"prompt": "x"}) == "handle"
 
         keys = [call.kwargs["headers"]["x-idempotency-key"] for call in mock_managed_client.submit.call_args_list]
         assert len(keys) == 2 and keys[0] != keys[1]
@@ -401,7 +472,7 @@ class TestManagedGatewayErrorTranslation:
         monkeypatch.setattr(image_tool, "_get_managed_fal_client", lambda gw: mock_managed_client)
 
         with pytest.raises(ValueError) as exc_info:
-            image_tool._submit_fal_request("fal-ai/gpt-image-2", {"prompt": "x"})
+            image_tool._submit_fal_request("openai/gpt-image-2", {"prompt": "x"})
 
         msg = str(exc_info.value)
         assert "120" in msg

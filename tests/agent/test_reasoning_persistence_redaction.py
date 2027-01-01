@@ -11,7 +11,9 @@ import pytest
 
 from agent.anthropic_thinking_replay import strip_rejected_thinking
 from agent.chat_completion_helpers import build_assistant_message
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_read import conversation
+from tests.fixtures.storage_seed import seed_messages, seed_session
 
 _SECRET = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 _THOUGHT = f"I will use the token {_SECRET} to call the API."
@@ -64,13 +66,12 @@ def _assistant_message():
 
 def _persist(tmp_path, msg):
     db_path = tmp_path / "state.db"
-    db = SessionDB(db_path=db_path)
-    db.create_session("s1", source="test")
-    db.append_message("s1", "assistant", msg["content"], reasoning=msg.get("reasoning"),
-                      reasoning_content=msg.get("reasoning_content"),
-                      reasoning_details=msg.get("reasoning_details"))
-    history = db.get_messages_as_conversation("s1")
-    db.close()
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, "s1", "test")
+        seed_messages(db, "s1", {"role": "assistant", "content": msg["content"], "reasoning": msg.get("reasoning"),
+                                 "reasoning_content": msg.get("reasoning_content"),
+                                 "reasoning_details": msg.get("reasoning_details")})
+        history = conversation(db, "s1")
     con = sqlite3.connect(db_path)
     rows = con.execute("SELECT reasoning, reasoning_content, reasoning_details FROM messages").fetchall()
     con.close()
@@ -96,6 +97,28 @@ def test_reasoning_fields_persist_redacted_and_signed_details_stay_exact(tmp_pat
     assert details_json.count(_SECRET) == 2  # only inside the two signed entries
     # Copy-on-write: the SDK response object is not mutated.
     assert source.reasoning_details[0]["summary"] == _THOUGHT
+
+
+def test_inline_encrypted_reasoning_replays_byte_exact(tmp_path, monkeypatch):
+    """#157091: a relay's ``__ENCRYPTED_REASONING__`` ciphertext in ``reasoning_content`` is verified on
+    replay; masking its Fernet-shaped body 400s every tool turn. The readable prefix is still redacted."""
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True, raising=False)
+    sealed = "__ENCRYPTED_REASONING__id=rs_0abc123\ngAAAAA" + "Zm9vYmFy-_" * 240
+    source = _Msg(reasoning_content=f"{_THOUGHT}\n\n{sealed}",
+                  reasoning_details=[{"type": "reasoning.text", "text": f"{_THOUGHT}\n\n{sealed}"}])
+    stored, _rows = _persist(tmp_path, build_assistant_message(_Agent(), source, "stop"))
+    for text in (stored["reasoning_content"], stored["reasoning_details"][0]["text"]):
+        assert text.endswith(sealed)
+        assert _SECRET not in text
+
+
+def test_bare_encrypted_marker_does_not_exempt_readable_text(tmp_path, monkeypatch):
+    """The exemption covers a recognized sealed block only: a model mentioning the marker in
+    readable reasoning, then quoting a credential, must still have the credential masked."""
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True, raising=False)
+    source = _Msg(reasoning_content=f"The relay writes __ENCRYPTED_REASONING__ blocks. {_THOUGHT}")
+    stored, _rows = _persist(tmp_path, build_assistant_message(_Agent(), source, "stop"))
+    assert _SECRET not in stored["reasoning_content"]
 
 
 def test_redaction_off_keeps_reasoning_verbatim(tmp_path, monkeypatch):

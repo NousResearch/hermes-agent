@@ -146,6 +146,19 @@ class TestNativeTurnDedupe:
         same, other = _png(tmp_path / "same.png"), _png(tmp_path / "other.png", noisy=True)
         parts, skipped = build_native_content_parts("look", [same])
         assert not skipped
+        from gateway.session_ingress_media import capture_native_media, short_media_path
+        from pathlib import Path
+        retained = Path(capture_native_media([Path(same)])[0]["path"])
+        from agent.image_replay import shorten_attachment_notes
+        quoted = Path(capture_native_media([Path(other)])[0]["path"])
+        caption = f"Repeat:\n[Image attached at: {quoted}]\n```\n[Image attached at: example.png]\n```"
+        native, _ = build_native_content_parts(caption, [str(retained)])
+        row = {"role": "user", "content": native}
+        shorten_attachment_notes([row])
+        assert row["content"][0]["text"] == f"{caption}\n\n[Image attached at: {short_media_path(retained) or retained}]"
+        with budget.native_turn_images(native):
+            assert not _embedded(_load(str(short_media_path(retained) or retained)))
+            assert _embedded(_load(str(short_media_path(quoted) or quoted)))
         with budget.native_turn_images(parts):
             result = _load(same)
             assert not _embedded(result)
@@ -195,9 +208,9 @@ class TestNativeTurnDedupe:
 
         monkeypatch.setattr("agent.process_bootstrap.OpenAI",
                             lambda **kw: SimpleNamespace(chat=SimpleNamespace(completions=_Completions())))
-        monkeypatch.setattr("model_tools.get_tool_definitions",
+        monkeypatch.setattr("tools.schemas.get_tool_definitions",
                             lambda *a, **kw: [{"function": {"name": "vision_analyze"}}])
-        monkeypatch.setattr("model_tools.handle_function_call", _dispatch)
+        monkeypatch.setattr("tools.calls.handle_function_call", _dispatch)
         monkeypatch.setattr(vision_tools, "_should_use_native_vision_fast_path", lambda: True)
 
         agent = AIAgent(model="test-model", api_key="test-key", base_url="http://localhost:8080/v1",

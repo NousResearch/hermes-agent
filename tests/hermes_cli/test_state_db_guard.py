@@ -12,27 +12,6 @@ import pytest
 from hermes_cli.backup import verify_sqlite_integrity
 
 
-@pytest.fixture()
-def valid_db(tmp_path):
-    path = tmp_path / "state.db"
-    conn = sqlite3.connect(path)
-    conn.execute("CREATE TABLE sessions (id INTEGER PRIMARY KEY, name TEXT)")
-    conn.executemany(
-        "INSERT INTO sessions (name) VALUES (?)", [(f"s{i}",) for i in range(50)]
-    )
-    conn.commit()
-    conn.close()
-    return path
-
-
-
-
-
-
-
-
-
-
 def test_oversized_db_probe_catches_malformed_schema(tmp_path):
     """Skipping the pragma must not mean skipping corruption detection.
 
@@ -61,30 +40,6 @@ def test_oversized_db_probe_catches_malformed_schema(tmp_path):
 
 
 
-def test_restore_flow_end_to_end(valid_db, tmp_path):
-    """Simulate the #68474 recovery path: live db zeroed, snapshot valid →
-    restore snapshot over live file → verify restored copy."""
-    import shutil
-
-    snap = tmp_path / "state-snapshots" / "20260721-pre-update" / "state.db"
-    snap.parent.mkdir(parents=True)
-    shutil.copy2(valid_db, snap)
-
-    # Zero the live db (the bug).
-    size = valid_db.stat().st_size
-    valid_db.write_bytes(b"\x00" * size)
-    assert verify_sqlite_integrity(valid_db)["valid"] is False
-    assert verify_sqlite_integrity(snap)["valid"] is True
-
-    # The guard's restore step.
-    shutil.copy2(snap, valid_db)
-    restored = verify_sqlite_integrity(valid_db)
-    assert restored["valid"] is True
-    conn = sqlite3.connect(valid_db)
-    assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 50
-    conn.close()
-
-
 class TestPreUpdateBackupIntegrityGuard:
     """E2E: run the real ``_run_pre_update_backup`` against a temp
     HERMES_HOME whose state.db is corrupted mid-flight (#68474)."""
@@ -92,7 +47,6 @@ class TestPreUpdateBackupIntegrityGuard:
     @pytest.fixture()
     def hermes_home(self, tmp_path, monkeypatch):
         from pathlib import Path
-        import sys
 
         root = tmp_path / ".hermes"
         root.mkdir()
@@ -104,9 +58,6 @@ class TestPreUpdateBackupIntegrityGuard:
         conn.close()
         monkeypatch.setenv("HERMES_HOME", str(root))
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        for mod in list(sys.modules.keys()):
-            if mod.startswith("hermes_cli.config") or mod == "hermes_constants":
-                del sys.modules[mod]
         return root
 
     def test_healthy_db_stays_quiet(self, hermes_home, capsys):

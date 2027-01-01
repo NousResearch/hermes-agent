@@ -3,7 +3,8 @@ enabling `web` via `hermes tools` left it there, silently stripping web_search."
 from unittest.mock import patch
 
 from hermes_cli.setup_quick import _blank_slate_minimal_toolsets
-from hermes_cli.tools_config import _get_platform_tools, _save_platform_tools, toolsets_partially_stripped
+from hermes_cli.tools_config import _save_platform_tools, toolsets_partially_stripped
+from tools.toolsets import _get_platform_tools
 
 
 def test_blank_slate_list_excludes_search_but_keeps_kanban():
@@ -17,7 +18,7 @@ def test_blank_slate_list_excludes_search_but_keeps_kanban():
 
 
 def test_legacy_search_entry_is_reported_then_cleared_by_enabling_web():
-    from model_tools import get_tool_definitions
+    from tools.schemas import get_tool_definitions
     # Configs written by Blank Slate before this fix still carry `search` next to an enabled `web`; legacy
     # names (`terminal_tools`) strip tools the same way and must clear the same way.
     config = {"platform_toolsets": {"cli": ["file", "terminal", "web"]},

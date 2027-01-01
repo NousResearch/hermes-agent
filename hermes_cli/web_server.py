@@ -39,7 +39,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from hermes_constants import WEBAPP_ATTACHMENT_MAX_BYTES
 from hermes_cli.config import load_config
-from hermes_cli.version_info import get_version_info
+from hermes_cli.version_info import get_version_info, prefetch_version_info
 
 try:
     from fastapi import FastAPI, HTTPException, Request
@@ -68,8 +68,8 @@ _log = logging.getLogger(__name__)
 
 
 from hermes_cli.web_server_lifecycle import (
-    PORT_IN_USE_EXIT_CODE,
     _dashboard_forwarded_allow_ips,
+    _announce_launch_link,
     _eager_reconcile_own_session_db,
     _maybe_open_browser,
     _port_bind_conflict,
@@ -87,37 +87,45 @@ def _gateway_owns_cron(name: str, home) -> bool:
     """A gateway already ticks this profile's store with live adapters: its OWN process, or the
     live default multiplexer (a served satellite has no gateway.pid of its own). Winning the
     tick-lock race here would deliver through the standalone path (#52202, #100489, #107485)."""
+    from gateway.run_sessions_only import owner_is_sessions_only
     from hermes_cli.profiles import _check_gateway_running, _served_by_running_multiplexer
 
-    return _check_gateway_running(Path(home)) or (
+    owned = _check_gateway_running(Path(home)) or (
         name != "default" and _served_by_running_multiplexer(name))
+    # The dashboard relay's ``gateway run --sessions-only`` holds the home but starts no cron ticker:
+    # this backend keeps ticking beside it (agent jobs still run on that gateway through ``submit``).
+    return owned and not owner_is_sessions_only(Path(home))
 
 
 def _start_desktop_cron_ticker(stop_event: threading.Event, interval: int = 60) -> None:
-    """Tick the cron scheduler from inside the desktop dashboard backend.
+    """Tick the cron scheduler from inside a Desktop-owned dashboard backend.
 
-    The desktop spawns a ``hermes dashboard`` backend, not a gateway, so without
-    this a cron created in the app would never fire (no live adapters; delivery
-    falls back to the per-platform send path). The primary backend outlives the
-    per-profile pool (reaped after ~10 idle minutes), so it ticks EVERY local
-    profile's store like a multiplex gateway; external providers keep the
-    single-store behavior (registries are not profile-scoped). Cross-process
-    safe: the built-in tick takes the per-store ``cron/.tick.lock``.
+    ``is_desktop_owned_backend`` holds for the SSH remote spawn (``serve
+    --ssh-session-token-file``); a local Desktop attaches to the host gateway,
+    whose own ticker covers every profile. That backend is not a gateway, so
+    without this a cron created in the app would never fire on that host (no
+    live adapters; delivery falls back to the per-platform send path). It ticks
+    EVERY local profile's store like a multiplex gateway, gated per tick against
+    a gateway that owns it; external providers keep the single-store behavior
+    (registries are not profile-scoped). Cross-process safe: the built-in tick
+    takes the per-store ``cron/.tick.lock``.
 
-    Every local profile's store is ticked, not just this backend's own (#69377's desktop sibling): the
-    desktop pools per-profile backends and reaps them after ~10 idle minutes, so a secondary profile's
-    ticker dies with its backend and that profile's jobs silently stop firing until the user next opens it
-    ("tasks on the sleeping profile could be idle" — community report, Aug 2026).
+    Every profile's store is ticked, not just this backend's own (#69377's desktop sibling): the
+    old per-profile Desktop backends each ticked only their own store and stopped with it, so a
+    secondary profile's jobs silently stopped firing until the user next opened it ("tasks on the
+    sleeping profile could be idle" — community report, Aug 2026).
     """
-    from cron.scheduler_provider import InProcessCronScheduler, resolve_cron_scheduler
+    from cron.scheduler_provider import InProcessCronScheduler, effective_cron_scheduler
     from hermes_constants import get_hermes_home, profile_name_for_home
 
-    provider = resolve_cron_scheduler()
+    provider = effective_cron_scheduler()
     own_home = Path(get_hermes_home())
     own_name = profile_name_for_home(own_home) or "default"
     # Ownership is re-checked every tick, not once at startup, so Desktop takes over when the
-    # gateway stops (#126822).
-    profile_gate = lambda name, home: not _gateway_owns_cron(name, home)
+    # gateway stops (#126822). A profile a plugin runs elsewhere is never ticked here, even through
+    # the single-store fallback below.
+    from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
+    profile_gate = lambda name, home: not _gateway_owns_cron(name, home) and run_elsewhere_for_home(home) is None
 
     start_kwargs: dict = {"interval": interval}
     if isinstance(provider, InProcessCronScheduler):
@@ -207,7 +215,20 @@ def _get_pty_active_session_files(app: FastAPI) -> dict[str, Path]:
     return _app_state_default(app, "pty_active_session_files", dict)
 
 
-app = FastAPI(title="Hermes Agent", version=get_version_info().base_version, lifespan=app_lifespan)
+class _HermesApp(FastAPI):
+    def openapi(self) -> dict:
+        self.version = get_version_info().base_version
+        return super().openapi()
+
+
+# This process's BOOT identity (``/api/health`` ``commit``) is read now, but git answers on a thread
+# while the routers below import; only the OpenAPI document needs the version on the app itself.
+prefetch_version_info()
+# The route map sits under /api/ so both auth gates cover it: at FastAPI's default root path a loopback
+# listener (or a proxy in front of one) served it to anyone. The Swagger/ReDoc pages stay off: a page
+# load cannot send the session token header, and they run scripts from a CDN on this origin.
+app = _HermesApp(title="Hermes Agent", version="unknown", lifespan=app_lifespan,
+                 openapi_url="/api/openapi.json", docs_url=None, redoc_url=None)
 
 from hermes_cli.dashboard_auth.body_limit import AuthBodyLimitMiddleware
 
@@ -221,8 +242,8 @@ from hermes_cli.memory_oauth import router as _memory_oauth_router
 app.include_router(_memory_oauth_router)
 
 # Session token for sensitive endpoints. Resolution lives in the
-# web_server_session_token sibling; it dies with the process and is injected
-# into the SPA HTML so only the web UI can use it.
+# web_server_session_token sibling; it dies with the process unless provisioned. No page carries
+# it: a browser receives it through a one-use launch link (``web_routers.webapp``).
 _SESSION_TOKEN = resolve_session_token()
 _SESSION_HEADER_NAME = "X-Hermes-Session-Token"
 _SSH_OWNER_NONCE: Optional[str] = None
@@ -303,11 +324,13 @@ def _has_valid_session_token(request: Request) -> bool:
     ``Authorization`` (Caddy ``basic_auth``); the legacy Bearer path stays for
     older dashboard bundles.
     """
+    from hermes_cli.web_server_boundary import matches_loopback_session_token
+    state = request.app.state
     session_header = request.headers.get(_SESSION_HEADER_NAME, "")
-    if session_header and hmac.compare_digest(session_header.encode(), _SESSION_TOKEN.encode()):
+    if session_header and matches_loopback_session_token(session_header, _SESSION_TOKEN, state):
         return True
     auth = request.headers.get("authorization", "")
-    return hmac.compare_digest(auth.encode(), f"Bearer {_SESSION_TOKEN}".encode())
+    return auth.startswith("Bearer ") and matches_loopback_session_token(auth[7:], _SESSION_TOKEN, state)
 
 
 # Routes that may also authenticate via ``?token=`` for Electron's remote
@@ -323,8 +346,8 @@ def _has_valid_query_token(request: Request, path: str) -> bool:
         return True
     if path not in _QUERY_TOKEN_API_PATHS:
         return False
-    token = request.query_params.get("token", "")
-    return bool(token) and hmac.compare_digest(token.encode(), _SESSION_TOKEN.encode())
+    from hermes_cli.web_server_boundary import matches_loopback_session_token
+    return matches_loopback_session_token(request.query_params.get("token", ""), _SESSION_TOKEN, request.app.state)
 
 
 def _require_token(request: Request) -> None:
@@ -341,6 +364,9 @@ def _require_token(request: Request) -> None:
     Hosted plugins receive this guard's decision via private IPC and request-local
     state, not via a forwarded gateway credential or a process-wide bypass.
     """
+    from hermes_cli.dashboard_auth.plugin_activation import has_plugin_activation_token
+    if has_plugin_activation_token(request):
+        return
     if (getattr(request.state, "native_http_principal", None)
             or getattr(request.state, "hosted_http_authenticated", None) is True):
         return
@@ -355,6 +381,7 @@ def _require_token(request: Request) -> None:
 from hermes_cli.web_server_boundary import (  # re-exported: web_server.<name> stays the public seam
     _DESKTOP_ATTACHMENT_WS_MAX_BYTES,
     _LOOPBACK_HOST_VALUES,
+    DashboardAuthRefusal,
     _dashboard_public_hosts,
     _dashboard_public_origins,
     _desktop_loopback_auth_exempt,
@@ -381,13 +408,103 @@ def should_require_dashboard_auth(
     return should_require_auth(host) or public_hosts_engage_gate(trusted_public_hosts)
 
 
-@app.middleware("http")
+# Compress finite JSON/text payloads >= 1 KiB when the client negotiates gzip (RFC 9110 q-values).
+# Registered BEFORE the auth/Host/health HTTP middlewares so it runs closest to the route
+# handlers, where single-shot responses still carry exact Content-Length and ``more_body=False``
+# (a BaseHTTPMiddleware inside it would turn every response into a stream, bypassing
+# minimum_size). Excludes Range requests, Content-Disposition downloads, Accept-Ranges
+# media, text/event-stream, WebSockets, and already-compressed types; offloads >= 128 KiB to a worker.
+from fastapi.middleware.gzip import GZipMiddleware
+from starlette.datastructures import Headers as _StarletteHeaders
+from starlette.middleware.gzip import GZipResponder as _GZipResponder, IdentityResponder as _IdentityResponder
+
+from hermes_cli.web_server_static_assets import offers_coding
+
+
+class _NegotiatedGZipResponder(_GZipResponder):
+    async def send_with_compression(self, message):
+        if message["type"] == "http.response.start":
+            headers = _StarletteHeaders(raw=message.setdefault("headers", []))
+            if "content-disposition" in headers or "accept-ranges" in headers:
+                self.initial_message = message
+                # Mark started and set both flags so Starlette 1.3.1/1.6.0 and 1.10+
+                # all forward exactly one response start and pass bodies uncompressed.
+                self.started = True
+                self.content_encoding_set = True
+                self.content_type_is_excluded = True
+                await self.send(self.initial_message)
+                return
+        await super().send_with_compression(message)
+
+
+class _NegotiatedGZipMiddleware(GZipMiddleware):
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = _StarletteHeaders(scope=scope)
+        if "range" in headers:
+            await self.app(scope, receive, send)
+            return
+        if offers_coding(headers.get("accept-encoding", ""), "gzip"):
+            scope["hermes.gzip_minimum"] = self.minimum_size
+            gzip_kwargs = {
+                key: getattr(self, key)
+                for key in ("thread_minimum_size", "exclude_content_types")
+                if hasattr(self, key)
+            }
+            responder = _NegotiatedGZipResponder(
+                self.app, self.minimum_size, compresslevel=self.compresslevel, **gzip_kwargs
+            )
+        else:
+            id_kwargs = (
+                {"exclude_content_types": self.exclude_content_types}
+                if hasattr(self, "exclude_content_types")
+                else {}
+            )
+            responder = _IdentityResponder(self.app, self.minimum_size, **id_kwargs)
+        await responder(scope, receive, send)
+app.add_middleware(_NegotiatedGZipMiddleware, minimum_size=1024, compresslevel=5)
+
+from hermes_cli.inline_http_middleware import InlineHTTPMiddleware
+
+
+def _http_middleware(dispatch):
+    """``@app.middleware("http")`` for a gate: no per-layer task and channel (``inline_http_middleware``)."""
+    app.add_middleware(InlineHTTPMiddleware, dispatch=dispatch)
+    return dispatch
+
+
+@_http_middleware
+async def _requested_profile_secrets(request: Request, call_next):
+    """Registered before the auth middlewares (runs after every auth gate): an authenticated
+    ``?profile=`` request waits off the loop for that profile's secret-source pull before its handler
+    binds the scope (#152902). Public unauthenticated routes and OPTIONS preflights are skipped."""
+    path = request.url.path
+    if (
+        request.method != "OPTIONS"
+        and path.startswith("/api/")
+        and path not in _PUBLIC_API_PATHS
+        and (profile := request.query_params.get("profile"))
+    ):
+        from hermes_cli.web_server_profiles import _PULLED_FOR_REQUEST, prepare_requested_profile_secrets
+        token = _PULLED_FOR_REQUEST.set(None)
+        try:
+            await prepare_requested_profile_secrets(profile)
+            return await call_next(request)
+        finally:
+            _PULLED_FOR_REQUEST.reset(token)
+    return await call_next(request)
+
+
+@_http_middleware
 async def host_header_middleware(request: Request, call_next):
     """Reject requests whose Host header doesn't match the bound interface (DNS rebinding, GHSA-ppp5-vxwm-4cf7)."""
     # app.state.bound_host is set by start_server() at listen time.
     bound_host = getattr(app.state, "bound_host", None)
     if bound_host and not _is_accepted_host(
-        request.headers.get("host", ""), bound_host, getattr(app.state, "trusted_public_hosts", frozenset())
+        request.headers.get("host", ""), bound_host, getattr(app.state, "trusted_public_hosts", frozenset()),
+        bool(getattr(app.state, "loopback_companion", None)),
     ):
         return JSONResponse(
             status_code=400,
@@ -411,7 +528,7 @@ from hermes_cli.web_server_dashboard import (
 from hermes_cli.web_server_plugin_profiles import forward_secondary_plugin_request, plugin_request_scope
 
 
-@app.middleware("http")
+@_http_middleware
 async def _plugin_api_runtime_gate(request: Request, call_next):
     """Block requests to disabled plugin API routes at request time
     (:func:`_plugin_api_request_refused`).
@@ -441,11 +558,11 @@ async def _plugin_api_runtime_gate(request: Request, call_next):
     return await call_next(request)
 
 
-# The same gate for WebSocket upgrades: ``@app.middleware("http")`` passes those through untouched.
+# The same gate for WebSocket upgrades: ``_http_middleware`` passes those through untouched.
 app.add_middleware(PluginApiWebSocketGate)
 
 
-@app.middleware("http")
+@_http_middleware
 async def _dashboard_auth_gate(request: Request, call_next):
     """OAuth gate — active only when start_server flags ``auth_required``; pass-through on loopback.
 
@@ -455,7 +572,7 @@ async def _dashboard_auth_gate(request: Request, call_next):
     return await gated_auth_middleware(request, call_next)
 
 
-@app.middleware("http")
+@_http_middleware
 async def auth_middleware(request: Request, call_next):
     """Require the session token on all /api/ routes except the public list.
 
@@ -478,7 +595,7 @@ async def auth_middleware(request: Request, call_next):
     return await call_next(request)
 
 
-@app.middleware("http")
+@_http_middleware
 async def _token_auth_seam(request: Request, call_next):
     """Outermost auth seam: bearer-token auth for opted-in routes (registered LAST = runs FIRST).
 
@@ -551,18 +668,23 @@ class DashboardHealth:
 DASHBOARD_HEALTH = DashboardHealth()
 
 
+# The one layer that stays a ``BaseHTTPMiddleware``: its task is the boundary that keeps context the
+# gates and routes bind (a ticket's or ``?profile=`` home) out of the server's ``send``, from which uvicorn
+# starts the connection's next pipelined request, and it closes a body whose stream failed part-way.
 @app.middleware("http")
 async def _dashboard_health_middleware(request: Request, call_next):
     """Outermost non-CORS middleware: count unhandled exceptions and 5xx; re-raises, never alters."""
     try:
         response = await call_next(request)
     except Exception as exc:
-        DASHBOARD_HEALTH.record_error(type(exc).__name__, request.url.path)
+        from storage_user_copy import error_type_name
+        DASHBOARD_HEALTH.record_error(error_type_name(exc), request.url.path)
         raise
-    # /api/peer answers carry the gateway api_server's status (asleep, restarting, its own errors),
-    # which the gateway component reports; they say nothing about this process.
-    from hermes_cli.dashboard_auth.peer_pass import is_peer_path
-    if response.status_code >= 500 and not is_peer_path(request.url.path):
+    # /api/peer and /api/room-link answers carry the gateway's status (asleep, restarting, its own
+    # errors), which the gateway component reports; they say nothing about this process.
+    from gateway.hosted_room_peer import ROOM_LINK_PREFIX
+    from hermes_cli.dashboard_auth.peer_pass import PEER_PREFIX
+    if response.status_code >= 500 and not request.url.path.startswith((PEER_PREFIX, ROOM_LINK_PREFIX)):
         DASHBOARD_HEALTH.record_error(f"http_{response.status_code}", request.url.path)
     return response
 
@@ -583,7 +705,7 @@ class _LocalOriginCORSMiddleware(CORSMiddleware):
 # read/modify config and secrets; any local port would let a page on another port read
 # index.html's session token.
 #
-# Registered AFTER all ``@app.middleware("http")`` decorators so it is the
+# Registered AFTER every HTTP middleware above so it is the
 # *outermost* middleware (Starlette's onion: last-added runs first).
 # Without this, an OPTIONS preflight from a cross-origin SPA hits the auth
 # middlewares before CORS can answer, producing 401 instead of 204 + headers.
@@ -781,15 +903,19 @@ def _get_dashboard_plugins(force_rescan: bool = False) -> list:
 # templated siblings (e.g. /api/sessions/bulk-delete before /api/sessions/{id}).
 from hermes_cli.web_routers import (
     files as _files_routes,
+    report_export as _report_export_routes,
     git as _git_routes,
+    linear as _linear_routes,
     local_models as _local_models_routes,
     status as _status_routes,
+    cloud as _cloud_routes,
     actions as _actions_routes,
     audio as _audio_routes,
     display as _display_routes,
     sessions as _sessions_routes,
     profiles as _profiles_routes,
     memory_providers as _memory_providers_routes,
+    memory_pending as _memory_pending_routes,
     config_env as _config_env_routes,
     models as _models_routes,
     messaging as _messaging_routes,
@@ -814,20 +940,25 @@ from hermes_cli.web_routers import (
     gateway_connections_reach as _gateway_connections_reach_routes,
     webapp_relay_proxy as _webapp_relay_proxy_routes,
     peer as _peer_routes,
+    room_link as _room_link_routes,
+    library_items as _library_items_routes,
 )
 
 import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
 import hermes_cli.web_routers.uploads as _upload_routes
 from fastapi import Depends as _Depends
-from hermes_cli.web_server_surface import route_on as _route_on
+from hermes_cli.web_server_surface import private_launch, route_on as _route_on
 
 app.include_router(_files_routes.router)
+app.include_router(_report_export_routes.router)
 # The Webapp's routes exist only on the surfaces whose policy names them (404 elsewhere).
 app.include_router(_upload_routes.router, dependencies=[_Depends(_route_on("browser_files"))])
 app.include_router(_desktop_plugin_routes.router, dependencies=[_Depends(_route_on("desktop_plugins"))])
 app.include_router(_git_routes.router)
+app.include_router(_linear_routes.router)
 app.include_router(_local_models_routes.router)
 app.include_router(_status_routes.router)
+app.include_router(_cloud_routes.router)
 app.include_router(_actions_routes.router)
 app.include_router(_audio_routes.router)
 app.include_router(_display_routes.router)
@@ -836,6 +967,7 @@ app.include_router(_sessions_routes.list_router)
 app.include_router(_profiles_routes.sessions_router)
 app.include_router(_sessions_routes.search_router)
 app.include_router(_memory_providers_routes.router)
+app.include_router(_memory_pending_routes.router)
 app.include_router(_config_env_routes.config_router)
 app.include_router(_models_routes.router)
 app.include_router(_config_env_routes.router)
@@ -843,6 +975,7 @@ app.include_router(_messaging_routes.router)
 app.include_router(_messaging_relay_routes.router)
 app.include_router(_oauth_routes.router)
 app.include_router(_sessions_routes.manage_router)
+app.include_router(_library_items_routes.router)
 app.include_router(_status_routes.logs_router)
 app.include_router(_cron_routes.router)
 app.include_router(_mcp_routes.router)
@@ -860,6 +993,7 @@ app.include_router(_webapp_routes.router)
 # The saved-connections proxy checks its surface per request (WebSocket routes take no Request).
 app.include_router(_webapp_relay_proxy_routes.router)
 app.include_router(_peer_routes.router)
+app.include_router(_room_link_routes.router)
 app.include_router(_shared_metrics_routes.router)
 app.include_router(_delegation_routes.router)
 app.include_router(_webapp_access_routes.router, dependencies=[_Depends(_route_on("web_access"))])
@@ -924,16 +1058,21 @@ def _no_auth_provider_message(host: str) -> str:
         gate_reason = f"the auth gate engages on non-loopback binds ({host})"
         fix_hint = ""
 
-    fix_hint += (
-        "Configure an auth provider before exposing the dashboard:\n"
-        "  • Password: set dashboard.basic_auth.username + "
-        "password_hash in config.yaml\n"
-        "    (hash with: python -c \"from "
-        "plugins.dashboard_auth.basic import hash_password; "
-        "print(hash_password('your-password'))\")\n"
-        "  • OAuth: run `hermes dashboard register` (Nous Portal) or "
+    oauth_hint = (
+        "  • OAuth: run `hermes webapp register` (Nous Portal) or "
         "install a DashboardAuthProvider plugin.\n"
-        "  • Deployment token: provision HERMES_DASHBOARD_SESSION_TOKEN "
+        if own_url is not None
+        else "  • OAuth: set dashboard.oauth.client_id / HERMES_DASHBOARD_OAUTH_CLIENT_ID "
+        "(or run `hermes dashboard register` for the legacy standalone dashboard, or "
+        "`hermes webapp register` for the gateway Webapp), or install a "
+        "DashboardAuthProvider plugin.\n"
+    )
+    fix_hint += (
+        "Configure an auth provider before exposing the Webapp or dashboard:\n"
+        "  • Password: run `hermes webapp password` (stores a password hash "
+        "under dashboard.basic_auth in config.yaml).\n"
+        + oauth_hint
+        + "  • Deployment token: provision HERMES_DASHBOARD_SESSION_TOKEN "
         "(a literal token, or 'file:<path>' naming a secret-manager-decrypted "
         "token file) — the bundled session-token provider then authorizes "
         "bearer REST + /api/ws ?token= for token-mode clients such as the "
@@ -971,6 +1110,23 @@ def _no_auth_provider_message(host: str) -> str:
     if skip_reasons:
         msg += "Bundled providers reported these issues:\n" + "\n".join(skip_reasons) + "\n\n"
     return msg + fix_hint
+
+
+def _sign_in_plugin_load_gaps() -> list[str]:
+    """Why a sign-in provider may be missing for a reason a restart can clear: each failed load of a plugin
+    that could register one (any non-bundled plugin; bundled ones only under ``dashboard_auth/``), or
+    plugin loading not finished in this process. Empty when the registry is the configuration's verdict."""
+    from agent.redact import redact_sensitive_text
+    from hermes_cli.plugins import failed_plugin_loads_nowait
+    from hermes_cli.plugins_manifest import manifest_key
+
+    failed = failed_plugin_loads_nowait()
+    if failed is None:
+        return ["plugin loading has not finished in this process"]
+    return [redact_sensitive_text(f"{p.manifest.name} failed to load: {p.error or '(no error message)'}",
+                                  force=True, redact_url_credentials=True)
+            for p in failed
+            if p.manifest.source != "bundled" or manifest_key(p.manifest).startswith("dashboard_auth/")]
 
 
 def _configure_auth_gate(
@@ -1024,16 +1180,24 @@ def _configure_auth_gate(
     if app.state.auth_required:
         # No escape hatch serves a gated dashboard without a provider.
         from hermes_cli.dashboard_auth import list_providers
+        from hermes_cli.dashboard_auth.registry import list_provider_entries
         if not list_providers():
-            raise SystemExit(_no_auth_provider_message(host))
+            gaps = _sign_in_plugin_load_gaps()
+            message = _no_auth_provider_message(host)
+            if gaps:
+                message += "\n\nA restart may register a provider:\n" + "\n".join(f"  • {gap}" for gap in gaps)
+            raise DashboardAuthRefusal(message, retryable=bool(gaps))
         _log.info(
             "Dashboard binding to %s with auth gate enabled. Providers: %s",
             host,
-            ", ".join(p.name for p in list_providers()),
+            ", ".join(entry.name for entry in list_provider_entries()),
         )
+        from hermes_cli.dashboard_auth.single_owner import multi_account_providers, multi_account_warning
+        if multi_account := multi_account_providers():
+            _log.warning("%s", multi_account_warning(multi_account))
 
 
-def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False):
+def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, external_supervisor: bool = False):
     """Build the uvicorn ``Config`` + ``Server`` for this bind (reads ``app.state.auth_required``).
 
     uvicorn.Server is driven directly (not uvicorn.run) so startup is split from
@@ -1051,36 +1215,46 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False):
     # dead client sends a real FIN/RST -> WebSocketDisconnect. So: no ping on
     # loopback; non-loopback sits behind a Cloudflare Tunnel (~100s idle) and
     # keeps a config-driven cadence (dashboard.ws_ping_interval/_timeout,
-    # #79635) defaulting to 20/20.
+    # #79635) defaulting to 20/20, failed only after two consecutive missed
+    # pongs while that detection still lands under the tunnel idle cap
+    # (#165247); an explicit null/0 turns it off for a local-only 0.0.0.0 bind
+    # (#88617). Both rules live in web_server_keepalive, shared with
+    # web_server_lifecycle.build_listener_server.
+    from hermes_cli.web_server_keepalive import listener_ws_ping, listener_ws_protocol
+
     _is_loopback = host in _LOOPBACK_HOST_VALUES
     try:
         _dash_cfg = load_config().get("dashboard") or {}
     except Exception:
         _dash_cfg = {}
-
-    def _ws_ping_setting(key: str, default: float = 20.0) -> float:
-        try:
-            return float(_dash_cfg.get(key, default))
-        except (TypeError, ValueError):
-            return default
+    from tui_gateway import event_replay
+    event_replay.configure(coalesce_deltas=_dash_cfg.get("replay_coalesce_deltas") is not False)
 
     # A Desktop-owned SSH-isolated backend is loopback on the SERVER, but the client sits at the far
     # end of a tunnel: the local socket stays healthy while the laptop sleeps, so only a slow WS ping
     # notices the half-open tunnel (#101626). Its client count is tracked at the ASGI boundary so
     # the idle watchdog can retire the backend once nothing is connected.
     served_app = app
-    ping_interval, ping_timeout = (None, None) if _is_loopback else (
-        _ws_ping_setting("ws_ping_interval"), _ws_ping_setting("ws_ping_timeout"))
+    ping_interval, ping_timeout = listener_ws_ping(host, _dash_cfg)
     if ssh_isolated:
         from hermes_cli.web_server_idle_exit import (
             TUNNEL_WS_PING_INTERVAL_S, TUNNEL_WS_PING_TIMEOUT_S, IdleClientTracker, wrap_asgi_with_ws_tracking)
         app.state.ssh_isolated_clients = IdleClientTracker()
         served_app = wrap_asgi_with_ws_tracking(app, app.state.ssh_isolated_clients)
         ping_interval, ping_timeout = TUNNEL_WS_PING_INTERVAL_S, TUNNEL_WS_PING_TIMEOUT_S
+    if external_supervisor:
+        # The dependency-generation watchdog never retires the dashboard under an open connection.
+        from hermes_cli.web_server_idle_exit import IdleClientTracker, wrap_asgi_with_ws_tracking
+        app.state.live_sockets = IdleClientTracker()
+        served_app = wrap_asgi_with_ws_tracking(served_app, app.state.live_sockets)
+
+    # Imported here: a gateway updated in place mounts this module beside the lifecycle module it loaded at
+    # boot, from before this name existed, and it never calls this function.
+    from hermes_cli.web_server_lifecycle import hsts_app
 
     _uvicorn_console_logging()  # log_config=None: uvicorn's dictConfig would close every live handler
     config = uvicorn.Config(
-        served_app, host=host, port=port, log_level="warning", log_config=None,
+        hsts_app(served_app, _dash_cfg), host=host, port=port, log_level="warning", log_config=None,
         # Off by default so _ws_client_is_allowed sees the real peer, not
         # X-Forwarded-For. Gated mode runs behind a TLS terminator and needs
         # X-Forwarded-Proto for cookie Secure flags.
@@ -1088,6 +1262,11 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False):
         # Loopback-only unless the operator trusts a bounded upstream proxy, so
         # spoofed X-Forwarded-* from arbitrary callers is never honoured.
         forwarded_allow_ips=_dashboard_forwarded_allow_ips(_dash_cfg),
+        # Two-strike policy (web_server_keepalive): fails a non-ponging peer only after two
+        # consecutive missed cycles when that still detects inside the tunnel idle cap; uvicorn's
+        # own transport otherwise (pings off; the SSH-tunnel 60/600 cycle already owns its
+        # budget). Either way the drain guard aborts a peer that stopped reading.
+        ws=listener_ws_protocol((ping_interval, ping_timeout)),
         ws_ping_interval=ping_interval,
         ws_ping_timeout=ping_timeout,
         # Per-frame zlib on the loop buys nothing for a local client (build_listener_server); a peer
@@ -1100,7 +1279,8 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False):
         # leaves room for lifespan shutdown + cron_stop before the kill.
         timeout_graceful_shutdown=3,
     )
-    return config, uvicorn.Server(config)
+    from hermes_cli.web_server_idle_loop import quiet_when_idle
+    return config, quiet_when_idle(uvicorn.Server(config))
 
 
 def _best_effort(what: str, fn) -> None:
@@ -1210,6 +1390,7 @@ def _on_server_started(
     initial_profile: str,
     start_mcp_discovery_after_bind: bool,
     ssh_lock_path: Optional[Path] = None,
+    external_supervisor: bool = False,
 ) -> None:
     """Post-bind arming on the serving loop right after ``server.startup()``.
 
@@ -1264,6 +1445,12 @@ def _on_server_started(
         from hermes_cli.web_server_owner_exit import start_owner_watchdog
 
         start_owner_watchdog(server, lock_path=ssh_lock_path, nonce=_SSH_OWNER_NONCE)
+    if external_supervisor:
+        # s6 restarts the container dashboard on exit: retire (between sessions) once it pins a
+        # dependency generation the install has replaced, so the restart boots the selected one.
+        from hermes_cli.web_server_generation_exit import start_generation_watchdog
+
+        start_generation_watchdog(server, project_root=PROJECT_ROOT)
 
     actual_port = _read_bound_port(server, fallback=port)
     app.state.bound_port = actual_port
@@ -1313,7 +1500,12 @@ def _on_server_started(
         from hermes_cli.url_utils import format_url_host
 
         print(f"  Hermes Web UI → http://{format_url_host(host)}:{actual_port}")
-    _maybe_open_browser(host, actual_port, open_browser, initial_profile)
+    from hermes_cli.subcommands.dashboard import print_deprecation_notice  # after the sentinel: it stays line 1
+    print_deprecation_notice(headless=headless, isolated=isolated)
+    if not headless and private_launch(app.state):
+        _announce_launch_link(app.state, host, actual_port, open_browser, initial_profile)
+    else:
+        _maybe_open_browser(host, actual_port, open_browser, initial_profile)
 
     if start_mcp_discovery_after_bind:
         # Desktop `serve`: the ~350ms `mcp` SDK import holds the GIL while the
@@ -1372,7 +1564,7 @@ def _windows_serve_loop_factory(config):
     return factory
 
 
-def _run_serve(serve, config, host: str, port: int) -> None:
+def _run_serve(serve, config, host: str, port: int, *, headless: Optional[bool] = None) -> None:
     """Drive ``serve()`` on the loop uvicorn expects.
 
     POSIX keeps ``asyncio.run`` (already a SelectorEventLoop / uvloop). On
@@ -1411,8 +1603,7 @@ def _run_serve(serve, config, host: str, port: int) -> None:
         # Probe-to-bind race (#93608): uvicorn's bind_socket() exits 1 — re-check
         # and translate a confirmed conflict into the sentinel + distinct code.
         if exc.code == 1 and _port_bind_conflict(host, port):
-            _report_port_in_use(host, port)
-            raise SystemExit(PORT_IN_USE_EXIT_CODE) from None
+            raise SystemExit(_report_port_in_use(host, port, headless=headless)) from None
         raise
 
 
@@ -1435,6 +1626,7 @@ def _start_server_runtime(
     ssh_owner_nonce: Optional[str] = None,
     start_mcp_discovery_after_bind: bool = False,
     ssh_lock_path: Optional[Path] = None,
+    external_supervisor: bool = False,
 ):
     """Start the web UI server.
 
@@ -1446,6 +1638,8 @@ def _start_server_runtime(
     ``ssh_session_token``/``ssh_owner_nonce`` are process-local Desktop SSH
     bootstrap state, never persisted or exported to children; ``ssh_lock_path`` is the
     Desktop's ``backend.lock.json`` for that ownership slot (supersession watchdog).
+    ``external_supervisor`` (``--external-supervisor``): a supervisor restarts this process when
+    it exits, so it may retire itself to release a superseded dependency generation.
     ``start_mcp_discovery_after_bind`` (Desktop ``serve``) defers MCP discovery
     until the ready sentinel is written so its SDK import can't hold the GIL
     against the pre-bind path.
@@ -1475,14 +1669,19 @@ def _start_server_runtime(
     # host_header_middleware validates Host against this (DNS rebinding,
     # GHSA-ppp5-vxwm-4cf7).
     app.state.bound_host = host
+    # Only the gateway's Webapp listener binds a loopback socket beside a specific address.
+    app.state.loopback_companion = None
     # The SPA bootstrap reads this so profile-less deep links (/chat?resume=<id>) inherit the
     # launcher's preselected profile instead of silently running in the launch scope (#73085).
     app.state.initial_profile = str(initial_profile or "")
+    if headless:  # the JSON-RPC/WS backend: none of the browser surface's handoff routes
+        app.state.ui_surface = "serve"
     # Before multi-profile activation can mirror a turn's profile into HERMES_HOME.
     from hermes_cli.isolated_scope import record_launch_scope
     record_launch_scope(isolated=isolated, desktop_owned=is_desktop_owned_backend())
 
-    config, server = _build_uvicorn_server(host, port, ssh_isolated=bool(ssh_session_token))
+    config, server = _build_uvicorn_server(host, port, ssh_isolated=bool(ssh_session_token),
+                                           external_supervisor=external_supervisor)
 
     # Flush-on-kill guard (#94724): chaining SIGTERM/SIGINT handlers persist
     # in-memory transcripts to state.db before shutdown. Installed BEFORE
@@ -1500,8 +1699,7 @@ def _start_server_runtime(
     # surfaces as the BACKEND_PORT_IN_USE sentinel + distinct exit code.
     # ``--port 0`` is skipped by the probe.
     if _port_bind_conflict(host, port):
-        _report_port_in_use(host, port)
-        raise SystemExit(PORT_IN_USE_EXIT_CODE)
+        raise SystemExit(_report_port_in_use(host, port, headless=headless))
 
     # LAST boot step, deliberately. One host process serves every profile and this one can be asked
     # for any of them via ``?profile=``, so the decision is made here instead of on the first such
@@ -1539,6 +1737,7 @@ def _start_server_runtime(
                 initial_profile=initial_profile,
                 start_mcp_discovery_after_bind=start_mcp_discovery_after_bind,
                 ssh_lock_path=ssh_lock_path,
+                external_supervisor=external_supervisor,
             )
             if headless:
                 from hermes_cli.observability.shared_metrics_startup import record_process_ready
@@ -1548,4 +1747,4 @@ def _start_server_runtime(
             if server.started:
                 await server.shutdown()
 
-    _run_serve(_serve, config, host, port)
+    _run_serve(_serve, config, host, port, headless=headless)

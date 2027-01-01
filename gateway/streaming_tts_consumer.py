@@ -34,7 +34,7 @@ class StreamingTTSConsumer:
     def __init__(self, adapter: Any, chat_id: str, tts_config: dict[str, Any],
                  loop: asyncio.AbstractEventLoop, *, metadata: Optional[dict[str, Any]] = None,
                  audio_format: Optional[AudioFormat] = None) -> None:
-        from tools.tts_streaming import SentenceChunker, resolve_streaming_provider
+        from speech.synthesis.streaming import SentenceChunker, resolve_streaming_provider
         self._adapter, self._chat_id, self._loop, self._metadata = adapter, chat_id, loop, metadata
         # Resolved once; None => inactive, gateway falls back to whole-file TTS.
         self._streamer = resolve_streaming_provider(tts_config)
@@ -186,7 +186,7 @@ class StreamingTTSConsumer:
             return
         if self._strip_markdown is None:  # lazy import: tools.tts_tool would cycle at module load
             try:
-                from tools.tts_text_normalize import _strip_markdown_for_tts as _strip
+                from speech.synthesis.text_normalize import _strip_markdown_for_tts as _strip
                 self._strip_markdown = _strip
             except ImportError:
                 self._strip_markdown = lambda t: t
@@ -202,10 +202,13 @@ class StreamingTTSConsumer:
                 continue
             if self._handle is None and not await self._open_handle():
                 raise _HandleDeclined()
-            was_audible = self._handle.audible
-            await self._adapter.write_streaming_tts(self._handle, chunk)
+            handle = self._handle
+            if handle is None:
+                raise _HandleDeclined()
+            was_audible = handle.audible
+            await self._adapter.write_streaming_tts(handle, chunk)
             if not was_audible:
-                self._handle.audible = self._suppress_whole_file = True
+                handle.audible = self._suppress_whole_file = True
 
     async def _safe_abort(self, reason: str) -> None:
         """Abort the adapter stream, swallowing errors (idempotent)."""

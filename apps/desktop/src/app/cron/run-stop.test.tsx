@@ -10,9 +10,12 @@ import { queryClient } from '@/lib/query-client'
 import { $cronJobs, invalidateCronJobsRequests, setCronFocusJobId, setCronJobs } from '@/store/cron'
 import { setChangeEventsAvailable } from '@/store/live-sync'
 import { notify } from '@/store/notifications'
-import type { CronCancelResult } from '@/types/hermes'
+import { $shellChoice } from '@/store/shell-variant'
+import type { CronCancelResult } from '@/types/cron'
 
 import { useCronRunStop } from './use-cron-run-stop'
+
+import { CronView } from './index'
 
 const cancelCronJobRun = vi.fn()
 const getCronJobRuns = vi.fn()
@@ -52,12 +55,14 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
+  $shellChoice.set(false)
   setCronFocusJobId(null)
   setChangeEventsAvailable(false)
   getCronJobRuns.mockResolvedValue([])
 })
 
 afterEach(() => {
+  $shellChoice.set(null)
   vi.useRealTimers()
   cleanup()
   queryClient.clear()
@@ -71,7 +76,6 @@ describe('cron job header while a run is live', () => {
     const pausedRunning = { ...running, enabled: false, state: 'paused' } as CronJob
     setCronJobs([pausedRunning])
     getCronJobs.mockResolvedValue([pausedRunning])
-    const { CronView } = await import('./index')
 
     await act(async () => {
       render(

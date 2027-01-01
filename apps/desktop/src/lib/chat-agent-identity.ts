@@ -81,9 +81,9 @@ export function agentTitle(input: AgentTitleInput): string {
   // A chat names the profile its machine runs, which the roster can list under another name.
   const row = rows.find(agent => agent.profile === profile) ?? rows.find(agent => agent.targetProfile === profile)
 
-  // A record this window holds with no title is a cleared title: the roster's copy is read less
-  // often and must not bring the old one back, so only its display name still applies.
-  const listedName = held ? (row?.profileMetadata?.display_name || '').trim() : rosterTitle(row)
+  // Pinning a row need not set its title. Only an explicit clear hides the roster's copy.
+  const listedName =
+    typeof held?.title === 'string' ? (row?.profileMetadata?.display_name || '').trim() : rosterTitle(row)
 
   return listedName || defaultAgentDisplayName(profile, machineLabel)
 }

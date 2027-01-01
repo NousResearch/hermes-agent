@@ -66,14 +66,13 @@ export function replaysCachedMetadata(bot: Partial<RosterRow> | null | undefined
   return Boolean(bot?.remoteSource && String(bot?.sourceError || '').trim())
 }
 
-/** The row as a source of Bot Mode titles, or null when it has none to give: once this window
- *  holds a record for a row that only repeats a cached answer, the record decides the title, so
- *  a rename or a cleared title made here is not undone while the machine sleeps. */
+// Only an explicit title (including an empty one) supersedes a sleeping
+// machine's cached name. Pinning a row creates a partial local record.
 export function titleSource<T extends Partial<RosterRow>>(
   bot: T | null | undefined,
   held?: BotMeta | null
 ): null | T {
-  return bot && !(held && replaysCachedMetadata(bot)) ? bot : null
+  return bot && !(typeof held?.title === 'string' && replaysCachedMetadata(bot)) ? bot : null
 }
 
 /** The Bot Mode title for a row: the one this window holds, else the row's own. */

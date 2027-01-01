@@ -93,8 +93,8 @@ describe('resolveChatAgent', () => {
 
     // No record here: the roster's copy is all this window knows.
     expect(named()).toBe('Beta Hermes')
-    // A record with no title is a cleared title, so the display name stands.
-    expect(named({ 'beta::default': {} })).toBe('Operator')
+    expect(named({ 'beta::default': {} })).toBe('Beta Hermes')
+    expect(named({ 'beta::default': { title: '' } })).toBe('Operator')
     expect(named({ 'beta::default': { title: 'Renamed' } })).toBe('Renamed')
   })
 

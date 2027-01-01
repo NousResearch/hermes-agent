@@ -639,6 +639,8 @@ def load_package(plugin_dir: Path, module_name: str, *, category: bool = False,
 
             if source.revision == tree_fingerprint(plugin_dir) and not executed_source_changed(module_name):
                 return previous
+    # First: an earlier managed version may stand under this very name, and record() would take the new one for it.
+    _EarlierName.forget(_stable_name(module_name))
     _evict_modules(module_name)
     _ensure_parents(module_name)
     loader = _PackageSource(module_name, str(init_file))

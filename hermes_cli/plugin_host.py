@@ -509,6 +509,7 @@ class PluginHost:
         profile to other settings, logins or data. *archive*: the code the
         proxy loaded, sent to a host process that does not have it. Without sources the host reads *plugin_dir*."""
         from agent.secret_scope import get_secret
+        from hermes_cli.plugin_host_profiles import HostedRevision
         from hermes_cli.plugin_sdk.services import ModelSecrets, ProfileModelHost
 
         def loaded() -> PluginManifest:
@@ -532,11 +533,13 @@ class PluginHost:
         with self._lock:  # one process: a restart meanwhile must not pair this call with what another one has
             channel, generation = self._channel, self._generation
         pinned: dict[str, Any] = {}
-        frozen = archive if archive is not None and archive.sources is not None else None
-        if frozen is not None and channel not in frozen.loaded_in:
+        if archive is not None and channel not in archive.loaded_in:
             if not Path(plugin_dir).is_dir():  # a new host process must not bring an uninstalled plugin back
                 raise FileNotFoundError(f"Plugin is no longer installed: {Path(plugin_dir) / '__init__.py'}")
-            pinned["pinned"] = frozen.wire()
+            if isinstance(archive, HostedRevision):
+                pinned["pinned"] = archive.wire()
+            else:  # the host is about to run what the directory holds now
+                archive.require_origin(Path(plugin_dir))
         ref = -1 - secrets.randbits(128)
         self._host_callables[ref] = _ContinuationRef(read_secret, channel)
         facts = _model_host_refs(
@@ -548,8 +551,8 @@ class PluginHost:
                                                  "secret_reader": ref, "manifest": identity, **pinned,
                                                  "model_host": {name: fact_ref for name, (fact_ref, _) in facts.items()}},
                                 generation=generation)
-            if frozen is not None:
-                frozen.loaded_in.add(channel)
+            if archive is not None:
+                archive.loaded_in.add(channel)
             return result
         finally:
             self._host_callables.pop(ref, None)

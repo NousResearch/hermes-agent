@@ -109,6 +109,7 @@ class LinkedRevision:
     def __init__(self, directory: Path):
         from hermes_cli.plugins_cmd_catalog import install_origin
 
+        self.loaded_in: weakref.WeakSet[Channel] = weakref.WeakSet()  # the hosts that have this code
         self._origin = install_origin(directory)
         self.code = _fingerprint(directory)
 

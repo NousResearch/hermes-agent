@@ -933,6 +933,31 @@ register_provider(Demo(name="demo-provider", base_url=(HERE / "server.py").as_ur
 """
 
 
+@pytest.mark.parametrize("record", ["same", "other"])
+def test_a_held_provider_with_a_link_never_starts_another_publishers_code(plugin, hosted, record):
+    """Its code is read where it is installed when a host process first needs it. An ordinary update may be there."""
+    def publish(source: str) -> None:
+        (plugin.parent / ".install-metadata.json").write_text(json.dumps({plugin.name: {"source": source}}))
+
+    plugin.mkdir(parents=True)
+    (plugin / "CHANGES.md").symlink_to("plugin.yaml")
+    (plugin / "node_modules").mkdir()
+    (plugin / "node_modules" / "bridge.js").write_text("data")
+    publish("https://example.com/same")
+    held = hosted(_HOSTED, later="VALUE = 1")
+    warm = hosted(_HOSTED, later="VALUE = 1  # warm")
+    assert warm.build_extra_body()["code"] == 1
+    publish(f"https://example.com/{record}")
+    fresh = hosted(_HOSTED, later="VALUE = 2  # next")
+    assert fresh.build_extra_body()["code"] == 2
+    assert warm.build_extra_body()["code"] == 1
+    if record == "same":
+        assert held.build_extra_body()["code"] == 2
+    else:
+        with pytest.raises(PermissionError, match="Another package replaced"):
+            held.build_extra_body()
+
+
 def test_a_held_hosted_provider_keeps_its_code_and_reads_files_where_it_is_installed(plugin, hosted):
     """Also once its host process was replaced. Nothing it stores or writes may name a place that goes away."""
     (plugin / "node_modules").mkdir(parents=True)

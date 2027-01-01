@@ -3614,4 +3614,4 @@ Hosted provider proxies pin Python source and manifests when discovered, so a pr
 running the code it was created with: obtain a fresh provider profile after the update. Every other file is read
 from the plugin's directory as it is then. A package with links or native extensions is not pinned: each start of
 the plugin host reads it from that directory. Once another publisher's package took the directory, an old proxy gets
-no saved logins and neither secrets nor the login directory of the default profile.
+no saved logins and, while it serves another profile, neither secrets nor the login directory of the default one.

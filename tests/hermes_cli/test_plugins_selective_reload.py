@@ -591,6 +591,26 @@ def test_an_update_that_adds_a_link_goes_live(active):
     assert registry.get_entry("reload_alpha_one", scope=manager.scope_key).handler({}) == 2
 
 
+@pytest.mark.parametrize("held", [True, False])
+def test_an_update_with_a_link_runs_its_own_modules_though_another_plugin_imported_the_old_one(first_profile, active, held):
+    """It loads under the plain name, which stood for the version the other plugin had imported."""
+    manager, root = active
+    _publish(root, "reload_beta", 2, before="    from hermes_plugins import reload_alpha\n"
+                                            "    reload_alpha.handles.append('beta')\n")
+    _activate(manager, "reload_beta")
+    running = registry.get_entry("reload_alpha_one").handler if held else None
+    (root / "reload_alpha" / "CLAUDE.md").symlink_to("plugin.yaml")
+    _publish(root, "reload_alpha", 2, "    from . import check\n")
+    (root / "reload_alpha" / "check.py").write_text("from . import handler\nassert handler.version == 2\n", encoding="utf-8")
+    _write_receipt(root, "reload_alpha", 2)
+    _activate(manager, "reload_alpha")
+    loaded = manager._plugins["reload_alpha"]
+    assert not loaded.error and sys.modules[loaded.module.__name__] is loaded.module
+    assert registry.get_entry("reload_alpha_one").handler({}) == 2
+    assert "beta" in loaded.module.handles
+    assert running is None or running({}) == 1
+
+
 def test_data_written_after_an_update_does_not_block_its_activation(active):
     manager, root = active
     _publish(root, "reload_alpha", 2)

@@ -56,7 +56,7 @@ class _Resp:
     def __init__(self, payload, status=200):
         self._payload, self.status_code = payload, status
 
-    def read(self):
+    def read(self, size=-1):
         return json.dumps(self._payload).encode()
 
     def json(self):

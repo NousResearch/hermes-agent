@@ -21,8 +21,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+# Stale-module bridge: an updater from before the hand-off keeps the old single-file ``utils``
+# cached, and ``utils.response_body`` cannot be imported from it. See hermes_cli.stale_modules.
+from hermes_cli.stale_modules import drop_stale_root_modules
+
+drop_stale_root_modules()
+
+from hermes_cli.urllib_security import open_credentialed_url
 from hermes_cli.version_info import hermes_user_agent
 from utils import atomic_json_write
+from utils.response_body import read_json_limited
 
 logger = logging.getLogger(__name__)
 
@@ -215,8 +223,8 @@ def _fetch_manifest(url: str, timeout: float, etag: str = "") -> FetchOutcome:
         headers["If-None-Match"] = etag
     try:
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode())
+        with open_credentialed_url(req, timeout=timeout) as resp:
+            data = read_json_limited(resp)
             new_etag = resp.headers.get("ETag") or ""
     except urllib.error.HTTPError as exc:
         # urllib raises on 304 like on any non-2xx status.

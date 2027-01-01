@@ -2,13 +2,13 @@
 ``commandcode-anthropic`` (anthropic_messages, Bearer auth — see
 ``agent/anthropic_adapter.py``). Same key and base URL for both."""
 
-import json
 import logging
 import urllib.request
 
 from hermes_cli.urllib_security import open_credentialed_url
 from providers import get_provider_profile, register_provider
 from providers.base import ProviderProfile, _profile_user_agent
+from utils.response_body import read_json_limited
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +32,7 @@ class CommandCodeProfile(ProviderProfile):
             req.add_header("Accept", "application/json")
             req.add_header("User-Agent", _profile_user_agent())
             with open_credentialed_url(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode())
+                data = read_json_limited(resp)
             return [m["id"] for m in data.get("data", []) if isinstance(m, dict) and "id" in m]
         except Exception as exc:
             logger.debug("fetch_models(commandcode): %s", exc)

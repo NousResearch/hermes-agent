@@ -22,7 +22,7 @@ def _record_probe(monkeypatch):
         def __exit__(self, *args):
             return None
 
-        def read(self):
+        def read(self, size=-1):
             return json.dumps({"data": [{"id": "MiniMax-M3.1-Flash"}, {"id": "MiniMax-M3"}]}).encode()
 
     def _open(req, timeout=0):

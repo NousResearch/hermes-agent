@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import contextvars
 import copy
-import gzip
 import json
 import logging
 import os
@@ -32,6 +31,7 @@ from hermes_cli.models_process_fingerprint import drop_outdated_catalog_memo, pl
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
 from hermes_cli.version_info import hermes_user_agent
+from utils.response_body import read_json_limited, read_limited
 from hermes_cli.models_catalog_static import (
     CuratedFallbackModels,
     CANONICAL_PROVIDERS,
@@ -82,10 +82,8 @@ def _get_json(
     call time so monkeypatching ``_urlopen_model_catalog_request`` still applies). Raises on failure."""
     req = urllib.request.Request(url, headers=headers or {})
     with (opener or _urlopen_model_catalog_request)(req, timeout=timeout, **open_kwargs) as resp:
-        body = resp.read()
-        if req.get_header("Accept-encoding") == "gzip" and resp.headers.get("Content-Encoding", "").lower() == "gzip":
-            body = gzip.decompress(body)
-        return json.loads(body.decode())
+        gzipped = req.get_header("Accept-encoding") == "gzip" and resp.headers.get("Content-Encoding", "").lower() == "gzip"
+        return read_json_limited(resp, gzipped=gzipped)
 
 
 def _read_json_cache(path: Path, *, errors=Exception) -> Optional[dict]:
@@ -2130,7 +2128,7 @@ def _fetch_anthropic_models(
             if not (is_oauth and http_err.code == 400):
                 raise
             try:
-                body_text = http_err.read().decode(errors="ignore").lower()
+                body_text = read_limited(http_err).decode(errors="ignore").lower()
             except Exception:
                 body_text = ""
             if not ("long context beta" in body_text and "not yet available" in body_text):

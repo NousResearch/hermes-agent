@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import http.client
 import logging
 import ssl
 import urllib.error
@@ -17,7 +18,9 @@ logger = logging.getLogger(__name__)
 
 # Headers safe to forward to a different origin. Everything else is dropped:
 # custom provider headers routinely carry credentials under arbitrary names.
-_CROSS_ORIGIN_SAFE_HEADERS = frozenset({"accept", "user-agent"})
+# If-None-Match holds an ETag a server handed out, not a credential; without it the
+# redirect target cannot answer 304 and sends the whole document again.
+_CROSS_ORIGIN_SAFE_HEADERS = frozenset({"accept", "user-agent", "if-none-match"})
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
@@ -97,6 +100,9 @@ class SafeCredentialRedirectHandler(urllib.request.HTTPRedirectHandler):
         # permits arbitrary secret-bearing names.
         if _credential_scope(urllib.parse.urljoin(req.full_url, newurl)) != self._original_scope:
             _strip_headers(redirected, self._cross_origin_safe_headers)
+        # urllib reads the redirect reply's whole body, of any size, just to throw it away; closed, it reads empty.
+        if isinstance(fp, http.client.HTTPResponse):
+            fp.close()
         return redirected
 
 

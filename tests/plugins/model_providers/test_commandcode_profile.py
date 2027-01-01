@@ -233,7 +233,7 @@ class TestCommandCodeBaseUrlOverride:
             def __exit__(self, *a):
                 return False
 
-            def read(self):
+            def read(self, size=-1):
                 return b'{"data": [{"id": "m1"}]}'
 
         def fake_urlopen(req, timeout=0):

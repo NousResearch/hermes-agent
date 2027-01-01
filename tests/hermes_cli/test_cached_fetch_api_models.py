@@ -433,7 +433,7 @@ class TestProbeApiModelsNegativeCache:
             def __exit__(self, *a):
                 return False
 
-            def read(self):
+            def read(self, size=-1):
                 return b'{"data": [{"id": "m1"}]}'
 
         monkeypatch.setattr(mod, "_urlopen_model_catalog_request", lambda req, **kw: _Resp())

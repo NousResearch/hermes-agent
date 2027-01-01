@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+from types import ModuleType
 
 import pytest
 
@@ -54,6 +55,20 @@ def test_fresh_hermes_cli_import_heals_stale_utils_missing_file_signature(
     module = importlib.import_module(consumer)
     assert callable(module.file_signature)
     assert hasattr(sys.modules["utils"], "file_signature")
+
+
+def test_model_catalog_imports_while_the_old_single_file_utils_is_cached(monkeypatch, pre_handoff_purge):
+    """v2026.9.14 shipped ``utils.py``, not a package: no ``utils.<name>`` can be imported from it."""
+    import utils
+
+    old = ModuleType("utils")
+    old.atomic_json_write = utils.atomic_json_write
+    for name in [name for name in sys.modules if name.startswith("utils.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "utils", old)
+    pre_handoff_purge()
+
+    assert importlib.import_module("hermes_cli.model_catalog").DEFAULT_CATALOG_URL
 
 
 def test_drop_stale_root_modules_leaves_complete_utils_alone():

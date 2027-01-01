@@ -85,7 +85,7 @@ def test_cold_catalog_is_warmed_so_the_next_process_starts_at_the_floor(fresh_pr
         def __exit__(self, *exc):
             return False
 
-        def read(self):
+        def read(self, size=-1):
             return json.dumps({"data": _CATALOG}).encode()
 
     monkeypatch.setattr(models_mod, "_urlopen_model_catalog_request", lambda req, timeout: _Resp())

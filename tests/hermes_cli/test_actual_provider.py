@@ -223,7 +223,7 @@ def test_actual_profile_fetch_models_normalizes_env_base_url(monkeypatch):
         def __exit__(self, *args):
             return None
 
-        def read(self):
+        def read(self, size=-1):
             return json.dumps({"data": [{"id": "actual/local-model"}]}).encode()
 
     def _open(req, timeout=0):

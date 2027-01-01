@@ -18,6 +18,8 @@ from dataclasses import KW_ONLY, dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Mapping, Protocol, Required, TypedDict
 from urllib.parse import urlparse
 
+from utils.response_body import read_json_limited
+
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
     from hermes_sdk.models import AccountUsage
@@ -774,7 +776,6 @@ class ProviderProfile:
                 url += "/v1"
             url += "/models"
 
-        import json
         import urllib.request
 
         from hermes_cli.urllib_security import open_credentialed_url
@@ -792,7 +793,7 @@ class ProviderProfile:
 
         try:
             with open_credentialed_url(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode())
+                data = read_json_limited(resp)
             items = data if isinstance(data, list) else data.get("data", [])
             from hermes_cli.chat_catalog import chat_catalog_ids
 

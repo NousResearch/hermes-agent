@@ -15,7 +15,7 @@ class _Response:
     def __exit__(self, *_args):
         return False
 
-    def read(self) -> bytes:
+    def read(self, size=-1) -> bytes:
         return json.dumps(self._payload).encode()
 
 

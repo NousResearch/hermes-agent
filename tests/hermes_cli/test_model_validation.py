@@ -88,7 +88,7 @@ class TestProviderModelIds:
             def __exit__(self, exc_type, exc, tb):
                 return False
 
-            def read(self):
+            def read(self, size=-1):
                 return b'{"data": [{"id": "enterprise-claude"}]}'
 
         with patch(

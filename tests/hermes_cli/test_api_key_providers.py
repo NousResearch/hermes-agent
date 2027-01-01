@@ -551,7 +551,7 @@ class TestNovitaProvider:
             def __exit__(self, *args):
                 return False
 
-            def read(self):
+            def read(self, size=-1):
                 import json as _json
                 return _json.dumps(fake_payload).encode()
 
@@ -636,7 +636,7 @@ class TestFetchDeepInfraModels:
                 return self
             def __exit__(self, *a):
                 return False
-            def read(self):
+            def read(self, size=-1):
                 return json.dumps({"data": [
                     {"id": "meta-llama/Llama-3-70B-Instruct", "metadata": {}},
                     {"id": "mistralai/Mistral-Nemo-Instruct-2407", "metadata": {}},
@@ -671,7 +671,7 @@ class TestFetchDeepInfraModels:
             def __exit__(self, *args):
                 return False
 
-            def read(self):
+            def read(self, size=-1):
                 return json.dumps({"data": []}).encode()
 
         def _safe_open(request, *, timeout):
@@ -697,7 +697,7 @@ def _make_urlopen_returning(payload):
         def __exit__(self, *a):
             return False
 
-        def read(self):
+        def read(self, size=-1):
             return _json.dumps(payload).encode()
 
     return lambda *a, **kw: _Resp()

@@ -80,6 +80,19 @@ it('reads and relays for every agent of an SSH machine over one attachment, wake
   releases.forEach(release => release())
 })
 
+it('the Inbox backstop reads every agent over the machine-wide attachment', async () => {
+  // #181538: `syncPoll` calls `inbox.list` for every visible agent every 60s; before this each call
+  // dialed and closed a socket of its own (12 sockets a minute on the reporter's machine).
+  for (const agent of AGENTS) {
+    await requestGatewayForAgent('tower', agent, 'inbox.list', { limit: 50 })
+  }
+
+  expect(attached()).toEqual(['default'])
+  expect(sent.map(frame => [frame.dialed, frame.method, frame.profile])).toEqual(
+    AGENTS.map(agent => ['default', 'inbox.list', agent])
+  )
+})
+
 it('an agent with a gateway of its own, and an agent in use, keep their own attachment', async () => {
   refuse.profile = 'dov'
 

@@ -1,12 +1,58 @@
 """Supervisor lifetime across idle sweeps: read-only lookups and user-prompt pins (browser/session_lifecycle.py)."""
 
+import asyncio
 import json
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from browser import session as bs
 from browser import session_lifecycle as lifecycle
+
+_ORIGIN = "https://accounts.example"
+
+
+class _FakeCDP:
+    """Two same-origin page targets: ``T-stale`` (another session's) and ``T-own`` (this task's)."""
+
+    tabs = [
+        {"targetId": "T-stale", "type": "page", "url": f"{_ORIGIN}/login?old"},
+        {"targetId": "T-own", "type": "page", "url": f"{_ORIGIN}/login"},
+    ]
+
+    def __init__(self) -> None:
+        self.attached: list[str] = []
+        self.url = ""
+        self.loop = asyncio.new_event_loop()
+        ready = threading.Event()
+        threading.Thread(target=self._serve, args=(ready,), daemon=True).start()
+        assert ready.wait(5)
+
+    def _serve(self, ready: threading.Event) -> None:
+        from websockets.asyncio.server import serve
+
+        async def main():
+            async with serve(self._handle, "127.0.0.1", 0) as server:
+                self.url = f"ws://127.0.0.1:{next(iter(server.sockets)).getsockname()[1]}/devtools/browser/x"
+                ready.set()
+                await asyncio.Event().wait()
+
+        self.loop.run_until_complete(main())
+
+    async def _handle(self, ws) -> None:
+        async for raw in ws:
+            msg = json.loads(raw)
+            params = msg.get("params") or {}
+            result: dict = {}
+            if msg["method"] == "Target.getTargets":
+                result = {"targetInfos": self.tabs}
+            elif msg["method"] == "Target.attachToTarget":
+                self.attached.append(params["targetId"])
+                result = {"sessionId": f"S-{params['targetId']}"}
+            elif msg["method"] == "Runtime.evaluate":
+                result = {"result": {"type": "boolean", "value": True}}
+            await ws.send(json.dumps({"id": msg["id"], "result": result}))
 
 
 def test_read_only_supervisor_lookups_do_not_refresh_the_janitor_clock(monkeypatch):
@@ -88,6 +134,69 @@ def test_inactive_cleanup_keeps_no_selection_without_a_cdp_override(monkeypatch)
     assert SUPERVISOR_REGISTRY._idle_tabs == {}  # no dead endpoint remembered
     agent = SimpleNamespace(valid_tool_names=("drive_preview",))
     assert executors._preview_is_default_vault_target(agent, "managed") is True
+
+
+def test_text_turn_after_idle_does_not_forget_the_driven_tab(monkeypatch):
+    """After the janitor retires the socket, a text-only turn must NOT restart that task's idle clock:
+    there is no socket to reap, and the saved selection has to survive until the browser is used again.
+    Restarting it made the next sweep discard the tab, so the next fill landed on another page of a
+    shared browser instead of the tab browser_exec drove."""
+    from browser import session_cdp
+    from browser import supervisor as supervisor_mod
+    from browser.supervisor import SUPERVISOR_REGISTRY
+
+    class _Clock:
+        now = 1_000.0
+
+        def time(self) -> float:
+            return self.now
+
+    clock = _Clock()
+    cdp = _FakeCDP()
+
+    def _mark(task_id: str) -> None:
+        bs._session_last_activity[task_id] = clock.now
+
+    monkeypatch.setattr(lifecycle, "time", clock)
+    monkeypatch.setattr(lifecycle, "update_session_activity", _mark)  # no owner-home scopes in this test
+    monkeypatch.setattr(lifecycle, "start_cleanup_thread", lambda: None)
+    monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 120)
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr(bs, "_session_last_activity", {})
+    monkeypatch.setattr(bs, "_session_owner_homes", {})
+    monkeypatch.setattr(bs, "_cleanup_failures", {})
+    monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+    monkeypatch.setattr(lifecycle, "_sweep_shared_browser_tabs", lambda: None)
+    monkeypatch.setattr(lifecycle, "_stop_idle_named_daemons", lambda: None)
+    monkeypatch.setattr(session_cdp, "get_cdp_override_raw", lambda: cdp.url)  # the user's own browser
+    monkeypatch.setattr(supervisor_mod, "hermes_home_key", lambda: "/profile/home")
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {})
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_home_by_task", {})
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_idle_tabs", {})
+    try:
+        sup = SUPERVISOR_REGISTRY.get_or_start("task", cdp.url, start_timeout=5)
+        sup.set_driven_target("T-own")  # browser_exec COMPLETED at t=1000
+
+        clock.now = 1_130.0  # idle past the timeout: only the socket is retired
+        lifecycle.cleanup_inactive_sessions()
+        assert SUPERVISOR_REGISTRY.get("task") is None
+        assert SUPERVISOR_REGISTRY._idle_tabs["task"][2:] == ("T-own", "T-own")
+
+        # A text-only turn: nothing to reap, so the idle clock must not restart.
+        assert lifecycle.defer_browser_cleanup("task", headed=False) is True
+        assert "task" not in bs._session_last_activity
+
+        clock.now = 1_260.0  # a restarted clock would expire here and drop the tab
+        lifecycle.cleanup_inactive_sessions()
+        assert "task" in SUPERVISOR_REGISTRY._idle_tabs
+
+        again = SUPERVISOR_REGISTRY.get_or_start("task", cdp.url, start_timeout=5)
+        assert again is not sup and again._driven_target_id == "T-own"
+        cdp.attached.clear()  # the fresh attach picks the first page; the fill must move to ours
+        assert again.focus_page(_ORIGIN, accept="true")["session_id"] == "S-T-own"
+        assert cdp.attached == ["T-own"]
+    finally:
+        SUPERVISOR_REGISTRY.stop_all()
 
 
 def test_idle_override_keeps_selection_without_holding_the_socket(monkeypatch):

@@ -626,14 +626,9 @@ def defer_browser_cleanup(task_id: str, *, headed: bool) -> bool:
             return headed
     supervisor = SUPERVISOR_REGISTRY.get(task)
     if supervisor is None:
-        # No socket: a selection kept across the idle close (``retire_idle_tab``) is still this task's
-        # page, so the janitor — not this turn — is what drops it.
-        if not SUPERVISOR_REGISTRY.has_idle_tab(task):
-            return headed
-        if not headed:
-            update_session_activity(task)
-            start_cleanup_thread()
-        return True
+        # A saved selection has no socket to reap. Restarting the idle clock on a text-only
+        # turn would make the next sweep discard the tab before the browser is used again.
+        return headed or SUPERVISOR_REGISTRY.has_idle_tab(task)
     if not (headed or _supervisor_driven_target(task, {}, allow_owner_lookup=False)
             or getattr(supervisor, "has_driven_page", False)
             or supervisor.snapshot().pending_dialogs):

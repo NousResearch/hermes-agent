@@ -679,7 +679,7 @@ def make_tool_result_message(
 
 
 # Tools whose results carry attacker-controllable content; outputs under 32 chars skip wrapping.
-_UNTRUSTED_TOOL_NAMES = frozenset({"web_extract", "web_search"})
+_UNTRUSTED_TOOL_NAMES = frozenset({"web_extract", "web_search", "web_search_advanced", "exa_agent_run"})
 _UNTRUSTED_TOOL_PREFIXES = ("browser_", "mcp_")
 _UNTRUSTED_WRAP_MIN_CHARS = 32
 

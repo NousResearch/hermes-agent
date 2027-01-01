@@ -320,6 +320,11 @@ EXA_API_KEY=your-exa-key-here
 
 Get a key at [exa.ai](https://exa.ai). The free tier includes 1 000 searches/month.
 
+The key also turns on two more tools in the `web` toolset, whichever backend `web_search` uses:
+
+- `web_search_advanced`: search with filters for date, domain, category, required text and country.
+- `exa_agent_run`: hands a research task to an Exa Agent and waits up to 10 minutes for the cited answer. Billed per run.
+
 ---
 
 ### Parallel

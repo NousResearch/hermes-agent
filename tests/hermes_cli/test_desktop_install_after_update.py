@@ -229,6 +229,15 @@ def test_staging_left_after_the_final_rename_is_removed_by_the_next_run(rebuilt,
     assert list(wreck.iterdir()) == [wreck / "Hermes.app"]
 
 
+def test_staging_left_by_the_in_app_updater_is_removed(rebuilt, tmp_path):
+    """scripts/desktop-update/swap-selftest.sh pins the same folder on the hand-off's side."""
+    app = _bundle(tmp_path / "Applications", b"rebuilt")
+    (app.parent / ".Hermes.app.hermes-update-new").mkdir()
+
+    assert main_desktop._install_rebuilt_macos_bundles(rebuilt, [app], running=set()) == ([], [])
+    assert list(app.parent.iterdir()) == [app]
+
+
 @pytest.mark.platforms("macos")
 def test_recorded_app_that_went_missing_comes_back_until_gui_uninstall(rebuilt, tmp_path, monkeypatch):
     from hermes_cli import gui_uninstall

@@ -51,6 +51,13 @@ it('asks before closing drops a filled-in form, but not an empty one', async () 
   escape()
   expect(onOpenChange).toHaveBeenCalledTimes(1)
 
+  // Text the paste box could not read counts too: it is in no field, so closing would lose it unseen.
+  fireEvent.change(screen.getByRole('textbox', { name: en.connectorsPage.add.pasteLabel }), { target: { value: 'my notes' } })
+  escape()
+  await screen.findByRole('dialog', { name: en.previewDraft.discardTitle })
+  fireEvent.click(screen.getByRole('button', { name: en.common.cancel }))
+  fireEvent.change(screen.getByRole('textbox', { name: en.connectorsPage.add.pasteLabel }), { target: { value: '' } })
+
   fireEvent.change(nameField(), { target: { value: 'weather' } })
   escape()
   await screen.findByRole('dialog', { name: en.previewDraft.discardTitle })

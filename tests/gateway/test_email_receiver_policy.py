@@ -464,8 +464,82 @@ def test_documented_receiver_policy_loads(language):
     adapter = EmailAdapter(PlatformConfig.from_dict(config))
     assert adapter._authserv_id == frozenset(config["authserv_id"])
     assert adapter._receiver_policy.split == frozenset(config["split_authserv_ids"])
+    assert adapter._receiver_policy.smtp == frozenset(config["smtp_authserv_ids"])
 
 
 @pytest.mark.parametrize("entry", [{"range": 42}, {"range": "mx{1..2}", "typo": 1}, {}])
 def test_invalid_range_objects_reject_the_list(deliver, entry):
     assert not deliver("mx.test; dmarc=pass", authserv_id=["mx.test", entry])[0]
+
+
+@pytest.mark.parametrize(("result", "accepted"), [
+    ("auth=pass smtp.auth=user@example.com", True),
+    ("auth=pass smtp.auth=USER@example.com smtp.mailfrom=user@example.com", True),
+    ("auth=pass smtp.mailfrom=user@example.com", False),
+    # Mailcow / Rspamd (#103093, comment 8008331719) reports the envelope only.
+    ("dkim=none; auth=pass smtp.mailfrom=user@example.com", False),
+    ("auth=pass smtp.auth=alias@example.com", False),
+    ("auth=pass smtp.auth=user@example.com smtp.mailfrom=alias@example.com", False),
+    ("auth=pass smtp.auth=user@example.com smtp.auth=user@example.com", False),
+    ("auth=pass smtp.auth=user@example.com; auth=none", False),
+    ("auth=pass smtp.auth=user@example.com; spf=none; spf=none", False),
+    ("auth=fail smtp.auth=user@example.com", False),
+    ("auth=pass smtp.auth=user@example.com; dmarc=fail", False),
+    ("auth=pass smtp.auth=user@example.com; spf=fail", False),
+    ("dkim=none; spf=none; auth=pass smtp.auth=user@example.com", True),
+    ("auth=pass smtp.auth=user@example.com; dkim=pass header.d=other.test", False),
+    ("auth=pass smtp.auth=user@example.com; spf=temperror", False),
+])
+def test_receiver_reported_submission_identity(deliver, result, accepted):
+    assert not deliver("mx.test; " + result)[0]
+    policy = {"authserv_id": "mx.test,other.test", "smtp_authserv_ids": ["mx.test"]}
+    assert deliver("mx.test; " + result, **policy)[0] is accepted
+    assert not deliver("other.test; " + result, **policy)[0]
+
+
+@pytest.mark.parametrize("sender, accepted", [
+    ("Kate@EXAMPLE.com", True),
+    ("other@example.com", False),
+    ("\N{KELVIN SIGN}ate@example.com", False),
+])
+def test_submission_folds_only_ascii_for_direct_callers(sender, accepted):
+    from plugins.platforms.email.sender_auth import ReceiverPolicy, _verify_sender_authentication
+
+    msg = BytesHeaderParser().parsebytes(
+        b"Authentication-Results: mx.test; auth=pass smtp.auth=kate@example.com smtp.mailfrom=Kate@example.com\r\n\r\n"
+    )
+    pins = frozenset({"mx.test"})
+    ok, _ = _verify_sender_authentication(msg, sender, authserv_id=pins, policy=ReceiverPolicy(smtp=pins))
+    assert ok is accepted
+
+
+def test_policy_cannot_add_a_receiver_or_enable_itself_on_a_typo(deliver):
+    stamp = "mx.test; auth=pass smtp.auth=user@example.com"
+    for invalid in (True, "mx.test,*", ["mx.test", "missing.test"], "other.test"):
+        assert not deliver(stamp, smtp_authserv_ids=invalid)[0]
+
+
+@pytest.mark.parametrize("method", ["dkim2=fail", "dmarc=", "spf/1=pass", "dkim", "spf=???"])
+def test_submission_requires_unambiguous_domain_state(deliver, method):
+    policy = {"smtp_authserv_ids": ["mx.test"], "split_authserv_ids": ["mx.test"]}
+    submission = "auth=pass smtp.auth=user@example.com"
+    for clauses in ((method, submission), (submission, method)):
+        assert not deliver("mx.test; " + "; ".join(clauses), **policy)[0]
+        assert not deliver(*(f"mx.test; {clause}" for clause in clauses), **policy)[0]
+    assert deliver(f"mx.test; {method}; dkim=pass header.d=example.com", **policy)[0]
+
+
+def test_relay_and_submission_capabilities_are_independent(deliver):
+    config = {
+        "authserv_id": ["relay-2.example.net", "submit.example.net"],
+        "split_authserv_ids": ["relay-2.example.net"],
+        "smtp_authserv_ids": ["submit.example.net"],
+    }
+    for receiver in ("relay-2.example.net", "submit.example.net"):
+        stamp = f"{receiver}; auth=pass smtp.auth=user@example.com"
+        assert deliver(stamp, **config)[0] == (receiver == "submit.example.net")
+        block = (f"{receiver}; spf=none", f"{receiver}; dkim=pass header.d=example.com")
+        assert deliver(*block, **config)[0] == (receiver == "relay-2.example.net")
+    fields = ("relay-2.example.net; auth=fail", "relay-2.example.net; dmarc=pass")
+    assert deliver(*fields, **config)[0]
+    assert not deliver(*fields, **{**config, "smtp_authserv_ids": ["relay-2.example.net"]})[0]

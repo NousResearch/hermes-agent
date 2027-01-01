@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 # fold onto an allowlisted address while authentication only proves the domain.
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 # Authentication-Results clause head (``dmarc=pass``), matched only at the start of a clause.
-_AUTH_METHOD_RE = re.compile(r"\s*(dmarc|dkim|spf)\s*=\s*([a-z]+)(?=\s|$)", re.IGNORECASE | re.ASCII)
+_AUTH_METHOD_RE = re.compile(r"\s*(dmarc|dkim|spf|auth)\s*=\s*([a-z]+)(?=\s|$)", re.IGNORECASE | re.ASCII)
 _VERDICT_HEAD = re.compile(r"\s*(?:dmarc|dkim|spf)[0-9]*(?![\w.-])", re.ASCII | re.IGNORECASE)
 _NO_AUTH_RESULTS_REASON = "no Authentication-Results header"
 _UNTRUSTED_AUTHSERV_REASON = "no Authentication-Results from trusted authserv-id"
@@ -24,10 +24,10 @@ _MISSING_AUTHSERV_REASON = "authserv-id is not configured; refusing to trust Aut
 # One token of a clause: a property we read (``header.from=x``; the value may be or contain a quoted-string), or
 # any other whitespace-delimited token consumed whole, so text inside quotes or other values is never read as a prop.
 _QUOTED = r'"(?:[^"\\]|\\.)*"'
+_SPF_IDENTITIES = ("smtp.mailfrom", "smtp.from", "envelope-from", "smtp.mail", "mailfrom", "return-path")
+_AUTH_PROPERTIES = ("header.from", "header.d", "header.i", "smtp.auth", *_SPF_IDENTITIES)
 _AUTH_PROP_RE = re.compile(
-    r'(header\.from|header\.d|header\.i|'
-    r'smtp\.mailfrom|smtp\.mail|smtp\.from|'
-    rf'envelope-from|mailfrom|return-path)\s*=\s*((?:{_QUOTED}|[^\s";])+)'
+    rf'({"|".join(map(re.escape, _AUTH_PROPERTIES))})\s*=\s*((?:{_QUOTED}|[^\s";])+)'
     rf'|(?:{_QUOTED}|[^\s"])+',
     re.IGNORECASE,
 )
@@ -158,6 +158,7 @@ def parse_receiver_ids(value: object) -> frozenset[str]:
 @dataclass(frozen=True)
 class ReceiverPolicy:
     """Optional capabilities scoped to a subset of the account's exact pins."""
+    smtp: frozenset[str] = frozenset()
     split: frozenset[str] = frozenset()
     encoded: frozenset[str] = frozenset()
 
@@ -180,6 +181,7 @@ class ReceiverPolicy:
             return frozenset()
 
         return cls(
+            smtp=select("smtp_authserv_ids"),
             split=select("split_authserv_ids"),
             encoded=select("allow_encoded_auth_results"),
         )
@@ -284,7 +286,7 @@ def _verify_sender_authentication(
             if index > _MAX_FIELDS:
                 return False, "too many split Authentication-Results"
             blocks.append(following[1:])
-    result = _evaluate_verdicts(blocks, from_domain)
+    result = _evaluate_verdicts(blocks, from_addr, from_domain, receiver in policy.smtp)
     if not result[0] and receiver not in policy.split:
         # Diagnostic only. Never use a later field to authorize the sender.
         name, raw = next(fields, ("", ""))
@@ -293,6 +295,15 @@ def _verify_sender_authentication(
             if other and other[0] == receiver:
                 return False, "repeated receiver fields; review split_authserv_ids and inbound header stripping"
     return result
+
+
+def _submission_matches(props: list[tuple[str, str]], sender: str) -> bool:
+    """RFC 8601 §2.7.4: smtp.auth is the authorization identity, not the envelope."""
+    sender = sender.translate(_ASCII_LOWER)
+    identities = [v.translate(_ASCII_LOWER) for p, v in props if p == "smtp.auth"]
+    return identities == [sender] and all(
+        v.translate(_ASCII_LOWER) == sender for p, v in props if p in _SPF_IDENTITIES
+    )
 
 
 _MethodResults = dict[str, list[tuple[str, list[tuple[str, str]]]]]
@@ -310,9 +321,7 @@ def _domain_verdict(results: _MethodResults, from_domain: str) -> tuple[bool, st
     if any(r == "pass" and aligned(props, ("header.from",), required=False) for r, props in results["dmarc"]):
         return True, "dmarc=pass"
     # one SMTP transaction has one MAIL FROM verdict: a second spf clause means the SPF signal is not trusted
-    if len(results["spf"]) == 1 and (spf := results["spf"][0])[0] == "pass" and aligned(
-        spf[1], ("smtp.mailfrom", "smtp.mail", "smtp.from", "envelope-from", "mailfrom", "return-path")
-    ):
+    if len(results["spf"]) == 1 and (spf := results["spf"][0])[0] == "pass" and aligned(spf[1], _SPF_IDENTITIES):
         return True, "spf=pass aligned"
     # Check each signature separately. Use header.i only when header.d is absent.
     # header.from identifies the visible sender and cannot establish DKIM alignment.
@@ -325,10 +334,12 @@ def _domain_verdict(results: _MethodResults, from_domain: str) -> tuple[bool, st
     return None
 
 
-def _evaluate_verdicts(blocks: list[list[str]], from_domain: str) -> tuple[bool, str]:
+def _evaluate_verdicts(
+    blocks: list[list[str]], from_addr: str, from_domain: str, allow_smtp: bool,
+) -> tuple[bool, str]:
     # Each verdict comes from the head of its own clause (split outside quotes/comments) and its domains only from that
     # clause: a quoted local part or comment can otherwise smuggle ``spf=pass``/``header.d=`` (GHSA-rxqh-5572-8m77).
-    results: _MethodResults = {"dmarc": [], "spf": [], "dkim": []}
+    results: _MethodResults = {"dmarc": [], "spf": [], "dkim": [], "auth": []}
     # A single field can contain independent signatures. Reject contradictory
     # evidence across fields in either order. "none" is neutral.
     passed = negative = False
@@ -343,6 +354,8 @@ def _evaluate_verdicts(blocks: list[list[str]], from_domain: str) -> tuple[bool,
                 field_unsupported |= bool(_VERDICT_HEAD.match(clause))
                 continue
             method, verdict = match[1].lower(), match[2].lower()
+            if method == "auth" and not allow_smtp:
+                continue
             results[method].append((verdict, _auth_props(clause)))
             field_pass |= verdict == "pass"
             field_negative |= verdict not in ("pass", "none")
@@ -357,4 +370,11 @@ def _evaluate_verdicts(blocks: list[list[str]], from_domain: str) -> tuple[bool,
     decision = _domain_verdict(results, from_domain)
     if decision is not None:
         return decision
+    # An authenticated submission is a separate, opt-in path only when the
+    # receiver reports no domain verdict. It never overrides a failure.
+    if allow_smtp and not unsupported and len(results["spf"]) <= 1 and len(results["auth"]) == 1:
+        verdict, props = results["auth"][0]
+        if (verdict == "pass" and _submission_matches(props, from_addr)
+                and all(r == "none" for method in ("dmarc", "spf", "dkim") for r, _ in results[method])):
+            return True, "authenticated submission matches From"
     return False, "no aligned sender authentication pass"

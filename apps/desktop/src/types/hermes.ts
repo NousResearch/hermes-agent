@@ -1617,17 +1617,7 @@ export interface LocalModelsStatus {
   models_dir: string
 }
 
-export interface LocalHardware {
-  uma: boolean
-  vram_total_bytes: number
-  vram_usable_bytes: number
-  ram_total_bytes: number
-  ram_available_bytes: number
-  vram_label: string
-  gpu_name: string | null
-  gpu_util_percent: number | null
-  vram_used_bytes: number | null
-}
+export type { LocalGpu, LocalHardware } from './local-hardware'
 
 export interface LocalCatalogModel {
   id: string

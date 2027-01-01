@@ -641,6 +641,18 @@ def _nvidia_smi_facts() -> dict:
     )
 
 
+def _nvidia_card_list() -> dict:
+    """``gpus``: every card with its own load and memory, only on a host with several. The flat fields stay
+    the first card's, which is also the one models are fitted to."""
+    cards = [card for card in hardware.nvidia_cards() if card is not None]
+    if len(cards) < 2:
+        return {}
+    return {"gpus": [{
+        "index": card["index"], "name": card["gpu_name"], "util_percent": card["gpu_util_percent"],
+        "vram_used_bytes": card["used_bytes"], "vram_total_bytes": card["total_bytes"],
+    } for card in cards]}
+
+
 @router.get("/api/local-models/hardware")
 def local_models_hardware(profile: Optional[str] = None):
     """The budget as plain facts, polled by the pane and statusbar. Sync def: shells out to nvidia-smi — threadpool."""
@@ -656,6 +668,7 @@ def local_models_hardware(profile: Optional[str] = None):
     # The CPU engine's budget is system RAM: the card's memory reading would be set against it.
     if not budget.cpu_engine:
         out.update(_quiet(_nvidia_smi_facts, {}))
+        out.update(_quiet(_nvidia_card_list, {}))
     return out
 
 

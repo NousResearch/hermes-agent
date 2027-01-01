@@ -314,9 +314,9 @@ def register_fake_tools() -> int:
     from tools.registry import registry
 
     def make_handler(tool_def):
-        def _handler(*args, **kwargs):
+        def _handler(args: dict[str, Any], **_context):
             try:
-                return json.dumps(tool_def["returns"](kwargs), ensure_ascii=False)
+                return json.dumps(tool_def["returns"](args), ensure_ascii=False)
             except Exception as e:
                 return json.dumps({"error": f"fake tool handler error: {e}"})
         return _handler

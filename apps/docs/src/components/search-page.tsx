@@ -44,6 +44,18 @@ const COPY: Record<Locale, SearchCopy> = {
     resultsFor: (count) => `${count.toLocaleString('zh-Hans')} 条结果`,
     more: '显示更多结果',
   },
+  ja: {
+    label: 'ドキュメントを検索',
+    placeholder: 'ドキュメントを検索',
+    submit: '検索',
+    idle: 'キーワードを入力してドキュメントを検索します。',
+    loading: '検索中…',
+    error: '検索に失敗しました — 接続を確認してもう一度お試しください。',
+    retry: '再試行',
+    empty: (query) => `「${query}」に一致する結果はありません。`,
+    resultsFor: (count) => `${count.toLocaleString('ja')} 件の結果`,
+    more: '結果をさらに表示',
+  },
 };
 
 type Status = 'idle' | 'loading' | 'error' | 'done';

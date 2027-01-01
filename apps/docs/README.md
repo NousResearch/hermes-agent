@@ -1,9 +1,9 @@
 # Hermes documentation app
 
 The documentation app uses [Fumadocs](https://fumadocs.dev/) with the Next.js
-App Router. English content lives in `content/en`, and Simplified Chinese
-translations live in `content/zh-Hans`. Public URLs remain under `/docs/` and
-`/docs/zh-Hans/`.
+App Router. English content lives in `content/en`. Simplified Chinese and
+Japanese translations live in `content/zh-Hans` and `content/ja`. Public URLs
+remain under `/docs/`, `/docs/zh-Hans/` and `/docs/ja/`.
 
 This app has its own npm lockfile and is deliberately excluded from the root
 product workspaces. Installing Hermes does not install the docs toolchain.
@@ -53,10 +53,12 @@ to check Automation Blueprints and other features that read `/docs/api/`.
 - Edit `meta.json` in the English content folders to change sidebar order.
   `scripts/generate-skill-docs.py` owns the generated skill folders.
   Translate section names in `src/lib/navigation-data.ts`.
-- Untranslated documents fall back to English within the Chinese namespace.
-  Section links use verified equivalents in `src/lib/fragment-translations.json`;
+- Untranslated documents fall back to English within each translated namespace.
+  Section links use verified equivalents in `src/lib/fragment-translations.json`
+  (Chinese) and `src/lib/fragment-translations.ja.json` (Japanese, whose headings
+  keep the English ID);
   `null` retains the exact English section when the translation omits it. Do not
-  invent translated anchors or remove fragments. Check both language versions after changing a heading.
+  invent translated anchors or remove fragments. Check every language version after changing a heading.
 - Use `localizedHref` for Next links and `publicHref` for public assets.
   `src/lib/urls.ts` supplies the `/docs` prefix. Next has no `basePath`.
 
@@ -108,7 +110,7 @@ Algolia. Pull requests run this check. The pinned Pages site keeps its own DocSe
 
 When a push to `main` changes `apps/docs/content/`, the **Deploy Site** workflow
 runs `npm run search:sync -- --publish` in `publish-search`. It replaces the
-index for both languages using the latest `main`, even on a rerun. Set the
+index for every language using the latest `main`, even on a rerun. Set the
 GitHub Actions variable `NEXT_PUBLIC_ALGOLIA_APP_ID` to the app ID used by the
 site. Store `ALGOLIA_WRITE_KEY` as an Actions secret, separate from the public
 search key. The job fails if either value is missing. Allow the writer to update
@@ -116,7 +118,7 @@ the index and its temporary copies (`hermes-docs-fumadocs-v1_tmp_*`).
 After publication, search for a phrase from the changed article and open the result.
 
 Run `node scripts/check-live-search.mjs` to check the deployed index, both
-search interfaces and section links in English and Simplified Chinese.
+search interfaces and section links in English, Simplified Chinese and Japanese.
 When the public URL serves the pinned Pages build, the monitor checks that
 site's search page and DocSearch dialog instead. Set
 `PLAYWRIGHT_DIR` to the directory with Playwright and Chromium. To check a

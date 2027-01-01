@@ -21,9 +21,9 @@ const config = withMDX({
       { source: '/docs/fonts/:path*', destination: '/fonts/:path*' },
       { source: '/docs/search-config.json', destination: '/search-config.json' },
       { source: '/docs/opensearch.xml', destination: '/docs/en/opensearch.xml' },
-      { source: '/docs/zh-Hans/sitemap.xml', destination: '/docs/sitemap.xml' },
-      { source: '/docs/zh-Hans/llms.txt', destination: '/docs/llms.txt' },
-      { source: '/docs/zh-Hans/llms-full.txt', destination: '/docs/llms-full.txt' },
+      ...['zh-Hans', 'ja'].flatMap((locale) => ['sitemap.xml', 'llms.txt', 'llms-full.txt'].map((file) => (
+        { source: `/docs/${locale}/${file}`, destination: `/docs/${file}` }
+      ))),
     ];
   },
   async headers() {

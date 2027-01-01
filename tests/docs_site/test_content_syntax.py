@@ -39,6 +39,13 @@ MDX_RENAMES = [
     "zh-Hans/user-guide/sessions.mdx",
     "en/user-guide/cli.mdx",
     "zh-Hans/user-guide/cli.mdx",
+    "ja/getting-started/quickstart.mdx",
+    "ja/user-guide/configuration.mdx",
+    "ja/user-guide/features/tool-gateway.mdx",
+    "ja/user-guide/messaging/webhooks.mdx",
+    "ja/user-guide/tui.mdx",
+    "ja/user-guide/sessions.mdx",
+    "ja/user-guide/cli.mdx",
 ]
 
 

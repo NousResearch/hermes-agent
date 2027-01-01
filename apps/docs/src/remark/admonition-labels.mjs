@@ -25,6 +25,16 @@ const LOCALE_LABELS = {
     caution: '警告',
     danger: '危险',
   },
+  ja: {
+    note: '注記',
+    tip: 'ヒント',
+    info: '情報',
+    warning: '警告',
+    caution: '注意',
+    danger: '危険',
+    important: '重要',
+    success: '成功',
+  },
 };
 
 /** The default label for an untitled callout, in the locale being viewed. */
@@ -34,7 +44,7 @@ export function calloutLabel(type, locale) {
 
 /**
  * Give untitled callouts a default label. The label is a component, not text:
- * a zh-Hans route without its own translation renders the English source, so
+ * a translated route without its own translation renders the English source, so
  * the locale is known only when the page renders, never from the file path.
  */
 export function remarkAdmonitionLabels() {

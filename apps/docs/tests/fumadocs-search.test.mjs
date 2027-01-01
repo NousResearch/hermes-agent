@@ -7,10 +7,10 @@ import { searchIndex } from '../scripts/sync-search.mjs';
 
 test('Fumadocs indexes page links and localized sections without losing oversized text', async () => {
   const paragraph = '安装 Hermes Agent。'.repeat(1000);
-  const pages = ['en', 'zh-Hans'].map((locale) => ({
+  const pages = ['en', 'zh-Hans', 'ja'].map((locale) => ({
     locale,
     path: `${locale}/install.md`,
-    url: locale === 'en' ? '/install' : '/zh-Hans/install',
+    url: locale === 'en' ? '/install' : `/${locale}/install`,
     data: {
       title: locale === 'en' ? 'Install' : '安装',
       description: 'Hermes Agent',
@@ -28,6 +28,15 @@ test('Fumadocs indexes page links and localized sections without losing oversize
   assert.equal(zh.find((o) => !o.section_id).url, '/docs/zh-Hans/install');
   assert.equal(zh.filter((o) => o.section_id === '快速开始' && o.content !== '开始')
     .map((o) => o.content).join(''), paragraph);
+  assert.equal(objects.find((o) => o.tag === 'ja' && !o.section_id).url, '/docs/ja/install');
+
+  const fallbacks = ['zh-Hans', 'ja'].map((locale) => ({
+    ...pages[0], locale, path: 'en/only.md', url: `/${locale}/only`,
+  }));
+  const index = await searchIndex({ getPages: () => [...pages, ...fallbacks] });
+  const title = (url) => index.objects.find((o) => o.url === url).title;
+  assert.equal(title('/docs/zh-Hans/only'), 'Install（英文）');
+  assert.equal(title('/docs/ja/only'), 'Install（英語）');
 });
 
 test('modal and paged search filter by locale and open the same document and section', async () => {

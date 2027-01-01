@@ -112,3 +112,19 @@ test('link paths with a null byte or malformed percent-encoding fail with clear 
   assert.throws(() => resolveDocumentLink(source, './evil%00.md', root), /evil%00\.md.*null byte/);
   assert.throws(() => resolveDocumentLink(source, './bad%zz.md', root), /bad%zz\.md.*invalid percent-encoding/);
 });
+
+test('Japanese links prefer the Japanese page, then fall back to English', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-doc-links-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const lang of ['en', 'ja', 'fr']) mkdirSync(join(root, lang, 'guides'), { recursive: true });
+  writeFileSync(join(root, 'en/guides/en-only.md'), '---\nslug: /guides/destination\n---\n# English only');
+  writeFileSync(join(root, 'en/guides/local.md'), '---\nslug: /guides/en-only-renamed\n---\n# Local EN');
+  writeFileSync(join(root, 'ja/guides/local.md'), '# ローカル');
+  const source = join(root, 'ja/guides/start.md');
+  writeFileSync(source, '# 開始');
+  assert.equal(resolveDocumentLink(source, './local.md#section', root), '/guides/local#section');
+  assert.equal(resolveDocumentLink(source, './en-only', root), '/guides/destination');
+  assert.throws(() => resolveDocumentLink(source, './missing.md', root), /missing/);
+  const unregistered = join(root, 'fr/guides/start.md');
+  assert.throws(() => resolveDocumentLink(unregistered, '../guides/en-only.md', root), /outside content locales/);
+});

@@ -5,31 +5,33 @@ import type { Plugin } from 'unified';
 import { visit } from 'unist-util-visit';
 import { documentSlugs } from './content.mjs';
 import { documentHref } from './document-href.ts';
-import translations from './fragment-translations.json' with { type: 'json' };
-import { canonicalUrl, type Locale } from './urls.ts';
+import { FALLBACK_EXPORTS } from './fallback-markdown.ts';
+import { fragmentTranslations } from './fragment-translations.ts';
+import { canonicalUrl, LOCALES, toLocale, type Locale } from './urls.ts';
+
+const FALLBACK_LOCALES = LOCALES.filter((locale) => locale !== 'en');
 
 // Fumadocs stringifies the authored source, not the URLs resolved for HTML.
 export const remarkMarkdownSource: Plugin<[LLMsOptions], Root> = (options) => (tree, file) => {
   const parts = file.path?.split(/[\\/]/) ?? [];
-  const language = parts.includes('zh-Hans') ? 'zh-Hans' : 'en';
+  const language = toLocale(parts[parts.lastIndexOf('content') + 1]);
   const filename = parts.slice(parts.lastIndexOf(language) + 1).join('/');
   const { frontmatter } = file.data;
   const slug = frontmatter instanceof Object && 'slug' in frontmatter ? frontmatter.slug : undefined;
   const pathname = '/' + documentSlugs(filename, slug).join('/');
-  const fallbackLinks = new Map<Nodes, Replacement>();
+  const fallbackLinks: { node: Nodes; href: string; render: (url: string) => Replacement }[] = [];
 
   function published(href: string, locale: Locale) {
     if (!/^(?:#|\/(?!\/))/.test(href)) return href;
-    const target = documentHref(href, locale, pathname, translations);
+    const target = documentHref(href, locale, pathname, fragmentTranslations[locale]);
     return target.startsWith('#') ? target : canonicalUrl(target);
   }
 
   function link(node: Nodes, href: string, render: (url: string) => Replacement) {
     const url = published(href, language);
     if (node.type !== 'link' || url !== href) replaceSource(file, node, render(url));
-    if (language === 'en') {
-      const zh = published(href, 'zh-Hans');
-      if (zh !== url) fallbackLinks.set(node, render(zh));
+    if (language === 'en' && FALLBACK_LOCALES.some((locale) => published(href, locale) !== url)) {
+      fallbackLinks.push({ node, href, render });
     }
   }
 
@@ -61,8 +63,11 @@ export const remarkMarkdownSource: Plugin<[LLMsOptions], Root> = (options) => (t
   });
 
   remarkLLMs(options)(tree, file, () => {});
-  if (fallbackLinks.size) {
-    for (const [node, replacement] of fallbackLinks) replaceSource(file, node, replacement);
-    remarkLLMs({ ...options, as: '_markdownZh' })(tree, file, () => {});
+  if (fallbackLinks.length) {
+    for (const locale of FALLBACK_LOCALES) {
+      // Rewrite every link each time: a replacement left by the previous locale would leak into this one.
+      for (const { node, href, render } of fallbackLinks) replaceSource(file, node, render(published(href, locale)));
+      remarkLLMs({ ...options, as: FALLBACK_EXPORTS[locale] })(tree, file, () => {});
+    }
   }
 };

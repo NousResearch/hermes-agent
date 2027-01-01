@@ -22,7 +22,7 @@ const fail = (msg) => {
 const ok = (msg) => console.log(`ok   ${msg}`);
 
 async function checkFumadocs(page) {
-  for (const [locale, prefix, query] of [['en', '', 'install'], ['zh-Hans', '/zh-Hans', '安装']]) {
+  for (const [locale, prefix, query] of [['en', '', 'install'], ['zh-Hans', '/zh-Hans', '安装'], ['ja', '/ja', 'インストール']]) {
     const searches = [];
     const observe = (response) => {
       if (!response.ok() || response.request().method() !== 'POST'

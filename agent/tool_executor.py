@@ -331,7 +331,6 @@ def _append_skipped_tool_results(
     *,
     content: str,
     emit_cancelled_hook: bool = False,
-    hook_id: Optional[Callable[[Any], str]] = None,
     flush_stage: Optional[str] = None,
     stop_on_flush_failure: bool = True,
 ) -> bool:
@@ -339,15 +338,16 @@ def _append_skipped_tool_results(
     lacks matching results (role alternation). ``{name}`` in ``content`` is substituted with
     ``str.replace``, never ``str.format`` (a recorded reason may contain braces);
     ``emit_cancelled_hook`` also emits the terminal ``post_tool_call`` (status=cancelled, phase
-    ``not_started``) per call with ``hook_id`` overriding the hook's id; ``flush_stage`` flushes after each
-    append and returns False on the first failed flush when ``stop_on_flush_failure``."""
+    ``not_started``) per call under its ``_pairing_tool_call_id``, the same id its result row carries;
+    ``flush_stage`` flushes after each append and returns False on the first failed flush when
+    ``stop_on_flush_failure``."""
     from agent.terminal_approval_batch import claim_skipped_post
     for tc in tool_calls:
         name = tool_call_name(tc) or "tool"
         result = content.replace("{name}", name)
         messages.append(tag_turn_row(make_tool_result_message(name, result, _pairing_tool_call_id(tc), effect_disposition="none")))
         if emit_cancelled_hook and claim_skipped_post(tc):
-            _ToolCallRef(name, {}, effective_task_id, (hook_id or _pairing_tool_call_id)(tc), []).emit_post(
+            _ToolCallRef(name, {}, effective_task_id, _pairing_tool_call_id(tc), []).emit_post(
                 agent, result, status="cancelled", **cancellation_metadata(agent, started=False),
             )
         if flush_stage is not None:
@@ -1912,7 +1912,6 @@ def _execute_tool_calls_sequential(agent, assistant_message, messages: list, eff
                 notice="tool call(s)",
                 content=f"[Tool execution cancelled — {{name}} was skipped. {interrupt_skip_wording(agent)}]",
                 emit_cancelled_hook=True,
-                hook_id=lambda tc: getattr(tc, "id", "") or "",
                 flush_stage="cancelled tool result",
             ):
                 return
@@ -1945,7 +1944,6 @@ def _execute_tool_calls_sequential(agent, assistant_message, messages: list, eff
                 notice="remaining tool call(s)",
                 content=f"[Tool execution skipped — {{name}} was not started. {interrupt_skip_wording(agent)}]",
                 emit_cancelled_hook=True,
-                hook_id=lambda tc: getattr(tc, "id", "") or "",
                 flush_stage="skipped tool result",
             ):
                 return

@@ -1,12 +1,13 @@
 """Bounded post-exhaustion auto-recovery ladder (#85426, #107307): fallback first, transient
 outages only, visible on every surface, interrupt cancels."""
 import json
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from agent.error_classifier import classify_api_error
+from agent.error_classifier import FailoverReason, classify_api_error
 from agent.interrupt_control import TurnEndSettlement
 from agent.provider_outage_budget import route_for
 from agent.turn_api_error import settle_unrecovered_error
@@ -148,12 +149,12 @@ def test_ladder_schedule_honours_retry_after_and_platform_stop_hint(monkeypatch)
     monkeypatch.setattr(retry_utils, "jittered_backoff", _recording_backoff)
 
     plain = _Err(503, "down")
-    assert [ladder_wait_seconds(c, plain) for c in (1, 2, 3, 4, 5)] == [15, 30, 60, 60, 60]
+    assert [ladder_wait_seconds(c, plain, reason=FailoverReason.server_error) for c in (1, 2, 3, 4, 5)] == [15, 30, 60, 60, 60]
     assert calls[0] == (1, 15.0, 60.0)
-    assert ladder_wait_seconds(1, _Err(529, "Overloaded", {"Retry-After": "4"})) == 4
+    assert ladder_wait_seconds(1, _Err(529, "Overloaded", {"Retry-After": "4"}), reason=FailoverReason.overloaded) == 4
     # Past the 60 s cap the provider's own cooldown is honoured, up to 120 s.
-    assert ladder_wait_seconds(1, _Err(529, "Overloaded", {"Retry-After": "90"})) == 90
-    assert ladder_wait_seconds(1, _Err(529, "Overloaded", {"Retry-After": "900"})) == 120
+    assert ladder_wait_seconds(1, _Err(529, "Overloaded", {"Retry-After": "90"}), reason=FailoverReason.overloaded) == 90
+    assert ladder_wait_seconds(1, _Err(529, "Overloaded", {"Retry-After": "900"}), reason=FailoverReason.overloaded) == 120
 
     tg = _Agent(platform="telegram")
     _settle(tg, plain)
@@ -841,3 +842,50 @@ def test_a_large_reconnect_burst_spreads_over_the_window_and_hops_stay_separate(
     assert delays[0] == 0 and max(delays) <= ar._RECONNECT_STAGGER_CAP_S
     assert sum(d >= ar._RECONNECT_STAGGER_CAP_S - ar._RECONNECT_SPACING_S for d in delays) <= 3
     assert ar.reconnect_delay(("other.example.test", 443)) == 0
+
+
+def test_a_short_rate_limit_waits_on_the_ladder_and_leaves_the_outage_budget_alone(boot):
+    """A plain 429 parks per call on the 30/60/120 s curve; five spent cycles still leave a later 503 its full ladder."""
+    agent = boot()
+    retry = TurnRetryState(primary_recovery_attempted=True)
+    throttled = _Err(429, "Too Many Requests")
+    for cycle in range(1, 6):
+        verdict, _ = _settle(agent, throttled, retry=retry)
+        assert verdict.action == "continue"
+        assert "Rate limited" in agent.statuses[-1] and f"(cycle {cycle}/5)" in agent.statuses[-1]
+    verdict, _ = _settle(agent, throttled, retry=retry)
+    assert verdict.action == "return" and "still rate limited" in agent.statuses[-1]
+    verdict, _ = _settle(agent, _Err(503, "down"))
+    assert verdict.action == "continue" and _record(agent)["remaining_attempts"] == 4
+
+    with patch("agent.retry_utils.jittered_backoff", lambda n, *, base_delay, max_delay, **_: min(base_delay * 2 ** (n - 1), max_delay)):
+        assert [ladder_wait_seconds(c, throttled, reason=FailoverReason.rate_limit) for c in range(1, 6)] == [30, 60, 120, 120, 120]
+
+
+@pytest.mark.parametrize("cycles,headers,message,waits", [
+    (5, {"Retry-After": "90"}, "Too Many Requests", True),
+    (5, {"Retry-After": "550"}, "Too Many Requests", False),  # past 30+60+120+120+120 = 450 s
+    (10, {"Retry-After": "700"}, "Too Many Requests", True),
+    (5, {}, "Rate limit reached, resets in 2 hours", False),
+    (5, {}, "This request would exceed your account's rate limit. You've hit your weekly limit · resets {date}, 3pm (UTC)", False),
+])
+def test_a_limit_resetting_past_the_ladders_reach_ends_the_turn_now(cycles, headers, message, waits):
+    message = message.replace("{date}", f"{datetime.now(UTC) + timedelta(days=2):%b %d}")
+    verdict, retry = _settle(_Agent(cycles=cycles), _Err(429, message, headers))
+    assert (verdict.action, retry.auto_recovery_cycles_used) == (("continue", 1) if waits else ("return", 0))
+
+
+def test_a_rate_limit_on_a_long_answers_continuation_keeps_the_part_already_shown():
+    from agent.turn_recovery_autorecover import ladder_eligible
+    err = _Err(429, "Too Many Requests")
+    verdict = classify_api_error(err, provider="custom")
+    shown = [{"role": "assistant", "content": "First half", "_length_continuation_fragment": True}]
+    assert ladder_eligible(_Agent(), err, verdict, []) and not ladder_eligible(_Agent(), err, verdict, shown)
+
+
+def test_an_attended_free_model_cooldown_still_ends_the_turn(monkeypatch):
+    """#134049: a person on the free model is told the reset time instead of sitting through it."""
+    monkeypatch.setattr("hermes_cli.anon_auth.on_free_model", lambda agent, base_url: True)
+    monkeypatch.setattr("agent.session_source.is_attended", lambda agent: True)
+    verdict, retry = _settle(_Agent(), _Err(429, "Too Many Requests", {"Retry-After": "300"}))
+    assert (verdict.action, retry.auto_recovery_cycles_used) == ("return", 0)

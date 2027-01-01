@@ -2,10 +2,10 @@
 
 Runs from ``settle_unrecovered_error`` once ``max_retries`` is spent AND the fallback chain has
 nothing left to move to (fallback stays first). While the provider is only *temporarily* away
-(5xx, overloaded/529, connect/read timeouts) and no answer text has reached the user yet, the
-turn parks with a visible countdown instead of ending in "API failed after N retries", then
+(5xx, overloaded/529, connect/read timeouts), or a rate limit resets within the ladder's reach, and no
+answer text has reached the user yet, the turn parks with a visible countdown instead of ending in "API failed after N retries", then
 re-enters the ordinary retry loop. Cycles: ``agent.auto_recovery_cycles`` (default 5) with a
-jittered 15/30/60/60/60 s schedule; a provider ``Retry-After`` wins up to 120 s. Non-retryable
+jittered 15/30/60/60/60 s schedule (rate limits: 30/60/120/120/120 s, per call only); a provider ``Retry-After`` wins up to 120 s. Non-retryable
 classes (auth, format, content policy, billing, entitlement) never enter, and an interrupt
 cancels the wait cleanly. Overload-class errors use this same schedule — there is no separate
 overload backoff path. With a store, the cycles are charged to the chat's durable outage budget
@@ -41,13 +41,19 @@ from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
 from agent import retry_utils
-from agent.error_classifier import TRANSIENT_REASONS
+from agent.error_classifier import FailoverReason, TRANSIENT_REASONS
 from agent.turn_interrupt_exit import is_interrupt_requested
 
 logger = logging.getLogger("agent.conversation_loop")
 
+# Throttles clear by themselves too, unless they outlast the ladder (``_limit_outlasts_ladder``).
+_LIMIT_REASONS = frozenset({FailoverReason.rate_limit, FailoverReason.upstream_rate_limit})
 _LADDER_BASE_DELAY_S = 15.0
 _LADDER_CAP_S = 60.0
+# Rate limits recover on their own clock, not the overload schedule: a busier curve keeps a
+# throttled key from being hammered back the moment it frees up.
+_RATE_LIMIT_BASE_DELAY_S = 30.0
+_RATE_LIMIT_CAP_S = 120.0
 # A provider that names its own cooldown knows better than the schedule, within reason.
 _RETRY_AFTER_CAP_S = 120.0
 
@@ -67,15 +73,23 @@ def auto_recovery_cycles(agent: Any) -> int:
     return max(int(getattr(agent, "_auto_recovery_cycles", 0) or 0), 0)
 
 
-def ladder_wait_seconds(cycle: int, api_error: Any) -> float:
-    """Wait before recovery ``cycle`` (1-based): jittered 15/30/60/60/60 s, or the provider's
-    ``Retry-After`` when present (honoured past the 60 s cap, up to 120 s)."""
+def _rate_limit_ladder_reach_seconds(cycles: int) -> float:
+    """Un-jittered total wait of ``cycles`` rate-limit cycles: 450 s at the default 5."""
+    return sum(
+        min(_RATE_LIMIT_BASE_DELAY_S * (2 ** (c - 1)), _RATE_LIMIT_CAP_S)
+        for c in range(1, cycles + 1)
+    )
+
+
+def ladder_wait_seconds(cycle: int, api_error: Any, *, reason: FailoverReason) -> float:
+    """Wait before recovery ``cycle`` (1-based): jittered 15/30/60/60/60 s (rate limits 30/60/120/
+    120/120 s), or the provider's ``Retry-After`` when present (honoured past the cap, up to 120 s)."""
     retry_after = retry_utils.provider_retry_after_seconds(api_error)
     if retry_after is not None:
         return min(retry_after, _RETRY_AFTER_CAP_S)
-    return retry_utils.jittered_backoff(
-        cycle, base_delay=_LADDER_BASE_DELAY_S, max_delay=_LADDER_CAP_S, jitter_ratio=0.2,
-    )
+    base, cap = ((_RATE_LIMIT_BASE_DELAY_S, _RATE_LIMIT_CAP_S) if reason in _LIMIT_REASONS
+                 else (_LADDER_BASE_DELAY_S, _LADDER_CAP_S))
+    return retry_utils.jittered_backoff(cycle, base_delay=base, max_delay=cap, jitter_ratio=0.2)
 
 
 def _stop_hint(agent: Any) -> str:
@@ -87,18 +101,41 @@ def _answer_streamed(agent: Any) -> bool:
     return agent._has_content_after_think_block(getattr(agent, "_current_streamed_assistant_text", "") or "")
 
 
-def ladder_eligible(agent: Any, classified: Any) -> bool:
-    """True when the ladder may engage: cycles configured, a transient transport verdict (auth, format,
-    policy, billing, overflow ... are deterministic for this request), and no answer text streamed to
-    the user yet (delivered text is never replayed by this path)."""
-    if auto_recovery_cycles(agent) <= 0 or classified.reason not in TRANSIENT_REASONS:
+def _limit_outlasts_ladder(agent: Any, api_error: Any) -> bool:
+    """A limit to report now instead of sitting out: the provider names a reset past the ladder's reach
+    (a plan window), a person is on the free model's long, service-wide cooldown (#134049), or this is a
+    Kanban worker, whose board frees the slot and runs the card again after its own cooldown."""
+    from agent.agent_runtime_helpers import extract_api_error_context
+    from agent.credential_pool import _parse_absolute_timestamp
+    from agent.delegation_context import owned_kanban_task
+    from agent.turn_recovery import free_tier_cooldown_ends_turn
+    # Claude words a weekly wall as a calendar date ("resets Nov 20, 3pm"), which only the second reader takes.
+    reset_at = (_parse_absolute_timestamp(extract_api_error_context(api_error).get("reset_at"))
+                or retry_utils.reset_instant_from_message(str(api_error)))
+    if reset_at is not None and reset_at - time.time() > _rate_limit_ladder_reach_seconds(auto_recovery_cycles(agent)):
+        return True
+    return bool(owned_kanban_task()) or free_tier_cooldown_ends_turn(agent, api_error, agent.base_url)
+
+
+def ladder_eligible(agent: Any, api_error: Any, classified: Any, messages: Any) -> bool:
+    """True when the ladder may engage: cycles configured, a transient transport verdict or a limit it
+    can outlast (auth, format, policy, billing, overflow ... are deterministic for this request), and no
+    answer text streamed to the user yet (delivered text is never replayed by this path)."""
+    if auto_recovery_cycles(agent) <= 0 or classified.reason not in TRANSIENT_REASONS | _LIMIT_REASONS:
+        return False
+    if classified.reason in _LIMIT_REASONS and (
+        _limit_outlasts_ladder(agent, api_error)
+        # A long answer's continuation: its first part is already on screen, only the accumulator was reset.
+        or any(isinstance(m, dict) and m.get("_length_continuation_fragment") for m in messages)
+    ):
         return False
     return not _answer_streamed(agent)
 
 
-def ladder_notice(agent: Any, *, wait_s: float, cycle: int, total: int) -> str:
+def ladder_notice(agent: Any, *, wait_s: float, cycle: int, total: int, limited: bool = False) -> str:
     hint = _stop_hint(agent)
-    text = f"⏳ Provider temporarily unavailable — retrying automatically in {wait_s:.0f}s (cycle {cycle}/{total})"
+    what = "Rate limited" if limited else "Provider temporarily unavailable"
+    text = f"⏳ {what} — retrying automatically in {wait_s:.0f}s (cycle {cycle}/{total})"
     return f"{text}; {hint}" if hint else text
 
 
@@ -392,7 +429,7 @@ def auto_recover_after_exhaustion(
     )
     if offline is not None:
         return offline
-    if not ladder_eligible(agent, classified):
+    if not ladder_eligible(agent, api_error, classified, messages):
         return None
     total = auto_recovery_cycles(agent)
     # With a store the chat's durable outage budget caps the cycles too, and the notice counts its
@@ -400,27 +437,29 @@ def auto_recover_after_exhaustion(
     # no HTTP status charges nothing durable.
     connection = ((getattr(classified, "error_context", None) or {}).get("transport") == "connection"
                   and not classified.status_code)
+    # Nor does a limit: the provider is up, and a spent budget would refuse a real outage for an hour.
+    limited = classified.reason in _LIMIT_REASONS
     # The per-call counter caps this call's cycles in every mode, checked before a durable charge so a
     # spent call spends none of the chat's budget. It still gives up an open durable budget with no
     # attempts left or past its deadline, so a later Stop cannot refill it and its refusal hour runs from now.
     if _retry.auto_recovery_cycles_used >= total:
         spent = budget.close_spent_for_agent(agent)
         agent._emit_diagnostic_status(spent.refusal_notice() if spent is not None else (
-            f"⏳ Automatic recovery gave up after {total} cycles — the provider is still unavailable."
+            f"⏳ Automatic recovery gave up after {total} cycles — {'still rate limited' if limited else 'the provider is still unavailable'}."
         ))
         return None
-    charged = None if connection else budget.charge_for_agent(agent, total)
+    charged = None if connection or limited else budget.charge_for_agent(agent, total)
     if charged is not None and not charged.allowed:
         agent._emit_diagnostic_status(charged.refusal_notice())
         return None
     _retry.auto_recovery_cycles_used += 1
     if charged is not None:
         cycle, total = charged.record.attempt, charged.record.total_attempts
-        wait_s = charged.capped_wait(ladder_wait_seconds(cycle, api_error))
+        wait_s = charged.capped_wait(ladder_wait_seconds(cycle, api_error, reason=classified.reason))
     else:
         cycle = _retry.auto_recovery_cycles_used
-        wait_s = ladder_wait_seconds(cycle, api_error)
-    notice = ladder_notice(agent, wait_s=wait_s, cycle=cycle, total=total)
+        wait_s = ladder_wait_seconds(cycle, api_error, reason=classified.reason)
+    notice = ladder_notice(agent, wait_s=wait_s, cycle=cycle, total=total, limited=limited)
     # Durable line on every surface (CLI print, TUI status.update, gateway bubble, api_server SSE)
     # plus the live wait line (spinner / thinking.delta / activity heartbeat).
     agent._emit_diagnostic_status(notice)

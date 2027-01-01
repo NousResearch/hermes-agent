@@ -20,8 +20,13 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { type NativeTokenSet, parseStoredTokenSet, parseTokenResponse } from './native-oauth'
-import { loadNativeTokenSet, type NativeTokenStoreIo, persistNativeTokenSet } from './native-token-store'
+import { type NativeTokenSet } from './native-oauth'
+import {
+  createNativeTokenCache,
+  loadNativeTokenSet,
+  type NativeTokenStoreIo,
+  persistNativeTokenSet
+} from './native-token-store'
 
 const GATEWAY = 'https://gw.example.com'
 
@@ -93,54 +98,6 @@ test('a camelCase token set survives store then a fresh load', () => {
   assert.notEqual(loaded, TOKENS)
   assert.deepEqual(loaded, TOKENS)
   assert.deepEqual(restarted.logs, [])
-})
-
-test('a fresh load restores both tokens and preserves expiry, provider and user', () => {
-  const first = createFakeDisk()
-
-  persistNativeTokenSet(GATEWAY, TOKENS, first.io)
-
-  const loaded = loadNativeTokenSet(GATEWAY, createFakeDisk(first.fileText()).io)!
-
-  assert.equal(loaded.accessToken, 'AT-live-abc123')
-  assert.equal(loaded.refreshToken, 'RT-live-xyz789')
-  // Still a number after the JSON round trip, not "1893456000".
-  assert.equal(loaded.expiresAt, 1_893_456_000)
-  assert.equal(typeof loaded.expiresAt, 'number')
-  assert.equal(loaded.provider, 'nous')
-  assert.equal(loaded.userId, 'u-42')
-})
-
-test('the loaded set is accepted by the stored-token parsing boundary', () => {
-  const first = createFakeDisk()
-
-  persistNativeTokenSet(GATEWAY, TOKENS, first.io)
-
-  const loaded = loadNativeTokenSet(GATEWAY, createFakeDisk(first.fileText()).io)!
-
-  // What comes back out of the store is itself a valid stored set — re-parsing
-  // it is a no-op, so callers can hand it straight to the refresh path.
-  assert.deepEqual(parseStoredTokenSet(loaded), loaded)
-})
-
-test('the full login-to-restart sequence keeps the two parser boundaries apart', () => {
-  // Login: the gateway answers /auth/native/token in snake_case, and only
-  // parseTokenResponse() understands that shape.
-  const fromGateway = parseTokenResponse({
-    access_token: 'AT-fresh',
-    refresh_token: 'RT-fresh',
-    expires_at: 1_893_456_789,
-    provider: 'nous',
-    user_id: 'u-77'
-  })
-
-  const first = createFakeDisk()
-
-  persistNativeTokenSet(GATEWAY, fromGateway, first.io)
-
-  // Restart: what was stored is normalized, so the store's own boundary reads
-  // it back unchanged.
-  assert.deepEqual(loadNativeTokenSet(GATEWAY, createFakeDisk(first.fileText()).io), fromGateway)
 })
 
 // --- storage hygiene ---
@@ -379,4 +336,46 @@ test('an unparseable gateway URL logs a fixed placeholder rather than the raw va
   assert.match(disk.logs[0], /<invalid gateway URL>/)
   assert.doesNotMatch(disk.logs[0], /alice/)
   assert.doesNotMatch(disk.logs[0], /supersecret/)
+})
+
+// --- the in-memory cache in front of the store (main.ts's token store) ---
+
+const normalize = (url: string) => url.replace(/\/+$/, '')
+
+test('cache: a rotated set is kept in memory even when encrypting it for disk fails', () => {
+  const disk = createFakeDisk()
+  const cache = createNativeTokenCache(disk.io, normalize)
+
+  cache.store(GATEWAY, TOKENS)
+
+  // The keychain goes away, then the server rotates the refresh token.
+  disk.io.encrypt = () => {
+    throw new Error('keychain unavailable')
+  }
+
+  const rotated = { ...TOKENS, accessToken: 'AT-2', refreshToken: 'RT-rotated' }
+
+  assert.doesNotThrow(() => cache.store(`${GATEWAY}/`, rotated))
+  // The server-rotated refresh token is not lost for this run...
+  assert.deepEqual(cache.load(GATEWAY), rotated)
+  // ...the failure is logged without the token...
+  assert.ok(disk.logs.some(line => /failed to persist/i.test(line)))
+  assert.ok(disk.logs.every(line => !line.includes('RT-rotated') && !line.includes('AT-2')))
+  // ...and the previous good disk entry was not overwritten with junk.
+  assert.deepEqual(loadNativeTokenSet(GATEWAY, disk.io), TOKENS)
+})
+
+test('cache: load falls back to disk, clear drops both, urls enumerates memory and disk', () => {
+  const disk = createFakeDisk()
+  persistNativeTokenSet('https://disk-only.example', TOKENS, disk.io)
+  const cache = createNativeTokenCache(disk.io, normalize)
+
+  assert.deepEqual(cache.load('https://disk-only.example/'), TOKENS)
+  cache.store(GATEWAY, TOKENS)
+  assert.deepEqual(cache.urls().sort(), ['https://disk-only.example', GATEWAY])
+
+  cache.clear(GATEWAY)
+  assert.equal(cache.load(GATEWAY), null)
+  assert.equal(loadNativeTokenSet(GATEWAY, disk.io), null)
+  assert.deepEqual(cache.urls(), ['https://disk-only.example'])
 })

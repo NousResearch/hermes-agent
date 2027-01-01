@@ -1,12 +1,10 @@
-import { atom, Button, Codicon, Tip } from '@hermes/plugin-sdk'
-import { type ReactNode, useLayoutEffect, useRef } from 'react'
+import { atom, Button, host } from '@hermes/plugin-sdk'
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from 'react'
 
-import { canonicalMemberName } from './canonical-group-activity'
 import { canonicalApprovalPreview } from './canonical-group-approval'
 import { type GroupMethods, offersGroupMethod, offersGroupSafetyMethod } from './canonical-group-capabilities'
-import type { CanonicalGroupRoute, CanonicalPendingAction, CanonicalRoom } from './canonical-groups'
-import type { MemberStatus } from './group-room-status'
-import { AvatarStack, fill, memberStatusText, type RoomStatusLabels, shownDetail, useShownStatus } from './group-room-ui'
+import type { CanonicalGroupRoute, CanonicalPendingAction } from './canonical-groups'
+import { fill } from './group-room-ui'
 
 /** What an open room last saw, for its row in the Bots list. */
 export interface CanonicalRoomLive { working: boolean; failed: boolean; needsYou: boolean }
@@ -50,6 +48,34 @@ export function holdCanonicalRoomLive(binding: CanonicalGroupRoute & { roomId: s
       $canonicalRoomLive.set(open)
     }
   }
+}
+
+/** Tells the app what this open room needs: its live state for the row in the Bots list, dropped once
+ *  the room closes, and each approval that is new here, so a page expanded over the room gives the
+ *  layout back. A room is read again and again, so a request signals once. */
+export function useCanonicalRoomAttention(
+  binding: CanonicalGroupRoute & { roomId: string },
+  paneId: string | undefined,
+  pending: CanonicalPendingAction[] | undefined,
+  live: CanonicalRoomLive
+): void {
+  const signalled = useRef(new Set<string>())
+
+  useEffect(() => holdCanonicalRoomLive(binding), [binding])
+  useEffect(() => publishCanonicalRoomLive(binding, live))
+
+  useEffect(() => {
+    const seen = signalled.current.size
+
+    for (const { execution_generation, kind, member_id, request_id, task_id } of pending ?? []) {
+      if (kind === 'approval') {
+        signalled.current.add(JSON.stringify([member_id, task_id, execution_generation, request_id]))
+      }
+    }
+
+    // Absent on an older desktop.
+    if (paneId && signalled.current.size > seen) {host.paneNeedsUser?.(paneId)}
+  }, [paneId, pending])
 }
 
 /** Keep a log scrolled to its newest entry unless the reader scrolled up. Follows the content's size, so
@@ -151,65 +177,13 @@ export function CanonicalPendingCard({ action, avatar, busy, labels, methods, na
     <div className="grid min-w-0 flex-1 gap-1.5">
       <p className="text-xs text-foreground">{copy ? fill(labels[copy], { name }) : name}</p>
       {approval && <CanonicalApprovalDetails action={action} labels={labels} />}
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex flex-wrap justify-end gap-1.5">
         {offered && action.kind === 'discard' && <Button disabled={busy} onClick={onDiscard} size="sm" variant="secondary">{labels.discard}</Button>}
         {offered && action.kind === 'retry' && <Button disabled={busy} onClick={() => void onAct({ ...action })} size="sm" variant="secondary">{labels.retry}</Button>}
-        {offered && reviewable && choices.includes('once') && <Button disabled={busy} onClick={() => void onAct({ ...action }, 'once')} size="sm">{labels.allowOnce}</Button>}
         {denyOffered && choices.includes('deny') && <Button disabled={busy} onClick={() => void onAct({ ...action }, 'deny')} size="sm" variant="secondary">{labels.deny}</Button>}
+        {offered && reviewable && choices.includes('once') && <Button disabled={busy} onClick={() => void onAct({ ...action }, 'once')} size="sm">{labels.allowOnce}</Button>}
         {approval && !reviewable && <Button disabled={busy} onClick={onRefresh} size="sm" variant="secondary">{labels.refresh}</Button>}
       </div>
-    </div>
-  </div>
-}
-
-interface DetailsLabels extends RoomStatusLabels {
-  close: string
-  groupDetails: string
-  members: string
-  membersFixed: string
-}
-
-/** The side panel the room title opens: picture (member faces), name, and every member's
- *  live status with its full detail. */
-export function CanonicalGroupDetails({ avatarFor, children, labels, onClose, room, statuses }: {
-  avatarFor: (name: string, size: number) => ReactNode; labels: DetailsLabels; onClose: () => void; room: CanonicalRoom
-  statuses: Map<string, MemberStatus>
-  /** Room settings (purpose, notes, lead) mount here. */
-  children?: ReactNode
-}) {
-  const faceName = (member: CanonicalRoom['members'][number]) => member.profile || member.handle || member.member_id
-
-  return <aside aria-label={labels.groupDetails} className="flex w-72 shrink-0 flex-col gap-4 overflow-y-auto border-l border-(--ui-stroke-tertiary) px-4 py-3">
-    <div className="flex items-center justify-between">
-      <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-(--ui-text-tertiary)">{labels.groupDetails}</span>
-      <Button aria-label={labels.close} onClick={onClose} size="icon-xs" variant="ghost"><Codicon name="close" /></Button>
-    </div>
-    <div className="flex flex-col items-center gap-2 text-center">
-      <AvatarStack avatars={room.members.map(member => ({ key: member.member_id, node: avatarFor(faceName(member), 40) }))} max={4} />
-      <span className="text-sm font-semibold text-foreground">{room.name}</span>
-    </div>
-    <div className="grid gap-1">
-      <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-(--ui-text-tertiary)">{labels.members} · {room.members.length}</span>
-      {room.members.map(member => <DetailsMember avatar={avatarFor(faceName(member), 24)} key={member.member_id} labels={labels}
-        member={member} status={statuses.get(member.member_id) ?? { kind: 'idle' }} />)}
-      <p className="text-[0.6875rem] text-(--ui-text-quaternary)">{labels.membersFixed}</p>
-    </div>
-    {children}
-  </aside>
-}
-
-/** One member row of the details panel; it ticks on its own while that member works. */
-function DetailsMember({ avatar, labels, member, status }: {
-  avatar: ReactNode; labels: RoomStatusLabels; member: CanonicalRoom['members'][number]; status: MemberStatus
-}) {
-  const shown = useShownStatus(status)
-  const detail = shownDetail(shown)
-
-  return <div className="flex items-center gap-2 py-1" data-member-status={shown.kind}>
-    {avatar}
-    <div className="min-w-0">
-      <div className="truncate text-xs font-medium text-foreground">{canonicalMemberName(member)} <span className="font-normal text-(--ui-text-quaternary)">@{member.handle}</span></div>
-      <Tip label={detail}><div className="truncate text-[0.6875rem] text-(--ui-text-tertiary)">{memberStatusText(shown, labels)}</div></Tip>
     </div>
   </div>
 }

@@ -1,6 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { Puzzle } from 'lucide-react'
-import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
@@ -19,7 +18,7 @@ import {
 import { DisclosureCaret } from '@/components/ui/disclosure-caret'
 import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
-import { AlertTriangle, Loader2 } from '@/lib/icons'
+import { AlertTriangle, Loader2, Puzzle } from '@/lib/icons'
 import { lookupPluginCatalogEntry } from '@/lib/plugin-catalog'
 import { cn } from '@/lib/utils'
 import { COMMIT_SHA_RE, inspectAgentPlugin } from '@/store/agent-plugins'
@@ -32,12 +31,17 @@ import {
 import { $activeGatewayProfile, $profiles, $profileScope, normalizeProfileKey, profileLabel } from '@/store/profile'
 import { $connection } from '@/store/session'
 
+import { PluginInstallCapabilities } from './plugin-install-capabilities'
 import { PluginInstallDetails } from './plugin-install-details'
 import {
+  capabilityPinMismatch,
+  capabilityReviewMatches,
   installComponents,
   type InstallModalCopy,
   type InstallOutcome,
+  pinInspectionFailure,
   type ProbeResult,
+  reviewedCapabilityConsent,
   reviewedCommit,
   runPluginInstall
 } from './plugin-install-run'
@@ -45,13 +49,23 @@ import { usePluginProbe } from './use-plugin-probe'
 
 const CAPTION = 'text-[length:var(--conversation-caption-font-size)]'
 
-/** Close the dialog and land on the inventory (Capabilities → Plugins), unless the caller keeps the user in place. */
+/** Close the dialog and land on the inventory (Capabilities → Plugins), unless the caller keeps the user in place.
+ *  An install in the background is not the open request: it closes nothing and leaves the user where they are. */
 function finishInstall(request: PluginInstallRequest, navigate: (to: string) => void): void {
+  if ($pluginInstallRequest.get()?.repo !== request.repo) {
+    return
+  }
+
   closePluginInstallRequest()
 
   if (!request.stayAfterInstall) {
     navigate('/capabilities?tab=plugins')
   }
+}
+
+/** Which machine a connection talks to, whatever else about it changes. */
+function machineOf(connection: ReturnType<typeof $connection.get>): string {
+  return connection ? `${connection.connectionId ?? ''}|${connection.baseUrl ?? ''}` : ''
 }
 
 /** `owner/repo#sub/dir` → `dir`; `https://host/owner/repo.git` → `repo`. */
@@ -75,6 +89,13 @@ function pluginTitle(request: PluginInstallRequest, probe: null | ProbeResult): 
  *  inspect at all reads `fallback`, not the transport's wording. */
 function probeFailure(probe: null | ProbeResult, fallback: string): null | string {
   return probe && !probe.ok ? (!probe.unavailable && probe.error) || fallback : null
+}
+
+/** The commit a review reads: a catalog pick at its pin, a raw Git source at the pin typed under Advanced (a
+ *  raw pin is reviewed just like a catalog pin, never against the default branch's powers), else its default
+ *  branch. */
+function reviewedRef(request: PluginInstallRequest, pin: string): string | undefined {
+  return request.catalogName ? request.sha : pin || undefined
 }
 
 /** A repository read fine but nothing in it can be installed from here (a desktop-only plugin in the
@@ -102,10 +123,10 @@ function ProbeWarnings({ copy, probe }: { copy: InstallModalCopy; probe: null | 
     <div
       className={cn(
         CAPTION,
-        'flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-foreground'
+        'flex items-start gap-2 rounded-lg border border-ds-warning/30 bg-ds-warning/10 px-3 py-2 text-foreground'
       )}
     >
-      <AlertTriangle aria-hidden className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+      <AlertTriangle aria-hidden className="mt-0.5 size-3.5 shrink-0 text-ds-warning" />
       <span>{warnings.join(' ')}</span>
     </div>
   )
@@ -151,6 +172,61 @@ function RepositoryEntry({ request }: { request: PluginInstallRequest }) {
   )
 }
 
+const without = (requests: PluginInstallRequest[], repo: string) => requests.filter(held => held.repo !== repo)
+
+/** Every install the dialog holds, one view each. The open request is the one on screen; an install that is
+ *  running stays mounted without it, in the background, so another plugin can be picked and installed
+ *  meanwhile. Picking a running one again shows it. One that ended in the background and needs the user (a
+ *  failure, a source that moved) takes the screen as soon as no other dialog is on it. */
+function useInstalls(request: null | PluginInstallRequest) {
+  const [running, setRunning] = useState<PluginInstallRequest[]>([])
+  const [waiting, setWaiting] = useState<PluginInstallRequest[]>([])
+
+  const begin = useCallback((started: PluginInstallRequest) => {
+    setRunning(held => [...without(held, started.repo), started])
+  }, [])
+
+  const end = useCallback((ended: PluginInstallRequest, needsUser: boolean) => {
+    setRunning(held => without(held, ended.repo))
+
+    if (needsUser && $pluginInstallRequest.get()?.repo !== ended.repo) {
+      setWaiting(held => [...without(held, ended.repo), ended])
+    }
+  }, [])
+
+  const drop = useCallback((closed: PluginInstallRequest) => {
+    setWaiting(held => without(held, closed.repo))
+
+    if ($pluginInstallRequest.get()?.repo === closed.repo) {
+      closePluginInstallRequest()
+    }
+  }, [])
+
+  /** The catalog's current pin for a request read again, on screen or still waiting for it. */
+  const repin = useCallback((catalogName: string, sha: string | undefined) => {
+    const open = $pluginInstallRequest.get()
+
+    if (open?.catalogName === catalogName) {
+      openPluginInstallRequest({ ...open, sha })
+    }
+
+    setWaiting(held => held.map(entry => (entry.catalogName === catalogName ? { ...entry, sha } : entry)))
+  }, [])
+
+  useEffect(() => {
+    if (!request && waiting[0]) {
+      openPluginInstallRequest(waiting[0])
+    } else if (request && waiting.some(held => held.repo === request.repo)) {
+      setWaiting(held => without(held, request.repo))
+    }
+  }, [request, waiting])
+
+  const held = [...running, ...waiting.filter(entry => !running.some(run => run.repo === entry.repo))]
+  const views = request?.repo && !held.some(entry => entry.repo === request.repo) ? [...held, request] : held
+
+  return { begin, drop, end, repin, running, views }
+}
+
 /**
  * THE plugin install dialog, for every door: a reviewed catalog pick (Plugins tab, `hermes://` link,
  * the setup chat's plugins card) and a raw git URL. A catalog entry shows its name, one line, "Verified"
@@ -164,9 +240,9 @@ export function PluginInstallModal() {
   const m = t.settings.plugins.installModal
   const navigate = useNavigate()
   const onSettings = useLocation().pathname.startsWith(SETTINGS_ROUTE)
-  // Lifted so the dialog cannot be dismissed mid-install.
-  const [installing, setInstalling] = useState(false)
+  const installs = useInstalls(request)
 
+  // An install in the background never sends the user off Settings; a pick made there does, to show its dialog.
   useEffect(() => {
     if (request && onSettings) {
       navigate(NEW_CHAT_ROUTE)
@@ -174,34 +250,41 @@ export function PluginInstallModal() {
   }, [request, onSettings, navigate])
 
   return (
-    <Dialog
-      onOpenChange={next => {
-        if (!next && !installing) {
-          closePluginInstallRequest()
-        }
-      }}
-      open={request !== null && !onSettings}
-    >
-      <DialogContent className="max-w-lg" onOpenAutoFocus={request?.repo ? preventCloseButtonAutoFocus : undefined}>
-        {request && !request.repo && (
-          <>
-            <DialogHeader>
-              <DialogTitle>{m.title}</DialogTitle>
-              <DialogDescription>{m.description}</DialogDescription>
-            </DialogHeader>
-            <RepositoryEntry request={request} />
-          </>
-        )}
-        {request?.repo && (
-          <InstallView
-            installing={installing}
-            key={request.repo}
-            onInstallingChange={setInstalling}
-            request={request}
-          />
-        )}
-      </DialogContent>
-    </Dialog>
+    <>
+      {/* Each view owns its dialog: it stays mounted (and its install keeps running) while that is hidden. */}
+      {installs.views.map(view => (
+        <InstallView
+          installing={installs.running.some(entry => entry.repo === view.repo)}
+          key={view.repo}
+          onBegin={installs.begin}
+          onDrop={installs.drop}
+          onEnd={installs.end}
+          onRepin={installs.repin}
+          request={view}
+          shown={!onSettings && request?.repo === view.repo}
+        />
+      ))}
+      <Dialog
+        onOpenChange={next => {
+          if (!next) {
+            closePluginInstallRequest()
+          }
+        }}
+        open={request !== null && !request.repo && !onSettings}
+      >
+        <DialogContent className="max-w-lg">
+          {request && !request.repo && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{m.title}</DialogTitle>
+                <DialogDescription>{m.description}</DialogDescription>
+              </DialogHeader>
+              <RepositoryEntry request={request} />
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }
 
@@ -280,18 +363,22 @@ interface InstallFooterProps {
   confirmUnreviewed: boolean
   failed: boolean
   installing: boolean
+  /** Hide the dialog while the install keeps running. */
+  onBackground: () => void
   onInstall: () => void
   onInstallAnyway: () => void
   onRetry: () => void
   retryable: boolean
 }
 
-/** Cancel, then Install (one loader while it runs) or, after a failure, Retry — unless retrying cannot help. */
+/** Cancel, then Install (one loader while it runs, beside "Run in background") or, after a failure, Retry —
+ *  unless retrying cannot help. */
 function InstallFooter({
   canInstall,
   confirmUnreviewed,
   failed,
   installing,
+  onBackground,
   onInstall,
   onInstallAnyway,
   onRetry,
@@ -305,6 +392,11 @@ function InstallFooter({
       <Button disabled={installing} onClick={closePluginInstallRequest} variant="outline">
         {t.common.cancel}
       </Button>
+      {installing && (
+        <Button onClick={onBackground} variant="outline">
+          {m.runInBackground}
+        </Button>
+      )}
       {confirmUnreviewed && !installing ? (
         <Button onClick={onInstallAnyway}>{m.installAnyway}</Button>
       ) : failed ? (
@@ -341,10 +433,36 @@ function SourceMovedNotice({ copy, failure, probe, request, shown }: SourceMoved
   )
 }
 
+/** A review is read on one host and profile: switching either closes it before its powers can be approved
+ *  elsewhere. A running install is already bound to the machine it started on (runPluginInstall's onMachine)
+ *  and keeps its view, hidden or shown, until it ends. */
+function useReviewOwner(
+  connection: ReturnType<typeof $connection.get>,
+  activeProfile: ReturnType<typeof $activeGatewayProfile.get>,
+  installing: boolean,
+  close: () => void
+) {
+  const [owner] = useState(() => ({ connection, activeProfile }))
+  const installingRef = useRef(installing)
+  installingRef.current = installing
+  const closeRef = useRef(close)
+  closeRef.current = close
+
+  useEffect(() => {
+    if (!installingRef.current && (connection !== owner.connection || activeProfile !== owner.activeProfile)) {
+      closeRef.current()
+    }
+  }, [connection, activeProfile, owner])
+}
+
 /** Read the source again after a refusal. A catalog pick whose pin the backend did not read (native Desktop
  *  inspects it in Electron) also takes the catalog's current pin, or every Install would resend the one the
  *  catalog left; `repin` is that lookup, which Install waits on, and a new pin is read again. */
-function useReviewAgain(request: PluginInstallRequest, start: () => void) {
+function useReviewAgain(
+  request: PluginInstallRequest,
+  start: () => void,
+  onRepin: (catalogName: string, sha: string | undefined) => void
+) {
   const [repin, setRepin] = useState<Promise<void>>(() => Promise.resolve())
   // Set once the source is read again: Install then waits until the new inspection AND pin are on screen.
   const [rereview, setRereview] = useState<'idle' | 'pending' | 'shown'>('idle')
@@ -358,10 +476,8 @@ function useReviewAgain(request: PluginInstallRequest, start: () => void) {
       setRepin(
         lookupPluginCatalogEntry(name)
           .then(found => {
-            const open = $pluginInstallRequest.get()
-
-            if (found.ok && open?.catalogName === name) {
-              openPluginInstallRequest({ ...open, sha: found.entry.sha })
+            if (found.ok) {
+              onRepin(name, found.entry.sha)
             }
           })
           .finally(() => setRereview('shown'))
@@ -430,28 +546,44 @@ function installEnabled(gate: InstallGate): boolean {
 interface InstallViewProps {
   request: PluginInstallRequest
   installing: boolean
-  onInstallingChange: (installing: boolean) => void
+  onBegin: (started: PluginInstallRequest) => void
+  /** The install ended; `needsUser` unless it finished: its dialog comes back for the outcome. */
+  onEnd: (ended: PluginInstallRequest, needsUser: boolean) => void
+  /** Close this review for good. */
+  onDrop: (closed: PluginInstallRequest) => void
+  onRepin: (catalogName: string, sha: string | undefined) => void
+  /** False in the background, and on Settings, where no dialog opens. */
+  shown: boolean
 }
 
-function InstallView({ request, installing, onInstallingChange }: InstallViewProps) {
+function InstallView(props: InstallViewProps) {
+  const { request, installing, onBegin, onDrop, onEnd, onRepin, shown } = props
   const { t } = useI18n()
   const m = t.settings.plugins.installModal
   const { requestGateway } = useGatewayRequest()
   const navigate = useNavigate()
-  const remote = useStore($connection)?.mode === 'remote'
+  const connection = useStore($connection)
+  const remote = connection?.mode === 'remote'
   const activeProfile = useStore($activeGatewayProfile)
   const profiles = useStore($profiles)
   const profileScope = useStore($profileScope)
   const verified = Boolean(request.catalogName)
   const enable = request.enable ?? true
 
+  useReviewOwner(connection, activeProfile, installing, () => onDrop(request))
+
   const [targetProfile, setTargetProfile] = useState(() =>
     normalizeProfileKey(request.profile || activeProfile || profileScope)
   )
 
   // Without Electron's inspection (the browser-hosted app) the backend clones and reads the repository.
-  const { probe, start, cancel, settled } = usePluginProbe(m.probeUnavailable, repo =>
-    inspectAgentPlugin(requestGateway, { identifier: repo, catalogName: request.catalogName, profile: targetProfile })
+  const { probe, start, cancel, settled } = usePluginProbe(m.probeUnavailable, (repo, ref) =>
+    inspectAgentPlugin(requestGateway, {
+      identifier: repo,
+      catalogName: request.catalogName,
+      profile: targetProfile,
+      ref
+    })
   )
 
   const [advancedOpen, setAdvancedOpen] = useState(!verified)
@@ -467,46 +599,71 @@ function InstallView({ request, installing, onInstallingChange }: InstallViewPro
   const [confirmUnreviewed, setConfirmUnreviewed] = useState(false)
   // The agent half installed and the desktop half could not follow it: only a replacement of both proceeds.
   const [partial, setPartial] = useState<null | string>(null)
-  // A catalog pick is read at its pin, which the install checks out: the default branch may lack the plugin.
-  const probeRef = request.catalogName ? request.sha : undefined
-  const startProbe = useCallback(() => start(request.repo, probeRef), [probeRef, request.repo, start])
-  const { repin, rereview, reviewAgain } = useReviewAgain(request, startProbe)
+  const pin = pinRef.trim().toLowerCase()
+  const pinInvalid = pin !== '' && !COMMIT_SHA_RE.test(pin)
+  const probeRef = reviewedRef(request, pin)
+
+  const startProbe = useCallback(() => {
+    setInstallFailure(null)
+
+    if (!pinInvalid) {
+      start(request.repo, probeRef)
+    }
+  }, [pinInvalid, probeRef, request.repo, start])
+
+  const { repin, rereview, reviewAgain } = useReviewAgain(request, startProbe, onRepin)
 
   useEffect(() => {
     startProbe()
 
     return cancel
-  }, [cancel, startProbe])
+  }, [cancel, startProbe, targetProfile])
 
   const targetInfo = profiles.find(profile => normalizeProfileKey(profile.name) === targetProfile)
   const targetLabel = profileLabel(targetInfo ?? { name: targetProfile })
-  const pin = pinRef.trim().toLowerCase()
-  const pinInvalid = pin !== '' && !COMMIT_SHA_RE.test(pin)
   const nothing = nothingInstallable(request, probe)
+  const pinFailure = pinInspectionFailure(probe, pin, probeFailure(probe, m.probeUnavailable), t.skills.plugins)
 
   // Hidden while a retry runs, so the loader is the only thing on screen.
-  const failure = installing
-    ? null
-    : (installError ?? probeFailure(probe, m.probeUnavailable) ?? (nothing ? m.nothingToInstall : null))
+  const failure = installing ? null : (installError ?? pinFailure ?? (nothing ? m.nothingToInstall : null))
 
   // Retrying reruns an install or a read that failed; it cannot add a capability this environment lacks.
   const retryable = Boolean(installError) || !(probe?.unavailable || nothing)
   const line = `${verified ? m.reviewedByNous : m.securityIntro} ${(enable ? m.installsAndEnables : m.installsOnly)(targetLabel)}`
 
   const install = async (withoutReviewedCommit = false) => {
-    onInstallingChange(true)
     setInstallFailure(null)
     setSourceMoved(false)
     setConfirmUnreviewed(false)
     // The commit the user clicked on: a lookup finishing after the click never changes it.
     const chosen = $pluginInstallRequest.get() ?? request
+    // The machine the user clicked on: a hidden install must not land on one they switched to meanwhile.
+    const machine = machineOf($connection.get())
+    let finished = false
+    onBegin(chosen)
 
     try {
       // A catalog pick may click Install while the inspection is still running: wait for it under the loader.
       const [detected] = await Promise.all([settled(), repin])
 
-      if (!detected?.ok) {
+      if (
+        !detected?.ok ||
+        connection !== $connection.get() ||
+        activeProfile !== $activeGatewayProfile.get()
+      ) {
         return
+      }
+
+      const onMachine = () => machineOf($connection.get()) === machine
+
+      if (!onMachine()) {
+        setInstallFailure({ error: m.agentFailed })
+
+        return
+      }
+
+      if (!capabilityReviewMatches(detected, probe)) {
+        return // A late inspection must be shown before its powers can be approved.
       }
 
       const outcome = await runPluginInstall(
@@ -518,13 +675,17 @@ function InstallView({ request, installing, onInstallingChange }: InstallViewPro
           force,
           ref: pin || undefined,
           remote,
-          withoutReviewedCommit
+          withoutReviewedCommit,
+          capabilityConsent: reviewedCapabilityConsent(detected)
         },
-        { copy: m, navigate, requestGateway }
+        { copy: m, navigate, onMachine, requestGateway }
       )
 
       const settle: Record<InstallOutcome['status'], () => void> = {
-        done: () => finishInstall(request, navigate),
+        done: () => {
+          finished = true
+          finishInstall(request, navigate)
+        },
         uncertain: () => setInstallUncertain(true),
         // Never resend the commit the source left: drop that inspection and read the source again, so
         // Install waits on the new commit being on screen.
@@ -555,7 +716,7 @@ function InstallView({ request, installing, onInstallingChange }: InstallViewPro
 
       settle[outcome.status]()
     } finally {
-      onInstallingChange(false)
+      onEnd(chosen, !finished)
     }
   }
 
@@ -571,7 +732,7 @@ function InstallView({ request, installing, onInstallingChange }: InstallViewPro
     force,
     installing,
     partial,
-    pinInvalid,
+    pinInvalid: pinInvalid || capabilityPinMismatch(probe, pin),
     probe,
     rereview,
     uncertain: installUncertain,
@@ -579,57 +740,69 @@ function InstallView({ request, installing, onInstallingChange }: InstallViewPro
   })
 
   return (
-    <>
-      <InstallHeader line={line} probe={probe} request={request} />
+    <Dialog
+      onOpenChange={next => {
+        // Closing a running install sends it to the background (Cancel stays off: it cannot be stopped).
+        if (!next) {
+          closePluginInstallRequest()
+        }
+      }}
+      open={shown}
+    >
+      <DialogContent className="max-w-lg" onOpenAutoFocus={preventCloseButtonAutoFocus}>
+        <InstallHeader line={line} probe={probe} request={request} />
 
-      <div className="space-y-3">
-        <ProbeWarnings copy={m} probe={probe} />
+        <div className="space-y-3">
+          <ProbeWarnings copy={m} probe={probe} />
+          <PluginInstallCapabilities disclosure={probe?.capabilities} />
 
-        <Disclosure label={m.advanced} onToggle={() => setAdvancedOpen(open => !open)} open={advancedOpen}>
-          <PluginInstallDetails
-            busy={installing}
+          <Disclosure label={m.advanced} onToggle={() => setAdvancedOpen(open => !open)} open={advancedOpen}>
+            <PluginInstallDetails
+              busy={installing}
+              copy={m}
+              force={force}
+              offerForce={Boolean(partial || installFailure?.canForce)}
+              onForceChange={setForce}
+              pin={{ value: pinRef, invalid: pinInvalid, onChange: setPinRef }}
+              probe={probe}
+              profile={{
+                value: targetProfile,
+                label: targetLabel,
+                options: targetInfo ? profiles : [...profiles, { name: targetProfile }],
+                onChange: setTargetProfile
+              }}
+              remote={remote}
+              request={request}
+            />
+          </Disclosure>
+
+          {failure && (
+            <p className={cn(CAPTION, 'text-destructive')} role="alert">
+              {failure}
+            </p>
+          )}
+          <SourceMovedNotice copy={m} failure={failure} probe={probe} request={request} shown={sourceMoved} />
+          <InstallNotices
+            confirmUnreviewed={confirmUnreviewed}
             copy={m}
-            force={force}
-            offerForce={Boolean(partial || installFailure?.canForce)}
-            onForceChange={setForce}
-            pin={{ value: pinRef, invalid: pinInvalid, onChange: setPinRef }}
-            probe={probe}
-            profile={{
-              value: targetProfile,
-              label: targetLabel,
-              options: targetInfo ? profiles : [...profiles, { name: targetProfile }],
-              onChange: setTargetProfile
-            }}
-            remote={remote}
-            request={request}
+            failure={failure}
+            partial={partial}
+            uncertain={installUncertain}
           />
-        </Disclosure>
+        </div>
 
-        {failure && (
-          <p className={cn(CAPTION, 'text-destructive')} role="alert">
-            {failure}
-          </p>
-        )}
-        <SourceMovedNotice copy={m} failure={failure} probe={probe} request={request} shown={sourceMoved} />
-        <InstallNotices
+        <InstallFooter
+          canInstall={canInstall}
           confirmUnreviewed={confirmUnreviewed}
-          copy={m}
-          failure={failure}
-          partial={partial}
-          uncertain={installUncertain}
+          failed={Boolean(failure)}
+          installing={installing}
+          onBackground={closePluginInstallRequest}
+          onInstall={() => void install()}
+          onInstallAnyway={() => void install(true)}
+          onRetry={retry}
+          retryable={retryable}
         />
-      </div>
-
-      <InstallFooter
-        canInstall={canInstall}
-        confirmUnreviewed={confirmUnreviewed}
-        failed={Boolean(failure)}
-        installing={installing}
-        onInstall={() => void install()}
-        onInstallAnyway={() => void install(true)}
-        onRetry={retry}
-        retryable={retryable}
-      />
-    </>
+      </DialogContent>
+    </Dialog>
   )
 }

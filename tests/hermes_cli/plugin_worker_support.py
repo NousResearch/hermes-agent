@@ -148,6 +148,7 @@ def boot(plugin_world, monkeypatch):
     from pm.environments import site_packages, venv_bin_dir
 
     def run_from(environment: Path) -> None:
+        monkeypatch.setattr("pm.environments_adopt._adopted_from", [], raising=False)  # a fresh process has adopted nothing
         monkeypatch.setenv("PATH", os.pathsep.join([str(venv_bin_dir(environment)), os.defpath]))
         monkeypatch.syspath_prepend(str(site_packages(environment)))
 

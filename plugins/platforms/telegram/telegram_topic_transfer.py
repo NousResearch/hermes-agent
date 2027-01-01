@@ -13,6 +13,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from gateway.platforms.base import coerce_plaintext_gateway_command, resolve_channel_prompt
 from gateway.platforms.event import MessageEvent
+from gateway.platforms.helpers import authorization_ready
 from gateway.session_identity import replace_source
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ async def apply_root_dm_topic_transfer(adapter: Any, event: MessageEvent) -> Non
         return
     if str((event.metadata or {}).get("gateway_session_key") or "").strip():
         return
-    if adapter._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is False:
+    if await authorization_ready(adapter) and adapter._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is False:
         return
     try:
         decided = await transfer(source)

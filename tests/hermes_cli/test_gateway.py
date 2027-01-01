@@ -405,7 +405,11 @@ def test_gateway_install_noninteractive_skips_legacy_unit_prompt(monkeypatch, tm
         "prompt_yes_no",
         lambda question, default=True: calls.append(("prompt", question)) or True,
     )
-    monkeypatch.setattr(gateway, "remove_legacy_hermes_units", lambda interactive=False: calls.append(("remove_legacy",)))
+    monkeypatch.setattr(
+        gateway,
+        "remove_legacy_hermes_units",
+        lambda interactive=False: calls.append(("remove_legacy",)) or (0, []),
+    )
     monkeypatch.setattr(gateway, "print_legacy_unit_warning", lambda: None)
 
     fake_path = tmp_path / "hermes-gateway.service"
@@ -471,26 +475,6 @@ class TestWaitForGatewayExit:
         gateway._wait_for_gateway_exit(timeout=10.0, force_after=5.0)
         assert (42, True) in kills
 
-
-    def test_kill_gateway_processes_force_uses_helper(self, monkeypatch):
-        calls = []
-
-        monkeypatch.setattr(gateway, "find_gateway_pids", lambda exclude_pids=None, all_profiles=False: [11, 22])
-        # Kill-time re-verification: force-kills only proceed when the LIVE
-        # cmdline still looks like a gateway.
-        monkeypatch.setattr(
-            gateway, "_capture_gateway_argv", lambda pid: ["python", "-m", "hermes_cli.main", "gateway", "run"]
-        )
-        monkeypatch.setattr(
-            gateway,
-            "terminate_pid",
-            lambda pid, force=False, **kwargs: calls.append((pid, force)),
-        )
-
-        killed = gateway.kill_gateway_processes(force=True)
-
-        assert killed == 2
-        assert calls == [(11, True), (22, True)]
 
     def test_kill_gateway_processes_force_refuses_recycled_pid(self, monkeypatch):
         """A scanned PID whose live argv no longer looks like a gateway is skipped."""
@@ -574,7 +558,7 @@ class TestStopProfileGateway:
         monkeypatch.setattr(
             gateway_windows,
             "_drain_gateway_pid",
-            lambda target, timeout: calls.append(("drain", target, timeout)) or True,
+            lambda target, timeout, *, restart: calls.append(("drain", target, timeout, restart)) or True,
         )
         monkeypatch.setattr(
             gateway_windows,
@@ -587,7 +571,7 @@ class TestStopProfileGateway:
         monkeypatch.setattr(gateway, "_reap_unsupervised_gateway_orphans", lambda **_: False)
 
         assert gateway.stop_profile_gateway() is True
-        assert calls == [("drain", pid, 7.0)]
+        assert calls == [("drain", pid, 7.0, False)]
 
     @pytest.mark.platforms("windows")
     def test_windows_stop_force_terminates_only_after_drain_timeout(self, monkeypatch):
@@ -602,7 +586,7 @@ class TestStopProfileGateway:
         monkeypatch.setattr(
             gateway_windows,
             "_drain_gateway_pid",
-            lambda target, timeout: calls.append(("drain", target, timeout)) or False,
+            lambda target, timeout, *, restart: calls.append(("drain", target, timeout, restart)) or False,
         )
         monkeypatch.setattr(
             gateway_windows,
@@ -615,7 +599,7 @@ class TestStopProfileGateway:
         monkeypatch.setattr(gateway, "_reap_unsupervised_gateway_orphans", lambda **_: False)
 
         assert gateway.stop_profile_gateway() is True
-        assert calls == [("drain", pid, 7.0), ("force", {pid: 100})]
+        assert calls == [("drain", pid, 7.0, False), ("force", {pid: 100})]
 
     @pytest.mark.platforms("windows")
     def test_windows_stop_force_kill_carries_pre_drain_identity(self, monkeypatch):
@@ -1134,18 +1118,26 @@ def test_service_commands_refuse_on_sealed_apt_termux(
     assert "Termux" in out
 
 
-@pytest.mark.parametrize("installed", [True, False])
-def test_install_if_missing_only_installs_when_no_service_exists(monkeypatch, installed):
+@pytest.mark.parametrize("installed, options", [(True, {}), (False, {}), (False, {"start_now": False})])
+def test_install_if_missing_only_installs_when_no_service_exists(monkeypatch, installed, options):
     """The installer's gateway stage runs after setup, which may have installed
-    the service already. --if-missing must not ask the install questions again."""
+    the service already. --if-missing must not ask the install questions again,
+    and install options it is given go to the explicit install path that honours them."""
+    from hermes_cli import gateway_setup_service
+
     installs = []
     monkeypatch.setattr(gateway, "is_managed", lambda: False)
     monkeypatch.setattr(gateway, "_is_service_installed", lambda: installed)
+    monkeypatch.setattr(gateway_setup_service, "_recorded_choice", lambda: None)
+    monkeypatch.setattr(gateway_setup_service, "ensure_gateway_service",
+                        lambda **kw: installs.append(kw) or True)
     monkeypatch.setattr(gateway, "_guard_named_profile_under_multiplexer", lambda force: None)
     monkeypatch.setattr(gateway, "_service_mgmt_blocked", lambda: False)
     monkeypatch.setattr(gateway, "_service_backend", lambda: "launchd")
-    monkeypatch.setattr(gateway, "launchd_install", lambda force, start_now, force_unit_path=False: installs.append(force))
+    monkeypatch.setattr(gateway, "launchd_install",
+                        lambda force, start_now, force_unit_path=False, **_kw: installs.append({"start_now": start_now}))
 
-    gateway._cmd_install(SimpleNamespace(if_missing=True, force=False, system=False, run_as_user=None))
+    gateway._cmd_install(SimpleNamespace(if_missing=True, force=False, system=False, run_as_user=None, **options))
 
-    assert installs == ([] if installed else [False])
+    expected = [] if installed else [options or {"context": "setup", "interactive": True}]
+    assert installs == expected

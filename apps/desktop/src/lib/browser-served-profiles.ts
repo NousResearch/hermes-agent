@@ -1,6 +1,8 @@
-import type { HermesApiRequest } from '@/global'
+import type { DesktopRosterAgent, HermesApiRequest } from '@/global'
 import { browserLaunchProfileOrDefault } from '@/lib/platform'
+import { shellCopy } from '@/lib/shell-copy'
 import { isSignedOutStatus } from '@/lib/signed-out-status'
+import type { ProfilesResponse } from '@/types/hermes'
 
 // The multiplexer applies a park, unpark or standalone change on its 30 s profile rescan, and none
 // of those changes the installed list, so a known served set is re-read on that cadence.
@@ -12,6 +14,50 @@ export const SERVED_SET_READ_TIMEOUT_MS = 5_000
 
 const profileKey = (profile?: null | string) => profile?.trim() || 'default'
 
+// Keep credential-free profile metadata on the same gateway read as the routing IDs,
+// matching Electron's `profileMetadataFromApiProfiles` projection: every machine can have
+// a `default`, empty strings clear stale renderer state, and machine-synthesized display
+// names are omitted so the viewer's own connection label names that machine.
+export function rosterProfiles(result: ProfilesResponse) {
+  const metadata = new Map<string, NonNullable<DesktopRosterAgent['profileMetadata']>>()
+
+  for (const row of result?.profiles || []) {
+    const name = String(row?.name || '').trim()
+
+    if (!name) {
+      continue
+    }
+
+    const entry: NonNullable<DesktopRosterAgent['profileMetadata']> = {}
+
+    if (typeof row.display_name === 'string' && row.display_name.trim() && row.display_name_from_machine !== true) {
+      entry.display_name = row.display_name.trim()
+    }
+
+    // `/api/profiles` names the Bot Mode title `bot_title`. Carry empty strings so
+    // a refreshed remote row can clear stale renderer state.
+    if (typeof row.bot_title === 'string') {
+      entry.title = row.bot_title.trim()
+    }
+
+    if (typeof row.description === 'string') {
+      entry.description = row.description.trim()
+    }
+
+    if (row.ui_meta && typeof row.ui_meta === 'object' && !Array.isArray(row.ui_meta)) {
+      entry.ui_meta = row.ui_meta
+    }
+
+    if (typeof row.has_avatar === 'boolean') {
+      entry.has_avatar = row.has_avatar
+    }
+
+    metadata.set(name, entry)
+  }
+
+  return { names: [...metadata.keys()], metadata }
+}
+
 /**
  * The tab refused to open a socket for a profile its gateway does not serve. No redial can change
  * the answer, since serving the profile takes a change on the gateway, so the store parks the dial
@@ -19,7 +65,12 @@ const profileKey = (profile?: null | string) => profile?.trim() || 'default'
  */
 export class UnservedProfileError extends Error {
   constructor(readonly profile: string) {
-    super(`This gateway does not serve profile "${profile}", so this tab cannot open it.`)
+    super(
+      shellCopy({
+        classic: `This gateway does not serve profile "${profile}", so this tab cannot open it.`,
+        redesign: `This machine does not serve agent "${profile}", so this tab cannot open it.`
+      })
+    )
     this.name = 'UnservedProfileError'
   }
 }

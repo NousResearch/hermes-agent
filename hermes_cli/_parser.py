@@ -34,10 +34,14 @@ def _cfg_path() -> str:
     it re-homes the process to the sticky ``active_profile``; ``get_hermes_home()`` would emit the
     "[HERMES_HOME fallback] ... wrong profile" warning on every ``hermes`` command for that
     throwaway help string. Read the process home directly: after the override it IS the profile home.
+
+    ``%`` is doubled because argparse %-formats every help string (Python 3.14 validates it inside
+    ``add_argument``): a home such as ``~/100%/hermes`` otherwise raised ``badly formed help string``
+    while building the parser, so every ``hermes`` command died before it ran.
     """
     from hermes_constants import display_hermes_home, get_process_hermes_home
 
-    return f"{display_hermes_home(get_process_hermes_home())}/config.yaml"
+    return f"{display_hermes_home(get_process_hermes_home())}/config.yaml".replace("%", "%%")
 
 
 @lru_cache(maxsize=1)
@@ -399,11 +403,6 @@ def build_top_level_parser():
     return parser, subparsers, _build_chat_parser(subparsers)
 
 
-# Pre-parse of `-p`/`--profile` (main._apply_profile_override); shared with the container boot
-# reconciler, which reads the container CMD without importing the side-effectful CLI entry point.
-_PROFILE_NAME_RE = r"^[a-z0-9][a-z0-9_-]{0,63}$"  # mirrors hermes_cli.profiles._PROFILE_ID_RE
-
-
 def _inside_mcp_add_args(argv: list, index: int) -> bool:
     """True once argv reaches `hermes mcp add ... --args <command argv>`.
 
@@ -456,6 +455,8 @@ def scan_profile_flag(argv: list) -> tuple:
     plugin (`hermes kanban ... -p 8080`), and option-looking values (``no:xdist``,
     ``--flag``) are always a silent skip.
     """
+    from hermes_constants import PROFILE_ID_RE
+
     value_flags, optional_value_flags = top_level_value_flag_sets()
     i = 0
     saw_subcommand = False
@@ -466,7 +467,7 @@ def scan_profile_flag(argv: list) -> tuple:
         if arg in {"--profile", "-p"} and i + 1 < len(argv):
             raw = argv[i + 1]
             value = raw.strip().casefold()
-            if re.match(_PROFILE_NAME_RE, value):
+            if PROFILE_ID_RE.match(value):
                 return value, 2, i
             if not saw_subcommand and not _looks_like_option_value(raw) and _looks_like_hermes_invocation():
                 _exit_invalid_profile_name(raw)

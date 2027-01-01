@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import math
 from copy import deepcopy
 from typing import Any
 
-MOA_MARKER_PREFIX = "__HERMES_MOA_TURN_V1__"
+from utils.booleans import parse_bool
+
+
+def _coerce_bool(value: Any, default: bool = True) -> bool:
+    """Retained for catalog plugin compatibility (hermes-council imports hermes_cli.moa_config._coerce_bool)."""
+    if value is not None and not isinstance(value, str):
+        return bool(value)
+    return parse_bool(value, default)
+
+
 DEFAULT_MOA_PRESET_NAME = "default"
 
 DEFAULT_MOA_REFERENCE_MODELS: list[dict[str, str]] = [
-    {"provider": "openai-codex", "model": "gpt-5.5"},
+    {"provider": "openai-codex", "model": "gpt-6.1-sol"},
     {"provider": "openrouter", "model": "deepseek/deepseek-v4-pro"}]
 
 DEFAULT_MOA_AGGREGATOR: dict[str, str] = {
@@ -109,17 +117,6 @@ def _clean_reasoning_effort(value: Any) -> str | None:
     if parsed is None:
         return None
     return "none" if parsed.get("enabled") is False else parsed.get("effort")
-
-
-def _coerce_bool(value: Any, default: bool = True) -> bool:
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        text = value.strip().lower()
-        return True if text in {"1", "true", "yes", "on"} else False if text in {"0", "false", "no", "off"} else default
-    return bool(value)
 
 
 def _slot_problem(slot: Any) -> str | None:
@@ -360,18 +357,6 @@ def exact_moa_preset_name(config: Any, text: str) -> str | None:
         return None
     preset = normalize_moa_config(config)["presets"].get(wanted)
     return None if preset is None or not preset.get("enabled", True) else wanted
-
-
-def decode_moa_turn(message: Any) -> tuple[str, dict[str, Any] | None]:
-    """Decode a hidden /moa one-shot marker."""
-    if not isinstance(message, str) or not message.startswith(MOA_MARKER_PREFIX):
-        return message, None
-    encoded = message[len(MOA_MARKER_PREFIX):].strip()
-    try:
-        payload = json.loads(base64.urlsafe_b64decode(encoded.encode("ascii")).decode("utf-8"))
-    except Exception:
-        return message, None
-    return str(payload.get("prompt") or ""), _normalize_preset(payload.get("config") or {})
 
 
 def moa_usage() -> str:

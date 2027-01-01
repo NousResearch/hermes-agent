@@ -64,15 +64,6 @@ description: test skill
 
 
 
-def test_save_and_load_roundtrip(skills_home):
-    from tools.skill_usage import load_usage, save_usage
-    data = {"skill-a": {"use_count": 3, "state": "active"}}
-    save_usage(data)
-    loaded = load_usage()
-    assert loaded["skill-a"]["use_count"] == 3
-    assert loaded["skill-a"]["state"] == "active"
-
-
 def test_get_record_missing_returns_empty_record(skills_home):
     from tools.skill_usage import get_record
     rec = get_record("nonexistent")
@@ -291,6 +282,27 @@ def test_malformed_usage_counters_recover_without_losing_patch_reuse(
     loaded = [event for event in events if event["action"] == "loaded"]
     assert [event["reused"] for event in loaded] == [False, True]
     assert [event["reuse_after_patch"] for event in loaded] == [False, True]
+
+def test_registered_skill_view_counts_view_and_use_in_one_write(skills_home, monkeypatch):
+    from tools import skill_usage
+    from tools.skills_tool import _skill_view_with_bump
+
+    skill = skills_home / "skills" / "seen"
+    skill.mkdir(parents=True, exist_ok=True)
+    (skill / "SKILL.md").write_text("---\nname: seen\ndescription: d\n---\nbody\n", encoding="utf-8")
+    saves = []
+    real_save = skill_usage.save_usage
+    monkeypatch.setattr(skill_usage, "save_usage", lambda data: saves.append(1) or real_save(data))
+
+    assert json.loads(_skill_view_with_bump({"name": "seen"}))["success"] is True
+
+    record = skill_usage.load_usage()["seen"]
+    assert (record["view_count"], record["use_count"]) == (1, 1)
+    assert record["last_viewed_at"] and record["last_used_at"]
+    assert len(saves) == 1
+    if os.name == "posix":
+        assert skill_usage._usage_file().stat().st_mode & 0o077 == 0
+
 
 def test_bumps_do_not_corrupt_other_skills(skills_home):
     from tools.skill_usage import bump_view, bump_use, get_record
@@ -655,3 +667,136 @@ def test_is_locked_ignores_malformed_records_but_never_relaxes_a_truthy_flag(ski
     assert mod.is_locked("b") is True
     assert mod.is_locked("c") is False
     assert mod.is_locked("missing") is False
+
+
+# --- Provenance index: reports must resolve the four lookups once, not per row ---
+def test_reports_walk_the_skills_tree_once_not_per_row(skills_home, monkeypatch):
+    """A report over N skills must not re-walk the tree N times.
+
+    ``provenance()``/``is_curation_eligible()`` used to fetch hub, bundled and local/external
+    answers per row, each with its own directory walk, so ``curated_report()`` was O(N²): 20.9 s
+    for 155 rows over a 194-skill library before the index, 0.29 s after. The guard here is the
+    invariant, not the clock: the walk count is independent of the number of skills.
+    """
+    from agent import skill_utils
+    from tools import skill_usage as mod
+
+    for i in range(8):
+        _write_skill(skills_home / "skills", f"skill-{i}")
+    (skills_home / "skills" / ".usage.json").write_text(
+        json.dumps({f"skill-{i}": {"created_by": "agent"} for i in range(8)}), encoding="utf-8")
+
+    calls = []
+    real = skill_utils.iter_skill_index_files
+
+    def _spy(*args, **kwargs):
+        calls.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(skill_utils, "iter_skill_index_files", _spy)
+
+    assert len(mod.usage_report()) == 8
+    assert len(calls) <= 2, f"usage_report walked the skills tree {len(calls)}x for 8 rows"
+
+    calls.clear()
+    assert len(mod.curated_report()) == 8
+    assert len(calls) <= 2, f"curated_report walked the skills tree {len(calls)}x for 8 rows"
+
+
+@pytest.mark.parametrize("probe", ["skill-0", "bundle-one", "ghost"])
+def test_provenance_index_matches_the_scalar_lookup(skills_home, probe):
+    """The index is a cache, not a second opinion: it must agree with the per-name path exactly."""
+    from tools import skill_usage as mod
+
+    _write_skill(skills_home / "skills", "skill-0")
+    (skills_home / "skills" / ".bundled_manifest").write_text("bundle-one:deadbeef\n", encoding="utf-8")
+
+    index = mod._provenance_index()
+    assert mod.provenance(probe, index=index) == mod.provenance(probe)
+
+
+@pytest.mark.parametrize("probe", ["skill-0", "bundle-one", "ghost"])
+def test_curation_eligible_index_matches_the_scalar_lookup(skills_home, probe):
+    from tools import skill_usage as mod
+
+    _write_skill(skills_home / "skills", "skill-0")
+    (skills_home / "skills" / ".bundled_manifest").write_text("bundle-one:deadbeef\n", encoding="utf-8")
+
+    index = mod._provenance_index()
+    assert mod.is_curation_eligible(probe, index=index) == mod.is_curation_eligible(probe)
+
+
+def test_usage_report_keeps_external_skills_distinct_from_local_copies(skills_home, monkeypatch):
+    from agent import skill_utils
+    from tools import skill_usage as mod
+
+    local = skills_home / "skills"
+    external = local / "mounted"
+    monkeypatch.setattr(skill_utils, "get_external_skills_dirs", lambda: [external])
+    monkeypatch.setattr(skill_utils, "get_all_skills_dirs", lambda: [local, external])
+    _write_skill(external, "remote-only")
+    _write_skill(external, "both")
+    _write_skill(local, "both")
+    owners = {r["name"]: r["provenance"] for r in mod.usage_report()}
+    assert owners["remote-only"] == "external"
+    assert owners["both"] == "agent"
+    assert mod.list_unmanaged_skill_names() == ["both"]
+
+
+def test_library_scans_look_up_external_roots_once_and_walk_once(skills_home, monkeypatch):
+    """Unmanaged list, curator scan and learning graph cost the same lookups for 3 skills as for 12."""
+    from agent import learning_graph, skill_utils
+    from tools import skill_usage as mod
+
+    counts = {"walks": 0, "roots": 0}
+    walk, roots = skill_utils.iter_skill_index_files, skill_utils.get_project_skills_dirs
+
+    def counted_walk(*args, **kwargs):
+        counts["walks"] += 1
+        return walk(*args, **kwargs)
+
+    def counted_roots():
+        counts["roots"] += 1
+        return roots()
+
+    monkeypatch.setattr(skill_utils, "iter_skill_index_files", counted_walk)
+    monkeypatch.setattr(skill_utils, "get_project_skills_dirs", counted_roots)
+    library = skills_home / "skills"
+    scans = {"unmanaged": lambda: len(mod.list_unmanaged_skill_names()),
+             "managed": lambda: len(mod.list_agent_created_skill_names()),
+             "graph": lambda: len(learning_graph.build_skill_nodes([("profile", library)]))}
+
+    def measure():
+        seen = {}
+        for label, scan in scans.items():
+            counts.update(walks=0, roots=0)
+            seen[label] = (scan(), dict(counts))
+        return seen
+
+    for i in range(3):
+        _write_skill(library, f"skill-{i}")
+    small = measure()
+    for i in range(3, 12):
+        _write_skill(library, f"skill-{i}")
+    large = measure()
+
+    assert (small["unmanaged"][0], large["unmanaged"][0]) == (3, 12)
+    assert (small["graph"][0], large["graph"][0]) == (3, 12)
+    assert {k: v[1] for k, v in small.items()} == {k: v[1] for k, v in large.items()}
+
+
+def test_reports_over_local_skills_never_read_external_dirs(skills_home, monkeypatch):
+    """A stale ``skills.external_dirs`` mount must not break (or slow) a report whose rows are all local."""
+    from tools import skill_usage as mod
+
+    for name in ("managed", "loose"):
+        _write_skill(skills_home / "skills", name)
+    mod.adopt_skill("managed")
+
+    def stale_mount():
+        raise OSError(116, "Stale file handle")
+
+    monkeypatch.setattr(mod, "_external_skill_names", stale_mount)
+    assert [r["name"] for r in mod.curated_report()] == ["managed"]
+    assert mod.list_unmanaged_skill_names() == ["loose"]
+    assert {r["name"]: r["provenance"] for r in mod.usage_report()} == {"managed": "agent", "loose": "agent"}

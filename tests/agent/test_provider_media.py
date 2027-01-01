@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import base64
+import importlib
+
 import pytest
 
 from agent import provider_media
@@ -28,9 +31,9 @@ def _stub_fetch(monkeypatch, handler):
     these pin the streaming/content-type/headers contract."""
     import httpx
 
-    monkeypatch.setattr("tools.url_safety.is_safe_url", lambda url: True)
+    monkeypatch.setattr("utils.url_safety.is_safe_url", lambda url: True)
     monkeypatch.setattr(
-        "tools.url_safety.create_ssrf_safe_client",
+        "utils.url_safety.create_ssrf_safe_client",
         lambda **kw: httpx.Client(transport=httpx.MockTransport(handler), **kw),
     )
 
@@ -162,3 +165,49 @@ def test_save_url_trusted_origin_skips_private_check_on_first_hop_only(monkeypat
     finally:
         server.shutdown()
         server.server_close()
+
+
+SAVERS = [
+    pytest.param("agent.image_gen_provider", "_MAX_INLINE_IMAGE_BYTES", "save_b64_image", True, id="b64-image"),
+    pytest.param("agent.video_gen_provider", "_MAX_VIDEO_BYTES", "save_b64_video", True, id="b64-video"),
+    pytest.param("agent.video_gen_provider", "_MAX_VIDEO_BYTES", "save_bytes_video", False, id="bytes-video"),
+]
+
+
+@pytest.mark.parametrize("module, cap_name, saver, encoded", SAVERS)
+def test_inline_media_is_bounded_and_never_empty(monkeypatch, tmp_path, module, cap_name, saver, encoded):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    mod = importlib.import_module(module)
+    monkeypatch.setattr(mod, cap_name, 1024)
+    save = getattr(mod, saver)
+
+    def body(size):
+        raw = b"\x01" * size
+        return base64.b64encode(raw).decode("ascii") if encoded else raw
+
+    kept = save(body(1024))
+    assert kept.stat().st_size == 1024
+    for size, reason in ((1025, "exceeds"), (4096, "exceeds"), (0, "empty")):
+        with pytest.raises(ValueError, match=reason):
+            save(body(size))
+    assert list(kept.parent.iterdir()) == [kept]
+
+
+def test_oversize_base64_is_refused_before_it_is_decoded(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    from agent import image_gen_provider
+
+    monkeypatch.setattr(image_gen_provider, "_MAX_INLINE_IMAGE_BYTES", 1024)
+    encoded = base64.b64encode(b"\x01" * 4096).decode("ascii")
+    monkeypatch.setattr(provider_media.base64, "b64decode", lambda *_a, **_k: pytest.fail("decoded an oversize body"))
+    with pytest.raises(ValueError, match="exceeds"):
+        image_gen_provider.save_b64_image(encoded)
+
+
+def test_a_4k_png_sized_inline_image_is_still_saved(monkeypatch, tmp_path):
+    """Inline base64 is the only copy of a paid image: the 25 MB URL cap must not apply to it."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    from agent.image_gen_provider import save_b64_image
+
+    size = 30 * 1024 * 1024
+    assert save_b64_image(base64.b64encode(bytes(size)).decode("ascii")).stat().st_size == size

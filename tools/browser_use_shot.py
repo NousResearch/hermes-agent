@@ -5,17 +5,19 @@ Chrome draws no compositor frame for a hidden tab, and some remotes (Browser Use
 for its full 60 s IPC timeout. Its ``new_tab()`` and its daemon both create tabs with ``background=True``,
 so the tab the agent drives is often hidden. browser_harness is a pinned third-party dependency; this
 module is loaded by file path inside the harness process (``harness_command()``), so it imports nothing
-from Hermes and touches the harness only through the helpers module it is given.
+from Hermes at import time and touches the harness only through the helpers module it is given.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
+import json
 import logging
 import os
 import tempfile
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 # A png that has not arrived by then will not: a visible tab answers in well under a second, a hidden
 # one on Browser Use cloud never does. jpeg on the same hidden tab answers in a few seconds.
@@ -59,7 +61,7 @@ def _write_shot(data: bytes, path: str, fmt: str) -> None:
 
 def make_capture_screenshot(cdp: Callable[..., Any], current_tab: Callable[[], dict],
                             activate_hidden: Callable[[], bool] = lambda: False) -> Callable[..., str]:
-    """``activate_hidden()`` is true only on a browser no human watches (cloud): on the user's own or
+    """``activate_hidden()`` is true only on a cloud or Bot Desktop browser: on the user's own or
     connected Chrome, activating the agent's tab would switch the tab they are looking at. Every backend
     keeps the bounded png attempt and the jpeg fallback."""
     def capture_screenshot(path=None, full=False, max_dim=None):
@@ -95,7 +97,7 @@ def make_capture_screenshot(cdp: Callable[..., Any], current_tab: Callable[[], d
 def make_new_tab(new_tab: Callable[..., Any], cdp: Callable[..., Any],
                  activate: Callable[[], bool] = lambda: True) -> Callable[..., Any]:
     def new_tab_in_front(url="about:blank"):
-        """Open (or reuse a blank) tab, navigate to url, and bring it to the front on a cloud browser."""
+        """Open (or reuse a blank) tab, navigate to url, and bring it to the front on a cloud or Bot Desktop browser."""
         tid = new_tab(url)
         if tid and activate():
             try:
@@ -105,6 +107,34 @@ def make_new_tab(new_tab: Callable[..., Any], cdp: Callable[..., Any],
                 _log.warning("new_tab: Target.activateTarget failed, tab left in background: %s", e)
         return tid
     return new_tab_in_front
+
+
+def make_goto_url(goto_url: Callable[..., Any], new_tab: Callable[..., Any], cdp: Callable[..., Any],
+                  current_tab: Callable[[], dict]) -> tuple[Callable[..., Any], Callable[..., Any]]:
+    """``(goto_url, new_tab)`` where ``goto_url`` also brings its tab to the front. The harness's
+    ``new_tab(url)`` navigates through ``goto_url``: that call leaves the activation to ``make_new_tab``."""
+    in_new_tab = False
+
+    def goto_url_in_front(url):
+        """Navigate the current tab to url and bring it to the front."""
+        r = goto_url(url)
+        if not in_new_tab:
+            # Browser-level calls only: the page's own JS thread may be busy or behind a dialog mid-load.
+            try:
+                cdp("Target.activateTarget", targetId=current_tab()["targetId"])
+            except (RuntimeError, OSError, KeyError) as e:
+                _log.warning("goto_url: Target.activateTarget failed, tab left in background: %s", e)
+        return r
+
+    def new_tab_once(url="about:blank"):
+        nonlocal in_new_tab
+        in_new_tab = True
+        try:
+            return new_tab(url)
+        finally:
+            in_new_tab = False
+
+    return goto_url_in_front, new_tab_once
 
 
 def _is_harness_helper(fn: Any) -> bool:
@@ -117,6 +147,10 @@ def _is_harness_helper(fn: Any) -> bool:
 ACTIVATE_NEVER = "never"        # local, connected or real-profile Chrome: a human may be looking at it
 ACTIVATE_ALWAYS = "always"      # a cloud provider's session whose CDP endpoint Hermes itself resolved
 ACTIVATE_IF_CLOUD = "if-cloud"  # BU_AUTOSPAWN: the harness picks the browser (a listening local Chrome wins)
+# The bot's own screen, which people watch and can take over. ``browser.session.run_fenced`` refuses new calls
+# during a takeover but does not stop a running one, so the lease is read again right before each automatic
+# activation. A takeover between that read and Chrome acting on the command can still see one switch.
+ACTIVATE_BOT_DESKTOP = "bot-desktop"
 
 
 def _harness_daemon_is_cloud() -> bool:
@@ -130,38 +164,177 @@ def _harness_daemon_is_cloud() -> bool:
 def _activation_check(mode: str) -> Callable[[], bool]:
     if mode == ACTIVATE_IF_CLOUD:
         return _harness_daemon_is_cloud
-    return (lambda: True) if mode == ACTIVATE_ALWAYS else (lambda: False)
+    return (lambda: True) if mode in (ACTIVATE_ALWAYS, ACTIVATE_BOT_DESKTOP) else (lambda: False)
 
 
-def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
+CREATED_TARGETS_ENV = "HERMES_BROWSER_CREATED_TARGETS_FILE"
+
+
+def _record_target(log_path: str, tid: Any) -> None:
+    if isinstance(tid, str) and tid:
+        try:
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(f"{tid}\n")
+        except OSError:
+            pass
+
+
+def _owner_tabs(helpers: Any) -> tuple[Optional[str], set[str]] | None:
+    # The daemon publishes this atomically before replying. A taken user tab can be current
+    # but is never in created. A corrupt/unreadable snapshot is not an empty baseline.
+    try:
+        state = json.loads(helpers.ipc.state_path(helpers.NAME).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(state, dict):
+        return None
+    if helpers.OWNER not in state:
+        return None, set()
+    owner = state[helpers.OWNER]
+    if not isinstance(owner, dict):
+        return None
+    created, current = owner.get("created"), owner.get("current")
+    if not isinstance(created, list) or not all(isinstance(tid, str) for tid in created):
+        return None
+    if current is not None and not isinstance(current, str):
+        return None
+    return current, set(created)
+
+
+def _existing_pages(send: Callable[..., Any]) -> set[str] | None:
+    # A missing (or stale) owners file cannot prove a cold start. Snapshot live IDs
+    # under the allocation lock; a reused blank tab must never become a cleanup target.
+    try:
+        pages = send({"meta": "tabs"}).get("tabs")
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if not isinstance(pages, list) or not all(
+        isinstance(page, dict) and isinstance(page.get("targetId"), str) for page in pages
+    ):
+        return None
+    return {page["targetId"] for page in pages}
+
+
+def _track_new_tabs(helpers: Any, log_path: str) -> Callable[..., Any]:
+    # 0.1.16 allocates tabs inside the daemon, including on the first page command.
+    # Only attribute a creation in this request, never the owner's whole set of tabs.
+    from browser_harness import admin  # health: allow PLC0415 -- only the harness child needs admin; optional on older host Pythons
+
+    send = helpers._send
+    if not hasattr(helpers.ipc, "state_path"):  # older harness: creation goes through cdp
+        return send
+    owner_key = hashlib.sha256(helpers.OWNER.encode()).hexdigest()[:16]
+    lock_path = helpers.ipc.state_path(helpers.NAME).with_suffix(f".{owner_key}.creation.lock")
+
+    def tracked_send(req, *args, **kwargs):
+        meta = req.get("meta")
+        method = req.get("method")
+        implicit = meta in ("current_tab", "session") or (
+            isinstance(method, str) and not method.startswith("Target.") and not req.get("session_id"))
+        if meta != "new_tab" and not implicit:
+            return send(req, *args, **kwargs)
+
+        # Two tasks may share a daemon AND owner. Serialize cold allocation against new_tab
+        # across CLI processes using the harness's portable lock on a separate file.
+        lock = admin._spawn_lock(helpers.NAME)
+        lock.path = lock_path
+        with lock:
+            if lock.fd is None:
+                raise TimeoutError("Browser tab allocation busy; no request sent")
+            before = _existing_pages(send)
+            result = {}
+            try:
+                result = send(req, *args, **kwargs)
+                return result
+            finally:
+                # Even a failed screenshot or navigation can leave a new tab behind.
+                explicit = result.get("target_id") if meta == "new_tab" else None
+                if explicit and not req.get("reuse"):
+                    _record_target(log_path, explicit)
+                elif before is not None and (after := _owner_tabs(helpers)):
+                    tid = explicit or after[0]
+                    if isinstance(tid, str) and tid in after[1] and tid not in before:
+                        _record_target(log_path, tid)
+
+    return tracked_send
+
+
+def make_cdp(cdp: Callable[..., Any], log_path: str) -> Callable[..., Any]:
+    """Wrap ``cdp`` to append every ``Target.createTarget`` target ID to ``log_path``."""
+    def tracked_cdp(method, *args, **kwargs):
+        result = cdp(method, *args, **kwargs)
+        if method == "Target.createTarget" and isinstance(result, dict):
+            _record_target(log_path, result.get("targetId"))
+        return result
+    return tracked_cdp
+
+
+def _agent_has_screen(lease_path: Optional[str]) -> bool:
+    """``bots.desktop.lease._read`` for the harness interpreter, which cannot import it: no file means the agent
+    holds the screen; an unknown, unreadable or corrupt lease means a person may."""
+    if not lease_path:
+        return False
+    try:
+        with open(lease_path, encoding="utf-8-sig") as fh:
+            record = json.load(fh)
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return isinstance(record, dict) and record.get("holder") == "agent"
+
+
+def _yielding_cdp(cdp: Callable[..., Any], lease_path: Optional[str]) -> Callable[..., Any]:
+    """``cdp`` for the helpers' own calls: activates no tab once the agent has lost the screen."""
+    def yielding_cdp(method, **params):
+        if method == "Target.activateTarget" and not _agent_has_screen(lease_path):
+            return {}
+        return cdp(method, **params)
+    return yielding_cdp
+
+
+def install(helpers: Any, activate: str = ACTIVATE_NEVER, lease_path: Optional[str] = None) -> None:
     """Rebind the helpers on the ``browser_harness.helpers`` module before ``browser_harness.run`` star-imports
     them, so the agent's code, the harness's step tracer and recorder all see these. Activation is for
-    browsers no human is watching (cloud): there a background tab only costs throttling and blank
-    screenshots, so new tabs and hidden tabs being captured are brought to the front; on a user's own
-    Chrome the harness deliberately leaves the visible tab alone. ``activate`` is an ``ACTIVATE_*`` mode."""
+    browsers no human is watching (cloud), where a background tab only costs throttling and blank
+    screenshots, and for the Bot Desktop, where it hides the agent's work behind a blank tab: new tabs and
+    hidden tabs being captured are brought to the front, on the Bot Desktop navigated tabs too. On a user's own
+    Chrome the harness deliberately leaves the visible tab alone. ``activate`` is an ``ACTIVATE_*`` mode;
+    ``lease_path`` is the lease ``ACTIVATE_BOT_DESKTOP`` obeys."""
+    log_path = os.environ.get(CREATED_TARGETS_ENV, "")
+    if log_path and callable(getattr(helpers, "cdp", None)):
+        helpers.cdp = make_cdp(helpers.cdp, log_path)
+        if callable(getattr(helpers, "_send", None)):
+            helpers._send = _track_new_tabs(helpers, log_path)
     check = _activation_check(activate)
+    # The agent's own raw cdp() calls stay as they are.
+    cdp = _yielding_cdp(helpers.cdp, lease_path) if activate == ACTIVATE_BOT_DESKTOP else helpers.cdp
     if _is_harness_helper(helpers.capture_screenshot):
-        helpers.capture_screenshot = make_capture_screenshot(helpers.cdp, helpers.current_tab,
-                                                             activate_hidden=check)
-    if activate != ACTIVATE_NEVER and _is_harness_helper(helpers.new_tab):
-        helpers.new_tab = make_new_tab(helpers.new_tab, helpers.cdp, activate=check)
+        helpers.capture_screenshot = make_capture_screenshot(cdp, helpers.current_tab, activate_hidden=check)
+    new_tab = helpers.new_tab
+    wrap_new_tab = activate != ACTIVATE_NEVER and _is_harness_helper(new_tab)
+    if activate == ACTIVATE_BOT_DESKTOP and _is_harness_helper(helpers.goto_url):
+        helpers.goto_url, new_tab = make_goto_url(helpers.goto_url, new_tab, cdp, helpers.current_tab)
+    if wrap_new_tab:
+        helpers.new_tab = make_new_tab(new_tab, cdp, activate=check)
 
 
 _HARNESS_MODULE_ARGS = ["-m", "browser_harness.run"]
-_LAUNCHER = """\
-import importlib.util, runpy
-spec = importlib.util.spec_from_file_location('hermes_browser_use_shot', {path!r})
-shot = importlib.util.module_from_spec(spec); spec.loader.exec_module(shot)
-import browser_harness.helpers
-shot.install(browser_harness.helpers, activate={activate!r})
-runpy.run_module('browser_harness.run', run_name='__main__', alter_sys=True)
-"""
 
 
-def harness_command(cmd: list[str], activate: str) -> list[str]:
+def harness_command(cmd: list[str], activate: str, pins: Optional[dict[str, Optional[str]]] = None) -> list[str]:
     """``python -m browser_harness.run`` as a launcher that installs these helpers first. The model's code
     still arrives untouched on stdin (no preamble shifting its traceback line numbers). This file is loaded
-    by path: the harness interpreter has no Hermes checkout on sys.path."""
+    by path: the harness interpreter has no Hermes checkout on sys.path. ``pins`` (``WorkspaceSnapshot.digests()``)
+    are the workspace files a person approved: the harness and the daemon it starts then load exactly those bytes
+    or do not run (``browser/harness_launcher.py``)."""
     if cmd[1:] != _HARNESS_MODULE_ARGS:
         return cmd
-    return [cmd[0], "-c", _LAUNCHER.format(path=os.path.abspath(__file__), activate=activate)]
+    # health: allow PLC0415 -- this file also loads inside the harness interpreter, which has no Hermes to import
+    from browser import harness_launcher
+    lease_path = None
+    if activate == ACTIVATE_BOT_DESKTOP:
+        # health: allow PLC0415 -- only the parent process has Hermes to import
+        from bots.desktop import lease
+        lease_path = os.path.abspath(lease._path(None))  # the calling profile's; the harness may run in another cwd
+    return [cmd[0], "-c", harness_launcher.bootstrap("run", os.path.abspath(__file__), activate, pins, lease_path)]

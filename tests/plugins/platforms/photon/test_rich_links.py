@@ -7,7 +7,6 @@ that content type.
 """
 from __future__ import annotations
 
-import base64
 from typing import Any, Dict, List, Tuple
 
 import pytest
@@ -205,35 +204,3 @@ async def test_inbound_richlink_dispatches_url_text(
     assert captured[0].text == _URL
     assert captured[0].message_type == MessageType.TEXT
     assert captured[0].raw_message["content"] == {"type": "richlink", "url": _URL}
-
-
-_PNG_1X1_B64 = (
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYPhf"
-    "DwAChwGA60e6kgAAAABJRU5ErkJggg=="
-)
-
-
-def _preview_attachment(
-    name: str = "preview.pluginPayloadAttachment",
-    mime_type: str = "image/png",
-) -> dict[str, Any]:
-    raw = base64.b64decode(_PNG_1X1_B64)
-    return {
-        "type": "attachment",
-        "name": name,
-        "mimeType": mime_type,
-        "size": len(raw),
-        "data": _PNG_1X1_B64,
-        "encoding": "base64",
-    }
-
-
-def _preview_attachment_by_id(
-    attachment_id: str = "doc_123.pluginPayloadAttachment",
-) -> dict[str, Any]:
-    payload = _preview_attachment(name="")
-    payload["id"] = attachment_id
-    payload["name"] = None
-    return payload
-
-

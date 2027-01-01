@@ -78,7 +78,8 @@ def test_update_step_survives_pipe_leak_flood_and_live_child_stall(
 
     *stall* -- a step that immediately starts a descendant, emits one progress
     line, and then remains alive and silent. A suspended start must prevent that
-    first descendant from predating cancellation-job assignment. The private job
+    first descendant from predating cancellation-job assignment. Both processes
+    block on kernel waits, so incidental PowerShell CPU cannot count as progress. The private job
     must then terminate the whole tree with timeout sentinel (124), preserve
     output, and report quiescence only after both processes are gone. This is the
     invariant that permits retry.

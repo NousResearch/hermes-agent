@@ -46,9 +46,9 @@ def deferred_tool():
 
 def _bridge_skipping_wrapper_policy(**extra):
     """Invoke *TOOL* the way the agent loop invokes ``tool_call``: wrapper policy already fired."""
-    import model_tools
+    from tools import calls as call_path
 
-    return model_tools.handle_function_call(
+    return call_path.handle_function_call(
         "tool_call",
         {"name": TOOL, "arguments": {"document_id": "abc"}},
         enabled_toolsets=[TOOLSET],

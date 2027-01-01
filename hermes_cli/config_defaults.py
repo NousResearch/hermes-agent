@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- one new config key and its user-facing comment in the defaults table
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -1844,6 +1845,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Max triage tasks decomposed per tick, bounding the aux-LLM burst from a bulk load. Excess
         # defers to the next tick.
         "auto_decompose_per_tick": 3,
+        # Run Hermes's native post-turn background review (memory + skill improvement) on this
+        # profile's Kanban worker turns, and let the one-shot worker wait for it before exiting.
+        # Off by default: stock Kanban workers skip the review. Set per profile.
+        "background_review": False,
         # Running tasks with no heartbeat (last_heartbeat_at) for this many seconds are reclaimed to
         # ready on the next tick; a still-running local worker is terminated first. 0 = off.
         "dispatch_stale_timeout_seconds": 14400,

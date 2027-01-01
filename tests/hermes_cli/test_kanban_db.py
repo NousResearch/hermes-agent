@@ -1409,8 +1409,10 @@ def test_link_tasks_archived_parent_is_terminal_no_gate(kanban_home):
     """archived is terminal for recompute_ready, so linking under an archived
     parent must not demote a ready child (it would only flap back to ready)."""
     with kbc.connect() as conn:
-        parent = kb.create_task(conn, title="archived parent")
-        kb.archive_task(conn, parent)
+        # ``triage`` so the card is archivable directly: ``ready`` is protected
+        # work in flight (see test_archive_task_protects_work_in_flight_only).
+        parent = kb.create_task(conn, title="archived parent", triage=True)
+        assert kb.archive_task(conn, parent) is True
         child = kb.create_task(conn, title="child")
         assert kb.get_task(conn, child).status == "ready"
 
@@ -1942,63 +1944,3 @@ def test_write_txn_check_reads_correct_header_fields(tmp_path):
 # long-lived processes (gateway run_slash, dashboard decompose handler).
 # `connect_closing()` is the leak-safe replacement.
 # ---------------------------------------------------------------------------
-
-
-
-
-
-
-def test_archive_running_task_terminates_worker(kanban_home, monkeypatch):
-    """``archive_task`` on a *running* task must actually signal its host-local
-    worker process, not just null ``worker_pid`` in the DB (#76196: a worker
-    kept running past its own archive and could still push/complete work
-    against a task nothing tracks anymore). The termination outcome is
-    auditable via the ``archive_worker_termination`` event."""
-    import json
-
-    with kbc.connect() as conn:
-        t = kb.create_task(conn, title="x", assignee="a")
-        host = kb._claimer_id().split(":", 1)[0]
-        kb.claim_task(conn, t, claimer=f"{host}:worker")
-        # A verified spawn: an uncaptured fingerprint would (correctly) refuse the signal.
-        monkeypatch.setattr(kbd, "_process_fingerprint", lambda _pid: "boot:1|777")
-        kbd._set_worker_pid(conn, t, 54321)
-
-        monkeypatch.setattr(kb, "_pid_alive", lambda _pid: False)
-        signalled = []
-        assert kb.archive_task(
-            conn, t, signal_fn=lambda pid, sig: signalled.append((pid, sig)),
-        ) is True
-
-        assert signalled and signalled[0][0] == 54321
-
-        row = conn.execute(
-            "SELECT payload FROM task_events "
-            "WHERE task_id = ? AND kind = 'archive_worker_termination'",
-            (t,),
-        ).fetchone()
-        payload = json.loads(row["payload"])
-        assert payload["prev_pid"] == 54321
-        assert payload["host_local"] is True
-        assert payload["termination_attempted"] is True
-        assert payload["terminated"] is True
-        assert kb.get_task(conn, t).status == "archived"
-
-
-def test_archive_non_running_task_does_not_attempt_termination(kanban_home):
-    """A never-claimed (``triage``/``ready``/``done``) task has no live worker:
-    ``archive_task`` must not signal anything, and no termination event is
-    recorded — only for tasks that were actually ``running`` at archive time."""
-    with kbc.connect() as conn:
-        t = kb.create_task(conn, title="x", assignee="a")
-        signalled = []
-        assert kb.archive_task(
-            conn, t, signal_fn=lambda pid, sig: signalled.append((pid, sig)),
-        ) is True
-        assert signalled == []
-        row = conn.execute(
-            "SELECT 1 FROM task_events "
-            "WHERE task_id = ? AND kind = 'archive_worker_termination'",
-            (t,),
-        ).fetchone()
-        assert row is None

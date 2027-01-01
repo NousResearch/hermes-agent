@@ -38,7 +38,8 @@ def home(tmp_path, monkeypatch):
 
 
 def _enable(home, *names):
-    (home / "config.yaml").write_text(json.dumps({"plugins": {"enabled": list(names)}}))
+    (home / "config.yaml").write_text(json.dumps(
+        {"plugins": {"enabled": list(names), "disabled": ["kanban"]}}))  # bundled hooks would add callbacks
 
 
 def _verdicts():

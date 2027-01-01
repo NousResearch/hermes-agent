@@ -103,7 +103,10 @@ class TwoRoleModel:
         impl_no = sum(1 for a in self.attempts if a.role == "impl")
         if impl_no <= self.rate_limited_attempts:
             return Error(status=429, message="Rate limit exceeded: quota for this key", retry_after=0)
-        return ToolCall("kanban_request_review", {"summary": "implementation ready for review"})
+        # Named: the board refuses a reviewer-less first handoff that would leave the implementer
+        # reviewing its own work.
+        return ToolCall("kanban_request_review", {"summary": "implementation ready for review",
+                                                  "reviewer": "default"})
 
     def by_role(self, role: str) -> list[Attempt]:
         return [a for a in self.attempts if a.role == role]

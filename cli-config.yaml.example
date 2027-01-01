@@ -432,6 +432,8 @@ model:
 # Disable this only when every review is performed manually from the dashboard.
 kanban:
   review_dispatch: true
+  # Run the post-turn memory/skill review after this profile's Kanban worker turns.
+  # background_review: false
 
 # =============================================================================
 # Terminal Tool Configuration

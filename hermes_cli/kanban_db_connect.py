@@ -913,6 +913,10 @@ _LATER_TASK_COLUMNS = (
     ("worker_started_at", "worker_started_at INTEGER"),
     # Wake deadline (epoch) of a ``scheduled`` park; NULL = woken only by unblock.
     ("scheduled_until", "scheduled_until INTEGER"),
+    # Optional review gate: profile every implementation run must hand off to.
+    ("required_reviewer", "required_reviewer TEXT"),
+    # Review policy: optional | required | disabled (NULL = legacy; read via Task.from_row).
+    ("review_policy", "review_policy TEXT"),
 )
 
 _NOTIFY_SUB_COLUMNS = (

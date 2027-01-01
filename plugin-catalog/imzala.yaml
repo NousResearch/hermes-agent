@@ -1,0 +1,19 @@
+name: imzala
+title: "imzala.net: Turkish legal, tax & accounting"
+repo: https://github.com/asimokat/imzala-eklenti
+sha: 431dfd8472561f94e6de14fee457013a7c593b6f
+subdir: hermes/imzala
+version: "1.5.0"
+description: "Unified Turkish legal research and tax/accounting plugin combining imzala.net and imzala Mali Müşavir in one listing with two separate skill groups and two hosted MCP servers, operated by Kütahya Arabuluculuk Merkezi Anonim Şirketi (Kütahya, Türkiye; MERSİS 0607075366400001; imza@imzala.net). Legal group (server `imzala`, https://mcp.imzala.net/mcp, 15 `hukuk-*` skills): 11.7M Turkish court and regulatory board decisions, legislation, Official Gazette, TÜRKPATENT bulletins, procedural deadlines, legal calculators, contract review, KVKK, corporate/M&A, and pleading/UDF helpers. Tax & accounting group (server `imzala-musavir`, https://mcp.imzala.net/musavir/mcp, 6 `musavir-*` skills): 18,000+ GİB tax rulings, Council of State tax case law, receipt/invoice checks, VAT (191-391) and current account (120-320) reconciliation, trial balance anomalies, GİB tax calendar, payroll/SSI incentives, and tax portal guides. Plus one shared `get-started` skill (22 skills total). Every skill requires explicit selection of imzala (or imzala Mali Müşavir) or continuing a task where the user already chose it; no blanket Turkish-law routing rule, no web-search restriction, no mandatory branding calls, and no chat API key prompts. Sign in and enable/disable each group separately with `hermes mcp login imzala` and `hermes mcp login imzala-musavir` (OAuth 2.1 + PKCE, DCR; Hermes 1.0.0+ required for portable `mcp.json` login). Agent Plugins v1 package (plugin.json + mcp.json + skills/); `mcp.json` carries only `type` and `url` per server, and `plugin.json` marks both servers `trust: untrusted` so Hermes asks before non-read-only calls (`arastirma_baslat`). Disclosure: every tool call, including client documents, invoices, trial balances, and payroll figures sent for checking or calculation, goes to mcp.imzala.net. Three optional offline Python helpers (`md2udf.py`, `docx_redline.py`) use stdlib only and open no network connection. Deep research (`arastirma_baslat`) is not read-only: each call uses 10 monthly quota units (not refunded if incomplete; daily plan caps apply), sends the question and retrieved decisions to Google Gemini (`generativelanguage.googleapis.com`, US), and records the first 300 characters in a job record with no automatic deletion schedule (request deletion at imza@imzala.net). Search query text is not logged; usage logs are purged after 90 days; paid-period quota counters and billing/refund records are kept for 3 years. Paid service with a 14-day free trial (30 days on the CPA track); verification tools do not use quota. Reference information, not legal or tax advice. Both tool sets (27 tools per endpoint, 26 read-only plus `arastirma_baslat`) are served at runtime and are not covered by the pinned sha."
+maintainer: asimokat
+tier: community
+category: tools
+docs_url: https://imzala.net/yapay-zeka
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

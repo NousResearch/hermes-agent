@@ -186,12 +186,12 @@ def _serialized_length_for_budget(value: Any) -> int:
         return len(str(value))
 
 
-def _reasoning_details_text_chars(value: Any) -> int:
-    """Thinking-text chars inside a ``reasoning_details`` envelope (never the signed/base64 envelope blobs)."""
+def _reasoning_details_text_chars(value: Any, measure: Callable[[str], int] = len) -> int:
+    """Measure thinking text (chars by default) inside ``reasoning_details``, never signed/base64 blobs."""
     total = 0
     for part in value if isinstance(value, list) else [value]:
         texts = [part.get(key) for key in ("thinking", "text", "summary")] if isinstance(part, dict) else [part]
-        total += sum(len(text) for text in texts if isinstance(text, str))
+        total += sum(measure(text) for text in texts if isinstance(text, str))
     return total
 
 
@@ -203,12 +203,11 @@ def _estimate_msg_budget_tokens(msg: dict, charge_stale_thinking: bool = True) -
     sidecar, content = msg.get("api_content"), msg.get("content") or ""
     if isinstance(sidecar, str) and sidecar and msg.get("role") in ("user", "assistant") and isinstance(content, str):
         content = sidecar
-    text_tokens = (
+    tokens = 10 + (
         estimate_tokens_rough(content)
         if isinstance(content, str)
         else _content_length_for_budget(content) // _CHARS_PER_TOKEN
     )
-    tokens = text_tokens + 10
     tokens += sum(estimate_tokens_rough(str(tc)) for tc in msg.get("tool_calls") or [] if isinstance(tc, dict))
     for key in _ALWAYS_REPLAYED_BUDGET_KEYS:
         tokens += _serialized_length_for_budget(strip_opaque_replay_items(msg.get(key))) // _CHARS_PER_TOKEN
@@ -218,9 +217,10 @@ def _estimate_msg_budget_tokens(msg: dict, charge_stale_thinking: bool = True) -
     thinking = msg.get("reasoning_content")
     restates_reasoning = isinstance(thinking, str) and bool(thinking.strip())
     for key in ("reasoning_content",) if restates_reasoning else _NEWEST_TURN_ONLY_BUDGET_KEYS:
-        tokens += _serialized_length_for_budget(msg.get(key)) // _CHARS_PER_TOKEN
+        value = msg.get(key)
+        tokens += estimate_tokens_rough(value) if isinstance(value, str) else _serialized_length_for_budget(value) // _CHARS_PER_TOKEN
     if not (msg.get("reasoning") or msg.get("reasoning_content")):
-        tokens += _reasoning_details_text_chars(msg.get("reasoning_details")) // _CHARS_PER_TOKEN
+        tokens += _reasoning_details_text_chars(msg.get("reasoning_details"), measure=estimate_tokens_rough)
     return tokens
 
 

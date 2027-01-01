@@ -1,5 +1,7 @@
 from unittest.mock import patch
 
+import pytest
+
 from agent.compaction.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
 from agent.model_metadata import (
     _is_cjk_token_dense_char,
@@ -16,6 +18,32 @@ def test_message_estimate_counts_korean_content_as_token_dense():
     assert estimate_messages_tokens_rough(messages) >= 1000
 
 
+
+
+@pytest.mark.parametrize("key", ["reasoning", "reasoning_content", "reasoning_details"])
+def test_tail_prices_replayed_thinking_like_message_text(key):
+    text = "先检查上下文，再调用工具。Tool result: 成功" * 100
+    base = {"role": "assistant", "content": "ok"}
+    value = [{"thinking": text, "signature": "s" * 4000}] if key == "reasoning_details" else text
+    message = {**base, key: value}
+
+    plain = _estimate_msg_budget_tokens(base)
+    assert _estimate_msg_budget_tokens(message) - plain == estimate_tokens_rough(text)
+    assert _estimate_msg_budget_tokens(message, charge_stale_thinking=False) == plain
+
+
+def test_tail_does_not_double_charge_reasoning_aliases():
+    text = "先检查上下文，再调用工具。" * 100
+    base = {"role": "assistant", "content": "ok"}
+    message = {
+        **base,
+        "reasoning": text,
+        "reasoning_content": text,
+        "reasoning_details": [{"thinking": text, "signature": "s" * 4000}],
+    }
+    plain = _estimate_msg_budget_tokens(base)
+    assert _estimate_msg_budget_tokens(message) - plain == estimate_tokens_rough(text)
+    assert _estimate_msg_budget_tokens(message, charge_stale_thinking=False) == plain
 
 
 def test_cjk_tail_does_not_expand_to_english_char_budget():

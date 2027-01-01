@@ -4279,7 +4279,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
                 event=event) or "")
             await self._run_processing_hook(
                 "on_processing_complete", event,
-                ProcessingOutcome.SUCCESS if processing_ok else ProcessingOutcome.FAILURE)
+                ProcessingOutcome.for_delivery(event, processing_ok))
             await self._flush_text_debounce_now(session_key)
             if session_key in self._pending_messages:
                 pending_event = self._pending_messages[session_key]

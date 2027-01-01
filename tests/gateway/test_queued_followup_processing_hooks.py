@@ -203,6 +203,35 @@ async def test_queued_followup_fires_processing_hooks(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_shutdown_cancels_only_the_queued_turn(monkeypatch, tmp_path):
+    class StoppedAgent(_TwoTurnAgent):
+        calls = []
+
+        def run_conversation(self, message, **kwargs):
+            result = super().run_conversation(message, **kwargs)
+            if message == "follow-up":
+                result.update(final_response="", interrupted=True,
+                              turn_exit_reason="interrupted_during_api_call(gateway_shutdown)")
+            return result
+
+    _install_fake_agent(monkeypatch, tmp_path, StoppedAgent)
+    adapter = HookRecordingAdapter()
+    runner = _make_runner(adapter)
+    queued = MessageEvent(text="follow-up", source=_source(), message_id="queued")
+    adapter._pending_messages[SESSION_KEY] = queued
+    result = await runner._run_agent(message="first", context_prompt="", history=[], source=_source(),
+                                     session_id="queue-shutdown", session_key=SESSION_KEY)
+
+    assert adapter.completed == [("queued", ProcessingOutcome.CANCELLED)]
+    assert queued.interrupt_issuer == "gateway_shutdown"
+
+    from gateway.platforms.event import record_turn_outcome
+    opener = MessageEvent(text="first", source=_source())
+    assert record_turn_outcome(opener, result) is ProcessingOutcome.SUCCESS
+    assert opener.interrupt_issuer is None
+
+
+@pytest.mark.asyncio
 async def test_queued_followup_failure_completes_the_hook(monkeypatch, tmp_path):
     """A follow-up turn that blows up still closes its hook, so a platform
     never strands a 'still working' marker on the user's message."""

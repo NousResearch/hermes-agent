@@ -28,7 +28,7 @@ from gateway.bot_peer_notices import ProxyStreamEnding, automatic_notices_allowe
 from gateway.config import Platform
 from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
-from gateway.platforms.event import MessageEvent, abandon_processing, closing_turn
+from gateway.platforms.event import MessageEvent, abandon_processing, closing_turn, record_turn_outcome
 from gateway.run_turn_followup_ack import _cancel_abandoned_tasks, _close_superseded_followup, _followup_cancel_outcome, _run_followup_processing_hook
 from gateway.run_turn_deferred_followup import defers_to_admission, finish_without_recursion
 from gateway.platforms.helpers import hash_for_log, typing_metadata_for_turn
@@ -187,8 +187,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             )
             _turn_seconds = time.monotonic() - _turn_started_monotonic
             mark_worker_returned()  # only post-turn work is left: a Stop or steer now reaches no agent
-            # A queued (/queue) chain answered the LAST message of the chain: the outer final send (bracketed
-            # against this event) is ledgered under that message's id, and only if that turn's reply is public.
+            record_turn_outcome(event, agent_result)
+            # Ledger a queued chain's final send under its last message id, only for public replies.
             if isinstance(agent_result, dict):
                 _terminal_inbound = agent_result.get("queued_terminal_inbound_id")
                 if _terminal_inbound:
@@ -1649,7 +1649,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 _hook_adapter, _turn_event, "on_processing_complete", ProcessingOutcome.FAILURE)
             raise
         await _run_followup_processing_hook(
-            _hook_adapter, _turn_event, "on_processing_complete", ProcessingOutcome.SUCCESS)
+            _hook_adapter, _turn_event, "on_processing_complete", record_turn_outcome(_turn_event, followup_result))
         merged = _preserve_queued_followup_history_offset(result, followup_result)
         # The TERMINAL turn owns the ledger identity of the outer final send (bracketed against the chain's
         # first event): else an identical-text terminal reply marks a refused first reply delivered and it is

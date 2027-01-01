@@ -165,6 +165,8 @@ def _hand_back_delivery_choice(event, adopter):
     """The turn decided how its reply goes out on the restored copy it ran (a Grok Voice hand-off
     the voice model already spoke: ``run_turn_persistence``); the waiting adapter sends from its
     own event, so that choice moves to it, or the answer posts to the text channel as well."""
+    # The completion hook runs on the original event even for an empty interrupted reply.
+    adopter.interrupt_issuer = event.interrupt_issuer
     if event.voice_reply_consumed:
         adopter.voice_reply_consumed = True
         adopter.voice_text_mirror = event.voice_text_mirror

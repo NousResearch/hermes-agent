@@ -164,3 +164,42 @@ async def test_rewritten_busy_followup_preserves_processing_hooks(monkeypatch):
     await _wait_for(lambda: 'reply to rewritten two' in adapter.sent and not adapter._background_tasks, 15)
     assert [h for h in adapter.hooks if h[0] == 'm2'] == [
         ('m2', 'start'), ('m2', 'complete', ProcessingOutcome.SUCCESS)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason, shutdown", [
+    ("interrupted_during_api_call(gateway_shutdown)", True),
+    ("interrupted_by_system(gateway_shutdown)", True),
+    ("interrupted_by_user", False),
+    (None, False),
+])
+async def test_shutdown_reaches_the_waiting_adapter_after_admission(monkeypatch, reason, shutdown):
+    """The runner executes a restored event. The adapter closes the original one."""
+    from unittest.mock import AsyncMock
+
+    from gateway.config import GatewayConfig, Platform
+    from gateway.platforms.event import MessageEvent, ProcessingOutcome
+    from gateway.run import GatewayRunner
+    from gateway.session_authority import initialize_session_authority
+
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "fixture-user")
+    monkeypatch.setenv("TELEGRAM_HOME_CHANNEL", "busy-chat")
+    runner = GatewayRunner(GatewayConfig())
+    adapter = HookAdapter()
+    adapter.gateway_runner = runner
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    await initialize_session_authority(runner, profile_id="default", instance_id="owner")
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id="busy-chat", chat_type="dm", user_id="fixture-user")
+    event = MessageEvent(text="hello", source=source, message_id="m1", reply_expected=False)
+    runner._run_agent = AsyncMock(return_value={
+        "final_response": "" if reason else "[SILENT]", "interrupted": bool(reason),
+        "turn_exit_reason": reason, "messages": [], "api_calls": 1, "tools": [],
+    })
+
+    await adapter.handle_message(event)
+    await _wait_for(lambda: len(adapter.hooks) >= 2)
+    expected = ProcessingOutcome.CANCELLED if shutdown else ProcessingOutcome.SUCCESS
+    assert adapter.hooks == [("m1", "start"), ("m1", "complete", expected)]
+    assert getattr(event, "interrupt_issuer", None) == ("gateway_shutdown" if shutdown else None)
+    assert not adapter.sent

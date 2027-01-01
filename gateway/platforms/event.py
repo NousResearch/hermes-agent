@@ -118,6 +118,24 @@ class ProcessingOutcome(Enum):
     FAILURE = "failure"
     CANCELLED = "cancelled"
 
+    @classmethod
+    def for_delivery(cls, event: "MessageEvent", succeeded: bool) -> "ProcessingOutcome":
+        if not succeeded:
+            return cls.FAILURE
+        return cls.CANCELLED if getattr(event, "interrupt_issuer", None) else cls.SUCCESS
+
+
+def record_turn_outcome(event: "MessageEvent", result: dict) -> ProcessingOutcome:
+    """Only the last event in a drained chain owns its returned interruption (#147483)."""
+    shutdown = (
+        isinstance(result, dict) and "queued_terminal_inbound_id" not in result
+        and result.get("interrupted") and result.get("turn_exit_reason") in (
+            "interrupted_during_api_call(gateway_shutdown)", "interrupted_by_system(gateway_shutdown)",
+        )
+    )
+    event.interrupt_issuer = "gateway_shutdown" if shutdown else None
+    return ProcessingOutcome.for_delivery(event, True)
+
 
 @dataclass
 class MessageEvent:
@@ -273,6 +291,9 @@ class MessageEvent:
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
     _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
+
+    # Available to on_processing_complete even when shutdown left no reply text.
+    interrupt_issuer: Optional[str] = field(default=None, init=False, repr=False, compare=False)
 
     def set_turn_origin(self, origin: Any) -> None:
         """Name the Hermes producer of this event's input; any value outside ``TURN_ORIGINS`` is none."""

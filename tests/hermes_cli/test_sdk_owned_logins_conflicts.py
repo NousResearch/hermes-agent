@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 import hermes_yaml as yaml
+import providers
 from agent.credential_pool import load_pool
 from agent.runtime_scope import bind_state, scope_for_profile
 from hermes_cli.auth_constants import AUTH_LOCK_TIMEOUT_SECONDS
@@ -69,7 +70,9 @@ def test_a_leftover_folder_that_publishes_the_name_still_blocks_it(
 @_both_modes(("acme",))
 @pytest.mark.parametrize("live", [False, True], ids=["cold", "live"])
 @pytest.mark.parametrize("state", ["broken", "disabled", "edited"])
-def test_a_leftover_folder_hermes_did_not_load_blocks_the_name_and_says_so(homes: Homes, state: str, live: bool) -> None:
+def test_a_leftover_folder_hermes_did_not_load_blocks_the_name_and_says_so(
+    homes: Homes, monkeypatch: pytest.MonkeyPatch, state: str, live: bool,
+) -> None:
     code = _package("old-plan")
     if state == "disabled":
         config = yaml.safe_load((homes.root / "config.yaml").read_text())
@@ -80,12 +83,18 @@ def test_a_leftover_folder_hermes_did_not_load_blocks_the_name_and_says_so(homes
     if state == "disabled":
         (twin / "plugin.yaml").write_text("name: leftover\nkind: model-provider\n")
         _refresh_plugins(homes.root)
-    elif state == "edited":
+    refusals = ["model-providers/acme.*not loaded"]
+    if state == "edited":
         assert homes.call("logins") == []
-        (twin / "__init__.py").write_text(_package("acme-plan"))  # not loaded before the next refresh
-    for call, args in (("logins", ()), ("remove", ("old",)), ("sign_out", ("old", "no"))):
-        with pytest.raises(PermissionError, match="model-providers/acme.*not loaded"):
-            homes.call(call, *args)
+        # No periodic check of the folders: the edit is loaded by the refresh below, however slow the calls are.
+        monkeypatch.setattr(providers, "_PLUGIN_DIR_STAMP_TTL_SECONDS", float("inf"))
+        (twin / "__init__.py").write_text(_package("acme-plan"))
+        refusals.append("also used by another package")
+    for refusal in refusals:
+        for call, args in (("logins", ()), ("remove", ("old",)), ("sign_out", ("old", "no"))):
+            with pytest.raises(PermissionError, match=refusal):
+                homes.call(call, *args)
+        _refresh_plugins(homes.root)
     shutil.rmtree(twin)
     _refresh_plugins(homes.root)
     assert homes.call("logins") == []

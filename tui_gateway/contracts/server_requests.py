@@ -381,6 +381,18 @@ class PreviewVaultOperation(Params):
     expression: str | None = None
 
 
+class PreviewUploadFile(Params):
+    path: str
+    sha256: str
+
+
+class PreviewUpload(Params):
+    """What ``tools/preview_upload.py`` decided on: these bytes, to this site."""
+
+    files: list[PreviewUploadFile]
+    origin: str
+
+
 class PreviewActRequestParams(ServerRequestParams):
     """``tools/drive_preview_tool.py`` and ``tools/annotate_preview_tool.py`` field sets."""
 
@@ -395,6 +407,7 @@ class PreviewActRequestParams(ServerRequestParams):
     amount: int | None = None
     max: int | None = None
     allow_shortcut: bool | None = None
+    upload: PreviewUpload | None = None
     #: A group-chat member's action, as in ``ReadRangeRequestParams``.
     room_id: str | None = None
     profile: str | None = None

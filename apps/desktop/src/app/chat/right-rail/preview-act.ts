@@ -220,6 +220,14 @@ const preamble = () => `  var w = window;
     });
   };`
 
+/** Find the element and leave it in the holder, where the main process takes it from. */
+function buildUploadTargetScript(action: PreviewActAction): string {
+  return `(function () {
+${preamble()}
+  return JSON.stringify(act(${JSON.stringify(action)}));
+})()`
+}
+
 /** Bring the target on screen, mark it, and report where it came to rest. */
 function buildLocateScript(action: PreviewActAction, focus: boolean): string {
   const locate = { focus, kind: 'locate', ref: action.ref, selector: action.selector }
@@ -1212,6 +1220,13 @@ export async function actOnActivePreview(
   }
 
   run.until = Date.now() + ACT_TIMEOUT_MS
+  run.upload =
+    runner.upload &&
+    (request => {
+      requireAccess()
+
+      return runner.upload!(request)
+    })
 
   const page = activePreviewInput(owner)
 
@@ -1309,6 +1324,10 @@ async function actWithChannels(
     return trip.kind === 'answered' ? trip.result : { error: UNCONFIRMED, success: false }
   }
 
+  if (typed.kind === 'upload') {
+    return upload(run, typed, documentNow)
+  }
+
   if (input && DRIVEN.indexOf(typed.kind) !== -1) {
     return driveAction(run, input, typed, takeFocus, documentNow, signal)
   }
@@ -1322,6 +1341,46 @@ async function actWithChannels(
   }
 
   return typed.kind === 'elements' ? lookOver(run, typed, documentNow) : runScripted(run, typed, documentNow)
+}
+
+/** Say where the files would go, or put the approved ones there. The act engine finds the element and leaves it
+ *  in the holder; the main process gives the files to it, so nothing is focused and no file dialog opens. */
+async function upload(
+  run: PreviewScriptRunner,
+  { ref, selector, upload: request }: PreviewActAction,
+  documentNow: DocumentNow
+): Promise<PreviewActResult> {
+  if (!run.upload) {
+    return {
+      error: 'Uploading files needs a newer Hermes desktop app, and does not work in a browser.',
+      success: false
+    }
+  }
+
+  const trip = await runJson(run, buildUploadTargetScript({ kind: 'locate', ref, selector }))
+
+  if (trip.kind !== 'answered') {
+    return { error: trip.kind === 'failed' ? trip.error : UNANSWERED, success: false }
+  }
+
+  const { error, success, title, url } = trip.result
+
+  if (!success || !request) {
+    return { error, success, title, url }
+  }
+
+  const sent = await run.upload(request)
+
+  if (sent.error) {
+    return { error: sent.error, success: false, url }
+  }
+
+  await waitMs(SETTLE_MS)
+  run.until = Date.now() + ACT_TIMEOUT_MS
+  const acted = `gave the page ${request.files.length === 1 ? '1 file' : `${request.files.length} files`}`
+  const seen = await lookOver(run, { kind: 'elements' }, documentNow)
+
+  return seen.success ? { ...seen, acted } : { acted, note: seen.error, success: true, url }
 }
 
 /** List what is on the page. Nothing is done to it, so a page that took its

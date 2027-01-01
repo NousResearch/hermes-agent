@@ -1,0 +1,6 @@
+{
+  "name": "preview-upload-native-fixture",
+  "private": true,
+  "type": "module",
+  "main": "../preview-upload-native.test.mjs"
+}

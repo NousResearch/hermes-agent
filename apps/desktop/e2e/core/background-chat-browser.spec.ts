@@ -6,6 +6,7 @@
  * local server, so a tool that merely reports success cannot pass.
  */
 
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -38,6 +39,8 @@ interface Archive {
   close: () => Promise<void>
   /** Trusted clicks the page received, in order. */
   clicks: string[]
+  /** Files the page was given and sent on, in order. */
+  files: { name: string; sha256: string }[]
   /** Times the page itself was fetched. */
   loads: () => number
   /** What the page's field held after its last input event. */
@@ -47,6 +50,7 @@ interface Archive {
 
 function startArchive(): Promise<Archive> {
   const clicks: string[] = []
+  const files: Archive['files'] = []
   let loads = 0
   let typed = ''
 
@@ -67,15 +71,32 @@ function startArchive(): Promise<Archive> {
       return
     }
 
+    if (url.pathname === '/file') {
+      const hash = createHash('sha256')
+      req.on('data', chunk => hash.update(chunk))
+      req.on('end', () => {
+        files.push({ name: url.searchParams.get('name') ?? '', sha256: hash.digest('hex') })
+        res.writeHead(204).end()
+      })
+
+      return
+    }
+
     loads += url.pathname === '/' ? 1 : 0
     res.writeHead(200, { 'Content-Type': 'text/html' })
     res.end(`<!doctype html><title>Archive</title><h1>Archive</h1>
 <button id="get">Download issue</button>
 <input id="q" aria-label="Search">
+<button id="upload" onclick="document.getElementById('files').click()">Upload</button>
+<input id="files" type="file" multiple hidden>
 <script>
   let issue = 0
   document.getElementById('get').onclick = event => {
     if (event.isTrusted) fetch('/click?issue=' + ++issue)
+  }
+  document.getElementById('files').onchange = async event => {
+    for (const file of [...event.target.files])
+      await fetch('/file?name=' + file.name, { method: 'POST', body: file })
   }
   document.getElementById('q').oninput = event => {
     if (event.isTrusted) fetch('/typed?text=' + encodeURIComponent(event.target.value))
@@ -87,6 +108,7 @@ function startArchive(): Promise<Archive> {
     server.listen(0, '127.0.0.1', () => {
       resolve({
         clicks,
+        files,
         close: () =>
           new Promise(done => {
             server.closeAllConnections()
@@ -112,7 +134,7 @@ const tab = (page: Page, marker: string) =>
   page.locator('[data-tree-tab]').filter({ hasText: marker }).filter({ visible: true }).first()
 
 const open = (url: string) => ({ toolCalls: [{ args: { action: 'open', url }, name: 'desktop_preview' }] })
-const drive = (args: Record<string, string>) => ({ toolCalls: [{ args, name: 'drive_preview' }] })
+const drive = (args: Record<string, string | string[]>) => ({ toolCalls: [{ args, name: 'drive_preview' }] })
 const click = drive({ action: 'click', selector: '#get' })
 
 async function withTwoChats(
@@ -122,6 +144,8 @@ async function withTwoChats(
     page: Page
     provider: ScriptedProvider
     say: (n: number) => Promise<void>
+    /** A folder the user listed for uploads. */
+    uploads: string
   }) => Promise<void>
 ) {
   const provider = await startScriptedProvider()
@@ -129,7 +153,12 @@ async function withTwoChats(
   const sandbox = createCoreSandbox(label)
   writeProviderHome(sandbox.hermesHome, provider.url)
   // The scripted model calls the preview tools directly instead of searching for them first.
-  fs.appendFileSync(path.join(sandbox.hermesHome, 'config.yaml'), '\ntools:\n  tool_search:\n    defer: []\n')
+  const uploads = path.join(sandbox.root, 'uploads')
+  fs.mkdirSync(uploads)
+  fs.appendFileSync(
+    path.join(sandbox.hermesHome, 'config.yaml'),
+    `\ntools:\n  tool_search:\n    defer: []\ndesktop:\n  preview_upload_dirs: [${JSON.stringify(uploads)}]\n`
+  )
   const { app, page } = await launchCoreApp(coreAppEnv(sandbox))
   const ws = recordWebSockets(page)
 
@@ -142,7 +171,7 @@ async function withTwoChats(
     // The user's way to a second chat: it opens as a tab beside the first.
     await page.keyboard.press('Control+t')
     await expect(page.locator('[data-tree-tab^="session-tile:"]').filter({ visible: true })).toHaveCount(1)
-    await body({ archive, page, provider, say: n => send(page, `${U(n)} fetch the paper`, 'Enter', ws) })
+    await body({ archive, page, provider, say: n => send(page, `${U(n)} fetch the paper`, 'Enter', ws), uploads })
   } finally {
     await app.close().catch(() => undefined)
     await archive.close()
@@ -257,5 +286,51 @@ test('a chat working in its own pinned page leaves the keyboard to the user in a
     await expect.poll(() => archive.clicks).toEqual(['1'])
     await expect.poll(() => archive.typed()).toBe('harbor')
     await expect(draft).toHaveText(expected)
+  })
+})
+
+test('a chat uploads files to its page while the user writes in another tab', async () => {
+  await withTwoChats('bgupload', async ({ archive, page, provider, say, uploads }) => {
+    const given = (name: string, size: number) => {
+      const bytes = Buffer.alloc(size, name)
+
+      if (name.endsWith('.png')) {
+        bytes.write('89504e470d0a1a0a', 'hex')
+      }
+
+      fs.writeFileSync(path.join(uploads, name), bytes)
+
+      return { name, sha256: createHash('sha256').update(bytes).digest('hex') }
+    }
+
+    const release = given('release.aab', 40 * 1024 * 1024)
+    const pictures = [3, 1, 8, 2, 7, 5, 4, 6].map(n => given(`${n}.png`, 1000 * n))
+
+    const upload = (...files: { name: string }[]) =>
+      drive({ action: 'upload', paths: files.map(file => path.join(uploads, file.name)), selector: '#upload' })
+
+    const away = gate()
+    provider.script(U(2), [
+      open(archive.url),
+      { ...upload(release), holdBeforeFinish: away, text: ['on it'] },
+      upload(...pictures),
+      { text: [`${A(2)} done`] }
+    ])
+    await say(2)
+    await provider.streamStarted(U(2), 1)
+
+    await tab(page, U(1)).click()
+    const draft = composer(page)
+    await draft.click()
+    await page.keyboard.type('still my')
+    away.open()
+
+    await expect.poll(() => archive.files, { timeout: 30_000 }).toEqual([release, ...pictures])
+    expect(toolResult(provider, U(2), 1)).toContain('gave the page 1 file')
+    expect(toolResult(provider, U(2), 2)).toContain('gave the page 8 files')
+
+    await page.keyboard.type(' keyboard')
+    await expect(draft).toHaveText('still my keyboard')
+    await expect(page.locator('[data-tree-tab^="preview"]').filter({ visible: true })).toHaveCount(0)
   })
 })

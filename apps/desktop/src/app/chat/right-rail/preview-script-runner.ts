@@ -15,6 +15,8 @@
 
 import type { PreviewOwner } from '@/store/preview-ownership'
 
+import type { PreviewUploadRequest, PreviewUploadResult } from '../../../../electron/preview-guest-upload-types'
+
 import { activePreviewTabFor } from './preview-active-tab'
 
 /** Runs JS source in the pane's guest page, resolving its completion value. */
@@ -22,6 +24,8 @@ export interface PreviewScriptRunner {
   (code: string, signal?: AbortSignal): Promise<unknown>
   /** When the action this runner serves has to be answered (epoch ms). */
   until?: number
+  /** Give approved files to the file field `locate` found. Missing in a browser and in an older app. */
+  upload?: (request: PreviewUploadRequest) => Promise<PreviewUploadResult>
   /** Keep the same guest awake between a driven action's script/input trips. */
   withActivity?: <T>(operation: () => Promise<T>, signal?: AbortSignal) => Promise<T>
 }

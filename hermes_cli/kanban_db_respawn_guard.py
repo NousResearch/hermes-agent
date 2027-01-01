@@ -514,8 +514,9 @@ def check_respawn_guard(
     a re-queue event arrived after it — a deliberate re-run) and ``"active_pr"``
     (PR URL in a recent comment; re-spawning risks a duplicate PR — unless a
     handoff event followed the comment: the named profile must work on that
-    PR). The review lane skips the last two: they are the *inputs* to a review
-    handoff. Stale / dead claim locks are NOT a guard reason — the reclaim
+    PR). The review lane skips the blocker check and the last two: a review
+    card is an *input* to a review handoff, not a retry candidate (#154423).
+    Stale / dead claim locks are NOT a guard reason — the reclaim
     passes own those.
     """
     row = conn.execute(
@@ -568,15 +569,18 @@ def check_respawn_guard(
     #    persisted error includes the worker's last captured output, which is
     #    context rather than a diagnosis and may contain benign commands such
     #    as ``claude auth status`` (#117097).
+    # Review-lane spawns stop here: a recent completed run and a fresh PR URL
+    # are the canonical *inputs* to a review handoff, not duplicate-work signals.
+    # The exemption sits ABOVE the blocker check too: a review card is a handoff
+    # input, not a retry candidate, so a failure stamp — stale or fresh — must
+    # never park it (#154423).
+    if lane == "review":
+        return None
+
     err = _blocker_evidence(row["last_failure_error"], latest_run)
     latest_outcome = latest_run["outcome"] if latest_run is not None else None
     if err and latest_outcome != "crashed" and not infrastructure and _RESPAWN_BLOCKER_RE.search(err):
         return "blocker_auth"
-
-    # Review-lane spawns stop here: a recent completed run and a fresh PR URL
-    # are the canonical *inputs* to a review handoff, not duplicate-work signals.
-    if lane == "review":
-        return None
 
     # 3. Completed run within guard window. Exception: an explicit re-queue
     #    AFTER that success (done→ready drag, re-promotion, unblock, reclaim) is

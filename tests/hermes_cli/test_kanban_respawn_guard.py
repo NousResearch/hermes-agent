@@ -109,3 +109,27 @@ def test_respawn_guard_cleared_stamp_lets_operator_retry(kanban_home):
         assert kb.unblock_task(conn, tid)
         assert kb.get_task(conn, tid).status == "ready"
         assert kbd.check_respawn_guard(conn, tid) is None
+
+
+def test_respawn_guard_review_lane_exempt_from_fresh_blocker(kanban_home):
+    """#154423: the review-lane exemption must sit above the blocker check.
+
+    Even fresh quota/auth evidence on the latest run must not park a review
+    card — it is a handoff input, not a retry candidate — while the same
+    evidence still guards the ready lane.
+    """
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="review handoff", assignee="a")
+        _seed_ended_run(
+            conn, tid, outcome="gave_up", error="provider authentication failed",
+        )
+        conn.execute(
+            "UPDATE tasks SET status='review', current_run_id=NULL, "
+            "claim_lock=NULL, claim_expires=NULL, worker_pid=NULL, "
+            "last_failure_error=? WHERE id=?",
+            ("provider authentication failed", tid),
+        )
+        conn.commit()
+
+        assert kbd.check_respawn_guard(conn, tid, lane="review") is None
+        assert kbd.check_respawn_guard(conn, tid) == "blocker_auth"

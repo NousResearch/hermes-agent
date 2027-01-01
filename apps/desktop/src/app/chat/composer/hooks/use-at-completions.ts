@@ -8,6 +8,7 @@ import type { HermesGateway } from '@/hermes'
 import { cachedPathCompletion, hasCachedPathCompletion } from '@/lib/slash-completion-cache'
 import { normalize } from '@/lib/text'
 import { $focusedAgentOwner } from '@/store/focused-agent'
+import { resolveNewChatOwnerRoute } from '@/store/profile'
 import { $projectScope } from '@/store/project-scope'
 import { $currentCwdExplicit, $newChatWorkspaceTarget } from '@/store/session'
 
@@ -142,7 +143,7 @@ export function useAtCompletions(options: {
   gateway: HermesGateway | null
   sessionId: string | null
   cwd: string | null
-  /** The composer's owning profile (ChatBar's `profile`): whose chats `@session:` lists. */
+  /** Whose chats `@session:` lists while nothing names the chat's owner (ChatBar's `profile`). */
   profile?: string | null
 }): { adapter: Unstable_TriggerAdapter; loading: boolean } {
   const { gateway, sessionId, cwd, profile } = options
@@ -159,7 +160,8 @@ export function useAtCompletions(options: {
 
   // The composer outlives the chat it shows, and the same `@` means other agents in the next one.
   const epoch =
-    `${focusedOwner?.connectionId ?? ''}::${focusedOwner?.profile ?? ''}|${sessionId ?? ''}|${cwd ?? ''}` + draftEpoch
+    `${focusedOwner?.connectionId ?? ''}::${focusedOwner?.profile ?? ''}|${sessionId ?? ''}|${cwd ?? ''}|${profile ?? ''}` +
+    draftEpoch
 
   const contributed = useContributions(COMPOSER_AREAS.atCompletions)
 
@@ -244,7 +246,9 @@ export function useAtCompletions(options: {
       const sessionQuery = SESSION_QUERY_RE.exec(query)
 
       if (sessionQuery) {
-        return { items: await sessionMentionEntries(sessionQuery?.[1] ?? '', profile), query }
+        const owner = unsent ? resolveNewChatOwnerRoute() : completionOwner(sessionId)
+
+        return { items: await sessionMentionEntries(sessionQuery[1], owner ?? profile), query }
       }
 
       const starters = starterEntries(query)

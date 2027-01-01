@@ -111,4 +111,21 @@ describe('@session: mentions', () => {
     expect(rows).toEqual([{ label: 'Deploy at work', raw: '@session:work/work-chat' }])
     expect(search).toHaveBeenCalledWith('deploy', 'work')
   })
+
+  it('follows the open chat to its own machine and agent, whatever the window is on', async () => {
+    vi.useFakeTimers()
+    const laptop = { connection_id: 'laptop', profile: 'work' }
+    $sessions.set([
+      session('s-live', 'The open chat', 50, laptop),
+      session('twin', 'Deploy from the laptop', 100, laptop),
+      session('twin', 'Deploy from this machine', 300, { connection_id: 'local', profile: 'work' }),
+      session('home-chat', 'Deploy at home', 200, { connection_id: 'laptop' })
+    ])
+    search.mockResolvedValue({ results: [] })
+
+    const { rows } = await rowsFor('session:deploy', { profile: 'default' })
+
+    expect(rows).toEqual([{ label: 'Deploy from the laptop', raw: '@session:work/twin' }])
+    expect(search).toHaveBeenCalledWith('deploy', { connectionId: 'laptop', profile: 'work' })
+  })
 })

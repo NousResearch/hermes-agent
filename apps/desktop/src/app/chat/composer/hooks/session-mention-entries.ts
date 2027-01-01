@@ -1,7 +1,10 @@
+import { ambientOwnerConnectionId } from '@/api/client'
 import { searchSessions } from '@/hermes'
 import { normalize } from '@/lib/text'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $sessions } from '@/store/session'
+import { isSessionOwnerRoute, type SessionOwnerScope } from '@/store/session-request-router'
+import { sessionRowMatchesOwner } from '@/store/session-row-owner'
 import type { SessionInfo } from '@/types/hermes'
 
 import { sessionLabel } from '../inline-refs'
@@ -29,19 +32,29 @@ function matchesLocal(session: SessionInfo, q: string): boolean {
   )
 }
 
-/** `@session:<text>` rows: loaded sidebar sessions of the active profile first (newest first,
+/** `@session:<text>` rows: loaded sidebar sessions of `owner` (its machine AND profile) first (newest first,
  *  matched on title, last message or id prefix), then the server's full-text search so chats
  *  outside the loaded page are findable. Picking one inserts the same `@session:<profile>/<id>`
  *  chip a sidebar drag makes; the agent resolves it with session_search. */
-export async function sessionMentionEntries(text: string, owner?: null | string): Promise<CompletionEntry[]> {
+export async function sessionMentionEntries(text: string, owner?: SessionOwnerScope): Promise<CompletionEntry[]> {
   const q = normalize(text)
-  const profile = normalizeProfileKey(owner || $activeGatewayProfile.get())
+  const route = isSessionOwnerRoute(owner) ? owner : null
+  const named = route ? route.targetProfile || route.profile : (owner as null | string | undefined)
+  const profile = normalizeProfileKey(named || $activeGatewayProfile.get())
+  // Two machines can both have a `default`. An owner known by profile alone is asked on the window's machine.
+  const ambient = ambientOwnerConnectionId()
+  const connectionId = route?.connectionId || ambient
   const seen = new Set<string>()
   const rows: CompletionEntry[] = []
 
   const local = $sessions
     .get()
-    .filter((s: SessionInfo) => !s.archived && normalizeProfileKey(s.profile) === profile && matchesLocal(s, q))
+    .filter(
+      (s: SessionInfo) =>
+        !s.archived &&
+        sessionRowMatchesOwner({ ...s, connection_id: s.connection_id || ambient }, { connectionId, profile }) &&
+        matchesLocal(s, q)
+    )
     .sort((a: SessionInfo, b: SessionInfo) => (b.last_active || b.started_at || 0) - (a.last_active || a.started_at || 0))
 
   for (const session of local) {
@@ -60,7 +73,7 @@ export async function sessionMentionEntries(text: string, owner?: null | string)
   }
 
   try {
-    const { results } = await searchSessions(text.trim(), profile)
+    const { results } = await searchSessions(text.trim(), route ? { connectionId: route.connectionId, profile } : profile)
 
     for (const hit of results) {
       if (rows.length >= MAX_ROWS) {

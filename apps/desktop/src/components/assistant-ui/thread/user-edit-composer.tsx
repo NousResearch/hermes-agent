@@ -429,7 +429,14 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
       const fragment = document.createDocumentFragment()
 
       directive
-        ? fragment.append(refChipElement(directive[1], directive[2]), document.createTextNode(' '))
+        ? fragment.append(
+            refChipElement(
+              directive[1],
+              directive[2],
+              (item.metadata as { display?: string } | undefined)?.display || item.label
+            ),
+            document.createTextNode(' ')
+          )
         : fragment.append(document.createTextNode(text))
 
       if (!replaceBeforeCaret(editor, trigger.tokenLength, fragment)) {

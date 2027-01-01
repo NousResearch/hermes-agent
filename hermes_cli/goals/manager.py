@@ -28,6 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from home_retirement import per_home
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_cli.goals import rotation
+from hermes_cli.goals.liveness import _pid_alive
 from hermes_cli.goals.no_reply import NO_REPLY_PAUSE
 from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
@@ -836,26 +837,6 @@ def migrate_goal_to_session(old_session_id: str, new_session_id: str, *, reason:
 
 
 # ── Judge ─────────────────────────────────────────────────────────────
-
-def _pid_alive(pid: int) -> bool:
-    """Liveness via ``gateway.status._pid_exists`` (psutil + ctypes/POSIX fallback). Never uses
-    ``os.kill(pid, 0)``: on Windows that routes to CTRL_C_EVENT and hard-kills the target's console
-    group (bpo-14484)."""
-    if not pid or pid <= 0:
-        return False
-    try:
-        from gateway.status import _pid_exists
-
-        return bool(_pid_exists(int(pid)))
-    except Exception:
-        pass
-    try:
-        import psutil  # type: ignore
-
-        return bool(psutil.pid_exists(int(pid)))
-    except Exception:
-        return False
-
 
 def _session_waiting(session_id: str) -> bool:
     """True while the registry's session, or the checkpoint's process (a worker's job), is live and its

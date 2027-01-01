@@ -1,4 +1,14 @@
-import { backendScopePrefix, LOCAL_CONNECTION_ID, resolveRegistryLocalRoute } from './connection-registry'
+import { backendScopePrefix, LOCAL_CONNECTION_ID, type RegistryLocalRoute, resolveRegistryLocalRoute } from './connection-registry'
+
+export interface RegistryLocalDialIntent {
+  authHost?: boolean
+  retryLocal?: boolean
+  thisDeviceOnly?: boolean
+}
+
+export function retriesForcedLocal({ authHost, retryLocal, thisDeviceOnly }: RegistryLocalDialIntent): boolean {
+  return Boolean(authHost || retryLocal || thisDeviceOnly)
+}
 
 /**
  * Every cache key a 'local' registry descriptor for `profileKey` can live under: the forced-local
@@ -14,9 +24,29 @@ export interface RegistryLocalBackendDeps {
   assertCanStart: (profileKey: string) => void
   delegate: (profile: unknown, opts: { passive: boolean }) => Promise<any>
   dialForcedLocal: (profileKey: string, poolKey: string, opts: { passive: boolean; retry?: boolean }) => Promise<any>
-  globalRemote: () => boolean
+  /** The agent's v1 route is, or was left on, another machine without a saved remote of its own. */
+  globalRemote: (profileKey: string) => boolean
   localProfileExists: (rawProfile: string) => boolean
   profileRemoteOverride: (profileKey: string) => boolean
+}
+
+export function registryLocalRoute(
+  deps: Pick<RegistryLocalBackendDeps, 'globalRemote' | 'localProfileExists' | 'profileRemoteOverride'>,
+  profile: unknown,
+  opts: { authHost?: boolean; thisDeviceOnly?: boolean }
+): RegistryLocalRoute {
+  const rawProfile = String(profile ?? '').trim()
+  const profileKey = rawProfile || 'default'
+
+  // Pass the raw profile, not profileKey: profileKey collapses null to
+  // 'default' and would refuse an unprofiled enumeration as a concrete dial.
+  return resolveRegistryLocalRoute(rawProfile || null, {
+    authHost: opts.authHost,
+    globalRemote: deps.globalRemote(profileKey),
+    profileRemoteOverride: deps.profileRemoteOverride(profileKey),
+    ...(rawProfile ? { localProfileExists: deps.localProfileExists(rawProfile) } : {}),
+    ...(opts.thisDeviceOnly ? { thisDeviceOnly: true } : {})
+  })
 }
 
 /**
@@ -29,22 +59,13 @@ export interface RegistryLocalBackendDeps {
 export function ensureRegistryLocalBackend(
   deps: RegistryLocalBackendDeps,
   profile: unknown,
-  opts: { authHost?: boolean; passive: boolean; retryLocal?: boolean; thisDeviceOnly?: boolean }
+  opts: RegistryLocalDialIntent & { passive: boolean }
 ): Promise<any> {
-  const rawProfile = String(profile ?? '').trim()
-  const profileKey = rawProfile || 'default'
+  const profileKey = String(profile ?? '').trim() || 'default'
 
   deps.assertCanStart(profileKey)
 
-  // Pass the raw profile, not profileKey: profileKey collapses null to
-  // 'default' and would refuse an unprofiled enumeration as a concrete dial.
-  const localRoute = resolveRegistryLocalRoute(rawProfile || null, {
-    authHost: opts.authHost,
-    globalRemote: deps.globalRemote(),
-    profileRemoteOverride: deps.profileRemoteOverride(profileKey),
-    ...(rawProfile ? { localProfileExists: deps.localProfileExists(rawProfile) } : {}),
-    ...(opts.thisDeviceOnly ? { thisDeviceOnly: true } : {})
-  })
+  const localRoute = registryLocalRoute(deps, profile, opts)
 
   if (localRoute.refuse) {
     throw new Error(localRoute.refuse)
@@ -58,6 +79,6 @@ export function ensureRegistryLocalBackend(
   // start refusal. The dialer still enforces the passive no-start guard before considering retry.
   return deps.dialForcedLocal(profileKey, localRoute.poolKey, {
     passive: opts.passive,
-    retry: opts.thisDeviceOnly || opts.authHost || opts.retryLocal
+    retry: retriesForcedLocal(opts)
   })
 }

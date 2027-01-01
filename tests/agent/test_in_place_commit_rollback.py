@@ -112,7 +112,7 @@ def _repeat_search(task_id):
 class TestInPlaceCommitFailureRollback:
     def test_failed_commit_does_not_reinsert_the_transcript(self):
         """The store's compaction commit raises → live list must return to the snapshot."""
-        from agent.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
         from agent.compaction.conversation_compression import compress_context
 
         with _session_db("rollback.db") as db:
@@ -165,7 +165,7 @@ class TestInPlaceCommitFailureRollback:
 
     def test_successful_commit_still_compacts_in_place(self):
         """The rollback must not fire when the commit landed (#98450 guard)."""
-        from agent.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
         from agent.compaction.conversation_compression import compress_context
 
         with _session_db("committed.db") as db:
@@ -204,7 +204,7 @@ def test_prompt_and_tools_follow_the_commit(monkeypatch, tmp_path, fault, commit
     previous ones after an aborted commit, the refreshed ones once the rewrite is durable."""
     import copy
 
-    from agent import context_compressor
+    from agent.compaction import context_compressor
     from agent.compaction import conversation_compression as cc
     from agent.agent_init_session import agent_interface
     from agent.tool_snapshot import persist_agent_tool_names

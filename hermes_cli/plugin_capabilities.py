@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
+from utils import is_truthy_value
+
 logger = logging.getLogger(__name__)
 
 
@@ -163,7 +165,7 @@ def _legacy_gate_set(entry: Mapping[str, Any], spec: CapabilitySpec) -> bool:
         if not isinstance(node, Mapping):
             return False
         node = node.get(part)
-    return bool(node)
+    return is_truthy_value(node)
 
 
 def plugin_capability_granted(plugin_id: str, capability: str, config: Optional[Mapping[str, Any]] = None) -> bool:

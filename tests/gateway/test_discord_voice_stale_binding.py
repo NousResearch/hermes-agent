@@ -56,7 +56,7 @@ async def test_transcribed_utterance_keeps_its_captured_binding(bound_after: int
     adapter._reset_voice_timeout = MagicMock()
     started, release = threading.Event(), threading.Event()
 
-    def transcribe(_path: str) -> dict[str, object]:
+    def transcribe(_path: str, **_kw: object) -> dict[str, object]:
         started.set()
         release.wait(5)
         return {"success": True, "transcript": "what broke on the ingest box"}

@@ -6,7 +6,7 @@ wire builder discards them anyway
 (#102374; the durable twin lives in tests/hermes_state/test_append_messages_batch.py).
 """
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     _prune_stale_reasoning_replay,
 )
 
@@ -139,7 +139,7 @@ class TestShadowedCheckpointsArePruned:
     def test_compress_retains_exactly_the_checkpoints_the_wire_builder_keeps(self):
         """Through the production entry point: ``ContextCompressor.compress()`` hands back a
         transcript whose checkpoints are exactly those ``prune_pre_checkpoint_items`` would keep."""
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
         from agent.compaction.modes.native import prune_pre_checkpoint_items
 
         cc = ContextCompressor(

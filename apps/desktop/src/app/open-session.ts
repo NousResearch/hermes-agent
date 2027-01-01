@@ -17,6 +17,7 @@
 import type { WorkspaceMode } from '@/contrib/types'
 import { clearStaleBrowserProfileSearch, sessionRouteOwnerForWindow } from '@/lib/browser-session-url'
 import { primaryConnectionForProfile } from '@/store/gateway-shared-route'
+import type { ClosedPageChat } from '@/store/preview-closed-page'
 import { normalizeProfileKey } from '@/store/profile'
 import {
   $activeSessionId,
@@ -35,7 +36,9 @@ import {
   type SessionOwnerScope,
   type SessionProfileRoute
 } from '@/store/session-request-router'
+import { ownsClosed, sessionRowForOwner } from '@/store/session-row-owner'
 import {
+  $botChatScopes,
   focusedSessionNeedsRoute,
   focusedSessionWorkspaceScope,
   focusOpenSession,
@@ -196,6 +199,38 @@ export function promoteSessionToMain(
   navigateToMainSession(storedSessionId, navigate, ownerRoute, true, true)
 }
 
+/** ⌘⇧T on a page of a chat that is not in front: that chat comes first, as from the sidebar. Its
+ *  agent's pages show only beside the main chat, so an agent out of view takes main. */
+export function openChatOfClosedPage(page: ClosedPageChat, navigate: OpenSessionNavigate): boolean {
+  const { chat, inView, machine: connectionId, profile, targetProfile = profile } = page
+  const known = knownOwnerForSession(chat)
+
+  // Another agent or machine may have a chat with the same id.
+  const ownerRoute =
+    isSessionOwnerRoute(known) && ownsClosed(known, page)
+      ? known
+      : connectionId
+        ? { connectionId, profile, targetProfile }
+        : sessionOwnerRouteFromRow(sessionRowForOwner(chat, { profile, targetProfile }))
+
+  if (!canOpenSessionOwner(chat, ownerRoute)) {
+    return false
+  }
+
+  const botScope = $botChatScopes.get()[chat]
+  const isOwnScope = botScope && (!botScope.ownerRoute || ownsClosed(botScope.ownerRoute, page))
+
+  requestSessionResume(chat, ownerRoute)
+  openSession(
+    chat,
+    navigate,
+    inView ? 'in-place' : 'main',
+    isOwnScope ? { ...botScope, ownerRoute: botScope.ownerRoute ?? ownerRoute } : { ownerRoute, workspaceMode: 'sessions' }
+  )
+
+  return true
+}
+
 export function openSession(
   storedSessionId: string,
   navigate: OpenSessionNavigate,
@@ -208,10 +243,15 @@ export function openSession(
 
   const popOut = intent === 'window' && canOpenSessionWindow()
 
-  // A separate window has its own caches: the redesign's cross-profile list must
-  // not touch a same-ID local row or tile while opening its other-owner twin
-  // there. Classic marks the row read here first, as main does.
-  if (popOut && $sessionListSpansProfiles.get()) {
+  // A separate window has its own caches, so an open same-ID twin here is no
+  // conflict. The redesign's cross-profile list must not touch that twin's row
+  // or tile either. Classic marks the row read here first, as main does.
+  if (popOut) {
+    if (!$sessionListSpansProfiles.get()) {
+      markSessionRead(storedSessionId)
+      setSessionTileWorkspaceScope(storedSessionId, workspaceScope)
+    }
+
     void openSessionInNewWindow(storedSessionId, { ownerRoute: workspaceScope.ownerRoute })
 
     return
@@ -227,12 +267,6 @@ export function openSession(
   // at focusOpenSession and never clear its unread dot.
   markSessionRead(storedSessionId)
   setSessionTileWorkspaceScope(storedSessionId, workspaceScope)
-
-  if (popOut) {
-    void openSessionInNewWindow(storedSessionId, { ownerRoute: workspaceScope.ownerRoute })
-
-    return
-  }
 
   const botWorkspaceScope = workspaceScope.workspaceMode === 'bots' ? workspaceScope : undefined
 

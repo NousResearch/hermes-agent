@@ -1,15 +1,18 @@
-"""A worker sends ``turn_started_at`` with its heartbeat only to an owner that advertised it: an older owner refuses the
-field, and the refused receipt would block every later write of the worker."""
+"""A worker sends ``turn_started_at`` with its heartbeat, and ``compression.count`` at all, only to an owner that
+advertised it: an older owner refuses the field (or verb), and the refused receipt would block every later write."""
 
 import json
 import threading
 
 import pytest
 
+from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.conversation_compression import _persist_compression_count
 from agent.managed_worker_detach.channel import DetachedRPC
 from agent.runtime_session_child import ChildSessionStore
-from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError
+from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError, WorkerRPCRefused
 from persistence.core.errors import AuthorityRefusal
+from persistence.sqlite.workers import _compression
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
 
@@ -79,7 +82,7 @@ def worker(tmp_path, monkeypatch):
     scope = dict(epoch=db.runtime.begin_epoch(instance_id="first"), execution_id="worker", session_id="s", generation=0)
     db.worker_executions.register(**scope, kind="compute", adoption_secret="private")
     owner = Owner(db, monkeypatch)
-    store = RuntimeSessionStore(owner, scope, tmp_path / "outbox", {"turn_clock": True})
+    store = RuntimeSessionStore(owner, scope, tmp_path / "outbox", {"turn_clock": True, "compression_count": True})
     yield db, owner, store
     store._outbox_owner.close()
     db.close()
@@ -197,3 +200,110 @@ def test_other_refusals_of_an_older_owner_are_not_resent(worker, ts, sent):
         with pytest.raises(WorkerPersistenceError, match="invalid_params"):
             store.touch_session_activity("s", ts, turn_started_at=100.0)
     assert owner.sent == sent
+
+
+def _compressor(store):
+    compressor = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
+    compressor.bind_session_state(store, "s")
+    compressor.compression_count += 1
+    return compressor
+
+
+@pytest.mark.parametrize("lost", [None, "request", "reply"])
+def test_count_does_not_strand_later_writes_on_an_older_owner(worker, monkeypatch, lost):
+    db, owner, store = worker
+    if lost:
+        owner.lose = lost
+        with pytest.raises(TimeoutError):
+            store.set_compression_count("s", 1)
+    store.adopt({"owner_epoch": _older_owner(db, owner, store.scope)})
+    monkeypatch.delitem(_compression.WORKER_COMPRESSION_HANDLERS, "compression.count")
+    owner.sent.clear()
+    store.retry_pending()
+    # The refused count went once more as the sequence probe; nothing else is resent.
+    assert owner.sent == ([("compression.count", False), ("session.tail_role", False)] if lost else [])
+    assert store.journal["pending"] == [] and store.failure is None
+    _persist_compression_count(_compressor(store))  # this owner never advertised the verb: nothing is sent
+    assert db.lineage.compression_count("s") == int(lost == "reply")  # only the first owner's commit stands
+    assert store.finish() == {"status": "terminal"}  # its sequence follows the probe's: no gap, no reuse
+    assert [op for op, _ in owner.sent].count("compression.count") == int(bool(lost))
+
+
+def test_a_journaled_probe_resumes_after_a_restart(worker, monkeypatch, tmp_path):
+    """A worker that died after journaling the probe replays it from its outbox, and an ``admission_conflict``
+    there still means the count holds the sequence."""
+    db, owner, store = worker
+    owner.lose = "reply"
+    with pytest.raises(TimeoutError):
+        store.set_compression_count("s", 1)
+    epoch = _older_owner(db, owner, store.scope)
+    store.adopt({"owner_epoch": epoch})
+    monkeypatch.delitem(_compression.WORKER_COMPRESSION_HANDLERS, "compression.count")
+    real = store.rpc
+
+    def lose_the_probe(method, **params):  # the refusal arrives; the probe after it is lost
+        owner.lose = "request" if params["operation"] == "session.tail_role" else None
+        return real(method, **params)
+    store.rpc = lose_the_probe
+    with pytest.raises(TimeoutError):
+        store.retry_pending()
+    [entry] = json.loads(store.path.read_text())["pending"]
+    assert entry["operation"] == "session.tail_role" and entry["probe"] is True
+    store._outbox_owner.close()
+    store = RuntimeSessionStore(owner, store.scope, tmp_path / "outbox", {"owner_epoch": epoch, "execution_id": "worker",
+                                "generation": 0, "session_id": "s", "status": "running"})
+    try:
+        assert store.journal["pending"] == [] and store.failure is None
+        assert db.lineage.compression_count("s") == 1
+        assert store.finish() == {"status": "terminal"}
+    finally:
+        store._outbox_owner.close()
+
+
+def test_an_owner_without_the_capability_is_sent_no_count(tmp_path):
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, "s", "cli")
+        scope = dict(epoch=db.runtime.begin_epoch(instance_id="owner"), execution_id="worker", session_id="s", generation=0)
+        db.worker_executions.register(**scope, kind="compute", adoption_secret="private")
+        sent = []
+
+        def owner(_method, *, _attachment=None, **params):
+            sent.append(params["operation"])
+            return db.worker_executions.persist_operation(**params)
+
+        store = RuntimeSessionStore(owner, scope, tmp_path / "outbox", {"turn_clock": True})
+        try:
+            compressor = _compressor(store)
+            _persist_compression_count(compressor)
+            assert compressor.compression_count == 1  # memory stays authoritative
+            assert db.lineage.compression_count("s") == 0
+            assert store.journal["pending"] == [] and "compression.count" not in sent
+            assert store.finish() == {"status": "terminal"} and sent[-1] == "execution.finish"
+        finally:
+            store._outbox_owner.close()
+
+
+@pytest.mark.parametrize("advertised", [True, False])
+def test_a_child_store_follows_its_parents_capability(worker, tmp_path, advertised):
+    db, owner, parent = worker
+    if not advertised:
+        parent.adopt({"owner_epoch": parent.scope["epoch"], "turn_clock": True})
+    seed_session(db, "c", "subagent")
+    scope = dict(parent.scope, execution_id="child", session_id="c")
+    db.worker_executions.register(**scope, kind="compute", adoption_secret="private")
+    child = ChildSessionStore(owner, scope, tmp_path / "child")
+    try:
+        assert not child.owner_takes_compression_count()  # unparented: never adopts, so it has seen nothing
+        child.parent = parent
+        assert child.owner_takes_compression_count() is advertised
+        owner.sent.clear()
+        if advertised:
+            child.set_compression_count("c", 2)
+        else:
+            with pytest.raises(WorkerRPCRefused, match="compression_count_unsupported"):
+                child.set_compression_count("c", 2)
+        assert db.lineage.compression_count("c") == (2 if advertised else 0)
+        assert owner.sent == ([("compression.count", False)] if advertised else [])
+        assert child.finish() == {"status": "terminal"}
+    finally:
+        child._outbox_owner.close()

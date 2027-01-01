@@ -17,7 +17,9 @@ function deps(overrides: Partial<RegistryLocalBackendDeps> = {}, startError?: Er
       pool,
       start: async (key, _entry, poolKey) => {
         calls.push(`dial:${key}:${poolKey}`)
-        if (startError) { throw startError }
+        if (startError) {
+          throw startError
+        }
         return { mode: 'local' }
       },
       onError: profile => calls.push(`log:${profile}`)
@@ -80,13 +82,19 @@ describe('ensureRegistryLocalBackend', () => {
     const { d } = deps({
       globalRemote: () => true,
       delegate,
-      dialForcedLocal: createForcedLocalBackendDialer({ pool: new Map(), start: () => ensureLocalGateway(run), onError: vi.fn() })
+      dialForcedLocal: createForcedLocalBackendDialer({
+        pool: new Map(),
+        start: () => ensureLocalGateway(run),
+        onError: vi.fn()
+      })
     })
 
     await expect(ensureRegistryLocalBackend(d, 'default', { passive: false })).rejects.toThrow('service_start_failed')
     await vi.advanceTimersByTimeAsync(1_000)
     await expect(ensureRegistryLocalBackend(d, 'default', { passive: false })).rejects.toThrow('service_start_failed')
-    await expect(ensureRegistryLocalBackend(d, null, { passive: true, thisDeviceOnly: true })).rejects.toThrow('no warm backend')
+    await expect(ensureRegistryLocalBackend(d, null, { passive: true, thisDeviceOnly: true })).rejects.toThrow(
+      'no warm backend'
+    )
     expect(run).toHaveBeenCalledOnce()
 
     const deleteOnDevice = vi.fn(async (_baseUrl: string) => ({ deleted: true }))

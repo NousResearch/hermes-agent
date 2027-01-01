@@ -239,6 +239,15 @@ async def test_cron_result_for_a_local_origin_without_its_owner_is_an_error(tmp_
 
 
 _REFUSED = ['marker_aged_out', 'row_without_receipt', 'legacy_marker_only', 'identity_mismatch', 'unreadable_receipt']
+# Stored receipts too damaged to name the chat's segments: not JSON, or JSON that is not a receipt.
+_UNREADABLE = {'unreadable_receipt': '{', 'empty_object_receipt': '{}', 'array_receipt': '[]'}
+# Readable receipts that no longer open, as SQL over the stored JSON: one missing its frozen policy, and ones naming
+# another principal (with or without that policy) or a route outside this profile's namespace.
+_RENAMED = {'receipt_without_policy': ("json_remove(value, '$.policy')", ()),
+            'foreign_principal': ("json_set(value, '$.principal_id', ?)", ('another-principal',)),
+            'foreign_principal_without_policy': ("json_remove(json_set(value, '$.principal_id', ?), '$.policy')",
+                                                 ('another-principal',)),
+            'foreign_route': ("json_set(value, '$.route', ?)", ('agent:other:local:dm:elsewhere',))}
 
 
 async def _edited_chat(tmp_path, monkeypatch, case):
@@ -266,12 +275,15 @@ async def _edited_chat(tmp_path, monkeypatch, case):
             for sql, params in statements:
                 db.execute(sql, params)
     drop = ('DELETE FROM state_meta WHERE key=?', (policy,))
-    write(*{'deleted': [], 'marker_aged_out': [('DELETE FROM state_meta WHERE key=?', (retired,))],
+    write(*{'deleted': [], 'closed': [], 'marker_aged_out': [('DELETE FROM state_meta WHERE key=?', (retired,))],
             'row_without_receipt': [drop],
             'legacy_marker_only': [drop, ('INSERT INTO state_meta(key,value) VALUES(?,?)',
                                           ('gateway.local_legacy.v1:' + sid, '{}'))],
             'identity_mismatch': [('UPDATE sessions SET session_key=? WHERE id=?', ('agent:main:local:dm:other', sid))],
-            'unreadable_receipt': [('UPDATE state_meta SET value=? WHERE key=?', ('{', policy))]}[case.removeprefix('open_')])
+            **{name: [('UPDATE state_meta SET value=? WHERE key=?', (value, policy))]
+               for name, value in _UNREADABLE.items()},
+            **{name: [(f'UPDATE state_meta SET value={expr} WHERE key=?', (*args, policy))]
+               for name, (expr, args) in _RENAMED.items()}}[case.removeprefix('open_')])
     return runner, authority, ref, source, lambda: write(
         drop, ('INSERT INTO state_meta(key,value) VALUES(?,?)', (policy, saved)),
         ('UPDATE sessions SET session_key=? WHERE id=?', (key, sid)))
@@ -376,3 +388,94 @@ async def test_a_paused_loop_scan_never_tries_a_refused_receipt(tmp_path, monkey
     assert caplog.text.count('receipt refused') == 0
     assert load_loop(sid).status != 'cleared'  # refused is not deleted: the loop waits out the pause
     assert sid not in authority.sessions  # a paused scan restores nothing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', [*(case for case in _REFUSED if case != 'marker_aged_out'),  # that row is gone already
+                                  'empty_object_receipt', 'array_receipt', 'receipt_without_policy'])
+async def test_its_owner_can_delete_a_local_chat_that_no_longer_opens(tmp_path, monkeypatch, case):
+    """#155582: a chat whose receipt is refused could not be removed (503 storage_unavailable on every delete), so
+    the client kept it and retried forever. Its row's owner deletes it; anyone else and any other edit stay refused,
+    and a receipt too damaged to name the chat's segments (`{`, `{}`, `[]`) still refuses (bounded, not a crash)."""
+    from dataclasses import replace
+    from gateway.session_mutations import mutate_session
+    _runner, authority, ref, _source, _repair = await _edited_chat(tmp_path, monkeypatch, case)
+    sid, store = ref.session_id, authority.persistence
+    owner = replace(_row_owner(authority, ref), capabilities=frozenset({'session:read', 'session:control'}))
+
+    def edit(actor, operation, payload, request_id):
+        return mutate_session(authority, actor, ref, {
+            'session_id': sid, 'request_id': request_id, 'expected_revision': store.sessions.get(sid).runtime_revision,
+            'expected_generation': 0, 'operation': operation, 'payload': payload})
+    with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
+        await edit(owner, 'rename', {'title': 'still broken'}, 'rename')
+    with pytest.raises(AuthorityRefusal, match='permission_denied'):
+        await edit(replace(owner, subject='someone-else'), 'delete', {}, 'stranger')
+    assert store.sessions.get(sid) is not None
+    if case in _UNREADABLE:  # its lineage is unreadable, so what a delete would take is unknown
+        with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
+            await edit(owner, 'delete', {}, 'delete')
+        assert store.sessions.get(sid) is not None
+        return
+    result = await edit(owner, 'delete', {}, 'delete')
+    assert result['deleted_ids'] == [sid] and store.sessions.get(sid) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case, refusal', [('foreign_principal', 'permission_denied'),
+                                           ('foreign_principal_without_policy', 'permission_denied'),
+                                           ('foreign_route', 'storage_unavailable')])
+async def test_a_receipt_that_still_names_its_owner_decides_who_deletes_it(tmp_path, monkeypatch, case, refusal):
+    """#155582: the unopenable-chat delete trusted the stored row's user even when the receipt still read back and
+    named another principal, or a route outside this profile. The receipt's principal (read from its raw JSON, so a
+    missing ``policy`` does not hide it) owns the delete, and a foreign route keeps the refusal, even for an operator."""
+    from dataclasses import replace
+    from gateway.session_mutations import mutate_session
+    _runner, authority, ref, _source, _repair = await _edited_chat(tmp_path, monkeypatch, case)
+    sid, store = ref.session_id, authority.persistence
+    row_owner = replace(_row_owner(authority, ref), capabilities=frozenset({'session:read', 'session:control'}))
+
+    def delete(actor, request_id):
+        return mutate_session(authority, actor, ref, {
+            'session_id': sid, 'request_id': request_id, 'expected_revision': store.sessions.get(sid).runtime_revision,
+            'expected_generation': 0, 'operation': 'delete', 'payload': {}})
+    with pytest.raises(AuthorityRefusal, match=refusal):
+        await delete(row_owner, 'row-owner')
+    assert store.sessions.get(sid) is not None
+    if refusal == 'storage_unavailable':  # another profile's chat: no capability makes it this one's
+        operator = replace(row_owner, capabilities=row_owner.capabilities | {'session:operator'})
+        with pytest.raises(AuthorityRefusal, match=refusal):
+            await delete(operator, 'operator')
+        assert store.sessions.get(sid) is not None
+        return
+    # The principal it names passes the owner check; its write still validates the receipt's lineage, which no longer
+    # derives from that principal, so what the delete would take is unknown and it refuses (bounded, the row stays).
+    with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
+        await delete(replace(row_owner, subject='another-principal'), 'named')
+    assert store.sessions.get(sid) is not None
+
+
+@pytest.mark.asyncio
+async def test_only_an_unreadable_receipt_falls_back_to_delete(tmp_path, monkeypatch):
+    """#155582: any refused receipt fell back to the owner's delete. A refusal that is not ``storage_unavailable``
+    (here a stale epoch from the lineage check) is the delete's answer too, and the chat stays."""
+    from dataclasses import replace
+    from gateway.session_mutations import mutate_session
+    _runner, authority, ref, _source, _repair = await _edited_chat(tmp_path, monkeypatch, 'closed')
+    sid, store = ref.session_id, authority.persistence
+
+    def stale(self, receipt):
+        raise AuthorityRefusal('stale_epoch')
+    monkeypatch.setattr(type(store.bindings), 'validate_lineage', stale)
+    owner = replace(_row_owner(authority, ref), capabilities=frozenset({'session:read', 'session:control'}))
+    with pytest.raises(AuthorityRefusal, match='stale_epoch'):
+        await mutate_session(authority, owner, ref, {
+            'session_id': sid, 'request_id': 'delete', 'expected_revision': store.sessions.get(sid).runtime_revision,
+            'expected_generation': 0, 'operation': 'delete', 'payload': {}})
+    assert store.sessions.get(sid) is not None
+
+
+def _row_owner(authority, ref):
+    from gateway.session_contract import SessionActor
+    row = authority.persistence.sessions.get(ref.session_id)
+    return SessionActor(row.user_id, authority.profile_id, frozenset({'session:read'}), 'fixture')

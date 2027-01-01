@@ -9,7 +9,12 @@ import { expect, test, vi } from 'vitest'
 
 import { httpStatusError } from './api-transport'
 import { cloudExchangeRateLimitedError, isCloudRateLimited } from './cloud-auth-errors'
-import { gatewayTicketFailure, gatewayWsUrlIpcResult, normalizeRemoteBaseUrl, resolveTestWsUrl } from './connection-config'
+import {
+  gatewayTicketFailure,
+  gatewayWsUrlIpcResult,
+  normalizeRemoteBaseUrl,
+  resolveTestWsUrl
+} from './connection-config'
 import { createNativeAccessTokenCoordinator, NativeAuthChangedError } from './native-access-token'
 import { type NativeTokenSet, tokenNeedsRefresh } from './native-oauth'
 import { createNativeTokenCoordinatorDeps } from './native-token-coordinator-deps'
@@ -33,8 +38,12 @@ test('healthy windows sharing a slow refresh each get a fresh ticket within the 
     })
     const coordinator = createNativeAccessTokenCoordinator({
       loadTokens: () => tokens,
-      clearTokens: () => { tokens = null },
-      storeTokens: (_, next) => { tokens = next },
+      clearTokens: () => {
+        tokens = null
+      },
+      storeTokens: (_, next) => {
+        tokens = next
+      },
       normalizeBaseUrl: normalizeRemoteBaseUrl,
       tokenNeedsRefresh,
       isRefreshAuthRejection: () => false,
@@ -48,11 +57,16 @@ test('healthy windows sharing a slow refresh each get a fresh ticket within the 
       await new Promise(resolve => setTimeout(resolve, 7_500))
       return { ticket: `ticket-${options.headers['x-window']}` }
     })
-    const mint = (window: string) => mintGatewayWsTicketWithRetries(baseUrl, {
-      ensureNativeAccessToken: coordinator.ensure,
-      fetchJson,
-      fetchJsonViaOauthSession: vi.fn()
-    }, { 'x-window': window }).then(ticket => ({ ticket, at: Date.now() }))
+    const mint = (window: string) =>
+      mintGatewayWsTicketWithRetries(
+        baseUrl,
+        {
+          ensureNativeAccessToken: coordinator.ensure,
+          fetchJson,
+          fetchJsonViaOauthSession: vi.fn()
+        },
+        { 'x-window': window }
+      ).then(ticket => ({ ticket, at: Date.now() }))
     const results = Promise.all([mint('one'), mint('two')])
     await vi.runAllTimersAsync()
     expect(await results).toEqual([
@@ -73,17 +87,19 @@ test('a one-shot ticket mint retries temporary DNS failure without an online eve
   try {
     const dns = Object.assign(new Error('getaddrinfo EAI_AGAIN transient.example.test'), { code: 'EAI_AGAIN' })
     const attempts: number[] = []
-    const result = Promise.allSettled([mintGatewayWsTicketWithRetries('https://transient.example.test', {
-      ensureNativeAccessToken: async () => null,
-      fetchJson: vi.fn(),
-      fetchJsonViaOauthSession: async () => {
-        attempts.push(Date.now())
-        if (Date.now() < 100) {
-          throw dns
+    const result = Promise.allSettled([
+      mintGatewayWsTicketWithRetries('https://transient.example.test', {
+        ensureNativeAccessToken: async () => null,
+        fetchJson: vi.fn(),
+        fetchJsonViaOauthSession: async () => {
+          attempts.push(Date.now())
+          if (Date.now() < 100) {
+            throw dns
+          }
+          return { ticket: 'recovered' }
         }
-        return { ticket: 'recovered' }
-      }
-    })])
+      })
+    ])
     await vi.runAllTimersAsync()
     expect(await result).toEqual([{ status: 'fulfilled', value: 'recovered' }])
     expect(attempts).toEqual([0, 250])
@@ -106,11 +122,12 @@ test.each([
       attempts.push(Date.now())
       throw dns
     }
-    const mint = () => mintGatewayWsTicketWithRetries(baseUrl, {
-      ensureNativeAccessToken: async () => null,
-      fetchJson: mintHttp,
-      fetchJsonViaOauthSession: mintHttp
-    })
+    const mint = () =>
+      mintGatewayWsTicketWithRetries(baseUrl, {
+        ensureNativeAccessToken: async () => null,
+        fetchJson: mintHttp,
+        fetchJsonViaOauthSession: mintHttp
+      })
     // Native startup verifies the descriptor, while two windows refresh their own
     // socket tickets. They share the main process but not a renderer retry lock.
     const results = Promise.allSettled([
@@ -154,11 +171,12 @@ test('backs off repeat DNS failures up to a cap and recovers with fresh tickets 
       }
       return { ticket: `ticket-${++tickets}` }
     }
-    const mint = () => mintGatewayWsTicketWithRetries(baseUrl, {
-      ensureNativeAccessToken: async () => null,
-      fetchJson: mintHttp,
-      fetchJsonViaOauthSession: mintHttp
-    })
+    const mint = () =>
+      mintGatewayWsTicketWithRetries(baseUrl, {
+        ensureNativeAccessToken: async () => null,
+        fetchJson: mintHttp,
+        fetchJsonViaOauthSession: mintHttp
+      })
     for (const delay of [0, 1_000, 2_000, 4_000, 8_000, 8_000]) {
       const failed = mint().catch(error => error)
       await vi.advanceTimersByTimeAsync(delay)
@@ -192,12 +210,15 @@ test('a manual reconnect releases only its route from cooldown without duplicati
     const url = 'https://manual.example.test/gateway'
     const otherUrl = 'https://manual.example.test/other-gateway'
     const dns = new Error('net::ERR_NAME_NOT_RESOLVED')
-    const mintHttp = vi.fn(async (_url: string) => { throw dns })
-    const mint = (baseUrl: string) => mintGatewayWsTicketWithRetries(baseUrl, {
-      ensureNativeAccessToken: async () => null,
-      fetchJson: mintHttp,
-      fetchJsonViaOauthSession: mintHttp
+    const mintHttp = vi.fn(async (_url: string) => {
+      throw dns
     })
+    const mint = (baseUrl: string) =>
+      mintGatewayWsTicketWithRetries(baseUrl, {
+        ensureNativeAccessToken: async () => null,
+        fetchJson: mintHttp,
+        fetchJsonViaOauthSession: mintHttp
+      })
     await expect(mint(url)).rejects.toBe(dns)
     await expect(mint(otherUrl)).rejects.toBe(dns)
     const ordinary = mint(url).catch(error => error)
@@ -205,7 +226,9 @@ test('a manual reconnect releases only its route from cooldown without duplicati
     const manual = asUserWake(true, () => mint(url)).catch(error => error)
     await vi.advanceTimersByTimeAsync(0)
     expect(mintHttp.mock.calls.map(args => args[0])).toEqual([
-      `${url}/api/auth/ws-ticket`, `${otherUrl}/api/auth/ws-ticket`, `${url}/api/auth/ws-ticket`
+      `${url}/api/auth/ws-ticket`,
+      `${otherUrl}/api/auth/ws-ticket`,
+      `${url}/api/auth/ws-ticket`
     ])
     expect(await Promise.all([ordinary, manual])).toEqual([dns, dns])
     await vi.advanceTimersByTimeAsync(1_000)
@@ -228,18 +251,20 @@ test('switching URL or attaching to an SSH tunnel does not wait for the offline 
       }
       throw dns
     })
-    const mint = (baseUrl: string) => mintGatewayWsTicketWithRetries(baseUrl, {
-      ensureNativeAccessToken: async () => null,
-      fetchJson: mintHttp,
-      fetchJsonViaOauthSession: mintHttp
-    })
+    const mint = (baseUrl: string) =>
+      mintGatewayWsTicketWithRetries(baseUrl, {
+        ensureNativeAccessToken: async () => null,
+        fetchJson: mintHttp,
+        fetchJsonViaOauthSession: mintHttp
+      })
     await expect(mint(url)).rejects.toBe(dns)
     const old = mint(url).catch(error => error)
     const ssh = createBootstrapCoordinator().start('ssh:test', 'test-config', () =>
       resolveTestWsUrl('http://127.0.0.1:12345', 'token', 'synthetic-tunnel-token', { mintTicket: mint })
     )
     expect(await Promise.all([ssh, mint(nextUrl)])).toEqual([
-      'ws://127.0.0.1:12345/api/ws?token=synthetic-tunnel-token', 'new-gateway-ticket'
+      'ws://127.0.0.1:12345/api/ws?token=synthetic-tunnel-token',
+      'new-gateway-ticket'
     ])
     expect(mintHttp).toHaveBeenCalledTimes(2)
     await vi.advanceTimersByTimeAsync(1_000)
@@ -253,20 +278,32 @@ test('switching URL or attaching to an SSH tunnel does not wait for the offline 
 test('keeps auth rejection private to its caller and reports DNS as transport failure across IPC', async () => {
   const url = 'https://per-window-auth.example.test'
   const refused = httpStatusError(401, 'unauthenticated')
-  const mint = (fetchJsonViaOauthSession: () => Promise<unknown>) => mintGatewayWsTicketWithRetries(url, {
-    ensureNativeAccessToken: async () => null,
-    fetchJson: vi.fn(),
-    fetchJsonViaOauthSession
-  })
+  const mint = (fetchJsonViaOauthSession: () => Promise<unknown>) =>
+    mintGatewayWsTicketWithRetries(url, {
+      ensureNativeAccessToken: async () => null,
+      fetchJson: vi.fn(),
+      fetchJsonViaOauthSession
+    })
   const requests = Promise.allSettled([
-    mint(async () => { throw refused }),
+    mint(async () => {
+      throw refused
+    }),
     mint(async () => ({ ticket: 'other-window-ticket' }))
   ])
   expect(await requests).toEqual([
-    { status: 'rejected', reason: refused }, { status: 'fulfilled', value: 'other-window-ticket' }
+    { status: 'rejected', reason: refused },
+    { status: 'fulfilled', value: 'other-window-ticket' }
   ])
-  expect(await gatewayWsUrlIpcResult(() => mint(async () => { throw new Error('net::ERR_NAME_NOT_RESOLVED') })))
-    .toMatchObject({ hermesIpc: 'ok', value: { ok: false, error: expect.stringContaining('the hostname could not be resolved (DNS)') } })
+  expect(
+    await gatewayWsUrlIpcResult(() =>
+      mint(async () => {
+        throw new Error('net::ERR_NAME_NOT_RESOLVED')
+      })
+    )
+  ).toMatchObject({
+    hermesIpc: 'ok',
+    value: { ok: false, error: expect.stringContaining('the hostname could not be resolved (DNS)') }
+  })
 })
 
 const agentSet = (overrides: Partial<NativeTokenSet> = {}): NativeTokenSet => ({

@@ -1,11 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { BackendDialClaims, DIAL_ROUTE_REPLACED } from './backend-dial-claim'
-import { backendScopeKey, parseBackendScopeKey } from './connection-registry'
-import { desktopConnectionRequestInheritsPrimary, resolveDesktopConnectionRequest } from './desktop-profile'
-import { backendDialKey } from './desktop-remote-route'
-import { ensureLocalGateway } from './local-gateway'
-import { primaryDialClaimKey } from './primary-boot-join'
+import { backendScopeKey, backendScopePrefix, parseBackendScopeKey } from './connection-registry'
+import { resolveDesktopConnectionRequest } from './desktop-profile'
 
 describe('BackendDialClaims (#90812)', () => {
   it('coalesces two concurrent dials for the same (connectionId, profile) onto ONE backend spawn', async () => {
@@ -227,41 +224,6 @@ describe('parseBackendScopeKey (#90812/#93910)', () => {
 })
 
 describe('resolved window routes share one dial claim (#90812)', () => {
-  it.each(['local-first', 'legacy-first'])(
-    'isolates a failed This device dial from legacy and SSH dials (%s)',
-    async order => {
-      const claims = new BackendDialClaims()
-      const dial = (connectionId: string | null, profile: string, start: () => Promise<object>, inherits = false) =>
-        claims.run(primaryDialClaimKey(backendDialKey(connectionId, profile), inherits), start)
-      const failure = Promise.withResolvers<{ code: number; stdout: string }>()
-      const localStart = vi.fn(() => ensureLocalGateway(() => failure.promise))
-      const remoteReady = Promise.withResolvers<object>()
-      const remoteStart = vi.fn(() => remoteReady.promise)
-      const https = { connectionId: 'https-primary', mode: 'remote', baseUrl: 'https://primary.invalid' }
-      const ssh = { connectionId: 'ssh-second', mode: 'remote', baseUrl: 'http://127.0.0.1:5002' }
-      const explicitLegacy = () => expect(dial(null, 'default', remoteStart)).resolves.toBe(https)
-      const explicitLocal = () =>
-        expect(dial('local', 'default', localStart)).rejects.toThrow('Gateway inaccessible (service_start_failed)')
-      const pending = order === 'local-first'
-        ? [explicitLocal(), explicitLegacy()]
-        : [explicitLegacy(), explicitLocal()]
-      // A published v1 route's connection ID is display identity, not a registry scope.
-      const source = { connectionId: https.connectionId, profile: 'default', registryScoped: false }
-      const route = resolveDesktopConnectionRequest(undefined, source, 'default')
-      pending.push(
-        explicitLocal(),
-        expect(dial(route.connectionId, route.profile, async () => https,
-          desktopConnectionRequestInheritsPrimary(undefined, source))).resolves.toBe(https),
-        expect(dial(ssh.connectionId, 'default', async () => ssh)).resolves.toBe(ssh)
-      )
-
-      failure.resolve({ code: 4, stdout: JSON.stringify({ state: 'inaccessible', reason_code: 'service_start_failed' }) })
-      remoteReady.resolve(https)
-      await Promise.all(pending)
-      expect(localStart).toHaveBeenCalledTimes(1)
-      expect(remoteStart).toHaveBeenCalledTimes(1)
-    }
-  )
   it.each([null, 'office-ssh'])(
     'coalesces resolved window routes without absorbing a same-named source (%s)',
     async connectionId => {
@@ -284,4 +246,17 @@ describe('resolved window routes share one dial claim (#90812)', () => {
       expect(other).toHaveBeenCalledTimes(1)
     }
   )
+})
+
+it('a dial begun before a sign-in is not joined after it, and other machines keep theirs', async () => {
+  const claims = new BackendDialClaims()
+  const refused = Promise.withResolvers<string>()
+  const stale = claims.run(backendScopeKey('team', 'work'), () => refused.promise)
+  const other = claims.run(backendScopeKey('team-2', 'work'), async () => 'other')
+  claims.forgetScope(backendScopePrefix('team'))
+
+  await expect(claims.run(backendScopeKey('team', 'work'), async () => 'signed in')).resolves.toBe('signed in')
+  refused.reject(new Error('not signed in'))
+  await expect(stale).rejects.toThrow('replaced')
+  await expect(other).resolves.toBe('other')
 })

@@ -60,6 +60,9 @@ import { FakeWebSocket } from '../../../test/fake-gateway-socket'
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { useGatewayBoot } from './use-gateway-boot'
 
+// These sockets die while the gateway itself is fine: it answers a fresh connection.
+vi.mock(import('@/api/fresh-gateway-answer'), () => ({ freshGatewayAnswer: async () => true }))
+
 vi.mock(import('@/store/notifications'), async importOriginal => ({
   ...(await importOriginal()),
   notifyError: vi.fn()
@@ -1817,11 +1820,8 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     expect($gatewayState.get()).toBe('open')
     expect(powerResume).not.toBeNull()
 
-    // macOS can discard the TCP connection during sleep without updating the
-    // renderer WebSocket object. Leave readyState OPEN, swallow the liveness
-    // ping (a half-open socket never answers), and emit only resume. The wake
-    // path no longer blind-closes an open-looking socket — it probes first and
-    // closes only when the probe times out.
+    // macOS can discard the TCP connection during sleep without updating the renderer WebSocket object:
+    // readyState stays OPEN and the ping is swallowed. The wake path closes only once the probe says dead.
     FakeWebSocket.pingMode = 'silent'
     act(() => powerResume?.())
     await act(async () => {
@@ -2058,11 +2058,17 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
   })
 
   describe('parked remote DNS boot', () => {
-    const dns = new Error('Could not reach the remote Hermes gateway while refreshing its WebSocket ticket: the hostname could not be resolved (DNS). Check your network/VPN path and the gateway URL, then reconnect.')
+    const dns = new Error(
+      'Could not reach the remote Hermes gateway while refreshing its WebSocket ticket: the hostname could not be resolved (DNS). Check your network/VPN path and the gateway URL, then reconnect.'
+    )
     const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
-    const online = () => { window.dispatchEvent(new Event('online')) }
+    const online = () => {
+      window.dispatchEvent(new Event('online'))
+    }
 
-    beforeEach(() => { vi.spyOn(Math, 'random').mockReturnValue(0.5) })
+    beforeEach(() => {
+      vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    })
     afterEach(() => vi.restoreAllMocks())
 
     async function parkBoot({ earlyOnline = false } = {}) {
@@ -2106,28 +2112,33 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
       expect(desktop.getConnection).toHaveBeenCalledTimes(14)
     })
 
-    it.each(['online', 'manual', 'timer'] as const)('coalesces overlapping recovery triggers when %s starts first', async first => {
-      const { desktop } = await parkBoot()
-      const pending = deferred<typeof remotePrimaryConn>()
-      desktop.getConnection.mockReturnValue(pending.promise)
-      if (first === 'timer') {
-        await advance(15_000)
-        expect($desktopBoot.get()).toMatchObject({ error: dns.message, running: false })
-      } else {
-        act(() => { (first === 'online' ? online : triggerInPlaceBootRetry)() })
+    it.each(['online', 'manual', 'timer'] as const)(
+      'coalesces overlapping recovery triggers when %s starts first',
+      async first => {
+        const { desktop } = await parkBoot()
+        const pending = deferred<typeof remotePrimaryConn>()
+        desktop.getConnection.mockReturnValue(pending.promise)
+        if (first === 'timer') {
+          await advance(15_000)
+          expect($desktopBoot.get()).toMatchObject({ error: dns.message, running: false })
+        } else {
+          act(() => {
+            ;(first === 'online' ? online : triggerInPlaceBootRetry)()
+          })
+        }
+        act(() => {
+          online()
+          triggerInPlaceBootRetry()
+          online()
+        })
+        await advance(16_000) // The original automatic timer cannot dial alongside this attempt.
+        expect(desktop.getConnection).toHaveBeenCalledTimes(7)
+        pending.resolve(remotePrimaryConn)
+        await flushAsync()
+        expect(FakeWebSocket.instances).toHaveLength(1)
+        expect($gatewayState.get()).toBe('open')
       }
-      act(() => {
-        online()
-        triggerInPlaceBootRetry()
-        online()
-      })
-      await advance(16_000) // The original automatic timer cannot dial alongside this attempt.
-      expect(desktop.getConnection).toHaveBeenCalledTimes(7)
-      pending.resolve(remotePrimaryConn)
-      await flushAsync()
-      expect(FakeWebSocket.instances).toHaveLength(1)
-      expect($gatewayState.get()).toBe('open')
-    })
+    )
 
     it('does not let repeated online events fast-loop a still-unresolvable hostname', async () => {
       const { desktop } = await parkBoot()
@@ -2184,14 +2195,16 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     it('retires a parked DNS probe when native progress confirms reauth', async () => {
       const { desktop } = await parkBoot()
       const error = 'Your remote gateway session has expired. Open Settings -> Gateway and click "Sign in" again.'
-      act(() => desktop.emitBootProgress({
-        error,
-        message: error,
-        phase: 'backend.error',
-        progress: 24,
-        running: false,
-        timestamp: Date.now()
-      }))
+      act(() =>
+        desktop.emitBootProgress({
+          error,
+          message: error,
+          phase: 'backend.error',
+          progress: 24,
+          running: false,
+          timestamp: Date.now()
+        })
+      )
       act(online)
       await advance(3 * 60_000)
       expect(desktop.getConnection).toHaveBeenCalledTimes(6)

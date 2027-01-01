@@ -103,6 +103,13 @@ const DRAGGING = 'opacity-60'
 
 const DEFAULT_PROJECT_ICON = 'folder'
 
+/** Draws one open project's chats. A search or filter (`searching`) lists every match. */
+export type RenderProjectChats = (
+  sessions: SessionInfo[],
+  worktreeTags: PortalWorktreeTags | undefined,
+  fold: { hasMore: boolean; loadingMore: boolean; onLoadOlder: () => void; projectId: string; searching: boolean }
+) => ReactNode
+
 interface ProjectRowProps {
   agent: SimplifiedAgent
   allAgentSessionIds: readonly string[]
@@ -125,7 +132,7 @@ interface ProjectRowProps {
   /** Create the project's New chat as its own tab when main already holds a chat (classic's
    *  rule); a ⌘/⌃-click always stacks (HADESK-437). */
   onNewSessionSplit?: NewSessionSplitHandler
-  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
+  renderChats: RenderProjectChats
   /** Reorder state/handlers; absent for a lone project and while the row renames. */
   dragging?: boolean
   dropHover?: boolean
@@ -511,27 +518,30 @@ function ProjectRowHeader({
     >
       <Codicon aria-hidden className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
       {truncated || project.path ? (
-        <Tip label={rowTooltip} placement="row">
+        // Above the row: beside the name it would cover the row's own New chat and menu buttons.
+        <Tip label={rowTooltip} placement="row" side="top">
           {labelSpan}
         </Tip>
       ) : (
         labelSpan
       )}
-      {sharedLabel ? (
-        <Tip label={sharedLabel} placement="row">
-          <span aria-label={sharedLabel} className="portal-project-shared" data-slot="portal-project-shared" role="img">
-            <Codicon aria-hidden name="organization" size="0.75rem" />
-            <span aria-hidden>{project.agents?.length}</span>
-          </span>
-        </Tip>
-      ) : null}
-      <PortalCollapsedRollup
-        align="end"
-        className="portal-collapsed-rollup--project"
-        slotKey={`project:${project.id}`}
-        summary={collapsedLive.summary}
-      />
-      <span className="portal-project-count">{count}</span>
+      <span className="portal-project-meta">
+        {sharedLabel ? (
+          <Tip label={sharedLabel} placement="row" side="top">
+            <span aria-label={sharedLabel} className="portal-project-shared" data-slot="portal-project-shared" role="img">
+              <Codicon aria-hidden name="organization" size="0.75rem" />
+              <span aria-hidden>{project.agents?.length}</span>
+            </span>
+          </Tip>
+        ) : null}
+        <PortalCollapsedRollup
+          align="end"
+          className="portal-collapsed-rollup--project"
+          slotKey={`project:${project.id}`}
+          summary={collapsedLive.summary}
+        />
+        <span className="portal-project-count">{count}</span>
+      </span>
       <ChevronRight aria-hidden className="portal-project-chevron" />
     </button>
   )
@@ -548,7 +558,9 @@ interface ProjectChatsProps {
   onLoadOlder?: () => void
   onStartChat: (event?: { ctrlKey?: boolean; metaKey?: boolean }) => void
   open: boolean
-  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
+  projectId: string
+  renderChats: RenderProjectChats
+  searching: boolean
   sessions: SessionInfo[]
   worktreeTags?: PortalWorktreeTags
 }
@@ -565,7 +577,9 @@ function ProjectChats({
   onLoadOlder,
   onStartChat,
   open,
+  projectId,
   renderChats,
+  searching,
   sessions,
   worktreeTags
 }: ProjectChatsProps) {
@@ -598,8 +612,14 @@ function ProjectChats({
       )}
       {sessions.length > 0 ? (
         <>
-          {renderChats(sessions, worktreeTags)}
-          {hasMore && onLoadOlder && (
+          {renderChats(sessions, worktreeTags, {
+            hasMore,
+            loadingMore,
+            onLoadOlder: () => onLoadOlder?.(),
+            projectId,
+            searching
+          })}
+          {searching && hasMore && onLoadOlder && (
             <button
               className="portal-session-more w-full justify-start"
               data-slot="portal-project-load-older"
@@ -921,7 +941,9 @@ function PortalProjectRow({
         onLoadOlder={onLoadOlder}
         onStartChat={startChatInProject}
         open={open}
+        projectId={project.id}
         renderChats={renderChats}
+        searching={searching}
         sessions={sessions}
         worktreeTags={worktreeTags}
       />
@@ -990,7 +1012,7 @@ export interface PortalAgentProjectsProps {
   projectLoadingMore?: ReadonlyMap<string, boolean>
   sessionsByProject: ReadonlyMap<string, SessionInfo[]>
   searching: boolean
-  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
+  renderChats: RenderProjectChats
 }
 
 /** A search or status filter opens every matching project; a click on one still collapses (and
@@ -1226,9 +1248,20 @@ export function PortalAgentProjects({
             }}
             onMove={order.onMove}
             onNewSessionSplit={onNewSessionSplit}
-            onToggleOpen={() =>
-              searching ? resultsView.toggle(project.id) : setPortalProjectExpanded(project.id, !open)
-            }
+            onToggleOpen={() => {
+              if (searching) {
+                resultsView.toggle(project.id)
+
+                return
+              }
+
+              setPortalProjectExpanded(project.id, !open)
+
+              // Opening a folder again is the user's retry of a load that failed.
+              if (!open && project.backend && projectFailed?.get(project.id)) {
+                void fetchPortalProjectSessions(owner, project.id, { force: true })
+              }
+            }}
             open={open}
             owner={owner}
             project={project}

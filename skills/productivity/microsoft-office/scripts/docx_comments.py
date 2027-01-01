@@ -30,7 +30,7 @@ from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from lxml import etree
 
-from docx_common import iter_part_roots
+from docx_common import check_package, iter_part_roots
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 COMMENTS_CT = ("application/vnd.openxmlformats-officedocument"
@@ -249,6 +249,7 @@ def main() -> int:
     p.add_argument("--id", required=True, help="comment id")
 
     args = ap.parse_args()
+    check_package(args.path)
     doc = Document(args.path)
 
     if args.cmd == "list":

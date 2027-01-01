@@ -115,6 +115,15 @@ describe('connection-scoped storage across relaunches', () => {
     expect(after.get()).toEqual(['b', 'a'])
   })
 
+  it('keeps the order made before the machine had a saved id', async () => {
+    const before = await relaunch({ ...ssh('', 37037), connectionId: null })
+    before.set(['b', 'a'])
+
+    const after = await relaunch(ssh('pro-1', 40115))
+
+    expect(after.get()).toEqual(['b', 'a'])
+  })
+
   it('does not hand that order to the connection once it points at another host', async () => {
     const before = await relaunch(ssh('pro-1', 37037))
     before.set(['b', 'a'])
@@ -122,5 +131,76 @@ describe('connection-scoped storage across relaunches', () => {
     const after = await relaunch(ssh('pro-1', 40115, 'me@studio'))
 
     expect(after.get()).toEqual([])
+  })
+
+  // The three lists saved per machine, each filled and cleared the way the app does it.
+  const lists = [
+    {
+      key: 'hermes.desktop.files.showIgnored',
+      open: async () => {
+        const { $showIgnoredRoots, setShowIgnoredFiles } = await import('@/app/right-sidebar/files/prefs')
+
+        return {
+          clear: () => setShowIgnoredFiles('/repo', false),
+          fill: () => setShowIgnoredFiles('/repo', true),
+          get: () => $showIgnoredRoots.get()
+        }
+      },
+      perProfile: true,
+      what: 'projects showing ignored files'
+    },
+    {
+      key: 'hermes.desktop.pinnedSessions',
+      open: async () => {
+        const { $pinnedSessionIds, pinSession, unpinSession } = await import('@/store/layout')
+
+        return { clear: () => unpinSession('a'), fill: () => pinSession('a'), get: () => $pinnedSessionIds.get() }
+      },
+      perProfile: false,
+      what: 'pinned chats'
+    },
+    {
+      key: 'hermes.desktop.sessionOrder',
+      open: async () => {
+        const layout = await import('@/store/layout')
+
+        return {
+          clear: () => layout.setSidebarSessionOrderIds([]),
+          fill: () => layout.setSidebarSessionOrderIds(['b', 'a']),
+          get: () => layout.$sidebarSessionOrderIds.get()
+        }
+      },
+      perProfile: true,
+      what: 'chat order'
+    }
+  ]
+
+  const launch = async (list: (typeof lists)[number], connection: Parameters<typeof connectionScopeSuffix>[0]) => {
+    await relaunch(connection)
+
+    return list.open()
+  }
+
+  it.each(lists)('keeps cleared $what cleared once the machine has an id', async list => {
+    ;(await launch(list, { ...ssh('', 37037), connectionId: null })).fill()
+
+    // Nothing saved under the id yet: the earlier list takes over, and clearing it sticks.
+    const named = await launch(list, ssh('pro-1', 40115))
+    expect(named.get()).not.toEqual([])
+    named.clear()
+
+    expect((await launch(list, ssh('pro-1', 41200))).get()).toEqual([])
+  })
+
+  it.each(lists)('leaves no key behind for cleared $what on a URL connection', async list => {
+    const saved = () =>
+      window.localStorage.getItem(list.key + connectionScopeSuffix(remote('default'), list.perProfile))
+
+    const opened = await launch(list, remote('default'))
+    opened.fill()
+    expect(saved()).not.toBeNull()
+    opened.clear()
+
+    expect(saved()).toBeNull()
   })
 })

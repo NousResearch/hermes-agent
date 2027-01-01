@@ -427,6 +427,16 @@ _FOREGROUND_GUIDANCE = (
 )
 
 
+def malformed_command_error(command: Any) -> str | None:
+    """Why no backend could ever run *command*, or None: refused before a backend is resolved, never retried."""
+    if not isinstance(command, str):
+        return f"Invalid command: expected string, got {type(command).__name__}"
+    if "\x00" in command:
+        return ("Invalid command: embedded NUL bytes cannot be executed. "
+                "Use an escaped shell sequence or write binary data through a file instead.")
+    return None
+
+
 def _looks_like_help_or_version_command(command: str) -> bool:
     """Return True for informational invocations that should never be blocked."""
     normalized = " ".join(command.lower().split())
@@ -771,7 +781,8 @@ def gateway_lifecycle_block(
             "uninstall the gateway from inside the gateway process. The gateway would "
             "kill this command before it could complete (SIGTERM propagates "
             "to child processes). Run `hermes gateway restart` from a "
-            "separate shell outside the running gateway.",
+            "separate shell outside the running gateway. In Hermes Desktop and in "
+            "messaging apps the user can send /restart instead.",
             "error",
         )
     return None

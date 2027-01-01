@@ -219,11 +219,113 @@ export const stripInlineMarkup = (v: string) =>
 const CODE_OR_BREAK_RE = /(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|<br\s*\/?>/gi
 const CELL_BREAK = '\ue00b' // survives stripInlineMarkup, so a bold run may span the break
 
+// Table cells are laid out as plain strings: measured, wrapped and padded by display width. A link
+// travels through that as an OSC 8 run, which `stringWidth` counts as zero, and `linkedText` turns
+// the finished line back into <Link>s.
+const TABLE_LINK_RE = new RegExp(
+  '`[^`]+`' + // code spans keep their text and never link
+    `|(?<!!)\\[((?:[^\\[\\]]|\\[[^\\[\\]]*\\])+)\\]\\(${MD_URL_RE}\\)` +
+    '|<((?:https?:\\/\\/|mailto:)[^>\\s]+)>' +
+    `|(https?:\\/\\/[^\\s<\`${CELL_BREAK}]+)`,
+  'g'
+)
+
+/** Where a bare URL ends, by prose's rule: before closing punctuation, and before the mark of an emphasis around it. */
+const bareUrlEnd = (before: string, run: string): string => {
+  const trim = (value: string) => value.replace(/[),.;:!?]+$/g, '')
+  const url = trim(run)
+  const mark = /(?:\*{1,2}|_{1,2}|~~|==)$/.exec(url)?.[0]
+  const opened = mark && new RegExp(`(?<![\\w*_~=])${mark.replaceAll('*', '\\*')}(?=[^\\s*_~=]|$)`).test(before)
+
+  return opened ? trim(url.slice(0, -mark.length)) : url
+}
+
+const linkRun = (url: string, label: string) => `\x1b]8;;${url}\x07${label}\x1b]8;;\x07`
+
+type CellLine = { text: string; urls: (string | undefined)[] }
+
+/** A cell's visible text, one entry per line, with the link target of each of its non-blank characters in order. */
+const tableCell = (raw: string): CellLine[] => {
+  const targets: string[] = []
+
+  // `ESC <index>;label ESC` marks a link while the rest of the markup is stripped; no ESC can come from the reply.
+  // The index travels along because stripping may drop a whole marked link. A URL shown as itself has no label
+  // here, so stripping cannot take the `__` out of `#object.__init__`.
+  const marked = raw
+    .replaceAll('\x1b', '')
+    .replace(CODE_OR_BREAK_RE, (span, ticks?: string) => (ticks ? span : CELL_BREAK))
+    .replace(TABLE_LINK_RE, (match, label, href, auto, bare, offset: number, cell: string) => {
+      if (match.startsWith('`')) {
+        return match
+      }
+
+      const url = bare ? bareUrlEnd(cell.slice(0, offset), bare) : (href ?? auto)
+      const authored = authoredLabel(label)
+      targets.push(sanitizeTerminalText(normalizeExternalUrl(url)))
+
+      return `\x1b${targets.length - 1}${authored ? `;${authored}` : ''}\x1b${bare ? bare.slice(url.length) : ''}`
+    })
+
+  const lines: CellLine[] = [{ text: '', urls: [] }]
+
+  stripInlineMarkup(marked)
+    .split('\x1b')
+    .forEach((part, i) => {
+      const [, index, label] = (i % 2 && /^(\d+)(?:;([^]*))?$/.exec(part)) || []
+      const url = index ? targets[Number(index)] : undefined
+      const shown = label ?? (url ? urlAsText(url) : part)
+
+      shown.split(CELL_BREAK).forEach((text, li) => {
+        if (li) {
+          lines.push({ text: '', urls: [] })
+        }
+
+        const line = lines.at(-1)!
+        line.text += text
+        line.urls.push(...Array<string | undefined>(text.replace(/\s/g, '').length).fill(url))
+      })
+    })
+
+  return lines.map(({ text, urls }) => ({ text: text.trim(), urls }))
+}
+
 /** A cell's plain text, one entry per line. */
-const cellLines = (raw: string): string[] =>
-  stripInlineMarkup(raw.replace(CODE_OR_BREAK_RE, (span, ticks?: string) => (ticks ? span : CELL_BREAK)))
-    .split(CELL_BREAK)
-    .map(line => line.trim())
+const cellLines = (raw: string): string[] => tableCell(raw).map(line => line.text)
+
+/** Put a cell's links back on its wrapped lines. Wrapping only moves blanks, so the n-th non-blank matches. */
+const relink = (lines: string[], urls: (string | undefined)[]): string[] => {
+  let at = 0
+
+  return lines.map(line => {
+    const runs: { text: string; url?: string }[] = []
+
+    for (const word of line.split(/(\s+)/)) {
+      const blank = !word.trim()
+
+      for (const ch of blank ? [word] : word.split('')) {
+        const url = blank ? (urls[at - 1] === urls[at] ? urls[at] : undefined) : urls[at++]
+        const last = runs.at(-1)
+
+        if (last && last.url === url) {
+          last.text += ch
+        } else {
+          runs.push({ text: ch, url })
+        }
+      }
+    }
+
+    return runs.map(run => (run.url ? linkRun(run.url, run.text) : run.text)).join('')
+  })
+}
+
+const linkedText = (line: string, t: Theme): ReactNode =>
+  // eslint-disable-next-line no-control-regex -- matching our own OSC 8 runs is the point
+  line.split(/(\x1b\]8;;[^\x07]+\x07[^\x1b]*\x1b\]8;;\x07)/).map((part, k) => {
+    // eslint-disable-next-line no-control-regex
+    const run = /^\x1b\]8;;([^\x07]+)\x07([^\x1b]*)/.exec(part)
+
+    return run ? renderLink(k, t, run[1]!, run[2]) : part
+  })
 
 const SAFETY_MARGIN = 4
 const MIN_COL_WIDTH = 3
@@ -403,20 +505,18 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
   }
 
   const wrapCell = (raw: string, width: number, hard: boolean): string[] =>
-    cellLines(raw).flatMap(line => wrapLine(line, width, hard))
+    tableCell(raw).flatMap(({ text, urls }) => relink(wrapLine(text, width, hard), urls))
 
   const isHard = totalMin > availableWidth // tier 3 needs hard word breaks
   const sep = columnWidths.map(w => '─'.repeat(Math.max(1, w))).join('  ')
 
   // When wrapping isn't needed, build single-line strings per row.
-  // All cells render as plain text via stripInlineMarkup.
-  // TODO: follow-up — format to ANSI then wrap with wrapAnsi for inline markdown preservation.
-  // See free-code/src/components/MarkdownTable.tsx L44-L62 for approach.
+  // Links survive (see `relink`); other inline markup renders as plain text.
   if (!needsWrap) {
     const buildRowString = (row: string[]): string =>
       row
         .map((cell, ci) => {
-          const text = stripInlineMarkup(cell)
+          const [text = ''] = wrapCell(cell, Infinity, false)
           const pad = ' '.repeat(Math.max(0, columnWidths[ci]! - stringWidth(text)))
           const gap = ci < numCols - 1 ? '  ' : ''
 
@@ -429,7 +529,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
         {normalizedRows.map((row, ri) => (
           <Fragment key={ri}>
             <Text bold={ri === 0} color={ri === 0 ? t.color.accent : undefined} wrap="truncate-end">
-              {buildRowString(row)}
+              {linkedText(buildRowString(row), t)}
             </Text>
             {ri === 0 && normalizedRows.length > 1 ? (
               <Text color={t.color.muted} dimColor wrap="truncate-end">
@@ -504,7 +604,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
       return (
         <Box flexDirection="column" key={k} paddingLeft={TABLE_PADDING_LEFT}>
           <Text bold color={t.color.accent} wrap="wrap-trim">
-            {normalizedRows[0]!.map(h => cellLines(h).join(' ')).join(' · ')}
+            {linkedText(normalizedRows[0]!.map(h => wrapCell(h, Infinity, false).join(' ')).join(' · '), t)}
           </Text>
         </Box>
       )
@@ -532,7 +632,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
                   <Text bold color={t.color.accent}>
                     {label}:
                   </Text>{' '}
-                  {cellLines(cell).join('\n  ')}
+                  {linkedText(wrapCell(cell, Infinity, false).join('\n  '), t)}
                 </Text>
               )
             })}
@@ -553,7 +653,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
           key={i}
           wrap="truncate-end"
         >
-          {entry.text}
+          {linkedText(entry.text, t)}
         </Text>
       ))}
     </Box>

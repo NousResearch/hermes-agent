@@ -32,7 +32,7 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings, strategies as st
 
 from agent.compaction.route_plan import adopt_plan_trigger, engine_policy, route_plan_for_agent
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.context_engine import ContextEngine
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.subagents.output_schema import append_output_contract, build_retry_message, validate_output

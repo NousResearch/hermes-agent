@@ -319,7 +319,7 @@ def test_sealed_payload_intersects_core_lock_with_payload_site_packages(tmp_path
 
 
 def test_sealed_payload_counts_core_packages_packed_into_hpkg_archives(tmp_path):
-    """A Windows payload packs pure-Python SDKs (openai, ...) into ``<pkg>.hpkg`` archives that
+    """A native payload packs pure-Python SDKs (openai, ...) into ``<pkg>.hpkg`` archives that
     ``_hermes_hpkg.pth`` puts on ``sys.path``, so their metadata leaves the loose site-packages."""
     from scripts.bundles.hpkg_packages import HPKG_PTH_NAME, pack_site_package_hpkg
 
@@ -352,6 +352,8 @@ def test_sealed_payload_counts_core_packages_packed_into_hpkg_archives(tmp_path)
     (psite / "corepkg").mkdir(parents=True)
     (psite / "corepkg" / "__init__.py").write_text('"""Synthetic corepkg."""\n', encoding="utf-8")
     _make_dist_info(psite, "corepkg", "1.2.0")
+    (psite / "corepkg-1.2.0.dist-info" / "RECORD").write_text(
+        "corepkg/__init__.py,,\ncorepkg-1.2.0.dist-info/METADATA,,\n", encoding="utf-8")
     subprocess.run([sys.executable, "-I", "-m", "compileall", "-q", "-f",
                     "--invalidation-mode", "unchecked-hash", str(psite / "corepkg")], check=True)
     assert pack_site_package_hpkg(psite, "corepkg", Path(sys.executable)) is not None

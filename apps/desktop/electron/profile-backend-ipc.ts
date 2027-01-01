@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from 'node:util'
 
 import { BrowserWindow, dialog, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 
-import { backendDialClaimKey } from './backend-dial-claim'
 import { applyConnectionChange } from './connection-apply'
 import {
   localProfileEntry,
@@ -11,8 +10,6 @@ import {
   profileHasRemoteConnection,
   profileLauncher
 } from './connection-config'
-import { LOCAL_CONNECTION_ID } from './connection-registry'
-import { primaryDialClaimKey } from './primary-boot-join'
 import {
   clearProfileBackendConfirm,
   type ProfileBackendConfirmCopy,
@@ -38,8 +35,8 @@ export interface ProfileBackendIpcDeps {
   assertCanMutateRouting: () => void
   cancelAndWait: (scope: string) => Promise<void>
   encryptToken: (token: string) => unknown
-  /** Drop the dial in flight under this claim key; its callers are told to ask again (BackendDialClaims.forget). */
-  forgetDial: (claimKey: string) => void
+  /** Drop the profile's dials in flight; their callers are told to ask again (BackendDialClaims.forget). */
+  forgetDials: (profile: string) => void
   mainWindow: () => BrowserWindow | null
   primaryProfile: () => string
   profileExists: (profile: string) => boolean
@@ -88,9 +85,7 @@ export function registerProfileBackendIpc(ipcMain: IpcMain, deps: ProfileBackend
     }
 
     const { response } =
-      parent && !parent.isDestroyed()
-        ? await dialog.showMessageBox(parent, options)
-        : await dialog.showMessageBox(options)
+      parent && !parent.isDestroyed() ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
 
     return response === 0
   }
@@ -132,14 +127,8 @@ export function registerProfileBackendIpc(ipcMain: IpcMain, deps: ProfileBackend
   // of its profile. Left alone it answers the dials the windows make once they
   // are told the profile moved, and the profile has no backend for minutes.
   const retireDials = (profile: string) => {
-    const claimKey = backendDialClaimKey(null, profile)
-
     deps.stopPool(profile)
-    deps.forgetDial(claimKey)
-    deps.forgetDial(primaryDialClaimKey(claimKey, true))
-    // The local registry entry can also delegate to this profile's v1 route.
-    deps.forgetDial(backendDialClaimKey(LOCAL_CONNECTION_ID, profile))
-    deps.forgetDial(backendDialClaimKey(LOCAL_CONNECTION_ID, profile, true))
+    deps.forgetDials(profile)
   }
 
   // Replace one profile's entry in connection.json as it is now; every other

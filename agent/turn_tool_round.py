@@ -12,11 +12,13 @@ from dataclasses import dataclass
 import logging
 from typing import Any, Dict, Optional, Tuple
 
+from agent import turn_tool_tally
 from agent.message_metadata import append_message
 from session_rules.turns import coalesce_tool_call_id
 from agent.compaction.turn.preflight_flow import compress_after_tool_results
 from agent.turn_tool_validation import repair_turn_tool_ids, validate_tool_calls
 from agent.turn_surface_tools import request_tool_names
+from agent.turn_truncation import loosen_open_seam
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -60,7 +62,8 @@ def run_tool_round(
     system_message: Any, active_system_prompt: Any, compression_attempts: Any,
     max_compression_attempts: Any, final_response: Any, failed: Any, _turn_exit_reason: Any,
     truncated_tool_call_retries: Any, current_turn_user_idx: Any, turn_compaction_guard: Any,
-    _plugin_user_context: Any = "", _ext_prefetch_cache: Any = "",
+    _plugin_user_context: Any = "", _ext_prefetch_cache: Any = "", truncated_response_parts: Any = (),
+    _turn_recall: Any = None,
 ) -> ToolRoundVerdict:
     """Execute one tool round in the exact original order. Persist-before-execute is a
     durability invariant: resume must see the executed block if a destructive tool restarts
@@ -77,6 +80,7 @@ def run_tool_round(
             current_turn_user_idx=current_turn_user_idx, result=result,
         )
 
+    loosen_open_seam(messages, truncated_response_parts)
     if not agent.quiet_mode:
         agent._vprint(f"{agent.log_prefix}🔧 Processing {len(assistant_message.tool_calls)} tool call(s)...")
 
@@ -124,6 +128,7 @@ def run_tool_round(
         agent, assistant_message=assistant_message, finish_reason=finish_reason, messages=messages
     )
     append_message(messages, assistant_msg)
+    turn_tool_tally.count_issued(agent, assistant_msg)
 
     # Mixed batch: error-result invalid calls and drop them from execution.
     if _invalid_batch_calls:
@@ -242,7 +247,7 @@ def run_tool_round(
         max_compression_attempts=max_compression_attempts, effective_task_id=effective_task_id,
         final_response=final_response, turn_exit_reason=_turn_exit_reason,
         current_turn_user_idx=current_turn_user_idx, turn_compaction_guard=turn_compaction_guard,
-        plugin_user_context=_plugin_user_context, ext_prefetch_cache=_ext_prefetch_cache,
+        plugin_user_context=_plugin_user_context, ext_prefetch_cache=_ext_prefetch_cache, recall_state=_turn_recall,
     )
     messages = _ptc.messages
     active_system_prompt = _ptc.active_system_prompt

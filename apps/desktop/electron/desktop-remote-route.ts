@@ -1,4 +1,3 @@
-import { backendDialClaimKey } from './backend-dial-claim'
 import {
   connectionScopeKey,
   modeIsRemoteLike,
@@ -74,13 +73,6 @@ export function requestedConnectionMode(mode: unknown): ConnectionKind {
   assertLocalBackendAllowed()
 
   return 'local'
-}
-
-// Light must reject This device before it can join any pending dial.
-export function backendDialKey(connectionId: null | string | undefined, profile: null | string | undefined, retryLocal = false): string {
-  assertConnectionAllowed(connectionId)
-
-  return backendDialClaimKey(connectionId, profile, retryLocal)
 }
 
 type RouteSource = 'env' | 'profile' | 'registry' | 'settings'

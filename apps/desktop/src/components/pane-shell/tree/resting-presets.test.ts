@@ -135,6 +135,34 @@ describe('resting presets', () => {
     deleteUserPreset('user-mine')
   })
 
+  it('a layout pick keeps the chat tab the user is in, unless the layout covers the chat itself', () => {
+    const tile = 'session-tile:fresh'
+    const deck = split('row', [group(['sessions']), group(['workspace']), group(['files'])])
+    const front = () => findGroupOfPane($layoutTree.get()!, tile)?.active
+    disposers.push(
+      registry.register({ area: 'panes', data: { placement: 'main' }, id: tile, render: () => null, title: tile })
+    )
+
+    // The main tab holds an older chat (HADESK-844: of another machine); the user is in the tab beside it.
+    $layoutTree.set(split('row', [group(['sessions']), group(['workspace', tile], { active: tile })]))
+    const fronts = new Set<string | undefined>()
+    const stop = $layoutTree.listen(() => fronts.add(front()))
+    applyLayoutPreset('default', deck)
+    stop()
+    // Not even for a moment: the other chat's own open tools would come back over the layout's.
+    expect([...fronts]).toEqual([tile])
+
+    // With the main chat in front there is nothing to bring back.
+    $layoutTree.set(split('row', [group(['sessions']), group(['workspace', tile], { active: 'workspace' })]))
+    applyLayoutPreset('default', deck)
+    expect(front()).toBe('workspace')
+
+    // A deck saved with Files over the chat still opens on Files.
+    $layoutTree.set(group(['workspace', tile], { active: tile }))
+    applyLayoutPreset('user-files', group(['workspace', 'files'], { active: 'files' }))
+    expect(front()).toBe('files')
+  })
+
   it('a reveal on apply never steals the tab the preset put first', () => {
     const $terminal = atom(false)
 

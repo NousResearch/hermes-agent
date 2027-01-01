@@ -25,6 +25,7 @@ import { readDirForIpc } from './fs-read-dir'
 import { gitRootForIpc } from './git-root'
 import { sensitiveFileBlockReason } from './hardening'
 import { registerPluginFilesIpc } from './plugin-files-ipc'
+import { renameTargetTaken } from './plugin-files-ops'
 
 export interface FsIpcDeps {
   hermesHome: string
@@ -33,7 +34,7 @@ export interface FsIpcDeps {
   readActiveDesktopProfile: () => null | string
   expandUserPath: (value: string) => string
   resolveRequestedPathForIpc: (value: string, options: { purpose: string }) => string
-  directoryExists: (value: string) => boolean
+  directoryExists: (value: string) => boolean | Promise<boolean>
   resolveGitBinary: () => Promise<string | null>
   /** Ready the Git this build carries, if any; false when there is none to run. */
   unpackGit?: () => Promise<boolean>
@@ -283,7 +284,7 @@ export function registerFsIpc({
       return { path: dst }
     }
 
-    if (fs.existsSync(dst)) {
+    if (await renameTargetTaken(src, dst)) {
       throw new Error(`"${name}" already exists`)
     }
 
@@ -311,7 +312,7 @@ export function registerFsIpc({
 
     const resolved = resolveRequestedPathForIpc(expandUserPath(raw), { purpose: 'Write text file' })
 
-    if (!directoryExists(path.dirname(resolved))) {
+    if (!(await directoryExists(path.dirname(resolved)))) {
       throw new Error('Parent directory does not exist')
     }
 

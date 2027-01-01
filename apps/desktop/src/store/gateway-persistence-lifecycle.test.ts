@@ -6,7 +6,11 @@ import { TimeoutError } from '@/lib/with-timeout'
 import { deferred } from '@/test/deferred'
 import { FakeWebSocket } from '@/test/fake-gateway-socket'
 
-vi.mock('@/store/session', () => ({ setConnection: vi.fn(), setComposerSelectionOwner: vi.fn(), setGatewayState: vi.fn() }))
+vi.mock('@/store/session', () => ({
+  setConnection: vi.fn(),
+  setComposerSelectionOwner: vi.fn(),
+  setGatewayState: vi.fn()
+}))
 vi.mock('@/store/notify-baseline', () => ({ markNativeNotifyBaseline: vi.fn() }))
 vi.mock('@/store/session-states', () => ({
   reconcileBusyStatesOnReconnect: vi.fn(),
@@ -56,14 +60,31 @@ let stop: () => void
 
 const sshId = 'kept-ssh'
 function sshDescriptor(): HermesConnection {
-  return { ...descriptor(), connectionId: sshId, mode: 'remote', baseUrl: 'http://127.0.0.1:5002', wsUrl: 'ws://127.0.0.1:5002/api/ws' }
+  return {
+    ...descriptor(),
+    connectionId: sshId,
+    mode: 'remote',
+    baseUrl: 'http://127.0.0.1:5002',
+    wsUrl: 'ws://127.0.0.1:5002/api/ws'
+  }
 }
 
 function registerKeptSshGateway(): void {
+  window.hermesDesktop.probeLocalBackend = vi.fn(async () => ({ bootstrapNeeded: true }))
   const registry = $connectionsRegistry.get()!
-  $connectionsRegistry.set({ ...registry, connections: [...registry.connections, {
-    id: sshId, kind: 'ssh', label: 'SSH', tokenSet: false, tokenPreview: null
-  }] })
+  $connectionsRegistry.set({
+    ...registry,
+    connections: [
+      ...registry.connections,
+      {
+        id: sshId,
+        kind: 'ssh',
+        label: 'SSH',
+        tokenSet: false,
+        tokenPreview: null
+      }
+    ]
+  })
   getConnectionFor.mockResolvedValue(sshDescriptor())
   window.hermesDesktop.getGatewayWsUrlFor = async () => sshDescriptor().wsUrl
 }
@@ -213,7 +234,7 @@ it('keeps the active route on its remote while This device fails and another rem
     connectionId === second.connectionId ? second.wsUrl : descriptor().wsUrl
 
   stop = startPersistentGateways()
-  await expect(openGatewayForAgent('local', 'default', { spawnPriority: 'foreground' })).rejects.toThrow('service_start_failed')
+  await vi.advanceTimersByTimeAsync(0)
   expect(getConnectionFor).toHaveBeenCalledTimes(1)
   expect(activeGatewayConnectionId()).toBe('remote-primary')
 
@@ -249,11 +270,8 @@ it('keeps retrying a stall-parked gateway slowly, without refilling its budget, 
   expect(liveSecondaryConnectionIds().has(sshId)).toBe(true)
 })
 
-it('retries an explicitly opened This device slowly after stalls without keeping it warm at startup', async () => {
+it('retries an explicitly opened This device slowly after stalls without a keeper pin', async () => {
   vi.spyOn(Math, 'random').mockReturnValue(0.9)
-  stop = startPersistentGateways()
-  await vi.advanceTimersByTimeAsync(60_000)
-  expect(getConnectionFor).not.toHaveBeenCalled()
 
   getConnectionFor.mockRejectedValue(new TimeoutError('Timed out connecting to profile "default"'))
   await expect(ensureGatewayForAgent('local', 'default')).resolves.toBe(false)
@@ -269,27 +287,30 @@ it('retries an explicitly opened This device slowly after stalls without keeping
   expect(liveSecondaryConnectionIds().has('local')).toBe(true)
 })
 
-it.each(['retired', 'replaced'] as const)('does not redial the old stall-parked local route after it is %s', async lifecycle => {
-  vi.spyOn(Math, 'random').mockReturnValue(0.9)
-  getConnectionFor.mockRejectedValue(new TimeoutError('Timed out connecting to profile "default"'))
-  await expect(ensureGatewayForAgent('local', 'default')).resolves.toBe(false)
-  await vi.advanceTimersByTimeAsync(30_000)
-  expect(getConnectionFor).toHaveBeenCalledTimes(4)
+it.each(['retired', 'replaced'] as const)(
+  'does not redial the old stall-parked local route after it is %s',
+  async lifecycle => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.9)
+    getConnectionFor.mockRejectedValue(new TimeoutError('Timed out connecting to profile "default"'))
+    await expect(ensureGatewayForAgent('local', 'default')).resolves.toBe(false)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(getConnectionFor).toHaveBeenCalledTimes(4)
 
-  retireLocalProfileGateways('default')
-  getConnectionFor.mockResolvedValue(descriptor())
-  if (lifecycle === 'replaced') {
-    const replacement = openGatewayForAgent('local', 'default', { spawnPriority: 'foreground' })
-    await vi.advanceTimersByTimeAsync(0)
-    await replacement
-    expect(getConnectionFor).toHaveBeenCalledTimes(5)
+    retireLocalProfileGateways('default')
+    getConnectionFor.mockResolvedValue(descriptor())
+    if (lifecycle === 'replaced') {
+      const replacement = openGatewayForAgent('local', 'default', { spawnPriority: 'foreground' })
+      await vi.advanceTimersByTimeAsync(0)
+      await replacement
+      expect(getConnectionFor).toHaveBeenCalledTimes(5)
+    }
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(getConnectionFor).toHaveBeenCalledTimes(lifecycle === 'replaced' ? 5 : 4)
+    expect(FakeWebSocket.instances).toHaveLength(lifecycle === 'replaced' ? 1 : 0)
+    expect(liveSecondaryConnectionIds().has('local')).toBe(lifecycle === 'replaced')
   }
-  await vi.advanceTimersByTimeAsync(60_000)
-
-  expect(getConnectionFor).toHaveBeenCalledTimes(lifecycle === 'replaced' ? 5 : 4)
-  expect(FakeWebSocket.instances).toHaveLength(lifecycle === 'replaced' ? 1 : 0)
-  expect(liveSecondaryConnectionIds().has('local')).toBe(lifecycle === 'replaced')
-})
+)
 
 it('does not continue a slow local retry whose descriptor arrives after retirement', async () => {
   vi.spyOn(Math, 'random').mockReturnValue(0.9)

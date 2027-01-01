@@ -25,6 +25,16 @@ export type GatewayFailureKind =
   /** The gateway is restarting or updating. */
   | 'restarting'
 
+/** Standalone `hermes serve` relay could not reach the gateway for this home/profile. */
+export const WS_CLOSE_GATEWAY_UNAVAILABLE = 4513
+/** Standalone `hermes serve` relay lost its loopback socket to the gateway without a close frame. */
+export const WS_CLOSE_GATEWAY_LOST = 4514
+
+/** True for close codes emitted by `SessionRelay` when the upstream gateway is unavailable or lost. */
+export function isRelayGatewayCloseCode(code: number | null | undefined): boolean {
+  return code === WS_CLOSE_GATEWAY_UNAVAILABLE || code === WS_CLOSE_GATEWAY_LOST
+}
+
 export class GatewayTransportError extends Error {
   readonly kind: GatewayFailureKind
 
@@ -80,11 +90,20 @@ export function isGatewayTicketDnsError(error: unknown): boolean {
   if (!(error instanceof Error)) {
     return false
   }
-  const { code, statusCode, needsOauthLogin } = error as Error & { code?: string; statusCode?: number; needsOauthLogin?: boolean }
+  const { code, statusCode, needsOauthLogin } = error as Error & {
+    code?: string
+    statusCode?: number
+    needsOauthLogin?: boolean
+  }
   if (Number.isInteger(statusCode) || needsOauthLogin) {
     return false
   }
-  return code === 'ENOTFOUND' || code === 'EAI_AGAIN' || error.message === 'net::ERR_NAME_NOT_RESOLVED' || isGatewayTicketDnsError(error.message)
+  return (
+    code === 'ENOTFOUND' ||
+    code === 'EAI_AGAIN' ||
+    error.message === 'net::ERR_NAME_NOT_RESOLVED' ||
+    isGatewayTicketDnsError(error.message)
+  )
 }
 
 /** The transport failure behind `error`, or null for anything else (a gateway refusal, a bug, an abort). */

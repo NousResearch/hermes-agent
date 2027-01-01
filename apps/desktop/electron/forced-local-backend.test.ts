@@ -1,12 +1,13 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { backendDialClaimKey, BackendDialClaims } from './backend-dial-claim'
+import { BackendDialClaims, DIAL_ROUTE_REPLACED } from './backend-dial-claim'
+import { createBackendDials } from './backend-dials'
 import { createForcedLocalBackendDialer } from './forced-local-backend'
 import { ensureLocalGateway } from './local-gateway'
 
 const scope = 'conn:local::default'
 const endpoint = {
-  profile_id: '/private/profile',
+  profile_id: '/fixture/profile',
   instance_id: 'owner',
   authority_epoch: 1,
   runtime_protocol: 1,
@@ -17,6 +18,15 @@ const endpoint = {
 const ready = { code: 0, stdout: JSON.stringify({ state: 'ready', endpoint }) }
 
 afterEach(() => vi.useRealTimers())
+
+function localClaims() {
+  return createBackendDials({
+    claims: new BackendDialClaims(),
+    localRoute: () => ({ delegate: false, poolKey: scope }),
+    primaryProfile: () => 'default',
+    ridesRemote: () => true
+  })
+}
 
 it.each(['service_start_failed', 'service_identity_unverified'])(
   'backs off automatic local starts across windows after %s, then recovers',
@@ -79,14 +89,27 @@ it('lets an explicit This device retry bypass the cooldown without consuming it 
 
   await expect(dial('default', scope)).rejects.toThrow('Gateway starting (deadline)')
   await expect(dial('default', scope)).rejects.toThrow('Gateway inaccessible (service_start_failed)')
-  const claims = new BackendDialClaims()
-  const automatic = expect(
-    claims.run(backendDialClaimKey('local', 'default'), () => dial('default', scope))
-  ).rejects.toThrow('Gateway inaccessible (service_start_failed)')
+  const claims = localClaims()
+  const automatic = expect(claims.run('local', 'default', () => dial('default', scope))).rejects.toThrow(
+    'Gateway inaccessible (service_start_failed)'
+  )
   const retry = () =>
-    claims.run(backendDialClaimKey('local', 'default', true), () => dial('default', scope, { retry: true }))
+    claims.run('local', 'default', () => dial('default', scope, { retry: true }), { retryLocal: true })
   const [first, second] = await Promise.all([retry(), retry(), automatic])
   expect(first).toMatchObject({ baseUrl: endpoint.api_origin, mode: 'local' })
   expect(second).toBe(first)
   expect(run).toHaveBeenCalledTimes(3)
+})
+
+it('retires both local claims when an agent route is edited', async () => {
+  const claims = localClaims()
+  const pending = Promise.withResolvers<string>()
+  const waiters = [false, true].map(retryLocal =>
+    expect(claims.run('local', 'default', () => pending.promise, { retryLocal })).rejects.toThrow(DIAL_ROUTE_REPLACED)
+  )
+
+  claims.forget('default')
+  await Promise.all(waiters)
+  pending.resolve('old')
+  await expect(claims.run('local', 'default', () => 'new', { retryLocal: true })).resolves.toBe('new')
 })

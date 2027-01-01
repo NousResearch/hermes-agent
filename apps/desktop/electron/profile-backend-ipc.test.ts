@@ -5,11 +5,11 @@ import path from 'node:path'
 import type { IpcMain } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { backendDialClaimKey, BackendDialClaims, DIAL_ROUTE_REPLACED } from './backend-dial-claim'
+import { BackendDialClaims, DIAL_ROUTE_REPLACED } from './backend-dial-claim'
+import { createBackendDials } from './backend-dials'
 import { resolveProfileBackendRoute } from './connection-config'
 import { sanitizeConnectionProfiles } from './connection-profiles'
 import {
-  backendScopeKey,
   type ConnectionRegistry,
   normalizeConnectionInput,
   normalizeRegistry,
@@ -20,16 +20,12 @@ import {
   GATEWAY_CONNECTIONS_FILE,
   type GatewayConnectionsStore
 } from './gateway-connections-store'
-import { primaryDialClaimKey } from './primary-boot-join'
 import { type ProfileBackendIpcDeps, registerProfileBackendIpc } from './profile-backend-ipc'
 
 // The user answers every native confirm with its first button (Allow) unless a test holds the dialog open.
 const electron = vi.hoisted(() => ({
   showMessageBox: vi.fn(async (): Promise<{ response: number }> => ({ response: 0 })),
-  windows: [] as {
-    isDestroyed: () => boolean
-    webContents: { isDestroyed: () => boolean; send: (...args: unknown[]) => void }
-  }[]
+  windows: [] as { isDestroyed: () => boolean; webContents: { isDestroyed: () => boolean; send: (...args: unknown[]) => void } }[]
 }))
 
 vi.mock('electron', () => ({
@@ -93,7 +89,7 @@ function profileBackendIpc(overrides: Partial<ProfileBackendIpcDeps> = {}, profi
     assertCanMutateRouting: () => undefined,
     cancelAndWait: async () => undefined,
     encryptToken: token => ({ encoding: 'plain', value: token }),
-    forgetDial: () => undefined,
+    forgetDials: () => undefined,
     mainWindow: () => null,
     primaryProfile: () => 'default',
     profileExists: () => true,
@@ -148,22 +144,26 @@ function openConfirm() {
 // Main's two caches of a profile's backend, as the `hermes:connection` handler and ensureBackend use them: a dial in
 // flight answers every caller of its claim key, and a pool entry answers every later dial of its profile.
 function backendDials() {
-  const claims = new BackendDialClaims()
   const pool = new Map<string, Promise<string>>()
+  // The profile rides its launcher route, a remote, while these dials are in flight.
+  const dials = createBackendDials({
+    claims: new BackendDialClaims(),
+    localRoute: () => ({ delegate: true, poolKey: 'work' }),
+    primaryProfile: () => 'default',
+    ridesRemote: () => true
+  })
 
   const dial = (profile: string, start: () => Promise<string>, inheritsPrimary = false) =>
-    claims.run(primaryDialClaimKey(backendScopeKey(null, profile), inheritsPrimary), () => {
+    dials.run(null, profile, () => {
       const pooled = pool.get(profile) ?? start()
 
       pool.set(profile, pooled)
 
       return pooled
-    })
+    }, { inheritsPrimary })
 
   return {
-    deps: { forgetDial: (key: string) => claims.forget(key), stopPool: (scope: string) => pool.delete(scope) },
-    localClaim: (profile: string, retry: boolean) =>
-      claims.run(backendDialClaimKey('local', profile, retry), neverReady),
+    deps: { forgetDials: dials.forget, stopPool: (scope: string) => pool.delete(scope) },
     dial
   }
 }
@@ -349,14 +349,10 @@ describe('profile backend switch and the dials in flight', () => {
       await ipc.switchOn()
 
       const waiting = dials.dial('work', neverReady, primary)
-      const local = [false, true].map(retry =>
-        expect(dials.localClaim('work', retry)).rejects.toThrow(DIAL_ROUTE_REPLACED)
-      )
 
       await ipc.switchOff()
       // The window whose dial that was is told at once, so its reconnect asks again.
       await expect(waiting).rejects.toThrow(DIAL_ROUTE_REPLACED)
-      await Promise.all(local)
 
       // The windows were told the profile moved and dial again: this computer's backend serves it now.
       const host = vi.fn(async () => 'this computer')

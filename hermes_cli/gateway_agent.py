@@ -135,16 +135,78 @@ def _stage_clip(connection, session_id, path):
     return {"path": staged["path"], "mime": staged["mime"]}
 
 
+def stage_file(connection, session_id, path):
+    """One image, audio file or video from the composer staged on the owner as ``{path, mime}``."""
+    from pathlib import Path
+    from agent.media_input import split_media_paths
+    images = split_media_paths([str(path)])[0]
+    if not images:
+        return _stage_clip(connection, session_id, path)
+    from agent.image_routing import build_native_content_parts
+    for part in build_native_content_parts("", images)[0]:
+        if part.get("type") == "image_url":
+            staged = connection.call("image.attach_bytes", session_id=session_id,
+                                     content_base64=part["image_url"]["url"])
+            return {"path": staged["path"], "mime": staged["mime"]}
+    raise ClipRefused(f"attached file {Path(path).name} cannot be read")
+
+
 class _CompressorView:
-    """``agent.context_compressor`` as the status bar / banner read it (plain attributes)."""
+    """``agent.context_compressor`` for a remote viewer: the gateway session's occupancy as its usage
+    frames last reported it. A ``SnapshotSource``, so every meter (status bar, banner, ``/usage``, the
+    model-picker guard) reads it through ``context_snapshot`` like a local engine.
+
+    ``_config_context_length`` stays a plain attribute: the window-marker reader (``agent_context_marker``)
+    takes the pin from it."""
 
     def __init__(self):
-        self.last_prompt_tokens = 0
-        self.last_real_prompt_tokens = None
-        self.context_length = 0
-        self.compression_count = 0
         self._config_context_length = None
-        self.threshold_tokens = 0
+        self._window = 0
+        self.reset()
+
+    def reset(self):
+        """A new session: no reading, no compactions (the window stays: it is the route's)."""
+        self._prompt_tokens = self._compressions = 0
+        self._awaiting = False
+        self._source = "provider_usage"
+
+    def set_window(self, window):
+        if isinstance(window, int) and not isinstance(window, bool) and window > 0:
+            self._window = window
+
+    def observe(self, usage) -> bool:
+        """Install one gateway usage dict; True when it reports a compaction this view had not counted."""
+        prompt = usage.get("last_prompt_tokens")
+        if isinstance(prompt, int) and not isinstance(prompt, bool):
+            # -1: the gateway compacted and has no reading of the compacted prompt yet.
+            self._awaiting = prompt < 0
+            self._prompt_tokens = max(0, prompt)
+        if usage.get("context_length"):
+            self.set_window(int(usage["context_length"]))
+        compacted = False
+        count = usage.get("compression_count")
+        if isinstance(count, int) and not isinstance(count, bool):
+            compacted = count > self._compressions
+            self._compressions = count
+        source = usage.get("context_source")
+        if source is not None:
+            from agent.compaction.facts import CONTEXT_SOURCES
+            self._source = source if source in CONTEXT_SOURCES else "local_estimate"
+        return compacted
+
+    def compacted_here(self):
+        """This viewer's ``/compress`` committed: one more compaction, no reading until the next frame."""
+        self._compressions += 1
+        self._prompt_tokens, self._awaiting = 0, True
+
+    def context_snapshot(self):
+        from agent.compaction.facts import ContextSnapshot
+        used = 0 if self._awaiting else self._prompt_tokens
+        return ContextSnapshot(
+            prompt_tokens=used, context_window=self._window, threshold_tokens=0,
+            usage_ratio=used / self._window if self._window else 0.0, compression_count=self._compressions,
+            strategy="local", source=self._source if used else "provider_usage",
+            awaiting_real_usage=self._awaiting)
 
 
 class _Turn:
@@ -265,6 +327,9 @@ class GatewayAgent:
         # The client surface of the next turn (``"voice-live"`` for a CLI Grok Voice hand-off),
         # set by the CLI each turn and sent as ``prompt.submit``'s ``surface``.
         self._client_surface_pending: str | None = None
+        # Whether a person typed (or spoke) the next turn, set by the CLI each turn; one the CLI starts by
+        # itself (a /goal or /loop round, a job notice) is sent as ``automatic``.
+        self._typed_turn_pending = False
         self._auto_load_skills_result = None
         self._auto_load_skills_resolved = False
         self._session_db_created = True
@@ -447,6 +512,9 @@ class GatewayAgent:
         only on the user's yes to ``model_confirm_callback``: a no returns False with nothing
         written; with no prompt the refusal raises. Any refusal raises: main's callers roll their
         own fields back."""
+        from hermes_cli.runtime_provider_custom import _route_key
+        if new_provider == "custom" and base_url and _route_key(base_url) == _route_key(self.base_url):
+            new_provider = ""  # stays on an address no entry names: the owner reads ``custom`` as ``providers.custom``
         if once or restore:
             # ``alias``: the ``model_aliases`` entry a ``--once`` pick resolved through (``_route_off_session``).
             self._turn_route = None if restore else self._route_off_session(new_model, new_provider, alias)
@@ -462,7 +530,9 @@ class GatewayAgent:
                 self._turn_route = None
                 return True
         from hermes_cli.gateway_mutations import model_refusal_text
-        payload = {"model": new_model, **({"provider": new_provider} if new_provider else {})}
+        # An alias with an address of its own goes by its name: the owner resolves the address, no provider name does.
+        payload = {"model": alias} if alias else {
+            "model": new_model, **({"provider": new_provider} if new_provider else {})}
         snapshot = self.connection.call("session.resume", session_id=self.session_id)
         fence = dict(session_id=self.session_id, operation="model", expected_revision=snapshot["revision"],
                      expected_generation=snapshot["execution_generation"])
@@ -489,6 +559,7 @@ class GatewayAgent:
                       **({"provider": provider} if provider else {})}
         # The session now runs this route, so a leftover one-turn override must not ride the next submit.
         self._turn_route = None
+        self.base_url = base_url or self.base_url
         self._apply_info(state.info)
         return True
 
@@ -616,7 +687,7 @@ class GatewayAgent:
         if info.get("provider"):
             self.provider = info["provider"]
         if info.get("context_length"):
-            self.context_compressor.context_length = int(info["context_length"])
+            self.context_compressor.set_window(int(info["context_length"]))
 
     @property
     def tools(self):
@@ -647,22 +718,10 @@ class GatewayAgent:
             if isinstance(value, int) and not isinstance(value, bool):
                 setattr(self, attr, value)
         compressor = self.context_compressor
-        if isinstance(usage.get("last_prompt_tokens"), int):
-            compressor.last_prompt_tokens = usage["last_prompt_tokens"]
-        if usage.get("context_length"):
-            compressor.context_length = int(usage["context_length"])
         if "config_context_length" in usage:
             pin = usage.get("config_context_length")
             compressor._config_context_length = self._config_context_length = pin if isinstance(pin, int) else None
-        compacted = False
-        if isinstance(usage.get("compression_count"), int):
-            compacted = usage["compression_count"] > (compressor.compression_count or 0)
-            compressor.compression_count = usage["compression_count"]
-        source = usage.get("context_source")
-        if source is not None:
-            # context_display_source(): a "local_estimate" reading is a shown value != the real one.
-            compressor.last_real_prompt_tokens = (
-                None if source == "provider_usage" else compressor.last_prompt_tokens + 1)
+        compacted = compressor.observe(usage)
         if isinstance(usage.get("context_tokens"), int):
             self._context_tokens = usage["context_tokens"]
             # A compaction this viewer did not run: the figure prices the compacted context while this
@@ -704,8 +763,7 @@ class GatewayAgent:
         """Zero the per-session figures main's bar, spinner and /usage read (context length stays)."""
         for attr in _COUNTER_FROM_USAGE:
             setattr(self, attr, 0)
-        compressor = self.context_compressor
-        compressor.last_prompt_tokens, compressor.last_real_prompt_tokens, compressor.compression_count = 0, None, 0
+        self.context_compressor.reset()
         self._context_tokens = self._turn_calls_base = 0
         self._turn_base_usage_anchor = self._turn_api_calls = None
         self._api_latency_history, self._api_output_history = [], []
@@ -819,7 +877,7 @@ class GatewayAgent:
         The gateway's own report (``summary``: flags and note (with the reason)) is kept for ``compress_now``;
         a ``noop`` answer (a failed summary or nothing removable) committed nothing, so the history,
         the tail and the compression count stay as they were."""
-        from agent.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
         from agent.compaction.conversation_compression import COMPACTION_STATUS
         from hermes_cli.gateway_client import COMPRESS_RPC_TIMEOUT
         payload = {}
@@ -843,9 +901,7 @@ class GatewayAgent:
             row[_DB_PERSISTED_MARKER] = True
         after = self.connection.call("session.resume", session_id=self.session_id)
         self._state().adopt_snapshot(after)
-        compressor = self.context_compressor
-        compressor.compression_count += 1
-        compressor.last_prompt_tokens = -1
+        self.context_compressor.compacted_here()
         self._turn_base_usage_anchor = None
         return [{k: v for k, v in m.items() if k != "row_id"} for m in after.get("messages") or []
                 if not m.get("archived")], system_message
@@ -889,6 +945,8 @@ class GatewayAgent:
             params["finite"] = True
             if launched_by_hermes_turn():  # a Hermes turn ran this `chat -q`: not a person's own request
                 params["hermes_launched"] = True
+        elif not self._typed_turn_pending:
+            params["automatic"] = True
         if self.clarify_callback is not None:
             # Main's batch panel answers the clarify tool's whole question set (one ``clarify`` request).
             params["clarify_batch"] = True
@@ -1412,13 +1470,14 @@ class GatewayAgent:
         turn.shown_before_card = text or turn.shown_before_card
 
     def _prompt_settled(self, prompt_id):
-        """The owner closed this prompt (withdrawn, or answered elsewhere): its frame waits behind the panel
-        this thread is blocked on."""
+        """How the owner ended this prompt, or None while it is open: ``timeout``, or ``settled`` (withdrawn, or
+        answered elsewhere). Its frame waits behind the panel this thread is blocked on."""
         events = self.connection.events
         with events.mutex:
             frames = [f.get("params") or {} for f in events.queue if isinstance(f, dict)]
-        return any(p.get("type") == "approval.settled" and (p.get("payload") or {}).get("prompt_id") == prompt_id
-                   for p in frames)
+        ended = next((p["payload"] for p in frames if p.get("type") == "approval.settled"
+                      and (p.get("payload") or {}).get("prompt_id") == prompt_id), None)
+        return None if ended is None else "timeout" if ended.get("reason") == "timeout" else "settled"
 
     def _on_approval(self, payload, stream_callback, starts):
         if str(payload.get("approval_kind") or "").startswith("schedule"):
@@ -1435,6 +1494,8 @@ class GatewayAgent:
             # The card kind (``schedule`` = a new cron job) picks the panel copy; command cards omit it.
             kind = payload.get("approval_kind")
             extra = {"kind": kind} if kind and callback_accepts(callback, "kind") else {}
+            if payload.get("title") and callback_accepts(callback, "title"):  # else the panel titles it by kind
+                extra["title"] = payload["title"]
             if payload.get("jobs") and callback_accepts(callback, "jobs"):  # a batched schedule card
                 extra["jobs"] = payload["jobs"]
             if payload.get("why") and callback_accepts(callback, "why"):
@@ -1718,7 +1779,7 @@ class GatewayAgent:
         messages = self._session_messages if isinstance(self._session_messages, list) else []
         tokens = getattr(self, "_context_tokens", 0) or 0
         if tokens <= 0 or not messages or self._generation is not None or self._usage_outran_transcript:
-            self._turn_base_usage_anchor = None  # mid-turn: the bar falls back to last_prompt_tokens
+            self._turn_base_usage_anchor = None  # mid-turn: the bar falls back to the view's context_snapshot()
             return
         # Main anchors on the turn's FIRST response, priced over the transcript through the turn's ask.
         # A turn with no completed call (interrupted before a response) keeps the previous anchor, so

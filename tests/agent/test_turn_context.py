@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.agent_init import _USAGE_STATE, _set_defaults
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.message_metadata import TYPED_ASK
 from agent.prompt_builder import steer_user_row
 from agent.turn_context import (
@@ -40,7 +41,7 @@ class _FakeGuardrails:
         self.reset_called = True
 
 
-class _FakeAgent:
+class _FakeAgent(CompactionHostDefaults):
     """Minimal stand-in covering only what the prologue touches."""
 
     # Installed from agent_init._USAGE_STATE in __init__; declared for the type checker.
@@ -175,7 +176,6 @@ def _build(agent, **overrides):
         summarize_user_message_for_log=lambda s: s,
         set_session_context=lambda _sid: None,
         set_current_write_origin=lambda _o: None,
-        ra=lambda: types.SimpleNamespace(_set_interrupt=lambda *a, **k: None),
     )
     kwargs.update(overrides)
     return build_turn_context(**kwargs)
@@ -192,6 +192,17 @@ def test_returns_turn_context_with_user_message_appended():
     assert isinstance(ctx.messages[-1]["timestamp"], float)
     assert ctx.current_turn_user_idx == len(ctx.messages) - 1
     assert ctx.active_system_prompt == "SYSTEM"
+
+
+def test_turn_start_log_keeps_the_message_text_out_of_info(caplog):
+    """INFO+ log lines reach `hermes debug share` uploads (#46006)."""
+    text = "Password:\nblue lantern 7731"
+    with caplog.at_level("DEBUG", logger="agent.turn_context"):
+        _build(_FakeAgent(), user_message=text)
+    info = [r.getMessage() for r in caplog.records if r.levelname != "DEBUG"]
+    assert any(m.startswith("conversation turn:") and f"msg_len={len(text)}" in m for m in info), info
+    assert not any("lantern" in m for m in info), info
+    assert any("lantern" in r.getMessage() for r in caplog.records if r.levelname == "DEBUG")
 
 
 def test_warm_agent_returns_to_terminal_after_a_long_desktop_turn():
@@ -359,7 +370,7 @@ _PRIOR_TURN = [{"role": "user", "content": _PREVIOUS}, {"role": "assistant", "co
 
 def _carrier(ask: str = "Round-trip the ShapeIndex.") -> str:
     """A compaction summary flipped into the user role, with the live ask merged after its end marker."""
-    from agent.context_compressor import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER
+    from agent.compaction.context_compressor import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER
 
     return f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\nold task\n\n{_SUMMARY_END_MARKER}" + (f"\n\n{ask}" if ask else "")
 
@@ -439,7 +450,7 @@ def test_providers_get_what_the_person_last_asked(history, compaction, expected,
 def test_compaction_around_a_multimodal_turn_keeps_the_typed_ask(force_user_leading):
     """Compaction can wrap the turn before its context is appended (turn-start) or after (a later
     pass); either way the stamp names the person's ask, never the summary or the injected notes."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.turn_context import (
         _previous_user_message_text, _stamp_typed_ask_once, append_notes_to_multimodal_content,
     )
@@ -702,8 +713,18 @@ def test_recall_indicator_emitted_when_memory_injected():
 
     # A substantive query — a trivial prompt ("hi", "hello") skips prefetch_all
     # entirely, so there'd be nothing to indicate. See is_trivial_prompt.
-    _build(agent, user_message="what did we decide about the deploy pipeline?")
+    ctx = _build(agent, user_message="what did we decide about the deploy pipeline?")
+    agent._emit_status.assert_not_called()  # shown by the turn's first request, not the prologue
 
+    from agent.turn_context import build_api_messages
+    send = types.SimpleNamespace(
+        api_mode="chat_completions", ephemeral_system_prompt=None, _compression_warning=None,
+        _current_turn_timestamp=agent._current_turn_timestamp, session_id=agent.session_id,
+        _copy_reasoning_content_for_api=lambda _s, _t: None, _should_sanitize_tool_calls=lambda: False)
+    build_api_messages(send, ctx.messages, current_turn_user_idx=ctx.current_turn_user_idx,
+                       ext_prefetch_cache=ctx.ext_prefetch_cache, plugin_user_context="", active_system_prompt="",
+                       recall_state=ctx.turn_recall)
+    ctx.turn_recall.announce_first()  # announce_api_call, as the request goes out
     agent._emit_status.assert_any_call("👁️ Hindsight — recalled 2 memories")
 
 

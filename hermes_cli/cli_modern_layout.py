@@ -15,7 +15,11 @@ import time
 from datetime import datetime
 
 from agent.i18n import t
+from typing import TYPE_CHECKING
 from wcwidth import wcswidth
+
+if TYPE_CHECKING:
+    from agent.markdown_tables import Fence
 
 logger = logging.getLogger(__name__)
 
@@ -49,9 +53,7 @@ def answer_wrap_from_config(display: dict) -> bool:
     return str((display or {}).get("answer_wrap", "word") or "word").strip().lower() != "terminal"
 
 
-# Markdown that must never be re-broken: a fence line, an indented code line, a table row. A fence
-# may open on a list item's own line ("- ```sh"), as it does when a step carries its command.
-_FENCE_ROW_RE = re.compile(r"^(?:\s*>\s?)*\s*(?:(?:[-*+]|\d{1,3}[.)])\s+)?(`{3,}|~{3,})")
+# Markdown that must never be re-broken: a fence line, an indented code line, a table row.
 _CODE_ROW_RE = re.compile(r"^(?:\t| {4,})")
 _LIST_MARKER_RE = re.compile(r"^(?:[-*+]|\d{1,3}[.)])\s+")
 # The prefix a wrapped row keeps on every continuation: leading whitespace, plus any "> " quote markers.
@@ -85,7 +87,7 @@ def wrap_prose(row: str, width: int) -> list[str]:
     unchanged, whitespace and all. A list item keeps its marker on the first row and hangs its
     continuations under the text; a quoted row keeps its ``>`` markers; each row is measured
     against its own prefix so a continuation can never overflow."""
-    if width <= 0 or not row or _FENCE_ROW_RE.match(row) or _CODE_ROW_RE.match(row):
+    if width <= 0 or not row or _next_fence(row, None)[0]:
         return [row]
     if _is_table_row(row):
         return [row]
@@ -123,36 +125,16 @@ def wrap_prose(row: str, width: int) -> list[str]:
     return [prefix + rows[0]] + [hang + cont for cont in rows[1:]]
 
 
-def _fence_marker(row: str) -> tuple[str, int] | None:
-    """``(char, run length)`` for a ``` / ~~~ line, else None."""
-    match = _FENCE_ROW_RE.match(row or "")
-    if not match:
-        return None
-    run = match.group(1)
-    return (run[0], len(run))
-
-
-# A CLOSING fence carries nothing but whitespace after the run (after the same "> " prefixes the
-# opener allows); ```literal is an opener, not a close.
-_FENCE_CLOSE_RE = re.compile(r"^(?:\s*>\s?)*\s*(?:`{3,}|~{3,})\s*$")
-
-
-def _next_fence(source: str, fence: tuple[str, int] | None) -> tuple[bool, tuple[str, int] | None]:
+def _next_fence(source: str, fence: Fence | None) -> tuple[bool, Fence | None]:
     """Whether source row ``source`` is code (a fence line, inside a fence, or indented), and the
-    fenced-block state after it. A fence opens on a run of ``` or ~~~, and closes only on a line
-    that is that same character, at least as long, with nothing but whitespace after it — so an
-    inner ``` or a ``~~~literal`` inside a longer block stays content."""
-    marker = _fence_marker(source)
-    if marker is None:
-        return fence is not None or bool(_CODE_ROW_RE.match(source)), fence
-    if fence is None:
-        return True, marker
-    closes = fence[0] == marker[0] and marker[1] >= fence[1] and _FENCE_CLOSE_RE.match(source)
-    return True, None if closes else fence
+    fenced-block state after it (``markdown_fence_step``)."""
+    from agent.markdown_tables import markdown_fence_step
+    is_delimiter, fence = markdown_fence_step(source, fence)
+    return is_delimiter or fence is not None or bool(_CODE_ROW_RE.match(source)), fence
 
 
 def wrap_stream_row(printed_row: str, width: int, *, source_row: str | None = None,
-                    fence: tuple[str, int] | None = None) -> tuple[list[str], tuple[str, int] | None]:
+                    fence: Fence | None = None) -> tuple[list[str], Fence | None]:
     """Rows for one streamed answer line, plus the fenced-block state after it.
 
     ``source_row`` is the row before markdown stripping (``final_response_markdown: strip`` removes
@@ -161,12 +143,12 @@ def wrap_stream_row(printed_row: str, width: int, *, source_row: str | None = No
     return ([printed_row] if is_code else wrap_prose(printed_row, width)), fence
 
 
-def _strip_markdown(text: str) -> str:
+def _strip_markdown(text: str, width: int) -> str:
     """Late import of the markdown stripper (its own home pulls the ``cli`` facade in at call time).
 
     A named seam so tests can substitute a stripper without importing the whole CLI."""
     from hermes_cli.cli_render import _strip_markdown_syntax
-    return _strip_markdown_syntax(text)
+    return _strip_markdown_syntax(text, realign_width=width)
 
 
 def wrap_answer_rows(text: str, width: int, *, strip: bool = False) -> list[str]:
@@ -175,13 +157,14 @@ def wrap_answer_rows(text: str, width: int, *, strip: bool = False) -> list[str]
     Rows are classified as code or prose on the SOURCE text, before ``final_response_markdown:
     strip`` deletes the fence markers and collapses blank lines (which would misalign a row-by-row
     pairing). Each run of code or prose is then stripped on its own, so an emphasis span that
-    crosses a newline inside a paragraph still loses both markers; blank rows pass through."""
+    crosses a newline inside a paragraph still loses both markers; blank rows pass through. Stripping
+    also re-pads the tables, here where a table-shaped row inside a code block is still known as code."""
     rows: list[str] = []
     run: list[str] = []
     run_is_code, fence = False, None
 
     def flush() -> None:
-        shown = _strip_markdown("\n".join(run)).split("\n") if strip and run else run
+        shown = _strip_markdown("\n".join(run), width).split("\n") if strip and run else run
         rows.extend(shown if run_is_code else [r for row in shown for r in wrap_prose(row, width)])
         run.clear()
 

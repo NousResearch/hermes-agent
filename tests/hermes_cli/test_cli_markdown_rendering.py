@@ -1,5 +1,7 @@
+import re
 from io import StringIO
 
+import pytest
 from rich.console import Console
 
 from cli import _render_final_assistant_content
@@ -91,59 +93,35 @@ def test_strip_mode_still_strips_boundary_underscore_emphasis():
     assert "say hi and bold now" in output
 
 
-CODE_ANSWER = (
-    "Here is the **class**:\n"
-    "\n"
-    "```python\n"
-    "# leading comment\n"
-    "class Thing:\n"
-    "    def __init__(self, *args, **kwargs):\n"
-    "        self._private_ = `x`\n"
-    "```\n"
-    "\n"
-    "That is **all**."
-)
+@pytest.mark.parametrize("streaming", [True, False])
+def test_code_blocks_print_as_written_and_the_prose_around_them_is_cleaned(monkeypatch, streaming):
+    """In the default display (markdown stripped, prose wrapped) every row of a fenced block reaches
+    the screen as the model wrote it, finished or streamed: two globs, a comment, a table-shaped row,
+    a shorter fence. The prose, its table and a sentence that starts with a code span are cleaned."""
+    import cli as climod
+    from hermes_cli.cli_chat_turn_mixin import print_reply_box
 
+    code = ["# **build** `date`", "", "", "pip install dist/*.whl", "ls dist/*.whl", "def __init__(self, **kw): a**2 + b**2",
+            "| key | __init__ |", "|---|---|", "| a | b |", "```", "$x \\neq y$<br>"]
+    answer = "\n".join(["```x``` is **bold**", "", "````python", *code, "````", "| **k** | v |", "|---|---|", "| long | x |", "",
+                        "~~~", "_raw_", "~~~", "Then **done**"])
+    printed = StringIO()
+    monkeypatch.setattr(climod, "_cprint", lambda row: print(re.sub(r"\x1b\[[\d;]*m", "", row), file=printed))
+    monkeypatch.setattr(climod, "ChatConsole", lambda: Console(width=80, file=printed))
+    cli = climod.HermesCLI.__new__(climod.HermesCLI)
+    cli._modern_layout = cli._answer_wrap_word = True
+    cli.show_reasoning = cli.show_timestamps = False
+    cli.final_response_markdown = "strip"
+    cli._reset_stream_state()
+    if streaming:
+        for start in range(0, len(answer), 5):
+            cli._stream_delta(answer[start:start + 5])
+        cli._flush_stream()
+    else:
+        print_reply_box(cli, answer)
+    rows = [row.rstrip() for row in printed.getvalue().split("\n")]
 
-def test_strip_mode_keeps_fenced_code_byte_exact():
-    from cli import _strip_markdown_syntax
-
-    assert _strip_markdown_syntax(CODE_ANSWER) == (
-        "Here is the class:\n"
-        "\n"
-        "# leading comment\n"
-        "class Thing:\n"
-        "    def __init__(self, *args, **kwargs):\n"
-        "        self._private_ = `x`\n"
-        "\n"
-        "That is all."
-    )
-
-
-def test_strip_mode_fence_closes_only_on_its_own_marker():
-    from cli import _strip_markdown_syntax
-
-    text = "````md\n```\n# not a heading\n```\n````\n# heading"
-    assert _strip_markdown_syntax(text) == "```\n# not a heading\n```\nheading"
-    assert _strip_markdown_syntax("~~~\n__init__\n~~~") == "__init__"
-
-
-FENCED_TABLE = "~~~text\n| key | __init__ |\n|---|---|\n| a | b |\n~~~"
-
-
-def test_strip_mode_keeps_a_fenced_table_byte_exact_and_aligns_a_prose_table():
-    text = FENCED_TABLE + "\n\n| **k** | v |\n|---|---|\n| long cell | x |"
-
-    rendered = _render_final_assistant_content(text, "strip").plain
-
-    assert rendered.split("\n")[:3] == ["| key | __init__ |", "|---|---|", "| a | b |"]
-    # The prose table is still stripped first and then re-padded.
-    assert "| k         | v   |" in rendered
-    assert "| long cell | x   |" in rendered
-
-
-def test_render_mode_keeps_a_fenced_table_byte_exact():
-    output = _render_to_text(_render_final_assistant_content(FENCED_TABLE))
-
-    assert "| key | __init__ |" in output
-    assert "|---|---|" in output
+    start = rows.index(code[0])
+    assert rows[start:start + len(code)] == code
+    assert "x is bold" in rows and "_raw_" in rows and "Then done" in rows
+    assert "| k    | v   |" in rows

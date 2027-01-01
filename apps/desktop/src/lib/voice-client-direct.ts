@@ -1,5 +1,7 @@
 import { hermesApiAs, type OwnerScope, ownerScoped, type ResolvedOwner } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, hermesApi } from '@/hermes'
+import { unlessNobodySpoke } from '@/lib/voice-speech-check'
+import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 
 /**
  * Client-direct voice: call the active profile's STT/TTS providers straight
@@ -31,7 +33,9 @@ export interface DirectSttConfig {
   timeout_s?: null | number
   /** Silence-hallucination contract the relay path applies (`is_whisper_hallucination`);
    *  absent on older backends — a matching transcript is still returned as-is then. */
-  hallucination_filter?: null | { phrases: string[]; repeat_regex: string }
+  hallucination_filter?: null | { keep?: string[]; phrases: string[]; repeat_regex: string }
+  /** Form fields the relay sends for the same settings, sent as they are; absent on older backends. */
+  extra_fields?: Record<string, string>
   /** The provider's display name for errors, the same one the relay path uses; absent on older backends. */
   label?: string
 }
@@ -345,6 +349,11 @@ export function isSttSilenceHallucination(
     return true
   }
 
+  // A configured `voice.stop_phrases` entry, matched like the relay's `is_voice_stop_phrase`.
+  if (filter.keep && isVoiceStopCommand(transcript, { mode: 'custom', phrases: filter.keep })) {
+    return false
+  }
+
   // Trailing `.!` and emoji only, like the relay's `_TRAILING_MARKS_RE`, so an
   // internal period (`thank. you`) stays internal and the transcript stays
   // a real turn on both paths, never just one.
@@ -359,6 +368,27 @@ export function isSttSilenceHallucination(
   }
 }
 
+/** The renderer can lose its route to a provider the gateway can still reach. The gateway
+ *  can also transcode a rejected recording (speech/transcription/cloud.py). */
+export class DirectSttError extends Error {
+  readonly reason: 'network' | 'timeout' | number
+
+  constructor(reason: 'network' | 'timeout' | number, message: string) {
+    super(message)
+    this.reason = reason
+  }
+
+  get canRelay(): boolean {
+    return (
+      this.reason === 'network' ||
+      this.reason === 'timeout' ||
+      this.reason >= 500 ||
+      this.reason === 415 ||
+      (this.reason === 400 && /invalid file|unsupported (?:audio|file|format)|corrupted audio/i.test(this.message))
+    )
+  }
+}
+
 /**
  * `fetch` with the STT deadline. A slow or wedged endpoint otherwise keeps the
  * dictation UI in "transcribing" forever — the browser applies no timeout of
@@ -368,21 +398,32 @@ async function sttFetch(stt: DirectSttConfig, url: string, init: RequestInit): P
   const seconds = sttTimeoutSeconds(stt)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), seconds * 1000)
+  let response: Response | undefined
 
   try {
-    const response = await fetch(url, { ...init, signal: controller.signal })
+    response = await fetch(url, { ...init, signal: controller.signal })
     // Headers alone do not finish a transcription. Keep the same deadline while
     // reading success AND error bodies, and let read failures reach the caller.
     const body = await response.text()
 
     if (!response.ok) {
-      throw new Error(`${sttLabel(stt)} STT error (HTTP ${response.status}): ${providerErrorBody(body)}`)
+      throw new DirectSttError(
+        response.status,
+        `${sttLabel(stt)} STT error (HTTP ${response.status}): ${providerErrorBody(body)}`
+      )
     }
 
     return body
   } catch (error) {
     if (controller.signal.aborted) {
-      throw new Error(`Transcription timed out after ${seconds}s (${sttLabel(stt)} did not answer)`)
+      throw new DirectSttError(
+        response && !response.ok ? response.status : 'timeout',
+        `Transcription timed out after ${seconds}s (${sttLabel(stt)} did not answer)`
+      )
+    }
+
+    if (!response || (response.ok && error instanceof TypeError)) {
+      throw new DirectSttError('network', `Could not reach ${sttLabel(stt)} for transcription`)
     }
 
     throw error
@@ -391,20 +432,28 @@ async function sttFetch(stt: DirectSttConfig, url: string, init: RequestInit): P
   }
 }
 
+function setExtraFields(form: FormData, fields: DirectSttConfig['extra_fields']): void {
+  for (const [name, value] of Object.entries(fields ?? {})) {
+    form.set(name, value)
+  }
+}
+
 /** Multipart body for xAI `POST /v1/stt`. */
 function xaiSttForm(audio: Blob, stt: DirectSttConfig): FormData {
   const form = new FormData()
-  form.set('file', audio, sttFileName(audio))
 
   if (stt.model) {
     form.set('model', stt.model)
   }
 
-  // xAI rejects format=true without a language (HTTP 400), so auto-detect drops the flag.
   if (stt.language) {
     form.set('language', stt.language)
-    form.set('format', 'true')
   }
+
+  // Older backends: xAI rejects format=true without a language (HTTP 400), so auto-detect drops the flag.
+  setExtraFields(form, stt.extra_fields ?? (stt.language ? { format: 'true' } : {}))
+  // xAI's API reference: the file "must be the last field in the multipart form".
+  form.set('file', audio, sttFileName(audio))
 
   return form
 }
@@ -412,12 +461,16 @@ function xaiSttForm(audio: Blob, stt: DirectSttConfig): FormData {
 /**
  * Transcribe provider-direct. Returns the transcript ('' = silence), or null
  * when the profile's provider isn't client-callable — the caller relays.
- * Provider REJECTIONS throw: the configured provider said no, and silently
- * re-running the same request through the gateway would just fail again
- * slower and hide the real error. `owner` pins the provider config to the
+ * A failed request throws so the recording owner can decide whether to relay.
+ * `owner` pins the provider config to the
  * recording's owner (resolved when the mic opened); omitted → the active scope.
+ * `handsFree`: an open-mic take; '' when the owner's machine hears no speech in it.
  */
-export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedOwner): Promise<null | string> {
+export async function transcribeAudioClientDirect(
+  audio: Blob,
+  owner?: ResolvedOwner,
+  handsFree = false
+): Promise<null | string> {
   const config = await (owner ? fetchVoiceClientConfigFor(owner) : fetchVoiceClientConfig())
   const stt = config?.stt
 
@@ -425,6 +478,12 @@ export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedO
     return null
   }
 
+  const words = transcribeWithProvider(audio, stt)
+
+  return handsFree ? unlessNobodySpoke(words, audio, owner) : words
+}
+
+async function transcribeWithProvider(audio: Blob, stt: DirectSttConfig): Promise<null | string> {
   if (stt.wire === 'openai-multipart') {
     const form = new FormData()
     form.set('file', audio, sttFileName(audio))
@@ -438,9 +497,18 @@ export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedO
     // bare-string body). A hardcoded format is a 400 on every dictation elsewhere.
     form.set('response_format', 'json')
 
-    if (stt.language) {
+    if (stt.model === 'gpt-transcribe') {
+      // Takes a list, one code per item: "en, ko" as a single code is an HTTP 400.
+      for (const code of (stt.language ?? '').split(',')) {
+        if (code.trim()) {
+          form.append('languages[]', code.trim())
+        }
+      }
+    } else if (stt.language) {
       form.set('language', stt.language)
     }
+
+    setExtraFields(form, stt.extra_fields)
 
     const body = await sttFetch(stt, `${stt.base_url.replace(/\/+$/, '')}/audio/transcriptions`, {
       method: 'POST',
@@ -479,6 +547,9 @@ export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedO
     if (stt.language) {
       form.set('language_code', stt.language)
     }
+
+    // Without the field ElevenLabs labels noises ("[clicking]") in the words: off, as on the relay.
+    setExtraFields(form, { tag_audio_events: 'false', ...stt.extra_fields })
 
     const body = await sttFetch(stt, `${stt.base_url.replace(/\/+$/, '')}/speech-to-text`, {
       method: 'POST',
@@ -615,7 +686,9 @@ async function ttsFetch(tts: DirectTtsConfig, text: string, format: TtsFormat, s
     })
   } catch (error) {
     if (deadline.signal.aborted && !signal?.aborted) {
-      throw new Error(`Speech synthesis timed out after ${TTS_RESPONSE_TIMEOUT_MS / 1000}s (${tts.provider} did not answer)`)
+      throw new Error(
+        `Speech synthesis timed out after ${TTS_RESPONSE_TIMEOUT_MS / 1000}s (${tts.provider} did not answer)`
+      )
     }
 
     throw error

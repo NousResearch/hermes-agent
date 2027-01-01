@@ -33,6 +33,7 @@ import { noteFreeTierTurnComplete } from '@/store/free-tier-sign-in'
 import { notify } from '@/store/notifications'
 import { continueReplyPause, endContinuedReplyPause, markReplyPaused } from '@/store/paused-replies'
 import { flashPetActivity, markPetUnread, setPetActivity } from '@/store/pet'
+import { freeAgentTab } from '@/store/preview-agent-tab'
 import { clearAllPrompts } from '@/store/prompts'
 import { providerWaitText, setSessionFinishing, setSessionModelThinking, setSessionProviderWait } from '@/store/provider-wait'
 import { requestRoute } from '@/store/recovery-requests'
@@ -174,6 +175,13 @@ function appendMoaReference(ctx: GatewayEventContext, sessionId: string): void {
   deps.flushQueuedDeltas(sessionId)
 }
 
+/** Keyed by session so only one window beeps when several are open. A turn that ended without a reply is quiet. */
+function playTurnSound({ payload }: GatewayEventContext, sessionId: string): void {
+  if (!payload?.silent) {
+    playCompletionSound(sessionId)
+  }
+}
+
 /** A turn that ended without a reply is stored hidden: the thought it streamed goes too, its tool rows stay. */
 function dropSilentThought({ deps, payload }: GatewayEventContext, sessionId: string): void {
   if (payload?.silent) {
@@ -273,7 +281,13 @@ function matchesTailUserBubble(message: ChatMessage, submissionId: string, await
   const isProjection = message.id.startsWith('user-queued-') || message.id.startsWith('user-inflight-')
 
   if (awaitingLocalStart) {
-    if (submissionId && message.rowId === undefined && !isProjection && message.submissionId && message.submissionId !== submissionId) {
+    if (
+      submissionId &&
+      message.rowId === undefined &&
+      !isProjection &&
+      message.submissionId &&
+      message.submissionId !== submissionId
+    ) {
       return false
     }
 
@@ -428,6 +442,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
   }
 
   pruneFinishedSessionSubagents(sessionId)
+  freeAgentTab(sessionId)
   // The turn a pause was waiting for (or any other) has started: the reply goes on, and a send still
   // waits for this turn to end (store/paused-replies.ts).
   continueReplyPause(chatOf(ctx, sessionId))
@@ -725,8 +740,7 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     flushQueuedDeltas(sessionId)
     dropSilentThought(ctx, sessionId)
 
-    // Keyed by session so only one window beeps when several are open.
-    playCompletionSound(sessionId)
+    playTurnSound(ctx, sessionId)
     lightOwnMessagingTurn(sessionId, event.admission_id, event.profile)
 
     const { footer, text: finalText } = splitRuntimeFooter(

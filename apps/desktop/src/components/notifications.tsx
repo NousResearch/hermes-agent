@@ -166,11 +166,16 @@ function TopCenterStack({
         'left-1/2 top-[calc(var(--titlebar-band-height)+0.75rem)] w-[min(28rem,calc(100%-2rem))] -translate-x-1/2 flex-col p-1',
         expanded && 'max-h-[70vh] overflow-y-auto overscroll-contain'
       )}
+      data-toast-region=""
       role="region"
     >
       <NotificationDeck expanded={expanded} notifications={notifications} />
       {older.length > 0 && (
-        <div className="hermes-toast-controls pointer-events-auto flex min-h-8 items-center justify-between px-3 text-xs">
+        <div
+          className="hermes-toast-controls pointer-events-auto flex min-h-8 items-center justify-between px-3 text-xs"
+          // "Clear all" unmounts this row before a dialog handles the press, so the row carries the tag too.
+          data-toast-region=""
+        >
           <Button className="-ml-2" onClick={onToggleExpanded} size="xs" type="button" variant="text">
             {expanded ? copy.hide : copy.show} {copy.more(older.length)}
           </Button>
@@ -228,10 +233,14 @@ function BottomRightStack({
         'w-[min(24rem,calc(100%-2rem))] flex-col-reverse p-1',
         expanded && 'max-h-[70vh] overflow-y-auto overscroll-contain'
       )}
+      data-toast-region=""
       role="region"
     >
       {older.length > 0 && (
-        <div className="hermes-toast-controls pointer-events-auto flex items-center justify-between px-2 text-xs">
+        <div
+          className="hermes-toast-controls pointer-events-auto flex items-center justify-between px-2 text-xs"
+          data-toast-region=""
+        >
           <Button onClick={() => setExpanded(value => !value)} size="xs" variant="text">
             {expanded ? copy.hide : copy.show} {copy.more(older.length)}
           </Button>
@@ -389,6 +398,7 @@ function NotificationItem({
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {notification.action && (
                 <Button
+                  data-toast-action=""
                   disabled={stack.busy || !stack.active}
                   onClick={() => {
                     void stack.depart(() => {
@@ -405,6 +415,7 @@ function NotificationItem({
               )}
               {notification.secondaryAction && (
                 <Button
+                  data-toast-action=""
                   disabled={stack.busy || !stack.active}
                   onClick={() => {
                     void stack.depart(() => {

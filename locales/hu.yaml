@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ Parancsok jóváhagyva (minta véglegesen jóváhagyva) ({count} parancs). Az ügynök folytatja..."
   background:
     usage: "Használat: /bg <prompt>\nPélda: /bg Foglald össze a mai legjobb HN sztorikat\n\nKülön munkamenetben futtatja a promptot. Folytathatod a beszélgetést — az eredmény itt jelenik meg, amint elkészül."
+    voice_prompt: "🎙️ hangüzenet"
     started: "🔄 Háttérfeladat elindítva: \"{preview}\"\nFeladatazonosító: {task_id}\nFolytathatod a beszélgetést — az eredmények itt jelennek meg, amint elkészülnek."
     task_finished: "✅ A háttérfeladat befejeződött"
     task_failed: "❌ A háttérfeladat sikertelen"
@@ -878,6 +879,9 @@ gateway:
     compressing_history: "⏳ A beszélgetési előzmények tömörítése még folyamatban van. Az üzenetet nem dolgoztam fel. Kérlek, küldd el újra egy kis idő múlva."
     another_turn_running: "⏳ Ezen a munkameneten még fut egy másik kör. Az átirat védelmében ez az üzenet nem lett feldolgozva. Várd meg az aktív kör végét, majd küldd el újra."
     setup_timeout: "⏳ A kör előkészítése ügynöki tevékenység nélkül elakadt, ezért megszakítottuk. Kérlek, küldd el újra az üzeneted."
+    still_starting: "⏳ A Hermes még indul. Az üzeneted várakozik, és magától lefut, amint lehet."
+    still_starting_retry: "A Hermes még indul. Próbáld újra egy pillanat múlva."
+    result_late: "⏳ A háttérfeladat eredménye még nem érkezett meg. Az üzeneted most lefut."
     setup_waiting: "⏳ Ez a kör még indul ({minutes} perc, még nincs ügynöki tevékenység). Az üzeneted sorban áll. A /stop paranccsal megszakíthatod, a sorban álló üzenetekkel együtt."
     behavior_queue_short: "sorba áll a következő körre"
     behavior_queue_long: "Amíg a Hermes foglalt, az üzenetek a következő körre kerülnek sorba."
@@ -1068,6 +1072,7 @@ gateway:
     none_to_clear: "Nincs törölhető részcél."
     added: "✓ {index}. részcél hozzáadva: {text}"
   loop:
+    paused_chat_too_long: "⏸ A ciklus szünetel — ez a csevegés túl hosszú a modelljének. Váltson nagyobb kontextusablakú modellre, vagy próbálja a /compress parancsot, majd a folytatáshoz használja a /loop resume, a befejezéshez a /loop stop parancsot."
     unavailable: "A ciklusok nem érhetők el."
     no_session: "A ciklusok nem érhetők el (nincs aktív munkamenet)."
     goal_defers_note: "\nMegjegyzés: ezt a munkamenetet egy aktív /goal vezérli — a ciklusébresztések várnak, amíg a cél be nem fejeződik, szünetel vagy parkolópályára kerül."
@@ -1608,9 +1613,6 @@ platform:
   email:
     image_line: "Kép: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent leáll"
-    standalone_quit: "kézbesítve"
   relay:
     confirm_approve_once: "Jóváhagyás egyszer"
     confirm_always_approve: "Mindig jóváhagy"
@@ -2781,6 +2783,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v Beszélgetés mentve: {path} ({label})"
     save_resume_hint: "Az élő munkamenet folytatása: hermes --resume {session_id}"
+    save_kept_existing: "A(z) {name} már létezett, ezért érintetlen maradt (a cseréhez add hozzá: `overwrite`)."
     save_failed: "(x_x) A mentés nem sikerült: {error}"
     retry_no_messages: "(._.) Nincs újrapróbálható üzenet."
     retry_no_user_message: "(._.) Nem található újrapróbálható felhasználói üzenet."
@@ -3069,6 +3072,7 @@ cli:
       already_in_flight: "A munkamenet átadása már folyamatban van. Várd meg, míg lezajlik, majd próbáld újra."
       queued: "'{title}' átadása sorba állítva → {platform} (otthon: {home})."
       waiting: "Várakozás, hogy az átjáró felvegye..."
+      waiting_login: "Várakozás a(z) {platform} bejelentkezésére..."
       config_load_failed: "Nem sikerült betölteni az átjáró konfigurációját: {error}"
       unknown_platform: "Ismeretlen platform: '{platform}'."
       platform_not_enabled: "A(z) '{platform}' platform nincs beállítva/bekapcsolva az átjáróban."
@@ -4188,3 +4192,7 @@ commands:
   platforms_messaging_only: "A `/platforms {action}` egy futó gateway adapterén hat: küldd el egy üzenetküldő csevegésből."
   backup_usage: "Használat: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — állapot-pillanatképek a Hermes beállításairól\n/backup export [profile] [-o output.tar.gz] — profil exportálása megosztható archívumba\n/backup import <archive.tar.gz> [--name <name>] — megosztott profilarchívum importálása új profilként"
   reload_usage: "Használat: /reload <mcp|skills>\n/reload mcp — MCP szerverek újratöltése a konfigurációból\n/reload skills — A ~/.hermes/skills/ újraolvasása az újonnan telepített vagy eltávolított skillekért"
+local_models:
+  engine_in_use: "Egy másik Hermes futtatja a helyi modellt ezen a számítógépen, ezért a motor most nem frissíthető. Zárd be azt a Hermest (például egy terminált), és próbáld újra."
+  restart_failed: "A helyi szervert nem sikerült újraindítani. Kapcsold be a helyi modelleknél."
+  stop_failed: "A helyi szervert nem sikerült leállítani. Állítsd le a llama-server folyamatot, és próbáld újra."

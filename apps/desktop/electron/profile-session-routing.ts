@@ -503,6 +503,33 @@ export function hasPinnedRegistrySessionSource(
   )
 }
 
+/**
+ * Whether a pinned all-gateways read may take the aggregate route: the pinned
+ * gateway is a pooled registry source (`hasPinnedRegistrySessionSource`), or it
+ * is the gateway the primary aggregate itself reads (`resolveBaseOwner`, see
+ * `primaryAggregateConnectionId`). A URL/cloud registry primary is served by the
+ * primary backend (reuseMatchingPrimaryRemoteBackend), so it is never pooled;
+ * without the second rung a window on that primary always fell back to the
+ * primary's own route, which reads no other gateway, and This device's chats
+ * dropped out of the sidebar whenever the window followed a chat on the primary.
+ * The owner is resolved only when the pooled check fails.
+ */
+export async function canAggregatePinnedRegistryRead(
+  connectionId: string | null | undefined,
+  profile: string | null | undefined,
+  sources: readonly PinnedRegistrySessionSource[],
+  baseCoversLocal: boolean,
+  resolveBaseOwner: () => Promise<null | string>
+): Promise<boolean> {
+  if (hasPinnedRegistrySessionSource(connectionId, profile, sources, baseCoversLocal)) {
+    return true
+  }
+
+  const pinned = String(connectionId ?? '').trim()
+
+  return Boolean(pinned) && pinned === (await resolveBaseOwner())
+}
+
 /** include the local registry source when the primary aggregate is remote */
 export function shouldIncludeLocalRegistrySessionSource(
   connectionId: string | null | undefined,
@@ -518,6 +545,34 @@ export type GetJsonForDescriptor = (descriptor: unknown, path: string) => Promis
 interface PagedSessionRows {
   rows: unknown[]
   first: unknown
+  /** The agents the backend says it could not read. */
+  failed: string[]
+}
+
+const failedAgentsOf = (page: unknown): string[] => {
+  const errors = page && typeof page === 'object' ? (page as { errors?: unknown }).errors : null
+
+  return Array.isArray(errors) ? errors.map(error => String(error?.profile ?? '').trim()).filter(Boolean) : []
+}
+
+/** The one place that says which agents an answer asked for and did not read, by machine. `missed` is what each gateway's
+ *  own read missed; an agent the primary's read of the same machine (`owner`) covered was read. A machine read in full
+ *  has no entry, and neither has one that did not answer: `uncovered_connections` names that one. */
+export function unreadAgents(
+  missed: ReadonlyMap<string, string[]>,
+  answered: ReadonlySet<string>,
+  owner: null | string,
+  primary: unknown
+): { unread_agents?: Record<string, string[]> } {
+  const failed = failedAgentsOf(primary)
+
+  const unread = [...missed].flatMap(([machine, agents]) => {
+    const left = machine === owner && !failed.includes('all') ? agents.filter(name => failed.includes(name)) : agents
+
+    return answered.has(machine) && left.length ? [[machine, left] as const] : []
+  })
+
+  return unread.length ? { unread_agents: Object.fromEntries(unread) } : {}
 }
 
 /** Read one registry source without sending a page larger than the backend cap. */
@@ -539,13 +594,14 @@ async function fetchSessionRowsInPages(
     if (!needsPaging) {
       const page = await getPage(`${basePath}?${searchParams}`)
 
-      return { rows: rowsOf(page), first: page }
+      return { rows: rowsOf(page), first: page, failed: failedAgentsOf(page) }
     }
 
     const sessions: unknown[] = []
     const backfilled: unknown[] = []
     const seenIds = new Set<string>()
     const backfilledIds = new Set<string>()
+    const failed = new Set<string>()
     let first: unknown
     let pageOffset = requestedOffset
     let targetOffset = requestedOffset + requestedLimit
@@ -558,6 +614,7 @@ async function fetchSessionRowsInPages(
 
       const page = await getPage(`${basePath}?${pageParams}`)
       first ??= page
+      failedAgentsOf(page).forEach(name => failed.add(name))
       const pageRows = rowsOf(page)
 
       const total = nonNegativeNumber(page && typeof page === 'object' ? (page as { total?: unknown }).total : null)
@@ -615,7 +672,7 @@ async function fetchSessionRowsInPages(
       sessions.push(row)
     }
 
-    return { rows: sessions, first }
+    return { rows: sessions, first, failed: [...failed] }
   } catch {
     return null
   }
@@ -633,14 +690,15 @@ async function fetchSessionRowsInPages(
  * browser for those.
  *
  * A dead or erroring gateway contributes nothing rather than breaking the
- * sidebar.
+ * sidebar. `missed` receives the agents a gateway was asked for and did not read.
  */
 export async function fetchRegistrySessionRows(
   sources: RegistrySessionSource[],
   searchParams: URLSearchParams,
   getJson: GetJsonForDescriptor,
   reportedTotals?: Map<string, number>,
-  answered?: Set<string>
+  answered?: Set<string>,
+  missed?: Map<string, string[]>
 ): Promise<unknown[]> {
   const rows: unknown[] = []
 
@@ -697,9 +755,9 @@ export async function fetchRegistrySessionRows(
     answered?.add(connectionId)
   }
 
-  // Each backend's own list, labelled with the profile it runs as.
-  const readEachBackend = (source: RegistrySessionSource) =>
-    Promise.all(
+  // Each backend's own list, labelled with the profile it runs as. Returns the ones that did not answer.
+  const readEachBackend = async (source: RegistrySessionSource): Promise<string[]> => {
+    const silent = await Promise.all(
       source.backends.map(async ({ descriptor, profileLabel }) => {
         const params = new URLSearchParams(searchParams)
         params.delete('profile')
@@ -709,8 +767,13 @@ export async function fetchRegistrySessionRows(
           recordTotals(read.first, source.connectionId, profileLabel || 'default')
           tag(read.rows, source.connectionId, profileLabel || 'default')
         }
+
+        return read ? [] : [profileLabel || 'default']
       })
     )
+
+    return silent.flat()
+  }
 
   await Promise.all(
     sources.map(async source => {
@@ -739,6 +802,7 @@ export async function fetchRegistrySessionRows(
       if (aggregate) {
         recordTotals(aggregate.first, source.connectionId, null)
         tag(aggregate.rows, source.connectionId, null)
+        missed?.set(source.connectionId, aggregate.failed)
 
         return
       }
@@ -746,7 +810,8 @@ export async function fetchRegistrySessionRows(
       // Older SSH runtime without the aggregator: its named profiles run as
       // their own pooled backends, so each one reads its own list.
       if (source.kind === 'ssh') {
-        await readEachBackend(source)
+        const silent = await readEachBackend(source)
+        missed?.set(source.connectionId, silent)
 
         return
       }
@@ -767,28 +832,40 @@ export async function fetchRegistrySessionRows(
 }
 
 /**
- * The saved gateways a unified session answer holds no rows from: every saved connection other than
- * this machine that did not answer, because it is not connected (a sidebar refresh never dials) or
- * its read failed. The renderer keeps those gateways' rows until an answer covers them. A gateway
- * that answered with no rows is covered; a removed one is not saved, so its rows go.
+ * The saved gateways a unified session answer holds no rows from: every saved connection that did
+ * not answer, because it is not connected (a sidebar refresh never dials) or its read failed. The
+ * renderer keeps those gateways' rows until an answer covers them. A gateway that answered with no
+ * rows is covered; a removed one is not saved, so its rows go.
+ *
+ * This machine counts as covered when the answer's own base read it (`localCovered`): a local
+ * primary's aggregate, or a window pinned to This device. With a remote primary the base is that
+ * remote, so This device is covered only once its own registry source answered; otherwise an answer
+ * that never read it would tell the renderer to drop This device's chats.
  */
 export function uncoveredRegistryConnections(
   saved: readonly { id: string; kind?: string }[] | undefined,
-  answered: ReadonlySet<string>
+  answered: ReadonlySet<string>,
+  localCovered = true
 ): string[] {
-  return (saved ?? []).filter(({ id, kind }) => kind !== 'local' && id !== 'local' && !answered.has(id)).map(({ id }) => id)
+  return (saved ?? [])
+    .filter(({ id, kind }) => !answered.has(id) && !(localCovered && (kind === 'local' || id === 'local')))
+    .map(({ id }) => id)
 }
 
 /** An all-profiles session answer that read no saved gateway itself (the local fast path, a pinned
  *  gateway's own route) names the saved gateways it did not read, besides the pinned one; an answer
- *  that already names them, any other request, and a machine with none saved are left untouched. */
+ *  that already names them, any other request, and a machine with none saved are left untouched.
+ *  A pinned gateway's own route reads that gateway alone, so This device counts as read only when it
+ *  is the pin, or, unpinned, when the primary is local (`baseCoversLocal`). */
 export function withUncoveredConnections(
   request: { method?: string; path?: string } | undefined,
   response: unknown,
   saved: readonly { id: string; kind?: string }[] | undefined,
-  pinned: null | string | undefined
+  pinned: null | string | undefined,
+  baseCoversLocal = true
 ): unknown {
-  const others = uncoveredRegistryConnections(saved, new Set())
+  const pin = String(pinned ?? '').trim()
+  const others = uncoveredRegistryConnections(saved, new Set(), pin ? pin === 'local' : baseCoversLocal)
 
   if (!others.length || !isAllProfilesSessionListRequest(request?.method, request?.path) || !response || typeof response !== 'object') {
     return response
@@ -796,7 +873,7 @@ export function withUncoveredConnections(
 
   // A pinned gateway that is the only one saved still names its coverage (an empty list), so the
   // renderer records the rows it just answered with.
-  const uncovered = others.filter(id => id !== pinned)
+  const uncovered = others.filter(id => id !== pin)
 
   const answer = response as Record<string, { uncovered_connections?: string[] } | undefined>
   const slices = 'recents' in answer ? [answer.recents, answer.cron, answer.messaging] : [answer]
@@ -1278,6 +1355,8 @@ export async function findRemoteOwnerProfileForSession(
   const params = new URLSearchParams()
   params.set('limit', '200')
   params.set('offset', '0')
+  // An ownership lookup, not a chat list: one-shot, kanban and tool runs count. Older gateways ignore it.
+  params.set('include_internal', '1')
 
   // Bounded: each lookup is one socket from the shared 50-slot JSON pool, so a
   // stalled multi-profile gateway must not consume the whole pool in one scan.
@@ -1674,6 +1753,15 @@ function mergeProfileProjectTrees(reads: ProfileRead[], previewLimit: number) {
       if (existing.isAuto && !project.isAuto) {
         ;[existing, project] = [project, existing]
         merged.set(key, existing)
+      }
+
+      // Archived in one profile only: the folder is still in use in the other.
+      if (!project.inArchivedProject) {
+        delete existing.inArchivedProject
+      }
+
+      if (project.linkedCwds) {
+        existing.linkedCwds = [...new Set([...(existing.linkedCwds ?? []), ...project.linkedCwds])]
       }
 
       mergeProjectInto(existing, project, previewLimit)

@@ -1,7 +1,7 @@
 """A Stop that lands during a 413 vision strip ends the turn ``interrupted`` without another request.
 
 The rest of this file's contract (only a history overflow sets ``compression_exhausted``; a Stop during overflow,
-turn-start, idle, mid-turn pre-API or long-context-tier compaction, during the compressed-retry pause, or during
+turn-start, idle, mid-turn pre-API or long-context-tier compaction, before the compressed retry, or during
 a 413 image shrink ends the turn ``interrupted``) is pinned by the zero-mock properties in
 ``tests/agent/compaction/test_compaction_r2_agent_properties/test_overflow_and_timeout_terminal_properties.py``.
 This case stays because the vision strip has no network edge to time a Stop against, and a Stop that is already

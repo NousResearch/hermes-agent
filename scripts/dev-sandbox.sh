@@ -198,11 +198,27 @@ fi
 if [ "$PERSISTENT" = false ]; then
   # shellcheck disable=SC2329  # invoked via trap
   cleanup() {
+    if [ -e "$HERMES_HOME/gateway.lock" ] || [ -e "$HERMES_HOME/gateway.pid" ]; then
+      local -a cleanup_cmd=()
+      if [ -n "${HERMES_PYTHON:-}" ] && [ -x "$HERMES_PYTHON" ]; then
+        cleanup_cmd=("$HERMES_PYTHON")
+      elif [ -x "$SCRIPT_DIR/../.venv/bin/python" ]; then
+        cleanup_cmd=("$SCRIPT_DIR/../.venv/bin/python")
+      elif [ -f "$SCRIPT_DIR/run-in-hermes-env" ]; then
+        cleanup_cmd=(bash "$SCRIPT_DIR/run-in-hermes-env" python3)
+      else
+        cleanup_cmd=("${PYTHON:-python3}")
+      fi
+      if ! (cd "$SCRIPT_DIR/.." && "${cleanup_cmd[@]}" -m scripts.dev_sandbox_cleanup "$HERMES_HOME"); then
+        echo "[sandbox] gateway shutdown unconfirmed; preserving $SANDBOX_ROOT" >&2
+        return 0
+      fi
+    fi
     chmod -R u+w "$SANDBOX_ROOT"
     rm -rf -- "$SANDBOX_ROOT"
   }
   trap cleanup EXIT
-  trap 'cleanup; exit 130' INT TERM
+  trap 'exit 130' INT TERM
 fi
 
 "$@"

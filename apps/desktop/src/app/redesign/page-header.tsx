@@ -341,7 +341,7 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
       const buttons = [...list.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
 
       if (buttons.length === tabs.length) {
-        const measured = buttons.map(btn => btn.offsetWidth)
+        const measured = tabs.length > 2 ? buttons.map(btn => btn.offsetWidth) : []
         const nextKey = measured.join(',')
         tabWidthsRef.current = measured
         setWidthsKey(prev => (prev === nextKey ? prev : nextKey))
@@ -352,23 +352,22 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
       const host = container.parentElement
       const nextWidth = host ? host.clientWidth : container.clientWidth
 
-      if (nextWidth > 0 && nextWidth !== availableWidth) {
+      if (nextWidth > 0) {
         setAvailableWidth(nextWidth)
       }
 
       const active = buttons.find(btn => btn.getAttribute('aria-selected') === 'true')
 
-      if (active && active.offsetWidth > 0) {
-        setIndicator(prev =>
-          prev && prev.left === active.offsetLeft && prev.width === active.offsetWidth
-            ? prev
-            : { left: active.offsetLeft, width: active.offsetWidth }
-        )
+      const width = active?.offsetWidth ?? 0
+
+      if (active && width > 0) {
+        const left = active.offsetLeft
+        setIndicator(prev => (prev && prev.left === left && prev.width === width ? prev : { left, width }))
       } else {
         setIndicator(null)
       }
     }
-  }, [availableWidth, tabs.length, variant])
+  }, [tabs.length, variant])
 
   const tabsSignature = tabs.map(tab => `${tab.id}\0${tab.label}\0${tab.meta ?? ''}`).join('\n')
 
@@ -453,7 +452,7 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
             aria-hidden
             className="portal-page-tabs-indicator"
             data-slot="page-tabs-indicator"
-            style={{ '--tab-indicator-left': `${indicator.left}px`, '--tab-indicator-width': `${indicator.width}px` } as CSSProperties}
+            style={{ '--tab-indicator-left': `${indicator.left}px`, '--tab-indicator-width': indicator.width } as CSSProperties}
           />
         )}
       </div>

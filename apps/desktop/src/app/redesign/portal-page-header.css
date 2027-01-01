@@ -296,14 +296,14 @@
   position: absolute;
   inset-block-end: -1px;
   left: 0;
-  width: var(--tab-indicator-width, 0px);
+  /* Scale a 1px bar so the glide never changes layout. */
+  width: 1px;
   height: 2px;
   background-color: var(--portal-tab-underline-active);
   pointer-events: none;
-  transform: translateX(var(--tab-indicator-left, 0px));
-  transition:
-    transform var(--portal-motion-tab) ease-out,
-    width var(--portal-motion-tab) ease-out;
+  transform-origin: left;
+  transform: translateX(var(--tab-indicator-left, 0px)) scaleX(var(--tab-indicator-width, 0));
+  transition: transform var(--portal-motion-tab) ease-out;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -188,12 +188,12 @@
 
 .portal-overview-status-dot[data-status='thinking'] {
   background: var(--portal-raw-ink-40);
-  animation: portal-overview-dot-fade var(--overview-shimmer-duration) ease-in-out infinite;
+  animation: portal-overview-dot-fade var(--overview-shimmer-duration) steps(6) infinite;
 }
 
 .portal-overview-status-dot[data-status='working'] {
   background: var(--portal-surface-brand);
-  animation: portal-overview-dot-pulse var(--overview-pulse-duration) ease-in-out infinite;
+  animation: portal-overview-dot-pulse var(--overview-pulse-duration) steps(6) infinite;
 }
 
 .portal-overview-status-dot[data-status='needs-you'] {
@@ -710,26 +710,37 @@
 
 /* ── Status motion: M6's rhythms, and nothing under reduced motion ─────────────────────────── */
 
+/* Hold each opacity between short fades so a resting dot doesn't ask the
+   compositor for a new frame on every display refresh. */
 @keyframes portal-overview-dot-pulse {
   0%,
+  30%,
   100% {
     opacity: 1;
   }
 
-  50% {
+  50%,
+  80% {
     opacity: 0.4;
   }
 }
 
 @keyframes portal-overview-dot-fade {
   0%,
+  30%,
   100% {
     opacity: 0.4;
   }
 
-  50% {
+  50%,
+  80% {
     opacity: 1;
   }
+}
+
+:root[data-renderer-animations-paused] .portal-overview-status-dot,
+:root[data-renderer-animations-paused] .portal-overview-status-word {
+  animation-play-state: paused;
 }
 
 @keyframes portal-overview-shimmer {

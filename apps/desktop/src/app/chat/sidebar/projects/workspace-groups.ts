@@ -131,7 +131,14 @@ const isWindowsPath = (path: string): boolean =>
  * accented project folder would otherwise render empty (#65014). Mirrors
  * `_comparison_segments` in `tui_gateway/project_tree.py`.
  */
-const isShare = (path?: null | string) => /^[/\\]{2}/.test(path ?? '')
+const isShare = (path?: null | string) => {
+  if (!path || !/^[/\\]{2}/.test(path)) {
+    return false
+  }
+
+  // Device prefixes also name local drives. Only their UNC namespace is a share.
+  return !/^[\\/]{2}[?.][/\\]/.test(path) || /^[/\\]{2}[?.][/\\]UNC[/\\]/i.test(path)
+}
 
 const comparisonSegments = (path: string, checkout = false): string[] => {
   const comparable = path.replace(/^[/\\]{2}[?.][/\\]unc[/\\]/i, '//')
@@ -748,6 +755,13 @@ function liveLaneForRepo(
 
   if (!sessionPath || !isPathUnder(repoRoot, sessionPath)) {
     return null
+  }
+
+  if (isShare(sessionPath)) {
+    const nested = sessionPath.match(/^(.*)[/\\]\.claude[/\\]worktrees[/\\]([^/\\]+)/)
+    if (nested && checkoutKey(nested[1]) === checkoutKey(repoRoot)) {
+      return { id: nested[0], isMain: false, isGit: false, label: nested[2], path: nested[0], sessions: [] }
+    }
   }
 
   const wt = sessionPath.match(/^(.*[/\\]\.worktrees)[/\\]([^/\\]+)/)

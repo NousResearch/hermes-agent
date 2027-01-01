@@ -141,6 +141,33 @@ describe('mergeRepoWorktreeGroups (visual enhancer)', () => {
     }
   )
 
+  it.each(['//?/C:/', '//./C:/'])('treats %s as an extended local drive for live chats', prefix => {
+    const path = prefix + 'Repo/.worktrees/Fix'
+    const repo = {
+      id: 'repo',
+      label: 'repo',
+      path: prefix + 'Repo',
+      sessionCount: 0,
+      groups: [lane({ id: path, path, label: 'Fix', isMain: false, sessions: [] })]
+    }
+    const live = makeCwdSession(path.toLowerCase() + '/src', { id: 'new' })
+    const overlaid = overlayRepoLanes(repo, [live])
+
+    expect(overlaid.groups).toHaveLength(1)
+    expect(overlaid.groups[0]).toMatchObject({ path, sessions: [live] })
+  })
+
+  it('gives a nested worktree on a share a folder target without granting Git actions', () => {
+    const root = '//host/share/repo'
+    const repo = { id: 'repo', label: 'repo', path: root, sessionCount: 0, groups: [] }
+    const path = root + '/.claude/worktrees/t_abc12345'
+    const live = makeCwdSession(path + '/src', { id: 'new', git_repo_root: root })
+    const overlay = overlayRepoLanes(repo, [live])
+    expect(overlay.groups).toHaveLength(1)
+    expect(overlay.groups[0]).toMatchObject({ path, isMain: false, isGit: false, sessions: [live] })
+    expect(overlay.groups[0].isKanban).not.toBe(true)
+  })
+
   it('keeps case-distinct share folders and does not move an older chat by a matching branch name', () => {
     const path = String.raw`\\host\share\Topic`
     const group = lane({

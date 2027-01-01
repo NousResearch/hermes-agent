@@ -360,6 +360,20 @@ def test_extended_unc_folder_owns_git_paths_without_duplicating_the_repo():
 
 
 @pytest.mark.platforms("windows")
+def test_nested_share_worktrees_remain_folder_targets_without_a_git_probe():
+    repo = "//host/share/repo"
+    worktree = repo + "/.claude/worktrees/t_abc12345"
+    sessions = [_session(worktree + "/src", repo_root=repo), _session(repo + "/pkg", repo_root=repo)]
+    tree = pt.build_tree([_project("p_share", "Share", [repo])], sessions, [], hydrate=True)
+    project, = tree["projects"]
+    repo_tree, = project["repos"]
+    groups = {group["path"]: group for group in repo_tree["groups"]}
+    assert groups[repo]["isMain"]
+    nested = groups[worktree]
+    assert not nested["isMain"] and not nested["isGit"] and not nested.get("isKanban")
+
+
+@pytest.mark.platforms("windows")
 def test_unc_sibling_name_does_not_prove_a_checkout_was_deleted():
     root = "//host/share/repo"
     sibling = root + "-topic"

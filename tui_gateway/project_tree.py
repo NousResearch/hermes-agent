@@ -220,10 +220,11 @@ def _share_folder(cwd: str, root: str, branch: str, resolve: Optional[Resolve]) 
     relative = folder.removeprefix(repo.rstrip("\\") + "\\")
     if relative != folder or folder == repo:
         parts = relative.split("\\")
-        if len(parts) < 2 or parts[0] != ".worktrees" or not parts[1]:
+        depth = 3 if parts[:2] == [".claude", "worktrees"] else 2
+        if (depth == 2 and parts[0] != ".worktrees") or len(parts) < depth or not parts[depth - 1]:
             return _trunk_placement(root, branch)
         # Trim only the subdirectory, preserving the user's spelling of the share.
-        for _ in parts[2:]:
+        for _ in parts[depth:]:
             cwd = _with_base_name(cwd)
         if kanban_dir := kanban_worktree_dir(cwd):
             return _kanban_placement(root, kanban_dir)

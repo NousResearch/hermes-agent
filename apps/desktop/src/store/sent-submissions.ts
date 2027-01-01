@@ -24,6 +24,10 @@ export function noteStagingSubmission(id: string): () => void {
   return () => staging.delete(id)
 }
 
+export function submissionIsStaging(id: string): boolean {
+  return staging.has(id)
+}
+
 /** Whether this window is preparing the send or still waiting for its turn to start. */
 export function sentSubmissionWaits(id: string): boolean {
   return sent.has(id) || staging.has(id)

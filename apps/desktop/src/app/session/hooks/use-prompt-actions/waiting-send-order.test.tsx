@@ -103,46 +103,56 @@ async function sentAndWaiting(history = earlier) {
 }
 
 describe('a turn that starts ahead of a message sent here', () => {
-  it('keeps a listed hidden turn above a send still staging its attachment', async () => {
-    let h!: HarnessHandle
-    const stamp = { session_id: SID, admission_id: 'hidden-while-staging', authority_epoch: 1, execution_generation: 3 }
-    const requestGateway = vi.fn(async (method: string) => {
-      if (method === 'file.attach') {
-        h.handleEvent({
-          session_id: SID,
-          type: 'session.info',
-          payload: {
-            stored_session_id: SID,
-            running: false,
-            execution_generation: 2,
-            pending_submissions: [
-              { admission_id: stamp.admission_id, input_id: 'other', status: 'queued', display_kind: 'hidden' }
-            ]
-          }
-        } as GatewayEvent)
-        h.handleEvent({ ...stamp, type: 'message.start', payload: { turn_id: 'other' } })
-        h.handleEvent({ ...stamp, type: 'message.complete', payload: { text: 'Reply' } })
-
-        return { attached: true, ref_text: '@file:notes.txt' } as never
+  it.each([0, 60_000])(
+    'keeps a listed hidden turn above a send still staging its attachment (%i ms in)',
+    async waited => {
+      let h!: HarnessHandle
+      const stamp = {
+        session_id: SID,
+        admission_id: `hidden-while-staging-${waited}`,
+        authority_epoch: 1,
+        execution_generation: 3
       }
+      const requestGateway = vi.fn(async (method: string) => {
+        if (method === 'file.attach') {
+          vi.setSystemTime(Date.now() + waited)
+          h.handleEvent({
+            session_id: SID,
+            type: 'session.info',
+            payload: {
+              stored_session_id: SID,
+              running: false,
+              execution_generation: 2,
+              pending_submissions: [
+                { admission_id: stamp.admission_id, input_id: 'other', status: 'queued', display_kind: 'hidden' }
+              ]
+            }
+          } as GatewayEvent)
+          h.handleEvent({ ...stamp, type: 'message.start', payload: { turn_id: 'other' } })
+          h.handleEvent({ ...stamp, type: 'message.complete', payload: { text: 'Reply' } })
 
-      return {} as never
-    })
+          return { attached: true, ref_text: '@file:notes.txt' } as never
+        }
 
-    await actRender(
-      <Harness
-        onReady={handle => (h = handle)}
-        refreshSessions={async () => undefined}
-        requestGateway={requestGateway}
-      />
-    )
-    const ok = await h.submitText('Mine', {
-      attachments: [{ id: 'notes', kind: 'file', label: 'notes.txt', path: '/work/notes.txt' }]
-    })
+        return {} as never
+      })
 
-    expect(ok).toBe(true)
-    expect(h.state().messages.map(message => chatMessageText(message))).toEqual(['Reply', 'Mine'])
-  })
+      await actRender(
+        <Harness
+          onReady={handle => (h = handle)}
+          refreshSessions={async () => undefined}
+          requestGateway={requestGateway}
+        />
+      )
+      const ok = await h.submitText('Mine', {
+        attachments: [{ id: 'notes', kind: 'file', label: 'notes.txt', path: '/work/notes.txt' }]
+      })
+
+      vi.useRealTimers()
+      expect(ok).toBe(true)
+      expect(h.state().messages.map(message => chatMessageText(message))).toEqual(['Reply', 'Mine'])
+    }
+  )
 
   it('goes above that message when a notice landed below it', async () => {
     const chat = await sentAndWaiting()

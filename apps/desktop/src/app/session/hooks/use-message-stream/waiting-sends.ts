@@ -8,7 +8,7 @@ import type { ClientSessionState } from '@/app/types'
 import type { ChatMessage, GatewayEventPayload } from '@/lib/chat-messages'
 import { executionAdmission, type ExecutionStampedEvent } from '@/lib/execution-authority'
 import { soloAdmissionInput } from '@/store/admitted-submissions'
-import { sentSubmissionWaits } from '@/store/sent-submissions'
+import { sentSubmissionWaits, submissionIsStaging } from '@/store/sent-submissions'
 
 /** Where the run of rows at the end of the transcript that *waits* accepts begins. */
 function trailingRunStart(messages: readonly ChatMessage[], waits: (message: ChatMessage) => boolean): number {
@@ -42,7 +42,7 @@ export function sendsWaitingBehind(
     Boolean(sent) &&
     sent !== starting &&
     sentSubmissionWaits(sent!) &&
-    (awaitingStart || Boolean(state.waitingSendIds?.includes(id)))
+    (awaitingStart || submissionIsStaging(sent!) || Boolean(state.waitingSendIds?.includes(id)))
 
   const start = trailingRunStart(state.messages, message => message.role === 'system' || waits(message))
 

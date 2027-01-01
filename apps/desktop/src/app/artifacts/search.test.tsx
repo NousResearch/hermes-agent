@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -13,7 +14,8 @@ vi.mock('@/hermes', async () => ({
   getSessionMessages: async () => ({
     session_id: 'library-test',
     messages: [{ role: 'assistant', timestamp: 1000, content: 'MEDIA:/workspace/report.md' }]
-  })
+  }),
+  getHermesConfigRecord: async () => ({})
 }))
 
 afterEach(() => {
@@ -40,9 +42,11 @@ const WORDS = {
 it.each([false, true])('keeps an indexed library recoverable after a search has no matches (V2=%s)', async enabled => {
   $shellChoice.set(enabled)
   render(
-    <MemoryRouter>
-      <ArtifactsView />
-    </MemoryRouter>
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <ArtifactsView />
+      </MemoryRouter>
+    </QueryClientProvider>
   )
   const words = WORDS[enabled ? 'redesign' : 'classic']
   await screen.findByRole('button', { name: 'report.md' })

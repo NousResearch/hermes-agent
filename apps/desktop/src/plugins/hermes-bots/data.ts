@@ -1536,8 +1536,16 @@ export function mentionNameForms(value: null | string | undefined): string[] {
   const legacySlug = name.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
   const legacyCollapsed = name.replace(/[^a-z0-9_-]+/g, '')
 
+  const reserved = ['all', 'everyone', 'user', 'default', 'hermes']
+
+  // A name that folds to a reserved token ("Hermès" → "hermes") gets no
+  // forms at all — its legacy dashed/collapsed forms must not survive either.
+  if (reserved.includes(slug) || reserved.includes(collapsed)) {
+    return []
+  }
+
   return [...new Set([slug, collapsed, legacySlug, legacyCollapsed])].filter(
-    form => /^[a-z0-9][a-z0-9_-]*$/.test(form) && !['all', 'everyone', 'user', 'default', 'hermes'].includes(form)
+    form => /^[a-z0-9][a-z0-9_-]*$/.test(form) && !reserved.includes(form)
   )
 }
 

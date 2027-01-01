@@ -227,6 +227,8 @@ def alias_forms(value: str) -> set[str]:
         re.sub(r"[^a-z0-9_-]+", "-", name).strip("-"),
         re.sub(r"[^a-z0-9_-]+", "", name),
     )
+    if forms[0] in _RESERVED_ALIASES or forms[1] in _RESERVED_ALIASES:
+        return set()  # folds to a reserved token ("Hermès" -> "hermes"); legacy forms go too
     return {f for f in forms
             if f and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", f) and f not in _RESERVED_ALIASES}
 

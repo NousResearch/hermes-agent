@@ -527,3 +527,16 @@ async def test_text_plain_no_extension_binary_cached_not_inlined():
     assert result.text is None
     assert result.path == "/cache/x"
     assert len(cache.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_text_plain_unnamed_invalid_utf8_cached_not_inlined():
+    cache = FakeCache()
+    result = await materialize_attachment(
+        AttachmentRef(kind_hint=None, source="base64", data=_b64(b"\xff\xfe\x00binary"),
+                      mime="text/plain"),
+        cache_fn=cache, max_bytes=1000)
+    assert (result.kind, result.mime) == ("document", "text/plain")
+    assert result.text is None
+    assert result.path == "/cache/x"
+    assert len(cache.calls) == 1

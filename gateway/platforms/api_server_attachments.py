@@ -456,13 +456,13 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
     data_url = (f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
                 if kind == "image" else None)
     text = None
-    file_ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    file_ext = "." + ext.lower() if ext else ""
     if kind == "document" and len(raw) <= 100_000 and (
             file_ext in _TEXT_INJECT_EXTENSIONS or mime == "text/plain"):
         if file_ext in _TEXT_INJECT_EXTENSIONS:
             text = raw.decode("utf-8", errors="replace")
         else:
-            # MIME-only (e.g. extensionless README): only inline real UTF-8.
+            # MIME-only (e.g. extensionless README or unnamed): only inline real UTF-8.
             try:
                 text = raw.decode("utf-8")
             except UnicodeDecodeError:

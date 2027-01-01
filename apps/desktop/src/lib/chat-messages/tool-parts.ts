@@ -977,7 +977,7 @@ export function sealOpenToolParts(messages: ChatMessage[]): ChatMessage[] {
   return changed ? next : messages
 }
 
-const unresolvedToolCallIds = (message: ChatMessage): string[] =>
+export const unresolvedToolCallIds = (message: ChatMessage): string[] =>
   message.parts.flatMap(part =>
     part.type === 'tool-call' && part.result === undefined && part.completedAt === undefined && part.toolCallId
       ? [part.toolCallId]
@@ -1048,7 +1048,10 @@ export function rearmRunningToolTail(messages: ChatMessage[]): ChatMessage[] {
 
   // Live resume projections append an empty `assistant-stream-*` shell after
   // the stored tool-call row while the command is still executing.
+  const shells = new Set<number>()
+
   while (index > 0 && isEmptyPendingAssistantShell(messages[index])) {
+    shells.add(index)
     index = messages.slice(0, index).findLastIndex(message => !message.hidden)
   }
 
@@ -1058,8 +1061,11 @@ export function rearmRunningToolTail(messages: ChatMessage[]): ChatMessage[] {
     return messages
   }
 
-  const next = [...messages]
-  next[index] = { ...tail, pending: true }
+  // The durable row regains liveness, so a shell skipped above would sit
+  // beside it as a second pending bubble; resolve it here, where liveness
+  // actually returns.
+  const next = messages.filter((_, at) => !shells.has(at))
+  next[next.indexOf(tail)] = { ...tail, pending: true }
 
   return next
 }

@@ -5,7 +5,8 @@ import {
   chatMessageText,
   isNoticeRow,
   keepWaitingToolCallsRunning,
-  textPart
+  textPart,
+  unresolvedToolCallIds
 } from '@/lib/chat-messages'
 import { withoutCoveredAssistantPrefix } from '@/lib/chat-messages/coverage'
 import { parseErrorSurface } from '@/lib/error-surface'
@@ -491,29 +492,18 @@ export function reconcilePersistedLiveTurn(
     // liveness from the local pending tool call below. In that case the
     // final empty projection would be a second pending bubble, not the
     // stream's only placeholder.
-    const waitingToolCallIds = new Set(
-      previous
-        .filter(message => message.pending)
-        .flatMap(message =>
-          message.parts.flatMap(part =>
-            part.type === 'tool-call' && part.result === undefined && part.completedAt === undefined && part.toolCallId
-              ? [part.toolCallId]
-              : []
-          )
-        )
-    )
-    const durableCarriesLiveness = durable.some(
-      message =>
-        message.pending ||
-        message.parts.some(
-          part =>
-            part.type === 'tool-call' &&
-            part.result === undefined &&
-            part.completedAt === undefined &&
-            part.toolCallId !== undefined &&
-            waitingToolCallIds.has(part.toolCallId)
-        )
-    )
+    // Only the final interval's suppression decision reads this, so earlier
+    // intervals neither rebuild the waiting set nor rescan the transcript.
+    const waitingToolCallIds = final
+      ? new Set(previous.filter(message => message.pending).flatMap(unresolvedToolCallIds))
+      : null
+    const durableCarriesLiveness =
+      waitingToolCallIds !== null &&
+      durable.some(
+        message =>
+          message.pending ||
+          unresolvedToolCallIds(message).some(toolCallId => waitingToolCallIds.has(toolCallId))
+      )
     const localHasContent = local.some(
       message =>
         chatMessageText(message).trim() || message.parts.some(part => part.type !== 'text') || message.error

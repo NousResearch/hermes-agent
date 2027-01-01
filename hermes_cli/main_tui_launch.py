@@ -348,10 +348,19 @@ _TUI_UNFORWARDED = {"api_key": "--api-key", "base_url": "--base-url"}
 
 
 def _refuse_unforwarded_tui_flags(args) -> None:
+    from hermes_constants import VALID_REASONING_EFFORTS, parse_reasoning_effort
+
     flags = [flag for name, flag in _TUI_UNFORWARDED.items() if getattr(args, name, None)]
     if flags:
         print(f"Error: Unsupported --tui options: {', '.join(flags)}. No session was started.\n"
               f"  Use classic chat for this launch: hermes chat --cli {' '.join(flags)} ...",
+              file=sys.stderr)
+        raise SystemExit(2)
+
+    # Ink would repeat a bad level on every session.create, including /new.
+    reasoning = (getattr(args, "reasoning", None) or "").strip()
+    if reasoning and parse_reasoning_effort(reasoning) is None:
+        print(f"Error: Invalid --reasoning level. Choose none or one of {', '.join(VALID_REASONING_EFFORTS)}.",
               file=sys.stderr)
         raise SystemExit(2)
 
@@ -537,7 +546,7 @@ def _launch_tui(
 
     notices: list[str] = []
     argv, cwd = _make_tui_argv(tui_dir, tui_dev, notices)
-    if reasoning is not None:
+    if reasoning and reasoning.strip():
         # Only this Ink client should carry the flag into session.create (including /new).
         argv.append(f"--reasoning={reasoning}")
         if resume_session_id:

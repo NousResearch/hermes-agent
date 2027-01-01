@@ -97,6 +97,15 @@ def test_an_abandoned_row_is_owed_to_nobody(backend, scope_a, clock):
         assert len(coord.list_runtime_retry_candidates("telegram", owner=ME)) == left
 
 
+def test_crash_left_copy_of_a_delivered_reply_is_not_ledgered_again(backend, scope_a, clock):
+    # CONTRACT: a delivered row still counts as the same reply ledgered since ``since``, though it keeps no text.
+    coord = backend.open(scope_a).coordination
+    record(coord, "o-sent", content="hello")
+    coord.mark_obligation_delivered(obligation_id="o-sent")
+    coord.record_crash_left_reply(obligation_id="o-crash", session_key="sk-o-sent", platform="telegram", chat_id="42", thread_id=None, content="hello", since=NOW - 1)
+    assert coord.sweep_recoverable_obligations(owner=ME, dead_owners=frozenset({RecordedOwner(None, None)})) == ()
+
+
 def test_release_runtime_claim_refunds_only_this_owners_attempting_row(backend, scope_a, clock):
     coord = backend.open(scope_a).coordination
     record(coord, "o-run", owner=ME)

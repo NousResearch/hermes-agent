@@ -8,6 +8,7 @@ block the send.
 """
 
 import asyncio
+import hashlib
 import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -77,7 +78,7 @@ def _rows():
         if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'delivery_obligations'").fetchone() is None:
             return []  # the ledger creates its table on its first use of the store
         return conn.execute(
-            """SELECT obligation_id, state, content, adapter_profile
+            """SELECT obligation_id, state, content, adapter_profile, content_sha
                FROM delivery_obligations"""
         ).fetchall()
 
@@ -124,7 +125,8 @@ class TestProducerHook:
         rows = _rows()
         assert len(rows) == 1
         assert rows[0][1] == "delivered"
-        assert rows[0][2] == "final answer"
+        # A delivered row keeps only the reply's hash, never its text.
+        assert (rows[0][2], rows[0][4]) == ("", hashlib.sha256(b"final answer").hexdigest())
 
     @pytest.mark.asyncio
     async def test_send_failure_leaves_failed_row(self):

@@ -15,6 +15,7 @@ from persistence.housekeeping.profile_identity import (
 from .._backend import SQLiteStore, register_repository, translated
 from ..conversation._store.core import _CONTENT_JSON_PREFIX
 from ..conversation._store.local import API_BINDING_PREFIX, POLICY_PREFIX
+from ..gateway._delivery_ledger import BLANK_TEXT
 from ..gateway._local_lineage import _receipt
 
 __all__ = ["SQLiteProfileIdentityRepository"]
@@ -329,9 +330,11 @@ class SQLiteProfileIdentityRepository:
                 by_profile = ("adapter_profile = ? OR "
                               if "adapter_profile" in topic_columns.get("delivery_obligations", set())
                               else "")
+                # A ledger without the hash column keeps the text until the gateway next opens it.
+                blank = f", {BLANK_TEXT}" if "content_sha" in topic_columns.get("delivery_obligations", set()) else ""
                 params = (time.time(), name, ns_len, ns) if by_profile else (time.time(), ns_len, ns)
                 counts["delivery_obligations"] = conn.execute(
-                    "UPDATE delivery_obligations SET state='abandoned', updated_at=? "
+                    f"UPDATE delivery_obligations SET state='abandoned', updated_at=?{blank} "
                     f"WHERE ({by_profile}substr(session_key, 1, ?) = ?) "
                     "AND state NOT IN ('delivered', 'abandoned')", params).rowcount
             if "profile_name" in topic_columns.get("telegram_dm_topic_mode", set()):

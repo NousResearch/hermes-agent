@@ -13,7 +13,7 @@ from typing import Any, Callable
 import pytest
 
 import gateway.delivery_ledger as dl
-from persistence.authority.coordination import OwnerStamp, RecordedOwner, RetryDue
+from persistence.authority.coordination import OBLIGATION_MAX_ATTEMPTS, OwnerStamp, RecordedOwner, RetryDue
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.gateway import _delivery_ledger
 from tests.contracts.authority.test_coordination import dead_pid
@@ -212,3 +212,106 @@ def test_a_new_writer_connection_runs_the_table_step_again(backend, scope_a):
     store.coordination.record_delivery_obligation(obligation_id="b", session_key="k", platform="telegram", chat_id="1",
                                                   thread_id=None, content="y", owner=LIVE)
     assert store.coordination.list_obligation_owners() == {RecordedOwner(pid=LIVE.pid, started_at=LIVE.started_at)}
+
+
+# ── reply text of settled rows ────────────────────────────────────────────────
+
+def test_a_delivered_or_abandoned_row_keeps_no_reply_text(backend, scope_a):
+    """A multiplexed gateway keeps every served profile's obligations in the launch home's store, so a row that is
+    never sent again must not keep another profile's reply text there for the retention window."""
+    coord = _ready(backend, scope_a, [ob("gone", attempts=OBLIGATION_MAX_ATTEMPTS),
+                                      mine("retried", state="failed", attempts=OBLIGATION_MAX_ATTEMPTS),
+                                      mine("x-purged", adapter_profile="old")])
+    due = RetryDue(obligation_id="retried", updated_at=NOW - 600, last_error=None, attempts=OBLIGATION_MAX_ATTEMPTS,
+                   not_before=NOW)
+    coord.sweep_failed_obligations_for_runtime("telegram", now=NOW, owner=LIVE, due=[due])
+    backend.open(scope_a).profile_identity.purge_profile("old")
+    coord.record_delivery_obligation(obligation_id="sent", session_key="k", platform="telegram", chat_id="42",
+                                     thread_id=None, content="a private reply", owner=LIVE)
+    coord.mark_obligation_delivered(obligation_id="sent")
+    coord.sweep_recoverable_obligations(now=NOW, owner=LIVE, dead_owners=dead_owners(coord))
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        rows = conn.execute("SELECT obligation_id, state, content FROM delivery_obligations ORDER BY 1").fetchall()
+    conn.close()
+    assert rows == [("gone", "abandoned", ""), ("retried", "abandoned", ""), ("sent", "delivered", ""),
+                    ("x-purged", "abandoned", "")]
+
+
+def test_a_late_state_write_does_not_revive_a_settled_row(backend, scope_a):
+    """A blanked row brought back as 'failed' would be claimed and sent as an empty recovered reply."""
+    coord = backend.open(scope_a).coordination
+    coord.record_delivery_obligation(obligation_id="sent", session_key="k", platform="telegram", chat_id="42",
+                                     thread_id=None, content="a private reply", owner=LIVE)
+    coord.mark_obligation_delivered(obligation_id="sent")
+    coord.mark_obligation_failed(obligation_id="sent", error="late timeout")
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        rows = conn.execute("SELECT state, content FROM delivery_obligations").fetchall()
+    conn.close()
+    assert rows == [("delivered", "")]
+
+
+def test_rows_settled_before_the_upgrade_lose_their_text_but_still_dedupe(backend, scope_a):
+    """Rows an older build left settled are blanked when the store opens, hashed first so dedupe still holds."""
+    session = "agent:main:telegram:dm:old"
+    seed_rows(store_for(scope_a), [ob("old", state="delivered", session_key=session, content="a private reply",
+                                      created_at=NOW - 5), ob("open", content="still owed")])
+    coord = backend.open(scope_a).coordination
+    coord.record_crash_left_reply(obligation_id="crash", session_key=session, platform="telegram", chat_id="42",
+                                  thread_id=None, content="a private reply", since=NOW - 10)
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        rows = conn.execute("SELECT obligation_id, state, content FROM delivery_obligations ORDER BY 1").fetchall()
+    conn.close()
+    assert rows == [("old", "delivered", ""), ("open", "pending", "still owed")]
+
+
+def test_a_row_open_at_the_upgrade_still_dedupes_once_it_is_delivered(backend, scope_a):
+    """An older build wrote the row without a hash; delivering it blanks the text, so the hash must exist by then."""
+    session = "agent:main:telegram:dm:open"
+    seed_rows(store_for(scope_a), [ob("open", session_key=session, content="a private reply", created_at=NOW - 5)])
+    coord = backend.open(scope_a).coordination
+    coord.mark_obligation_delivered(obligation_id="open")
+    coord.record_crash_left_reply(obligation_id="crash", session_key=session, platform="telegram", chat_id="42",
+                                  thread_id=None, content="a private reply", since=NOW - 10)
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        rows = conn.execute("SELECT obligation_id, state, content FROM delivery_obligations").fetchall()
+    conn.close()
+    assert rows == [("open", "delivered", "")]
+
+
+@pytest.mark.parametrize("settle, state", [
+    (lambda store: store.coordination.mark_obligation_delivered(obligation_id="late"), "delivered"),
+    (lambda store: store.profile_identity.purge_profile("default"), "abandoned"),
+], ids=["delivered", "purged"])
+def test_a_row_written_by_an_older_build_after_the_open_still_dedupes(backend, scope_a, settle, state):
+    """During an update an old process can still add a row without a hash: the text stays until it is hashed."""
+    session = "agent:main:telegram:dm:late"
+    coord = _ready(backend, scope_a, [])
+    late = ob("late", session_key=session, content="a private reply", created_at=NOW - 5)
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        conn.execute(f"INSERT INTO delivery_obligations ({', '.join(_COLUMNS)}) VALUES "
+                     f"({', '.join('?' for _ in _COLUMNS)})", tuple(late[c] for c in _COLUMNS))
+    conn.close()
+    settle(backend.open(scope_a))
+    coord.record_crash_left_reply(obligation_id="crash", session_key=session, platform="telegram", chat_id="42",
+                                  thread_id=None, content="a private reply", since=NOW - 10)
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        assert conn.execute("SELECT obligation_id, state FROM delivery_obligations").fetchall() == [("late", state)]
+        _delivery_ledger._ensure_obligations_table(conn)  # the next open
+        assert conn.execute("SELECT content, content_sha IS NULL FROM delivery_obligations").fetchall() == [("", 0)]
+    conn.close()
+
+
+def test_the_open_time_hash_skips_a_row_replaced_since_it_was_read(backend, scope_a):
+    """Another process can replace a row between the step's read and its write: that row keeps its own hash."""
+    seed_rows(store_for(scope_a), [ob("a", content="first")])
+
+    class ReplacedMeanwhile(sqlite3.Connection):
+        def executemany(self, sql, rows):
+            self.execute("UPDATE delivery_obligations SET content='second', content_sha='sha-of-second'")
+            return super().executemany(sql, rows)
+
+    conn = sqlite3.connect(store_for(scope_a), factory=ReplacedMeanwhile)
+    _delivery_ledger._ensure_obligations_table(conn)
+    rows = conn.execute("SELECT content, content_sha FROM delivery_obligations").fetchall()
+    conn.close()
+    assert rows == [("second", "sha-of-second")]

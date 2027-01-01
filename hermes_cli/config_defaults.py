@@ -832,16 +832,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "inline_diffs": True,     # inline diff previews for write_file/patch/skill_manage
         "inline_images": "auto",  # CLI/TUI transcript images (attachments, tool results): auto|kitty|iterm|unicode|off
         # Nous credits status-bar notices (usage bands, grant-spent, depleted/restored). False mutes
-        # them; balance data and /usage keep working.
-        "credits_notices": True,
-        # Per-platform credit-notice toggle (CLI REPL and gateway): the routine grant-spent footer
-        # and usage-band warnings. null = inherit the platform's display tier (on for high/medium,
-        # off for low/minimal); true/false overrides every platform. The usage-window stop
-        # (credits.window_limit), the paid-spending transition (credits.window_payg), depletion and
-        # restored notices always render when emitted. display.credits_notices above gates emission;
-        # display.suppress_warning_notifications can still suppress these as diagnostics.
-        # Per platform: display.platforms.<platform>.show_credits.
-        "show_credits": None,
+        # them; balance data and /usage keep working. show_credits (null = inherit the tier) filters only routine notices.
+        "credits_notices": True, "show_credits": None,
         # Append a one-line explanation when a turn ends with no usable reply (empty after retries,
         # truncated stream, pending tool result, iteration/budget limit) instead of the bare
         # "(empty)" sentinel.

@@ -209,11 +209,14 @@ def _save_settings(client):
     assert client.put("/api/config", json={"config": form}).status_code == 200
 
 
-@pytest.mark.parametrize("save", [_run_agent_setup, _disable_web, _pin_web, None],
-                         ids=["setup", "tools", "toolset-pin", "settings"])
+@pytest.mark.parametrize(("save", "version"), [
+    (_run_agent_setup, 59), (_disable_web, 59), (_pin_web, 59), (None, 59), (None, None),
+], ids=["setup", "tools", "toolset-pin", "settings", "settings-unstamped"])
 @pytest.mark.parametrize("provider", [{}, {"provider": "local"}], ids=["auto", "local"])
-def test_unrelated_save_preserves_whisper_fallback_until_migration(root, monkeypatch, client, provider, save):
-    _write(root, {"_config_version": 59, "stt": {**provider, "local": {"model": "base"}}})
+def test_unrelated_save_preserves_whisper_fallback_until_migration(
+        root, monkeypatch, client, provider, save, version):
+    stamp = {} if version is None else {"_config_version": version}
+    _write(root, {**stamp, "stt": {**provider, "local": {"model": "base"}}})
     monkeypatch.setattr(setup, "is_interactive_stdin", lambda: True)
     monkeypatch.setattr(setup, "prompt", lambda question, default=None: default or "")
     monkeypatch.delenv("HERMES_LOCAL_STT_COMMAND", raising=False)
@@ -228,7 +231,7 @@ def test_unrelated_save_preserves_whisper_fallback_until_migration(root, monkeyp
     save() if save else _save_settings(client)
 
     assert transcriber._action_provider(transcriber._load_stt_config()) == "local"
-    assert _read(root)["_config_version"] == 59
+    assert _read(root).get("_config_version") == version
     monkeypatch.setattr(transcriber.tinyasr, "installable", lambda: True)
     assert transcriber._load_stt_config()["local"]["model"] == "tinyasr"
 

@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
+from pm.artifact_mirror import resolve_artifacts
 from pm.filesystem import is_junction, long_root
 from pm.install import _lockfile
 from pm.lock import Facts
@@ -25,7 +26,7 @@ from scripts.bundles.bytecode import bake_bytecode
 from scripts.bundles.hpkg_packages import HPKG_MACOS_PACKAGES, HPKG_PILOT_PACKAGES, pack_pilot_site_packages
 from scripts.bundles.payload import relativize_links
 
-# Local AI engines (llamacpp-*) and Chromium install into the writable store on
+# Local AI engines (llamacpp-*), Whisper for Windows ARM64 and Chromium install into the writable store on
 # demand instead of packing every GPU backend into every desktop installer.
 _FIRST_USE_TOOLS = frozenset({
     "chromium",
@@ -34,8 +35,9 @@ _FIRST_USE_TOOLS = frozenset({
     "llamacpp-hip",
     "llamacpp-metal",
     "llamacpp-vulkan",
+    "whispercpp-cpu",
 })
-# Smart App Control blocks the unsigned Chrome for Testing download once its hash lacks cloud reputation; the bundle's signing pass signs this copy.
+# Smart App Control blocks the unsigned Chrome for Testing download once its hash lacks cloud reputation; until PM has a signed copy, the bundle's signing pass signs this one.
 _SIGNED_ON_WINDOWS = frozenset({"chromium"})
 # Non-excluded extension (MakeAppx skips DEFLATE on .zip/.tar/.gz/.cab): storing
 # members uncompressed inside .hpkg lets MakeAppx compress 64 KiB blocks natively
@@ -44,12 +46,24 @@ UV_CACHE_ARCHIVE_NAME = "uv-cache.hpkg"
 _DETERMINISTIC_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
 
-def _bundle_package_names(target: str | None = None) -> list[str]:
+def _has_signed_download(artifacts: list[dict], target: str, shipped_manifest: Path | None) -> bool:
+    resolved = resolve_artifacts(artifacts, target)
+    if shipped_manifest is not None and resolve_artifacts(artifacts, target, path=shipped_manifest) != resolved:
+        raise ValueError("selected revision's signed artifacts differ from the builder; "
+                         "use a checkout at that revision")
+    return bool(resolved) and all("source_url" in a for a in resolved)
+
+
+def _bundle_package_names(target: str | None = None, *, signed_manifest: Path | None = None) -> list[str]:
     target = current_target() if target is None else target
-    left_out = _FIRST_USE_TOOLS - _SIGNED_ON_WINDOWS if target.startswith("win32-") else _FIRST_USE_TOOLS
+    lock = _lockfile()
+    left_out = _FIRST_USE_TOOLS
+    if target.startswith("win32-"):
+        left_out = left_out - {n for n in _SIGNED_ON_WINDOWS
+                               if not _has_signed_download(lock.artifacts(n, target), target, signed_manifest)}
     names = [
         n
-        for n in _lockfile().names()
+        for n in lock.names()
         # Developer tools (just) are never part of a user install.
         if (not get_package(n).internal or n == "uv") and n not in DEVELOPER_TOOLS and n not in left_out
     ]
@@ -99,6 +113,7 @@ def _arch_guard(store_dir: Path) -> list[str]:
 
 
 
+from pm.uv_cache_archive import VENV_FILES_NAME, borrow_from_venv
 from pm.uv_cache_prune import lock_package_names, prune_uv_cache_to_lock
 
 __all__ = [
@@ -199,7 +214,7 @@ def _section_tail_pad(
     return b""
 
 
-def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
+def pack_uv_cache_archive(source: Path, archive_path: Path, *, venv: Path | None = None) -> int:
     """Pack a staged Windows uv-cache tree into a deterministic ZIP_STORED ``.hpkg``.
 
     Uses ``ZIP_STORED`` under the non-excluded ``.hpkg`` extension so MakeAppx
@@ -210,6 +225,9 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
     ``archive-v0/<bucket>`` section (and the non-archive tail) starts on a 64 KiB
     MSIX block boundary via LFH-only zero padding so updating one dependency wheel
     never cascades block-hash changes across subsequent unchanged buckets.
+
+    Files that *venv*, beside the archive, holds byte for byte are listed instead of packed
+    (``pm.uv_cache_archive``). Returns the number of cache files the archive serves.
     """
     root = long_root(source)
     entries: list[tuple[str, Path]] = []
@@ -228,6 +246,9 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
             if rel == ".seeded":
                 continue
             entries.append((rel, candidate))
+    served, manifest = len(entries), b""
+    if venv is not None:
+        entries, manifest = borrow_from_venv(entries, archive_path.parent, venv)
     entries.sort(key=lambda item: (not item[0].startswith("archive-v0/"), item[0]))
     sections = _group_uv_cache_sections(entries)
 
@@ -254,10 +275,14 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
                             shutil.copyfileobj(src, dst, length=1024 * 1024)
                     # Clear LFH-only alignment padding before Central Directory emission.
                     info.extra = b""
+            if manifest:
+                info = zipfile.ZipInfo(VENV_FILES_NAME, date_time=_DETERMINISTIC_ZIP_TIME)
+                info.external_attr = 0o644 << 16
+                zf.writestr(info, manifest)
         os.replace(staging_path, archive_path)
     finally:
         staging_path.unlink(missing_ok=True)
-    return len(entries)
+    return served
 
 
 # Audited non-runtime PortableGit trees to trim on Windows payloads:
@@ -479,7 +504,7 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
     build_env = os.environ if env is None else env
 
     names = [
-        n for n in _bundle_package_names()
+        n for n in _bundle_package_names(signed_manifest=repo_dir / "pm/signed-artifacts.json")
         if get_package(n).missing_reason(current_target()) is None
     ]
     from pm import prepare_tools, stage_tools
@@ -565,10 +590,6 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         from scripts.bundles.msix_names import drop_msix_reserved_names
         for tree in drop_msix_reserved_names(out):
             print(f"✓ msix: dropped {tree.as_posix()} (holds a package-reserved name, never read at runtime)")
-        archive_path = out / UV_CACHE_ARCHIVE_NAME
-        packed = pack_uv_cache_archive(payload_cache, archive_path)
-        shutil.rmtree(long_root(payload_cache))
-        print(f"✓ uv-cache: packed {packed} entries into {UV_CACHE_ARCHIVE_NAME} (ZIP_STORED)", flush=True)
         git_fact = facts.get("git")
         if git_fact and git_fact.get("entry"):
             # record_tools() below hashes the trimmed tree into facts.json.
@@ -626,6 +647,15 @@ def _seal_prepared_site(*, out: Path, site: Path, payload_cache: Path, python_bi
     if macos:
         # Earlier links would dangle when packing removes loose modules and their metadata.
         _link_prepared_cache(payload_cache, site)
+    if windows:
+        # Last, so the archive lists each file where the finished venv holds it. A --ref build of a
+        # revision without the reader ships every file, as that revision expects.
+        archive_path = out / UV_CACHE_ARCHIVE_NAME
+        reader = out / "hermes-agent" / "pm" / "uv_cache_archive.py"
+        served = pack_uv_cache_archive(payload_cache, archive_path, venv=out / "venv" if reader.is_file() else None)
+        shutil.rmtree(long_root(payload_cache))
+        print(f"✓ uv-cache: {served} files served, {archive_path.stat().st_size >> 20} MiB of them packed in "
+              f"{UV_CACHE_ARCHIVE_NAME} and the rest read from the venv", flush=True)
 
 
 def finish_native(prepared: Path, frontends: dict[str, Path]) -> int:

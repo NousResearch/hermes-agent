@@ -2,6 +2,7 @@ import { hyphenatedSlashName, lookupSlashName } from '@hermes/shared/slash'
 
 import { translateNow } from '@/i18n/runtime'
 import { peekCachedSlashCompletion } from '@/lib/slash-completion-cache'
+import { portalPresentation } from '@/store/shell-presentation'
 
 import {
   canonicalSlashName,
@@ -676,8 +677,13 @@ function isAliasCommand(command: string): boolean {
 const UNAVAILABLE_MESSAGE: Record<DesktopUnavailableReason, (command: string) => string> = {
   advanced: command =>
     `${command} is not shown in the desktop slash palette. Use the relevant desktop control or terminal interface instead.`,
+  // Names the button and the Settings page by their own labels, so the sentence follows them.
   'composer-voice': () =>
-    'Voice chat lives in the composer here: click the microphone button and choose "Start voice chat", or use the voice shortcut from Settings → Keyboard Shortcuts.',
+    translateNow(
+      'promptNotices.desktopCommands.voiceChat',
+      translateNow(portalPresentation() ? 'composer.talkToHermes' : 'composer.startVoice'),
+      translateNow('settings.nav.keybinds')
+    ),
   messaging: command => `${command} is only used from messaging platforms.`,
   settings: command => `${command} is managed from the desktop sidebar.`,
   terminal: command => `${command} is only available in the terminal interface.`

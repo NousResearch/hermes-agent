@@ -33,6 +33,19 @@ export const $cronJobsFailedScope = atom('')
 // list, a cache reset or a different scope clears it.
 export const $cronJobsLoadFailure = atom<null | { error: unknown; scope: string }>(null)
 
+// Which agents a list answered for without their jobs, kept beside the array it came as.
+const unreadByList = new WeakMap<readonly CronJob[], string[]>()
+
+export function noteUnreadAgents(jobs: readonly CronJob[], agents: string[]): void {
+  unreadByList.set(jobs, agents)
+}
+
+/** The agents whose jobs the backend could not read for this list. */
+export const unreadAgentsOf = (jobs: readonly CronJob[]): string[] => unreadByList.get(jobs) ?? []
+
+/** Agents the published list left out because their own read failed. */
+export const $cronJobsUnread = atom<string[]>([])
+
 const CRON_AUTH_ERROR_RE =
   /(?:^|\b(?:HTTP|status|Error:)\s*)(401|403)(?::|\s|$)|\bUnauthorized\b|\bsession_expired\b|\bno_cookie\b|\binvalid_or_expired_session\b/i
 
@@ -168,6 +181,12 @@ export function commitCronJobsRequest(request: CronJobsRequest, jobs: CronJob[])
   $cronJobsLoadFailure.set(null)
   $cronJobsSnapshotScope.set(request.scope)
 
+  const unread = unreadAgentsOf(jobs)
+
+  if (!sameCronValue($cronJobsUnread.get(), unread)) {
+    $cronJobsUnread.set(unread)
+  }
+
   // An idle poll that answers the same jobs must not notify $cronJobs: the
   // sidebar, splash triggers and routines view subscribe to it, and publishing a
   // fresh array for identical rows re-rendered all of them every poll.
@@ -199,6 +218,7 @@ export const setCronJobs = (jobs: CronJob[]) => {
   $cronJobsFailedScope.set('')
   $cronJobsLoadFailure.set(null)
   $cronJobsSnapshotScope.set('')
+  $cronJobsUnread.set([])
   $cronJobs.set(jobs)
 }
 

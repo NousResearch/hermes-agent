@@ -114,6 +114,8 @@ def test_v108_worker_continues_a_child_falls_back_and_loads_mcp_and_computer_use
 
     agent = _make_agent(fallback_model={"provider": "zai", "model": "glm-5"})
     agent.client = types.SimpleNamespace()  # an ordinary client: a MagicMock would claim MoA accounting
+    # Its first model call loaded the turn code and the fallback; loading them here against the old names is not its path.
+    importlib.import_module("agent.chat_completion_helpers")
     for module_name, absent in _ABSENT_IN_V108.items():
         legacy = types.ModuleType(module_name)
         vars(legacy).update({k: v for k, v in vars(importlib.import_module(module_name)).items() if k not in absent})

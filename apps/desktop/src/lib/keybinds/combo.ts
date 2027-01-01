@@ -367,7 +367,7 @@ const TEXT_NAVIGATION_KEYS = new Set(['up', 'down', 'left', 'right', 'home', 'en
 // as Ctrl+Arrow/PageUp must stay with the input even if a user rebinds them to
 // a global navigation action, and bare/Shift-only combos (typed letters) are
 // gated by the allowlist so they never hijack normal typing.
-export function actionAllowedInInput(actionId: string, combo: string): boolean {
+export function actionAllowedInInput(actionId: string, combo: string, inMessageBox = false): boolean {
   const parts = combo.split('+')
   const base = parts.pop()
 
@@ -402,7 +402,7 @@ export function actionAllowedInInput(actionId: string, combo: string): boolean {
   // on any modified combo — including Alt/Numpad chords without a primary
   // modifier (#71627). Bare/shift-only combos never qualify, so typing is
   // never hijacked.
-  if (keybindActionAllowedInEditableTarget(actionId, combo)) {
+  if (keybindActionAllowedInEditableTarget(actionId, combo, inMessageBox)) {
     return true
   }
 

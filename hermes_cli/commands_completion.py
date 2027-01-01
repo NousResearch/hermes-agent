@@ -383,8 +383,8 @@ class SlashCommandCompleter(Completer):
             return self._file_cache
         files: list[str] = []
         for cmd in (
-            ["rg", "--files", "--sortr=modified", cwd],
-            ["rg", "--files", cwd],
+            ["rg", "--files", "--color=never", "--sortr=modified", cwd],
+            ["rg", "--files", "--color=never", cwd],
             ["fd", "--type", "f", "--base-directory", cwd]):
             if not shutil.which(cmd[0]):
                 continue

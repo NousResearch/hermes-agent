@@ -25,29 +25,36 @@ const MAX_SUGGESTIONS = 6
 
 interface PreviewAddressFieldProps {
   /** The last load failed, so its address stays, to be corrected. */
-  failed: boolean
+  loadFailed: boolean
   loading: boolean
   /** False in the Webapp, whose frame cannot show the search site. */
   nativeControls: boolean
   onNavigate: (url: string) => void
+  /** A browser key for the page (reload, Back, ...); true when it was one. */
+  onPageKey?: (key: KeyboardEvent) => boolean
   onStop: () => void
   /** Whose recent pages to offer (`recentPagesOwner`). */
   owner: string
+  /** The site asking for a password before its page can open: named here instead of `url`. */
+  signInUrl?: string
   /** Changes when a load was stopped: the address asked for is no longer coming. */
   stopped: number
   url: string
 }
 
 export function PreviewAddressField({
-  failed,
+  loadFailed,
   loading,
   nativeControls,
   onNavigate,
+  onPageKey,
   onStop,
   owner,
+  signInUrl,
   stopped,
-  url
+  url: pageUrl
 }: PreviewAddressFieldProps) {
+  const url = signInUrl ?? pageUrl
   const { t } = useI18n()
   const copy = t.preview.web
   // Null while the field is idle, so the address tracks navigation on its own;
@@ -79,14 +86,16 @@ export function PreviewAddressField({
 
   // The page moved (or a redirect landed somewhere else entirely), or its load
   // was stopped, so the real address supersedes what we asked for.
-  useEffect(() => setPending(null), [stopped, url])
+  useEffect(() => setPending(null), [pageUrl, stopped])
 
-  // Opened again, the page can end on the address it already had.
+  // So does a site asking for a password, even at the address the page on screen
+  // already has, and a load that ended without another address (opened again, a
+  // download). Not the end of a prompt: typing another address ends it too.
   useEffect(() => {
-    if (!loading && !failed) {
+    if (signInUrl || (!loading && !loadFailed)) {
       setPending(null)
     }
-  }, [failed, loading])
+  }, [loadFailed, loading, signInUrl])
 
   const release = () => {
     setDraft(null)
@@ -106,6 +115,17 @@ export function PreviewAddressField({
   }
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!isImeComposing(event) && onPageKey?.(event.nativeEvent)) {
+      event.preventDefault()
+
+      // What is being typed stays until the field is left. An address nobody touched follows the page.
+      if (!typed) {
+        setDraft(null)
+      }
+
+      return
+    }
+
     if (expanded && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && !isImeComposing(event)) {
       const rows = suggestions.length + 1
 
@@ -121,6 +141,9 @@ export function PreviewAddressField({
     }
 
     if (event.key === 'Escape') {
+      // The field's own: it must not also restore an expanded page or close the sheet around it.
+      event.preventDefault()
+
       if (expanded) {
         setOpen(false)
 

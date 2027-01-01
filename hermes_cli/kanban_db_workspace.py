@@ -18,7 +18,8 @@ from typing import Any, Optional
 from typing import TYPE_CHECKING
 import contextlib
 
-from hermes_cli.worktree_ops import release_lsp_clients
+from hermes_cli.kanban_constants import task_path_segment
+from hermes_cli.worktree_ops import release_lsp_clients, seed_first_commit
 from utils.git import run_git
 
 if TYPE_CHECKING:
@@ -882,6 +883,9 @@ def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> Non
     if _git_branch_exists(repo_root, branch_name):
         args = ["worktree", "add", str(target), branch_name]
     else:
+        if seed_first_commit(repo_root):
+            _kb._log.warning("%s had no commits: added an empty first one; its files are not committed, so the "
+                             "worktree starts without them", repo_root)
         args = ["worktree", "add", "-b", branch_name, str(target), "HEAD"]
     result = _git(repo_root, *args, timeout=60)
     if result.returncode != 0:
@@ -893,7 +897,7 @@ def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> Non
 
 def _anchored_worktree(repo_root: Path, task_id: str, branch_name: str) -> tuple[Path, str]:
     """Materialize the canonical ``<repo>/.worktrees/<task-id>`` worktree."""
-    target = repo_root / ".worktrees" / task_id
+    target = repo_root / ".worktrees" / task_path_segment(task_id)
     _ensure_git_worktree(repo_root, target, branch_name)
     return target, branch_name
 
@@ -950,7 +954,7 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
         # unsafe under concurrency — so fall back to our own worktree.
         fallback_root = _repo_root_for_worktree_target(requested.parent)
         if fallback_root is not None:
-            fallback = fallback_root / ".worktrees" / task.id
+            fallback = fallback_root / ".worktrees" / task_path_segment(task.id)
             if _path_key(fallback.resolve(strict=False)) != _path_key(requested_resolved):
                 _ensure_git_worktree(fallback_root, fallback, branch_name)
                 return fallback, branch_name
@@ -987,7 +991,7 @@ def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:
     if kind == "worktree":
         return _resolve_worktree_workspace(task, board=board)[0]
     if kind == "scratch" and not task.workspace_path:
-        p = _kb.workspaces_root(board=board) / task.id
+        p = _kb.workspaces_root(board=board) / task_path_segment(task.id)
     elif kind == "scratch":
         # Legacy explicit-path scratch tasks get the same absolute-path guard
         # as dir: — same threat model.

@@ -1,6 +1,7 @@
 import type { Session, WebContents } from 'electron'
 
 import { installPreviewGuestPermissionPolicy } from './preview-guest-permissions'
+import { applyPreviewWorkerUserAgent, chromiumUserAgent, type PreviewWorkerSession } from './preview-user-agent'
 
 /**
  * The launch/default preview jar. A tab owned by the default profile (or an
@@ -111,6 +112,33 @@ export function applyPreviewGuestAttachPrefs(
     const session = resolveSession(partition)
     installPreviewGuestPermissionPolicy(session)
     previewGuestSessions.add(session)
+    applyPreviewGuestUserAgent(session, partition, preloadPath)
+  }
+}
+
+/**
+ * Present external browser checks with the preview's actual Chromium engine
+ * and unchanged platform version, rather than Electron/application wrappers.
+ */
+export function applyPreviewGuestUserAgent(
+  previewSession: Pick<Session, 'getUserAgent' | 'setUserAgent'> & PreviewWorkerSession,
+  partition: string | undefined,
+  preloadPath?: string
+): void {
+  if (!isPreviewPartition(partition)) {
+    return
+  }
+
+  const current = previewSession.getUserAgent()
+
+  const normalized = chromiumUserAgent(current)
+
+  if (normalized !== current) {
+    previewSession.setUserAgent(normalized)
+
+    if (preloadPath) {
+      applyPreviewWorkerUserAgent(previewSession, current, preloadPath)
+    }
   }
 }
 

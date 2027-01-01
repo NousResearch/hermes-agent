@@ -147,13 +147,17 @@ export function runPreviewGuestScript(guest: PreviewDriveGuest, code: string, si
 /** First-party reads/crops are bounded; approved plugin scripts keep their own lifetime. */
 export async function withPreviewDeadline<T>(
   operation: (signal: AbortSignal) => Promise<T>,
-  lifetime?: AbortSignal
+  lifetime?: AbortSignal,
+  // Match the page-read bridge's response deadline, without leaving an idle timer.
+  limitMs = 8_000
 ): Promise<T> {
   lifetime?.throwIfAborted()
   const deadline = new AbortController()
   const signal = lifetime ? AbortSignal.any([lifetime, deadline.signal]) : deadline.signal
-  // Match the page-read bridge's response deadline, without leaving an idle timer.
-  const timer = setTimeout(() => deadline.abort(new DOMException('Preview operation timed out', 'TimeoutError')), 8_000)
+  const timer = setTimeout(
+    () => deadline.abort(new DOMException('Preview operation timed out', 'TimeoutError')),
+    limitMs
+  )
 
   try {
     return await operation(signal)
@@ -224,9 +228,13 @@ export function usePreviewDriveChannels(
 
         // Trusted input still reaches the guest while hidden. Focusing the
         // webview element would steal the host's composer focus even when inert.
-        if (webview && !isElementInHiddenPane(webview)) {
-          webview.focus?.()
+        if (!webview || isElementInHiddenPane(webview) || document.activeElement === webview) {
+          return false
         }
+
+        webview.focus?.()
+
+        return true
       },
       send: event => {
         const webview = webviewRef.current

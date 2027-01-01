@@ -11,6 +11,7 @@ import {
   CommandList
 } from '@/components/ui/command'
 import { controlVariants } from '@/components/ui/control'
+import { useFieldLabel } from '@/components/ui/field-label'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 
@@ -47,6 +48,7 @@ export function rankSearchOption(option: string, search: string): number {
  * `ConfigField` routes here when `schema.searchable === true`.
  */
 export function SearchableSelect({
+  'aria-label': ariaLabel,
   value,
   onChange,
   options,
@@ -54,6 +56,7 @@ export function SearchableSelect({
   emptyMessage = 'No results found.',
   clearLabel
 }: {
+  'aria-label'?: string
   value: string
   onChange: (value: string) => void
   options: string[]
@@ -64,6 +67,8 @@ export function SearchableSelect({
   clearLabel?: string
 }) {
   const [open, setOpen] = useState(false)
+  // The popover is outside the row, so its search field and list take the row's label from here.
+  const naming = { 'aria-label': ariaLabel, 'aria-labelledby': useFieldLabel({ 'aria-label': ariaLabel }) }
   const triggerRef = useRef<HTMLButtonElement>(null)
 
   const handleSelect = useCallback(
@@ -80,6 +85,7 @@ export function SearchableSelect({
     <Popover onOpenChange={setOpen} open={open}>
       <PopoverTrigger asChild>
         <button
+          {...naming}
           aria-expanded={open}
           aria-haspopup="listbox"
           className={cn(
@@ -106,20 +112,25 @@ export function SearchableSelect({
           settings grid, so a width pinned to it clipped every IANA row after
           "Africa/A…". The popover keeps its own width and only grows to cover a
           trigger wider than that. */}
-      <PopoverContent align="start" className="min-w-(--radix-popover-trigger-width)" variant="menu">
+      <PopoverContent {...naming} align="start" className="min-w-(--radix-popover-trigger-width)" variant="menu">
         <Command filter={rankSearchOption} variant="menu">
-          <CommandInput autoFocus placeholder={placeholder} />
-          <CommandList>
+          <CommandInput {...naming} autoFocus placeholder={placeholder} />
+          <CommandList {...naming}>
             <CommandEmpty>{emptyMessage}</CommandEmpty>
             <CommandGroup>
               {clearLabel && (
-                <CommandItem onSelect={() => handleSelect('')} value={clearLabel}>
+                <CommandItem checked={value === ''} onSelect={() => handleSelect('')} value={clearLabel}>
                   <span className="truncate">{clearLabel}</span>
                   <CommandItemCheck checked={value === ''} />
                 </CommandItem>
               )}
               {options.map(option => (
-                <CommandItem key={option} onSelect={() => handleSelect(option)} value={option}>
+                <CommandItem
+                  checked={option === value}
+                  key={option}
+                  onSelect={() => handleSelect(option)}
+                  value={option}
+                >
                   <span className="truncate">{option}</span>
                   <CommandItemCheck checked={option === value} />
                 </CommandItem>

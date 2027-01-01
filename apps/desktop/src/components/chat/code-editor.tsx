@@ -1,6 +1,5 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { bracketMatching, indentOnInput, LanguageDescription } from '@codemirror/language'
-import { languages } from '@codemirror/language-data'
+import { bracketMatching, indentOnInput } from '@codemirror/language'
 import { Compartment, EditorState } from '@codemirror/state'
 import { Decoration, drawSelection, EditorView, keymap, lineNumbers } from '@codemirror/view'
 import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
@@ -9,6 +8,9 @@ import { tryFormatJson } from '@/lib/json-format'
 import { cn } from '@/lib/utils'
 import { useTheme } from '@/themes/context'
 
+import { applyText } from './code-editor-apply-text'
+import { fileIndentation } from './code-editor-indentation'
+import { loadEditorLanguage } from './code-editor-language'
 import { keepLineEndings } from './code-editor-line-endings'
 import { type ParkedEditor, parkEditor } from './code-editor-parking'
 import { type LinePlace, openEditorAt } from './code-editor-place'
@@ -36,6 +38,8 @@ function applyFormatJson(view: EditorView, onError?: (error: string) => void): F
 /** Imperative surface for callers that drive selection from outside (e.g. a
  *  config list focusing its block in the document). */
 export interface CodeEditorApi {
+  /** Turn the text into this one as a single undoable edit, leaving the caret and scroll where the user is. */
+  applyText: (text: string) => void
   focus: () => void
   formatJson: () => FormatOutcome
   setCursor: (pos: number) => void
@@ -98,17 +102,6 @@ function blockHighlight(range: { from: number; to: number }) {
 
     return Decoration.set(marks)
   })
-}
-
-function baseName(filePath: string): string {
-  const cleaned = filePath.replace(/[\\/]+$/, '')
-
-  return (
-    cleaned
-      .slice(cleaned.lastIndexOf('/') + 1)
-      .split('\\')
-      .pop() ?? cleaned
-  )
 }
 
 // Mirror SourceView's geometry/typography 1:1 so toggling preview⇄edit never
@@ -286,6 +279,7 @@ export function CodeEditor({
         resumed?.fields ?? [],
         drawSelection(),
         indentOnInput(),
+        fileIndentation(filePath, initialValue),
         bracketMatching(),
         keymap.of([
           // Ahead of the default keymap, whose own Mod-Enter inserts a blank line and would win.
@@ -338,6 +332,11 @@ export function CodeEditor({
 
     if (apiRef) {
       apiRef.current = {
+        applyText: text => {
+          applyText(view, lineEndings.read(view.state), text, lineEndings.replaceWith(text))
+          // Also when nothing differed: what the parent compares the text with may have moved.
+          onChangeRef.current(lineEndings.read(view.state))
+        },
         focus: () => viewRef.current?.focus(),
         formatJson: () => {
           const view = viewRef.current
@@ -384,15 +383,8 @@ export function CodeEditor({
   // Load + apply syntax highlighting for the file's language (lazy per language).
   useEffect(() => {
     let cancelled = false
-    const description = LanguageDescription.matchFilename(languages, baseName(filePath))
 
-    if (!description) {
-      viewRef.current?.dispatch({ effects: languageConf.current.reconfigure([]) })
-
-      return
-    }
-
-    void description.load().then(support => {
+    void loadEditorLanguage(filePath).then(support => {
       if (!cancelled && viewRef.current) {
         viewRef.current.dispatch({ effects: languageConf.current.reconfigure(support) })
       }

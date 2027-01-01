@@ -33,6 +33,7 @@ import pytest
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_db_respawn_guard as kbrg
 
 
 @pytest.fixture
@@ -94,6 +95,56 @@ def _prior_completed_run(conn, tid, *, summary: str = "opened the PR") -> int:
             "UPDATE task_runs SET ended_at = ? WHERE id = ?", (old, run_id),
         )
     return run_id
+
+
+def _set_comment_at(conn, comment_id: int, ts: int) -> None:
+    """Pin a comment's second-granularity stamp so ordering is explicit."""
+    with kb.write_txn(conn):
+        conn.execute(
+            "UPDATE task_comments SET created_at = ? WHERE id = ?", (ts, comment_id),
+        )
+
+
+def _insert_text_stamped_event(conn, tid, kind: str, payload: dict | None, created_at: str) -> None:
+    """Insert a review-trail event carrying a TEXT-typed stamp (#97455 drift)."""
+    with kb.write_txn(conn):
+        conn.execute(
+            "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) "
+            "VALUES (?, NULL, ?, ?, ?)",
+            (tid, kind, None if payload is None else json.dumps(payload), created_at),
+        )
+
+
+def _demanded_rework_card(conn, *, title: str) -> tuple[str, int]:
+    """A card that ran, opened <PR_URL>, and got changes_requested at T-500.
+
+    Timeline (explicit, spaced): PR comment T-1000, review_requested T-800,
+    changes_requested T-500. Returns ``(task_id, now)`` so callers can place
+    post-verdict comments after T-500.
+    """
+    now = int(time.time())
+    tid = kb.create_task(conn, title=title, assignee="dev")
+    kb.claim_task(conn, tid)
+    run_id = kb.get_task(conn, tid).current_run_id
+    cid = kb.add_comment(conn, tid, author="dev", body=PR_COMMENT)
+    _set_comment_at(conn, cid, now - 1000)
+    kb.request_review(
+        conn, tid, summary="PR ready", reviewer="reviewer", expected_run_id=run_id,
+    )
+    rclaim = kb.claim_review_task(conn, tid)
+    kb.request_changes(
+        conn, tid, reason="fix", expected_run_id=rclaim.current_run_id,
+    )
+    with kb.write_txn(conn):
+        conn.execute(
+            "UPDATE task_events SET created_at = ? WHERE task_id = ? AND kind = 'review_requested'",
+            (now - 800, tid),
+        )
+        conn.execute(
+            "UPDATE task_events SET created_at = ? WHERE task_id = ? AND kind = 'changes_requested'",
+            (now - 500, tid),
+        )
+    return tid, now
 
 
 # ---------------------------------------------------------------------------
@@ -166,12 +217,13 @@ def test_active_pr_guard_yields_for_a_peer_citation_on_a_never_run_card(
         assert kbd.check_respawn_guard(conn, tid, lane="ready") is None
 
 
-def test_active_pr_guard_holds_when_a_peer_relays_the_cards_own_publication(
+def test_active_pr_guard_holds_when_a_peer_relays_a_url_the_card_carries(
     kanban_home: Path,
 ) -> None:
-    """A peer relaying the card's OWN PR keeps the guard: the URL is carried
-    by the card's creation notes, so the comment is a publication receipt, not
-    external research.
+    """A peer relay of a URL the card itself carries keeps the guard.
+
+    The card's creation notes carry the PR URL, so the comment is a
+    publication receipt, not external research.
     """
     with kbc.connect() as conn:
         tid = kb.create_task(
@@ -184,6 +236,30 @@ def test_active_pr_guard_holds_when_a_peer_relays_the_cards_own_publication(
             body=f"Relaying the release owner: this task already published {PR_URL}",
         )
         assert kbd.check_respawn_guard(conn, tid, lane="ready") == "active_pr"
+
+
+def test_active_pr_guard_yields_a_receipt_free_relay_on_a_never_run_card(
+    kanban_home: Path,
+) -> None:
+    """A relay of a URL the card carries nowhere resolves toward spawning.
+
+    The #62418 review relay pair is structurally identical to a citation (same
+    author, same zero-run card, one comment with a URL); only the prose differs,
+    and prose is not a sound signal. With no executed run there is no card
+    publication a spawn could duplicate, so the ambiguous comment is treated as
+    a citation and the card spawns. The receipt-carrying relay above stays the
+    guarded control.
+    """
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="relay the release owner's receipt", assignee="dev",
+            created_by="operator",
+        )
+        kb.add_comment(
+            conn, tid, author="researcher",
+            body=f"Relaying the release owner: this task already published {PR_URL}",
+        )
+        assert kbd.check_respawn_guard(conn, tid, lane="ready") is None
 
 
 def test_active_pr_guard_holds_a_mixed_publication_citation_comment(
@@ -548,3 +624,120 @@ def test_rework_card_is_dispatched_not_guarded(
         res = kbd.dispatch_once(conn, dry_run=True)
         assert tid in [s[0] for s in res.spawned]
         assert dict(res.respawn_guarded).get(tid) is None
+
+
+# ---------------------------------------------------------------------------
+# Shape (B), anchored: the carried set is the card at the VERDICT, not at the
+# comment — a PR first named after the verdict is a new PR however often it is
+# mentioned, and a progress note on the old PR must not hide it.
+# ---------------------------------------------------------------------------
+
+NEW_PR_URL = "https://github.com/NousResearch/hermes-agent/pull/99"
+
+
+def test_active_pr_guard_holds_when_a_new_pr_after_the_verdict_is_mentioned_twice(
+    kanban_home: Path,
+) -> None:
+    """A second mention of a post-verdict new PR does not make it 'carried'.
+
+    The carried-URL set is anchored at the verdict: a URL the card first
+    carried after ``changes_requested`` stays outside it however many later
+    comments repeat it.
+    """
+    with kbc.connect() as conn:
+        tid, now = _demanded_rework_card(conn, title="new pr mentioned twice")
+        cid = kb.add_comment(conn, tid, author="dev", body=f"Opened a separate {NEW_PR_URL}")
+        _set_comment_at(conn, cid, now - 400)
+        assert kbd.check_respawn_guard(conn, tid, lane="ready") == "active_pr"
+
+        cid = kb.add_comment(conn, tid, author="dev", body=f"Also see {NEW_PR_URL} again")
+        _set_comment_at(conn, cid, now - 300)
+        assert kbd.check_respawn_guard(conn, tid, lane="ready") == "active_pr"
+
+
+def test_active_pr_guard_holds_when_a_new_pr_is_interleaved_with_a_rework_note(
+    kanban_home: Path,
+) -> None:
+    """A progress note on the old PR must not mask a new PR named after the verdict.
+
+    Post-verdict comments are scanned newest-first; a note about the original
+    PR is skipped so the older comment naming a new PR is still evaluated.
+    """
+    with kbc.connect() as conn:
+        tid, now = _demanded_rework_card(conn, title="new pr then rework note")
+        cid = kb.add_comment(conn, tid, author="dev", body=f"Opened a separate {NEW_PR_URL}")
+        _set_comment_at(conn, cid, now - 400)
+        cid = kb.add_comment(conn, tid, author="dev", body=f"Rework pushed on {PR_URL}")
+        _set_comment_at(conn, cid, now - 300)
+        assert kbd.check_respawn_guard(conn, tid, lane="ready") == "active_pr"
+
+
+# ---------------------------------------------------------------------------
+# Shape (B), mixed timestamps: review-trail events are ordered on their
+# parsed epoch, not SQLite's TEXT-above-INTEGER sort (#97455).
+# ---------------------------------------------------------------------------
+
+
+def test_rework_demand_orders_review_events_on_parsed_epochs(kanban_home: Path) -> None:
+    """An older TEXT-stamped ``changes_requested`` does not outrank a newer epoch.
+
+    SQLite sorts TEXT above every INTEGER, so a raw ``ORDER BY created_at``
+    picks the older ISO row and claims a live demand. The newer integer-stamped
+    ``review_requested`` came later and spent it.
+    """
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="mixed review stamps", assignee="dev")
+        now = int(time.time())
+        _insert_text_stamped_event(
+            conn, tid, "changes_requested", {"reason": "old"},
+            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 7200)),
+        )
+        _insert_event(conn, tid, "review_requested", None, created_at=now - 600)
+        assert kbrg._rework_demand_at(conn, tid) is None
+
+
+def test_active_pr_guard_yields_on_a_text_stamped_rework_verdict(kanban_home: Path) -> None:
+    """An ISO-8601 review verdict is read and ordered, not passed to ``int()``.
+
+    Text stamps exist in the INTEGER column (#97455); before the parsed-epoch
+    read this raised ``ValueError`` out of the guard.
+    """
+    with kbc.connect() as conn:
+        tid, now = _demanded_rework_card(conn, title="iso-stamped verdict")
+        with kb.write_txn(conn):
+            conn.execute(
+                "UPDATE task_events SET created_at = ? "
+                "WHERE task_id = ? AND kind = 'changes_requested'",
+                (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 500)), tid),
+            )
+        cid = kb.add_comment(conn, tid, author="dev", body=f"Rework pushed on {PR_URL}")
+        _set_comment_at(conn, cid, now - 300)
+        assert kbd.check_respawn_guard(conn, tid, lane="ready") is None
+
+
+# ---------------------------------------------------------------------------
+# Shape (E): a scheduled park waking on its own timer is not an operator
+# ---------------------------------------------------------------------------
+
+
+def test_active_pr_guard_holds_after_a_scheduled_wake(kanban_home: Path) -> None:
+    """``wake_due_scheduled`` writes ``unblocked`` with ``automatic: true``.
+
+    The timer is not an operator asking for a re-run: only an explicit
+    ``unblock_task`` (no ``automatic`` flag) may lift ``active_pr``.
+    """
+    from hermes_cli import kanban_db_schedule as kbs
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="scheduled park after the pr", assignee="dev")
+        _prior_completed_run(conn, tid)
+        kb.add_comment(conn, tid, author="dev", body=PR_COMMENT)
+        _backdate_comments(conn, tid)
+        due = int(time.time()) - 60
+        assert kbs.schedule_task(
+            conn, tid, reason="waiting on the resource",
+            until=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(due)),
+        ) is True
+        assert kbs.wake_due_scheduled(conn, int(time.time())) == 1
+        assert kb.get_task(conn, tid).status == "ready"
+        assert kbd.check_respawn_guard(conn, tid, lane="ready") == "active_pr"

@@ -51,6 +51,7 @@ import { PaneEmptyState, RightSidebarSectionHeader } from '../index'
 
 import { ReviewFileTree } from './file-tree'
 import { ReviewRepoBar } from './repo-bar'
+import { ReviewComments, useReviewCommentLines } from './review-comments'
 import { ReviewScopeRow } from './scope-row'
 import { ReviewShipBar } from './ship-bar'
 
@@ -197,6 +198,7 @@ function ReviewSelectedDiff({
 }) {
   const { t } = useI18n()
   const c = t.statusStack.coding
+  const interactiveLines = useReviewCommentLines(selectedFile.path)
   const problem = useStore($reviewDiffProblem)
 
   return (
@@ -250,7 +252,13 @@ function ReviewSelectedDiff({
             <DiffSkeleton />
           ) : null
         ) : diff ? (
-          <FileDiffPanel className="mx-0 mb-0 h-full max-h-none" diff={diff} path={selectedFile.path} virtualized />
+          <FileDiffPanel
+            className="mx-0 mb-0 h-full max-h-none"
+            diff={diff}
+            interactiveLines={interactiveLines}
+            path={selectedFile.path}
+            virtualized
+          />
         ) : problem ? (
           <div className="px-3 py-6 text-center text-[0.7rem] text-(--ui-text-secondary)" role="alert">
             <p className="font-medium">{t.rightSidebar.previewUnavailable}</p>
@@ -330,6 +338,8 @@ export function ReviewPane() {
           showTurnDiffBadge={diffFromTurn}
         />
       )}
+
+      <ReviewComments />
 
       <ReviewShipBar />
 

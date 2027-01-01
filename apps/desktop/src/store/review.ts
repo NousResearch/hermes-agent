@@ -478,8 +478,10 @@ function reconcileSelection(files: readonly HermesReviewFile[], selectionSeq: nu
 
   if (selected && !selectedFile) {
     clearReviewSelection()
-  } else if (selectedFile && ($reviewDiff.get() === null || $reviewDiffProblem.get() === 'failed')) {
-    void selectReviewFile(selectedFile)
+  } else if (selectedFile && [null, 'failed'].includes($reviewDiffProblem.get())) {
+    // A loaded diff is re-read in place: the file may have been rewritten since, and line comments
+    // re-check their anchors against what is on screen. A refused file stays as it is.
+    void selectReviewFile(selectedFile, { quiet: $reviewDiff.get() !== null && $reviewDiffProblem.get() === null })
   }
 }
 
@@ -685,7 +687,13 @@ export function selectReviewScope(scope: HermesReviewScope): void {
   void refreshReview()
 }
 
-export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
+/** Show one file's diff. A `quiet` re-read keeps the diff on screen until the new one is in (no
+ *  skeleton), and keeps it for good when the read fails. */
+export async function selectReviewFile(file: HermesReviewFile, { quiet = false } = {}): Promise<void> {
+  if (quiet && $reviewDiffLoading.get()) {
+    return
+  }
+
   if ($reviewFallbackMode.get()) {
     const repo = $reviewIsRepo.get() ? repoCwd() : null
 
@@ -725,7 +733,7 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
   }
 
   const refusal = refusalKey(ctx.cwd, file.path)
-  $reviewDiffLoading.set(true)
+  $reviewDiffLoading.set(!quiet)
 
   try {
     const { scope, baseRef } = reviewReadParams()
@@ -751,6 +759,11 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
 
     if (ownsSelection()) {
       const problem = refusedFiles.get(refusal) ?? read
+
+      if (quiet && problem === 'failed') {
+        return // the diff on screen stays
+      }
+
       $reviewDiffProblem.set(problem)
 
       // A refused file stays hidden, the change this chat recorded in it included.
@@ -766,6 +779,32 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
       $reviewDiffLoading.set(false)
     }
   }
+}
+
+/** The diff Review would show for `path` now, for re-checking line comments: '' when the file no
+ *  longer differs, null when it cannot be read. */
+export async function readReviewDiff(path: string): Promise<null | string> {
+  const repo = $reviewIsRepo.get() ? repoCwd() : null
+
+  if ($reviewFallbackMode.get()) {
+    return matchTurnFile(turnFilesForActiveRepo(repo), path, repo)?.diff ?? ''
+  }
+
+  const ctx = reviewCtx()
+
+  if (!ctx) {
+    return null
+  }
+
+  const listed = $reviewFiles.get().find(file => file.path === path)
+
+  if (!listed) {
+    return ''
+  }
+
+  const { scope, baseRef } = reviewReadParams()
+
+  return ctx.review.diff(ctx.cwd, path, scope, baseRef, listed.staged).catch(() => null)
 }
 
 export function clearReviewSelection(): void {

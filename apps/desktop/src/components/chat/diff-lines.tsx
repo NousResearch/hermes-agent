@@ -7,7 +7,7 @@ import { chunkLines, type LineChunk, useFixedRowWindow } from '@/components/chat
 import { exceedsHighlightBudget, SHIKI_THEME } from '@/components/chat/shiki-highlighter'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { useSeenOnce } from '@/hooks/use-seen-once'
-import { stripDiffFileHeaders } from '@/lib/diff-headers'
+import { type DiffKind, type DiffLine, diffLineKey, parseDiff, parseFullFileDiff } from '@/lib/diff-parse'
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
 import { cn } from '@/lib/utils'
 
@@ -20,22 +20,15 @@ import { cn } from '@/lib/utils'
  * Both drop git file-headers + `@@` hunk noise and the `+/-` gutter so changes
  * read by color + a 2px gutter accent, the way Cursor does.
  */
-type DiffKind = 'add' | 'context' | 'remove'
+/** Re-exported so existing importers keep working; the logic lives in the pure helper. */
+export { stripDiffFileHeaders } from '@/lib/diff-headers'
 
-export interface DiffLine {
-  kind: DiffKind
-  text: string
-  /** 1-based line number in the old/new file (absent on the "other" side of an
-   *  add/remove, and on hunk-separator blanks). Only used when line numbers are
-   *  shown (the preview's full diff). */
-  newNo?: number
-  oldNo?: number
-}
-
-interface ParsedHunk {
-  lines: Array<{ kind: DiffKind; text: string }>
-  newStart: number
-  oldStart: number
+/** Review-pane row interaction. Keys come from `diffLineKey`. A click with
+ *  `extend` (Shift held) grows the open selection instead of starting one. */
+export interface InteractiveDiffLines {
+  commented: ReadonlySet<string>
+  onLineClick: (line: DiffLine, extend: boolean) => void
+  selectedKeys: ReadonlySet<string>
 }
 
 // Tint + 2px gutter accent per change kind. Text color is included for the
@@ -67,190 +60,6 @@ const PREVIEW_OVERSCAN_LINES = 400
 // overscroll on long code lines from firing browser back/forward navigation.
 const DIFF_BOX_CLASS =
   '-mx-1.5 -mb-1.5 max-h-[12rem] max-w-none min-w-0 overflow-auto overscroll-x-contain overscroll-y-auto font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)'
-
-function diffKind(line: string): DiffKind {
-  if (line.startsWith('+') && !line.startsWith('+++')) {
-    return 'add'
-  }
-
-  if (line.startsWith('-') && !line.startsWith('---')) {
-    return 'remove'
-  }
-
-  return 'context'
-}
-
-// Drop the leading +/-/space gutter so changes read by color alone, keeping the
-// rest of the indentation intact.
-function stripDiffMarker(line: string): string {
-  if (diffKind(line) !== 'context' || line.startsWith(' ')) {
-    return line.slice(1)
-  }
-
-  return line
-}
-
-/** Re-exported so existing importers keep working; the logic lives in the pure helper. */
-export { stripDiffFileHeaders }
-
-function parseHunks(diff: string): ParsedHunk[] {
-  const hunks: ParsedHunk[] = []
-  let active: null | ParsedHunk = null
-  // Lines the hunk header still promises on each side. Within them the first character is the marker, so a
-  // removed `---` rule is a removal, not a file header.
-  let oldLeft = 0
-  let newLeft = 0
-
-  for (const line of stripDiffFileHeaders(diff).split('\n')) {
-    if (line.startsWith('@@')) {
-      const match = /@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line)
-
-      if (!match) {
-        active = null
-
-        continue
-      }
-
-      active = { oldStart: Number(match[1]), newStart: Number(match[3]), lines: [] }
-      oldLeft = Number(match[2] ?? 1)
-      newLeft = Number(match[4] ?? 1)
-      hunks.push(active)
-
-      continue
-    }
-
-    if (!active || line.startsWith('\\')) {
-      continue
-    }
-
-    if (line.startsWith('-') && oldLeft > 0) {
-      active.lines.push({ kind: 'remove', text: line.slice(1) })
-      oldLeft -= 1
-    } else if (line.startsWith('+') && newLeft > 0) {
-      active.lines.push({ kind: 'add', text: line.slice(1) })
-      newLeft -= 1
-    } else {
-      active.lines.push({ kind: diffKind(line), text: stripDiffMarker(line) })
-      oldLeft -= 1
-      newLeft -= 1
-    }
-  }
-
-  return hunks
-}
-
-// Cleaned diff → renderable lines: file-headers + `@@` hunks dropped (a blank
-// separator kept between hunks), markers stripped, kind recorded. Old/new line
-// numbers are tracked from each `@@ -a,b +c,d @@` header so a caller that wants
-// a gutter (the preview) can render them; the blank separator carries none.
-function parseDiff(diff: string): DiffLine[] {
-  const hunks = parseHunks(diff)
-
-  if (hunks.length === 0) {
-    // Fallback for unexpected non-hunk payloads.
-    return stripDiffFileHeaders(diff)
-      .split('\n')
-      .map(line => ({ kind: diffKind(line), text: stripDiffMarker(line) }))
-  }
-
-  const out: DiffLine[] = []
-  let emitted = false
-  let oldNo = 1
-  let newNo = 1
-
-  for (const hunk of hunks) {
-    oldNo = hunk.oldStart
-    newNo = hunk.newStart
-
-    if (emitted) {
-      out.push({ kind: 'context', text: '' })
-    }
-
-    for (const line of hunk.lines) {
-      const entry: DiffLine = { kind: line.kind, text: line.text }
-
-      if (line.kind === 'add') {
-        entry.newNo = newNo++
-      } else if (line.kind === 'remove') {
-        entry.oldNo = oldNo++
-      } else {
-        entry.oldNo = oldNo++
-        entry.newNo = newNo++
-      }
-
-      out.push(entry)
-      emitted = true
-    }
-  }
-
-  return out
-}
-
-// Build a full-file diff view anchored to the CURRENT file text. Every current
-// line is emitted from `fullText` with its real new-file line number; hunks only
-// mark those rows as added and insert deleted rows between them. That keeps the
-// preview's SOURCE and DIFF views on the same line map even when git returns
-// compact hunks or removed-only rows.
-function parseFullFileDiff(diff: string, fullText: string): DiffLine[] {
-  const hunks = parseHunks(diff)
-  const fullLines = fullText.split('\n')
-
-  if (hunks.length === 0) {
-    return fullLines.map((text, index) => ({ kind: 'context', newNo: index + 1, oldNo: index + 1, text }))
-  }
-
-  const added = new Set<number>()
-  const oldNoByNewNo = new Map<number, number>()
-  const removalsByNewNo = new Map<number, DiffLine[]>()
-  const out: DiffLine[] = []
-
-  for (const hunk of hunks) {
-    let oldNo = hunk.oldStart
-    let newNo = hunk.newStart
-
-    for (const line of hunk.lines) {
-      if (line.kind === 'add') {
-        added.add(newNo)
-        newNo += 1
-      } else if (line.kind === 'remove') {
-        const anchor = Math.max(1, Math.min(newNo, fullLines.length + 1))
-        const bucket = removalsByNewNo.get(anchor) ?? []
-
-        bucket.push({ kind: 'remove', oldNo, text: line.text })
-        removalsByNewNo.set(anchor, bucket)
-        oldNo += 1
-      } else {
-        oldNoByNewNo.set(newNo, oldNo)
-        oldNo += 1
-        newNo += 1
-      }
-    }
-  }
-
-  for (let index = 0; index < fullLines.length; index += 1) {
-    const newNo = index + 1
-    const removals = removalsByNewNo.get(newNo)
-
-    if (removals) {
-      out.push(...removals)
-    }
-
-    out.push({
-      kind: added.has(newNo) ? 'add' : 'context',
-      newNo,
-      oldNo: oldNoByNewNo.get(newNo),
-      text: fullLines[index] ?? ''
-    })
-  }
-
-  const trailingRemovals = removalsByNewNo.get(fullLines.length + 1)
-
-  if (trailingRemovals) {
-    out.push(...trailingRemovals)
-  }
-
-  return out
-}
 
 /** Exported for the lazily-loaded SyntaxDiff (syntax-diff.tsx). */
 export function DiffBody({ lines, syntax }: { lines: DiffLine[]; syntax?: boolean }) {
@@ -303,11 +112,14 @@ function PreviewDiffRows({
   afterLines = 0,
   beforeLines = 0,
   chunks,
+  interactive,
   tokens
 }: {
   afterLines?: number
   beforeLines?: number
   chunks: Array<LineChunk<DiffLine>>
+  /** Review-pane line comments: clickable rows, a marker on commented ones. */
+  interactive?: InteractiveDiffLines
   tokens?: ThemedToken[][] | null
 }) {
   return (
@@ -318,13 +130,36 @@ function PreviewDiffRows({
           {chunk.lines.map((line, offset) => {
             const index = chunk.start + offset
             const rowTokens = tokens?.[index] ?? []
+            const lineKey = interactive ? diffLineKey(line) : null
+            const startComment = lineKey ? (extend: boolean) => interactive?.onLineClick(line, extend) : undefined
 
             return (
               <span
-                className={cn(PREVIEW_DIFF_LINE_BASE, DIFF_KIND_TINT[line.kind])}
+                className={cn(
+                  PREVIEW_DIFF_LINE_BASE,
+                  DIFF_KIND_TINT[line.kind],
+                  interactive && 'border-l-2',
+                  lineKey &&
+                    'cursor-pointer hover:bg-(--ui-control-hover-background) focus-visible:ring-1 focus-visible:ring-(--ui-accent) focus-visible:outline-hidden focus-visible:ring-inset',
+                  lineKey && interactive?.selectedKeys.has(lineKey) && 'ring-1 ring-(--ui-accent) ring-inset',
+                  lineKey && interactive?.commented.has(lineKey) && 'shadow-[inset_0.375rem_0_0_var(--ui-accent)]'
+                )}
                 data-find-row={index}
+                data-review-line={lineKey ?? undefined}
                 data-source-line={line.newNo}
                 key={`${index}-${line.text}`}
+                onClick={startComment && (event => startComment(event.shiftKey))}
+                onKeyDown={
+                  startComment &&
+                  (event => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault()
+                      startComment(event.shiftKey)
+                    }
+                  })
+                }
+                role={lineKey ? 'button' : undefined}
+                tabIndex={lineKey ? 0 : undefined}
               >
                 {rowTokens.length > 0
                   ? rowTokens.map((token, tokenIndex) => (
@@ -355,6 +190,7 @@ function TokenizedDiffBody({
   beforeLines,
   chunked = false,
   chunks,
+  interactive,
   language,
   lines
 }: {
@@ -362,6 +198,7 @@ function TokenizedDiffBody({
   beforeLines?: number
   chunked?: boolean
   chunks?: Array<LineChunk<DiffLine>>
+  interactive?: InteractiveDiffLines
   language: string
   lines: DiffLine[]
 }) {
@@ -399,6 +236,7 @@ function TokenizedDiffBody({
         afterLines={afterLines}
         beforeLines={beforeLines}
         chunks={chunks ?? chunkLines(lines, PREVIEW_CHUNK_LINES)}
+        interactive={interactive}
       />
     ) : (
       <DiffBody lines={lines} />
@@ -411,6 +249,7 @@ function TokenizedDiffBody({
         afterLines={afterLines}
         beforeLines={beforeLines}
         chunks={chunks ?? chunkLines(lines, PREVIEW_CHUNK_LINES)}
+        interactive={interactive}
         tokens={tokens}
       />
     )
@@ -552,6 +391,8 @@ interface FileDiffPanelProps {
   /** Current file text. When provided, the panel expands hunked diffs into a
    *  full-file view so unchanged lines are preserved between hunks. */
   fullText?: string
+  /** Review-pane line comments. Windowed panels only. */
+  interactiveLines?: InteractiveDiffLines
   path?: string
   /** Render an old/new line-number gutter (the full preview diff). The compact
    *  tool-card + inline review diff leave this off. */
@@ -566,6 +407,7 @@ export function FileDiffPanel({
   className,
   diff,
   fullText,
+  interactiveLines,
   path,
   showLineNumbers = false,
   virtualized = false
@@ -620,11 +462,17 @@ export function FileDiffPanel({
       beforeLines={beforeRows}
       chunked
       chunks={visibleLineChunks}
+      interactive={interactiveLines}
       language={language}
       lines={lines}
     />
   ) : (
-    <PreviewDiffRows afterLines={afterRows} beforeLines={beforeRows} chunks={visibleLineChunks} />
+    <PreviewDiffRows
+      afterLines={afterRows}
+      beforeLines={beforeRows}
+      chunks={visibleLineChunks}
+      interactive={interactiveLines}
+    />
   )
 
   const compactBody = !canHighlight || !seen ? (

@@ -3602,6 +3602,20 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       agentShip: string
       agentShipUnavailable: string
       agentShipPrompt: string
+      commentOnLine: (path: string, line: string) => string
+      commentOutdated: string
+      commentOutdatedHint: string
+      commentPlaceholder: (shortcut: string) => string
+      addComment: string
+      commentsCount: (count: number) => string
+      commentsSelected: (selected: number, total: number) => string
+      includeCommentInSend: string
+      commentsNotRechecked: (files: string) => string
+      commentsNotTaken: string
+      clearComments: string
+      removeComment: string
+      sendComments: string
+      editCommentsInComposer: string
       newBranch: string
       branchOffFrom: (base: string) => string
       switchTo: (branch: string) => string

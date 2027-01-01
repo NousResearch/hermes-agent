@@ -110,6 +110,8 @@ interface SubmitDetail {
   /** `hidden` types the persisted user row so no bubble renders — the
    *  off-screen path for widget intents. Omit for normal visible sends. */
   displayKind?: 'hidden'
+  /** Set by the composer that takes the request; one that refuses it (disconnected) leaves it unset. */
+  accepted?: boolean
 }
 
 let activeTarget: ComposerTarget = 'main'
@@ -779,14 +781,21 @@ export const onComposerDraftRequests = (
 
 /** Submit a prompt through a composer as if the user typed + sent it. Lets
  * external panels (e.g. the review pane's "let the agent ship it" button) hand
- * the agent a task without the user round-tripping through the input. */
+ * the agent a task without the user round-tripping through the input. True means a
+ * visible composer was asked; with `requireAccepted`, that it also took the prompt. */
 export const requestComposerSubmit = (
   text: string,
   {
     displayKind,
+    requireAccepted = false,
     surfaceId: requestedSurfaceId,
     target = 'active'
-  }: { displayKind?: 'hidden'; surfaceId?: null | string; target?: ComposerTarget | 'active' } = {}
+  }: {
+    displayKind?: 'hidden'
+    requireAccepted?: boolean
+    surfaceId?: null | string
+    target?: ComposerTarget | 'active'
+  } = {}
 ): boolean => {
   const trimmed = text.trim()
 
@@ -804,14 +813,16 @@ export const requestComposerSubmit = (
     return false
   }
 
-  dispatchNow<SubmitDetail>(SUBMIT_EVENT, {
+  const detail: SubmitDetail = {
     surfaceId,
     target: resolvedTarget,
     text: trimmed,
     ...(displayKind ? { displayKind } : {})
-  })
+  }
 
-  return true
+  dispatchNow<SubmitDetail>(SUBMIT_EVENT, detail)
+
+  return !requireAccepted || detail.accepted === true
 }
 
 // A popped-out Browser is a separate renderer, so its Comment Mode cannot use

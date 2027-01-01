@@ -374,7 +374,9 @@ export function useComposerSubmit({
 
   useLayoutEffect(
     () =>
-      onComposerSubmitRequest(({ surfaceId: requestedSurfaceId, target, text, displayKind }) => {
+      onComposerSubmitRequest(request => {
+        const { surfaceId: requestedSurfaceId, target, text, displayKind } = request
+
         if (
           target === scope.target &&
           surfaceId !== null &&
@@ -383,6 +385,8 @@ export function useComposerSubmit({
           !sessionLoading &&
           !refusesExternalSubmit(disabled, inputDisabled, backendTransition)
         ) {
+          request.accepted = true
+
           const current = externalSubmitRef.current
           const queueKey = activeQueueSessionKeyRef.current
 

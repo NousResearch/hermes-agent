@@ -9,8 +9,9 @@
 import type { CSSProperties } from 'react'
 import { Fragment, useMemo } from 'react'
 
-import { type DiffLine, diffLineClass } from '@/components/chat/diff-lines'
+import { diffLineClass } from '@/components/chat/diff-lines'
 import { highlightDualTokens, type ThemedToken } from '@/components/chat/highlight-engine'
+import type { DiffLine } from '@/lib/diff-parse'
 
 /** A token's `htmlStyle` (`font-style: italic`, …) as a React style object. */
 function tokenStyle(token: ThemedToken): CSSProperties | undefined {

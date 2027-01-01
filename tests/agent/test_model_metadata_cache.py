@@ -127,3 +127,13 @@ def test_invalidation_on_a_hosted_url_evicts_every_credentials_ollama_probe():
     assert keyed not in mm._LOCAL_CTX_PROBE_CACHE
     assert keyless not in mm._LOCAL_CTX_PROBE_CACHE
     assert elsewhere in mm._LOCAL_CTX_PROBE_CACHE  # another endpoint's probe is not stale
+
+
+def test_the_keyless_placeholder_keeps_the_unscoped_row():
+    """A keyless local client sends ``no-key-required``, not ``""``: both must address the same bare row
+    so an upgrade keeps reading the window it already saved instead of missing on a phantom credential."""
+    from agent.model_metadata_cache import context_cache_key
+
+    base_url = "http://127.0.0.1:8080/v1"
+    assert context_cache_key("m", base_url, "no-key-required") == f"m@{base_url}"
+    assert context_cache_key("m", base_url, "sk-a") != f"m@{base_url}"

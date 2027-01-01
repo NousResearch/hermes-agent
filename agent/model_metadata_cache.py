@@ -12,6 +12,7 @@ import re
 import threading
 from typing import Optional
 
+from agent.model_metadata_http import is_offline
 from utils import atomic_yaml_write
 
 logger = logging.getLogger(__name__)
@@ -87,9 +88,16 @@ def context_cache_key(model: str, base_url: str, api_key: object = "") -> Option
     from agent.model_metadata_auth import probe_api_key, probe_memo_key
     from agent.model_metadata_memo_keys import endpoint_disk_slot
     stripped = (base_url or "").rstrip("/")
-    if not is_local_endpoint(base_url):
+    if not is_local_endpoint(base_url):  # one row per model+URL, no credential to resolve
         return f"{model}@{stripped}"
-    row_url = endpoint_disk_slot(probe_memo_key(stripped, probe_api_key(api_key, base_url)))
+    if is_offline():
+        # An idle session has no resolved route identity, and looking up even the headers can load (and
+        # persist) a credential pool. It answers from its saved route instead (#181569).
+        return None
+    effective_key = probe_api_key(api_key, base_url)
+    if effective_key == "no-key-required":  # the placeholder a keyless local client sends
+        effective_key = ""
+    row_url = endpoint_disk_slot(probe_memo_key(stripped, effective_key))
     return None if row_url is None else f"{model}@{row_url}"
 
 

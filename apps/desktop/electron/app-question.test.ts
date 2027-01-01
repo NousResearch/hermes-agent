@@ -4,14 +4,17 @@ import type { BrowserWindow, WebContents } from 'electron'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { APP_QUESTION_CHANNEL, APP_QUESTION_REPLY_CHANNEL, createAppPrompts, SHOWN_MS } from './app-question'
-import { installBrowserNavGestures } from './browser-nav-gestures'
+import { forceReload, installBrowserNavGestures, notePreviewNavClaim } from './browser-nav-gestures'
 import { installFindShortcut } from './find-in-page'
 import { trackGuestFullscreen } from './preview-guest-escape'
 import { commandFocusedGuest } from './preview-guest-offscreen'
 import { confirmQuit } from './unsaved-edits-guard'
 
 beforeEach(() => void vi.useFakeTimers())
-afterEach(() => void vi.useRealTimers())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
 
 const PROMPT = { buttons: ['Cancel', 'Quit Without Saving'], detail: '• notes.md', message: 'Unsaved' } as const
 
@@ -207,6 +210,49 @@ it('holds back what main does by itself while a window asks: history gestures an
   await one.answer
   one.webContents.emit('before-input-event', { preventDefault }, { control: true, key: 'f', type: 'keyDown' })
   expect(one.sent.at(-1)?.[0]).toBe('hermes:open-find-bar')
+})
+
+it.each(['window', 'page', 'devTools'] as const)('holds Force Reload back with the focus in its: %s', async focus => {
+  const one = ask()
+  const reloadIgnoringCache = vi.fn()
+  const devTools = {}
+  Object.assign(one.webContents, { devToolsWebContents: devTools, reloadIgnoringCache })
+  const focused = {
+    devTools,
+    page: { hostWebContents: one.webContents, reloadIgnoringCache },
+    window: one.webContents
+  }[focus]
+
+  const click = () =>
+    forceReload({
+      getAllWebContents: () => [one.webContents as unknown as WebContents],
+      getFocusedWebContents: () => focused as unknown as WebContents
+    })
+
+  click()
+  expect(reloadIgnoringCache).not.toHaveBeenCalled()
+
+  one.reply('keep')
+  await one.answer
+  click()
+  expect(reloadIgnoringCache).toHaveBeenCalledOnce()
+})
+
+it('drops a Cmd+Shift+R that the window has not answered yet when the question comes', async () => {
+  vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
+  const one = ask()
+  one.reply('keep')
+  await one.answer
+  const reloadIgnoringCache = vi.fn()
+  Object.assign(one.webContents, { id: 1, reloadIgnoringCache })
+  installBrowserNavGestures(one.win as unknown as BrowserWindow, { focusedWebContents: () => null })
+  const chord = { alt: false, code: 'KeyR', control: false, key: 'r', meta: true, shift: true, type: 'keyDown' }
+  one.webContents.emit('before-input-event', { preventDefault: vi.fn() }, chord)
+  const [, , request] = one.sent.at(-1) as unknown as [string, string, number]
+
+  void one.askAgain()
+  notePreviewNavClaim(one.webContents as unknown as WebContents, request, false)
+  expect(reloadIgnoringCache).not.toHaveBeenCalled()
 })
 
 it('ignores a reply from another window, from a frame, or to an earlier question', async () => {

@@ -438,6 +438,18 @@ The **Artifacts** view collects what your sessions generate — **images, files,
 
 In the redesigned layout this view is the **Library**. The menu on each card and row adds an item to **favorites** or to a **collection** you name, or hides it from the Library. The **Saved** menu beside the search field shows your favorites, collections, recently opened and hidden items, and saves the current search so you can run it again later. These lists belong to the connection you are on and are kept in this app or browser, so they do not follow you to another device. Hiding an item or deleting a collection can be undone and never changes a file. Favorites and collected items stay listed after their chat drops out of the recent chats the Library reads; an image that exists only inside its chat is the exception.
 
+#### Hiding scratch artifacts
+
+Agents mention many files that are not worth browsing — temporary-directory screenshots, build intermediates, cache paths. `desktop.artifacts.ignore` lists regular expressions: a file or link whose path or URL matches one is left out of the Artifacts view and of the Library, in both layouts. Matching ignores case and applies to what Hermes *found* in a transcript (paths, links and image references in text and terminal output). What was *delivered on purpose* stays listed even when a rule matches it: `MEDIA:` tags and structured tool results such as `output_file` or `saved_to`. The default is empty; an entry that is not a valid regular expression is skipped. Removing a rule brings its items back without re-reading the chats.
+
+```yaml
+desktop:
+  artifacts:
+    ignore:
+      - '^/tmp/'
+      - '\.cache/'
+```
+
 ### Windows, tabs & panes
 
 The app is built for working on several things at once:

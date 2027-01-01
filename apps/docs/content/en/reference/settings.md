@@ -555,6 +555,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
+| `desktop.artifacts.ignore` | empty |  |  | [Hermes Desktop](../user-guide/desktop.md) |
 | `desktop.auto_continue.enabled` | `true` |  |  | [Advanced settings](./advanced-settings.md) |
 | `desktop.auto_continue.freshness_minutes` | `15` |  |  | [Advanced settings](./advanced-settings.md) |
 | `desktop.auto_continue.max_attempts` | `2` |  |  | [Advanced settings](./advanced-settings.md) |

@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ Opdragte goedgekeur (patroon permanent goedgekeur) ({count} opdragte). Die agent gaan voort..."
   background:
     usage: "Gebruik: /bg <prompt>\nVoorbeeld: /bg Som vandag se top HN-stories op\n\nVoer die prompt in 'n aparte sessie uit. Jy kan aanhou gesels — die resultaat verskyn hier wanneer dit klaar is."
+    voice_prompt: "🎙️ stemboodskap"
     started: "🔄 Agtergrondtaak begin: \"{preview}\"\nTaak-ID: {task_id}\nJy kan aanhou gesels — resultate verskyn hier wanneer dit klaar is."
     task_finished: "✅ Agtergrondtaak voltooi"
     task_failed: "❌ Agtergrondtaak het misluk"
@@ -806,6 +807,7 @@ gateway:
     stopped_before_finishing: "⚠️ Ek moes stop voordat ek klaar was{reason}. Gebruik /retry om weer te probeer, of /compress as hierdie gesprek baie lank geword het."
     no_response: "⚠️ Verwerking is voltooi, maar geen antwoord is gegenereer nie. Dit kan 'n tydelike fout wees — probeer jou boodskap weer stuur."
     previous_turn_cleanup: "⚠️ Jou boodskap is nie verwerk nie (die vorige beurt was nog besig om opgeruim te word). Stuur dit asseblief weer."
+    public_run_failed: "⚠️ Hierdie outomatiese lopie het misluk voordat dit kon klaarmaak. Wie ook al hierdie bot bedryf, kan die oorsaak in sy gateway-log vind."
     unexpected_silence: "⚠️ Die model het slegs 'n stilte-merker teruggestuur vir 'n boodskap wat 'n antwoord nodig gehad het. Probeer weer of herformuleer."
     empty_response_model_label: "Die model"
     empty_response_final: "{model} het hierdie keer geen finale antwoord gelewer nie, selfs na herpogings. Stuur `continue` om weer te probeer, of verander modelle met /model."
@@ -820,6 +822,7 @@ gateway:
     history_unavailable: "⚠️ Hierdie sessie se geskiedenis is tydelik onbeskikbaar, so hierdie boodskap is nie verwerk nie. Vra die operateur om state.db na te gaan en stuur dit weer sodra dit gesond is. Gebruik /reset slegs as jy doelbewus 'n nuwe gesprek wil begin."
     no_credentials: "⚠️ Ek kon nie met die KI-modeldiens verbind nie, so hierdie boodskap is nie verwerk nie. Gebruik /login om weer aan te meld, of /model om 'n ander model te kies. As dit aanhou misluk, voer `hermes doctor` op die gasheer uit."
     cron_session_read_only: "⚠️ Hierdie klets behoort aan 'n geskeduleerde taak en voer net daardie taak uit, so jou boodskap is nie uitgevoer nie. Begin 'n nuwe klets om dit te stuur."
+    cron_session_continued: "↪️ Ek gaan in 'n nuwe klets voort, met hierdie taak se uitset saam — jou boodskap word daar uitgevoer."
     workspace_unavailable: "⚠️ Hierdie klets se werkvouer bestaan nie meer nie ({path}), so jou boodskap is nie uitgevoer nie. Skep die vouer weer, of skuif die klets na 'n ander een (`/worktree new` in die CLI, “Move to project” in die rekenaarprogram), en stuur dan jou boodskap weer."
     workspace_recreated: "⚠️ Hierdie klets se worktree was weg, so Hermes het 'n nuwe een by {path} gemaak. Ongecommitteerde veranderinge van die ou een is nie daarin nie."
     launch_credentials_unavailable: "⚠️ Hierdie klets kan nie meer die API-sleutel gebruik waarmee dit begin is nie{detail}, daarom kan niks daarin loop nie. 'n Oop klets skakel nooit self na 'n ander sleutel oor nie, so /retry misluk op dieselfde manier. Gebruik /new om 'n nuwe klets met jou huidige sleutel te begin."
@@ -866,6 +869,9 @@ gateway:
     compressing_history: "⏳ Die gesprekgeskiedenis word nog saamgepers. Hierdie boodskap is nie verwerk nie. Stuur dit asseblief oor ’n oomblik weer."
     another_turn_running: "⏳ Nog 'n beurt loop steeds op hierdie sessie. Om die transkripsie te beskerm, is hierdie boodskap nie verwerk nie. Wag tot die aktiewe beurt klaar is en stuur dit dan weer."
     setup_timeout: "⏳ Die beurt se opstelling het vasgehaak sonder agentaktiwiteit en is gekanselleer. Stuur asseblief jou boodskap weer."
+    still_starting: "⏳ Hermes begin nog. Jou boodskap wag en loop vanself sodra dit kan."
+    still_starting_retry: "Hermes begin nog. Probeer oor 'n oomblik weer."
+    result_late: "⏳ Die agtergrondresultaat het nog nie aangekom nie. Jou boodskap loop nou."
     setup_waiting: "⏳ Begin steeds hierdie beurt ({minutes} min, nog geen agentaktiwiteit nie). Jou boodskap is in die tou. Gebruik /stop om dit en alles in die tou te kanselleer."
     behavior_queue_short: "gaan in die tou vir die volgende beurt"
     behavior_queue_long: "Boodskappe sal in die tou geplaas word vir die volgende beurt terwyl Hermes besig is."
@@ -1052,6 +1058,7 @@ gateway:
     none_to_clear: "Geen subdoelwitte om te verwyder nie."
     added: "✓ Subdoelwit {index} bygevoeg: {text}"
   loop:
+    paused_chat_too_long: "⏸ Lus gepouseer — hierdie klets is te lank vir sy model. Skakel oor na 'n model met 'n groter konteksvenster of probeer /compress, en gebruik dan /loop resume om voort te gaan, of /loop stop om dit te beëindig."
     unavailable: "Lusse onbeskikbaar."
     no_session: "Lusse onbeskikbaar (geen aktiewe sessie nie)."
     goal_defers_note: "\nLet wel: 'n aktiewe /goal dryf hierdie sessie — lus-wekkings word uitgestel totdat die doelwit klaar is, pouseer of geparkeer word."
@@ -1589,9 +1596,6 @@ platform:
   email:
     image_line: "Beeld: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent skakel af"
-    standalone_quit: "afgelewer"
   relay:
     confirm_approve_once: "Eenmalig goedkeur"
     confirm_always_approve: "Altyd goedkeur"
@@ -2762,6 +2766,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v Gesprek gestoor na: {path} ({label})"
     save_resume_hint: "Hervat die lewendige sessie met: hermes --resume {session_id}"
+    save_kept_existing: "{name} het reeds bestaan en is onaangeraak gelaat (voeg `overwrite` by om dit te vervang)."
     save_failed: "(x_x) Kon nie stoor nie: {error}"
     retry_no_messages: "(._.) Geen boodskappe om te herprobeer nie."
     retry_no_user_message: "(._.) Geen gebruikersboodskap gevind om te herprobeer nie."
@@ -2992,6 +2997,7 @@ cli:
     import:
       usage: "Gebruik: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Profiel '{name}' ingevoer by {path}"
+      left_out: "Nie uit die gedeelde config.yaml oorgeneem nie (stel dit self in as jy dit nodig het): {settings}"
       wrapper_created: "Omhulsel geskep: {path}"
       use_it: "Gebruik dit: hermes -p {name}"
     stop:
@@ -3049,6 +3055,7 @@ cli:
       already_in_flight: "Sessie is reeds besig om oorgedra te word. Wag tot dit tot rus kom en probeer dan weer."
       queued: "Oordrag van '{title}' → {platform} in tou geplaas (tuiste: {home})."
       waiting: "Wag dat die gateway dit optel..."
+      waiting_login: "Wag dat {platform} aanmeld..."
       config_load_failed: "Kon nie gateway-konfigurasie laai nie: {error}"
       unknown_platform: "Onbekende platform '{platform}'."
       platform_not_enabled: "Platform '{platform}' is nie in die gateway opgestel/geaktiveer nie."
@@ -3894,7 +3901,7 @@ tips:
   t149: "As 'n cron-antwoord met [SILENT] begin, word aflewering onderdruk — handig vir take wat net monitor."
   t150: "Cron ondersteun relatiewe vertragings (30m), intervalle (every 2h), cron-uitdrukkings en ISO-tydstempels."
   t151: "Cron-take loop in heeltemal vars agent-sessies — prompte moet selfstandig wees."
-  t152: "Stemmodus werk met nul API-sleutels as faster-whisper geïnstalleer is (gratis plaaslike spraak-na-teks)."
+  t152: "Stemmodus werk met nul API-sleutels: spraak-na-teks loop gratis op hierdie masjien."
   t153: "Vyf TTS-verskaffers beskikbaar: Edge TTS (gratis), ElevenLabs, OpenAI, NeuTTS (gratis, plaaslik), MiniMax."
   t154: "/voice on aktiveer stemmodus in die CLI. Ctrl+B skakel druk-om-te-praat-opname aan of af."
   t155: "Stromende TTS speel sinne terwyl hulle gegenereer word — jy wag nie vir die volle antwoord nie."
@@ -4168,3 +4175,7 @@ commands:
   platforms_messaging_only: "`/platforms {action}` werk op 'n lopende gateway se adapter: stuur dit vanuit 'n boodskapklets."
   backup_usage: "Gebruik: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — toestand-momentopnames van Hermes se konfigurasie/toestand\n/backup export [profile] [-o output.tar.gz] — voer 'n profiel uit na 'n deelbare argief\n/backup import <archive.tar.gz> [--name <name>] — voer 'n gedeelde profielargief in as 'n nuwe profiel"
   reload_usage: "Gebruik: /reload <mcp|skills>\n/reload mcp — Herlaai MCP-bedieners vanaf konfigurasie\n/reload skills — Skandeer ~/.hermes/skills/ weer vir nuut geïnstalleerde of verwyderde vaardighede"
+local_models:
+  engine_in_use: "'n Ander Hermes op hierdie rekenaar gebruik die plaaslike model, daarom kan die enjin nie nou opgedateer word nie. Maak daardie Hermes toe (byvoorbeeld 'n terminaal) en probeer weer."
+  restart_failed: "Die plaaslike bediener kon nie weer begin word nie. Skakel dit aan onder plaaslike modelle."
+  stop_failed: "Die plaaslike bediener kon nie gestop word nie. Beëindig die llama-server-proses en probeer weer."

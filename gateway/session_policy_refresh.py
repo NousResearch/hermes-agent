@@ -54,7 +54,11 @@ def refreshed_policy(policy, live, terminal, *, picked=(), mcp_only=False):
 
 def _settings(policy, config, live, picked):
     """Follow the config-derived settings into *config*; the toolsets they select."""
-    from gateway.session_policy import _resolve_toolsets, session_pinned
+    from gateway.session_policy import SESSION_PINS, _resolve_toolsets, session_pinned
+    from hermes_cli.model_switch_providers import expand_default_alias
+    if 'model' in picked and not session_pinned(config, 'model', False) and expand_default_alias(config) is not config:
+        # A ``/model`` an older build committed without its pin, on an id an alias shares: still the user's pick.
+        config[SESSION_PINS] = {**(config.get(SESSION_PINS) or {}), 'model': True}
     request = json.loads(policy.request_json)
     live_agent = live.get('agent') or {}
     agent = dict(config.get('agent') or {})

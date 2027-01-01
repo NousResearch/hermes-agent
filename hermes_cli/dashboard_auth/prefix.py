@@ -81,6 +81,18 @@ def prefix_from_request(request) -> str:
     return normalise_prefix(request.headers.get("x-forwarded-prefix"))
 
 
+def browser_base(conn) -> str:
+    """Where a browser on this request, or on this chat WebSocket, reaches this server: the configured
+    public URL, else the host and scheme it connected with. A provider's OAuth redirect is sent there."""
+    public_url = resolve_public_url(conn.app.state)
+    if public_url:
+        return public_url
+    base = urllib.parse.urlparse(str(conn.base_url))
+    return urllib.parse.urlunparse(base._replace(
+        scheme={"ws": "http", "wss": "https"}.get(base.scheme, base.scheme),
+        path=prefix_from_request(conn), params="", query="", fragment=""))
+
+
 # --- HERMES_DASHBOARD_PUBLIC_URL / dashboard.public_url --------------------
 
 def _normalise_public_url(raw: Optional[str]) -> str:

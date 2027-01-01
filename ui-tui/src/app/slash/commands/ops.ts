@@ -52,6 +52,7 @@ interface SkillsSearchResponse {
 
 interface SkillsInstallResponse {
   installed?: boolean
+  log?: null | string
   name?: string
 }
 
@@ -677,13 +678,16 @@ export const opsCommands: SlashCommand[] = [
 
         rpc<SkillsInstallResponse>('skills.manage', { action: 'install', query })
           .then(
-            ctx.guarded<SkillsInstallResponse>(r =>
-              sys(
-                r.installed
-                  ? t('slashCmd.ops.skills.installed', shownSource(r.name ?? query))
-                  : t('slashCmd.ops.skills.installFailed')
-              )
-            )
+            ctx.guarded<SkillsInstallResponse>(r => {
+              if (!r.installed) {
+                return sys(t('slashCmd.ops.skills.installFailed'))
+              }
+
+              const installed = t('slashCmd.ops.skills.installed', shownSource(r.name ?? query))
+
+              // Nothing asked before the install, so show what the classic CLI shows: source, scan report, files.
+              return r.log ? panel(installed, [{ text: r.log }]) : sys(installed)
+            })
           )
           .catch(ctx.guardedErr)
 
@@ -752,6 +756,12 @@ export const opsCommands: SlashCommand[] = [
     help: 'manage connector accounts: list, rename, add another, reconnect, remove',
     name: 'connectors',
     run: () => patchOverlayState({ connectors: true })
+  },
+
+  {
+    help: 'claim and manage Hermes Mail inbox, pending draft approvals, held mail, and calendar',
+    name: 'mail',
+    run: () => patchOverlayState({ mail: true })
   },
 
   {

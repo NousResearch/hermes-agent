@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { $fileHistoryTarget } from '@/store/file-history'
+
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { $widthClass } from '../redesign/breakpoints'
@@ -42,6 +44,7 @@ const openMenu = (trigger: HTMLElement) => {
 afterEach(() => {
   cleanup()
   $widthClass.set('wide')
+  $fileHistoryTarget.set(null)
   vi.unstubAllGlobals()
 })
 
@@ -71,10 +74,18 @@ it('gives a compact row its full path and actions, on the machine that owns the 
   expect(onOpenChat).toHaveBeenCalledWith(ops)
 })
 
+it('opens a file row version history from the narrow menu, where the location column is hidden', async () => {
+  $widthClass.set('compact')
+  mount([item('file', PATH, 'design')])
+  const menu = await openMenu(screen.getByRole('button', { name: /^Actions for/ }))
+  fireEvent.click(within(menu).getByRole('menuitem', { name: 'Version history' }))
+  expect($fileHistoryTarget.get()).toMatchObject({ kind: 'stored', path: PATH, storedId: 'shared' })
+})
+
 it('offers a link its URL, never a download, and leaves wider tables without the menu', async () => {
   mount([item('link', 'https://example.com/guide', 'design')])
   expect(screen.queryByRole('button', { name: /^Actions for/ })).toBeNull()
-  expect(screen.getAllByRole('columnheader')).toHaveLength(4)
+  expect(screen.getAllByRole('columnheader')).toHaveLength(5)
   cleanup()
 
   $widthClass.set('compact')

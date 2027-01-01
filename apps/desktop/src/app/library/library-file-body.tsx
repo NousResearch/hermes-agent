@@ -5,7 +5,6 @@ import { Button } from '@/components/ui/button'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { HermesReadFileErrorResult, HermesReadFileTextResult } from '@/global'
-import { resolveAgentHostPath } from '@/lib/agent-path'
 import {
   DesktopFileMissingError,
   type DesktopFsSessionScope,
@@ -13,7 +12,7 @@ import {
   readDesktopFileDataUrl,
   readDesktopFileText
 } from '@/lib/desktop-fs'
-import { type FileOrigin, userDevicePath } from '@/lib/local-file'
+import type { FileOrigin } from '@/lib/local-file'
 import { composeRemotePreview } from '@/lib/local-preview'
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
 import { filePathFromMediaPath, mediaStreamUrl, resolveMediaPlaybackSrc } from '@/lib/media'
@@ -21,11 +20,12 @@ import { filePathFromMediaPath, mediaStreamUrl, resolveMediaPlaybackSrc } from '
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
-import { itemOrigin, itemOwner } from './library-actions'
+import { filePathHere, itemOrigin, itemOwner, readItemFile } from './library-actions'
 import { useLibraryCopy } from './library-copy'
 import { parseDelimited } from './library-delimited'
 import type { FilePreviewKind } from './library-file-kind'
 import { useLibraryPreviewCopy } from './library-preview-copy'
+import { useItemRestores } from './library-versions'
 
 const TABLE_ROWS = 500
 
@@ -69,30 +69,14 @@ function useItemOrigin({ chat, item }: Pick<FileBodyProps, 'chat' | 'item'>): Fi
   return useMemo(() => ({ connectionId, onUserDevice, sessionId }), [connectionId, onUserDevice, sessionId])
 }
 
-/** Where this computer has the item's file when an agent on another machine made it here, else null. */
-const pathHere = async (path: string, origin: FileOrigin) => (origin.onUserDevice ? userDevicePath(path, origin) : null)
-
-/** An agent in Docker names a path only its sandbox has; this computer reads it at its host path. */
-async function readItemFile<T>(path: string, scope: DesktopFsSessionScope, read: FileReader<T>['owner']): Promise<T> {
-  try {
-    return await read(path, scope)
-  } catch (error) {
-    const hostPath = error instanceof DesktopFileMissingError ? await resolveAgentHostPath(path, scope) : null
-
-    if (!hostPath) {
-      throw error
-    }
-
-    return read(hostPath, scope)
-  }
-}
-
 /** One read of the item's file: from this computer when the chat's agent, on another machine, made it
  *  here, else on the machine and profile that own the chat. `reader` must be stable. */
 function useItemFile<T>({ chat, item }: Pick<FileBodyProps, 'chat' | 'item'>, reader: FileReader<T>) {
   const [state, setState] = useState<FileRead<T>>({ error: null, value: null })
   const [attempt, setAttempt] = useState(0)
   const origin = useItemOrigin({ chat, item })
+  // A restore rewrites the file: read it again rather than show the version it replaced.
+  const restores = useItemRestores(item, chat)
   const connectionId = itemOwner(chat)?.connectionId
   const profile = chat?.profile ?? item.profile
 
@@ -102,7 +86,7 @@ function useItemFile<T>({ chat, item }: Pick<FileBodyProps, 'chat' | 'item'>, re
     const owner = connectionId || profile ? { connectionId, profile } : undefined
 
     setState({ error: null, value: null })
-    pathHere(path, origin)
+    filePathHere(path, origin)
       .then(here =>
         here ? reader.disk(here) : readItemFile(path, { owner, sessionId: item.sessionId }, reader.owner)
       )
@@ -114,7 +98,7 @@ function useItemFile<T>({ chat, item }: Pick<FileBodyProps, 'chat' | 'item'>, re
     return () => {
       live = false
     }
-  }, [attempt, connectionId, item.sessionId, item.value, origin, profile, reader])
+  }, [attempt, connectionId, item.sessionId, item.value, origin, profile, reader, restores])
 
   return { ...state, retry: () => setAttempt(count => count + 1) }
 }
@@ -325,7 +309,7 @@ function MediaBody({ chat, item, kind, onOpenExternal }: FileBodyProps) {
   useEffect(() => {
     let live = true
 
-    pathHere(item.value, origin)
+    filePathHere(item.value, origin)
       .then(here =>
         here ? mediaStreamUrl(here) : resolveMediaPlaybackSrc(item.value, { connectionId, profile }, item.sessionId, true)
       )

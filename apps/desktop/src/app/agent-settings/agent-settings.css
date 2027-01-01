@@ -602,11 +602,21 @@
   }
 }
 
-.agent-directory-card {
+/* The card's one line: the agent (opens its page), Chat, chevron. The agent button's ::before fills
+   the whole line behind the others, so a press anywhere but Chat still opens the page. */
+.agent-directory-item {
   position: relative;
   isolation: isolate;
   display: flex;
   min-width: 0;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.agent-directory-card {
+  display: flex;
+  min-width: 0;
+  flex: 1;
   align-items: center;
   gap: 0.625rem;
   padding: var(--portal-settings-row-pad) 0;
@@ -623,8 +633,21 @@
   inset: 0.25rem -0.5rem;
   border-radius: var(--portal-radius-surface);
   background: transparent;
-  pointer-events: none;
   transition: background-color var(--portal-motion-fast) var(--portal-ease);
+}
+
+/* Touch: Chat keeps its size and takes a full target around it, since a near miss opens the agent's
+   page instead. */
+@media (hover: none), (pointer: coarse) {
+  .agent-directory-item > [data-slot='button'] {
+    position: relative;
+  }
+
+  .agent-directory-item > [data-slot='button']::after {
+    content: '';
+    position: absolute;
+    inset: calc((100% - var(--portal-touch-target)) / 2) 0;
+  }
 }
 
 .agent-directory-card:hover::before {
@@ -668,10 +691,11 @@
   flex-shrink: 0;
   color: var(--portal-text-tertiary);
   font-size: var(--portal-chrome-glyph);
+  pointer-events: none;
   transition: color var(--portal-motion-fast) var(--portal-ease);
 }
 
-.agent-directory-card:hover .agent-directory-card-chevron {
+.agent-directory-card:hover ~ .agent-directory-card-chevron {
   color: var(--portal-nav-ink-active);
 }
 
@@ -834,6 +858,11 @@
 
 .agent-open-chat:hover {
   background: var(--portal-surface-brand-hover);
+}
+
+.agent-open-chat:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .agent-open-chat:active {

@@ -151,6 +151,6 @@ describe('PreviewSignIn', () => {
     openTab(false)
     await ask(7)
     expect(screen.queryByRole('form')).toBeNull()
-    expect(answer).toHaveBeenCalledExactlyOnceWith(7, 3, null)
+    expect(answer).toHaveBeenCalledExactlyOnceWith(7, 3, 'unseen')
   })
 })

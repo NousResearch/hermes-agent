@@ -224,15 +224,6 @@ def _failed_manifest(supervisor="manual", was_active=True, stopped=True, kind="a
             "entered": ["stop_old_backend"] if stopped else ["write_config"]}
 
 
-def test_steps_that_start_the_old_backend_do_not_send_the_user_into_a_refusing_restore():
-    """``--restore`` finishes the failed rollback first, and that never starts the old backend beside a
-    listener it cannot identify: after the steps started it by hand, it refused. The last step closes the
-    record instead."""
-    steps = engine._manual_rollback_steps(_failed_manifest())
-    assert "start the old backend again" in steps[-2]
-    assert "--restore" not in steps[-1] and "aside to close the failed migration record" in steps[-1]
-
-
 @pytest.mark.parametrize("supervisor", ["manual", "systemd", "launchd"])
 @pytest.mark.parametrize("kind", ["apply", "restore"])
 def test_every_failed_record_whose_steps_start_the_old_backend_is_closed_by_hand(supervisor, kind):

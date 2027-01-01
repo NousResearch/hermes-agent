@@ -18,7 +18,6 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-BACKUPS_SUBDIR = Path("backups") / "config"
 DEFAULT_KEEP = 5
 _LARGE_BACKUP_MIN_BYTES = 1024
 _SHRINK_ANCHOR_KEYS = frozenset({"model", "plugins", "delegation"})
@@ -30,7 +29,9 @@ _LEGACY_SIBLING_GLOBS = ("config.yaml.bak.[0-9]*", "config.yaml.corrupt.*.bak", 
 
 
 def backups_dir(config_path: Path) -> Path:
-    return config_path.parent / BACKUPS_SUBDIR
+    from hermes_cli.home_layout import HomeLayout
+
+    return HomeLayout.for_home(config_path.parent).config_backups_dir
 
 
 def list_config_backups(config_path: Path, reason: Optional[str] = None) -> list[Path]:
@@ -63,13 +64,17 @@ def backup_config(config_path: Path, reason: str, *, keep: int = DEFAULT_KEEP) -
         # reason that never fires again never rotates them out. Drop only the world bits, as for
         # config.yaml writes: a shared-group home may keep its backups group-readable on purpose.
         from hermes_cli.config_backend import drop_other_access
-        for old in list_config_backups(config_path):
-            if not old.is_symlink():
-                drop_other_access(old)
+        # Every file here, not only this one's: routine backups never name .env.
+        for old in root.iterdir():
+            if not old.is_symlink() and old.is_file():
+                drop_other_access(old, in_containers=True)
         existing = list_config_backups(config_path, reason)
         # Not filecmp.cmp: its process-wide cache keys on (size, mtime), so an equal-size edit
         # within one mtime tick of an earlier comparison is reported identical and never backed up.
-        if existing and config_path.read_bytes() == existing[0].read_bytes():  # config-reader: ok — file tooling, gated above
+        # Sizes first: two files of different size differ, and a planted large copy must not be
+        # read whole just to be ruled out. A stat failure lands in the OSError handler below.
+        if (existing and config_path.stat().st_size == existing[0].stat().st_size  # config-reader: ok — file tooling, gated above
+                and config_path.read_bytes() == existing[0].read_bytes()):  # config-reader: ok — file tooling, gated above
             return None
         dest = root / f"{config_path.name}.{reason}.{time.strftime('%Y%m%d-%H%M%S')}"
         if dest.is_symlink() or dest.exists():  # never write through a planted link
@@ -77,13 +82,29 @@ def backup_config(config_path: Path, reason: str, *, keep: int = DEFAULT_KEEP) -
         shutil.copy2(config_path, dest)  # config-reader: ok — file tooling, gated above
         # copy2 carries the source mode over, so a config.yaml left 0644 by an editor would yield a
         # world-readable copy of the user's credentials. Apply the same owner-only policy as config.yaml.
-        from hermes_cli.config import _secure_file
-        _secure_file(dest)
+        secure_backup_file(dest)
         _prune_backups([dest, *existing], reason, keep)
         return dest
     except OSError as exc:
         logger.warning("Could not back up %s (%s): %s", config_path, reason, exc)
         return None
+
+
+def secure_backup_file(path: Path) -> None:
+    """Owner-only, as ``config._secure_file``. That one leaves containers alone because the live file
+    may be shared with another service user; a backup only loses its world bits there (#157943)."""
+    from hermes_cli.config import _secure_file
+    from hermes_cli.config_backend import drop_other_access
+    _secure_file(path)
+    drop_other_access(path, in_containers=True)
+
+
+def restore_backup_file(backup: Path, original: Path) -> None:
+    """Put *backup*'s bytes back. In a container a live file keeps its own mode: the backup's may be
+    narrower than the one the other service user reads it through."""
+    from hermes_constants import _container_or_chmod_skipped
+    keep_mode = original.exists() and _container_or_chmod_skipped()
+    (shutil.copyfile if keep_mode else shutil.copy2)(backup, original)
 
 
 def _file_size(path: Path) -> int:

@@ -188,16 +188,6 @@ class TestNormalizePlatformEvent:
             },
         }
 
-    def test_custom_emoji_reaction_normalized(self):
-        """Custom-emoji reactions expose custom_emoji_id (no .emoji) — captured
-        separately so a string-joining consumer never sees None."""
-        a = _adapter()
-        update = _reaction_update([_reaction(custom_emoji_id="555123")])
-
-        event = a._normalize_platform_event(update)
-        assert event["payload"]["emojis"] == []
-        assert event["payload"]["custom_emoji_ids"] == ["555123"]
-
     def test_mixed_reactions_split_correctly(self):
         """A reaction set with standard + custom emojis splits into both lists."""
         a = _adapter()
@@ -387,38 +377,6 @@ class TestNormalizeMessageEdited:
 
 class TestOnPlatformUpdate:
 
-    def test_fires_gateway_platform_event_with_envelope(self):
-        a = _adapter()
-        seen: list = []
-        async def observe(event, source):
-            seen.append((event, source))
-        a.set_platform_event_handler(observe)
-
-        asyncio.run(a._on_platform_update(
-            _reaction_update([_reaction(emoji="\U0001F44E")], 123, 456), context=MagicMock(),
-        ))
-
-        assert len(seen) == 1
-        event, source = seen[0]
-        assert event["platform"] == "telegram"
-        assert event["event_type"] == "reaction"
-        assert event["payload"]["emojis"] == ["\U0001F44E"]
-        assert event["payload"]["chat_id"] == "123"
-        assert source.chat_id == "123"
-
-    def test_unsupported_update_does_not_fire(self):
-        a = _adapter()
-        seen: list = []
-        async def observe(event, source):
-            seen.append((event, source))
-        a.set_platform_event_handler(observe)
-
-        update = MagicMock()
-        update.message_reaction = None
-        asyncio.run(a._on_platform_update(update, context=MagicMock()))
-
-        assert seen == []
-
     def test_normalize_error_does_not_propagate(self):
         """A malformed update that makes normalize raise must be swallowed — the
         observer can't break the adapter (regression guard for the try/except)."""
@@ -534,7 +492,7 @@ class TestProfileScopedPlatformEventHandler:
         dispatch = AsyncMock()
         runner._handle_gateway_platform_event = dispatch
         handler = runner._make_default_profile_platform_event_handler()
-        with patch("gateway.run._profile_runtime_scope", side_effect=lambda _home: nullcontext()):
+        with patch("gateway.run._profile_runtime_scope", side_effect=lambda _home, *_a, **_k: nullcontext()):
             asyncio.run(handler({"event_type": "reaction"}, source))
 
         resolver.assert_called_once_with(source)

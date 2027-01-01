@@ -35,7 +35,12 @@ vi.mock('../hooks/use-on-profile-switch', () => ({ useOnProfileSwitch: () => {} 
 // The main-model picker needs a live model catalog; the agent page files the section's rows in its
 // Advanced disclosure, which is all this test reads.
 vi.mock('./model-settings', () => ({
-  ModelSettings: ({ advancedChildren }: { advancedChildren?: ReactNode }) => <div>{advancedChildren}</div>,
+  ModelSettings: ({ advancedChildren, defaultsExtra }: { advancedChildren?: ReactNode; defaultsExtra?: ReactNode }) => (
+    <div>
+      {defaultsExtra}
+      {advancedChildren}
+    </div>
+  ),
   ModelSettingsSkeleton: () => null
 }))
 

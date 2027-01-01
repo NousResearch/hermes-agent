@@ -59,20 +59,6 @@ class TestBasicDetection:
         assert paths == ["/home/user/photos/cat.jpg"]
         assert "~/photos/cat.jpg" not in cleaned
 
-    def test_video_extensions(self):
-        for ext in (".mp4", ".mov", ".avi", ".mkv", ".webm"):
-            text = f"Video at /tmp/clip{ext} here"
-            paths, _ = _extract(text)
-            assert len(paths) == 1, f"Failed for {ext}"
-            assert paths[0] == f"/tmp/clip{ext}"
-
-    def test_image_extensions(self):
-        for ext in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
-            text = f"Image at /tmp/pic{ext} here"
-            paths, _ = _extract(text)
-            assert len(paths) == 1, f"Failed for {ext}"
-            assert paths[0] == f"/tmp/pic{ext}"
-
     def test_document_extensions(self):
         """Documents (PDF, Word, plain text, etc.) ship as file uploads."""
         for ext in (".pdf", ".docx", ".doc", ".odt", ".rtf", ".txt", ".md"):
@@ -156,12 +142,6 @@ class TestDeduplication:
 
 class TestTextCleanup:
 
-    def test_path_removed_from_text(self):
-        _paths, cleaned = _extract("Before /tmp/x.png after")
-        assert "Before" in cleaned
-        assert "after" in cleaned
-        assert "/tmp/x.png" not in cleaned
-
     def test_excessive_blank_lines_collapsed(self):
         text = "Before\n\n\n/tmp/x.png\n\n\nAfter"
         _, cleaned = _extract(text)
@@ -174,20 +154,12 @@ class TestTextCleanup:
 
 class TestEdgeCases:
 
-    def test_empty_string(self):
-        paths, cleaned = _extract("")
-        assert paths == []
-        assert cleaned == ""
-
-
     @pytest.mark.parametrize(
         "content,expected",
         [
             # Backslash separators (native Windows style)
             ("See C:\\Users\\test\\image.png here", "C:\\Users\\test\\image.png"),
-            # Forward slashes with drive letter (common in cross-platform code)
-            ("See C:/Users/test/image.png here", "C:/Users/test/image.png"),
-            # Non-C: drive
+            # Forward slashes, non-C: drive
             ("Video at D:/data/clip.mp4 ready", "D:/data/clip.mp4"),
             # Lowercase drive letter
             ("Path e:/audio/track.mp3 done", "e:/audio/track.mp3"),

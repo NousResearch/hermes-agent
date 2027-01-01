@@ -10,6 +10,7 @@ those variables into ``<profile home>/relay-plugins.toml`` (built from the
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -46,7 +47,9 @@ def relay_plugin_payload_from_legacy_env(env: Mapping[str, Any]) -> dict[str, An
     mirror the removed ``plugins/observability/nemo_relay`` plugin so a migrated user keeps the
     same files in the same places. Built through ``nemo_relay.observability`` so the sink
     discriminator (``type = "file"``) and every field name are the ones Relay validates."""
-    from nemo_relay import observability as obs
+    from agent.relay_runtime import _load_nemo_relay
+
+    obs = _load_nemo_relay().observability
 
     atif = atof = None
     if is_truthy_value(env.get("HERMES_NEMO_RELAY_ATIF_ENABLED")):
@@ -123,7 +126,9 @@ def dumps_toml(document: Mapping[str, Any]) -> str:
 def validate_relay_plugin_payload(payload: Mapping[str, Any]) -> list:
     """Run the payload through Relay's own validator; returns the warnings (empty = clean).
     Raises when Relay rejects the document, including by error-level diagnostics."""
-    from nemo_relay import plugin
+    from agent.relay_runtime import _load_nemo_relay
+
+    plugin = _load_nemo_relay().plugin
 
     # validate() would layer the payload over the ambient user config; the runtime never does.
     diagnostics = list(plugin.validate_exact(dict(payload))["config"]["diagnostics"])
@@ -159,7 +164,7 @@ def migrate_profile_relay_env(home: Path, *, validate: bool = True) -> RelayMigr
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or "=" not in stripped:
             continue
-        key, _, value = stripped.removeprefix("export ").partition("=")
+        key, _, value = re.sub(r"^export\s+", "", stripped).partition("=")
         env[key.strip()] = value.strip().strip("'\"")
     legacy = configured_legacy_relay_env_vars(env)
     if not legacy:

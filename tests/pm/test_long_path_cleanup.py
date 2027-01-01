@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import threading
 import time
 
 import pytest
@@ -36,7 +37,7 @@ def _track_long_root(monkeypatch, module, real_shutil_fn, attr_name: str):
     exact Path instance returned by ``long_root`` reaches shutil."""
     returned: list[Path] = []
     seen_args: list[tuple] = []
-    depth = 0
+    nested = threading.local()  # directories are copied in several threads at once
     real_long_root = filesystem.long_root
 
     def record_long_root(path):
@@ -45,14 +46,14 @@ def _track_long_root(monkeypatch, module, real_shutil_fn, attr_name: str):
         return rooted
 
     def observe_shutil(*args, **kwargs):
-        nonlocal depth
+        depth = getattr(nested, "depth", 0)
         if depth == 0:
             seen_args.append(args)
-        depth += 1
+        nested.depth = depth + 1
         try:
             return real_shutil_fn(*args, **kwargs)
         finally:
-            depth -= 1
+            nested.depth = depth
 
     monkeypatch.setattr(module, "long_root", record_long_root, raising=False)
     monkeypatch.setattr(module.shutil, attr_name, observe_shutil)
@@ -162,6 +163,35 @@ def test_workspace_member_and_replay_copy_and_members_stamp_use_long_root(tmp_pa
     )
     assert (replayed / "uv.lock").is_file()
     assert _was_long_rooted(seen[-1][0], returned) and _was_long_rooted(seen[-1][1], returned)
+
+
+def test_git_listed_member_probes_long_paths(tmp_path, monkeypatch):
+    plugin = tmp_path / "plugin"
+    (plugin / "src").mkdir(parents=True)
+    (plugin / ".git").mkdir()
+    (plugin / "src/module.py").write_text("VALUE = 1\n", encoding="utf-8")
+    rooted = filesystem.long_root(plugin) if os.name == "nt" else plugin / ".." / plugin.name
+    probes = []
+    real_is_file = Path.is_file
+    real_is_symlink = Path.is_symlink
+
+    def is_file(path):
+        probes.append(path)
+        return real_is_file(path)
+
+    def is_symlink(path):
+        probes.append(path)
+        return real_is_symlink(path)
+
+    monkeypatch.setattr(workspace_members, "long_root", lambda root: rooted)
+    monkeypatch.setattr(workspace_members, "_git_listed", lambda root: ["src/module.py"])
+    monkeypatch.setattr(Path, "is_file", is_file)
+    monkeypatch.setattr(Path, "is_symlink", is_symlink)
+    assert workspace_members.member_files(plugin) == ["src/module.py"]
+    assert rooted / "src/module.py" in probes
+    assert rooted / "src" in probes
+    assert plugin / "src/module.py" not in probes
+    assert plugin / "src" not in probes
 
 
 def test_fresh_build_cleanup_uses_long_root(tmp_path, monkeypatch):

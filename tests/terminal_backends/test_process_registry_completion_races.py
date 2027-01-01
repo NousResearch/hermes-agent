@@ -14,6 +14,7 @@ from typing import Any, cast
 import pytest
 
 from gateway import systemd_scope
+from gateway.session_context import scoped_current_session_id
 import terminal_backends.process_registry as module
 from terminal_backends.process_registry import ProcessRegistry, ProcessSession
 
@@ -58,7 +59,7 @@ def test_a_notice_armed_after_a_fast_exit_is_queued_exactly_once(monkeypatch):
     monkeypatch.setattr(ProcessRegistry, "_write_checkpoint", lambda *_a, **_k: None)
     for arm_before_exit in (False, True):
         registry = ProcessRegistry()
-        session = _session(f"proc_fast_{arm_before_exit}", exited=True, exit_code=0)
+        session = _session(f"proc_fast_{arm_before_exit}", exited=True, exit_code=0, parent_session_id="owner")
         registry._running[session.id] = session
         if arm_before_exit:
             registry.arm_completion_notice(session)
@@ -66,6 +67,65 @@ def test_a_notice_armed_after_a_fast_exit_is_queued_exactly_once(monkeypatch):
         registry.arm_completion_notice(session)
         queued = [evt["session_id"] for evt in registry.completion_queue.queue]
         assert queued == [session.id], (arm_before_exit, queued)
+        fresh = ProcessRegistry()
+        with scoped_current_session_id("owner"):
+            restored = fresh.get(session.id)
+        assert restored is not None and restored.notify_on_complete
+        assert fresh.completion_queue.empty()
+
+
+def test_late_arm_cannot_overwrite_a_concurrent_kill_receipt(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from terminal_backends import process_registry_results as results
+
+    registry = ProcessRegistry()
+    session = _session("proc_arm_vs_kill", parent_session_id="owner")
+    registry._running[session.id] = session
+    exited, snapshot, correcting, release = (threading.Event() for _ in range(4))
+    write, save = results.atomic_json_write, module.save_completed_result
+    serialized = []
+
+    def signal(process, consume_output):
+        registry._finish_exited(process, 0)
+        exited.set()
+        assert snapshot.wait(10)
+
+    def pause_arm(path, record, **kwargs):
+        if record["notify_on_complete"] and record["completion_reason"] == "exited":
+            serialized.append(session._receipt_lock.locked())
+            snapshot.set()
+            assert release.wait(10)
+        return write(path, record, **kwargs)
+
+    def observe_correction(process):
+        if process.completion_reason == "killed":
+            correcting.set()
+        save(process)
+
+    monkeypatch.setattr(registry, "_signal_kill", signal)
+    monkeypatch.setattr(registry, "_write_checkpoint", lambda: None)
+    monkeypatch.setattr(results, "atomic_json_write", pause_arm)
+    monkeypatch.setattr(module, "save_completed_result", observe_correction)
+    with ThreadPoolExecutor(2) as pool:
+        kill = pool.submit(registry.kill_process, session.id)
+        try:
+            assert exited.wait(5)
+            arm = pool.submit(registry.arm_completion_notice, session)
+            assert correcting.wait(5)
+            assert serialized == [True]
+        finally:
+            release.set()
+            snapshot.set()
+        arm.result(timeout=5)
+        assert kill.result(timeout=5)["status"] == "killed"
+    fresh = ProcessRegistry()
+    with scoped_current_session_id("owner"):
+        restored = fresh.get(session.id)
+    assert restored is not None
+    assert restored.completion_reason == "killed"
+    assert restored.notify_on_complete
+    assert registry.completion_queue.qsize() == 1
+    assert fresh.completion_queue.empty()
 
 
 def test_owner_that_fails_mid_publish_still_releases_waiters(monkeypatch):

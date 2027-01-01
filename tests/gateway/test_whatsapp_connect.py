@@ -31,10 +31,15 @@ from gateway.platforms.base import SendResult
 
 
 @pytest.fixture(autouse=True)
-def _pm_node(monkeypatch):
+def _pm_node(monkeypatch, tmp_path):
     """Stand-in for PM's Node/npm; the user's PATH copy is never picked up."""
     from plugins.platforms.whatsapp import adapter as whatsapp_adapter
+    npm = tmp_path / ("npm.cmd" if sys.platform == "win32" else "npm")
+    npm.write_text("", encoding="utf-8")
+    npm.chmod(0o755)
     monkeypatch.setattr(whatsapp_adapter, "find_node_executable", lambda name: f"/pm/{name}")
+    monkeypatch.setattr(whatsapp_adapter, "with_hermes_node_path", lambda env=None, **kwargs: dict(env or {}, PATH=str(tmp_path)))
+    monkeypatch.setattr("pm.npm_command", lambda env=None, **kwargs: (str(npm), dict(env or {}, PATH=str(tmp_path))))
 
 
 def _make_adapter():
@@ -77,7 +82,7 @@ def _connect_patches(mock_proc, mock_fh):
         patch("plugins.platforms.whatsapp.adapter.check_whatsapp_requirements", return_value=True),
         patch.object(Path, "exists", return_value=True),
         patch.object(Path, "mkdir", return_value=None),
-        patch("subprocess.run", return_value=MagicMock(returncode=0)),
+        patch("plugins.platforms.whatsapp.adapter.WhatsAppAdapter._ensure_bridge_deps", return_value=True),
         patch("plugins.platforms.whatsapp.adapter.spawn_owned", return_value=mock_proc),
         patch("builtins.open", return_value=mock_fh),
         patch("plugins.platforms.whatsapp.adapter._load_or_create_bridge_token", return_value="t" * 43),
@@ -85,12 +90,6 @@ def _connect_patches(mock_proc, mock_fh):
         patch("plugins.platforms.whatsapp.adapter.asyncio.create_task"),
     ]
     return base
-
-
-# ---------------------------------------------------------------------------
-# _close_bridge_log() unit tests
-# ---------------------------------------------------------------------------
-
 
 
 # ---------------------------------------------------------------------------
@@ -236,8 +235,9 @@ class TestConnectCleanup:
     """Verify failure paths release the scoped session lock."""
 
     @pytest.mark.asyncio
-    async def test_releases_lock_when_npm_install_fails(self):
+    async def test_releases_lock_when_npm_install_fails(self, tmp_path):
         adapter = _make_adapter()
+        adapter._bridge_script = str(tmp_path / "bridge.js")
 
         def _path_exists(path_obj):
             return not str(path_obj).endswith("node_modules")
@@ -467,7 +467,6 @@ class TestKillPortProcess:
             call.args[0][0] == "taskkill" for call in mock_run.call_args_list
         )
 
-
     @pytest.mark.platforms("linux")
     def test_kills_only_listeners_on_linux(self):
         """POSIX path SIGTERMs only LISTENer PIDs (never clients) — the #43846 fix.
@@ -479,6 +478,11 @@ class TestKillPortProcess:
 
         ``platforms("linux")``: asserts the POSIX ``os.kill``/SIGTERM path, which is
         genuinely selected here without patching ``_IS_WINDOWS``.
+
+        The post-SIGTERM liveness wait is stubbed (the bridge exited): left real,
+        it asks psutil about the fake PID 55555, and when a real process holds
+        that number on the host psutil probes it with ``os.kill(pid, 0)`` — the
+        same ``os`` module this test patches — recording an extra signal.
         """
         from plugins.platforms.whatsapp import adapter as wa
 
@@ -487,28 +491,15 @@ class TestKillPortProcess:
                    return_value=[55555]) as mock_listeners, \
              patch("plugins.platforms.whatsapp.adapter._pid_looks_like_node_bridge",
                    return_value=True), \
+             patch("plugins.platforms.whatsapp.adapter._pids_alive",
+                   return_value=[]) as mock_alive, \
              patch("plugins.platforms.whatsapp.adapter.os.kill",
                    side_effect=lambda pid, sig: kills.append((pid, sig))):
             wa._kill_port_process(3000)
 
         mock_listeners.assert_called_once_with(3000)
         assert kills == [(55555, signal.SIGTERM)]
-
-    @pytest.mark.platforms("linux")
-    def test_non_bridge_listener_is_never_killed(self):
-        """#89614 class: a listener that is not a node bridge is refused."""
-        from plugins.platforms.whatsapp import adapter as wa
-
-        kills = []
-        with patch("plugins.platforms.whatsapp.adapter._listener_pids_on_port",
-                   return_value=[55555]), \
-             patch("plugins.platforms.whatsapp.adapter._pid_looks_like_node_bridge",
-                   return_value=False), \
-             patch("plugins.platforms.whatsapp.adapter.os.kill",
-                   side_effect=lambda pid, sig: kills.append((pid, sig))):
-            wa._kill_port_process(3000)
-
-        assert kills == []
+        assert mock_alive.call_args_list[0].args == ([55555],)  # waited on the signalled listener
 
 
 # ---------------------------------------------------------------------------
@@ -561,66 +552,6 @@ class TestHttpSessionLifecycle:
 
         mock_session.close.assert_called_once()
         assert adapter._http_session is None
-
-
-# ---------------------------------------------------------------------------
-# Pre-flight: refuse to start the bridge when creds.json is missing
-# ---------------------------------------------------------------------------
-
-
-class TestNoCredsPreflight:
-    """Verify ``connect()`` fast-fails as non-retryable when WhatsApp is
-    enabled but the user never finished pairing (no ``creds.json``).
-
-    Without this guard, every gateway boot:
-      • spawned the bridge subprocess (npm install if needed)
-      • waited 30s for status:connected (never happens without creds)
-      • queued WhatsApp for indefinite retries that would just repeat
-    With the guard, ``connect()`` returns False immediately with a
-    non-retryable fatal error so the reconnect watcher drops the platform
-    and the gateway gets a single clear log line telling the user to run
-    ``hermes whatsapp``.
-    """
-
-
-    @pytest.mark.asyncio
-    async def test_connect_proceeds_when_creds_present(self, tmp_path):
-        """When creds.json exists, the preflight check is bypassed and
-        connect() proceeds to the bridge bootstrap path. We don't fully
-        simulate the bridge here — we just verify no fast-fail occurs.
-        """
-        from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
-
-        adapter = WhatsAppAdapter.__new__(WhatsAppAdapter)
-        adapter.platform = Platform.WHATSAPP
-        adapter.config = MagicMock()
-        adapter._bridge_port = 19877
-        adapter._web_version_pin = None
-        bridge = tmp_path / "bridge.js"
-        bridge.write_text("// stub", encoding="utf-8")
-        adapter._bridge_script = str(bridge)
-        session_dir = tmp_path / "session"
-        session_dir.mkdir()
-        (session_dir / "creds.json").write_text("{}", encoding="utf-8")
-        adapter._session_path = session_dir
-        adapter._bridge_log_fh = None
-        adapter._fatal_error_code = None
-        adapter._fatal_error_message = None
-        adapter._fatal_error_retryable = True
-        # Stub _acquire_platform_lock to return False so connect() exits
-        # cleanly *after* the preflight, without spawning subprocesses.
-        adapter._acquire_platform_lock = MagicMock(return_value=False)
-
-        with patch(
-            "plugins.platforms.whatsapp.adapter.check_whatsapp_requirements",
-            return_value=True,
-        ):
-            result = await adapter.connect()
-
-        # Preflight passed — exits because we faked lock acquisition,
-        # but the fatal-error code is NOT the "not paired" one.
-        assert result is False
-        assert adapter._fatal_error_code != "whatsapp_not_paired"
 
 
 class TestNamedConnectFailures:

@@ -4,6 +4,15 @@ import argparse
 import pytest
 
 
+def test_footer_tracks_the_serving_model_across_partial_session_info():
+    from hermes_cli.gateway_chat_view import GatewayChatView
+
+    view = GatewayChatView(None, {"stored_session_id": "sid", "info": {"model": "pick"}})
+    view._dispatch_event("session.info", None, {"model": "nous/welcome"})
+    view._dispatch_event("session.info", None, {"pending": []})
+    assert view.model == "welcome"
+
+
 def test_unsupported_launch_options_fail_before_connection(monkeypatch, capsys):
     from hermes_cli import gateway_chat
     calls = []
@@ -134,11 +143,11 @@ async def test_finite_runs_create_oneshot_sessions_and_explicit_source_wins(monk
     assert await gateway_chat.run_gateway_chat(argparse.Namespace(query="q", quiet=True)) == 0
     assert created == ["oneshot", "oneshot", "tool", "cli"]
     # A finite run that has to start the gateway starts a sessions-only one (no bot, no cron ticker).
-    assert dials == [{"sessions_only": True}] * 4
+    assert dials == [{"sessions_only": True, "early": True}] * 4
     monkeypatch.setattr(gateway_chat.sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(gateway_chat.sys.stdout, "isatty", lambda: True, raising=False)
     assert await gateway_chat.run_gateway_chat(argparse.Namespace()) == 0
-    assert dials[-1] == {"sessions_only": False}, "an interactive chat keeps starting the full gateway"
+    assert dials[-1] == {"sessions_only": False, "early": True}, "an interactive chat keeps starting the full gateway"
 
 
 @pytest.mark.asyncio

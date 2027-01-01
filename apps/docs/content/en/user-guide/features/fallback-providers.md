@@ -49,9 +49,11 @@ fallback:
 | Key | Default | Effect |
 |-----|---------|--------|
 | `fallback.min_switch_reset_seconds` | `0` (off) | A rate-limited primary whose declared reset is sooner than this many seconds is not swapped for a fallback; the retry backoff waits out the window instead. |
+| `fallback.on_usage_window` | `false` (off) | A Nous usage-window plan limit (HTTP 402 `usage_window_and_credits_exhausted`) normally ends the turn, because picking another model is your call. With `true`, that 402 walks `fallback_providers` like a rate limit, and the primary is benched until the plan's reset, then used again. Useful for unattended gateway channels and cron jobs. |
 
 Gemini fallback entries accept `gemini`, `google`, `google-gemini`, and
-`google-ai-studio`. On Google's native API endpoint, all use the native Gemini
+`google-ai-studio` (provided by the official `google` plugin, which new installs
+get by default; run `hermes plugins install google` if it is missing). On Google's native API endpoint, all use the native Gemini
 client, including its `generationConfig.thinkingConfig` translation. A custom
 OpenAI-compatible base URL continues to use the compatible client instead.
 
@@ -92,7 +94,7 @@ The command exits with status 1 when any entry is not ready, so cron jobs and CI
 | Upstage Solar | `upstage` (alias `solar`) | `UPSTAGE_API_KEY` (optional: `UPSTAGE_BASE_URL`) |
 | StepFun | `stepfun` | `STEPFUN_API_KEY` (optional: `STEPFUN_BASE_URL`) |
 | Ollama Cloud | `ollama-cloud` | `OLLAMA_API_KEY` |
-| Google AI Studio | `gemini` | `GOOGLE_API_KEY` (alias: `GEMINI_API_KEY`) |
+| Google AI Studio (official `google` plugin) | `gemini` | `GOOGLE_API_KEY` (alias: `GEMINI_API_KEY`) |
 | xAI (Grok) | `xai` (alias `grok`) | `XAI_API_KEY` (optional: `XAI_BASE_URL`) |
 | xAI Grok OAuth (SuperGrok) | `xai-oauth` (alias `grok-oauth`) | `hermes model` → xAI Grok OAuth (browser login; SuperGrok subscription) |
 | AWS Bedrock | `bedrock` | Standard boto3 auth (`AWS_REGION` + `AWS_PROFILE` or `AWS_ACCESS_KEY_ID`) |
@@ -142,6 +144,8 @@ The fallback activates automatically when the primary model fails with:
 - **Not found** (HTTP 404) — immediately
 - **Invalid responses** — when the API returns malformed or empty responses repeatedly. An HTTP-200 body whose only assistant text is a router's `Connect timeout, please try again later.` with zero completion tokens counts as invalid too (streamed or not, in the main loop, the iteration-limit summary and auxiliary calls), so it is retried instead of shown as the answer. A streamed refusal (the model declining with an explanation on the refusal channel) is a terminal `content_filter` result, not an empty response, so it is surfaced rather than retried. On the native Anthropic wire a `stop_reason: refusal` arrives with an empty body; Hermes reports the reason from the response's `stop_details` (category and, when present, explanation) in the refusal message and in the log line (`native_stop_reason=… stop_details=…`).
 
+If this machine itself loses its network, switching cannot help. When a connection fails twice and none of your backups' own addresses accept a connection either, Hermes stays on the main model and [waits for the network](../configuration.mdx) (`agent.offline_wait_minutes`). A backup that does answer, such as a local model server, still takes over at once.
+
 When triggered, Hermes:
 
 1. Resolves credentials for the fallback provider (including named custom providers using `key_cmd`)
@@ -185,11 +189,11 @@ fallback_providers:
 ```yaml
 model:
   provider: openrouter
-  default: anthropic/claude-opus-4
+  default: anthropic/claude-opus-5.5
 
 fallback_providers:
   - provider: nous
-    model: nous-hermes-3
+    model: anthropic/claude-sonnet-5.5
 ```
 
 **Local model as fallback for cloud:**
@@ -358,7 +362,7 @@ When you set an explicit auxiliary provider (e.g. `auxiliary.vision.provider: gl
 
 Transient HTTP 429 rate limits (`Retry-After: ...`) are treated as request constraints, not capacity problems — they respect your explicit provider choice and do **not** trigger the fallback ladder. Only daily/monthly quota exhaustion, payment errors, and connection failures bypass the explicit-provider gate.
 
-**Auth errors (HTTP 401) on an explicit provider** walk only step 2: if you wrote `auxiliary.<task>.fallback_chain`, its entries are tried in order (and a chain entry that dies mid-request hands off to the next one); the main agent model and the auto-detection chain are never consulted, because you did not opt that task into them. Without a chain the task fails on the auth error as before. Auth is credential-wide, so chain entries on the same provider label are skipped — point the spare at a different provider (a separate `providers:` entry counts).
+**Auth errors (HTTP 401) on an explicit provider** walk only step 2: if you wrote `auxiliary.<task>.fallback_chain`, its entries are tried in order (and a chain entry that dies mid-request hands off to the next one); the main agent model and the auto-detection chain are never consulted, because you did not opt that task into them. Without a chain the task fails on the auth error as before. Auth is credential-wide, so chain entries on the same provider label are skipped unless the entry names a different account with its own `api_key` or `key_env`. A different provider (a separate `providers:` entry counts) works too.
 
 For users on `provider: auto` (no explicit aux provider), the existing auto-detection chain runs in place of steps 2–3. Its first step is already the main agent model, so `auto` users get the same outcome with zero config.
 
@@ -373,14 +377,14 @@ auxiliary:
     model: glm-4v-flash
     fallback_chain:
       - provider: openrouter
-        model: google/gemini-3-flash-preview
+        model: google/gemini-3.8-flash
       - provider: nous
-        model: anthropic/claude-sonnet-4
+        model: anthropic/claude-sonnet-5.5
 
   compression:
     provider: openrouter
     fallback_chain:
-      - provider: openai
+      - provider: openai-api
         model: gpt-4o-mini
         timeout: 240            # optional — this candidate's own deadline (seconds)
 ```

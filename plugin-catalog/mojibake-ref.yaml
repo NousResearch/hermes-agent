@@ -1,0 +1,18 @@
+name: mojibake-ref
+repo: https://github.com/olric3015/hermes-plugins
+sha: a514cc376e596f53f4de6b9212ca579204eda6ef
+subdir: mojibake-ref
+description: "@mojibake: context references that repair garbled text for the model: @mojibake:\"GÃ¼zel bir gÃ¼n\" attaches the repaired text (Güzel bir gün), the code page that garbled it (UTF-8 read as Windows-1252, with Windows-1254 named as well when it reads the bytes the same way), each changed sequence with its bytes and character name, and the usual causes, such as a CSV opened in Excel without a byte order mark or a latin1 database connection; Windows-1250 and 1251, Mac OS Roman and the Windows console code pages 437, 850 and 857 are recognized too, text garbled twice or three times is undone one layer at a time, and correct text such as CAFÉ” or Ukrainian capitals is left alone; the TUI and Desktop composer preview the repair as you type it. Disclosure — reads only the text of the reference itself, using Python's codecs and unicodedata; it never opens a file, a database or a web page; no network, no files read or written, no subprocess, no credentials read; the plugin keeps no copy of what you write, but the @mojibake: reference and the repaired text become part of the message sent to your model provider and saved in the session history; register() only adds the @mojibake: reference provider."
+maintainer: olric3015
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/olric3015/hermes-plugins/tree/main/mojibake-ref
+version: "1.0.0"
+image: https://raw.githubusercontent.com/olric3015/hermes-plugins/a514cc376e596f53f4de6b9212ca579204eda6ef/docs/mojibake-ref-card.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

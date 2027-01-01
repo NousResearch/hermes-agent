@@ -22,6 +22,8 @@ import { FAILSAFE_SCHEMA, load as loadYaml } from 'js-yaml'
 
 import { INSTALL_ORIGIN, PACKAGE_MARKER } from '../../shared/src/desktop-plugin-files'
 
+import { copyHolds, DESKTOP_TREE_MAX_BYTES } from './desktop-half-tree'
+
 export { INSTALL_ORIGIN, PACKAGE_MARKER }
 
 export const DESKTOP_PLUGINS_DIR = 'desktop-plugins'
@@ -31,7 +33,8 @@ export interface DesktopHalfMarker {
   package: string
   /** Where the half was copied from — refreshed whenever that source changes. */
   source: string
-  /** mtimeMs of the source `plugin.js` at copy time; a newer source re-copies. */
+  /** mtimeMs of the source `plugin.js` at copy time. Informational: freshness is the whole
+   *  half's content (`copyHolds`), and older writers still read this field. */
   sourceMtimeMs: number
   /** The package folder is a symlink (a dev checkout linked into `plugins/`):
    *  the copy re-syncs on ANY byte difference and the renderer watches the
@@ -44,6 +47,8 @@ export interface DesktopHalfMarker {
   catalogName?: string
   /** The package's `plugin.yaml` version when copied, so the app can say which version it runs. */
   version?: string
+  /** The agent on another machine whose updates this copy follows (`desktop-plugin-follow.ts`). */
+  follows?: string
 }
 
 /** Provenance of an installed agent package: catalog sidecar first, then the
@@ -83,7 +88,7 @@ const MANIFEST_FILES = ['plugin.yaml', 'plugin.yml', 'plugin.json'] as const
 /** The version the package's first manifest declares, spelled as written: YAML's failsafe schema keeps
  *  every scalar as text, so `version: 1.10` is `1.10`, as the agent row reads it
  *  (`declared_version` in `hermes_cli/plugins_manifest.py`). JSON is YAML, so `plugin.json` reads the same. */
-async function packageVersion(packageDir: string): Promise<Pick<DesktopHalfMarker, 'version'>> {
+export async function packageVersion(packageDir: string): Promise<Pick<DesktopHalfMarker, 'version'>> {
   for (const name of MANIFEST_FILES) {
     let text: string
 
@@ -249,7 +254,7 @@ async function migrateProfileScoped(
   return moved
 }
 
-async function readMarker(dir: string): Promise<DesktopHalfMarker | null> {
+export async function readMarker(dir: string): Promise<DesktopHalfMarker | null> {
   try {
     const raw = await fs.promises.readFile(path.join(dir, PACKAGE_MARKER), 'utf8')
     const parsed = JSON.parse(raw) as Partial<DesktopHalfMarker>
@@ -370,6 +375,38 @@ const ROOT_LAYOUT_SKIP = new Set(['.git', '__pycache__'])
 
 export const rootLayoutFilter = (src: string) => !ROOT_LAYOUT_SKIP.has(path.basename(src))
 
+/** Whether the copy at `target` stays: the same source, link mode and version as `marker`, holding the
+ *  whole half. A timestamp alone misses a `cp -p`, an archive extracted with its own mtimes or a same-tick
+ *  rewrite, and an update that changes only a stylesheet or chunk; a new version is always a new copy, so
+ *  the marker never names a version its files are not. A corrupt `sourceMtimeMs` (older writers still read
+ *  it) is repaired best-effort, so the next pass retries it instead of failing a healthy half. */
+async function keepCurrentCopy(
+  target: string,
+  existing: DesktopHalfMarker,
+  marker: DesktopHalfMarker,
+  skip: ReadonlySet<string>,
+  plain: boolean
+): Promise<boolean> {
+  if (
+    existing.source !== marker.source ||
+    Boolean(existing.linked) !== Boolean(marker.linked) ||
+    existing.version !== marker.version ||
+    !(await copyHolds(marker.source, target, skip, plain))
+  ) {
+    return false
+  }
+
+  if (typeof existing.sourceMtimeMs !== 'number') {
+    try {
+      await writeDesktopHalfMarker(target, marker)
+    } catch (error) {
+      console.warn(`[desktop-plugins] cannot repair marker of ${marker.package}: ${String(error)}`)
+    }
+  }
+
+  return true
+}
+
 /** Copy one unified package's desktop half into the app root as
  *  `<appRoot>/<packageName>/`, stamping the marker: its `desktop/` folder, or
  *  the package root (minus `ROOT_LAYOUT_SKIP`) when `plugin.js` sits at the root, as the
@@ -402,6 +439,8 @@ export async function materializeDesktopHalf(
   if (targetIsLink && !existing) {
     return null
   }
+
+  const skip: ReadonlySet<string> = rootLayout ? ROOT_LAYOUT_SKIP : new Set()
 
   const marker: DesktopHalfMarker = {
     package: packageName,
@@ -439,24 +478,8 @@ export async function materializeDesktopHalf(
       }
     }
 
-    // An installed package re-copies when its source is newer. A linked dev
-    // checkout compares bytes: mtime alone misses a `cp -p` / `git stash pop`
-    // that lands an older timestamp, and the copy would stay stale silently.
-    if (
-      existing &&
-      !targetIsLink &&
-      existing.source === sourceDir &&
-      Boolean(existing.linked) === linked &&
-      (linked ? await sameFile(path.join(target, 'plugin.js'), entry) : existing.sourceMtimeMs >= stat.mtimeMs)
-    ) {
-      // A copy made before markers named the version learns it in place, so the app can say what it runs.
-      if (existing.version === marker.version) {
-        return null
-      }
-
-      await writeDesktopHalfMarker(target, { ...existing, version: marker.version })
-
-      return target
+    if (existing && !targetIsLink && (await keepCurrentCopy(target, existing, marker, skip, !linked || rootLayout))) {
+      return null
     }
   }
 
@@ -474,9 +497,6 @@ export async function materializeDesktopHalf(
   return target
 }
 
-/** The whole published folder (the Webapp's host-side install applies the same cap); the loader reads
- *  at most a 16 MB `plugin.js` from it. */
-const DESKTOP_TREE_MAX_BYTES = 64 * 1024 * 1024
 
 /** What `publishDesktopTree` copies. `plainWithin` names the clone or installed package the tree must
  *  stay inside as plain files and folders; `null` only for a development checkout the user linked in. */
@@ -577,7 +597,7 @@ export async function publishDesktopTree(
   }
 }
 
-async function isLink(target: string): Promise<boolean> {
+export async function isLink(target: string): Promise<boolean> {
   try {
     return (await fs.promises.lstat(target)).isSymbolicLink()
   } catch {

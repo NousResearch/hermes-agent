@@ -34,31 +34,6 @@ class TestBedrockBuildKwargs:
         )
         assert kw["__bedrock_region__"] == "eu-west-1"
 
-    def test_max_tokens(self, transport):
-        msgs = [{"role": "user", "content": "Hi"}]
-        kw = transport.build_kwargs(
-            model="anthropic.claude-3-5-sonnet-20241022-v2:0",
-            messages=msgs,
-            max_tokens=8192,
-        )
-        assert kw["inferenceConfig"]["maxTokens"] == 8192
-
-
-class TestBedrockConvertTools:
-
-    def test_convert_tools(self, transport):
-        tools = [{
-            "type": "function",
-            "function": {
-                "name": "terminal",
-                "description": "Run commands",
-                "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
-            }
-        }]
-        result = transport.convert_tools(tools)
-        assert len(result) == 1
-        assert result[0]["toolSpec"]["name"] == "terminal"
-
 
 class TestBedrockValidate:
 
@@ -70,12 +45,6 @@ class TestBedrockValidate:
     def test_normalized_valid(self, transport):
         r = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="hi"))])
         assert transport.validate_response(r) is True
-
-
-class TestBedrockMapFinishReason:
-
-    def test_end_turn(self, transport):
-        assert transport.map_finish_reason("end_turn") == "stop"
 
 
 

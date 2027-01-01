@@ -7,7 +7,12 @@ import type {
   HermesApiRequest,
   HermesConnection
 } from '@/global'
-import { createServedProfiles, SERVED_SET_READ_TIMEOUT_MS, type ServedProfiles } from '@/lib/browser-served-profiles'
+import {
+  createServedProfiles,
+  rosterProfiles,
+  SERVED_SET_READ_TIMEOUT_MS,
+  type ServedProfiles
+} from '@/lib/browser-served-profiles'
 import {
   browserApi,
   BrowserApiError,
@@ -17,6 +22,7 @@ import {
   websocketUrl
 } from '@/lib/browser-transport'
 import { BACKEND_BOOT_WAIT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
+import type { ProfilesResponse } from '@/types/hermes'
 
 /**
  * This machine's saved gateway connections, browser side: the ONE list native Desktop keeps
@@ -218,13 +224,15 @@ export function createBrowserSavedConnections({
       return listInFlight
     }
 
-    const pending = api<DesktopConnectionsRegistry | null>({ path: ROUTE })
+    const pending: Promise<DesktopConnectionsRegistry> = api<DesktopConnectionsRegistry | null>({ path: ROUTE })
       .then(read => {
         if (!Array.isArray(read?.connections)) {
           throw new Error('Hermes did not return the saved connections')
         }
 
-        return publish(read)
+        // A successful mutation retired this GET. Its callers need the newer
+        // list too, not a stale snapshot that could close a saved gateway.
+        return listInFlight !== pending && snapshot ? snapshot : publish(read)
       })
       .finally(() => {
         if (listInFlight === pending) {
@@ -239,6 +247,7 @@ export function createBrowserSavedConnections({
 
   const mutated = async <T extends { registry: DesktopConnectionsRegistry }>(request: HermesApiRequest) => {
     const result = await api<T>(request)
+    listInFlight = null
     publish(result.registry)
 
     return result
@@ -341,19 +350,16 @@ export function createBrowserSavedConnections({
 
   // `background`: the roster's poll, which must not wake a sleeping Hermes Cloud machine.
   const installedProfiles = async (connectionId: string, timeoutMs: number, background = false) => {
-    const result = await browserApi<{ profiles?: { name?: string }[] }>(bootstrapFor(connectionId), {
+    const result = await browserApi<ProfilesResponse>(bootstrapFor(connectionId), {
       path: '/api/profiles',
       timeoutMs,
       ...(background ? { passive: true } : {})
     })
 
-    const names = [
-      ...new Set((result?.profiles || []).map(profile => String(profile.name || '').trim()).filter(Boolean))
-    ]
+    const profiles = rosterProfiles(result)
+    await servedFor(connectionId).refresh(profiles.names)
 
-    await servedFor(connectionId).refresh(names)
-
-    return names
+    return profiles
   }
 
   // A profile created there since the last roster read is missing from the set, or was read as
@@ -375,10 +381,10 @@ export function createBrowserSavedConnections({
   const rosterAgents = async (connectionId: string): Promise<DesktopRosterAgent[]> => {
     const row = gateway(connectionId)
     const timeoutMs = row?.kind === 'ssh' ? SSH_RELAYED_ROSTER_TIMEOUT_MS : RELAYED_ROSTER_TIMEOUT_MS
-    let names: string[]
+    let profiles: ReturnType<typeof rosterProfiles>
 
     try {
-      names = await withTimeout(
+      profiles = await withTimeout(
         installedProfiles(connectionId, timeoutMs, true),
         timeoutMs,
         `${row?.label ?? connectionId} did not answer`
@@ -396,12 +402,13 @@ export function createBrowserSavedConnections({
       throw error
     }
 
-    return names.map(profile => ({
+    return profiles.names.map(profile => ({
       connectionId,
       connectionKind: row?.kind ?? 'remote',
       connectionLabel: row?.label ?? connectionId,
       handle: profile,
       profile,
+      profileMetadata: profiles.metadata.get(profile),
       targetProfile: profile,
       // Installed there, so listed, but served by another gateway or parked.
       ...(serves(connectionId, profile) ? {} : { reachable: false as const })

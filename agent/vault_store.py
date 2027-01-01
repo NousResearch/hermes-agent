@@ -84,6 +84,10 @@ class VaultError(Exception):
     """Vault failure that is safe to surface (never contains secret values)."""
 
 
+class VaultRevisionConflict(VaultError):
+    """The item changed after the caller opened it."""
+
+
 _OTP_ALGOS = {"SHA1": "sha1", "SHA256": "sha256", "SHA512": "sha512"}
 
 
@@ -226,6 +230,7 @@ class VaultItemMeta:
     # ``origin`` is the first/primary one). Fill matching stays exact-origin against
     # this list — no wildcard or subdomain inference is ever derived from it.
     allowed_origins: tuple = ()
+    revision: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -235,6 +240,8 @@ class VaultItemMeta:
             "origin": self.origin,
             "created_at": self.created_at,
         }
+        if self.revision is not None:
+            out["revision"] = self.revision
         if self.identifier is not None:
             out["identifier"] = self.identifier
             out["identifier_type"] = self.identifier_type
@@ -326,6 +333,9 @@ class VaultStore:
             try:
                 ref = self._adopt(ref)
                 key = kc.load_key(ref)
+            except kc.KeychainNoAnswer as exc:
+                # Not a lost key: never mint a new one or print the "start over" recovery advice.
+                raise VaultError(f"The vault could not be opened: {exc}.") from exc
             except kc.KeychainUnavailable as exc:
                 key, why = None, f"the OS keychain is not reachable here: {exc}"
             else:
@@ -361,6 +371,12 @@ class VaultStore:
             ref = kc.new_ref(self._base)
             try:
                 kc.store_key(ref, key)
+            except kc.KeychainNoAnswer as exc:
+                # The write may have landed: never put the key in a file the user opted out of. The saved
+                # pointer lets a retry read that entry, or make a new one if it is not there.
+                with suppress(OSError):
+                    kc.write_ref(self._keyref_path, ref)
+                raise VaultError(f"The vault could not be created: {exc}.") from exc
             except kc.KeychainUnavailable as exc:
                 # Headless boxes (no Secret Service), and installs without the keychain extra, keep
                 # working: the key goes to the 0600 file exactly as it always has.
@@ -621,6 +637,7 @@ class VaultStore:
         label: Optional[str] = None,
         origin: Optional[str] = None,
         secret: Optional[dict[str, Any]] = None,
+        expected_revision: int | None = None,
     ) -> VaultItemMeta:
         """Edit a local item in place. ``None`` (or a secret key left out) keeps the stored value.
 
@@ -640,6 +657,10 @@ class VaultStore:
             if index is None:
                 raise VaultError(f"no vault item with id {item_id!r}")
             rec = items[index]
+            # Both new and pre-revision items start at zero until their first edit.
+            revision = rec.get("revision", 0)
+            if expected_revision is not None and revision != expected_revision:
+                raise VaultRevisionConflict("This item changed. Reopen it before saving.")
             kind = str(rec.get("kind", ""))
             merged: dict[str, Any] = dict(rec.get("secret") or {})
             if kind == "login":
@@ -659,7 +680,7 @@ class VaultStore:
                 merged,
                 rec.get("origin") if origin is None else origin,
             )
-            updated = {**rec, **fields, "updated_at": datetime.now(UTC).isoformat()}
+            updated = {**rec, **fields, "revision": revision + 1, "updated_at": datetime.now(UTC).isoformat()}
             items[index] = updated
             self._write_all(items)
         return self._meta(updated)
@@ -769,6 +790,7 @@ class VaultStore:
             label=str(rec.get("label", "")),
             origin=rec.get("origin"),
             created_at=str(rec.get("created_at", "")),
+            revision=rec.get("revision", 0),
             identifier_type=rec.get("identifier_type") if identifier else None,
             identifier=identifier or None,
             has_otp=bool((rec.get("secret") or {}).get("otp_secret")),

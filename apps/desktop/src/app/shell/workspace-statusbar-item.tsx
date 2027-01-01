@@ -5,13 +5,16 @@ import { useChangeWorkspaceItem } from '@/app/shell/hooks/use-change-workspace'
 import type { StatusbarItem, StatusbarMenuItem } from '@/app/shell/statusbar-controls'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
+import { shouldOfferLocalReveal } from '@/lib/desktop-fs'
 import { displayPath, pathLeaf } from '@/lib/display-path'
 import { FolderOpen } from '@/lib/icons'
 import { isSamePath } from '@/lib/path-compare'
 import { copyFilePath, revealFile } from '@/store/file-actions'
 import { revealFileInTree } from '@/store/layout'
+import { withoutArchivedProjects } from '@/store/project-cwd-match'
 import {
   $projectTree,
+  getProjectTreeConnectionId,
   projectIdForCwd,
   projectNameForCwd,
   projectRootCwd,
@@ -21,14 +24,16 @@ import {
   setActiveProject
 } from '@/store/projects'
 import { $gatewayState } from '@/store/session'
+import { $focusedGroupWorkspace, $groupChatInFront } from '@/store/workspace-focus'
 
-const MAX_PICKABLE_PROJECTS = 8
+// Projects listed in the menu itself, in tree order; the rest sit under More projects.
+const MAX_LISTED_PROJECTS = 8
 
 interface WorkspaceStatusbarItemOptions {
   busy: boolean
   changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void>
   currentCwd: string
-  focusedRowConnectionId: string
+  focusedOnOtherGateway: boolean
   focusedRuntimeId: null | string
   focusedWorkspaceRemote: boolean
   offerLocalReveal: boolean
@@ -56,10 +61,10 @@ function markSectionStart(items: readonly StatusbarMenuItem[]): StatusbarMenuIte
  * Home session from one menu.
  */
 export function useWorkspaceStatusbarItem({
-  busy,
+  busy: sessionBusy,
   changeSessionCwd,
-  currentCwd,
-  focusedRowConnectionId,
+  currentCwd: sessionCwd,
+  focusedOnOtherGateway,
   focusedRuntimeId,
   focusedWorkspaceRemote,
   offerLocalReveal,
@@ -68,31 +73,45 @@ export function useWorkspaceStatusbarItem({
   const { t } = useI18n()
   const copy = t.shell.statusbar
   const fileMenu = t.fileMenu
-  const homeLabel = t.sidebar.projects.home
   const projectTree = useStore($projectTree)
+  const groupChatInFront = useStore($groupChatInFront)
+  const room = useStore($focusedGroupWorkspace)
+  // Everything the menu shows and changes is the group chat's own while one is in front, never the
+  // private chat's behind it (#175841). No room folder yet (loading, an older gateway): locked.
+  const currentCwd = groupChatInFront ? (room?.cwd ?? '') : sessionCwd
+  const busy = groupChatInFront ? (room?.busy ?? true) : sessionBusy
+  const homeLabel = groupChatInFront ? t.sidebar.noWorkspace : t.sidebar.projects.home
 
   const isHome = !currentCwd
-  const projectName = isHome ? '' : projectNameForCwd(currentCwd)
-  const activeProjectId = isHome ? null : projectIdForCwd(currentCwd)
+  const projectName = isHome || groupChatInFront ? '' : projectNameForCwd(currentCwd)
+  const activeProjectId = isHome || groupChatInFront ? null : projectIdForCwd(currentCwd)
 
   const targetId = primaryFocused ? undefined : focusedRuntimeId || null
-  const canChangeWorkspace = targetId !== null && !focusedRowConnectionId
+  const canChangeWorkspace = groupChatInFront ? Boolean(room) : targetId !== null && !focusedOnOtherGateway
+  const localReveal = room ? shouldOfferLocalReveal(room.connectionId) : !focusedWorkspaceRemote && offerLocalReveal
 
   const changeWorkspaceItem = useChangeWorkspaceItem(changeSessionCwd, currentCwd, busy, {
-    focusedRowConnectionId,
+    focusedOnOtherGateway,
     focusedRuntimeId,
-    primaryFocused
+    groupChatInFront,
+    primaryFocused,
+    room
   })
 
-  const pickableProjects = useMemo(
-    () =>
-      projectTree
-        .filter(project => !project.isNoProject)
-        .map(project => ({ cwd: projectRootCwd(project), project }))
-        .filter(entry => Boolean(entry.cwd))
-        .slice(0, MAX_PICKABLE_PROJECTS),
-    [projectTree]
-  )
+  const pickableProjects = useMemo(() => {
+    // A group chat can pick from its own machine's and agent's projects only.
+    const onMachine = projectTree.filter(
+      project => !room || (project.connectionId || getProjectTreeConnectionId() || 'local') === room.connectionId
+    )
+    const offered = onMachine.filter(
+      project => !project.isNoProject && (!room || !project.profile || project.profile === room.profile)
+    )
+
+    // An archived project's folder goes, except the one the chat in front (group chat too) works in.
+    return withoutArchivedProjects(offered, currentCwd, onMachine)
+      .map(project => ({ cwd: projectRootCwd(project), project }))
+      .filter(entry => Boolean(entry.cwd))
+  }, [currentCwd, projectTree, room])
 
   const handleMenuOpenChange = useCallback((open: boolean) => {
     if (open && $gatewayState.get() === 'open' && $projectTree.get().length === 0) {
@@ -106,35 +125,71 @@ export function useWorkspaceStatusbarItem({
       disabled: busy,
       icon: <Codicon name="home" size="0.875rem" />,
       id: 'workspace-home',
-      label: homeLabel,
-      onSelect: isHome ? undefined : () => requestStartHomeSession({ openTab: true })
+      label: room ? t.settings.resetToDefaults : homeLabel,
+      onSelect: isHome
+        ? undefined
+        : () => {
+            if (room) {
+              void room.change('')
+            } else {
+              requestStartHomeSession({ openTab: true })
+            }
+          }
     }
 
+    const projectItem = ({ cwd: projectCwd, project }: (typeof pickableProjects)[number]): StatusbarMenuItem => {
+      // A worktree or subfolder chat belongs to the project without
+      // sitting at its root, so picking the project still moves it.
+      const atProjectRoot = !isHome && isSamePath(projectCwd, currentCwd)
+
+      return {
+        checked: room ? atProjectRoot : !isHome && project.id === activeProjectId,
+        disabled: busy,
+        icon: <FolderOpen className="size-3.5" />,
+        id: `workspace-project:${project.id}`,
+        label: project.label,
+        onSelect: atProjectRoot
+          ? undefined
+          : () => {
+              if (room) {
+                void room.change(projectCwd)
+
+                return
+              }
+
+              if (!project.isAuto) {
+                void setActiveProject(project.id).catch(() => undefined)
+              }
+
+              void changeSessionCwd(projectCwd, targetId ?? undefined)
+            },
+        title: displayPath(projectCwd)
+      }
+    }
+
+    // The chat's own project is always listed, with its checkmark, even past the first eight.
+    const listed = pickableProjects.filter(
+      ({ cwd, project }, i) =>
+        i < MAX_LISTED_PROJECTS || (!isHome && (room ? isSamePath(cwd, currentCwd) : project.id === activeProjectId))
+    )
+
+    const more = pickableProjects.filter(entry => !listed.includes(entry))
+
     const projectItems: StatusbarMenuItem[] = canChangeWorkspace
-      ? pickableProjects.map(({ cwd: projectCwd, project }) => {
-          const isCurrent = !isHome && project.id === activeProjectId
-          // A worktree or subfolder chat belongs to the project without
-          // sitting at its root, so picking the project still moves it.
-          const atProjectRoot = !isHome && isSamePath(projectCwd, currentCwd)
-
-          return {
-            checked: isCurrent,
-            disabled: busy,
-            icon: <FolderOpen className="size-3.5" />,
-            id: `workspace-project:${project.id}`,
-            label: project.label,
-            onSelect: atProjectRoot
-              ? undefined
-              : () => {
-                  if (!project.isAuto) {
-                    void setActiveProject(project.id).catch(() => undefined)
-                  }
-
-                  void changeSessionCwd(projectCwd, targetId ?? undefined)
-                },
-            title: displayPath(projectCwd)
-          }
-        })
+      ? [
+          ...listed.map(projectItem),
+          ...(more.length
+            ? [
+                {
+                  disabled: busy,
+                  icon: <FolderOpen className="size-3.5" />,
+                  id: 'workspace-more-projects',
+                  label: copy.moreProjects,
+                  submenu: more.map(projectItem)
+                }
+              ]
+            : [])
+        ]
       : []
 
     const pathActions: StatusbarMenuItem[] = isHome
@@ -150,7 +205,7 @@ export function useWorkspaceStatusbarItem({
           // The OS file manager needs the local filesystem; a remote backend's
           // workspace is not on this computer, and a row tagged with another
           // gateway is never local either.
-          ...(focusedWorkspaceRemote || !offerLocalReveal
+          ...(!localReveal
             ? []
             : [
                 {
@@ -160,12 +215,16 @@ export function useWorkspaceStatusbarItem({
                   title: displayPath(currentCwd)
                 }
               ]),
-          {
-            id: 'reveal-workspace-sidebar',
-            label: fileMenu.revealInSidebar,
-            onSelect: () => revealFileInTree(currentCwd),
-            title: displayPath(currentCwd)
-          }
+          ...(!groupChatInFront
+            ? [
+                {
+                  id: 'reveal-workspace-sidebar',
+                  label: fileMenu.revealInSidebar,
+                  onSelect: () => revealFileInTree(currentCwd),
+                  title: displayPath(currentCwd)
+                }
+              ]
+            : [])
         ]
 
     return {
@@ -173,7 +232,13 @@ export function useWorkspaceStatusbarItem({
       id: 'workspace-cwd',
       // Prefer the named project; fall back to the cwd leaf, or Home when folderless.
       label: isHome ? homeLabel : projectName || pathLeaf(currentCwd),
-      menuItems: [homeItem, ...projectItems, ...markSectionStart(pathActions)],
+      menuItems: groupChatInFront
+        ? [
+            changeWorkspaceItem,
+            ...projectItems,
+            ...(isHome ? [] : markSectionStart([...pathActions.slice(1), homeItem]))
+          ]
+        : [homeItem, ...projectItems, ...markSectionStart(pathActions)],
       onMenuOpenChange: handleMenuOpenChange,
       title: isHome ? homeLabel : displayPath(currentCwd),
       toggleLabel: copy.toggleWorkspace,
@@ -185,18 +250,21 @@ export function useWorkspaceStatusbarItem({
     canChangeWorkspace,
     changeSessionCwd,
     changeWorkspaceItem,
+    copy.moreProjects,
     copy.toggleWorkspace,
     currentCwd,
     fileMenu.copyPath,
     fileMenu.revealFileManager,
     fileMenu.revealInSidebar,
-    focusedWorkspaceRemote,
+    groupChatInFront,
     handleMenuOpenChange,
     homeLabel,
     isHome,
-    offerLocalReveal,
+    localReveal,
     pickableProjects,
     projectName,
+    room,
+    t.settings.resetToDefaults,
     targetId
   ])
 }

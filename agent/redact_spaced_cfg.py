@@ -11,6 +11,8 @@ attribute path). INI ``password = hunter2`` (short, unquoted, identifier-shaped)
 import functools
 import re
 
+from agent.redaction.shell_assignment import keeps_spaced_assignment, quoted_mask, sub_kept
+
 _SPACED_EQ_RE = re.compile(r"[ \t]=|=[ \t]")
 _SPACED_SEP = r"(?:[ \t]++=(?![=>~])[ \t]*+|=(?![=>~])[ \t]++)"
 _QUOTED = r"(?P<q>['\"])(?P<qv>(?:\\.|(?!(?P=q))[^\\\n])++)(?P=q)(?=[ \t]*+(?:[;,#]|//|\r?$))"
@@ -85,8 +87,9 @@ def _quoted_value_is_secret(key: str, value: str) -> bool:
         not any(c.isspace() for c in value) and _looks_like_opaque_credential(value))
 
 
-def redact_spaced_cfg_assignments(text: str, mask) -> str:
-    """Mask config secrets written ``key = value``; the adjacent ``key=value`` form is not matched."""
+def redact_spaced_cfg_assignments(text: str, mask, *, command: bool = False) -> str:
+    """Mask config secrets written ``key = value``; the adjacent ``key=value`` form is not matched.
+    In a command line, an unquoted ``key= value`` is an empty assignment, so its words are the program."""
     from agent.redact import _should_redact_assignment
 
     def _sub(m: "re.Match[str]", dotted: bool) -> str:
@@ -104,5 +107,13 @@ def redact_spaced_cfg_assignments(text: str, mask) -> str:
     if not _SPACED_EQ_RE.search(text):  # the common case: nothing spaced around ``=`` to look at
         return text
     dotted, anchored = _patterns()
-    text = dotted.sub(lambda m: _sub(m, True), text)
-    return anchored.sub(lambda m: _sub(m, False), text)
+    if not command:
+        text = dotted.sub(lambda m: _sub(m, True), text)
+        return anchored.sub(lambda m: _sub(m, False), text)
+    quoted_positions = quoted_mask(text)
+    dotted_text = sub_kept(dotted, text, lambda m: _sub(m, True),
+                           lambda m: keeps_spaced_assignment(m, quoted_positions))
+    if dotted_text != text:  # the pass changed the text: the quote mask no longer lines up
+        quoted_positions = quoted_mask(dotted_text)
+    return sub_kept(anchored, dotted_text, lambda m: _sub(m, False),
+                    lambda m: keeps_spaced_assignment(m, quoted_positions))

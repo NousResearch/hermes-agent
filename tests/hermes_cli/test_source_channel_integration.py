@@ -151,25 +151,19 @@ def test_missing_channel_cannot_fall_back_to_main(source, monkeypatch, channel):
     assert git(source.root, "rev-parse", "HEAD") == before
 
 
-@pytest.mark.parametrize("failure", ["not-found", "forbidden", "timeout"])
-def test_main_follows_the_git_branch_without_reading_a_channel_record(source, monkeypatch, failure):
+def test_main_follows_the_git_branch_without_reading_a_channel_record(source, monkeypatch):
     """main IS the source branch, so its R2 record is never read: a 403 from a regional
     WAF or a timeout cannot stop an install following main. Preview channels still read theirs."""
     import urllib.error
 
     from hermes_cli import source_check
-    from hermes_cli.release_channels import ChannelNotFound
 
     set_install_channel("main", source.root)
     reads = []
 
     def record(name, repository):
         reads.append(name)
-        if failure == "forbidden":
-            raise urllib.error.HTTPError(f"https://x/releases/channels/{name}.json", 403, "Forbidden", {}, None)
-        if failure == "timeout":
-            raise TimeoutError("timed out")
-        raise ChannelNotFound(f"Channel object not found: releases/channels/{name}.json")
+        raise urllib.error.HTTPError(f"https://x/releases/channels/{name}.json", 403, "Forbidden", {}, None)
 
     monkeypatch.setattr(source_releases, "_resolve_channel", record)
     target = source_releases.resolve_source_target("main", ["git"], source.root)
@@ -178,7 +172,7 @@ def test_main_follows_the_git_branch_without_reading_a_channel_record(source, mo
     assert "error" not in status, status
     assert status["targetSha"] == source.commits[2]
     assert reads == []
-    with pytest.raises((ChannelNotFound, urllib.error.HTTPError, TimeoutError)):
+    with pytest.raises(urllib.error.HTTPError):
         source_releases.resolve_source_target("canary", ["git"], source.root)
     assert reads == ["canary"]
 

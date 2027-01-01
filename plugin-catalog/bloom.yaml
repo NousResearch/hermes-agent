@@ -1,0 +1,32 @@
+name: bloom
+title: Bloom
+repo: https://github.com/jmoskaliuk/hermes-bloom
+sha: f22ad863cb85bc25a6ce17d54a7085fdcfcd4442
+description: >-
+  Create and edit accessible e-learning courses in Bloom by eLeDia (bloom.eledia.ai): concept and
+  learning objectives, slides, images, design, review comments, quality check and export as SCORM
+  1.2, SCORM 2004, cmi5, xAPI or HTML, through Bloom's official hosted MCP server (Streamable HTTP,
+  OAuth 2.1 with PKCE and a Client ID Metadata Document) plus a workflow skill. Portable Agent
+  Plugins v1 package (plugin.json + mcp.json + skills/), no plugin code. Requires a Bloom account
+  (free plan available); sign in once with hermes mcp login bloom. Disclosure: hosted-only
+  connector; every tool call goes to bloom.eledia.ai as the signed-in user within their
+  organisation and role, and course content read or written reaches the user's model provider.
+  Write-capable tools create and change projects, slides, images, design, comments and check
+  dates; the package marks the server untrusted, so Hermes asks before each of them. Every change
+  is saved as a version in Bloom and can be undone. Hermes stores and refreshes the OAuth tokens;
+  the plugin stores no credentials and sends no telemetry. The tool list comes from Bloom's server
+  at run time, so the pinned commit doesn't cover it.
+maintainer: eLeDia365 GmbH
+tier: community
+category: tools
+requires_hermes: ">=1.0.7"
+docs_url: https://github.com/jmoskaliuk/hermes-bloom#readme
+version: "1.0.0"
+platforms: []
+known_issues:
+  - "Sign in once after installing: hermes mcp login bloom (opens Bloom in the browser; finish within 5 minutes)."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

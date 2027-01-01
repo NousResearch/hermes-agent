@@ -21,7 +21,7 @@ Box manages cloud files, sharing, search, and metadata.
 | License | MIT |
 | Platforms | linux, macos, windows |
 | Tags | `Box`, `Productivity`, `Cloud Storage`, `Collaboration`, `Metadata`, `Content Extraction`, `CLI`, `SDK` |
-| Related skills | [`google-workspace`](../../bundled/productivity/productivity-google-workspace.md) |
+| Related skills | [`google-workspace`](../../optional/productivity/productivity-google-workspace.md) |
 
 ## Reference: full SKILL.md
 

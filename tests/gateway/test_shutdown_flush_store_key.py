@@ -135,3 +135,41 @@ async def test_failed_slot_key_lookup_keeps_the_spool_instead_of_falling_back(ho
 
     monkeypatch.setattr(boot, "peek_session_id", peek)
     assert _next_boot(home, ADAPTER_KEY) == (1, ["queued while busy"])
+
+
+@pytest.mark.asyncio
+async def test_failed_durable_row_lookup_keeps_the_spool_instead_of_falling_back(home, monkeypatch):
+    """With the slot key pruned from the routing map, an error reading its durable row is not a miss either."""
+    _runner, adapter, _store = _wire(home, ADAPTER_KEY)
+    adapter._pending_messages[ADAPTER_KEY] = _event("queued while busy")
+    await adapter.cancel_background_tasks()
+
+    boot = _boot_store(home, ADAPTER_KEY)
+    now = datetime.now()
+    del boot._entries[ADAPTER_KEY]  # pruned: only the slot key's durable row still names sid-900
+    boot._entries[STORE_KEY] = SessionEntry(
+        session_key=STORE_KEY, session_id="sid-other", created_at=now, updated_at=now,
+        origin=make_restart_source(chat_id="900", chat_type="group", thread_id="900"),
+        platform=Platform.TELEGRAM, chat_type="group",
+    )
+    db = boot._persistence_for_key(STORE_KEY)
+    seed_session(db, "sid-other", "telegram", session_key=STORE_KEY)
+    slot_store = boot._persistence_for_key(ADAPTER_KEY)
+    assert slot_store is not None
+    routing = slot_store.routing
+    latest = routing.latest_session_for_peer
+
+    def flaky_latest(**kwargs):
+        if kwargs.get("session_key") == ADAPTER_KEY:
+            raise sqlite3.OperationalError("database is locked")
+        return latest(**kwargs)
+
+    monkeypatch.setattr(routing, "latest_session_for_peer", flaky_latest)
+    assert recover_gateway_pending(SimpleNamespace(config=boot.config, session_store=boot)) == 0
+    assert transcript_rows(db, "sid-other") == []
+    assert len(list(home.glob("pending_messages/*.json"))) == 1
+
+    monkeypatch.setattr(routing, "latest_session_for_peer", latest)
+    assert recover_gateway_pending(SimpleNamespace(config=boot.config, session_store=boot)) == 1
+    assert [m["content"] for m in transcript_rows(db, "sid-900")] == ["queued while busy"]
+    assert transcript_rows(db, "sid-other") == []

@@ -783,10 +783,7 @@
    lands at 4.1:1 on the dark field and 3.4:1 on the light one, under AA. Take the hint ink whole
    (the same rung the placeholder uses) so the glyph clears AA in both modes: 7.0:1 dark, 6.9:1
    light. */
-:root[data-shell='portal']
-  [data-slot='settings-page-search']
-  [data-slot='search-field'][data-variant='box']
-  > svg {
+:root[data-shell='portal'] [data-slot='settings-page-search'] [data-slot='search-field'][data-variant='box'] > svg {
   color: var(--portal-text-tertiary);
 }
 
@@ -795,18 +792,45 @@
   font-size: var(--portal-type-micro-size);
 }
 
-/* Give overflowing page surfaces (Agent Overview/Settings, Settings, Capabilities, Routines,
-   Library) a quiet resting scrollbar cue; sidebar keeps its fade indicator. */
-:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) ::-webkit-scrollbar-thumb {
-  background: var(--portal-stroke-divider);
+/* Give overflowing page surfaces (Settings, Agent Overview/Settings, Capabilities, Routines,
+   Library) resting-contrast scrollbar colors via standard scrollbar-color so Chromium keeps thumb
+   dragging on the compositor thread instead of RepaintsOnScroll. Width stays `thin` from styles.css
+   so explicit `scrollbar-width: none` tracks inside page surfaces remain hidden. */
+:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) * {
+  scrollbar-color: var(--portal-stroke-control) transparent;
 }
 
-:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) :hover::-webkit-scrollbar-thumb {
-  background: var(--portal-stroke-control);
+:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) *:hover {
+  scrollbar-color: var(--ui-text-quaternary) transparent;
 }
 
-:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) ::-webkit-scrollbar-thumb:hover {
-  background: var(--ui-text-tertiary);
+/* Under self-drawn caption controls (Windows/Linux/WSLg), standard scrollbars have no
+   ::-webkit-scrollbar-track block margin, so push full-height desktop overlay page scrollers down
+   past the fixed 48px - □ × cluster and collapse --portal-page-top / --portal-page-top-breadcrumb
+   inside them so titles stay at the same y without moving compact (<640px) or tiled layouts. */
+@media (min-width: 640px) {
+  :root[data-shell='portal'][data-window-controls-end]
+    [data-overlay-surface][data-page-surface]:not([data-in-tile])
+    :is(.agent-page-scroll, .agent-directory-scroll, .page-stage[data-scrolls], .page-scroll) {
+    margin-block-start: var(--portal-chat-bar-height);
+  }
+
+  /* A detail page's breadcrumb moves up into that 48px band, where it sat before the scroller moved
+     down, so the H1 keeps the list pages' y. `fixed` is what leaves the scroller's clip while the
+     scroller stays the page hero's containing block (page-hero.css); the auto inline offsets keep it on
+     the H1's edge. The column starts in the window's leading half, so half the window less the - □ ×
+     cluster never reaches the buttons. RTL starts under them, so its breadcrumb stays in the flow. */
+  :root[data-shell='portal'][data-window-controls-end]:not([dir='rtl'])
+    [data-overlay-surface][data-page-surface]:not([data-in-tile])
+    :is(.agent-page-scroll, .page-stage[data-scrolls])
+    .portal-page-breadcrumb {
+    position: fixed;
+    inset-block-start: calc(
+      var(--portal-workspace-inset-top) + 1px + var(--portal-chat-bar-height) - var(--portal-breadcrumb-line) -
+        var(--portal-breadcrumb-gap)
+    );
+    max-inline-size: calc(50vw - var(--window-controls-right, 0px));
+  }
 }
 
 /* ── Touch (DESIGN.md › Responsive) ───────────────────────────────────────────
@@ -829,6 +853,18 @@
   html[data-hermes-desktop-host='browser'][data-shell='portal']
     :is(button, a)[data-size^='icon'][data-variant]:not([data-variant='grip']) {
     min-width: var(--portal-touch-target);
+  }
+
+  /* What lines up with a grown button grows with it: the place a row keeps free for its missing menu
+     button, and a key's field, which holds its eye button. */
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] [data-slot='row-menu-space'] {
+    min-width: var(--portal-touch-target);
+  }
+
+  /* The id step again: a page's and a card's own field height is the longer chain. */
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] :is(#root, body > :not(#root)) [data-key-field] {
+    --key-field-eye-room: calc(var(--portal-touch-target) + 0.5rem);
+    min-height: var(--portal-touch-target);
   }
 
   /* Pages carry many bespoke buttons (tabs, segments, filters, table titles, header plates): on touch

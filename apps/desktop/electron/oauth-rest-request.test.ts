@@ -6,6 +6,7 @@ import { httpStatusError } from './api-transport'
 import { isGatewayAuthRejection } from './connection-config'
 import { NativeAuthChangedError } from './native-access-token'
 import {
+  asUserWake,
   canShowInteractiveOauthLogin,
   mintGatewayWsTicket,
   mintGatewayWsTicketWithRetries,
@@ -340,11 +341,44 @@ test('a waking ticket mint waits the shared cold-start budget once; others keep 
       timeouts.push(options.timeoutMs)
 
       return { ticket: 't' }
-    }
+    },
+    isCloudAgentUrl: (baseUrl: string) => baseUrl === 'https://gw.test'
   }
 
   await mintGatewayWsTicketWithRetries('https://gw.test', deps, {}, {}, true)
   await mintGatewayWsTicketWithRetries('https://gw.test', deps)
 
   expect(timeouts).toEqual([CLOUD_WAKE_TIMEOUT_MS, 8_000])
+})
+
+// `wake` marks every user open, not a Cloud machine: a hand-added OAuth gateway's open keeps the
+// transient retries, inside the explicit flag and the asUserWake scope alike.
+test('a user open of an ordinary gateway retries a transient ticket failure', async () => {
+  for (const open of [
+    (run: (wake: boolean) => Promise<string>) => run(true),
+    (run: (wake: boolean) => Promise<string>) => asUserWake(true, () => run(false))
+  ]) {
+    const timeouts: number[] = []
+    const deps = {
+      ensureNativeAccessToken: async () => null,
+      fetchJson: async () => ({}),
+      fetchJsonViaOauthSession: async (_url: string, options: { timeoutMs: number }) => {
+        timeouts.push(options.timeoutMs)
+
+        if (timeouts.length === 1) {
+          throw httpStatusError(503, 'starting')
+        }
+
+        return { ticket: 't' }
+      },
+      isCloudAgentUrl: () => false
+    }
+
+    const sleep = async () => undefined
+
+    await expect(
+      open(wake => mintGatewayWsTicketWithRetries('https://box.example.test', deps, {}, { sleep }, wake))
+    ).resolves.toBe('t')
+    expect(timeouts).toEqual([8_000, 8_000])
+  }
 })

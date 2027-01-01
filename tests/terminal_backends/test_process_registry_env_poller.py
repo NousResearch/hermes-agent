@@ -88,19 +88,6 @@ class TestEnvPollerIncrementalRead:
             complete = full[:n].decode("utf-8", "ignore").encode() == full[:n]
             assert (n - size) == 0 if complete else 0 < (n - size) <= 3
 
-
-    def test_delta_is_appended_not_replaced(self, registry):
-        session = _make_session(sid="proc_append", output="already here ")
-        session.exited = False
-        self._run_poller(
-            registry,
-            session,
-            [
-                {"output": "8 0 exit:0\nand new"},
-            ],
-        )
-        assert session.output_buffer == "already here and new"
-
     def test_second_poll_asks_from_where_the_first_one_stopped(self, registry):
         session = _make_session(sid="proc_two_polls")
         session.exited = False

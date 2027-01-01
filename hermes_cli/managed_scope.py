@@ -24,6 +24,7 @@ from hermes_cli.stale_modules import drop_stale_root_modules
 drop_stale_root_modules()
 
 from utils import fast_safe_load, file_cache_version, file_signature  # file_signature: bound for the bridge above
+from hermes_cli.config_read_errors import _yaml_error_location
 from hermes_cli.profile_env import load_env_file
 from hermes_platform.host.facts import os_family
 
@@ -43,12 +44,23 @@ _CACHE_LOCK = threading.Lock()
 # path_key -> (*file_cache_version, parsed)
 _CONFIG_CACHE: dict[str, tuple] = {}
 _ENV_CACHE: dict[str, tuple] = {}
+# path_key -> the newest non-empty mapping config.yaml parsed to; a malformed file never replaces it
+_LAST_GOOD_CONFIG: dict[str, dict] = {}
+_CONFIG_PARSE_LOCK = threading.Lock()  # one read+parse at a time: a slow older read must not be recorded last
 
 
 def _under_pytest() -> bool:
     """True inside the test suite: ignore the system ``/etc/hermes`` so a real managed scope on a
     dev/CI box can't leak policy into the suite. An explicit ``HERMES_MANAGED_DIR`` still wins."""
     return "PYTEST_CURRENT_TEST" in os.environ
+
+
+def configured_managed_dir() -> Optional[Path]:
+    """Where the managed scope is configured to live, present or not; None when it has no location."""
+    override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
+    if override:
+        return Path(override)
+    return None if _under_pytest() else _DEFAULT_MANAGED_DIR
 
 
 def get_managed_dir() -> Optional[Path]:
@@ -59,22 +71,15 @@ def get_managed_dir() -> Optional[Path]:
     (``default_managed_dir``: none on Windows). A missing directory resolves to None — the common
     case, so it must be cheap + side-effect-free.
     """
-    override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
-    if override:
-        p = Path(override)
-    elif _under_pytest() or _DEFAULT_MANAGED_DIR is None:
-        return None
-    else:
-        p = _DEFAULT_MANAGED_DIR
-    return p if p.is_dir() else None
+    p = configured_managed_dir()
+    return p if p is not None and p.is_dir() else None
 
 
 def _raise_if_managed_dir_unreadable() -> None:
     """For strict loads that found no scope: ``Path.is_dir`` also says False when the stat fails,
     which must not read as "no managed scope"."""
-    override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
-    path = Path(override) if override else _DEFAULT_MANAGED_DIR
-    if path is None or (not override and _under_pytest()):
+    path = configured_managed_dir()
+    if path is None:
         return
     try:
         path.stat()
@@ -86,6 +91,7 @@ def invalidate_managed_cache() -> None:
     """Drop cached managed config/env. For tests and post-edit reloads."""
     with _CACHE_LOCK:
         _CONFIG_CACHE.clear()
+        _LAST_GOOD_CONFIG.clear()
         _ENV_CACHE.clear()
 
 
@@ -94,8 +100,9 @@ def _cached_read(path: Path, cache: dict[str, tuple], parse, *, strict: bool = F
 
     ``None`` when the file is absent or fails to parse (fail-open). A parse failure is logged
     LOUDLY — the admin needs to know their policy isn't applied — but never raises, so a malformed
-    managed file can't brick startup. *strict* re-raises read/parse failures (only a missing file is
-    absent) for a security gate that must fail closed instead.
+    managed file can't brick startup. *strict* raises on read/parse failures (only a missing file is
+    absent) for a security gate that must fail closed instead: an ``OSError`` as is, anything else as
+    a ``ValueError`` without the file's text, because callers log it with its traceback.
     """
     try:
         st = path.stat()
@@ -107,23 +114,37 @@ def _cached_read(path: Path, cache: dict[str, tuple], parse, *, strict: bool = F
         return None
     key = file_cache_version(path, st)
     path_key = str(path)
+    from hermes_cli.config_backend import versioned_cache_value
+
     with _CACHE_LOCK:
-        hit = cache.get(path_key)
-        if hit is not None and hit[:len(key)] == key:
-            return copy.deepcopy(hit[len(key)])
+        cached = versioned_cache_value(cache, path_key, key)
+        if cached is not None:
+            return copy.deepcopy(cached)
     try:
         parsed = parse(path)
     except Exception as exc:
         if strict:
-            raise
+            if isinstance(exc, OSError):
+                raise
+            raise ValueError(f"managed {path.name}: {_describe_parse_error(exc)}") from None
         logger.warning(
             "managed scope: failed to parse %s: %s — IGNORING this managed file. "
             "Admin policy from this file is NOT being applied. Fix and restart.",
-            path, exc)
+            path, _describe_parse_error(exc))
         return None
     with _CACHE_LOCK:
         cache[path_key] = (*key, copy.deepcopy(parsed))
     return parsed
+
+
+def _describe_parse_error(exc: Exception) -> str:
+    """Error class and line, never the text: YAML errors quote the offending source line and
+    values (duplicate keys, ``!!int``/``!!timestamp`` scalars), and managed files hold org secrets.
+    ``OSError`` messages are kept as is: they name the path and errno, not file contents."""
+    if isinstance(exc, OSError):
+        return str(exc)
+    where = _yaml_error_location(exc)
+    return f"{type(exc).__name__} at {where}" if where else type(exc).__name__
 
 
 def _load_managed_file(name: str, cache: dict[str, tuple], parse, *, strict: bool = False) -> dict:
@@ -151,8 +172,23 @@ def load_managed_config(*, strict: bool = False) -> dict:
     return _load_managed_file("config.yaml", _CONFIG_CACHE, _parse_managed_config, strict=strict)
 
 
+def last_good_managed_config() -> dict:
+    """The last managed config.yaml with content this process parsed, {} when there was none. For a
+    caller that must keep honouring what a running Hermes loaded after the file or its directory
+    went away or went bad."""
+    managed_dir = configured_managed_dir()
+    if managed_dir is None:
+        return {}
+    with _CACHE_LOCK:
+        return copy.deepcopy(_LAST_GOOD_CONFIG.get(str(managed_dir / "config.yaml"), {}))
+
+
 def _parse_managed_config(path: Path):
-    doc = fast_safe_load(path.read_text(encoding="utf-8-sig"))
+    with _CONFIG_PARSE_LOCK:
+        doc = fast_safe_load(path.read_text(encoding="utf-8-sig"))
+        if doc and isinstance(doc, dict):
+            with _CACHE_LOCK:
+                _LAST_GOOD_CONFIG[str(path)] = copy.deepcopy(doc)
     return {} if doc is None else doc  # an empty file is an empty layer; `[]` or `false` is malformed
 
 
@@ -178,7 +214,7 @@ def promote_bare_models(config: dict, managed: dict) -> tuple[dict, dict]:
     return config, managed
 
 
-def apply_managed_overlay(config: dict, *, strict: bool = False) -> dict:
+def apply_managed_overlay(config: dict, *, strict: bool = False, expand: bool = True) -> dict:
     """Overlay administrator-pinned config values on top of an already-built dict.
 
     ``${VAR}`` refs in the managed config expand against the PROCESS env only, so a user cannot
@@ -186,16 +222,17 @@ def apply_managed_overlay(config: dict, *, strict: bool = False) -> dict:
     to ``model.default`` so it can't clobber the dict shape callers expect; managed values
     deep-merge ON TOP per leaf while sibling keys stay user-controlled. Returns ``config`` unchanged
     when no scope is present; an error also returns it unchanged, or raises under *strict*.
-    Otherwise returns a merged copy.
+    Otherwise returns a merged copy. Use ``expand=False`` only for provenance reads
+    that must retain the original templates in both layers.
     """
     try:
         managed = load_managed_config(strict=strict)
         if not managed:
             return config
         # Imported lazily to avoid an import cycle (config imports managed_scope).
-        from hermes_cli.config import _deep_merge, _expand_env_vars, _normalize_root_model_keys
-        managed_expanded = _normalize_root_model_keys(_expand_env_vars(managed))
-        return _deep_merge(*promote_bare_models(config, managed_expanded))
+        from hermes_cli.config import _deep_merge, _normalize_root_model_keys, expand_config_refs
+        normalized = _normalize_root_model_keys(expand_config_refs(managed) if expand else managed)
+        return _deep_merge(*promote_bare_models(config, normalized))
     except Exception:
         if strict:
             raise

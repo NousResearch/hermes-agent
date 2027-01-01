@@ -95,7 +95,7 @@ Create named agents with their own model, memory, skills, routines, and chats, t
 Extend Hermes Agent with your own tools and reusable skill packages.
 
 1. [Plugins](../user-guide/features/plugins.md)
-2. [Build a Hermes Plugin](../developer-guide/plugins/index.md)
+2. [Write a Python plugin](../developer-guide/plugins/sdk-guide.md)
 3. [Tools Overview](../user-guide/features/tools.md)
 4. [Skills Overview](../user-guide/features/skills.md)
 5. [MCP (Model Context Protocol)](../user-guide/features/mcp.md)
@@ -158,6 +158,7 @@ Not sure what's available? Here's a quick directory of major features:
 Based on where you are right now:
 
 - **Just finished installing?** → Head to the [Quickstart](./quickstart.mdx) to run your first conversation.
+- **Installed and chatting?** → Try [Your First Week](./first-week.md) to plan a day and draft a message. See [Memory in Plain English](./memory-explained.md) to check a saved preference.
 - **Completed the Quickstart?** → Read [CLI Usage](../user-guide/cli.mdx) and [Configuration](../user-guide/configuration.mdx) to customize your setup.
 - **Comfortable with the basics?** → Explore [Tools](../user-guide/features/tools.md), [Skills](../user-guide/features/skills.md), and [Memory](../user-guide/features/memory.md) to unlock the full power of the agent.
 - **Setting up for a team?** → Read [Security](../user-guide/security.md) and [Sessions](../user-guide/sessions.mdx) to understand access control and conversation management.

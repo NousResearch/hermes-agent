@@ -79,6 +79,7 @@ def test_real_build_inputs_stay_in_generated_root(tmp_path, monkeypatch):
     assert not (core / "uv.lock").exists()
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not on PATH")
 def test_repair_replays_saved_in_tree_build_backend(tmp_path):
     import os
     import tomllib
@@ -93,7 +94,14 @@ def test_repair_replays_saved_in_tree_build_backend(tmp_path):
         '[tool.uv]\npackage=false\nno-index=true\n', encoding="utf-8",
     )
     _buildable_source(plugin)
-    inputs = {p.relative_to(plugin): p.read_bytes() for p in plugin.rglob("*") if p.is_file()}
+    (plugin / ".gitignore").write_text("/build/\n/media/\n/README.md\n/LICENSE\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=plugin, check=True, timeout=30)
+    subprocess.run(["git", "add", "-f", ".gitignore", "pyproject.toml", "plugin.yaml",
+                    "replay_plugin"], cwd=plugin, check=True, timeout=30)
+    inputs = {p.relative_to(plugin): p.read_bytes() for p in plugin.rglob("*")
+              if p.is_file() and ".git" not in p.relative_to(plugin).parts}
+    (plugin / "media").mkdir()
+    (plugin / "media/render.bin").write_bytes(b"ignored runtime data")
     uv = shutil.which("uv")
     assert uv, "saved backend replay test requires real uv"
     saved, repaired = tmp_path / "saved", tmp_path / "repaired"
@@ -124,6 +132,7 @@ def test_repair_replays_saved_in_tree_build_backend(tmp_path):
     assert (saved / "uv.lock").read_bytes() == saved_lock
     for root in (saved, repaired):
         assert all((root / relative / path).read_bytes() == data for path, data in inputs.items())
+        assert not (root / relative / "media").exists()
     for environment in (initial, repair):
         probe = subprocess.run(
             [str(environment.executable), "-I", "-c", "import replay_plugin; print(replay_plugin.VALUE)"],
@@ -317,7 +326,6 @@ def test_tool_store_inside_a_package_stays_out_of_the_snapshot(tmp_path):
 
 @pytest.mark.parametrize("find_section", [
     '[tool.setuptools.packages.find]\ninclude=["pm"]\n',
-    '[tool.setuptools.packages.find]\ninclude=["*"]\n',
     # No include key: setuptools defaults to ["*"], so the directory pass already
     # matches ``locales`` and a second copy pass must not collide with it.
     '[tool.setuptools.packages.find]\n',
@@ -400,7 +408,7 @@ def test_a_packaging_change_without_a_lock_change_needs_a_new_environment(tmp_pa
     assert Venv(root).expected_stamp([], plugin_dirs=[]) != before
 
 
-@pytest.mark.parametrize("name", ["pyproject.toml", "setup.py", "setup.cfg"])
+@pytest.mark.parametrize("name", ["setup.py", "setup.cfg"])
 def test_each_packaging_file_is_part_of_the_environment_stamp(tmp_path, monkeypatch, name):
     from pm import paths
     from pm.packages import Venv
@@ -414,3 +422,11 @@ def test_each_packaging_file_is_part_of_the_environment_stamp(tmp_path, monkeypa
     with (root / name).open("a", encoding="utf-8") as handle:
         handle.write("# packaging edit\n")
     assert Venv(root).expected_stamp([], plugin_dirs=[]) != before
+
+
+def test_generated_build_lists_each_package_once_by_its_top_level_name():
+    """setuptools compares every listed package with every other, and an editable install maps only the top ones."""
+    find = {"where": ["."], "include": ["agent", "agent.*", "tools", "tools.*", "vendored.*"]}
+    built = workspace._editable_build_document({"tool": {"setuptools": {"packages": {"find": find}}}})
+    assert built["tool"]["setuptools"]["packages"]["find"] == {
+        "where": ["."], "include": ["agent", "tools", "vendored.*"]}

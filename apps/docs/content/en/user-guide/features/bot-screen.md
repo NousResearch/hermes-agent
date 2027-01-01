@@ -89,7 +89,11 @@ reverse proxy's access log may record an already-spent ticket.
   `hermes computer-use screen start` refuses; a screen already running is never
   taken down by this check. A screen nobody uses is stopped after
   `bot_desktop.idle_stop_minutes` (default 30) and comes back on the next use, so
-  an instance pays for a desktop only while something is on it. The screen
+  an instance pays for a desktop only while something is on it. A
+  `computer_use` session unused for that same window also closes its
+  cua-driver, which a terminal sandbox that pauses when idle (Sprites, Modal)
+  needs: the driver's open connection would otherwise keep it awake until the
+  session ends. The screen
   applies that window itself too, so it also stops when the gateway that
   started it is gone and never restarts. A screen a human has taken over is
   kept while their viewer keeps it in use; once nothing has used it for four
@@ -163,7 +167,10 @@ Every agent's computer is one click away in three places of Hermes Desktop:
    hold control, you keep it — the agent stays locked out of a screen you may be
    mid-login on — until you reconnect and hand back. If you come back after a
    reload and the pane still says a human holds control, a **Hand back (force)**
-   button appears to clear it.
+   button appears to clear it. Control ends with the screen it was taken on: after
+   the machine reboots or the screen is stopped, the next screen starts with the
+   agent in control. When Hermes cannot tell that the old screen is gone, the
+   person keeps control.
 
 While you hold control, the agent's `computer_use` and browser tools are refused
 with `human_has_control`, captures included. This is a tool-level fence, not an
@@ -342,7 +349,7 @@ bot_desktop:
   geometry: "1440x900"      # screen size; the viewer scales to fit the pane
   auto_start: false         # set true to start on the first computer_use call or headed browser use
   min_free_memory_mb: 1536  # refuse to start below this much free memory (0 = never check)
-  idle_stop_minutes: 30     # stop a screen nobody used for this long (0 = keep it up)
+  idle_stop_minutes: 30     # stop a screen nobody used for this long, and close an unused computer_use driver (0 = keep both)
   placement: auto           # auto | terminal | gateway — see "Where the screen runs"
 ```
 
@@ -388,6 +395,8 @@ Xauthority, launcher log, per-agent xfconf).
 - **"Screen packages missing"** — click **Install on host** in the pane, or run
   the printed install line on the agent's machine (not on the computer running
   Hermes Desktop). The pane refuses a second install while one is running.
+- **"The screen did not connect in time"** — the pane gives up after 30 seconds.
+  Click **Reconnect**; if it repeats, reload the window or the browser tab.
 - **Screen starts then stops** — read `<HERMES_HOME>/bot-desktop/launcher.log`.
 - **Typing produces wrong characters during a takeover** — the screen runs a
   US keymap so RFB keysyms and cua-driver agree, and noVNC sends raw keycodes

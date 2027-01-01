@@ -36,14 +36,14 @@ connected. An enabled platform can correctly show **Messaging gateway stopped**.
 
 | Platform | Voice | Images | Files | Threads | Reactions | Typing | Streaming |
 |----------|:-----:|:------:|:-----:|:-------:|:---------:|:------:|:---------:|
-| Telegram | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
+| Telegram | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Discord | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Slack | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Google Chat | — | ✅ | ✅ | ✅ | — | ✅ | — |
+| Google Chat | — | ✅ | ✅ | ✅ | — | ✅ | ✅ |
 | WhatsApp | — | ✅ | ✅ | — | — | ✅ | ✅ |
 | WhatsApp Cloud API | ✅ | ✅ | ✅ | — | — | ✅ | — |
 | Signal | — | ✅ | ✅ | — | — | ✅ | — |
-| SMS | — | — | — | — | — | — | — |
+| SMS (Labs plugin) | — | — | — | — | — | — | — |
 | Email | — | ✅ | ✅ | ✅ | — | — | — |
 | Home Assistant (plugin) | — | — | — | — | — | — | — |
 | Mattermost | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
@@ -60,10 +60,11 @@ connected. An enabled platform can correctly show **Messaging gateway stopped**.
 | Microsoft Teams | — | ✅ | — | ✅ | — | ✅ | — |
 | LINE | — | ✅ | ✅ | — | — | ✅ | — |
 | ntfy | — | — | — | — | — | — | — |
-| Raft | — | — | — | — | — | — | — |
-| IRC | — | — | — | — | — | — | — |
+| Raft (Labs plugin) | — | — | — | — | — | — | — |
+| IRC (Labs plugin) | — | — | — | — | — | — | — |
 | Buzz | — | ✅ | — | ✅ | — | — | — |
-| SimpleX | ✅ | ✅ | ✅ | — | — | ✅ | — |
+| SimpleX (Labs plugin) | ✅ | ✅ | ✅ | — | — | ✅ | — |
+| A2A (agent-to-agent) | — | — | — | — | — | — | — |
 
 **Voice** = TTS audio replies and/or voice message transcription. **Images** = send/receive images. **Files** = send/receive file attachments. **Threads** = threaded conversations. **Reactions** = emoji reactions on messages. **Typing** = typing indicator while processing. **Streaming** = progressive message updates via editing.
 
@@ -83,7 +84,7 @@ flowchart TB
             sl[Slack]
             gc[Google Chat]
             sig[Signal]
-            sms[SMS]
+            sms["SMS (plugin)"]
             em[Email]
             ha[Home Assistant]
             mm[Mattermost]
@@ -368,8 +369,16 @@ Semantics are honest at-least-once:
 - Redelivery is bounded: 3 attempts, 24-hour freshness, then the row is
   abandoned. Delivered rows are pruned after 7 days.
 
-Disable with `gateway.delivery_ledger: false` in `config.yaml` (restores the
-old behavior: in-flight responses are lost on crash).
+Disable with `gateway.delivery_ledger: false` in `config.yaml`. Without the
+ledger the gateway cannot tell whether a response sent just before a crash
+reached the platform, and it never resends the stored text. Instead, if the
+interrupted turn started recently enough (1 hour by default, or twice
+`HERMES_AGENT_TIMEOUT` if that is longer) and the chat can be resumed (its
+platform is connected, the sender is still allowed, and the gateway is not
+caught in a restart loop), the next start makes at most one attempt to have
+the agent continue it. This is best effort, not a guaranteed answer: the chat
+may get a second answer without the "Recovered reply" label, or may never get
+the original answer.
 
 ### Session continuity
 
@@ -522,7 +531,29 @@ mattermost:
   bot_users: ["peer_bot_user_id"]
 ```
 
-A bot sender is admitted only through that platform's `*_ALLOW_BOTS` setting. Hermes never sends it runtime notices (busy and interrupt acknowledgements, progress, the "not processed" and retry hints, model-fallback and inactivity warnings, failed-delegation notices), only the model's reply, and a bot it is addressed by may still be answered with silence. `gateway.bot_loop_guard` ends the exchange: `max_hops` (default 4) bot messages after your last message, a repeated message counted once, and no answer to a bot answering a reply Hermes delivered to it unless `bot_replies_expect_reply: true`. After a turn fails on billing or authentication (an HTTP 402, an expired or revoked key), no bot message starts a turn in that chat until a human writes (or a turn there succeeds), however long it waits, because each one would fail the same way; a usage limit that says when it resets (a Nous plan window) holds only until that time; `enabled: false` turns the rules off.
+The [relay](./relay.md) passes no bot flag on for any platform, Discord and Slack included, and does not read the platform's own block. List peers there under the relay:
+
+```yaml
+platforms:
+  relay:
+    extra:
+      slack:
+        bot_users: ["U0PEERBOT"]
+```
+
+A bot sender is admitted only through that platform's `*_ALLOW_BOTS` setting; on the relay, the connector decides who is admitted, and `bot_users` only marks the sender as a bot. Hermes never sends it runtime notices (busy and interrupt acknowledgements, progress, the "not processed" and retry hints, model-fallback and inactivity warnings, failed-delegation notices), only the model's reply, and a bot it is addressed by may still be answered with silence. `gateway.bot_loop_guard` ends the exchange: `max_hops` (default 4) bot messages after your last message, a repeated message counted once, and no answer to a bot answering a reply Hermes delivered to it unless `bot_replies_expect_reply: true`. After a turn fails on billing or authentication (an HTTP 402, an expired or revoked key), no bot message starts a turn in that chat until a human writes (or a turn there succeeds), however long it waits, because each one would fail the same way; a usage limit that says when it resets (a Nous plan window) holds only until that time; `enabled: false` turns the rules off.
+
+**A bot runs a slash command only if a list permits it.** On every platform, a sender known to be a bot (including Slack workflows and Discord webhooks) can run `/help` and `/whoami`, and nothing else until you name it in `allow_admin_from` / `group_allow_admin_from` or allow the command in `user_allowed_commands` / `group_user_allowed_commands` (the [admin lists](#admins-vs-regular-users) below). Without that, Hermes answers *⛔ /new is admin-only here*. The bot's ordinary messages still reach the agent. Skill and bundle commands (`/<skill>`, `/<bundle>`) are the exception: a bot can run them unlisted wherever no admin list is set, and needs them listed like any regular user where one is.
+
+```yaml
+platforms:
+  slack:
+    extra:
+      allow_bots: mentions
+      group_user_allowed_commands: [new, approve]   # bots may run these
+```
+
+A commands list without an admin list limits only bots: people keep full access. `group_user_allowed_commands` also counts in DMs while `user_allowed_commands` is unset; `user_allowed_commands: []` permits bots nothing there. A `/loop` that repeats a command runs with the permissions of whoever set it, a bot or a person. Put these lists under the platform's own block, also when the relay delivers its messages. A reaction that answers an approval follows the same rule for accounts in `bot_users`.
 
 ### Admins vs Regular Users
 
@@ -535,7 +566,7 @@ Every allowed user falls into one of two tiers per scope (DM vs group/channel):
 
 The tiers are configured per platform and per scope. DM admin status does not imply group/channel admin status — each scope has its own admin list.
 
-**What the tiers gate today:** slash commands. The split runs through the live command registry, so it covers built-ins and plugin-registered commands without per-feature wiring. Plain chat is not affected — non-admins can still talk to the agent.
+**What the tiers gate today:** slash commands. The split runs through the live command registry, so it covers built-ins and plugin-registered commands without per-feature wiring. Skill and bundle commands (`/<skill>`, `/<bundle>`) are covered too: add the command without the slash (`my-skill` for `/my-skill`) to `user_allowed_commands` to let regular users run it. A message that stacks several skills needs all of them listed. Plain chat is not affected — non-admins can still talk to the agent.
 
 **What may be gated in the future:** more capability surfaces (tool access, model switching, expensive operations) will hang off the same admin / user distinction as we add them. Configuring the split now means those future restrictions land cleanly without you having to re-model who's an admin.
 
@@ -554,9 +585,11 @@ gateway:
         group_user_allowed_commands: [status]
 ```
 
-**Backward compat:** if `allow_admin_from` is not set for a scope, the tier split is disabled for that scope and every allowed user has full access. Existing installs keep working with no changes — opt in when you want the distinction.
+**Backward compat:** if `allow_admin_from` is not set for a scope, the tier split is disabled for that scope and every allowed user has full access. Existing installs without that key keep working with no changes — opt in when you want the distinction. An empty list (`allow_admin_from: []`) is set: it restricts the scope with nobody as admin, so everyone gets only `/help`, `/whoami` and the commands in `user_allowed_commands`. A key with no value counts as not set.
 
-**Folded forms have their own key.** Allowing a command does not allow these forms of it: `goal-add` (`/goal add`, `/goal remove`, `/goal subgoals`), `model-runtime` (`/model --runtime`), `status-egress` (the egress block of `/status`) and `help-pages` (`/help <page>`). A list that still names the old command (`subgoal`, `codex-runtime`, `egress`, `commands`) grants its new key, and `topup` grants `billing`.
+**Folded forms have their own key.** Allowing a command does not allow these forms of it: `goal-add` (`/goal add`, `/goal remove`, `/goal subgoals`), `model-runtime` (`/model --runtime`), `status-egress` (the egress block of `/status`) and `help-pages` (`/help <page>`). A list that still names the old command (`subgoal`, `codex-runtime`, `egress`, `commands`) grants its new key, and `topup` grants `billing`. `reload-mcp` and `reload-skills` still admit `/reload mcp` and `/reload skills` (one each); `reload` admits both. `/memory approval on|off` and `/skills approval on|off` change the profile's configuration, so allowing `memory` or `skills` allows reviewing staged writes but not that switch; list `memory approval` or `skills approval` to allow it.
+
+**`/kanban` keeps its host forms for admins.** A non-admin who holds `kanban` runs the board verbs, but not the forms that use files or processes on the machine running Hermes: `create --body-file`, `create --workspace dir:<path>` / `worktree:<path>`, `attach`, `boards export`, `boards import`, `boards create --default-workdir`, `boards set-default-workdir <path>`, `daemon`, `dispatch`, `reclaim`, `reassign --reclaim`, `gc`, `boards rm --delete` and `boards delete`. Those answer *⛔ … is admin-only here*. Files are held back the same way: a non-admin's `complete`, `request-review` or `edit --result` is announced as text, without attaching a file it names, and so is every reply to their `/kanban`. A worker's or an admin's files are still attached. In a scope without an admin list nothing is held back: every allowed user gets all of these forms, and through them access to files on the machine running Hermes.
 
 **Answering prompts counts as running the command.** Answering a dangerous-command approval is `/approve` or `/deny`, and answering a slash-command confirmation (`/reset`, `/reload mcp`, …) runs that command. So in a gated scope a non-admin cannot answer them any other way either: typing a bare `yes` / `always`, a typed confirm reply, or tapping a native button (Telegram, Discord, Slack, Matrix, Feishu, Teams, WhatsApp Cloud, QQ Bot, relay) gets the same *⛔ /approve is admin-only here* note and the prompt stays pending for an admin. Adding `approve` (or `deny`, or the confirmed command) to `user_allowed_commands` lets members answer, exactly as it lets them type it. Clarify questions are not commands and are unaffected. A narrowed [`approvals.approvers`](../security.md#who-can-answer-an-approval-in-a-shared-chat-approvalsapprovers) takes precedence over this: then the requester, the listed ids and the admins answer.
 
@@ -619,10 +652,16 @@ display:
   tool_progress_command: false  # set to true to enable /verbose in messaging
   # How progress is grouped on platforms that support message editing:
   #   accumulate (default) — edit one bubble in place as tools run
+  #   latest               — edit one bubble that shows only the current action, without its arguments
   #   separate             — send one message per tool (pre-v0.9 style; noisier)
   # Only applies where tool_progress is already enabled.
-  tool_progress_grouping: accumulate   # accumulate | separate
+  tool_progress_grouping: accumulate   # accumulate | latest | separate
 ```
+
+With `latest`, a chat whose message cannot be edited (the platform refuses it, or it is a private Slack slash reply)
+gets no further tool messages in that turn. Hints and thinking text still arrive. Slack's native task cards keep
+listing every step. Add
+[`cleanup_progress: true`](#progress-bubble-cleanup-opt-in) to delete the message once the answer has arrived.
 
 An unrecognised `tool_progress` value — a typo, or a mode copied from another tool — is not read as a
 request for more output: the gateway logs it once and keeps the platform's own default, so a Telegram
@@ -694,7 +733,8 @@ Hermes confirms immediately:
 
 Each `/bg` prompt spawns a **separate agent instance** that runs asynchronously:
 
-- **Isolated session** — the background agent has its own session with its own conversation history. It has no knowledge of your current chat context and receives only the prompt you provide.
+- **Isolated session** — the background agent has its own session with its own conversation history. It has no knowledge of your current chat context and receives only the prompt you provide, with anything attached to that message.
+- **Voice notes and files** — sent with `/bg`, they reach the background agent as they would in a normal message: a voice note is transcribed, a picture described, and any other file named by its path. On platforms that allow a caption on a voice note, a bare `/bg` as the caption makes the recording itself the prompt. On Discord and Slack, any audio file sent with `/bg` is transcribed too. Files on a message you reply to are passed along and marked as not yours.
 - **Same configuration** — inherits your model, provider, toolsets, reasoning settings, and provider routing from the current gateway setup.
 - **Non-blocking** — your main chat stays fully interactive. Send messages, run other commands, or start more background tasks while it works.
 - **Result delivery** — when the task finishes, the result is sent back to the **same chat or channel** where you issued the command, prefixed with "✅ Background task complete". If it fails, you'll see "❌ Background task failed" with the error.
@@ -746,7 +786,9 @@ hermes gateway stop                  # Stop the service
 hermes gateway status                # Check status
 journalctl --user -u hermes-gateway -f  # View logs
 
-# Enable lingering (keeps running after logout)
+# Lingering (keeps the user service running after logout):
+# `hermes gateway install` tries `loginctl enable-linger <user>` without sudo first.
+# Run this manually only if non-root lingering was denied or unavailable:
 sudo loginctl enable-linger $USER
 
 # Or install a boot-time system service that still runs as your user
@@ -780,8 +822,8 @@ A system service needs root for every restart — including the automatic gatewa
 For a headless VM you never log into, a **user** service with lingering enabled gives you the same start-at-boot behavior with zero root involvement:
 
 ```bash
-hermes gateway install          # user service
-sudo loginctl enable-linger $USER   # one-time: start at boot, survive logout
+hermes gateway install              # installs user service and tries non-root `loginctl enable-linger`
+sudo loginctl enable-linger $USER   # only if install reports linger was denied / unavailable
 ```
 
 After that, `hermes update` can restart the gateway without any privileges. If you prefer to keep the system service, either run updates with `sudo hermes update`, or grant the service account passwordless sudo for systemctl, e.g. in `sudo visudo -f /etc/sudoers.d/hermes-gateway`:
@@ -882,7 +924,7 @@ Each platform has its own toolset:
 | Slack | `hermes-slack` | Full tools including terminal |
 | Google Chat | `hermes-google_chat` | Full tools including terminal |
 | Signal | `hermes-signal` | Full tools including terminal |
-| SMS | `hermes-sms` | Full tools including terminal |
+| SMS (Labs plugin) | `hermes-sms` | Full tools including terminal, from the `sms` Hermes Labs plugin |
 | Email | `hermes-email` | Full tools including terminal |
 | Home Assistant (plugin) | `hermes-homeassistant` | Full tools + HA device control (ha_list_entities, ha_get_state, ha_call_service, ha_list_services) from the `homeassistant` catalog plugin |
 | Mattermost | `hermes-mattermost` | Full tools including terminal |
@@ -898,25 +940,31 @@ Each platform has its own toolset:
 | Microsoft Teams | `hermes-teams` | Full tools including terminal |
 | API Server | `hermes-api-server` | Full tools (drops `clarify`, `text_to_speech` — programmatic access doesn't have an interactive user) |
 | Webhooks | `hermes-webhook` | Full tools including terminal |
-| Raft | `hermes-raft` | Wake-only channel; agent uses Raft CLI for message I/O |
+| Raft (Labs plugin) | `hermes-raft` | Wake-only channel; agent uses Raft CLI for message I/O, from the `raft` Hermes Labs plugin |
 
 ## Operating a multi-platform gateway
 
 A gateway typically runs several adapters at once (Telegram + Discord + Slack, etc.). The sections below cover day-2 operations that span all platforms.
 
-### `/platform` command
+### `/platforms` command
 
-Once the gateway is running, use the `/platform` slash command from any connected CLI session or chat to inspect and steer individual adapters without restarting the whole gateway:
+Once the gateway is running, use the `/platforms` slash command from any connected CLI session or chat to inspect and steer individual adapters without restarting the whole gateway:
 
 ```
-/platform list                  # show all adapters and their state
-/platform pause <name>          # stop dispatching new messages to one adapter
-/platform resume <name>         # re-enable a paused adapter
+/platforms list                  # show all adapters and their state
+/platforms pause <name>          # stop dispatching new messages to one adapter
+/platforms resume <name>         # re-enable a paused adapter
 ```
 
-`/platform list` shows whether each adapter is `running`, `paused` (manually), or `paused-by-breaker` (see below). Pausing keeps the adapter loaded and its background loops alive — incoming messages are dropped on the floor, but the connection itself stays open so resume is instant.
+`/platforms list` shows whether each adapter is `running`, `paused` (manually), or `paused-by-breaker` (see below). Pausing keeps the adapter loaded and its background loops alive — incoming messages are dropped on the floor, but the connection itself stays open so resume is instant.
 
 See also the broader status summary command [`/platforms`](../../reference/slash-commands.md#info).
+
+### A platform still installing its dependencies at startup
+
+When an enabled platform's dependencies are missing at gateway start, its install runs in the background and the other platforms connect without waiting for it. Until the install finishes, `/platforms list` and `hermes status` show that platform as `retrying` (0 attempts). When the install succeeds, the platform connects by itself; when it fails, the platform is flagged as needing attention (the gateway log names the missing requirement), and the install is retried when that profile is rescanned or the gateway restarts. Installs run one at a time. A platform you `/platforms pause` while it installs stays paused after the install; `/platforms resume <name>` starts it.
+
+On a multiplexing gateway, a served profile's platform installs in the background the same way, and its runtime status is recorded under `<profile>:<platform>`. `/platforms list`, `pause` and `resume` act on the gateway's own profile only. To keep a served profile's platform from connecting once its install finishes, set `platforms.<name>.enabled: false` in that profile's `config.yaml`.
 
 ### Disabling a platform whose credentials are still in `.env`
 
@@ -970,17 +1018,17 @@ Explicit per-platform proxy variables (`DISCORD_PROXY`, `TELEGRAM_PROXY`,
 
 Each adapter is wrapped in a circuit breaker. Repeated retryable failures (network blips, rate-limit replies, 5xx upstream responses, websocket disconnects) cause the breaker to trip — the adapter is auto-paused, an operator notification is sent to the home channel of another live platform when one is configured, and a structured log line is emitted.
 
-The breaker does **not** auto-resume — it stays open until you run `/platform resume <name>` manually. This is intentional: if a platform is in a sustained outage, you don't want the gateway thrashing reconnects.
+The breaker does **not** auto-resume — it stays open until you run `/platforms resume <name>` manually. This is intentional: if a platform is in a sustained outage, you don't want the gateway thrashing reconnects.
 
 ### Where to look when a platform is paused
 
 When an adapter is paused, check:
 
 1. **Gateway log** (`~/.hermes/logs/gateway.log` or the systemd / launchd unit log). Search for the platform name and `circuit breaker`, `paused`, or `disabled`. The trip event includes the failure count and the last error.
-2. **`/platform list`** output — shows the current state and last reason.
+2. **`/platforms list`** output — shows the current state and last reason.
 3. **The provider's status page** (Telegram bot API status, Discord status, etc.). The breaker tripped because the platform was unhealthy; don't try to resume until it's back.
 
-Once upstream is healthy, `/platform resume <name>` clears the breaker and re-arms the adapter.
+Once upstream is healthy, `/platforms resume <name>` clears the breaker and re-arms the adapter.
 
 ### Restart notifications
 
@@ -1140,7 +1188,7 @@ Defaults to `false`. Only platforms whose adapter implements `delete_message` ho
 - [WhatsApp Setup](whatsapp.md)
 - [WhatsApp Business Cloud API Setup](whatsapp-cloud.md)
 - [Signal Setup](signal.md)
-- [SMS Setup (Twilio)](sms.md)
+- [SMS (Twilio)](sms.md) (Hermes Labs plugin)
 - [Email Setup](email.md)
 - [Home Assistant Integration](homeassistant.md) (plugin catalog)
 - [Mattermost Setup](mattermost.md)
@@ -1159,10 +1207,10 @@ Defaults to `false`. Only platforms whose adapter implements `delete_message` ho
 - [Microsoft Graph Webhook Listener](msgraph-webhook.md)
 - [LINE Setup](line.md)
 - [ntfy Setup](ntfy.md)
-- [SimpleX Chat Setup](simplex.md)
+- [SimpleX Chat](simplex.md) (Hermes Labs plugin)
 - [Open WebUI + API Server](open-webui.md)
-- [Raft Setup](raft.md)
-- [IRC Setup](irc.md)
+- [Raft](raft.md) (Hermes Labs plugin)
+- [IRC](irc.md) (Hermes Labs plugin)
 - [Buzz Setup](buzz.md)
 - [A2A (Agent-to-Agent) Setup](a2a.md)
 - [Webhooks](webhooks.mdx)

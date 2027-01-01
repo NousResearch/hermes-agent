@@ -73,7 +73,10 @@ const readable = (path: string) => {
  *  files and re-attaching reads them here, so a gateway on another machine (HERMES_TUI_GATEWAY_URL)
  *  whose files this machine cannot read keeps the notes in the text instead, and says so. */
 function prefillPrompt(ctx: SlashRunCtx, stored: string) {
-  const { images, text } = splitImageNotes(stored)
+  const split = splitImageNotes(stored)
+  const { text } = split
+  // Clips re-attach through the same path: the composer routes audio and video to `media.attach`.
+  const images = [...split.images, ...split.media.map(note => note.path)]
 
   // Browse and fork answer after RPCs the user can type through: a draft started meanwhile stays,
   // after the picked prompt, instead of being overwritten.
@@ -147,6 +150,7 @@ export function openRewindPicker(ctx: SlashRunCtx) {
           },
           onFork: target => void (getUiState().sid === sid && forkFrom(ctx, sid, target)),
           onSubmit: send,
+          onComposerEnter: ctx.composer.submitAfterPaste,
           onType: text => ctx.composer.appendText(text),
           onPaste: text => void ctx.composer.appendPaste(text)
         }

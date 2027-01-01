@@ -11,9 +11,11 @@ from __future__ import annotations
 import errno
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from typing import Mapping, NamedTuple, NoReturn, Sequence
@@ -25,6 +27,7 @@ __all__ = [
     "NO_LAZY_FETCH_ENV",
     "UPLOAD_PACK_ARGS",
     "WorkspaceGit",
+    "agent_job_prefix",
     "bounded_git_probe",
     "bounded_probe_run",
     "expose_pm_git",
@@ -233,6 +236,36 @@ def windows_hide_flags() -> int:
     return _CREATE_NO_WINDOW if IS_WINDOWS else 0
 
 
+_AGENT_JOB_NICE = 10
+
+
+def agent_job_prefix(command: str = "", *, program: str = "") -> list[str]:
+    """argv prefix running an agent's own command (terminal, execute_code, cron script) at a lower
+    CPU priority than the Hermes process that started it, so a busy build cannot keep that process
+    from answering chats. It is a share, not a cap: an idle core is still used in full.
+
+    ``nice`` execs in place (same pid, exit code, stdio) and the whole process tree inherits it.
+    Not ``preexec_fn``, unsafe in a threaded process. Not ``SCHED_IDLE``: a job holding the
+    state.db write lock would then be descheduled for long. Hermes's own processes are never
+    lowered, nor is a shell ``command`` that starts a Hermes server: it serves every chat, and an
+    unprivileged process can never raise its own priority again. Empty on Windows, without
+    ``nice``, and for a missing ``program``, so that the spawn itself fails and names it.
+    """
+    if IS_WINDOWS:
+        return []
+    from hermes_platform.resolver import locate_command  # health: allow PLC0415 -- this module stays dependency-free for the update bootstrap
+
+    if program and not locate_command(program).command:
+        return []
+    if command:
+        from hermes_cli.server_commands import starts_hermes_server  # health: allow PLC0415 -- this module stays dependency-free for the update bootstrap
+
+        if starts_hermes_server(command):
+            return []
+    nice = locate_command("nice", known_dirs=("/usr/bin", "/bin")).command
+    return [*nice, "-n", str(_AGENT_JOB_NICE)] if nice else []
+
+
 
 def no_prompt_git_kwargs() -> dict:
     """``subprocess.run`` kwargs for the updater's network git calls.
@@ -380,6 +413,47 @@ _GIT_CONFIG_OVERRIDES = {
     # at the config layer so an explicit user GIT_SSH_COMMAND (env) still takes precedence.
     "core.sshCommand": "ssh -o BatchMode=yes",
 }
+
+# PuTTY-family clients take ``-batch``, not ``-o BatchMode``; Git's own plink detection uses these names.
+_PLINK_NAME_RE = re.compile(r"^(?:tortoise(?:git)?)?plink(?:\.exe)?$", re.IGNORECASE)
+_SSH_EXECUTABLE_RE = re.compile(r"""^\s*(?:"([^"]+)"|'([^']+)'|(\S+))""")
+# Any explicit batch choice (``BatchMode=no`` included) is the user's call and is left alone.
+_SSH_BATCH_CHOICE_RE = re.compile(r"(?:^|\s)-batch(?:\s|$)|batchmode", re.IGNORECASE)
+
+
+def _batch_flag(client: str) -> str:
+    """The no-prompt flag of the ssh client at path *client*."""
+    return "-batch" if _PLINK_NAME_RE.match(_client_name(client)) else "-o BatchMode=yes"
+
+
+def _client_name(client: str) -> str:
+    return re.split(r"[/\\]", client)[-1]
+
+
+def _with_batch_flag(command: str) -> str:
+    """*command* with its client's no-prompt flag inserted right after the executable. A command that
+    starts the client through another program (``env X=1 ssh``, ``SSH_AUTH_SOCK=... ssh``) is left
+    alone: that program would take the flag as its own option and every fetch would fail."""
+    match = _SSH_EXECUTABLE_RE.match(command)
+    if not match or _SSH_BATCH_CHOICE_RE.search(command):
+        return command
+    client = next(g for g in match.groups() if g)
+    flag, name = _batch_flag(client), _client_name(client).lower()
+    if flag != "-batch" and name not in {"ssh", "ssh.exe"} and command[match.end():].strip():
+        return command
+    return f"{command[:match.end()]} {flag}{command[match.end():]}"
+
+
+def _internal_ssh_command(env: Mapping[str, str]) -> str:
+    """``core.sshCommand`` for internal git: the user's ``GIT_SSH`` client when set (the config
+    pin outranks ``GIT_SSH``, so pinning plain ssh would silently swap out e.g. TortoiseGitPlink
+    and its Pageant keys), else OpenSSH, either way in batch mode. ``GIT_SSH`` is a literal path and
+    the pin runs through a POSIX shell, so the path is quoted (``C:\\PuTTY\\plink.exe`` loses its
+    backslashes otherwise)."""
+    client = (env.get("GIT_SSH") or "").strip().strip("\"'")
+    if not client:
+        return _GIT_CONFIG_OVERRIDES["core.sshCommand"]
+    return f"{shlex.quote(client)} {_batch_flag(client)}"
 
 
 def _safe_directory_cache_key(env: Mapping[str, str]) -> tuple:
@@ -543,7 +617,8 @@ def noninteractive_git_env(base: Mapping[str, str] | None = None) -> dict[str, s
     """Environment for *internal* git invocations that must never prompt.
 
     Copy of ``base`` (default ``os.environ``) with ``GIT_TERMINAL_PROMPT=0`` (fail instead of
-    prompting), ``GCM_INTERACTIVE=Never`` (no Git Credential Manager dialog), and isolated git
+    prompting), ``GIT_OPTIONAL_LOCKS=0`` (a read-only probe killed at its timeout cannot orphan
+    ``index.lock``), ``GCM_INTERACTIVE=Never`` (no Git Credential Manager dialog), and isolated git
     config: inherited ``GIT_CONFIG_*`` injection, global/system config, pagers, editors, fsmonitor,
     external diff and hooks are all disabled so a user's repo/global config cannot hang or mutate
     Hermes's plumbing calls. ``core.sshCommand`` is pinned to ``ssh -o BatchMode=yes`` so the ssh
@@ -569,6 +644,7 @@ def noninteractive_git_env(base: Mapping[str, str] | None = None) -> dict[str, s
     # reading after that point would resolve the user's config to an empty file.
     safe_directories = _user_safe_directories(base if base is not None else os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GCM_INTERACTIVE"] = "Never"
     # Drop caller-supplied config injection; the GIT_CONFIG_COUNT block is rebuilt below so
     # ambient -c values cannot re-enable pagers, hooks, fsmonitor, editors or credential prompts.
@@ -587,7 +663,11 @@ def noninteractive_git_env(base: Mapping[str, str] | None = None) -> dict[str, s
     env["GIT_PAGER"] = "cat"
     env["PAGER"] = "cat"
     env["GIT_EDITOR"] = "true"
-    overrides = list(_GIT_CONFIG_OVERRIDES.items())
+    # An explicit GIT_SSH_COMMAND outranks core.sshCommand, so it gets the batch flag itself
+    # (a custom identity like ``ssh -i key`` otherwise prompts for an unknown host key on /dev/tty).
+    if env.get("GIT_SSH_COMMAND"):
+        env["GIT_SSH_COMMAND"] = _with_batch_flag(env["GIT_SSH_COMMAND"])
+    overrides = list({**_GIT_CONFIG_OVERRIDES, "core.sshCommand": _internal_ssh_command(env)}.items())
     # safe.directory is honoured ONLY from global/system config (git rejects it from repo-level
     # config so a hostile repo cannot self-authorise), and both are blanked just above. Without
     # re-injection every internal git call fails "detected dubious ownership" on any repo whose
@@ -651,10 +731,61 @@ def _honours_no_lazy_fetch(version: tuple[int, int, int]) -> bool:
     return version >= _NO_LAZY_FETCH_SINCE or (major == 2 and patch >= _NO_LAZY_FETCH_BACKPORTS.get(minor, 1 << 30))
 
 
+# (git path, version) -> measured by _probe_no_lazy_fetch, once per process.
+_LAZY_FETCH_PROBED: dict[tuple[str, tuple[int, int, int]], bool] = {}
+
+
+def _lazy_fetch_honoured(git: str, version: tuple[int, int, int], env: Mapping[str, str]) -> bool:
+    """Whether *git* honours GIT_NO_LAZY_FETCH. An upstream release with the fix is trusted by its
+    version; any other git is measured, because distributions backport the fix without changing
+    ``git --version`` (Ubuntu 24.04's 2.43.0 carries it)."""
+    if _honours_no_lazy_fetch(version):
+        return True
+    key = (git, version)
+    if key not in _LAZY_FETCH_PROBED:
+        _LAZY_FETCH_PROBED[key] = _probe_no_lazy_fetch(git, env)
+    return _LAZY_FETCH_PROBED[key]
+
+
+def _probe_no_lazy_fetch(git: str, env: Mapping[str, str]) -> bool:
+    """Clone a one-file local repository with ``--filter=blob:none`` and read the missing blob with
+    GIT_NO_LAZY_FETCH set: a git that honours it fails the read and the blob stays missing. Any
+    other outcome (a step failing, the blob fetched) reads as not honoured."""
+    env = {**env, "GIT_NO_LAZY_FETCH": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        with tempfile.TemporaryDirectory(prefix="hermes-lazy-fetch-") as tmp:
+            src, dst = Path(tmp, "src"), Path(tmp, "dst")
+
+            def git_ok(*args: str) -> subprocess.CompletedProcess | None:
+                proc = bounded_probe_run([git, *args], timeout=10, env=env)
+                return proc if proc is not None and proc.returncode == 0 else None
+
+            if git_ok("init", "-q", str(src)) is None:
+                return False
+            (src / "f").write_text("probe\n", encoding="utf-8")
+            blob = None
+            if (git_ok("-C", str(src), "add", "f")
+                    and git_ok("-C", str(src), "-c", "user.name=hermes", "-c", "user.email=hermes@localhost",
+                               "-c", "commit.gpgsign=false", "commit", "-q", "-m", "probe")
+                    and git_ok("-C", str(src), "config", "uploadpack.allowFilter", "true")):
+                blob = git_ok("-C", str(src), "rev-parse", "HEAD:f")
+            if blob is None or git_ok("-c", "protocol.file.allow=always", "clone", "-q", "--bare",
+                                      "--filter=blob:none", src.as_uri(), str(dst)) is None:
+                return False
+            sha = blob.stdout.strip()
+            read = bounded_probe_run([git, "-C", str(dst), "cat-file", "-p", sha], timeout=10, env=env)
+            listed = git_ok("-C", str(dst), "rev-list", "--objects", "--missing=print", "--all")
+            return (read is not None and read.returncode != 0 and listed is not None
+                    and f"?{sha}" in listed.stdout.split())
+    except OSError:  # a full or unwritable temp dir: unmeasured, so not honoured
+        return False
+
+
 def supports_no_lazy_fetch(git: str, env: Mapping[str, str]) -> bool:
     """Can this exact executable safely operate on a newly created partial clone?"""
     version = _read_git_version(git, env)
-    return version is not None and _honours_no_lazy_fetch(version)
+    return version is not None and _lazy_fetch_honoured(git, version, env)
 
 
 def workspace_git_requirement(cwd: str | os.PathLike[str], base: Mapping[str, str] | None = None) -> str | None:
@@ -665,7 +796,7 @@ def workspace_git_requirement(cwd: str | os.PathLike[str], base: Mapping[str, st
     if resolved is None or resolved[1] < _MIN_WORKSPACE_GIT:
         return "git 2.31 or newer"
     git, version = resolved
-    if _honours_no_lazy_fetch(version):
+    if _lazy_fetch_honoured(git, version, env):
         return None
     probe = _discovery_probe(git, ["-C", str(cwd), "config", "--get-regexp",
                               r"^(extensions\.partialclone|remote\..*\.promisor)$"], env)
@@ -803,7 +934,9 @@ def _workspace_git(env: Mapping[str, str]) -> tuple[str, tuple[int, int, int]] |
         return None
     developer_dir = env.get("DEVELOPER_DIR", "")
     # macOS's /usr/bin/git shim follows xcode-select, which can change without touching the shim.
-    if resolver and not developer_dir and os.path.realpath(git) == os.path.realpath(resolver.APPLE_GIT_STUB):
+    # Elsewhere /usr/bin/git is the real binary, keyed by its own stat like any other path.
+    if (resolver and not developer_dir and sys.platform == "darwin"
+            and os.path.realpath(git) == os.path.realpath(resolver.APPLE_GIT_STUB)):
         version = _read_git_version(git, env)
         return (git, version) if version else None
     key = (git, stat.st_mtime_ns, stat.st_ino, developer_dir)
@@ -920,8 +1053,9 @@ def _guarded_workspace(
         if len(keys) + len(hooks) > _MAX_FILTER_KEYS:
             return None
     # A lazy fetch does not inherit the callers' --upload-pack pin; older git ignores
-    # GIT_NO_LAZY_FETCH, so automatic git in a partial clone (or one of its submodules) is refused there.
-    if partial and not _honours_no_lazy_fetch(version):
+    # GIT_NO_LAZY_FETCH, so automatic git in a partial clone (or one of its submodules) is refused there
+    # unless the probe shows this binary carries a backport of it.
+    if partial and not _lazy_fetch_honoured(git, version, env):
         return None
 
     start = int(env["GIT_CONFIG_COUNT"])  # always set by noninteractive_git_env
@@ -988,9 +1122,9 @@ def workspace_git(
 def posix_is_zombie(pid: int) -> bool:
     """Zombie via ``/proc/<pid>/stat`` field 3, or ``ps -o state=`` without /proc (macOS/BSD)."""
     try:
-        with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
-            stat_fields = fh.read().split()
-        return len(stat_fields) > 2 and stat_fields[2] == "Z"
+        # Linux comm can contain spaces, closing parentheses or truncated UTF-8.
+        fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
+        return fields[0] == b"Z"
     except FileNotFoundError:
         try:
             r = subprocess.run(
@@ -1006,8 +1140,25 @@ def posix_is_zombie(pid: int) -> bool:
     return False
 
 
+def _win32_pid_listed(kernel32, pid: int) -> bool:
+    """Whether *pid* is on the system process list (EnumProcesses); True when it cannot be read."""
+    import ctypes
+    from ctypes import wintypes
+
+    size = 1024
+    while True:
+        pids, needed = (wintypes.DWORD * size)(), wintypes.DWORD()
+        if not kernel32.K32EnumProcesses(pids, ctypes.sizeof(pids), ctypes.byref(needed)):
+            return True  # unknown is not dead: keep the ACCESS_DENIED verdict
+        count = needed.value // ctypes.sizeof(wintypes.DWORD)
+        if count < size:
+            return pid in pids[:count]
+        size *= 2  # a full buffer may be truncated: retry with a larger one
+
+
 def win32_pid_exists(pid: int) -> bool:
-    """psutil-free Windows liveness probe via OpenProcess/WaitForSingleObject."""
+    """psutil-free Windows liveness probe via OpenProcess/WaitForSingleObject (EnumProcesses when
+    OpenProcess is denied)."""
     try:
         import ctypes
         kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
@@ -1019,9 +1170,12 @@ def win32_pid_exists(pid: int) -> bool:
         WAIT_TIMEOUT, ERROR_ACCESS_DENIED = 0x00000102, 5
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, False, pid)
         if not handle:
-            # ERROR_INVALID_PARAMETER (87): PID definitely gone. ACCESS_DENIED: exists
-            # but owned by another user/session. Any other error: conservative False.
-            return kernel32.GetLastError() == ERROR_ACCESS_DENIED
+            # ERROR_INVALID_PARAMETER (87): PID definitely gone. ACCESS_DENIED: a process we may
+            # not open -- one running under another user/session, or an exited one that another
+            # process still holds a handle to (its PID stays taken, so a stale gateway record can
+            # name it after a reboot, #159631). Only a running one is on the process list. Any
+            # other error: conservative False.
+            return kernel32.GetLastError() == ERROR_ACCESS_DENIED and _win32_pid_listed(kernel32, pid)
         try:
             # WAIT_TIMEOUT = still running; anything else = gone.
             return kernel32.WaitForSingleObject(handle, 0) == WAIT_TIMEOUT
@@ -1042,15 +1196,13 @@ def pid_exists_stdlib(pid: int) -> bool:
     pid = int(pid)
     if IS_WINDOWS:
         return win32_pid_exists(pid)
-    if posix_is_zombie(pid):  # a zombie still answers os.kill(pid, 0)
-        return False
     try:
         os.kill(pid, 0)  # windows-footgun: ok — POSIX-only branch (Windows returned above)
     except PermissionError:
-        return True  # Exists but we can't signal it.
-    except OSError:  # ProcessLookupError included
+        return not posix_is_zombie(pid)  # Exists but we can't signal it.
+    except (OSError, OverflowError):  # Gone or outside the native PID range.
         return False
-    return True
+    return not posix_is_zombie(pid)  # a zombie still answers os.kill(pid, 0)
 
 
 def process_start_time_stdlib(pid: int) -> int | None:
@@ -1204,7 +1356,7 @@ def _legacy_kill_process_tree(proc: subprocess.Popen) -> None:
         # No identity guard on purpose: *proc* is our own retained Popen handle, so the PID cannot
         # be recycled while we hold it. The fail-closed ``pid_is_hermes`` guard is for BARE pids.
         try:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],  # windows-footgun: ok — fallback for a partial install, where the resolver may be missing
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            stdin=subprocess.DEVNULL, timeout=2, check=False,
                            creationflags=windows_hide_flags())
@@ -1215,11 +1367,12 @@ def _legacy_kill_process_tree(proc: subprocess.Popen) -> None:
 def bounded_probe_run(
     argv: Sequence[str], *, timeout: float, errors: str = "replace",
     env: Mapping[str, str] | None = None, cwd: str | os.PathLike[str] | None = None,
-    raise_on_spawn_failure: bool = False, input: str | None = None, owned: bool = False, text: bool = True,
+    raise_on_spawn_failure: bool = False, input: str | bytes | None = None, owned: bool = False, text: bool = True,
 ) -> subprocess.CompletedProcess | None:
     """Deadlock-safe ``subprocess.run(argv, capture_output=True, timeout=…)`` for fail-open probes.
 
-    ``input`` is written to the child's stdin (closed afterwards); without it stdin is ``DEVNULL``.
+    ``input`` (bytes with ``text=False``) is written to the child's stdin (closed afterwards); without it
+    stdin is ``DEVNULL``.
     ``text=False`` returns stdout/stderr as bytes (no decoding, no newline translation).
 
     ``owned=True`` (POSIX) hands the probe's process group to the owner-death supervisor until it

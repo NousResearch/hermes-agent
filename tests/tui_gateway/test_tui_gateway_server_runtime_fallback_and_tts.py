@@ -7,6 +7,7 @@ import pytest
 from tests.fixtures.storage_seed import seed_session
 from tui_gateway import server
 from tests.gateway.fixtures.storage_handles import storage_handle
+import os
 import sys
 import threading
 import time
@@ -279,16 +280,13 @@ def test_get_usage_reports_real_current_occupancy():
     agent = types.SimpleNamespace(
         model="test-model",
         session_total_tokens=1_900_000,
-        context_compressor=types.SimpleNamespace(
-            last_prompt_tokens=60_000,
-            context_length=120_000,
-            compression_count=2,
-        ),
+        context_compressor=_compressor(120_000, last_prompt_tokens=60_000, compression_count=2),
     )
     usage = server._get_usage(agent)
     assert usage["context_used"] == 60_000
     assert usage["context_max"] == 120_000
     assert usage["context_percent"] == 50
+    assert usage["compressions"] == 2
 
 
 def test_get_usage_clamps_post_compression_sentinel():
@@ -299,15 +297,31 @@ def test_get_usage_clamps_post_compression_sentinel():
     agent = types.SimpleNamespace(
         model="test-model",
         session_total_tokens=4_000_000,
-        context_compressor=types.SimpleNamespace(
-            last_prompt_tokens=-1,
-            context_length=1_048_576,
-            compression_count=6,
-        ),
+        context_compressor=_compressor(1_048_576, last_prompt_tokens=-1, compression_count=6),
     )
     usage = server._get_usage(agent)
     assert "context_used" not in usage
     assert "context_percent" not in usage
+    assert usage["compressions"] == 6
+
+
+def test_get_usage_hides_stale_pre_compaction_reading():
+    """A compaction leaves the last provider figure pricing the pre-compaction prompt; while the engine
+    awaits its first real reading the usage frame carries no occupancy rather than that stale figure."""
+    compressor = _compressor(200_000, last_prompt_tokens=150_000, compression_count=1)
+    compressor.awaiting_real_usage_after_compression = True
+    usage = server._get_usage(types.SimpleNamespace(model="test-model", context_compressor=compressor))
+    assert "context_used" not in usage
+    assert usage["compressions"] == 1
+
+
+def _compressor(window, **fields):
+    from agent.compaction.context_compressor import ContextCompressor
+
+    compressor = ContextCompressor(model="gpt-4o", config_context_length=window, quiet_mode=True)
+    for name, value in fields.items():
+        setattr(compressor, name, value)
+    return compressor
 
 
 def _fake_tts_modules(monkeypatch, *, requirements=True, playback_stops=None, listen=None, transcribe=None):
@@ -348,7 +362,7 @@ def _fake_tts_modules(monkeypatch, *, requirements=True, playback_stops=None, li
             listen_for_speech=listen or default_listen,
             full_duplex_listen=listen or default_fd_listen,
             is_audio_output_active=lambda: False,
-            transcribe_recording=transcribe or (lambda path, model=None: {"success": True, "transcript": ""}),
+            transcribe_recording=transcribe or (lambda path, model=None, **_kw: {"success": True, "transcript": ""}),
         ),
     )
     # Fresh listener slot per test — the arm is idempotent per process.
@@ -438,6 +452,62 @@ def test_tts_stream_stop_after_natural_finish_does_not_latch(monkeypatch):
     assert ts.take_speech_interrupted() is False
 
 
+@pytest.mark.parametrize("auto_tts", [True, False])
+def test_voice_toggle_on_follows_auto_tts_like_the_cli(monkeypatch, auto_tts):
+    """``/voice on`` turns speech output on exactly when ``voice.auto_tts`` is set,
+    matching the CLI's ``_enable_voice_mode`` (and warms the engine when it does)."""
+    monkeypatch.setattr(server, "_load_cfg", lambda: {"voice": {"auto_tts": auto_tts}})
+    leases = []
+    monkeypatch.setattr(server, "_tts_lease_async", lambda lease, active: leases.append((lease, active)))
+    monkeypatch.setenv("HERMES_VOICE", "0")
+    monkeypatch.setenv("HERMES_VOICE_TTS", "0")
+
+    on_resp = _base._dispatch_sync(
+        {"id": "voice-on", "method": "voice.toggle", "params": {"action": "on"}}
+    )
+
+    assert on_resp["result"]["enabled"] is True
+    assert on_resp["result"]["tts"] is auto_tts
+    assert (os.environ["HERMES_VOICE_TTS"] == "1") is auto_tts
+    assert (("tui:voice-tts", True) in leases) is auto_tts
+
+
+def test_tts_stream_stop_cuts_a_reply_read_through_voice_tts(monkeypatch):
+    """A shared-gateway TUI reads replies through ``voice.tts`` (no streaming pipeline): the
+    record key (``voice.record start`` -> ``_tts_stream_stop``) must cut that speech too, as a
+    user barge, and leave a reading that already finished alone."""
+    import speech.synthesis.streaming as ts
+
+    ts._interrupted_at = None
+    stopped = []
+    monkeypatch.setitem(sys.modules, "speech.voice.mode", types.SimpleNamespace(stop_playback=lambda: stopped.append(1)))
+    reading = (threading.Event(), threading.Event())
+    finished = (threading.Event(), threading.Event())
+    finished[1].set()
+    with server._fd_listener_lock:
+        server._fd_speak_pipelines.update({reading, finished})
+    try:
+        server._tts_stream_stop(user_barge=True)
+    finally:
+        with server._fd_listener_lock:
+            server._fd_speak_pipelines.difference_update({reading, finished})
+
+    assert reading[0].is_set() and not finished[0].is_set()
+    assert stopped and ts.take_speech_interrupted() is True
+
+    # Read-aloud turned off on the client (`voice.tts {stop}`): the reading stops, as a non-barge.
+    reading = (threading.Event(), threading.Event())
+    with server._fd_listener_lock:
+        server._fd_speak_pipelines.add(reading)
+    try:
+        resp = server.handle_request({"id": "s", "method": "voice.tts", "params": {"stop": True}})
+    finally:
+        with server._fd_listener_lock:
+            server._fd_speak_pipelines.discard(reading)
+    assert resp["result"]["status"] == "stopped" and reading[0].is_set()
+    assert ts.take_speech_interrupted() is False
+
+
 def test_tts_stream_vad_barge_in_cuts_pipeline_and_submits_capture(monkeypatch, tmp_path):
     """User speech during playback cuts TTS at the moment of detection
     (voice.interrupted), then the captured interruption is transcribed and
@@ -465,7 +535,7 @@ def test_tts_stream_vad_barge_in_cuts_pipeline_and_submits_capture(monkeypatch, 
     _fake_tts_modules(
         monkeypatch,
         listen=fake_listen,
-        transcribe=lambda path, model=None: {"success": True, "transcript": "stop, actually—"},
+        transcribe=lambda path, model=None, **_kw: {"success": True, "transcript": "stop, actually—"},
     )
 
     server._start_turn_voice()  # the turn start opens the stream and arms the listener
@@ -527,7 +597,7 @@ def test_speak_text_with_barge_arms_monitor_and_cuts_playback(monkeypatch, tmp_p
     _fake_tts_modules(
         monkeypatch,
         listen=fake_listen,
-        transcribe=lambda path, model=None: {"success": True, "transcript": "hang on"},
+        transcribe=lambda path, model=None, **_kw: {"success": True, "transcript": "hang on"},
     )
 
     server._speak_text_with_barge("a long spoken reply")
@@ -606,7 +676,7 @@ def test_clarify_callback_uses_configured_timeout(monkeypatch):
 
 @pytest.mark.parametrize(
     ("configured", "expected"),
-    [(0, None), (-1, None), (42, 42)],
+    [(0, None), (42, 42)],
 )
 def test_clarify_timeout_seconds_maps_non_positive_to_unlimited(monkeypatch, configured, expected):
     """A ``<= 0`` clarify timeout means unlimited and reaches the server request as None

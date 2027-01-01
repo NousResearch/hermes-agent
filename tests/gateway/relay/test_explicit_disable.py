@@ -12,7 +12,7 @@ import hermes_yaml as yaml
 
 from gateway import relay
 from gateway.config import Platform, load_gateway_config
-from gateway.platform_registry import platform_registry
+from gateway.platform_registry import PlatformEntry, platform_registry
 from gateway.run_startup import GatewayStartupMixin
 
 URL = "wss://connector.example/relay"
@@ -103,7 +103,7 @@ def test_predicate_agrees_with_loader_and_keeps_native_adapters(profile, monkeyp
 
     assert relay.relay_explicitly_disabled() is True
     assert config.platforms[Platform.RELAY].enabled is False
-    # Without the veto GATEWAY_RELAY_URL disables every directly-connected platform.
+    # Without the veto GATEWAY_RELAY_URL disables direct messaging ingress.
     assert config.platforms[Platform.SLACK].enabled is True
 
     from cron.scheduler_delivery import _resolve_target_transport
@@ -113,6 +113,25 @@ def test_predicate_agrees_with_loader_and_keeps_native_adapters(profile, monkeyp
     )
     assert error is None
     assert resolved[1] is config.platforms[Platform.SLACK]
+
+
+@pytest.mark.parametrize("settings, expected", [({}, True), ({"enabled": False}, False)])
+def test_relay_preserves_paired_push_but_suppresses_direct_ingress(profile, settings, expected):
+    push_config = {"extra": {"paired": True}, **settings}
+    (profile / "config.yaml").write_text(yaml.safe_dump({"platforms": {"push": push_config}}))
+    platform_registry.register(PlatformEntry(
+        name="push", label="Push", adapter_factory=lambda cfg: None, check_fn=lambda: True,
+        is_connected=lambda cfg: cfg.enabled and cfg.extra.get("paired", False),
+    ))
+    try:
+        config = load_gateway_config()
+        push = Platform("push")
+        connected = config.get_connected_platforms()
+        assert Platform.SLACK not in connected and config.platforms[Platform.SLACK].disabled_by_relay
+        assert (push in connected) is expected
+        assert not config.platforms[push].disabled_by_relay
+    finally:
+        platform_registry.unregister("push")
 
 
 def test_legacy_json_disable_is_advisory_like_other_platforms(profile, monkeypatch):

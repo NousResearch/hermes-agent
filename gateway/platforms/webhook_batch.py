@@ -16,12 +16,21 @@ Only ever driven from the aiohttp event loop, so there is no locking.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
+import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
+from hermes_constants import get_hermes_home
+from utils.files import atomic_json_write
+
 logger = logging.getLogger(__name__)
+
+BATCH_SPOOL_FILENAME = "webhook_cron_batch.json"
+_spool_lock = threading.Lock()
 
 DEFAULT_WINDOW_SECONDS = 30.0
 DEFAULT_MAX_WAIT_SECONDS = 300.0
@@ -63,6 +72,7 @@ class QueuedEvent:
     event_type: str
     prompt: str
     render: Optional[Callable[[int], str]] = None  # the same prompt held to a character limit
+    recovered: bool = False
 
 
 @dataclass
@@ -156,15 +166,20 @@ class CronEventBatcher:
         self._running[key] = task
 
     async def _run_then_next(self, key: tuple[str, str], events: list[QueuedEvent]) -> None:
+        cancelled = False
         try:
             await self._run(key, events)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         except Exception:
             logger.exception("[webhook] batched run failed job=%s profile=%s", key[1], key[0])
         finally:
             self._running.pop(key, None)
-            nxt = self._pending.get(key)
-            if nxt is not None and nxt.ready:
-                self._settle(key, nxt)
+            if not cancelled:
+                nxt = self._pending.get(key)
+                if nxt is not None and nxt.ready:
+                    self._settle(key, nxt)
 
     async def flush_all(self) -> None:
         """Start every pending batch without blocking shutdown on long-running cron jobs."""
@@ -172,6 +187,114 @@ class CronEventBatcher:
             batch = self._pending[key]
             batch.ready = True
             self._settle(key, batch)
+        for key in self._running:
+            still_pending = self._pending.get(key)
+            pending_ids = [e.delivery_id for e in still_pending.events] if still_pending else []
+            if pending_ids:
+                logger.warning("[webhook] shutdown leaving queued cron batch waiting job=%s profile=%s deliveries=%s",
+                               key[1], key[0] or "default", ",".join(pending_ids))
+
+    def remove_pending_event(self, key: tuple[str, str], event: QueuedEvent) -> None:
+        """Roll back an unpersisted event from the pending queue."""
+        batch = self._pending.get(key)
+        if batch is None:
+            return
+        batch.events = [
+            e for e in batch.events
+            if (e.route_name, e.delivery_id) != (event.route_name, event.delivery_id)
+        ]
+        if not batch.events:
+            if batch.timer is not None and not batch.timer.done():
+                batch.timer.cancel()
+            del self._pending[key]
+
+
+def _read_spool(path: Path) -> dict[str, list[dict[str, str]]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError):
+        logger.warning("[webhook] Cron batch spool %s is unreadable", path, exc_info=True)
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out: dict[str, list[dict[str, str]]] = {}
+    for job_ref, raw_events in data.items():
+        if isinstance(job_ref, str) and isinstance(raw_events, list):
+            items = [item for item in raw_events if isinstance(item, dict)]
+            if items:
+                out[job_ref] = items
+    return out
+
+
+def spool_record_event(home: Path, job_ref: str, event: QueuedEvent) -> None:
+    """Persist an accepted cron batch event to the profile's home before answering 202."""
+    path = Path(home) / BATCH_SPOOL_FILENAME
+    with _spool_lock:
+        data = _read_spool(path)
+        bucket = data.setdefault(job_ref, [])
+        identity = (event.route_name, event.delivery_id)
+        if not any((item.get("route_name"), item.get("delivery_id")) == identity for item in bucket):
+            bucket.append({
+                "delivery_id": event.delivery_id,
+                "route_name": event.route_name,
+                "event_type": event.event_type,
+                "prompt": event.prompt,
+            })
+            atomic_json_write(path, data, indent=None, mode=0o600)
+
+
+def spool_remove_events(home: Path, job_ref: str, events: list[QueuedEvent]) -> None:
+    """Remove completed or released batch events from the profile's spool."""
+    path = Path(home) / BATCH_SPOOL_FILENAME
+    done = {(e.route_name, e.delivery_id) for e in events}
+    if not done:
+        return
+    with _spool_lock:
+        data = _read_spool(path)
+        bucket = data.get(job_ref)
+        if not bucket:
+            return
+        remaining = [item for item in bucket if (item.get("route_name"), item.get("delivery_id")) not in done]
+        if len(remaining) == len(bucket):
+            return
+        if remaining:
+            data[job_ref] = remaining
+        else:
+            del data[job_ref]
+        atomic_json_write(path, data, indent=None, mode=0o600)
+
+
+def spool_load_all(home: Path) -> dict[str, list[QueuedEvent]]:
+    """Load persisted cron batch events from one profile home, marked as recovered."""
+    path = Path(home) / BATCH_SPOOL_FILENAME
+    with _spool_lock:
+        data = _read_spool(path)
+    loaded: dict[str, list[QueuedEvent]] = {}
+    for job_ref, raw_events in data.items():
+        events: list[QueuedEvent] = []
+        for item in raw_events:
+            delivery_id = item.get("delivery_id")
+            route_name = item.get("route_name")
+            event_type = item.get("event_type")
+            prompt = item.get("prompt")
+            if (
+                isinstance(delivery_id, str)
+                and isinstance(route_name, str)
+                and isinstance(event_type, str)
+                and isinstance(prompt, str)
+            ):
+                events.append(QueuedEvent(
+                    delivery_id=delivery_id,
+                    route_name=route_name,
+                    event_type=event_type,
+                    prompt=prompt,
+                    recovered=True,
+                ))
+        if events:
+            loaded[job_ref] = events
+    return loaded
 
 
 def _share_one_limit(events: list[QueuedEvent]) -> list[str]:
@@ -187,11 +310,17 @@ def _share_one_limit(events: list[QueuedEvent]) -> list[str]:
 
 def batch_context(events: list[QueuedEvent]) -> str:
     """Per-run context listing every queued event, oldest first."""
+    recovery_note = ""
+    if any(e.recovered for e in events):
+        recovery_note = (
+            "Note: this batch includes events recovered after a gateway restart; "
+            "an interrupted run may already have handled part of them.\n\n"
+        )
     if len(events) == 1:
         e = events[0]
-        return (f"This run was triggered by webhook event '{e.event_type}' on route '{e.route_name}' "
+        return (f"{recovery_note}This run was triggered by webhook event '{e.event_type}' on route '{e.route_name}' "
                 f"(not the schedule).\n\n{e.prompt}")
-    parts = [f"This run was triggered by {len(events)} webhook events (not the schedule), queued together "
+    parts = [f"{recovery_note}This run was triggered by {len(events)} webhook events (not the schedule), queued together "
              f"for one run. Handle every one of them."]
     for i, (e, prompt) in enumerate(zip(events, _share_one_limit(events), strict=True), 1):
         parts.append(f"### Event {i} of {len(events)}: '{e.event_type}' on route '{e.route_name}' "
@@ -204,6 +333,7 @@ async def run_cron_batch(adapter, key: tuple[str, str], events: list[QueuedEvent
     the delivery ids back so the provider's retries are accepted instead of dropped as duplicates."""
     profile = key[0] or None
     with adapter._profile_scope(profile):  # a trimmed event is saved in the routed profile's home
+        home = get_hermes_home()
         context = batch_context(events)
     result = await adapter._fire_cron_job(key[1], context, events[0].route_name, profile)
     if not (result or {}).get("claimed"):
@@ -212,6 +342,7 @@ async def run_cron_batch(adapter, key: tuple[str, str], events: list[QueuedEvent
             by_route.setdefault(e.route_name, []).append(e.delivery_id)
         for route_name, ids in by_route.items():
             await adapter._release_deliveries(profile, route_name, tuple(ids))
+    await asyncio.to_thread(spool_remove_events, home, key[1], events)
 
 
 async def queue_cron_event(adapter, route_config: dict, route_name: str, event_type: str, delivery_id: str,
@@ -219,14 +350,61 @@ async def queue_cron_event(adapter, route_config: dict, route_name: str, event_t
                            render: Optional[Callable[[int], str]] = None):
     from aiohttp import web  # lazy: the adapter is only constructed when aiohttp is installed
     job_ref = str(route_config["cron_job"])
-    state = adapter._batcher.add(batch_key(profile, job_ref),
-                                 QueuedEvent(delivery_id, route_name, event_type, prompt, render), route_config["batch"])
+    key = batch_key(profile, job_ref)
+    event = QueuedEvent(delivery_id, route_name, event_type, prompt, render)
+    state = adapter._batcher.add(key, event, route_config["batch"])
     body = {"route": route_name, "cron_job": job_ref, "event": event_type, "delivery_id": delivery_id,
             "pending": state["pending"], "running": state["running"]}
     if state.get("full"):
         await adapter._release_deliveries(profile, route_name, (delivery_id,))
         return web.json_response({**body, "status": "error", "error": "Batch queue is full"}, status=429)
+    if state.get("queued"):
+        with adapter._profile_scope(profile):
+            home = get_hermes_home()
+        try:
+            await asyncio.to_thread(spool_record_event, home, job_ref, event)
+        except OSError:
+            logger.exception("[webhook] Could not persist batched event %s for route %s", delivery_id, route_name)
+            adapter._batcher.remove_pending_event(key, event)
+            await adapter._release_deliveries(profile, route_name, (delivery_id,))
+            return web.json_response({"status": "error", "error": "Batch persistence unavailable; retry this delivery"},
+                                     status=503)
     return web.json_response({**body, "status": "queued"}, status=202)
+
+
+async def recover_pending_cron_batches(adapter) -> int:
+    """Re-queue any persisted ``cron_job`` batch events left over from a previous gateway run."""
+    profiles_to_check: list[Optional[str]] = [None]
+    with adapter._profile_scope(None):
+        default_home = get_hermes_home()
+    profiles_dir = Path(default_home) / "profiles"
+    if profiles_dir.is_dir():
+        for child in sorted(profiles_dir.iterdir()):
+            if child.is_dir():
+                profiles_to_check.append(child.name)
+    for route in adapter._routes.values():
+        if isinstance(route, dict) and isinstance(route.get("profile"), str) and route["profile"] not in profiles_to_check:
+            profiles_to_check.append(route["profile"])
+
+    seen_homes: set[Path] = set()
+    recovered_count = 0
+    for profile in profiles_to_check:
+        with adapter._profile_scope(profile):
+            home = get_hermes_home().resolve()
+        if home in seen_homes:
+            continue
+        seen_homes.add(home)
+        spooled = await asyncio.to_thread(spool_load_all, home)
+        for job_ref, events in spooled.items():
+            key = batch_key(profile, job_ref)
+            for event in events:
+                route_cfg = adapter._routes.get(event.route_name, {})
+                settings = route_cfg.get("batch") if isinstance(route_cfg, dict) else None
+                adapter._batcher.add(key, event, settings if isinstance(settings, dict) else {})
+                recovered_count += 1
+    if recovered_count:
+        logger.info("[webhook] Recovered %d pending/interrupted cron batch event(s) from disk", recovered_count)
+    return recovered_count
 
 
 async def handle_batch_control(adapter, request):

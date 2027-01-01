@@ -1,0 +1,16 @@
+name: plinda
+title: "Plinda — AI visibility in ChatGPT, Claude, Perplexity and Gemini"
+repo: https://github.com/plindacom/plinda-mcp
+sha: 9ab83d86d6a0440cd689bddae2698fb2a8739412
+description: "Check whether ChatGPT, Claude, Perplexity, Gemini and other AI assistants recommend a brand, who they name instead, which sites AI cites, whether AI crawlers may read a website, and which questions and topics to track. Remote MCP server (Streamable HTTP at https://app.plinda.com/mcp) plus three workflow skills (ai-visibility-check, seo-geo-audit, keyword-research). Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only, no local code. Disclosure — tool calls go to Plinda's hosted server at app.plinda.com; website URLs, brand and competitor names and questions the agent looks up are sent there, and checks query the AI engines through Plinda. Listing tools and check_ai_crawlers work without signing in; other tools need a Plinda account (OAuth 2.0 with PKCE and dynamic client registration, or a personal token). Reads run immediately; low-cost edits inside Plinda run only if the user allowed that agent to make changes; anything that touches a live website, an account, something public, or money creates an approval request that a person must approve in Plinda. The tool set is served by the remote server at runtime and is not covered by the pinned sha. No telemetry."
+maintainer: plindacom
+tier: community
+category: web
+docs_url: https://app.plinda.com/docs/mcp
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -18,6 +18,8 @@ export const $localAgentPending = atom<Command | null>(null)
 export const $localAgentUnread = atom(false)
 /** The agent reads as ready but could not be opened. Outlasts a repair or removal that did not finish. */
 export const $localAgentUnopened = atom(false)
+/** The failure screen is asking whether to remove. That screen unmounts on every automatic retry. */
+export const $localAgentAsking = atom(false)
 
 const WORKING: ReadonlySet<LocalAgentStatus> = new Set(['downloading', 'installing', 'removing'])
 const INSTALLED: ReadonlySet<LocalAgentStatus> = new Set(['damaged', 'ready'])
@@ -51,6 +53,10 @@ function publish(state: LocalAgentState): void {
 
   const replaced = $localAgent.get()?.status === 'installing' && state.status === 'ready' && !state.error
   const gone = !isLocalAgentWorking(state) && !isLocalAgentInstalled(state)
+
+  if (!isLocalAgentInstalled(state)) {
+    $localAgentAsking.set(false)
+  }
 
   if (replaced || gone) {
     $localAgentUnopened.set(false)
@@ -206,4 +212,5 @@ export function _resetLocalAgentForTests(): void {
   $localAgentPending.set(null)
   $localAgentUnread.set(false)
   $localAgentUnopened.set(false)
+  $localAgentAsking.set(false)
 }

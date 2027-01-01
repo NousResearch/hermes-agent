@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type ReactNode, useId, useState } from 'react'
+import { type ComponentProps, type ReactNode, useId } from 'react'
 
 import { ListRow } from '@/app/settings/primitives'
 import { Button } from '@/components/ui/button'
@@ -25,7 +25,7 @@ import {
   type LocalAgentView,
   localAgentView
 } from './local-agent-view'
-import { useLocalAgent, useLocalAgentJob } from './use-local-agent'
+import { useLocalAgent, useLocalAgentAsking, useLocalAgentJob } from './use-local-agent'
 
 interface LocalAgentCardProps {
   surface: LocalAgentSurface
@@ -118,11 +118,11 @@ export function LocalAgentCard({
   const pending = useStore($localAgentPending)
   const unopened = useStore($localAgentUnopened) && surface === 'settings'
   const start = useLocalAgentJob(onDone, detached)
-  const [asked, setAsked] = useState(false)
+  const [asked, setAsked] = useLocalAgentAsking(detached)
   const titleId = useId()
   const confirming = asked && isLocalAgentInstalled(state)
 
-  if (asked && !confirming) {
+  if (asked && !confirming && !detached) {
     setAsked(false)
   }
 

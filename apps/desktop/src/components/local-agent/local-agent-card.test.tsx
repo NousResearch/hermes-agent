@@ -302,3 +302,15 @@ it('offers Retry when start at login cannot be read, and follows changes from ot
   act(() => changed({ available: true, enabled: true, managed: false }))
   expect(toggle.getAttribute('aria-checked')).toBe('true')
 })
+
+it('recovery keeps asking whether to remove when the failure screen is drawn again', async () => {
+  const agent = fakeLocalAgent({ status: 'damaged' })
+  vi.stubGlobal('hermesDesktop', { localAgent: agent.bridge })
+  render(<LocalAgentRecovery onRecovered={vi.fn()} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+  cleanup()
+  render(<LocalAgentRecovery onRecovered={vi.fn()} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+  await settle()
+  expect(agent.calls('remove')).toBe(1)
+})

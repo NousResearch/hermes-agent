@@ -17,6 +17,8 @@ Both paths now share ``_is_unusable_container_cwd()``; these tests pin its
 behaviour so neither path can regress.
 """
 
+import json
+
 import tools.terminal_tool as tt
 
 class TestIsUnusableContainerCwd:
@@ -194,3 +196,41 @@ class TestFileOpsCwdSanitizedAtCallSite:
         cwd = self._run_and_capture_cwd(
             monkeypatch, "/Users/me/workspace", env_type="daytona")
         assert cwd == "/workspace"
+
+
+class TestDockerVolumeMountedHostCwd:
+    """Regression for #140527: a host cwd the profile bind-mounts at the same
+    path inside the sandbox is a valid container workdir — don't discard it."""
+
+    def test_same_path_volume_makes_host_cwd_usable(self, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        monkeypatch.setenv(
+            "TERMINAL_DOCKER_VOLUMES",
+            json.dumps(["/home/ben/projects:/home/ben/projects:rw"]),
+        )
+        assert tt._is_unusable_container_cwd("/home/ben/projects") is False
+        assert tt._is_unusable_container_cwd("/home/ben/projects/app") is False
+
+    def test_volume_mapped_elsewhere_leaves_host_path_unusable(self, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        monkeypatch.setenv(
+            "TERMINAL_DOCKER_VOLUMES",
+            json.dumps(["/home/ben/projects:/work:rw"]),
+        )
+        assert tt._is_unusable_container_cwd("/home/ben/projects") is True
+
+    def test_unmounted_host_cwd_still_unusable(self, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        monkeypatch.setenv(
+            "TERMINAL_DOCKER_VOLUMES",
+            json.dumps(["/home/ben/other:/home/ben/other:rw"]),
+        )
+        assert tt._is_unusable_container_cwd("/home/ben/projects") is True
+
+    def test_other_backend_ignores_docker_volumes(self, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "modal")
+        monkeypatch.setenv(
+            "TERMINAL_DOCKER_VOLUMES",
+            json.dumps(["/home/ben/projects:/home/ben/projects:rw"]),
+        )
+        assert tt._is_unusable_container_cwd("/home/ben/projects") is True

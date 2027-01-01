@@ -285,6 +285,39 @@ def _is_mounted_host_cwd(cwd: str, mounted_host: str | None) -> bool:
     return left == right
 
 
+_DOCKER_VOLUME_SPEC_RE = re.compile(r"^(?P<host>.+):(?P<container>/[^:]+)(?::(?P<mode>[^:]*))?$")
+
+
+def _docker_cwd_bind_mounted(cwd: str) -> bool:
+    """True when the active docker profile bind-mounts *cwd* at the same path.
+
+    ``terminal.cwd`` is a host path the gateway validates on the host; the docker
+    backend used to discard any host-looking path (``/home/...``) for the backend
+    default (``/root``) even when ``docker_volumes`` bind-mounts that exact
+    directory into the sandbox. A same-path mount is a valid container workdir
+    (issue #140527); a volume that maps the directory somewhere else does not
+    make the host path itself usable.
+    """
+    if not isinstance(cwd, str) or not cwd or _tenv("TERMINAL_ENV") != "docker":
+        return False
+    try:
+        volumes = json.loads(_tenv("TERMINAL_DOCKER_VOLUMES", "[]") or "[]")
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(volumes, list):
+        return False
+    for spec in volumes:
+        if not isinstance(spec, str):
+            continue
+        match = _DOCKER_VOLUME_SPEC_RE.match(spec.strip())
+        if not match:
+            continue
+        mapped = translate_mounted_host_path(cwd, match.group("host"), match.group("container"))
+        if mapped and _host_path_key(mapped) == _host_path_key(cwd):
+            return True
+    return False
+
+
 def _is_unusable_container_cwd(cwd: str, *, mounted_host: str | None = None) -> bool:
     """True if *cwd* is a host or relative path that can't be a container
     workdir: ``docker run -w`` needs an absolute in-sandbox path, otherwise the
@@ -299,7 +332,11 @@ def _is_unusable_container_cwd(cwd: str, *, mounted_host: str | None = None) -> 
         return False
     if _is_mounted_host_cwd(cwd, mounted_host):
         return True
-    return _is_host_cwd(cwd) or not os.path.isabs(cwd)
+    if _is_host_cwd(cwd) or not os.path.isabs(cwd):
+        # A host directory the profile bind-mounts at the same path inside the
+        # sandbox is a valid container workdir (issue #140527).
+        return not _docker_cwd_bind_mounted(cwd)
+    return False
 
 
 def _tenv(name: str, default: str = "") -> str:

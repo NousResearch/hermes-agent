@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as client from '@/api/client'
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { PaneGroupContext } from '@/components/pane-shell/pane-visibility'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, activateTreePane, isPaneVisible } from '@/components/pane-shell/tree/store'
@@ -303,6 +304,47 @@ describe('MarkdownPreview', () => {
       }
     }
   )
+
+  it.each(['closed', 'files', 'overview', 'back', 'stay'])('respects the narrow sheet (%s)', async choice => {
+    const previous = $narrowOverlayPaneIds.get()
+    const source = localPreviewTarget('/vault/source.md')!
+    const pane = `preview-tile:${previewTabId(source)}`
+    const pending = Promise.withResolvers<void>()
+    const normalize = vi.fn(async (raw: string, cwd: string) => {
+      if (raw === 'target.md#section') {
+        await pending.promise
+        return { previewKind: 'missing' }
+      }
+      return localPreviewTarget(raw, cwd)
+    })
+    vi.stubGlobal('hermesDesktop', { normalizePreviewTarget: normalize })
+    $previewTabs.set([])
+    openPreview(source)
+    $narrowOverlayPaneIds.set(new Set([pane, 'files', OVERVIEW_PANE_ID]))
+
+    try {
+      render(<MarkdownPreview filePath={source.path} text="[go](target.md#section)" />)
+      fireEvent.click(screen.getByRole('link', { name: 'go' }))
+      await waitFor(() => expect(normalize).toHaveBeenCalledWith('target.md#section', '/vault'))
+
+      // Closing or switching tools leaves the selected preview unchanged. The first id is the pane on screen.
+      if (choice === 'closed') {
+        $narrowOverlayPaneIds.set(new Set())
+      } else if (choice !== 'stay') {
+        $narrowOverlayPaneIds.set(new Set([choice === 'overview' ? OVERVIEW_PANE_ID : 'files', pane]))
+      }
+      if (choice === 'back' || choice === 'stay') {
+        $narrowOverlayPaneIds.set(new Set([pane, 'files']))
+      }
+      expect($previewTarget.get()).toBe(source)
+      await act(async () => pending.resolve())
+      expect($previewTarget.get()?.path).toBe(choice === 'stay' ? '/vault/target.md' : source.path)
+      expect($previewTabs.get()).toHaveLength(choice === 'stay' ? 2 : 1)
+    } finally {
+      $narrowOverlayPaneIds.set(previous)
+      $previewTabs.set([])
+    }
+  })
 
   it('keeps the Markdown scroll position when the file watch rechecks the same note', async () => {
     const target = localPreviewTarget('/vault/target.md')!

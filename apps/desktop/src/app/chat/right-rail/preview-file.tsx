@@ -22,6 +22,7 @@ import { SOURCE_VIEW_THEME as SHIKI_THEME } from '@/components/chat/shiki-config
 import { LazyShiki as ShikiHighlighter, ViewportShiki } from '@/components/chat/shiki-highlighter'
 import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
+import { $shownOverlayPane } from '@/components/pane-shell/narrow-overlay-state'
 import { usePaneGroup } from '@/components/pane-shell/pane-visibility'
 import { findGroup } from '@/components/pane-shell/tree/model'
 import { $layoutTree } from '@/components/pane-shell/tree/store'
@@ -492,6 +493,10 @@ async function openLinkedNote(target: string, groupId: string, filePath?: string
       advanceNoteNavigation()
     }
   }
+  // Closing the narrow sheet or switching to a tool leaves the preview selected in the rail.
+  const stopSheet = $shownOverlayPane.get()?.startsWith(`${PREVIEW_TILE_PREFIX}:`)
+    ? $shownOverlayPane.listen(cancel)
+    : undefined
   const stopTab = origin ? undefined : $rightRailActiveTabId.listen(cancel)
   const stopSession = $focusedStoredSessionId.listen(cancel)
   const stopPane = $layoutTree.listen(next => {
@@ -527,6 +532,7 @@ async function openLinkedNote(target: string, groupId: string, filePath?: string
 
     openPreview(preview, away ? (sessionId ?? null) : focused, undefined, undefined, undefined, away, origin)
   } finally {
+    stopSheet?.()
     stopTab?.()
     stopSession()
     stopPane()

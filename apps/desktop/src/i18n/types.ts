@@ -2761,6 +2761,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     exportNeedsHost: (name: string) => string
     allProfiles: string
     showAllProfiles: string
+    yourAgents: string
+    aiAccountsKeys: string
+    sharedAccountsDesc: string
+    openInSettings: string
     notServedHere: string
     switchToProfile: (name: string) => string
     switchToConnection: (name: string) => string
@@ -3060,6 +3064,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   }
 
   sidebar: {
+    expandSidebar: string
+    collapseSidebar: string
+    releaseToCollapse: string
+    resizeOrCollapseSidebar: string
+    removeFromProject: string
+    agentProjects: (name: string) => string
     filter: {
       grouping: string
       ordering: string

@@ -313,7 +313,7 @@ function GlobalNavWingBadge({
       <button
         aria-controls={navId}
         aria-expanded={!collapsed}
-        aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        aria-label={collapsed ? t.sidebar.expandSidebar : t.sidebar.collapseSidebar}
         className="portal-nav-wing-badge"
         data-slot="global-nav-badge"
         onClick={onToggle}
@@ -399,6 +399,7 @@ function hasKeyboardFocus(): boolean {
 /** Manages global nav sidebar width CSS var sync, `[` keyboard toggle, edge drag-resize/collapse and
  *  the splitter's keyboard/resize contract (HADESK-326). */
 function useGlobalNavResize() {
+  const { t } = useI18n()
   const widthClass = useStore($widthClass)
   const compact = widthClass === 'compact'
   const storedCollapsed = useStore($globalNavCollapsed)
@@ -670,7 +671,7 @@ function useGlobalNavResize() {
 
       if (!wasCollapsed && next < GLOBAL_NAV_COLLAPSE_SNAP_PX && !crossedCollapseSnap.current) {
         crossedCollapseSnap.current = true
-        setAnnouncement('Release to collapse')
+        setAnnouncement(t.sidebar.releaseToCollapse)
       }
     }
 
@@ -1137,14 +1138,14 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
         <>
           <div aria-hidden className="portal-nav-collapse-outline" data-slot="global-nav-collapse-outline" />
           <span aria-hidden className="portal-nav-drag-pill" data-slot="global-nav-drag-pill">
-            Release to collapse
+            {t.sidebar.releaseToCollapse}
           </span>
         </>
       )}
       <Tip label={resizeHint} onOpenChange={onResizeTipOpenChange} open={tipOpen} placement="left-rail">
         <div
           aria-controls={navId}
-          aria-label={collapsed ? 'Expand sidebar' : 'Resize or collapse sidebar'}
+          aria-label={collapsed ? t.sidebar.expandSidebar : t.sidebar.resizeOrCollapseSidebar}
           aria-orientation="vertical"
           aria-valuemax={GLOBAL_NAV_MAX_WIDTH}
           aria-valuemin={GLOBAL_NAV_COLLAPSED_WIDTH}

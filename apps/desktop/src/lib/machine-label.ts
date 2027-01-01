@@ -1,6 +1,15 @@
 /** The generic title a saved connection carries until a real machine name is known. */
 export const LOCAL_MACHINE_LABEL = 'This device'
 
+/** Whether a machine label is that generic local placeholder rather than a name a person gave the
+ *  machine. Display surfaces swap it for their own localized title; identity checks
+ *  (`isMachineDisplayName`) already reject it. */
+export function isLocalMachineLabel(label: null | string | undefined): boolean {
+  const name = (label ?? '').trim()
+
+  return name.toLowerCase() === LOCAL_MACHINE_LABEL.toLowerCase()
+}
+
 /** What a machine's untitled `default` agent reads as when the machine has no real name. */
 export const DEFAULT_AGENT_NAME = 'Hermes'
 

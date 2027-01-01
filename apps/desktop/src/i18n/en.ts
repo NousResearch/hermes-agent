@@ -3124,6 +3124,10 @@ export const en: Translations = {
       `The browser can't save a profile archive. On the Hermes host, run: hermes profile export ${name}`,
     allProfiles: 'All profiles',
     showAllProfiles: 'Show all profiles',
+    yourAgents: 'Your agents',
+    aiAccountsKeys: 'AI accounts & keys',
+    sharedAccountsDesc: 'Shared by all your agents. Managed in Settings.',
+    openInSettings: 'Open in Settings',
     notServedHere: 'Not served here',
     switchToProfile: name => `Switch to ${name}`,
     switchToConnection: name => `Switch to ${name}`,
@@ -3473,6 +3477,12 @@ export const en: Translations = {
   },
 
   sidebar: {
+    expandSidebar: 'Expand sidebar',
+    collapseSidebar: 'Collapse sidebar',
+    releaseToCollapse: 'Release to collapse',
+    resizeOrCollapseSidebar: 'Resize or collapse sidebar',
+    removeFromProject: 'Remove from project',
+    agentProjects: name => `${name} projects`,
     filter: {
       grouping: 'Grouping',
       ordering: 'Ordering',

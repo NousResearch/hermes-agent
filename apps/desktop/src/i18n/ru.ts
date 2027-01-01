@@ -2551,6 +2551,10 @@ export const ruOverrides = {
       `Браузер не может сохранить архив профиля. На хосте Hermes выполните: hermes profile export ${name}`,
     allProfiles: 'Все профили',
     showAllProfiles: 'Показать все профили',
+    yourAgents: 'Ваши агенты',
+    aiAccountsKeys: 'Аккаунты ИИ и ключи',
+    sharedAccountsDesc: 'Общие для всех ваших агентов. Управляются в настройках.',
+    openInSettings: 'Открыть в настройках',
     notServedHere: 'Здесь не обслуживается',
     switchToProfile: name => `Переключиться на ${name}`,
     switchToConnection: name => `Переключиться на ${name}`,
@@ -2843,6 +2847,12 @@ export const ruOverrides = {
     missingBody: 'Этот артефакт больше нет в локальном реестре.'
   },
   sidebar: {
+    expandSidebar: 'Развернуть боковую панель',
+    collapseSidebar: 'Свернуть боковую панель',
+    releaseToCollapse: 'Отпустите, чтобы свернуть',
+    resizeOrCollapseSidebar: 'Изменить размер или свернуть боковую панель',
+    removeFromProject: 'Убрать из проекта',
+    agentProjects: name => `Проекты ${name}`,
     profileRail: 'Панель профилей',
     filter: {
       grouping: 'Группировка',

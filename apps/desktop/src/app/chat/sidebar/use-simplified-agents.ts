@@ -6,7 +6,7 @@ import type { DesktopConnectionKind, DesktopConnectionsRegistry } from '@/global
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { useListKeeper, useObjectKeeper } from '@/lib/keep-identical'
-import { connectionMachineName, qualifiedAgentLabel } from '@/lib/machine-label'
+import { connectionMachineName, isLocalMachineLabel, qualifiedAgentLabel } from '@/lib/machine-label'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $botMeta, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
@@ -143,13 +143,13 @@ export function useMachineLabel(owner: string | null) {
     (connectionId: string | null, rosterLabel?: string) => {
       const registered = registry?.connections.find(connection => connection.id === connectionId)
 
-      if (registered?.label) {
+      if (registered?.label && !isLocalMachineLabel(registered.label)) {
         return registered.label
       }
 
       const label = rosterLabel ?? roster?.sources.find(source => source.connectionId === connectionId)?.label
 
-      if (!label) {
+      if (!label || isLocalMachineLabel(label)) {
         return gatewayLabel(connectionId ?? 'local', registry, localTitle)
       }
 

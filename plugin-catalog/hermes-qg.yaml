@@ -1,0 +1,29 @@
+name: hermes-qg
+repo: https://github.com/Topxl/h3-deck
+sha: "e0acca58cc161dfe1668b041bb58247f60cc8fde"
+description: A T3-inspired workspace for Hermes Agent. See which agents are working, continue project chats on any screen, and check your setup with H3 Deck Doctor.
+maintainer: "Topxl"
+tier: community
+category: desktop
+requires_hermes: ">=1.1.2"
+version: "0.5.7"
+title: H3 Deck
+docs_url: https://github.com/Topxl/h3-deck
+platforms:
+  - linux
+readme: true
+image: https://raw.githubusercontent.com/Topxl/h3-deck/e0acca58cc161dfe1668b041bb58247f60cc8fde/docs/marketplace/gallery/cover.jpg
+screenshots:
+  - https://raw.githubusercontent.com/Topxl/h3-deck/e0acca58cc161dfe1668b041bb58247f60cc8fde/docs/screenshots/activity-canvas.png
+  - https://raw.githubusercontent.com/Topxl/h3-deck/e0acca58cc161dfe1668b041bb58247f60cc8fde/docs/screenshots/activity-phone.png
+  - https://raw.githubusercontent.com/Topxl/h3-deck/e0acca58cc161dfe1668b041bb58247f60cc8fde/docs/marketplace/gallery/project-chat.jpg
+  - https://raw.githubusercontent.com/Topxl/h3-deck/e0acca58cc161dfe1668b041bb58247f60cc8fde/docs/marketplace/gallery/spending-and-health.jpg
+  - https://raw.githubusercontent.com/Topxl/h3-deck/e0acca58cc161dfe1668b041bb58247f60cc8fde/docs/screenshots/chat.png
+  - https://raw.githubusercontent.com/Topxl/h3-deck/e0acca58cc161dfe1668b041bb58247f60cc8fde/docs/screenshots/settings.png
+known_issues:
+  - "Tested on Linux in Classic Dashboard. Webapp and native Desktop verification are pending for this release."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

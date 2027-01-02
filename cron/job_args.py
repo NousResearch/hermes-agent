@@ -166,6 +166,11 @@ def _mode_guidance_notes(job: dict[str, Any], user_deliver: Optional[str]) -> li
             "nothing at all (watchdog pattern — script should stay quiet when "
             "there is nothing to report). Non-zero exit or timeout sends an "
             "error alert. prompt/skills are ignored.")
+    # What the ``upcoming`` times of the same response leave out.
+    if effective_job_state(job) == "paused":
+        notes.append("The job is paused: `upcoming` shows its runs if it were resumed now; none happen until then.")
+    if job.get("jitter_seconds") and (job.get("schedule") or {}).get("kind") == "cron":
+        notes.append(f"Each run starts up to {job['jitter_seconds']} seconds after its `upcoming` time (jitter_seconds).")
     _deliver = (user_deliver or "").strip().lower()
     if _deliver:
         if "all" in _deliver.split(","):

@@ -39541,6 +39541,30 @@
             ],
             "default": null,
             "title": "Learned"
+          },
+          "reported_retention": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reported Retention"
+          },
+          "last_read_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Read Tokens"
           }
         },
         "required": [
@@ -47935,6 +47959,30 @@
             "default": null,
             "title": "Prompt Cache Warm Until"
           },
+          "prompt_cache_retention_reported": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prompt Cache Retention Reported"
+          },
+          "prompt_cache_last_read_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prompt Cache Last Read Tokens"
+          },
           "prompt_cache_miss": {
             "anyOf": [
               {
@@ -48533,6 +48581,30 @@
             "default": null,
             "title": "Prompt Cache Warm Until"
           },
+          "prompt_cache_retention_reported": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prompt Cache Retention Reported"
+          },
+          "prompt_cache_last_read_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prompt Cache Last Read Tokens"
+          },
           "prompt_cache_miss": {
             "anyOf": [
               {
@@ -48793,6 +48865,30 @@
             ],
             "default": null,
             "title": "Cache Warm Until"
+          },
+          "cache_retention_reported": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cache Retention Reported"
+          },
+          "cache_last_read_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cache Last Read Tokens"
           },
           "cache_miss": {
             "anyOf": [
@@ -55694,6 +55790,30 @@
             ],
             "default": null,
             "title": "Cache Warm Until"
+          },
+          "cache_retention_reported": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cache Retention Reported"
+          },
+          "cache_last_read_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cache Last Read Tokens"
           },
           "cache_miss": {
             "anyOf": [

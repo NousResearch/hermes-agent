@@ -9,6 +9,10 @@ export const zhPromptCache: PromptCacheCopy = {
   toggle: "提示缓存",
   unknown: "缓存",
   unknownTitle: "此路由未说明提示缓存的有效时长 — 打开查看最近一次未命中",
+  retentionUnknown: (retention, readTokens) =>
+    `已报告保留时长 ${retention}；过期时间未知${readTokens == null ? " · 未报告缓存读取" : ` · 最近一次缓存读取：${readTokens.toLocaleString()} 个令牌`}`,
+  retentionKnown: (retention, readTokens) =>
+    `已报告保留时长 ${retention}${readTokens == null ? " · 未报告缓存读取" : ` · 最近一次缓存读取：${readTokens.toLocaleString()} 个令牌`}`,
   missHeading: "最近一次缓存未命中",
   missNone: "此对话尚无缓存未命中。",
   missReplyUnreported: "最近一次回复未报告缓存读取。",

@@ -10,6 +10,8 @@ export interface TickUsage {
   avg_tps?: number
   cache_hit_pct?: number
   cache_miss?: PromptCacheMiss
+  cache_retention_reported?: string
+  cache_last_read_tokens?: number
   cache_warm_until?: number
   calls: number
   completion: number
@@ -145,6 +147,16 @@ export function usageFromTick<Nested = Usage>(
     derived.cache_miss = payload.prompt_cache_miss
   }
 
+  if (typeof payload.prompt_cache_retention_reported === 'string') {
+    derived.cache_retention_reported = payload.prompt_cache_retention_reported
+  }
+
+  const cacheReadTokens = num(payload.prompt_cache_last_read_tokens)
+
+  if (cacheReadTokens !== undefined) {
+    derived.cache_last_read_tokens = cacheReadTokens
+  }
+
   if (Object.keys(derived).length === 0) {
     return undefined
   }
@@ -156,7 +168,9 @@ export function usageFromTick<Nested = Usage>(
 export function mergeUsage<
   P extends object,
   N extends {
+    cache_last_read_tokens?: unknown
     cache_miss?: unknown
+    cache_retention_reported?: unknown
     cache_warm_until?: unknown
     calls?: number
     compressions?: unknown
@@ -167,7 +181,13 @@ export function mergeUsage<
   const merged = { ...previous, ...next }
 
   if (next?.calls !== undefined) {
-    for (const key of ['plan_gauge', 'cache_warm_until', 'cache_miss'] as const) {
+    for (const key of [
+      'plan_gauge',
+      'cache_warm_until',
+      'cache_miss',
+      'cache_retention_reported',
+      'cache_last_read_tokens'
+    ] as const) {
       if (next[key] == null) {
         delete (merged as Record<string, unknown>)[key]
       }

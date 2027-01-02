@@ -611,6 +611,8 @@ export interface Usage {
   cost_status?: string | null
   plan_gauge?: PlanGauge | null
   cache_warm_until?: number | null
+  cache_retention_reported?: string | null
+  cache_last_read_tokens?: number | null
   cache_miss?: PromptCacheMiss | null
   [key: string]: unknown
 }
@@ -4172,6 +4174,8 @@ export interface SessionUsageResult {
   cost_status?: string | null
   plan_gauge?: PlanGauge | null
   cache_warm_until?: number | null
+  cache_retention_reported?: string | null
+  cache_last_read_tokens?: number | null
   cache_miss?: PromptCacheMiss | null
   credits_lines?: string[] | null
   credits_usage_window?: boolean | null
@@ -4223,6 +4227,8 @@ export interface PromptCacheWindow {
   warming_off?: boolean
   tier_pending?: boolean
   learned?: string | null
+  reported_retention?: string | null
+  last_read_tokens?: number | null
 }
 export interface SessionCompressParams {
   session_id: string
@@ -5614,6 +5620,8 @@ export interface SessionStats {
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
   prompt_cache_warm_until?: number | null
+  prompt_cache_retention_reported?: string | null
+  prompt_cache_last_read_tokens?: number | null
   prompt_cache_miss?: PromptCacheMiss | null
 }
 export interface SessionAccountUsageParams {
@@ -7080,6 +7088,8 @@ export interface SessionUsagePayload {
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
   prompt_cache_warm_until?: number | null
+  prompt_cache_retention_reported?: string | null
+  prompt_cache_last_read_tokens?: number | null
   prompt_cache_miss?: PromptCacheMiss | null
 }
 /** ``prompt_turn._invoke_agent`` ``_on_session_title`` hook. */

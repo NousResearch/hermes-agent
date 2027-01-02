@@ -11,6 +11,10 @@ export const dePromptCache: PromptCacheCopy = {
   unknown: "Cache",
   unknownTitle:
     "Diese Route nennt keine Laufzeit für ihren Prompt-Cache — öffnen für den letzten Fehltreffer",
+  retentionUnknown: (retention, readTokens) =>
+    `${retention} Aufbewahrung gemeldet; Ablauf unbekannt${readTokens == null ? " · Cache-Lesevorgänge nicht gemeldet" : ` · letzter Cache-Lesevorgang: ${readTokens.toLocaleString()} Tokens`}`,
+  retentionKnown: (retention, readTokens) =>
+    `${retention} Aufbewahrung gemeldet${readTokens == null ? " · Cache-Lesevorgänge nicht gemeldet" : ` · letzter Cache-Lesevorgang: ${readTokens.toLocaleString()} Tokens`}`,
   missHeading: "Letzter Cache-Fehltreffer",
   missNone: "In diesem Chat noch kein Cache-Fehltreffer.",
   missReplyUnreported: "Die letzte Antwort meldete keine Cache-Lesevorgänge.",

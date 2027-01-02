@@ -1083,6 +1083,10 @@ export interface UsageStats {
   cache_miss?: PromptCacheMiss
   /** When the prompt cache goes cold, epoch seconds (a past value: cold now); absent while unknown. */
   cache_warm_until?: number
+  /** Retention policy reported by the provider; it does not prove an expiry time. */
+  cache_retention_reported?: string
+  /** Cache-read tokens reported by the latest response that touched the cache. */
+  cache_last_read_tokens?: number
   calls: number
   /** Successful context compressions in the current live agent runtime. */
   compressions?: number

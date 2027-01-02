@@ -11,6 +11,10 @@ export const jaPromptCache: PromptCacheCopy = {
   unknown: "キャッシュ",
   unknownTitle:
     "このルートはプロンプトキャッシュの有効期間を示しません — 開くと直近のミスを確認できます",
+  retentionUnknown: (retention, readTokens) =>
+    `${retention} の保持期間を報告。期限は不明${readTokens == null ? " · キャッシュ読み取りは未報告" : ` · 直近のキャッシュ読み取り: ${readTokens.toLocaleString()} トークン`}`,
+  retentionKnown: (retention, readTokens) =>
+    `${retention} の保持期間を報告${readTokens == null ? " · キャッシュ読み取りは未報告" : ` · 直近のキャッシュ読み取り: ${readTokens.toLocaleString()} トークン`}`,
   missHeading: "直近のキャッシュミス",
   missNone: "このチャットではまだキャッシュミスはありません。",
   missReplyUnreported: "直近の応答はキャッシュ読み取りを報告しませんでした。",

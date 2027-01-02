@@ -11,6 +11,10 @@ export const arPromptCache: PromptCacheCopy = {
   unknown: "الذاكرة المؤقتة",
   unknownTitle:
     "هذا المسار لا يذكر مدة بقاء ذاكرة الموجّه المؤقتة — افتح لرؤية آخر إخفاق",
+  retentionUnknown: (retention, readTokens) =>
+    `مدة الاحتفاظ المبلّغ عنها ${retention}؛ وقت الانتهاء غير معروف${readTokens == null ? " · لم يُبلّغ عن قراءات الذاكرة المؤقتة" : ` · آخر قراءة للذاكرة المؤقتة: ${readTokens.toLocaleString()} رمزًا`}`,
+  retentionKnown: (retention, readTokens) =>
+    `مدة الاحتفاظ المبلّغ عنها ${retention}${readTokens == null ? " · لم يُبلّغ عن قراءات الذاكرة المؤقتة" : ` · آخر قراءة للذاكرة المؤقتة: ${readTokens.toLocaleString()} رمزًا`}`,
   missHeading: "آخر إخفاق في الذاكرة المؤقتة",
   missNone: "لا يوجد إخفاق في الذاكرة المؤقتة في هذه المحادثة بعد.",
   missReplyUnreported: "لم يبلّغ الرد الأخير عن قراءات الذاكرة المؤقتة.",

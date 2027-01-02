@@ -47,3 +47,23 @@ describe('prompt cache miss explanation', () => {
     expect(mergeUsage(kept, { calls: 0 }).cache_miss).toBeUndefined()
   })
 })
+
+describe('response-reported prompt cache retention', () => {
+  it('survives partial ticks and clears when the latest complete payload has no retention', () => {
+    const ticked = usageFromTick({
+      api_calls: 3,
+      prompt_cache_last_read_tokens: 4480,
+      prompt_cache_retention_reported: '24h'
+    })
+
+    expect(ticked?.cache_retention_reported).toBe('24h')
+    expect(ticked?.cache_last_read_tokens).toBe(4480)
+
+    const kept = mergeUsage(ticked ?? { calls: 0 }, { cache_warm_until: 5 })
+
+    expect(kept.cache_retention_reported).toBe('24h')
+    expect(kept.cache_last_read_tokens).toBe(4480)
+    expect(mergeUsage(kept, { calls: 0 }).cache_retention_reported).toBeUndefined()
+    expect(mergeUsage(kept, { calls: 0 }).cache_last_read_tokens).toBeUndefined()
+  })
+})

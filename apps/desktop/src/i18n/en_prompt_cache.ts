@@ -11,6 +11,10 @@ export const enPromptCache: PromptCacheCopy = {
   unknown: "Cache",
   unknownTitle:
     "This route doesn't say how long its prompt cache lasts — open for the last cache miss",
+  retentionUnknown: (retention, readTokens) =>
+    `${retention} retention reported; expiry unknown${readTokens == null ? " · cache reads not reported" : ` · last cache read: ${readTokens.toLocaleString()} tokens`}`,
+  retentionKnown: (retention, readTokens) =>
+    `${retention} retention reported${readTokens == null ? " · cache reads not reported" : ` · last cache read: ${readTokens.toLocaleString()} tokens`}`,
   missHeading: "Last cache miss",
   missNone: "No cache miss in this chat yet.",
   missReplyUnreported: "The latest reply didn't report cache reads.",

@@ -425,6 +425,8 @@ class SessionUsagePayload(Payload):
     fallback_model: str | None = None
     plan_gauge: PlanGauge | None = None
     prompt_cache_warm_until: float | None = None
+    prompt_cache_retention_reported: str | None = None
+    prompt_cache_last_read_tokens: int | None = None
     prompt_cache_miss: PromptCacheMiss | None = None
 
 

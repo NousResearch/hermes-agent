@@ -570,6 +570,9 @@ class PromptCacheWindow(Result):
     tier_pending: bool = False
     #: A rule learned from this route's own usage (``no-cache`` | ``write-on-hit`` | ``short-lived``).
     learned: str | None = None
+    # Response-only cache policy, kept apart from any expiry proof and persisted across resume.
+    reported_retention: str | None = None
+    last_read_tokens: int | None = None
 
 
 class SessionContextBreakdownResult(Result):

@@ -11,6 +11,10 @@ export const ruPromptCache: PromptCacheCopy = {
   unknown: "Кэш",
   unknownTitle:
     "Этот маршрут не сообщает, сколько живёт кэш промпта — откройте, чтобы увидеть последний промах",
+  retentionUnknown: (retention, readTokens) =>
+    `Сообщено о хранении ${retention}; срок истечения неизвестен${readTokens == null ? " · чтения кэша не сообщены" : ` · последнее чтение кэша: ${readTokens.toLocaleString()} токенов`}`,
+  retentionKnown: (retention, readTokens) =>
+    `Сообщено о хранении ${retention}${readTokens == null ? " · чтения кэша не сообщены" : ` · последнее чтение кэша: ${readTokens.toLocaleString()} токенов`}`,
   missHeading: "Последний промах кэша",
   missNone: "В этом чате промахов кэша пока нет.",
   missReplyUnreported: "Последний ответ не сообщил о чтениях кэша.",

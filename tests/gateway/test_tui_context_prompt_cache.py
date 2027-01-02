@@ -20,13 +20,24 @@ async def test_agentless_context_breakdown_reads_the_saved_cache_clock(tui_owner
     db = owner.authority.persistence
     route = ('custom', 'http://127.0.0.1:9/v1', 'fake-model')  # the route the session row persists
     event = CacheEvent(route=route, destination=route, route_class='openrouter_claude', requested_ttl='1h',
-                       sent_at=1_000.0, read_tokens=0, write_tokens=4800, tier='1h', confidence='declared',
+                       sent_at=1_000.0, read_tokens=4480, write_tokens=0, tier='1h', confidence='declared',
                        reason='openrouter_honours_ttl', coverage={'1h': 4_600.0}, guaranteed_until=4_600.0,
-                       estimated_until=4_600.0, session_id=stored, generation=db.usage.prompt_cache_generation(stored))
+                       estimated_until=4_600.0, session_id=stored, generation=db.usage.prompt_cache_generation(stored),
+                       reported_retention='24h', last_read_tokens=4480)
     seed_usage(db, stored, cache_write_tokens=4800, api_call_count=1, prompt_cache_clock=event_to_json(event))
     result = await owner.call('session.context_breakdown', session_id=sid)
     cache = result['prompt_cache']
     assert (cache['tier'], cache['confidence'], cache['guaranteed_until']) == ('1h', 'declared', 4_600.0)
+
+    from gateway.session_contract import SessionRef
+    from gateway.session_usage import snapshot_usage
+    ref = SessionRef(owner.authority.profile_id, sid)
+    snapshot = snapshot_usage(owner.authority, ref, agent=None)
+    assert snapshot['cache_retention_reported'] == '24h'
+    assert snapshot['cache_last_read_tokens'] == 4480
+    stats = await owner.call('session.stats', session_id=sid)
+    assert stats['prompt_cache_retention_reported'] == '24h'
+    assert stats['prompt_cache_last_read_tokens'] == 4480
 
 
 

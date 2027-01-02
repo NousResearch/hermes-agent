@@ -1076,7 +1076,7 @@ def _output_text_of(item: Any) -> str:
 class _CodexResponseAssembler:
     """Assemble a Response-shaped ``SimpleNamespace`` from raw Responses SSE events.
 
-    Only ``usage`` / ``status`` / ``id`` / ``service_tier`` are read from the terminal frame — never ``response.output``. Output
+    Only usage and cache/status metadata are read from the terminal frame — never ``response.output``. Output
     items come from ``output_item.done``, or are synthesized from text deltas, or settled from function calls
     announced via ``output_item.added`` but never confirmed (some backends omit per-item done events on success)."""
 
@@ -1100,6 +1100,7 @@ class _CodexResponseAssembler:
     def __init__(self, *, model, on_text_delta, on_reasoning_delta, on_commentary_message, on_first_delta):
         self.model, self.on_text_delta, self.on_reasoning_delta = model, on_text_delta, on_reasoning_delta
         self.on_commentary_message, self.on_first_delta = on_commentary_message, on_first_delta
+        self.terminal_prompt_cache_retention = None
         self.output_items: list[Any] = []
         # output_index / first-observed sequence per output item, in lockstep, so settled pending calls merge
         # back in stream order.
@@ -1305,6 +1306,7 @@ class _CodexResponseAssembler:
             self.terminal_usage = first_counted_usage(_event_field(resp_obj, "usage"), _event_field(event, "usage"))
             self.terminal_response_id = _event_field(resp_obj, "id")
             self.terminal_service_tier = _event_field(resp_obj, "service_tier")
+            self.terminal_prompt_cache_retention = _event_field(resp_obj, "prompt_cache_retention")
             rstatus = _event_field(resp_obj, "status")
             if isinstance(rstatus, str):
                 self.terminal_status = rstatus
@@ -1391,7 +1393,8 @@ class _CodexResponseAssembler:
             output=output, output_text="".join(self.text_deltas), usage=self.terminal_usage, status=self.terminal_status,
             id=self.terminal_response_id, model=self.model, incomplete_details=self.terminal_incomplete_details,
             error=self.terminal_error, service_tier=self.terminal_service_tier,
-            cut_answer=cut_answer, cut_text=cut_text, saw_terminal=self.saw_terminal)
+            cut_answer=cut_answer, cut_text=cut_text, saw_terminal=self.saw_terminal,
+            prompt_cache_retention=self.terminal_prompt_cache_retention)
 
 
 def _consume_codex_event_stream(

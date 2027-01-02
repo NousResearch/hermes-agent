@@ -26,6 +26,10 @@ export interface PromptCacheCopy {
   /** The pill's label and tooltip on a route whose cache window is unknown, once a reply was observed. */
   unknown: string;
   unknownTitle: string;
+  /** Response-reported retention without a justified expiry estimate. */
+  retentionUnknown: (retention: string, readTokens?: number) => string;
+  /** Response-reported retention alongside an independently known cache state. */
+  retentionKnown: (retention: string, readTokens?: number) => string;
   missHeading: string;
   missNone: string;
   /** The latest reply named no cache counter, while earlier misses stay counted. */

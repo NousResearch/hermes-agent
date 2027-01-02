@@ -313,6 +313,9 @@ class SessionStats(Result):
     plan_gauge: PlanGauge | None = None
     # ``agent/prompt_cache_clock.py::prompt_cache_warm_until``: epoch seconds; absent = unknown.
     prompt_cache_warm_until: float | None = None
+    # Provider-reported policy and latest cache-read count, persisted on cold resume.
+    prompt_cache_retention_reported: str | None = None
+    prompt_cache_last_read_tokens: int | None = None
     # ``agent/prompt_cache_lifecycle/miss.py::miss_payload``; absent until a reply was observed.
     prompt_cache_miss: PromptCacheMiss | None = None
 

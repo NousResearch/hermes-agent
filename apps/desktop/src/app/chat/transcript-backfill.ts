@@ -229,7 +229,16 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
     }
   }
 
-  return merged
+  // An offset can drift forward. Only join the prefix that actually landed
+  // before the mounted page, not the last turn of the entire fetch.
+  const prefix = insertions.get(0)
+
+  return prefix ? joinBackfill(prefix, merged.slice(prefix.length)) : merged
+}
+
+function joinBackfill(prefix: ChatMessage[], tail: ChatMessage[]): ChatMessage[] {
+  const { existing, newerPage } = joinBoundaryToolResults(prefix, tail)
+  return [...existing, ...newerPage]
 }
 
 /**
@@ -830,7 +839,7 @@ function graftTail(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatM
       .slice(0, anchor)
       .filter(message => message.rowId !== undefined || !refreshedIds.has(message.id))
 
-    return retainCompletedTurnTools(prefix.length ? [...prefix, ...refreshedTail] : refreshedTail, previous)
+    return retainCompletedTurnTools(prefix.length ? joinBackfill(prefix, refreshedTail) : refreshedTail, previous)
   }
 
   const refreshedIds = new Set(refreshedTail.map(message => message.id))

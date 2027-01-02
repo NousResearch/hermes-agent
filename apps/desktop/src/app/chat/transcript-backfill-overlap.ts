@@ -5,7 +5,8 @@
  * transcript-backfill.ts to keep that module focused.
  */
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
-import { type ChatMessage, heldSubmissionIds } from '@/lib/chat-messages'
+import { type ChatMessage, heldSubmissionIds, isTurnPrompt } from '@/lib/chat-messages'
+import { isConfirmedTodoResultPart, isTodoToolName } from '@/lib/todos'
 
 /** The set of durable row ids a window holds. */
 export function durableRowIds(messages: ChatMessage[]): Set<number> {
@@ -14,24 +15,77 @@ export function durableRowIds(messages: ChatMessage[]): Set<number> {
 
 type ToolCallPart = Extract<ChatMessage['parts'][number], { type: 'tool-call' }>
 
-/** The held turn's tool calls still waiting for a result, by call id. */
-function openToolCalls(existing: ChatMessage[]): Map<string, [number, number]> {
-  const open = new Map<string, [number, number]>()
+/** Only the adjacent turn can own a result. A repeated id is not a renderer key. */
+function boundaryCalls(existing: ChatMessage[]) {
+  const open = new Map<string, [number, number] | null>()
+  const paired = new Map<number | string, [number, number]>()
 
-  for (let index = existing.length - 1; index >= 0 && existing[index].role !== 'user'; index--) {
+  for (let index = existing.length - 1; index >= 0 && !isTurnPrompt(existing[index]); index--) {
     existing[index].parts.forEach((part, partIndex) => {
-      if (
-        part.type === 'tool-call' &&
-        part.toolCallId &&
-        !Object.hasOwn(part, 'result') &&
-        !open.has(part.toolCallId)
-      ) {
-        open.set(part.toolCallId, [index, partIndex])
+      if (part.type !== 'tool-call' || part.unpairedStoredToolResult) {
+        return
+      }
+
+      const id = part.repeatedToolCallId ?? part.toolCallId
+      if (Object.hasOwn(part, 'result')) {
+        const key = part.storedResultRowId ?? part.legacyResultAnchor
+        if (key !== undefined) {
+          paired.set(key, [index, partIndex])
+        }
+      } else if (id) {
+        // Never guess between two unresolved calls with the same producer id.
+        open.set(id, open.has(id) ? null : [index, partIndex])
       }
     })
+
+    // The first bubble after a hidden prompt belongs to the new turn, including its calls.
+    if (existing[index].afterHiddenPrompt) {
+      break
+    }
   }
 
-  return open
+  return { open, paired }
+}
+
+/** Physical identity survives a preview becoming a full result. Legacy rows need an exact replay. */
+function sameStoredResult(call: ToolCallPart, result: ToolCallPart): boolean {
+  return (
+    (call.repeatedToolCallId ?? call.toolCallId) === (result.repeatedToolCallId ?? result.toolCallId) &&
+    call.storedResultToolName === result.toolName &&
+    (result.storedResultRowId !== undefined ||
+      (call.completedAt === result.completedAt && JSON.stringify(call.result) === JSON.stringify(result.result)))
+  )
+}
+
+/** Keep the call's arguments and display key, but take all output fields from this read. */
+function answeredCall(call: ToolCallPart, part: ToolCallPart, key?: number | string): ToolCallPart {
+  const { resultRowId, resultBytes, resultChars, resultTruncated, ...invocation } = call
+  return {
+    ...invocation,
+    completedAt: part.completedAt,
+    isError: part.isError,
+    result: part.result,
+    storedResultRowId: part.storedResultRowId,
+    ...(typeof key === 'string' ? { legacyResultAnchor: key } : {}),
+    storedResultToolName: part.toolName,
+    toolResultMetadata: part.toolResultMetadata,
+    ...(part.resultTruncated
+      ? {
+          resultRowId: part.resultRowId,
+          resultTruncated: true,
+          ...(part.resultBytes !== undefined ? { resultBytes: part.resultBytes } : {}),
+          ...(part.resultChars !== undefined ? { resultChars: part.resultChars } : {})
+        }
+      : {})
+  }
+}
+
+/** Like hydration, only a directly preceding Todo call can own a stateful result. */
+function acceptsResult(call: ToolCallPart, result: ToolCallPart, adjacent: boolean): boolean {
+  return (
+    !isTodoToolName(result.toolName) ||
+    (adjacent && isConfirmedTodoResultPart({ ...call, storedResultToolName: result.toolName }))
+  )
 }
 
 /**
@@ -42,58 +96,80 @@ function openToolCalls(existing: ChatMessage[]): Map<string, [number, number]> {
  * it, the way hydrating both rows on one page would.
  */
 export function joinBoundaryToolResults(existing: ChatMessage[], newerPage: ChatMessage[]) {
-  const open = openToolCalls(existing)
-  const firstPrompt = newerPage.findIndex(message => message.role === 'user')
+  const firstPrompt = newerPage.findIndex(message => isTurnPrompt(message) || message.afterHiddenPrompt)
+  const end = firstPrompt < 0 ? newerPage.length : firstPrompt
+
+  if (!existing.length || !newerPage.slice(0, end).some(m => m.parts.some(p => p.unpairedStoredToolResult))) {
+    return { existing, newerPage }
+  }
+
+  const { open, paired } = boundaryCalls(existing)
+  const anchor = newerPage.find(message => message.rowId !== undefined)?.rowId
   const joined = [...existing]
   const page = [...newerPage]
   let changed = false
 
-  for (let index = 0; open.size && index < (firstPrompt < 0 ? page.length : firstPrompt); index++) {
+  for (let index = 0; index < end; index++) {
+    let lastOwner = -1
     const parts = page[index].parts.filter(part => {
-      const id = part.type === 'tool-call' && part.unpairedStoredToolResult ? part.toolCallId : undefined
-      const target = id === undefined ? undefined : open.get(id)
+      if (part.type !== 'tool-call' || !part.unpairedStoredToolResult) {
+        return true
+      }
 
-      if (!target || id === undefined || part.type !== 'tool-call') {
+      const id = part.repeatedToolCallId ?? part.toolCallId
+      if (!id) {
+        return true
+      }
+
+      // A refresh can start at a result already joined by Show earlier. Update the
+      // existing invocation in place in the sequence; don't count its row twice.
+      const key = part.storedResultRowId ?? (anchor !== undefined ? `${anchor}:${id}` : undefined)
+      const replay = key !== undefined ? paired.get(key) : undefined
+      const target = replay ?? open.get(id)
+      if (!target) {
         return true
       }
 
       const [messageIndex, partIndex] = target
       const message = joined[messageIndex]
-
-      const answered: ToolCallPart = {
-        ...(message.parts[partIndex] as ToolCallPart),
-        completedAt: part.completedAt,
-        isError: part.isError,
-        result: part.result,
-        storedResultToolName: part.toolName,
-        toolResultMetadata: part.toolResultMetadata,
-        ...(part.resultTruncated
-          ? {
-              resultRowId: part.resultRowId,
-              resultTruncated: true,
-              ...(part.resultBytes !== undefined ? { resultBytes: part.resultBytes } : {}),
-              ...(part.resultChars !== undefined ? { resultChars: part.resultChars } : {})
-            }
-          : {})
+      const call = message.parts[partIndex] as ToolCallPart
+      if (replay && key !== undefined) {
+        if (!sameStoredResult(call, part)) {
+          return true
+        }
+        paired.delete(key)
+      } else {
+        if (!acceptsResult(call, part, index === 0 && messageIndex === existing.length - 1)) {
+          return true
+        }
+        open.delete(id)
       }
 
+      lastOwner = Math.max(lastOwner, messageIndex)
+      const answered = answeredCall(call, part, key)
       joined[messageIndex] = {
         ...message,
+        ...(!replay ? { serverRowSpan: (message.serverRowSpan ?? 1) + 1 } : {}),
         parts: message.parts.map((each, at) => (at === partIndex ? answered : each))
       }
-      open.delete(id)
 
       return false
     })
 
     if (parts.length !== page[index].parts.length) {
-      page[index] = { ...page[index], parts }
+      if (!parts.length && page[index].interrupted && lastOwner >= 0) {
+        joined[lastOwner] = { ...joined[lastOwner], interrupted: true }
+      }
+
+      const removed = page[index].parts.length - parts.length
+      const serverRowSpan = Math.max(1, (page[index].serverRowSpan ?? 1) - removed)
+      page[index] = { ...page[index], parts, serverRowSpan }
       changed = true
     }
   }
 
   return changed
-    ? { existing: joined, newerPage: page.filter(message => message.parts.length > 0) }
+    ? { existing: joined, newerPage: page.filter((message, i) => message === newerPage[i] || message.parts.length > 0) }
     : { existing, newerPage }
 }
 

@@ -259,7 +259,7 @@ export function todosFromMessageContent(content: unknown): null | TodoItem[] {
 }
 
 /** Latest completed Todo result; arguments alone are never durable evidence. */
-function isConfirmedTodoResultPart(part: Record<string, unknown>): boolean {
+export function isConfirmedTodoResultPart(part: Record<string, unknown>): boolean {
   if (part.unpairedStoredToolResult === true) {
     return false
   }

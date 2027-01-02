@@ -8,7 +8,11 @@ import { syncRepositoryIncrementally } from '@/lib/incremental-external-store-ru
 import type { SessionMessage } from '@/types/hermes'
 
 import { useRuntimeMessageRepository } from './runtime-repository'
-import { graftRefreshedTailOntoBackfill } from './transcript-backfill'
+import {
+  graftRefreshedTailOntoBackfill,
+  mergeNewerTranscriptPage,
+  mergeOlderTranscriptPage
+} from './transcript-backfill'
 
 const text = (id: string, role: ChatMessage['role'], body: string): ChatMessage => ({
   id,
@@ -55,6 +59,110 @@ const rows = (
 ).map(row => ({ ...row, timestamp: row.id, session_id: 'chat' }))
 
 describe('useRuntimeMessageRepository', () => {
+  it('keeps distinct renderer keys when a clipped read loses the earlier use of a producer id', () => {
+    const invoke = (id: number, command: string): SessionMessage => ({
+      id,
+      timestamp: id,
+      role: 'assistant',
+      content: '',
+      tool_calls: [
+        { id: 'tc', type: 'function', function: { name: 'terminal', arguments: JSON.stringify({ command }) } }
+      ]
+    })
+    const prefix = toChatMessages([
+      rows[0],
+      invoke(2, 'first'),
+      { ...rows[2], tool_call_id: 'tc' },
+      invoke(4, 'second')
+    ])
+    const output = { ...rows[3], id: 5, timestamp: 5, tool_call_id: 'tc' }
+    const answer = { ...rows[4], id: 6, timestamp: 6 }
+    const joined = mergeOlderTranscriptPage(toChatMessages([output, answer]), prefix)
+    const { result, rerender } = renderHook((m: ChatMessage[]) => useRuntimeMessageRepository(m, 'chat'), {
+      initialProps: joined
+    })
+    const commands = () =>
+      result.current.messages.flatMap(({ message }) =>
+        (message.content as ChatMessage['parts']).flatMap(p =>
+          p.type === 'tool-call' ? [[p.toolCallId, p.args?.command, p.result]] : []
+        )
+      )
+    const second = commands()[1][0] as string
+    expect(second).not.toBe('tc')
+    rerender(toChatMessages([{ ...output, content: 'updated' }, answer]))
+    expect(commands()).toEqual([
+      ['tc', 'first', 'beta'],
+      [second, 'second', 'updated']
+    ])
+
+    // A real producer id can have exactly the spelling of a generated display key.
+    rerender(joined)
+    rerender(toChatMessages([{ ...output, tool_call_id: second }, answer]))
+    expect(commands()).toEqual([[second, undefined, 'alpha']])
+  })
+
+  it.each(['earlier', 'later'])('keeps one copy of each saved command when paging %s and refreshing', direction => {
+    const prefix = toChatMessages(rows.slice(0, 2))
+    const page = toChatMessages(rows.slice(2))
+    const before = structuredClone(page)
+    const { result, rerender } = renderHook(
+      (messages: ChatMessage[]) => useRuntimeMessageRepository(messages, 'chat'),
+      { initialProps: toChatMessages(rows) }
+    )
+    const commands = () =>
+      result.current.messages.flatMap(({ message }) =>
+        (message.content as ChatMessage['parts']).flatMap(part =>
+          part.type === 'tool-call' ? [[part.args?.command, part.result, part.resultRowId]] : []
+        )
+      )
+    const saved = [
+      ['echo a', 'alpha', undefined],
+      ['echo b', 'beta', 3]
+    ]
+
+    // First a clipped, display-only recovery. Then let the real calls meet their results.
+    rerender(page)
+    expect(commands()).toEqual(saved)
+    const joined =
+      direction === 'earlier' ? mergeOlderTranscriptPage(page, prefix) : mergeNewerTranscriptPage(prefix, page)
+    rerender(joined)
+    expect(commands()).toEqual(saved)
+    expect(page).toEqual(before)
+    const paired = joined.flatMap(m => m.parts.filter(p => p.type === 'tool-call'))
+    expect(paired.map(p => p.storedResultRowId)).toEqual([4, 3])
+    expect(paired.some(p => p.unpairedStoredToolResult || p.startsResultPage)).toBe(false)
+    expect(paired[0]).not.toHaveProperty('resultRowId')
+
+    const clipped = toChatMessages(rows.slice(3))
+    const snapshot = structuredClone(clipped)
+    rerender(clipped)
+    expect(commands()).toEqual(saved)
+    expect(clipped).toEqual(snapshot)
+    rerender(joined)
+    rerender([{ ...clipped[0], afterHiddenPrompt: true }, ...clipped.slice(1)])
+    expect(commands()).toEqual([[undefined, 'alpha', undefined]])
+    rerender(joined.map(m => (m.rowId === 5 ? { ...m, afterHiddenPrompt: true } : m)))
+    rerender(clipped)
+    expect(commands()).toEqual([[undefined, 'alpha', undefined]])
+
+    // The same reply without a shared physical result must not borrow this batch.
+    rerender(joined)
+    rerender(toChatMessages([{ ...rows[3], id: 40 }, ...rows.slice(4)]))
+    expect(commands()).toEqual([[undefined, 'alpha', undefined]])
+    rerender(joined)
+
+    // A shorter reread starts at a's result. It supplies fresh output, not a second invocation.
+    let held = joined
+    for (const content_truncated of [true, false]) {
+      const tail = toChatMessages([{ ...rows[3], content: 'new', content_truncated }, ...rows.slice(4)])
+      held = graftRefreshedTailOntoBackfill(tail, held)
+      rerender(held)
+      expect(commands()).toEqual([['echo a', 'new', content_truncated ? 4 : undefined], saved[1]])
+      expect(held.reduce((n, m) => n + (m.serverRowSpan ?? 1), 0)).toBe(rows.length)
+      expect(() => feedToRepository(result.current)).not.toThrow()
+    }
+  })
+
   it('keeps saved commands in call order on a clipped reread without changing the selected or live parts', () => {
     const held = toChatMessages(rows)
     const live: ChatMessage = {

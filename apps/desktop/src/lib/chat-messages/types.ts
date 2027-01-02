@@ -36,6 +36,8 @@ export interface TimelinePartMetadata {
   unpairedStoredToolResult?: boolean
   /** Actual completed tool name when the assistant called a wrapper such as tool_call. */
   storedResultToolName?: string
+  /** A legacy result without a row id joined at this reply and call, for repeat tail reads only. */
+  legacyResultAnchor?: string
   /** Durable source occurrence, even when several backend rows share a bubble. */
   sourceRowId?: number
   /** Logical assistant row retained when compaction reissues the physical row. */
@@ -45,6 +47,8 @@ export interface TimelinePartMetadata {
   sourceRowArchived?: true
   /** Physical session the source row belongs to; a rotated compression lineage spans several. */
   sourceSessionId?: string
+  /** Original id when hydration had to disambiguate a repeated tool call for display. */
+  repeatedToolCallId?: string
   /** Physical result identity even for full responses. Never a lazy-load address. */
   storedResultRowId?: number
   /** This unpaired result is the very first row returned by the history read. */

@@ -8,6 +8,10 @@ hardcoded catalog until the reset — which can be days away.
 import base64
 import json
 import time
+from unittest.mock import Mock
+
+import httpx
+import pytest
 
 from hermes_cli import auth, auth_codex, model_setup_flows
 from hermes_cli.auth import DEFAULT_CODEX_BASE_URL
@@ -39,6 +43,210 @@ def _entry(token: str, **extra) -> dict:
     return {"id": "e0", "label": "device_code", "auth_type": "oauth", "source": "device_code",
             "priority": 0, "request_count": 0, "access_token": token, "refresh_token": "r",
             "base_url": DEFAULT_CODEX_BASE_URL, **extra}
+
+
+@pytest.mark.parametrize("current,explicit", [("custom", "openai-codex"), ("openai-codex", "")])
+def test_switch_to_quota_cooled_codex_reports_retry_not_missing_login(tmp_path, monkeypatch, current, explicit):
+    from gateway.session_mutation_model import resolve_model_pick
+    from persistence.core.errors import AuthorityRefusal
+
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    token = _jwt(86400)
+    _home(tmp_path, monkeypatch, _entry(
+        token, last_status="exhausted", last_error_code=429, last_error_reason="usage_limit_reached",
+        last_error_reset_at=now + 3599.5))
+    monkeypatch.setattr(auth_codex, "_probe_codex_pool_entry_quota_restored", lambda row: False)
+    monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", lambda *a, **kw: {"accepted": True})
+    with pytest.raises(AuthorityRefusal) as refusal:
+        resolve_model_pick(raw_input="gpt-6.3-astra", current_provider=current, current_model="old-model",
+                           current_api_key=token if not explicit else "", explicit_provider=explicit)
+    assert refusal.value.reason == "model_resolution_failed"
+    assert "quota exhausted (429)" in refusal.value.detail
+    assert refusal.value.detail.count("retry after 3600s") == 1
+    assert "auth add" not in refusal.value.detail
+
+
+def test_switch_to_codex_uses_available_sibling_of_cooled_login(tmp_path, monkeypatch):
+    from gateway.session_mutation_model import resolve_model_pick
+
+    spare = _jwt(7200)
+    _home(tmp_path, monkeypatch, _entry(
+        _jwt(86400), last_status="exhausted", last_error_code=429, last_error_reason="usage_limit_reached",
+        last_error_reset_at=time.time() + 3600), _entry(spare, id="e1", priority=1, refresh_token="other"))
+    monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", lambda *a, **kw: {"accepted": True})
+    result = resolve_model_pick(raw_input="gpt-6.3-astra", current_provider="custom", current_model="old-model",
+                                explicit_provider="openai-codex")
+    assert result.success and result.api_key == spare
+
+
+@pytest.mark.parametrize("current,explicit", [("custom", "openai-codex"), ("openai-codex", "")])
+@pytest.mark.parametrize("pool,status,delay", [
+    ("single", 429, "600"), ("single", 429, "1.5"), ("single", 429, None), ("spare", 429, "600"),
+    ("single", 503, "600"), ("single", 503, None), ("mixed", 429, "600"), ("probe", 429, "600"),
+    ("probe", 429, None), ("probe", 503, "600"), ("mixed", 503, "1.5"), ("spare", 503, "600"),
+])
+def test_switch_after_pool_only_codex_refresh_failure(tmp_path, monkeypatch, current, explicit, pool, status, delay):
+    from agent.credential_pool import load_pool
+    from gateway.session_mutation_model import resolve_model_pick
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from persistence.core.errors import AuthorityRefusal
+
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(auth, "_codex_quota_probe_cache", {})
+    expired, spare = _jwt(-60), _jwt(7200)
+    rows = [_entry(expired, source="manual:device_code")]
+    if pool in ("mixed", "spare"):
+        rows.append(_entry(spare, source="manual:device_code", id="e1", priority=1, refresh_token="other"))
+    reset = now + 86400
+    if pool in ("mixed", "probe"):
+        # A different login, or the one being refreshed for a quota probe, already has a quota hold.
+        rows[-1].update(last_status="exhausted", last_status_at=now, last_error_code=429,
+                        last_error_reason="usage_limit_reached", last_error_reset_at=reset)
+        monkeypatch.setattr(httpx.Client, "get", Mock(return_value=httpx.Response(429)))
+    _home(tmp_path, monkeypatch, *rows)
+    peer = load_pool("openai-codex")
+    headers = {"Retry-After": delay} if delay else {}
+    throttled = Mock(return_value=httpx.Response(status, headers=headers))
+    monkeypatch.setattr(httpx.Client, "post", throttled)
+    validate = Mock(return_value={"accepted": True})
+    monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", validate)
+
+    def pick():
+        return resolve_model_pick(raw_input="gpt-6.3-astra", current_provider=current, current_model="old-model",
+                                  current_api_key=expired if not explicit else "", explicit_provider=explicit)
+
+    if pool == "spare":
+        result = pick()
+        assert result.success and result.api_key == spare
+    else:
+        with pytest.raises(AuthorityRefusal) as refusal:
+            pick()
+        assert refusal.value.reason == "model_resolution_failed"
+        assert "auth add" not in refusal.value.detail and "86400s" not in refusal.value.detail
+        assert ("429" if status == 429 else "temporarily unavailable") in refusal.value.detail
+        if status == 503:
+            assert "HTTP 503" in refusal.value.detail
+        generic = "retry after the usage limit resets" if status == 429 else "retry"
+        hint = {"600": "600s", "1.5": "2s", None: generic}[delay]
+        assert refusal.value.detail.count(hint) == 1
+        # A peer's save must carry the original deadline, not restart the timer or invent a wait.
+        now += 0.25
+        peer._persist()
+        with pytest.raises(auth.AuthError) as again:
+            resolve_runtime_provider(requested="openai-codex")
+        assert not again.value.relogin_required
+        assert again.value.code == auth.CODEX_RATE_LIMITED_CODE if status == 429 else again.value.retryable
+        assert again.value.retry_after == (float(delay) - 0.25 if delay else None)
+        if delay == "1.5":
+            now += 2
+            with pytest.raises(auth.AuthError) as later:
+                resolve_runtime_provider(requested="openai-codex")
+            assert later.value.code == again.value.code and later.value.retry_after is None
+        validate.assert_not_called()
+    throttled.assert_called_once()
+    assert throttled.call_args.args[0] == auth_codex.CODEX_OAUTH_TOKEN_URL
+    row = auth.read_credential_pool("openai-codex")[0]
+    assert row["refresh_token"] == "r" and row["last_status"] == "exhausted"
+    if pool in ("mixed", "probe"):
+        assert auth.read_credential_pool("openai-codex")[-1]["last_error_reset_at"] == reset
+    if pool != "probe" and status == 429:
+        assert not row.get("last_error_reset_at")  # not an inference quota window
+    # `hermes auth reset` loads its own pool. A long-lived session must not restore its old hint.
+    now += 1
+    assert load_pool("openai-codex").reset_status("e0") is not None
+    peer._persist()
+    cleared = auth.read_credential_pool("openai-codex")[0]
+    assert not cleared.get("last_error_reason") and not cleared.get("refresh_retry_at")
+
+
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize("failed_first", [False, True])
+@pytest.mark.parametrize("expired", [False, True])
+def test_refresh_failure_during_quota_probe_is_not_hidden_by_another_login(
+        tmp_path, monkeypatch, status, failed_first, expired):
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(auth, "_codex_quota_probe_cache", {})
+    limited, failing = _jwt(7200), _jwt(-60 if expired else 3600)
+    tokens = (failing, limited) if failed_first else (limited, failing)
+    rows = [_entry(token, id=f"e{i}", priority=i, source="manual:device_code", refresh_token=f"r{i}",
+                   last_status="exhausted", last_status_at=now, last_error_code=429,
+                   last_error_reason="usage_limit_reached", last_error_reset_at=now + 86400)
+            for i, token in enumerate(tokens)]
+    _home(tmp_path, monkeypatch, *rows)
+
+    def usage(url, *, headers):
+        return httpx.Response(401 if headers["Authorization"] == f"Bearer {failing}" else 429)
+
+    get = Mock(side_effect=usage)
+    post = Mock(return_value=httpx.Response(status, headers={"Retry-After": "600"}))
+    monkeypatch.setattr(httpx.Client, "get", get)
+    monkeypatch.setattr(httpx.Client, "post", post)
+    for wait in (600, 599):
+        with pytest.raises(auth.AuthError) as error:
+            resolve_runtime_provider(requested="openai-codex")
+        assert error.value.retry_after == wait
+        assert not error.value.relogin_required and str(status) in str(error.value)
+        now += 1
+    post.assert_called_once()
+    assert get.call_count == (1 if expired else 2)
+    assert [r["last_error_reset_at"] for r in auth.read_credential_pool("openai-codex")] == [
+        r["last_error_reset_at"] for r in rows]
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_mirrored_codex_refresh_wait_ends_on_success(tmp_path, monkeypatch, status):
+    """A failed pool refresh must not immediately retry the same grant via its setup mirror."""
+    from agent.credential_pool import load_pool
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    expired, fresh = _jwt(-60), _jwt(7200)
+    _home(tmp_path, monkeypatch, _entry(expired))
+    auth._save_codex_tokens({"access_token": expired, "refresh_token": "r"})
+    post = Mock(return_value=httpx.Response(status, headers={"Retry-After": "600"}))
+    monkeypatch.setattr(httpx.Client, "post", post)
+    for _ in range(2):
+        with pytest.raises(auth.AuthError) as refused:
+            resolve_runtime_provider(requested="openai-codex")
+        assert not refused.value.relogin_required and 599 < refused.value.retry_after <= 600
+    post.assert_called_once()
+
+    peer = load_pool("openai-codex")  # another process last saw the failed refresh
+    post.return_value = httpx.Response(200, json={"access_token": fresh, "refresh_token": "rotated"})
+    assert auth.resolve_codex_runtime_credentials(force_refresh=True)["api_key"] == fresh
+    assert post.call_count == 2
+    row = auth.read_credential_pool("openai-codex")[0]
+    assert row["access_token"] == fresh and not row.get("last_error_reason") and not row.get("refresh_retry_at")
+    assert peer.set_extra("e0", note="unrelated change") is not None
+    row = auth.read_credential_pool("openai-codex")[0]
+    assert row["access_token"] == fresh and row["refresh_token"] == "rotated"
+    assert not row.get("last_error_reason") and not row.get("refresh_retry_at")
+    assert row.get("last_status") != "exhausted"
+    assert resolve_runtime_provider(requested="openai-codex")["api_key"] == fresh
+
+
+@pytest.mark.parametrize("status", [503, None])
+def test_catalog_can_still_list_during_another_logins_refresh_outage(tmp_path, monkeypatch, status):
+    from hermes_cli.models import _codex_catalog
+
+    now, live = time.time(), _jwt(86400)
+    benched = _entry(_jwt(-60), source="manual:device_code", last_status="exhausted", last_status_at=now,
+                     last_error_code=status, last_error_reason="refresh_unavailable", last_error_reset_at=now + 30)
+    limited = _entry(live, source="manual:device_code", id="e1", priority=1, refresh_token="other",
+                     last_status="exhausted", last_status_at=now, last_error_code=429,
+                     last_error_reason="usage_limit_reached", last_error_reset_at=now + 86400)
+    seen = _home(tmp_path, monkeypatch, benched, limited)
+    store = tmp_path / "hermes" / "auth.json"
+    before = store.read_bytes()
+    post = Mock(side_effect=AssertionError("catalog must not refresh"))
+    monkeypatch.setattr(httpx.Client, "post", post)
+    assert "live-only-slug" in _codex_catalog("openai-codex", True)
+    assert seen == [live] and store.read_bytes() == before
+    post.assert_not_called()
 
 
 def test_exhausted_pool_row_still_lists_live(tmp_path, monkeypatch):

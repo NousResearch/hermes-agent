@@ -194,6 +194,10 @@ class PooledCredential:
     def __post_init__(self):
         if self.extra is None:
             self.extra = {}
+        # A reset or a successful rotation clears the refresh notice with the status.
+        # replace() can share the old row's extra dict; don't mutate the prior snapshot.
+        if self.provider == "openai-codex" and self.last_status != STATUS_EXHAUSTED and "refresh_retry_at" in self.extra:
+            self.extra = {k: v for k, v in self.extra.items() if k != "refresh_retry_at"}
         self.auth_type = _normalize_pool_auth_type(self.provider, self.access_token, self.auth_type)
 
     def __getattr__(self, name: str):

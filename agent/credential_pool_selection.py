@@ -735,13 +735,13 @@ def seen_in_store(rows) -> dict[str, tuple]:
     return {row["id"]: _health(row) for row in rows if isinstance(row, dict) and row.get("id")}
 
 
-# Row ``extra`` keys that size a status's cooldown (the verdict, its kind and repeat count): they travel with
-# the status, or another process's adopted 30s throttle bench would read as the kindless hour.
-POOL_STATUS_EXTRA_FIELDS = ("failure_reason", "cooldown_kind", "transient_strikes", "transient_at")
+# The cooldown verdict, kind, repeat count and provider wait travel with the status. Otherwise
+# a peer could adopt a throttle bench but keep a previous failure's timer or retry advice.
+POOL_STATUS_EXTRA_FIELDS = ("failure_reason", "cooldown_kind", "transient_strikes", "transient_at", "refresh_retry_at")
 
 
 def with_disk_status(row: dict[str, Any], disk_entry: dict[str, Any]) -> dict[str, Any]:
-    """*row* with *disk_entry*'s status and the extra keys sizing it (absent on disk: dropped, not nulled)."""
+    """*row* with *disk_entry*'s status and related metadata (absent on disk: dropped, not nulled)."""
     from hermes_cli.auth import _POOL_STATUS_FIELDS
     merged = {**row, **{f: disk_entry.get(f) for f in _POOL_STATUS_FIELDS}}
     for field in POOL_STATUS_EXTRA_FIELDS:

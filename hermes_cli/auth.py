@@ -107,7 +107,7 @@ from hermes_cli.auth_constants import (
     STEPFUN_STEP_PLAN_CN_BASE_URL, CODEX_OAUTH_CLIENT_ID, CODEX_OAUTH_TOKEN_URL,
     CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, XAI_OAUTH_CLIENT_ID, XAI_OAUTH_SCOPE,
     XAI_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, QWEN_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
-    LMSTUDIO_NOAUTH_PLACEHOLDER,
+    LMSTUDIO_NOAUTH_PLACEHOLDER, retry_when,
     ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, CODEX_RATE_LIMITED_CODE, MODEL_RATE_LIMITED_CODE, AuthError, _nous_err, httpx)
 
 logger = logging.getLogger(__name__)
@@ -471,7 +471,8 @@ def format_auth_error(error: Exception) -> str:
         if generic:
             return generic
     if error.code == "temporarily_unavailable":
-        return f"{error} Please retry in a few seconds."
+        hint = None if error.retry_after_is_local else error.retry_after
+        return f"{error} Please retry {retry_when(hint, 'later')}."
     return str(error)
 
 
@@ -982,14 +983,8 @@ def _merge_pool_row_generation(
     base_pair: Optional[tuple[Any, Any]] = None, base_fingerprint: Optional[str] = None,
     status_cleared: bool = False,
 ) -> dict[str, Any]:
-    """Keep a newer on-disk token generation authoritative during stale writes.
-
-    Only a terminal auth verdict (``last_status == dead``) is scoped to the token pair
-    it was observed on; account-wide cooldowns (402 billing, 429 throttle) from the
-    stale writer still apply to the rotated pair and go through the ordinary recency
-    merge in ``_merge_disk_cooldown_state``."""
-    from agent.credential_pool import STATUS_DEAD
-
+    """Terminal auth and Codex refresh failures belong to the old token pair. Account-wide
+    billing and inference cooldowns still apply across rotations, subject to recency."""
     merge_disk = None if status_cleared else disk_entry
     disk_pair = _credential_token_pair(disk_entry)
     if disk_entry is None or base_pair is None or not any(disk_pair) or disk_pair == base_pair:
@@ -1006,9 +1001,13 @@ def _merge_pool_row_generation(
             else:
                 merged.pop(name, None)
 
+    from agent.credential_pool import STATUS_DEAD
+    from agent.credential_pool_refresh_failure import CODEX_REFRESH_REASONS
+    from agent.credential_pool_selection import POOL_STATUS_EXTRA_FIELDS
     _take_from_disk(_POOL_TOKEN_GENERATION_FIELDS)
-    if not status_cleared and entry.get("last_status") == STATUS_DEAD:
-        _take_from_disk((*_POOL_STATUS_FIELDS, "failure_reason"))
+    refresh = provider_id == "openai-codex" and entry.get("last_error_reason") in CODEX_REFRESH_REASONS
+    if not status_cleared and (entry.get("last_status") == STATUS_DEAD or refresh):
+        _take_from_disk((*_POOL_STATUS_FIELDS, *POOL_STATUS_EXTRA_FIELDS))
     return _merge_disk_cooldown_state(merged, merge_disk, provider_id, base_fingerprint=base_fingerprint)
 
 

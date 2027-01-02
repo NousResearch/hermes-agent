@@ -27,7 +27,7 @@ from hermes_cli.auth_constants import (
     DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_SCOPE, DEFAULT_NOUS_WELCOME_URL,
     DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS, MODEL_RATE_LIMITED_CODE, NOUS_AUTH_PATH_INVOKE_JWT,
     NOUS_BILLING_MANAGE_SCOPE, NOUS_CLOUD_AGENTS_MANAGE_SCOPE, NOUS_DEVICE_CODE_SOURCE, NOUS_INFERENCE_INVOKE_SCOPE,
-    NOUS_INVOKE_JWT_MIN_TTL_SECONDS, WELCOME_CLAIM_FLAG, _nous_err, httpx)
+    NOUS_INVOKE_JWT_MIN_TTL_SECONDS, WELCOME_CLAIM_FLAG, _nous_err, httpx, refresh_outage, retry_when)
 from hermes_cli.guest_handoff import drain, note_replacement, result_lines
 from hermes_cli.auth_store_read import read_store_text
 from hermes_cli.login_inheritance import (
@@ -852,10 +852,13 @@ def _refresh_access_token(
     *, client: httpx.Client, portal_base_url: str, client_id: str, refresh_token: str,
     scope: Optional[str] = None,
 ) -> dict[str, Any]:
-    response = client.post(
-        f"{portal_base_url}/api/oauth/token",
-        headers={"x-nous-refresh-token": refresh_token},
-        data={"grant_type": "refresh_token", "client_id": client_id, **({"scope": scope} if scope else {})})
+    try:
+        response = client.post(
+            f"{portal_base_url}/api/oauth/token",
+            headers={"x-nous-refresh-token": refresh_token},
+            data={"grant_type": "refresh_token", "client_id": client_id, **({"scope": scope} if scope else {})})
+    except httpx.TransportError as exc:
+        raise refresh_outage("nous", "Nous Portal") from exc
     if scope and response.status_code == 400 and _oauth_error_code(response) == "invalid_scope":
         # A Portal that will not widen a refresh (RFC 6749 §6) refuses the scope without redeeming
         # the token: refresh as before; the login keeps the scope it has.
@@ -867,27 +870,22 @@ def _refresh_access_token(
             raise _nous_err("Refresh response missing access_token", "invalid_token", relogin=True)
         return payload
     if 500 <= response.status_code <= 599:
-        raise AuthError(
-            f"Nous Portal is temporarily unavailable (HTTP {response.status_code}).",
-            provider="nous", code="temporarily_unavailable", retryable=True)
+        raise refresh_outage("nous", "Nous Portal", response)
     # Vercel's Security Checkpoint in front of the Portal answers non-browser clients with a
     # 403 (``x-vercel-mitigated: deny``) or 429 (``challenge``) page (#120602). That is the edge
     # refusing the request, not the token endpoint rejecting the grant, so keep the credentials
     # instead of forcing a re-login.
     mitigated = response.headers.get("x-vercel-mitigated") if response.status_code in {403, 429} else None
-    if mitigated:
+    if mitigated or response.status_code == 429:
         from agent.retry_utils import parse_retry_after_seconds
-        raise AuthError(
-            f"Nous Portal's edge firewall challenged the token refresh (HTTP {response.status_code}, "
-            f"x-vercel-mitigated={mitigated}). Credentials kept; try again shortly.",
-            provider="nous", code="upstream_blocked", retryable=True,
-            retry_after=parse_retry_after_seconds(response.headers))
-    if response.status_code == 429:
-        from agent.retry_utils import parse_retry_after_seconds
-        raise AuthError(
-            "Nous Portal rate-limited the token refresh (HTTP 429). Credentials kept; try again shortly.",
-            provider="nous", code=MODEL_RATE_LIMITED_CODE, retryable=True,
-            retry_after=parse_retry_after_seconds(response.headers))
+        retry_after = parse_retry_after_seconds(response.headers)
+        when = retry_when(retry_after, "shortly")
+        reason = (f"Nous Portal's edge firewall challenged the token refresh (HTTP {response.status_code}, "
+                  f"x-vercel-mitigated={mitigated})." if mitigated else
+                  "Nous Portal rate-limited the token refresh (HTTP 429).")
+        raise AuthError(f"{reason} Credentials kept; try again {when}.", provider="nous",
+                        code="upstream_blocked" if mitigated else MODEL_RATE_LIMITED_CODE,
+                        retryable=True, retry_after=retry_after)
     from hermes_cli.auth import _OAUTH_GRANT_DEAD_CODES
     try:
         error_payload = response.json()

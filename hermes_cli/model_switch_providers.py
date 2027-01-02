@@ -176,6 +176,16 @@ def _fetch_picker_live_models(
 _picker_prewarm_done = _threading.Event()
 
 
+def temporary_provider_failure(error: Exception) -> str | None:
+    """A valid login hit a limit or a refresh outage; neither setup nor a stale key helps."""
+    from hermes_cli.auth import format_auth_error, is_rate_limited_auth_error
+    from hermes_cli.auth_constants import is_transient_auth_error
+
+    if is_rate_limited_auth_error(error) or is_transient_auth_error(error):
+        return format_auth_error(error)
+    return None
+
+
 @dataclass(frozen=True)
 class OAuthExpiry:
     email: str | None

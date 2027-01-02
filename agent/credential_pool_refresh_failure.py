@@ -22,7 +22,7 @@ import time
 import urllib.error
 from typing import TYPE_CHECKING, Optional
 
-from hermes_cli.auth_constants import AuthError
+from hermes_cli.auth_constants import AuthError, CODEX_RATE_LIMITED_CODE
 
 if TYPE_CHECKING:  # pragma: no cover
     from agent.credential_pool import CredentialPool, PooledCredential
@@ -30,6 +30,8 @@ if TYPE_CHECKING:  # pragma: no cover
 logger = logging.getLogger(__name__)
 
 REFRESH_UNAVAILABLE_REASON = "refresh_unavailable"
+REFRESH_THROTTLED_REASON = "refresh_throttled"
+CODEX_REFRESH_REASONS = (REFRESH_THROTTLED_REASON, REFRESH_UNAVAILABLE_REASON)
 TRANSIENT_REFRESH_BENCH_SECONDS = 30
 
 
@@ -57,12 +59,20 @@ def transient_refresh_status(exc: BaseException) -> tuple[bool, Optional[int]]:
         status = int(exc.status)
         return (not exc.relogin_required and (status >= 500 or status == 429)), status
     if isinstance(exc, AuthError):
-        return (exc.retryable is True and not exc.relogin_required), None
+        return (exc.retryable is True and not exc.relogin_required), exc.http_status
     return _transport_error(exc), None
 
 
 def mark_refresh_failed(pool: CredentialPool, entry: PooledCredential, exc: BaseException) -> None:
     """Bench *entry* after a refresh failure no provider branch classified as terminal."""
+    retry_at = None
+    if pool.provider == "openai-codex" and isinstance(exc, AuthError) and not exc.relogin_required:
+        from hermes_cli.auth_codex import CodexRefreshFailure
+        retry_at = CodexRefreshFailure.from_error(exc).retry_at
+        if exc.code == CODEX_RATE_LIMITED_CODE:
+            # An inference 429 would trigger a quota probe that itself tries to refresh.
+            pool._mark_exhausted(entry, None, {"reason": REFRESH_THROTTLED_REASON}, refresh_retry_at=retry_at)
+            return
     transient, status = transient_refresh_status(exc)
     if not transient:
         pool._mark_exhausted(entry, None)
@@ -76,10 +86,10 @@ def mark_refresh_failed(pool: CredentialPool, entry: PooledCredential, exc: Base
         "reason": REFRESH_UNAVAILABLE_REASON,
         "message": str(exc),
         "reset_at": time.time() + TRANSIENT_REFRESH_BENCH_SECONDS,
-    })
+    }, refresh_retry_at=retry_at)
 
 
-def refresh_unavailable_error(provider: str) -> Optional[AuthError]:
+def refresh_unavailable_error(provider: str, *, matching_grant: Optional[tuple[str, str]] = None) -> Optional[AuthError]:
     """The retryable error for a pool whose live rows are all benched, at least one of them on a
     transient refresh failure; ``None`` otherwise (the caller keeps its own diagnosis).
 
@@ -97,8 +107,18 @@ def refresh_unavailable_error(provider: str) -> Optional[AuthError]:
     now = time.time()
     live = [e for e in rows_for_publisher(provider, entries) if e.last_status != STATUS_DEAD]
     benched = [e for e in live if (_exhausted_until(e, sole_credential=len(live) == 1) or 0) > now]
+    if matching_grant is not None:
+        benched = [e for e in benched if (e.access_token, e.refresh_token) == matching_grant]
+    elif len(benched) != len(live):
+        return None
+    if provider == "openai-codex":
+        from hermes_cli.auth_codex import CodexRefreshFailure
+        failures = [CodexRefreshFailure(429 if e.last_error_reason == REFRESH_THROTTLED_REASON else e.last_error_code,
+                                        e.extra.get("refresh_retry_at")).error() for e in benched
+                    if e.last_error_reason in CODEX_REFRESH_REASONS]
+        return min(failures, key=lambda e: e.retry_after or float("inf"), default=None)
     flaky = [e for e in benched if e.last_error_reason == REFRESH_UNAVAILABLE_REASON]
-    if not flaky or len(benched) != len(live):
+    if not flaky:
         return None
     code = flaky[0].last_error_code
     detail = f"HTTP {code}" if code else "network error"
@@ -109,4 +129,4 @@ def refresh_unavailable_error(provider: str) -> Optional[AuthError]:
     return AuthError(
         f"{display} sign-in refresh is temporarily unavailable ({detail}); your sign-in is kept.",
         provider=provider, code=TEMPORARILY_UNAVAILABLE_CODE, retryable=True,
-        retry_after=float(TRANSIENT_REFRESH_BENCH_SECONDS))
+        retry_after=float(TRANSIENT_REFRESH_BENCH_SECONDS), retry_after_is_local=True)

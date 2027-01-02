@@ -144,7 +144,8 @@ class AuthError(RuntimeError):
 
     def __init__(
         self, message: str, *, provider: str = "", code: Optional[str] = None, relogin_required: bool = False,
-        retry_after: Optional[float] = None, retryable: Optional[bool] = None,
+        retry_after: Optional[float] = None, retryable: Optional[bool] = None, http_status: Optional[int] = None,
+        retry_after_is_local: bool = False,
     ) -> None:
         super().__init__(message)
         self.provider = provider
@@ -154,12 +155,28 @@ class AuthError(RuntimeError):
         # later attempt can succeed at all. None = the raiser did not say; callers treat None as
         # "retryable, no hint" for transport-shaped errors and as terminal for auth refusals.
         self.retry_after = retry_after
+        self.retry_after_is_local = retry_after_is_local
         self.retryable = retryable
+        self.http_status = http_status
 
 
 # The provider's token/auth service failed transiently (5xx, timeout, reset connection): the stored
 # sign-in is intact and a later attempt can succeed.
 TEMPORARILY_UNAVAILABLE_CODE = "temporarily_unavailable"
+
+
+def retry_when(seconds: Optional[float], default: str) -> str:
+    """Round only the displayed wait, never the structured retry hint."""
+    return f"in {math.ceil(seconds)}s" if seconds is not None else default
+
+
+def refresh_outage(provider: str, service: str, response: Optional[httpx.Response] = None) -> AuthError:
+    """A token endpoint outage says nothing about the grant. Never echo transport details."""
+    from agent.retry_utils import parse_retry_after_seconds
+    detail = f"HTTP {response.status_code}" if response is not None else "network error"
+    return AuthError(f"{service} is temporarily unavailable ({detail}).", provider=provider,
+                     code=TEMPORARILY_UNAVAILABLE_CODE, retryable=True, http_status=getattr(response, "status_code", None),
+                     retry_after=parse_retry_after_seconds(getattr(response, "headers", None)))
 
 
 def is_transient_auth_error(error: BaseException) -> bool:

@@ -621,6 +621,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         *,
         persist: bool = True,
         failure_reason: Optional[str] = None, bench: bool = False,
+        refresh_retry_at: Optional[float] = None,
     ) -> PooledCredential:
         entry = self._unless_reinstated(entry)
         normalized_error = _normalize_error_context(error_context, (entry.access_token, entry.refresh_token, entry.agent_key))
@@ -633,6 +634,11 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         if _signed_out_on_request(entry) and not rejected:
             failure_reason = EXPLICIT_SIGN_OUT  # a request already under way hit a limit: the grant did not fail
         _kind, reset_at, updated_extra = bench_fields(entry.extra, status_code, normalized_error, failure_reason)
+        # A refresh wait is diagnostic, not the pool's own eligibility deadline.
+        if refresh_retry_at is not None:
+            updated_extra["refresh_retry_at"] = refresh_retry_at
+        elif self.provider == "openai-codex":
+            updated_extra.pop("refresh_retry_at", None)
         return self._adopt(
             entry,
             persist=persist,

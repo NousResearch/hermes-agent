@@ -23,7 +23,7 @@ from utils import base_url_host_matches, base_url_hostname, base_url_origin
 # Re-exported: callers/tests patch hermes_cli.model_switch.<name>.
 from hermes_cli.model_switch_providers import (
     _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, alias_route_provider,
-    list_authenticated_providers, named_alias_needs_custom_route, user_alias_table)
+    list_authenticated_providers, named_alias_needs_custom_route, temporary_provider_failure, user_alias_table)
 from hermes_cli.route_identity import normalize_route_base_url
 
 
@@ -1516,6 +1516,8 @@ def _creds_for_switched_provider(st: _Switch) -> Optional[ModelSwitchResult]:
         try:
             st.resolve_runtime(requested=st.target_provider, explicit_base_url=alias_url or None)
         except Exception as e:
+            if message := temporary_provider_failure(e):
+                return st.fail_on_target(message)
             if st.target_provider.strip().lower() in LLAMACPP_ALIASES:
                 # A local-runtime alias has no credential to add: the seam's own message ("server
                 # isn't running" / "turned off") is the actionable one, the auth hint below is noise.
@@ -1559,8 +1561,9 @@ def _creds_for_current_provider(st: _Switch) -> Optional[ModelSwitchResult]:
             st.resolve_runtime(requested=st.current_provider)
         except LocalRuntimeUnavailableError as e:
             return st.fail_on_target(str(e))  # keeping the last address would switch the chat to a dead server
-        except Exception:
-            pass
+        except Exception as e:  # health: allow BLE001 -- preserve session-only credentials on unrelated resolver failures
+            if message := temporary_provider_failure(e):
+                return st.fail_on_target(message)
         # Bare ``custom``/``local`` sessions whose base_url is session-only (not a trusted config
         # ``model.base_url``) re-resolve to the OpenRouter DEFAULT — a host the user never picked
         # (#74143). Keep the session endpoint + key then (also when the resolver came back empty,
@@ -1576,6 +1579,7 @@ def _creds_for_current_provider(st: _Switch) -> Optional[ModelSwitchResult]:
             # Nothing re-resolved for the provider the session already runs on (#44490): keep its key on its origin.
             same_origin = not st.base_url or base_url_origin(st.base_url) == base_url_origin(st.current_base_url)
             st.api_key, st.base_url = st.api_key or (st.current_api_key if same_origin else ""), st.base_url or st.current_base_url
+    return None
 
 
 def _fell_back_to_openrouter_default(st: _Switch) -> bool:
@@ -1604,8 +1608,7 @@ def _openrouter_mirror_base_url() -> str:
 
 
 def _resolve_switch_credentials(st: _Switch) -> Optional[ModelSwitchResult]:
-    """COMMON PATH part 1: credentials, direct-alias endpoint override, and the api_mode for the
-    final (provider, base_url) before validation."""
+    """COMMON PATH part 1: resolve credentials, direct-alias endpoint and API mode before validation."""
     st.provider_label = _switch_provider_label(st)
     st.api_key, st.base_url = st.current_api_key, st.current_base_url
     creds = _creds_for_switched_provider if st.provider_changed or st.explicit_provider else _creds_for_current_provider

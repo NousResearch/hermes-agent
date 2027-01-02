@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $botMeta } from './data'
 import { duplicateBot } from './profile-ops'
-import type { RosterRow } from './types'
+import type { ProfileRoute, RosterRow } from './types'
 
 const { ensureBotProfileMock, faceOnlyMock, hostMock, storageMock } = vi.hoisted(() => ({
   ensureBotProfileMock: vi.fn(async (bot: unknown) => bot),
@@ -396,7 +396,7 @@ describe('remote roster avatars', () => {
     const { pullServerAvatars } = await import('./profile-ops')
     // `alpha` rides the host-scoped route (targetProfile 'default'): it is the
     // one route that can answer for siblings by profile name.
-    const hostRoute = { connectionId: 'vera', mode: 'remote', profile: 'alpha', targetProfile: 'default' }
+    const hostRoute: ProfileRoute = { connectionId: 'vera', mode: 'remote', profile: 'alpha', targetProfile: 'default' }
 
     pullServerAvatars([], [
       remoteRow('alpha', { route: hostRoute }),

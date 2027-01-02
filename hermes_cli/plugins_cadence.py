@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -26,6 +27,13 @@ from utils import is_truthy_value
 
 _MARKERS_DIR = "plugin-update-checks"
 _DEFAULT_INTERVAL_HOURS = 24
+
+#: A flaky git fetch (GnuTLS / connect timeout) must not cost a whole interval: retry the
+#: unattended apply in-tick, and if every attempt still fails, backdate the marker so the
+#: next check is due in _FAILED_RETRY_HOURS instead of the full interval.
+_AUTO_APPLY_ATTEMPTS = 3
+_AUTO_APPLY_BACKOFF_SECONDS = 15.0
+_FAILED_RETRY_HOURS = 1.0
 
 
 def _marker_path() -> Path:
@@ -253,31 +261,43 @@ def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callabl
             outcomes.append({**row, "status": "held" if held_with_ref(checked_installs.get(r.name))
                              else "needs_hermes", "detail": held})
             continue
-        try:
-            changed = apply_updates_fn(r.name)
-            if changed is False:
-                outcomes.append({**row, "status": "current"})
-            else:  # name what landed: the remote may have moved past the checked revision
-                installed = (snapshot_installs(plugins_dir).get(r.name) or {}) if plugins_dir else {}
-                outcomes.append({**row, "status": "updated",
-                                 "latest": str(installed.get("revision") or row["latest"])})
-        except HeldWithRef as exc:  # held with --ref while the check ran
-            log.info("plugin %s not auto-updated: %s", r.name, exc)
-            outcomes.append({**row, "status": "held", "detail": str(exc)})
-        except RepinConsentRequired as exc:
-            log.info("plugin %s has an update that needs your review: run `hermes plugins update %s`",
-                     r.name, r.name)
-            outcomes.append({**row, "status": "needs_review", "detail": str(exc)})
-        except PluginOperationError as exc:
-            log.warning("auto-apply of %s not applied: %s", r.name, exc)
-            status = "needs_review" if _needs_review(exc) else "failed"
-            outcome = {**row, "status": status, "detail": str(exc)}
-            if status == "failed":  # publication may have happened before the failure: name what it left
-                outcome["failed_revision"] = _installed_revision(plugins_dir, r.name)
-            outcomes.append(outcome)
-        except (Exception, SystemExit) as exc:
-            log.warning("auto-apply of %s failed", r.name, exc_info=True)
-            outcomes.append({**row, "status": "failed", "detail": f"{type(exc).__name__}: {exc}",
+        retryable_exc = None
+        for attempt in range(1, _AUTO_APPLY_ATTEMPTS + 1):
+            try:
+                changed = apply_updates_fn(r.name)
+                if changed is False:
+                    outcomes.append({**row, "status": "current"})
+                else:  # name what landed: the remote may have moved past the checked revision
+                    installed = (snapshot_installs(plugins_dir).get(r.name) or {}) if plugins_dir else {}
+                    outcomes.append({**row, "status": "updated",
+                                     "latest": str(installed.get("revision") or row["latest"])})
+                break
+            except HeldWithRef as exc:  # held with --ref while the check ran: deterministic, no retry
+                log.info("plugin %s not auto-updated: %s", r.name, exc)
+                outcomes.append({**row, "status": "held", "detail": str(exc)})
+                break
+            except RepinConsentRequired as exc:  # needs a terminal decision, no retry
+                log.info("plugin %s has an update that needs your review: run `hermes plugins update %s`",
+                         r.name, r.name)
+                outcomes.append({**row, "status": "needs_review", "detail": str(exc)})
+                break
+            except PluginOperationError as exc:
+                if _needs_review(exc):  # consent / scan verdict: a person resolves it, no retry
+                    log.warning("auto-apply of %s not applied: %s", r.name, exc)
+                    outcomes.append({**row, "status": "needs_review", "detail": str(exc)})
+                    break
+                retryable_exc = exc
+            except (Exception, SystemExit) as exc:
+                retryable_exc = exc
+            if attempt < _AUTO_APPLY_ATTEMPTS:  # transient (flaky git fetch): back off and retry
+                log.warning("auto-apply of %s attempt %d/%d failed (%s); retrying in %gs",
+                            r.name, attempt, _AUTO_APPLY_ATTEMPTS, retryable_exc,
+                            _AUTO_APPLY_BACKOFF_SECONDS)
+                time.sleep(_AUTO_APPLY_BACKOFF_SECONDS)
+        else:
+            outcomes.append({**row, "status": "failed",
+                             "detail": str(retryable_exc) if retryable_exc is not None
+                                       else f"{type(retryable_exc).__name__}: {retryable_exc}",
                              "failed_revision": _installed_revision(plugins_dir, r.name)})
     return outcomes
 
@@ -459,14 +479,28 @@ def _run_check_locked(
     # widened plugin, new dependencies or a too-new requires_hermes without a terminal. Pinned/manual/
     # drift/pip are never auto-applied (their update_available is False/None or their class excludes it).
     if apply_updates_fn and updates and auto_apply_enabled(config_get):
-        _report_auto_apply(_auto_apply(updates, checked_installs, apply_updates_fn, log, plugins_dir), log,
-                           plugins_dir=plugins_dir, checked_installs=checked_installs)
+        outcomes = _auto_apply(updates, checked_installs, apply_updates_fn, log, plugins_dir)
+        _report_auto_apply(outcomes, log, plugins_dir=plugins_dir, checked_installs=checked_installs)
+        failed_apply = any(o.get("status") == "failed" for o in outcomes)
+    else:
+        failed_apply = False
 
     # stamp the marker AFTER a completed run (even a failed one — a
-    # failing check retrying every tick would hammer the network)
+    # failing check retrying every tick would hammer the network).
+    # A check that succeeded but whose applies failed on a transient fetch
+    # is different: backdate so the retry is due in _FAILED_RETRY_HOURS,
+    # not the full interval — the next tick then re-checks and retries.
     try:
         marker = _markers_dir() / "last-run"
-        marker.write_text(str(int(time.time())), encoding="utf-8")
+        stamp = int(time.time())
+        if failed_apply:
+            interval = check_interval_hours(config_get)
+            if interval > _FAILED_RETRY_HOURS:
+                stamp -= int((interval - _FAILED_RETRY_HOURS) * 3600)
+                log.info("plugin update check: apply failed on a transient error; "
+                         "next check in %.1fh instead of %.1fh", _FAILED_RETRY_HOURS, interval)
+        marker.write_text(str(stamp), encoding="utf-8")
+        os.utime(marker, (stamp, stamp))  # check_due reads st_mtime, not the content
     except OSError:
         pass
     return results

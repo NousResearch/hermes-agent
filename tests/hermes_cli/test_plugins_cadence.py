@@ -96,6 +96,15 @@ def test_auto_apply_selects_only_updateable_git_and_persists_receipt(homed, enab
 
 @pytest.mark.parametrize('failed', [False, True])
 def test_housekeeping_runs_real_cadence_and_backs_off(homed, monkeypatch, caplog, failed):
+    # Importing gateway.run imports hermes_bootstrap, whose module body
+    # activates dependencies against the real install layout (manifest /
+    # facts.json beside the checkout -- inside the hermes home here, so
+    # home_io_guard refuses). The test never exercises bootstrap: stub the
+    # module before import (gateway.run only imports it, never uses it).
+    import socket, sys, types
+    _stub = types.ModuleType("hermes_bootstrap")
+    _stub._happy_eyeballs_create_connection = socket.create_connection
+    monkeypatch.setitem(sys.modules, "hermes_bootstrap", _stub)
     import gateway.run as gateway
     from hermes_cli import plugins_auto_update, plugins_updates, plugins_cmd
     from pm import receipt

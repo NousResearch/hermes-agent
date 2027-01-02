@@ -170,6 +170,16 @@ def _parse_mcp_body(body: str) -> str:
     stripped = body.strip()
     candidates = [stripped] if stripped.startswith("{") else []
     candidates += [line[len("data: "):] for line in re.split(r"\r\n|\r|\n", body) if line.startswith("data: ")]
+    # SSE payloads longer than one line are wrapped: only the first physical line
+    # carries the ``data: `` prefix, so the per-line candidates above are truncated
+    # JSON (Exa does this). Take each ``data: `` payload through to the next event
+    # boundary as well. (本地定制：上游 v2026.9.14+ 已修 CR 终止符与 charset，
+    # 但未覆盖跨行包裹的 payload —— 这段继续保留)
+    start = 0
+    while (at := body.find("data: ", start)) != -1:
+        end = body.find("\nevent:", at)
+        candidates.append(body[at + len("data: "):end if end != -1 else len(body)].strip())
+        start = at + len("data: ")
     envelope_seen = False
     for candidate in candidates:
         try:

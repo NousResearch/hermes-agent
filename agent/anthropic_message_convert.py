@@ -11,7 +11,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.image_eviction_policy import images_all_within_many_image_limit, outbound_image_retire_count
-from agent.anthropic_endpoints import _is_nous_portal_endpoint
+from agent.anthropic_endpoints import _is_nous_portal_endpoint, _is_openrouter_endpoint
 from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
 from session_rules.replay_blocks import without_closed_summary_reasoning
 
@@ -611,7 +611,9 @@ def _current_tool_loop_start(result: list[dict[str, Any]]) -> int:
     return 0
 
 
-def _manage_thinking_signatures(result: list[dict[str, Any]], base_url: str | None, model: str | None) -> None:
+def _manage_thinking_signatures(
+    result: list[dict[str, Any]], base_url: str | None, model: str | None, provider: str | None = None
+) -> None:
     """Strip or preserve thinking blocks per endpoint. Mutates ``result`` in place.
 
     Anthropic signs thinking blocks against the full turn; any upstream mutation invalidates them
@@ -621,12 +623,15 @@ def _manage_thinking_signatures(result: list[dict[str, Any]], base_url: str | No
     requires those back and strips older turns itself; cutting at the latest assistant message
     broke the loop's earlier steps). Unknown relays cannot verify signatures and strip all; Kimi
     replays as-is; DeepSeek needs unsigned blocks round-tripped but rejects signed ones.
+    OpenRouter requires a string ``signature`` on whatever thinking is left, so unsigned blocks get "";
+    ``provider`` identifies it behind a mirror, whose host says nothing.
     """
     route = anthropic_thinking_route(base_url, model)
     # The latest assistant turn always keeps its thinking, even once a new user message closes its loop.
     loop_start = min(_current_tool_loop_start(result),
                      next((i for i in range(len(result) - 1, -1, -1) if result[i].get("role") == "assistant"), len(result)))
     preserve_prior = route_replays_prior_thinking(route, model)
+    require_thinking_signature = provider == "openrouter" or _is_openrouter_endpoint(base_url)
     for idx, m in _assistant_block_lists(result):
         if route == "kimi":
             pass  # shared cleanup below still strips cache markers + the flag
@@ -644,8 +649,12 @@ def _manage_thinking_signatures(result: list[dict[str, Any]], base_url: str | No
             m["content"] = new_content or [_text_block("(empty)")]
         # cache_control on thinking blocks interferes with signature validation.
         for b in m["content"]:
-            if _block_type(b) in _THINKING_TYPES:
+            btype = _block_type(b)
+            if btype in _THINKING_TYPES:
                 b.pop("cache_control", None)
+                # OpenRouter's Messages schema requires a string signature on every thinking block.
+                if require_thinking_signature and btype == "thinking" and not isinstance(b.get("signature"), str):
+                    b["signature"] = ""
         m.pop("_thinking_signature_invalidated", None)  # internal flag, never on the wire
 
 
@@ -780,7 +789,7 @@ def _convert_system_content(content: Any) -> Any:
 
 
 def convert_messages_to_anthropic(
-    messages: list[dict], base_url: str | None = None, model: str | None = None
+    messages: list[dict], base_url: str | None = None, model: str | None = None, provider: str | None = None
 ) -> tuple[Optional[Any], list[dict]]:
     """Convert OpenAI-format messages to Anthropic format -> ``(system, messages)``. System is
     extracted into its own param (a string, or a block list when cache_control is present).
@@ -805,7 +814,7 @@ def convert_messages_to_anthropic(
     _strip_orphaned_tool_blocks(result)
     result = _merge_consecutive_roles(result)
     _ensure_leading_user_turn(result)
-    _manage_thinking_signatures(result, base_url, model)
+    _manage_thinking_signatures(result, base_url, model, provider)
     _evict_old_screenshots(result)
     _scrub_blank_text_blocks(result)
     return system, result

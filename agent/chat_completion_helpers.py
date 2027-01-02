@@ -1387,7 +1387,7 @@ def _consume_ephemeral_max_output(agent):
 
 def anthropic_wire_route(agent: Any) -> dict[str, Any]:
     return dict(base_url=getattr(agent, "_anthropic_base_url", None), is_oauth=agent._is_anthropic_oauth,
-                preserve_dots=agent._anthropic_preserve_dots())
+                preserve_dots=agent._anthropic_preserve_dots(), provider=getattr(agent, "provider", None))
 
 
 def _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides):

@@ -26,6 +26,8 @@ DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 _CATALOG_TTL_S = 300.0
 _CATALOG_TIMEOUT_S = 10.0
 _TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "canceled", "expired"})
+# Poll answers that say nothing about the job itself: it is still rendering (and billed), so ask again.
+_RETRYABLE_POLL_STATUSES = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 # Every value the API accepts (docs "Supported Resolutions / Aspect Ratios"); the union fallback
 # when the live catalog is unreachable. Heights drive nearest-match clamping.
 _RESOLUTION_HEIGHT = {"480p": 480, "540p": 540, "720p": 720, "768p": 768, "1080p": 1080, "1K": 1024, "2K": 1440, "4K": 2160}
@@ -254,6 +256,8 @@ class OpenRouterVideoGenProvider(VideoGenProvider):
 
     # ---- generation ----------------------------------------------------------------------------
     def _poll(self, session: Any, job_id: str, base_url: str, headers: dict[str, str]) -> dict[str, Any]:
+        import requests
+
         deadline = time.monotonic() + self._poll_deadline_s
         url = f"{base_url}/videos/{job_id}"
         last_status = "unknown"
@@ -261,12 +265,20 @@ class OpenRouterVideoGenProvider(VideoGenProvider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(f"video job {job_id} did not finish within {int(self._poll_deadline_s)}s (last status={last_status})")
-            response = session.get(url, headers=headers, timeout=max(0.001, min(self._request_timeout_s, remaining)))
-            response.raise_for_status()
-            payload = response.json()
-            last_status = str(payload.get("status") or "").lower() or "unknown"
-            if last_status in _TERMINAL_STATUSES:
-                return payload
+            try:
+                response = session.get(url, headers=headers, timeout=max(0.001, min(self._request_timeout_s, remaining)))
+            except requests.RequestException as exc:
+                logger.debug("OpenRouter poll for video job %s failed, asking again: %s", job_id, exc)
+                last_status = type(exc).__name__
+            else:
+                if response.status_code in _RETRYABLE_POLL_STATUSES:
+                    last_status = f"HTTP {response.status_code}"
+                else:
+                    response.raise_for_status()
+                    payload = response.json()
+                    last_status = str(payload.get("status") or "").lower() or "unknown"
+                    if last_status in _TERMINAL_STATUSES:
+                        return payload
             time.sleep(min(self._poll_interval_s, max(0.0, deadline - time.monotonic())))
 
     def _save_completed_video(self, job_id: str, base_url: str, headers: dict[str, str]) -> str:

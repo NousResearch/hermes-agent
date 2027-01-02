@@ -5,6 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
+import pytest
+import requests
+
 from agent import video_gen_registry
 from plugins.video_gen.openrouter import OpenRouterVideoGenProvider, _build_payload
 
@@ -86,7 +89,10 @@ class _Session:
 
     def get(self, url, **kwargs):
         self.gets.append((url, kwargs))
-        return self.polls.pop(0)
+        answer = self.polls.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     def close(self):
         pass
@@ -122,9 +128,9 @@ def test_generate_submits_polls_and_downloads_from_configured_origin(monkeypatch
     assert saved[0][1]["trusted_origin"] is True
 
 
-def _generate_capturing(monkeypatch, tmp_path, provider):
+def _generate_capturing(monkeypatch, tmp_path, provider, session=None):
     """``generate()`` over the fake transport; returns the result and every Authorization header sent."""
-    session = _Session()
+    session = session or _Session()
     monkeypatch.setattr(provider, "_session", lambda: session)
     monkeypatch.setattr("plugins.video_gen.openrouter.time.sleep", lambda s: None)
     saved = []
@@ -136,6 +142,29 @@ def _generate_capturing(monkeypatch, tmp_path, provider):
     result = provider.generate("a fox")
     bearers = [kwargs["headers"]["Authorization"] for _, kwargs in session.posts + session.gets + saved]
     return result, session, bearers
+
+
+@pytest.mark.parametrize("answer", [
+    _Response({}, status_code=429), _Response({}, status_code=502), requests.ConnectionError("reset"), requests.Timeout("slow"),
+], ids=["429", "502", "dropped", "timeout"])
+def test_a_failed_poll_does_not_fail_the_job_that_is_still_rendering(monkeypatch, tmp_path, answer):
+    """The job is accepted and billed at submit: a poll that says nothing about it is asked again, never reported as
+    a failed generation (the agent would submit, and pay for, a second one)."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    session = _Session()
+    session.polls.insert(0, answer)
+    result, _, _ = _generate_capturing(monkeypatch, tmp_path, _provider(monkeypatch, [_VEO]), session)
+    assert result["success"], result
+    assert len(session.posts) == 1 and len(session.gets) == 3
+
+
+def test_a_refused_poll_fails_at_once(monkeypatch, tmp_path):
+    """A permanent refusal (revoked key, unknown job) must not burn the whole poll deadline."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    session = _Session()
+    session.polls.insert(0, _Response({}, status_code=401))
+    result, _, _ = _generate_capturing(monkeypatch, tmp_path, _provider(monkeypatch, [_VEO]), session)
+    assert not result["success"] and "401" in result["error"] and len(session.gets) == 1
 
 
 def _add_pooled_key(key, label):

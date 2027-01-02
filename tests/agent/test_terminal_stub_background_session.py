@@ -17,10 +17,12 @@ _STARTED = json.dumps({"output": "Background process started", "session_id": PRO
                        "error": None, "hint": "h" * 400})
 
 
-@pytest.mark.parametrize("content", [_YIELDED, _STARTED], ids=["yielded", "background_true"])
+@pytest.mark.parametrize("content", [_YIELDED, _STARTED, _STARTED + "\n\n[Diagnostics from an earlier edit: none]"],
+                         ids=["yielded", "background_true", "with_an_appended_note"])
 def test_stub_keeps_session_id_within_prune_floor(content):
     summary = _summarize_tool_result("terminal", json.dumps({"command": "x" * 200}), content)
-    assert summary.startswith("[terminal] ") and PROC_ID in summary
+    # A start answers exit_code 0 at once: the stub must not read as a command that finished.
+    assert summary.startswith("[terminal] started `") and PROC_ID in summary and "exit" not in summary
     # Under the floor, so a later pass never re-stubs the stub and loses the handle.
     assert len(summary) < _PRUNE_MIN_CHARS, summary
     # Printed by a foreground command, the same words sit inside its output and are no handle.

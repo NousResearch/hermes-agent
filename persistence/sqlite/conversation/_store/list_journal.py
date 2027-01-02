@@ -29,8 +29,9 @@ _IDENTITY = ("created_source", "user_id", "chat_id", "chat_type", "thread_id", "
 _ROW_STATE_SQL = f"SELECT model_config, {', '.join(_IDENTITY)} FROM sessions WHERE id = ?"
 _SHOWN = f"m.role = 'user' AND m.content IS NOT NULL AND {_PREVIEW_ELIGIBLE_SQL}"
 #: What one message gives a listing: its preview text, its text as a branch's first message, and a refused prompt
-#: that is still shown.
-_MESSAGE_STATE_SQL = (f"SELECT CASE WHEN {_SHOWN} THEN {_PREVIEW_ROW_SELECT} END, CASE WHEN {_SHOWN} THEN {_PREVIEW_RAW_SELECT} END, "
+#: that is still shown. NULL text: the list passes the message over, where "" is a first prompt without text.
+_MESSAGE_STATE_SQL = (f"SELECT CASE WHEN {_SHOWN} THEN COALESCE({_PREVIEW_ROW_SELECT}, '') END, "
+                      f"CASE WHEN {_SHOWN} THEN COALESCE({_PREVIEW_RAW_SELECT}, '') END, "
                       f"m.compacted = 1 AND COALESCE(m.display_kind, '') = '{CONTENT_REFUSED_DISPLAY_KIND}' "
                       "FROM messages m WHERE m.id = ? AND m.session_id = ?")
 #: Rows looked at for an earlier message that gives the preview. A chat that opens with more rows without one records
@@ -90,7 +91,7 @@ def journal_marker_patch(conn, session_id: str, before: Mapping[str, Any], patch
         _journal_moved(conn, session_id)
 
 
-def _read_row(conn, sql: str, params: tuple) -> Any:
+def read_row(conn, sql: str, params: tuple) -> Any:
     """The row, None without one, or a value equal to no other when its text is damaged: the write around this read
     must go through, as it may be the one that repairs it. Every other error is the caller's."""
     try:
@@ -105,7 +106,7 @@ def _read_row(conn, sql: str, params: tuple) -> Any:
 
 def row_state(conn, session_id: str) -> Any:
     """What a listing reads of the row itself that no trigger watches; None without a row."""
-    row = _read_row(conn, _ROW_STATE_SQL, (session_id,))
+    row = read_row(conn, _ROW_STATE_SQL, (session_id,))
     return (_markers(row[0]), *row[1:]) if isinstance(row, (tuple, sqlite3.Row)) else row
 
 
@@ -123,8 +124,10 @@ def journaled_row(conn, session_id: str) -> Generator[None, None, None]:
 
 
 def _message_state(conn, session_id: str, row_id: int) -> Any:
-    row = _read_row(conn, _MESSAGE_STATE_SQL, (row_id, session_id))
-    return (_shape_preview(row[0]), _shape_preview(row[1]), bool(row[2])) if isinstance(row, (tuple, sqlite3.Row)) else row
+    row = read_row(conn, _MESSAGE_STATE_SQL, (row_id, session_id))
+    if not isinstance(row, (tuple, sqlite3.Row)):
+        return row
+    return *(None if text is None else _shape_preview(text) for text in row[:2]), bool(row[2])
 
 
 @contextmanager

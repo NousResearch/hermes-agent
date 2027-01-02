@@ -214,6 +214,47 @@ def _clear_update_notice(name: str) -> None:
     clear_update_notices(name)
 
 
+def _remove_and_unload(path: Path, *, unlink: bool = False) -> None:
+    """Unload native plugins whose installation disappears in this process."""
+    from hermes_cli.plugins import get_plugin_manager, settled_plugin_registrations
+    from hermes_cli.plugins_discovery import collect_directory_manifests, resolve_manifest_winners
+
+    # Discovery must not replace an instance between the snapshot and unload.
+    with settled_plugin_registrations():
+        manager = get_plugin_manager()
+        installations = []
+        for key, loaded in manager._plugins.items():
+            manifest = loaded.manifest
+            if manifest.source not in {"user", "project"} or manifest.portable or not manifest.path:
+                continue
+            found = Path(manifest.path)
+            if found.is_dir() or found.is_relative_to(path):
+                installations.append((key, loaded, found, found.resolve()))
+
+        # A failed metadata update can restore the tree. Keep its registrations in that case.
+        if unlink:
+            path.unlink()
+        else:
+            _remove_plugin_core(path)
+
+        lost = [(key, loaded, target) for key, loaded, found, target in installations
+                if not found.is_dir() or (not unlink and _deleted_with(found, path))]
+        if not lost:
+            return
+        # Another alias can still expose the same installation. A different copy
+        # with the same key cannot keep the removed instance's handlers alive.
+        remaining = resolve_manifest_winners(collect_directory_manifests())
+        for key, loaded, target in reversed(lost):
+            if manager._plugins.get(key) is not loaded:
+                continue
+            survivor = remaining.get(key)
+            if survivor and survivor.path and Path(survivor.path).resolve() == target:
+                loaded.manifest.path = survivor.path
+                loaded.manifest.source = survivor.source
+            else:
+                manager.unload(key)
+
+
 def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bool = False) -> dict[str, Any]:
     """Shared ``remove`` tail for the CLI, the dashboard and the ``plugins.manage`` RPC.
 
@@ -235,7 +276,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     if link.is_symlink():
         remaining = {e[5] for e in entries if not _installed_in(e, link)}
         remaining |= _project_keys(manifests) - {e[5] for e in entries if _installed_in(e, link)}
-        link.unlink()
+        _remove_and_unload(link, unlink=True)
         if link.name not in remaining:  # the tree the link pointed at stays installed with its own notice
             _clear_update_notice(link.name)
         return {"ok": True, "name": name, **_pc()._forget_plugin_config({link.name} - remaining)}
@@ -270,7 +311,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
         logger.debug("Failed to inspect portable MCP server owners for removed plugin %s", key, exc_info=True)
     if toolset_key := _toolset_only_of(key, remaining):
         _pc()._toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
-    _remove_plugin_core(target)
+    _remove_and_unload(target)
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
     _clear_update_notice(target.name)
     return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases, mcp_servers=owned_mcp_servers)}

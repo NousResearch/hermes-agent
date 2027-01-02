@@ -9,6 +9,9 @@ import {
   adoptPet,
   type GatewayRequest,
   loadPetGallery,
+  PET_SCALE_DEFAULT,
+  PET_SCALE_MIN,
+  PET_SCALE_STEP,
   removePet,
   resetPetGallery,
   setPetScale
@@ -375,5 +378,14 @@ describe('pet RPCs stay with the agent they started for (HADESK-675)', () => {
     resetPetGen()
     $connectionsRegistry.set(null)
     setConnection(null)
+  })
+})
+
+describe('pet scale slider', () => {
+  it('can land on the default scale', () => {
+    // A range input snaps to min + k * step, so the default must sit on that grid.
+    const steps = (PET_SCALE_DEFAULT - PET_SCALE_MIN) / PET_SCALE_STEP
+
+    expect(Math.abs(steps - Math.round(steps))).toBeLessThan(1e-9)
   })
 })

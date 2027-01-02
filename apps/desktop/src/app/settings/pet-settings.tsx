@@ -31,6 +31,7 @@ import {
   PET_SCALE_DEFAULT,
   PET_SCALE_MAX,
   PET_SCALE_MIN,
+  PET_SCALE_STEP,
   petChangeRefusal,
   rankedGalleryPets,
   removePet as removePetAction,
@@ -284,7 +285,7 @@ export function PetSettings() {
                     triggerHaptic('selection')
                     setPetScale(requestGateway, Number(event.target.value))
                   }}
-                  step={0.05}
+                  step={PET_SCALE_STEP}
                   value={scale}
                 />
                 <span className="w-9 text-right text-[length:var(--conversation-caption-font-size)] tabular-nums text-(--ui-text-tertiary)">

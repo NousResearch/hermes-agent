@@ -40,6 +40,31 @@ def _set(delegation_id: str, column: str, value) -> None:
         conn.execute(f"UPDATE async_delegations SET {column}=? WHERE delegation_id=?", (value, delegation_id))
 
 
+@pytest.mark.parametrize("startup", [True, False])
+def test_replay_skips_unreadable_events_without_reserving_their_delivery(startup):
+    _persisted("broken", delivered=False)
+    original = _column("broken", "event_json")
+    _set("broken", "event_json", "{bad")
+    _persisted("healthy", delivered=False)
+    offered: queue.Queue = queue.Queue()
+    now = _column("healthy", "updated_at") + ad._CLAIM_LEASE_S + 1
+
+    def replay():
+        if startup:
+            return ad.restore_undelivered_completions(offered)
+        return ad.sweep_orphaned_completions(offered, now=now)
+
+    assert replay() == 1
+    healthy = offered.get_nowait()
+    assert ad.completion_copy_id(healthy) == "healthy" and offered.empty()
+    claim = ad.claim_event_delivery(healthy, "consumer")
+    assert claim and ad.complete_completion_delivery("healthy", claim)
+
+    _set("broken", "event_json", original)
+    assert replay() == 1
+    assert ad.completion_copy_id(offered.get_nowait()) == "broken" and offered.empty()
+
+
 def test_requeue_returns_an_acknowledged_completion_to_pending_and_offers_it():
     _persisted("requeue-ok")
     offered: queue.Queue = queue.Queue()
@@ -64,11 +89,13 @@ def test_requeue_past_the_delivery_budget_drops_the_completion():
     assert offered.empty()
 
 
-@pytest.mark.parametrize("case", ["not_delivered", "no_stored_event"])
+@pytest.mark.parametrize("case", ["not_delivered", "no_stored_event", "unreadable_event"])
 def test_requeue_leaves_rows_it_cannot_offer(case):
     _persisted(case, delivered=case != "not_delivered")
     if case == "no_stored_event":
         _set(case, "event_json", None)
+    elif case == "unreadable_event":
+        _set(case, "event_json", "{bad")
     before = _column(case, "delivery_state")
     offered: queue.Queue = queue.Queue()
 

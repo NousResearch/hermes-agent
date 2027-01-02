@@ -80,6 +80,29 @@ def ask_exit_choice(info: Optional[dict]) -> str:
     return choice
 
 
+def _unsaved_worktree_inside(path: str, repo_root: str) -> Optional[str]:
+    """Why discarding *path* would lose work in a worktree inside it (a subagent's, under ``.worktrees/``), or None.
+
+    ``git worktree remove`` deletes it with the outer tree, and the exit question never named it. Commits on
+    a branch stay there; on a detached HEAD they go with the tree. No list from Git means not knowing: keep.
+    """
+    from hermes_cli.worktree_ops import _git_out, _worktree_is_dirty
+    listed = _git_out(["worktree", "list", "--porcelain"], repo_root)
+    if listed is None:
+        return "could not check for worktrees inside it"
+    outer = os.path.join(os.path.realpath(path), "")
+    for block in listed.split("\n\n"):
+        lines = block.splitlines()
+        inner = os.path.realpath(lines[0][len("worktree "):]) if lines else ""
+        if not inner.startswith(outer) or not os.path.isdir(inner):
+            continue
+        if "detached" in lines:
+            return f"the worktree inside it is on no branch: {inner[len(outer):]}"
+        if _worktree_is_dirty(inner, repo_root):
+            return f"the worktree inside it has uncommitted changes: {inner[len(outer):]}"
+    return None
+
+
 def apply_exit_choice(info: dict, echo) -> bool:
     """Carry out an Archive/Discard answer once -> True when the tree was handled (removed or a
     message printed). Keep (or no answer) -> False: the caller's default keep path runs."""
@@ -106,6 +129,9 @@ def apply_exit_choice(info: dict, echo) -> bool:
         else:
             echo(f"\033[33m{t('cli.worktree.archived_kept', path=path, ref=ref, reason=why or '?')}\033[0m")
         echo(f"  {t('cli.worktree.restore_hint', name=name)}")
+        return True
+    if unsaved := _unsaved_worktree_inside(path, repo_root):
+        echo(f"\033[33m{t('cli.worktree.kept_reason', path=path, reason=unsaved)}\033[0m")
         return True
     from hermes_cli._subprocess_compat import workspace_git
     from hermes_cli.worktree_ops import _git_quiet, release_lsp_clients

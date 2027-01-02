@@ -833,3 +833,37 @@ def test_worktree_from_a_repo_with_no_commits(tmp_path, surface):
     assert git("log", "--format=%an %s", "HEAD") == "Hermes Initial commit\n"
     assert git("ls-tree", "-r", "--name-only", "HEAD") == ""
     assert {"A  staged.txt", "?? untracked.txt"} <= set(git("status", "--short").splitlines())
+
+
+def test_discard_at_exit_keeps_a_worktree_holding_another_with_unsaved_work(git_repo):
+    """``worktree remove --force`` deletes a subagent's worktree under ``.worktrees/`` with the tree it
+    sits in. "Discard" answered a question about the outer one only."""
+    from hermes_cli.worktree_exit import DISCARD, apply_exit_choice
+
+    def add(name):
+        outer, inner = git_repo / ".worktrees" / name, git_repo / ".worktrees" / name / ".worktrees" / "subagent-1"
+        for path in (outer, inner):
+            subprocess.run(["git", "worktree", "add", "-q", str(path), "-b", f"{name}-{path.name}"], cwd=git_repo,
+                           check=True, capture_output=True)
+        (outer / ".gitignore").write_text(".worktrees/\n", encoding="utf-8")
+        return outer, inner
+
+    def discard(path):
+        said: list = []
+        assert apply_exit_choice({"path": str(path), "repo_root": str(git_repo), "branch": f"{path.name}-{path.name}",
+                                  "exit_choice": DISCARD}, said.append)
+        return "\n".join(said)
+
+    outer, inner = add("busy")
+    (inner / "report.md").write_text("an hour of work", encoding="utf-8")
+    assert os.path.join(".worktrees", "subagent-1") in discard(outer)
+    assert (inner / "report.md").read_text(encoding="utf-8") == "an hour of work"
+
+    detached, inner = add("detached")
+    subprocess.run(["git", "checkout", "-q", "--detach"], cwd=inner, check=True, capture_output=True)
+    discard(detached)
+    assert inner.exists()  # its commits may be on no branch
+
+    clean, _ = add("clean")  # nothing unsaved inside: Discard still discards
+    discard(clean)
+    assert not clean.exists()

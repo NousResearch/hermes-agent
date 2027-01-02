@@ -342,7 +342,8 @@ class MCPServerTask:
                 if session is None:
                     logger.debug("MCP server '%s': skipping dynamic tool refresh; session not connected", self.name)
                     return
-                new_mcp_tools = await self._list_all_tools(session)
+                cache_meta: dict = {}
+                new_mcp_tools = await self._list_all_tools(session, cache_meta)
             if self.session is not session or getattr(self, "_generation", 0) != gen:
                 logger.debug("MCP server '%s': dropping stale tool refresh after session change", self.name)
                 return
@@ -350,6 +351,7 @@ class MCPServerTask:
                 old_tool_names - {mcp_prefixed_tool_name(self.name, tool.name) for tool in new_mcp_tools}
             )
             self._tools = new_mcp_tools
+            self._list_cache_meta = cache_meta
             registered_names = _registration._register_server_tools(self.name, self, self._config)
             self._deregister_owned(old_tool_names - set(registered_names))
             self._registered_tool_names = registered_names
@@ -1798,7 +1800,7 @@ async def _paginate_full_list(list_method, items_attr: str, server_name: str,
             else:
                 request = list_method(cursor=cursor)
         result = await (request if page_timeout is None else asyncio.wait_for(request, timeout=page_timeout))
-        if cache_meta_out is not None and not items:
+        if cache_meta_out is not None and cursor is None:
             for key, snake, camel in (("ttl_ms", "ttl_ms", "ttlMs"), ("cache_scope", "cache_scope", "cacheScope")):
                 hint = mcp_field(result, snake, camel)
                 if hint is not None:

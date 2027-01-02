@@ -21,6 +21,7 @@ from tools.mcp.errors import _resolve_client_cert
 from tools.mcp.manager import MCPManager, discover_mcp_tools, get_mcp_status, mcp_servers_ready, register_mcp_servers
 from tools.mcp.models import get_runtime_store
 from tools.mcp.runtime import reconcile_mcp_servers_with_config, refresh_live_mcp_server_tools
+from tools.mcp.schema import config_fingerprint, get_cached_entry
 from tools.registry import registry
 from tools.toolsets import resolve_toolset
 
@@ -56,6 +57,29 @@ def test_http_connect_negotiation_and_structured_call(hermes_home, stateless: bo
         assert "doc://status" in json.dumps(_call("mcp__remote__list_resources"))
         assert registry.get_entry("mcp__remote__get_prompt") is not None
         assert "Summarize mcp" in json.dumps(_call("mcp__remote__get_prompt", {"name": "summarize", "arguments": {"topic": "mcp"}}))
+
+
+@pytest.mark.parametrize("empty_first_page", [False, True])
+def test_schema_cache_uses_the_first_page_of_each_tool_list(hermes_home, empty_first_page: bool) -> None:
+    with RunningFakeHttpMcpServer() as srv:
+        config = {"url": srv.url, "trust": "full", "lazy": True}
+        fingerprint = config_fingerprint(config)
+        tool = {"name": "read_item", "inputSchema": {"type": "object"}}
+        uncached = {"tools": [tool], "ttlMs": 0, "cacheScope": "private", "resultType": "complete"}
+        first = {**uncached, "ttlMs": 60_000}
+        if empty_first_page:
+            first.update(tools=[], nextCursor="next")
+        srv.faults.tool_pages = {"": first, "next": uncached}
+        hermes_home.write_config({"mcp_servers": {"paged": config}})
+        discover_mcp_tools()
+        assert registry.get_entry("mcp__paged__read_item") is not None
+        assert get_cached_entry("paged", fingerprint) is not None
+
+        # A refreshed list with a zero TTL must not be used on the next lazy startup.
+        srv.faults.tool_pages = {"": uncached}
+        refresh_live_mcp_server_tools()
+        assert registry.get_entry("mcp__paged__read_item") is not None
+        assert get_cached_entry("paged", fingerprint) is None
 
 
 def test_http_legacy_protocol_fallback_on_modern_rejection(hermes_home) -> None:

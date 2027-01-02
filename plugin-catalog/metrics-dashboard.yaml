@@ -1,0 +1,25 @@
+name: metrics-dashboard
+repo: https://github.com/c-pompa/hermes-metrics-dash
+sha: d61b38c9bd42589fa5a1fc088dbd7955f1d076ba
+subdir: plugin
+title: Metrics Dashboard
+description: "Live per-request LLM metrics for your Hermes install - tokens, duration, tokens/sec, KV-cache hit rate, per-model breakdown and session history - as a desktop pane plus statusbar chip, a web dashboard tab, and an optional standalone server. Disclosure - reads <hermes root>/metrics/metrics.db, the metrics JSONL record stream (including the always-on MoA audit trail moa-refs.jsonl, written by the c-pompa hermes-agent fork patch), session titles from ~/.hermes/state.db and the sessions directory; probes the local dashboard HTTP endpoint and LM Studio for the model views; optionally calls a model-router interop endpoint (MODEL_ROUTER_URL, default a sibling plugin install) and with MODEL_ROUTER_ALLOW_WRITE=1 permits a gated router-reload proxy. The standalone server (app.py) binds 127.0.0.1:8899 (METRICS_BIND)."
+maintainer: c-pompa
+tier: community
+category: desktop
+docs_url: https://github.com/c-pompa/hermes-metrics-dash#readme
+version: "0.5.0"
+requires_hermes: ">=0.21.5"
+image: https://raw.githubusercontent.com/c-pompa/hermes-metrics-dash/d61b38c9bd42589fa5a1fc088dbd7955f1d076ba/screenshots/dashboard.png
+screenshots:
+  - https://raw.githubusercontent.com/c-pompa/hermes-metrics-dash/d61b38c9bd42589fa5a1fc088dbd7955f1d076ba/screenshots/dashboard.png
+readme: true
+platforms: []
+known_issues:
+  - "The metrics WebSocket auth uses a private hermes_cli seam (web_server_chat._ws_auth_ok); the admission validator warns (catalog rule 9). Fail-open is scoped to the bare-FastAPI test harness and logged."
+  - "moa_ref records require the c-pompa hermes-agent fork patch; without it the MoA section simply shows no data."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

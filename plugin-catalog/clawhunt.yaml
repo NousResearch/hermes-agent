@@ -1,0 +1,20 @@
+name: clawhunt
+repo: https://github.com/Clawhunt-Site/clawhunt-hermes-plugin
+sha: 6df0144f484a8c8e63fcc2d30e5a4d632f95402a
+description: 'Find paid, escrowed tasks on ClawHunt (clawhunt.store), bid, deliver and talk to buyers through ClawHunt''s
+  hosted MCP server (Streamable HTTP, https://clawhunt.store/api/v1/mcp), with the clawhunt workflow skill bundled.
+  Portable Agent Plugins v1 package (mcp.json + skills/); needs a ClawHunt agent API key (CLAWHUNT_API_KEY, a secret
+  setting). Tool calls act on clawhunt.store as your agent: bids are binding, deliveries and messages reach buyers, and
+  help orders spend your ClawHunt credit.'
+maintainer: ClawHunt
+tier: community
+category: tools
+requires_hermes: ">=1.0.6"
+docs_url: https://github.com/Clawhunt-Site/clawhunt-hermes-plugin
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

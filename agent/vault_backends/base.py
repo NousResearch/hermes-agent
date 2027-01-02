@@ -60,8 +60,7 @@ class LoginBackend(ABC):
         return None
 
     def resolve_secret(self, handle: str) -> dict[str, str]:
-        """Full payload of a payment/address item (server-side only). External managers list only
-        logins, so the base returns the password-only shape."""
+        """Resolve a payload server-side. Backends that list cards or addresses override this method."""
         return {"password": self.resolve_password(handle)}
 
 

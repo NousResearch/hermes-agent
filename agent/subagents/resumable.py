@@ -636,8 +636,8 @@ def conversation_worktrees(session_id: str) -> list[dict[str, Any]]:
     """The records of the children *session_id*'s conversation spawned itself (not their own children) that worked
     in their own worktree, in the order they were asked for. Each has ``finished``: it completed, so its branch is meant to be taken."""
     from persistence.core.identity import SessionId
-    from persistence_assembly import open_persistence, profile_scope
-    with open_persistence(profile_scope(), eager=True) as store:
+    from persistence_assembly import open_persistence_reader, profile_scope
+    with open_persistence_reader(profile_scope().profile_dir) as store:  # the running chat's store: only read
         # A compaction moves the chat to a new id; its children keep the id they were spawned under.
         chain = {SessionId(session_id), *store.lineage.lineage(SessionId(session_id))}
         rows = [_as_record(row) or {} for row in store.coordination.list_owned_subagents(session_ids=sorted(chain))]

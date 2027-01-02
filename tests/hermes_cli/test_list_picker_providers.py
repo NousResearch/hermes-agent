@@ -52,6 +52,51 @@ def test_current_custom_endpoint_passthrough_marks_current_row(monkeypatch):
     assert row["models"] == ["glm-5.1", "qwen3"]
 
 
+def _relay_row(monkeypatch, live, *, section, **entry):
+    """The picker row of one keyed relay whose ``/models`` answers *live*."""
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
+    monkeypatch.setattr("agent.models_dev.PROVIDER_TO_MODELS_DEV", {})
+    monkeypatch.setattr("hermes_cli.providers.HERMES_OVERLAYS", {})
+    monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *_a, **_kw: list(live))
+    monkeypatch.setattr(model_switch_providers, "_save_discovered_models_to_config", lambda *_a, **_kw: None)
+    entry = {"name": "Relay", "base_url": "https://relay.example/v1", "api_key": "key", **entry}
+    rows = model_switch_providers.list_authenticated_providers(
+        user_providers={"relay": entry} if section == "providers" else {},
+        custom_providers=[entry] if section == "custom_providers" else [],
+        max_models=50)
+    return next(row for row in rows if row["is_user_defined"])
+
+
+@pytest.mark.parametrize("section", ["providers", "custom_providers"])
+def test_live_discovery_keeps_configured_models(monkeypatch, section):
+    """Ids declared under ``models:`` stay selectable when ``/models`` omits them (#36639)."""
+    row = _relay_row(
+        monkeypatch, ["configured", "live-only"], section=section,
+        models={"configured": {"context_length": 200000}, "manual-only": {}})
+
+    assert row["models"] == ["configured", "manual-only", "live-only"]
+    assert row["total_models"] == 3
+
+
+@pytest.mark.parametrize("section", ["providers", "custom_providers"])
+def test_live_discovery_drops_stale_ids_the_user_did_not_declare(monkeypatch, section):
+    """A catalog Hermes saved itself, and the singular active model, do not outlive the live list."""
+    row = _relay_row(
+        monkeypatch, ["live-only"], section=section, model="old-default",
+        models={"dropped-upstream": {}}, models_discovered=True)
+
+    assert row["models"] == ["live-only"]
+
+
+def test_native_ollama_catalog_stays_exact(monkeypatch):
+    """``/api/tags`` lists what is installed: a configured but removed model is not offered."""
+    monkeypatch.setattr("hermes_cli.models_local.fetch_ollama_local_models", lambda *_a, **_kw: ["installed"])
+    row = _relay_row(
+        monkeypatch, [], section="custom_providers", name="Ollama", base_url="http://localhost:11434/v1",
+        api_key="", models={"removed": {"context_length": 32768}})
+
+    assert row["models"] == ["installed"]
+
 
 # ---------------------------------------------------------------------------
 # list_authenticated_providers: alias/canonical de-dup for Kimi (#49439)

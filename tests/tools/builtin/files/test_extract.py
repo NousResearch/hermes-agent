@@ -1,5 +1,6 @@
 """Behavior contracts for document extraction (.docx, .xlsx, .ipynb, .sqlite, PDF/anydoc, OCR gating)."""
 
+import io
 import json
 import os
 import shlex
@@ -394,7 +395,7 @@ def test_anydoc_availability_size_limits_pdf_gap_map_and_ocr_gating(tmp_path, mo
 
 def _scanned_pdf_converter(hosted_result: str | None = None, hosted_exc: Exception | None = None):
     """A fake anydoc (no network) whose text pass raises NeedsOcrError for pages 2-3; ``calls`` records
-    each ``to_markdown`` keyword set, so a hosted retry shows up as a second entry."""
+    each ``to_markdown``/``to_markdown_bytes`` keyword set, so a hosted retry shows up as a second entry."""
     class NeedsOcrError(Exception):
         def __init__(self, pages):
             super().__init__("needs ocr")
@@ -402,7 +403,7 @@ def _scanned_pdf_converter(hosted_result: str | None = None, hosted_exc: Excepti
 
     calls: list[dict] = []
 
-    def to_markdown(path, **kw):
+    def to_markdown(source, **kw):
         calls.append(kw)
         if not kw:
             raise NeedsOcrError([2, 3])
@@ -410,7 +411,7 @@ def _scanned_pdf_converter(hosted_result: str | None = None, hosted_exc: Excepti
             raise hosted_exc
         return hosted_result
 
-    return SimpleNamespace(NeedsOcrError=NeedsOcrError, to_markdown=to_markdown), calls
+    return SimpleNamespace(NeedsOcrError=NeedsOcrError, to_markdown=to_markdown, to_markdown_bytes=to_markdown), calls
 
 
 def test_scanned_pdf_retries_with_hosted_ocr_only_when_it_is_on(tmp_path, monkeypatch):
@@ -425,7 +426,7 @@ def test_scanned_pdf_retries_with_hosted_ocr_only_when_it_is_on(tmp_path, monkey
     mod, calls = _scanned_pdf_converter(hosted_result="OCR TEXT")
     with patch.object(read_extract, "_anydoc", return_value=mod):
         assert read_extract._extract_anydoc(str(scan)) == "OCR TEXT\n"
-    assert calls == [{}, {"ocr": "hosted", "api_key": "fc-direct-test"}]
+    assert calls == [{}, {"ocr": "hosted", "api_key": "fc-direct-test", "api_url": "https://api.firecrawl.dev"}]
 
     # A failed hosted attempt falls through to the warning that names the missing pages.
     mod, calls = _scanned_pdf_converter(hosted_exc=RuntimeError("HTTP 500"))
@@ -440,6 +441,47 @@ def test_scanned_pdf_retries_with_hosted_ocr_only_when_it_is_on(tmp_path, monkey
         out = read_extract._extract_anydoc(str(scan))
     assert "[NEEDS OCR: pages 2, 3" in out and "Hosted OCR was attempted" not in out
     assert calls == [{}]
+
+
+def test_scanned_pdf_bytes_use_explicit_credentials_without_native_scan_warning(monkeypatch):
+    """The bytes door (documents read_file transfers from a remote backend) retries with hosted OCR like
+    the path door, and the real SDK never falls back to another profile's process key or endpoint."""
+    import anydoc
+
+    captured = []
+
+    def scanned(_data, _format):
+        raise anydoc.NeedsOcrError("scanned page")
+
+    def transport(request, **_kwargs):
+        captured.append(request)
+        response = io.BytesIO(b'{"success":true,"data":{"markdown":"OCR BYTES TEXT"}}')
+        response.status = 200
+        return response
+
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "other-profile-key")
+    monkeypatch.setenv("FIRECRAWL_API_URL", "https://other-profile.invalid")
+    with patch.object(anydoc, "_to_markdown_bytes", side_effect=scanned), \
+         patch.object(anydoc.urllib.request, "urlopen", side_effect=transport), \
+         patch.object(read_extract, "_hosted_ocr_config", return_value=(True, None, None)), \
+         patch.object(read_extract, "_pdf_coverage_note_from_bytes") as native_note:
+        out = read_extract._extract_anydoc_bytes(b"scanned PDF", "scan.pdf")
+    assert out == "OCR BYTES TEXT\n"
+    native_note.assert_not_called()
+    assert len(captured) == 1
+    assert captured[0].get_header("Authorization") is None
+    assert captured[0].full_url == "https://api.firecrawl.dev/v2/parse"
+
+
+@pytest.mark.parametrize("enabled, error", [(False, None), (True, RuntimeError("HTTP 500"))], ids=["off", "failed"])
+def test_scanned_pdf_bytes_without_ocr_teach_recovery(enabled, error):
+    mod, calls = _scanned_pdf_converter(hosted_exc=error)
+    with patch.object(read_extract, "_anydoc", return_value=mod), \
+         patch.object(read_extract, "_hosted_ocr_config", return_value=(enabled, "key", None)):
+        out = read_extract._extract_anydoc_bytes(b"pdf-bytes", "scan.pdf")
+    assert "[NEEDS OCR: pages 2, 3" in out
+    assert len(calls) == (2 if enabled else 1)
+    assert ("attempted and failed" in out and "HTTP 500" in out) is enabled
 
 
 @pytest.mark.platforms("linux")

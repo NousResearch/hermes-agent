@@ -836,6 +836,8 @@ When scheduling jobs, you specify where the output goes:
 
 The agent's final response is automatically delivered to the configured `deliver:` target — the agent does not send messages itself, so there is nothing to call in the cron prompt.
 
+When the agent creates or edits a job while the gateway is running, an explicit chat target (`platform:chat_id`) that the connected bot reports as unreachable is refused, with chats from the bot's earlier conversations as alternatives. A profile that shares the default profile's bot is also refused a chat that no `gateway.profile_routes` entry gives it. If the bot cannot give a clear answer (gateway stopped, rate limit, no reply within 5 seconds for the whole save), the job is saved and delivery is tried at fire time. Topic ids are not checked.
+
 Delivered output is secret-redacted on the way out, on every lane: the platform message, the
 session mirror (payload and the job name spliced around it), and a `bot-chat` turn. Credential
 shapes (vendor-prefixed API keys, tokens, `KEY=value` assignments) are masked even when

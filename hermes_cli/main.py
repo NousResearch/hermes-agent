@@ -1121,8 +1121,8 @@ def _resolve_session_by_name_or_id(name_or_id: str) -> Optional[str]:
         # Exact session ID first, then title (with auto-latest for lineage).
         session = store.sessions.get(name_or_id)
         resolved_id = session.session_id if session else store.sessions.resolve_by_title(name_or_id)
-        if not resolved_id and name_or_id.startswith("local-"):
-            # The TUI epilogue prints a canonical session's unique 22-char prefix.
+        if not resolved_id:
+            # Unambiguous ID prefix (the TUI epilogue's short id), as sessions export/delete accept.
             resolved_id = store.sessions.resolve_id(name_or_id)
         if resolved_id:
             # Project forward through compression chain so resumes land on

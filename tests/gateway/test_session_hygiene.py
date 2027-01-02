@@ -1200,8 +1200,9 @@ def test_bound_model_input_without_hygiene_starts_at_user_after_tool_round(limit
 
 
 @pytest.mark.parametrize("limit", [3, 4])
-def test_bound_model_input_without_hygiene_drops_assistant_only_tail(limit):
-    """When no user turn fits inside the bounded tail, return setup rows only (#121880)."""
+def test_bound_model_input_without_hygiene_anchors_on_user_outside_the_window(limit):
+    """No user turn inside the bounded tail: the newest one before it opens the payload, never setup rows
+    alone (#181366), so the ordering rule of #121880 still holds."""
     from gateway.run_turn_hygiene import bound_model_input_without_hygiene
 
     rows = [
@@ -1213,8 +1214,54 @@ def test_bound_model_input_without_hygiene_drops_assistant_only_tail(limit):
     ]
     bounded = bound_model_input_without_hygiene(rows, limit)
 
-    assert bounded == [rows[0]]
+    assert bounded == [rows[0], rows[1], rows[4]]
+    assert [r["role"] for r in bounded[:2]] == ["system", "user"]
     assert len(bounded) <= limit
+
+
+def test_bound_model_input_without_hygiene_keeps_context_across_a_long_tool_loop():
+    """The turn after one long tool loop still carries the request and the final reply it answers (#181366)."""
+    from gateway.run_turn_hygiene import bound_model_input_without_hygiene
+
+    limit = 12
+    rows = [
+        {"role": "system", "content": "instructions"},
+        {"role": "user", "content": "put the honest quiz back on the homepage"},
+    ]
+    for i in range(20):
+        rows.append({"role": "assistant", "tool_calls": [{"id": f"c{i}", "function": {"name": "t"}}]})
+        rows.append({"role": "tool", "tool_call_id": f"c{i}", "content": f"result {i}"})
+    rows.append({"role": "assistant", "content": "want me to link it in v28?"})
+
+    bounded = bound_model_input_without_hygiene(rows, limit)
+
+    assert len(bounded) <= limit
+    assert bounded[0] is rows[0]
+    assert bounded[1] is rows[1], "the newest user message must ride along as the anchor"
+    assert bounded[-1] is rows[-1], "the newest assistant reply must survive"
+    assert [r["role"] for r in bounded[:2]] == ["system", "user"]
+    # No orphan tool result opens the kept tail.
+    assert bounded[2].get("role") != "tool"
+
+
+@pytest.mark.parametrize("before_reply", [1, 20], ids=["inside the window", "before the window"])
+def test_bound_model_input_without_hygiene_keeps_the_request_not_observed_chatter(before_reply):
+    """Group chatter during the tool loop leaves the replay, so the request itself must be the kept user row."""
+    from gateway.run import _TELEGRAM_OBSERVED_CONTEXT_PROMPT_MARKER, _build_gateway_agent_history
+    from gateway.run_turn_hygiene import bound_model_input_without_hygiene
+
+    rows = [{"role": "user", "content": "[alice] fix the build"}]
+    for i in range(20):
+        rows.append({"role": "assistant", "content": "", "tool_calls": [
+            {"id": f"c{i}", "type": "function", "function": {"name": "t", "arguments": "{}"}}]})
+        rows.append({"role": "tool", "tool_call_id": f"c{i}", "content": f"result {i}"})
+    rows.insert(len(rows) - 2 * before_reply + 2, {"role": "user", "content": "[bob] lunch?", "observed": True})
+    rows.append({"role": "assistant", "content": "fixed, shall I push?"})
+
+    replay, _ = _build_gateway_agent_history(
+        bound_model_input_without_hygiene(rows, 12), channel_prompt=_TELEGRAM_OBSERVED_CONTEXT_PROMPT_MARKER)
+    assert replay[0]["content"] == "[alice] fix the build"
+    assert replay[-1]["content"] == "fixed, shall I push?"
 
 
 @pytest.mark.asyncio

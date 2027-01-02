@@ -115,6 +115,7 @@ it('registers one contribution in every SDK area through the runtime loader', ()
     'kanban.card.badges',
     'transcript.directives',
     'transcript.toolMedia',
+    'transcript.userMessage',
     'chat.empty',
     'appearance.extra',
     'layouts',

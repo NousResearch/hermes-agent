@@ -122,6 +122,11 @@ The ONLY import surface is `@hermes/plugin-sdk` (plus `react` /
   other plugins' tools are refused); return `fallback` for anything you
   don't draw; `file.resolveUrl()` works on remote backends. No skill
   instruction needed — the tool keeps emitting plain `MEDIA:` lines.
+- USER messages: draw text your plugin put in a sent message (a quote) as a
+  component: `area: USER_MESSAGE_AREA`,
+  `data: { resolve: ({ text }) => ({ text, below }) /* or null */ }`. The bubble
+  shows the new `text`, `below` goes under it. Display only: the model and edit
+  keep the full text.
 - `ctx.storage.get/set/remove` — persistence namespaced to your plugin.
 - `ctx.files` — the only file door: the plugin's own data folder (`'data'`) and
   folders the user grants through `ctx.files.requestFolder()` (the app's

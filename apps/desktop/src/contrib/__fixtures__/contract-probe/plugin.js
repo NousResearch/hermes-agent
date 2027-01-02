@@ -33,6 +33,7 @@ import {
   TOOL_MEDIA_RENDERER_AREA,
   TRANSCRIPT_DIRECTIVE_AREA,
   usePluginI18n,
+  USER_MESSAGE_AREA,
   useValue,
   WorkspacePageHeaderControl
 } from '@hermes/plugin-sdk'
@@ -241,6 +242,11 @@ export default {
         id: 'tool-media',
         area: TOOL_MEDIA_RENDERER_AREA,
         data: { tools: ['contract_probe_tool'], render: () => marker('transcript.toolMedia') }
+      },
+      {
+        id: 'user-message',
+        area: USER_MESSAGE_AREA,
+        data: { resolve: ({ text }) => ({ text, below: marker('transcript.userMessage') }) }
       },
       { id: 'chat-empty', area: CHAT_EMPTY_AREA, data: { render: () => marker('chat.empty') } },
       // Settings.

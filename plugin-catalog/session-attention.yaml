@@ -1,14 +1,14 @@
 name: session-attention
 repo: https://github.com/rafalborecki/hermes-session-attention
-sha: 4cb641cd67a86b3e7e881c7855decf20e3a44d51
+sha: 8d6e3fdf895f41fe63ddd3eb68bfefefa9badbf5
 subdir: ''
-description: Native attention views with subagent/background Running, summaries and
-  compact controls by itDesk - AI dla biznesu (wdrazamyai.com).
+description: Native attention views with quiet-result suppression, live-work Running
+  and summaries by itDesk - AI dla biznesu (wdrazamyai.com).
 maintainer: rafalborecki
 tier: community
 category: desktop
 title: Session Attention
-version: 0.3.2
+version: 0.3.3
 requires_hermes: '>=1.1.3'
 readme: true
 platforms:
@@ -16,7 +16,7 @@ platforms:
 onboarding: false
 default: false
 screenshots:
-- https://raw.githubusercontent.com/rafalborecki/hermes-session-attention/4cb641cd67a86b3e7e881c7855decf20e3a44d51/docs/preview.png
+- https://raw.githubusercontent.com/rafalborecki/hermes-session-attention/8d6e3fdf895f41fe63ddd3eb68bfefefa9badbf5/docs/preview.png
 known_issues:
 - Linux/WSL backend and Windows Desktop UI tested; native Windows Python backend and
   macOS not claimed.

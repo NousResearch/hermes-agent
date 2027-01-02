@@ -165,7 +165,7 @@ def device_chat(tmp_path, monkeypatch):
                 "model": "m", "toolsets": []}})
         session_id = created["result"]["session_id"]
         return SimpleNamespace(runner=runner, root=root, homes=homes, authority=authority, session_id=session_id,
-                               work=work, client=client)
+                               work=work, client=client, identity=identity)
 
     yield open_chat
 
@@ -190,17 +190,52 @@ def _call(chat, name, args, *, task_id=None):
         reset_current_session_key(token)
 
 
-async def _close(chat):
+async def _close(chat, *peers):
     from gateway.runtime_ownership import process_ownership
     from gateway.session_authorities import owner_scope
     from tools.terminal_tool import cleanup_all_environments
     with owner_scope(chat.client.connection.authority):
+        for peer in peers:  # the other sockets a test attached (_attach)
+            if peer.connection is not None:
+                await peer.connection.close()
         await chat.client.connection.close()
     chat.client.closed = True
     await asyncio.to_thread(cleanup_all_environments)
     close_stores_under(chat.authority.persistence.scope.profile_dir)
     for _, home in chat.homes:
         process_ownership.release(Path(home))
+
+
+async def _attach(chat, peer):
+    """*peer* attaches the chat on a connection of its own (``session.resume``), as a reconnecting app does."""
+    from gateway.session_authorities import owner_scope
+    from gateway.session_controls import AuthorityConnection
+    with owner_scope(chat.authority):
+        peer.connection = AuthorityConnection(chat.authority, peer, chat.identity, operator=True)
+        resumed = await peer.connection.dispatch({"id": 1, "method": "session.resume",
+                                                   "params": {"session_id": chat.session_id}})
+    assert "result" in resumed, resumed
+    assert chat.authority.sessions[chat.session_id].event_stream.fanout.contains(peer)
+
+
+async def _detach(chat, peer):
+    """*peer* leaves the chat and stays connected (``session.detach``)."""
+    from gateway.session_authorities import owner_scope
+    with owner_scope(chat.authority):
+        left = await peer.connection.dispatch({"id": 2, "method": "session.detach", "params": {
+            "session_id": chat.session_id, "subscription_id": peer.connection.subscriptions[chat.session_id]}})
+    assert left["result"]["detached"], left
+    assert not chat.authority.sessions[chat.session_id].event_stream.fanout.contains(peer)
+
+
+async def _on_device(chat, command):
+    """One ``device="user"`` terminal call in a turn bound to the chat's device."""
+    from gateway import user_device_bridge
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        return await asyncio.to_thread(_call, chat, "terminal", {"command": command, "device": "user"})
+    finally:
+        user_device_bridge.release_turn(token)
 
 
 @pytest.mark.platforms("posix")  # real bash children, os.killpg
@@ -815,6 +850,211 @@ async def test_a_second_window_on_the_same_connection_leaves_a_live_chat_on_its_
         apply_client_capabilities(_DesktopDevice(loop), {"device": tower})
         assert not route.withdrawn and route.transport is chat.client
     finally:
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+@pytest.mark.parametrize("old_socket_closed", [True, False], ids=["old-socket-closed", "old-socket-still-open"])
+async def test_a_reconnect_that_attaches_before_it_declares_takes_the_chats_device(device_chat, tmp_path,
+                                                                                    old_socket_closed):
+    """The app reconnects and its new socket attaches the chat before it declares the computer: the attach has
+    no device to note, so the chat's device stays on the old socket. The declaration that follows takes it,
+    whether or not the gateway has seen the old socket close yet, and the next device="user" call runs through
+    the new socket on the grant the chat already holds."""
+    from gateway import user_device_bridge
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    loop = asyncio.get_running_loop()
+    chat = await device_chat(_DesktopDevice(loop, scope="session"))
+    reborn = _DesktopDevice(loop, scope="session")
+    try:
+        tower = {**_descriptor(tmp_path, chat.work), "connection_id": "tower"}
+        apply_client_capabilities(chat.client, {"device": tower})
+        assert "before" in (await _on_device(chat, "echo before"))["output"]
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        sent = len(chat.client.requests())
+
+        chat.client.closed = old_socket_closed  # the connection dropped
+        reborn.grants = chat.client.grants  # the same app: it still knows the grants it minted
+        await _attach(chat, reborn)
+        assert route.transport is chat.client  # the new socket has not declared: nothing to note
+
+        apply_client_capabilities(reborn, {"device": tower})
+        assert route.transport is reborn and route.connected()
+        back = await _on_device(chat, "echo back")
+        assert "back" in back["output"], back
+        assert reborn.requests("device.exec") and not reborn.requests("device.authorize")
+        assert len(chat.client.requests()) == sent  # nothing more went to the old socket
+    finally:
+        await _close(chat, reborn)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attached_before", [False, True], ids=["never-attached", "attached-then-detached"])
+async def test_an_unattached_declaration_leaves_a_non_withdrawn_route_alone(device_chat, tmp_path, attached_before):
+    """Only a connection attached to a chat may answer its requests. A socket of the same saved connection that
+    is not attached when it declares, because it never was or because it has left since, leaves the chat's
+    device on the closed socket, so the call fails at once: moved to that socket, it would wait out its timeout
+    for an answer nothing may accept."""
+    from gateway import user_device_bridge
+    from tools.user_device.dispatch import NOT_CONNECTED_ERROR
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    loop = asyncio.get_running_loop()
+    chat = await device_chat(_DesktopDevice(loop))
+    elsewhere = _DesktopDevice(loop)
+    try:
+        tower = {**_descriptor(tmp_path, chat.work), "connection_id": "tower"}
+        apply_client_capabilities(chat.client, {"device": tower})
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        chat.client.closed = True  # the app's socket for this chat is gone
+        if attached_before:
+            await _attach(chat, elsewhere)
+            await _detach(chat, elsewhere)
+        apply_client_capabilities(elsewhere, {"device": tower})
+        assert route.transport is chat.client and not route.connected()
+        assert await _on_device(chat, "echo unreachable") == {"success": False, "error": NOT_CONNECTED_ERROR}
+        assert not elsewhere.requests()
+    finally:
+        await _close(chat, elsewhere)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later_declares_first, later_is_unrelated", [
+    pytest.param(False, False, id="declared-in-attach-order"),
+    pytest.param(True, False, id="declared-in-reverse"),
+    pytest.param(False, True, id="later-is-another-connection"),
+    pytest.param(True, True, id="later-is-another-connection-declared-in-reverse"),
+])
+async def test_latest_eligible_pending_attach_wins(device_chat, tmp_path, later_declares_first, later_is_unrelated):
+    """Two sockets attach the chat before either declares. The later attach takes the chat's device, whichever
+    socket declares first. When the later socket turns out to be another saved connection, the earlier one
+    takes it."""
+    from gateway import user_device_bridge
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    loop = asyncio.get_running_loop()
+    chat = await device_chat(_DesktopDevice(loop))
+    earlier, later = _DesktopDevice(loop), _DesktopDevice(loop)
+    try:
+        tower = {**_descriptor(tmp_path, chat.work), "connection_id": "tower"}
+        apply_client_capabilities(chat.client, {"device": tower})
+        await _attach(chat, earlier)
+        await _attach(chat, later)
+        declared = {earlier: tower, later: {**tower, "connection_id": "spark"} if later_is_unrelated else tower}
+        for peer in ((later, earlier) if later_declares_first else (earlier, later)):
+            apply_client_capabilities(peer, {"device": declared[peer]})
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        assert route.transport is (earlier if later_is_unrelated else later) and route.connected()
+    finally:
+        await _close(chat, earlier, later)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("declared_before, taken_by, declares", [
+    pytest.param(False, "attach", [{}], id="newer-attach"),
+    pytest.param(False, "submit", [{}], id="newer-submit"),
+    pytest.param(True, "attach", [{"mode": "ask"}], id="older-window-declares-again"),
+    pytest.param(True, "attach", [None, {}], id="older-window-off-then-on"),
+    pytest.param(False, None, [None, {}], id="off-then-on-after-the-attach"),
+    pytest.param(False, None, [{"connection_id": "spark"}], id="another-saved-connection"),
+    # Another computer takes the chat as before: by attaching once it has declared, or by submitting there.
+    pytest.param(False, None, [{"device_id": "otherdevice02"}], id="another-computer"),
+])
+async def test_a_stale_or_unrelated_declaration_keeps_the_live_owner(device_chat, tmp_path, declared_before,
+                                                                     taken_by, declares):
+    """A socket takes the chat's device only with the declaration that follows its attach, if nothing took the chat
+    since and it is the chat's own computer on the same saved connection. Otherwise the device stays on the
+    socket serving the chat, unchanged. *declares*: the socket's declarations in order, as changes to the chat's
+    own (``None``: the setting goes Off)."""
+    from gateway import user_device_bridge
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    loop = asyncio.get_running_loop()
+    chat = await device_chat(_DesktopDevice(loop))
+    peer, newer = _DesktopDevice(loop), _DesktopDevice(loop)
+    try:
+        tower = {**_descriptor(tmp_path, chat.work), "connection_id": "tower"}
+        apply_client_capabilities(chat.client, {"device": tower})
+        if declared_before:
+            apply_client_capabilities(peer, {"device": tower})
+        await _attach(chat, peer)
+        if taken_by == "attach":
+            apply_client_capabilities(newer, {"device": tower})
+            await _attach(chat, newer)
+        elif taken_by == "submit":  # the submit hook in SessionAuthority, without starting a model turn
+            user_device_bridge.note_connection(chat.authority, chat.session_id, chat.client)
+        owner = newer if taken_by == "attach" else chat.client
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        served = dict(route.descriptor)
+        assert route.transport is owner and route.connected()
+        for change in declares:
+            apply_client_capabilities(peer, {"device": None if change is None else {**tower, **change}})
+            assert user_device_bridge.session_route(chat.authority, chat.session_id) is route
+            assert route.transport is owner and route.connected() and route.descriptor == served
+    finally:
+        await _close(chat, peer, newer)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("not_local_at", ["attach", "declaration"])
+async def test_a_chat_that_is_not_local_is_not_taken_by_a_later_declaration(device_chat, tmp_path, not_local_at):
+    """Only a local chat may reach the user's computer: a socket that attached the chat while it was not local, or
+    that declares while it is not, does not take its device. (A hand-off also drops the device at once; here the
+    chat keeps it, so these two checks are what holds.)"""
+    from gateway import user_device_bridge
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    loop = asyncio.get_running_loop()
+    chat = await device_chat(_DesktopDevice(loop))
+    peer = _DesktopDevice(loop)
+    live = chat.authority.sessions[chat.session_id]
+    local = live.source
+    try:
+        tower = {**_descriptor(tmp_path, chat.work), "connection_id": "tower"}
+        apply_client_capabilities(chat.client, {"device": tower})
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        live.event_stream.fanout.attach(peer)
+        live.source = None if not_local_at == "attach" else local
+        user_device_bridge.note_connection(chat.authority, chat.session_id, peer)
+        live.source = None if not_local_at == "declaration" else local
+        apply_client_capabilities(peer, {"device": tower})
+        assert route.transport is chat.client
+    finally:
+        live.source = local
+        live.event_stream.fanout.detach(peer)
+        await _close(chat)
+
+
+@pytest.mark.asyncio
+async def test_a_declaration_landing_during_the_attach_still_takes_the_chat(device_chat, tmp_path, monkeypatch):
+    """A socket's declaration runs beside its attach, so it can land after the attach started and before the attach
+    looks for a device. It finds no attach to count from, so the attach has to see it and take the chat."""
+    from gateway import user_device_bridge
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    loop = asyncio.get_running_loop()
+    chat = await device_chat(_DesktopDevice(loop))
+    peer = _DesktopDevice(loop)
+    fanout = chat.authority.sessions[chat.session_id].event_stream.fanout
+    lock = user_device_bridge._lock
+    try:
+        tower = {**_descriptor(tmp_path, chat.work), "connection_id": "tower"}
+        apply_client_capabilities(chat.client, {"device": tower})
+
+        class DeclarationFirst:
+            """The bridge lock, with the declaration landing just before whoever takes it next."""
+
+            def __enter__(self):
+                monkeypatch.setattr(user_device_bridge, "_lock", lock)
+                apply_client_capabilities(peer, {"device": tower})
+                lock.acquire()
+
+            def __exit__(self, *exc):
+                lock.release()
+
+        fanout.attach(peer)
+        monkeypatch.setattr(user_device_bridge, "_lock", DeclarationFirst())
+        user_device_bridge.note_connection(chat.authority, chat.session_id, peer)
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        assert route.transport is peer and route.connected()
+    finally:
+        fanout.detach(peer)
         await _close(chat)
 
 

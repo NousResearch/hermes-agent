@@ -101,6 +101,31 @@ def test_a_sidecar_chat_forgets_its_grant_when_the_app_redeclares(tmp_path):
     assert not route.withdrawn
 
 
+def test_a_sidecar_chat_keeps_its_grant_when_the_app_declares_on_a_new_socket(tmp_path):
+    """A new socket of the same computer declaring is a reconnect, not a setting change on the chat's own
+    socket: the declaration leaves the sidecar chat alone, also when the socket used the chat before it
+    declared, and the chat's next turn notes the new socket with the grant kept (one the app has since revoked
+    is refused and asked for again)."""
+    from gateway.user_device_bridge import release_session_devices, session_route
+    from tui_gateway import user_device_sidecar
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    desktop, reborn = _DesktopSocket(), _DesktopSocket()
+    device = _descriptor(tmp_path, tmp_path)
+    apply_client_capabilities(desktop, {"device": device})
+    sid = f"sc-{uuid.uuid4().hex[:8]}"
+    user_device_sidecar.note(sid, desktop)
+    route = session_route(user_device_sidecar._OWNER, sid)
+    route.grants.keep_session("g-chat", None)
+    desktop.closed = True  # the app's socket dropped
+
+    user_device_sidecar.note(sid, reborn)  # it has not declared yet
+    apply_client_capabilities(reborn, {"device": device})
+    assert route.transport is desktop and route.grants.session_grant() == "g-chat"
+    user_device_sidecar.note(sid, reborn)  # the chat's next turn
+    assert route.transport is reborn and route.connected() and route.grants.session_grant() == "g-chat"
+    release_session_devices(user_device_sidecar._OWNER, [sid])
+
+
 def test_device_requests_are_never_replayed_to_a_resuming_client(tmp_path):
     """A resuming window (or a second window of the same app) must never get an open device.exec again: it would
     run the command a second time, and the params carry stdin (file content)."""

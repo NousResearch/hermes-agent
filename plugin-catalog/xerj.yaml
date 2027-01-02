@@ -1,0 +1,21 @@
+name: xerj
+repo: https://github.com/codebam/hermes-memory-xerj
+sha: 91c9f3726e97b1fa6612f70ea1c6cd0bb510bb9f
+description: "XERJ memory provider with hybrid recall, background prefetch and memory write mirroring (stdlib only). Sends non-trivial prompts as recall queries, primary-session memory adds/replacements and explicit xerj_memory_* tool calls to the active profile's XERJ endpoint (default http://127.0.0.1:9210). Namespaces are profile-specific unless explicitly shared. No API key is needed for an unauthenticated server; XERJ_API_KEY is only needed for servers requiring bearer authentication and is read only from the profile-scoped secret store. Redirects are refused."
+maintainer: codebam
+tier: community
+category: memory
+requires_hermes: ">=0.21.6"
+version: "0.1.1"
+docs_url: https://github.com/codebam/hermes-memory-xerj#readme
+readme: true
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools:
+  - xerj_memory_search
+  - xerj_memory_store
+  - xerj_memory_forget
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - XERJ_API_KEY

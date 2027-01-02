@@ -562,7 +562,18 @@ function keepMeasuredTurnLengths(nextMessages: ChatMessage[], currentMessages: C
 interface PreservedRun {
   after?: string
   before?: string
+  droppedLaterTurn?: boolean
   rows: ChatMessage[]
+}
+
+// A non-preserved row whose disappearance signals that compaction, reset, or
+// rewind removed turns after an earlier local error. Local-only user retries
+// and in-flight/errored assistant drafts carry no rowId and stay excluded.
+function isDroppedLaterTurnRow(message: ChatMessage): boolean {
+  return (
+    !message.hidden &&
+    (message.rowId !== undefined || (message.role === 'assistant' && !message.pending && !message.error))
+  )
 }
 
 function mergeStoredAssistantErrors(nextMessages: ChatMessage[], currentMessages: ChatMessage[]): ChatMessage[] {
@@ -754,20 +765,26 @@ function storedFailedTurnIndex(
 function localAssistantErrorIdsToPreserve(
   mergedNextMessages: ChatMessage[],
   currentMessages: ChatMessage[]
-): Set<string> {
+): { anchoredUserIds: Map<string, string>; preserveIds: Set<string> } {
   // Most publishes carry no local failure at all. Bail before the id sets,
   // reversed scan and per-error turn matching below.
   if (!currentMessages.some(message => message.role === 'assistant' && !message.hidden && Boolean(message.error))) {
-    return new Set()
+    return { anchoredUserIds: new Map(), preserveIds: new Set() }
   }
 
   const existingIds = new Set(mergedNextMessages.map(message => message.id))
   const hydratedIdFor: (message: ChatMessage) => string | undefined = hydratedIdResolver(mergedNextMessages)
 
   const preserveIds = new Set<string>()
+  const anchoredUserIds = new Map<string, string>()
   const tailUserInNext = [...mergedNextMessages].reverse().find(message => message.role === 'user' && !message.hidden)
   const tailUserText = tailUserInNext ? normalizedMessageText(tailUserInNext) : ''
   const tailUserRefs = tailUserInNext ? (tailUserInNext.attachmentRefs ?? []).join('\n') : ''
+  const tailUserIndexInNext = tailUserInNext ? mergedNextMessages.lastIndexOf(tailUserInNext) : -1
+  const tailUserCanAnchor =
+    Boolean(tailUserInNext) &&
+    !currentMessages.some(message => hydratedIdFor(message) === tailUserInNext!.id) &&
+    !mergedNextMessages.slice(tailUserIndexInNext + 1).some(message => message.role === 'assistant' && !message.hidden)
 
   // A pasted attachment is rewritten on the durable side (marker lines + injected
   // memory-context) while the optimistic local row keeps the bare caption and a
@@ -835,21 +852,30 @@ function localAssistantErrorIdsToPreserve(
         continue
       }
 
-      if (candidate.role === 'user' && hydratedIdFor(candidate) === undefined && !matchesTailUserInNext(candidate)) {
-        preserveIds.add(candidate.id)
+      if (candidate.role === 'user' && hydratedIdFor(candidate) === undefined) {
+        if (!matchesTailUserInNext(candidate)) {
+          preserveIds.add(candidate.id)
+        } else if (
+          tailUserCanAnchor &&
+          tailUserInNext &&
+          !currentMessages.slice(index + 1).some(later => later.role === 'user' && !later.hidden)
+        ) {
+          anchoredUserIds.set(candidate.id, tailUserInNext.id)
+        }
       }
 
       break
     }
   }
 
-  return preserveIds
+  return { anchoredUserIds, preserveIds }
 }
 
 function insertPreservedErrorRuns(
   mergedNextMessages: ChatMessage[],
   currentMessages: ChatMessage[],
-  preserveIds: Set<string>
+  preserveIds: Set<string>,
+  anchoredUserIds: Map<string, string>
 ): ChatMessage[] {
   if (preserveIds.size === 0) {
     return mergedNextMessages
@@ -858,16 +884,26 @@ function insertPreservedErrorRuns(
   const hydratedIdFor: (message: ChatMessage) => string | undefined = hydratedIdResolver(mergedNextMessages)
 
   // Put each run of kept rows back after the refreshed row that preceded it
-  // locally instead of below newer turns. When the refresh already fills that
-  // gap with the same role/text sequence, the turn was stored under new ids.
-  // A run with no refreshed successor stays trailing. #118002
+  // locally (or in front of the refreshed row that followed it when earlier
+  // rows scrolled/reset off the page) instead of below newer turns. When the
+  // refresh already fills that gap with the same role/text sequence, the turn
+  // was stored under new ids. A run whose later durable/settled turns the
+  // refresh dropped (compaction, session reset, rewind) goes with them, as in
+  // `preserveLocalSystemNotices`. A run with neither anchor nor dropped later
+  // turns stays trailing. #118002
   const label = (message: ChatMessage): string => `${message.role}:${normalizedMessageText(message)}`
   const runs: PreservedRun[] = []
   let anchor: string | undefined
 
   for (const message of currentMessages) {
-    const open = runs.at(-1)?.after === anchor ? runs.at(-1) : undefined
-    const hydratedId = preserveIds.has(message.id) ? undefined : hydratedIdFor(message)
+    const lastRun = runs.at(-1)
+    const open =
+      lastRun && lastRun.after === anchor && lastRun.before === undefined && !lastRun.droppedLaterTurn
+        ? lastRun
+        : undefined
+    const hydratedId = preserveIds.has(message.id)
+      ? undefined
+      : (hydratedIdFor(message) ?? anchoredUserIds.get(message.id))
 
     if (hydratedId !== undefined) {
       if (open) {
@@ -883,24 +919,39 @@ function insertPreservedErrorRuns(
       } else {
         runs.push({ after: anchor, rows: [kept] })
       }
+    } else if (open && isDroppedLaterTurnRow(message)) {
+      open.droppedLaterTurn = true
     }
   }
 
   const indexOf = (id?: string) => mergedNextMessages.findIndex(message => message.id === id)
+  const keptBefore = new Map<string, ChatMessage[]>()
   const keptAfter = new Map<string | undefined, ChatMessage[]>()
 
-  for (const { after, before, rows } of runs) {
+  for (const { after, before, droppedLaterTurn, rows } of runs) {
+    if (droppedLaterTurn) {
+      continue
+    }
+
     const gap = before === undefined ? [] : mergedNextMessages.slice(indexOf(after) + 1, indexOf(before))
 
     if (gap.length && gap.map(label).join('\n') === rows.map(label).join('\n')) {
       continue
     }
 
-    keptAfter.set(after, [...(keptAfter.get(after) ?? []), ...rows])
+    if (after === undefined && before !== undefined) {
+      keptBefore.set(before, [...(keptBefore.get(before) ?? []), ...rows])
+    } else {
+      keptAfter.set(after, [...(keptAfter.get(after) ?? []), ...rows])
+    }
   }
 
   return spliceOlderPreservedRows(
-    mergedNextMessages.flatMap(message => [message, ...(keptAfter.get(message.id) ?? [])]),
+    mergedNextMessages.flatMap(message => [
+      ...(keptBefore.get(message.id) ?? []),
+      message,
+      ...(keptAfter.get(message.id) ?? [])
+    ]),
     keptAfter.get(undefined) ?? []
   )
 }
@@ -915,9 +966,9 @@ export function preserveLocalAssistantErrors(
   )
 
   const merged: ChatMessage[] = mergeStoredAssistantErrors(reconciled, currentMessages)
-  const preserveIds: Set<string> = localAssistantErrorIdsToPreserve(merged, currentMessages)
+  const { anchoredUserIds, preserveIds } = localAssistantErrorIdsToPreserve(merged, currentMessages)
 
-  return insertPreservedErrorRuns(merged, currentMessages, preserveIds)
+  return insertPreservedErrorRuns(merged, currentMessages, preserveIds, anchoredUserIds)
 }
 
 export function branchGroupForUser(userMessage: ChatMessage): string {

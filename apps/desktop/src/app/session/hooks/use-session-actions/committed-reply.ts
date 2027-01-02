@@ -185,6 +185,7 @@ export function isSettledUnpersistedTail(messages: ChatMessage[], index: number)
     message.pending !== true &&
     message.interim !== true &&
     message.hidden !== true &&
+    !message.error &&
     message.rowId === undefined &&
     chatMessageText(message).trim() !== ''
   )

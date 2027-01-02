@@ -407,7 +407,7 @@ it('splices an older-rowId preserved run in front of the first newer hydrated ro
   expect(merged[1]).toMatchObject({ error: 'upstream timeout', pending: false })
 })
 
-it('keeps a rowId-less preserved run trailing (#118002 behavior unchanged)', () => {
+it('keeps a rowId-less preserved run in front of the newer turn that followed it instead of appending it at the tail', () => {
   const merged = preserveLocalAssistantErrors(
     [
       row('9-0-user', 'user', 'newer question', { rowId: 220 }),
@@ -421,7 +421,137 @@ it('keeps a rowId-less preserved run trailing (#118002 behavior unchanged)', () 
     ]
   )
 
+  expect(merged.map(message => message.id)).toEqual(['user-no-row', 'assistant-stream-x', '9-0-user', '9-1-assistant'])
+})
+
+it('keeps a trailing rowId-less preserved run at the end when no newer turn followed it', () => {
+  const merged = preserveLocalAssistantErrors(
+    [
+      row('9-0-user', 'user', 'stored question', { rowId: 220 }),
+      row('9-1-assistant', 'assistant', 'stored answer', { rowId: 221 })
+    ],
+    [
+      row('user-no-row', 'user', 'fresh failed question'),
+      row('assistant-stream-x', 'assistant', 'fresh partial', { error: 'upstream timeout' })
+    ]
+  )
+
   expect(merged.map(message => message.id)).toEqual(['9-0-user', '9-1-assistant', 'user-no-row', 'assistant-stream-x'])
+})
+
+it('drops an older unpersisted error once compaction replaces the turns that followed it', () => {
+  // Reproduces a session auto-reset error (rowId-less, unpersisted) followed by
+  // newer turns in the fresh session, and then an in-place compaction that
+  // rewrites those turns into a summary + fresh rows. Neither refresh may
+  // teleport the stale error below the newest reply.
+  const staleResetError = row('assistant-stream-reset', 'assistant', 'Session auto-reset', {
+    error: 'This conversation has grown too long'
+  })
+
+  const afterReset = preserveLocalAssistantErrors(
+    [
+      row('u-fresh-1', 'user', 'apply LC-2', { rowId: 36138 }),
+      row('a-fresh-1', 'assistant', 'Applied LC-2.', { rowId: 37684 })
+    ],
+    [
+      row('u-old', 'user', 'earlier turn', { rowId: 36100 }),
+      row('a-old', 'assistant', 'earlier reply', { rowId: 36108 }),
+      staleResetError,
+      row('u-fresh-1', 'user', 'apply LC-2', { rowId: 36138 }),
+      row('a-fresh-1', 'assistant', 'Applied LC-2.', { rowId: 37684 })
+    ]
+  )
+
+  expect(afterReset.map(message => message.id)).toEqual(['assistant-stream-reset', 'u-fresh-1', 'a-fresh-1'])
+
+  const afterCompaction = preserveLocalAssistantErrors(
+    [
+      row('u-summary', 'user', '[CONTEXT COMPACTION]', { rowId: 37691 }),
+      row('u-recent', 'user', 'Open it.', { rowId: 37695 }),
+      row('a-recent', 'assistant', 'Opened.', { rowId: 37698 })
+    ],
+    [
+      ...afterReset,
+      row('u-before-compact', 'user', 'Open it.', { rowId: 37685 }),
+      row('a-before-compact', 'assistant', 'Opened.', { rowId: 37690 })
+    ]
+  )
+
+  expect(afterCompaction.map(message => message.id)).toEqual(['u-summary', 'u-recent', 'a-recent'])
+  expect(afterCompaction.some(message => message.error)).toBe(false)
+})
+
+it('drops an unpersisted error followed by dropped durable turns when a later turn still survives', () => {
+  const merged = preserveLocalAssistantErrors(
+    [
+      row('u-summary', 'user', '[CONTEXT COMPACTION]', { rowId: 300 }),
+      row('u-kept', 'user', 'latest question', { rowId: 250 }),
+      row('a-kept', 'assistant', 'latest answer', { rowId: 251 })
+    ],
+    [
+      row('u-old', 'user', 'old q', { rowId: 100 }),
+      row('a-old', 'assistant', 'old a', { rowId: 101 }),
+      row('assistant-err-old', 'assistant', '', { error: 'context_overflow' }),
+      row('u-mid', 'user', 'mid q', { rowId: 200 }),
+      row('a-mid', 'assistant', 'mid a', { rowId: 201 }),
+      row('u-kept', 'user', 'latest question', { rowId: 250 }),
+      row('a-kept', 'assistant', 'latest answer', { rowId: 251 })
+    ]
+  )
+
+  expect(merged.map(message => message.id)).toEqual(['u-summary', 'u-kept', 'a-kept'])
+})
+
+it('drops an earlier orphaned error without dropping a newer error that still precedes a surviving turn', () => {
+  const merged = preserveLocalAssistantErrors(
+    [
+      row('u-kept', 'user', 'latest question', { rowId: 250 }),
+      row('a-kept', 'assistant', 'latest answer', { rowId: 251 })
+    ],
+    [
+      row('assistant-err-orphaned', 'assistant', '', { error: 'stale error' }),
+      row('u-dropped', 'user', 'dropped q', { rowId: 200 }),
+      row('a-dropped', 'assistant', 'dropped a', { rowId: 201 }),
+      row('assistant-err-recent', 'assistant', '', { error: 'recent error' }),
+      row('u-kept', 'user', 'latest question', { rowId: 250 }),
+      row('a-kept', 'assistant', 'latest answer', { rowId: 251 })
+    ]
+  )
+
+  expect(merged.map(message => message.id)).toEqual(['assistant-err-recent', 'u-kept', 'a-kept'])
+})
+
+it('drops an unpersisted error when rewind removes the durable turns that followed it', () => {
+  const merged = preserveLocalAssistantErrors(
+    [row('u1', 'user', 'first q', { rowId: 10 }), row('a1', 'assistant', 'first a', { rowId: 11 })],
+    [
+      row('u1', 'user', 'first q', { rowId: 10 }),
+      row('a1', 'assistant', 'first a', { rowId: 11 }),
+      row('assistant-err', 'assistant', '', { error: 'upstream timeout' }),
+      row('u2', 'user', 'rewound q', { rowId: 12 }),
+      row('a2', 'assistant', 'rewound a', { rowId: 13 })
+    ]
+  )
+
+  expect(merged.map(message => message.id)).toEqual(['u1', 'a1'])
+})
+
+it('anchors a fresh failed tail after its newly persisted prompt when ids differ', () => {
+  const merged = preserveLocalAssistantErrors(
+    [
+      row('u1', 'user', 'first q', { rowId: 10 }),
+      row('a1', 'assistant', 'first a', { rowId: 11 }),
+      row('u2-stored', 'user', 'second q', { rowId: 12 })
+    ],
+    [
+      row('u1', 'user', 'first q', { rowId: 10 }),
+      row('a1', 'assistant', 'first a', { rowId: 11 }),
+      row('user-opt-2', 'user', 'second q'),
+      row('assistant-stream-2', 'assistant', 'partial answer', { error: 'upstream timeout' })
+    ]
+  )
+
+  expect(merged.map(message => message.id)).toEqual(['u1', 'a1', 'u2-stored', 'assistant-stream-2'])
 })
 
 // #126422: the fallback-switch notice is a client-local `system` row the
@@ -718,9 +848,7 @@ it('skips whitespace normalization on a growing text tail when no local part imp
   const localInvalid: ChatMessage[] = [
     { id: 'a3', role: 'assistant', parts: [{ ...textPart('keep   me'), timestamp: undefined }] }
   ]
-  const storedZero: ChatMessage[] = [
-    { id: 'a3', role: 'assistant', parts: [{ ...textPart('keep me'), timestamp: 0 }] }
-  ]
+  const storedZero: ChatMessage[] = [{ id: 'a3', role: 'assistant', parts: [{ ...textPart('keep me'), timestamp: 0 }] }]
   const mergedZero = reconcileLocalAssistantTimeline(storedZero, localInvalid)
   expect(mergedZero[0].parts[0].timestamp).toBeUndefined()
 

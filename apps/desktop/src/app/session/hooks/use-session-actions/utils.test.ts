@@ -32,6 +32,7 @@ import {
   overlayConcurrentMessageChanges,
   preserveEquivalentTranscript,
   preserveLocalPendingTurnMessages,
+  reconcileDurableHistory,
   reconcileResumeMessages,
   removeRepresentedLocalLiveProjection,
   resolveResumedBusy,
@@ -2373,6 +2374,135 @@ describe('preserveLocalPendingTurnMessages attachment rewrites (#120978)', () =>
       '3-user-stored',
       'user-1790168309-ab12cd'
     ])
+  })
+})
+
+describe('reconcileDurableHistory with settled failed assistant streams', () => {
+  it('drops a settled failed assistant-stream row with partial text and no receipt once rewind removes later durable turns', () => {
+    const u1 = msg('1-user', 'user', 'first question', { rowId: 10 })
+    const a1 = msg('1-assistant', 'assistant', 'first answer', { rowId: 11 })
+    const failedStream = msg('assistant-stream-failed', 'assistant', 'partial answer before failure', {
+      pending: false,
+      error: 'upstream timeout'
+    })
+    const u2 = msg('2-user', 'user', 'later question', { rowId: 20 })
+    const a2 = msg('2-assistant', 'assistant', 'later answer', { rowId: 21 })
+
+    const previous = [u1, a1, failedStream, u2, a2]
+    const rewound = [u1, a1]
+
+    // Pending-turn preservation must not re-append the settled failed stream
+    // ahead of `preserveLocalAssistantErrors`.
+    expect(preserveLocalPendingTurnMessages(rewound, previous).map(message => message.id)).toEqual([
+      '1-user',
+      '1-assistant'
+    ])
+
+    const reconciled = reconcileDurableHistory(rewound, previous)
+
+    expect(reconciled.map(message => message.id)).toEqual(['1-user', '1-assistant'])
+    expect(reconciled.some(message => message.error)).toBe(false)
+  })
+
+  it('drops a settled failed assistant-stream row with partial text once compaction replaces later durable turns', () => {
+    const previous = [
+      msg('1-user', 'user', 'old question', { rowId: 10 }),
+      msg('1-assistant', 'assistant', 'old answer', { rowId: 11 }),
+      msg('assistant-stream-overflow', 'assistant', 'partial text before overflow', {
+        pending: false,
+        error: 'context_overflow'
+      }),
+      msg('2-user', 'user', 'post-error question', { rowId: 20 }),
+      msg('2-assistant', 'assistant', 'post-error answer', { rowId: 21 })
+    ]
+
+    const compacted = [
+      msg('u-summary', 'user', '[CONTEXT COMPACTION]', { rowId: 30 }),
+      msg('u-recent', 'user', 'latest question', { rowId: 31 }),
+      msg('a-recent', 'assistant', 'latest answer', { rowId: 32 })
+    ]
+
+    const reconciled = reconcileDurableHistory(compacted, previous)
+
+    expect(reconciled.map(message => message.id)).toEqual(['u-summary', 'u-recent', 'a-recent'])
+    expect(reconciled.some(message => message.error)).toBe(false)
+  })
+
+  it('keeps a settled failed assistant-stream row anchored before surviving newer turns after a reset', () => {
+    const uFresh = msg('u-fresh', 'user', 'fresh question', { rowId: 20 })
+    const aFresh = msg('a-fresh', 'assistant', 'fresh answer', { rowId: 21 })
+    const previous = [
+      msg('u-old', 'user', 'old question', { rowId: 10 }),
+      msg('a-old', 'assistant', 'old answer', { rowId: 11 }),
+      msg('assistant-stream-reset', 'assistant', 'partial text before reset', {
+        pending: false,
+        error: 'This conversation has grown too long'
+      }),
+      uFresh,
+      aFresh
+    ]
+
+    const reconciled = reconcileDurableHistory([uFresh, aFresh], previous)
+
+    expect(reconciled.map(message => message.id)).toEqual(['assistant-stream-reset', 'u-fresh', 'a-fresh'])
+    expect(reconciled[0]).toMatchObject({ error: 'This conversation has grown too long', pending: false })
+  })
+
+  it('keeps a fresh failed assistant-stream tail both before and after its prompt persists', () => {
+    const u1 = msg('1-user', 'user', 'first question', { rowId: 10 })
+    const a1 = msg('1-assistant', 'assistant', 'first answer', { rowId: 11 })
+    const failedPrompt = msg('user-2', 'user', 'retry the deploy')
+    const failedStream = msg('assistant-stream-2', 'assistant', 'partial failure output', {
+      pending: false,
+      error: 'upstream timeout'
+    })
+    const previous = [u1, a1, failedPrompt, failedStream]
+
+    const beforePromptPersisted = reconcileDurableHistory([u1, a1], previous)
+
+    expect(beforePromptPersisted.map(message => message.id)).toEqual([
+      '1-user',
+      '1-assistant',
+      'user-2',
+      'assistant-stream-2'
+    ])
+    expect(beforePromptPersisted[3]).toMatchObject({ error: 'upstream timeout', pending: false })
+
+    const storedPrompt = msg('2-user', 'user', 'retry the deploy', { rowId: 20 })
+    const afterPromptPersisted = reconcileDurableHistory([u1, a1, storedPrompt], previous)
+
+    expect(afterPromptPersisted.map(message => message.id)).toEqual([
+      '1-user',
+      '1-assistant',
+      '2-user',
+      'assistant-stream-2'
+    ])
+    expect(afterPromptPersisted[3]).toMatchObject({ error: 'upstream timeout', pending: false })
+  })
+
+  it('keeps a settled failed assistant-stream tail ahead of an optimistic retry and live reply', () => {
+    const u1 = msg('1-user', 'user', 'first question', { rowId: 10 })
+    const a1 = msg('1-assistant', 'assistant', 'first answer', { rowId: 11 })
+    const failedPrompt = msg('user-1', 'user', 'retry the deploy')
+    const failedStream = msg('assistant-stream-1', 'assistant', 'partial failure output', {
+      pending: false,
+      error: 'upstream timeout'
+    })
+    const retryPrompt = msg('user-2', 'user', 'retry the deploy')
+    const retryStream = msg('assistant-stream-2', 'assistant', 'retrying now...', { pending: true })
+
+    const reconciled = reconcileDurableHistory([u1, a1], [u1, a1, failedPrompt, failedStream, retryPrompt, retryStream])
+
+    expect(reconciled.map(message => message.id)).toEqual([
+      '1-user',
+      '1-assistant',
+      'user-1',
+      'assistant-stream-1',
+      'user-2',
+      'assistant-stream-2'
+    ])
+    expect(reconciled[3]).toMatchObject({ error: 'upstream timeout', pending: false })
+    expect(reconciled[5]).toMatchObject({ pending: true })
   })
 })
 

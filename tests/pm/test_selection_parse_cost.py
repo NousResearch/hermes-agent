@@ -96,3 +96,33 @@ def test_a_same_size_edit_inside_one_timestamp_tick_is_read_again(parses, tmp_pa
     manifest.write_text("name: probe-plu2\n", encoding="utf-8")
 
     assert "probe-plu2" in next(iter(installed_trees(plugins).values()))
+
+
+def test_resolving_many_bundled_plugins_scans_each_folder_once(parses, tmp_path, monkeypatch):
+    """Every ``hermes`` start resolves the whole selection; a scan per bundled key cost seconds there."""
+    import hermes_cli.plugin_identity as identity
+    from pm.workspace import enabled_plugin_entries
+
+    parses(1)
+    keys = [f"{p.parent.parent.name}/{p.parent.name}"
+            for p in sorted(bundled_plugins_dir().glob("*/*/plugin.yaml"))][:4]
+    assert len(keys) == 4
+    homes = [tmp_path / "default-home", tmp_path / "profiles" / "p0"]
+    for home in homes:
+        (home / "config.yaml").write_text(f"plugins:\n  enabled: [probe-plug, {', '.join(keys)}]\n", encoding="utf-8")
+    walked: list[Path] = []
+    real = identity._walk
+
+    def counting(path, prefix="", depth=0, **kwargs):
+        if depth == 0:
+            walked.append(Path(path))
+        return real(path, prefix, depth, **kwargs)
+
+    monkeypatch.setattr(identity, "_walk", counting)
+
+    entries = enabled_plugin_entries()
+
+    assert [(d, n) for d, n, _tree in entries] == [(h / "plugins", n) for h in homes for n in ("probe-plug", *keys)]
+    for folder in (homes[0] / "plugins", homes[1] / "plugins"):
+        assert walked.count(folder) <= 2  # the selection's read, then one for all its bundled keys
+    assert walked.count(bundled_plugins_dir()) <= 1

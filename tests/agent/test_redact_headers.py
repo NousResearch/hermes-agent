@@ -8,6 +8,23 @@ import pytest
 from agent.redact import redact_sensitive_text
 
 
+def test_authorization_in_prose_keeps_the_next_markdown_fence():
+    from agent.redact import redact_for_egress
+
+    for fence, language, gap in (("```", "bash", "\n\n"), ("```", "", "\n"), ("~~~~", " sh", "\r\n")):
+        text = f"Approve the authorization:{gap}{fence}{language}\ngh auth status\n{fence}\n\nThen **retry**."
+        assert redact_for_egress(text) == text
+        assert redact_sensitive_text(text, force=True) == text
+
+
+def test_authorization_still_masks_wrapped_credentials_and_headers_inside_code():
+    for prefix in ("Authorization: ", "Authorization:\r\n ", "Proxy-Authorization: Bearer\n"):
+        for value in ("test-9M3p", "~~~bash"):
+            assert redact_sensitive_text(prefix + value + "\n", force=True) == prefix + "***\n"
+    text = "Approve the authorization:\n\n```http\nAuthorization: Bearer test-9M3p\n```"
+    assert redact_sensitive_text(text, force=True) == text.replace("test-9M3p", "***")
+
+
 def test_json_headers_remain_parseable_without_exposing_credentials():
     for name in ("x-api-key", "X-Goog-Api-Key", "apikey", "Cookie", "Set-Cookie"):
         for value in ('abcd="opaque-session-secret-1234567890"; Path=/',

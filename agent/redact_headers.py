@@ -93,6 +93,9 @@ _AUTH_HEADER_RE = re.compile(
     rf"((?:Proxy-)?Authorization:\s*)(?!\\s[*+?])(`?[A-Za-z][\w.+-]*\s+)?(?!{_AUTH_SCHEME_WORD})([^\s\"']+)",
     re.IGNORECASE)
 
+# Only a fence with an optional short language tag, never the body of the example.
+_FENCE_LINE_RE = re.compile(r"(?:`{3,}+|~{3,}+)[ \t]*+(?:[A-Za-z][A-Za-z0-9_+#.-]{0,15}[ \t]*+)?\r?\n")
+
 # Gate for _AUTH_HEADER_RE: the header-name substring in ANY casing. A mixed-case
 # name (aUtHoRiZaTiOn) contains neither the all-lower nor the all-upper run, so
 # plain substring checks would never reach the IGNORECASE regex (issue #108807).
@@ -105,6 +108,10 @@ def redact_authorization_headers(text: str, mask, is_opaque) -> str:
         return text
 
     def sub(m: re.Match) -> str:
+        # After prose ending in "authorization:", masking a Markdown fence as ***
+        # makes it a divider. Require column zero so folded header values still mask.
+        if m.group(2) is None and m.group(1).endswith("\n") and _FENCE_LINE_RE.match(text, m.start(3)):
+            return m.group(0)
         # The value class stops at a space, so ``$(gh auth token)`` is judged on the whole text.
         if is_reference_value(m.group(3)) or (m.group(3).startswith("$(") and _reference_at(text, m.start(3))):
             return m.group(0)

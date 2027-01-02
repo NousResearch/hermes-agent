@@ -4,7 +4,10 @@ The watcher runs as ``python -c <source> <old_pid> <respawn argv…>`` on whatev
 updater runs on (the bare store Python after the package-manager handoff), so the source imports
 only stdlib-safe Hermes modules. It respawns the gateway once the old one is gone: on POSIX it
 waits as long as that takes (a busy gateway's work is never killed on a timer), judging "gone" by
-the old process's ``(pid, start time)`` so a reused PID never holds it.
+the old process's ``(pid, start time)`` so a reused PID never holds it. A caller that already
+proved the old gateway is gone (``wait_for_exit=False``) skips that wait: on Windows the start
+time is unreadable, so the wait is on PID existence alone and a bystander that inherited the PID
+would hold the relaunch for the whole deadline.
 """
 
 from __future__ import annotations
@@ -59,13 +62,14 @@ _SOURCE = textwrap.dedent(
         # The old gateway is (pid, start time): a PID reused by another process between polls ends
         # the wait like an exit does. ``None`` (no stdlib start-time read here): PID existence only.
         _start_time = {start_time_literal}
-        while deadline is None or time.monotonic() < deadline:
-            # ``os.kill(pid, 0)`` is not a no-op on Windows — use the cross-platform existence check.
-            if not pid_exists_stdlib(pid):
-                break
-            if _start_time is not None and process_start_time_stdlib(pid) != _start_time:
-                break
-            time.sleep(0.2)
+        if {wait_for_exit_literal}:
+            while deadline is None or time.monotonic() < deadline:
+                # ``os.kill(pid, 0)`` is not a no-op on Windows — use the cross-platform existence check.
+                if not pid_exists_stdlib(pid):
+                    break
+                if _start_time is not None and process_start_time_stdlib(pid) != _start_time:
+                    break
+                time.sleep(0.2)
 
         # Respawned stdout/stderr go to _spawn_detached's sidecar log: with DEVNULL a gateway killed moments
         # after respawn (Job Object teardown when breakaway is denied) left ZERO trace. Best-effort.
@@ -121,13 +125,17 @@ _SOURCE = textwrap.dedent(
 
 
 def watcher_source(old_pid: int, *, respawn_cwd: str, respawn_env_overlay: dict[str, str],
-                   timeout_s: float, project_root: str) -> str:
+                   timeout_s: float, project_root: str, wait_for_exit: bool = True) -> str:
     """The watcher program for *old_pid*, whose start time is read now, while the parent knows it
-    is the gateway being replaced. Literals ride the source, not argv."""
+    is the gateway being replaced. Literals ride the source, not argv. ``wait_for_exit=False`` is
+    for a caller that already proved that gateway gone; the start time is still read so the
+    rendered program is the same either way."""
     return _SOURCE.format(respawn_cwd_literal=json.dumps(respawn_cwd),
                           respawn_env_literal=json.dumps(respawn_env_overlay),
                           watcher_timeout_literal=json.dumps(timeout_s),
                           project_root_literal=json.dumps(project_root),
+                          # repr, not json: a Python ``True``/``False`` gates a statement here (json's ``true`` is no name).
+                          wait_for_exit_literal=repr(bool(wait_for_exit)),
                           breakaway_env_literal=repr(_WINDOWS_GATEWAY_BREAKAWAY_ENV),
                           detach_flags=windows_detach_flags(),
                           fallback_flags=windows_detach_flags_without_breakaway(),

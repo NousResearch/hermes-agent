@@ -1,0 +1,36 @@
+name: bemtevi
+repo: https://github.com/BHHZIN/bemtevi
+sha: fb6efc86b8c6e21c6c63a41c2686b875934f7c33
+subdir: src/bemtevi/resources/plugins/hermes/bemtevi
+title: Bemtevi
+description: Windows desktop control with a visible agent pointer, per-window coordination, guarded Paint touch and physical confirmation.
+maintainer: BHHZIN
+tier: community
+category: desktop
+version: "0.24.0-rc.14"
+requires_hermes: ">=1.1.0"
+platforms:
+  - windows
+docs_url: https://github.com/BHHZIN/bemtevi/blob/fb6efc86b8c6e21c6c63a41c2686b875934f7c33/docs/hermes-setup.md
+screenshots:
+  - https://raw.githubusercontent.com/BHHZIN/bemtevi/fb6efc86b8c6e21c6c63a41c2686b875934f7c33/docs/media/popup-active.png
+  - https://raw.githubusercontent.com/BHHZIN/bemtevi/fb6efc86b8c6e21c6c63a41c2686b875934f7c33/docs/media/agents.png
+known_issues:
+  - Requires a separate Bemtevi application installation with the bemtevi executable available to Hermes through PATH or BEMTEVI_BIN.
+  - The observation pointer and opt-in Paint touch transport require the published Bemtevi RC14 runtime or later. Windows may interrupt touch input on activation or mouse promotion.
+  - Native screenshots require Python SDK 0.1.1-beta multimodal tool-result support (Hermes PR 177618). SDK 0.1.0-beta returns text and accessibility data.
+capabilities:
+  provides_tools:
+    - bemtevi_observe
+    - bemtevi_act
+    - bemtevi_run_task
+    - bemtevi_task_status
+    - bemtevi_stop
+    - bemtevi_set_mode
+    - bemtevi_models
+    - bemtevi_confirm
+    - bemtevi_popup
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

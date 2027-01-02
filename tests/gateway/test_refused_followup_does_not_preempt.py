@@ -7,6 +7,7 @@ other content) reached ``_hm_admit_to_fifo`` while the user's genuine reply was 
 nothing replaced it. The lookup runs against a real ``SessionAuthority`` and ``state.db``.
 """
 
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -94,6 +95,21 @@ async def test_new_follow_up_still_interrupts_running_turn(owner):
     _admit_root(owner)
     runner = _busy_runner()
     await _follow_up(owner, runner, _event("1797287799.000100", "a genuinely new reply"), None)
+
+    runner._busy_interrupt_and_ack.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["edit_revision", "sender"])
+async def test_distinct_input_with_admitted_id_still_interrupts(owner, change):
+    _admit_root(owner)
+    runner = _busy_runner()
+    event = _event(ROOT_TS, "a distinct input")
+    if change == "edit_revision":
+        event.edit_revision = "r2"
+    else:
+        event.source = replace(event.source, user_id="U2")
+    await _follow_up(owner, runner, event, None)
 
     runner._busy_interrupt_and_ack.assert_awaited_once()
 

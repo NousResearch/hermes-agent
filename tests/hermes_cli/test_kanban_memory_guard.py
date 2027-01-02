@@ -263,6 +263,7 @@ def small_vm(monkeypatch):
         vm = _SmallVm(idle_free_mb)
         monkeypatch.setattr(kbd, "_system_memory_sample", vm.sample)
         monkeypatch.setattr(kb, "_pid_alive", lambda pid: pid in vm.live)
+        monkeypatch.setattr(kbd, "_process_fingerprint", lambda pid: f"boot|{pid}" if pid in vm.live else None)
         return vm
 
     return make
@@ -349,6 +350,34 @@ def test_claim_without_a_worker_does_not_stop_the_last_resort_start(
         assert not res.spawned
         assert res.memory_pressure == "low_headroom"
         assert kb.get_task(conn, waiting).status == "ready"
+
+
+def test_worker_that_closed_its_card_still_holds_the_next_start(
+    kanban_home, all_assignees_spawnable, small_vm,
+):
+    """A worker that completed its card is off the card, and holds its memory until it exits."""
+    vm = small_vm(idle_free_mb=kbd.MEMORY_GUARD_MB_PER_WORKER + 400)
+
+    with kbc.connect() as conn:
+        first, second = (kb.create_task(conn, title=title, assignee="alice") for title in ("a", "b"))
+        res = kbd.dispatch_once(conn, spawn_fn=vm.spawn, max_in_progress=3)
+        assert [spawned[0] for spawned in res.spawned] == [first]
+
+        run_id = kb.get_task(conn, first).current_run_id
+        assert kb.complete_task(conn, first, summary="done", expected_run_id=run_id)  # the process is still finishing
+        assert kb.get_task(conn, first).worker_pid is None and vm.live
+        assert vm.room() == 0 and kbd._memory_pressure_level(vm.sample()) == "ok"
+
+        res = kbd.dispatch_once(conn, spawn_fn=vm.spawn, max_in_progress=3)
+        assert not res.spawned
+        assert res.memory_pressure == "low_headroom"
+        assert kb.get_task(conn, second).status == "ready"
+
+        # It exits. Something else holds the memory now, and nothing of ours is left to wait for.
+        vm.live.clear()
+        vm.idle_free_kib = 400 * 1024
+        res = kbd.dispatch_once(conn, spawn_fn=vm.spawn, max_in_progress=3)
+        assert [spawned[0] for spawned in res.spawned] == [second]
 
 
 @pytest.mark.parametrize("idle_free_mb", [700, 400])

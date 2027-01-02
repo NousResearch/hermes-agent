@@ -32,15 +32,23 @@ def room_for_workers(sample: Optional[Mapping[str, Any]] = None) -> Optional[int
 
 
 def live_local_workers(conn: sqlite3.Connection) -> int:
-    """Running cards on this board whose worker process is alive on this host.
+    """Worker processes of this board that are alive on this host.
 
     A card claimed by hand (``hermes kanban claim``), by a control-plane lane or from another host
-    is ``running`` too, but holds none of this host's memory. Fails open to 0 like the cap counts.
+    is ``running`` too, but holds none of this host's memory. A worker that completed or blocked
+    its card is off the card and still holds its memory until it exits: its pid stays on the closed
+    run (what ``reap_terminal_workers`` reads), counted only with a fingerprint that proves the pid
+    is still that worker. Fails open to 0 like the cap counts.
     """
     try:
         rows = conn.execute(
             "SELECT worker_pid, worker_started_at, claim_lock FROM tasks "
-            "WHERE status = 'running' AND worker_pid IS NOT NULL"
+            "WHERE status = 'running' AND worker_pid IS NOT NULL "
+            "UNION "
+            "SELECT worker_pid, worker_started_at, claim_lock FROM task_runs "
+            "WHERE ended_at IS NOT NULL AND worker_pid IS NOT NULL "
+            "AND worker_started_at IS NOT NULL AND worker_started_at != ?",
+            (_kbd.UNVERIFIED_WORKER_FINGERPRINT,),
         ).fetchall()
         host_prefix = _kb._host_prefix()
         return sum(

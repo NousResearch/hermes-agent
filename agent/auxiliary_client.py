@@ -4501,7 +4501,7 @@ def _build_bedrock_client(provider: str, model: Optional[str], *, raw_codex: boo
         from agent.bedrock_adapter import (
             has_aws_credentials, is_anthropic_bedrock_model, resolve_bedrock_runtime_region,
             bedrock_openai_uses_mantle, bedrock_openai_base_url, resolve_bedrock_bearer_token,
-            configure_bedrock_openai_client_kwargs,
+            configure_bedrock_openai_client_kwargs, resolve_bedrock_base_url_override,
         )
         from agent.anthropic_adapter import build_anthropic_bedrock_client
     except ImportError:
@@ -4526,7 +4526,7 @@ def _build_bedrock_client(provider: str, model: Optional[str], *, raw_codex: boo
         client = install_llm_response_hook(OpenAI(**client_kwargs))
         logger.debug("resolve_provider_client: bedrock-openai (%s, %s)", final_model, region)
         return (client if raw_codex else CodexAuxiliaryClient(client, final_model)), final_model
-    base_url = f"https://bedrock-runtime.{region}.amazonaws.com"
+    base_url = resolve_bedrock_base_url_override() or f"https://bedrock-runtime.{region}.amazonaws.com"
     if is_anthropic_bedrock_model(final_model):
         try:
             real_client = build_anthropic_bedrock_client(region)

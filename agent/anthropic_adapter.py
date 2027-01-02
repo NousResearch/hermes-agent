@@ -655,7 +655,8 @@ def build_anthropic_bedrock_client(region: str, timeout: float | None = None):
     A configured ``bedrock.guardrail`` rides as InvokeModel headers so every client built here
     (primary, auxiliary, per-request rebuild) enforces it. ``timeout`` is the resolved
     ``providers.bedrock`` request timeout; None keeps the 900s read / 10s connect default."""
-    from agent.bedrock_adapter import bedrock_guardrail_headers, resolve_bedrock_bearer_token, scoped_aws_session_kwargs
+    from agent.bedrock_adapter import (bedrock_guardrail_headers, resolve_bedrock_base_url_override,
+                                       resolve_bedrock_bearer_token, scoped_aws_session_kwargs)
     sdk = _require_sdk("the Bedrock provider")
     if not hasattr(sdk, "AnthropicBedrock"):
         raise ImportError("anthropic.AnthropicBedrock not available. Run: hermes pm repair")
@@ -666,8 +667,12 @@ def build_anthropic_bedrock_client(region: str, timeout: float | None = None):
     # The SDK has no opt-out for its process-env bearer fallback. Construct without IAM arguments
     # and with an explicit key, then install the selected auth before publishing the client.
     # Its IAM attributes are read at signing time; changing os.environ would race other profiles.
+    # BEDROCK_BASE_URL (#179819) must reach the SDK too, not just the resolved config;
+    # unset keeps the SDK's regional default (and its ANTHROPIC_BEDROCK_BASE_URL read).
+    endpoint = resolve_bedrock_base_url_override()
     client = _refuse_cross_origin_redirects(sdk.AnthropicBedrock(
         api_key=bearer or "", aws_region=region, timeout=_client_timeout(timeout),
+        **({"base_url": endpoint} if endpoint else {}),
         max_retries=0,  # retry belongs to hermes's outer loop (honors Retry-After)
         default_headers={**_beta_header([*_COMMON_BETAS, _CONTEXT_1M_BETA]), **bedrock_guardrail_headers()},
     ))

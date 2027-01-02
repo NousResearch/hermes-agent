@@ -107,6 +107,7 @@ def resolve_route_compaction_plan(
     native_requested: bool = False,
     checkpoint_required: bool = False,
     checkpoint_on_request: bool = False,
+    delegated_owns_compaction: bool = False,
     summary_model: str | None = None,
     threshold_percent: float = 0.0,
     threshold_cap: int | None = None,
@@ -121,8 +122,9 @@ def resolve_route_compaction_plan(
     * ``local``: Hermes summarises.
 
     A prepared pass runs only where Hermes decides when to compact: never on a Codex app-server route
-    (whatever its mode), nor where the server compacts by its own threshold, even when the checkpoint gate
-    suppresses it. *checkpoint_on_request* names the one server-side route where Hermes asks for the
+    (whatever its mode), nor where a registered delegated runtime declines Hermes compaction, nor where
+    the server compacts by its own threshold, even when the checkpoint gate suppresses it.
+    *checkpoint_on_request* names the one server-side route where Hermes asks for the
     checkpoint itself (``native.asks_for_checkpoint``); there the pass prepares that checkpoint.
 
     *threshold_cap* is the engine's effective token cap; the plan keeps it only when it equals the
@@ -152,7 +154,7 @@ def resolve_route_compaction_plan(
         target_tokens=_target(threshold, int(policy.tail_budget), int(policy.max_summary_tokens)),
         protect_first_n=max(0, int(policy.protect_first_n)),
         protect_last_n=max(0, int(policy.protect_last_n)),
-        prepared_enabled=enabled and api_mode != CODEX_APP_SERVER and (
+        prepared_enabled=enabled and api_mode != CODEX_APP_SERVER and not delegated_owns_compaction and (
             not native or (checkpoint_on_request and strategy == "native_api" and 0 < threshold < window)),
         fallback_allowed=_runs_local_compressor(strategy) and not policy.abort_on_failure,
         summary_model=summary_model or None,
@@ -297,18 +299,22 @@ def route_plan_for_agent(agent: Any, *, compressor: Any = None) -> RouteCompacti
     ``should_compress`` decides at the same trigger."""
     from agent.compaction import host_views
     from agent.compaction.modes import native
+    from agent.delegated_runtime import delegated_runtime_for_agent
 
     engine = compressor if compressor is not None else host_views.agent_engine(agent)
     config = host_views.compaction_config_of(agent)
     policy = engine_policy(engine)
+    api_mode = host_views.agent_api_mode(agent)
+    delegated = delegated_runtime_for_agent(agent, api_mode)
     plan = resolve_route_compaction_plan(
         policy,
         compression_enabled=config.compression_enabled,
-        api_mode=host_views.agent_api_mode(agent),
+        api_mode=api_mode,
         codex_app_server_auto=config.codex_app_server_auto_compaction,
         native_requested=native.native_compaction_enabled(agent),
         checkpoint_required=config.compression_checkpoint_required,
         checkpoint_on_request=native.asks_for_checkpoint(agent),
+        delegated_owns_compaction=delegated is not None and not delegated.supports_hermes_compaction,
         summary_model=host_views.summary_model(engine),
         threshold_percent=host_views.engine_threshold_percent(engine),
         threshold_cap=host_views.effective_threshold_cap(engine, int(policy.context_length)),

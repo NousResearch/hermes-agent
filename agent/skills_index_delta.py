@@ -109,7 +109,8 @@ def stage_skills_index_note(agent: Any, prompt: Any, conversation_history: Any) 
     announcing the whole catalog there would only add noise. MoA and
     codex_app_server turns never stamp the ``api_content`` sidecar, so the note could not be read
     back from the transcript; those modes skip it, like the surface-switch note."""
-    if getattr(agent, "provider", None) == "moa" or getattr(agent, "api_mode", None) == "codex_app_server":
+    from agent.delegated_runtime import is_agent_delegated_runtime
+    if getattr(agent, "provider", None) == "moa" or is_agent_delegated_runtime(agent):
         return False
     from agent.prompt_builder import HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, _index_label  # health: allow PLC0415 -- gateway.session imports this module, and prompt_builder at module top pulls the approval package into that import
     stored = index_entries(prompt)

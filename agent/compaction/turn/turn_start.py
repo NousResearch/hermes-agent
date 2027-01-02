@@ -7,6 +7,9 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from agent.compaction.delegated_route import (
+    _codex_native_auto_compaction, _delegated_runtime_skips_auto_compaction, _log_delegated_preflight_skip,
+)
 from agent.compaction.turn import preflight_flow as flow
 from agent.compaction.turn.preflight_flow import CompactionOutcome, _turn_context_logger
 from agent.compaction.turn.projection import _project_instead_of_summary
@@ -159,15 +162,6 @@ def _idle_compaction(
 # ── Preflight compression ──
 
 
-def _codex_native_auto_compaction(agent: Any) -> bool:
-    """Codex app-server threads are compacted by the codex agent itself; Hermes only
-    initiates compaction in "hermes" mode."""
-    from agent.compaction.route_plan import codex_app_server_owns_compaction
-    from agent.compaction.turn.admission import compaction_config
-
-    return codex_app_server_owns_compaction(agent.api_mode, compaction_config(agent).codex_app_server_auto_compaction)
-
-
 def _measured_prompt_tokens(compressor: Any) -> int:
     """The engine's own count for the last request (``RealUsageLedger``), 0 when it keeps no such ledger:
     the one figure that sees a system prompt and tool schemas carrying a short transcript over the trigger."""
@@ -235,7 +229,7 @@ def _preflight_compression(
     cooldown = flow._active_cooldown(compressor)
     facts = RequestFacts(
         cooldown=flow._cooldown_block_reason(cooldown), defer_to_real_usage=deferred,
-        host_owns_compaction=plan.strategy == "native_codex",
+        host_owns_compaction=plan.strategy == "native_codex" or _delegated_runtime_skips_auto_compaction(agent),
     )
     verdict, _ = flow._request_verdict(agent, compressor, tokens, facts=facts)
     allow = verdict.allow
@@ -285,11 +279,14 @@ def _held_reason(
             int(cooldown.get("remaining_seconds", 0.0)), agent.session_id or "none",
         )
     elif verdict.reason == HOST_OWNS_COMPACTION:
-        _turn_context_logger.info(
-            "Skipping Hermes preflight compression for codex app-server "
-            "(mode=%s); Hermes will not start thread compaction here.",
-            compaction_config(agent).codex_app_server_auto_compaction,
-        )
+        if _delegated_runtime_skips_auto_compaction(agent):
+            _log_delegated_preflight_skip(agent)
+        else:
+            _turn_context_logger.info(
+                "Skipping Hermes preflight compression for codex app-server "
+                "(mode=%s); Hermes will not start thread compaction here.",
+                compaction_config(agent).codex_app_server_auto_compaction,
+            )
     if not is_latch_block(verdict) or (in_cooldown and tokens < threshold):
         return None
     return verdict.reason

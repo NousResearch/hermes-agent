@@ -28,7 +28,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, Tuple, Union
 
 from hermes_constants import (
-    PROFILE_ID_RE, get_hermes_home, get_process_hermes_home, hermes_home_key, named_profile_is_deleted,
+    PROFILE_ID_RE, get_hermes_home, get_process_hermes_home, get_routing_process_hermes_home,
+    hermes_home_key, named_profile_is_deleted,
 )
 from home_retirement import on_retire, retire
 from registration_lifecycle import replacement_coordinator

@@ -63,3 +63,5 @@ def test_managed_install_uses_the_committed_generation_not_the_in_tree_venv(
     assert overlay is not None, "the committed generation must supply a site-packages entry"
     assert overlay == committed / "Lib" / "site-packages"
     assert not overlay.is_relative_to(stale)
+    # POSIX parity: a `hermes` call from the script must not run the launcher dependency sync.
+    assert env_overlay["HERMES_DISABLE_LAZY_INSTALLS"] == "1"

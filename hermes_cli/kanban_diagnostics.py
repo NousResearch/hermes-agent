@@ -107,6 +107,20 @@ def _first_field(task, primary: str, legacy: str, default=None):
     return v if v is not None else _task_field(task, legacy, default)
 
 
+def _is_ready_entry_event(ev) -> bool:
+    """True when ``ev`` represents a transition that placed a task into ``ready``."""
+    ek = _event_kind(ev)
+    if ek in {"created", "promoted", "promoted_manual", "reclaimed", "unblocked"}:
+        return True
+    if ek == "review_reopened" and _task_field(ev, "payload", None) is None:
+        # kanban_db.py omits payload when review_reopened lands in ready with no implementer.
+        return True
+    if ek in {"status", "changes_requested", "review_reopened"}:
+        p = _parse_payload(ev)
+        return isinstance(p, dict) and p.get("status") == "ready"
+    return False
+
+
 def _latest_event_ts(events: Iterable[Any], kinds: set[str]) -> int:
     """Max ``created_at`` over events whose kind is in ``kinds`` (0 if none)."""
     return max([0, *(_event_ts(ev) for ev in events if _event_kind(ev) in kinds)])
@@ -698,7 +712,7 @@ def _rule_stranded_in_ready(task, events, runs, now, cfg) -> list[Diagnostic]:
     # Most recent event that put the task into ready; with none (old task /
     # truncated events) fall back to created_at — over-flagging an ancient
     # task beats missing a stranded one.
-    last_ready_ts = _latest_event_ts(events, {"created", "promoted", "reclaimed", "unblocked"})
+    last_ready_ts = max([0, *(_event_ts(ev) for ev in events if _is_ready_entry_event(ev))])
     if last_ready_ts == 0:
         last_ready_ts = int(_task_field(task, "created_at", default=0) or 0)
     if last_ready_ts == 0:

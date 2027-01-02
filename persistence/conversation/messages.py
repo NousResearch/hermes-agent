@@ -866,6 +866,26 @@ class RewindPlan:
     user_ordinal: int
 
 
+class CheckpointRestoreRejected(PersistenceError, ValueError):
+    """An exact archived target was found, but the explicit rewind confirmations disagree."""
+
+    def __init__(self, reason: Literal["ordinal", "empty", "deep"], message: str,
+                 *, archived_messages: int = 0, archived_user_turns: int = 0) -> None:
+        self.reason = reason
+        self.archived_messages, self.archived_user_turns = archived_messages, archived_user_turns
+        super().__init__(message)
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointRestoreResult:
+    """The new live history and the old displayed row ids' exact survivor mapping (None = retired)."""
+
+    prefix: tuple[dict[str, Any], ...]
+    row_ids: Mapping[MessageId, Optional[MessageId]]
+    archived_messages: int
+    archived_user_turns: int
+
+
 @dataclass(frozen=True, slots=True)
 class UserTurnRewind:
     """Outcome of ``rewind_user_turn``: the history to install (warm when ``warm_history`` was given, else durable), the rewound turn's live view and its text, the rows deactivated and the user turns undone."""
@@ -1217,6 +1237,17 @@ class MessageRepository(Protocol):
 
     def rewind_user_turn(self, session_id: SessionId, user_ordinal: int, *, warm_history: Optional[Sequence[Mapping[str, Any]]] = None, require_retryable: bool = False, require_composite: bool = False, adopt_row_ids: bool = False) -> UserTurnRewind:
         """Deactivate the ``user_ordinal``-th user-originated turn of the active transcript and every later active row (negative ordinals count from the newest), keeping a composite carrier's handoff scaffold as the new head. Runs the ``plan_user_turn_rewind`` checks, then one write that pins the planned active ids and target content (``RewindRefused`` on a change) under the transcript write guards."""
+        ...
+
+    def restore_compacted_prefix(self, session_id: SessionId, target_row_id: MessageId, *,
+                                 user_ordinal: Optional[int] = None, confirm_empty: bool = False,
+                                 confirm_deep: bool = False, enforce_deep: bool = True) -> Optional[CheckpointRestoreResult]:
+        """Restore the exact visible compaction-archived user turn's preceding prefix, only within its own
+        segment. Reject missing/rewound/foreign/superseded targets (None), and mismatched ordinal or
+        confirmation (CheckpointRestoreRejected). Under both transcript write guards, retire the former
+        display generation and clone only its selected earlier rows, keeping display-only refusals out
+        of model context. Clone a carrier's verified earlier handoff, never the selected ask or later
+        summary. Return new live model history, display survivor ids and retired counts. No hard delete."""
         ...
 
     def retain_refused_turn_for_display(self, session_id: SessionId, *, notice: str, boundary_row_id: Optional[MessageId] = None) -> bool:

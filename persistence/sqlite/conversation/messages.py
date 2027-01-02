@@ -11,7 +11,7 @@ from persistence import (
     CooldownRestoreRefused, PersistenceError, RewindRefused, RowVisibility, SessionRowMissing,
 )
 from persistence.conversation.messages import (
-    AnchoredView, AnchoredWindow, BatchAppendProgress, BatchAppendResult, CompactionResult, CompressionCooldown, ConversationMessage,
+    AnchoredView, AnchoredWindow, BatchAppendProgress, BatchAppendResult, CheckpointRestoreResult, CompactionResult, CompressionCooldown, ConversationMessage,
     ConversationPeer, ConversationRequest, ConversationRevision, CooldownSnapshot, DelegationDelivery,
     HeldCoverage, HeldMessage, MarkerPurgeReport, MessageRecord, MessageStorageState, NewMessage, PagedMessage, PromptPage,
     PrUrlHit, PrunedRowChange, PruneRewriteResult, Reaction, ReadCheck, ReplaceMode, ReplaceResult, ResumeConversations,
@@ -47,7 +47,7 @@ from ._store.messages import (
 )
 from ._store.reply_delivery import pending_reply_holds, settle_reply_visibility
 from ._store.prune_rewrite import rewrite_pruned_rows, rewritten_held_row_ids
-from ._store.rewind import plan_user_turn_rewind, retain_refused_turn_for_display, rewind_user_turn
+from ._store.rewind import plan_user_turn_rewind, restore_compacted_prefix, retain_refused_turn_for_display, rewind_user_turn
 from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FILTER, TOOL_WRITE_RETRY
 from ._store.uid_projection import recall_visible_sql
 from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
@@ -439,6 +439,14 @@ class SQLiteMessageRepository:
                 require_retryable=require_retryable, require_composite=require_composite, adopt_row_ids=adopt_row_ids)
         return UserTurnRewind(prefix=tuple(outcome.prefix), live_view=outcome.live_view, live_text=outcome.live_text,
                               rewound_count=outcome.rewound_count, turns_undone=outcome.turns_undone)
+
+    def restore_compacted_prefix(self, session_id: SessionId, target_row_id: MessageId, *,
+                                 user_ordinal: Optional[int] = None, confirm_empty: bool = False,
+                                 confirm_deep: bool = False, enforce_deep: bool = True) -> Optional[CheckpointRestoreResult]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return restore_compacted_prefix(holder, session_id, target_row_id, user_ordinal=user_ordinal,
+                                            confirm_empty=confirm_empty, confirm_deep=confirm_deep, enforce_deep=enforce_deep)
 
     def retain_refused_turn_for_display(self, session_id: SessionId, *, notice: str,
                                         boundary_row_id: Optional[MessageId] = None) -> bool:

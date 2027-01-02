@@ -57,6 +57,55 @@ def _comparison_content(message: dict[str, Any]) -> Any:
     return _loaded_view_content(str(message.get("role") or ""), _durable_content(message.get("content")))
 
 
+def restore_compacted_prefix(holder: StoreHolder, session_id: str, target_row_id: int, *,
+                             user_ordinal: Optional[int], confirm_empty: bool,
+                             confirm_deep: bool, enforce_deep: bool):
+    from persistence.conversation.messages import CheckpointRestoreResult
+    from persistence.sqlite.conversation._store.messages import (
+        _active_transcript_counts, _check_transcript_write_guards, _display_rows_from_conn,
+        _insert_message_rows, _rows_to_conversation, _row_to_message_dict,
+    )
+    from persistence.sqlite.conversation._store.messages_sql import _DISPLAY_INDEX_MISSING_SQL, _SET_COUNTERS_SQL
+    from persistence.sqlite.conversation._store.compaction_display import _clone_message_rows
+    from session_rules.checkpoint_restore import plan_checkpoint_restore
+
+    def _do(conn):
+        # The exact owning row must still be a visible archive representative in this generation.
+        target = conn.execute("SELECT active, compacted FROM messages WHERE session_id = ? AND id = ?",
+                              (session_id, target_row_id)).fetchone()
+        if target is None or target["active"] or not target["compacted"]:
+            return None
+        if conn.execute(_DISPLAY_INDEX_MISSING_SQL, (session_id,)).fetchone():
+            return None
+        rows = _display_rows_from_conn(conn, session_id)
+        displayed = [_row_to_message_dict(holder, row, warn_context="checkpoint restore", summary_flag=True)
+                     for row in rows]
+        plan = plan_checkpoint_restore(displayed, target_row_id, user_ordinal=user_ordinal,
+                                       confirm_empty=confirm_empty, confirm_deep=confirm_deep, enforce_deep=enforce_deep)
+        if plan is None:
+            return None
+        _check_transcript_write_guards(holder, conn, session_id, None, reject_active_turn_lease=True,
+                                       reject_active_compression_lock=True)
+        conn.execute("UPDATE messages SET active = 0, compacted = 0 "
+                     "WHERE session_id = ? AND (active = 1 OR compacted = 1)", (session_id,))
+        rebind = dict.fromkeys(plan.row_ids)
+        for old_id, display_only in plan.survivors:
+            _clone_message_rows(holder, conn, [old_id], archived=display_only)
+            rebind[old_id] = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+        if plan.scaffold is not None:
+            _insert_message_rows(holder, conn, session_id, [plan.scaffold])
+        counts = _active_transcript_counts(conn, session_id)
+        conn.execute(f"{_SET_COUNTERS_SQL}, rewind_count = COALESCE(rewind_count, 0) + 1 WHERE id = ?",
+                     (*counts, session_id))
+        active = conn.execute("SELECT * FROM messages WHERE session_id = ? AND active = 1 "
+                              "AND role != 'session_meta' ORDER BY id", (session_id,)).fetchall()
+        prefix = _rows_to_conversation(holder, active, session_id=session_id, include_ancestors=False,
+                                       repair_alternation=True, include_row_ids=True, include_summary_markers=True)
+        return CheckpointRestoreResult(tuple(prefix), rebind, plan.archived_messages, plan.archived_user_turns)
+
+    return holder._execute_write(_do)
+
+
 def retain_refused_turn_for_display(
     holder: StoreHolder, session_id: str, *, notice: str, boundary_row_id: Optional[int] = None,
 ) -> bool:

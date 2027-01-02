@@ -484,6 +484,51 @@ def _archived_user_turns(session, sid, history, cut_index, survivor_ids) -> int:
     return archived
 
 
+def _restore_compacted_checkpoint(rid, sid, session, params, requested_rebind_ids, stale_error):
+    from persistence.conversation.messages import CheckpointRestoreRejected
+
+    target, ordinal, err = _parse_truncation_params(rid, sid, session, params, session.get("history", []))
+    if err is not None or target is None:
+        return err or stale_error, {}
+    prefix_count = len(_history_user_indices(session.get("display_history_prefix") or []))
+    key = session.get("session_key") or sid
+    try:
+        with _session_db(session) as db, _persistence_for(db) as persistence:
+            if persistence is None:
+                return stale_error, {}
+            restore = getattr(persistence.messages, "restore_compacted_prefix", None)
+            if not callable(restore):
+                return stale_error, {}
+            restored = restore(
+                key, target, user_ordinal=None if ordinal is None else ordinal - prefix_count,
+                confirm_empty=is_truthy_value(params.get("confirm_empty_truncate")),
+                confirm_deep=is_truthy_value(params.get("confirm_deep_truncate")),
+                enforce_deep=DEEP_TRUNCATE_ENFORCED,
+            )
+    except CheckpointRestoreRejected as exc:
+        data = ({"checkpoint_restore": True, "archived_messages": exc.archived_messages,
+                 "archived_user_turns": exc.archived_user_turns} if exc.reason == "deep" else None)
+        return _err(rid, {"ordinal": 4030, "empty": 4028, "deep": 4033}[exc.reason], str(exc), data=data), {}
+    except Exception as exc:
+        logger.error("prompt.submit: compacted checkpoint restore failed for %s", sid, exc_info=True)
+        return _err(rid, 5008, f"failed to persist history truncation: {_store_error_text(exc)}"), {}
+    if restored is None:
+        return stale_error, {}
+    if restored.archived_user_turns > 1 and not is_truthy_value(params.get("confirm_deep_truncate")):
+        logger.warning("prompt.submit: ALLOWED (warn-only release) compacted checkpoint truncation of %s (%d messages / %d user turns).",
+                       sid, restored.archived_messages, restored.archived_user_turns)
+    history = list(restored.prefix)
+    fields = ({"survivor_user_row_ids": [_message_row_id(history[i]) for i in _history_user_indices(history)]}
+              if requested_rebind_ids is None else
+              {"survivor_row_id_map": {str(old): new for old, new in restored.row_ids.items()
+                                       if old in requested_rebind_ids}})
+    session["history"] = history
+    session["history_version"] = int(session.get("history_version", 0)) + 1
+    from agent.tool_guardrails import _reset_read_dedup_caches
+    _reset_read_dedup_caches(key, session_id=key)
+    return None, fields
+
+
 def _truncate_history_for_submit(rid, sid, session, params, requested_rebind_ids):
     """Rewind/regenerate cut under ``history_lock``: ``(err, survivor_fields)``; the fields
     are the client rowId-rebind payload."""
@@ -491,6 +536,8 @@ def _truncate_history_for_submit(rid, sid, session, params, requested_rebind_ids
     resolved = _resolve_truncation_ordinal(rid, sid, session, params, history)
     ordinal, cut_index, err = resolved[0], resolved[1], resolved[2]
     if err is not None:
+        if err.get("error", {}).get("code") == 4018:
+            return _restore_compacted_checkpoint(rid, sid, session, params, requested_rebind_ids, err)
         return err, {}
     durable_prefix = resolved[3] if len(resolved) > 3 else None
     from session_rules.turns import history_before_user_originated_turn

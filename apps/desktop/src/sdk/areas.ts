@@ -38,6 +38,14 @@ export {
   type ChatTextEffect,
   useChatOverlay
 } from '@/lib/chat-overlay'
+/** Read the text the user selected in a file preview: core resolves the file and
+ *  the source lines the selection came from and hands plugins the four fields.
+ *  Core keeps no copy of what a plugin does with them. */
+export {
+  PREVIEW_SELECTION_AREA,
+  type PreviewSelection,
+  type PreviewSelectionContribution
+} from '@/contrib/preview-selection'
 /** Draw the `MEDIA:` files your package's OWN tools produced, in place of the
  *  built-in player (ownership is checked against the backend's tool registry). */
 export {

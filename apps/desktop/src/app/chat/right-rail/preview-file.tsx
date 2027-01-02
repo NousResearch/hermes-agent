@@ -79,6 +79,7 @@ import { MarkdownSpan } from './preview-math'
 import { type SaveRequest, useQueuedSave } from './preview-queued-save'
 import { EditorPlaceBox, editorStart, readingPlace, type ReadingPlace, RestoreReadingPlace } from './preview-reading-place'
 import { usePreviewSelectAll } from './preview-select-all'
+import { usePreviewSelectionCapture } from './preview-selection'
 import { type SourceBodyProps, WrappedSource } from './preview-wrapped-source'
 import { ReportExportMenu } from './report-export-menu'
 
@@ -573,14 +574,25 @@ export function MarkdownPreview({ filePath, sessionId, text }: { filePath?: stri
 export function PreviewSelectAllScroller({
   children,
   className,
+  filePath,
   findScope
 }: {
   children: ReactNode
   className: string
+  /** The file this body is showing. The selection area needs it to name where a
+   *  selection came from; without one the body is not a file preview, so nothing
+   *  is handed to plugins. */
+  filePath?: string
   findScope?: string
 }) {
   return (
-    <div className={className} data-find-scope={findScope} data-seen-root="" {...usePreviewSelectAll()}>
+    <div
+      className={className}
+      data-find-scope={findScope}
+      data-seen-root=""
+      {...usePreviewSelectAll()}
+      {...usePreviewSelectionCapture(filePath)}
+    >
       {children}
     </div>
   )
@@ -1679,7 +1691,11 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         />
         {/* Find scope for ⌘F while this preview has focus (#174650). */}
         {mode === 'rendered' ? (
-          <PreviewSelectAllScroller className="min-h-0 flex-1 overflow-auto outline-none" findScope="preview">
+          <PreviewSelectAllScroller
+            className="min-h-0 flex-1 overflow-auto outline-none"
+            filePath={filePath}
+            findScope="preview"
+          >
             <MarkdownPreview filePath={filePath} sessionId={sessionId} text={state.text} />
           </PreviewSelectAllScroller>
         ) : (

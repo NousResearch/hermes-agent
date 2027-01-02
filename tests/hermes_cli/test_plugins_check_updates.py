@@ -327,6 +327,53 @@ def test_ls_remote_lifecycle_current_available_applied(tmp_path, monkeypatch):
     assert check_provenanced(prov3, fetch=_no, ls_remote=ls_remote).update_available is False
 
 
+def test_ls_remote_resolves_semver_tags_on_head(tmp_path, monkeypatch):
+    """Lightweight and annotated SemVer tags on HEAD populate latest_version while
+    keeping latest as the full HEAD commit SHA; tags on older commits and non-SemVer
+    tags are ignored."""
+    repo = tmp_path / "repo"
+    run, head = _local_repo(repo, "-b", "main")
+    sha1 = head()
+    from hermes_cli.plugins_updates import default_ls_remote
+    monkeypatch.setattr("hermes_cli.plugins_cmd._resolve_git_executable", _git_exe)
+
+    plug = tmp_path / "plug"
+    plug.mkdir()
+    (plug / ".git").mkdir()
+    prov = _git_prov(revision=sha1, source=str(repo))
+    prov.path = plug
+
+    # Lightweight SemVer tag + non-SemVer tag on a new HEAD commit
+    run("-c", "user.email=t@e", "-c", "user.name=t", "commit", "--allow-empty", "-qm", "v2.6.0")
+    sha2 = head()
+    run("tag", "latest")
+    run("tag", "v2.6.0")
+    r_light = check_provenanced(prov, fetch=_no, ls_remote=default_ls_remote)
+    assert r_light.update_available is True
+    assert r_light.latest == sha2
+    assert r_light.latest_version == "2.6.0"
+    assert r_light.to_json()["latest_version"] == "2.6.0"
+
+    # Annotated SemVer tag (requires peeling ^{}) plus a lower tag on the same HEAD -> picks highest
+    run("-c", "user.email=t@e", "-c", "user.name=t", "commit", "--allow-empty", "-qm", "v2.7.0")
+    sha3 = head()
+    run("tag", "2.6.9")
+    run("-c", "user.email=t@e", "-c", "user.name=t", "tag", "-a", "v2.7.0", "-m", "Release 2.7.0")
+    r_ann = check_provenanced(prov, fetch=_no, ls_remote=default_ls_remote)
+    assert r_ann.update_available is True
+    assert r_ann.latest == sha3
+    assert r_ann.latest_version == "2.7.0"
+
+    # New untagged commit ahead of v2.7.0 -> latest_version must be None (do not misreport old tag)
+    run("-c", "user.email=t@e", "-c", "user.name=t", "commit", "--allow-empty", "-qm", "untagged")
+    sha4 = head()
+    r_untagged = check_provenanced(prov, fetch=_no, ls_remote=default_ls_remote)
+    assert r_untagged.update_available is True
+    assert r_untagged.latest == sha4
+    assert r_untagged.latest_version is None
+    assert "latest_version" not in r_untagged.to_json()
+
+
 def test_feed_fetch_failure_is_row_level_reason(tmp_path):
     plug = tmp_path / "plug"
     plug.mkdir()
@@ -648,3 +695,18 @@ def test_default_fetch_follows_https_redirect(feed_redirect_server):
     base, visited = feed_redirect_server
     assert default_fetch(base + "/secure") == "version: 1.2.0\n"
     assert visited == ["/secure", "/feed"]
+
+
+@pytest.mark.parametrize(("tags", "expected"), [
+    (["v1.0.0-1", "1.0.0"], "1.0.0"),
+    (["v1.0.0-alpha.2", "1.0.0-alpha.10", "1.0.0-alpha.beta"], "1.0.0-alpha.beta"),
+    (["1.0.0-alpha.10", "1.0.0-alpha.2"], "1.0.0-alpha.10"),
+    (["1.0.0+build.2", "1.0.0+build.1"], "1.0.0+build.2"),
+    (["1.0.0-01", "v1.0.0+bad..build", "vv1.2.3"], None),
+])
+def test_git_release_tag_precedence(tags, expected):
+    from hermes_cli.plugins_updates import _parse_ls_remote_refs
+
+    sha = "a" * 40
+    refs = [f"{sha}\tHEAD", *(f"{sha}\trefs/tags/{tag}" for tag in tags)]
+    assert _parse_ls_remote_refs("\n".join(refs)) == (sha, expected)

@@ -1,0 +1,22 @@
+name: postwyre
+title: Postwyre
+repo: https://github.com/ThatFellowDev/postwyre-plugin
+sha: a46118e184eb2c30cb9c08ec26cf155d989b4abe
+subdir: hermes
+version: "1.0.0"
+description: "Plan and schedule posts for Instagram, Facebook, LinkedIn, X, Threads, TikTok, YouTube, Google Business Profile, Bluesky, Discord, Telegram, Whop and WordPress, one brand at a time. You sign in to Postwyre in the browser and tick the brands Hermes may touch. The skill writes in the brand's saved voice, shows you the post, and puts it on hold until a person approves it in Postwyre. Know before you install: Hermes talks to https://postwyre.com/api/mcp and works as you, with the role you hold in each brand. Postwyre decides which tools that address offers and can change them without a new pin here. The setup in the README lets Hermes see 11 of them, which can create, schedule or publish a post, delete one that has not gone out, and fetch a file from a link you give. Skip that part of the setup and Hermes can also see tools that take down a published post, answer comments and Google reviews, message people automatically, email customers for a review, manage teammates, disconnect social accounts, edit brand settings and add webhooks. Hermes checks with you before it runs any of them, and blocks them when nobody is watching. You need a Postwyre account. The first 3 sends are free (one post to one account each, never X); after that it is a paid service. The package holds a skill and settings, and no code."
+maintainer: Postwyre
+tier: community
+category: tools
+docs_url: https://github.com/ThatFellowDev/postwyre-plugin/tree/main/hermes#readme
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+- "Copy the config.yaml entry from the README, including its `trust: untrusted` line. Older versions of Hermes read only your own entry and ignore the plugin's trust setting, so an entry without that line lets them post without checking with you."
+- "TikTok posts arrive in Postwyre as drafts. You choose who can see each one and schedule it there."

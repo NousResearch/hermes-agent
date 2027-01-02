@@ -21,6 +21,7 @@ from typing import Any, Iterator, Optional
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.background import ADMISSION_FAILED
 from agent.subagents.config import _get_max_concurrent_children, _get_max_spawn_depth
+from agent.subagents.peers import wire_child
 from persistence import StoreReplaced, StoreUnavailable, TransientStoreError
 from tools.registry import tool_error
 
@@ -245,6 +246,7 @@ def _start(
         )
         if err:
             return None, err
+        wire_child(children[0][2], spec.get("peers"))
         # Don't materialize an archive for a failed rebuild: a retry would see an occupied path.
         try:
             workspace = last_workspace(parent_agent, sid)

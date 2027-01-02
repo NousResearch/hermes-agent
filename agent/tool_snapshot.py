@@ -10,6 +10,7 @@ from collections import OrderedDict
 from typing import Optional
 
 from agent import agent_init_session, delegation_backends
+from agent.subagents.peers import restore_peer_tool
 from agent.memory_manager_tools import (
     memory_provider_tools_enabled,
     memory_provider_tools_exposed,
@@ -763,7 +764,8 @@ def _merge_preserving_prefix(current_defs: list, new_defs: list, registered_name
 def _reinject_authorized_dynamic_tools(agent, tools_list: list, name_set: set) -> None:
     """``message_agent`` is injected by an auth gate, never registered, so a registry-derived
     rebuild drops it. Scrub any stale copy from the STAGED pair and re-add it only when the live
-    gate re-authorizes, so the publisher exposes a coherent ``(tools, valid_tool_names)``."""
+    gate re-authorizes, so the publisher exposes a coherent ``(tools, valid_tool_names)``. A batch
+    child's ``message_peer`` is restored the same way."""
     from tools.message_agent_tool import MESSAGE_AGENT_TOOL_NAME, message_agent_authorized, message_agent_tool_schema
 
     tools_list[:] = [entry for entry in tools_list if _def_name(entry) != MESSAGE_AGENT_TOOL_NAME]
@@ -771,6 +773,7 @@ def _reinject_authorized_dynamic_tools(agent, tools_list: list, name_set: set) -
     if message_agent_authorized(agent):
         tools_list.append(message_agent_tool_schema())
         name_set.add(MESSAGE_AGENT_TOOL_NAME)
+    restore_peer_tool(agent, tools_list, name_set)
 
 
 def _reinject_post_build_tools(agent, tools_list: list, name_set: set) -> tuple[set, set]:

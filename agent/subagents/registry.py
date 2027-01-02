@@ -8,6 +8,7 @@ import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional
 from agent.interrupt_compat import request_hard_interrupt
+from agent.plugin_live_notes import pop_plugin_notices
 from agent.subagents.live_log import show_transcript_paths
 from agent.subagents.owner_identity import profile_home
 from hermes_constants import hermes_home_key
@@ -21,6 +22,7 @@ _active_subagents_lock = threading.Lock()
 # subagent_id -> mutable record tracking the live child agent.  Stays only
 # for the lifetime of the run; _run_single_child is the owner.
 _active_subagents: dict[str, dict[str, Any]] = {}
+PEER_NOTE_KEY = "peer:"  # queue-key prefix of a sibling's note (``agent.subagents.peers``)
 # subagent_id -> {goal, delegation_id, owner_agent_session_id, resume?} retained AFTER the child finishes (bounded FIFO;
 # ``resume`` is what action='continue' rebuilds a delegate_task child from, see ``_resume_spec``).
 # Child-started background processes routinely outlive the child (its npm ci with notify_on_complete=true finishes
@@ -165,7 +167,8 @@ def _resume_spec(record: dict[str, Any]) -> Optional[dict[str, Any]]:
 def _close_subagent_steering(subagent_id: str, agent: Any) -> Optional[str]:
     """Atomically close steer acceptance and drain its final durable artifact. ``steer_subagent`` holds the same
     registry lock through ``agent.steer``, so either acceptance wins and this drain sees its exact text, or closure
-    wins and the caller is rejected. Exact agent identity prevents a finishing child with a recycled public id from
+    wins and the caller is rejected. A sibling's note still unread (``peers``, queued under this lock too) is part of
+    that artifact, so the parent reads what the child never did. Exact agent identity prevents a finishing child with a recycled public id from
     closing its replacement."""
     with _active_subagents_lock:
         record = _active_subagents.get(subagent_id)
@@ -173,14 +176,13 @@ def _close_subagent_steering(subagent_id: str, agent: Any) -> Optional[str]:
             return None
         record["accepting_steer"] = False
         drain = getattr(agent, "_drain_pending_steer", None)
-        if not callable(drain):
-            return None
         try:
-            pending = drain()
+            pending = drain() if callable(drain) else None
         except Exception as exc:
             logger.debug("final steer drain for %s failed: %s", subagent_id, exc)
-            return None
-        return pending if isinstance(pending, str) and pending.strip() else None
+            pending = None
+        steer = pending if isinstance(pending, str) and pending.strip() else ""
+        return "\n\n".join(filter(None, (steer, pop_plugin_notices(agent, PEER_NOTE_KEY)))) or None
 
 def _request_stop(
     subagent_id: str, *, agent: Any = None, surface: str = "TUI", by: str = "user",
